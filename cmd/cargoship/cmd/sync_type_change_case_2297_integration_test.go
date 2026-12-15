@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -278,4 +279,96 @@ func TestVerify_AFileOtherFilesAreUnderByCaseAgreesWithRestore(t *testing.T) {
 	if assert.Error(t, rerr, "the restore refuses them:\n%s", rout) {
 		assert.Contains(t, rerr.Error(), "restore under it")
 	}
+}
+
+// TestSync_NamesVerifyFoldsAsOneKeepVerifyPassing pins #2297's review,
+// round 2, point 2. Verify of a version that records that its source
+// ignores case folds its names fully, as a restore to APFS does, but the
+// scan's pair check folded only ASCII letters. So a source that keeps apart
+// two names APFS folds together recorded that it ignores case: on NTFS, the
+// file straße beside the directory strasse/, or an NFD name beside its NFC
+// form, and ä beside Ä/ in a directory that keeps case below a root that
+// ignores it. The merge kept both, and a restore to NTFS or Linux restored
+// both, but verify failed the version, saying its source ignores case, and
+// failed each version `sync --force` wrote, for good. The scan now finds
+// such a pair, so the version records that its source keeps case, and
+// verify compares its names exactly. Each case runs where the filesystem
+// keeps the two names apart, as CI's does, with the root's probe forced to
+// answer that it ignores case.
+func TestSync_NamesVerifyFoldsAsOneKeepVerifyPassing(t *testing.T) {
+	nfd, nfc := string([]rune{0x65, 0x301}), string(rune(0xE9)) // é in NFD and in NFC
+	for _, tc := range []struct{ name, file, dir string }{
+		{name: "straße beside strasse/", file: "stra" + string(rune(0xDF)) + "e", dir: "strasse"},
+		{name: "an NFD name beside its NFC form", file: nfd, dir: nfc},
+		{name: "ä beside Ä/", file: string(rune(0xE4)), dir: string(rune(0xC4))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(probe, tc.file), nil, 0o600))
+			if _, err := os.Lstat(filepath.Join(probe, tc.dir)); err == nil {
+				t.Skip("this filesystem takes the two names for one")
+			}
+			sourceIgnoresCase(t)
+			e := newUploadEmulator(t)
+			prefix := "full-fold-pair-2297"
+			body := func(s string) string { return "cargoship-test " + s + "\n" }
+			files := map[string]string{"a.dat": body("a"), "sub/" + tc.file: body("file"), "sub/" + tc.dir + "/x.dat": body("x")}
+			src := writeSourceTree(t, files)
+			require.NoError(t, runSyncCmd(t, e, src, prefix))
+
+			vs := deletionTestVersions(t, e, prefix)
+			require.Len(t, vs, 1)
+			if assert.NotNil(t, vs[0].SourceFoldsCase) {
+				assert.False(t, *vs[0].SourceFoldsCase, "sub/ holds two names verify folds alike, so the source keeps them apart")
+			}
+			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + vs[0].UploadID
+			out, err := runOut(t, NewVerifyCmd(), url, "--region", testRegion, "--deep")
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "Deep verification PASS")
+			assert.Equal(t, files, restoredVersionTree(t, e, prefix, 0))
+		})
+	}
+}
+
+// TestSync_AnUnreadableExcludedDirectoryBesideItsPairLosesNoFile pins #2297's
+// review, round 2, point 1, end to end. filepath.Walk calls back once for
+// a directory it can't read, with its info and the error, and the scan gave
+// the pair check only the callbacks without both. So below a root that
+// ignores case, vol/Private/, made unreadable and excluded so the sync goes
+// on (#705), beside the file vol/private, recorded that the source ignores
+// case: vol/private hid the older version's vol/Private/x.dat in HEAD, and
+// verify passed. Every callback now reaches the check.
+func TestSync_AnUnreadableExcludedDirectoryBesideItsPairLosesNoFile(t *testing.T) {
+	if foldsCaseHere(t) {
+		t.Skip("this filesystem ignores case, so one directory can't hold both private and Private")
+	}
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("mode 000 doesn't make a directory unreadable here")
+	}
+	sourceIgnoresCase(t)
+	e := newUploadEmulator(t)
+	prefix := "case-kept-unreadable-2297"
+	body := func(s string) string { return "cargoship-test " + s + "\n" }
+	v1 := map[string]string{"a.dat": body("a"), "vol/Private/x.dat": body("x")}
+	src := writeSourceTree(t, v1)
+	old := time.Now().Add(-3 * time.Hour)
+	for p := range v1 {
+		require.NoError(t, os.Chtimes(filepath.Join(src, filepath.FromSlash(p)), old, old))
+	}
+	require.NoError(t, runSyncCmd(t, e, src, prefix))
+	touchFile(t, src, "vol/private", body("private, a file beside Private/"), time.Now().Add(-time.Hour))
+	locked := filepath.Join(src, "vol", "Private")
+	require.NoError(t, os.Chmod(locked, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o750) }) //nolint:gosec // restored so TempDir cleanup can remove it
+	require.NoError(t, runSyncCmd(t, e, src, prefix, "--exclude", "vol/Private"))
+	require.NoError(t, os.Chmod(locked, 0o750)) //nolint:gosec // the restore below reads nothing of it
+
+	vs := deletionTestVersions(t, e, prefix) // oldest first
+	require.Len(t, vs, 2)
+	if assert.NotNil(t, vs[1].SourceFoldsCase) {
+		assert.False(t, *vs[1].SourceFoldsCase, "vol/ holds private and Private/, so the source keeps case there")
+	}
+	want := map[string]string{"a.dat": body("a"), "vol/Private/x.dat": body("x"),
+		"vol/private": body("private, a file beside Private/")}
+	assert.Equal(t, want, restoredVersionTree(t, e, prefix, 0), "HEAD holds vol/Private/x.dat, which v2 left out")
 }
