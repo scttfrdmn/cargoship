@@ -78,11 +78,16 @@ partial-manifest save. And a plaintext partial manifest, which anyone who may wr
 to the bucket can store, records whatever key it says. So since v0.54.0, without
 the local state, it reads how the objects the upload stored are encrypted: up to 8
 of them, its oldest chunks, then its oldest direct objects, at least 4 of each
-where it stored as many. It refuses (exit `2`) to store the rest when any of them is under a KMS key
-the run won't store the rest under: the key it takes, also one a partial manifest
-records, or, with no key, the bucket's default encryption. That refusal holds
-whatever `--kms-key-id` says. An alias is matched through `kms:DescribeKey`, or a
-data key generated under it.
+where it stored as many. It refuses (exit `2`) to store the rest when any of them
+is under a KMS key the run won't store the rest under: the key it takes, also one
+a partial manifest records, or, with no key, the bucket's default encryption. That
+refusal holds whatever `--kms-key-id` says. An alias is matched through
+`kms:DescribeKey`, or a data key generated under it, and the refusal names the key
+it points at now. An alias ARN in another account or region than the objects' key
+names another key, which takes no KMS request to tell. A genuine upload whose
+alias was pointed at another key, or whose bucket's default key changed, while it
+was interrupted is refused so too: point the alias or set the default back while
+it resumes, or resume it with `cargoship resume` on the host that started it.
 
 When some can't be checked, and none shows another key, the resume is refused with
 exit `1`, unless `--kms-key-id` names the key the rest is stored under (`""` for
@@ -92,22 +97,31 @@ read the bucket's default encryption (`s3:GetEncryptionConfiguration`, when the 
 stores without a key) or resolve an alias (`kms:DescribeKey`, as for the AWS
 managed key `aws/s3`), and for an object stored under SSE-C, whose HEAD S3 refuses
 without its key. One object that can't be read doesn't stop the others being read.
+When an object was read under a KMS key, the refusal and the warning name it and
+the key, and say that `--kms-key-id ""` is right only if that key is the one the
+bucket's default encryption stores objects under.
 
 - **What it can't detect.** It knows only what the objects it reads show. Given the
   upload's key (`--kms-key-id`, `storage.kms_key_id`, a bucket default of that key,
   or a planted partial manifest that records it), it resumes such an upload, and
   writes its manifest in plaintext, since `create upload` writes none encrypted. A
-  `--kms-key-id` passed where the objects can't be checked is taken as given. It
-  reads at most 8 objects, the oldest of each kind. An object stored since, or
-  stored again, is newer than the upload's own, so it is read after those of its
-  kind and can't hide them; one planted under another key behind as many older
-  ones isn't read, which doesn't change how the rest is stored. An upload all of whose objects were stored again outside
-  KMS, or none of whose objects is left, passes. It lists the upload's root as
-  typed, so a direct run's objects under the cleaned prefix
+  `--kms-key-id` passed where the objects can't be checked is taken as given. So
+  without `s3:GetEncryptionConfiguration`, a resume without a key over objects
+  under a KMS key gets only the exit-`1` refusal, which `--kms-key-id ""` gets past,
+  storing the rest outside that key, in every bucket: the
+  [minimal policy](/start/aws-setup#minimal-iam-policy) and the
+  [deployment guide's](/enterprise/deployment#iam-permissions) grant it since
+  v0.54.0. It reads at most 8 objects, the oldest of each kind. An object stored
+  since, or stored again, is newer than the upload's own, so it is read after
+  those of its kind and can't hide them; one planted under another key behind as
+  many older ones isn't read, which doesn't change how the rest is stored. An
+  upload all of whose objects were stored again outside KMS, or none of whose
+  objects is left, passes. It lists the upload's root as typed, so a direct run's
+  objects under the cleaned prefix
   ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)) aren't read;
   `--encrypt-manifest` uploads, the ones this guards, are chunked. `cargoship
-  resume` on the host that started the upload, which reads
-  its local state, has none of these gaps.
+  resume` on the host that started the upload, which reads its local state, has
+  none of these gaps.
 
 ## Encrypted manifests and the key they are sealed under
 

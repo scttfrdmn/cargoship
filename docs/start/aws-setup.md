@@ -86,6 +86,7 @@ bucket. A minimal policy:
       "Action": [
         "s3:ListBucket",
         "s3:GetBucketLocation",
+        "s3:GetEncryptionConfiguration",
         "s3:ListBucketMultipartUploads"
       ],
       "Resource": "arn:aws:s3:::my-bucket"
@@ -108,12 +109,18 @@ bucket. A minimal policy:
 
 Large files upload via S3 multipart, which is why the multipart actions are
 included (`s3:PutObject` authorizes create/upload-part; `AbortMultipartUpload`
-lets CargoShip clean up interrupted uploads).
+lets CargoShip clean up interrupted uploads). `s3:GetEncryptionConfiguration`
+reads the bucket's default encryption: `create upload --resume` on a host
+without the upload's resume state checks the objects the upload stored against
+it, and without it refuses only softly a resume that would store the rest
+outside their KMS key (see [Security model](/project/security)).
 
 Add these only if you use the matching features:
 
 - **Glacier/Deep Archive restores** — `s3:RestoreObject`.
-- **KMS encryption** — `kms:GenerateDataKey`, `kms:Decrypt` on your key.
+- **KMS encryption** — `kms:GenerateDataKey`, `kms:Decrypt` and `kms:DescribeKey`
+  on your key. `kms:DescribeKey` resolves an alias, and the AWS managed `aws/s3`
+  key a bucket default of SSE-KMS with no key uses, for the check above.
 - **Lifecycle policies** — `s3:PutLifecycleConfiguration`,
   `s3:GetLifecycleConfiguration`.
 - **Chunk tags for lifecycle tiering** — `s3:PutObjectTagging` if you upload with

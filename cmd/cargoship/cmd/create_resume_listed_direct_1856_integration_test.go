@@ -30,7 +30,9 @@ import (
 //
 // #2270: the resume's check of the stored objects it skips lists them too,
 // for their keys and sizes, and judges no mode either, so it isn't counted.
-// It alone asks for the keys URL-encoded. It is refused only where every
+// It asks for the keys URL-encoded, and so does create upload --resume's
+// check of the upload's class and key (listedUpload, #2403 review round 4),
+// which judges no mode either. It is refused only where every
 // listing is (n < 0), as a policy that denies s3:ListBucket refuses it, and
 // then checks each object with a HEAD.
 func failModeListings(t *testing.T, prefix, id string, n int, status int, code string) *atomic.Int64 {
@@ -117,8 +119,9 @@ func TestCreateUploadResume_AFailedListingRefusesChunkFlags(t *testing.T) {
 			if !tc.refuse {
 				require.NoError(t, err, out)
 				// #2403 review round 2: the key check lists it, then the
-				// pipeline, as before, and both warn.
-				assert.Equal(t, int64(2), listed.Load(), "the pipeline lists it, as before, and warns")
+				// pipeline, as before, and both warn. Round 4: the key check
+				// asks for the keys URL-encoded, so isn't counted.
+				assert.Equal(t, int64(1), listed.Load(), "the pipeline lists it, as before, and warns")
 				assert.Contains(t, out, "the rest is stored as --kms-key-id says")
 				assert.Len(t, e.manifestsUnder(t, prefix), 1, "the upload completes")
 				return

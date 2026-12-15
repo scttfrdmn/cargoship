@@ -263,6 +263,9 @@ func TestCreateUpload_ResumeOfAKeylessUploadWhoseBucketDefaultCantBeRead(t *test
 	assert.Equal(t, ExitError, ExitCode(err), "can't be checked, not another key: %v", err)
 	assert.ErrorContains(t, err, "s3:GetEncryptionConfiguration", "the refusal names the permission")
 	assert.ErrorContains(t, err, `--kms-key-id ""`, "and the way past")
+	// #2403 review round 4, item 1: and the key its objects are under.
+	assert.ErrorContains(t, err, " is under KMS key "+key, "the refusal names the key the objects show")
+	assert.ErrorContains(t, err, `--kms-key-id "" only if `+key, "and when the way past is right")
 	assert.Equal(t, before, e.chunkEncryption(t, prefix, id), "no chunk is stored again")
 
 	out, err = e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--kms-key-id", "")
@@ -270,6 +273,44 @@ func TestCreateUpload_ResumeOfAKeylessUploadWhoseBucketDefaultCantBeRead(t *test
 	assert.Contains(t, out, "the rest is stored as --kms-key-id says")
 	for k, enc := range e.chunkEncryption(t, prefix, id) {
 		assert.Equal(t, key, enc.KMSKeyID, "%s is stored under the bucket's key", k)
+	}
+}
+
+// TestCreateUpload_ResumeWithoutTheBucketDefaultNamesTheKeyItsObjectsShow
+// pins the #2403 review's round-4 item 1. A role that may not read the
+// bucket's default encryption, as the documented one couldn't, resuming an
+// --encrypt-manifest upload whose encrypted partial manifest was deleted,
+// got only the exit-1 refusal. It named the permission and offered
+// --kms-key-id "", not the key the upload's objects are under, and with
+// that flag the run stored the chunk stored under the key again outside it,
+// and wrote a plaintext manifest. The refusal names the object and its key
+// now, says "" is right only if that key is the bucket's default, and offers
+// the key, with which the resume stores the rest under it.
+func TestCreateUpload_ResumeWithoutTheBucketDefaultNamesTheKeyItsObjectsShow(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	key := e.newKey(t)
+	src := interruptedSource(t)
+	prefix := fmt.Sprintf("create-resume-default-named-2364-%d", time.Now().UnixNano())
+	id := e.partialOnlyUpload(t, src, prefix, func(cfg *pipeline.PipelineConfig) {
+		cfg.KMSKeyID, cfg.EncryptManifest, cfg.KMSClient = key, true, e.kms
+	})
+	e.deleteKeys(t, manifest.UploadKey(prefix, id, manifest.PartialEncryptedManifestFileNameGZ))
+	useEndpoint(t, denyingBucketEncryption(t))
+	before := e.chunkEncryption(t, prefix, id)
+	require.NotEmpty(t, before, "the interrupted run stored a chunk")
+
+	out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
+	require.Error(t, err, "the objects can't be checked without the bucket's default: %s", out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, " is under KMS key "+key, "the refusal names the key the objects show")
+	assert.ErrorContains(t, err, "--kms-key-id "+key+", the key its objects are under", "and offers it")
+	assert.ErrorContains(t, err, `--kms-key-id "" only if `+key, "and says when no key is right")
+	assert.Equal(t, before, e.chunkEncryption(t, prefix, id), "no chunk is stored again")
+
+	out, err = e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--kms-key-id", key)
+	require.NoError(t, err, "--kms-key-id names the key its objects show: %s", out)
+	for k, enc := range e.chunkEncryption(t, prefix, id) {
+		assert.Equal(t, key, enc.KMSKeyID, "%s is stored under the upload's key", k)
 	}
 }
 

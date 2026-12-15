@@ -17,7 +17,7 @@ Grant the minimum S3 actions plus the multipart actions CargoShip relies on:
       "Effect": "Allow",
       "Action": [
         "s3:PutObject", "s3:GetObject", "s3:DeleteObject",
-        "s3:ListBucket", "s3:GetBucketLocation",
+        "s3:ListBucket", "s3:GetBucketLocation", "s3:GetEncryptionConfiguration",
         "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts",
         "s3:ListBucketMultipartUploads"
       ],

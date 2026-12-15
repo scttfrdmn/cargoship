@@ -196,11 +196,15 @@ what to run.
      under. Resume it with `cargoship resume <upload-id>` on the host that
      started it. With no partial manifest, an upload started without
      `--encrypt-manifest` also resumes here with `--kms-key-id` set to the key
-     the message names. If it says instead that the encryption of the objects
-     `can't be checked` (exit `1`), grant what it names (`s3:ListBucket`,
-     `s3:GetObject`, `s3:GetEncryptionConfiguration` or `kms:DescribeKey`) and
-     run the command again, or pass the key you know it was started with
-     (`--kms-key-id ""` for none).
+     the message names. If it names an alias with the key it points at now,
+     or the bucket's default encryption, and that changed while the upload was
+     interrupted, point the alias or set the default back while it resumes. If
+     it says instead that the encryption of the objects `can't be checked`
+     (exit `1`), grant what it names (`s3:ListBucket`, `s3:GetObject`,
+     `s3:GetEncryptionConfiguration` or `kms:DescribeKey`) and run the command
+     again, or pass the key you know it was started with (`--kms-key-id ""` for
+     none, which is right only if the key the message names is the bucket's
+     default).
    - `refusing to resume upload …: its local resume state records that it was started without --encrypt-manifest, and an encrypted partial manifest is stored for it, …, so the two disagree …`
      (exit `1`):
      anyone who may write to the bucket can store that object. If the upload
