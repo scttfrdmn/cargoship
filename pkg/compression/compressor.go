@@ -13,6 +13,8 @@ import (
 	"github.com/klauspost/compress/s2"
 	"github.com/klauspost/compress/zstd"
 	"github.com/pierrec/lz4/v4"
+
+	"github.com/scttfrdmn/cargoship/internal/zstdlimit"
 	"github.com/scttfrdmn/cargoship/pkg/ioutils"
 )
 
@@ -56,6 +58,10 @@ type Compressor struct {
 	s2ReaderPool   *sync.Pool
 	lz4WriterPool  *sync.Pool
 	lz4ReaderPool  *sync.Pool
+
+	// foreign is NewForeignDecompressor's: the zstd decoder takes the
+	// window of data CargoShip didn't write (#2303).
+	foreign bool
 }
 
 // CompressionResult contains compression statistics
@@ -69,12 +75,41 @@ type CompressionResult struct {
 	Throughput       float64   `json:"throughput_mbps"`
 }
 
-// NewCompressor creates a new compressor with the specified algorithm and level
+// MaxZstdWindow is the largest zstd window a Compressor from NewCompressor
+// decodes: 8 MiB, the most Compress, and every CargoShip release, writes
+// (#2303). A stream that declares more, such as `zstd --long` or
+// `zstd --ultra -20` output, fails to decompress with
+// zstd.ErrWindowSizeExceeded; use NewForeignDecompressor for it.
+const MaxZstdWindow = zstdlimit.ChunkWindow
+
+// MaxForeignZstdWindow is the largest zstd window a Compressor from
+// NewForeignDecompressor decodes: 128 MiB, the window of `zstd --long`
+// (window log 27) and of the zstd CLI's --ultra levels.
+const MaxForeignZstdWindow = zstdlimit.ForeignWindow
+
+// NewCompressor creates a new compressor with the specified algorithm and
+// level. Its zstd decoder takes a window of at most MaxZstdWindow, so it
+// decompresses what CargoShip writes; before v0.54.0 it took any window up to
+// 512 MiB, and allocated it before decoding anything (#2303).
 func NewCompressor(algorithm Algorithm, level Level) (*Compressor, error) {
+	return newCompressor(algorithm, level, false)
+}
+
+// NewForeignDecompressor is NewCompressor for decompressing data CargoShip
+// didn't write: its zstd decoder takes a window of up to
+// MaxForeignZstdWindow. The other algorithms, and Compress, are
+// NewCompressor's.
+func NewForeignDecompressor(algorithm Algorithm, level Level) (*Compressor, error) {
+	return newCompressor(algorithm, level, true)
+}
+
+// newCompressor is NewCompressor, or with foreign NewForeignDecompressor.
+func newCompressor(algorithm Algorithm, level Level, foreign bool) (*Compressor, error) {
 	c := &Compressor{
 		algorithm: algorithm,
 		level:     level,
 		blockSize: 64 * 1024, // 64KB default block size
+		foreign:   foreign,
 	}
 
 	// Initialize pools based on algorithm
@@ -148,7 +183,10 @@ func (c *Compressor) Compress(data io.Reader) (io.Reader, *CompressionResult, er
 	return bytes.NewReader(buf.Bytes()), result, nil
 }
 
-// Decompress decompresses data using the configured algorithm
+// Decompress decompresses data using the configured algorithm. A zstd
+// stream whose window is above MaxZstdWindow (MaxForeignZstdWindow for
+// NewForeignDecompressor's) fails, wrapping zstd.ErrWindowSizeExceeded or
+// zstd.ErrDecoderSizeExceeded.
 func (c *Compressor) Decompress(data io.Reader) (io.Reader, error) {
 	var buf bytes.Buffer
 	var err error
@@ -304,7 +342,11 @@ func (c *Compressor) initZstdCodec() error {
 	}
 	c.zstdEncoder = encoder
 
-	decoder, err := zstd.NewReader(nil)
+	open := zstdlimit.NewReader // #2303: bounded to the window Compress writes
+	if c.foreign {
+		open = zstdlimit.NewForeignReader
+	}
+	decoder, err := open(nil)
 	if err != nil {
 		return fmt.Errorf("failed to create zstd decoder: %w", err)
 	}
