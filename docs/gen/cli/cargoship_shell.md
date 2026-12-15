@@ -48,7 +48,13 @@ words as a POSIX shell splits it: quote a path that holds a space
 (my\ file.txt). A name that begins or ends with a space is named quoted too
 (" lead.txt"). Inside double quotes, \" and \\ stand for " and \; inside
 single quotes, nothing is special. Nothing is expanded: no variables, ~ or
-globs (find matches its pattern itself).
+globs (find matches its pattern itself). Any Unicode space separates words.
+
+On Windows a backslash is a path separator, kept as written outside quotes
+and in them (get a.txt C:\dest, upload \\nas\share\data ...), so put a
+path with a space in quotes. It escapes only a double quote, as Windows
+programs read their arguments: \" is a quote in the word, so a quoted path
+that ends with a backslash is written with two, "C:\my dir\\".
 
 ```
 cargoship shell [S3_URL] [flags]

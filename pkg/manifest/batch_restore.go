@@ -3983,10 +3983,10 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 		// end marker, and a decoder may stop short of the end of the stream.
 		stopDecoder()
 		if _, err := io.Copy(io.Discard, r); err != nil {
-			return restored, totalBytes, fmt.Errorf("read %s: %w", s3Key, err)
+			return restored, totalBytes, fmt.Errorf("read %q: %w", s3Key, err)
 		}
 		if !proof.proven() {
-			return restored, totalBytes, fmt.Errorf("chunk checksum mismatch in %s: the stored chunk does not match the manifest, "+
+			return restored, totalBytes, fmt.Errorf("chunk checksum mismatch in %q: the stored chunk does not match the manifest, "+
 				"so its %d file(s) with no checksum of their own were not restored", s3Key, len(held))
 		}
 		for len(held) > 0 {

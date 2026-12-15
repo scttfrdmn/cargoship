@@ -93,9 +93,17 @@ written, so one that begins or ends with a space is named quoted too
 Outside quotes a backslash keeps the next character as written, so a name with
 a backslash in it is written `\\` or quoted. Nothing is expanded: no variables,
 `~` or globs (`find` matches its own pattern). An unterminated quote, or a line
-that ends in a backslash, is refused, and the command isn't run. The generic
-REPL, `cargoship shell` with no URL, splits its lines the same way
+that ends in a backslash, is refused, and the command isn't run. Any Unicode
+space, a pasted no-break space too, separates words. The generic REPL,
+`cargoship shell` with no URL, splits its lines the same way
 (`upload "my data" s3://bucket/prefix`).
+
+On Windows a backslash is a path separator, so it is kept as written, outside
+quotes and in them: `get a.txt C:\dest`, `upload \\nas\share\data s3://…`. Put a
+path with a space in quotes there, as `my\ file.txt` names `my\` and
+`file.txt`. A backslash escapes only a double quote, as Windows programs read
+their arguments: `\"` is a quote in the word, so a quoted path that ends with a
+backslash is written with two, `"C:\my dir\\"`.
 
 Flags: `-r`/`--region` (default: `AWS_REGION` or the profile, else the bucket's region) and `--cache-gb` to size the LRU
 chunk cache (default 10 GB, which `0` also means). Below 0, or above 8589934591 (the

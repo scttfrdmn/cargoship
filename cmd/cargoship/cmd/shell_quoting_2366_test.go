@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,16 @@ func newSpacedShell(t *testing.T) (*archiveShell, *bytes.Buffer) {
 	}, out
 }
 
+// posixBackslash skips t on Windows, where a backslash outside quotes is
+// kept as written, as a path separator, not an escape (repl.SplitLine, the
+// #2411 review's round 2).
+func posixBackslash(t *testing.T, line string) {
+	t.Helper()
+	if runtime.GOOS == "windows" && strings.Contains(line, `\`) {
+		t.Skip("on Windows a backslash outside quotes is kept as written")
+	}
+}
+
 // TestShell_QuotedPathsWithSpaces pins #2366 item 2: the shell split a
 // command on white space alone, so a path with a space named two files,
 // neither of which exists: `stat "my data/my file.txt"` said `"my: no such
@@ -47,6 +58,7 @@ func TestShell_QuotedPathsWithSpaces(t *testing.T) {
 		`stat "/my data/my file.txt"`,
 	} {
 		t.Run(line, func(t *testing.T) {
+			posixBackslash(t, line)
 			sh, out := newSpacedShell(t)
 			sh.dispatch(context.Background(), line)
 			assert.Contains(t, out.String(), "Path:      my data/my file.txt", "%s", out)
@@ -85,6 +97,7 @@ func TestShell_QuotedPathsWithSpaces(t *testing.T) {
 		`stat my\`:                  "the line ends with a backslash",
 	} {
 		t.Run("refused: "+line, func(t *testing.T) {
+			posixBackslash(t, line)
 			sh, out := newSpacedShell(t)
 			assert.False(t, sh.dispatch(context.Background(), line))
 			assert.Contains(t, out.String(), want)
@@ -138,6 +151,7 @@ func TestShell_ANameWithASpaceAtEitherEnd(t *testing.T) {
 		`stat trail.txt`:     "trail.txt",
 	} {
 		t.Run(line, func(t *testing.T) {
+			posixBackslash(t, line)
 			sh, out := newShell(t, "")
 			sh.dispatch(context.Background(), line)
 			assert.Equal(t, want, pathLine(out.String()))
@@ -145,6 +159,7 @@ func TestShell_ANameWithASpaceAtEitherEnd(t *testing.T) {
 	}
 
 	t.Run("a line that ends with an escaped space", func(t *testing.T) {
+		posixBackslash(t, `\`)
 		sh, out := newShell(t, "stat trail.txt\\ \n  stat \" lead.txt\"  \nexit\n")
 		assert.NoError(t, sh.run(context.Background()))
 		assert.Contains(t, out.String(), "  Path:      trail.txt \n", "%s", out)

@@ -4,6 +4,7 @@ package repl
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -61,8 +62,17 @@ func (s *Shell) Start() error {
 	// Display welcome message
 	s.showWelcome()
 
-	// Main REPL loop
-	scanner := bufio.NewScanner(os.Stdin)
+	if err := s.readLoop(os.Stdin); err != nil {
+		return err
+	}
+
+	s.showGoodbye()
+	return nil
+}
+
+// readLoop runs the commands read from in, a line each, until EOF or exit.
+func (s *Shell) readLoop(in io.Reader) error {
+	scanner := bufio.NewScanner(in)
 
 	for s.running {
 		// Show prompt
@@ -97,8 +107,6 @@ func (s *Shell) Start() error {
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("scanner error: %w", err)
 	}
-
-	s.showGoodbye()
 	return nil
 }
 

@@ -2,10 +2,13 @@ package manifest
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -102,6 +105,9 @@ func TestRestore_AChunkThatDoesntCheckOutIsNamed(t *testing.T) {
 			`checksum mismatch for data/a.txt in chunk "` + key + `": `},
 		{"a member of another size", whole, func(m *Manifest) { m.Files[0].Size-- },
 			`data/a.txt in chunk "` + key + `": the archive holds`},
+		// Round 2, nit 3: the frame path's own size check.
+		{"a framed file of another size", framed, func(m *Manifest) { m.Files[0].Size-- },
+			`data/a.txt in chunk "` + key + `": the archive holds 8800 bytes but the manifest records 8799 (the file changed while it was being uploaded)`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, dl := tc.build(t, tc.edit)
@@ -111,6 +117,44 @@ func TestRestore_AChunkThatDoesntCheckOutIsNamed(t *testing.T) {
 			assert.Contains(t, strings.Join(stats.Errors, "\n"), tc.want)
 		})
 	}
+
+	// Round 2, nits 2 and 3: the whole chunk's digest, the drain after the
+	// tar's end, and a requested file the chunk doesn't hold, each with the
+	// key quoted.
+	t.Run("a chunk whose digest differs", func(t *testing.T) {
+		fx := newDedupFixture(t, false)
+		fx.m.Chunks[0].Checksum = wrongSum
+		stats, err := NewSelectiveExtractor(fx.m, &rangeDownloader{object: fx.object, honorRange: true}, 0).SetVerify(true).
+			BatchRestore(restoreCtx(t), []string{dedupOrig}, t.TempDir())
+		require.NoError(t, err)
+		assert.Contains(t, strings.Join(stats.Errors, "\n"), `chunk checksum mismatch in "chunk-0.tar.zst": `)
+	})
+	t.Run("a chunk whose read fails after its tar's end", func(t *testing.T) {
+		fx := newDedupFixture(t, false)
+		se := NewSelectiveExtractor(fx.m, &mockS3Client{}, 0).SetVerify(true)
+		dest := t.TempDir()
+		root, err := os.OpenRoot(dest)
+		require.NoError(t, err)
+		defer func() { _ = root.Close() }()
+		var orig *FileEntry
+		for i := range fx.m.Files {
+			if fx.m.Files[i].Path == dedupOrig {
+				orig = &fx.m.Files[i]
+			}
+		}
+		r := io.MultiReader(bytes.NewReader(fx.object), iotest.ErrReader(errors.New("cargoship-test 2411: the connection dropped")))
+		_, _, err = se.extractFromChunk(r, "chunk-0.tar.zst", []*FileEntry{orig}, root, dest)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `read "chunk-0.tar.zst": cargoship-test 2411: the connection dropped`)
+	})
+	t.Run("a file the chunk doesn't hold", func(t *testing.T) {
+		b := framedFile{"data/b.txt", []byte("cargoship-test 2411 b")}
+		m := framedManifest(key, []framedFile{a, b}, nil, nil)
+		stats, err := NewSelectiveExtractor(m, &rangeDownloader{object: plainTarZst(t, []framedFile{a}), honorRange: true}, 0).
+			BatchRestore(restoreCtx(t), []string{b.name}, t.TempDir())
+		require.NoError(t, err)
+		assert.Contains(t, strings.Join(stats.Errors, "\n"), `1 requested file(s) missing from chunk "`+key+`": data/b.txt`)
+	})
 
 	t.Run("a duplicate whose checksum differs", func(t *testing.T) {
 		fx := newDedupFixture(t, false)
