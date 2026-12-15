@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -1148,20 +1149,48 @@ func hasConfigErrors(issues []launch.ConfigIssue) bool {
 	return false
 }
 
-// heartbeatTimeout bounds a cycle's heartbeat write (heartbeatContext): well
-// inside systemd's 90-second stop timeout, after the pipeline's 60 seconds of
-// saves, for the cycle a signal stopped.
-const heartbeatTimeout = 10 * time.Second
+// liveHeartbeatTimeout bounds a live agent's heartbeat write: a slow network,
+// with the SDK's retries, has that long. stopHeartbeatTimeout bounds it once
+// a signal stopped the agent: well inside systemd's 90-second stop timeout,
+// after the pipeline's 60 seconds of saves (#2392 review).
+const (
+	liveHeartbeatTimeout = 2 * time.Minute
+	stopHeartbeatTimeout = 10 * time.Second
+)
 
 // heartbeatContext is the context a cycle's heartbeat is written on: one of
-// its own, bounded by heartbeatTimeout, that the agent's ctx doesn't cancel.
-// #2392: a signal cancels ctx, and the heartbeat of the cycle the signal
-// stopped failed with "context canceled", so the fleet's status kept the
-// heartbeat before it, and never recorded that cycle's interruption. Its
-// review: a signal during the write cancelled it too, so ctx is never the
-// write's. A second signal still ends the agent at once.
+// its own, that the agent's ctx doesn't cancel. #2392: a signal cancels ctx,
+// and the heartbeat of the cycle the signal stopped failed with "context
+// canceled", so the fleet's status kept the heartbeat before it, and never
+// recorded that cycle's interruption. Its review: a signal during the write
+// cancelled it too, and a 10-second cap on every write was short for a slow
+// network. The write has liveHeartbeatTimeout, and stopHeartbeatTimeout from
+// when ctx is done, before the write or during it. A second signal still
+// ends the agent at once.
 func heartbeatContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), heartbeatTimeout)
+	return heartbeatContextWithin(ctx, liveHeartbeatTimeout, stopHeartbeatTimeout)
+}
+
+// heartbeatContextWithin is heartbeatContext with its bounds: live, and stop
+// from when ctx is done.
+func heartbeatContextWithin(ctx context.Context, live, stop time.Duration) (context.Context, context.CancelFunc) {
+	hb, cancel := context.WithTimeout(context.WithoutCancel(ctx), live)
+	var mu sync.Mutex
+	var timer *time.Timer
+	release := context.AfterFunc(ctx, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		timer = time.AfterFunc(stop, cancel)
+	})
+	return hb, func() {
+		release()
+		mu.Lock()
+		if timer != nil {
+			timer.Stop()
+		}
+		mu.Unlock()
+		cancel()
+	}
 }
 
 // ghostshipStopped is the error of a ghostship run that caught sig (nil if

@@ -59,20 +59,28 @@ func TestGhostshipStopped_2392(t *testing.T) {
 
 // TestHeartbeatContext_2392 pins the context a cycle's heartbeat is written
 // on: one the agent's doesn't cancel, before the write or during it (the
-// #2392 review), bounded by heartbeatTimeout.
+// #2392 review), with the live bound, and the stop bound from when the
+// agent's context is done.
 func TestHeartbeatContext_2392(t *testing.T) {
 	agent, cancel := context.WithCancel(context.Background())
 	ctx, done := heartbeatContext(agent)
-	defer done()
 	deadline, ok := ctx.Deadline()
 	assert.True(t, ok)
-	assert.WithinDuration(t, time.Now().Add(heartbeatTimeout), deadline, time.Second)
-	cancel() // a signal during the write
-	assert.NoError(t, ctx.Err(), "the agent's cancel doesn't end the heartbeat's write")
-
-	stopped, done2 := heartbeatContext(agent) // a signal before it
-	defer done2()
-	assert.NoError(t, stopped.Err())
+	assert.WithinDuration(t, time.Now().Add(liveHeartbeatTimeout), deadline, time.Second, "a live agent's write has the live bound")
 	done()
 	assert.Error(t, ctx.Err(), "its own cancel ends it")
+	assert.NoError(t, agent.Err())
+
+	const stop = 50 * time.Millisecond
+	during, done := heartbeatContextWithin(agent, time.Hour, stop)
+	defer done()
+	cancel() // a signal during the write
+	assert.NoError(t, during.Err(), "the agent's cancel doesn't end the write at once")
+	assert.Eventually(t, func() bool { return during.Err() != nil }, 5*time.Second, 5*time.Millisecond,
+		"it ends the write the stop bound later")
+
+	before, done2 := heartbeatContextWithin(agent, time.Hour, stop) // a signal before it
+	defer done2()
+	assert.NoError(t, before.Err())
+	assert.Eventually(t, func() bool { return before.Err() != nil }, 5*time.Second, 5*time.Millisecond)
 }
