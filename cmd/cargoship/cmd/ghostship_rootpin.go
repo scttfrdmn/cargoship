@@ -4,11 +4,14 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+
+	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 )
 
 // Where a ghostship cycle checks again that it reads the directory its check
 // of the watch path found (#2206): what the refusal names.
 const (
+	rootAtOpen       = "as it opened it for its reads" // #2273, rootPin.holds
 	rootBeforeScan   = "before the scan"
 	rootAfterScan    = "after the scan"
 	rootBeforeUpload = "before the upload"
@@ -28,10 +31,12 @@ const (
 // be the directory the check found, by device and inode (on Windows, volume
 // and file ID).
 //
-// That leaves a link put in place after one of those checks and taken away
-// before the next. The scans read the tree by its path, below a root opened
-// by its path; scanning relative to a handle opened at the check would close
-// that too.
+// That left a link put in place after one of those checks and taken away
+// before the next: the scans read the tree by its path. #2273: the cycle now
+// opens the directory once, as it starts, and both scans read below that one
+// handle, following no link (sourcefs.Root). holds checks that the handle is
+// of the directory the check found, so a link swapped in after that changes
+// nothing the cycle reads.
 type rootPin struct {
 	watch string      // the watch path as configured
 	dir   string      // the directory the cycle backs up, its sourcePath
@@ -71,12 +76,7 @@ func rootIdentity(dir string) (os.FileInfo, error) {
 // on its path now, it is another directory, or it can't be read. nil when it
 // is.
 func (r *rootPin) check(stage string) error {
-	what := "watch path " + r.watch
-	if r.dir != r.watch {
-		what += " (the directory " + r.dir + ")"
-	}
-	tail := fmt.Sprintf("so the cycle stopped %s (#2206): it would back up another directory under this watch "+
-		"path's name. Check who can change the directories above it; the next cycle checks the path again", stage)
+	what, tail := r.refusal(stage)
 	if link := linkInPath(r.dir); link != "" {
 		return fmt.Errorf("%s is now reached through the link %s, which it wasn't when this cycle checked it, %s",
 			what, link, tail)
@@ -95,6 +95,42 @@ func (r *rootPin) check(stage string) error {
 	return nil
 }
 
+// holds returns the refusal of the cycle when root, the pinned directory
+// opened for the cycle's reads (#2273), isn't the directory the check found:
+// the open followed a link swapped in on its path since, or found another
+// directory, or one the check couldn't read. Its identity is read from its
+// handle, so it is of the directory the cycle reads, whatever the path names
+// by now. nil when it is that directory, and when the directory couldn't be
+// read at the check and still can't: the scan names it (#705).
+func (r *rootPin) holds(root *sourcefs.Root) error {
+	what, tail := r.refusal(rootAtOpen)
+	held, err := root.Stat()
+	switch {
+	case err != nil && r.id == nil:
+		return nil
+	case err != nil:
+		return fmt.Errorf("%s can't be read now (%w), though it could when this cycle checked it, %s", what, err, tail)
+	case r.id == nil:
+		return fmt.Errorf("%s can be read now, though it couldn't when this cycle checked it, %s", what, tail)
+	case !os.SameFile(r.id, held):
+		return fmt.Errorf("%s is another directory than the one this cycle checked: it, or a directory above it, "+
+			"was replaced, %s", what, tail)
+	}
+	return nil
+}
+
+// refusal is what a refusal of the cycle at stage says: what it refuses, and
+// why and what to do.
+func (r *rootPin) refusal(stage string) (what, tail string) {
+	what = "watch path " + r.watch
+	if r.dir != r.watch {
+		what += " (the directory " + r.dir + ")"
+	}
+	tail = fmt.Sprintf("so the cycle stopped %s (#2206): it would back up another directory under this watch "+
+		"path's name. Check who can change the directories above it; the next cycle checks the path again", stage)
+	return what, tail
+}
+
 // recheckRoot is p.rootCheck(stage), the check that sourcePath is still the
 // directory the cycle's check of its watch path found (#2206); nil for a cycle
 // with none.
@@ -103,4 +139,14 @@ func (p syncRunParams) recheckRoot(stage string) error {
 		return nil
 	}
 	return p.rootCheck(stage)
+}
+
+// holdsRoot is p.rootHeld(root), the check that root, sourcePath opened for
+// the cycle's reads, is the directory the cycle's check of its watch path
+// found (#2273); nil for a cycle with none.
+func (p syncRunParams) holdsRoot(root *sourcefs.Root) error {
+	if p.rootHeld == nil {
+		return nil
+	}
+	return p.rootHeld(root)
 }

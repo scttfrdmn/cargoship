@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 )
 
@@ -67,7 +68,7 @@ func probeContainedSourceFile(sourceDir, fullPath, scanned string, mounts *smbMo
 // openSource is openContainedSourceFile, waiting for a lease to be broken
 // only when wait is set.
 func openSource(ctx context.Context, sourceDir, fullPath, scanned string, wait bool, mounts *smbMounts) (*os.File, error) {
-	f, err := openContained(ctx, sourceDir, fullPath, wait)
+	f, err := openContained(ctx, sourceDir, fullPath, wait, mounts)
 	if err != nil || scanned == "" {
 		return f, err
 	}
@@ -98,11 +99,11 @@ func (e *identityChangedError) Error() string {
 }
 
 // openContained is openSource without the identity check.
-func openContained(ctx context.Context, sourceDir, fullPath string, wait bool) (*os.File, error) {
+func openContained(ctx context.Context, sourceDir, fullPath string, wait bool, mounts *smbMounts) (*os.File, error) {
 	if sourceDir == "" {
 		// #1711 review: no open by path. #1010: a non-regular file is still
 		// refused before it is opened (a FIFO's open blocks).
-		return openBelowRoot(ctx, filepath.Dir(fullPath), filepath.Base(fullPath), fullPath, wait)
+		return openBelowRoot(ctx, filepath.Dir(fullPath), filepath.Base(fullPath), fullPath, wait, mounts)
 	}
 
 	rel, err := filepath.Rel(sourceDir, fullPath)
@@ -115,8 +116,43 @@ func openContained(ctx context.Context, sourceDir, fullPath string, wait bool) (
 	// open had the excluded file read, and archived, under the scanned name.
 	// openBelowRoot follows no link below the root, in any component (the scan
 	// follows none: FollowSymlinks is never set). The root itself may be one:
-	// it is the source the user named.
-	return openBelowRoot(ctx, sourceDir, rel, fullPath, wait)
+	// it is the source the user named. #2273: a run reads it through the
+	// handle it opened on it (heldRoot), not by its path.
+	return openBelowRoot(ctx, sourceDir, rel, fullPath, wait, mounts)
+}
+
+// heldRoot is the run's source root, held open (#2273), when dir is its
+// path; nil for any other directory, for a root that isn't a directory held
+// open (sourcefs.Root.Held), and for mounts nil or of a stage built outside
+// a run. A read below it opens the directory the run opened, so a directory
+// on its path, or the root itself, swapped for a link since then isn't
+// followed.
+func (m *smbMounts) heldRoot(dir string) *sourcefs.Root {
+	if m == nil || m.root == nil || !m.root.Held() || dir == "" ||
+		filepath.Clean(m.root.Path()) != filepath.Clean(dir) {
+		return nil
+	}
+	return m.root
+}
+
+// openRunRoot opens the source root path for a read of the tree below it:
+// the directory the run holds (heldRoot), opened again, when path is its;
+// otherwise by its path, following a link there (openScanRoot).
+func openRunRoot(path string, m *smbMounts) (scanDir, error) {
+	if r := m.heldRoot(path); r != nil {
+		return r.Reopen()
+	}
+	return openScanRoot(path)
+}
+
+// walkSource is filepath.Walk(root, fn), read through the run's held root
+// when root is its path, spelled as it was opened (#2273,
+// sourcefs.Root.Walk); by path otherwise.
+func walkSource(m *smbMounts, root string, fn filepath.WalkFunc) error {
+	if r := m.heldRoot(root); r != nil && r.Path() == root {
+		return r.Walk(fn)
+	}
+	return filepath.Walk(root, fn)
 }
 
 // linkOnPathError is openBelowRoot's refusal of a link in the path: component,

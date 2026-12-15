@@ -116,9 +116,6 @@ var swaps2273 = []struct {
 // before either check, so the swap changes nothing it reads. A dry run with
 // force reads nothing from S3, and its client refuses every request.
 func TestRunOneSync_TheScanReadsTheRootItOpened(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("TEMPORARY (#2273): this commit has no fix; it shows the test failing on Windows CI, and the fix's commit runs it everywhere")
-	}
 	for _, tc := range swaps2273 {
 		t.Run(tc.name, func(t *testing.T) {
 			base, docs := handleTree2273(t)

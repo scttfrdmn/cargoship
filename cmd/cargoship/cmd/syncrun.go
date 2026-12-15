@@ -20,6 +20,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/dustin/go-humanize"
 
+	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -103,6 +104,11 @@ type syncRunParams struct {
 	// cycle's check of its watch path found (#2206, rootPin.check), just
 	// before the scan, after it, and before the upload. nil checks nothing.
 	rootCheck func(stage string) error
+	// rootHeld checks that root, sourcePath opened for the cycle's reads
+	// (#2273), is the directory the ghostship cycle's check of its watch
+	// path found (rootPin.holds), just after it is opened. nil checks
+	// nothing.
+	rootHeld func(root *sourcefs.Root) error
 }
 
 // syncRunResult reports what one sync cycle did, for the caller to log.
@@ -186,6 +192,17 @@ type syncRunResult struct {
 // also treats a non-Success pipeline result as an error, so a daemon cycle that
 // fails is surfaced rather than silently logged as done.
 func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr error) {
+	// #2273: the cycle reads sourcePath through one handle on it, opened
+	// here and checked against what the cycle's check of its watch path
+	// found: the delta scan and the pipeline both read below it. A
+	// directory on its path, or the path itself, swapped for a link after
+	// that changes nothing either reads. The checks at each stage (#2206)
+	// stay, so a cycle that finds a swap still stops and says so.
+	root := sourcefs.Open(p.sourcePath)
+	defer func() { _ = root.Close() }()
+	if err := p.holdsRoot(root); err != nil {
+		return nil, err
+	}
 	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix}
 	// chain is the version chain read from S3, newest first, for the source
 	// roots it records (#1870), and listed every manifest stored under the
@@ -343,14 +360,14 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		}()
 	}
 
-	// #2206: the watch path was checked before the S3 round trips above, and
-	// the scan reads it by its path, following any link on it.
+	// #2206: the watch path was checked before the S3 round trips above.
+	// #2273: the scan reads the directory root holds, not the path.
 	if err := p.recheckRoot(rootBeforeScan); err != nil {
 		return nil, err
 	}
 	// #716: the delta must see the same tree the uploader will, or excluded files are
 	// reported New forever and every cycle writes an empty manifest version.
-	tree, err := manifest.ScanLocalTree(p.sourcePath, p.excludePatterns)
+	tree, err := manifest.ScanLocalTreeAt(root, p.excludePatterns)
 	if err != nil {
 		return nil, fmt.Errorf("scan local files: %w", err)
 	}
@@ -695,10 +712,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		builtOnNote = joinWarnings(builtOnNote, noteText(gateNote.String()))
 	}
 
-	// #2206: the pipeline scans sourcePath again, by its path.
+	// #2206: the pipeline scans sourcePath again. #2273: through root.
 	if err := p.recheckRoot(rootBeforeUpload); err != nil {
 		return nil, err
 	}
+	pc.SourceRoot = root
 	pipe, err := pipeline.NewPipeline(pc)
 	if err != nil {
 		return nil, fmt.Errorf("create pipeline: %w", err)

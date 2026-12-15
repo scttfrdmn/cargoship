@@ -801,7 +801,10 @@ Examples:
 				}
 				// #2206: the cycle checks again, before and after its scan and
 				// before its upload, that it reads the directory checked here.
-				p.rootCheck = pinRoot(watch, dir).check
+				// #2273: and that the handle it reads through is of it.
+				rp := pinRoot(watch, dir)
+				p.rootCheck = rp.check
+				p.rootHeld = rp.holds
 				return p, nil
 			}
 

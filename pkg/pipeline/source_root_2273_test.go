@@ -24,9 +24,6 @@ import (
 // scan (#1711), or read from the other tree. The run now archives the root's
 // files, with their own bytes, and reads nothing of the other tree.
 func TestRun_ReadsTheRootItHolds(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("TEMPORARY (#2273): this commit has no fix; it shows the test failing on Windows CI, and the fix's commit runs it everywhere")
-	}
 	const theirs = "cargoship-test 2273: the other tree's, which no run may read\n"
 	for _, tc := range []struct {
 		name      string

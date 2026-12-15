@@ -316,8 +316,14 @@ watch path /volume1/share/docs is now reached through the link /volume1/share, w
 
 Before v0.53.0, anyone who could write to a directory above the watch path could
 swap it for a link in that window, and the cycle backed up the other tree under the
-watch path's name. A swap that is put in place and taken away again between two of
-these checks, during a scan, is still not seen.
+watch path's name. A swap put in place and taken away again between two of these
+checks still was: the scans read the directory by its path. Since v0.54.0 the cycle
+opens the directory once, as it starts, checks that it opened the directory it
+pinned, and reads it only through that handle, following no link below it
+([#2273](https://github.com/scttfrdmn/cargoship/issues/2273)). Its scan and its
+upload read the directory it checked, whatever the path names by then.
+Windows can refuse to rename a directory above the watch path while a
+cycle holds that handle, for the whole cycle rather than only during its scan.
 
 ### `exclude_patterns`
 

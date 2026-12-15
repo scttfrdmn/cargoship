@@ -13,6 +13,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 )
 
 // shareAll shares every access: the scan's handles, held while it walks the
@@ -85,8 +87,11 @@ func scanMode(h windows.Handle) (os.FileMode, error) {
 const identityFields = "volume and file ID"
 
 // smbMounts is the run's record of its SMB mounts (source_open_unix.go),
-// which a Windows identity doesn't need: an SMB file ID is the server's.
-type smbMounts struct{ _ byte }
+// which a Windows identity doesn't need: an SMB file ID is the server's. It
+// holds the run's source root, open (#2273, heldRoot).
+type smbMounts struct {
+	root *sourcefs.Root // the run's source root (Pipeline.Run); nil for a stage built outside a run
+}
 
 // newSMBMounts returns a run's smbMounts.
 func newSMBMounts() *smbMounts { return &smbMounts{} }
@@ -181,7 +186,13 @@ func handleIdentity(h windows.Handle) (string, error) {
 //
 // Linux's lease wait (openLeasedRetry) has no counterpart here, so ctx and
 // wait go unused.
-func openBelowRoot(_ context.Context, sourceDir, rel, fullPath string, _ bool) (*os.File, error) {
+//
+// #2273: the root is the run's, held open, when sourceDir is its path (m's
+// heldRoot): a handle opened again on the directory the run opened, so a
+// link swapped in on sourceDir's path since then isn't followed. That handle
+// shares delete access: it is of the directory itself, which a rename of its
+// path doesn't change. Otherwise sourceDir is opened by its path.
+func openBelowRoot(_ context.Context, sourceDir, rel, fullPath string, _ bool, m *smbMounts) (*os.File, error) {
 	var held []windows.Handle
 	defer func() {
 		for _, h := range held {
@@ -189,11 +200,17 @@ func openBelowRoot(_ context.Context, sourceDir, rel, fullPath string, _ bool) (
 		}
 	}()
 
-	root, err := openHandle(sourceDir, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_FLAG_BACKUP_SEMANTICS)
+	var root windows.Handle
+	var err error
+	if r := m.heldRoot(sourceDir); r != nil {
+		root, err = r.Reopen()
+	} else if root, err = openHandle(sourceDir, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_FLAG_BACKUP_SEMANTICS); err != nil {
+		err = &os.PathError{Op: "open", Path: sourceDir, Err: err}
+	}
 	if err != nil {
 		// Can't anchor a root (e.g. sourceDir vanished): fail closed.
-		return nil, fmt.Errorf("open source root %q: %w", sourceDir, &os.PathError{Op: "open", Path: sourceDir, Err: err})
+		return nil, fmt.Errorf("open source root %q: %w", sourceDir, err)
 	}
 	held = append(held, root)
 
