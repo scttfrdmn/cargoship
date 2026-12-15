@@ -1677,7 +1677,12 @@ agent stopped in between loses neither. A state the agent can't remove, or whose
 can't record, is logged at WARN and kept.
 
 Each writer's list is kept in the `cargoship-state` volume, at
-`~/.cargoship/ghostship/<writer-id>/unfinished-uploads.json`, so a restart keeps it. To drop
+`~/.cargoship/ghostship/<writer-id>/unfinished-uploads.json`, so a restart keeps it. It
+names each upload's bucket, prefix and source, so its directory is `0700` and the file
+`0600`; since v0.54.0 a save tightens a directory an older version made `0755`, and one
+whose mode it can't set is logged at WARN once (`… is saved, but other users of this
+machine may be able to read it …`) rather than failing the save
+([#1440](https://github.com/scttfrdmn/cargoship/issues/1440)). To drop
 an entry by hand, as for an upload in a bucket the agent can no longer list, stop the
 agent, delete the entry with that `upload_id` from the file's `uploads` array, and start
 the agent again:

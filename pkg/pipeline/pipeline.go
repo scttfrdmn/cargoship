@@ -1871,7 +1871,7 @@ func (p *Pipeline) keepResumeState(ctx context.Context, allStored bool) {
 	}
 	if p.config.EnableLocalState && p.uploadState != nil {
 		if err := p.saveLocalState(); err != nil {
-			fmt.Printf("Warning: failed to save the local resume state: %v\n", err)
+			fmt.Fprintf(os.Stderr, "⚠️  Warning: failed to save the local resume state: %v\n", err) // #1440: not on stdout
 		}
 	}
 }
@@ -1962,7 +1962,7 @@ func (p *Pipeline) saveInterruptedState(ctx context.Context) {
 	}
 	if p.config.EnableLocalState && p.uploadState != nil {
 		if err := p.saveLocalState(); err != nil {
-			fmt.Printf("Warning: failed to save the local resume state: %v\n", err)
+			fmt.Fprintf(os.Stderr, "⚠️  Warning: failed to save the local resume state: %v\n", err) // #1440: not on stdout
 		} else {
 			local = true
 		}
@@ -2210,8 +2210,8 @@ func (p *Pipeline) saveLocalStatePeriodically(ctx context.Context) {
 			return
 		}
 		if err := p.saveLocalState(); err != nil {
-			// Log warning but don't fail the upload
-			fmt.Printf("Warning: Failed to save local state: %v\n", err)
+			// Log warning but don't fail the upload. #1440: on stderr, not stdout.
+			fmt.Fprintf(os.Stderr, "⚠️  Warning: failed to save the local resume state: %v\n", err)
 		}
 	}
 }

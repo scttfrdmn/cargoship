@@ -38,7 +38,11 @@ chunk is stored and then **every 30 seconds**:
   and bytes the scan found, and those in chunks already stored. It names the KMS
   key and the source's files, so only you can read it: since v0.51.0 the
   directory is `0700` and each file `0600` (they were `0755` and `0644`; the next
-  save tightens a directory an older version made);
+  save tightens a directory and a file an older version made). Since v0.54.0 a
+  mode the save can't set, as on a directory another user owns, is a warning,
+  `the resume state of upload … is saved, but other users of this machine may be
+  able to read it`, once a run; before, the save failed and the run kept no
+  state to resume ([#1440](https://github.com/scttfrdmn/cargoship/issues/1440));
 - a **partial manifest** in S3 next to the chunks
   (`uploads/<id>/manifest.partial.json.gz`, or `manifest.partial.encrypted.json.gz`
   for an encrypted upload) recording which chunks are stored.
