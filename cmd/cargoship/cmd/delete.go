@@ -228,6 +228,13 @@ Examples:
 					fmt.Printf("   No manifest: upload %s saved none, so its objects are found by listing uploads/%s/\n", uploadID, uploadID)
 				}
 			}
+			// #2331: nothing is stored under the ID, and the error says so,
+			// wrapping the read's once. It said "failed to download manifest
+			// from S3: failed to download manifest from S3: … NoSuchKey".
+			if manifest.IsNotFound(err) {
+				return fmt.Errorf("no manifest is stored for upload %s under s3://%s/%s, and nothing else is stored under its uploads/%s/; "+
+					"check the upload ID and the prefix (%w)", uploadID, bucket, prefix, uploadID, err)
+			}
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
 			}
