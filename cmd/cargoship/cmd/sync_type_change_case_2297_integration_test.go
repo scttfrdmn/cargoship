@@ -27,6 +27,19 @@ func foldsCaseHere(t *testing.T) bool {
 	return err == nil
 }
 
+// sourceIgnoresCase makes each sync of the test probe its source as one
+// that ignores case (syncSourceCaseProbe), so the folding paths run on a
+// filesystem that keeps case too (#2297 review).
+func sourceIgnoresCase(t *testing.T) {
+	t.Helper()
+	prev := syncSourceCaseProbe
+	t.Cleanup(func() { syncSourceCaseProbe = prev })
+	syncSourceCaseProbe = func(string) *bool {
+		folds := true
+		return &folds
+	}
+}
+
 // TestSync_ATypeChangeThatOnlyChangesCaseRestores pins #2297. #2195 hides
 // an older version's entries when a newer version changes a path between a
 // file and a directory, but compared the paths with their case. On a source
@@ -37,8 +50,26 @@ func foldsCaseHere(t *testing.T) bool {
 // --force` brought the dataset back. Such a version's entries now hide the
 // older ones by the names as its source compares them. On a source that
 // keeps case, as Linux's do, Dir/x.dat and dir are two paths, and both stay.
+// Each case runs on the source as this filesystem compares names, and as a
+// source that ignores case, so CI, which keeps case, runs the folding path
+// to the restore too (#2297 review).
 func TestSync_ATypeChangeThatOnlyChangesCaseRestores(t *testing.T) {
-	folds := foldsCaseHere(t)
+	for _, forced := range []bool{false, true} {
+		t.Run("ignores case "+map[bool]string{false: "as this filesystem does", true: "forced"}[forced], func(t *testing.T) {
+			folds := foldsCaseHere(t)
+			if forced {
+				sourceIgnoresCase(t)
+				folds = true
+			}
+			typeChangesOnlyInCase(t, folds)
+		})
+	}
+}
+
+// typeChangesOnlyInCase is TestSync_ATypeChangeThatOnlyChangesCaseRestores
+// with each sync's source probed as folds says.
+func typeChangesOnlyInCase(t *testing.T, folds bool) {
+	t.Helper()
 	for _, c := range []struct {
 		name         string
 		before, then map[string]string // the source at v1 and at v2, by file
@@ -114,6 +145,57 @@ func TestSync_ATypeChangeThatOnlyChangesCaseRestores(t *testing.T) {
 			assert.Contains(t, out, "No changes detected", "the next sync finds the dataset as the source is")
 		})
 	}
+}
+
+// TestSync_ARootThatIgnoresCaseOverADirectoryThatKeepsItLosesNoFile (#2297
+// review): the probe answers for the root, and a merge applied its answer
+// to every path of the version. A source can ignore case at its root and
+// keep it below: a Samba share of ext4 over SMB, a directory WSL made case
+// sensitive, a case-sensitive volume mounted inside the root. There sub/
+// holds both the file dir and the directory Dir/. v2 stores sub/dir, and
+// its merge hid v1's sub/Dir/x.dat, so HEAD silently lost a file the
+// source holds, verify passed, and each sync after stored the one HEAD
+// left out, which hid the other, forever. A directory that holds two names
+// equal but for case keeps case, so a version whose scan finds one records
+// that its source keeps case, and the merge keeps both.
+func TestSync_ARootThatIgnoresCaseOverADirectoryThatKeepsItLosesNoFile(t *testing.T) {
+	if foldsCaseHere(t) {
+		t.Skip("this filesystem ignores case, so one directory can't hold both dir and Dir")
+	}
+	sourceIgnoresCase(t) // the root's answer, as a share's SMB client gets it
+	e := newUploadEmulator(t)
+	prefix := "case-kept-below-2297"
+	body := func(s string) string { return "cargoship-test " + s + "\n" }
+	v1 := map[string]string{"a.dat": body("a"), "sub/Dir/x.dat": body("x")}
+	src := writeSourceTree(t, v1)
+	old := time.Now().Add(-3 * time.Hour)
+	for p := range v1 {
+		require.NoError(t, os.Chtimes(filepath.Join(src, filepath.FromSlash(p)), old, old))
+	}
+	require.NoError(t, runSyncCmd(t, e, src, prefix))
+	touchFile(t, src, "sub/dir", body("dir, a file beside Dir/"), time.Now().Add(-time.Hour))
+	require.NoError(t, runSyncCmd(t, e, src, prefix))
+
+	vs := deletionTestVersions(t, e, prefix) // oldest first
+	require.Len(t, vs, 2)
+	if assert.NotNil(t, vs[0].SourceFoldsCase) {
+		assert.True(t, *vs[0].SourceFoldsCase, "v1's scan finds no two names equal but for case: the root's answer")
+	}
+	if assert.NotNil(t, vs[1].SourceFoldsCase) {
+		assert.False(t, *vs[1].SourceFoldsCase, "sub/ holds dir and Dir/, so the source keeps case there")
+	}
+	want := map[string]string{"a.dat": body("a"), "sub/Dir/x.dat": body("x"), "sub/dir": body("dir, a file beside Dir/")}
+	assert.Equal(t, want, restoredVersionTree(t, e, prefix, 0), "HEAD holds every file the source does")
+
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + vs[1].UploadID
+	out, err := runOut(t, NewVerifyCmd(), url, "--region", testRegion, "--deep")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Deep verification PASS")
+	assert.Contains(t, out, "Total Files:      3 files")
+
+	out, err = runOut(t, NewSyncCmd(), src, "s3://"+e.bucket+"/"+prefix, "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "No changes detected", "the next sync stores neither again")
 }
 
 // TestVerify_AFileOtherFilesAreUnderByCaseAgreesWithRestore: one version

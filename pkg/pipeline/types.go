@@ -517,6 +517,12 @@ type PipelineConfig struct {
 	// Recorded in the manifest as source_link; empty for a directory.
 	SourceLink string
 
+	// ProbeSourceCase, when set, answers in place of
+	// manifest.ProbeSourceFoldsCase whether the source ignores case (#2297
+	// review): a hook for tests, which force an answer the filesystem they
+	// run on can't give. A run leaves it nil.
+	ProbeSourceCase func(dir string) *bool
+
 	// #271: FileChecksums captures a per-file content SHA-256 during archiving
 	// so `verify --deep` can confirm end-to-end source->restore identity.
 	// On by default; the upload command exposes --no-file-checksums to disable

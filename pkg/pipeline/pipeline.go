@@ -347,7 +347,11 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			builder.SetSourceLink(filepath.ToSlash(config.SourceLink))
 			// #2297: how the source compares names, so a merge of the
 			// chain finds a type change whose names differ only in case.
-			builder.SetSourceFoldsCase(manifest.ProbeSourceFoldsCase(config.SourcePath))
+			probe := manifest.ProbeSourceFoldsCase
+			if config.ProbeSourceCase != nil {
+				probe = config.ProbeSourceCase
+			}
+			builder.SetSourceFoldsCase(probe(config.SourcePath))
 		}
 
 		p.manifestBuilder = builder
