@@ -289,7 +289,8 @@ Examples:
 				return fmt.Errorf("%w: --prev-manifest is only used with --incremental", ErrUsage)
 			}
 			if !incrementalMode {
-				if err := flagsApplyOnly(cmd, "with --incremental", "trust-plaintext-manifest", "allow-mixed-roots"); err != nil { // #1652, #1713
+				if err := flagsApplyOnly(cmd, "with --incremental", "trust-plaintext-manifest", "trust-manifest-key", // #1652, #2363
+					"allow-mixed-roots"); err != nil { // #1713
 					return err
 				}
 			}
@@ -3630,6 +3631,19 @@ func (w incrementalWay) trust() string {
 		"--prev-manifest", w.resumed)
 }
 
+// trustKey is the way past the chain judgment's refusal of an encrypted
+// manifest sealed under key, for a resume that takes no --trust-manifest-key
+// (#2363 review): the refusal names the flag, which only upload takes, with
+// --incremental. "" for upload, whose refusal names it as it is.
+func (w incrementalWay) trustKey(key string) string {
+	if w.by == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s takes no --trust-manifest-key: if %s is a key of this dataset, resume upload %s with "+
+		"`cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-manifest-key %s`, its source and "+
+		"destination, and the manifest of the version it builds on as --prev-manifest", w.by, key, w.resumed, key)
+}
+
 // encryption is refuseWeakerEncryption's way past: pass, the flag that keeps
 // keep, or a full version without it.
 func (w incrementalWay) encryption(pass, keep string) string {
@@ -3710,7 +3724,16 @@ func (w incrementalWay) full() string {
 // nil when it can't read prev's own manifest object.
 func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *manifest.Manifest,
 	way incrementalWay) ([]*manifest.Manifest, error) {
-	chain, err := store.guardedChain(ctx, prev, way.chain())
+	return judgeIncrementalParentRead(ctx, store, prev, manifest.ManifestSource{}, way)
+}
+
+// judgeIncrementalParentRead is judgeIncrementalParent for prev read from
+// read, the manifest object the caller read it from, which is then judged
+// as it is, for no request (guardedChainRead, #2363 review): a resume that
+// reads the version it builds on read an encrypted one again.
+func judgeIncrementalParentRead(ctx context.Context, store syncManifestStore, prev *manifest.Manifest,
+	read manifest.ManifestSource, way incrementalWay) ([]*manifest.Manifest, error) {
+	chain, err := store.guardedChainRead(ctx, prev, read, way.chain())
 	if err == nil {
 		return chain, nil
 	}
@@ -3719,6 +3742,9 @@ func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *
 	}
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) {
 		return nil, fmt.Errorf("upload refused: %w; %s, or %s", err, way.trust(), way.full())
+	}
+	if ke := (*manifest.ManifestKeyError)(nil); errors.As(err, &ke) && way.by != "" { // #2363 review
+		return nil, fmt.Errorf("upload refused: %w. %s, or %s", err, way.trustKey(ke.Key), way.full())
 	}
 	if errors.Is(err, manifest.ErrManifestDowngrade) {
 		return nil, fmt.Errorf("upload refused: %w. A version built on it wouldn't restore: %s", err, way.full())

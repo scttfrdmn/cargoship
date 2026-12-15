@@ -678,6 +678,27 @@ If it says KMS didn't report which key unwrapped the manifest's data key, the re
 went through a KMS endpoint that doesn't report it. AWS KMS always does, so read
 it through AWS KMS.
 
+`sync`, `upload --incremental`, a resume of an incremental upload and a
+`ghostship` cycle judge the encrypted versions of the chain they build on the
+same way, and refuse to build on one (exit `1`, or the cycle's `last_error`)
+([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). A version sealed
+under the writer's own `--kms-key-id` is built on; an alias is resolved to the key
+it points at now. A writer also refuses two things a read doesn't:
+
+- **`… is sealed under KMS key K, but no data it names is stored under that key,
+  and no version below it is sealed under it or has data stored under it`.** The
+  version shows its key nowhere but its envelope, and the version the writer would
+  seal over it is one every read refuses. If K is the dataset's key, as after a
+  move to it from an unencrypted dataset, pass `--trust-manifest-key K`.
+- **`… was read from its encrypted manifest …, but what it holds records no
+  manifest encryption`.** CargoShip never seals such a manifest, and no flag gets
+  past it. Treat it as an incident, as above.
+
+Either way, `sync --force` (or an `upload` without `--incremental`) stores a full
+version that doesn't build on it. `cargoship resume` and `create upload --resume`
+take no `--trust-manifest-key`: their refusal names the `cargoship upload --resume
+--incremental` that does.
+
 ### A chunk fails verification / looks damaged
 
 ```bash

@@ -3445,6 +3445,14 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 		return fmt.Errorf("sync refused: %w; %s, or rerun with --force to upload every file as a full version "+
 			"that doesn't build on it", err, trustPlaintextHint)
 	}
+	if errors.As(err, new(*manifest.ManifestKeyError)) { // #2363 review: its text names --trust-manifest-key
+		return fmt.Errorf("sync refused: %w, or rerun with --force to upload every file as a full version that doesn't "+
+			"build on it", err)
+	}
+	if errors.As(err, new(*unclaimedSealError)) { // #2363 review
+		return fmt.Errorf("sync refused: %w. Rerun with --force to upload every file as a full version that doesn't "+
+			"build on it", err)
+	}
 	way := "Fix the access or the damaged manifest, or rerun with --force to upload everything as a new full version"
 	if u := (*manifest.UnreadableManifestsError)(nil); errors.As(err, &u) { // #1849
 		way = unreadableManifestsWay(u, "sync to this prefix")

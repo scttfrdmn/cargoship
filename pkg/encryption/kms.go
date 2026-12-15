@@ -343,6 +343,33 @@ func NamesOneKey(id string) bool {
 	return ok && id != ""
 }
 
+// ResolveKey returns the KMS key keyID names (#2364). That is keyID itself
+// when it names one key (NamesOneKey), with no request. For an alias it is
+// the ARN of the key the alias points at now, as KMS reports it for a data
+// key generated under the alias, as EncryptManifest generates one for a
+// manifest of id: a writer that seals manifests under the alias is allowed
+// that request, which it may not be for kms:DescribeKey. The data key is
+// discarded.
+func ResolveKey(ctx context.Context, c KMSClient, keyID string, id ManifestIdentity) (string, error) {
+	if NamesOneKey(keyID) {
+		return keyID, nil
+	}
+	if c == nil || keyID == "" {
+		return "", fmt.Errorf("resolve KMS key %q: a KMS client and key are required", keyID)
+	}
+	out, err := c.GenerateDataKey(ctx, &kms.GenerateDataKeyInput{KeyId: aws.String(keyID), KeySpec: "AES_256",
+		EncryptionContext: id.encryptionContext()})
+	if err != nil {
+		return "", fmt.Errorf("resolve KMS key %s: %w", keyID, err)
+	}
+	clear(out.Plaintext)
+	resolved := aws.ToString(out.KeyId)
+	if !NamesOneKey(resolved) {
+		return "", fmt.Errorf("resolve KMS key %s: KMS didn't report which key it names", keyID)
+	}
+	return resolved, nil
+}
+
 // keyName is a KMS key ID, and for a key ARN, where the key is.
 type keyName struct {
 	partition, region, account, id string

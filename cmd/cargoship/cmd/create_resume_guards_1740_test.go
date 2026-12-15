@@ -53,24 +53,36 @@ func TestCreateResumeFound_TransferMode(t *testing.T) {
 // --force-restart or --trust-plaintext-manifest, so a refusal that named them
 // as the resume's own flags would lead nowhere.
 func TestIncrementalWay_NamesTheResumingCommand(t *testing.T) {
+	const key = "arn:aws:kms:us-west-2:111122223333:key/two"
 	for _, tc := range []struct {
 		name               string
 		way                incrementalWay
 		chain, full, trust string
+		// trustKey is what the refusal of a manifest sealed under key adds
+		// to its own "pass --trust-manifest-key" (#2363 review): nothing for
+		// upload, which takes the flag.
+		trustKey string
 	}{
-		{"upload --incremental", incrementalWay{}, "(--prev-manifest)", "upload without --incremental", "pass --trust-plaintext-manifest"},
+		{"upload --incremental", incrementalWay{}, "(--prev-manifest)", "upload without --incremental", "pass --trust-plaintext-manifest", ""},
 		{"upload --resume", incrementalWay{resumed: "U"}, "(--prev-manifest)", "use --force-restart without --incremental",
-			"pass --trust-plaintext-manifest"},
+			"pass --trust-plaintext-manifest", ""},
 		{"cargoship resume", incrementalWay{resumed: "U", by: resumeByCommand}, "the version upload U builds on",
-			"`cargoship upload --force-restart`, without --incremental", "resume upload U with `cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-plaintext-manifest`"},
+			"`cargoship upload --force-restart`, without --incremental", "resume upload U with `cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-plaintext-manifest`",
+			"cargoship resume takes no --trust-manifest-key: if " + key + " is a key of this dataset, resume upload U with `cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-manifest-key " + key + "`"},
 		{"create upload --resume", incrementalWay{resumed: "U", by: resumeByCreate}, "the version upload U builds on",
-			"run the same command without --resume", "resume upload U with `cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-plaintext-manifest`"},
+			"run the same command without --resume", "resume upload U with `cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-plaintext-manifest`",
+			"create upload --resume takes no --trust-manifest-key: if " + key + " is a key of this dataset, resume upload U with `cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-manifest-key " + key + "`"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Contains(t, tc.way.chain().name, tc.chain)
 			assert.True(t, tc.way.chain().skipUnread, "a role that can't read the chain goes on, told so")
 			assert.Contains(t, tc.way.full(), tc.full)
 			assert.Contains(t, tc.way.trust(), tc.trust)
+			if tc.trustKey == "" {
+				assert.Empty(t, tc.way.trustKey(key))
+			} else {
+				assert.Contains(t, tc.way.trustKey(key), tc.trustKey)
+			}
 			if tc.way.by != "" {
 				assert.NotContains(t, tc.way.chain().name, "--prev-manifest")
 				assert.NotContains(t, tc.way.full(), "use --force-restart")

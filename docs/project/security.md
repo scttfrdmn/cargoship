@@ -161,9 +161,18 @@ one. `info` and `verify` print the key that opened the manifest:
   with `sync --force --kms-key-id NEW --encrypt-manifest`. It builds on no version
   under the old key. `--trust-plaintext-manifest` doesn't trust a key. A writer
   builds on a version sealed under the key it is given (`--kms-key-id`) without the
-  flag, so the syncs after a rotation need nothing more
-  ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). An alias
-  doesn't count here: give the key ARN.
+  flag, so the syncs after a rotation need nothing more of the writer
+  ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). An alias given as
+  `--kms-key-id` is resolved once a run to the key it points at now, with one
+  `kms:GenerateDataKey`, which a writer that seals under the alias is allowed. So
+  after the alias is re-pointed, the syncs after the first build on the versions
+  sealed under the new key. The versions under a key the alias pointed at before
+  are judged by their links and their data, as an ARN writer's are after a
+  rotation. A manifest records the alias, not those keys, and anyone who seals one
+  under another key can record the alias too. A second move to a new key leaves the
+  first version under the middle key over versions under the first. A writer
+  refuses that, as a read does, until you pass `--trust-manifest-key
+  MIDDLE_KEY_ARN` or write a full version under the new key.
 - **Which commands refuse** (exit `1`): `restore` (also with `--dataset-id`, of the
   version it selects, and so a `dvc pull`, whose remote can't pass the flag),
   `restore jobs download`, `download`, `browse`, the archive
@@ -176,21 +185,37 @@ one. `info` and `verify` print the key that opened the manifest:
   `upload --incremental`, a resume of an incremental upload, and a `ghostship run`
   cycle judge each encrypted version of the chain they build on as a read does,
   before they upload anything, and refuse to build on one they can't tie to the
-  dataset. A version sealed under the key the writer is given (`--kms-key-id`, or
-  the fleet config's `s3_config.kms_key_id`) is built on for no request, and so is
-  one sealed under the same key as the encrypted version it builds on. A writer
-  that S3 won't let `HEAD` the data, such as a write-only fleet writer, can't see
-  the data any other encrypted version is judged by, so it refuses that version.
-  After a fleet moves to a new key, that is the oldest version under the old one:
-  pass `ghostship run --trust-manifest-key OLD_KEY_ARN`, or write a full version
-  under the new key. `sync`, `upload` and `ghostship run` take
+  dataset. `sync`, `upload --incremental` and `ghostship run` take
   `--trust-manifest-key`.
+  - A version sealed under the key the writer is given (`--kms-key-id`, or the
+    fleet config's `s3_config.kms_key_id`) is built on for no request, and so is
+    one sealed under the same key as the encrypted version it builds on.
+  - Any other encrypted version must show its key some other way: its own data
+    stored under that key, or the first data under a KMS key at or below the
+    version it builds on. One that names no data, or whose only such data is
+    outside KMS or was stored before v0.44.0, is refused. A read accepts it, but
+    the version a writer would seal under its own key over it is one that every
+    read refuses. A version under the writer's key doesn't vouch for the one it
+    builds on: a version under another key below it is judged by its own data.
+  - The manifest judged is the one the writer read, as a read finds it. A version
+    read from an encrypted manifest that records no manifest encryption is
+    refused: CargoShip seals only a manifest that records it.
+  - A role that may decrypt the manifests but that S3 won't let `HEAD` the data
+    can't see the data any other encrypted version is judged by, so it refuses
+    that version. After a move to a new key, those are the versions under the old
+    one: pass `--trust-manifest-key OLD_KEY_ARN` on each run, or write a full
+    version under the new key with `sync --force`. A minted write-only fleet writer
+    never gets here: it may decrypt only through S3, so it can't read its
+    manifests, and its manifest cache stands in.
+  - A `ghostship run` cycle logs what it accepted on `--trust-manifest-key`, and
+    its heartbeat carries that as the source's `note`.
 - **What it can't detect.** Anyone who may use the dataset's key can seal a manifest
   that the check accepts. A planted version that builds on no other version, and
   names only data of its own stored under the key it is sealed under, is accepted:
   nothing else is read to compare it with. So is one over versions whose data shows
-  no key (data outside KMS, or data that a warning above covers). That is the same
-  gap a plaintext manifest has, below.
+  no key (data outside KMS, or data that a warning above covers), by readers, and
+  by writers when it names data of its own under its key. That is the same gap a
+  plaintext manifest has, below.
 - **Closing the gap.** Give readers `kms:Decrypt` on the dataset's keys only. A
   manifest sealed under any other key then fails to open. Key policies that let
   only your writers encrypt under the dataset's keys keep anyone else from sealing

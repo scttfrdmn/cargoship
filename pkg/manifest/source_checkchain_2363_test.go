@@ -87,9 +87,11 @@ func TestManifestStorageGuard_CheckChainJudgesEncryptedVersions(t *testing.T) {
 			chain:      []chainVersion{{id: "v1", encrypted: true, manifest: at(k1), data: data(k1)}},
 			headErr:    map[string]error{chunkOf("v1"): denied},
 			writerKeys: []string{k1.KMSKeyID}, wantHeads: 0},
+		// #2363 review: nothing ties v0's key to the dataset, and v1 is tied
+		// only to v0's. It was accepted.
 		{name: "the same, its data gone",
 			chain:     []chainVersion{{id: "v1", encrypted: true, manifest: at(k2)}, {id: "v0", encrypted: true, manifest: at(k2)}},
-			wantHeads: -1},
+			wantRefus: "v0", wantHeads: -1},
 		{name: "a HEAD that fails is unchecked, not refused",
 			chain:      []chainVersion{{id: "v1", encrypted: true, manifest: at(k1), data: data(k1)}},
 			headErr:    map[string]error{chunkOf("v1"): throttled},

@@ -830,9 +830,10 @@ func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client,
 		parent: parentCheck{trust: given.trust, notes: warn, trustKeys: given.trustKeys,
 			writerKeys: writerKeysOf(state.KMSKeyID)}} // #2363
 	prev := given.m
+	var read manifest.ManifestSource // #2363 review: judged as read, not read again
 	if prev == nil || prev.UploadID != id {
 		var err error
-		prev, _, err = store.readVersion(ctx, id, state.EncryptManifest)
+		prev, read, err = store.readVersion(ctx, id, state.EncryptManifest)
 		switch {
 		case isAccessDenied(err):
 			_, _ = fmt.Fprintf(warn, "⚠️  the manifest of upload %s, %s, can't be read (%v), so its version chain isn't "+
@@ -847,7 +848,7 @@ func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client,
 	if err := refuseIncrementalDowngrade(prev, state.KMSKeyID, state.EncryptManifest, way); err != nil {
 		return err
 	}
-	chain, err := judgeIncrementalParent(ctx, store, prev, way)
+	chain, err := judgeIncrementalParentRead(ctx, store, prev, read, way)
 	if err != nil {
 		return err
 	}
