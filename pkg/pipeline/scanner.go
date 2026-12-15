@@ -1125,10 +1125,14 @@ func (s *ScannerStage) filterDuplicates(ctx context.Context, files []chunking.Fi
 			// File is a duplicate of an already-processed file
 			// Add to manifest with dedup reference, but don't upload
 			if manifestBuilder != nil {
+				// #2309: its size and modification time as it was hashed, as
+				// the archiver records a file as it was read (#910). The
+				// scan's described a file that became this copy since, which
+				// restore, matching a copy's bytes by its size, didn't find.
 				entry := manifest.FileEntry{
 					Path:            file.Path,
-					Size:            file.Size,
-					ModTime:         file.ModTime,
+					Size:            info.Size(),
+					ModTime:         info.ModTime(),
 					ChunkID:         location.ChunkID,
 					ShardID:         location.ShardID,
 					S3Key:           location.S3Key,
