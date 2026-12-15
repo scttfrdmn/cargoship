@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"runtime"
+	"runtime/metrics"
 	"sync"
 	"testing"
 	"time"
@@ -327,6 +329,43 @@ func TestWholeChunks_AHoldsBytesAreGivenBackAfterItsLastGroup(t *testing.T) {
 	assert.Zero(t, w.held)
 }
 
+// liveHeapPeak runs restore while it collects the heap's garbage, one cycle
+// after another, and reads the heap after each. It returns the most the heap
+// held after a collection, above what it held before, and how many
+// collections it read after. That is what restore kept reachable at once,
+// without the garbage heapPeak also counts, whose amount depends on how far
+// a collector short of CPU falls behind (#2436).
+func liveHeapPeak(restore func()) (peak uint64, collections int) {
+	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	read := func() uint64 { metrics.Read(sample); return sample[0].Value.Uint64() }
+	runtime.GC()
+	base := read()
+	var most uint64
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			runtime.GC()
+			most = max(most, read())
+			collections++
+			select {
+			case <-done:
+				return
+			default:
+			}
+		}
+	}()
+	restore()
+	close(done)
+	wg.Wait()
+	if most < base {
+		return 0, collections
+	}
+	return most - base, collections
+}
+
 // TestBatchRestore_HeldChunksStayUnderTheBufferCap: chunks held for their
 // other frame groups count against the cap. An endpoint that ignores Range
 // answers each chunk whole, and #2028 holds it while its groups are in
@@ -335,6 +374,13 @@ func TestWholeChunks_AHoldsBytesAreGivenBackAfterItsLastGroup(t *testing.T) {
 // 5 chunks at once, 160 MiB, under a 64 MiB cap. Held and counted, they stay
 // under twice the cap, as #2024's heap tests allow. It restores 256 MiB, so
 // -short skips it.
+//
+// #2436: the heap is read after each of a run of collections. heapPeak's
+// reading also counted garbage the collector hadn't swept yet, beside a
+// fixture of 276 MiB, so a restore that reserved 56 MiB read as 88 to 160
+// MiB and failed under load, even run alone. Read after collections, the
+// same restore held 64 to 104 MiB in 70 runs, and with its holds left
+// uncounted, 160 to 272 MiB in 20.
 func TestBatchRestore_HeldChunksStayUnderTheBufferCap(t *testing.T) {
 	if testing.Short() {
 		t.Skip("restores 256 MiB")
@@ -344,14 +390,14 @@ func TestBatchRestore_HeldChunksStayUnderTheBufferCap(t *testing.T) {
 	se.bufferCap = 64 << 20
 	var stats *RestoreStats
 	var err error
-	peak := heapPeak(func() { stats, err = se.BatchRestore(heapCtx(t), targets, t.TempDir()) })
+	peak, collections := liveHeapPeak(func() { stats, err = se.BatchRestore(heapCtx(t), targets, t.TempDir()) })
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	assert.Equal(t, int64(len(targets)), stats.Restored)
 	assert.Equal(t, int64(len(m.Chunks)), stats.ChunksDownloaded, "each chunk sent once")
 	limit := uint64(2 * se.bufferCap)
-	t.Logf("peak heap above the start: %.1f MiB, reserved at most %.1f MiB (limit %d MiB)",
-		float64(peak)/(1<<20), float64(se.bufferedPeak.Load())/(1<<20), limit>>20)
+	t.Logf("peak heap above the start after a collection: %.1f MiB, over %d collections, reserved at most %.1f MiB (limit %d MiB)",
+		float64(peak)/(1<<20), collections, float64(se.bufferedPeak.Load())/(1<<20), limit>>20)
 	assert.Less(t, peak, limit, "the restore held %.1f MiB at once", float64(peak)/(1<<20))
 	assert.LessOrEqual(t, se.bufferedPeak.Load(), se.bufferCap)
 	assert.Zero(t, se.buffered.Load())
