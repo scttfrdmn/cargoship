@@ -1054,7 +1054,16 @@ remounting the source directory looks like a first sync, and uploads everything.
 new upload at its size, and the archive held nothing the new format can't store
 ([#911](https://github.com/scttfrdmn/cargoship/issues/911)). Otherwise it keeps
 the original, prints the reason, and exits `1`. Your data is in both places.
-Check the reason before you delete the original by hand.
+Check the reason before you delete the original by hand. It is on stderr, under
+"Errors:" with `original archive kept:`; before v0.54.0
+([#2320](https://github.com/scttfrdmn/cargoship/issues/2320)) it was on stdout,
+under "Warnings:".
+
+If the delete itself fails, as without `s3:DeleteObject` on the original,
+`migrate` says `migration stored … as upload … under …, but the original
+archive wasn't deleted: …` and exits `1`. The new upload is stored and
+complete. Check it with `cargoship verify --deep`, then delete the original
+yourself. Before v0.54.0 this exited `0`, with the original still there.
 
 ### An upload is refused by a budget or quota
 

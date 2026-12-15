@@ -42,7 +42,7 @@ exit code is the same as without `--json`. The
 | `manifest_key` | string | The key of the final manifest: `…/manifest.json.gz`, or `…/manifest.encrypted.json.gz` with `--encrypt-manifest`. Empty when nothing was uploaded. |
 | `files`, `bytes` | number | What this upload's manifest records. For `upload --incremental` and every `sync` after the first, that is the new and changed files only. For `sync --dry-run`, the changes it would upload. |
 | `chunks` | number | Chunks stored. `0` for a direct upload. |
-| `direct` | boolean | `true` when each file was stored as its own object (a [direct upload](/intro/concepts#direct-upload)) rather than packed into chunks. |
+| `direct` | boolean | `true` when each file was stored as its own object (a [direct upload](/intro/concepts#direct-upload)) rather than packed into chunks. Since v0.54.0, with `unchanged` it is how the version the run follows stores its files, and with `dry_run` how the sync would store them; it was `false` for both. |
 | `storage_class` | string | The class the data was stored in. Empty with `--auto-tier`, which picks a class per chunk (per file in direct mode). |
 | `auto_tier` | boolean | `true` with `--auto-tier`; omitted otherwise. |
 | `skipped.symlinks`, `skipped.special` | number | Entries not scanned, which no upload stores: symbolic links inside the tree, and FIFOs, sockets and devices. They don't change the exit code. |
@@ -50,7 +50,7 @@ exit code is the same as without `--json`. The
 | `dataset_id`, `version` | string, number | `sync` only: the dataset version written, or the current one when `unchanged`. |
 | `deleted` | number | `sync --track-deletes` only: the deletions recorded. Omitted when `0`. |
 | `unchanged` | boolean | `true` when there was nothing to upload, so no upload was made. Omitted otherwise. |
-| `dry_run` | boolean | `true` for `sync --dry-run`: nothing was uploaded. Omitted otherwise. |
+| `dry_run` | boolean | `true` for `sync --dry-run`: nothing was uploaded. Since v0.54.0 a dry run with no changes sets it too, beside `unchanged`. Omitted otherwise. |
 | `skipped_files` | array | Since v0.53.0: the files the run left out because they vanished, were replaced or changed while it read them, each with `path`, `reason` (`vanished`, `replaced` or `changed`) and `detail`. The manifest records every other file. Omitted when none. |
 | `error`, `exit_code` | string, number | Set with `skipped_files`: the run's error, and `1`, its exit code. Omitted otherwise. |
 
@@ -72,6 +72,16 @@ On failure, stdout gets an error object instead:
 `upload_id` is there once the run has one. An interrupted upload (`exit_code`
 `130` or `143`) can be continued with `--resume`; see
 [exit codes](/reference/exit-codes).
+
+Since v0.54.0 ([#2320](https://github.com/scttfrdmn/cargoship/issues/2320)) an
+error raised before the run starts prints the error object too, with
+`"exit_code": 2`: a wrong number of arguments, a config file that can't be
+read, an unknown `--context`, a `--memory-limit` that isn't a size, or
+`--pprof` on a public address without `--allow-public-observability`. Before,
+stdout was empty. A command line that
+can't be parsed, such as one with an unknown flag or a flag value of the wrong
+type, still prints its error on stderr only, and exits `2`. The parse stops at
+that flag, so whether `--json` was passed isn't known.
 
 A run that left files out (since v0.53.0,
 [#1766](https://github.com/scttfrdmn/cargoship/issues/1766)) wrote its

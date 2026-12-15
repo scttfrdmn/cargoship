@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,16 +26,20 @@ JSON output (--json):
   the changed files only, for an incremental run), direct, storage_class
   (empty with auto_tier), skipped {symlinks, special}, and previous_upload_id
   for an incremental run. sync adds dataset_id and version, and deleted with
-  --track-deletes. When there is nothing to upload, upload_id is empty and
-  unchanged is true. When the upload --resume would resume already completed,
+  --track-deletes. When there is nothing to upload, upload_id is empty,
+  unchanged is true, and direct is how the version it follows stores its
+  files. When the upload --resume would resume already completed,
   already_completed is true, upload_id and manifest_key are that upload's, and
   files, bytes and chunks are 0: nothing was uploaded. A sync --dry-run sets
-  dry_run, with files and bytes the changes it would upload. On failure the object is {"error", "exit_code",
-  "upload_id" once the run has one}, and the exit code is the same as without
-  --json. A run that left out files that vanished, were replaced or changed
-  while they were read stored and recorded the rest: its object is the
-  result, with skipped_files [{path, reason (vanished, replaced or changed),
-  detail}], error and exit_code 1.
+  dry_run, with or without changes; files and bytes are the changes it would
+  upload, and direct is whether it would store them one object a file. On
+  failure the object is {"error", "exit_code", "upload_id" once the run has
+  one}, and the exit code is the same as without --json. A command line that
+  can't be parsed, as one with an unknown flag or a flag value of the wrong
+  type, prints its error on stderr only, and exits 2. A run that left out
+  files that vanished, were replaced or changed while they were read stored
+  and recorded the rest: its object is the result, with skipped_files [{path,
+  reason (vanished, replaced or changed), detail}], error and exit_code 1.
 `
 
 // uploadResult is the JSON document `upload --json` and `sync --json` print
@@ -57,7 +62,9 @@ type uploadResult struct {
 	Bytes  int64 `json:"bytes"`
 	Chunks int   `json:"chunks"`
 	// Direct is true when the files were stored as one object each rather than
-	// packed into chunks.
+	// packed into chunks. With Unchanged it is how the version the run
+	// follows stores its files, and with DryRun how the sync would store them
+	// (#2320).
 	Direct bool `json:"direct"`
 	// StorageClass is the class the data was stored in. It is empty with
 	// AutoTier, which picks a class per chunk (per file, in direct mode).
@@ -126,6 +133,36 @@ func (r *uploadResult) setCompleted(done *pipeline.CompletedUploadError) {
 	r.UploadID, r.ManifestKey, r.AlreadyCompleted = done.UploadID, done.Key, true
 }
 
+// syncDryRunDirect is the direct field of a sync --dry-run that would upload
+// changed, files under absPath (#2320): whether the sync would store them one
+// object a file. It said false of every dry run. The pipeline config is the
+// sync's own as far as the transfer mode goes, so the choice is the
+// pipeline's: an incremental keeps the mode of the version it follows,
+// parent, and a full version takes what the files, the chunk-only flags and
+// --encrypt-manifest make it. It walks nothing in S3. With no files to
+// upload, only deletions to record, the version stores none, so it is false,
+// as the sync's own result says.
+func syncDryRunDirect(ctx context.Context, absPath string, changed []manifest.FileInfo, excludes []string,
+	parent *manifest.Manifest, chunkFlags []string, encryptManifest bool) bool {
+	if len(changed) == 0 {
+		return false
+	}
+	files := make([]string, 0, len(changed))
+	for _, f := range changed {
+		files = append(files, f.Path)
+	}
+	cfg := newSyncPipelineConfig(syncPipelineParams{
+		sourcePath:      absPath,
+		includeFiles:    files,
+		excludePatterns: excludes,
+		enc:             syncEncryption{encryptManifest: encryptManifest},
+		chunkFlags:      chunkFlags,
+		parentMode:      parentTransferMode(parent),
+	})
+	direct, err := pipeline.PlanDirectUpload(ctx, cfg, absPath)
+	return err == nil && direct
+}
+
 // finalManifestKey is the key the final manifest of uploadID is written to.
 func finalManifestKey(prefix, uploadID string, encrypted bool) string {
 	name := manifest.ManifestFileNameGZ
@@ -176,6 +213,46 @@ func runWithJSONResult(cmd *cobra.Command, result *uploadResult, run func() erro
 	enc.SetIndent("", "  ")
 	if encErr := enc.Encode(result); encErr != nil {
 		return fmt.Errorf("write the JSON result: %w", encErr)
+	}
+	return err
+}
+
+// reportJSONUsageErrors makes upload --json and sync --json, the commands
+// below root whose --json flag is uploadJSONFlagHelp's, print the
+// uploadErrorResult of an error raised before their run (#2320): an
+// argument count their Args refuses, or one of root's PersistentPreRunE, as a
+// config file that can't be read or an unknown --context. They printed
+// nothing on stdout, though uploadJSONHelp says a failure prints the object.
+// Each error is still returned as it was, so the exit code is unchanged.
+//
+// A command line cobra can't parse fails before this: pflag stops at the
+// flag it can't parse and doesn't read the rest, so whether --json was
+// passed isn't known. uploadJSONHelp says so.
+func reportJSONUsageErrors(root *cobra.Command) {
+	for _, c := range root.Commands() {
+		if f := c.Flags().Lookup("json"); f == nil || f.Usage != uploadJSONFlagHelp || c.Args == nil {
+			continue
+		}
+		args := c.Args
+		c.Args = func(cmd *cobra.Command, a []string) error {
+			return reportJSONError(cmd, args(cmd, a))
+		}
+	}
+	if pre := root.PersistentPreRunE; pre != nil {
+		root.PersistentPreRunE = func(cmd *cobra.Command, a []string) error {
+			return reportJSONError(cmd, pre(cmd, a))
+		}
+	}
+}
+
+// reportJSONError prints err's uploadErrorResult on cmd's stdout when cmd
+// is upload or sync run with --json, and returns err.
+func reportJSONError(cmd *cobra.Command, err error) error {
+	if err == nil {
+		return nil
+	}
+	if f := cmd.Flags().Lookup("json"); f != nil && f.Usage == uploadJSONFlagHelp && f.Value.String() == "true" {
+		writeJSONError(cmd.OutOrStdout(), err, "")
 	}
 	return err
 }
