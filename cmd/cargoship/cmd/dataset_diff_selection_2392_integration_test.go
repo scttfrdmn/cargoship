@@ -15,7 +15,9 @@ import (
 // take. And it refused an upload-ID selector the same way, as if it asked for
 // the newest version, though an upload ID names one version, which an
 // unreadable manifest of another upload can't be: such a selector, read, goes
-// ahead with a warning now, as a version number does.
+// ahead with a warning now, as a version number does. One that names an
+// unreadable manifest says so, exit 1, and one that names none is mistyped,
+// exit 2.
 func TestDatasetDiff_UnreadableManifestsAndItsSelectors(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "ds2392"
@@ -43,8 +45,20 @@ func TestDatasetDiff_UnreadableManifestsAndItsSelectors(t *testing.T) {
 		out, err := runOut(t, NewDatasetCmd(), "diff", base, "--dataset-id", ds, "--from", "1", "--to", v2.UploadID,
 			"--region", testRegion)
 		require.Error(t, err, out)
-		assert.Contains(t, err.Error(), "it may be one of them", "the named upload may be the unreadable one")
-		assert.Contains(t, err.Error(), v2.UploadID)
-		assert.Equal(t, ExitError, ExitCode(err), "a selector that may name an unreadable upload is no usage error")
+		assert.Contains(t, err.Error(), "--to: upload "+v2.UploadID+"'s manifest could not be read (", "%v", err)
+		assert.Equal(t, ExitError, ExitCode(err), "a selector that names an unreadable upload is no usage error")
+	})
+
+	// #2392 review: the unreadable manifests' upload IDs are their keys', so
+	// an ID that is none of them, nor one that was read, is mistyped: exit 2,
+	// as with no manifest unreadable. It exited 1, saying it may be one of
+	// them.
+	t.Run("a mistyped upload ID", func(t *testing.T) {
+		out, err := runOut(t, NewDatasetCmd(), "diff", base, "--dataset-id", ds, "--from", "1", "--to",
+			"20261214-00000000deadbeef", "--region", testRegion)
+		require.Error(t, err, out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.Contains(t, err.Error(), `invalid version selector "20261214-00000000deadbeef"`)
+		assert.NotContains(t, err.Error(), "may be one of them")
 	})
 }

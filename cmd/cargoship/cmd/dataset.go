@@ -2239,11 +2239,15 @@ func newDatasetDiffCmd() *cobra.Command {
 				// an unreadable manifest of another upload doesn't stop it.
 				id, byID := selectorUploadID(sel)
 				if byID && err != nil && len(unreadable) > 0 {
-					if slices.ContainsFunc(all, func(m *manifest.Manifest) bool { return m.UploadID == id }) {
-						return nil, err // read, and in another dataset
+					// #2392 review: an unreadable manifest's upload ID is
+					// its key's, so one that names none of them, and none
+					// that was read, is a mistyped selector still: exit 2.
+					i := slices.IndexFunc(unreadable, func(u unreadableManifest) bool { return u.UploadID == id })
+					if i < 0 {
+						return nil, err // read, and in another dataset; or no upload at all
 					}
-					// Not a usage error now: it may be one that can't be read.
-					err = fmt.Errorf("no upload manifest read under this prefix is upload %s", id)
+					return nil, fmt.Errorf("upload %s's manifest could not be read (%v); fix access and retry",
+						id, unreadable[i].Err)
 				}
 				return checkUnreadableSelection(cmd.ErrOrStderr(), unreadable, datasetID, byID || selectorOrdinal(sel) > 0,
 					"by its number or its upload ID", m, err)

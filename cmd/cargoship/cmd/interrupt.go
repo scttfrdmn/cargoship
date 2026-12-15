@@ -67,23 +67,41 @@ func warnRunSignal(w io.Writer, sig os.Signal, id string, result *pipeline.Resul
 type InterruptedError struct {
 	Signal   os.Signal
 	UploadID string
-	// Unsaved is set when the run saved no resume state that --resume takes
-	// up (#2392), as when the signal landed before its first write, as it
-	// checked that its upload ID is unused; Started when the run reached
-	// its stages, and so may have stored something. An upload error that
-	// leaves Unsaved unset says to --resume.
+	// Unsaved is set when the run saved no local resume state (#2392), as
+	// when the signal landed before its first write, as it checked that its
+	// upload ID is unused; Started when the run reached its stages, and so
+	// may have stored something. An upload error that leaves Unsaved unset
+	// says to --resume.
 	Unsaved, Started bool
+	// Partial is set, with Unsaved, when the upload's partial manifest is
+	// stored (pipeline.Result.PartialManifestStored), which `create upload
+	// --resume` continues from with no local state (#2392 review). Dir is
+	// the SOURCE_DIR of a create upload's run, "" for upload's.
+	Partial bool
+	Dir     string
 }
 
 // Error names the signal, what is kept, and how the upload continues. #2392:
 // one that saved no resume state isn't called resumable, as #2314's review
-// had sync's not be: --resume found no state to continue.
+// had sync's not be: --resume found no state to continue. Its review: one
+// whose partial manifest is stored is, by `create upload --resume`, so the
+// error names that, not only `cargoship delete`.
 func (e *InterruptedError) Error() string {
 	name := signalName(e.Signal)
 	switch {
 	case e.Unsaved && !e.Started:
 		return fmt.Sprintf("upload %s interrupted by %s before it stored anything: nothing is kept and no resume "+
 			"state was saved, so running the same command again is all it takes", e.UploadID, name)
+	case e.Unsaved && e.Partial && e.Dir != "":
+		return fmt.Sprintf("upload %s interrupted by %s: the chunks stored so far and its partial manifest are kept, "+
+			"but its local resume state isn't; run `cargoship create upload --resume %s` with the same --bucket and "+
+			"--prefix to continue it, which finds the upload by its partial manifest", e.UploadID, name, e.Dir)
+	case e.Unsaved && e.Partial:
+		return fmt.Sprintf("upload %s interrupted by %s: what it stored so far and its partial manifest are kept, but "+
+			"no local resume state was saved, so upload --resume can't continue it. `cargoship create upload --resume` "+
+			"of the same source and destination can finish it from its partial manifest. Running the same command "+
+			"again instead uploads it as a new upload, and `cargoship delete` upload %s removes what this one stored",
+			e.UploadID, name, e.UploadID)
 	case e.Unsaved:
 		return fmt.Sprintf("upload %s interrupted by %s: what it stored so far is kept, but no resume state was "+
 			"saved, so --resume can't continue it. Running the same command again uploads it as a new upload, and "+

@@ -250,6 +250,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 					return nil, err
 				}
 				p.resumeSource = partialManifest.SourcePath
+				p.partialStored.Store(true) // #2392 review: an earlier run's
 				// Create builder from existing manifest
 				builder, err = manifest.NewBuilderFromExisting(partialManifest)
 				if err != nil {
@@ -1787,6 +1788,7 @@ func (p *Pipeline) markInterrupted(ctx context.Context, result *Result, err erro
 	result.Interrupted = true
 	result.Errors = append(result.Errors, err)
 	p.saveInterruptedState(ctx)
+	result.PartialManifestStored = p.partialStored.Load() // #2392 review
 }
 
 // keepResumeState runs instead of uploadManifest when a chunk or the scan failed
@@ -2140,6 +2142,7 @@ func (p *Pipeline) savePartialManifest(ctx context.Context) error {
 		return fmt.Errorf("failed to upload partial manifest to S3: %w", err)
 	}
 	saved = true
+	p.partialStored.Store(true) // #2392 review
 
 	return nil
 }

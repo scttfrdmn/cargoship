@@ -1148,22 +1148,20 @@ func hasConfigErrors(issues []launch.ConfigIssue) bool {
 	return false
 }
 
-// stopHeartbeatTimeout bounds the heartbeat a cycle a signal stopped writes
-// (heartbeatContext), well inside systemd's 90-second stop timeout with the
-// pipeline's 60 seconds of saves before it.
-const stopHeartbeatTimeout = 10 * time.Second
+// heartbeatTimeout bounds a cycle's heartbeat write (heartbeatContext): well
+// inside systemd's 90-second stop timeout, after the pipeline's 60 seconds of
+// saves, for the cycle a signal stopped.
+const heartbeatTimeout = 10 * time.Second
 
-// heartbeatContext is the context a cycle's heartbeat is written on: ctx,
-// the agent's, while it is live. #2392: a signal cancels it, and the
-// heartbeat of the cycle the signal stopped failed with "context canceled",
-// so the fleet's status kept the heartbeat before it, and never recorded
-// that cycle's interruption. Once ctx is done, the heartbeat has stopHeartbeatTimeout of
-// its own; a second signal still ends the agent at once.
+// heartbeatContext is the context a cycle's heartbeat is written on: one of
+// its own, bounded by heartbeatTimeout, that the agent's ctx doesn't cancel.
+// #2392: a signal cancels ctx, and the heartbeat of the cycle the signal
+// stopped failed with "context canceled", so the fleet's status kept the
+// heartbeat before it, and never recorded that cycle's interruption. Its
+// review: a signal during the write cancelled it too, so ctx is never the
+// write's. A second signal still ends the agent at once.
 func heartbeatContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if ctx.Err() == nil {
-		return ctx, func() {}
-	}
-	return context.WithTimeout(context.WithoutCancel(ctx), stopHeartbeatTimeout)
+	return context.WithTimeout(context.WithoutCancel(ctx), heartbeatTimeout)
 }
 
 // ghostshipStopped is the error of a ghostship run that caught sig (nil if

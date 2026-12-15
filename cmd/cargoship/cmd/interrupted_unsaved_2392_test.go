@@ -36,6 +36,22 @@ func TestInterruptedError_Unsaved_2392(t *testing.T) {
 			[]string{"upload u1 of b interrupted by SIGTERM: what it stored so far is kept, but no resume state was " +
 				"saved, so --resume can't continue it. Uploading b again uploads it as a new upload, and " +
 				"`cargoship delete` upload u1 removes what this one stored"}, false},
+		// The #2392 review: a partial manifest stored, which create upload
+		// --resume continues from with no local state.
+		{"create upload, its partial manifest stored", &InterruptedError{Signal: syscall.SIGTERM, UploadID: "u1",
+			Unsaved: true, Started: true, Partial: true, Dir: "/src"},
+			[]string{"upload u1 interrupted by SIGTERM: the chunks stored so far and its partial manifest are kept, but " +
+				"its local resume state isn't; run `cargoship create upload --resume /src` with the same --bucket and " +
+				"--prefix to continue it"}, false},
+		{"upload, its partial manifest stored", &InterruptedError{Signal: syscall.SIGTERM, UploadID: "u1",
+			Unsaved: true, Started: true, Partial: true},
+			[]string{"so upload --resume can't continue it. `cargoship create upload --resume` of the same source and " +
+				"destination can finish it from its partial manifest", "`cargoship delete` upload u1"}, false},
+		{"one of several directories, its partial manifest stored", &createInterruptedError{InterruptedError: &InterruptedError{
+			Signal: syscall.SIGTERM, UploadID: "u1", Unsaved: true, Started: true, Partial: true}, dir: "b", left: []string{"c"}},
+			[]string{"upload u1 of b interrupted by SIGTERM: the chunks stored so far and its partial manifest are kept, " +
+				"but its local resume state isn't; run the same command with --resume and b as its only SOURCE_DIR to " +
+				"continue it"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, w := range tc.want {

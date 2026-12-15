@@ -1517,7 +1517,8 @@ Examples:
 				}
 				// #2392: saved, or stopped before it saved one.
 				return &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID,
-					Unsaved: !resumableState(pipelineConfig.UploadID), Started: result != nil}
+					Unsaved: !resumableState(pipelineConfig.UploadID), Started: result != nil,
+					Partial: result != nil && result.PartialManifestStored}
 			}
 			if sig != nil {
 				// The run had already completed, and the upload stands; or it

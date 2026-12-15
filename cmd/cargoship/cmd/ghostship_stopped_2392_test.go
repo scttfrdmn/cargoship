@@ -58,20 +58,21 @@ func TestGhostshipStopped_2392(t *testing.T) {
 }
 
 // TestHeartbeatContext_2392 pins the context a cycle's heartbeat is written
-// on: the agent's while it is live, and once a signal cancelled it, one of
-// its own, bounded by stopHeartbeatTimeout.
+// on: one the agent's doesn't cancel, before the write or during it (the
+// #2392 review), bounded by heartbeatTimeout.
 func TestHeartbeatContext_2392(t *testing.T) {
-	live, cancel := context.WithCancel(context.Background())
-	ctx, done := heartbeatContext(live)
-	assert.Equal(t, live, ctx, "a live agent's own context")
-	done()
-	assert.NoError(t, live.Err(), "its done doesn't cancel the agent's")
-
-	cancel()
-	ctx, done = heartbeatContext(live)
+	agent, cancel := context.WithCancel(context.Background())
+	ctx, done := heartbeatContext(agent)
 	defer done()
-	assert.NoError(t, ctx.Err(), "a stopped agent's heartbeat isn't cancelled with it")
 	deadline, ok := ctx.Deadline()
 	assert.True(t, ok)
-	assert.WithinDuration(t, time.Now().Add(stopHeartbeatTimeout), deadline, time.Second)
+	assert.WithinDuration(t, time.Now().Add(heartbeatTimeout), deadline, time.Second)
+	cancel() // a signal during the write
+	assert.NoError(t, ctx.Err(), "the agent's cancel doesn't end the heartbeat's write")
+
+	stopped, done2 := heartbeatContext(agent) // a signal before it
+	defer done2()
+	assert.NoError(t, stopped.Err())
+	done()
+	assert.Error(t, ctx.Err(), "its own cancel ends it")
 }
