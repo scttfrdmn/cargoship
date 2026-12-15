@@ -232,8 +232,10 @@ command for each failing version:
 [`cargoship balance <version> --repair`](/guides/inspecting#repairing-what-an-older-balance-moved-repair-since-v0-52-0).
 `--repair` points each MISBALANCED file whose original chunk still holds its own
 bytes back at that chunk. It is a dry run until `--execute`. Until you run it,
-don't prune, delete or otherwise balance that version, which can remove those
-chunks. For a file it can't repair, if the source still holds the file,
+`dataset prune` and `delete` refuse that version, their dry runs too, exit `1`,
+with nothing changed (since v0.54.0: a release before it doesn't check, so stop
+any scheduled prune or delete that one runs). Don't otherwise balance it, which
+can remove those chunks. For a file it can't repair, if the source still holds the file,
 `sync --force` stores a full version with its own bytes. If the bucket has S3
 Versioning, the manifest's noncurrent version from before the balance names the
 original chunks, as a last resort.

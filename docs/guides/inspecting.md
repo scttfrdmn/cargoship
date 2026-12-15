@@ -607,6 +607,16 @@ these files, `sync --force` stores a full version with their own bytes.
 `--accept-unresolved` marks the version checked, recording those files in
 `rebalance_check.unresolved`. Use it once you accept them as they are.
 
+Since v0.54.0, `dataset prune` and `delete` refuse a version with a
+MISBALANCED or an UNRESOLVED file that isn't marked checked, their dry runs
+too, exit `1`, with nothing changed: merging such a file into a compaction, or
+removing its version, deletes the chunk that holds its own bytes, which
+`--repair` points it back at. Each names the commands for the version. Once
+`--repair --execute` repairs it, or `--accept-unresolved` marks it checked,
+they go ahead. An order-unknown file is a warning on stderr; they go ahead.
+A release before v0.54.0 doesn't check, so don't run its prune or delete on
+such a dataset.
+
 `--repair` records nothing in the budget store. It writes no data object and
 deletes none. The pre-#1012 manifest copy it removes is a manifest, and no
 accrual entry counts manifests: `delete` and `dataset prune` close entries only

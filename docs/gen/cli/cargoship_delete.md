@@ -66,6 +66,16 @@ it, or delete it, first. It checks again just before
 deleting, after the confirmation prompt. If the uploads under the prefix
 can't be listed at all, it refuses outright.
 
+It also refuses, its dry run too (exit 1), a version holding a file that a
+balance of a release from v0.31.0 to v0.51.1 moved and that verify --deep
+fails, as MISBALANCED or UNRESOLVED (#1940): deleting it deletes the chunk
+that holds the file's own bytes. It checks those files as verify --deep
+does, and so costs requests only for a version that has them. Repair it
+first with balance --repair, or accept its files with balance --repair
+--execute --accept-unresolved. A file whose order can't be told is a warning
+on stderr. A check that can't run refuses the delete. A release before
+v0.54.0 doesn't check.
+
 A version that is the last of its dataset to hold some files takes them out
 of the backup: files no other version of the dataset holds, and no version
 recorded deleted, as when a later full version (sync --force) left out the

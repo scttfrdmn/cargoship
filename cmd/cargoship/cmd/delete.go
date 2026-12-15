@@ -110,6 +110,16 @@ it, or delete it, first. It checks again just before
 deleting, after the confirmation prompt. If the uploads under the prefix
 can't be listed at all, it refuses outright.
 
+It also refuses, its dry run too (exit 1), a version holding a file that a
+balance of a release from v0.31.0 to v0.51.1 moved and that verify --deep
+fails, as MISBALANCED or UNRESOLVED (#1940): deleting it deletes the chunk
+that holds the file's own bytes. It checks those files as verify --deep
+does, and so costs requests only for a version that has them. Repair it
+first with balance --repair, or accept its files with balance --repair
+--execute --accept-unresolved. A file whose order can't be told is a warning
+on stderr. A check that can't run refuses the delete. A release before
+v0.54.0 doesn't check.
+
 A version that is the last of its dataset to hold some files takes them out
 of the backup: files no other version of the dataset holds, and no version
 recorded deleted, as when a later full version (sync --force) left out the
@@ -299,6 +309,22 @@ Examples:
 			if w := liveWriterWarning(ctx, s3Client, bucket, prefix, uploadID, time.Now()); w != "" {
 				fmt.Print(w)
 			}
+			// #1940 design, PR 5: nor does the version hold a file a balance
+			// before v0.52.0 moved that verify --deep fails: the delete
+			// removes the chunk that holds its own bytes, which balance
+			// --repair points it back at. A copy (relocated) holds nothing
+			// of its own that its original doesn't, and balance --repair
+			// refuses one; an interrupted upload, or one with no manifest, was
+			// balanced by no release.
+			var misbalanced *misbalancedGuard
+			if interrupted == nil && orphan == nil && !relocated {
+				if misbalanced, err = checkMisbalanced(ctx, s3Client, bucket, prefix, []*manifest.Manifest{m}); err != nil {
+					return err
+				}
+				misbalanced.report(os.Stdout, cmd.ErrOrStderr(), "delete")
+			}
+			const misbalancedWhy = "Deleting the version deletes the chunks that hold their own bytes, the ones " +
+				"balance --repair points them back at (#1940)"
 
 			// #1310: count, list and delete the objects that exist. Most of the
 			// keys above are names the upload may have used (the manifest's
@@ -480,6 +506,10 @@ Examples:
 					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 					refused = true
 				}
+				if err := misbalanced.refusal("delete", misbalancedWhy); err != nil { // #1940
+					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
+					refused = true
+				}
 				if refused {
 					return ErrSilent
 				}
@@ -506,6 +536,9 @@ Examples:
 				return err
 			}
 			if err := drops.refusal(prefixURL(bucket, prefix), allowDropping); err != nil { // #1891
+				return err
+			}
+			if err := misbalanced.refusal("delete", misbalancedWhy); err != nil { // #1940
 				return err
 			}
 

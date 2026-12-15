@@ -52,7 +52,10 @@ func TestPrune_MarksACompactionWhoseMovedFilesItsVersionsClear(t *testing.T) {
 // doesn't change. Prune's check of v2, as stored, judges the entry by v2's
 // compaction backup; when it can't read it (its HEAD is AccessDenied), the
 // compaction of v3 goes ahead as before, unmarked, so verify --deep checks
-// the entry, and prune says why.
+// the entry, and prune says why. The prune's guard (#1940 design, PR 5)
+// reads that backup first, and refuses the prune when it can't
+// (TestPruneAndDelete_ACheckThatCantRunRefuses), so here only the reads
+// after the guard's are refused.
 func TestPrune_ACheckOfAVersionThatCouldntRunWarnsAndLeavesTheMergeUnmarked(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "prune-marks-1940-denied"
@@ -65,18 +68,22 @@ func TestPrune_ACheckOfAVersionThatCouldntRunWarnsAndLeavesTheMergeUnmarked(t *t
 	_, own := e.chunkMembers(t, k)
 	e.oldBalanceOf(t, prefix, v2, "f001.dat", own[p], false)
 
-	// A backup's HEADs are refused until the compaction stores it.
+	// A backup's HEADs after the first, the guard's, are refused until the
+	// compaction stores it.
 	target, err := url.Parse(substrateURL)
 	require.NoError(t, err)
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	var mu sync.Mutex
-	stored := map[string]bool{}
+	stored, headed := map[string]bool{}, map[string]bool{}
 	var refused []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/"+e.bucket), "/")
 		if strings.HasSuffix(key, preCompactBackupSuffix) {
 			mu.Lock()
-			deny := r.Method == http.MethodHead && !stored[key]
+			deny := r.Method == http.MethodHead && !stored[key] && headed[key]
+			if r.Method == http.MethodHead {
+				headed[key] = true
+			}
 			if deny {
 				refused = append(refused, key)
 			}

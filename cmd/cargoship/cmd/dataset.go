@@ -113,6 +113,19 @@ incremental version that names only its own chunks), and a HEAD of each such
 chunk the order doesn't clear. A check that can't run warns on stderr, and the
 rewrite isn't marked.
 
+Before that, in a dry run too, prune checks each version it removes or
+compacts as verify --deep does, and refuses (exit 1, nothing changed) when one
+holds such a file that verify --deep fails, as MISBALANCED or UNRESOLVED
+(#1940): merging it, or removing its version, deletes the chunk that holds its
+own bytes, the one balance --repair points it back at. Repair the version with
+balance --repair, or accept its files with balance --repair --execute
+--accept-unresolved, and prune again. A file whose order can't be told is a
+warning on stderr, and the prune goes ahead. A check that can't run refuses
+the prune. It costs requests only for a version with such files, as in
+verify --deep: the HEADs and GETs of the backups above, and GETs of chunks
+only for the files the order and the mark don't clear. A release before
+v0.54.0 doesn't check.
+
 Before it deletes anything, prune lists the versions again, and deletes
 nothing and exits 1 when a kept version builds on one it removes, through its
 manifest as stored then or through such a backup. It also checks that every
@@ -356,6 +369,15 @@ records neither, so it only warns.`,
 			}
 			// #1757: and the files it drops from the backup.
 			if err := droppedFiles(ctx, out, plan, fetch, allowDropping); err != nil {
+				return err
+			}
+			// #1940 design, PR 5: and no version it removes or compacts
+			// holds a file a balance before v0.52.0 moved that verify --deep
+			// fails, in a dry run too: merging it, or removing its version,
+			// deletes the chunk that holds its own bytes, which balance
+			// --repair points it back at.
+			if err := refuseMisbalancedPrune(ctx, out, cmd.ErrOrStderr(), s3Client, bucket, prefix, plan,
+				byUploadID(all)); err != nil {
 				return err
 			}
 			// #1637: an object a balance before #1637 wrote is at its prior

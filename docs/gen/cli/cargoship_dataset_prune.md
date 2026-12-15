@@ -61,6 +61,19 @@ incremental version that names only its own chunks), and a HEAD of each such
 chunk the order doesn't clear. A check that can't run warns on stderr, and the
 rewrite isn't marked.
 
+Before that, in a dry run too, prune checks each version it removes or
+compacts as verify --deep does, and refuses (exit 1, nothing changed) when one
+holds such a file that verify --deep fails, as MISBALANCED or UNRESOLVED
+(#1940): merging it, or removing its version, deletes the chunk that holds its
+own bytes, the one balance --repair points it back at. Repair the version with
+balance --repair, or accept its files with balance --repair --execute
+--accept-unresolved, and prune again. A file whose order can't be told is a
+warning on stderr, and the prune goes ahead. A check that can't run refuses
+the prune. It costs requests only for a version with such files, as in
+verify --deep: the HEADs and GETs of the backups above, and GETs of chunks
+only for the files the order and the mark don't clear. A release before
+v0.54.0 doesn't check.
+
 Before it deletes anything, prune lists the versions again, and deletes
 nothing and exits 1 when a kept version builds on one it removes, through its
 manifest as stored then or through such a backup. It also checks that every

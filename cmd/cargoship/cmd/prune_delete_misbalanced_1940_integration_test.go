@@ -5,8 +5,10 @@ package cmd
 import (
 	"context"
 	"crypto/rand"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -180,6 +183,46 @@ func TestPrune_AnOrderUnknownVersionIsAWarning(t *testing.T) {
 	assert.Contains(t, out, "⚠️  order unknown: version "+v2+" holds 1 file(s)")
 	assert.Contains(t, out, "Compacted upload "+v3)
 	assert.NotContains(t, out, "refusing to prune")
+}
+
+// TestPruneAndDelete_ACheckThatCantRunRefuses: when S3 refuses a read the
+// check needs, here the HEAD of v2's compaction backup, whether v2 holds such
+// a file can't be told, so prune and delete refuse, exit 1, with nothing
+// changed. The compaction's own check of its versions (#1940 design, §6)
+// only warned and left the merge unmarked, and the prune went ahead.
+func TestPruneAndDelete_ACheckThatCantRunRefuses(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "prune-check-fails-1940"
+	_, v2, v3, dataset := misbalancedMidChain(t, e, prefix, false)
+	bak := manifest.UploadKey(prefix, v2, manifest.ManifestFileNameGZ) + manifest.CompactionBackupSuffix
+	proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodHead || !strings.HasSuffix(r.URL.Path, "/"+bak) {
+			return false
+		}
+		w.WriteHeader(http.StatusForbidden)
+		return true
+	})
+	cargoconfig.ClearGlobalCache()
+	t.Cleanup(cargoconfig.ClearGlobalCache)
+	keys := e.keys(t, prefix)
+
+	out, err := e.pruneOut(t, prefix, dataset, "--force")
+	require.Error(t, err, out)
+	assert.Equal(t, 1, ExitCode(err))
+	assert.Contains(t, err.Error(), "unable to check the files a balance of a release before v0.52.0 moved in "+
+		"version "+v2+" (#1940), so nothing was changed")
+	assert.NotContains(t, out, "Compacted upload "+v3)
+	assert.Equal(t, keys, e.keys(t, prefix), "nothing is stored or deleted")
+
+	// v3 builds on v2, so delete's guard of the chain refuses it with
+	// --allow-dependents only; it reads v2's backup before that.
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v2
+	out, err = runOut(t, NewDeleteCmd(), url, "--yes", "--allow-dependents", "--region", testRegion)
+	require.Error(t, err, out)
+	assert.Equal(t, 1, ExitCode(err))
+	assert.Contains(t, err.Error(), "unable to check the files a balance of a release before v0.52.0 moved in "+
+		"version "+v2)
+	assert.Equal(t, keys, e.keys(t, prefix), "nothing is deleted")
 }
 
 // TestPrune_AVersionBalancedWhilePlainIsPrunedAsBefore: a balance of a

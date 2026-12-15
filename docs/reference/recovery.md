@@ -719,7 +719,11 @@ version's bytes under those files' names
 ([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)).
 
 1. **Change nothing yet.** Don't prune, delete or balance the version: each can
-   remove the chunks the repair points back at.
+   remove the chunks the repair points back at. Since v0.54.0, `dataset prune`
+   and `delete` refuse such a version, their dry runs too
+   (`refusing to prune: version … holds N file(s) …`, exit `1`), until it is
+   repaired or `--accept-unresolved` marks it checked. A release before v0.54.0
+   doesn't, so stop any scheduled prune or delete that one runs.
 2. **See the repair:** `cargoship balance s3://BUCKET/PREFIX/uploads/UPLOAD_ID --repair`,
    the command the output names, is a dry run. It shows each MISBALANCED file it
    would point back at its original chunk, which still holds its own bytes, and

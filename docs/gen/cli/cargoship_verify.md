@@ -55,8 +55,9 @@ per-file checksum, or its copy in the chunk it came from. A file whose bytes
 aren't its own is MISBALANCED, and one at risk that nothing vouches for is
 UNRESOLVED: either fails --deep. balance --repair points each MISBALANCED
 file whose original chunk still holds its own bytes back at that chunk, and
-marks the version checked; until then, don't prune, delete or otherwise
-balance such a version, which can remove those chunks. For a file it can't
+marks the version checked; until then, dataset prune and delete refuse such
+a version (since v0.54.0; older releases don't), and don't otherwise balance
+it, which can remove those chunks. For a file it can't
 repair, if the source still holds it, sync --force stores a full version with
 its own bytes; if the bucket has S3 Versioning, the manifest's noncurrent
 version from before the balance names the original chunks. One whose order
