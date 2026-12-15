@@ -260,7 +260,7 @@ var numericFlags = map[string]numericFlag{
 		want: "--tier-cold-days must be 0 or more"},
 	"upload --tier-hot-days": {args: []string{"upload", "SRC", "s3://b/p", "--auto-tier", "--yes", "--tier-hot-days", "-1"},
 		want: "--tier-hot-days must be 0 or more"},
-	"upload --tracing-sample-rate": {args: []string{"upload", "SRC", "s3://b/p", "--tracing-sample-rate", "1.5"},
+	"upload --tracing-sample-rate": {args: []string{"upload", "SRC", "s3://b/p", "--tracing", "--tracing-sample-rate", "1.5"},
 		want: "--tracing-sample-rate must be between 0.0 and 1.0"},
 }
 
