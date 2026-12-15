@@ -424,15 +424,72 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	// #1460: a value the other commands refuse (a boolean key that isn't
 	// true or false, a bad contract price) is an error here too; it used to
 	// be dropped, so the file validated while every command refused it.
+	// #2330: a key every writer refuses, a budget (#1694) or a security policy
+	// nothing enforces (#2318), is an error, exit 2. Each was a warning, and
+	// the file validated.
+	refused := 0
 	if settingsErr == nil {
 		printConfigKeyReport(os.Stdout, settings)
+		budgets, policies := fileBudgetKeys(settings), filePolicyKeys(settings)
+		refused = len(budgets) + len(policies)
 		// #1630: each one is a warning, counted in the summary. They were
 		// listed, then summed up as "Warnings: 0".
 		for _, k := range settings.Unread {
-			warnings = append(warnings, k+" is set, but CargoShip doesn't read it (no effect)")
+			switch {
+			case slices.Contains(policies, k):
+				errors = append(errors, k+" sets a security policy CargoShip doesn't enforce, so "+writerCommands+
+					" refuse to run with it: remove it from the file")
+			case k == oldSetupPolicyKey && settings.OldDefaultStorageClasses: // #2318 review: warned, not refused
+				warnings = append(warnings, oldDefaultStorageClassesNote(settings.Path))
+			case slices.Contains(settings.InertPolicyKeys, k): // #2318 review: and a value that restricts nothing
+				warnings = append(warnings, inertPolicyNote(settings.Path, []string{k}))
+			default:
+				warnings = append(warnings, k+" is set, but CargoShip doesn't read it (no effect)")
+			}
 		}
 		for _, k := range settings.CostControl {
+			if slices.Contains(budgets, k) {
+				errors = append(errors, k+" sets a budget, which CargoShip doesn't read from the config file, so "+writerCommands+
+					" refuse to run with it unless given --ignore-budget: set it in the budget store with 'cargoship budget set', "+
+					"then remove it from the file")
+				continue
+			}
 			warnings = append(warnings, k+" is set, but CargoShip doesn't read it (budgets live in the budget store)")
+		}
+		// #2318 review: and the two settings it passed that the writers
+		// refuse with exit 2, each with the writers' own message:
+		// require_encryption beside sse_encryption: false (requireEncryption),
+		// and a budget_store_location that isn't absolute, ~/path or s3://
+		// (gateBudgetStore, which every budget-checked command resolves
+		// unless given --ignore-budget), unless CARGOSHIP_BUDGET_STORE
+		// overrides it.
+		if msg := encryptionConflict(settings); msg != "" {
+			errors = append(errors, msg)
+			refused++
+		}
+		// #2318 review round 3: the six-class default an older setup wrote
+		// is a warning, which names GLACIER_IR (oldDefaultStorageClassesNote);
+		// a storage.default_storage_class of GLACIER_IR beside it is an error,
+		// since each writer that stores in it refuses (refuseOldDefaultClass).
+		if sc := cargoconfig.NormalizeStorageClass(settings.StorageClass); settings.OldDefaultStorageClasses &&
+			cargoconfig.IsValidStorageClass(sc) && !config.OldSetupListsClass(string(sc)) {
+			errors = append(errors, fmt.Sprintf("storage.default_storage_class is %s, which %s, the six-class default an "+
+				"older cargoship setup wrote, doesn't list, so upload, sync, create upload, migrate and ghostship run "+
+				"refuse to store in it, unless given another --storage-class: remove %s from the file",
+				sc, oldSetupPolicyKey, oldSetupPolicyKey))
+			refused++
+		}
+		if settings.BudgetStore != "" {
+			if _, err := configStoreSpec(settings.BudgetStore); err != nil {
+				msg := fmt.Sprintf("%s in %s: %v", budgetStoreConfigKey, settings.Path, err)
+				if os.Getenv(budgetStoreEnv) != "" {
+					warnings = append(warnings, msg+" ("+budgetStoreEnv+" is set, so the budget-checked commands use it "+
+						"instead; without it, they refuse to run)")
+				} else {
+					errors = append(errors, msg)
+					refused++
+				}
+			}
 		}
 	} else {
 		errors = append(errors, settingsErr.Error())
@@ -454,6 +511,10 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 			fmt.Printf("   • %s\n", err)
 		}
 		fmt.Println()
+		if refused > 0 { // #2330: what the writers refuse with exit 2
+			return fmt.Errorf("%w: configuration validation failed with %d error(s): %s has %d setting(s) that "+
+				writerCommands+" refuse", ErrUsage, len(errors), settings.Path, refused)
+		}
 		return fmt.Errorf("configuration validation failed with %d error(s)", len(errors))
 	}
 

@@ -310,6 +310,15 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			return err
 		}
 	}
+	// #2318 review round 4: a resume is checked on the class it keeps, below,
+	// as is a new upload a resume starts instead.
+	policyClass := storageClass
+	if resumeMode {
+		policyClass = ""
+	}
+	if err := refuseFilePolicies(settings, "upload", policyClass); err != nil { // #2318: --ignore-budget too, before any request
+		return err
+	}
 
 	// Build HTTP transport configuration based on network profile and flags
 	var httpConfig *cargoconfig.HTTPTransportConfig
@@ -586,6 +595,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
 				return err
 			}
+			if err := refuseOldDefaultClass(settings, "upload", storageClass); err != nil { // #2318 review round 4: a new upload's class
+				return err
+			}
 			// Round 7b (c): the completed upload stays changed since, so a
 			// later run that names it starts another new upload, every time.
 			// The new upload's ID is chosen here, so it can be named first.
@@ -658,6 +670,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				return kerr
 			}
 			kmsKeyID, storageClass, projectID, keptTags = kept.kmsKeyID, kept.storageClass, kept.project, kept.tags
+			if err := refuseOldDefaultClass(settings, "upload", storageClass); err != nil { // #2318 review round 3, as above
+				return err
+			}
 			pipelineConfig.KMSKeyID, pipelineConfig.S3StorageClass = kmsKeyID, storageClass
 			if kept.shardCount > 0 {
 				pipelineConfig.ShardCount = kept.shardCount
@@ -681,8 +696,11 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				return err
 			}
 			// #1459: nothing to resume was found, so it runs as a new upload,
-			// with its own key.
+			// with its own key. #2318 review round 4: and its own class.
 			if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
+				return err
+			}
+			if err := refuseOldDefaultClass(settings, "upload", storageClass); err != nil {
 				return err
 			}
 		}
