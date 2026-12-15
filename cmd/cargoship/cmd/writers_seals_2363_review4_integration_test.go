@@ -29,13 +29,17 @@ func TestWriters_EachSealingWriterJudgesTheVersionItWouldSealOverAPlaintextHead(
 	e := newUploadEmulator(t)
 	ctx := context.Background()
 	k1, k2 := e.newKey(t), e.newKey(t)
-	assertRefused := func(t *testing.T, err error) {
+	assertRefused := func(t *testing.T, err error, way string) {
 		t.Helper()
 		require.Error(t, err, "a version sealed under K2 over data under K1 is one every read refuses")
 		assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
 		assert.Contains(t, err.Error(), "is stored under KMS key "+k1)
-		assert.Contains(t, err.Error(), "--trust-manifest-key "+k1)
+		assert.Contains(t, err.Error(), way)
 	}
+	byFlag := "--trust-manifest-key " + k1
+	// #2430 review: an agent run with a config (runOneSync's default) lists
+	// its trusted keys in the config.
+	byConfig := "list " + k1 + " in the config's trust_manifest_keys"
 
 	t.Run("upload --incremental", func(t *testing.T) {
 		const prefix = "seals-upload"
@@ -46,7 +50,7 @@ func TestWriters_EachSealingWriterJudgesTheVersionItWouldSealOverAPlaintextHead(
 		prev := e.prevManifestFile(t, prefix, v1)
 		touchFile(t, src, "b.txt", "cargoship-test review4 upload b\n", time.Now().Add(-time.Hour))
 		out, err := e.upload(t, src, prefix, "--kms-key-id", k2, "--encrypt-manifest", "--incremental", "--prev-manifest", prev)
-		assertRefused(t, err)
+		assertRefused(t, err, byFlag)
 		assert.Empty(t, encryptedVersions(t, e, prefix), "nothing is stored:\n%s", out)
 		out, err = e.upload(t, src, prefix, "--kms-key-id", k2, "--incremental", "--prev-manifest", prev)
 		require.NoError(t, err, "a plaintext version under K2 is judged by how it is stored:\n%s", out)
@@ -67,7 +71,7 @@ func TestWriters_EachSealingWriterJudgesTheVersionItWouldSealOverAPlaintextHead(
 		way := incrementalWay{resumed: "20261215-0123456789abcdee", by: resumeByCommand}
 
 		_, err = judgeResumedVersion(ctx, io.Discard, e.s3, e.kms, state(true), way, prevFile{})
-		assertRefused(t, err)
+		assertRefused(t, err, byFlag)
 		judged, err := judgeResumedVersion(ctx, io.Discard, e.s3, e.kms, state(false), way, prevFile{})
 		require.NoError(t, err)
 		require.NotNil(t, judged.m)
@@ -86,7 +90,7 @@ func TestWriters_EachSealingWriterJudgesTheVersionItWouldSealOverAPlaintextHead(
 
 		p.enc = syncEncryption{kmsKeyID: k2, encryptManifest: true, kmsClient: e.kms}
 		res, err := runOneSync(ctx, p)
-		assertRefused(t, err)
+		assertRefused(t, err, byConfig)
 		var ss fleet.SourceStatus
 		recordCycleFailure(&ss, res, err)
 		assert.False(t, ss.OK)

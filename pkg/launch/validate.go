@@ -3,9 +3,10 @@ package launch
 import (
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/scttfrdmn/cargoship/pkg/encryption"
 )
 
 // Severity classifies a ConfigIssue found by ValidateConfig.
@@ -32,11 +33,6 @@ var validStorageClasses = map[string]bool{
 	"INTELLIGENT_TIERING": true, "GLACIER": true, "GLACIER_IR": true, "DEEP_ARCHIVE": true,
 }
 
-// kmsKeyName matches what names one KMS key (#2416): its key ID, a UUID or,
-// for a multi-Region key, mrk- and 32 hex digits, alone or in its key ARN.
-var kmsKeyName = regexp.MustCompile(`^(arn:aws[a-z-]*:kms:[a-z]{2}(-[a-z]+)+-[0-9]+:[0-9]{12}:key/)?` +
-	`([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})$`)
-
 // trustKeyProblem says why k, an entry of trust_manifest_keys, doesn't name
 // one KMS key, or "" when it does (#2416). An alias is refused as
 // --trust-manifest-key refuses one: it names whichever key it points at now,
@@ -46,7 +42,7 @@ func trustKeyProblem(k string) string {
 		return fmt.Sprintf("%q is an alias: give the key ARN of the key to trust (an alias names whichever key it "+
 			"points at now; 'aws kms describe-key --key-id ALIAS' shows the ARN of the one it does)", k)
 	}
-	if !kmsKeyName.MatchString(k) {
+	if !encryption.IsKeyName(k) { // #2430 review: one validator with pkg/fleet's, in any partition
 		return fmt.Sprintf("%q doesn't name one KMS key: give its key ARN (arn:aws:kms:REGION:ACCOUNT:key/KEY-ID) "+
 			"or key ID", k)
 	}
@@ -80,6 +76,12 @@ func ValidateConfig(c *GhostShipConfig) []ConfigIssue {
 	for i, k := range c.TrustManifestKeys {
 		if why := trustKeyProblem(k); why != "" {
 			add(SeverityError, fmt.Sprintf("trust_manifest_keys[%d]", i), why)
+		} else if own := c.S3Config.KMSKeyID; own != "" && encryption.SameKey(k, own) {
+			// #2430 review N6: the writer's own key is trusted anyway, so
+			// an entry of it is a slip for the key before the move.
+			add(SeverityWarn, fmt.Sprintf("trust_manifest_keys[%d]", i), fmt.Sprintf("%q is s3_config.kms_key_id, the "+
+				"writer's own key, which is trusted anyway: list the key before the move, the one a refused cycle "+
+				"names, not the new one", k))
 		}
 	}
 	// #1493: accepted and never read, so a config that asked for S3 Transfer

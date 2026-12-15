@@ -3,11 +3,14 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -18,8 +21,14 @@ import (
 // encrypt_manifest under key, and trust as its trust_manifest_keys (left out
 // when empty).
 func (f *fleetPull) keyConfig2416(writer string, version int, key string, trust []string, path string) string {
+	return f.keyConfigSealing2416(writer, version, key, trust, path, true)
+}
+
+// keyConfigSealing2416 is keyConfig2416 with encrypt_manifest set to seal.
+func (f *fleetPull) keyConfigSealing2416(writer string, version int, key string, trust []string, path string,
+	seal bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "id: box-%s\nwriter_id: %s\nversion: %d\nencrypt_manifest: true\n", writer, writer, version)
+	fmt.Fprintf(&b, "id: box-%s\nwriter_id: %s\nversion: %d\nencrypt_manifest: %t\n", writer, writer, version, seal)
 	if len(trust) > 0 {
 		b.WriteString("trust_manifest_keys:\n")
 		for _, k := range trust {
@@ -59,8 +68,10 @@ func assertCycleRefused2416(t *testing.T, f *fleetPull, err error, out, old stri
 	require.Len(t, st.Sources, 1)
 	assert.False(t, st.Sources[0].OK, "the heartbeat reports the refusal")
 	for _, s := range []string{err.Error(), st.Sources[0].LastError} {
-		assert.Contains(t, s, "sealed under KMS key "+old)
-		assert.Contains(t, s, "trust_manifest_keys", "the refusal names the signed config's way past it")
+		assert.Contains(t, s, "under KMS key "+old)
+		assert.Contains(t, s, "list "+old+" in the config's trust_manifest_keys", "the refusal names the config's way past it")
+		// #2430 review I1: an agent run with a config refuses the flag.
+		assert.NotContains(t, s, "--trust-manifest-key")
 	}
 	assert.Len(t, encryptedVersions(t, f.e, "writers/w1"), versions, "a refused cycle stores no version")
 }
@@ -105,8 +116,10 @@ func TestGhostshipRun_TrustManifestKeysCarriesAFleetAcrossAKeyChange(t *testing.
 	assert.Equal(t, manifest.SyncTypeIncremental, vs[1].SyncType)
 	st := f.status(t, "w1")
 	assert.True(t, st.Sources[0].OK)
-	assert.Contains(t, st.Sources[0].Note, "trusted on request", "the heartbeat says what the cycle trusted")
-	assert.Contains(t, st.Sources[0].Note, old)
+	// #2430 review N1: the note names the config's list, not a flag nobody
+	// passed.
+	assert.Contains(t, st.Sources[0].Note, "trusted on request (the config's trust_manifest_keys lists "+old+")",
+		"the heartbeat says what the cycle trusted, and what trusted it")
 
 	touchFile(t, src, "c.txt", "cargoship-test 2416 c\n", time.Now().Add(-time.Hour))
 	out, err = f.runOnce(t, "w1")
@@ -151,4 +164,118 @@ func TestGhostshipRun_TrustManifestKeysGoesOnceAFullVersionUnderTheNewKeyExists(
 	assert.Equal(t, full.UploadID, vs[3].PreviousManifestID, "the cycle builds on the full version")
 	assert.Equal(t, next, vs[3].Encryption.ManifestKMSKeyID)
 	assert.True(t, f.status(t, "w1").Sources[0].OK)
+}
+
+// TestGhostshipRun_TrustManifestKeysCarriesAFleetThatStartsSealingUnderANewKey
+// is the #2430 review's N7, first gap: a fleet whose manifests are plaintext
+// under OLD turns on encrypt_manifest under NEW. The version it would seal
+// over the plaintext HEAD is judged by the key of the data below it, OLD
+// (#2363 review 3), so the cycle is refused, naming the config's list; with
+// OLD listed it builds, sealed under NEW.
+func TestGhostshipRun_TrustManifestKeysCarriesAFleetThatStartsSealingUnderANewKey(t *testing.T) {
+	f := newFleetPull(t)
+	old, next := f.e.newKey(t), f.e.newKey(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2416 review a\n"})
+	f.publish(t, "w1", "w1", f.keyConfigSealing2416("w1", 1, old, nil, src, false))
+	out, err := f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	require.Empty(t, encryptedVersions(t, f.e, "writers/w1"), "a plaintext manifest, under OLD")
+
+	touchFile(t, src, "b.txt", "cargoship-test 2416 review b\n", time.Now().Add(-time.Hour))
+	f.publish(t, "w1", "w1", f.keyConfig2416("w1", 2, next, nil, src))
+	out, err = f.runOnce(t, "w1")
+	assertCycleRefused2416(t, f, err, out, old, 0)
+
+	f.publish(t, "w1", "w1", f.keyConfig2416("w1", 3, next, []string{old}, src))
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	vs := encryptedVersions(t, f.e, "writers/w1")
+	require.Len(t, vs, 1)
+	assert.Equal(t, next, vs[0].Encryption.ManifestKMSKeyID)
+	assert.NotEmpty(t, vs[0].PreviousManifestID, "it builds on the plaintext version")
+	assert.Contains(t, f.status(t, "w1").Sources[0].Note, "trusted on request (the config's trust_manifest_keys lists "+old+")")
+}
+
+// TestGhostshipRun_TrustManifestKeysTakesABareKeyID is the review's N7,
+// third gap: an entry may name the key by its key ID, as
+// --trust-manifest-key may.
+func TestGhostshipRun_TrustManifestKeysTakesABareKeyID(t *testing.T) {
+	f := newFleetPull(t)
+	old, next, src := rotation2416(t, f)
+	_, id, ok := strings.Cut(old, ":key/")
+	require.True(t, ok, old)
+
+	touchFile(t, src, "b.txt", "cargoship-test 2416 review b\n", time.Now().Add(-time.Hour))
+	f.publish(t, "w1", "w1", f.keyConfig2416("w1", 2, next, []string{id}, src))
+	out, err := f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	vs := encryptedVersions(t, f.e, "writers/w1")
+	require.Len(t, vs, 2)
+	assert.Equal(t, vs[0].UploadID, vs[1].PreviousManifestID)
+	assert.Contains(t, f.status(t, "w1").Sources[0].Note, "trust_manifest_keys lists "+id)
+}
+
+// TestGhostshipRun_APulledConfigListingAnAliasToTrustIsRefused is the
+// review's N7, second gap. An alias in trust_manifest_keys names whichever
+// key it points at now, the new one after a rotation, so a config listing
+// one is refused, even signed: the agent keeps its last-good config, and its
+// heartbeat says why.
+func TestGhostshipRun_APulledConfigListingAnAliasToTrustIsRefused(t *testing.T) {
+	f := newFleetPull(t)
+	old, next, src := rotation2416(t, f)
+
+	// sign-config refuses it too, so it's signed as an operator's own tool
+	// might sign it.
+	f.publishSignedBeforeStrictKeys(t, "w1", f.keyConfig2416("w1", 2, next, []string{"alias/fleet-old"}, src))
+	out, err := f.runOnce(t, "w1")
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "refused the pulled config, so this cycle ran the last config this writer adopted "+
+		"(version 1)")
+	assert.Contains(t, err.Error(), `trust_manifest_keys[0]: "alias/fleet-old" is an alias`)
+	st := f.status(t, "w1")
+	assert.Equal(t, 1, st.ConfigVersion, "the refused config isn't adopted")
+	assert.Contains(t, st.ConfigError, "trust_manifest_keys[0]")
+	assert.Contains(t, st.ConfigError, "alias")
+	vs := encryptedVersions(t, f.e, "writers/w1")
+	require.NotEmpty(t, vs)
+	assert.Equal(t, old, vs[len(vs)-1].Encryption.ManifestKMSKeyID, "its cycles stay on the last-good config's key")
+}
+
+// TestGhostshipRun_AnAliasRePointedNeedsItsOldTargetListed is the review's
+// I3. A config's kms_key_id may be an alias. Re-pointing it moves the fleet
+// to a new key with no change to the config, so the refusal said the config
+// "moved s3_config.kms_key_id", which it hadn't. It now names either move,
+// and listing the alias's old target's ARN carries the fleet across.
+func TestGhostshipRun_AnAliasRePointedNeedsItsOldTargetListed(t *testing.T) {
+	f := newFleetPull(t)
+	ctx := context.Background()
+	k1, err := f.e.kms.CreateKey(ctx, &kms.CreateKeyInput{})
+	require.NoError(t, err)
+	k2, err := f.e.kms.CreateKey(ctx, &kms.CreateKeyInput{})
+	require.NoError(t, err)
+	old, next := aws.ToString(k1.KeyMetadata.Arn), aws.ToString(k2.KeyMetadata.Arn)
+	alias := fmt.Sprintf("alias/cargoship-test-2416-%d", time.Now().UnixNano())
+	_, err = f.e.kms.CreateAlias(ctx, &kms.CreateAliasInput{AliasName: aws.String(alias), TargetKeyId: k1.KeyMetadata.KeyId})
+	require.NoError(t, err)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2416 review a\n"})
+	f.publish(t, "w1", "w1", f.keyConfig2416("w1", 1, alias, nil, src))
+	out, err := f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	require.Len(t, encryptedVersions(t, f.e, "writers/w1"), 1, "sealed under the alias's target, old")
+
+	_, err = f.e.kms.UpdateAlias(ctx, &kms.UpdateAliasInput{AliasName: aws.String(alias), TargetKeyId: k2.KeyMetadata.KeyId})
+	require.NoError(t, err)
+	touchFile(t, src, "b.txt", "cargoship-test 2416 review b\n", time.Now().Add(-time.Hour))
+	out, err = f.runOnce(t, "w1")
+	assertCycleRefused2416(t, f, err, out, old, 1)
+	assert.Contains(t, err.Error(), "before a move to "+next+" (a new s3_config.kms_key_id, or the alias it names re-pointed)")
+	assert.NotContains(t, err.Error(), "moved s3_config.kms_key_id", "the config didn't change")
+
+	f.publish(t, "w1", "w1", f.keyConfig2416("w1", 2, alias, []string{old}, src))
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	vs := encryptedVersions(t, f.e, "writers/w1")
+	require.Len(t, vs, 2)
+	assert.Equal(t, vs[0].UploadID, vs[1].PreviousManifestID, "it builds on the version sealed under old")
+	assert.Contains(t, f.status(t, "w1").Sources[0].Note, "trust_manifest_keys lists "+old)
 }

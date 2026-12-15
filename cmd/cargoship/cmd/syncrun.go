@@ -203,6 +203,9 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix,
 		parent: parentCheck{writerKeys: writerKeysOf(p.enc.kmsKeyID), seals: p.enc.encryptManifest, trustKeys: p.trustKeys,
 			notes: &chainNotes}}
+	if !p.guardFlagOptIns {
+		store.parent.trustIn = configTrustList // #2430 review: with a config, --trust-manifest-key is refused
+	}
 	// chain is the version chain read from S3, newest first, for the source
 	// roots it records (#1870), and listed every manifest stored under the
 	// prefix, which a full version is numbered among (#1870 review round 2).
@@ -4305,8 +4308,9 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		// a version built on it wouldn't restore. The cache doesn't stand in:
 		// S3 was read.
 		way := fleetForceSync(p, "to start a new full version that doesn't build on it")
-		if k := (*manifest.ManifestKeyError)(nil); !p.guardFlagOptIns && errors.As(err, &k) && k.Writer != "" {
-			way = fleetTrustKeyWay(k, way) // #2416: k names the flag, which a config's agent needn't take
+		if k := (*manifest.ManifestKeyError)(nil); !p.guardFlagOptIns && errors.As(err, &k) && k.Writer != "" &&
+			!errors.As(err, new(*unresolvedAliasError)) { // #2430 review N4: the alias failure leads, alone
+			way = fleetTrustKeyWay(k, way) // #2416
 		}
 		return previousManifestResolution{source: deltaSourceNone, err: parentRefusedError(p, err, way)}
 	case !isAccessDenied(err):
@@ -4390,16 +4394,18 @@ func parentRefusedError(p syncRunParams, err error, way string) error {
 // fleetTrustKeyWay is the way past the refusal, by the cycle of an agent run
 // with a config, of a version sealed under another key than its own, k a
 // writer's refusal (#2416), with full the way to a full version
-// (fleetForceSync). Its key is the signed config's s3_config.kms_key_id, so
-// the key it sealed under before the config moved it is listed in the same
+// (fleetForceSync). Its key is the config's s3_config.kms_key_id, so the
+// key it sealed under before a move to a new one is listed in the same
 // config, in trust_manifest_keys, until a full version under the new key
-// exists: each cycle checks the chain it builds on again. k names
-// --trust-manifest-key, the flag-mode way.
+// exists: each cycle checks the chain it builds on again. #2430 review: a
+// move is a new kms_key_id or, for an alias, the alias re-pointed, which
+// changes no config, so the way names both; and a --config file isn't
+// signed, so it says "the config".
 func fleetTrustKeyWay(k *manifest.ManifestKeyError, full string) string {
-	return fmt.Sprintf("if %s is this writer's key from before its signed config moved s3_config.kms_key_id to %s, "+
-		"list it in that config's trust_manifest_keys. Each cycle checks the chain it builds on, so keep it listed "+
-		"until a full version sealed under %s exists. To store one, or to stop building on this version, %s",
-		k.Key, k.Writer, k.Writer, full)
+	return fmt.Sprintf("if %s is a key this writer sealed under before a move to %s (a new s3_config.kms_key_id, or "+
+		"the alias it names re-pointed), list it in the config's trust_manifest_keys. Each cycle checks the chain it "+
+		"builds on, so keep it listed until a full version sealed under %s exists. To store one, or to stop building "+
+		"on this version, %s", k.Key, k.Writer, k.Writer, full)
 }
 
 // refuseFleetEncryptionDowngrade is refuseEncryptionDowngrade for an agent
@@ -4462,7 +4468,15 @@ type parentCheck struct {
 	// judged as a read of it will judge it
 	// (manifest.ManifestStorageGuard.WriterSeals, #2363 review 3).
 	seals bool
+	// trustIn names where trustKeys are listed, for the writer's notes and
+	// refusals ("" for --trust-manifest-key): a fleet agent run with a
+	// config takes them from its trust_manifest_keys alone (#2430 review).
+	trustIn string
 }
+
+// configTrustList is where an agent run with a config lists the keys its
+// cycles trust (parentCheck.trustIn, #2416).
+const configTrustList = "the config's trust_manifest_keys"
 
 // writerKeysOf is parentCheck.writerKeys for a writer given --kms-key-id
 // kmsKeyID; none without one.
@@ -4703,16 +4717,17 @@ func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifes
 		return nil, err
 	}
 	writerKeys, unresolved := s.resolveWriterKeys(ctx, notes, latest, srcs)
+	// #2363; #2430 review: TrustListedIn names where trustKeys come from.
 	guard := manifest.NewManifestStorageGuard(s.s3, s.bucket, s.prefix, latest.UploadID).
 		Chain(manifest.NewReadChain(s.prefix, chain, srcs)).Trust(s.parent.trust).
-		TrustKeys(s.parent.trustKeys).WriterKeys(writerKeys).WriterSeals(s.parent.seals) // #2363
+		TrustKeys(s.parent.trustKeys).TrustListedIn(s.parent.trustIn).WriterKeys(writerKeys).WriterSeals(s.parent.seals)
 	if err := guard.CheckChain(ctx); err != nil {
 		if unresolved != "" && errors.Is(err, manifest.ErrManifestKeyNotTrusted) {
 			// #2363 review 3: the failure leads, as trusting a key isn't its
 			// remedy.
-			return nil, fmt.Errorf("upload %s, %s: %s. Without the key the alias names, this writer can't tell a "+
-				"version sealed under it from one sealed under another, so it refuses each: %w", latest.UploadID,
-				role.name, unresolved, err)
+			return nil, &unresolvedAliasError{err: fmt.Errorf("upload %s, %s: %s. Without the key the alias names, "+
+				"this writer can't tell a version sealed under it from one sealed under another, so it refuses each: %w",
+				latest.UploadID, role.name, unresolved, err)}
 		}
 		return nil, fmt.Errorf("upload %s, %s: %w", latest.UploadID, role.name, err)
 	}
@@ -4721,6 +4736,15 @@ func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifes
 	}
 	return chain, nil
 }
+
+// unresolvedAliasError is guardedChainRead's refusal of a chain judged
+// without the key the writer's alias names, which couldn't be resolved
+// (#2363 review 3). Trusting a key isn't its remedy, so a fleet cycle's
+// refusal of it adds no trust_manifest_keys advice (#2430 review N4).
+type unresolvedAliasError struct{ err error }
+
+func (e *unresolvedAliasError) Error() string { return e.err.Error() }
+func (e *unresolvedAliasError) Unwrap() error { return e.err }
 
 // sealedSource returns latest's encrypted manifest object, which
 // locateManifest found as src, with the KMS key it is sealed under, from a

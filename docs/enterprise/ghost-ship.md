@@ -1351,19 +1351,32 @@ s3_config:
    needs the old key while a version sealed under it is in that chain. That is every
    cycle, until a full version under the new key exists. A config that drops the key
    sooner is adopted, and its cycles are refused again.
-4. Store that full version once: run `cargoship sync --force WATCH_PATH s3://BUCKET
-   --writer-id ID --kms-key-id NEW_KEY_ARN --encrypt-manifest` where the agent runs
-   (`docker compose exec ghostship cargoship sync …` for a bundle from `ghostship init`),
-   with the watch path's `--exclude` patterns, `--region` and `--storage-class` as the
-   cycle uses them. A refused cycle's error names this command in full. Then sign a config
-   without `trust_manifest_keys`. Its cycles build on the full version.
+4. Store that full version once, where the agent runs: run the `cargoship sync --force`
+   command a refused cycle's error names in full (`docker compose exec ghostship cargoship
+   sync …` for a bundle from `ghostship init`). It keeps what the cycle stores with: the
+   watch path's excludes, the new key and `--encrypt-manifest`, the region and storage
+   class, and the writer's `--project`, so the upload counts against its budget. Then sign
+   a config without `trust_manifest_keys`. Its cycles build on the full version.
+
+A move to another key before that full version exists leaves versions sealed under both
+older keys in the chain, so list both until it does. If the old key may be compromised,
+don't list it: whoever holds it could seal a version that the cycles then build on. Store
+the full version under the new key first, and let the cycles be refused until it exists.
+
+With an alias as `kms_key_id`, re-pointing the alias moves the fleet to a new key without
+a new config. Before you re-point it, sign a config that lists the alias's current target
+ARN in `trust_manifest_keys` (`aws kms describe-key --key-id ALIAS` shows it). Listing the
+writer's current key is harmless, since it is trusted anyway.
 
 `trust_manifest_keys` takes key ARNs or key IDs. An alias is refused: it names whichever key
 it points at now, which after the move is the new one. `validate-config` and `sign-config`
 refuse a config with an alias, or with an entry that isn't a key ARN or key ID. An agent
-refuses such a pulled config too, and keeps running its last-good one. In flag mode,
-`ghostship run --trust-manifest-key OLD_KEY_ARN` does the same, on each run. With a config,
-the keys of both are trusted. A minted write-only writer can't read its encrypted
+refuses such a pulled config too, and keeps running its last-good one. `validate-config`
+warns of an entry that is the config's own `kms_key_id`: list the key before the move, the
+one a refused cycle names. With `SOURCE_DIR S3_URL`, `ghostship run --trust-manifest-key
+OLD_KEY_ARN` does the same, on each run. With a config, `ghostship run` refuses the flag
+(exit `2`): the config's list is the one the cycles trust, so a flag on the agent's host
+can't widen it. A minted write-only writer can't read its encrypted
 manifests, so it builds on its manifest cache and isn't refused after a move. The list
 changes nothing for it. Reading a version built across the move needs the keys trusted too:
 see [key rotation](/project/security#encrypted-manifests-and-the-key-they-are-sealed-under).
@@ -1437,8 +1450,9 @@ info, never warning or alerting on it. The table shows a source's note as the la
 beside its `warning`. A failed cycle clears it, as it clears the warning. An agent before
 v0.52.0 writes none, and its heartbeat reads as one with no note. Two kinds are written.
 The first says what the cycle's check of the chain it builds on accepted without proving
-it: a version sealed under a key the config lists in `trust_manifest_keys`, or that you
-passed to `ghostship run --trust-manifest-key` ("trusted on request"), or a manifest too old to show whether it was replaced
+it: a version sealed under a key the config lists in `trust_manifest_keys` ("trusted on
+request (the config's trust_manifest_keys lists KEY)"), or, with `SOURCE_DIR S3_URL`, that
+you passed to `ghostship run --trust-manifest-key`, or a manifest too old to show whether it was replaced
 ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). The agent logs it at info
 too. A version sealed under any other key than the fleet's `kms_key_id` isn't a note: the
 cycle refuses to build on it and fails, with the refusal as its `last_error`. After the

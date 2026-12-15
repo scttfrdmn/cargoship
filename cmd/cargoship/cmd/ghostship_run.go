@@ -48,7 +48,7 @@ func newGhostshipRunCmd() *cobra.Command {
 		tagChunks     bool         // #1077: opt-in lifecycle tag
 		kmsKeyID      string       // #990
 		encryptMan    bool         // #990
-		trustKeys     manifestKeys // #2363: --trust-manifest-key, for the chain a cycle builds on
+		trustKeys     manifestKeys // #2363: --trust-manifest-key, for the chain a cycle builds on (SOURCE_DIR S3_URL only)
 
 		// #1632: the #1450 opt-ins of a single source (SOURCE_DIR S3_URL).
 		// A config sets them on each watch path.
@@ -142,6 +142,13 @@ Examples:
 			if configURL != "" || configPath != "" {
 				if err := flagsApplyOnly(cmd, "with SOURCE_DIR S3_URL: a config sets allow_empty_source and "+
 					"max_delete_percent on each watch path", "allow-empty-source", "max-delete-percent"); err != nil {
+					return err
+				}
+				// #2430 review I1: nor may a flag on the agent host widen the
+				// keys a config trusts. A --config-url config lists them where
+				// it is signed, beside its kms_key_id.
+				if err := flagsApplyOnly(cmd, "with SOURCE_DIR S3_URL: a config lists the keys its cycles trust in "+
+					"trust_manifest_keys, as a --config-url config signs its kms_key_id (#2416)", "trust-manifest-key"); err != nil {
 					return err
 				}
 			} else if maxDeletePercent < 1 || maxDeletePercent > 100 {
@@ -256,7 +263,7 @@ Examples:
 				region: region, storageClass: storageClass, shardCount: shardCount,
 				shardStrategy: shardStrategy, compression: compression, chunkFlags: chunkFlags, trackDeletes: trackDeletes,
 				tagChunks: tagChunks, kmsKeyID: kmsKeyID, encryptManifest: encryptMan,
-				fileKMSKeyID: fileKMSKeyID, settings: settings, trustKeys: trustKeys,
+				fileKMSKeyID: fileKMSKeyID, settings: settings,
 			}
 
 			var (
@@ -1084,10 +1091,6 @@ type runDefaults struct {
 	// (nil: no file settings, as in tests that build runDefaults directly).
 	fileKMSKeyID string
 	settings     *config.FileSettings
-	// trustKeys is --trust-manifest-key (#2363): each cycle's check of the
-	// chain it builds on notes, not refuses, an encrypted version sealed
-	// under one, as after a rotation of the fleet's key.
-	trustKeys []string
 }
 
 // runEncryption resolves a config run's encryption from the signed config and
@@ -1160,12 +1163,10 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 		return "", nil, nil, err
 	}
 
-	// #2416: the keys the signed config trusts, beside --trust-manifest-key's,
-	// in a slice of the plan's own: d's is reused at each refresh.
-	var trustKeys []string
-	if len(d.trustKeys)+len(cfg.TrustManifestKeys) > 0 {
-		trustKeys = slices.Concat(d.trustKeys, cfg.TrustManifestKeys)
-	}
+	// #2416: the keys the config trusts. --trust-manifest-key is refused with
+	// a config (#2430 review I1), so they are the config's alone, in a slice
+	// of the plan's own.
+	trustKeys := slices.Clone(cfg.TrustManifestKeys)
 
 	prefix := pipeline.WriterPrefix("", writerID)
 	for _, wp := range cfg.WatchPaths {

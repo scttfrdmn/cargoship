@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"fmt"
+	"io"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,38 +15,37 @@ import (
 )
 
 // TestBuildRunPlan_TrustManifestKeys pins #2416's wiring: a config's
-// trust_manifest_keys reach each source's trusted keys, beside
-// --trust-manifest-key's, as the flag's reach them (#2363).
+// trust_manifest_keys reach each source's trusted keys, as
+// --trust-manifest-key's reach them in flag mode (#2363). With a config the
+// flag is refused (#2430 review I1), so they are the config's alone, in a
+// slice of the plan's own.
 func TestBuildRunPlan_TrustManifestKeys(t *testing.T) {
-	const (
-		flagKey = "arn:aws:kms:us-east-1:111122223333:key/11111111-1111-1111-1111-111111111111"
-		cfgKey  = "arn:aws:kms:us-east-1:111122223333:key/22222222-2222-2222-2222-222222222222"
-	)
+	const cfgKey = "arn:aws:kms:us-east-1:111122223333:key/22222222-2222-2222-2222-222222222222"
 	cfg := &launch.GhostShipConfig{ID: "box", S3Config: cargoshipconfig.S3Config{Bucket: "b"},
-		TrustManifestKeys: []string{cfgKey}, WatchPaths: []launch.WatchPath{{Path: "/data/a"}, {Path: "/data/b"}}}
-	flags := make([]string, 1, 4) // room to append to, which the plan mustn't
-	flags[0] = flagKey
+		WatchPaths: []launch.WatchPath{{Path: "/data/a"}, {Path: "/data/b"}}}
+	listed := make([]string, 1, 4) // room to append to, which a source mustn't share
+	listed[0] = cfgKey
 
 	for _, tc := range []struct {
-		name  string
-		flags []string
-		cfg   []string
-		want  []string
+		name string
+		cfg  []string
+		want []string
 	}{
-		{"the config's", nil, []string{cfgKey}, []string{cfgKey}},
-		{"the flag's and the config's", flags, []string{cfgKey}, []string{flagKey, cfgKey}},
-		{"the flag's", flags, nil, []string{flagKey}},
-		{"none", nil, nil, nil},
+		{"the config's", listed, []string{cfgKey}},
+		{"none", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg.TrustManifestKeys = tc.cfg
-			_, src, _, err := buildRunPlan(cfg, "", runDefaults{trustKeys: tc.flags})
+			_, src, _, err := buildRunPlan(cfg, "", runDefaults{})
 			require.NoError(t, err)
 			require.Len(t, src, 2)
 			for _, s := range src {
 				assert.Equal(t, tc.want, s.trustKeys, s.sourcePath)
 			}
-			assert.Equal(t, []string{flagKey, "", "", ""}, flags[:cap(flags)], "the flag's keys are left as they were")
+			if len(tc.cfg) > 0 {
+				src[0].trustKeys = append(src[0].trustKeys, "x")
+				assert.Equal(t, []string{cfgKey, "", "", ""}, listed[:cap(listed)], "the config's keys are left as they were")
+			}
 		})
 	}
 }
@@ -73,6 +74,10 @@ func TestResolvePreviousManifest_AKeyRefusalNamesTheConfigsWay(t *testing.T) {
 		{"wrapped", false, fmt.Errorf("upload u1, the version this sync builds on: %w", writer), true},
 		{"flag mode", true, writer, false},
 		{"not a writer's refusal", false, reader, false},
+		// #2430 review N4: trusting a key isn't the remedy of a chain judged
+		// without the key the writer's alias names.
+		{"the writer's alias unresolved", false, &unresolvedAliasError{err: fmt.Errorf("upload u1, the version this "+
+			"sync builds on: --kms-key-id alias/fleet is an alias, and it couldn't be resolved: %w", writer)}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := syncRunParams{bucket: "b", prefix: "writers/w1", sourcePath: "/data", writerID: "w1",
@@ -85,9 +90,40 @@ func TestResolvePreviousManifest_AKeyRefusalNamesTheConfigsWay(t *testing.T) {
 				assert.NotContains(t, res.err.Error(), "trust_manifest_keys")
 				return
 			}
-			assert.Contains(t, res.err.Error(), "if "+old+" is this writer's key from before its signed config moved "+
-				"s3_config.kms_key_id to "+next+", list it in that config's trust_manifest_keys")
+			// #2430 review I3, N3: an alias re-pointed moves the key with no
+			// change to the config, and a --config file isn't signed.
+			assert.Contains(t, res.err.Error(), "if "+old+" is a key this writer sealed under before a move to "+next+
+				" (a new s3_config.kms_key_id, or the alias it names re-pointed), list it in the config's "+
+				"trust_manifest_keys")
+			assert.NotContains(t, res.err.Error(), "signed config")
 			assert.Contains(t, res.err.Error(), "keep it listed until a full version sealed under "+next+" exists")
+		})
+	}
+}
+
+// TestGhostshipRun_TrustManifestKeyFlagNeedsASingleSource is the #2430
+// review's I1. With a config, a local --trust-manifest-key widened the keys
+// the config trusts: a cycle under a signed config that lists no old key
+// built on a chain sealed under the key the flag named, which the operator
+// who signs the configs never listed. A config lists them in
+// trust_manifest_keys, as it sets drop_encryption (#1641) and the deletion
+// guard (#1632) on each watch path, so the flag is refused with one (exit 2).
+func TestGhostshipRun_TrustManifestKeyFlagNeedsASingleSource(t *testing.T) {
+	const key = "arn:aws:kms:us-east-1:111122223333:key/11111111-1111-1111-1111-111111111111"
+	for _, mode := range [][]string{
+		{"--config", filepath.Join(t.TempDir(), "box.yaml")},
+		{"--config-url", "s3://b/base", "--public-key", filepath.Join(t.TempDir(), "pub.pem"), "--writer-id", "w1"},
+	} {
+		t.Run(mode[0], func(t *testing.T) {
+			c := newGhostshipRunCmd()
+			c.SetOut(io.Discard)
+			c.SetErr(io.Discard)
+			c.SetArgs(append(mode, "--trust-manifest-key", key, "--once"))
+			err := c.Execute()
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrUsage)
+			assert.Contains(t, err.Error(), "--trust-manifest-key applies only with SOURCE_DIR S3_URL")
+			assert.Contains(t, err.Error(), "trust_manifest_keys")
 		})
 	}
 }
