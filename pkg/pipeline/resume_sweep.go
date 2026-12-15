@@ -730,11 +730,24 @@ func (p *Pipeline) cleanedLeftovers(ctx context.Context, client s3.ListObjectsV2
 // Result.Undeleted, as an object the resume couldn't delete is, erring high
 // (#1959), but for a copy finds takes (legacyAmong) of those shared holds and
 // those in a root below. who is "run" or "cycle", and to what the sweep does
-// there.
+// there. #2422: of those shared holds and those in a root below, what
+// another upload's manifest names (names) is kept as that upload's first
+// (keptNamed), and, when the manifests can't all be read, every one is kept
+// and counted there, so neither line says any of it can be deleted.
 func (p *Pipeline) cleanedLeft(ctx context.Context, client s3.ListObjectsV2APIClient, cutoff time.Time,
-	kept, shared map[string]bool, who, to string, finds *legacyFinds) []sweptObject {
+	kept, shared map[string]bool, who, to string, names otherNames, finds *legacyFinds) []sweptObject {
 	root := manifest.CleanedFilesRoot(p.config.S3Prefix, p.config.UploadID)
 	left, sharedLeft, nested, unchecked, err := p.cleanedLeftovers(ctx, client, root, kept, shared)
+	// #2422: one line for the two, as keptNamed says them.
+	unnamed := p.keptNamed(ctx, append(slices.Clip(nested), sharedLeft...), names, []string{root}, who)
+	nested, sharedLeft = nil, nil
+	for _, o := range unnamed {
+		if shared[o.key] {
+			sharedLeft = append(sharedLeft, o)
+			continue
+		}
+		nested = append(nested, o)
+	}
 	// #2312 review round 5: a copy a direct upload before v0.44.0 stored is
 	// kept as one, not said as a file that can be deleted.
 	nested = p.legacyAmong(ctx, finds, nested)
@@ -839,12 +852,17 @@ func (p *Pipeline) keptNested(nested []sweptObject, where, one, many string) {
 // is another upload's: it is left when its root holds a manifest, and kept,
 // said and counted when it holds none (keptNested, review B1′), as are those
 // it couldn't check (keptUnchecked), but for a copy finds takes of those in
-// a root that holds none (legacyAmong); who is "run" or "cycle".
+// a root that holds none (legacyAmong); who is "run" or "cycle". #2422: of
+// those in a root that holds none, what another upload's manifest names
+// (names) is kept as that upload's first (keptNamed), and, when the
+// manifests can't all be read, every one is kept and counted there, so
+// keptNested says none of it can be deleted.
 func (p *Pipeline) ownUnheld(ctx context.Context, client s3.ListObjectsV2APIClient, roots []string, left []sweptObject,
-	who string, finds *legacyFinds) []sweptObject {
+	who string, names otherNames, finds *legacyFinds) []sweptObject {
 	free, nested, unchecked, err := unheld(ctx, manifest.NewStoredUploads(client, p.config.S3Bucket), left, sweptKey, roots)
 	where := p.ownWhere(roots, who)
-	nested = p.legacyAmong(ctx, finds, nested) // #2312 review round 5
+	nested = p.keptNamed(ctx, nested, names, roots, who) // #2422
+	nested = p.legacyAmong(ctx, finds, nested)           // #2312 review round 5
 	p.keptNested(nested, where, "object", "objects")
 	p.keptUnchecked(unchecked, err, where, "object", "objects")
 	return free
@@ -871,12 +889,13 @@ func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, roots []st
 			p.config.S3Bucket, listed.failed, listed.err)
 	}
 	finds := &legacyFinds{client: client, roots: roots}
-	left := p.ownUnheld(ctx, client, roots, listed.left, "run", finds)
+	left := p.ownUnheld(ctx, client, roots, listed.left, "run", listed.names, finds)
 	left, recent := beforeCutoff(left, cutoff)
 	p.keptRecent(recent, cutoff, p.ownWhere(roots, "run"))
 	kept, shared := cleanedKeeps(keep, stored, listed.seen)
-	left = append(left, p.cleanedLeft(ctx, client, cutoff, kept, shared, "run", "remove", finds)...) // #2111
-	left = p.keptNamed(ctx, left, listed.names, roots, "run")                                        // #2381
+	left = append(left, p.cleanedLeft(ctx, client, cutoff, kept, shared, "run", "remove", listed.names,
+		finds)...) // #2111
+	left = p.keptNamed(ctx, left, listed.names, roots, "run") // #2381
 	// #2312 review round 4: a copy a direct upload before v0.44.0 stored of a
 	// source file under files/ or shard-, which no key tells from these. What
 	// another upload's manifest names of these is kept first, as its data
@@ -950,12 +969,13 @@ func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2API
 			"so does the upload's partial manifest, which this writer's role can't delete\n", p.config.S3Bucket,
 			listed.failed, listed.err)
 	}
-	left := p.ownUnheld(ctx, client, roots, listed.left, "cycle", nil)
+	left := p.ownUnheld(ctx, client, roots, listed.left, "cycle", listed.names, nil)
 	left, recent := beforeCutoff(left, cutoff)
 	p.keptRecent(recent, cutoff, p.ownWhere(roots, "cycle")) // #2203
 	kept, shared := cleanedKeeps(keep, stored, listed.seen)
-	left = append(left, p.cleanedLeft(ctx, client, cutoff, kept, shared, "cycle", "find", nil)...) // #2111
-	left = p.keptNamed(ctx, left, listed.names, roots, "cycle")                                    // #2381
+	left = append(left, p.cleanedLeft(ctx, client, cutoff, kept, shared, "cycle", "find", listed.names,
+		nil)...) // #2111
+	left = p.keptNamed(ctx, left, listed.names, roots, "cycle") // #2381
 	// What this resume left out of its manifest, which keep holds, so left
 	// doesn't. #2113: only the upload's own objects are named and counted;
 	// ownReplaced says each other one is kept, as it may be another upload's,
