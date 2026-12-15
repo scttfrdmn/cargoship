@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -491,8 +492,13 @@ Examples:
 			absPath := root.Resolved
 
 			// #316: --compression-level is an override; 0, the default since
-			// #1254, keeps content-aware per-chunk selection.
-			effectiveCompressionLevel := compressionLevel
+			// #1254, keeps content-aware per-chunk selection. #2386: how the
+			// upload writes its chunks, which a resume keeps.
+			chunks := chunkSettings{compressionLevel: compressionLevel, shardStrategy: shardStrategy,
+				frameSize: int64(frameSizeBytes)}
+			if chunks.shardStrategy == "" {
+				chunks.shardStrategy = pipeline.ShardStrategyRoundRobin // --shard-strategy ""
+			}
 
 			// #2313: how the upload stores its files, which a resume keeps.
 			var store storeSettings
@@ -553,7 +559,7 @@ Examples:
 					changed:      cmd.Flags().Changed,
 					directUpload: directUpload, forceDirectUpload: forceDirectUpload, noDirectUpload: noDirectUpload,
 					chunkFlags: chunkFlags, shardCount: shardCount, project: dvcProject, tags: uploadTagMap,
-					incremental: incrementalMode, prev: prevLoaded, store: store,
+					incremental: incrementalMode, prev: prevLoaded, store: store, chunks: chunks,
 				}
 				if derr != nil {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
@@ -663,7 +669,8 @@ Examples:
 						resumeMode, shardCount, dvcProject = kept.mode, kept.shardCount, kept.project
 						uploadTagMap = kept.tags // #1957 review round 3
 						resumeChunkSizeMB = kept.chunkSizeMB
-						store = kept.store // #2313
+						store = kept.store   // #2313
+						chunks = kept.chunks // #2386
 						if !autoTier {
 							jsonRes.StorageClass = storageClass
 						}
@@ -1244,11 +1251,12 @@ Examples:
 
 			// #316: shard strategy and compression level now reach the
 			// archiver. Both flags were accepted and discarded before this.
-			pipelineConfig.ShardStrategy = shardStrategy
-			pipelineConfig.CompressionLevel = effectiveCompressionLevel
+			// #2386: a resume's are its upload's, and so is its frame size.
+			pipelineConfig.ShardStrategy = chunks.shardStrategy
+			pipelineConfig.CompressionLevel = chunks.compressionLevel
 
 			// #436: random-access frame index size (0 = single frame/chunk).
-			pipelineConfig.FrameSize = int64(frameSizeBytes)
+			pipelineConfig.FrameSize = chunks.frameSize
 
 			// Progress tracking
 			pipelineConfig.EnableProgress = !quiet
@@ -1416,13 +1424,13 @@ Examples:
 					} else {
 						fmt.Printf("   Shard Count:       %d (auto-selected)\n", shardCount)
 					}
-					fmt.Printf("   Shard Strategy:    %s\n", shardStrategy)
+					fmt.Printf("   Shard Strategy:    %s\n", chunks.shardStrategy)
 					// #316: report what compression will actually do. zstd has only
 					// four tiers, so echoing the requested number alone would imply
 					// finer control than exists.
-					if effectiveCompressionLevel != 0 {
+					if chunks.compressionLevel != 0 {
 						fmt.Printf("   Compression Level: %d (zstd %s, fixed — content-aware selection off)\n",
-							effectiveCompressionLevel, pipeline.EffectiveZstdTier(effectiveCompressionLevel))
+							chunks.compressionLevel, pipeline.EffectiveZstdTier(chunks.compressionLevel))
 					} else {
 						fmt.Printf("   Compression Level: content-aware (per chunk, zstd 1-9)\n")
 					}
@@ -1438,6 +1446,7 @@ Examples:
 			// #119: resume the detected interrupted upload — reuse its UploadID so
 			// the pipeline loads that upload's S3 partial manifest and skips the
 			// chunks already uploaded, transferring only the remainder.
+			var frameWarn bytes.Buffer
 			if resumeUploadID != "" {
 				pipelineConfig.UploadID = resumeUploadID
 				pipelineConfig.ResumeMode = true
@@ -1445,6 +1454,12 @@ Examples:
 				// #2202: and the provenance it was started with, unless this
 				// run extracted its own.
 				pipeline.KeepRecordedProvenance(pipelineConfig, resumed)
+				// #2386: the frame size resumeChunkSettings kept is the
+				// state's, or the default for one below the minimum, which
+				// is warned of once the pipeline is set up (#2100 review).
+				if resumed != nil && resumed.Settings != nil {
+					pipelineConfig.FrameSize = pipeline.ResumeFrameSize(resumeUploadID, resumed.Settings.FrameSize, &frameWarn)
+				}
 			}
 
 			// #629: pre-write cap gate — refuse an upload that would exceed the
@@ -1495,6 +1510,7 @@ Examples:
 				}
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
+			_, _ = frameWarn.WriteTo(cmd.ErrOrStderr())
 			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
 			// #1625: the version this upload builds on, as it is stored now,
 			// so a resume compares it with that. A resumed run keeps the one
@@ -1723,7 +1739,7 @@ Examples:
 			// #261: append a metadata-only outcome record to the opt-in upload
 			// history (the training corpus). Best-effort — the upload already
 			// succeeded, so a telemetry error is a warning, never a failure.
-			recordUploadOutcome(cmd, dvcProject, storageClass, region, compressionLevel, result, pipe.GetManifest())
+			recordUploadOutcome(cmd, dvcProject, storageClass, region, chunks.compressionLevel, result, pipe.GetManifest())
 
 			// Print newline after progress display (if TUI mode was active)
 			if !quiet && term.IsTerminal(int(os.Stdout.Fd())) {
@@ -2051,6 +2067,9 @@ type resumeAsked struct {
 	// (#2313). create upload takes none of them, and resumes with the state's
 	// (pipeline.ApplyUploadSettings).
 	store storeSettings
+	// chunks is upload's --compression-level, --shard-strategy and
+	// --frame-size (#2386). create upload takes none of them either.
+	chunks chunkSettings
 }
 
 // storeSettings are the settings of how an upload stores its files that a
@@ -2058,6 +2077,15 @@ type resumeAsked struct {
 // which --no-file-checksums turns off.
 type storeSettings struct {
 	tagChunks, dedup, fileChecksums bool
+}
+
+// chunkSettings are the settings of how an upload writes its chunks that a
+// resume keeps (#2386): --compression-level, --shard-strategy and
+// --frame-size.
+type chunkSettings struct {
+	compressionLevel int    // 0 is content-aware
+	shardStrategy    string // never empty: round-robin is the pipeline's for none
+	frameSize        int64  // in bytes, 0 for no frame index
 }
 
 // resumeKept is what a resume keeps from the upload it continues.
@@ -2072,6 +2100,7 @@ type resumeKept struct {
 	tags            map[string]string // the --tag values recorded with it
 	chunkSizeMB     int               // the fixed chunk size, 0 for adaptive (#1968)
 	store           storeSettings     // how it stores its files (#2313)
+	chunks          chunkSettings     // how it writes its chunks (#2386)
 }
 
 // restart is how the command of a resume asked of starts a new upload instead,
@@ -2140,11 +2169,15 @@ func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, err
 	// #1623: and as the version it started as. create upload resumes it so
 	// from the state's settings (#1740), and takes no --incremental. #2313:
 	// nor --tag-chunks, --enable-dedup or --no-file-checksums, and resumes
-	// with the state's.
+	// with the state's; #2386: and so for --compression-level,
+	// --shard-strategy and --frame-size.
 	if asked.by == resumeByCreate {
 		return k, nil
 	}
 	if k.store, err = resumeStoreSettings(state, asked.store, asked.changed, restart); err != nil {
+		return resumeKept{}, err
+	}
+	if k.chunks, err = resumeChunkSettings(state, asked.chunks, asked.changed, restart); err != nil {
 		return resumeKept{}, err
 	}
 	if err := resumeIncremental(state, asked.incremental, asked.prev); err != nil {
@@ -2200,6 +2233,73 @@ func resumeStoreSettings(state *resume.UploadState, asked storeSettings, changed
 		}
 		return storeSettings{}, fmt.Errorf("%w: upload %s was started without --%s, %s; resume it without --%s, %s%s",
 			ErrUsage, state.UploadID, f.flag, f.off, f.flag, restart, f.then)
+	}
+	return started, nil
+}
+
+// resumeChunkSettings returns the --compression-level, --shard-strategy and
+// --frame-size an `upload --resume` of state writes the rest of its chunks
+// with (#2386): the ones the upload started with, which its state records, as
+// `cargoship resume` and `create upload --resume` take them
+// (pipeline.ApplyUploadSettings). It took its flags', so a resume without
+// them of a `--compression-level 19 --frame-size 64KiB` upload wrote the rest
+// content-aware at 16 MiB frames, and the upload's recorded settings no longer
+// described all of its chunks. asked are the flags' values, and changed
+// reports whether a flag was passed. A passed flag that asks for another
+// value exits 2, as resumeStoreSettings refuses one. A recorded frame size
+// below the minimum is the default's (pipeline.ResumeFrameSize, #2100), so
+// --frame-size 16MiB asks for no other. A state saved before the settings
+// were recorded (#1011) says nothing of them, so the flags' are taken.
+func resumeChunkSettings(state *resume.UploadState, asked chunkSettings, changed func(flag string) bool,
+	restart string) (chunkSettings, error) {
+	s := state.Settings
+	if s == nil {
+		return asked, nil
+	}
+	started := chunkSettings{compressionLevel: s.CompressionLevel, shardStrategy: s.ShardStrategy,
+		frameSize: pipeline.ResumeFrameSize(state.UploadID, s.FrameSize, nil)}
+	if started.shardStrategy == "" {
+		started.shardStrategy = pipeline.ShardStrategyRoundRobin
+	}
+	level := func(n int) string {
+		if n == 0 {
+			return "--compression-level 0 (content-aware)"
+		}
+		return fmt.Sprintf("--compression-level %d", n)
+	}
+	frames := func(n int64) string {
+		if n == 0 {
+			return "--frame-size 0 (no frame index)"
+		}
+		return fmt.Sprintf("--frame-size %d (%s)", n, humanize.IBytes(uint64(n)))
+	}
+	wasFrames := frames(started.frameSize)
+	if started.frameSize != s.FrameSize { // #2100
+		wasFrames = fmt.Sprintf("a frame size of %d bytes, below the %d KiB minimum, so a resume frames at %s",
+			s.FrameSize, pipeline.MinFrameSize>>10, humanize.IBytes(uint64(started.frameSize)))
+	}
+	for _, f := range []struct {
+		flag    string
+		differs bool
+		was     string // the started value
+		keep    string // the flag that asks for it
+		is      string // the asked value, as a flag
+		what    string // what the asked value would do another way
+	}{
+		{"compression-level", asked.compressionLevel != started.compressionLevel, level(started.compressionLevel),
+			level(started.compressionLevel), level(asked.compressionLevel), "compress the rest of its chunks"},
+		{"shard-strategy", asked.shardStrategy != started.shardStrategy, "--shard-strategy " + started.shardStrategy,
+			"--shard-strategy " + started.shardStrategy, "--shard-strategy " + asked.shardStrategy,
+			"assign the rest of its chunks to its shards"},
+		{"frame-size", asked.frameSize != started.frameSize, wasFrames,
+			frames(started.frameSize), frames(asked.frameSize), "frame the rest of its chunks"},
+	} {
+		if !changed(f.flag) || !f.differs {
+			continue
+		}
+		return chunkSettings{}, fmt.Errorf("%w: upload %s was started with %s, and %s would %s unlike those it "+
+			"stored; resume it without --%s, or with %s, %s",
+			ErrUsage, state.UploadID, f.was, f.is, f.what, f.flag, f.keep, restart)
 	}
 	return started, nil
 }

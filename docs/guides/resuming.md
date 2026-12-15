@@ -784,6 +784,19 @@ may have stored`.
   already completed is held to them too: `upload --resume --tag-chunks` of a
   completed upload stored without the tag exits `2`, rather than saying there
   is nothing to upload while none of its chunks is tagged.
+  `upload --resume` keeps the `--compression-level`, `--shard-strategy` and
+  `--frame-size` the upload started with in the same way
+  ([#2386](https://github.com/scttfrdmn/cargoship/issues/2386)). One that asks
+  for another value exits `2`, for example `--compression-level 9` on an upload
+  started content-aware, or `--frame-size 1MiB` on one started at the 16 MiB
+  default; resume it without the flag, or with the upload's own value. Before,
+  `upload --resume` took these from its flags, so a resume without them of a
+  `--compression-level 19 --frame-size 64KiB` upload wrote the rest of its
+  chunks content-aware at 16 MiB frames. Restore read each chunk either way, but
+  the upload's recorded settings didn't describe all of its chunks. A state saved
+  before v0.44.0 records none of them, so the flags' are taken. These three only
+  shape how chunks are written, so an upload the resume finds already completed
+  isn't held to them.
   Since v0.52.0 `create upload --resume` does too, from the upload's local state
   ([#1740](https://github.com/scttfrdmn/cargoship/issues/1740)). Before, it
   resumed with its own settings, so an interrupted `upload --incremental`
@@ -926,7 +939,9 @@ may have stored`.
   stored ones, and stored every file again.
 - **Frame size** (since v0.52.0). `cargoship resume` and `create upload
   --resume` frame the chunks they store at the size the upload's state
-  records, unless it is below the 64 KiB minimum `--frame-size` has since
+  records, and since v0.54.0 so does `upload --resume`
+  ([#2386](https://github.com/scttfrdmn/cargoship/issues/2386)), unless the
+  size is below the 64 KiB minimum `--frame-size` has since
   v0.52.0 ([#1627](https://github.com/scttfrdmn/cargoship/issues/1627)). A
   state saved by v0.51.1 or earlier can record such a size: those releases
   took `--frame-size 16`, meant as MiB, and framed every 16 bytes. The
@@ -937,8 +952,10 @@ may have stored`.
   ([#2100](https://github.com/scttfrdmn/cargoship/issues/2100)). The state
   keeps the size it records, so each resume of the upload says so. The
   chunks the first run stored keep their frames: restore and `verify --deep`
-  read each chunk by its own frame index. `upload --resume` frames at its
-  own `--frame-size`. Before v0.52.0 `cargoship resume` framed at the
+  read each chunk by its own frame index. `upload --resume --frame-size
+  16MiB` asks for the size such a resume frames at, so it isn't refused.
+  Before v0.54.0 `upload --resume` framed at its own `--frame-size`, and said
+  nothing. Before v0.52.0 `cargoship resume` framed at the
   recorded size, however small, and `create upload --resume` at 16 MiB, as it
   took none of the state's settings.
 - **The version it builds on** (since v0.52.0). An upload started with
