@@ -7,8 +7,10 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
@@ -120,6 +122,55 @@ type FileSettings struct {
 	// It is CargoShip's default, not a policy the user chose (#2318 review).
 	// The key is in Unread all the same: nothing reads it.
 	OldDefaultStorageClasses bool
+
+	// InertPolicyKeys lists the SecurityPolicyKeys the file sets to a value
+	// that restricts nothing (inertPolicy): no value, an empty one, an empty
+	// list or mapping, or a max_file_size of 0, sorted (#2318 review). Each
+	// is in Unread too.
+	InertPolicyKeys []string
+}
+
+// securityPolicyKeys are the security keys that read as policy but that
+// nothing enforces (#2318). security.require_encryption, which is enforced,
+// isn't among them.
+var securityPolicyKeys = []string{
+	"security.allowed_regions",
+	allowedStorageClassesKey,
+	"security.blocked_extensions",
+	maxFileSizeKey,
+}
+
+// maxFileSizeKey is the policy key whose value is a size.
+const maxFileSizeKey = "security.max_file_size"
+
+// SecurityPolicyKeys returns the security keys that read as policy but that
+// nothing enforces (#2318), sorted.
+func SecurityPolicyKeys() []string { return slices.Sorted(slices.Values(securityPolicyKeys)) }
+
+// inertPolicy reports whether n, the value of the security policy key key
+// with its aliases resolved, restricts nothing (#2318 review): no value, an
+// empty one, an empty list or mapping, or for max_file_size, a size of 0. A
+// list with any item in it, a size other than 0, or any other value would
+// read as a restriction.
+func inertPolicy(key string, n *yaml.Node) bool {
+	switch {
+	case isNull(n):
+		return true
+	case n.Kind == yaml.SequenceNode || n.Kind == yaml.MappingNode:
+		return len(n.Content) == 0
+	case n.Kind == yaml.ScalarNode:
+		v := strings.TrimSpace(n.Value)
+		return v == "" || (key == maxFileSizeKey && zeroSize(v))
+	}
+	return false
+}
+
+// zeroSize reports whether v is a size of 0, with or without a unit: 0,
+// 0B, 0 GB, 0.0MB.
+func zeroSize(v string) bool {
+	num := strings.TrimSpace(strings.TrimRightFunc(v, unicode.IsLetter))
+	f, err := strconv.ParseFloat(num, 64)
+	return err == nil && f == 0
 }
 
 // allowedStorageClassesKey is the security key an older setup wrote with
@@ -336,6 +387,12 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 	}
 	s.CostControl = append(s.CostControl, pricing.unread...)
 	s.OldDefaultStorageClasses = isOldDefaultStorageClasses(leaves[allowedStorageClassesKey])
+	for _, key := range securityPolicyKeys {
+		if n, ok := leaves[key]; ok && inertPolicy(key, n) {
+			s.InertPolicyKeys = append(s.InertPolicyKeys, key)
+		}
+	}
+	sort.Strings(s.InertPolicyKeys)
 	sort.Strings(s.Unread)
 	sort.Strings(s.CostControl)
 	return s, nil

@@ -88,26 +88,38 @@ func fileBudgetKeys(s *config.FileSettings) []string {
 // filePolicySections are the security keys that read as policy but that
 // nothing enforces (#2318). security.require_encryption, which is enforced,
 // isn't among them.
-var filePolicySections = []string{
-	"security.allowed_regions",
-	"security.allowed_storage_classes",
-	"security.blocked_extensions",
-	"security.max_file_size",
-}
+var filePolicySections = config.SecurityPolicyKeys()
 
 // filePolicyKeys are the keys of s that set a security policy nothing
-// enforces (#2318). #2318 review: security.allowed_storage_classes set to
-// the six-class default an older setup wrote (OldDefaultStorageClasses) isn't
-// one, since the user never chose it: it is warned about
-// (oldDefaultStorageClassesNote), not refused. Refusing it refused every
-// write, a fleet writer's cycles included, from every config file that setup
-// saved before v0.42.0.
+// enforces (#2318). #2318 review: two kinds aren't one, and are warned about
+// (warnedPolicyKeys), not refused:
+//   - security.allowed_storage_classes set to the six-class default an older
+//     setup wrote (OldDefaultStorageClasses), which the user never chose.
+//     Refusing it refused every write, a fleet writer's cycles included, from
+//     every config file that setup saved before v0.42.0.
+//   - a key set to a value that restricts nothing (InertPolicyKeys): no
+//     value, an empty list, a max_file_size of 0.
 func filePolicyKeys(s *config.FileSettings) []string {
-	keys := keysUnder(s.Unread, filePolicySections)
-	if s.OldDefaultStorageClasses {
-		keys = slices.DeleteFunc(keys, func(k string) bool { return k == oldSetupPolicyKey })
+	return slices.DeleteFunc(keysUnder(s.Unread, filePolicySections), func(k string) bool {
+		return warnedPolicyKey(s, k)
+	})
+}
+
+// warnedPolicyKey reports whether key, which s sets, is a policy key that is
+// warned about rather than refused: see filePolicyKeys.
+func warnedPolicyKey(s *config.FileSettings, key string) bool {
+	return (key == oldSetupPolicyKey && s.OldDefaultStorageClasses) || slices.Contains(s.InertPolicyKeys, key)
+}
+
+// inertPolicyNote is what every command says of a config file, path, that
+// sets keys, policy keys, to values that restrict nothing (#2318 review).
+func inertPolicyNote(path string, keys []string) string {
+	it, they, has := "it", "it", "has"
+	if len(keys) > 1 {
+		it, they, has = "them", "they", "have"
 	}
-	return keys
+	return fmt.Sprintf("%s sets %s to no value that restricts anything (no value, an empty list, or a size of 0). "+
+		"Nothing enforces %s, so %s %s no effect, and %s can be removed", path, summarizeKeys(keys), it, they, has, they)
 }
 
 // oldDefaultStorageClassesNote is what every command says of a config file,
@@ -133,12 +145,14 @@ func keysUnder(keys, sections []string) []string {
 	return under
 }
 
-// refuseFilePolicies refuses a command, action, that uploads, when its config
-// file s sets a security policy nothing enforces (#2318): no file was left
-// out for its extension or size, and no region or storage class refused, and
-// the warning of keys nothing reads was the only sign. Each writer refuses,
-// whether or not it checks budgets (--ignore-budget doesn't skip this); a
-// command that uploads nothing keeps just that warning.
+// refuseFilePolicies refuses a command, action, one of writerCommands, when
+// its config file s sets a security policy nothing enforces (#2318): no file
+// was left out for its extension or size, and no region or storage class
+// refused, and the warning of keys nothing reads was the only sign. Each
+// writer refuses, whether or not it checks budgets (--ignore-budget doesn't
+// skip this). Every other command keeps just that warning: those that write
+// nothing, and balance --execute and dataset prune, which repack or rewrite
+// what is already stored (#2318 review).
 func refuseFilePolicies(s *config.FileSettings, action string) error {
 	keys := filePolicyKeys(s)
 	if len(keys) == 0 {

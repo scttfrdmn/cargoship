@@ -59,3 +59,42 @@ func TestReadFileSettings_OldDefaultStorageClasses(t *testing.T) {
 func TestOldSetupStorageClasses_AreTheDefault(t *testing.T) {
 	assert.ElementsMatch(t, DefaultConfig().Security.AllowedStorageClasses, oldSetupStorageClasses)
 }
+
+// TestReadFileSettings_InertPolicyKeys pins the #2318 review: a policy key
+// set to a value that restricts nothing (no value, an empty list or mapping,
+// a max_file_size of 0) is told apart from one that would restrict
+// something, which every writer refuses.
+func TestReadFileSettings_InertPolicyKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml string
+		inert      []string
+	}{
+		{"no value", "security:\n  allowed_regions:\n", []string{"security.allowed_regions"}},
+		{"null", "security:\n  allowed_regions: null\n  blocked_extensions: ~\n",
+			[]string{"security.allowed_regions", "security.blocked_extensions"}},
+		{"an empty list", "security:\n  blocked_extensions: []\n", []string{"security.blocked_extensions"}},
+		{"an empty mapping", "security:\n  allowed_storage_classes: {}\n", []string{"security.allowed_storage_classes"}},
+		{"an empty string", "security:\n  max_file_size: \"\"\n", []string{"security.max_file_size"}},
+		{"a size of 0", "security:\n  max_file_size: 0\n", []string{"security.max_file_size"}},
+		{"a size of 0 with a unit", "security:\n  max_file_size: 0GB\n", []string{"security.max_file_size"}},
+		{"a size of 0.0 with a spaced unit", "security:\n  max_file_size: 0.0 MB\n", []string{"security.max_file_size"}},
+		{"through an alias", "x-none: &n []\nsecurity:\n  blocked_extensions: *n\n", []string{"security.blocked_extensions"}},
+		{"a list with an item", "security:\n  blocked_extensions: [.exe]\n", nil},
+		{"one value for a list", "security:\n  allowed_regions: us-east-1\n", nil},
+		{"a size", "security:\n  max_file_size: 10GB\n", nil},
+		{"a size of 1", "security:\n  max_file_size: 1\n", nil},
+		{"0 for a list key", "security:\n  allowed_regions: 0\n", nil},
+		{"a mapping with a key", "security:\n  max_file_size:\n    limit: 0\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "c.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.yaml), 0o600))
+			s, err := ReadFileSettings(path)
+			require.NoError(t, err)
+			assert.Equal(t, tc.inert, s.InertPolicyKeys)
+			for _, k := range tc.inert {
+				assert.Contains(t, s.Unread, k, "nothing reads it")
+			}
+		})
+	}
+}

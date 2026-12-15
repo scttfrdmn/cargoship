@@ -239,3 +239,99 @@ func TestOldSetupDefaultStorageClasses_AreWarnedNotRefused(t *testing.T) {
 		})
 	}
 }
+
+// TestInertPolicyKeys_AreWarnedNotRefused pins the #2318 review's first
+// point: a policy key set to a value that restricts nothing was refused like
+// one that restricts something. No value, an empty list or mapping, and a
+// max_file_size of 0 are warned about instead, once, as what they are, and
+// config --validate counts each as a warning.
+func TestInertPolicyKeys_AreWarnedNotRefused(t *testing.T) {
+	for _, tc := range []struct{ name, yaml, key string }{
+		{"no value", "security:\n  allowed_regions:\n", "security.allowed_regions"},
+		{"null", "security:\n  blocked_extensions: null\n", "security.blocked_extensions"},
+		{"an empty list", "security:\n  blocked_extensions: []\n", "security.blocked_extensions"},
+		{"an empty mapping", "security:\n  allowed_storage_classes: {}\n", "security.allowed_storage_classes"},
+		{"max_file_size with no value", "security:\n  max_file_size:\n", "security.max_file_size"},
+		{"max_file_size 0", "security:\n  max_file_size: 0\n", "security.max_file_size"},
+		{"max_file_size 0GB", "security:\n  max_file_size: 0GB\n", "security.max_file_size"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := unparseableConfigHome(t, tc.yaml)
+			for _, w := range writerArgs(t) {
+				out, err := runRoot(t, w.args...)
+				if err != nil { // past the config, at the dead endpoint
+					assert.NotEqual(t, ExitUsage, ExitCode(err), "%s isn't refused for %s: %v\n%s", w.name, tc.key, err, out)
+					assert.NotContains(t, err.Error(), "CargoShip doesn't enforce", w.name)
+				}
+			}
+
+			s, err := config.ReadFileSettings(path)
+			require.NoError(t, err)
+			var warned bytes.Buffer
+			warnUnreadConfigKeys(&warned, s)
+			assert.Equal(t, "Warning: "+path+" sets "+tc.key+" to no value that restricts anything (no value, an empty "+
+				"list, or a size of 0). Nothing enforces it, so it has no effect, and it can be removed.\n", warned.String())
+
+			out, err := runRootAll(t, "config", "--validate")
+			require.NoError(t, err, "config --validate passes it, with a warning: %s", out)
+			assert.Contains(t, out, "Configuration is valid")
+			assert.Contains(t, out, "Warnings: 1")
+			assert.Contains(t, out, "• "+path+" sets "+tc.key+" to no value that restricts anything")
+		})
+	}
+
+	t.Run("beside a key that restricts something", func(t *testing.T) {
+		unparseableConfigHome(t, "security:\n  allowed_regions: []\n  max_file_size: 0\n  blocked_extensions: [.exe]\n")
+		out, err := runRoot(t, writerArgs(t)[0].args...)
+		require.Error(t, err, out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.Contains(t, err.Error(), "sets security.blocked_extensions, but CargoShip doesn't enforce it")
+		assert.NotContains(t, err.Error(), "allowed_regions", "the inert keys aren't refused")
+		assert.NotContains(t, err.Error(), "max_file_size", "the inert keys aren't refused")
+	})
+}
+
+// TestConfigValidate_RefusesWhatTheWritersRefuse_Settings pins the #2318
+// review's second point: config --validate passed two files that every
+// writer refuses with exit 2. Each is an error now, exit 2, with the writers'
+// own message: security.require_encryption beside storage.sse_encryption:
+// false, and a relative cost_control.budget_store_location (unless
+// CARGOSHIP_BUDGET_STORE overrides it, when it is a warning).
+func TestConfigValidate_RefusesWhatTheWritersRefuse_Settings(t *testing.T) {
+	t.Run("require_encryption with sse_encryption false", func(t *testing.T) {
+		path := unparseableConfigHome(t, "security:\n  require_encryption: true\nstorage:\n  sse_encryption: false\n")
+		want := path + " sets security.require_encryption and also storage.sse_encryption: false; remove one of them"
+		_, err := runRoot(t, writerArgs(t)[0].args...)
+		require.Error(t, err)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.ErrorContains(t, err, want, "the writers' message")
+
+		out, err := runRootAll(t, "config", "--validate")
+		require.Error(t, err, out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.NotContains(t, out, "Configuration is valid")
+		assert.Contains(t, out, "• "+want)
+	})
+	t.Run("a relative budget_store_location", func(t *testing.T) {
+		path := unparseableConfigHome(t, "cost_control:\n  budget_store_location: budgets.json\n")
+		t.Setenv(budgetStoreEnv, "")
+		want := budgetStoreConfigKey + " in " + path + ": \"budgets.json\" is a relative path; use an absolute path, " +
+			"~/path or s3://bucket/prefix"
+		// The writers resolve the store after their first request; budget
+		// status resolves it as they do (gateBudgetStore), before any.
+		_, err := runRoot(t, "budget", "status", "--global")
+		require.Error(t, err)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.ErrorContains(t, err, want, "the budget-checked commands' message")
+
+		out, err := runRootAll(t, "config", "--validate")
+		require.Error(t, err, out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.Contains(t, out, "• "+want)
+
+		t.Setenv(budgetStoreEnv, filepath.Join(t.TempDir(), "budgets.json"))
+		out, err = runRootAll(t, "config", "--validate")
+		require.NoError(t, err, "with %s set, the writers use it, and validate warns: %s", budgetStoreEnv, out)
+		assert.Contains(t, out, want+" ("+budgetStoreEnv+" is set")
+	})
+}

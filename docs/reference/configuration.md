@@ -176,10 +176,13 @@ The file has nine top-level sections. Defaults below are the values
 
 These four read as policy, but no command enforces them: no file is left out for
 its extension or size, and no region or storage class is refused. So a file that
-sets any of them is refused, exit `2`, by every command that uploads: `upload`,
-`sync`, `create upload`, `resume`, `migrate` and `ghostship run`, with
+sets any of them is refused, exit `2`, by six commands: `upload`, `sync`,
+`create upload`, `resume`, `migrate` and `ghostship run`, with
 `--ignore-budget` too, since they aren't budgets. The error names the keys:
-remove them from the file. `require_encryption` is enforced and can stay.
+remove them from the file. `require_encryption` is enforced and can stay. A
+key set to a value that restricts nothing (no value, an empty list, or a
+`max_file_size` of `0`) isn't refused: every command warns that nothing
+enforces it and that it can be removed.
 `cargoship setup` before v0.42.0, and `config --show` before v0.41.1, saved the
 whole configuration over the file, `allowed_storage_classes` with its six default
 classes (`STANDARD`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`,
@@ -187,9 +190,11 @@ classes (`STANDARD`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`,
 own default and not a policy, so it isn't refused: every command warns that an
 older setup wrote it, that nothing enforces it, and that it can be removed, and
 `config --validate` counts it as a warning. A list with a class more or less is
-refused. A command that uploads nothing (`list`, `verify`, `restore`, a `sync --dry-run` or
-`migrate --dry-run`) only warns about them, and `config --validate` reports each
-as an error, exit `2`. Before v0.54.0 they only drew the warning of keys nothing
+refused. Every other command only warns about them: those that write nothing
+(`list`, `verify`, `restore`, a `sync --dry-run` or `migrate --dry-run`), and
+`balance --execute` and `dataset prune`, which repack or rewrite what is already
+stored. `config --validate` reports each refused key as an error, exit `2`, and
+each warned one as a warning. Before v0.54.0 they only drew the warning of keys nothing
 reads, and the run went ahead
 ([#2318](https://github.com/scttfrdmn/cargoship/issues/2318)). To choose the
 storage class, use `--storage-class` or `storage.default_storage_class`.

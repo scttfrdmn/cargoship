@@ -441,6 +441,8 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 					" refuse to run with it: remove it from the file")
 			case k == oldSetupPolicyKey && settings.OldDefaultStorageClasses: // #2318 review: warned, not refused
 				warnings = append(warnings, oldDefaultStorageClassesNote(settings.Path))
+			case slices.Contains(settings.InertPolicyKeys, k): // #2318 review: and a value that restricts nothing
+				warnings = append(warnings, inertPolicyNote(settings.Path, []string{k}))
 			default:
 				warnings = append(warnings, k+" is set, but CargoShip doesn't read it (no effect)")
 			}
@@ -453,6 +455,29 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 				continue
 			}
 			warnings = append(warnings, k+" is set, but CargoShip doesn't read it (budgets live in the budget store)")
+		}
+		// #2318 review: and the two settings it passed that the writers
+		// refuse with exit 2, each with the writers' own message:
+		// require_encryption beside sse_encryption: false (requireEncryption),
+		// and a budget_store_location that isn't absolute, ~/path or s3://
+		// (gateBudgetStore, which every budget-checked command resolves
+		// unless given --ignore-budget), unless CARGOSHIP_BUDGET_STORE
+		// overrides it.
+		if msg := encryptionConflict(settings); msg != "" {
+			errors = append(errors, msg)
+			refused++
+		}
+		if settings.BudgetStore != "" {
+			if _, err := configStoreSpec(settings.BudgetStore); err != nil {
+				msg := fmt.Sprintf("%s in %s: %v", budgetStoreConfigKey, settings.Path, err)
+				if os.Getenv(budgetStoreEnv) != "" {
+					warnings = append(warnings, msg+" ("+budgetStoreEnv+" is set, so the budget-checked commands use it "+
+						"instead; without it, they refuse to run)")
+				} else {
+					errors = append(errors, msg)
+					refused++
+				}
+			}
 		}
 	} else {
 		errors = append(errors, settingsErr.Error())
@@ -475,7 +500,7 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		}
 		fmt.Println()
 		if refused > 0 { // #2330: what the writers refuse with exit 2
-			return fmt.Errorf("%w: configuration validation failed with %d error(s): %s sets %d key(s) that "+
+			return fmt.Errorf("%w: configuration validation failed with %d error(s): %s has %d setting(s) that "+
 				writerCommands+" refuse", ErrUsage, len(errors), settings.Path, refused)
 		}
 		return fmt.Errorf("configuration validation failed with %d error(s)", len(errors))
