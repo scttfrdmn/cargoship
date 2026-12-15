@@ -2,8 +2,10 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,8 +78,9 @@ func TestSweepWith_KeepsAndReportsTheCopiesADirectRunBefore1020Left(t *testing.T
 		data, err := os.ReadFile(got.KeysFile)
 		require.NoError(t, err)
 		assert.Equal(t, "p/uploads/u/a.txt\np/uploads/u/docs/b.txt\np/uploads/u/docs/manifest.json\n"+
-			"p/uploads/u/files\np/uploads/u/gone.txt\np/uploads/u/manifesto.txt\np/uploads/u/wp/uploads/2024/x.jpg\n",
-			string(data), "one key per line, but for the one that holds a line break")
+			"p/uploads/u/files\np/uploads/u/gone.txt\np/uploads/u/manifesto.txt\n"+checkFirst2312+
+			"p/uploads/u/wp/uploads/2024/x.jpg\n",
+			string(data), "one key per line, those to check last, but for the one that holds a line break")
 		dir, err := legacyKeysDir()
 		require.NoError(t, err)
 		assert.Equal(t, filepath.Join(dir, "u.txt"), got.KeysFile)
@@ -91,11 +94,19 @@ func TestSweepWith_KeepsAndReportsTheCopiesADirectRunBefore1020Left(t *testing.T
 			"Copy out any you want, then remove the rest by hand once no run of that release is still storing this "+
 			"upload, as the Resuming guide describes: ")
 		for _, k := range kept {
+			if k == "p/uploads/u/line\nbreak.txt" {
+				// Review round 3: a key is said so that it can't move the
+				// cursor, quoted when a rune of it doesn't print.
+				assert.Contains(t, stderr, `"s3://b/p/uploads/u/line\nbreak.txt"`)
+				assert.NotContains(t, stderr, k)
+				continue
+			}
 			assert.Contains(t, stderr, "s3://b/"+k)
 		}
 		assert.Contains(t, stderr, "⚠️  1 of them is in an upload root below this upload's that holds no manifest. "+
 			"Another upload may be stored there, at a prefix inside this upload's, so check that none is before you "+
-			"remove it: s3://b/p/uploads/u/wp/uploads/2024/x.jpg\n")
+			"remove it; the keys file lists it last, after its \"# check first\" line: "+
+			"s3://b/p/uploads/u/wp/uploads/2024/x.jpg\n")
 		for _, k := range []string{"manifest.json ", "a//b.txt", "./c.txt", "s/uploads/B/", "uploads/other/"} {
 			assert.NotContains(t, stderr, k)
 		}
@@ -166,6 +177,109 @@ func TestSweepWith_KeepsAndReportsTheCopiesADirectRunBefore1020Left(t *testing.T
 		assert.Contains(t, stderr, "Its key is in no file: create ")
 		assert.Contains(t, stderr, "s3://b/p/uploads/u/a.txt\n")
 	})
+
+	// Review round 3: a check of an upload root below that fails, as a
+	// transient LIST error does, returns the keys in every such root as
+	// unchecked, those of an upload stored there with its manifest too. The
+	// keys file lists them after the check-first line, where the Resuming
+	// guide's loop stops, not with the keys it removes.
+	t.Run("the keys of a root that couldn't be checked are listed apart", func(t *testing.T) {
+		f := &prefixSweep{fakeSweep: &fakeSweep{objects: []types.Object{
+			object("p/uploads/u/a.txt", 10, before),
+			object("p/uploads/u/s/uploads/B/d.txt", 100, before),
+			object("p/uploads/u/s/uploads/B/"+manifest.ManifestFileNameGZ, 1, before),
+		}}, listErr: map[string]error{"p/uploads/u/s/uploads/B/manifest.": errors.New("SlowDown")}}
+		p := sweepPipeline(started)
+		p.directUploader = &DirectUploaderStage{}
+		p.config.Quiet = false
+		stderr := captureStderr(t, func() {
+			captureStdout2004(t, func() { p.sweepWith(context.Background(), f, m) })
+		})
+		assert.Empty(t, f.deleted)
+		require.NotEmpty(t, p.legacyKept.KeysFile)
+		data, err := os.ReadFile(p.legacyKept.KeysFile)
+		require.NoError(t, err)
+		assert.Equal(t, "p/uploads/u/a.txt\n"+checkFirst2312+"p/uploads/u/s/uploads/B/d.txt\n"+
+			"p/uploads/u/s/uploads/B/"+manifest.ManifestFileNameGZ+"\n", string(data))
+		var removed []string
+		for line := range strings.Lines(string(data)) {
+			if strings.HasPrefix(line, legacyCheckFirst) {
+				break // as the guide's loop does
+			}
+			removed = append(removed, strings.TrimSuffix(line, "\n"))
+		}
+		assert.Equal(t, []string{"p/uploads/u/a.txt"}, removed, "the loop removes no key of a root it couldn't check")
+		assert.Contains(t, stderr, "⚠️  2 of them are in an upload root below this upload's that holds no manifest, "+
+			"or couldn't be checked for one (")
+		assert.Contains(t, stderr, "SlowDown")
+		assert.Contains(t, stderr, "; the keys file lists them last, after its \"# check first\" line: "+
+			"s3://b/p/uploads/u/s/uploads/B/d.txt, s3://b/p/uploads/u/s/uploads/B/"+manifest.ManifestFileNameGZ+"\n")
+	})
+}
+
+// checkFirst2312 is the line of a keys file the keys to check first follow.
+const checkFirst2312 = "# check first: each key below is in an upload root below this upload's that holds no " +
+	"manifest, or couldn't be checked for one. Another upload may be stored there: check before you remove it.\n"
+
+// TestWriteLegacyKeys pins #2312 review round 3's bounds on the keys file:
+// an upload ID that can't name a file in the directory, `\` and ".." in it
+// too, is refused, and a link at the file's name is replaced, not followed,
+// so the keys are written to no file it names.
+func TestWriteLegacyKeys(t *testing.T) {
+	kept := []sweptObject{{key: "p/uploads/u/a.txt"}}
+	for _, id := range []string{"", ".", "..", "a/b", `a\b`, "a..b"} {
+		file, _, err := writeLegacyKeys(id, kept, nil)
+		assert.ErrorIs(t, err, resume.ErrInvalidUploadID, "%q", id)
+		assert.Empty(t, file, "%q", id)
+	}
+
+	dir, err := legacyKeysDir()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	target := filepath.Join(t.TempDir(), "target")
+	require.NoError(t, os.WriteFile(target, []byte("theirs\n"), 0o600))
+	link := filepath.Join(dir, "u.txt")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("can't make a symbolic link here: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(link) })
+	file, left, err := writeLegacyKeys("u", kept, nil)
+	require.NoError(t, err)
+	assert.Equal(t, link, file)
+	assert.Zero(t, left)
+	data, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "theirs\n", string(data), "the file the link named is left as it was")
+	fi, err := os.Lstat(file)
+	require.NoError(t, err)
+	assert.True(t, fi.Mode().IsRegular(), "the link is replaced by the keys file")
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	data, err = os.ReadFile(file)
+	require.NoError(t, err)
+	assert.Equal(t, "p/uploads/u/a.txt\n", string(data))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	for _, e := range entries {
+		assert.NotContains(t, e.Name(), ".tmp", "no temporary file is left")
+	}
+}
+
+// TestShownKey pins how #2312's warnings say a key (review round 3): as it
+// is when every rune prints, or quoted with those that don't escaped, so a
+// line break, a terminal escape or a right-to-left override can't change
+// what the terminal shows.
+func TestShownKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"s3://b/p/uploads/u/a b.txt":       "s3://b/p/uploads/u/a b.txt",
+		"s3://b/p/uploads/u/é.txt":         "s3://b/p/uploads/u/é.txt",
+		"s3://b/p/uploads/u/a\r\nb.txt":    `"s3://b/p/uploads/u/a\r\nb.txt"`,
+		"s3://b/p/uploads/u/\x1b[2Ja.txt":  `"s3://b/p/uploads/u/\x1b[2Ja.txt"`,
+		"s3://b/p/uploads/u/\u202etxt.exe": `"s3://b/p/uploads/u/\u202etxt.exe"`,
+		"s3://b/p/uploads/u/a\tb.txt":      `"s3://b/p/uploads/u/a\tb.txt"`,
+		"s3://b/p/uploads/u/\xff.txt":      `"s3://b/p/uploads/u/\xff.txt"`,
+	} {
+		assert.Equal(t, want, shownKey(in), "%q", in)
+	}
 }
 
 // TestPreFilesRoot pins the roots #2312's sweep reports the copies of a

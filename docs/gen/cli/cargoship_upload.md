@@ -69,10 +69,13 @@ JSON output (--json):
   --json. A run that left out files that vanished, were replaced or changed
   while they were read stored and recorded the rest: its object is the
   result, with skipped_files [{path, reason (vanished, replaced or changed),
-  detail}], error and exit_code 1. A resume that found objects at keys a
-  direct upload before v0.44.0 stored its files at, which no manifest names,
-  keeps them, and adds legacy_kept {objects, bytes, by_class {&lt;class&gt;:
-  {objects, bytes}}, keys_file}: they stay billed until removed by hand.
+  detail}], error and exit_code 1. An upload --resume that found objects at
+  keys a direct upload before v0.44.0 stored its files at, which no manifest
+  names, keeps them, and adds legacy_kept {objects, bytes, by_class
+  {&lt;class&gt;: {objects, bytes}}, keys_file}: they stay billed until removed by
+  hand. keys_file is omitted when the file of their keys couldn't be
+  written. create upload --resume adds the same legacy_kept to its JSON
+  line; sync doesn't resume, so it has none.
 
 
 ```

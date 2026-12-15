@@ -7,23 +7,30 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // LegacyKept is what a resume found under its upload, and kept, at keys a
 // direct upload from v0.31.0 to v0.43.x stored its files at,
-// uploads/<id>/<path> with no files/ segment, that no manifest names
-// (#2312). Such an upload saved no partial manifest, so its resume stores
-// every file again, and those objects are most likely a stopped run's
-// copies. The resume deletes none of them: nothing ties them to this
-// resume's source, or tells them from the objects of a run of that release
-// still storing the upload, whose manifest would name them. They stay
-// billed until removed by hand, and the budget doesn't count them.
+// uploads/<id>/<path> with no files/ segment, outside shard-<n>/ and files/,
+// that no manifest names (#2312). Such an upload saved no partial manifest,
+// so its resume stores every file again, and those objects are most likely a
+// stopped run's copies. The resume deletes none of them: nothing ties them
+// to this resume's source, or tells them from the objects of a run of that
+// release still storing the upload, whose manifest would name them. They
+// stay billed until removed by hand, and the budget doesn't count them. A
+// copy such a run stored under shard-<n>/ or files/, of a source file whose
+// path starts with one, isn't here: nothing tells it from a stopped run's
+// data object, so the sweep deletes it as one (docs/guides/resuming.md).
 type LegacyKept struct {
 	Objects int64 // objects kept
 	Bytes   int64 // their bytes, as S3 lists them
@@ -31,9 +38,17 @@ type LegacyKept struct {
 	// (STANDARD for none).
 	ByClass map[types.StorageClass]ClassTotal
 	// KeysFile is the file their keys are listed in, one per line, or ""
-	// when it couldn't be written.
+	// when it couldn't be written. Those to check before removing come
+	// last, after a line that starts with legacyCheckFirst.
 	KeysFile string
 }
+
+// legacyCheckFirst starts the line of a keys file (writeLegacyKeys) after
+// which the keys to check before removing are listed, those in an upload
+// root below the upload's own that holds no manifest, or couldn't be checked
+// for one (#2312 review round 3). The Resuming guide's loop stops at it. No
+// key starts with it: each is under the upload's root, uploads/<id>/.
+const legacyCheckFirst = "# check first"
 
 // legacyKeysDir is the directory keptLegacy lists each upload's kept keys
 // in, ~/.cargoship/legacy-copies.
@@ -53,20 +68,22 @@ func legacyKeysDir() (string, error) {
 // the upload's own that holds a manifest is another upload's, and left out
 // (unheld). One in such a root that holds none, or whose roots couldn't be
 // checked, is kept and named apart, for another upload may be stored there.
-// Their keys are written to a file under legacyKeysDir, one per line, for
-// the cleanup by hand docs/guides/resuming.md describes; one that holds a
-// line break is left out of it.
+// Their keys are written to a file under legacyKeysDir, one per line, those
+// named apart last, after a legacyCheckFirst line, for the cleanup by hand
+// docs/guides/resuming.md describes; one that holds a line break is left out
+// of it. A key is said on stderr as shownKey shows it.
 func (p *Pipeline) keptLegacy(ctx context.Context, client s3.ListObjectsV2APIClient, roots []string, legacy []sweptObject) {
 	if len(legacy) == 0 {
 		return
 	}
 	free, nested, unchecked, err := unheld(ctx, manifest.NewStoredUploads(client, p.config.S3Bucket), legacy, sweptKey, roots)
-	apart := append(slices.Clip(nested), unchecked...)
-	kept := append(slices.Clip(free), apart...)
+	byKey := func(a, b sweptObject) int { return strings.Compare(a.key, b.key) }
+	free = slices.SortedFunc(slices.Values(free), byKey)
+	apart := slices.SortedFunc(slices.Values(append(slices.Clip(nested), unchecked...)), byKey)
+	kept := slices.SortedFunc(slices.Values(append(slices.Clip(free), apart...)), byKey)
 	if len(kept) == 0 {
 		return
 	}
-	slices.SortFunc(kept, func(a, b sweptObject) int { return strings.Compare(a.key, b.key) })
 	k := LegacyKept{ByClass: map[types.StorageClass]ClassTotal{}}
 	for _, o := range kept {
 		class := o.class
@@ -81,7 +98,7 @@ func (p *Pipeline) keptLegacy(ctx context.Context, client s3.ListObjectsV2APICli
 		k.Objects++
 		k.Bytes += o.bytes
 	}
-	file, left, ferr := writeLegacyKeys(p.config.UploadID, kept)
+	file, left, ferr := writeLegacyKeys(p.config.UploadID, free, apart)
 	if ferr == nil {
 		k.KeysFile = file
 	}
@@ -108,7 +125,7 @@ func (p *Pipeline) keptLegacy(ctx context.Context, client s3.ListObjectsV2APICli
 	var keys []string
 	for i, o := range kept {
 		if i < unnamedShown {
-			keys = append(keys, "s3://"+b+"/"+o.key)
+			keys = append(keys, shownKey("s3://"+b+"/"+o.key))
 		}
 	}
 	if more := n - unnamedShown; more > 0 {
@@ -131,15 +148,33 @@ func (p *Pipeline) keptLegacy(ctx context.Context, client s3.ListObjectsV2APICli
 	var named []string
 	for i, o := range apart {
 		if i < unnamedShown {
-			named = append(named, "s3://"+b+"/"+o.key)
+			named = append(named, shownKey("s3://"+b+"/"+o.key))
 		}
 	}
 	if more := len(apart) - unnamedShown; more > 0 {
 		named = append(named, fmt.Sprintf("and %d more", more))
 	}
+	last := ""
+	if ferr == nil {
+		last = fmt.Sprintf("; the keys file lists %s last, after its %q line", plural(len(apart), "it", "them"),
+			legacyCheckFirst)
+	}
 	fmt.Fprintf(os.Stderr, "⚠️  %d of them %s in an upload root below this upload's that %s. Another upload may be "+
-		"stored there, at a prefix inside this upload's, so check that none is before you remove %s: %s\n",
-		len(apart), plural(len(apart), "is", "are"), why, plural(len(apart), "it", "those"), strings.Join(named, ", "))
+		"stored there, at a prefix inside this upload's, so check that none is before you remove %s%s: %s\n",
+		len(apart), plural(len(apart), "is", "are"), why, plural(len(apart), "it", "those"), last,
+		strings.Join(named, ", "))
+}
+
+// shownKey is s, an S3 URI that holds a key S3 listed, as a message shows it
+// (#2312 review round 3): as it is when it is valid UTF-8 and every rune
+// prints, or else quoted, with each that doesn't escaped (\r, \n, \x1b,
+// \u202e), so a key can't move the cursor, clear the line or reorder the
+// text on a terminal, and still says each byte it holds.
+func shownKey(s string) string {
+	if utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return s
+	}
+	return strconv.Quote(s)
 }
 
 // legacyBytes is k's bytes, and by class when it holds more than one.
@@ -155,31 +190,54 @@ func legacyBytes(k LegacyKept) string {
 	return fmt.Sprintf("%s: %s", sweptBytes(k.Bytes), strings.Join(by, ", "))
 }
 
-// writeLegacyKeys writes the keys of kept to the file of upload id under
+// writeLegacyKeys writes the keys of free, then, after a line that starts
+// with legacyCheckFirst, those of apart, to the file of upload id under
 // legacyKeysDir, one per line, and returns its path and how many it left
-// out, those whose key holds a line break, which a line can't hold.
-func writeLegacyKeys(id string, kept []sweptObject) (file string, left int, err error) {
+// out, those whose key holds a line break, which a line can't hold. It
+// writes a file beside it and renames that onto it (#2312 review round 3),
+// so a link at the file's name is replaced, not followed.
+func writeLegacyKeys(id string, free, apart []sweptObject) (file string, left int, err error) {
 	dir, err := legacyKeysDir()
 	if err != nil {
 		return "", 0, err
 	}
-	if !manifest.IsUploadIDSegment(id) {
-		return "", 0, fmt.Errorf("upload ID %q can't name a file", id)
+	if err := resume.ValidateUploadID(id); err != nil {
+		return "", 0, fmt.Errorf("name the keys file: %w", err)
 	}
 	var sb strings.Builder
-	for _, o := range kept {
-		if strings.ContainsAny(o.key, "\r\n") {
-			left++
-			continue
+	write := func(objects []sweptObject) {
+		for _, o := range objects {
+			if strings.ContainsAny(o.key, "\r\n") {
+				left++
+				continue
+			}
+			sb.WriteString(o.key)
+			sb.WriteByte('\n')
 		}
-		sb.WriteString(o.key)
-		sb.WriteByte('\n')
+	}
+	write(free)
+	if len(apart) > 0 {
+		sb.WriteString(legacyCheckFirst + ": each key below is in an upload root below this upload's that holds no " +
+			"manifest, or couldn't be checked for one. Another upload may be stored there: check before you remove it.\n")
+		write(apart)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", 0, fmt.Errorf("create %s: %w", dir, err)
 	}
 	file = filepath.Join(dir, id+".txt")
-	if err := os.WriteFile(file, []byte(sb.String()), 0o600); err != nil {
+	tmp, err := os.CreateTemp(dir, id+".*.tmp")
+	if err != nil {
+		return "", 0, fmt.Errorf("write %s: %w", file, err)
+	}
+	_, err = tmp.WriteString(sb.String())
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), file)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
 		return "", 0, fmt.Errorf("write %s: %w", file, err)
 	}
 	return file, left, nil

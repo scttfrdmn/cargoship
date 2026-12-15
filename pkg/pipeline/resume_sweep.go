@@ -90,8 +90,11 @@ type sweepAPI interface {
 //   - A data object (under shard-<n>/ or files/) is deleted when m doesn't
 //     name it, this run didn't send it, deleteReplaced didn't handle it, and
 //     S3 dates it before this run started. #2312: an object at a key a
-//     direct upload from v0.31.0 to v0.43.x stored a file at is never
-//     deleted; keptLegacy says and counts those m doesn't name.
+//     direct upload from v0.31.0 to v0.43.x stored a file at, outside
+//     shard-<n>/ and files/, is never deleted; keptLegacy says and counts
+//     those m doesn't name. One such an upload stored under shard-<n>/ or
+//     files/, of a source file whose path starts with one, can't be told
+//     from a stopped run's data object, and is deleted as one.
 //   - A multipart upload initiated before this run started is aborted once it
 //     has received no part for sweepQuietPeriod. One that received a part
 //     since is left and named: a run may still be storing it.
@@ -414,7 +417,10 @@ type sweepListing struct {
 // legacy, of any date, for keptLegacy to report: the sweep never deletes
 // one. Such an upload saved no partial manifest, so its resume starts afresh
 // and stores every file again; the stopped run's copies stayed, billed,
-// named by no manifest, and said nowhere.
+// named by no manifest, and said nowhere. A copy it stored under shard-<n>/
+// or files/, of a source file whose path starts with one, is data here, as
+// nothing in its key tells it from a stopped run's (docs/guides/resuming.md
+// names this exception).
 func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2APIClient, roots []string,
 	keep map[string]bool) sweepListing {
 	l := sweepListing{seen: map[string]bool{}}

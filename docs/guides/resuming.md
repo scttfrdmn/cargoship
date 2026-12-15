@@ -382,8 +382,9 @@ whole upload:
   records which files a stopped run of one stored, so its resume says
   `📦 No saved progress for <upload-id> in S3 — starting a fresh upload.`
   and stores every file again, under `files/` or in chunks. The stopped
-  run's copies stay where they are: the resume never deletes an object at
-  such a key. Since v0.54.0 it says them on stderr, once its manifest is
+  run's copies stay where they are, but for those under `files/` or
+  `shard-<n>/` (the next item): the resume deletes no other object at such a
+  key. Since v0.54.0 it says them on stderr, once its manifest is
   stored, `⚠️  Kept <n> objects (<size> in <class>) under
   s3://<bucket>/<prefix>/uploads/<upload-id>/ at keys a direct upload before
   v0.44.0 stored its files at, which no manifest names (#2312). …`, lists
@@ -401,6 +402,21 @@ whole upload:
     segment (`x//y`): such a run stored them under the prefix cleaned,
     `x/y/uploads/<upload-id>/<path>`, which the resume doesn't list for them.
     Look for them there, outside `files/`, as the section below describes.
+- **The exception: such a run's copy under `files/` or `shard-<n>/` is
+  deleted.** That run stored a source file whose path starts with `files/`
+  or `shard-`, in a top-level directory named `files` or under a top-level
+  entry named `shard-…`, at `uploads/<upload-id>/files/…` or
+  `uploads/<upload-id>/shard-…`. A release since v0.44.0 stores its own
+  files and chunks there, and nothing tells such a copy from what a stopped
+  run of this release left. So the resume deletes it, counted in what it
+  removed, when no manifest names it, and stores a file over it when one of
+  this run's files has its key. It isn't kept or listed. Under a prefix with
+  an interior `//`, or a `.` or `..` segment, it deletes one under
+  `x/y/uploads/<upload-id>/files/` the same way. Before you resume such an
+  upload whose source has a top-level `files` or `shard-…` entry, list those
+  keys and copy out any you want, as [Copies a direct upload before v0.44.0
+  left](#copies-a-direct-upload-before-v0-44-0-left) describes. A ghostship
+  cycle's resume deletes nothing: it names and counts them in its one line.
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
   not even its own partial manifest or the stored chunks it left out of its
   manifest (below), since the writer's role can't, by design. It names what it
@@ -1366,14 +1382,37 @@ A direct upload from v0.31.0 through v0.43.x stored each file at
 `uploads/<upload-id>/<path>`, and saved no partial manifest. A resume of one
 stores every file again, and keeps the copies the stopped run stored, which
 no manifest names (see [What a resume keeps](#what-a-resume-keeps)). It
-never deletes them, since nothing ties them to the source it resumed: a
-`create upload --resume --upload-id` that names another upload's ID, on a
-host without that upload's state, finds that upload's copies there. Nor can
-it tell them from the objects of a run of that release that is still
-storing the upload on another host, whose manifest would name them
+deletes none outside `files/` and `shard-<n>/`, since nothing ties them to
+the source it resumed: a `create upload --resume --upload-id` that names
+another upload's ID, on a host without that upload's state, finds that
+upload's copies there. Nor can it tell them from the objects of a run of
+that release that is still storing the upload on another host, whose
+manifest would name them
 ([#2312](https://github.com/scttfrdmn/cargoship/issues/2312)).
 
-The resume lists their keys, one per line, in
+**Before the resume, when the source has a top-level `files` or `shard-…`
+entry.** Such a run stored a file whose path starts with `files/` or
+`shard-` at `uploads/<upload-id>/files/…` or `uploads/<upload-id>/shard-…`,
+where a release since v0.44.0 stores its own files and chunks. The resume
+can't tell such a copy from what a stopped run of this release left there:
+it deletes the copy when no manifest names it, and stores a file over it
+when one of its files has that key. It doesn't keep or list one. So first
+make sure no run of the upload by a release before v0.44.0 is still going
+(step 1 below), then list those keys, in bucket `b`, and copy out any you
+want (step 2):
+
+```bash
+aws s3api list-objects-v2 --bucket b --prefix '<prefix>/uploads/<upload-id>/files/' --query 'Contents[].[Key]' --output text
+aws s3api list-objects-v2 --bucket b --prefix '<prefix>/uploads/<upload-id>/shard-' --query 'Contents[].[Key]' --output text
+```
+
+Under a prefix with an interior `//`, or a `.` or `..` segment, list
+`x/y/uploads/<upload-id>/files/` under `x//y` the same way. Once the resume
+has deleted or replaced such a copy, a versioned bucket keeps it as a
+noncurrent version, which `aws s3api list-object-versions` lists; an
+unversioned one doesn't.
+
+The resume lists the keys of the copies it keeps, one per line, in
 `~/.cargoship/legacy-copies/<upload-id>.txt`, and the warning names the
 file. To remove them, in bucket `b`:
 
@@ -1384,14 +1423,18 @@ file. To remove them, in bucket `b`:
    `aws s3 cp 's3://b/<key>' <dir>/` downloads one. If the upload ID was
    another upload's, the copies are that upload's files, which may be the
    only copy of them.
-3. Check each key: one in an upload root below this one,
-   `…/uploads/<upload-id>/<dir>/uploads/<other-id>/…`, may be another
-   upload's. The warning names those apart. Leave any whose root holds a
-   `manifest…` object.
-4. Remove the rest, each exactly as listed:
+3. Check each key the file lists after its line `# check first: …`. Each
+   is in an upload root below this one,
+   `…/uploads/<upload-id>/<dir>/uploads/<other-id>/…`, that held no
+   manifest, or that the resume couldn't check for one, so it may be
+   another upload's. The warning names those apart too. Leave any whose root
+   holds a `manifest…` object, and remove the others by hand.
+4. Remove the rest, each exactly as listed. This loop stops at the
+   `# check first` line, so it leaves the keys of step 3:
 
 ```bash
 while IFS= read -r key; do
+  case $key in '# check first'*) break ;; esac
   aws s3api delete-object --bucket b --key "$key"
 done < ~/.cargoship/legacy-copies/<upload-id>.txt
 ```
@@ -1405,7 +1448,10 @@ file couldn't be written, the warning says why. List the keys then with
 `aws s3api list-objects-v2 --bucket b --prefix '<prefix>/uploads/<upload-id>/'
 --query 'Contents[].[Key]' --output text`, and leave out every key under
 `files/` or `shard-<n>/`, and every name at the root that starts with
-`manifest.`. Under a prefix with an interior `//`, or a `.` or `..` segment,
+`manifest.`. After the resume, a key under `files/` or `shard-<n>/` is the
+upload's own, or one the resume said it couldn't delete: a copy that was
+there is gone, deleted or replaced, as described above. Check a key in an
+upload root below this one as step 3 says. Under a prefix with an interior `//`, or a `.` or `..` segment,
 list the prefix cleaned, `x/y/uploads/<upload-id>/` under `x//y`, the same
 way, first checking that it holds no `manifest…` object.
 
