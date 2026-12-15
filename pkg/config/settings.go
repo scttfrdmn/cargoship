@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -112,6 +113,123 @@ type FileSettings struct {
 	// upload_history_location and the contract pricing. Budgets are kept in the budget store (`cargoship budget set`),
 	// not read from here.
 	CostControl []string
+
+	// OldDefaultStorageClasses is set when the file's
+	// security.allowed_storage_classes is oldSetupStorageClasses, in any
+	// order, each once: the list cargoship setup wrote into every file it
+	// saved before v0.42.0 (#909), and config --show before v0.41.1 (#891).
+	// It is CargoShip's default, not a policy the user chose (#2318 review).
+	// The key is in Unread all the same: nothing reads it.
+	OldDefaultStorageClasses bool
+
+	// InertPolicyKeys lists the SecurityPolicyKeys the file sets to a value
+	// that restricts nothing (inertPolicy): no value, an empty one, an empty
+	// list or mapping, or a max_file_size of 0, sorted (#2318 review). Each
+	// is in Unread too.
+	InertPolicyKeys []string
+}
+
+// securityPolicyKeys are the security keys that read as policy but that
+// nothing enforces (#2318). security.require_encryption, which is enforced,
+// isn't among them.
+var securityPolicyKeys = []string{
+	"security.allowed_regions",
+	allowedStorageClassesKey,
+	"security.blocked_extensions",
+	maxFileSizeKey,
+}
+
+// maxFileSizeKey is the policy key whose value is a size.
+const maxFileSizeKey = "security.max_file_size"
+
+// SecurityPolicyKeys returns the security keys that read as policy but that
+// nothing enforces (#2318), sorted.
+func SecurityPolicyKeys() []string { return slices.Sorted(slices.Values(securityPolicyKeys)) }
+
+// securityPolicyKey reports whether key is one of securityPolicyKeys or a key
+// under one.
+func securityPolicyKey(key string) bool {
+	return slices.ContainsFunc(securityPolicyKeys, func(p string) bool {
+		return key == p || strings.HasPrefix(key, p+".")
+	})
+}
+
+// inertPolicy reports whether n, the value of the security policy key key
+// with its aliases resolved, restricts nothing (#2318 review): no value, an
+// empty one, an empty list, a mapping with no keys once its "<<" merges are
+// read ({}, or {<<: *e} where e is {}), or for max_file_size, a size of 0. A
+// list with any item in it, a size other than 0, or any other value would
+// read as a restriction.
+func inertPolicy(key string, n *yaml.Node) bool {
+	switch {
+	case isNull(n):
+		return true
+	case n.Kind == yaml.SequenceNode:
+		return len(n.Content) == 0
+	case n.Kind == yaml.MappingNode:
+		entries, err := yamlkeys.Entries(n)
+		return err == nil && len(entries) == 0
+	case n.Kind == yaml.ScalarNode:
+		v := strings.TrimSpace(n.Value)
+		return v == "" || (key == maxFileSizeKey && zeroSize(v))
+	}
+	return false
+}
+
+// zeroNumber is a number written as 0: one or more zeros, with a sign or a
+// decimal point or neither (0, -0, 0.0, .0).
+var zeroNumber = regexp.MustCompile(`^[+-]?(0+\.?0*|\.0+)$`)
+
+// sizeUnits are the units, lower-cased, a size of 0 may be written with.
+var sizeUnits = []string{"", "b", "byte", "bytes", "k", "kb", "kib", "m", "mb", "mib", "g", "gb", "gib",
+	"t", "tb", "tib", "p", "pb", "pib"}
+
+// zeroSize reports whether v is a size of 0, with or without a unit: 0,
+// 0B, 0 GB, 0.0MB. The number is 0 as written (#2318 review round 3): a
+// number that only rounds to 0, such as 1e-400, isn't one, and nor is a 0
+// followed by anything but a unit (0x).
+func zeroSize(v string) bool {
+	num, unit := v, ""
+	if i := strings.IndexFunc(v, func(r rune) bool { return !strings.ContainsRune("+-.0123456789", r) }); i >= 0 {
+		num, unit = v[:i], strings.TrimSpace(v[i:])
+	}
+	return zeroNumber.MatchString(num) && slices.Contains(sizeUnits, strings.ToLower(unit))
+}
+
+// allowedStorageClassesKey is the security key an older setup wrote with
+// oldSetupStorageClasses.
+const allowedStorageClassesKey = "security.allowed_storage_classes"
+
+// oldSetupStorageClasses is the security.allowed_storage_classes list,
+// sorted, that DefaultConfig has held since v0.3.1 and that cargoship setup
+// before v0.42.0 and config --show before v0.41.1 wrote into the config
+// file. Nothing enforces it.
+var oldSetupStorageClasses = []string{"DEEP_ARCHIVE", "GLACIER", "INTELLIGENT_TIERING", "ONEZONE_IA", "STANDARD", "STANDARD_IA"}
+
+// OldSetupListsClass reports whether class, in any case and with '-' for
+// '_', is one of the six storage classes of the list an older setup wrote
+// (OldDefaultStorageClasses). GLACIER_IR, which came after it, isn't (#2318
+// review round 3).
+func OldSetupListsClass(class string) bool {
+	return slices.Contains(oldSetupStorageClasses, string(awsconfig.NormalizeStorageClass(class)))
+}
+
+// isOldDefaultStorageClasses reports whether n, a key's value with its
+// aliases resolved, is a list of oldSetupStorageClasses in any order, each
+// once.
+func isOldDefaultStorageClasses(n *yaml.Node) bool {
+	if n == nil || n.Kind != yaml.SequenceNode || len(n.Content) != len(oldSetupStorageClasses) {
+		return false
+	}
+	got := make([]string, 0, len(n.Content))
+	for _, c := range n.Content {
+		if c = yamlkeys.Deref(c); c == nil || c.Kind != yaml.ScalarNode {
+			return false
+		}
+		got = append(got, c.Value)
+	}
+	slices.Sort(got)
+	return slices.Equal(got, oldSetupStorageClasses)
 }
 
 // LoadFileSettings reads the config file ResolveConfigFile finds (or
@@ -277,7 +395,11 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 
 	// #1644: an anchor's key that a read key uses through an alias is the
 	// value that key reads, so it isn't reported as having no effect. A key
-	// reached through an alias that nothing reads still is.
+	// reached through an alias that nothing reads still is. #2318 review
+	// round 3: a security policy key isn't one. Its value is a policy all the
+	// same, which nothing enforces, so a read key aliasing its anchor
+	// (allowed_storage_classes: &c GLACIER, then default_storage_class: *c)
+	// hid it from both the refusal and the warning.
 	used := map[*yaml.Node]bool{}
 	for key, n := range leaves {
 		if isReadKey(key) || pricing.read[key] {
@@ -286,7 +408,7 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 	}
 	for key := range leaves {
 		switch {
-		case lv.via[key] == 0 && used[leaves[key]] && !isReadKey(key) && !pricing.read[key]:
+		case lv.via[key] == 0 && used[leaves[key]] && !isReadKey(key) && !pricing.read[key] && !securityPolicyKey(key):
 		case key == pricingSection || strings.HasPrefix(key, pricingSection+"."):
 			if !pricing.read[key] {
 				s.CostControl = append(s.CostControl, key)
@@ -299,6 +421,13 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 		}
 	}
 	s.CostControl = append(s.CostControl, pricing.unread...)
+	s.OldDefaultStorageClasses = isOldDefaultStorageClasses(leaves[allowedStorageClassesKey])
+	for _, key := range securityPolicyKeys {
+		if n, ok := leaves[key]; ok && inertPolicy(key, n) {
+			s.InertPolicyKeys = append(s.InertPolicyKeys, key)
+		}
+	}
+	sort.Strings(s.InertPolicyKeys)
 	sort.Strings(s.Unread)
 	sort.Strings(s.CostControl)
 	return s, nil

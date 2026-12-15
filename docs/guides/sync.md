@@ -336,6 +336,64 @@ it was. `verify` now also fails a version that holds a file and other files
 under it, as one a `dataset prune` compacted from such a chain may. Run `sync
 --force` to upload the source as a full version.
 
+On a source that ignores case, as macOS's APFS and NTFS do by default, the
+directory `Dir/` that became the file `dir` is one path, and since v0.54.0 it is
+replaced too ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)),
+unless the version records that its source keeps case (below). Each
+version records whether its source ignores case (`source_folds_case` in the
+[manifest](/reference/format/manifest)). Before, the dataset kept `Dir/x.dat`
+beside `dir`: a restore of the latest version refused with an output path
+collision, `verify --deep` passed, and the next sync found no changes. On a
+source that keeps case, as Linux's filesystems do, `Dir/x.dat` and `dir` are two
+paths, and the dataset keeps both. Only ASCII letters are compared without case.
+A name that differs only in the case of another letter, such as `Ä/` and `ä`, is
+compared as recorded, so a restore to a destination that ignores case refuses
+the pair as before, and names both.
+
+A source can ignore case at its root and keep it in a directory below: a Samba
+share of a Linux filesystem, a directory WSL made case sensitive, or a
+case-sensitive volume mounted inside it. Such a directory can hold both `dir`
+and `Dir/`. When the scan finds a directory that holds two names equal but for
+case, the version records that its source keeps case, so the dataset keeps
+both, and no file is hidden. The scan compares names as `verify` does, by
+Unicode case and normalization, so the same goes for `straße` beside `strasse`
+and for a name in NFD beside its NFC form, which NTFS keeps apart.
+
+One such pair, in any directory, makes the whole version record that its source
+keeps case, and so does each version after it while the pair stays. Those
+versions compare every name with its case, as before v0.54.0: a directory
+`Dir/` that becomes the file `dir` anywhere in the source isn't replaced, the
+dataset keeps `Dir/x.dat` beside `dir`, and a restore to a destination that
+ignores case refuses the pair and names both. Run `sync --force` to upload the
+source as a full version, which holds only the files the source does.
+
+The scan compares each name a directory holds with the names beside it,
+including the name of an excluded directory and of one it can't read. It reads
+no name inside such a directory, so a pair there isn't found. When `verify`
+checks a dataset, it compares the names without case only when the latest
+version records that its source ignores case and no version the dataset holds
+files of records that its source keeps case. So when a later sync excludes a
+directory in which an earlier version found a pair, the earlier version's files
+are still compared exactly, and `verify` passes them. This is only how `verify`
+compares the dataset's names: when a sync merges the versions, each newer
+version's files still hide the older entries by how its own source compares
+names.
+
+A version written before v0.54.0 records nothing about its source, so it leaves
+the comparison to the latest version. Such a release's sync of `Dir/` becoming
+`dir` kept `Dir/x.dat` beside `dir`, and `verify` of the upgraded dataset fails
+that pair and names `sync --force`, as a restore to a destination that ignores
+case refuses it. The cost is one rarer false failure. A version written before
+v0.54.0 can also hold such a pair legitimately, in a directory that keeps case.
+If a later sync excludes that directory, `verify` fails the pair too. Run
+`sync --force` to upload the source as a full version.
+
+A `dataset prune` that compacts a version writes the dataset's merged view as
+the new base. When that view holds files of a version that records that its
+source keeps case, the base records that too. Later versions are then compared
+exactly while the dataset holds any of the base's files, even after the pair is
+gone from the source, until `sync --force` uploads a full version.
+
 A file the previous version holds that is now a symbolic link or a special file
 (a FIFO, a socket, a device) isn't recorded deleted. Sync stores regular files
 only and never follows a link, so the new version records nothing at that path,
