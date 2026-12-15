@@ -45,7 +45,12 @@ one of those refusals.
   a new upload, so it is safe in a retry loop. If the upload it would resume
   already completed, it says so and exits `0`, uploading nothing, while the
   source is unchanged since that upload. Once the source changes, it starts a
-  new upload ([below](#already-completed-nothing-to-resume)).
+  new upload ([below](#already-completed-nothing-to-resume)). If it can't look
+  for an interrupted upload, as when the state directory `~/.cargoship/state`
+  can't be read, it exits `1` and uploads nothing (since v0.54.0,
+  [#2385](https://github.com/scttfrdmn/cargoship/issues/2385)). Before, it
+  warned "Failed to check for interrupted uploads" and started a new upload,
+  sending every file again. Make the directory readable and run it again.
 - **`--force-restart`** ignores the saved state and starts a new upload.
 :::
 

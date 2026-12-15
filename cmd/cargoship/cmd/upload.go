@@ -540,7 +540,12 @@ Examples:
 					chunkFlags: chunkFlags, shardCount: shardCount, project: dvcProject, tags: uploadTagMap,
 					incremental: incrementalMode, prev: prevLoaded,
 				}
-				if derr != nil {
+				if derr != nil && resumeFlag {
+					// #2385: --resume asked to resume, and a new upload sent every
+					// file again under a new ID, with the stopped one's objects
+					// left billed.
+					return resumeDetectError(absPath, bucket, prefix, derr)
+				} else if derr != nil {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
 				} else if resumeFlag && detectedState != nil && detectedState.IsComplete() {
 					// #1786 review round 2: the upload --resume would resume, by
@@ -3971,6 +3976,23 @@ func (f encryptionFlags) keySource() string {
 func interruptedUploadOf(source, bucket, prefix string) (bool, []resume.SkippedState) {
 	st, skipped, err := resume.DetectInterruptedUpload(source, bucket, prefix)
 	return err == nil && st != nil && !st.IsComplete(), skipped
+}
+
+// resumeDetectError is upload --resume's refusal when its look for an
+// interrupted upload of source to bucket and prefix failed with err, as on a
+// state directory it can't read (#2385). The run warned and started a new
+// upload: every file sent again under a new ID, and the stopped upload's
+// objects left in S3, named by no manifest. It exits 1, before anything is
+// stored.
+func resumeDetectError(source, bucket, prefix string, err error) error {
+	dir, derr := resume.GetStateDir()
+	if derr != nil {
+		dir = filepath.Join("~", ".cargoship", "state")
+	}
+	return fmt.Errorf("--resume: can't look for an interrupted upload of %s to s3://%s/%s: %w. Nothing was uploaded. "+
+		"Make the resume state directory %s readable and run it again; then `cargoship resume list` lists the saved "+
+		"uploads, `cargoship resume <upload-id>` resumes one, and `cargoship resume clean` removes their states. "+
+		"Without --resume the run starts a new upload", source, bucket, prefix, err, dir)
 }
 
 // resumeEncryption returns the KMS key and manifest encryption a resuming
