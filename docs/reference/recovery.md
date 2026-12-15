@@ -51,11 +51,13 @@ one of those refusals.
   [#2385](https://github.com/scttfrdmn/cargoship/issues/2385)). Before, it
   warned "Failed to check for interrupted uploads" and started a new upload,
   sending every file again. Fix the directory as the message says, and run it
-  again. So too when it finds no readable state of the upload while a state
-  file can't be read, as a corrupt one, which may be the upload's: the message
+  again. So too when a state file can't be read, as a corrupt one, and it may
+  be the upload's: when no readable state of the upload is found, when the
+  one found completed, or when the skipped file was saved after the one found
+  was last saved, so it may be a later run of the same upload. The message
   names each file. Fix it, move it aside, or remove it with
-  `cargoship resume clean <upload-id>`. A readable state of the upload is
-  resumed whatever is skipped beside it, with a warning for each skipped file.
+  `cargoship resume clean <upload-id>`. An interrupted state of the upload is
+  resumed beside a skipped file saved before it, with a warning for the file.
 - **`--force-restart`** ignores the saved state and starts a new upload.
 :::
 

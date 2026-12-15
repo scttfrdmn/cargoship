@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -129,22 +130,75 @@ func TestUploadResume_RefusedWhenAStateFileCantBeRead(t *testing.T) {
 	}
 }
 
-// TestUploadResume_ResumesBesideAStateFileThatCantBeRead pins the scope of
-// the #2390 review's refusal: a readable state of the upload is resumed, and
-// a state file beside it that can't be read is warned of, as before, rather
-// than refusing every --resume while such a file is there.
-func TestUploadResume_ResumesBesideAStateFileThatCantBeRead(t *testing.T) {
+// TestUploadResume_RefusedWhenASkippedStateMayBeALaterRun pins the #2390
+// review's second round. A readable state of the upload was found, so the
+// refusal above didn't apply, but a corrupt state file beside it may be a
+// later run of the same upload, interrupted. A completed state took the
+// completed branch, which starts a new upload once the source changes; and
+// DetectInterruptedUpload takes the newest readable state, so an interrupted
+// one saved before the skipped file was resumed, as --force-restart or a
+// "no" at the prompt leave the stopped upload's state. Both exit 1 now, and
+// store nothing.
+func TestUploadResume_RefusedWhenASkippedStateMayBeALaterRun(t *testing.T) {
+	const corrupt = "20261214-00000000002390cc"
+	t.Run("beside a completed state", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		prefix := fmt.Sprintf("resume-completed-2390-%d", time.Now().UnixNano())
+		src, id := completedWithLeftStateWith(t, e, prefix, nil)
+		require.NoError(t, resume.MarkCompleted(id))
+		file := corruptState2390(t, corrupt)
+		// The source changed since, so the completed branch starts a new upload.
+		require.NoError(t, os.WriteFile(filepath.Join(src, "new-2390.dat"), []byte("cargoship-test 2390 new\n"), 0o600))
+		before := sortedKeys(t, e, prefix)
+
+		out, err := e.upload(t, src, prefix, "--resume")
+		require.Error(t, err, out)
+		assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+		assert.Contains(t, err.Error(), "is of upload "+id+", which completed, and these resume states can't be read")
+		assert.Contains(t, err.Error(), file, "the refusal names each file")
+		assert.Equal(t, before, sortedKeys(t, e, prefix), "a refused --resume stores nothing")
+	})
+
+	t.Run("saved since an interrupted state", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		src := interruptedSource(t)
+		prefix := fmt.Sprintf("resume-later-2390-%d", time.Now().UnixNano())
+		id := fmt.Sprintf("20261214-%016x", time.Now().UnixNano())
+		e.interruptedUploadWith(t, src, prefix, id, func(*pipeline.PipelineConfig) {})
+		st, err := resume.LoadState(id)
+		require.NoError(t, err)
+		file := corruptState2390(t, corrupt)
+		later := st.LastSave.Add(time.Minute)
+		require.NoError(t, os.Chtimes(file, later, later))
+		before := sortedKeys(t, e, prefix)
+
+		out, err := e.upload(t, src, prefix, "--resume")
+		require.Error(t, err, out)
+		assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+		assert.Contains(t, err.Error(), "is of upload "+id+", last saved ")
+		assert.Contains(t, err.Error(), "may have been saved since, so any of them may be a later upload of it")
+		assert.Contains(t, err.Error(), file, "the refusal names each file")
+		assert.Equal(t, before, sortedKeys(t, e, prefix), "a refused --resume stores nothing")
+	})
+}
+
+// TestUploadResume_ResumesBesideAnOlderStateFileThatCantBeRead pins the scope
+// of the #2390 review's refusal: a readable interrupted state of the upload
+// is resumed, and a state file beside it that can't be read, saved before
+// it, is warned of, as before, rather than refusing every --resume while
+// such a file is there.
+func TestUploadResume_ResumesBesideAnOlderStateFileThatCantBeRead(t *testing.T) {
 	e := newUploadEmulator(t)
 	src := interruptedSource(t)
 	prefix := fmt.Sprintf("resume-beside-2390-%d", time.Now().UnixNano())
 	id := fmt.Sprintf("20261214-%016x", time.Now().UnixNano())
 	e.interruptedUploadWith(t, src, prefix, id, func(*pipeline.PipelineConfig) {})
-	dir, err := resume.GetStateDir()
+	st, err := resume.LoadState(id)
 	require.NoError(t, err)
 	const corrupt = "20261214-00000000002390bb"
-	file := filepath.Join(dir, corrupt+resume.StateFileExtension)
-	require.NoError(t, os.WriteFile(file, []byte(`{"upload_id":`), 0o600))
-	t.Cleanup(func() { _ = os.Remove(file) })
+	file := corruptState2390(t, corrupt)
+	earlier := st.LastSave.Add(-time.Hour)
+	require.NoError(t, os.Chtimes(file, earlier, earlier))
 
 	out, err := e.upload(t, src, prefix, "--resume")
 	require.NoError(t, err, out)
@@ -153,4 +207,24 @@ func TestUploadResume_ResumesBesideAStateFileThatCantBeRead(t *testing.T) {
 	require.Len(t, ms, 1)
 	assert.Equal(t, id, ms[0].UploadID, "the readable state's upload is resumed")
 	assert.Len(t, ms[0].Files, interruptedFiles)
+}
+
+// corruptState2390 writes a corrupt state file for upload id in the state
+// directory, removed when the test ends, and returns its path.
+func corruptState2390(t *testing.T, id string) string {
+	t.Helper()
+	dir, err := resume.GetStateDir()
+	require.NoError(t, err)
+	file := filepath.Join(dir, id+resume.StateFileExtension)
+	require.NoError(t, os.WriteFile(file, []byte(`{"upload_id":`), 0o600))
+	t.Cleanup(func() { _ = os.Remove(file) })
+	return file
+}
+
+// sortedKeys is e.keys under prefix, sorted.
+func sortedKeys(t *testing.T, e *uploadEmulator, prefix string) []string {
+	t.Helper()
+	keys := e.keys(t, prefix)
+	slices.Sort(keys)
+	return keys
 }

@@ -549,10 +549,10 @@ Examples:
 					return resumeDetectError(absPath, bucket, prefix, derr)
 				} else if derr != nil {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
-				} else if resumeFlag && detectedState == nil && len(skippedStates) > 0 {
-					// #2390 review: and so when no state of the upload was
-					// found while a state file was skipped, which may be its.
-					return resumeSkippedError(absPath, bucket, prefix, skippedStates)
+				} else if resumeFlag && mayHideTheUpload(detectedState, skippedStates) {
+					// #2390 review: and so when a state file was skipped which
+					// may be the upload's.
+					return resumeSkippedError(absPath, bucket, prefix, detectedState, skippedStates)
 				} else if resumeFlag && detectedState != nil && detectedState.IsComplete() {
 					// #1786 review round 2: the upload --resume would resume, by
 					// a state marked completed, as a resume that found its
@@ -4009,27 +4009,73 @@ func resumeDetectError(source, bucket, prefix string, err error) error {
 		source, bucket, prefix, err, fix)
 }
 
-// resumeSkippedError is upload --resume's refusal when its look for an
-// interrupted upload of source to bucket and prefix found none, and skipped
-// state files it couldn't read, which may be the upload's (#2390 review, of
-// #2385's kind). The run said it was starting a new upload, and exited 0. It
-// exits 1, before anything is stored, naming each file; the warnings before
-// it say why each was skipped. A readable state of the upload is resumed
-// whatever is skipped beside it, so a broken file of another upload blocks
-// only a --resume that has nothing to resume, until it is moved aside.
-func resumeSkippedError(source, bucket, prefix string, skipped []resume.SkippedState) error {
+// mayHideTheUpload reports whether a state file in skipped, which
+// DetectInterruptedUpload couldn't read, may be the state of the upload an
+// `upload --resume` is to resume, found being the readable state of its
+// source and destination that it found, or nil (#2390 review). One may be
+// when none was found, and when the one found completed: a later run of the
+// same upload, interrupted, may have left the skipped one. And
+// DetectInterruptedUpload takes the newest readable state, so one saved since
+// found's last save may be a later upload of them, as --force-restart and a
+// "no" at the prompt leave the stopped upload's state; and so may one whose
+// file can't be looked at. One saved before is another upload's, or an
+// earlier one's, and found is resumed beside it.
+func mayHideTheUpload(found *resume.UploadState, skipped []resume.SkippedState) bool {
+	if len(skipped) == 0 {
+		return false
+	}
+	if found == nil || found.IsComplete() {
+		return true
+	}
+	for _, s := range skipped {
+		fi, err := os.Stat(skippedStatePath(s))
+		if err != nil || !fi.ModTime().Before(found.LastSave) {
+			return true
+		}
+	}
+	return false
+}
+
+// skippedStatePath is the file of a state DetectInterruptedUpload skipped.
+func skippedStatePath(s resume.SkippedState) string {
 	dir, err := resume.GetStateDir()
 	if err != nil {
-		dir = filepath.Join("~", ".cargoship", "state") // unreachable: the look found the directory
+		dir = filepath.Join("~", ".cargoship", "state") // unreachable: the look listed the directory
 	}
+	return filepath.Join(dir, s.UploadID+resume.StateFileExtension)
+}
+
+// resumeSkippedError is upload --resume's refusal when its look for an
+// interrupted upload of source to bucket and prefix skipped state files it
+// couldn't read, which may be the upload's (mayHideTheUpload), found being
+// the readable state it found, or nil (#2390 review, of #2385's kind). The
+// run resumed nothing, or the wrong upload: it said it was starting a new
+// upload, and exited 0, or settled a completed one, which starts a new upload
+// once the source changes, or resumed an earlier one. It exits 1, before
+// anything is stored, naming each file; the warnings before it say why each
+// was skipped. So a broken file of another upload blocks a --resume only
+// while it may be this one's, until it is moved aside.
+func resumeSkippedError(source, bucket, prefix string, found *resume.UploadState, skipped []resume.SkippedState) error {
 	files := make([]string, 0, len(skipped))
 	for _, s := range skipped {
-		files = append(files, filepath.Join(dir, s.UploadID+resume.StateFileExtension))
+		files = append(files, skippedStatePath(s))
 	}
-	return fmt.Errorf("--resume: no readable resume state of an upload of %s to s3://%s/%s was found, and these "+
-		"resume states can't be read, so any of them may be it: %s. Nothing was uploaded. Fix each, move it aside, "+
-		"or remove it with `cargoship resume clean <upload-id>`, and run it again; without --resume the run starts "+
-		"a new upload", source, bucket, prefix, strings.Join(files, ", "))
+	what := fmt.Sprintf("no readable resume state of an upload of %s to s3://%s/%s was found, and these resume "+
+		"states can't be read, so any of them may be it", source, bucket, prefix)
+	switch {
+	case found == nil:
+	case found.IsComplete():
+		what = fmt.Sprintf("the readable resume state of an upload of %s to s3://%s/%s is of upload %s, which "+
+			"completed, and these resume states can't be read, so any of them may be a later upload of it to resume",
+			source, bucket, prefix, found.UploadID)
+	default:
+		what = fmt.Sprintf("the readable resume state of an upload of %s to s3://%s/%s is of upload %s, last saved "+
+			"%s, and these resume states can't be read and may have been saved since, so any of them may be a later "+
+			"upload of it to resume", source, bucket, prefix, found.UploadID, found.LastSave.Format(time.RFC3339))
+	}
+	return fmt.Errorf("--resume: %s: %s. Nothing was uploaded. Fix each, move it aside, or remove it with "+
+		"`cargoship resume clean <upload-id>`, and run it again; without --resume the run starts a new upload",
+		what, strings.Join(files, ", "))
 }
 
 // resumeEncryption returns the KMS key and manifest encryption a resuming
