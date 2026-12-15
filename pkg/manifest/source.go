@@ -499,8 +499,11 @@ func (e *ManifestKeyError) writerError(head string) string {
 			"names, and a version sealed over a plaintext one is judged, as a read judges it, by the key of the first "+
 			"data under a KMS key at or below the plaintext one. %s. If %s isn't a key you know, someone else stored that "+
 			"version, and the dataset was tampered with; if it is a key of this dataset (its key before a move to %s), "+
-			"pass --trust-manifest-key %s on each run while a version whose data is under it is in the chain", e.Writer,
-			plaintextDataWhy, e.Key, before, e.Key)
+			"pass --trust-manifest-key %s on each run while a version whose data is under it is in the chain. If %s is "+
+			"the account's AWS managed key (aws kms describe-key --key-id alias/aws/s3 shows that key's ARN), don't trust "+
+			"it on each run, as that accepts a plaintext version anyone who may write to the bucket stores under it: "+
+			"write a full version under %s instead (sync --force), which builds on none", e.Writer, plaintextDataWhy,
+			e.Key, before, e.Key, e.Key, before)
 		return b.String()
 	}
 	fmt.Fprintf(&b, ". A writer builds only on versions sealed under its own key (%s) or a key --trust-manifest-key "+

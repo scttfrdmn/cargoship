@@ -227,9 +227,21 @@ says how to trust them: a change of key is trusted only when both keys are
     they may use (the account's `aws/s3` key among them), in place of a version.
     So `sync --kms-key-id K2 --encrypt-manifest` over a plaintext dataset under K1
     is refused, and passes with `--trust-manifest-key K1` on each run while the
-    plaintext versions are in the chain it builds on. Under the same key, turning
-    on `--encrypt-manifest` needs nothing. Data outside KMS shows no key, and
-    neither does data stored under another key, with its version, before v0.44.0.
+    plaintext versions are in the chain it builds on. Reads of what it writes need
+    `--trust-manifest-key K2`, as after any move to a new key: a read trusts the
+    change by the key the version is sealed under, so it names the new key where
+    the writer names the old one. When K1 is the account's `aws/s3` key, as under a
+    bucket default of `aws:kms` with no key named, don't trust it on each run, since
+    that accepts a plaintext version anyone who may write to the bucket stores under
+    it. Write a full version under K2 instead (`sync --force`). Under the same key,
+    turning on `--encrypt-manifest` needs nothing, an alias included. Data outside
+    KMS shows no key, and neither does data stored under another key, with its
+    version, before v0.44.0.
+  - A writer doesn't judge an encrypted version's own data over a plaintext
+    version, as a read's first sample of it does. Someone who may write to the
+    bucket can store one of its chunks again under the account's `aws/s3` key.
+    Reads then refuse the dataset, while writers go on building on it and exit
+    `0`. Any read finds it, and no CargoShip writer stores that.
   - The manifest judged is the one the writer read, as a read finds it. A version
     read from an encrypted manifest that records no manifest encryption is refused
     first. CargoShip seals only a manifest that records it, and no flag gets past
