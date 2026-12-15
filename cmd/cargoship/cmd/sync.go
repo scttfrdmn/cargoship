@@ -625,6 +625,7 @@ version instead.
 					bucket: bucket, prefix: prefix, region: cargoconfig.ClientBucketRegion(s3Client, bucket), sourcePath: absPath, sourceLink: root.Link(), writerID: resolvedWriterID,
 					previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
 					datasetID: datasetID, versionOrdinal: versionOrdinal, enc: enc,
+					foldsCase: previousManifest.SourceFoldsCase, // #2297 review
 				})
 				if err != nil {
 					// It stores nothing but its manifest, so nothing is left to delete.

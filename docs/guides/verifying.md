@@ -40,8 +40,11 @@ manifest alone and confirms they still hold:
   [#2195](https://github.com/scttfrdmn/cargoship/issues/2195), and the error
   names the file. Before, `verify --deep` passed it. Since v0.54.0, of a
   version whose source ignores case, a file `dir` beside `Dir/x.txt` is such a
-  pair too, as a restore to a destination that ignores case refuses it
-  ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)),
+  pair too, and so is `ä` beside `Ä/x.txt`, as a restore to a destination that
+  ignores case refuses them
+  ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)). A version
+  written before v0.54.0 records nothing of its source, so its names are
+  compared with case, as before,
 - which checksums the manifest records. It warns when it records none, because
   then `--deep` has nothing to check the data against,
 - for a plaintext manifest, that the few data objects it HEADs are there (see

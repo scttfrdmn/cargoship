@@ -645,10 +645,14 @@ type PathTypeCollision struct {
 // a pair only when one version does, as a version a `dataset prune`
 // compacted from a chain merged before #2195 may. A split file is one file.
 //
-// #2297: places are compared as m's source compares names, as the merge
-// compares them: of a source that ignores case (SourceFoldsCase), dir
-// beside Dir/x is such a pair, which a restore to a destination that
-// ignores case refuses. Of a merged view, that is its newest version's.
+// #2297: places are compared as m's source compares names: of a source
+// that ignores case (SourceFoldsCase), dir beside Dir/x is such a pair,
+// which a restore to a destination that ignores case refuses. Of a merged
+// view, that is its newest version's. The merge folds only ASCII letters,
+// since folding more than the source does would hide a file. Here folding
+// more only names a pair, so names fold as a restore to a destination
+// that ignores case and normalization folds them (foldsFully, #2297
+// review): Ä/x beside ä is one too, as the restore finds it.
 func PathTypeCollisions(m *Manifest) []PathTypeCollision {
 	if m == nil {
 		return nil
@@ -659,7 +663,7 @@ func PathTypeCollisions(m *Manifest) []PathTypeCollision {
 		if f := &m.Files[i]; f.S3Key != "" {
 			k := placeKey(win, filepath.ToSlash(f.Path))
 			if folds {
-				k = foldASCII(k)
+				k = foldedKey(k, foldsFully, true)
 			}
 			if _, seen := paths[k]; !seen {
 				paths[k] = f.Path

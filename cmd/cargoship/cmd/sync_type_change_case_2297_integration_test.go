@@ -198,6 +198,37 @@ func TestSync_ARootThatIgnoresCaseOverADirectoryThatKeepsItLosesNoFile(t *testin
 	assert.Contains(t, out, "No changes detected", "the next sync stores neither again")
 }
 
+// TestSync_ADeletionOnlyVersionRecordsHowItsSourceComparesNames (#2297
+// review): a version whose only change is deletions is written without
+// the pipeline, and recorded nothing, so verify of a dataset at such a
+// version compared names exactly. It records what the version it builds
+// on does: the sync found nothing to store, so the source holds that
+// version's names less the deleted ones.
+func TestSync_ADeletionOnlyVersionRecordsHowItsSourceComparesNames(t *testing.T) {
+	for _, folds := range []bool{false, true} {
+		t.Run("ignores case "+strconv.FormatBool(folds), func(t *testing.T) {
+			prev := syncSourceCaseProbe
+			t.Cleanup(func() { syncSourceCaseProbe = prev })
+			syncSourceCaseProbe = func(string) *bool {
+				f := folds
+				return &f
+			}
+			e := newUploadEmulator(t)
+			prefix := "deletion-only-case-2297"
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test a\n", "b.txt": "cargoship-test b\n"})
+			require.NoError(t, runSyncCmd(t, e, src, prefix, "--track-deletes"))
+			require.NoError(t, os.Remove(filepath.Join(src, "b.txt")))
+			require.NoError(t, runSyncCmd(t, e, src, prefix, "--track-deletes"))
+			vs := deletionTestVersions(t, e, prefix)
+			require.Len(t, vs, 2)
+			require.Empty(t, vs[1].Files, "a deletion-only version")
+			if assert.NotNil(t, vs[1].SourceFoldsCase) {
+				assert.Equal(t, folds, *vs[1].SourceFoldsCase)
+			}
+		})
+	}
+}
+
 // TestVerify_AFileOtherFilesAreUnderByCaseAgreesWithRestore: one version
 // can hold dir beside Dir/x.dat, as a `dataset prune` that compacted a
 // chain merged before #2297 wrote one. Of a source that ignores case no

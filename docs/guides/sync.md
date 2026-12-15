@@ -349,6 +349,13 @@ A name that differs only in the case of another letter, such as `Ä/` and `ä`, 
 compared as recorded, so a restore to a destination that ignores case refuses
 the pair as before, and names both.
 
+A source can ignore case at its root and keep it in a directory below: a Samba
+share of a Linux filesystem, a directory WSL made case sensitive, or a
+case-sensitive volume mounted inside it. Such a directory can hold both `dir`
+and `Dir/`. When the scan finds a directory that holds two names equal but for
+case, the version records that its source keeps case, so the dataset keeps
+both, and no file is hidden.
+
 A file the previous version holds that is now a symbolic link or a special file
 (a FIFO, a socket, a device) isn't recorded deleted. Sync stores regular files
 only and never follows a link, so the new version records nothing at that path,

@@ -126,7 +126,8 @@ type Manifest struct {
 
 	// SourceFoldsCase records whether the filesystem the files were read
 	// from opens a name under another case as the same file (#2297): true
-	// on a source that ignores case, false on one that keeps it. Nil when
+	// on a source that ignores case, false on one that keeps it, or whose
+	// scan found a directory holding two names equal but for case. Nil when
 	// the upload couldn't tell, and on every manifest written before
 	// v0.54.0. Omitempty and inert; see below.
 	SourceFoldsCase *bool `json:"source_folds_case,omitempty"`
@@ -227,9 +228,20 @@ build on such a version.
 Whether the source's filesystem ignores case: `true` on macOS's APFS and on
 NTFS, which ignore case by default, and `false` on Linux's filesystems and on a
 case-sensitive APFS volume. An upload or sync finds out by looking up one name
-of the source directory with its ASCII letters' case swapped. It writes nothing
-and reads nothing else. The field is absent when no name of that directory holds
-an ASCII letter.
+of the source directory with its ASCII letters' case swapped. When no name of
+the directory holds an ASCII letter, as in one that holds only `2024/` and
+`2025/`, it reads the names of the directories in it, breadth first, up to 256
+names in 16 directories. It writes nothing. The field is absent when no name it
+read holds an ASCII letter.
+
+A filesystem can ignore case at the root and keep it in a directory below it:
+a Samba share of a filesystem that keeps case, a directory that WSL made case
+sensitive, or a case-sensitive volume mounted inside the source. Such a
+directory can hold both the file `dir` and the directory `Dir/`. So when the
+scan finds a directory that holds two names equal but for the case of their
+ASCII letters, the version records `false`, whatever the probe found. A
+version whose only change is deletions records what the version it builds on
+does.
 
 A reader uses it when it merges a chain. A newer version's file hides an older
 version's entries at the paths above and below it
@@ -239,8 +251,11 @@ case ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)): the file `di
 hides an older `Dir/x.dat`, and files under `Data/` hide an older file `data`.
 On a source that keeps case those are two paths, and both stay. Letters beyond
 ASCII are compared as recorded, since filesystems that ignore case don't all
-fold them alike. `verify` compares a version's paths the same way, so on a
-source that ignores case it fails a version that holds `dir` beside `Dir/x.dat`.
+fold them alike. When the version `verify` checks records `true`, it fails one
+that holds `dir` beside `Dir/x.dat`. It compares names as a restore to a
+destination that ignores case and Unicode normalization does, so it fails
+`ä` beside `Ä/x.dat` too, as such a restore refuses the pair. A version that
+records nothing, as each written before v0.54.0, is compared with case.
 
 A reader that doesn't know the field compares paths with their case, as
 v0.53.x does: it keeps both entries, and a restore to a destination that

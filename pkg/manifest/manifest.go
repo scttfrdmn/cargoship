@@ -766,6 +766,15 @@ func (b *Builder) SetSourceFoldsCase(folds *bool) {
 	b.manifest.SourceFoldsCase = cloneBool(folds)
 }
 
+// SourceFoldsCase reports whether the manifest records that its source
+// ignores case (SetSourceFoldsCase). Thread-safe.
+func (b *Builder) SourceFoldsCase() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return foldsCase(b.manifest)
+}
+
 // SetReplaces records the upload a full version written in place of an
 // incremental one replaced as HEAD (#1890 review round 3,
 // Manifest.ReplacesManifestID). "" records none. Thread-safe.

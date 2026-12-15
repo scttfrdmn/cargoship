@@ -68,6 +68,14 @@ type ScannerStage struct {
 	// walk runs (#1732 review round 3).
 	visited func(path string)
 
+	// casePairs, when set, looks for a directory of the source that holds
+	// two names equal but for case, and keepsCase is called when the walk
+	// finds one (#2297 review): the source keeps case there, whatever the
+	// probe of its root found. Set for a source the probe found to ignore
+	// case.
+	casePairs *manifest.CasePairs
+	keepsCase func()
+
 	// Error from run() method
 	runError error
 
@@ -562,6 +570,13 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 		trail := newScanTrail(rootPath, s.config.mounts)
 		defer trail.close()
 		err := filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
+			// #2297 review: every name the walk lists, excluded or not, before
+			// anything is skipped. A directory whose names couldn't be read
+			// is called back again, with its info and the error: it was seen.
+			if s.casePairs != nil && (err == nil || info == nil) && s.casePairs.See(path, info != nil && info.IsDir()) {
+				s.keepsCase()
+				s.casePairs = nil
+			}
 			if err != nil {
 				return s.walkError(rootPath, path, info, err)
 			}
