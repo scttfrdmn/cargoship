@@ -106,6 +106,7 @@ manifest, so stdout is its result, with `skipped_files`, `error` and
 (Other fields omitted.) Such an exit `1` means "stored without these files",
 not "nothing was stored". Run the upload again to store the files once they
 hold still, or back them up from a snapshot; see
+[Backing up live data](/guides/backing-up-live-data) and
 [What is and isn't backed up](/intro/data-safety#files-that-change-during-the-upload).
 
 A script that treats every non-zero exit as a failure skips the verify of an

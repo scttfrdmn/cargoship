@@ -43,11 +43,11 @@ is warned of on stderr, since the budget gate then refuses its uploads.
 Examples:
   # What a close by hand would write
   cargoship budget entry close project1 --upload 1a2b3c --location s3://my-bucket/backups \
-    --class STANDARD --at 2027-01-31 --note "deleted with the bucket's console"
+    --class STANDARD --at 2026-11-30 --note "deleted with the bucket's console"
 
-  # Make an entry's data another project's from 31 January
+  # Make an entry's data another project's from 30 November
   cargoship budget entry reattribute project1 --to project2 --upload 1a2b3c \
-    --location s3://my-bucket/backups --class STANDARD --at 2027-01-31 \
+    --location s3://my-bucket/backups --class STANDARD --at 2026-11-30 \
     --note "project2 took the dataset over" --apply
 
 

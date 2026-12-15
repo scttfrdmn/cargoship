@@ -117,6 +117,9 @@ finding and aborting those.
 [`cargoship scuttle`](/reference/commands/destructive) deletes **every object**
 under `--prefix`, or in the whole bucket when you give no prefix, including data
 CargoShip didn't write. It isn't limited to one upload, or to CargoShip's objects.
+An empty `--prefix` (`--prefix ""`, or a script's `--prefix "$DATASET"` with the
+variable unset) exits `2` and deletes nothing: to scuttle the whole bucket, leave
+`--prefix` off.
 It asks you to type the bucket name, then `SCUTTLE`, then `yes`, and `--force` skips all three. Always
 run it with `--dry-run` first and read the list.
 

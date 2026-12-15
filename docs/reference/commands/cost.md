@@ -16,8 +16,8 @@ The `cost` commands report each upload's recorded estimate: one month's
 storage and its requests, recorded once. A cost budget is enforced on the
 accrual ledger instead, over the budget's window (a calendar month in UTC
 unless `budget set --period` says otherwise), and `budget reconcile` keeps that
-ledger in step with S3. See
-[Budgets and the ledger in five minutes](/guides/cost/management) and
+ledger in step with S3. See the "Budgets and the ledger in five minutes" box
+near the top of [Cost management](/guides/cost/management), and
 [The accrual ledger](/guides/cost/budgets#the-accrual-ledger).
 :::
 

@@ -47,3 +47,40 @@ func TestScuttle_RefusesAPositionalArgument(t *testing.T) {
 		}
 	}
 }
+
+// TestScuttle_RefusesAnEmptyPrefix pins #2315. An explicitly empty --prefix
+// was taken as no --prefix: it targeted every object in the bucket, so a
+// script's `--prefix "$DATASET" --force` with DATASET unset deleted the whole
+// bucket without asking. An empty --prefix is now a usage error, exit 2,
+// before any AWS call; the whole bucket is still the target when --prefix is
+// left off.
+func TestScuttle_RefusesAnEmptyPrefix(t *testing.T) {
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1") // a command that got past the check must not reach AWS
+	for _, args := range [][]string{
+		{"--bucket", "b", "--prefix", "", "--force"},
+		{"--bucket", "b", "--prefix=", "--force"},
+		{"--bucket", "b", "-p", "", "--dry-run"},
+		{"--prefix", "", "--bucket", "b"},
+	} {
+		cmd := NewScuttleCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(args)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		err := cmd.Execute()
+		if err == nil {
+			t.Errorf("scuttle %q accepted an empty --prefix:\n%s", args, out.String())
+			continue
+		}
+		if code := ExitCode(err); code != ExitUsage {
+			t.Errorf("scuttle %q: exit code %d, want %d (usage): %v", args, code, ExitUsage, err)
+		}
+		for _, want := range []string{"--prefix is empty", "leave --prefix off"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("scuttle %q: error doesn't say %q: %v", args, want, err)
+			}
+		}
+	}
+}

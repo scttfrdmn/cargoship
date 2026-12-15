@@ -12,8 +12,9 @@ import (
 // on the word of a version before prev (plan.fromChain) isn't stored under
 // bucket/prefix, at the key a read of the merged chain finds it at or one of
 // its alternates, and nil when every one is (#1805 review round 2). The
-// objects are found as delete finds them (existingObjects): one listing of
-// each upload root they are under. A *chainObjectsMissingError names every
+// objects are found by a listing made now (chainObjectsStored, #2298): one
+// listing of the uploads tree their roots are in, and of the legacy tree
+// beside it. A *chainObjectsMissingError names every
 // object that isn't stored (#1818 review round 3), so a warning can name the
 // paths no stored copy of remains.
 func chainSkipsStored(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, plan *incrementalPlan) error {
@@ -34,7 +35,7 @@ func chainSkipsStored(ctx context.Context, client s3ListObjectsAPI, bucket, pref
 		keys = append(keys, o.key)
 		keys = append(keys, o.alts...)
 	}
-	found, _, err := existingObjects(ctx, client, bucket, prefix, keys, nil)
+	found, err := chainObjectsStored(ctx, client, bucket, prefix, keys) // #2298
 	if err != nil {
 		return fmt.Errorf("the data objects of the files they hold can't be listed: %w", err)
 	}
