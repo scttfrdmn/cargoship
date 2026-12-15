@@ -656,7 +656,7 @@ Examples:
 
 			// Outbound-only daemon; stop cleanly on SIGINT/SIGTERM, and at
 			// once on a second one (#2314 review).
-			ctx, stop := notifyContext(cmd.Context())
+			ctx, caught, stop := notifyContext(cmd.Context())
 			defer stop()
 
 			// #615: heartbeat identity + in-memory per-source accumulator (so LastSuccess
@@ -954,6 +954,7 @@ Examples:
 			}
 			// #1612: a refresh that adopts a new scan_interval changes effInterval.
 			err = runLoopEvery(ctx, func() time.Duration { return effInterval }, once, cycle)
+			err = ghostshipStopped(logger, caught(), once, err) // #2392
 			if once && startupRefusal != nil {
 				// #1027: the cycle ran on the last-good config. Fail the run anyway, so
 				// cron or whatever runs --once sees that the published config was refused.
@@ -1143,6 +1144,46 @@ func hasConfigErrors(issues []launch.ConfigIssue) bool {
 	}
 	return false
 }
+
+// ghostshipStopped is the error of a ghostship run that caught sig (nil if
+// none) and ended with err (#2392). A --once run the signal stopped, its
+// cycle failing with the cancellation (stoppedBySignal), exits 130 or 143,
+// as an upload does; it exited 1. One that failed on its own as the signal
+// came reports that failure, with a warning, as #2038's review has the other
+// commands do. The daemon still exits 0, and logs the signal: a stop is how
+// it ends, and systemd counts an exit of 143 as a failed stop unless the
+// unit sets SuccessExitStatus=143, where it takes an exit 0, or the death by
+// SIGTERM a second signal brings, as clean.
+func ghostshipStopped(logger *slog.Logger, sig os.Signal, once bool, err error) error {
+	switch {
+	case sig == nil:
+		return err
+	case !once:
+		logger.Info("ghostship stopped", "signal", signalName(sig))
+		return err
+	case stoppedBySignal(sig, err):
+		return &ghostshipInterruptedError{InterruptedError: &InterruptedError{Signal: sig}, cause: err}
+	case err != nil:
+		logger.Warn("a signal arrived as the cycle failed on its own; its error is reported, not an interruption",
+			"signal", signalName(sig))
+	}
+	return err
+}
+
+// ghostshipInterruptedError is a `ghostship run --once` whose cycle SIGINT or
+// SIGTERM stopped (#2392). It reads as the cycle's error, which says what the
+// agent does with the upload, and unwraps to the *InterruptedError, so it
+// exits 130 or 143, and to that error.
+type ghostshipInterruptedError struct {
+	*InterruptedError
+	cause error
+}
+
+// Error is the cycle's error.
+func (e *ghostshipInterruptedError) Error() string { return e.cause.Error() }
+
+// Unwrap returns the *InterruptedError and the cycle's error.
+func (e *ghostshipInterruptedError) Unwrap() []error { return []error{e.InterruptedError, e.cause} }
 
 // runLoop runs fn immediately, then (unless once) every interval until the context
 // is canceled. When once is true it returns fn's error; in loop mode per-cycle

@@ -2021,35 +2021,37 @@ func resolveDatasetVersion(ctx context.Context, w io.Writer, s3Client *s3.Client
 		return nil, err
 	}
 	sel, err := selectDatasetVersion(ctx, all, inMemoryFetch(all), datasetID, version, asOf)
-	return checkUnreadableSelection(w, unreadable, datasetID, version, sel, err)
+	return checkUnreadableSelection(w, unreadable, datasetID, version > 0, "with --version", sel, err)
 }
 
 // checkUnreadableSelection applies #1428's rule to sel (or selErr), a version
 // of dataset datasetID chosen from a listing with these unreadable manifests.
 // When a manifest can't be read, the newest version, and the newest by a date,
 // can't be known, so those selections are refused, naming the unreadable
-// manifests. A version named by its ordinal (version > 0) that could be read
-// is still that version: it goes ahead, with a warning on w. A named version
-// that wasn't found may be one of the unreadable manifests, and says so.
-func checkUnreadableSelection(w io.Writer, unreadable []unreadableManifest, datasetID string, version int,
+// manifests, and saying how to name a version instead (naming: "with
+// --version" for restore and browse). A version named (by its number, or in
+// dataset diff its upload ID) that could be read is still that version: it
+// goes ahead, with a warning on w. A named version that wasn't found may be
+// one of the unreadable manifests, and says so.
+func checkUnreadableSelection(w io.Writer, unreadable []unreadableManifest, datasetID string, named bool, naming string,
 	sel *manifest.Manifest, selErr error) (*manifest.Manifest, error) {
 	if len(unreadable) == 0 {
 		return sel, selErr
 	}
 	summary := unreadableSummary(unreadable)
 	switch {
-	case version > 0 && selErr == nil:
+	case named && selErr == nil:
 		_, _ = fmt.Fprintf(w, "⚠️  WARNING: %d upload manifest(s) under this prefix could not be read: %s\n"+
 			"   Using dataset %s's version %d (upload %s), as named. Any of them could be a newer version of it.\n",
-			len(unreadable), summary, datasetID, version, sel.UploadID)
+			len(unreadable), summary, datasetID, sel.VersionOrdinal, sel.UploadID)
 		return sel, nil
-	case version > 0:
+	case named:
 		return nil, fmt.Errorf("%w; %d upload manifest(s) under this prefix could not be read, and it may be one of them (%s)",
 			selErr, len(unreadable), summary)
 	}
 	return nil, fmt.Errorf("refusing to pick a version of dataset %s: %d upload manifest(s) under this prefix could not be read, "+
-		"and any of them could be its newest version (%s); fix access and retry, or name a version that can be read with --version",
-		datasetID, len(unreadable), summary)
+		"and any of them could be its newest version (%s); fix access and retry, or name a version that can be read %s",
+		datasetID, len(unreadable), summary, naming)
 }
 
 // selectDatasetVersion picks the manifest for a version selector within `all`
@@ -2233,7 +2235,18 @@ func newDatasetDiffCmd() *cobra.Command {
 			fetch := inMemoryFetch(all)
 			resolve := func(sel string) (*manifest.Manifest, error) {
 				m, err := resolveSelector(ctx, all, fetch, datasetID, sel, time.Local)
-				return checkUnreadableSelection(cmd.ErrOrStderr(), unreadable, datasetID, selectorOrdinal(sel), m, err)
+				// #2392: an upload ID names one version, as a number does, so
+				// an unreadable manifest of another upload doesn't stop it.
+				id, byID := selectorUploadID(sel)
+				if byID && err != nil && len(unreadable) > 0 {
+					if slices.ContainsFunc(all, func(m *manifest.Manifest) bool { return m.UploadID == id }) {
+						return nil, err // read, and in another dataset
+					}
+					// Not a usage error now: it may be one that can't be read.
+					err = fmt.Errorf("no upload manifest read under this prefix is upload %s", id)
+				}
+				return checkUnreadableSelection(cmd.ErrOrStderr(), unreadable, datasetID, byID || selectorOrdinal(sel) > 0,
+					"by its number or its upload ID", m, err)
 			}
 
 			fromM, err := resolve(fromSel)
@@ -2386,6 +2399,22 @@ func selectorOrdinal(sel string) int {
 		return 0
 	}
 	return n
+}
+
+// selectorUploadID returns the upload ID a selector names, as resolveSelector
+// reads it: one that is not HEAD, a number or a date.
+func selectorUploadID(sel string) (string, bool) {
+	sel = strings.TrimSpace(sel)
+	if sel == "" || strings.EqualFold(sel, "head") {
+		return "", false
+	}
+	if _, err := strconv.Atoi(strings.TrimPrefix(sel, "v")); err == nil {
+		return "", false
+	}
+	if _, err := time.Parse("2006-01-02", sel); err == nil {
+		return "", false
+	}
+	return sel, true
 }
 
 // datasetClients loads S3 + KMS clients for bucket, in the region the --region

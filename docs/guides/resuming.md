@@ -53,6 +53,15 @@ allow at least that ([Docker](/start/install#docker)). Before v0.47.0 the first 
 30-second tick and a signal saved nothing, so an upload killed early had nothing to
 resume.
 
+A signal before the upload's first write, as it checks that its upload ID is
+unused, stores nothing and saves no resume state. Since v0.54.0 the error says
+so, `… interrupted by SIGTERM before it stored anything: nothing is kept …`, and
+that running the same command again is all it takes; an upload that stored
+something but couldn't save its resume state says `--resume` can't continue it
+([#2392](https://github.com/scttfrdmn/cargoship/issues/2392)). Both still exit
+`130` or `143`. Before, both named `--resume`, which then found nothing to
+continue. This holds for `upload` and `create upload`.
+
 A signal that lands while the final manifest is being written is an interrupt
 too: the checkpoints are kept and `--resume` writes the manifest. If the manifest
 was stored before the signal, the upload is complete. Before v0.51.0 such a signal
@@ -123,7 +132,10 @@ sync found no saved progress and uploaded everything again.
 A `cargoship ghostship run` agent's cycle stops the same way on the agent's
 signal, but the agent doesn't resume it: its next cycle backs up the changes
 again as a new upload. The cycle's failure says so. Before v0.54.0 it said
-only `upload interrupted: context canceled`.
+only `upload interrupted: context canceled`. Since v0.54.0 a `--once` run whose
+cycle the signal stopped exits `130` or `143`, where it exited `1`; the daemon
+exits `0`, as systemd expects of a stop, and logs `ghostship stopped`
+([exit codes](/reference/exit-codes)).
 
 Since v0.54.0 the interrupted run's own line no longer says "run the same
 command with `--resume`". It said that for every command, though only
