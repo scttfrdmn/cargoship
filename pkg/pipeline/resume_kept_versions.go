@@ -393,7 +393,8 @@ func otherSpellings(prefix string) []string {
 // it stored its files where the upload's are, and its sweep deleted those its
 // own manifest doesn't name. A listing S3 denies is said, and doesn't stop
 // the resume: a policy that scopes s3:ListBucket to the prefix refuses it.
-// #2381 review: any other failure, a throttle or a 5xx, says nothing of the
+// Those are said in one line, with the first denial. #2381 review: any other
+// failure, a throttle or a 5xx, says nothing of the
 // upload, so it refuses the resume. A ghostship cycle's prefix is its signed
 // config's, never retyped, so it isn't checked.
 func refuseOtherSpelling(ctx context.Context, config *PipelineConfig) error {
@@ -402,13 +403,27 @@ func refuseOtherSpelling(ctx context.Context, config *PipelineConfig) error {
 		return nil
 	}
 	id, b, typed := config.ResumeUploadID, config.S3Bucket, manifest.NormalizePrefix(config.S3Prefix)
+	// #2381 review round 3: the spellings S3 denied are said in one line, as
+	// a policy that scopes s3:ListBucket to the prefix denies them all, and
+	// a line each said it two to six times on every resume.
+	var denied []string
+	var deniedErr error
+	defer func() {
+		if len(denied) == 0 {
+			return
+		}
+		fmt.Fprintf(os.Stderr, "⚠️  Could not check whether upload %s is stored under %s, %s of this prefix (%v). If "+
+			"it is, resuming it here can store this run's files over its files\n", id, strings.Join(denied, " or "),
+			plural(len(denied), "another spelling", "other spellings"), deniedErr)
+	}()
 	for _, sp := range otherSpellings(config.S3Prefix) {
 		key, final, err := manifestUnder(ctx, client, b, sp, id)
 		switch {
 		case err != nil && manifest.IsAccessDenied(err):
-			fmt.Fprintf(os.Stderr, "⚠️  Could not check whether upload %s is stored under s3://%s/%s, another spelling of "+
-				"this prefix (%v). If it is, resuming it here can store this run's files over its files\n", id, b,
-				manifest.UploadsPrefix(sp), err)
+			denied = append(denied, "s3://"+b+"/"+manifest.UploadsPrefix(sp))
+			if deniedErr == nil {
+				deniedErr = err
+			}
 			continue
 		case err != nil:
 			return fmt.Errorf("refusing to resume upload %s under s3://%s/%s: couldn't check whether it is stored under "+
@@ -464,6 +479,23 @@ func manifestUnder(ctx context.Context, client s3.ListObjectsV2APIClient, bucket
 	return partial, false, nil
 }
 
+// namesOnce is names, read at most once, its answer, or its error, given to
+// each call (#2359 review round 5): the sweep asks it of what it would delete
+// and of the copies keptLegacy says, and a read that failed isn't made
+// again there. nil for a nil names.
+func namesOnce(names otherNames) otherNames {
+	if names == nil {
+		return nil
+	}
+	var once sync.Once
+	var named map[string][]string
+	var err error
+	return func(ctx context.Context) (map[string][]string, error) {
+		once.Do(func() { named, err = names(ctx) })
+		return named, err
+	}
+}
+
 // keptNamed returns those of objs, objects the sweep would take for a
 // stopped run's under roots, that no other upload's manifest names (names,
 // #2381). One that another names is that upload's, as a version `cargoship
@@ -516,7 +548,7 @@ func (p *Pipeline) keptNamed(ctx context.Context, objs []sweptObject, names othe
 	for i, o := range kept {
 		bytes += o.bytes
 		if i < unnamedShown {
-			keys = append(keys, "s3://"+b+"/"+o.key)
+			keys = append(keys, shownKey("s3://"+b+"/"+o.key))
 		}
 	}
 	if n := len(kept) - unnamedShown; n > 0 {
@@ -549,12 +581,20 @@ func (p *Pipeline) keptNamed(ctx context.Context, objs []sweptObject, names othe
 // object the resume couldn't delete is. A resume that couldn't read them as
 // it started is only warned (refuseNamedResume), and deleted them all. One
 // S3 doesn't hold (gone) is returned, as deleteReplaced books it as neither.
+// A read again, made only when that one failed (datasetNames), is on ctx,
+// which a signal ends, bounded by sweepTimeout.
 func (p *Pipeline) keptReplaced(ctx context.Context, keys []string, left map[string]replacedObject,
 	classes map[string]types.StorageClass, gone map[string]bool) []string {
 	if len(keys) == 0 || p.names == nil {
 		return keys
 	}
-	named, err := p.names(ctx)
+	// #2381 review round 3: on a bound of its own, the sweep's
+	// (sweepTimeout), not the save's that deleteReplaced's lookups run on: a
+	// read again is a LIST and a GET of each manifest. #2417 review: on ctx,
+	// which a signal ends, as a read cut short keeps and counts every one.
+	rctx, cancel := context.WithTimeout(ctx, sweepTimeout)
+	named, err := p.names(rctx)
+	cancel()
 	var free, kept, by []string
 	for _, k := range keys {
 		switch {

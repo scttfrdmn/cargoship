@@ -124,10 +124,33 @@ func openContained(ctx context.Context, sourceDir, fullPath string, wait bool) (
 // reparse point) where the scan found a directory or the file.
 func linkOnPathError(fullPath, component string) error {
 	if component == "" {
-		return fmt.Errorf("refusing to read %q: path is now a symlink (source-file TOCTOU)", fullPath)
+		return notAFile(nil, "refusing to read %q: path is now a symlink (source-file TOCTOU)", fullPath)
 	}
-	return fmt.Errorf("refusing to read %q: %s on its path is now a symlink, so the file read would be another "+
+	return notAFile(nil, "refusing to read %q: %s on its path is now a symlink, so the file read would be another "+
 		"one than the scan found (source-file TOCTOU)", fullPath, component)
+}
+
+// notAFileError is an open's refusal of a path the scan wouldn't find a
+// file at (#2369 review round 2): a symbolic link, at the path or on it, a
+// directory on it that is no longer one, or something other than a regular
+// file. The scan skips each of these, so a resume's re-read takes a stored
+// file that is now one as gone (recheckEntry), rather than warning that
+// the run stores it again: nothing stores it. err is the error it wraps, if
+// any.
+type notAFileError struct {
+	msg string
+	err error
+}
+
+// Error is the refusal's message.
+func (e *notAFileError) Error() string { return e.msg }
+
+// Unwrap is the error the refusal wraps, or nil.
+func (e *notAFileError) Unwrap() error { return e.err }
+
+// notAFile is a *notAFileError wrapping err, with format's message.
+func notAFile(err error, format string, args ...any) error {
+	return &notAFileError{msg: fmt.Sprintf(format, args...), err: err}
 }
 
 // ensureRegularFile closes f and errors unless it is a regular file.
@@ -146,7 +169,7 @@ func ensureRegularFile(f *os.File, name string) error {
 
 // notRegularFile is the error for a source path that isn't a regular file.
 func notRegularFile(name string, mode os.FileMode) error {
-	return fmt.Errorf("refusing to read %q: not a regular file (%s)", name, mode.Type())
+	return notAFile(nil, "refusing to read %q: not a regular file (%s)", name, mode.Type())
 }
 
 // troubleshootingURL is the troubleshooting guide, which explains the
@@ -207,7 +230,7 @@ func windowsPathDir(fullPath, component string, attrs, tag uint32) error {
 	case os.ModeDir:
 		return nil
 	}
-	return fmt.Errorf("refusing to read %q: %s on its path is no longer a directory", fullPath, component)
+	return notAFile(nil, "refusing to read %q: %s on its path is no longer a directory", fullPath, component)
 }
 
 // reparsePointError is openBelowRoot's refusal, on Windows, of the file

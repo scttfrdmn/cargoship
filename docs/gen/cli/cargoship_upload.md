@@ -74,6 +74,13 @@ JSON output (--json):
   files that vanished, were replaced or changed while they were read stored
   and recorded the rest: its object is the result, with skipped_files [{path,
   reason (vanished, replaced or changed), detail}], error and exit_code 1.
+  An upload --resume that found objects at keys a direct upload before
+  v0.44.0 stored its files at, which no manifest names, keeps them, and adds
+  legacy_kept {objects, bytes, by_class {&lt;class&gt;: {objects, bytes}},
+  keys_file}: they stay billed until removed by hand. keys_file is omitted
+  when the file of their keys couldn't be written. create upload --resume
+  adds the same legacy_kept to its JSON line; sync doesn't resume, so it has
+  none.
 
 
 ```
@@ -107,7 +114,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --incremental                      Enable incremental sync: only upload new or changed files
       --json                             Print one JSON result object on stdout when the run ends (progress and logs go to stderr)
       --kms-key-id string                AWS KMS key ID or ARN for encryption (data chunks encrypted with SSE-KMS)
-      --no-file-checksums                Disable per-file content checksums (faster uploads, but 'verify --deep' can't confirm per-file integrity)
+      --no-file-checksums                Disable per-file content checksums (faster uploads, but 'verify --deep' can't confirm per-file integrity, and a resume takes a stored file as unchanged on its size and modification time alone)
       --optimization                     Pace each chunk upload with a BBR-fed congestion pacer that backs off on S3 503 SlowDown (--congestion-control picks the algorithm) (default true)
       --prev-manifest string             Path to previous manifest JSON (or .json.gz) for incremental sync
       --project string                   Project ID for cost tracking (e.g. 'dvc_cache' for DVC remotes)
