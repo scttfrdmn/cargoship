@@ -208,6 +208,22 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   One written under another key before the v0.52.0 release gets a warning
   instead, since an `upload --incremental` without `--encrypt-manifest` after a
   key change stored it that way then.
+- **Data stored over since its manifest.** A version is judged by the first of
+  its data objects found. One outside KMS shows no key. So someone who can write
+  to the bucket could store junk over an older version's first object, outside
+  KMS, to erase the evidence of its key. They could then plant a version over it
+  that leaves files out. Genuine data is stored before its manifest. So since
+  [#2397](https://github.com/scttfrdmn/cargoship/issues/2397), an object outside
+  KMS that S3 dates after its version's plaintext manifest counts as stored over,
+  and the next object is judged instead. Sometimes every object found was stored
+  over while a KMS key is the version's: its manifest records one, or is stored
+  under one. Then nothing shows how the version's data is stored. Reads through
+  it and `sync`'s check of the chain both refuse it, unless
+  `--trust-plaintext-manifest` is passed. Some cases read as before:
+  - a dataset outside KMS copied to another bucket (`aws s3 sync` copies a
+    version's manifest before its data);
+  - objects at the prefix root from before v0.31.0, since an upload of another
+    chain could store one over another then.
 - **What it can't detect.** Anyone allowed `kms:GenerateDataKey` on the key, which
   storing an object under it takes, can write a plaintext manifest the check
   accepts. Each fleet writer is allowed that for its own prefix, so a compromised

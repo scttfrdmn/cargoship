@@ -59,7 +59,8 @@ func buildChain(vs []chainVersion) (*storageFakeS3, *ReadChain) {
 		}
 		key := UploadKey("p", v.id, name)
 		f.objects[key] = v.manifest
-		src := ManifestSource{Bucket: "b", Key: key, Encrypted: v.encrypted}
+		// Stored: a read dates the manifest it reads (#2397).
+		src := ManifestSource{Bucket: "b", Key: key, Encrypted: v.encrypted, Stored: v.manifest.written}
 		if v.encrypted && !v.unsealed {
 			src.KeyID = v.sealed
 			if src.KeyID == "" {

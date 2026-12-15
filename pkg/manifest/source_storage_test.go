@@ -241,8 +241,11 @@ func TestManifestStorageGuard_CheckHead(t *testing.T) {
 		{name: "trusted on request",
 			objects: map[string]storedObject{chunk: {kms, recent}, plain: {sses3, recent}}, src: plainSrc, trust: true,
 			wantNote: "trusted on request", wantHeads: 2},
+		// #2397: a read dates the manifest it reads, so judging its data
+		// outside KMS for being stored over since takes no HEAD of it.
 		{name: "data not under a KMS key takes one HEAD",
-			objects: map[string]storedObject{chunk: {sses3, recent}, plain: {sses3, recent}}, src: plainSrc, wantHeads: 1},
+			objects: map[string]storedObject{chunk: {sses3, recent}, plain: {sses3, recent}},
+			src:     ManifestSource{Bucket: "b", Key: plain, Stored: recent}, wantHeads: 1},
 		// #2300: one HEAD of its data, for the key it is sealed under, and
 		// none of the manifest object.
 		{name: "an encrypted manifest takes no HEAD of itself",

@@ -48,6 +48,10 @@ type ManifestSource struct {
 	// before v0.44.0 stored an upload to s3://b//p (#2132), with
 	// DownloadOptions.RootedLocation.
 	Rooted bool
+	// Stored is when S3 stored the object read, as the response to the read
+	// dated it (LastModified); zero when the read didn't record it. The guard
+	// dates a version's data by it (#2397).
+	Stored time.Time
 }
 
 // Form describes the manifest's form. An encrypted one is authenticated as
@@ -1012,6 +1016,13 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	return fmt.Errorf("HEAD s3://%s/%s: %w", g.bucket, o.key, ErrDataObjectMissing)
 }
 
+// ErrDataStoredOver marks the failure to judge a version by its data because
+// every data object of it the guard found is stored outside KMS, and S3 dates
+// it after the version's manifest (#2397). Genuine data is stored before its
+// manifest, so that object was stored over since, and shows nothing of the
+// key the version's data was stored under.
+var ErrDataStoredOver = errors.New("its data was stored over since its manifest was written")
+
 // ErrDataObjectMissing is wrapped by CheckHead's error when it found no data
 // object and the first one it looked for isn't there: S3 answered not found,
 // not a refusal, at its key and at every other key a read looks for it at
@@ -1070,6 +1081,11 @@ func (g *ManifestStorageGuard) CheckChain(ctx context.Context) error {
 		}
 		var ue *UnauthenticatedManifestError
 		switch {
+		case w.lookup != nil && errors.Is(w.lookup, ErrDataStoredOver):
+			// #2397: what showed how the data is stored was stored over: a
+			// refusal, as a read has it, not a check that couldn't run.
+			sm := g.manifestOf(ctx, v.id)
+			errs = append(errs, g.refuse(&UnauthenticatedManifestError{UploadID: v.id, Location: sm.location, Err: w.lookup}))
 		case w.lookup != nil && isAccessDenied(w.lookup):
 			errs = append(errs, g.judgeClaim(ctx, i))
 		case w.lookup != nil:
@@ -1521,12 +1537,34 @@ func (g *ManifestStorageGuard) overVerdict(ctx context.Context, sm *storedManife
 // object without s3:ListBucket), but a writer S3 refuses one HEAD of a
 // version's data, as a write-only fleet writer, it refuses them all (#1629),
 // and sync's check of the chain makes them on every cycle.
+//
+// #2397: one stored over since its version's manifest was written, outside
+// KMS, is passed over too (storedOver). Found outside KMS, it showed no key,
+// so the walk went on below it: someone who may write to the bucket could
+// store junk over an older version's first object to erase the evidence of
+// its key, and plant a version over it. When every object found was stored
+// over, and a KMS key is the version's (keyInPlay), nothing shows how its
+// data is stored: ownData.err wraps ErrDataStoredOver. Otherwise the first of
+// them is taken as found, as before: a dataset outside KMS copied to another
+// bucket (aws s3 sync copies a version's manifest before its data) has
+// nothing of a key to erase.
 func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 	if o, ok := g.own[i]; ok {
 		return o
 	}
 	o := &ownData{}
 	g.own[i] = o
+	var over []string // the objects found stored over
+	var first ownData // what was found of the first of them
+	defer func() {
+		switch {
+		case o.found || o.err != nil || o.denied != nil || len(over) == 0:
+		case g.keyInPlay(ctx, i):
+			o.err = g.storedOverError(ctx, i, over)
+		default:
+			o.key, o.found, o.stored, o.enc = first.key, true, first.stored, first.enc
+		}
+	}()
 	for _, key := range g.chain.versions[i].own {
 		if o.key == "" {
 			o.key = key
@@ -1534,8 +1572,16 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 		at, out, err := g.headData(ctx, key)
 		switch {
 		case err == nil:
-			o.key, o.found, o.stored = at, true, aws.ToTime(out.LastModified)
-			o.enc = ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
+			enc := ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
+			stored := aws.ToTime(out.LastModified)
+			if !enc.KMS() && g.storedOver(ctx, i, at, stored) {
+				if len(over) == 0 {
+					first = ownData{key: at, stored: stored, enc: enc}
+				}
+				over = append(over, at)
+				continue
+			}
+			o.key, o.found, o.stored, o.enc = at, true, stored, enc
 			return o
 		case isNotFound(err):
 			o.missing = append(o.missing, key)
@@ -1548,6 +1594,71 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 		}
 	}
 	return o
+}
+
+// prefixRootDataUntil is when CargoShip stopped storing data at the prefix
+// root, where releases up to v0.30.0 stored a direct upload's objects, each
+// over any object another upload stored at that key before (#591): the
+// release of v0.31.0.
+var prefixRootDataUntil = time.Date(2026, 9, 15, 2, 0, 0, 0, time.UTC)
+
+// storedOver reports whether chain version i's data object key, stored
+// outside KMS on date stored, was stored over since the version's manifest
+// was written (#2397): S3 dates it after the manifest. Genuine data is stored
+// before its manifest; a compacted version's rewritten manifest is newer
+// still. Only a plaintext version's data is judged so: an encrypted version's
+// data outside KMS is refused as it is (sealedVerdict). Nor is an object at
+// the prefix root stored before v0.31.0, when an upload of another chain
+// could store one over it. When the manifest's date isn't known, the object
+// isn't taken to be stored over.
+func (g *ManifestStorageGuard) storedOver(ctx context.Context, i int, key string, stored time.Time) bool {
+	sm := g.manifestOf(ctx, g.chain.versions[i].id)
+	if sm.encrypted {
+		return false
+	}
+	if _, under := uploadOf(g.prefix, g.resolvedOf(key)); !under && stored.Before(prefixRootDataUntil) {
+		return false
+	}
+	written, ok := g.manifestWritten(ctx, sm)
+	return ok && stored.After(written)
+}
+
+// manifestWritten returns when S3 stored plaintext manifest sm: as the read
+// dated it, or by a HEAD of it (stat). ok is false when that isn't known.
+func (g *ManifestStorageGuard) manifestWritten(ctx context.Context, sm *storedManifest) (time.Time, bool) {
+	if !sm.src.Stored.IsZero() {
+		return sm.src.Stored, true
+	}
+	g.stat(ctx, sm)
+	return sm.written, sm.err == nil && sm.found && !sm.written.IsZero()
+}
+
+// keyInPlay reports whether a KMS key is chain version i's, which data
+// stored over may erase the evidence of (#2397): its manifest records one
+// (data_kms_key_id), or is stored under one, as a bucket whose default
+// encryption is SSE-KMS stores it.
+func (g *ManifestStorageGuard) keyInPlay(ctx context.Context, i int) bool {
+	if g.chain.versions[i].claim != "" {
+		return true
+	}
+	sm := g.manifestOf(ctx, g.chain.versions[i].id)
+	g.stat(ctx, sm)
+	return sm.err == nil && sm.found && sm.enc.KMS()
+}
+
+// storedOverError is the failure to judge chain version i by its data when
+// each of its data objects found, over, was stored over (storedOver).
+func (g *ManifestStorageGuard) storedOverError(ctx context.Context, i int, over []string) error {
+	sm := g.manifestOf(ctx, g.chain.versions[i].id)
+	written, _ := g.manifestWritten(ctx, sm)
+	more := ""
+	if len(over) > 1 {
+		more = fmt.Sprintf(" (and %d more of its data objects)", len(over)-1)
+	}
+	return fmt.Errorf("%w: upload %s's data object s3://%s/%s%s is stored outside KMS, and S3 dates it after its "+
+		"manifest %s, stored %s. Genuine data is stored before its manifest, so it was stored over since, and shows "+
+		"nothing of how the upload's data was stored", ErrDataStoredOver, sm.uploadID, g.bucket, over[0], more,
+		sm.location, written.UTC().Format(time.RFC3339))
 }
 
 // headData HEADs data object key and, when it isn't there or S3 refuses the
@@ -2067,14 +2178,14 @@ func DownloadPlaintextWithSource(ctx context.Context, s3Client *s3.Client, bucke
 // DownloadPlaintextWithSource refuses it.
 func DownloadPlaintextWithOptions(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string,
 	opts DownloadOptions) (*Manifest, ManifestSource, error) {
-	m, key, etag, err := downloadPlaintextManifestETag(ctx, s3Client, bucket, prefix, uploadID)
+	m, key, etag, stored, err := downloadPlaintextManifestETag(ctx, s3Client, bucket, prefix, uploadID)
 	if err != nil {
 		return nil, ManifestSource{}, err
 	}
 	if err := checkUploadID(m, uploadID, "s3://"+bucket+"/"+key); err != nil {
 		return nil, ManifestSource{}, err
 	}
-	src := ManifestSource{Bucket: bucket, Key: key}
+	src := ManifestSource{Bucket: bucket, Key: key, Stored: stored}
 	if opts.ETag {
 		src.ETag = etag
 	}
@@ -2095,14 +2206,14 @@ func LocateManifest(ctx context.Context, c S3ObjectReader, bucket, prefix, uploa
 	for _, base := range UploadsPrefixes(prefix) {
 		for _, name := range names {
 			key := base + uploadID + "/" + name
-			_, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+			out, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 			switch {
 			case isNotFound(err):
 				continue
 			case err != nil:
 				return ManifestSource{}, fmt.Errorf("HEAD s3://%s/%s: %w", bucket, key, err)
 			}
-			return ManifestSource{Bucket: bucket, Key: key, Encrypted: encrypted}, nil
+			return ManifestSource{Bucket: bucket, Key: key, Encrypted: encrypted, Stored: aws.ToTime(out.LastModified)}, nil
 		}
 	}
 	return ManifestSource{}, fmt.Errorf("upload %s has no manifest under s3://%s/%s", uploadID, bucket, prefix)
