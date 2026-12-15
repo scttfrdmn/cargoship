@@ -2,8 +2,6 @@ package cmd
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -14,58 +12,29 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/testutil"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
 
-// adviceWords splits s into words as a POSIX shell reads the quoting
-// shellarg.Quote writes: single quotes, and a backslash outside them. A
-// character a shell would act on, unquoted, is an error: a quote left open,
-// one of "$`;&|<>()*?[]{}!, or a #, ~ or = that starts a word (zsh expands
-// a leading =).
-func adviceWords(s string) ([]string, error) {
+// adviceWords is the words of c, a `cargoship …` command, as each shell a
+// user of this platform runs reads them (#2046): sh, bash and zsh on Unix,
+// PowerShell on Windows, through which the test binary gets them. Each
+// shell must read the same words.
+func adviceWords(t *testing.T, c string) []string {
+	t.Helper()
+	args, ok := strings.CutPrefix(c, "cargoship ")
+	require.True(t, ok, "%q is a cargoship command", c)
 	var words []string
-	var w strings.Builder
-	in, quoted := false, false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case quoted:
-			if c == '\'' {
-				quoted = false
-			} else {
-				w.WriteByte(c)
-			}
-		case c == '\'':
-			quoted, in = true, true
-		case c == '\\':
-			if i+1 == len(s) {
-				return nil, errors.New("a trailing backslash")
-			}
-			i++
-			w.WriteByte(s[i])
-			in = true
-		case c == ' ' || c == '\t':
-			if in {
-				words = append(words, w.String())
-				w.Reset()
-				in = false
-			}
-		case strings.IndexByte("\"$`;&|<>()*?[]{}!", c) >= 0, !in && strings.IndexByte("#~=", c) >= 0:
-			return nil, fmt.Errorf("%q unquoted in %q", c, s)
-		default:
-			w.WriteByte(c)
-			in = true
+	for i, sh := range testutil.Shells(t) {
+		w := testutil.ShellWords(t, sh, args)
+		if i > 0 && !slices.Equal(w, words) {
+			t.Fatalf("%s reads %q as %q, and another shell as %q", sh, c, w, words)
 		}
+		words = w
 	}
-	if quoted {
-		return nil, fmt.Errorf("a quote left open in %q", s)
-	}
-	if in {
-		words = append(words, w.String())
-	}
-	return words, nil
+	return append([]string{"cargoship"}, words...)
 }
 
 // adviceCommands is each command message gives on a line of its own, as
@@ -94,7 +63,8 @@ func TestBudgetAdvice_TheCommandsRunAsTheyRead(t *testing.T) {
 	over := &cost.Projection{Window: cost.Window{Type: cost.WindowLifetime}, At: at, End: at.AddDate(0, 1, 0), ExistingEnd: at.AddDate(0, 1, 0),
 		NewEnd: at.AddDate(0, 1, 0), Accrued: pricelist.NewAmount(5, 5)}
 
-	for _, id := range []string{"p1", "-x", "it's mine", "=p", ""} {
+	// #2046: and IDs with what PowerShell and cmd.exe act on.
+	for _, id := range []string{"p1", "-x", "it's mine", "=p", "it’s 100% ^&", "café", ""} {
 		name := id
 		if id == "" {
 			name = "the global budget"
@@ -127,8 +97,7 @@ func TestBudgetAdvice_TheCommandsRunAsTheyRead(t *testing.T) {
 // the store holds no other budget.
 func runAdvice(t *testing.T, id, c string) {
 	t.Helper()
-	words, err := adviceWords(c)
-	require.NoError(t, err, "a shell reads %q as written", c)
+	words := adviceWords(t, c)
 	require.GreaterOrEqual(t, len(words), 3)
 	require.Equal(t, []string{"cargoship", "budget", "set"}, words[:3])
 	args := words[2:]
