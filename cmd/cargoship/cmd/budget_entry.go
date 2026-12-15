@@ -185,7 +185,7 @@ func runBudgetEntry(ctx context.Context, w io.Writer, store string, o entryOptio
 	if o.at != "" {
 		t, err := parseTimeArg(o.at)
 		if err != nil {
-			return fmt.Errorf("%w: --at %q isn't an RFC 3339 time (2027-01-31T12:00:00Z) or a date (2027-01-31); nothing was changed", ErrUsage, o.at)
+			return fmt.Errorf("%w: --at %q isn't an RFC 3339 time (2026-11-30T12:00:00Z) or a date (2026-11-30); nothing was changed", ErrUsage, o.at)
 		}
 		at = t
 	}

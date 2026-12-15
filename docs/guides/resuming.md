@@ -64,7 +64,8 @@ upload that completed is complete: the command warns that the signal arrived
 after it, and exits `0`. One that failed on its own reports its own error and
 exits `1`, with a line saying the signal arrived too, and keeps what that
 failure keeps without a signal. This holds for `upload`, `cargoship resume`,
-`create upload` and `balance --execute`. Before v0.52.0 only `upload` caught a
+`create upload` and `balance --execute`, and since v0.54.0 for `sync` and
+`migrate`. Before v0.52.0 only `upload` caught a
 signal, and such a signal could go unreported there, or turn its failure into
 an interruption: exit `130` or `143`, saying the resume state was kept and to
 run `--resume`. The other three caught none, so a signal ended them at once.
@@ -88,14 +89,55 @@ saves no partial manifest, is found. Before v0.52.0 a signal killed `create
 upload` mid-run without saving either checkpoint, so its resume started from
 the last periodic save.
 
+Since v0.54.0, `sync` and `migrate` stop on Ctrl-C or `SIGTERM` as `upload`
+does ([#2314](https://github.com/scttfrdmn/cargoship/issues/2314)). Each keeps
+what it stored, saves its partial manifest and its local resume state, aborts
+its open multipart uploads, and exits `130` or `143`. Neither takes
+`--resume`, so the error names the way on:
+
+- **`sync`**: `cargoship resume <upload-id>` continues it, skipping what it
+  stored. A sync with `--writer-id`, the fleet's layout, saves no partial
+  manifest, since a writer's role can't delete one, so its resume uploads the
+  changes again. Running the sync again instead uploads the changes as a new
+  upload, and leaves the interrupted one's objects until `cargoship delete`
+  removes them. A signal before the sync's first write, as it checks that its
+  upload ID is unused, stores nothing and saves no resume state, and the error
+  says that running the sync again is all it takes.
+- **`migrate`**: the extracted files it uploads from are removed, so the
+  upload can't be resumed, and its local resume state is removed with them,
+  so `cargoship resume list` doesn't offer it. Run the migration again, and
+  remove the interrupted upload with `cargoship delete`. With `--keep-temp`
+  the extracted files are kept, the error names their directory, and
+  `cargoship resume <upload-id>` finishes the upload from them. The original
+  archive is kept either way, `--delete-original` or not. A signal before the
+  upload stores anything, while the archive is downloaded and extracted or as
+  the upload starts, stops the migration with nothing stored. Past the
+  extraction, `--keep-temp` keeps the files then too, and the error names
+  their directory.
+
+Before v0.54.0 a signal killed both mid-run. Neither saved a checkpoint, the
+multipart upload of a chunk in flight was left open, billing its parts, and
+`migrate` left its extraction directory behind. A `cargoship resume` of the
+sync found no saved progress and uploaded everything again.
+
+A `cargoship ghostship run` agent's cycle stops the same way on the agent's
+signal, but the agent doesn't resume it: its next cycle backs up the changes
+again as a new upload. The cycle's failure says so. Before v0.54.0 it said
+only `upload interrupted: context canceled`.
+
+Since v0.54.0 the interrupted run's own line no longer says "run the same
+command with `--resume`". It said that for every command, though only
+`upload` and `create upload` take `--resume`; each command's error names its
+own way on.
+
 A second Ctrl-C or `SIGTERM` gets the default action and ends the command at
 once, as systemd's `SIGKILL` does once its stop timeout passes. Either can cut
 short the save of the checkpoint, or the cost record of an upload that
 completed.
 
-On Windows, Ctrl-C and Ctrl-Break stop `upload`, `create upload` and
-`cargoship resume` the same way, and exit `130`. Closing the console window
-reaches them as `SIGTERM`, with about 5 seconds to save the checkpoint before
+On Windows, Ctrl-C and Ctrl-Break stop `upload`, `create upload`,
+`cargoship resume`, `sync` and `migrate` the same way, and exit `130`. Closing
+the console window reaches them as `SIGTERM`, with about 5 seconds to save the checkpoint before
 Windows ends the process. A logoff or a shutdown usually ends the process
 without a signal, unless it runs as a service, so stop a long upload with
 Ctrl-C or Ctrl-Break first.
@@ -1266,9 +1308,10 @@ completed, in the meantime. Before v0.51.0, `delete` read only the final
 manifest, so it failed with `NoSuchKey` for every interrupted upload.
 
 A run that stopped before it saved any manifest leaves only its objects: a
-`sync` that was interrupted or crashed (a sync saves no partial manifest), a
-failed `ghostship` cycle (a fleet writer can't delete), or an upload that
-crashed before its first save. Since v0.51.0 `delete` finds them by
+`sync` that crashed before its first save (one stopped by a signal saves its
+partial manifest since v0.54.0; before, no sync saved one), a failed
+`ghostship` cycle (a fleet writer can't delete), or an upload that crashed
+before its first save. Since v0.51.0 `delete` finds them by
 listing the upload's `uploads/<id>/` and says so (`Will delete upload with no
 manifest`). With nothing to show such a run is alive, it refuses while anything
 under that prefix was written in the last 15 minutes.

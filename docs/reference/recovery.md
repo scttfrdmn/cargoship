@@ -426,7 +426,15 @@ or the write's own check found another upload's manifest at the key.
   run it again. After `sync`, run `sync` again. If the manifest is stored, it
   finds that version; if not, it uploads the changes again, and the first run's
   objects stay under `uploads/<upload-id>/` with no manifest, for
-  `cargoship delete` to remove. A [`ghostship`](/enterprise/ghost-ship) agent
+  `cargoship delete` to remove. After `migrate`, which keeps the original
+  archive, check the upload with
+  `cargoship verify s3://<bucket>/<prefix>/uploads/<upload-id>` before you
+  migrate again, which stores the archive as a second upload: if it verifies,
+  the migration is complete; if not, `cargoship delete` it, then migrate
+  again. With `--keep-temp`, `cargoship resume <upload-id>` finishes it from
+  the kept files instead. Before v0.54.0 `migrate` said only
+  `pipeline completed with errors: 1 errors`
+  ([#2314](https://github.com/scttfrdmn/cargoship/issues/2314)). A [`ghostship`](/enterprise/ghost-ship) agent
   logs the error, and its next cycle is the rerun. Since v0.52.0 an agent
   whose role can't read its manifests, as a policy made before v0.51.0 can't,
   records the version first, beside its manifest cache entry
