@@ -1442,7 +1442,9 @@ printable and why it isn't valid, and its heartbeat isn't used. In `--json` it h
 `"heartbeat": "invalid_writer_id"` and `invalid_writer_id`, the reason. `fleet monitor`
 counts it as stale and alerts on it. Before, the id was shown and alerted on as it was, so
 a newline in it split the `fleet status` row and added a header to the alert email's
-`Subject:` ([#2305](https://github.com/scttfrdmn/cargoship/issues/2305)).
+`Subject:` ([#2305](https://github.com/scttfrdmn/cargoship/issues/2305)). The Slack
+alert's `Project` field is made printable the same way since v0.54.0
+([#2352](https://github.com/scttfrdmn/cargoship/issues/2352)).
 
 A writer that checks in on time can still be failing, so `fleet monitor` checks a fresh
 heartbeat too. It alerts on the writer as **unhealthy** when it reports a `config_error`
@@ -1478,7 +1480,10 @@ agents report. Pass `--allow-empty` for a fleet whose agents haven't reported ye
 ### What fleet monitor alerts on
 
 Each condition alerts at most once per cooldown window (24 hours) for each writer, or for
-the fleet:
+the fleet. A pass where the listing works cuts the window of "Listing failed" to 1 hour
+from its last alert, and a pass where the budget check works does the same for "Budget
+check failed". So a failure after a recovery alerts within the hour, and one that fails
+on alternate passes alerts at most hourly:
 
 | Condition | When |
 |---|---|
@@ -1488,6 +1493,7 @@ the fleet:
 | Unreadable | Its heartbeat exists, but the monitor can't read it: no `s3:GetObject`, or no `kms:Decrypt` on the fleet key, or another error, such as throttling. Since v0.54.0 ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)). |
 | Listing failed | The listing of `writers/` failed, for lack of `s3:ListBucket` or another error, so no writer can be checked. Since v0.54.0 ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)). |
 | Empty fleet | No writer was found, unless `--allow-empty` is passed. |
+| Budget check failed | The pass couldn't check the budgets: the budget store can't be read, a budget can't be checked, or a budget alert failed to send, so no budget alert would go out. It is sent through the alert channels the monitor last loaded, so a store that stops loading doesn't silence it. Before v0.54.0 the monitor only logged it, and with `--once` a budget alert that failed to send didn't fail the run ([#2352](https://github.com/scttfrdmn/cargoship/issues/2352)). |
 
 It logs, and doesn't alert on: a source that failed its last cycle but succeeded within
 `--threshold` (degraded), a writer's `config_warning`, and a source's `note`.
