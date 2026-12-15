@@ -223,16 +223,22 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 					config.S3Prefix,
 					config.ResumeUploadID,
 				)
-				if isNoSuchKeyErr(downloadErr) {
-					// Without the KMS settings an encrypted partial is invisible here,
-					// and the resume would restart the upload in plaintext under the
-					// same ID.
-					encKey := manifest.UploadKey(config.S3Prefix, config.ResumeUploadID, manifest.PartialEncryptedManifestFileNameGZ)
-					if _, herr := config.S3Client.(*s3.Client).HeadObject(ctx, &s3.HeadObjectInput{
-						Bucket: aws.String(config.S3Bucket), Key: aws.String(encKey),
-					}); herr == nil {
-						return nil, fmt.Errorf("upload %s was started with --encrypt-manifest; resume it with the same KMS settings "+
-							"(refusing to write its manifest in plaintext)", config.ResumeUploadID)
+				// Without the KMS settings an encrypted partial is invisible here,
+				// and the resume would restart the upload in plaintext under the
+				// same ID. #2403 review item 1: and it was looked for only when
+				// there was no plaintext partial, so one planted beside it,
+				// recording no encryption, resumed the upload in plaintext.
+				if downloadErr == nil || isNoSuchKeyErr(downloadErr) {
+					if sealed := encryptedPartialKey(ctx, config.S3Client.(*s3.Client), config.S3Bucket, config.S3Prefix,
+						config.ResumeUploadID); sealed != "" {
+						beside := ""
+						if downloadErr == nil {
+							beside = fmt.Sprintf(". Its partial manifest is encrypted, s3://%s/%s; the plaintext one "+
+								"beside it (%s) is not read: nothing authenticates it, and anyone who may write to the "+
+								"bucket can store one", config.S3Bucket, sealed, manifest.PartialManifestFileNameGZ)
+						}
+						return nil, fmt.Errorf("upload %s was started with --encrypt-manifest%s; resume it with the same "+
+							"KMS settings (refusing to write its manifest in plaintext)", config.ResumeUploadID, beside)
 					}
 				}
 			}
@@ -773,6 +779,20 @@ func isNoSuchKeyErr(err error) bool {
 		}
 	}
 	return false
+}
+
+// encryptedPartialKey returns the key of upload uploadID's encrypted partial
+// manifest under bucket/prefix, at either key layout (#1012), as a HEAD finds
+// it; "" when no HEAD finds one. A resume without the KMS settings refuses
+// an upload that has one (#913, #2403 review item 1).
+func encryptedPartialKey(ctx context.Context, client headObjectAPI, bucket, prefix, uploadID string) string {
+	for _, base := range manifest.UploadsPrefixes(prefix) {
+		key := base + uploadID + "/" + manifest.PartialEncryptedManifestFileNameGZ
+		if _, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err == nil {
+			return key
+		}
+	}
+	return ""
 }
 
 // buildScannerConfig derives the scanner stage config from the pipeline config.

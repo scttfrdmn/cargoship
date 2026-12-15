@@ -152,6 +152,34 @@ what to run.
    - **The cap can't be raised for a resume.** It is the `--max-delete-percent`
      the sync ran with, or the watch path's `max_delete_percent` for a fleet
      cycle; for an upload it is 50%.
+6. **When its partial manifest isn't trusted** (an `--encrypt-manifest`
+   upload, since v0.54.0,
+   [#2364](https://github.com/scttfrdmn/cargoship/issues/2364)). The partial
+   manifest records which files the interrupted run stored, which the resume
+   skips, so a resume reads only one sealed under the upload's own KMS key.
+   Nothing was stored, and the state is kept.
+   - `… is sealed under KMS key …, not under the upload's key, …`: if the
+     message says `(now key …)`, the upload's `--kms-key-id` alias was
+     re-pointed while it was interrupted. Point the alias back at the key it
+     named when the upload started, and run the resume again. Otherwise
+     someone stored a partial under another key: start the upload again as
+     a new one.
+   - `refusing a possible downgrade to a plaintext manifest: … is a plaintext one, …, stored …`
+     (or `… which S3 gave no date for …`): the encrypted partial manifest
+     isn't there, and a plaintext one is. Only a release before v0.43.0
+     stored an `--encrypt-manifest` upload's partial in plaintext. Start the
+     upload again as a new one (without `--resume`) and remove the state
+     with `cargoship resume clean <upload-id>`.
+   - `… its partial manifest is encrypted, …. The plaintext partial manifest beside it (manifest.partial.json.gz) is not read …`
+     (`create upload --resume`, exit `2`), or
+     `… Its partial manifest is encrypted, …; the plaintext one beside it (manifest.partial.json.gz) is not read …`
+     (a resume without the KMS settings): resume it with
+     `cargoship resume <upload-id>`, on the host that started it, which reads
+     the encrypted one.
+
+   To start again, first delete what the interrupted run stored
+   (`cargoship delete s3://BUCKET/PREFIX/uploads/<upload-id> --dry-run`, then
+   without `--dry-run`), or it stays billed.
 
 See [What a resume keeps](/guides/resuming#what-a-resume-keeps) for each
 check, and [Troubleshooting](/reference/troubleshooting#uploads) for the

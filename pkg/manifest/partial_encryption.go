@@ -186,13 +186,20 @@ func DownloadPartialManifestSealedUnder(ctx context.Context, s3Client *s3.Client
 	if err != nil {
 		return nil, fmt.Errorf("failed to download partial manifest from S3: %w", err)
 	}
-	if !stored.Before(encryptedPartialsSince) {
+	// #2403 review item 2: one S3 gives no date for is refused too. It was
+	// taken for one stored before v0.43.0, and read.
+	if stored.IsZero() || !stored.Before(encryptedPartialsSince) {
+		when := "stored " + stored.UTC().Format(time.RFC3339)
+		if stored.IsZero() {
+			when = "which S3 gave no date for (no Last-Modified), so whether it was stored before v0.43.0 can't be told"
+		}
 		return nil, fmt.Errorf("%w: upload %s was started with --encrypt-manifest, but its partial manifest, which records "+
-			"what its interrupted run stored, is a plaintext one, s3://%s/%s, stored %s. Every --encrypt-manifest upload's "+
+			"what its interrupted run stored, is a plaintext one, s3://%s/%s, %s. Every --encrypt-manifest upload's "+
 			"partial manifest has been encrypted since v0.43.0 (#913), and nothing authenticates a plaintext one: anyone who "+
 			"may write to the bucket can store one, steering which files the resume skips and what its manifest names, so "+
-			"it is not trusted. If a release before v0.43.0 ran the interrupted upload, start the upload again as a new one",
-			ErrManifestDowngrade, uploadID, bucket, key, stored.UTC().Format(time.RFC3339))
+			"it is not trusted. If a release before v0.43.0 ran the interrupted upload, start the upload again as a new one "+
+			"(without --resume), and remove its resume state with `cargoship resume clean %s`",
+			ErrManifestDowngrade, uploadID, bucket, key, when, uploadID)
 	}
 	m, err := FromJSONCompressed(data)
 	if err != nil {

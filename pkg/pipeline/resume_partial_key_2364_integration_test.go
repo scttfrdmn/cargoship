@@ -135,6 +135,37 @@ func TestResume_RefusesAPartialManifestNotSealedUnderItsKey(t *testing.T) {
 		require.Error(t, err, "a resume must not trust a plaintext partial manifest of an encrypted upload")
 		assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
 	})
+	// #2403 review item 1: a resume without the KMS settings read the
+	// plaintext partial, and looked for an encrypted one only when there was
+	// none. One planted beside the encrypted one, recording no encryption,
+	// resumed the upload unencrypted.
+	t.Run("a plaintext one beside the encrypted one, resumed without the KMS settings", func(t *testing.T) {
+		src := t.TempDir()
+		writeRandomFiles(t, src, "f-", 200, 30*1024)
+		uploadID, prefix, partial := interrupted(t, src, key)
+		partial.Encryption = nil
+		data, err := partial.ToJSONCompressed()
+		require.NoError(t, err)
+		put(t, manifest.UploadKey(prefix, uploadID, manifest.PartialManifestFileNameGZ), data)
+
+		pc := resumeConfig2364(bucket, prefix, region, uploadID, src, plain, kmsClient, key, true)
+		pc.KMSKeyID, pc.EncryptManifest, pc.KMSClient = "", false, nil
+		p, err := NewPipeline(pc)
+		if err == nil {
+			var r *Result
+			r, err = p.Run(ctx, src)
+			if err == nil && !r.Success {
+				err = fmt.Errorf("resume failed: %v", r.Errors)
+			}
+		}
+		require.Error(t, err, "a plaintext partial beside an encrypted one must not resume the upload unencrypted")
+		assert.ErrorContains(t, err, "was started with --encrypt-manifest")
+		assert.ErrorContains(t, err, manifest.UploadKey(prefix, uploadID, manifest.PartialEncryptedManifestFileNameGZ))
+		assert.ErrorContains(t, err, "the plaintext one beside it ("+manifest.PartialManifestFileNameGZ+") is not read")
+		_, err = plain.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket),
+			Key: aws.String(manifest.UploadKey(prefix, uploadID, manifest.ManifestFileNameGZ))})
+		assert.True(t, manifest.IsNotFound(err), "no plaintext manifest is written: %v", err)
+	})
 	t.Run("its own, sealed under its key, resumes", func(t *testing.T) {
 		src := t.TempDir()
 		writeRandomFiles(t, src, "f-", 200, 30*1024)

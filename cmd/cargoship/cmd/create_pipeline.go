@@ -1346,6 +1346,22 @@ func findCreateResume(ctx context.Context, warn io.Writer, client *s3.Client, bu
 	case err != nil:
 		return nil, fmt.Errorf("read the partial manifest of upload %s to resume it: %w", id, err)
 	default:
+		// #2403 review item 1: an encrypted partial manifest was looked for
+		// only when there was no plaintext one. A plaintext one planted
+		// beside an --encrypt-manifest upload's encrypted one, recording no
+		// encryption, resumed the upload unencrypted: the rest of its chunks
+		// under the bucket's default encryption, over the ones stored under
+		// its key, and a plaintext manifest naming every file. An upload with
+		// an encrypted partial manifest was started with --encrypt-manifest,
+		// whatever is beside it, so it is refused as one, before anything the
+		// plaintext one records is taken.
+		sealed, err := hasEncryptedPartial(ctx, client, bucket, prefix, id)
+		if err != nil {
+			return nil, err
+		}
+		if sealed != "" {
+			return nil, besideEncryptedPartial(id, bucket, sealed, local == nil)
+		}
 		if err := pipeline.ResumeTargetMismatch(m, source, bucket, prefix); err != nil {
 			return nil, fmt.Errorf("refusing to resume: %w; resuming it would add this run's files to it. "+
 				"Resume it with the source and destination it was started with, or start a new upload", err)
@@ -1409,14 +1425,31 @@ func (f *createResumeFound) encryption(ctx context.Context, client *s3.Client, b
 	if local != nil {
 		return local, false, nil
 	}
-	encrypted, err := hasEncryptedPartial(ctx, client, bucket, prefix, id)
+	sealed, err := hasEncryptedPartial(ctx, client, bucket, prefix, id)
 	switch {
 	case err != nil:
 		return nil, false, err
-	case encrypted:
+	case sealed != "":
 		return &resume.UploadState{UploadID: id, EncryptManifest: true}, true, nil
 	}
 	return nil, false, nil
+}
+
+// besideEncryptedPartial is create upload's refusal to resume upload id,
+// whose partial manifest is encrypted, at key sealed in bucket, where a
+// plaintext one is stored beside it (#2403 review item 1). remote is set
+// when this host holds no resume state of it.
+func besideEncryptedPartial(id, bucket, sealed string, remote bool) error {
+	where := ""
+	if remote {
+		where = " on the host that started it, which holds its resume state"
+	}
+	return fmt.Errorf("%w: upload %s was started with --encrypt-manifest, which create upload doesn't take: its partial "+
+		"manifest is encrypted, s3://%s/%s. The plaintext partial manifest beside it (%s) is not read: an "+
+		"--encrypt-manifest upload's partial manifest has been encrypted since v0.43.0 (#913), and nothing "+
+		"authenticates a plaintext one, which anyone who may write to the bucket can store. Resumed on it, the upload "+
+		"would store the rest of its chunks and its manifest unencrypted. Resume it with `cargoship resume %s`%s",
+		ErrUsage, id, bucket, sealed, manifest.PartialManifestFileNameGZ, id, where)
 }
 
 // state returns the local resume state of upload f.id, which `create upload
@@ -1833,20 +1866,21 @@ func describeEncryption(st *resume.UploadState) string {
 // requests: create upload can't read one (it takes no --encrypt-manifest).
 // #1624 review: a HEAD S3 refuses doesn't show there is none, so it is an
 // error. It counted as none, and the rest was stored without the key the
-// upload may have been started with.
-func hasEncryptedPartial(ctx context.Context, client *s3.Client, bucket, prefix, id string) (bool, error) {
+// upload may have been started with. It returns the key of the one found,
+// "" when there is none.
+func hasEncryptedPartial(ctx context.Context, client *s3.Client, bucket, prefix, id string) (string, error) {
 	for _, base := range manifest.UploadsPrefixes(prefix) {
 		key := base + id + "/" + manifest.PartialEncryptedManifestFileNameGZ
 		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 		switch {
 		case err == nil:
-			return true, nil
+			return key, nil
 		case !manifest.IsNotFound(err):
-			return false, fmt.Errorf("HEAD s3://%s/%s to resume upload %s with its encryption: %w; the encryption it "+
+			return "", fmt.Errorf("HEAD s3://%s/%s to resume upload %s with its encryption: %w; the encryption it "+
 				"was started with can't be told without it", bucket, key, id, err)
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 // partialReader reads the plaintext partial manifest of upload uploadID.

@@ -54,7 +54,10 @@ interrupted run stored, which its resume skips and names in the final manifest. 
 since [#2364](https://github.com/scttfrdmn/cargoship/issues/2364) a resume trusts it
 only when it is sealed under the upload's own key. For an alias, that is the key the
 alias points at now. A resume also refuses a plaintext partial manifest in its place
-stored since the v0.43.0 release. If you re-point the alias while an upload is
+stored since the v0.43.0 release, or one S3 gives no date for. A plaintext one beside
+the encrypted one isn't read: `create upload --resume`, which takes no
+`--encrypt-manifest`, and a resume without the KMS settings refuse the upload as an
+`--encrypt-manifest` one. If you re-point the alias while an upload is
 interrupted, point it back while the upload resumes, or start the upload again.
 
 ```bash

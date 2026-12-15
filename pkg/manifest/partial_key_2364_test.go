@@ -144,7 +144,9 @@ func (o datedStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, "<Error><Code>NoSuchKey</Code><Key>%s</Key></Error>", key)
 		return
 	}
-	w.Header().Set("Last-Modified", obj.stored.UTC().Format(http.TimeFormat))
+	if !obj.stored.IsZero() { // a zero date sends none
+		w.Header().Set("Last-Modified", obj.stored.UTC().Format(http.TimeFormat))
+	}
 	_, _ = w.Write(obj.data)
 }
 
@@ -187,6 +189,10 @@ func TestDownloadPartialManifestSealedUnder(t *testing.T) {
 		{name: "a plaintext one stored since v0.43.0", objects: datedStore{plainKey: {plain, since}},
 			wantErr: ErrManifestDowngrade, contains: "s3://b/" + plainKey},
 		{name: "a plaintext one an earlier release stored", objects: datedStore{plainKey: {plain, before}}},
+		// #2403 review item 2: one S3 gives no date for was taken for one
+		// stored before v0.43.0.
+		{name: "a plaintext one S3 gives no date for", objects: datedStore{plainKey: {plain, time.Time{}}},
+			wantErr: ErrManifestDowngrade, contains: "which S3 gave no date for (no Last-Modified)"},
 		{name: "none", objects: datedStore{}, notFound: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
