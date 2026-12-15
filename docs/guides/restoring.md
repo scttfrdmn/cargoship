@@ -413,6 +413,13 @@ The manifest is checked too, before anything is written. Since v0.51.0:
     root, whether no selector chose the files or one did (`--pattern '*'`
     selects every file). A selection of files under that root only gets the
     warning.
+  - **`browse` and the shell's `get`.** Since v0.54.0 they refuse, as
+    `download` does, a selection that holds a file outside the version's source
+    root, before anything is restored or retrieved. `browse --allow-mixed-roots`
+    and `get --allow-mixed-roots` restore it anyway. Before, both only warned,
+    then restored the older directory's files, a file a newer version replaced
+    among them, and `browse` exited `0`
+    ([#2302](https://github.com/scttfrdmn/cargoship/issues/2302)).
   - **The `dvc` commands.** `dvc export` refuses, as `download` does, since it
     would write `.dvc` files for the copies a newer version replaced. `dvc
     stages` and `dvc status` warn, on stderr, so `--json` output stays clean.
@@ -451,6 +458,12 @@ the conflicting files are listed. Choose what you want:
 - `--overwrite` replaces the existing files. Each one is replaced atomically, so
   a failed restore leaves the existing file as it was.
 - `--skip-existing` keeps the existing files and restores everything else.
+  Only a regular file counts as an existing copy of a file. A directory, a
+  symbolic link (one that leads to a file included) or anything else that isn't
+  a regular file at a file's path fails that file, and what is there is left as
+  it was. The other files are restored and the restore exits `1`. Before
+  v0.54.0 these were counted as kept, so the restore exited `0` with no copy of
+  the file ([#2301](https://github.com/scttfrdmn/cargoship/issues/2301)).
 
 The same flags apply to `download`, `browse` and `restore jobs download`. In
 `cargoship shell`, use `get -f` to replace an existing file. A restore from

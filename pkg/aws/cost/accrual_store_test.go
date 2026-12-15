@@ -121,7 +121,7 @@ func TestLocalAccrualStore(t *testing.T) {
 		{"no format", `{"entries": []}`, ErrBudgetStoreCorrupt},
 		{"format 0", `{"format": 0, "entries": []}`, ErrBudgetStoreCorrupt},
 		{"refused by Validate", `{"format": 1, "entries": [{"id": "", "class": "STANDARD"}]}`, ErrBudgetStoreCorrupt},
-		{"a newer format", `{"format": 2, "entries": "a shape this build doesn't know"}`, errAccrualNewerFormat},
+		{"a newer format", `{"format": 3, "entries": "a shape this build doesn't know"}`, errAccrualNewerFormat},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			require.NoError(t, os.WriteFile(file, []byte(tt.body), 0o600))
@@ -187,7 +187,7 @@ func TestS3AccrualStore_Refusals(t *testing.T) {
 		is   error
 	}{
 		{"a newer format", func(s *s3AccrualStore) (string, []byte) {
-			return s.shardKey(3), []byte(`{"format": 2}`)
+			return s.shardKey(3), []byte(`{"format": 3}`)
 		}, errAccrualNewerFormat},
 		{"unparseable", func(s *s3AccrualStore) (string, []byte) {
 			return s.metaKey(), []byte(`{"format": 1`)

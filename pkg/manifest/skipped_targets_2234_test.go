@@ -12,9 +12,10 @@ import (
 // TestSkippedTargets_AsTheExistingFilePolicyKeepsThem pins SkippedTargets
 // (#2234): the targets --skip-existing keeps, as BatchRestore's policy
 // (checkExisting) decides, so that a restore's pre-flight requests no
-// retrieval of a chunk only they need. Anything already at a file's path is
-// kept, a directory too. One the destination blocks, under a name that is a
-// regular file, is UnwritableTargets' refusal, not kept. Under the other
+// retrieval of a chunk only they need. A regular file already at a file's
+// path is kept. A directory there is not the file, and is UnwritableTargets'
+// refusal, not kept (#2301), as is one the destination blocks, under a name
+// that is a regular file. Under the other
 // policies nothing is kept, and a destination that isn't there holds
 // nothing.
 func TestSkippedTargets_AsTheExistingFilePolicyKeepsThem(t *testing.T) {
@@ -38,7 +39,7 @@ func TestSkippedTargets_AsTheExistingFilePolicyKeepsThem(t *testing.T) {
 		dest   string
 		want   []string
 	}{
-		{"--skip-existing", ExistingSkip, dest, []string{"/src/kept.txt", "/src/dir.txt"}},
+		{"--skip-existing", ExistingSkip, dest, []string{"/src/kept.txt"}},
 		{"the default", ExistingRefuse, dest, nil},
 		{"--overwrite", ExistingOverwrite, dest, nil},
 		{"a destination that isn't there", ExistingSkip, filepath.Join(dest, "not-yet"), nil},
@@ -50,8 +51,10 @@ func TestSkippedTargets_AsTheExistingFilePolicyKeepsThem(t *testing.T) {
 	}
 	se := NewSelectiveExtractor(m, nil, 0).SetExisting(ExistingSkip)
 	refused := se.UnwritableTargets(targets, dest)
-	require.Len(t, refused, 1)
-	assert.Equal(t, "/src/data/a.txt", refused[0].Target, "the blocked file is refused, not kept")
+	require.Len(t, refused, 2)
+	assert.Equal(t, "/src/dir.txt", refused[0].Target, "the directory is refused, not kept (#2301)")
+	assert.EqualError(t, refused[0].Err, "/src/dir.txt: refusing to restore dir.txt: destination path is a directory")
+	assert.Equal(t, "/src/data/a.txt", refused[1].Target, "the blocked file is refused, not kept")
 	_, err := os.Stat(filepath.Join(dest, "not-yet"))
 	assert.True(t, os.IsNotExist(err), "nothing is made at a destination that isn't there: %v", err)
 }
