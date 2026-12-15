@@ -1448,7 +1448,7 @@ const (
 	warnAccrualRegional = "budget store: records adopted into the accrual ledger have no AWS Price List price for their region (the built-in table is us-east-1's), " +
 		"so each accrues at its class's rate there, raised by the ledger's entries in its region or by its own cost, to no more than the dearest region charges for the class " +
 		"(×%.2f the table's for DEEP_ARCHIVE, ×%.2f for STANDARD), and the rest of its recorded cost is booked once, at its upload; " +
-		"for its region's rate, allow pricing:GetProducts (with use_aws_pricing_api on) and run `cargoship budget reconcile PROJECT --location s3://BUCKET/PREFIX --apply`"
+		"for its region's rate, allow pricing:GetProducts and run `cargoship budget reconcile PROJECT --location s3://BUCKET/PREFIX --apply`"
 )
 
 // warn logs err, the reason the ledger can't be read or written, once per

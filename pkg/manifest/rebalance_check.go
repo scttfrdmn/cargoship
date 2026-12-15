@@ -17,6 +17,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/scttfrdmn/cargoship/internal/zstdlimit"
 )
 
 // RebalanceCheckClient is what CheckRebalancedFiles reads with: the HEAD of
@@ -601,7 +603,7 @@ func (ck *rebalanceChecker) readMembers(ctx context.Context, key string, want ma
 	var in io.Reader = &limitedBody{r: out.Body, max: limit, what: what}
 	switch chunkCompression(obj, ck.m.CompressionType) {
 	case "zstd":
-		dec, err := zstd.NewReader(in, zstd.WithDecoderConcurrency(1))
+		dec, err := zstdlimit.NewReader(in, zstd.WithDecoderConcurrency(1)) // #2303
 		if err != nil {
 			return nil, fmt.Errorf("couldn't decode chunk s3://%s/%s (#1940): %w", ck.bucket, obj, err)
 		}
