@@ -937,7 +937,10 @@ Examples:
 						st.CycleIntervalSeconds = int64(effInterval / time.Second)
 					}
 				}
-				if werr := fleet.WriteStatus(ctx, sources[0].s3Client, sources[0].bucket, sources[0].prefix, st, sources[0].enc.kmsKeyID); werr != nil {
+				hbCtx, hbDone := heartbeatContext(ctx)
+				werr := fleet.WriteStatus(hbCtx, sources[0].s3Client, sources[0].bucket, sources[0].prefix, st, sources[0].enc.kmsKeyID)
+				hbDone()
+				if werr != nil {
 					logger.Warn("failed to write heartbeat", "err", werr)
 				}
 				if firstErr == nil {
@@ -1143,6 +1146,24 @@ func hasConfigErrors(issues []launch.ConfigIssue) bool {
 		}
 	}
 	return false
+}
+
+// stopHeartbeatTimeout bounds the heartbeat a cycle a signal stopped writes
+// (heartbeatContext), well inside systemd's 90-second stop timeout with the
+// pipeline's 60 seconds of saves before it.
+const stopHeartbeatTimeout = 10 * time.Second
+
+// heartbeatContext is the context a cycle's heartbeat is written on: ctx,
+// the agent's, while it is live. #2392: a signal cancels it, and the
+// heartbeat of the cycle the signal stopped failed with "context canceled",
+// so the fleet's status kept the heartbeat before it, and never recorded
+// that cycle's interruption. Once ctx is done, the heartbeat has stopHeartbeatTimeout of
+// its own; a second signal still ends the agent at once.
+func heartbeatContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx.Err() == nil {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), stopHeartbeatTimeout)
 }
 
 // ghostshipStopped is the error of a ghostship run that caught sig (nil if

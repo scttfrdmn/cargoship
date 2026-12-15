@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -54,4 +55,23 @@ func TestGhostshipStopped_2392(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestHeartbeatContext_2392 pins the context a cycle's heartbeat is written
+// on: the agent's while it is live, and once a signal cancelled it, one of
+// its own, bounded by stopHeartbeatTimeout.
+func TestHeartbeatContext_2392(t *testing.T) {
+	live, cancel := context.WithCancel(context.Background())
+	ctx, done := heartbeatContext(live)
+	assert.Equal(t, live, ctx, "a live agent's own context")
+	done()
+	assert.NoError(t, live.Err(), "its done doesn't cancel the agent's")
+
+	cancel()
+	ctx, done = heartbeatContext(live)
+	defer done()
+	assert.NoError(t, ctx.Err(), "a stopped agent's heartbeat isn't cancelled with it")
+	deadline, ok := ctx.Deadline()
+	assert.True(t, ok)
+	assert.WithinDuration(t, time.Now().Add(stopHeartbeatTimeout), deadline, time.Second)
 }

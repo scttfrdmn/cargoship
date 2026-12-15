@@ -3,11 +3,11 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -91,34 +92,47 @@ func TestGhostshipRunOnce_ExitsAsAnInterruption_2392(t *testing.T) {
 // TestGhostshipRunDaemon_ASignalStopsItWithExit0_2392 pins what #2392 item 2
 // keeps for the daemon: a SIGTERM stops it with exit 0, which systemd takes
 // as a clean stop, where an exit of 143 is a failed one unless the unit sets
-// SuccessExitStatus=143. It logs the signal now, which it didn't.
+// SuccessExitStatus=143. It logs the signal now, which it didn't. And the
+// heartbeat of the cycle the signal stopped is written: it was written on
+// the cancelled context, so it failed with "context canceled", and the
+// fleet's status never recorded the interruption.
 func TestGhostshipRunDaemon_ASignalStopsItWithExit0_2392(t *testing.T) {
 	e := newUploadEmulator(t)
-	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2392 a\n"})
+	src := interruptedSource(t)
+	const base = "ghostship-daemon-signal-2392"
+	stored := pipeline.WriterPrefix(base, "w1")
+	endpoint, hold, release := holdingEndpointVia(t, http.DefaultTransport)
+	useEndpoint(t, endpoint)
 	keep := make(chan os.Signal, 1)
 	signal.Notify(keep, syscall.SIGTERM)
 	defer signal.Stop(keep)
 
-	const base = "ghostship-daemon-signal-2392"
-	// The signal may stop the first cycle, which keeps its state.
-	t.Cleanup(func() {
-		if id := stateUnder(e.bucket, pipeline.WriterPrefix(base, "w1")); id != "" {
-			_ = resume.DeleteState(id)
-		}
-	})
 	out, done := startGhostship("run", src, "s3://"+e.bucket+"/"+base, "--writer-id", "w1",
 		"--ignore-budget", "--region", testRegion, "--manifest-cache-dir", t.TempDir())
-	require.Eventually(t, func() bool { return strings.Contains(out.String(), "ghostship started") },
-		30*time.Second, 10*time.Millisecond, "the agent never started")
+	var id string
+	require.Eventually(t, func() bool { id = stateUnder(e.bucket, stored); return hold.heldRequests() > 0 && id != "" },
+		60*time.Second, 20*time.Millisecond, "the cycle must store its first chunk, and save its state, with a second chunk to hold")
+	t.Cleanup(func() { _ = resume.DeleteState(id) })
 	require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGTERM))
 	var err error
 	select {
 	case err = <-done:
 	case <-time.After(60 * time.Second):
-		t.Fatalf("the agent didn't stop on SIGTERM\n%s", out.String())
+		release()
+		t.Fatalf("the agent didn't stop on SIGTERM, and ran on to %v\n%s", <-done, out.String())
 	}
+	release()
 	require.NoError(t, err, out.String())
 	assert.Equal(t, ExitOK, ExitCode(err))
 	assert.Contains(t, out.String(), `msg="ghostship stopped"`)
 	assert.Contains(t, out.String(), "signal=SIGTERM")
+
+	assert.NotContains(t, out.String(), "failed to write heartbeat")
+	st, found, rerr := fleet.ReadWriterStatus(context.Background(), e.s3, e.bucket, stored)
+	require.NoError(t, rerr)
+	require.True(t, found, "the stopped cycle's heartbeat is written:\n%s", out.String())
+	require.Len(t, st.Sources, 1)
+	assert.False(t, st.Sources[0].OK)
+	assert.Contains(t, st.Sources[0].LastError, "cycle upload "+id+" interrupted (terminated signal received)",
+		"the heartbeat records the interruption")
 }

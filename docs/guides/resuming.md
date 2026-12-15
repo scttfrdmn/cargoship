@@ -135,7 +135,10 @@ again as a new upload. The cycle's failure says so. Before v0.54.0 it said
 only `upload interrupted: context canceled`. Since v0.54.0 a `--once` run whose
 cycle the signal stopped exits `130` or `143`, where it exited `1`; the daemon
 exits `0`, as systemd expects of a stop, and logs `ghostship stopped`
-([exit codes](/reference/exit-codes)).
+([exit codes](/reference/exit-codes)). Either way the heartbeat of the cycle
+the signal stopped is written, with up to 10 seconds of its own, so `fleet
+status` shows the interruption; before v0.54.0 it failed with `context
+canceled`, and the status kept the cycle before it.
 
 Since v0.54.0 the interrupted run's own line no longer says "run the same
 command with `--resume`". It said that for every command, though only
