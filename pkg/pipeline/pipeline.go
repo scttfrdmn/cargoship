@@ -1513,19 +1513,31 @@ func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject
 // finishManifestWrite removes the resume state of an upload whose final
 // manifest is stored: the partial manifest (#157) and the local state (#119).
 // #1439: on a bounded context of its own, so a signal that lands after the
-// write can't leave the partial manifest behind.
+// write can't leave the partial manifest behind. #2381 review round 3: and
+// each delete after it on one of its own (afterSave), as deleteReplaced can
+// read the other manifests under the prefix again first (keptReplaced),
+// which in a dataset of a thousand outran the 30 s: it kept every object it
+// left out, and deleteSkippedObjects ran on a dead context after it.
+// deleteReplaced takes ctx, and bounds its steps itself: its read, unlike
+// its lookups and deletes, a signal ends (#2417 review).
 func (p *Pipeline) finishManifestWrite(ctx context.Context) {
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
-	defer cancel()
-	p.deletePartialManifest(cctx)
+	afterSave(ctx, p.deletePartialManifest)
 	p.deleteLocalState()
-	p.deleteReplaced(cctx)
-	p.deleteSkippedObjects(cctx) // #1766
+	p.deleteReplaced(ctx)
+	afterSave(ctx, p.deleteSkippedObjects) // #1766
 	// #2004: then what a stopped run left that no manifest names. On a bound
 	// of its own, which a signal cuts short: the manifest is stored.
 	sctx, scancel := context.WithTimeout(ctx, sweepTimeout)
 	defer scancel()
 	p.sweepResumed(sctx, p.GetManifest())
+}
+
+// afterSave runs f on a context of its own, bounded by interruptSaveTimeout,
+// which a signal on ctx doesn't end (#1439).
+func afterSave(ctx context.Context, f func(context.Context)) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	defer cancel()
+	f(c)
 }
 
 // storedChunkKeys returns the keys of the chunks the interrupted upload had
@@ -1580,10 +1592,17 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	if !ok || client == nil {
 		return
 	}
+	// #1439: its lookups and its deletes each on a bound of its own, which a
+	// signal on ctx doesn't end. #2417 review: keptReplaced's read between
+	// them is on ctx, which a signal does end: one cut short keeps and
+	// counts every object, which is safe, and a SIGTERM's grace period
+	// (docker stop's 10 s) is shorter than the read's bound.
+	hctx, hcancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	defer hcancel()
 	all := p.replacedObjects()
-	left, unchecked := p.ownReplaced(ctx, client, all)
+	left, unchecked := p.ownReplaced(hctx, client, all)
 	keys := slices.Sorted(maps.Keys(left))
-	classes, sizes, gone := p.replacedClasses(ctx, client, append(slices.Clone(keys), slices.Sorted(maps.Keys(unchecked))...))
+	classes, sizes, gone := p.replacedClasses(hctx, client, append(slices.Clone(keys), slices.Sorted(maps.Keys(unchecked))...))
 	// #2115 review: what S3 stores of each is what its HEAD read, exactly;
 	// the size its entry records, or an estimate, only where it read none.
 	for key, n := range sizes {
@@ -1596,6 +1615,10 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	}
 	p.noteUnchecked(all, unchecked, gone, func(key string, o replacedObject) { p.noteUndeletedIn(classes[key], o.total()) })
 	keys = p.keptReplaced(ctx, keys, left, classes, gone) // #2381 review round 2
+	// #2381 review round 3: the deletes on a bound of their own, after
+	// keptReplaced's read, which has one too.
+	dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	defer dcancel()
 	deleted := 0
 	warn := func(key, why string) {
 		o, ok := left[key]
@@ -1617,7 +1640,7 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	// doesn't stop the others.
 	for i := 0; i < len(keys); i += manifest.DeleteBatch {
 		batch := keys[i:min(i+manifest.DeleteBatch, len(keys))]
-		done, failed, err := manifest.DeleteConfirmed(ctx, client, p.config.S3Bucket, batch, nil)
+		done, failed, err := manifest.DeleteConfirmed(dctx, client, p.config.S3Bucket, batch, nil)
 		confirmed := make(map[string]bool, len(done))
 		for _, k := range done {
 			confirmed[k] = true
