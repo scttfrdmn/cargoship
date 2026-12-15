@@ -595,6 +595,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			bucket: p.bucket, prefix: p.prefix, region: p.region, sourcePath: p.sourcePath, sourceLink: p.sourceLink, writerID: p.writerID,
 			previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
 			datasetID: datasetID, versionOrdinal: versionOrdinal, enc: p.enc,
+			foldsCase: previousManifest.SourceFoldsCase, // #2297 review
 		})
 		if err != nil {
 			if refused := refusedCycleVersion(ctx, p, "", []error{err}); refused != nil {

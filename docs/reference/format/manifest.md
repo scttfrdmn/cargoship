@@ -124,6 +124,15 @@ type Manifest struct {
 	// written before v0.52.0. Omitempty; see below.
 	RebalanceCheck *RebalanceCheck `json:"rebalance_check,omitempty"`
 
+	// SourceFoldsCase records whether the filesystem the files were read
+	// from opens a name under another case as the same file (#2297): true
+	// on a source that ignores case, false on one that keeps it, or whose
+	// scan found a directory holding two names equal but for case or
+	// Unicode normalization. Nil when
+	// the upload couldn't tell, and on every manifest written before
+	// v0.54.0. Omitempty and inert; see below.
+	SourceFoldsCase *bool `json:"source_folds_case,omitempty"`
+
 	// S3 location
 	Bucket string `json:"bucket"` // S3 bucket name
 	Prefix string `json:"prefix"` // S3 prefix (key prefix)
@@ -214,6 +223,64 @@ as one of the cleaned root, `data`. That is still a relative root, another than
 `dataset prune` refuse. So an agent since v0.52.0 that backs up
 `/srv/data` uploads a full version of the dataset, at its next change, rather than
 build on such a version.
+:::
+
+::: tip `source_folds_case` (since v0.54.0)
+Whether the source's filesystem ignores case: `true` on macOS's APFS and on
+NTFS, which ignore case by default, and `false` on Linux's filesystems and on a
+case-sensitive APFS volume. An upload or sync finds out by looking up one name
+of the source directory with its ASCII letters' case swapped. When no name of
+the directory holds an ASCII letter, as in one that holds only `2024/` and
+`2025/`, it reads the names of the directories in it, breadth first, up to 256
+names in 16 directories. It writes nothing. The field is absent when no name it
+read holds an ASCII letter.
+
+A filesystem can ignore case at the root and keep it in a directory below it:
+a Samba share of a filesystem that keeps case, a directory that WSL made case
+sensitive, or a case-sensitive volume mounted inside the source. Such a
+directory can hold both the file `dir` and the directory `Dir/`. So when the
+scan finds a directory that holds two names equal as `verify` compares them
+(below), the version records `false`, whatever the probe found. That covers
+`dir` beside `Dir`, and also `straße` beside `strasse` and a name in NFD
+beside its NFC form, which NTFS keeps apart. One such pair in any directory
+makes the whole version record `false`. The scan compares each name a directory
+holds with the names beside it, including the name of an excluded directory and
+of one it can't read, but it reads no name inside such a directory. A version
+whose only change is deletions records what the merged view of the chain it
+builds on does (below).
+
+A reader uses it when it merges a chain. A newer version's file hides an older
+version's entries at the paths above and below it
+([#2195](https://github.com/scttfrdmn/cargoship/issues/2195)). When the newer
+version records `true`, the paths are compared by their ASCII letters without
+case ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)): the file `dir`
+hides an older `Dir/x.dat`, and files under `Data/` hide an older file `data`.
+On a source that keeps case those are two paths, and both stay. Letters beyond
+ASCII are compared as recorded, since filesystems that ignore case don't all
+fold them alike.
+
+The merged view of a chain records what its newest version records, except
+that it records `false` when a version the view holds a file of records `false`.
+A version that records nothing, as each written before v0.54.0, defers to the
+newest. So when a version excludes a directory in which an older version found
+a pair, the older version's files are still compared exactly. And `verify` of
+an upgraded dataset still fails a `Dir/x.dat` that a sync before v0.54.0 kept
+beside `dir`. The view's value is only what `verify` compares by; the merge
+itself hides older entries by each newer version's own value. A compaction a
+`dataset prune` writes is the view, so it records `false` while it holds a file
+of a version that does.
+
+When the view `verify` checks records `true`, it fails one that holds `dir`
+beside `Dir/x.dat`. It compares names as a restore to a destination that
+ignores case and Unicode normalization does, so it fails `ä` beside `Ä/x.dat`
+too, as such a restore refuses the pair. A source that holds such a pair in one
+directory records `false` (above), so `verify` compares its names exactly. A
+view whose newest version records nothing, as each written before v0.54.0, is
+compared with case.
+
+A reader that doesn't know the field compares paths with their case, as
+v0.53.x does: it keeps both entries, and a restore to a destination that
+ignores case refuses them, naming both.
 :::
 
 ::: tip `previous_manifest_id` and `dataset_id` (since v0.52.0)

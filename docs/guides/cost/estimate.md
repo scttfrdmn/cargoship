@@ -201,6 +201,13 @@ cargoship estimate ./my-data --storage-class GLACIER_IR --format json
 Machine-readable output for wiring estimates into CI gates, dashboards, or
 approval workflows. The default `--format table` is meant for humans.
 
+A tree with no files to store, such as an empty directory, gives a document
+whose `cost_estimate` is all zeros (`archive_count` `0`, every cost `0`), with
+`size_basis` and no other sections, and "No files found to archive" on stderr.
+It exits `0`. Before v0.54.0
+([#2320](https://github.com/scttfrdmn/cargoship/issues/2320)) stdout was empty,
+which a JSON reader fails on.
+
 ## Other options
 
 - `--region` — region for pricing (default: `AWS_REGION` or the profile, else the config file's `aws.region`, else `us-east-1`); match your target bucket.

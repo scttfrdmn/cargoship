@@ -35,6 +35,12 @@ import (
 // the resume stored again is kept, and said: Substrate, as a store can, lists
 // x//j/… and x/j/… apart but holds one body for the two, so deleting the copy
 // deleted the resume's file, which the restore found gone.
+//
+// #2381: a manifest of this upload's ID in that root is its manifest under
+// the prefix as path.Join cleans it, another spelling of the prefix, so the
+// resume is refused before it stores or deletes anything. H1's keep of a file
+// in a root that holds a manifest is reached now only when S3 denies the
+// listing of that spelling (refuseOtherSpelling).
 func TestResume_SweepsWhatAStoppedRunLeftUnderThePrefixCleaned(t *testing.T) {
 	for i, tc := range []struct {
 		name     string
@@ -74,22 +80,29 @@ func TestResume_SweepsWhatAStoppedRunLeftUnderThePrefixCleaned(t *testing.T) {
 			sweepEndpointDenying(t, "2026-01-01T00:00:00.000Z", func(*http.Request) bool { return false })
 
 			out, err := resumeOut(t, id)
-			require.NoError(t, err, out)
-			t.Log(out)
 			t.Setenv("AWS_ENDPOINT_URL", substrateURL)
 			cargoconfig.ClearGlobalCache()
-			_, err = e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(leftover)})
 			if tc.manifest {
-				require.NoError(t, err, "kept: it may be that upload's")
-				assert.NotContains(t, out, "🧹 Removed")
-				assert.NotContains(t, out, "slashes collapsed")
-			} else {
-				assert.True(t, manifest.IsNotFound(err), "the stopped run's copy is swept: %v", err)
-				assert.Contains(t, out, "🧹 Removed 1 object (25 B)")
-				assert.Contains(t, out, "⚠️  Kept 1 file (22 B) a stopped run left in s3://"+e.bucket+"/"+parent+"/j/uploads/"+
-					id+"/files/")
-				assert.Contains(t, out, "slashes collapsed")
+				// #2381: that manifest is this upload ID's, under the prefix as
+				// path.Join cleans it, so the resume is refused before it stores
+				// anything, and nothing is deleted.
+				require.Error(t, err, out)
+				assert.Contains(t, err.Error(), "refusing to resume upload "+id+" under s3://"+e.bucket+"/"+prefix+
+					": it is complete under s3://"+e.bucket+"/"+parent+"/j, another spelling of this prefix")
+				for _, k := range []string{leftover, copied} {
+					_, err = e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k)})
+					require.NoError(t, err, "%s is kept", k)
+				}
+				return
 			}
+			require.NoError(t, err, out)
+			t.Log(out)
+			_, err = e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(leftover)})
+			assert.True(t, manifest.IsNotFound(err), "the stopped run's copy is swept: %v", err)
+			assert.Contains(t, out, "🧹 Removed 1 object (25 B)")
+			assert.Contains(t, out, "⚠️  Kept 1 file (22 B) a stopped run left in s3://"+e.bucket+"/"+parent+"/j/uploads/"+
+				id+"/files/")
+			assert.Contains(t, out, "slashes collapsed")
 			_, err = e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(copied)})
 			require.NoError(t, err, "the copy of a file the resume stored again is kept")
 			assert.Equal(t, snapshotTree(t, src), restoredTree(t, e, prefix, id), "the version restores the source")

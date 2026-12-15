@@ -522,7 +522,7 @@ func TestCommandLineArguments(t *testing.T) {
 				// off from the -size flag for every later test.
 				setFlag(t, "size", "")
 
-				err := handleEstimate(context.Background(), nil, nil)
+				err := handleEstimate(context.Background(), nil, "us-east-1", "STANDARD", nil)
 				if tt.expectError {
 					assert.Error(t, err)
 					assert.Contains(t, err.Error(), "size is required")

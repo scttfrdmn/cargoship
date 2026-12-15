@@ -303,15 +303,16 @@ func recordCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager, don
 // also checks the storage class and the --tier-* settings, --auto-tier
 // included (resumeStorageClass, resumeTierSettings, round 5), #1896, the
 // project (resumeProject), and #1957 review round 3, the --tag values
-// (resumeTags). Each refuses with exit 2, in the words a resume of an
-// unfinished upload gets.
+// (resumeTags), and #2313 review, the --tag-chunks, --enable-dedup and
+// --no-file-checksums it was stored with (resumeStoreSettings). Each refuses
+// with exit 2, in the words a resume of an unfinished upload gets.
 //
 // Round 3 checked none of them before it said there was nothing to upload. So
 // `--kms-key-id K` on a completed plaintext upload, or `--storage-class
 // GLACIER` on a STANDARD one, exited 0, and nothing said its data isn't under
 // K or in GLACIER. Before round 3 the resume was refused for each. The flags
 // that only shape how a run writes (the transfer mode, the shard count, the
-// chunk flags) aren't checked: there is nothing to write, and they don't
+// other chunk flags) aren't checked: there is nothing to write, and they don't
 // change what the completed upload holds for the user. answered is set when
 // the user answered "yes" at the prompt, as for settleResume.
 func completedKept(settings *config.FileSettings, state *resume.UploadState, asked resumeAsked, answered bool) error {
@@ -334,6 +335,13 @@ func completedKept(settings *config.FileSettings, state *resume.UploadState, ask
 		// #1957 review round 3: and the --tag values it was started with,
 		// which label that record.
 		_, err = resumeTags(state, asked.tags, asked.changed("tag"), asked.restart())
+	}
+	if err == nil {
+		// #2313 review: and how its data was stored: tagged for a lifecycle
+		// rule, deduplicated, with per-file checksums. A --tag-chunks on a
+		// completed untagged upload said there was nothing to upload, and
+		// none of its chunks is tagged.
+		_, err = resumeStoreSettings(state, asked.store, asked.changed, asked.restart())
 	}
 	if err != nil && answered {
 		return fmt.Errorf("%w. Answering no to the prompt starts a new upload instead", err)

@@ -88,8 +88,11 @@ is set, worker counts are sized from the first directory. --resume and
 			"json (stdout is one JSON result line per directory; everything else goes to stderr)")
 
 	// Performance tuning flags
-	cmd.Flags().Int("shards", 8, "Number of S3 prefix shards for parallel uploads")
-	cmd.Flags().Int("workers", 4, "Workers per stage (scanner, archiver, uploader)")
+	cmd.Flags().Int("shards", 8, fmt.Sprintf("Number of S3 prefix shards for parallel uploads (1-%d)", maxCreateShards))
+	cmd.Flags().Int("workers", 4, "Workers per stage (scanner, archiver, uploader). Unset, each stage's count is "+
+		"chosen from the source's file count and size, or is 4 when the source can't be measured")
+	// #2320: the help said "(default 4)", which is only the fallback.
+	cmd.Flags().Lookup("workers").DefValue = "adaptive"
 	// #1492: the default was 200, which nothing read, so every upload was
 	// adaptive; 0 keeps that.
 	cmd.Flags().Int64("chunk-size-mb", 0, fmt.Sprintf("Fixed chunk size in MB, %d-%d; 0 sizes chunks adaptively", minChunkSizeMB, maxChunkSizeMB))
@@ -138,6 +141,10 @@ const (
 	maxChunkSizeMB = 5120
 )
 
+// maxCreateShards is the largest --shards (#1440), as for upload's
+// --shard-count.
+const maxCreateShards = 32
+
 func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 	// #1017: each directory is its own upload, and --resume / --upload-id name
 	// one upload, so they can't apply to several directories. #1834: set to a
@@ -165,6 +172,13 @@ func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 	// #1461: a negative count panicked in make(chan) once the upload began.
 	if w, _ := cmd.Flags().GetInt("workers"); cmd.Flags().Changed("workers") && w < 1 {
 		return fmt.Errorf("%w: --workers must be at least 1 (got %d)", ErrUsage, w)
+	}
+	// #1464: a negative count panicked (makeslice) once the upload began, and
+	// 0 ran with 8. #1440: every count from 1 up was taken, though the
+	// pipeline makes a channel and two upload workers for each shard;
+	// upload's --shard-count stops at 32 too.
+	if n, _ := cmd.Flags().GetInt("shards"); n < 1 || n > maxCreateShards {
+		return fmt.Errorf("%w: --shards must be 1-%d (got %d)", ErrUsage, maxCreateShards, n)
 	}
 
 	// Validate source directories exist
@@ -285,12 +299,6 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		cleanupOnFailure = false
 	}
 
-	// #1464: a negative count panicked (makeslice) once the upload began, and
-	// 0 ran with 8.
-	if shardCount < 1 {
-		return fmt.Errorf("%w: --shards must be at least 1 (got %d)", ErrUsage, shardCount)
-	}
-
 	// #1459: the config file's storage.kms_key_id is the --kms-key-id default,
 	// and security.require_encryption refuses a run without a key, as in
 	// upload and sync (#989). Both used to be ignored here, so the data went
@@ -306,6 +314,15 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
 			return err
 		}
+	}
+	// #2318 review round 4: a resume is checked on the class it keeps, below,
+	// as is a new upload a resume starts instead.
+	policyClass := storageClass
+	if resumeMode {
+		policyClass = ""
+	}
+	if err := refuseFilePolicies(settings, "upload", policyClass); err != nil { // #2318: --ignore-budget too, before any request
+		return err
 	}
 
 	// Build HTTP transport configuration based on network profile and flags
@@ -515,6 +532,8 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// The destination's versions are read with KMS, since an encrypted one may
 	// hold the version's number (building the client makes no request).
 	readKMS := newKMSClient(awsCfg, s3Client, bucket)
+	// #2381 review: and a resume reads the other uploads' manifests with it.
+	pipelineConfig.ReadKMSClient = readKMS
 	// resumeKey returns the KMS key a resume of the upload, started with
 	// started's encryption, takes. #1459, #1624 review round 3: it is checked
 	// against security.require_encryption first, since only a new upload can
@@ -581,6 +600,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			resumeMode, found = false, nil
 			pipelineConfig.ResumeMode, pipelineConfig.ResumeUploadID = false, ""
 			if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
+				return err
+			}
+			if err := refuseOldDefaultClass(settings, "upload", storageClass); err != nil { // #2318 review round 4: a new upload's class
 				return err
 			}
 			// Round 7b (c): the completed upload stays changed since, so a
@@ -655,6 +677,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				return kerr
 			}
 			kmsKeyID, storageClass, projectID, keptTags = kept.kmsKeyID, kept.storageClass, kept.project, kept.tags
+			if err := refuseOldDefaultClass(settings, "upload", storageClass); err != nil { // #2318 review round 3, as above
+				return err
+			}
 			pipelineConfig.KMSKeyID, pipelineConfig.S3StorageClass = kmsKeyID, storageClass
 			if kept.shardCount > 0 {
 				pipelineConfig.ShardCount = kept.shardCount
@@ -678,8 +703,11 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				return err
 			}
 			// #1459: nothing to resume was found, so it runs as a new upload,
-			// with its own key.
+			// with its own key. #2318 review round 4: and its own class.
 			if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
+				return err
+			}
+			if err := refuseOldDefaultClass(settings, "upload", storageClass); err != nil {
 				return err
 			}
 		}
@@ -859,7 +887,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		result, err := pipe.Run(runCtx, sourceDir)
 		sig := caughtSignal()
 		if interruptedRun(sig, result, err) {
-			return interruptedDir(&InterruptedError{Signal: sig, UploadID: dirConfig.UploadID}, args, i)
+			// #2392: saved, or stopped before it saved one.
+			return interruptedDir(&InterruptedError{Signal: sig, UploadID: dirConfig.UploadID,
+				Unsaved: !resumableState(dirConfig.UploadID), Started: result != nil,
+				Partial: result != nil && result.PartialManifestStored, Dir: args[i]}, args, i)
 		}
 		if sig != nil {
 			// The run had already completed, and the upload stands; or it
@@ -1013,6 +1044,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Duration:   %v\n", result.TotalTime)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Throughput: %.2f MB/s\n", float64(result.TotalBytes)/(1024*1024)/result.TotalTime.Seconds())
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   S3 Location: s3://%s/%s\n", bucket, prefix)
+			printLegacyKept(cmd.OutOrStdout(), result.LegacyKept) // #2312
 		}
 
 		// JSON output mode: one line per directory, naming its upload (#1017).
@@ -1022,6 +1054,8 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				Files: result.TotalFiles, Bytes: result.TotalBytes,
 				DurationSeconds: math.Round(result.TotalTime.Seconds()*100) / 100,
 				SkippedFiles:    result.SkippedFiles, // #1766
+				// #2312: the copies a direct upload before v0.44.0 left.
+				LegacyKept: legacyKeptOf(result.LegacyKept),
 			}); err != nil {
 				return err
 			}
@@ -1094,6 +1128,20 @@ func (e *createInterruptedError) Error() string {
 	msg := fmt.Sprintf("upload %s of %s interrupted by %s: the chunks stored so far and the resume state are kept; "+
 		"run the same command with --resume and %s as its only SOURCE_DIR to continue it",
 		e.UploadID, e.dir, signalName(e.Signal), e.dir)
+	switch {
+	case e.dir != "" && e.Unsaved && !e.Started: // #2392
+		msg = fmt.Sprintf("upload %s of %s interrupted by %s before it stored anything: nothing is kept and no "+
+			"resume state was saved, so uploading %s again is all it takes", e.UploadID, e.dir, signalName(e.Signal), e.dir)
+	case e.dir != "" && e.Unsaved && e.Partial: // #2392 review: create upload --resume finds it
+		msg = fmt.Sprintf("upload %s of %s interrupted by %s: the chunks stored so far and its partial manifest are "+
+			"kept, but its local resume state isn't; run the same command with --resume and %s as its only SOURCE_DIR "+
+			"to continue it, which finds the upload by its partial manifest", e.UploadID, e.dir, signalName(e.Signal), e.dir)
+	case e.dir != "" && e.Unsaved:
+		msg = fmt.Sprintf("upload %s of %s interrupted by %s: what it stored so far is kept, but no resume state was "+
+			"saved, so --resume can't continue it. Uploading %s again uploads it as a new upload, and "+
+			"`cargoship delete` upload %s removes what this one stored", e.UploadID, e.dir, signalName(e.Signal), e.dir,
+			e.UploadID)
+	}
 	if e.dir == "" {
 		msg = fmt.Sprintf("create upload interrupted by %s before the upload of %s started; it stopped no upload",
 			signalName(e.Signal), e.left[0])
@@ -1196,6 +1244,9 @@ type createUploadJSON struct {
 	// they vanished, were replaced, or changed while they were read (#1766):
 	// its manifest records the rest, and the command exits 1.
 	SkippedFiles []pipeline.SkippedFile `json:"skipped_files,omitempty"`
+	// LegacyKept is what a resume kept at keys a direct upload before
+	// v0.44.0 stored its files at, which no manifest names (#2312).
+	LegacyKept *legacyKeptJSON `json:"legacy_kept,omitempty"`
 }
 
 // createUploadProgress returns the TUI progress callback for one directory's
@@ -1276,24 +1327,31 @@ type createResumeFound struct {
 // partial manifest names stored, as the gate prices them (gateState): the
 // run booked only what the resume swept, so the storage S3 billed for the
 // rest between the first run and the resume was never booked.
+//
+// #2365: it is gateState's, so the record books what the gate priced, from
+// when. A state that records no StartTime took the partial manifest's start
+// here, without the state, so a direct upload booked none of the files the
+// state records stored, while the gate, given the state as it was, priced
+// none of them as stored, and a chunked upload's record booked what the
+// resume found stored from a start the gate didn't price it from.
 func (f *createResumeFound) resumedRun(state *resume.UploadState, result *pipeline.Result) *resumedRun {
-	if run := resumedRunOf(state, result); run != nil || f == nil || f.partial == nil || f.partial.CreatedAt.IsZero() {
-		return run
-	}
-	run := &resumedRun{since: f.partial.CreatedAt, result: result}
-	if state == nil {
-		run.state = f.gateState(nil)
-	}
-	return run
+	return resumedRunOf(f.gateState(state), result)
 }
 
 // gateState is the state the gate prices a create upload --resume by
 // (resumedLoad, #2199): its local state, state, or, with none on this host,
 // what its partial manifest records: when the upload started, and the files
-// it names stored. nil for a run that resumes nothing.
+// it names stored. nil for a run that resumes nothing. #2365: a state that
+// records no StartTime starts when the partial manifest says, with the
+// state's own counts; the state itself isn't changed.
 func (f *createResumeFound) gateState(state *resume.UploadState) *resume.UploadState {
-	if state != nil || f == nil || f.partial == nil || f.partial.CreatedAt.IsZero() {
+	if f == nil || f.partial == nil || f.partial.CreatedAt.IsZero() || (state != nil && !state.StartTime.IsZero()) {
 		return state
+	}
+	if state != nil {
+		st := *state
+		st.StartTime = f.partial.CreatedAt
+		return &st
 	}
 	st := &resume.UploadState{StartTime: f.partial.CreatedAt}
 	for _, e := range f.partial.Files {

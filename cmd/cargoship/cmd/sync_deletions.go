@@ -23,6 +23,11 @@ type deletionOnlyVersion struct {
 	datasetID              string
 	versionOrdinal         int
 	enc                    syncEncryption // #990: as the pipeline would store it
+	// foldsCase is what the version it builds on records of how its source
+	// compares names (#2297 review). The sync found no file to store, so the
+	// source holds that version's names, less the deleted ones, and no new
+	// pair of names equal but for case.
+	foldsCase *bool
 }
 
 // writeDeletionOnlyVersion records a version that stores no files and tombstones
@@ -59,6 +64,9 @@ func writeDeletionOnlyVersion(ctx context.Context, client *s3.Client, v deletion
 	b.SetDatasetInfo(v.datasetID, v.versionOrdinal)
 	b.SetWriterID(v.writerID)
 	b.SetSourceLink(filepath.ToSlash(v.sourceLink)) // #1359
+	// #2297 review: so verify of it compares names as its source does. It
+	// recorded nothing, and verify of the dataset compared them exactly.
+	b.SetSourceFoldsCase(v.foldsCase)
 	// #990: SSE-KMS under the data key, and envelope-encrypted when the sync
 	// encrypts its manifests, like every other version of the dataset.
 	b.SetEncryption(v.enc.kmsKeyID, v.enc.encryptManifest)

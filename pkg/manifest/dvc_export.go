@@ -76,6 +76,12 @@ type DVCGenerateOptions struct {
 
 	// OnSkip, if set, is called with the path of each existing .dvc file kept.
 	OnSkip func(path string)
+
+	// caseProbe and normProbe, when set, are a test's answers to whether the
+	// output directory ignores case (caseInsensitive) and Unicode
+	// normalization (normalizationInsensitive), as a restore's are
+	// (SelectiveExtractor.caseProbe, #2413).
+	caseProbe, normProbe func(*os.Root) (bool, error)
 }
 
 // GenerateDVCFiles emits one DVC sidecar .dvc file per FileEntry in the
@@ -90,6 +96,10 @@ type DVCGenerateOptions struct {
 // Only FileEntry values with a non-empty ContentHash are written; entries
 // without a hash are silently skipped because dvc status requires the md5
 // field to function.
+//
+// An export in which two files' .dvc files would be one file in outputDir,
+// as Data.csv.dvc and data.csv.dvc are on a directory that ignores case, is
+// refused before anything is written, naming both files (#2413).
 //
 // The function returns the number of .dvc files written. It does not modify m.
 // It used to set m.DVCCompatibility (files generated, the DVC cache directory),
@@ -113,8 +123,21 @@ func (m *Manifest) GenerateDVCFiles(outputDir string, opts *DVCGenerateOptions) 
 		return 0, fmt.Errorf("open %s: %w", outputDir, err)
 	}
 	defer func() { _ = root.Close() }()
+	// #2413: two files whose .dvc files are one file there are refused
+	// before anything is written.
+	if err := m.refuseSharedSidecars(root, outputDir, opts); err != nil {
+		return 0, err
+	}
 
-	written := 0
+	// #2411 review: an error stops the export midway, so it says how far it
+	// got, of the .dvc files it would write.
+	total := 0
+	for _, entry := range m.Files {
+		if entry.ContentHash != "" {
+			total++
+		}
+	}
+	written, kept := 0, 0
 	rd := readingOf(m.SourcePath, m.Files)
 	for _, entry := range m.Files {
 		if entry.ContentHash == "" {
@@ -123,15 +146,30 @@ func (m *Manifest) GenerateDVCFiles(outputDir string, opts *DVCGenerateOptions) 
 
 		rel, err := dvcRelPath(rd, entry.Path)
 		if err != nil {
-			return written, err
+			return written, fmt.Errorf("%w; %s", err, dvcProgress(written, kept, total))
 		}
 		n, err := writeDVCFile(root, rel, entry, m.UploadID, m.Bucket, opts)
 		if err != nil {
-			return written, fmt.Errorf("write .dvc file for %s: %w", entry.Path, err)
+			return written, fmt.Errorf("write .dvc file for %s: %w; %s", entry.Path, err, dvcProgress(written, kept, total))
 		}
 		written += n
+		kept += 1 - n
 	}
 	return written, nil
+}
+
+// dvcProgress says how far an export got before an error stopped it: the .dvc
+// files written and kept, of total.
+func dvcProgress(written, kept, total int) string {
+	s := fmt.Sprintf("wrote %d of the %d .dvc files before it", written, total)
+	switch kept {
+	case 0:
+	case 1:
+		s += ", and kept 1 existing one"
+	default:
+		s += fmt.Sprintf(", and kept %d existing ones", kept)
+	}
+	return s
 }
 
 // dvcRelPath is where an entry's .dvc file goes, relative to the output
@@ -194,12 +232,20 @@ func DVCLocalPathFunc(m *Manifest, localRoot string) func(entryPath string) (str
 
 // writeDVCFile creates the .dvc sidecar for one FileEntry at rel+".dvc" inside
 // root, keeping an existing one unless opts.Overwrite. It returns 1 when it
-// wrote a file.
+// wrote a file. Only a regular file there is an existing .dvc file: anything
+// else is refused, with Overwrite too (#2366).
 func writeDVCFile(root *os.Root, rel string, entry FileEntry, uploadID, bucket string, opts *DVCGenerateOptions) (int, error) {
 	dvcRel := rel + ".dvc"
 	if fi, err := root.Lstat(dvcRel); err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 {
+		switch {
+		case fi.Mode()&os.ModeSymlink != 0:
 			return 0, fmt.Errorf("refusing to write %s: it is a symlink", dvcRel)
+		case fi.IsDir():
+			// #2366: a directory was kept as the .dvc file, so the file had
+			// none, and the export said it skipped one that exists.
+			return 0, fmt.Errorf("refusing to write %s: it is a directory", dvcRel)
+		case !fi.Mode().IsRegular():
+			return 0, fmt.Errorf("refusing to write %s: it is not a regular file", dvcRel)
 		}
 		if !opts.Overwrite {
 			if opts.OnSkip != nil {

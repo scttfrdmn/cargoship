@@ -25,8 +25,6 @@ func TestHandleEstimate_Objects(t *testing.T) {
 	require.NotNil(t, flag.Lookup("objects"), "no -objects flag")
 	t.Setenv("CARGOSHIP_BUDGET_STORE", filepath.Join(t.TempDir(), "budgets.json"))
 	setFlag(t, "size", "10GB")
-	setFlag(t, "storage-class", "INTELLIGENT_TIERING")
-	setFlag(t, "region", "us-east-1")
 	setFlag(t, "format", "json")
 	m, err := cost.NewManager(&cargoconfig.CostControlConfig{Pricing: cargoconfig.PricingConfig{Currency: "USD", PricingCacheDuration: "24h"}},
 		aws.Config{}, nil)
@@ -36,7 +34,9 @@ func TestHandleEstimate_Objects(t *testing.T) {
 		t.Helper()
 		setFlag(t, "objects", objects)
 		var est cost.CostEstimate
-		out := stdoutOf(t, func() { require.NoError(t, handleEstimate(context.Background(), m, nil)) })
+		out := stdoutOf(t, func() {
+			require.NoError(t, handleEstimate(context.Background(), m, "us-east-1", "INTELLIGENT_TIERING", nil))
+		})
 		require.NoError(t, json.Unmarshal(out, &est), string(out))
 		return est
 	}
@@ -50,7 +50,7 @@ func TestHandleEstimate_Objects(t *testing.T) {
 	assert.True(t, est.ObjectsAssumed)
 
 	setFlag(t, "objects", "-1")
-	assert.ErrorContains(t, handleEstimate(context.Background(), m, nil), "-objects")
+	assert.ErrorContains(t, handleEstimate(context.Background(), m, "us-east-1", "INTELLIGENT_TIERING", nil), "-objects")
 }
 
 // setFlag sets the command-line flag name for the test, restoring it after.

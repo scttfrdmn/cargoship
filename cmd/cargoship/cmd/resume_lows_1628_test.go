@@ -162,7 +162,9 @@ func TestKeptOnResume(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, resumeKept{kmsKeyID: "alias/k", encryptManifest: true, storageClass: "STANDARD",
 		tiers: tierSettings{hotDays: 7, coldDays: 60, archiveDays: 120, max: types.StorageClassStandardIa, strategy: "youngest-file"},
-		mode:  resume.TransferModeChunked, shardCount: 6}, k)
+		mode:  resume.TransferModeChunked, shardCount: 6,
+		// #2386: a recorded shard strategy of none is round-robin.
+		chunks: chunkSettings{shardStrategy: pipeline.ShardStrategyRoundRobin}}, k)
 
 	for _, tc := range []struct {
 		name string

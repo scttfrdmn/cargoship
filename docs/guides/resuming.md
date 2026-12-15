@@ -38,7 +38,11 @@ chunk is stored and then **every 30 seconds**:
   and bytes the scan found, and those in chunks already stored. It names the KMS
   key and the source's files, so only you can read it: since v0.51.0 the
   directory is `0700` and each file `0600` (they were `0755` and `0644`; the next
-  save tightens a directory an older version made);
+  save tightens a directory and a file an older version made). Since v0.54.0 a
+  mode the save can't set, as on a directory another user owns, is a warning,
+  `the resume state of upload … is saved, but other users of this machine may be
+  able to read it`, once a run; before, the save failed and the run kept no
+  state to resume ([#1440](https://github.com/scttfrdmn/cargoship/issues/1440));
 - a **partial manifest** in S3 next to the chunks
   (`uploads/<id>/manifest.partial.json.gz`, or `manifest.partial.encrypted.json.gz`
   for an encrypted upload) recording which chunks are stored.
@@ -52,6 +56,21 @@ each bounded at 30 seconds. Under a supervisor that kills after a grace period,
 allow at least that ([Docker](/start/install#docker)). Before v0.47.0 the first checkpoint waited for the first
 30-second tick and a signal saved nothing, so an upload killed early had nothing to
 resume.
+
+A signal before the upload's first write, as it checks that its upload ID is
+unused, stores nothing and saves no resume state. Since v0.54.0 the error says
+so, `… interrupted by SIGTERM before it stored anything: nothing is kept …`, and
+that running the same command again is all it takes
+([#2392](https://github.com/scttfrdmn/cargoship/issues/2392)). One that stored
+something but couldn't save its local resume state (its state directory isn't
+writable, say) still continues from its partial manifest, if that was saved:
+`create upload --resume` finds the upload by it, and the error names that
+command. `upload --resume` needs the local state, so `upload`'s error says it
+can't continue the upload, and that `create upload --resume` of the same
+source and destination can. With neither saved, the error says `--resume`
+can't continue it, and names `cargoship delete` for what it stored. Each still
+exits `130` or `143`. Before, each named `--resume`, which then found nothing
+to continue. This holds for `upload` and `create upload`.
 
 A signal that lands while the final manifest is being written is an interrupt
 too: the checkpoints are kept and `--resume` writes the manifest. If the manifest
@@ -123,7 +142,13 @@ sync found no saved progress and uploaded everything again.
 A `cargoship ghostship run` agent's cycle stops the same way on the agent's
 signal, but the agent doesn't resume it: its next cycle backs up the changes
 again as a new upload. The cycle's failure says so. Before v0.54.0 it said
-only `upload interrupted: context canceled`.
+only `upload interrupted: context canceled`. Since v0.54.0 a `--once` run whose
+cycle the signal stopped exits `130` or `143`, where it exited `1`; the daemon
+exits `0`, as systemd expects of a stop, and logs `ghostship stopped`
+([exit codes](/reference/exit-codes)). Either way the heartbeat of the cycle
+the signal stopped is written, with up to 10 seconds of its own, so `fleet
+status` shows the interruption; before v0.54.0 it failed with `context
+canceled`, and the status kept the cycle before it.
 
 Since v0.54.0 the interrupted run's own line no longer says "run the same
 command with `--resume`". It said that for every command, though only
@@ -145,6 +170,68 @@ Ctrl-C or Ctrl-Break first.
 Resuming reads the partial manifest, skips those chunks, and uploads the rest.
 After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload
 completes, the partial manifest and the local state are removed.
+
+**A resume re-reads what it would skip.** It treats a chunk, or in direct
+mode a file, as already stored when each file in it has the size and
+modification time the partial manifest records. With per-file checksums, the
+default, that isn't enough: before the scan, the resume re-reads each file the
+interrupted run stored and compares its SHA-256 with the checksum the partial
+manifest records. A file whose bytes changed while the upload was stopped is
+stored again, as a file whose size or modification time changed is, even when
+the rewrite kept both, as `touch -r`, `rsync --times` or a tool that restores
+times leaves it ([#2369](https://github.com/scttfrdmn/cargoship/issues/2369)).
+Before v0.54.0 the resume skipped such a file and kept its old bytes: it
+exited `0`, `verify --deep` passed the file, since the stored bytes match the
+checksum recorded for them, and a restore returned the old content.
+
+The re-read also records which file it read: its identity (device and inode,
+or volume and file ID on Windows) and its status change time. Before the
+resume skips the file, it checks the file is still that one, unchanged since.
+So a rewrite made during the resume, after the re-read reached the file, is
+stored again too: a file replaced by a rename over it (as `rsync` and an
+editor's save do) has another identity, and one rewritten in place has
+another status change time, which, unlike the modification time, can't be
+set back. A rewrite during the resume can still be missed in these cases:
+
+- **In place, on Windows.** NTFS keeps a change time, but Go's `os.Stat`
+  doesn't expose it, so CargoShip reads no status change time on Windows
+  ([#2418](https://github.com/scttfrdmn/cargoship/issues/2418)). There a
+  file rewritten in place during the resume, at the same size and with its
+  last write time set back, keeps the old bytes.
+- **A rename, on a Linux SMB mount without `serverino`.** With `noserverino`
+  the client makes inode numbers up, so a file's identity there is its
+  device alone, and only its status change time shows a rename over it.
+- **On NFS and SMB, through the attribute cache.** The client caches a
+  file's attributes (`acregmax`, `actimeo`), so for a change made on another
+  machine it can give the old size, modification time and status change
+  time until the cache expires.
+- **Within the time granularity.** On any system, a change finer than the
+  file system's time granularity can go unseen.
+
+A change made after the resume has skipped the file is like one made after
+an upload completes: the resumed upload doesn't hold it. The next full
+upload stores it, and so does `upload --incremental`, which compares a
+same-size file's MD5. A `sync` compares only size and modification time, so
+it misses an edit that kept both; `sync --force` uploads every file again.
+
+The re-read costs one read of everything the interrupted run stored, in path
+order, with as many readers as the upload has archive workers. A file whose
+size or modification time already changed isn't read, since it is stored
+again anyway. A long re-read says so as it starts, and each says what it
+read, in a line such as `🔎 Re-read 1000 files (3.9 MiB) the interrupted run
+stored, in 50ms, to check them against their checksums: none changed`.
+`--quiet` drops both lines. A stored file that can't be read now, as a
+`chmod 000` file or one another program has locked can't be, is stored again
+rather than trusted, with a warning naming it. If it can't be read for the
+upload either, the resume fails on it, where before v0.54.0 it skipped it.
+
+An upload made with `--no-file-checksums` records no checksum to compare, so
+its resume still goes by size and modification time alone. A file rewritten
+that way while such an upload was stopped keeps the bytes stored before. If
+that may have happened, start a new upload instead of resuming, then
+`cargoship delete` the stopped one and remove its resume state with
+`cargoship resume clean <upload-id>`; for a sync, run `sync --force`, which
+uploads every file again.
 
 Before it skips a chunk, or in direct mode a file, the resume checks that S3
 still holds its object, at the size the partial manifest records. One that is
@@ -203,6 +290,23 @@ whole upload:
   own that holds an upload's manifest. That is another upload, stored at a
   prefix inside the first one's `files/`, such as
   `…/uploads/<upload-id>/files/sub/uploads/<other-id>/`.
+- Since v0.54.0 it keeps an object that another upload's manifest under
+  the prefix names, final or partial, as `cargoship delete` does
+  ([#2381](https://github.com/scttfrdmn/cargoship/issues/2381)). A version
+  `dataset prune` compacted names the objects of the versions it removed,
+  which a resume under such a version's ID finds in its root. Such an object
+  is named on stderr, `⚠️  Kept <n> objects (<size>) under
+  s3://<bucket>/<prefix>/uploads/<upload-id>/ that this upload's manifest
+  doesn't name: upload <id> names them, …`, and the budget doesn't book it
+  with this upload: it is that upload's. When the manifests can't all be
+  read, the sweep deletes none of the objects it would take for a stopped
+  run's, names each on stderr (`⚠️  Kept <n> objects (<size>) a stopped run
+  may have left under …: the manifests of the uploads under … couldn't all be
+  read …`), and the budget counts them. The resume reads the manifests once,
+  before it stores anything (see the refusals below), and the sweep uses that
+  read. It reads an encrypted one with KMS, whatever the upload's own
+  encryption. Before v0.54.0 it deleted such an object, and the version that
+  names it no longer restored.
 - If such a root can't be listed:
   - every object in a root below the upload's own is kept, named on stderr,
     `⚠️  Kept <n> objects (<size>) a stopped run left under …: the resume
@@ -416,6 +520,80 @@ whole upload:
   the resume warns and the files stay. If the root's manifests can't be
   listed, the files are kept, named, and counted. A cycle's resume names and
   counts what it would delete there, in its one line (below).
+- A direct upload from v0.31.0 through v0.43.x stored each file at
+  `uploads/<upload-id>/<path>`, without the `files/` segment
+  ([#1020](https://github.com/scttfrdmn/cargoship/issues/1020)), and saved
+  no partial manifest
+  ([#1318](https://github.com/scttfrdmn/cargoship/issues/1318)). Nothing
+  records which files a stopped run of one stored, so its resume says
+  `📦 No saved progress for <upload-id> in S3 — starting a fresh upload.`
+  and stores every file again, under `files/` or in chunks. The stopped
+  run's copies stay where they are: the resume deletes none of them, those
+  under `files/` or `shard-<n>/` included (the next item). Since v0.54.0 it
+  says them on stderr, once its manifest is
+  stored, `⚠️  Kept <n> objects (<size> in <class>) under
+  s3://<bucket>/<prefix>/uploads/<upload-id>/ at keys a direct upload before
+  v0.44.0 stored its files at, which no manifest names (#2312). …`, lists
+  their keys in `~/.cargoship/legacy-copies/<upload-id>.txt`, and gives them
+  in the summary (`Kept, pre-v0.44.0: …`) and in `--json` as `legacy_kept`
+  ([#2312](https://github.com/scttfrdmn/cargoship/issues/2312)). Before
+  v0.54.0 nothing said them. They stay billed until you remove them, and the
+  budget doesn't count them. See [Copies a direct upload before v0.44.0
+  left](#copies-a-direct-upload-before-v0-44-0-left) to remove them. A
+  ghostship cycle's resume says them the same way. The resume doesn't say:
+  - an object at the upload's root whose name starts with `manifest.`, such
+    as a copy of a source file named `manifest.json`: one of the upload's
+    manifests can be at that key;
+  - the copies under a prefix with an interior `//`, or a `.` or `..`
+    segment (`x//y`), but for those under `files/`: such a run stored them
+    under the prefix cleaned, `x/y/uploads/<upload-id>/<path>`, which the
+    resume doesn't list for them. Look for them there, outside `files/`, as
+    the section below describes.
+- **Such a run's copy under `files/` or `shard-<n>/`.** That run stored a
+  source file whose path starts with `files/` or `shard-`, from a top-level
+  directory named `files` or under a top-level entry named `shard-…`, at
+  `uploads/<upload-id>/files/…` or `uploads/<upload-id>/shard-…`, where a
+  release since v0.44.0 stores its own files and chunks, so nothing in its
+  key tells it from what a stopped run of this release left. Since v0.54.0
+  the resume HEADs each object there that it would delete, or that it
+  would keep for another reason, as a second copy of one of its files or
+  one in an upload root below its own, and keeps one that carries the
+  `cargoship-file-path` metadata such a run gave each copy: it is said,
+  listed and counted with the others (the item above), one in an upload
+  root below after the keys file's `# check first` line. Under a prefix
+  with an interior `//`, or a `.` or `..` segment, the same goes for one
+  under `x/y/uploads/<upload-id>/files/`. One whose HEAD fails, for any
+  reason but a 404, is kept too, said in a warning of its own, and counted
+  by the budget as an object the resume couldn't delete. Before it stores
+  anything, the resume also refuses to store a file or chunk at the key of
+  such a copy, or of an object whose HEAD fails, which would replace it, as
+  when the source holds both `a.txt` and `files/a.txt`: `refusing to resume
+  upload <upload-id> (#2312): 1 object is a copy a direct upload before
+  v0.44.0 stored of a file, … (where it would store a.txt)`. Copy that copy
+  out, delete it, and resume again. For an object whose HEAD S3 denied,
+  grant the run `s3:GetObject` on it, which a HEAD needs, or check its
+  credentials, as a HEAD's 403 has no body to tell expired ones apart;
+  for one whose HEAD failed otherwise, as on `SlowDown`, resume again. If the upload's
+  root can't be listed for that check, the resume warns and goes on. The
+  check HEADs, 16 at a time, each object there that no partial manifest
+  names at a key this resume stores a file or chunk at. A stopped direct
+  upload from v0.44.0 through v0.46.x saved no partial manifest, so its
+  resume HEADs each file it stored whose source file is still there: at S3
+  Standard's $0.0004 per 1,000 requests, about $0.20 and some minutes for
+  500,000 files, before it stores anything. A copy that another upload's
+  manifest names, as a version `cargoship dataset prune` compacted names
+  the objects of the versions it removed, is that upload's data: the
+  resume keeps it and says so, as for its other objects (above), and
+  lists it neither in the warning of copies to remove by hand nor in the
+  keys file. It refuses to store
+  over one, by the rule above: `refusing to resume upload <upload-id>
+  (#2381): upload <id> names 1 object stored under its ID, …`. When those
+  manifests can't all be read, it keeps and counts every copy instead, and
+  its refusal says to check that none names a copy before you delete it.
+  A resume before v0.54.0 deleted such a copy, or stored a file over it,
+  with no word. A ghostship cycle's resume deletes
+  nothing, and names and counts them in its one line; it doesn't check
+  before it stores, as its writer's role can't HEAD what it stored.
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
   not even its own partial manifest or the stored chunks it left out of its
   manifest (below), since the writer's role can't, by design. It names what it
@@ -610,7 +788,17 @@ cargoship upload ./my-data s3://my-bucket/archives/ --resume
 when there is none: it says `--resume: no interrupted upload of … to resume;
 starting a new upload` and starts one. The prompt is also skipped, and a fresh upload started, when
 the saved state is older than 7 days or less than 1% complete; `--resume` still
-resumes those.
+resumes those. When the saved states can't be read at all, as from a state
+directory (`~/.cargoship/state`) the user can't read, `--resume` can't tell
+whether there is an upload to resume, so it exits `1` and uploads nothing
+(since v0.54.0, [#2385](https://github.com/scttfrdmn/cargoship/issues/2385)).
+Before, it warned and started a new upload of every file. So too when a state
+file can't be read, as a corrupt one, and it may be the upload's: no readable
+state of the upload is found, or the one found completed, or the skipped file
+was saved after the one found was last saved, so it may be a later run of the
+same upload. The message names each file, to fix, move aside, or remove with
+`cargoship resume clean <upload-id>`. An interrupted state of the upload is
+resumed beside a skipped file saved before it, with a warning.
 
 ::: warning States saved before v0.51.0
 A state saved before v0.51.0 recorded 0 files and 0 bytes in total, so it always
@@ -768,6 +956,35 @@ may have stored`.
   manifest of a resumed upload recorded neither, so `restore --git-commit`
   found none of its files. A state saved by an earlier version records
   neither, so its resume still records none.
+  Since v0.54.0 `upload --resume` keeps the `--tag-chunks`, `--enable-dedup`
+  and `--no-file-checksums` settings the upload started with, as
+  `cargoship resume` and `create upload --resume` do, so you needn't repeat
+  them ([#2313](https://github.com/scttfrdmn/cargoship/issues/2313)). A flag
+  that asks for another value exits `2`: `--tag-chunks` on an upload started
+  without it, or `--tag-chunks=false` on one started with it, and so for the
+  other two. Use `--force-restart` to start a new upload instead. To tag an
+  upload started without `--tag-chunks`, resume it without the flag, and run
+  `cargoship lifecycle tag-existing` once it completes. Before, `upload
+  --resume` took these from its flags, so a resume without `--tag-chunks` of
+  a `--tag-chunks` upload stored the rest of its chunks untagged, which a
+  lifecycle rule never moves, and exited `0`. A state saved before v0.44.0
+  records none of them, so the flags' are taken. An upload the resume finds
+  already completed is held to them too: `upload --resume --tag-chunks` of a
+  completed upload stored without the tag exits `2`, rather than saying there
+  is nothing to upload while none of its chunks is tagged.
+  `upload --resume` keeps the `--compression-level`, `--shard-strategy` and
+  `--frame-size` the upload started with in the same way
+  ([#2386](https://github.com/scttfrdmn/cargoship/issues/2386)). One that asks
+  for another value exits `2`, for example `--compression-level 9` on an upload
+  started content-aware, or `--frame-size 1MiB` on one started at the 16 MiB
+  default; resume it without the flag, or with the upload's own value. Before,
+  `upload --resume` took these from its flags, so a resume without them of a
+  `--compression-level 19 --frame-size 64KiB` upload wrote the rest of its
+  chunks content-aware at 16 MiB frames. Restore read each chunk either way, but
+  the upload's recorded settings didn't describe all of its chunks. A state saved
+  before v0.44.0 records none of them, so the flags' are taken. These three only
+  shape how chunks are written, so an upload the resume finds already completed
+  isn't held to them.
   Since v0.52.0 `create upload --resume` does too, from the upload's local state
   ([#1740](https://github.com/scttfrdmn/cargoship/issues/1740)). Before, it
   resumed with its own settings, so an interrupted `upload --incremental`
@@ -910,7 +1127,9 @@ may have stored`.
   stored ones, and stored every file again.
 - **Frame size** (since v0.52.0). `cargoship resume` and `create upload
   --resume` frame the chunks they store at the size the upload's state
-  records, unless it is below the 64 KiB minimum `--frame-size` has since
+  records, and since v0.54.0 so does `upload --resume`
+  ([#2386](https://github.com/scttfrdmn/cargoship/issues/2386)), unless the
+  size is below the 64 KiB minimum `--frame-size` has since
   v0.52.0 ([#1627](https://github.com/scttfrdmn/cargoship/issues/1627)). A
   state saved by v0.51.1 or earlier can record such a size: those releases
   took `--frame-size 16`, meant as MiB, and framed every 16 bytes. The
@@ -921,8 +1140,10 @@ may have stored`.
   ([#2100](https://github.com/scttfrdmn/cargoship/issues/2100)). The state
   keeps the size it records, so each resume of the upload says so. The
   chunks the first run stored keep their frames: restore and `verify --deep`
-  read each chunk by its own frame index. `upload --resume` frames at its
-  own `--frame-size`. Before v0.52.0 `cargoship resume` framed at the
+  read each chunk by its own frame index. `upload --resume --frame-size
+  16MiB` asks for the size such a resume frames at, so it isn't refused.
+  Before v0.54.0 `upload --resume` framed at its own `--frame-size`, and said
+  nothing. Before v0.52.0 `cargoship resume` framed at the
   recorded size, however small, and `create upload --resume` at 16 MiB, as it
   took none of the state's settings.
 - **The version it builds on** (since v0.52.0). An upload started with
@@ -965,6 +1186,76 @@ local state was left behind (the run stopped just after its manifest was
 stored) is refused as completed, and its state is kept. The checks below no
 longer judge it as an interrupted upload, and none of them tells you to delete
 it.
+
+Since v0.54.0 two more resumes are refused, exit `1`, before they store
+anything ([#2381](https://github.com/scttfrdmn/cargoship/issues/2381)). Most
+took a stale or mistyped `--upload-id` on a host without the upload's local
+state, and ran as a new upload under its ID:
+
+- **A version `dataset prune` removed.** Prune removes a version's manifest
+  and keeps the objects of it that a later version reads, which the version it
+  compacted names. A resume under the removed version's ID found no manifest,
+  so it stored its files and chunks at those keys, over objects the later
+  version reads, and its sweep deleted the rest its own manifest doesn't
+  name. The later version no longer restored. A prune before v0.52.0 left
+  the removed version's partial manifest, and a resume of it then resumed
+  it as interrupted: it stored a changed file over an object the later
+  version reads, and deleted the files it replaced, which that version reads
+  too. Every resume reads the other manifests under the prefix, and refuses
+  when one names an object stored under the upload's ID:
+  `refusing to resume upload <upload-id>: none of its manifests is stored
+  under s3://<bucket>/<prefix>/uploads/, but upload <id> names <n> objects
+  stored under its ID, …`, or `… its partial manifest is stored under …`.
+  Start a new upload instead, without `--resume` and `--upload-id`, and
+  remove any local resume state of the upload with
+  `cargoship resume clean <upload-id>`. For a ghostship cycle or a `cargoship sync`, which
+  `cargoship resume` resumes, remove the state: the agent's next cycle, or
+  the next sync, starts afresh. A manifest it can't read refuses a resume
+  with no partial manifest too, since that manifest may name such an object,
+  and such a run stored little or nothing: `… and the manifests stored there
+  couldn't all be read …`. Fix the access and retry. A resume with a partial
+  manifest only warns then, `⚠️  Could not read the manifests stored under
+  …`, as for the other checks of an interrupted upload, and so does a sync's,
+  which saves no partial manifest however much it stored. Once its manifest
+  is stored, such a resume reads those manifests again. It keeps each object
+  that one of them names, of those its sweep would take for a stopped run's
+  (above) and those it would delete as left out of its manifest. If they
+  still can't all be read, it keeps every such object, says it, and the
+  budget counts it. It reads an encrypted manifest with KMS,
+  whatever the upload's own encryption. To check, the resume lists the
+  objects under the prefix's `uploads/` once, one LIST request per 1,000
+  objects, and reads each other upload's manifest once, in the form it is
+  stored in. If that read failed, it reads them again once its own manifest
+  is stored, up to twice more: before it deletes what it left out of its
+  manifest, if it left any out, and in its sweep, unless that read
+  succeeded. The first read has a bound of its own, and the second shares
+  the sweep's. A signal cuts either short, and the resume then keeps every
+  such object, and the budget counts it. A ghostship cycle's resume is checked the same way, but a
+  manifest it can't read only warns, since its writer's role may not read the
+  others, by design.
+- **Another spelling of the prefix.** S3 keys `x//y` and `x/y` apart, and
+  `path.Join` cleans both to one path. A direct upload before v0.52.0 to
+  `x//y` stored its files under `x/y/uploads/<upload-id>/files/`, apart from
+  its manifest under `x//y`, and a store that maps keys onto a filesystem
+  holds the objects of the two prefixes as one. The check for a completed
+  upload looked only under the prefix as the resume spells it, so a resume
+  under the other spelling stored its files where the upload's are, and its
+  sweep deleted those its own manifest doesn't name. The resume looks under
+  the prefix as `path.Join` cleans it too (the bucket root for `x/..`), and
+  under that path with a `./` before it, a `/.` after it, or one `//` or `/./`
+  between two of its segments, but for the spelling typed: `x/y`, `./x/y`,
+  `x/y/.` and `x/./y` for `x//y`, and `./top` and `top/.` for `top`. For the
+  bucket root it looks under `.`. It refuses an upload with
+  a manifest there:
+  `refusing to resume upload <upload-id> under s3://<bucket>/x/y: it is complete
+  under s3://<bucket>/x//y, another spelling of this prefix …`, or, for one with
+  only a partial manifest there, `… it was started under s3://<bucket>/x//y,
+  …; resume it under s3://<bucket>/x//y, the prefix it was started with`. A
+  spelling with more than one such segment, or with a `..` segment, isn't
+  looked under. The listings S3 denies are said on stderr, in one line
+  that names each spelling, and don't stop the resume. Any other failure, such as a throttle, refuses it, since it says
+  nothing of the upload: retry. A ghostship cycle's prefix is its signed
+  config's, and isn't checked.
 
 An upload started with `--incremental` builds on another version, and its resume
 checks that version as the upload did. Since v0.52.0 that includes
@@ -1375,6 +1666,90 @@ To remove them, for each upload ID:
    `aws s3api delete-object --bucket b --key <key> --version-id <version-id>`
    deletes one. A lifecycle rule with `NoncurrentVersionExpiration` expires
    them instead.
+
+### Copies a direct upload before v0.44.0 left
+
+A direct upload from v0.31.0 through v0.43.x stored each file at
+`uploads/<upload-id>/<path>`, and saved no partial manifest. A resume of one
+stores every file again, and keeps the copies the stopped run stored, which
+no manifest names (see [What a resume keeps](#what-a-resume-keeps)). It
+deletes none, since nothing ties them to the source it resumed: a `create upload --resume --upload-id` that names
+another upload's ID, on a host without that upload's state, finds that
+upload's copies there. Nor can it tell them from the objects of a run of
+that release that is still storing the upload on another host, whose
+manifest would name them
+([#2312](https://github.com/scttfrdmn/cargoship/issues/2312)).
+
+Such a run's copy of a file whose path starts with `files/` or `shard-`,
+at `uploads/<upload-id>/files/…` or `uploads/<upload-id>/shard-…`, is
+among them: the resume tells it from its own objects there by the
+`cargoship-file-path` metadata such a run gave each copy. When one of this
+resume's files or chunks would be stored at such a copy's key, the resume
+refuses before it stores anything, naming the key: copy it out (step 2),
+delete it, and resume again. When it refuses because a HEAD failed, the
+object may be the stopped run's own: don't delete it, but grant the run
+`s3:GetObject` on it, or check its credentials, if S3 denied the HEAD, and
+resume again. When it refuses because another upload's manifest names the
+object, don't delete it either: it is that upload's data. A resume
+before v0.54.0 deleted such a copy,
+or stored a file over it; a versioned bucket keeps it as a noncurrent
+version, which `aws s3api list-object-versions` lists, and an unversioned
+one doesn't.
+
+The resume lists the keys of the copies it keeps, one per line, in
+`~/.cargoship/legacy-copies/<upload-id>.txt`, and the warning names the
+file. To remove them, in bucket `b`:
+
+1. Make sure no run of the upload by a release before v0.44.0 is still
+   going, on any host. Such a run writes its manifest when it finishes,
+   naming the copies, and the upload then restores only with them.
+2. Copy out any you want. Each copy is the file as that run read it:
+   `aws s3 cp 's3://b/<key>' <dir>/` downloads one. If the upload ID was
+   another upload's, the copies are that upload's files, which may be the
+   only copy of them.
+3. Check each key the file lists after its line `# check first: …`. Each
+   is in an upload root below this one,
+   `…/uploads/<upload-id>/<dir>/uploads/<other-id>/…`, that held no
+   manifest, or that the resume couldn't check for one, so it may be
+   another upload's. The warning names those apart too. Leave any whose root
+   holds a `manifest…` object, and remove the others by hand.
+4. Remove the rest, each exactly as listed. This loop stops at the
+   `# check first` line, so it leaves the keys of step 3:
+
+```bash
+while IFS= read -r key; do
+  case $key in '# check first'*) break ;; esac
+  aws s3api delete-object --bucket b --key "$key"
+done < ~/.cargoship/legacy-copies/<upload-id>.txt
+```
+
+On a versioned bucket each stays as a noncurrent version, still billed,
+until you delete that version or a `NoncurrentVersionExpiration` rule
+expires it, as for [the copies at the bucket
+root](#copies-at-the-bucket-root-from-before-v0-52-0). A key with a line
+break in it isn't in the file; the warning says how many there are. When the
+file couldn't be written, the warning says why. List the keys then with
+`aws s3api list-objects-v2 --bucket b --prefix '<prefix>/uploads/<upload-id>/'
+--query 'Contents[].[Key]' --output text`, and leave out every name at the
+root that starts with `manifest.`, and every key under `files/` or
+`shard-<n>/` but those the warning names: the rest there are the upload's
+own. When the warning ends `and <n> more`, a key there is a copy when its
+object carries the `cargoship-file-path` metadata, which `aws s3api
+head-object --bucket b --key <key> --query Metadata` shows. Check that way
+too each key under `files/` or `shard-<n>/` that a warning of its own says
+the resume kept: one whose HEAD failed, one S3 dates from the second the
+resume started on, and one in a root it couldn't check for a manifest. It
+can't tell those apart by a HEAD. Check a key in an upload root below this
+one as step 3 says, and leave one that another upload's manifest names, as
+the warning that keeps it says.
+
+Under a prefix with an interior `//`, or a `.` or `..` segment, the resume
+lists only the copies under `files/`: such a run stored the rest under the
+prefix cleaned, `x/y/uploads/<upload-id>/` under `x//y`. List that root the
+same way, first checking that it holds no `manifest…` object, and leave out
+the keys under `files/`: the copies there are in the keys file, but for
+those a warning of its own names, which you check as above, and the rest
+are the upload's own.
 
 ### Removing what a stopped run stored under a stray prefix
 

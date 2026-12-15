@@ -91,8 +91,8 @@ func componentError(dir int, name, fullPath, component string, err error) error 
 		return linkOnPathError(fullPath, component)
 	}
 	if component != "" && errors.Is(err, unix.ENOTDIR) {
-		return fmt.Errorf("refusing to read %q: %s on its path is no longer a directory: %w", fullPath, component,
-			&os.PathError{Op: "openat", Path: fullPath, Err: err})
+		pe := &os.PathError{Op: "openat", Path: fullPath, Err: err}
+		return notAFile(pe, "refusing to read %q: %s on its path is no longer a directory: %v", fullPath, component, pe)
 	}
 	return &os.PathError{Op: "openat", Path: fullPath, Err: err}
 }
