@@ -366,10 +366,10 @@ the `docker compose exec ghostship cargoship sync --force …` command to run, w
 of the watch path's patterns as an `--exclude`, and its encryption
 ([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Before, it named a bare `cargoship sync --force`,
 which backed up the excluded files. If you ran that bare sync, its full version holds
-the files the patterns keep out, and the command now named leaves them out. When they
+the files the patterns keep out, and the command now named excludes them. When they
 are most of the dataset, the deletion guard refuses that full version (`refusing to
 upload a full version of … without N of the M files … (upload …; P%, over the 50%
-cap)`), and names new excludes as a cause. Check that the files it leaves out are the
+cap)`), and names new excludes as a cause. Check that the files it would drop are the
 ones the patterns keep out, then add `--max-delete-percent` to the command, once, a
 little above the `P%` it reports: for 64%, `--max-delete-percent 70`. The guard still
 refuses a run whose source is missing more than that, which `--max-delete-percent 100`

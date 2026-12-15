@@ -214,6 +214,8 @@ func handleValidate(costManager *cost.Manager, logger *slog.Logger) error {
 
 // Helper functions
 
+// loadConfig is the --config file filename, over DefaultAWSConfig: a key the
+// file leaves out keeps its default, as with no --config (#2395).
 func loadConfig(filename string) (*cargoconfig.AWSConfig, error) {
 	data, err := os.ReadFile(filename)
 	if err != nil {
@@ -224,10 +226,16 @@ func loadConfig(filename string) (*cargoconfig.AWSConfig, error) {
 	// keys (global_discount, service_discounts, custom_pricing, the Reserved
 	// Instance, Savings Plans and enterprise discounts) are refused rather
 	// than ignored (#1391).
-	var config cargoconfig.AWSConfig
+	//
+	// Decoded over the defaults, not into a zero AWSConfig: a file that
+	// didn't set use_aws_pricing_api priced every estimate offline, one
+	// without require_approval_over asked approval for any cost over $0, and
+	// one without currency left it empty, all with no word (#2395). A key
+	// the file sets, to false or 0 too, still replaces its default.
+	config := cargoconfig.DefaultAWSConfig()
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
-	if err := dec.Decode(&config); err != nil {
+	if err := dec.Decode(config); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", filename, err)
 	}
 	if err := config.CostControl.Pricing.Validate(); err != nil {
@@ -238,7 +246,7 @@ func loadConfig(filename string) (*cargoconfig.AWSConfig, error) {
 		return nil, fmt.Errorf("%s: %w", filename, cargoconfig.ErrTransferAccelerationUnsupported)
 	}
 
-	return &config, nil
+	return config, nil
 }
 
 func parseSize(sizeStr string) (int64, error) {
