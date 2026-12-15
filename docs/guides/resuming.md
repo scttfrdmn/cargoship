@@ -302,9 +302,15 @@ whole upload:
   read, the sweep deletes none of the objects it would take for a stopped
   run's, names each on stderr (`⚠️  Kept <n> objects (<size>) a stopped run
   may have left under …: the manifests of the uploads under … couldn't all be
-  read …`), and the budget counts them. The resume reads the manifests once,
-  before it stores anything (see the refusals below), and the sweep uses that
-  read. It reads an encrypted one with KMS, whatever the upload's own
+  read …`), and the budget counts them. The same check runs first on two
+  sets whose warnings say you can delete them: the objects the sweep keeps
+  in an upload root below its own, and the second copies under a prefix
+  `path.Join` cleans (both below). One that another upload's manifest names
+  is kept as that upload's. When the manifests can't all be read, each is
+  kept and counted, and none is said to be deletable
+  ([#2422](https://github.com/scttfrdmn/cargoship/issues/2422)). The resume
+  reads the manifests once, before it stores anything (see the refusals
+  below), and the sweep uses that read. It reads an encrypted one with KMS, whatever the upload's own
   encryption. Before v0.54.0 it deleted such an object, and the version that
   names it no longer restored.
 - If such a root can't be listed:
