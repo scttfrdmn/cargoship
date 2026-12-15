@@ -112,6 +112,42 @@ type FileSettings struct {
 	// upload_history_location and the contract pricing. Budgets are kept in the budget store (`cargoship budget set`),
 	// not read from here.
 	CostControl []string
+
+	// OldDefaultStorageClasses is set when the file's
+	// security.allowed_storage_classes is oldSetupStorageClasses, in any
+	// order, each once: the list cargoship setup wrote into every file it
+	// saved before v0.42.0 (#909), and config --show before v0.41.1 (#891).
+	// It is CargoShip's default, not a policy the user chose (#2318 review).
+	// The key is in Unread all the same: nothing reads it.
+	OldDefaultStorageClasses bool
+}
+
+// allowedStorageClassesKey is the security key an older setup wrote with
+// oldSetupStorageClasses.
+const allowedStorageClassesKey = "security.allowed_storage_classes"
+
+// oldSetupStorageClasses is the security.allowed_storage_classes list,
+// sorted, that DefaultConfig has held since v0.10.0 and that cargoship setup
+// before v0.42.0 and config --show before v0.41.1 wrote into the config
+// file. Nothing enforces it.
+var oldSetupStorageClasses = []string{"DEEP_ARCHIVE", "GLACIER", "INTELLIGENT_TIERING", "ONEZONE_IA", "STANDARD", "STANDARD_IA"}
+
+// isOldDefaultStorageClasses reports whether n, a key's value with its
+// aliases resolved, is a list of oldSetupStorageClasses in any order, each
+// once.
+func isOldDefaultStorageClasses(n *yaml.Node) bool {
+	if n == nil || n.Kind != yaml.SequenceNode || len(n.Content) != len(oldSetupStorageClasses) {
+		return false
+	}
+	got := make([]string, 0, len(n.Content))
+	for _, c := range n.Content {
+		if c = yamlkeys.Deref(c); c == nil || c.Kind != yaml.ScalarNode {
+			return false
+		}
+		got = append(got, c.Value)
+	}
+	slices.Sort(got)
+	return slices.Equal(got, oldSetupStorageClasses)
 }
 
 // LoadFileSettings reads the config file ResolveConfigFile finds (or
@@ -299,6 +335,7 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 		}
 	}
 	s.CostControl = append(s.CostControl, pricing.unread...)
+	s.OldDefaultStorageClasses = isOldDefaultStorageClasses(leaves[allowedStorageClassesKey])
 	sort.Strings(s.Unread)
 	sort.Strings(s.CostControl)
 	return s, nil

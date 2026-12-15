@@ -96,9 +96,27 @@ var filePolicySections = []string{
 }
 
 // filePolicyKeys are the keys of s that set a security policy nothing
-// enforces (#2318).
+// enforces (#2318). #2318 review: security.allowed_storage_classes set to
+// the six-class default an older setup wrote (OldDefaultStorageClasses) isn't
+// one, since the user never chose it: it is warned about
+// (oldDefaultStorageClassesNote), not refused. Refusing it refused every
+// write, a fleet writer's cycles included, from every config file that setup
+// saved before v0.42.0.
 func filePolicyKeys(s *config.FileSettings) []string {
-	return keysUnder(s.Unread, filePolicySections)
+	keys := keysUnder(s.Unread, filePolicySections)
+	if s.OldDefaultStorageClasses {
+		keys = slices.DeleteFunc(keys, func(k string) bool { return k == oldSetupPolicyKey })
+	}
+	return keys
+}
+
+// oldDefaultStorageClassesNote is what every command says of a config file,
+// path, whose security.allowed_storage_classes is the default an older setup
+// wrote (#2318 review).
+func oldDefaultStorageClassesNote(path string) string {
+	return fmt.Sprintf("%s sets %s to the six-class default that cargoship setup before v0.42.0 (or config --show "+
+		"before v0.41.1) wrote into the file. Nothing enforces it, so it has no effect, and it can be removed",
+		path, oldSetupPolicyKey)
 }
 
 // keysUnder returns the keys that are one of sections or under one.
@@ -132,7 +150,8 @@ func refuseFilePolicies(s *config.FileSettings, action string) error {
 	}
 	var setup string
 	if slices.Contains(keys, oldSetupPolicyKey) {
-		setup = " (cargoship setup before v0.42.0 wrote " + oldSetupPolicyKey + ", with six default classes, into the file it saved)"
+		setup = " (" + oldSetupPolicyKey + " isn't the six-class default an older cargoship setup wrote, which is only " +
+			"warned about, so it reads as a list someone chose)"
 	}
 	return fmt.Errorf("%w: refusing to %s: %s sets %s, but CargoShip doesn't enforce %s: no file is left out for its extension "+
 		"or size, and no region or storage class is refused. Remove %s from the file%s; security.require_encryption, "+

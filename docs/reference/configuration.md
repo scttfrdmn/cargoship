@@ -170,7 +170,7 @@ The file has nine top-level sections. Defaults below are the values
 |-----|------|------|---------|-------|
 | `require_encryption` | **Yes** | bool | `false` | `upload`, `sync`, `create upload`, `migrate` and `ghostship run` refuse to run without a KMS key; `resume` refuses an upload started without one. |
 | `allowed_regions` | No | list | — | Not enforced, so refused: see below. |
-| `allowed_storage_classes` | No | list | six of the classes below (all but `GLACIER_IR`) | Not enforced, so refused: see below. |
+| `allowed_storage_classes` | No | list | six of the classes below (all but `GLACIER_IR`) | Not enforced, so refused, except the six-class list an older `setup` wrote, which is warned about: see below. |
 | `max_file_size` | No | size | — | Not enforced, so refused: see below. |
 | `blocked_extensions` | No | list | — | Not enforced, so refused: see below. |
 
@@ -181,9 +181,13 @@ sets any of them is refused, exit `2`, by every command that uploads: `upload`,
 `--ignore-budget` too, since they aren't budgets. The error names the keys:
 remove them from the file. `require_encryption` is enforced and can stay.
 `cargoship setup` before v0.42.0, and `config --show` before v0.41.1, saved the
-whole configuration over the file, `allowed_storage_classes` and its six default
-classes included, so a file either one wrote is refused until you remove that
-key. A command that uploads nothing (`list`, `verify`, `restore`, a `sync --dry-run` or
+whole configuration over the file, `allowed_storage_classes` with its six default
+classes (`STANDARD`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`,
+`GLACIER`, `DEEP_ARCHIVE`) included. That list, in any order, is CargoShip's
+own default and not a policy, so it isn't refused: every command warns that an
+older setup wrote it, that nothing enforces it, and that it can be removed, and
+`config --validate` counts it as a warning. A list with a class more or less is
+refused. A command that uploads nothing (`list`, `verify`, `restore`, a `sync --dry-run` or
 `migrate --dry-run`) only warns about them, and `config --validate` reports each
 as an error, exit `2`. Before v0.54.0 they only drew the warning of keys nothing
 reads, and the run went ahead

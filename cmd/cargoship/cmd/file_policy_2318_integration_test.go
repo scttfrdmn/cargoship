@@ -50,3 +50,28 @@ func TestSecurityPolicyKeys_WritersRefuseAndReadersRun(t *testing.T) {
 		require.NoError(t, err, "%v writes nothing, so it isn't refused: %s", args, out)
 	}
 }
+
+// TestOldSetupDefaultStorageClasses_UploadRuns pins the #2318 review on the
+// emulator: with a config file as an older setup saved it, whose
+// security.allowed_storage_classes is the six-class default (here in an
+// order of its own), upload stores its upload and exits 0, as it did before
+// #2318. With one class less it is refused, exit 2, and stores nothing.
+func TestOldSetupDefaultStorageClasses_UploadRuns(t *testing.T) {
+	path := unparseableConfigHome(t, "")
+	e := newUploadEmulator(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test old setup 2318\n"})
+
+	require.NoError(t, os.WriteFile(path, []byte(oldSetupFile("INTELLIGENT_TIERING", "STANDARD", "DEEP_ARCHIVE",
+		"STANDARD_IA", "GLACIER", "ONEZONE_IA")), 0o600))
+	prefix := fmt.Sprintf("old-setup-2318-%d", time.Now().UnixNano())
+	out, err := runRootAll(t, "upload", src, "s3://"+e.bucket+"/"+prefix, "--region", testRegion, "--quiet")
+	require.NoError(t, err, "the default an older setup wrote isn't a policy: %s", out)
+	assert.NotEmpty(t, e.keys(t, prefix), "the upload is stored")
+
+	require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses[:5]...)), 0o600))
+	prefix = fmt.Sprintf("old-setup-less-2318-%d", time.Now().UnixNano())
+	out, err = runRootAll(t, "upload", src, "s3://"+e.bucket+"/"+prefix, "--region", testRegion, "--quiet")
+	require.Error(t, err, "a list someone chose is refused: %s", out)
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+	assert.Empty(t, e.keys(t, prefix), "nothing may be stored")
+}

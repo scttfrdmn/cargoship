@@ -435,12 +435,15 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		// #1630: each one is a warning, counted in the summary. They were
 		// listed, then summed up as "Warnings: 0".
 		for _, k := range settings.Unread {
-			if slices.Contains(policies, k) {
+			switch {
+			case slices.Contains(policies, k):
 				errors = append(errors, k+" sets a security policy CargoShip doesn't enforce, so "+writerCommands+
 					" refuse to run with it: remove it from the file")
-				continue
+			case k == oldSetupPolicyKey && settings.OldDefaultStorageClasses: // #2318 review: warned, not refused
+				warnings = append(warnings, oldDefaultStorageClassesNote(settings.Path))
+			default:
+				warnings = append(warnings, k+" is set, but CargoShip doesn't read it (no effect)")
 			}
-			warnings = append(warnings, k+" is set, but CargoShip doesn't read it (no effect)")
 		}
 		for _, k := range settings.CostControl {
 			if slices.Contains(budgets, k) {

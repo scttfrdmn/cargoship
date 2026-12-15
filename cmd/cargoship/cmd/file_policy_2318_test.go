@@ -1,13 +1,17 @@
 package cmd
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/config"
 )
 
 // filePolicyConfigs are config files that set a security policy key CargoShip
@@ -75,8 +79,8 @@ func TestWriters_RefuseSecurityPolicyKeysTheyDontEnforce(t *testing.T) {
 						assert.Contains(t, err.Error(), want, w.name)
 					}
 					assert.NotContains(t, err.Error(), "--ignore-budget", "%s: --ignore-budget doesn't skip it", w.name)
-					if c.key == oldSetupPolicyKey { // the file may be setup's, not the user's own choice
-						assert.Contains(t, err.Error(), "cargoship setup before v0.42.0 wrote", w.name)
+					if c.key == oldSetupPolicyKey { // not the list an older setup wrote, which is only warned about
+						assert.Contains(t, err.Error(), "isn't the six-class default an older cargoship setup wrote", w.name)
 					} else {
 						assert.NotContains(t, err.Error(), "cargoship setup", w.name)
 					}
@@ -151,4 +155,87 @@ func TestConfigValidate_RefusesWhatTheWritersRefuse(t *testing.T) {
 		assert.Contains(t, out, "upload.max_concurrency is set, but CargoShip doesn't read it")
 		assert.Contains(t, out, "cost_control.auto_optimize is set, but CargoShip doesn't read it")
 	})
+}
+
+// oldSetupClasses is the security.allowed_storage_classes list cargoship
+// setup wrote before v0.42.0, in the order it wrote it.
+var oldSetupClasses = []string{"STANDARD", "STANDARD_IA", "ONEZONE_IA", "INTELLIGENT_TIERING", "GLACIER", "DEEP_ARCHIVE"}
+
+// oldSetupFile is a config file's text as an older setup saved it, the
+// whole Config, with classes for its security.allowed_storage_classes.
+func oldSetupFile(classes ...string) string {
+	return "aws:\n    region: us-east-1\nsecurity:\n    require_encryption: false\n    allowed_storage_classes:\n        - " +
+		strings.Join(classes, "\n        - ") + "\n"
+}
+
+// TestOldSetupDefaultStorageClasses_AreWarnedNotRefused pins the #2318
+// review's design change. Every config file cargoship setup saved before
+// v0.42.0 (and config --show before v0.41.1) holds
+// security.allowed_storage_classes with CargoShip's six-class default, which
+// the user never chose. Refusing it refused every write from such a file
+// after the upgrade, a fleet writer's cycles included. That list, in any
+// order, is warned about instead: what it is, that nothing enforces it, and
+// that it can be removed. A list with one class more or less is a list
+// someone chose, and is still refused, as is a list the default plus a
+// policy key nothing enforces.
+func TestOldSetupDefaultStorageClasses_AreWarnedNotRefused(t *testing.T) {
+	reordered := []string{"DEEP_ARCHIVE", "STANDARD", "GLACIER", "ONEZONE_IA", "STANDARD_IA", "INTELLIGENT_TIERING"}
+	for _, tc := range []struct {
+		name     string
+		yaml     string
+		defaults bool // the list is the old default
+		refused  bool
+	}{
+		{"the default, as setup wrote it", oldSetupFile(oldSetupClasses...), true, false},
+		{"the default, in another order", oldSetupFile(reordered...), true, false},
+		{"the default less one class", oldSetupFile(oldSetupClasses[:5]...), false, true},
+		{"the default plus one class", oldSetupFile(append(append([]string{}, oldSetupClasses...), "GLACIER_IR")...), false, true},
+		{"the default with a class twice", oldSetupFile(append(append([]string{}, oldSetupClasses[:5]...), "STANDARD")...), false, true},
+		{"the default, and a policy nothing enforces", oldSetupFile(reordered...) + "    max_file_size: 10GB\n", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := unparseableConfigHome(t, tc.yaml)
+			for _, w := range writerArgs(t) {
+				out, err := runRoot(t, w.args...)
+				if tc.refused {
+					if assert.Error(t, err, "%s must refuse: %s", w.name, out) {
+						assert.Equal(t, ExitUsage, ExitCode(err), "%s: %v", w.name, err)
+						assert.Contains(t, err.Error(), "CargoShip doesn't enforce", w.name)
+					}
+					continue
+				}
+				// Past the config, each fails at the dead endpoint, or on its
+				// own arguments, but not for the list.
+				if err != nil {
+					assert.NotEqual(t, ExitUsage, ExitCode(err), "%s isn't refused for the default list: %v", w.name, err)
+					assert.NotContains(t, err.Error(), "CargoShip doesn't enforce", w.name)
+				}
+			}
+
+			s, err := config.ReadFileSettings(path)
+			require.NoError(t, err)
+			assert.Equal(t, tc.defaults, s.OldDefaultStorageClasses)
+			var warned bytes.Buffer
+			warnUnreadConfigKeys(&warned, s)
+			out, err := runRootAll(t, "config", "--validate")
+			if tc.refused {
+				assert.Equal(t, tc.defaults, strings.Contains(warned.String(), "six-class default"), warned.String())
+				if !tc.defaults {
+					assert.Contains(t, out, "• security.allowed_storage_classes sets a security policy CargoShip doesn't enforce")
+				}
+				require.Error(t, err, out)
+				assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+				assert.Contains(t, out, "❌ Errors:")
+				return
+			}
+			assert.Equal(t, "Warning: "+path+" sets security.allowed_storage_classes to the six-class default that "+
+				"cargoship setup before v0.42.0 (or config --show before v0.41.1) wrote into the file. Nothing enforces "+
+				"it, so it has no effect, and it can be removed.\n", warned.String(),
+				"said once, as what it is, not also among the keys nothing reads")
+			require.NoError(t, err, "config --validate passes the default list, with a warning: %s", out)
+			assert.Contains(t, out, "Configuration is valid")
+			assert.Contains(t, out, "Warnings: 1")
+			assert.Contains(t, out, "• "+path+" sets security.allowed_storage_classes to the six-class default")
+		})
+	}
 }

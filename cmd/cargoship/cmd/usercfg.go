@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -76,9 +77,14 @@ const maxKeysListed = 8
 // reads (#989), and where budgets live instead of cost_control. It prints
 // nothing for a file whose every key is read.
 func warnUnreadConfigKeys(w io.Writer, s *config.FileSettings) {
-	if len(s.Unread) > 0 {
+	unread := s.Unread
+	if s.OldDefaultStorageClasses { // #2318 review: said once, as what it is
+		_, _ = fmt.Fprintf(w, "Warning: %s.\n", oldDefaultStorageClassesNote(s.Path))
+		unread = slices.DeleteFunc(slices.Clone(unread), func(k string) bool { return k == oldSetupPolicyKey })
+	}
+	if len(unread) > 0 {
 		_, _ = fmt.Fprintf(w, "Warning: %s sets %d key(s) CargoShip doesn't read, so they have no effect: %s. "+
-			"'cargoship config --validate' lists them.\n", s.Path, len(s.Unread), summarizeKeys(s.Unread))
+			"'cargoship config --validate' lists them.\n", s.Path, len(unread), summarizeKeys(unread))
 	}
 	if len(s.CostControl) > 0 {
 		_, _ = fmt.Fprintf(w, "Warning: %s: %s\n", s.Path, costControlNote)

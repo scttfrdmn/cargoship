@@ -51,7 +51,11 @@ class is refused. A file that sets any of them is refused, exit `2`, by those
 same commands, with `--ignore-budget` too, since they aren't budgets
 ([#2318](https://github.com/scttfrdmn/cargoship/issues/2318)). Remove them from
 the file; `security.require_encryption` is enforced and can stay. A command that
-uploads nothing, a dry run included, only warns about them.
+uploads nothing, a dry run included, only warns about them. The six-class
+`allowed_storage_classes` list that `cargoship setup` wrote before v0.42.0 (and
+`config --show` before v0.41.1) is CargoShip's default, not a policy, so it is
+only warned about, and can be removed; see
+[Configuration](/reference/configuration#security).
 
 ::: warning Changed in v0.52.0
 Before v0.52.0 these commands only warned about a budget in the config file,
