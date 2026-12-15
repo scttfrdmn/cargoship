@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"maps"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -22,15 +24,22 @@ import (
 // c before #2279 capped a carried entry's monthly price (#2278): every price
 // of the carried entry scaled by k, the totals' cost over what the entry
 // books in its first month, with no ceiling and nothing booked once beyond
-// its requests, as v0.53.0 and earlier priced it (scaledTo, which #2279
-// removed). Settled at at, as that save settled it.
+// its requests, as v0.52.0 to v0.52.2 priced it (scaledTo, which #2279
+// removed in v0.53.0). Settled at at, as that save settled it.
 func preCapCarried(t *testing.T, p accrualPricer, project string, c CarriedTotals, at time.Time) AccrualLedger {
 	t.Helper()
-	l, skipped := adoptLegacy(AccrualLedger{}, LedgerState{Carried: map[string]CarriedTotals{project: c}}, p, at)
+	return preCapLedger(t, p, LedgerState{Carried: map[string]CarriedTotals{project: c}}, at)
+}
+
+// preCapLedger is the ledger a v0.52.x save at at made of legacy, its
+// carried entries priced as preCapCarried says.
+func preCapLedger(t *testing.T, p accrualPricer, legacy LedgerState, at time.Time) AccrualLedger {
+	t.Helper()
+	l, skipped := adoptLegacy(AccrualLedger{}, legacy, p, at)
 	require.Empty(t, skipped)
 	for i := range l.Entries {
 		if e := &l.Entries[i]; e.Origin == AccrualCarried {
-			k := p.carriedFloor(c, at)
+			k := p.carriedFloor(legacy.Carried[e.Project], at)
 			s := even(k)
 			if k > 1 {
 				s.source = RateRegional
@@ -59,7 +68,7 @@ func TestAdoptLegacy_RecapsACarriedEntryStoredBeforeTheCap(t *testing.T) {
 	first := day(2026, 3, 1)
 	c := CarriedTotals{Records: 10, SizeBytes: gib, Cost: 0.4, DiscountApplied: 0.123, First: first, Last: day(2026, 4, 1)}
 	legacy := LedgerState{Carried: map[string]CarriedTotals{"p": c}}
-	stored := day(2026, 6, 10).Add(9 * time.Hour) // the v0.53.0 save
+	stored := day(2026, 6, 10).Add(9 * time.Hour) // the v0.52.x save
 	now := day(2026, 11, 20).Add(15 * time.Hour)  // this build's first save
 
 	was := preCapCarried(t, p, "p", c, stored)
@@ -126,7 +135,7 @@ func TestAdoptLegacy_RecapsACarriedEntryStoredBeforeTheCap(t *testing.T) {
 	require.Less(t, p.carriedFloor(low, stored), ceiling)
 	under := preCapCarried(t, p, "p", low, stored)
 	lowLegacy := LedgerState{Carried: map[string]CarriedTotals{"p": low}}
-	assert.Empty(t, carriedOf(t, saveOf(under, lowLegacy, now)).Repricings, "one an earlier release priced within the ceiling isn't re-priced")
+	assert.Empty(t, carriedOf(t, saveOf(under, lowLegacy, now)).Repricings, "one v0.52.x priced within the ceiling isn't re-priced")
 }
 
 // TestManager_RecapsAStoredCarriedEntryOnce pins #2280 through a save: the
@@ -154,8 +163,8 @@ func TestManager_RecapsAStoredCarriedEntryOnce(t *testing.T) {
 	require.Len(t, e.Repricings, 1, "re-priced by the save")
 	capped := e.Repricings[0].Rate
 	assert.Less(t, capped.List, old.Rate.List)
-	assert.Equal(t, 1, strings.Count(log.String(), "carried-project"), "one note:\n%s", log.String())
-	for _, s := range []string{"carried-forward", rate(old.Rate.List), rate(capped.List)} {
+	assert.Equal(t, 1, strings.Count(log.String(), "what it accrued before is unchanged"), "one note:\n%s", log.String())
+	for _, s := range []string{`\"carried-project\"`, "carried-forward", rate(old.Rate.List), rate(capped.List)} {
 		assert.Contains(t, log.String(), s)
 	}
 	data, err := os.ReadFile(sibling)
@@ -206,4 +215,330 @@ func TestAccrualEntry_ValidatesACarriedEntrysCeiling(t *testing.T) {
 	assert.False(t, ok, "one closed by then accrues nothing more")
 	_, ok = p.carriedRecap(&e, e.Start)
 	assert.False(t, ok, "a re-pricing is after the entry's start")
+}
+
+// TestAccrualEntry_RefusesACarriedEntrysSecondOrDearerRepricing (the #2427
+// review, N2): a carried entry has at most one re-pricing, which caps it,
+// so a document that gives it a second one, or one at a price above its
+// rate's, list or net, is refused as corrupt: no save writes either.
+func TestAccrualEntry_RefusesACarriedEntrysSecondOrDearerRepricing(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(&config.PricingConfig{Discounts: []config.Discount{{Name: "EDP", Percent: 30}}})}
+	c := CarriedTotals{Records: 10, SizeBytes: gib, Cost: 0.523, First: day(2026, 3, 1), Last: day(2026, 4, 1)}
+	now := day(2026, 11, 20)
+	e := carriedOf(t, preCapCarried(t, p, "p", c, day(2026, 6, 10)))
+	r, ok := p.carriedRecap(&e, now)
+	require.True(t, ok)
+	with := func(rs ...AccrualRepricing) AccrualEntry {
+		x := e
+		x.Repricings = rs
+		return x
+	}
+	one := with(r)
+	require.NoError(t, one.Validate())
+	second := r
+	second.ID, second.At = "second", now.AddDate(0, 1, 0)
+	second.Rate.List, second.Rate.Net = r.Rate.List/2, r.Rate.Net/2
+	dearer := func(f func(*AccrualRate)) AccrualRepricing {
+		x := r
+		f(&x.Rate)
+		return x
+	}
+	for name, tc := range map[string]struct {
+		entry AccrualEntry
+		want  string
+	}{
+		"a second, cheaper still": {with(r, second), "at most one re-pricing"},
+		"list above the entry's":  {with(dearer(func(x *AccrualRate) { x.List = e.Rate.List * 1.01 })), "list storage price"},
+		"net above the entry's":   {with(dearer(func(x *AccrualRate) { x.Net = e.Rate.Net * 1.01 })), "net storage price"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := tc.entry
+			err := x.Validate()
+			if assert.Error(t, err) {
+				assert.Contains(t, err.Error(), "carried entry")
+				assert.Contains(t, err.Error(), tc.want)
+			}
+		})
+	}
+}
+
+// TestCarriedRecap_KeepsTheContractItWasPricedUnder (the #2427 review, I1):
+// the re-pricing to the ceiling is the stored rate at the ceiling's list
+// price, its net price scaled as its list price is, so the contract it was
+// priced under is kept whatever the saving host's is (P11), and its net
+// price never rises: a host with no discount, or a lesser one, raised it to
+// list, and a host with no override priced an override's away. An
+// override's net price, which v0.52.x didn't scale, is kept, and named so.
+func TestCarriedRecap_KeepsTheContractItWasPricedUnder(t *testing.T) {
+	stored, now := day(2026, 6, 10).Add(9*time.Hour), day(2026, 11, 20).Add(15*time.Hour)
+	c := CarriedTotals{Records: 10, SizeBytes: gib, Cost: 0.4, First: day(2026, 3, 1), Last: day(2026, 4, 1)}
+	override := 0.004
+	none := pricelist.NewContract(nil)
+	edp := pricelist.NewContract(&config.PricingConfig{Discounts: []config.Discount{{Name: "EDP", Percent: 30}}})
+	custom := pricelist.NewContract(&config.PricingConfig{PriceOverrides: map[config.StorageClass]config.PriceOverride{
+		config.StorageClassStandard: {StoragePerGBMonth: &override},
+	}})
+	for _, tc := range []struct {
+		name      string
+		was, host *pricelist.Contract
+		source    string
+		net       func(list float64) float64 // the capped net price, of its list price
+	}{
+		{"a 30% discount, saved by a host with none", edp, none, RateRegional, func(list float64) float64 { return 0.7 * list }},
+		{"none, saved by a host with a 30% discount", none, edp, RateRegional, func(list float64) float64 { return list }},
+		{"a $0.004 override, saved by a host with none", custom, none, RateCustom, func(float64) float64 { return override }},
+		{"none, saved by a host with a $0.004 override", none, custom, RateRegional, func(list float64) float64 { return list }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			legacy := LedgerState{Carried: map[string]CarriedTotals{"p": c}}
+			was := preCapLedger(t, accrualPricer{contract: tc.was}, legacy, stored)
+			old := carriedOf(t, was)
+			got, skipped := adoptLegacy(was, legacy, accrualPricer{contract: tc.host}, now)
+			require.Empty(t, skipped)
+			require.NoError(t, got.Validate())
+			e := carriedOf(t, got)
+			require.Len(t, e.Repricings, 1, "re-priced")
+			r := e.Repricings[0].Rate
+			ceiling, _ := accrualPricer{contract: tc.was}.rate(config.StorageClassStandard, "", now, regional(&e, nil, math.Inf(1)))
+			assert.InDelta(t, ceiling.List, r.List, 1e-15, "at the ceiling's list price")
+			assert.InDelta(t, tc.net(r.List), r.Net, 1e-15, "net, under the contract it was priced under")
+			assert.LessOrEqual(t, r.Net, old.Rate.Net, "the net price never rises")
+			assert.Equal(t, tc.source, r.Source)
+			assert.Equal(t, old.Rate.Discounts, r.Discounts)
+			later := now.AddDate(0, 1, 0)
+			month := func(l AccrualLedger) pricelist.Amount { return l.TotalCost(later, later.AddDate(0, 1, 0)).Total() }
+			assert.LessOrEqual(t, month(got).NetCost, month(was).NetCost*(1+1e-12), "a month's net cost never rises")
+			assert.LessOrEqual(t, month(got).ListCost, month(was).ListCost, "nor its list cost")
+		})
+	}
+}
+
+// TestCarriedRecap_LeavesAnEntryTheCapPriced (the #2427 review, N1): the
+// trigger is v0.52.x's shape, one k for storage and requests alike, not the
+// storage price alone, so a ceiling lowered since (regionalPremiums) leaves
+// a carried entry v0.53.0 or later priced past the old ceiling as it is:
+// its storage is at that ceiling and the rest of its cost was booked once
+// (floor), so its one-time cost is more than its storage's k times the
+// table's requests. A v0.52.x entry is re-priced to the lowered ceiling.
+func TestCarriedRecap_LeavesAnEntryTheCapPriced(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	c := CarriedTotals{Records: 10, SizeBytes: gib, Cost: 0.4, First: day(2026, 3, 1), Last: day(2026, 4, 1)}
+	legacy := LedgerState{Carried: map[string]CarriedTotals{"p": c}}
+	stored, now := day(2026, 6, 10).Add(9*time.Hour), day(2026, 11, 20).Add(15*time.Hour)
+	capped, skipped := adoptLegacy(AccrualLedger{}, legacy, p, stored) // v0.53.0's save
+	require.Empty(t, skipped)
+	uncapped := preCapLedger(t, p, legacy, stored)
+	was := maxRegionalPremium(config.StorageClassStandard)
+	require.Greater(t, p.carriedFloor(c, stored), was, "k past the ceiling, or the test tests nothing")
+	lowered := maps.Clone(regionalPremiums)
+	lowered[config.StorageClassStandard] = 1.90
+	t.Cleanup(func(old map[config.StorageClass]float64) func() {
+		return func() { regionalPremiums = old }
+	}(regionalPremiums))
+	regionalPremiums = lowered
+
+	ceiling, _ := p.rate(config.StorageClassStandard, "", now, regional(&AccrualEntry{Class: config.StorageClassStandard}, nil, math.Inf(1)))
+	require.Greater(t, carriedOf(t, capped).Rate.List, ceiling.List*(1+1e-9), "above the lowered ceiling, or the test tests nothing")
+	got, skipped := adoptLegacy(capped, legacy, p, now)
+	require.Empty(t, skipped)
+	assert.Empty(t, carriedOf(t, got).Repricings, "one v0.53.0 priced isn't re-priced")
+	got, skipped = adoptLegacy(uncapped, legacy, p, now)
+	require.Empty(t, skipped)
+	if e := carriedOf(t, got); assert.Len(t, e.Repricings, 1, "one v0.52.x priced is") {
+		assert.InDelta(t, ceiling.List, e.Repricings[0].Rate.List, 1e-15, "to the lowered ceiling")
+	}
+}
+
+// TestManager_NotesARecapItsSaveWrote (the #2427 review, I2 and I4): a
+// save, or a planned one (here a change by hand), that re-prices a carried
+// entry to its ceiling notes it once, when it has written it, on a local
+// store and on S3. On S3 a save writes meta.json and then each shard in
+// turn, and a conflict on a later shard leaves the earlier ones written, so
+// the save's next attempt reads the re-pricing back from the store: it is
+// noted all the same, as the one this process made. A dry run notes
+// nothing and writes nothing, and a later save notes nothing again. The
+// read before it warns once that the next save re-prices the entry
+// (TestManager_WarnsOfARecapTheNextSaveMakes).
+func TestManager_NotesARecapItsSaveWrote(t *testing.T) {
+	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
+	ctx := context.Background()
+	at := time.Now().UTC().Truncate(time.Second)
+	carried := ""
+	for i := 0; i < 100 && carried == ""; i++ {
+		if n := "carried-" + strconv.Itoa(i); accrualShard(n) < accrualShard("p") {
+			carried = n
+		}
+	}
+	require.NotEmpty(t, carried, "a project in a shard before p's")
+	c := CarriedTotals{Records: 10, SizeBytes: gib, Cost: 0.523, First: at.AddDate(-1, 0, 0), Last: at.AddDate(0, -10, 0)}
+	legacy := LedgerState{Version: StoreVersion, Carried: map[string]CarriedTotals{carried: c}}
+	was := preCapLedger(t, accrualPricer{contract: pricelist.NewContract(nil)}, legacy, at.AddDate(0, -6, 0))
+	// note is the save's note's, and pending the read's warning's of the
+	// re-pricing the next save makes (warnPendingRecapsLocked).
+	const note, pending = "what it accrued before is unchanged", "by this release's next save of the store"
+	// stored is the carried entry as the store holds it: a load's view
+	// re-prices it too (adoptLegacy), with nothing written.
+	stored := func(t *testing.T, s BudgetStore) AccrualEntry {
+		t.Helper()
+		r, err := accrualStoreFor(s).loadAccrual()
+		require.NoError(t, err)
+		return carriedOf(t, r.ledger)
+	}
+
+	// Each store is seeded with legacy and was, and returns a store to run
+	// on, a func that makes p's shard's next write conflict, and how many
+	// writes of it conflicted.
+	stores := map[string]func(t *testing.T) (BudgetStore, func(), func() int){
+		"local": func(t *testing.T) (BudgetStore, func(), func() int) {
+			s, _ := localTestStore(t)
+			writeLegacyStore(t, s, legacy)
+			require.NoError(t, s.accrualStore().saveAccrual(was, ""))
+			return s, func() {}, func() int { return 0 }
+		},
+		"s3, p's shard conflicting once": func(t *testing.T) (BudgetStore, func(), func() int) {
+			isolateBudgetStore(t)
+			f := newFakeS3()
+			s := newTestS3Store(f)
+			_, tok, err := s.Load()
+			require.NoError(t, err)
+			require.NoError(t, s.Save(legacy, tok))
+			require.NoError(t, s.accrualStore().saveAccrual(was, ""))
+			key := s.accrualStore().(*s3AccrualStore).shardKey(accrualShard("p"))
+			conflicted := 0
+			return newTestS3Store(f), func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.fail412On[key] = f.putCount[key] + 1
+					conflicted = 1
+				}, func() int {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					if f.putCount[key] < f.fail412On[key] {
+						return 0
+					}
+					return conflicted
+				}
+		},
+	}
+	for name, store := range stores {
+		for _, path := range []string{"save", "planned save"} {
+			t.Run(name+", "+path, func(t *testing.T) {
+				s, conflict, conflicted := store(t)
+				if path == "planned save" {
+					x := girEntry()
+					x.Start, x.AccrueFrom = at.AddDate(0, 0, -3), at.AddDate(0, 0, -3)
+					seedAccrual(t, s, x)
+				}
+				var log bytes.Buffer
+				m := testManager(t, s, &log)
+				switch path {
+				case "save":
+					conflict()
+					require.NoError(t, m.RecordCompletedUploadByClass(ctx, "up1", twoClassUsage[:1], "us-east-1", "up1", "p", nil))
+				case "planned save":
+					m.accrual.clock = func() time.Time { return at }
+					req := handReq(HandClose)
+					req.At = at.AddDate(0, 0, -1)
+					_, err := m.ChangeEntry(ctx, req, false)
+					require.NoError(t, err)
+					assert.NotContains(t, log.String(), note, "a dry run notes nothing")
+					assert.Empty(t, stored(t, s).Repricings, "and writes nothing")
+					conflict()
+					rep, err := m.ChangeEntry(ctx, req, true)
+					require.NoError(t, err)
+					require.True(t, rep.Written)
+				}
+				if name != "local" {
+					require.Equal(t, 1, conflicted(), "p's shard conflicted, after the carried entry's was written, or the case tests nothing")
+				}
+				e := stored(t, s)
+				require.Len(t, e.Repricings, 1, "re-priced by the save")
+				assert.Equal(t, 1, strings.Count(log.String(), note), "noted once:\n%s", log.String())
+				assert.Equal(t, 1, strings.Count(log.String(), pending), "and warned of once, as the process read the store:\n%s", log.String())
+				assert.Contains(t, log.String(), carried)
+
+				log.Reset()
+				require.NoError(t, testManager(t, s, &log).RecordCompletedUploadByClass(ctx, "up2", twoClassUsage[:1], "us-east-1", "up2", "p", nil))
+				assert.Equal(t, e.Repricings, stored(t, s).Repricings, "re-priced once")
+				assert.NotContains(t, log.String(), note, "noted once")
+				assert.NotContains(t, log.String(), pending, "nothing left to re-price")
+			})
+		}
+	}
+}
+
+// TestCarriedRecap_IDIsTheSavingProcesss: the id of a carried entry's
+// re-pricing is salted with the saving process's (recapSalt), so two
+// writers that re-price one entry at one time, which S3's one-second Date
+// makes likely, make two ids, and each notes only its own
+// (noteRecapsLocked); one process's is the same on every attempt.
+func TestCarriedRecap_IDIsTheSavingProcesss(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	c := CarriedTotals{Records: 10, SizeBytes: gib, Cost: 0.523, First: day(2026, 3, 1), Last: day(2026, 4, 1)}
+	now := day(2026, 11, 20)
+	e := carriedOf(t, preCapCarried(t, p, "p", c, day(2026, 6, 10)))
+	var a, b accrualBook
+	pa, pb := a.savePricerLocked(context.Background()), b.savePricerLocked(context.Background())
+	require.NotEmpty(t, pa.recapSalt)
+	assert.NotEqual(t, pa.recapSalt, pb.recapSalt, "two processes' salts differ")
+	assert.Equal(t, pa.recapSalt, a.savePricerLocked(context.Background()).recapSalt, "one process's is the same on every save")
+	pa.contract, pb.contract = p.contract, p.contract
+	ra, ok := pa.carriedRecap(&e, now)
+	require.True(t, ok)
+	rb, ok := pb.carriedRecap(&e, now)
+	require.True(t, ok)
+	again, _ := pa.carriedRecap(&e, now)
+	assert.NotEqual(t, ra.ID, rb.ID, "two writers' ids differ")
+	assert.Equal(t, ra.ID, again.ID, "one writer's is the same")
+	assert.Equal(t, ra.Rate, rb.Rate, "at the same rate")
+}
+
+// TestManager_WarnsOfARecapTheNextSaveMakes (the #2427 review, N4): a
+// process that reads a store holding a carried entry v0.52.x priced above
+// its ceiling warns, once, that the next save re-prices it and writes the
+// ledger in format 2, which v0.53.0 and earlier refuse, so a command that
+// only reads the store, such as `budget status`, tells an operator whether
+// it holds one before any machine that shares it is upgraded. The read
+// writes nothing: the store stays format 1, with no re-pricing. A store
+// with no such entry, or one a save has re-priced, warns of nothing.
+func TestManager_WarnsOfARecapTheNextSaveMakes(t *testing.T) {
+	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
+	store, sibling := localTestStore(t)
+	now := time.Now().UTC()
+	c := CarriedTotals{Records: 10, SizeBytes: gib, Cost: 0.523, First: now.AddDate(-1, 0, 0), Last: now.AddDate(0, -10, 0)}
+	legacy := LedgerState{Carried: map[string]CarriedTotals{"carried-project": c}}
+	writeLegacyStore(t, store, legacy)
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	require.NoError(t, store.accrualStore().saveAccrual(preCapLedger(t, p, legacy, now.AddDate(0, -6, 0)), ""))
+	before, err := os.ReadFile(sibling)
+	require.NoError(t, err)
+	const pending = "by this release's next save of the store"
+
+	var log bytes.Buffer
+	m := testManager(t, store, &log)
+	_, _ = m.GetProjectBudgetStatus("carried-project") // what `budget status` reads
+	assert.Equal(t, 1, strings.Count(log.String(), pending), "warned of by the read:\n%s", log.String())
+	require.NoError(t, m.Reload())
+	_ = m.AccrualLedger()
+	assert.Equal(t, 1, strings.Count(log.String(), pending), "once:\n%s", log.String())
+	for _, s := range []string{`\"carried-project\"`, "format 2", "v0.53.0 and earlier refuse", "upgrade every machine that shares the store"} {
+		assert.Contains(t, log.String(), s)
+	}
+	after, err := os.ReadFile(sibling)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "a read writes nothing")
+	assert.Equal(t, 1, formatOf(t, after))
+
+	require.NoError(t, m.RecordCompletedUploadByClass(context.Background(), "up1", twoClassUsage[:1], "us-east-1", "up1", "q", nil))
+	log.Reset()
+	m = testManager(t, store, &log)
+	_ = m.AccrualLedger()
+	assert.NotContains(t, log.String(), pending, "a save re-priced it")
+
+	fresh, _ := localTestStore(t)
+	writeLegacyStore(t, fresh, legacy)
+	log.Reset()
+	require.NoError(t, testManager(t, fresh, &log).RecordCompletedUploadByClass(context.Background(), "up1", twoClassUsage[:1], "us-east-1", "up1", "q", nil))
+	_ = testManager(t, fresh, &log).AccrualLedger()
+	assert.NotContains(t, log.String(), pending, "one this release priced isn't re-priced")
 }

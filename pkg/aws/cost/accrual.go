@@ -1219,9 +1219,10 @@ func (e *AccrualEntry) validate() error {
 // (reconcile never re-prices to the fallback table), or at a rate that
 // isn't a price (validateRate); and any on a provisional adoption, which a
 // save re-prices from its start. A carried entry stands for no upload's
-// data, so no reconcile re-prices it: its only re-pricing is to its ceiling
-// (#2280, recapCarried), priced at the regional bound or a price override
-// (RateRegional or RateCustom), and no other is allowed.
+// data, so no reconcile re-prices it: it has at most one re-pricing, to its
+// ceiling (#2280, recapCarried), priced at the regional bound or a price
+// override (RateRegional or RateCustom), at no price above its rate's
+// (validateCarriedRepricing).
 func (e *AccrualEntry) validateRepricings() error {
 	if len(e.Repricings) == 0 {
 		return nil
@@ -1231,6 +1232,9 @@ func (e *AccrualEntry) validateRepricings() error {
 	case e.Provisional != nil:
 		return errors.New("it is a provisional adoption, which a save re-prices from its start, so it has no re-pricing")
 	case e.Origin == AccrualCarried:
+		if err := e.validateCarriedRepricing(); err != nil {
+			return err
+		}
 		sources, from = [2]string{RateRegional, RateCustom}, "a carried entry, which stands for no upload's data, is re-priced only to its ceiling, at the regional bound or a price override"
 	}
 	seen := make(map[string]bool, len(e.Repricings))
@@ -1260,6 +1264,31 @@ func (e *AccrualEntry) validateRepricings() error {
 		if last := e.Repricings[len(e.Repricings)-1]; !last.At.Before(end) {
 			return fmt.Errorf("re-pricing %q at %s is at or after the entry was closed (%s), so it prices nothing", last.ID,
 				last.At.UTC().Format(time.RFC3339Nano), end.UTC().Format(time.RFC3339Nano))
+		}
+	}
+	return nil
+}
+
+// validateCarriedRepricing refuses, of a carried entry, a second
+// re-pricing, and one at a price above its rate's, list or net, for its
+// storage, STANDARD's overhead or the monitoring fee: its one re-pricing
+// caps it, and never raises what it accrues (#2280; the #2427 review, N2).
+func (e *AccrualEntry) validateCarriedRepricing() error {
+	if len(e.Repricings) > 1 {
+		return fmt.Errorf("it is a carried entry, which has at most one re-pricing, to its ceiling, and it has %d", len(e.Repricings))
+	}
+	r, was := e.Repricings[0].Rate, e.Rate
+	for _, p := range []struct {
+		name      string
+		now, then float64
+	}{
+		{"list storage", r.List, was.List}, {"net storage", r.Net, was.Net},
+		{"list STANDARD overhead", r.StandardList, was.StandardList}, {"net STANDARD overhead", r.StandardNet, was.StandardNet},
+		{"list monitoring", r.MonitoringList, was.MonitoringList}, {"net monitoring", r.MonitoringNet, was.MonitoringNet},
+	} {
+		if p.now > p.then {
+			return fmt.Errorf("it is a carried entry, whose re-pricing %q caps its rate, but its %s price, %g, is above the entry's, %g",
+				e.Repricings[0].ID, p.name, p.now, p.then)
 		}
 	}
 	return nil

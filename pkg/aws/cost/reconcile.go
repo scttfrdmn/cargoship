@@ -3783,10 +3783,8 @@ func (b *accrualBook) savePlannedLocked(ctx context.Context, plan func(AccrualLe
 		b.refreshLocked(b.now())
 		return true, 0, nil
 	}
-	pricer := b.pricer
-	pricer.live = b.lookup.at(ctx)
+	pricer := b.savePricerLocked(ctx)
 	var adopted int
-	var recapped []AccrualEntry // the carried entries it re-prices to their ceiling (#2280)
 	written, err := saveAccrualMerged(b.store, nil, func(r accrualRead, _ int) (AccrualLedger, error) {
 		if r.mirror || b.readLegacy == nil {
 			return AccrualLedger{}, errAccrualFromMirror
@@ -3816,7 +3814,9 @@ func (b *accrualBook) savePlannedLocked(ctx context.Context, plan func(AccrualLe
 			}
 		}
 		planned, changed, err := plan(l)
-		recapped = carriedRecaps(before, planned)
+		if err == nil && changed {
+			b.trackRecapsLocked(before, planned) // #2280
+		}
 		switch {
 		case err != nil:
 			return AccrualLedger{}, err
@@ -3839,7 +3839,7 @@ func (b *accrualBook) savePlannedLocked(ctx context.Context, plan func(AccrualLe
 	}
 	b.stored, b.pending, b.problem, b.mirror = written, nil, nil, false
 	b.refreshLocked(b.now())
-	b.noteRecapsLocked(recapped)
+	b.noteRecapsLocked(written)
 	return true, adopted, nil
 }
 
