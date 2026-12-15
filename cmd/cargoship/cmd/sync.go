@@ -636,6 +636,7 @@ version instead.
 					bucket: bucket, prefix: prefix, region: cargoconfig.ClientBucketRegion(s3Client, bucket), sourcePath: absPath, sourceLink: root.Link(), writerID: resolvedWriterID,
 					previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
 					datasetID: datasetID, versionOrdinal: versionOrdinal, enc: enc,
+					foldsCase: previousManifest.SourceFoldsCase, // #2297 review
 				})
 				if err != nil {
 					// It stores nothing but its manifest, so nothing is left to delete.
@@ -1073,6 +1074,12 @@ func passOr(remedy string) func(pass, keep string) string {
 	}
 }
 
+// syncSourceCaseProbe, when set, is the pipeline's ProbeSourceCase for each
+// sync and ghostship cycle: a hook for tests, which make a source on a
+// filesystem that keeps case read as one that ignores it (#2297 review). A
+// run leaves it nil, and the pipeline probes the source.
+var syncSourceCaseProbe func(dir string) *bool
+
 // newSyncPipelineConfig builds the pipeline config for `cargoship sync`.
 //
 // #425: this MUST set UseRealS3 + S3Client. Without them NewPipeline defaults
@@ -1098,6 +1105,8 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	cfg.ShardCount = p.shardCount
 	cfg.SourcePath = p.sourcePath
 	cfg.SourceLink = p.sourceLink // #1359
+	// #2297 review: nil but in tests.
+	cfg.ProbeSourceCase = syncSourceCaseProbe
 
 	// Real S3 upload — see the #425 note above.
 	cfg.S3Client = p.s3Client

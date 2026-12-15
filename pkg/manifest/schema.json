@@ -42,6 +42,7 @@
     "track_deletes": { "type": "boolean", "description": "Whether the sync that wrote this version records deletions (#1757); dataset prune reads it. Omitted on uploads that are not syncs and before v0.52.0." },
     "replaces_manifest_id": { "type": "string", "description": "The version a full version written in place of an incremental one continues (#1890): for a sync, the HEAD it replaced, only when that is the dataset's only head; for a fleet cycle, the writer's own last version, as its manifest cache names it, or, when the cycle read its versions from S3, the version it replaced, only when that is the dataset's only head. dataset prune reads it. Omitted on any other version, when the version isn't known, and before v0.52.0." },
     "rebalance_check": { "$ref": "#/definitions/rebalanceCheck" },
+    "source_folds_case": { "type": "boolean", "description": "Whether the filesystem the files were read from opens a name under another case as the same file (#2297): true on a source that ignores case, false on one that keeps it. A merge of the chain compares the places a version's files are at by their ASCII letters without case when it is true, so a path that changed between a file and a directory, its name only in case, hides the older entries. Omitted when the upload couldn't tell, and before v0.54.0." },
     "bucket": { "type": "string" },
     "prefix": { "type": "string" },
     "region": { "type": "string" },
