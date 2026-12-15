@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -100,6 +101,10 @@ type Builder struct {
 	// that preloaded nothing.
 	preloaded map[string]bool
 	rescanned map[string]bool
+
+	// replaced is the entries ReplaceFile replaced that named an object of
+	// their own (#2310): a stored file's, which no entry may name now.
+	replaced []FileEntry
 
 	// byPath indexes manifest.Files by Path: the position of the first entry
 	// recorded for each path. A direct upload updates one entry per stored file
@@ -328,6 +333,106 @@ func (b *Builder) AddFile(entry FileEntry) {
 	}
 	b.seen[key] = true
 	b.appendFile(entry)
+}
+
+// ReplaceFile records entry, in place of the entry the builder holds for its
+// key, its path and part, if it holds one (thread-safe). AddFile keeps that
+// entry instead, which is right for a file a resumed run stores again: the
+// uploader binds the entry to the object that holds it (BindChunkFiles,
+// RecordDirect).
+//
+// #2310: a file a resumed --enable-dedup run finds is a copy of another
+// isn't stored again, so nothing rebinds the entry the interrupted run
+// stored. It kept its old bytes, modification time and object, which a
+// restore returned and `verify --deep` passed. The copy's entry replaces it.
+// The replaced entry's object, when it named one of its own, is listed by
+// Replaced.
+func (b *Builder) ReplaceFile(entry FileEntry) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	key := fileEntryKey(entry)
+	if !b.seen[key] {
+		b.seen[key] = true
+		b.appendFile(entry)
+		return
+	}
+	b.noteRescanned(key)
+	old := b.entryOf(key, entry.Path)
+	if old == nil {
+		// Recorded, but no longer in the files Build hands out.
+		b.appendFile(entry)
+		return
+	}
+	if old.S3Key != "" && !old.IsDuplicate { // a duplicate's object is its original's
+		b.replaced = append(b.replaced, *old)
+	}
+	b.manifest.TotalBytes += entry.Size - old.Size
+	*old = entry
+}
+
+// ReplaceDuplicate is ReplaceFile for a file that isn't a duplicate: it
+// replaces the entry the builder holds for entry's key only when that is a
+// duplicate's (FileEntry.IsDuplicate), and reports whether it did
+// (thread-safe). Otherwise it changes nothing, and the scan records the file
+// as before (AddFileBatch).
+//
+// #2310: a resumed upload preloads the entries its interrupted run recorded,
+// a duplicate's among them when that run's final manifest write was refused
+// after PatchDuplicateLocations had pointed it at its original's object
+// (#1899). A file that isn't a copy now is stored again, and the uploader
+// bound that entry to the new object (BindChunkFiles, RecordDirect), but the
+// entry still said it was a duplicate, so PatchDuplicateLocations pointed it
+// at its old original's object again, and a restore of it failed.
+func (b *Builder) ReplaceDuplicate(entry FileEntry) bool {
+	key := fileEntryKey(entry)
+	// Only a preloaded entry can be a duplicate's when the scan reaches its
+	// file, so a run that preloaded nothing, or not this file, takes no write
+	// lock for each file it finds isn't a copy.
+	b.mu.RLock()
+	preloaded := b.preloaded[key]
+	b.mu.RUnlock()
+	if !preloaded {
+		return false
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.seen[key] {
+		return false
+	}
+	old := b.entryOf(key, entry.Path)
+	if old == nil || !old.IsDuplicate {
+		return false
+	}
+	b.noteRescanned(key)
+	b.manifest.TotalBytes += entry.Size - old.Size
+	*old = entry
+	return true
+}
+
+// entryOf returns the entry the builder holds for key, an entry key
+// (fileEntryKey) of path, or nil when it holds none. The caller holds b.mu.
+func (b *Builder) entryOf(key, path string) *FileEntry {
+	if e := b.fileByPath(path); e != nil && fileEntryKey(*e) == key {
+		return e
+	}
+	for i := range b.manifest.Files {
+		if fileEntryKey(b.manifest.Files[i]) == key {
+			return &b.manifest.Files[i]
+		}
+	}
+	return nil
+}
+
+// Replaced returns the entries ReplaceFile replaced that named an object of
+// their own (#2310): a file the interrupted run of a resumed upload stored,
+// which this run recorded as a copy of another. An object no entry names now
+// isn't one the manifest holds.
+func (b *Builder) Replaced() []FileEntry {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return slices.Clone(b.replaced)
 }
 
 // noteRescanned records that this run's scan found the file, or the part of a
