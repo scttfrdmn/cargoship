@@ -29,9 +29,10 @@ func NewDownloadCmd() *cobra.Command {
 		flatten  bool
 		existing existingFileFlags // #915
 
-		allowRelocated bool // #1426
-		trustPlaintext bool // #1581
-		allowMixed     bool // #1713 review
+		allowRelocated bool         // #1426
+		trustPlaintext bool         // #1581
+		trustKeys      manifestKeys // #2300
+		allowMixed     bool         // #1713 review
 	)
 
 	cmd := &cobra.Command{
@@ -164,7 +165,7 @@ Examples:
 			// #1581: as restore (#1560), a read of data whose plaintext
 			// manifest isn't stored under the data's KMS key fails; #1615: and
 			// so does one through a plaintext manifest of its chain.
-			storage := es.readGuard(s3Client, bucket, actualPrefix, uploadID, trustPlaintext)
+			storage := es.readGuard(s3Client, bucket, actualPrefix, uploadID, trustPlaintext, trustKeys)
 			extractor := oneCallExtractor(m, storage).
 				SetBucket(bucket).       // where the manifest actually came from (#335)
 				SetPrefix(actualPrefix). // and the prefix it came from (#1032)
@@ -194,7 +195,7 @@ Examples:
 				missing = notFound
 				slashed = extractor.SlashedTargets(files, outputDir)
 				for _, p := range missing {
-					fmt.Printf("⚠️  Warning: file not found in manifest: %s\n", p)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Warning: file not found in manifest: %s\n", p) // #2320: not a result
 				}
 				// #983: a selection that selects nothing is a failure, not an
 				// empty success a script can't tell from a real download.
@@ -347,6 +348,7 @@ Examples:
 	existing.add(cmd)
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 	addAllowMixedRootsFlag(cmd, &allowMixed, "Download files of") // #1713 review; a selection too (#1735, #1785)
 
 	return cmd

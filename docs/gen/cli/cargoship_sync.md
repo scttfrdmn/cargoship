@@ -41,9 +41,10 @@ instead, as --force does, and says why on stderr, even under --quiet. One with
 no changes writes nothing, and says that the newest version restores only
 with --allow-mixed-roots.
 
---exclude leaves out the paths a pattern matches, as a ghostship watch path's
-exclude_patterns does. Pass the same patterns on every sync of a source: a sync
-without one backs up what it left out as new files.
+--exclude keeps the paths a pattern matches out of the scan, so they aren't
+backed up, as a ghostship watch path's exclude_patterns does. Pass the same
+patterns on every sync of a source: a sync without one backs up what it
+excluded as new files.
 
 A source directory that holds no files is refused, since an unmounted share
 or a missing container bind mount looks exactly like one: a first sync of it
@@ -84,22 +85,27 @@ JSON output (--json):
   the changed files only, for an incremental run), direct, storage_class
   (empty with auto_tier), skipped {symlinks, special}, and previous_upload_id
   for an incremental run. sync adds dataset_id and version, and deleted with
-  --track-deletes. When there is nothing to upload, upload_id is empty and
-  unchanged is true. When the upload --resume would resume already completed,
+  --track-deletes. When there is nothing to upload, upload_id is empty,
+  unchanged is true, and direct is how the version it follows stores its
+  files. When the upload --resume would resume already completed,
   already_completed is true, upload_id and manifest_key are that upload's, and
   files, bytes and chunks are 0: nothing was uploaded. A sync --dry-run sets
-  dry_run, with files and bytes the changes it would upload. On failure the object is {"error", "exit_code",
-  "upload_id" once the run has one}, and the exit code is the same as without
-  --json. A run that left out files that vanished, were replaced or changed
-  while they were read stored and recorded the rest: its object is the
-  result, with skipped_files [{path, reason (vanished, replaced or changed),
-  detail}], error and exit_code 1. An upload --resume that found objects at
-  keys a direct upload before v0.44.0 stored its files at, which no manifest
-  names, keeps them, and adds legacy_kept {objects, bytes, by_class
-  {&lt;class&gt;: {objects, bytes}}, keys_file}: they stay billed until removed by
-  hand. keys_file is omitted when the file of their keys couldn't be
-  written. create upload --resume adds the same legacy_kept to its JSON
-  line; sync doesn't resume, so it has none.
+  dry_run, with or without changes; files and bytes are the changes it would
+  upload, and direct is whether it would store them one object a file. On
+  failure the object is {"error", "exit_code", "upload_id" once the run has
+  one}, and the exit code is the same as without --json. A command line that
+  can't be parsed, as one with an unknown flag or a flag value of the wrong
+  type, prints its error on stderr only, and exits 2. A run that left out
+  files that vanished, were replaced or changed while they were read stored
+  and recorded the rest: its object is the result, with skipped_files [{path,
+  reason (vanished, replaced or changed), detail}], error and exit_code 1.
+  An upload --resume that found objects at keys a direct upload before
+  v0.44.0 stored its files at, which no manifest names, keeps them, and adds
+  legacy_kept {objects, bytes, by_class {&lt;class&gt;: {objects, bytes}},
+  keys_file}: they stay billed until removed by hand. keys_file is omitted
+  when the file of their keys couldn't be written. create upload --resume
+  adds the same legacy_kept to its JSON line; sync doesn't resume, so it has
+  none.
 
 
 ```
@@ -114,7 +120,7 @@ cargoship sync SOURCE_DIR S3_URL [flags]
       --compression-level int      Fixed zstd compression level for every chunk (1-22), overriding the per-chunk content-aware selection; 0 is content-aware
       --dry-run                    Show what would be synced without uploading
       --encrypt-manifest           Encrypt the manifest with KMS envelope encryption (requires --kms-key-id); every file is then packed into chunks
-      --exclude stringArray        Leave out paths matching this pattern, as a ghostship watch path's exclude_patterns: matched relative to SOURCE_DIR, a pattern without / matches any path segment (a directory and all under it). Repeatable
+      --exclude stringArray        Don't scan or back up paths matching this pattern, as a ghostship watch path's exclude_patterns: matched relative to SOURCE_DIR, a pattern without / matches any path segment (a directory and all under it). Repeatable
       --force                      Upload every file again as a full version of the same dataset (reuses nothing stored before)
   -h, --help                       help for sync
       --ignore-budget              Skip the pre-sync budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)

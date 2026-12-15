@@ -116,6 +116,12 @@ type MigrateResult struct {
 	// kept (#911).
 	OriginalDeleteRefused string
 
+	// OriginalDeleteFailed, when --delete-original's DeleteObject of the
+	// original failed, is that error (#2320 review). The new upload is
+	// stored, and the original is still there, so the migration isn't a
+	// Success: it said it was, and `migrate --delete-original` exited 0.
+	OriginalDeleteFailed string
+
 	// Errors contains any non-fatal errors encountered
 	Errors []error
 }

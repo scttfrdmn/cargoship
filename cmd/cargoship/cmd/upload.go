@@ -2,10 +2,12 @@ package cmd
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"math"
 	"os"
@@ -263,6 +265,14 @@ Examples:
 			}
 			// #1463: the observability flags are checked before any AWS call;
 			// they were checked once the bucket had been reached, and exited 1.
+			// #2316: the tracing ones are read only with --tracing, so without
+			// it they were taken and dropped without a word.
+			if !enableTracing {
+				if err := flagsApplyOnly(cmd, "with --tracing", "tracing-exporter", "tracing-endpoint",
+					"tracing-sample-rate"); err != nil {
+					return err
+				}
+			}
 			if err := validateTracingFlags(enableTracing, tracingExporter, tracingEndpoint); err != nil {
 				return err
 			}
@@ -421,6 +431,17 @@ Examples:
 			// the upload's whole configuration and shard analysis were
 			// printed, as if it were about to write. The gate keeps its own
 			// check.
+			// #2318 review round 4: the class only when there is nothing to
+			// resume. A resume stores in the class it keeps, which is checked
+			// once it is settled, below, as is a new upload started instead.
+			// A resume that kept STANDARD was refused for the file's default.
+			policyClass := ""
+			if forceRestart || !interrupted {
+				policyClass = storageClass
+			}
+			if err := refuseFilePolicies(userSettings(), "upload", policyClass); err != nil { // #2318: --ignore-budget too
+				return err
+			}
 			if !ignoreBudget {
 				if err := refuseFileBudgets(userSettings(), "upload"); err != nil {
 					return err
@@ -483,8 +504,20 @@ Examples:
 			absPath := root.Resolved
 
 			// #316: --compression-level is an override; 0, the default since
-			// #1254, keeps content-aware per-chunk selection.
-			effectiveCompressionLevel := compressionLevel
+			// #1254, keeps content-aware per-chunk selection. #2386: how the
+			// upload writes its chunks, which a resume keeps.
+			chunks := chunkSettings{compressionLevel: compressionLevel, shardStrategy: shardStrategy,
+				frameSize: int64(frameSizeBytes)}
+			if chunks.shardStrategy == "" {
+				chunks.shardStrategy = pipeline.ShardStrategyRoundRobin // --shard-strategy ""
+			}
+
+			// #2313: how the upload stores its files, which a resume keeps.
+			var store storeSettings
+			store.tagChunks, _ = cmd.Flags().GetBool("tag-chunks")
+			store.dedup, _ = cmd.Flags().GetBool("enable-dedup")
+			noFileChecksums, _ := cmd.Flags().GetBool("no-file-checksums")
+			store.fileChecksums = !noFileChecksums
 
 			// Issue #119: detect an interrupted upload of this source→destination
 			// and, if the user resumes, carry its UploadID so the pipeline skips
@@ -509,8 +542,9 @@ Examples:
 			}
 			if !forceRestart {
 				// #1906: the state files it skips were warned of at the first
-				// look (interruptedUploadOf).
-				detectedState, _, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
+				// look (interruptedUploadOf). #2390 review: --resume is refused
+				// on them below when no state of the upload is found.
+				detectedState, skippedStates, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
 				// #1786 review round 3: the upload's final manifest, to compare
 				// the source with when a resume finds the upload completed.
 				completedStore := syncManifestStore{s3: s3Client, kms: newKMSClient(awsCfg, s3Client, bucket), bucket: bucket, prefix: prefix}
@@ -538,10 +572,19 @@ Examples:
 					changed:      cmd.Flags().Changed,
 					directUpload: directUpload, forceDirectUpload: forceDirectUpload, noDirectUpload: noDirectUpload,
 					chunkFlags: chunkFlags, shardCount: shardCount, project: dvcProject, tags: uploadTagMap,
-					incremental: incrementalMode, prev: prevLoaded,
+					incremental: incrementalMode, prev: prevLoaded, store: store, chunks: chunks,
 				}
-				if derr != nil {
+				if derr != nil && resumeFlag {
+					// #2385: --resume asked to resume, and a new upload sent every
+					// file again under a new ID, with the stopped one's objects
+					// left billed.
+					return resumeDetectError(absPath, bucket, prefix, derr)
+				} else if derr != nil {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
+				} else if resumeFlag && mayHideTheUpload(detectedState, skippedStates) {
+					// #2390 review: and so when a state file was skipped which
+					// may be the upload's.
+					return resumeSkippedError(absPath, bucket, prefix, detectedState, skippedStates)
 				} else if resumeFlag && detectedState != nil && detectedState.IsComplete() {
 					// #1786 review round 2: the upload --resume would resume, by
 					// a state marked completed, as a resume that found its
@@ -643,11 +686,18 @@ Examples:
 							}
 						}
 						kmsKeyID, encryptManifest, storageClass = kept.kmsKeyID, kept.encryptManifest, kept.storageClass
+						if !autoTier { // #2318 review round 3: the class the resume stores in, checked as above
+							if err := refuseOldDefaultClass(settings, "upload", storageClass); err != nil {
+								return err
+							}
+						}
 						hotDays, coldDays, archiveDays = kept.tiers.hotDays, kept.tiers.coldDays, kept.tiers.archiveDays
 						tierMax, tierStrategy = kept.tiers.max, kept.tiers.strategy
 						resumeMode, shardCount, dvcProject = kept.mode, kept.shardCount, kept.project
 						uploadTagMap = kept.tags // #1957 review round 3
 						resumeChunkSizeMB = kept.chunkSizeMB
+						store = kept.store   // #2313
+						chunks = kept.chunks // #2386
 						if !autoTier {
 							jsonRes.StorageClass = storageClass
 						}
@@ -682,6 +732,11 @@ Examples:
 			if resumeUploadID == "" {
 				if err := requireEncryption(settings, kmsKeyID, "upload"); err != nil {
 					return err
+				}
+				if !autoTier { // #2318 review round 4: and its class, as above
+					if err := refuseOldDefaultClass(settings, "upload", storageClass); err != nil {
+						return err
+					}
 				}
 				// #1713. #1827: a resume checks the root under the
 				// --allow-mixed-roots its upload was run with (resumeGuards).
@@ -888,8 +943,11 @@ Examples:
 				extracted, pipeErr := manifest.ExtractDVCPipeline(absPath, dvcStage)
 				switch {
 				case pipeErr != nil:
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-						"⚠️  DVC pipeline extraction failed: %v\n", pipeErr)
+					// #2317: a dvc.yaml or dvc.lock that can't be read or parsed
+					// was warned of, and the upload stored the tree with no DVC
+					// metadata, though it was asked for, and exited 0.
+					return fmt.Errorf("--dvc-stage %q: the DVC pipeline in %s can't be read: %w; fix it, or run "+
+						"without --dvc-stage. Nothing was uploaded", dvcStage, absPath, pipeErr)
 				case extracted.Command == "":
 					// #1461: no dvc.yaml, or no such stage in it, was passed over
 					// and the manifest recorded the stage name with no data. A
@@ -913,14 +971,19 @@ Examples:
 			if includeGitMetadata {
 				extracted, gitErr := manifest.ExtractGitMetadata(absPath)
 				switch {
+				case errors.Is(gitErr, manifest.ErrNotGitWorkTree), errors.Is(gitErr, manifest.ErrNoGitCommit):
+					// #1461: this was silent, and an empty record was kept. #2317:
+					// then it warned, and the upload stored the tree with no git
+					// metadata, though it was asked for, and exited 0. The source
+					// is in no work tree with a commit: the flag can't apply to
+					// it, as --dvc-stage can't to a stage that isn't there.
+					return fmt.Errorf("%w: --git-metadata: %s is not in a git repository with a commit (%v), so there is "+
+						"no git metadata to record; run it without --git-metadata. Nothing was uploaded", ErrUsage, absPath, gitErr)
 				case gitErr != nil:
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-						"⚠️  Git metadata extraction failed: %v\n", gitErr)
-				case extracted.Commit == "":
-					// #1461: this was silent, and an empty record was kept.
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-						"⚠️  --git-metadata: %s is not in a git repository with a commit (or git isn't installed); "+
-							"the manifest records no git metadata\n", absPath)
+					// #2317 review: any other failure, as git's refusal of a
+					// repository another user owns, or its timeout, is one to fix.
+					return fmt.Errorf("--git-metadata: the git metadata of %s can't be read: %w; fix it, or run without "+
+						"--git-metadata to upload it without. Nothing was uploaded", absPath, gitErr)
 				default:
 					gitMetadataData = extracted
 					if !quiet && gitMetadataData.Commit != "" {
@@ -1126,6 +1189,9 @@ Examples:
 					}
 					jsonRes.Unchanged, jsonRes.PreviousUploadID = true, prevUploadID
 					jsonRes.Skipped = planSkipped
+					// #2320: how the dataset it follows stores its files: prev's,
+					// or its chain's for a prev of deletions only.
+					jsonRes.Direct = parentMode == resume.TransferModeDirect
 					return nil
 				}
 				// #1562: numbered after the dataset's HEAD, not after --prev-manifest.
@@ -1181,9 +1247,13 @@ Examples:
 			pipelineConfig.KMSKeyID = kmsKeyID
 			pipelineConfig.EncryptManifest = encryptManifest
 			pipelineConfig.KMSClient = kmsClient
+			// #2381 review: a resume reads the other uploads' manifests under
+			// the prefix, encrypted ones too, whatever this upload's encryption.
+			pipelineConfig.ReadKMSClient = readKMS
 
-			// Issue #108: Deduplication configuration
-			pipelineConfig.EnableDeduplication = func() bool { v, _ := cmd.Flags().GetBool("enable-dedup"); return v }()
+			// Issue #108: Deduplication configuration. #2313: a resume's is its
+			// upload's.
+			pipelineConfig.EnableDeduplication = store.dedup
 
 			// Issue #179: Incremental sync configuration
 			pipelineConfig.IncludeOnlyFiles = includeOnlyFiles
@@ -1216,11 +1286,12 @@ Examples:
 
 			// #316: shard strategy and compression level now reach the
 			// archiver. Both flags were accepted and discarded before this.
-			pipelineConfig.ShardStrategy = shardStrategy
-			pipelineConfig.CompressionLevel = effectiveCompressionLevel
+			// #2386: a resume's are its upload's, and so is its frame size.
+			pipelineConfig.ShardStrategy = chunks.shardStrategy
+			pipelineConfig.CompressionLevel = chunks.compressionLevel
 
 			// #436: random-access frame index size (0 = single frame/chunk).
-			pipelineConfig.FrameSize = int64(frameSizeBytes)
+			pipelineConfig.FrameSize = chunks.frameSize
 
 			// Progress tracking
 			pipelineConfig.EnableProgress = !quiet
@@ -1248,8 +1319,9 @@ Examples:
 			pipelineConfig.SourcePath = absPath
 			pipelineConfig.SourceLink = root.Link() // #1359
 
-			// #271: per-file content checksums (on by default; --no-file-checksums opts out)
-			pipelineConfig.FileChecksums = func() bool { v, _ := cmd.Flags().GetBool("no-file-checksums"); return !v }()
+			// #271: per-file content checksums (on by default; --no-file-checksums
+			// opts out). #2313: a resume's are its upload's.
+			pipelineConfig.FileChecksums = store.fileChecksums
 
 			// Cleanup on failure
 			pipelineConfig.CleanupOnFailure = true
@@ -1387,13 +1459,13 @@ Examples:
 					} else {
 						fmt.Printf("   Shard Count:       %d (auto-selected)\n", shardCount)
 					}
-					fmt.Printf("   Shard Strategy:    %s\n", shardStrategy)
+					fmt.Printf("   Shard Strategy:    %s\n", chunks.shardStrategy)
 					// #316: report what compression will actually do. zstd has only
 					// four tiers, so echoing the requested number alone would imply
 					// finer control than exists.
-					if effectiveCompressionLevel != 0 {
+					if chunks.compressionLevel != 0 {
 						fmt.Printf("   Compression Level: %d (zstd %s, fixed — content-aware selection off)\n",
-							effectiveCompressionLevel, pipeline.EffectiveZstdTier(effectiveCompressionLevel))
+							chunks.compressionLevel, pipeline.EffectiveZstdTier(chunks.compressionLevel))
 					} else {
 						fmt.Printf("   Compression Level: content-aware (per chunk, zstd 1-9)\n")
 					}
@@ -1402,12 +1474,14 @@ Examples:
 			}
 
 			// #1077: the lifecycle tag on data objects is opt-in, so a default
-			// upload never needs s3:PutObjectTagging.
-			pipelineConfig.TagChunks, _ = cmd.Flags().GetBool("tag-chunks")
+			// upload never needs s3:PutObjectTagging. #2313: a resume tags as its
+			// upload did.
+			pipelineConfig.TagChunks = store.tagChunks
 
 			// #119: resume the detected interrupted upload — reuse its UploadID so
 			// the pipeline loads that upload's S3 partial manifest and skips the
 			// chunks already uploaded, transferring only the remainder.
+			var frameWarn bytes.Buffer
 			if resumeUploadID != "" {
 				pipelineConfig.UploadID = resumeUploadID
 				pipelineConfig.ResumeMode = true
@@ -1415,6 +1489,12 @@ Examples:
 				// #2202: and the provenance it was started with, unless this
 				// run extracted its own.
 				pipeline.KeepRecordedProvenance(pipelineConfig, resumed)
+				// #2386: the frame size resumeChunkSettings kept is the
+				// state's, or the default for one below the minimum, which
+				// is warned of once the pipeline is set up (#2100 review).
+				if resumed != nil && resumed.Settings != nil {
+					pipelineConfig.FrameSize = pipeline.ResumeFrameSize(resumeUploadID, resumed.Settings.FrameSize, &frameWarn)
+				}
 			}
 
 			// #629: pre-write cap gate — refuse an upload that would exceed the
@@ -1465,6 +1545,7 @@ Examples:
 				}
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
+			_, _ = frameWarn.WriteTo(cmd.ErrOrStderr())
 			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
 			// #1625: the version this upload builds on, as it is stored now,
 			// so a resume compares it with that. A resumed run keeps the one
@@ -1693,7 +1774,7 @@ Examples:
 			// #261: append a metadata-only outcome record to the opt-in upload
 			// history (the training corpus). Best-effort — the upload already
 			// succeeded, so a telemetry error is a warning, never a failure.
-			recordUploadOutcome(cmd, dvcProject, storageClass, region, compressionLevel, result, pipe.GetManifest())
+			recordUploadOutcome(cmd, dvcProject, storageClass, region, chunks.compressionLevel, result, pipe.GetManifest())
 
 			// Print newline after progress display (if TUI mode was active)
 			if !quiet && term.IsTerminal(int(os.Stdout.Fd())) {
@@ -1802,9 +1883,10 @@ Examples:
 
 	// Issue #155: Observability flags
 	cmd.Flags().BoolVar(&enableTracing, "tracing", false, "Enable distributed tracing")
-	cmd.Flags().StringVar(&tracingExporter, "tracing-exporter", "stdout", "Tracing exporter: stdout, otlp, none")
-	cmd.Flags().StringVar(&tracingEndpoint, "tracing-endpoint", "", "Tracing endpoint URL (required for the otlp exporter)")
-	cmd.Flags().Float64Var(&tracingSampleRate, "tracing-sample-rate", 1.0, "Trace sampling rate (0.0-1.0, default: 1.0 = 100%)")
+	// #2316: the --tracing-* flags apply only with --tracing.
+	cmd.Flags().StringVar(&tracingExporter, "tracing-exporter", "stdout", "Tracing exporter, with --tracing: stdout, otlp, none")
+	cmd.Flags().StringVar(&tracingEndpoint, "tracing-endpoint", "", "Tracing endpoint URL, with --tracing (required for the otlp exporter)")
+	cmd.Flags().Float64Var(&tracingSampleRate, "tracing-sample-rate", 1.0, "Trace sampling rate, with --tracing (0.0-1.0; 1.0 = 100%)")
 	cmd.Flags().StringVar(&prometheusAddr, "prometheus-addr", "", "Prometheus metrics HTTP address (e.g., localhost:9090); a non-loopback address needs --allow-public-observability")
 
 	// Issue #163: Encryption flags
@@ -1858,8 +1940,11 @@ Examples:
 	cmd.Flags().StringArrayVar(&uploadTags, "tag", nil, "Cost-record tag in key=value format, repeatable; has no effect without --project (e.g. --tag dvc_cache=true --tag env=prod)")
 
 	// Issue #185: DVC pipeline metadata extraction
-	cmd.Flags().StringVar(&dvcStage, "dvc-stage", "", "DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock)")
-	cmd.Flags().BoolVar(&includeGitMetadata, "git-metadata", false, "Embed Git repository metadata (commit, branch, tag, remote) in the manifest")
+	cmd.Flags().StringVar(&dvcStage, "dvc-stage", "", "DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock); "+
+		"before anything is uploaded, a stage dvc.yaml doesn't have exits 2, and a dvc.yaml or dvc.lock that can't be read exits 1")
+	cmd.Flags().BoolVar(&includeGitMetadata, "git-metadata", false, "Embed Git repository metadata (commit, branch, tag, remote) in the manifest; "+
+		"before anything is uploaded, a source in no git repository with a commit exits 2, and one whose metadata can't be read, "+
+		"or with no git installed, exits 1")
 
 	// v0.13.0: DVC stage auto-discovery
 	cmd.Flags().BoolVar(&dvcAuto, "dvc-auto", false, "Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name; if storing them fails, the upload is kept and it exits 1")
@@ -2013,6 +2098,30 @@ type resumeAsked struct {
 	// by its partial manifest alone, whose state records no chunk size (#1968).
 	chunkSizeMB  int
 	noLocalState bool
+
+	// store is upload's --tag-chunks, --enable-dedup and --no-file-checksums
+	// (#2313). create upload takes none of them, and resumes with the state's
+	// (pipeline.ApplyUploadSettings).
+	store storeSettings
+	// chunks is upload's --compression-level, --shard-strategy and
+	// --frame-size (#2386). create upload takes none of them either.
+	chunks chunkSettings
+}
+
+// storeSettings are the settings of how an upload stores its files that a
+// resume keeps (#2313): --tag-chunks, --enable-dedup, and per-file checksums,
+// which --no-file-checksums turns off.
+type storeSettings struct {
+	tagChunks, dedup, fileChecksums bool
+}
+
+// chunkSettings are the settings of how an upload writes its chunks that a
+// resume keeps (#2386): --compression-level, --shard-strategy and
+// --frame-size.
+type chunkSettings struct {
+	compressionLevel int    // 0 is content-aware
+	shardStrategy    string // never empty: round-robin is the pipeline's for none
+	frameSize        int64  // in bytes, 0 for no frame index
 }
 
 // resumeKept is what a resume keeps from the upload it continues.
@@ -2026,6 +2135,8 @@ type resumeKept struct {
 	project         string            // the project its cost is recorded under
 	tags            map[string]string // the --tag values recorded with it
 	chunkSizeMB     int               // the fixed chunk size, 0 for adaptive (#1968)
+	store           storeSettings     // how it stores its files (#2313)
+	chunks          chunkSettings     // how it writes its chunks (#2386)
 }
 
 // restart is how the command of a resume asked of starts a new upload instead,
@@ -2092,14 +2203,141 @@ func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, err
 		return resumeKept{}, err
 	}
 	// #1623: and as the version it started as. create upload resumes it so
-	// from the state's settings (#1740), and takes no --incremental.
+	// from the state's settings (#1740), and takes no --incremental. #2313:
+	// nor --tag-chunks, --enable-dedup or --no-file-checksums, and resumes
+	// with the state's; #2386: and so for --compression-level,
+	// --shard-strategy and --frame-size.
 	if asked.by == resumeByCreate {
 		return k, nil
+	}
+	if k.store, err = resumeStoreSettings(state, asked.store, asked.changed, restart); err != nil {
+		return resumeKept{}, err
+	}
+	if k.chunks, err = resumeChunkSettings(state, asked.chunks, asked.changed, restart); err != nil {
+		return resumeKept{}, err
 	}
 	if err := resumeIncremental(state, asked.incremental, asked.prev); err != nil {
 		return resumeKept{}, err
 	}
 	return k, nil
+}
+
+// resumeStoreSettings returns the --tag-chunks, --enable-dedup and per-file
+// checksum settings an `upload --resume` of state stores the rest of its
+// upload with (#2313): the ones the upload started with, which its state
+// records, as `cargoship resume` and `create upload --resume` take them
+// (pipeline.ApplyUploadSettings). It took its flags', so a resume without
+// --tag-chunks of a --tag-chunks upload stored the rest of its chunks
+// untagged, and a lifecycle rule never moved them, without a word. asked are
+// the flags' values, and changed reports whether a flag was passed. A passed
+// flag that asks for another value exits 2, --tag-chunks=false and the like
+// too, as --encrypt-manifest=false does: the rest of the upload would be
+// stored unlike what is stored. A state saved before the settings were
+// recorded (#1011) says nothing of them, so the flags' are taken.
+func resumeStoreSettings(state *resume.UploadState, asked storeSettings, changed func(flag string) bool,
+	restart string) (storeSettings, error) {
+	s := state.Settings
+	if s == nil {
+		return asked, nil
+	}
+	started := storeSettings{tagChunks: s.TagChunks, dedup: s.EnableDeduplication, fileChecksums: s.FileChecksums}
+	for _, f := range []struct {
+		flag    string
+		was, is bool // the flag's value: --no-file-checksums is per-file checksums off
+		// on and off say why the other value is refused, for an upload started
+		// with the flag and without it; then is a way on from off's refusal.
+		on, off, then string
+	}{
+		{"tag-chunks", started.tagChunks, asked.tagChunks,
+			"would store the rest of it without the lifecycle tag, which a lifecycle rule moves its chunks by",
+			"so the chunks it stored carry no lifecycle tag, and --tag-chunks would tag only the rest",
+			". Once it completes, `cargoship lifecycle tag-existing` tags all of it"},
+		{"enable-dedup", started.dedup, asked.dedup,
+			"would store the rest of it without deduplication",
+			"so the files it stored weren't deduplicated, and --enable-dedup would deduplicate only the rest", ""},
+		{"no-file-checksums", !started.fileChecksums, !asked.fileChecksums,
+			"would record per-file checksums for only the rest of its files",
+			"so the files it stored have per-file checksums, and --no-file-checksums would record none for the " +
+				"rest, which `verify --deep` then can't confirm", ""},
+	} {
+		if !changed(f.flag) || f.was == f.is {
+			continue
+		}
+		if f.was {
+			return storeSettings{}, fmt.Errorf("%w: upload %s was started with --%s, and --%s=false %s; "+
+				"resume it without --%s=false, %s", ErrUsage, state.UploadID, f.flag, f.flag, f.on, f.flag, restart)
+		}
+		return storeSettings{}, fmt.Errorf("%w: upload %s was started without --%s, %s; resume it without --%s, %s%s",
+			ErrUsage, state.UploadID, f.flag, f.off, f.flag, restart, f.then)
+	}
+	return started, nil
+}
+
+// resumeChunkSettings returns the --compression-level, --shard-strategy and
+// --frame-size an `upload --resume` of state writes the rest of its chunks
+// with (#2386): the ones the upload started with, which its state records, as
+// `cargoship resume` and `create upload --resume` take them
+// (pipeline.ApplyUploadSettings). It took its flags', so a resume without
+// them of a `--compression-level 19 --frame-size 64KiB` upload wrote the rest
+// content-aware at 16 MiB frames, and the upload's recorded settings no longer
+// described all of its chunks. asked are the flags' values, and changed
+// reports whether a flag was passed. A passed flag that asks for another
+// value exits 2, as resumeStoreSettings refuses one. A recorded frame size
+// below the minimum is the default's (pipeline.ResumeFrameSize, #2100), so
+// --frame-size 16MiB asks for no other. A state saved before the settings
+// were recorded (#1011) says nothing of them, so the flags' are taken.
+func resumeChunkSettings(state *resume.UploadState, asked chunkSettings, changed func(flag string) bool,
+	restart string) (chunkSettings, error) {
+	s := state.Settings
+	if s == nil {
+		return asked, nil
+	}
+	started := chunkSettings{compressionLevel: s.CompressionLevel, shardStrategy: s.ShardStrategy,
+		frameSize: pipeline.ResumeFrameSize(state.UploadID, s.FrameSize, nil)}
+	if started.shardStrategy == "" {
+		started.shardStrategy = pipeline.ShardStrategyRoundRobin
+	}
+	level := func(n int) string {
+		if n == 0 {
+			return "--compression-level 0 (content-aware)"
+		}
+		return fmt.Sprintf("--compression-level %d", n)
+	}
+	frames := func(n int64) string {
+		if n == 0 {
+			return "--frame-size 0 (no frame index)"
+		}
+		return fmt.Sprintf("--frame-size %d (%s)", n, humanize.IBytes(uint64(n)))
+	}
+	wasFrames := frames(started.frameSize)
+	if started.frameSize != s.FrameSize { // #2100
+		wasFrames = fmt.Sprintf("a frame size of %d bytes, below the %d KiB minimum, so a resume frames at %s",
+			s.FrameSize, pipeline.MinFrameSize>>10, humanize.IBytes(uint64(started.frameSize)))
+	}
+	for _, f := range []struct {
+		flag    string
+		differs bool
+		was     string // the started value
+		keep    string // the flag that asks for it
+		is      string // the asked value, as a flag
+		what    string // what the asked value would do another way
+	}{
+		{"compression-level", asked.compressionLevel != started.compressionLevel, level(started.compressionLevel),
+			level(started.compressionLevel), level(asked.compressionLevel), "compress the rest of its chunks"},
+		{"shard-strategy", asked.shardStrategy != started.shardStrategy, "--shard-strategy " + started.shardStrategy,
+			"--shard-strategy " + started.shardStrategy, "--shard-strategy " + asked.shardStrategy,
+			"assign the rest of its chunks to its shards"},
+		{"frame-size", asked.frameSize != started.frameSize, wasFrames,
+			frames(started.frameSize), frames(asked.frameSize), "frame the rest of its chunks"},
+	} {
+		if !changed(f.flag) || !f.differs {
+			continue
+		}
+		return chunkSettings{}, fmt.Errorf("%w: upload %s was started with %s, and %s would %s unlike those it "+
+			"stored; resume it without --%s, or with %s, %s",
+			ErrUsage, state.UploadID, f.was, f.is, f.what, f.flag, f.keep, restart)
+	}
+	return started, nil
 }
 
 // resumeProject returns the project a resume of state records the upload's
@@ -3972,6 +4210,100 @@ func (f encryptionFlags) keySource() string {
 func interruptedUploadOf(source, bucket, prefix string) (bool, []resume.SkippedState) {
 	st, skipped, err := resume.DetectInterruptedUpload(source, bucket, prefix)
 	return err == nil && st != nil && !st.IsComplete(), skipped
+}
+
+// resumeDetectError is upload --resume's refusal when its look for an
+// interrupted upload of source to bucket and prefix failed with err, as on a
+// state directory it can't read (#2385). The run warned and started a new
+// upload: every file sent again under a new ID, and the stopped upload's
+// objects left in S3, named by no manifest. It exits 1, before anything is
+// stored. #2390 review: its advice is by the cause, which err carries too.
+func resumeDetectError(source, bucket, prefix string, err error) error {
+	var fix string
+	dir, derr := resume.GetStateDir()
+	switch fi, serr := os.Stat(dir); {
+	case derr != nil:
+		fix = "Set HOME (USERPROFILE on Windows), which the resume state directory is under,"
+	case serr == nil && !fi.IsDir():
+		fix = fmt.Sprintf("%s is a file, not a directory: move it aside", dir)
+	case errors.Is(err, fs.ErrPermission):
+		fix = fmt.Sprintf("Make the resume state directory %s readable", dir)
+	default:
+		fix = fmt.Sprintf("Fix the resume state directory %s", dir)
+	}
+	return fmt.Errorf("--resume: can't look for an interrupted upload of %s to s3://%s/%s: %w. Nothing was uploaded. "+
+		"%s and run it again; then `cargoship resume list` lists the saved uploads, `cargoship resume <upload-id>` "+
+		"resumes one, and `cargoship resume clean` removes their states. Without --resume the run starts a new upload",
+		source, bucket, prefix, err, fix)
+}
+
+// mayHideTheUpload reports whether a state file in skipped, which
+// DetectInterruptedUpload couldn't read, may be the state of the upload an
+// `upload --resume` is to resume, found being the readable state of its
+// source and destination that it found, or nil (#2390 review). One may be
+// when none was found, and when the one found completed: a later run of the
+// same upload, interrupted, may have left the skipped one. And
+// DetectInterruptedUpload takes the newest readable state, so one saved since
+// found's last save may be a later upload of them, as --force-restart and a
+// "no" at the prompt leave the stopped upload's state; and so may one whose
+// file can't be looked at. One saved before is another upload's, or an
+// earlier one's, and found is resumed beside it.
+func mayHideTheUpload(found *resume.UploadState, skipped []resume.SkippedState) bool {
+	if len(skipped) == 0 {
+		return false
+	}
+	if found == nil || found.IsComplete() {
+		return true
+	}
+	for _, s := range skipped {
+		fi, err := os.Stat(skippedStatePath(s))
+		if err != nil || !fi.ModTime().Before(found.LastSave) {
+			return true
+		}
+	}
+	return false
+}
+
+// skippedStatePath is the file of a state DetectInterruptedUpload skipped.
+func skippedStatePath(s resume.SkippedState) string {
+	dir, err := resume.GetStateDir()
+	if err != nil {
+		dir = filepath.Join("~", ".cargoship", "state") // unreachable: the look listed the directory
+	}
+	return filepath.Join(dir, s.UploadID+resume.StateFileExtension)
+}
+
+// resumeSkippedError is upload --resume's refusal when its look for an
+// interrupted upload of source to bucket and prefix skipped state files it
+// couldn't read, which may be the upload's (mayHideTheUpload), found being
+// the readable state it found, or nil (#2390 review, of #2385's kind). The
+// run resumed nothing, or the wrong upload: it said it was starting a new
+// upload, and exited 0, or settled a completed one, which starts a new upload
+// once the source changes, or resumed an earlier one. It exits 1, before
+// anything is stored, naming each file; the warnings before it say why each
+// was skipped. So a broken file of another upload blocks a --resume only
+// while it may be this one's, until it is moved aside.
+func resumeSkippedError(source, bucket, prefix string, found *resume.UploadState, skipped []resume.SkippedState) error {
+	files := make([]string, 0, len(skipped))
+	for _, s := range skipped {
+		files = append(files, skippedStatePath(s))
+	}
+	what := fmt.Sprintf("no readable resume state of an upload of %s to s3://%s/%s was found, and these resume "+
+		"states can't be read, so any of them may be it", source, bucket, prefix)
+	switch {
+	case found == nil:
+	case found.IsComplete():
+		what = fmt.Sprintf("the readable resume state of an upload of %s to s3://%s/%s is of upload %s, which "+
+			"completed, and these resume states can't be read, so any of them may be a later upload of it to resume",
+			source, bucket, prefix, found.UploadID)
+	default:
+		what = fmt.Sprintf("the readable resume state of an upload of %s to s3://%s/%s is of upload %s, last saved "+
+			"%s, and these resume states can't be read and may have been saved since, so any of them may be a later "+
+			"upload of it to resume", source, bucket, prefix, found.UploadID, found.LastSave.Format(time.RFC3339))
+	}
+	return fmt.Errorf("--resume: %s: %s. Nothing was uploaded. Fix each, move it aside, or remove it with "+
+		"`cargoship resume clean <upload-id>`, and run it again; without --resume the run starts a new upload",
+		what, strings.Join(files, ", "))
 }
 
 // resumeEncryption returns the KMS key and manifest encryption a resuming

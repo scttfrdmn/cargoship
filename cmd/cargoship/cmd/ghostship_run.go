@@ -8,10 +8,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -401,6 +399,17 @@ Examples:
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", note)
 				}
 				next, pErr := puller.pull(cmd.Context(), ref)
+				// #2318 review round 4: a class the config file's old setup
+				// list doesn't name is refused before the config is saved, as
+				// on refresh. It was checked after: the refused config became
+				// the baseline, and the start exited 2 with nothing to fall
+				// back to, so every start after it did too.
+				var classErr error
+				if pErr == nil {
+					if classErr = pulledConfigClassRefusal(settings, next.cfg.Version, sourceClasses(next.sources)...); classErr != nil {
+						next, pErr = nil, classErr
+					}
+				}
 				if pErr == nil {
 					// #1419: adopt only a config the writer can save, or the
 					// next start checks against an older one, or none at all.
@@ -409,22 +418,39 @@ Examples:
 						reloadBaseline = errors.Is(sErr, fleet.ErrBaselineSuperseded)
 					}
 				}
+				// The last-good config is checked too: it is what the run
+				// falls back to.
+				var lastGoodErr error
+				if pErr != nil && lastGood != nil {
+					if reason := oldDefaultClassReason(settings, sourceClasses(lastGood.sources)...); reason != "" {
+						lastGoodErr = errors.New(reason)
+					}
+				}
 				switch {
 				case pErr == nil:
 					running = next
 					if ref != nil {
 						startupWidenings = launch.WatchScopeWidenings(ref.cfg, next.cfg)
 					}
-				case lastGood != nil:
+				case lastGood != nil && lastGoodErr == nil:
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; running the last config this writer adopted (version %d)\n",
 						pErr, lastGood.cfg.Version)
 					configError, startupRefusal = pErr.Error(), pErr
 					running = lastGood
-				case ref != nil:
-					return fmt.Errorf("%w; the last config this writer adopted can't run either (see the warning above), "+
-						"so there is none to fall back to", pErr)
 				default:
-					return pErr
+					err := pErr
+					switch {
+					case lastGoodErr != nil:
+						err = fmt.Errorf("%w; the last config this writer adopted (version %d) can't run either: %w",
+							pErr, lastGood.cfg.Version, lastGoodErr)
+					case ref != nil:
+						err = fmt.Errorf("%w; the last config this writer adopted can't run either (see the warning above), "+
+							"so there is none to fall back to", pErr)
+					}
+					if classErr != nil || lastGoodErr != nil { // with nothing to fall back to, the config file's list refuses the run
+						err = fmt.Errorf("%w: %w", ErrUsage, err)
+					}
+					return err
 				}
 				if !running.bound() {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", unboundSignatureWarning)
@@ -524,6 +550,9 @@ Examples:
 			// but can't be loaded refuses the run: skipping the gate silently left
 			// every budget unenforced. #2171: --ignore-budget skips the check, as
 			// sync's does, not the record of each cycle.
+			if err := refuseFilePolicies(userSettings(), "run", sourceClasses(sources)...); err != nil { // #2318: --ignore-budget too
+				return err
+			}
 			var costMgr *cost.Manager
 			if !ignoreBudget {
 				mgr, mErr := loadBudgetGate(cmd.Context(), cmd.ErrOrStderr(), "run")
@@ -606,6 +635,13 @@ Examples:
 					}
 					next, rErr := puller.pull(ctx, ref)
 					if rErr == nil {
+						// #2318 review round 3: a class the config file's old
+						// setup list doesn't name is refused, as at startup,
+						// before the config is saved. Not a usage error: it
+						// is the writer's config error.
+						rErr = pulledConfigClassRefusal(settings, next.cfg.Version, sourceClasses(next.sources)...)
+					}
+					if rErr == nil {
 						// #1419: as at startup, a config that can't be saved isn't adopted.
 						if sErr := puller.save(next, fallback); sErr != nil {
 							rErr = puller.unsavedRefusal(next.cfg.Version, ref, sErr)
@@ -614,8 +650,19 @@ Examples:
 					}
 					refusal := ""
 					if rErr != nil {
+						// A reloaded baseline another process saved is checked
+						// too, and why it can't run is said with why the pulled
+						// config can't (#2318 review round 4).
+						var fallbackErr error
+						if fallback != running {
+							if reason := oldDefaultClassReason(settings, sourceClasses(fallback.sources)...); reason != "" {
+								fallbackErr = errors.New(reason)
+								rErr = fmt.Errorf("%w; the reloaded baseline (version %d) can't run either: %w",
+									rErr, fallback.cfg.Version, fallbackErr)
+							}
+						}
 						refusal = rErr.Error()
-						if fallback == running {
+						if fallback == running || fallbackErr != nil {
 							configError = refusal
 							logger.Warn("config refresh refused; keeping last-good", "err", rErr, "running_version", configVersion)
 							return
@@ -656,8 +703,9 @@ Examples:
 				}
 			}
 
-			// Outbound-only daemon; stop cleanly on SIGINT/SIGTERM.
-			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+			// Outbound-only daemon; stop cleanly on SIGINT/SIGTERM, and at
+			// once on a second one (#2314 review).
+			ctx, stop := notifyContext(cmd.Context())
 			defer stop()
 
 			// #615: heartbeat identity + in-memory per-source accumulator (so LastSuccess
@@ -1057,6 +1105,16 @@ func runEncryption(cfg *launch.GhostShipConfig, d runDefaults) (syncEncryption, 
 		}
 	}
 	return enc, nil
+}
+
+// sourceClasses are the storage classes sources store in (#2318 review
+// round 3).
+func sourceClasses(sources []syncRunParams) []string {
+	classes := make([]string, 0, len(sources))
+	for _, s := range sources {
+		classes = append(classes, s.storageClass)
+	}
+	return classes
 }
 
 // buildRunPlan turns a ghostship config into the per-source sync params for the

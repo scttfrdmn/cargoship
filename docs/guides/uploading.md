@@ -155,8 +155,11 @@ own files, with a warning: it then uploads more than changed, and loses nothing.
 A file is skipped because a version before `--prev-manifest`'s holds it only
 once two checks pass, before any "No changes" exit too. The chain must be one a
 restore trusts (judged as described under **A plaintext manifest beside
-KMS-encrypted data**, below). The file's data object must also be stored, which
-the upload finds with one listing of each upload that holds one. If either check
+KMS-encrypted data**, below). The file's data object must also be stored. The
+upload finds it with one listing of the prefix's `uploads/` tree, from the first
+upload that holds such a file to the last, plus one of the legacy `//uploads/`
+tree ([#2298](https://github.com/scttfrdmn/cargoship/issues/2298)). Before
+v0.54.0, it listed each such upload, and that upload's legacy twin. If either check
 fails, the upload compares with `--prev-manifest`'s own files instead, with a
 warning that names the reason. So a file whose object an interrupted
 `cargoship delete` removed is uploaded again, and a chain a restore refuses is
@@ -416,7 +419,8 @@ vanished, was replaced, or changed on each of its reads is **left out**:
   That exit `1` means "stored without these files", not "nothing stored".
 - Running the upload again stores them, if they hold still then. A file that
   is written all the time, such as a live database, VM image or log, is left
-  out every time: back it up from a filesystem snapshot, or pause its writers.
+  out every time: back it up from a filesystem snapshot, or pause its writers
+  ([Backing up live data](/guides/backing-up-live-data)).
 - An upload that leaves out more than half of its files fails and writes no
   manifest, since a source unmounted while the upload reads it looks the same.
 

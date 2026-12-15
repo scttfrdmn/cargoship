@@ -19,6 +19,12 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/observability/tracing"
 )
 
+// caseSeer is what the scan's walk gives each name it lists to
+// (manifest.CasePairs.See, #2297 review), and whether that found a pair.
+type caseSeer interface {
+	See(path string, dir bool) bool
+}
+
 // ScannerStage discovers files and creates chunks
 type ScannerStage struct {
 	config   *ScannerConfig
@@ -67,6 +73,16 @@ type ScannerStage struct {
 	// the end of its callback: a hook for tests to change the tree as the
 	// walk runs (#1732 review round 3).
 	visited func(path string)
+
+	// casePairs, when set, looks for a directory of the source that holds
+	// two names equal but for case or Unicode normalization, as verify
+	// folds them (manifest.CasePairs), and keepsCase is called when the walk
+	// finds one (#2297 review): the source keeps case there, whatever the
+	// probe of its root found. Set for a source the probe found to ignore
+	// case, to a *manifest.CasePairs but in tests, and released once the
+	// walk ends.
+	casePairs caseSeer
+	keepsCase func()
 
 	// Error from run() method
 	runError error
@@ -562,6 +578,15 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 		trail := newScanTrail(rootPath, s.config.mounts)
 		defer trail.close()
 		err := filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
+			// #2297 review: every name the walk lists, excluded or not, before
+			// anything is skipped. Round 2: on every callback. Walk calls back
+			// once for a directory whose names it couldn't read, with its
+			// info and the error, and once for a name it couldn't stat, with
+			// no info: each was listed, so each is a name a pair can hold.
+			if s.casePairs != nil && s.casePairs.See(path, info != nil && info.IsDir()) {
+				s.keepsCase()
+				s.casePairs = nil
+			}
 			if err != nil {
 				return s.walkError(rootPath, path, info, err)
 			}
@@ -723,6 +748,7 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			}
 			return nil
 		})
+		s.casePairs = nil // #2297 review round 2: the names it holds go with it
 		if err == nil && len(nonUTF8) > 0 {
 			err = &manifest.NonUTF8PathsError{Root: rootPath, Paths: nonUTF8}
 		}

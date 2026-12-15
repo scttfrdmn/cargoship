@@ -21,6 +21,12 @@ type chainVersion struct {
 	foreign   []string      // other versions' chunks it names (a compacted version)
 	extra     map[string]storedObject
 	claim     string // the KMS key its manifest records its data under
+	// sealed is the KMS key an encrypted manifest's envelope is sealed under,
+	// as the read recorded it (ManifestSource.KeyID, #2300): by default the
+	// key its manifest object is stored under, as CargoShip stores one, and
+	// none when unsealed is set (a read that didn't learn it).
+	sealed   string
+	unsealed bool
 }
 
 // chunkOf is version id's chunk key under prefix p.
@@ -53,7 +59,14 @@ func buildChain(vs []chainVersion) (*storageFakeS3, *ReadChain) {
 		}
 		key := UploadKey("p", v.id, name)
 		f.objects[key] = v.manifest
-		srcs[v.id] = ManifestSource{Bucket: "b", Key: key, Encrypted: v.encrypted}
+		src := ManifestSource{Bucket: "b", Key: key, Encrypted: v.encrypted}
+		if v.encrypted && !v.unsealed {
+			src.KeyID = v.sealed
+			if src.KeyID == "" {
+				src.KeyID = v.manifest.enc.KMSKeyID
+			}
+		}
+		srcs[v.id] = src
 		for k, o := range v.extra {
 			f.objects[k] = o
 		}
@@ -169,9 +182,12 @@ func TestManifestStorageGuard_JudgesEachPlaintextVersionOfTheChain(t *testing.T)
 			chain: []chainVersion{{id: "v2", manifest: at(k2, recent), data: data(k2), foreign: []string{chunkOf("v1")},
 				extra: map[string]storedObject{chunkOf("v1"): at(k1, recent)}}},
 			read: []string{chunkOf("v1"), chunkOf("v2")}},
-		{name: "a compacted version with an encrypted manifest",
+		// #2300: an encrypted version's objects must be under the key it is
+		// sealed under; one that names them under another key is refused
+		// (TestManifestStorageGuard_JudgesEncryptedVersionsByTheirKey).
+		{name: "a version with an encrypted manifest that names another version's objects under its key",
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k2, recent), data: data(k2),
-				foreign: []string{chunkOf("v1")}, extra: map[string]storedObject{chunkOf("v1"): at(k1, recent)}}},
+				foreign: []string{chunkOf("v1")}, extra: map[string]storedObject{chunkOf("v1"): at(k2, recent)}}},
 			read: []string{chunkOf("v1")}},
 		{name: "a compaction whose prune didn't delete the absorbed version",
 			chain: []chainVersion{{id: "v2", manifest: at(k2, recent), data: data(k2), foreign: []string{chunkOf("v1")},
@@ -256,9 +272,11 @@ func TestManifestStorageGuard_JudgesEachPlaintextVersionOfTheChain(t *testing.T)
 }
 
 // TestManifestStorageGuard_ChainHEADBudget pins what judging the chain costs
-// (#1615): nothing for a chain whose manifests are all encrypted, and for a
-// plaintext version a HEAD of one data object and one of its manifest, however
-// many objects are read.
+// (#1615): for a plaintext version a HEAD of one data object and one of its
+// manifest, however many objects are read. For a chain whose manifests are
+// all encrypted it was nothing; since #2300 it is one HEAD of the oldest
+// version's data, whose key it is sealed under, and nothing for each version
+// that builds on a version sealed under its key.
 func TestManifestStorageGuard_ChainHEADBudget(t *testing.T) {
 	k := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "k"}
 	recent := kmsManifestsSince.Add(time.Hour)
@@ -268,7 +286,7 @@ func TestManifestStorageGuard_ChainHEADBudget(t *testing.T) {
 		encrypted bool
 		wantHeads int
 	}{
-		{name: "encrypted manifests", encrypted: true, wantHeads: 0},
+		{name: "encrypted manifests", encrypted: true, wantHeads: 1},
 		{name: "plaintext manifests", wantHeads: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

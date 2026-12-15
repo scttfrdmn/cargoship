@@ -43,6 +43,17 @@ immediately**; `alerts disable` turns it off again. Test a channel
 [Security best practices](#security) below.
 :::
 
+Each channel takes only its own flags:
+- `--smtp-*` and `--recipients` for `email`
+- `--webhook-url` for `slack` and `webhook`
+- `--channel` and `--username` for `slack`
+- `--namespace` for `cloudwatch`
+
+Since v0.54.0, another channel's flag is a usage error (exit `2`), and nothing
+is saved. Before, it was accepted and dropped: `alerts configure cloudwatch
+--smtp-host …` exited `0`
+([#2316](https://github.com/scttfrdmn/cargoship/issues/2316)).
+
 ::: danger Secrets aren't saved: set them in the environment
 `--smtp-password` and `--webhook-url` are used only by the command you type them
 into; they are never written to disk. Every process that sends alerts (the
@@ -75,7 +86,7 @@ Alerts fire on these conditions:
 | `volume_over_quota` | Volume exceeds the maximum quota |
 | `budget_projection` | At the burn rate over the project's history, spend passes the budget within 30 days |
 | `volume_projection` | At the volume rate over the project's history, volume passes the quota within 30 days |
-| `stale_writer` | Sent by `fleet monitor`, per writer: a fleet writer's heartbeat is overdue, or a writer with data has none or an unparseable one. Since v0.51.0 also a writer that checks in but is unhealthy (a refused config, a source with no successful backup within `--threshold`, no sources, or a clock more than 5 minutes ahead of S3's), and a pass that finds no writers at all, unless `--allow-empty` is passed. See [Monitoring](/enterprise/ghost-ship#monitoring). |
+| `stale_writer` | Sent by `fleet monitor`, per writer: a fleet writer's heartbeat is overdue, or a writer with data has none or an unparseable one. Since v0.51.0 also a writer that checks in but is unhealthy (a refused config, a source with no successful backup within `--threshold`, no sources, or a clock more than 5 minutes ahead of S3's), and a pass that finds no writers at all, unless `--allow-empty` is passed. Since v0.54.0 also a writer whose heartbeat exists but can't be read (no `s3:GetObject`, no `kms:Decrypt`, or another error), a pass whose listing of `writers/` fails, so no writer can be checked ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)), and a writer that checks in healthy but whose source's last cycle warned, with severity `warning` ([#2327](https://github.com/scttfrdmn/cargoship/issues/2327)). Since v0.54.0 also a pass whose budget check fails: the budget store can't be read, a budget can't be checked, or a budget alert failed to send, so no budget alert would go out ([#2352](https://github.com/scttfrdmn/cargoship/issues/2352)). See [What fleet monitor alerts on](/enterprise/ghost-ship#what-fleet-monitor-alerts-on). |
 
 Each carries a severity: `info` (below threshold), `warning` (past threshold,
 under max), or `critical` (over max / action required). A cost alert's spend is
@@ -261,7 +272,8 @@ the legacy monthly budget or the active budget period. A monthly budget's or a
 budget period's cooldown is per period, so an alert sent at the end of one
 month doesn't hold back the next month's. The `stale_writer`
 alerts about a writer each have their own cooldown, one per condition (stale,
-no usable heartbeat, unhealthy), as does an empty-fleet alert. An unhealthy
+no usable heartbeat, unhealthy, unreadable heartbeat, warned), as do an
+empty-fleet alert and a failed listing's alert. An unhealthy
 alert doesn't hold back the writer's stale alert when its host stops reporting.
 
 Since v0.52.0 a channel's cooldown is kept in a file, so the processes on one

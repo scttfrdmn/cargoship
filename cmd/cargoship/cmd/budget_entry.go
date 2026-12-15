@@ -83,11 +83,11 @@ is warned of on stderr, since the budget gate then refuses its uploads.
 Examples:
   # What a close by hand would write
   cargoship budget entry close project1 --upload 1a2b3c --location s3://my-bucket/backups \
-    --class STANDARD --at 2027-01-31 --note "deleted with the bucket's console"
+    --class STANDARD --at 2026-11-30 --note "deleted with the bucket's console"
 
-  # Make an entry's data another project's from 31 January
+  # Make an entry's data another project's from 30 November
   cargoship budget entry reattribute project1 --to project2 --upload 1a2b3c \
-    --location s3://my-bucket/backups --class STANDARD --at 2027-01-31 \
+    --location s3://my-bucket/backups --class STANDARD --at 2026-11-30 \
     --note "project2 took the dataset over" --apply
 `,
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
@@ -123,7 +123,7 @@ unless --apply is given.
 listing made of it, or the accrual its project's digest has settled, and no
 later than now. --note says why, and is recorded with the close.`,
 		Example: `  cargoship budget entry close project1 --upload 1a2b3c --location s3://my-bucket/backups \
-    --class STANDARD --at 2027-01-31 --note "deleted with the bucket's console" --apply`,
+    --class STANDARD --at 2026-11-30 --note "deleted with the bucket's console" --apply`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.project = args[0]
@@ -158,7 +158,7 @@ is refused.
 It settles a reconcile's mixed_projects hold, where an entry's data is
 another project's now: that project's next reconcile books it.`
 		cmd.Example = `  cargoship budget entry reattribute project1 --to project2 --upload 1a2b3c \
-    --location s3://my-bucket/backups --class STANDARD --at 2027-01-31 \
+    --location s3://my-bucket/backups --class STANDARD --at 2026-11-30 \
     --note "project2 took the dataset over" --apply`
 	}
 	f := cmd.Flags()
@@ -185,7 +185,7 @@ func runBudgetEntry(ctx context.Context, w io.Writer, store string, o entryOptio
 	if o.at != "" {
 		t, err := parseTimeArg(o.at)
 		if err != nil {
-			return fmt.Errorf("%w: --at %q isn't an RFC 3339 time (2027-01-31T12:00:00Z) or a date (2027-01-31); nothing was changed", ErrUsage, o.at)
+			return fmt.Errorf("%w: --at %q isn't an RFC 3339 time (2026-11-30T12:00:00Z) or a date (2026-11-30); nothing was changed", ErrUsage, o.at)
 		}
 		at = t
 	}

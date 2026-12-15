@@ -327,11 +327,11 @@ Examples:
   # Close the entries in a bucket you deleted
   cargoship budget reconcile --bucket-gone old-bucket --apply
 
-  # Book an upload moved with S3 Replication, copied on 31 January
-  cargoship budget reconcile project1 --adopt --moved-at 1a2b3c=2027-01-31 --apply
+  # Book an upload moved with S3 Replication, copied on 30 November
+  cargoship budget reconcile project1 --adopt --moved-at 1a2b3c=2026-11-30 --apply
 
-  # Attribute by hand a copy whose it is no run can tell, made on 31 January
-  cargoship budget reconcile project1 --adopt --attribute 1a2b3c:GLACIER_IR=2027-01-31 \
+  # Attribute by hand a copy whose it is no run can tell, made on 30 November
+  cargoship budget reconcile project1 --adopt --attribute 1a2b3c:GLACIER_IR=2026-11-30 \
     --note "replicated for project1, by the bucket's tags" --apply
 
   # The plan as JSON, with a code for each change
@@ -381,7 +381,7 @@ func parseMovedAt(args []string) (map[string]time.Time, error) {
 		}
 		t, err := parseTimeArg(at)
 		if err != nil {
-			return nil, fmt.Errorf("%w: --moved-at %q: TIME %q isn't an RFC 3339 time (2027-01-31T12:00:00Z) or a date (2027-01-31)", ErrUsage, arg, at)
+			return nil, fmt.Errorf("%w: --moved-at %q: TIME %q isn't an RFC 3339 time (2026-11-30T12:00:00Z) or a date (2026-11-30)", ErrUsage, arg, at)
 		}
 		if _, dup := out[upload]; dup {
 			return nil, fmt.Errorf("%w: --moved-at names upload %q twice", ErrUsage, upload)
@@ -417,7 +417,7 @@ func parseAttribute(args []string) ([]cost.ReconcileAttribute, error) {
 		}
 		t, err := parseTimeArg(at)
 		if err != nil {
-			return nil, fmt.Errorf("%w: --attribute %q: TIME %q isn't an RFC 3339 time (2027-01-31T12:00:00Z) or a date (2027-01-31)", ErrUsage, arg, at)
+			return nil, fmt.Errorf("%w: --attribute %q: TIME %q isn't an RFC 3339 time (2026-11-30T12:00:00Z) or a date (2026-11-30)", ErrUsage, arg, at)
 		}
 		out = append(out, cost.ReconcileAttribute{UploadID: upload, Class: class, At: t})
 	}

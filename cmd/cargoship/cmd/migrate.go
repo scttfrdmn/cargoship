@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/migration"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // NewMigrateCmd creates the migrate command
@@ -116,7 +118,12 @@ Examples:
 
 			// Load AWS configuration (#986: --region, else AWS_REGION / the
 			// profile, else the destination bucket's region).
-			ctx := context.Background()
+			// #2314: the command's context, so a caller can cancel the
+			// migration (main's is Background).
+			ctx := cmd.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
 			destBucket, destPrefix, _ := parseS3URL(destination)
 			cfg, err := loadAWSConfig(ctx, region, destBucket)
 			if err != nil {
@@ -164,6 +171,9 @@ Examples:
 			// extracted size is checked before anything is uploaded. A budget
 			// store that can't be loaded refuses the migration (#1078);
 			// --ignore-budget skips the check.
+			if err := refuseFilePolicies(userSettings(), "migrate", storageClass); err != nil { // #2318: --ignore-budget too
+				return err
+			}
 			var costMgr *cost.Manager
 			if !ignoreBudget {
 				if costMgr, err = loadBudgetGate(ctx, cmd.ErrOrStderr(), "migrate"); err != nil {
@@ -194,8 +204,23 @@ Examples:
 				fmt.Println()
 			}
 
-			// Perform migration
-			result, err := migrator.Migrate(ctx, req)
+			// Perform migration. #2314: SIGINT or SIGTERM stops it as it stops
+			// upload (#1244): the upload keeps what it stored, saves its
+			// partial manifest and resume state, aborts its open multipart
+			// uploads, the extracted files are removed (unless --keep-temp),
+			// and migrate exits 130 or 143. It caught neither, so a signal
+			// killed it mid-run and left the extraction directory behind.
+			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
+			result, err := migrator.Migrate(runCtx, req)
+			stopSignals()
+			if sig := caughtSignal(); stoppedBySignal(sig, err) {
+				return newMigrateInterruptedError(sig, err)
+			} else if sig != nil {
+				warnMigrateSignal(cmd.ErrOrStderr(), sig, result, err)
+			}
+			if u := unconfirmedMigration(err, destBucket, destPrefix); u != nil {
+				return u // #2314 review
+			}
 			if err != nil {
 				return fmt.Errorf("migration failed: %w", err)
 			}
@@ -216,29 +241,16 @@ Examples:
 				displayResult(result, sourceArchive, destination)
 			}
 
-			// Display warnings/errors
+			// #2320: errors, on stderr. They were "Warnings:" on stdout,
+			// among the results.
 			if len(result.Errors) > 0 {
-				fmt.Println("\n⚠️  Warnings:")
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "\n❌ Errors:")
 				for _, err := range result.Errors {
-					fmt.Printf("  • %v\n", err)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "  • %v\n", err)
 				}
 			}
 
-			if !result.Success {
-				if result.OriginalDeleteRefused != "" {
-					return fmt.Errorf("migration uploaded the data but kept the original archive: %s", result.OriginalDeleteRefused)
-				}
-				// #1766: the upload left files out, and recorded the rest.
-				for _, e := range result.Errors {
-					var left *pipeline.SkippedFilesError
-					if errors.As(e, &left) {
-						return fmt.Errorf("migration stored the archive's other files: %w", left)
-					}
-				}
-				return fmt.Errorf("migration completed with errors")
-			}
-
-			return nil
+			return migrateFailure(result, sourceArchive, destination)
 		},
 	}
 
@@ -262,6 +274,114 @@ Examples:
 		"Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#1249, #1078)")
 
 	return cmd
+}
+
+// migrateInterruptedError is a migration that SIGINT or SIGTERM stopped
+// (#2314). It unwraps to the *InterruptedError, so it exits 130 or 143.
+// UploadID is the upload the signal stopped, or "" when it came before the
+// upload started, which stores nothing. tempDir is where --keep-temp kept
+// the extracted files, "" when they were removed. state says what became of
+// the upload's local resume state once its files were removed.
+type migrateInterruptedError struct {
+	*InterruptedError
+	tempDir string
+	state   string
+}
+
+// newMigrateInterruptedError is the error of a migration that sig stopped,
+// which failed with err.
+func newMigrateInterruptedError(sig os.Signal, err error) error {
+	e := &migrateInterruptedError{InterruptedError: &InterruptedError{Signal: sig}}
+	var kept *migration.KeptFilesError
+	if errors.As(err, &kept) {
+		e.tempDir = kept.Dir
+	}
+	var stopped *migration.InterruptedUploadError
+	if errors.As(err, &stopped) {
+		e.UploadID = stopped.UploadID
+		if e.tempDir == "" {
+			e.state = dropSourcelessState(stopped.UploadID)
+		}
+	}
+	return e
+}
+
+// dropSourcelessState removes the local resume state of upload id, whose
+// source, the extracted files, the migration removed (#2314 review): no
+// resume can read them, and `cargoship delete` doesn't remove a local state,
+// so `resume list` offered the upload as resumable for ever. It returns what
+// to tell the user, as a clause that follows "it can't be resumed".
+func dropSourcelessState(id string) string {
+	if err := resume.DeleteState(id); err != nil {
+		return fmt.Sprintf(", but its local resume state couldn't be removed (%v): `cargoship resume clean %s` "+
+			"removes it", err, id)
+	}
+	return ", and its local resume state is removed with them"
+}
+
+// Error names the signal, what is kept, and the way on.
+func (e *migrateInterruptedError) Error() string {
+	name := signalName(e.Signal)
+	if e.UploadID == "" {
+		if e.tempDir != "" {
+			return fmt.Sprintf("migration interrupted by %s before it stored anything: --keep-temp kept the extracted "+
+				"files in %s, and the original archive is kept. Run the same command again to migrate it, which "+
+				"extracts it again, and remove %s", name, e.tempDir, e.tempDir)
+		}
+		return fmt.Sprintf("migration interrupted by %s before it stored anything: the extracted files are removed, and "+
+			"the original archive is kept. Run the same command again to migrate it", name)
+	}
+	if e.tempDir != "" {
+		return fmt.Sprintf("migration interrupted by %s: upload %s keeps what it stored, its partial manifest and its "+
+			"local resume state, and the original archive is kept. --keep-temp kept the extracted files in %s: run "+
+			"`cargoship resume %s` to finish the upload from them, or run the same command again to migrate the "+
+			"archive afresh, and `cargoship delete` upload %s", name, e.UploadID, e.tempDir, e.UploadID, e.UploadID)
+	}
+	return fmt.Sprintf("migration interrupted by %s: upload %s keeps what it stored and its partial manifest, and the "+
+		"original archive is kept. The extracted files it uploads from are removed, so it can't be resumed%s. Run the "+
+		"same command again to migrate the archive afresh, and `cargoship delete` upload %s to remove what it stored",
+		name, e.UploadID, e.state, e.UploadID)
+}
+
+// unconfirmedMigration is the error of a migration, which failed with err,
+// whose upload's final manifest may or may not be stored in bucket under
+// prefix (#1622), or nil. #2314 review: it said "pipeline completed with
+// errors: 1 errors", so a re-run stored the archive again as a second upload.
+// With --keep-temp, `cargoship resume` finishes the upload from the kept
+// files; without, their resume state is removed with them.
+func unconfirmedMigration(err error, bucket, prefix string) error {
+	var u *migration.UnconfirmedUploadError
+	if !errors.As(err, &u) {
+		return nil
+	}
+	upload := "s3://" + bucket + "/" + manifest.UploadsPrefix(prefix) + u.UploadID
+	var kept *migration.KeptFilesError
+	if errors.As(err, &kept) {
+		return fmt.Errorf("migration failed: %w. The original archive is kept. Run `cargoship resume %s`: it writes "+
+			"the manifest from the kept files if it isn't stored, and if it is, says the upload already completed, "+
+			"which it then is. Running the migration again instead stores the archive as a second upload",
+			err, u.UploadID)
+	}
+	return fmt.Errorf("migration failed: %w. The original archive is kept. The extracted files are removed, so the "+
+		"upload can't be resumed%s. Before you run the migration again, which stores the archive as a second upload, check whether upload %s "+
+		"is stored with `cargoship verify %s`: if it is, the migration is complete; if not, `cargoship delete` "+
+		"upload %s, then run it again", err, dropSourcelessState(u.UploadID), u.UploadID, upload, u.UploadID)
+}
+
+// Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and
+// 143 for SIGTERM.
+func (e *migrateInterruptedError) Unwrap() error { return e.InterruptedError }
+
+// warnMigrateSignal warns on w of sig, which reached a migration that ended
+// with result and err without stopping it (#2038 review): after its upload
+// completed, which stands, or as it failed on its own, whose error is
+// reported.
+func warnMigrateSignal(w io.Writer, sig os.Signal, result *migration.MigrateResult, err error) {
+	if err == nil && result != nil && result.UploadID != "" {
+		warnLateSignal(w, sig, result.UploadID)
+		return
+	}
+	warnSignalOnFailure(w, sig, "the migration")
 }
 
 // handleDryRun handles dry-run mode. The costs are priced by
@@ -467,4 +587,29 @@ func shardsLine(ids []int) string {
 		names[i] = fmt.Sprintf("shard-%d", id)
 	}
 	return fmt.Sprintf("%d (%s)", len(ids), strings.Join(names, ", "))
+}
+
+// migrateFailure is the error a migration that isn't a Success exits 1 with,
+// nil for one that is.
+func migrateFailure(result *migration.MigrateResult, sourceArchive, destination string) error {
+	if result.Success {
+		return nil
+	}
+	if result.OriginalDeleteRefused != "" {
+		return fmt.Errorf("migration uploaded the data but kept the original archive: %s", result.OriginalDeleteRefused)
+	}
+	// #2320 review: the delete of the original failed, and the run exited 0.
+	if result.OriginalDeleteFailed != "" {
+		return fmt.Errorf("migration stored %s as upload %s under %s, but the original archive wasn't deleted: %s. "+
+			"The migration itself is complete; once `cargoship verify --deep` of the upload passes, delete the original "+
+			"yourself", sourceArchive, result.UploadID, destination, result.OriginalDeleteFailed)
+	}
+	// #1766: the upload left files out, and recorded the rest.
+	for _, e := range result.Errors {
+		var left *pipeline.SkippedFilesError
+		if errors.As(e, &left) {
+			return fmt.Errorf("migration stored the archive's other files: %w", left)
+		}
+	}
+	return fmt.Errorf("migration completed with errors")
 }

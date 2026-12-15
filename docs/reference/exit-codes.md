@@ -9,7 +9,7 @@ for scripts and CI, and are covered by tests so they don't drift.
 | `1` | Runtime error | The command was invoked correctly but failed — network error, missing S3 object, verification mismatch, permission denied. |
 | `2` | Usage error | The invocation itself was wrong — unknown command or flag, missing required flag, bad flag value, wrong number of arguments — or the [config file](/guides/config/files) exists but can't be read or parsed. |
 | `75` | Pending | A restore requested a Glacier/Deep Archive retrieval that hasn't finished, so nothing is restored yet. Only `restore`, `browse`, `restore jobs download` and `restore jobs check`. |
-| `130` / `143` | Interrupted | `upload` was stopped by `SIGINT` (Ctrl-C) or `SIGTERM`. It saved its resume state first; run the same command with `--resume` to continue (since v0.47.0). `create upload` does the same since v0.52.0; a run of several directories names the one to resume, or, stopped between two, the ones it completed and didn't start. `balance --execute` stopped before its updated manifest was stored (since v0.52.0): it deleted the new chunks it wrote, and the manifest is as it was, unless S3 may still store the write, when the chunks are kept and named. |
+| `130` / `143` | Interrupted | `upload` was stopped by `SIGINT` (Ctrl-C) or `SIGTERM`. It saved its resume state first; run the same command with `--resume` to continue (since v0.47.0). `create upload` does the same since v0.52.0; a run of several directories names the one to resume, or, stopped between two, the ones it completed and didn't start. `balance --execute` stopped before its updated manifest was stored (since v0.52.0): it deleted the new chunks it wrote, and the manifest is as it was, unless S3 may still store the write, when the chunks are kept and named. `cargoship resume` (since v0.52.0), `sync` and `migrate` (since v0.54.0) save their resume state too, and name the way on: `cargoship resume <upload-id>` for a resume or a sync; for a migrate, `cargoship resume` with `--keep-temp`, else a new run. |
 
 The distinction between `1` and `2` is the useful part: `2` means fix your
 command line, `1` means the command line was fine and something else went wrong.
@@ -20,6 +20,14 @@ box1` and `cost projcts` exit `2` and suggest the subcommand meant. Before
 v0.51.0, only a mistyped top-level command did. Under a group such as `cost`,
 `fleet`, `ghostship` or `restore jobs`, it printed the group's help and exited
 `0`, having done nothing.
+
+An error a command meets as it runs exits `1`, whatever path or text it quotes.
+Before v0.54.0, a message with `accepts `, `unknown command `, `required
+flag(s) ` or `requires at least` anywhere in it exited `2`, so `upload "./who
+accepts this" s3://B/p`, with no such directory, read as a bad command line
+([#2319](https://github.com/scttfrdmn/cargoship/issues/2319)). Cobra's own
+usage errors are now recognised where cobra raises them, and its wording only
+at the start of a message.
 
 ## In scripts
 
@@ -108,7 +116,20 @@ restore again later. See
 - **Partial failures exit `1`** (since v0.46.0): `delete` and `scuttle` when S3
   refused any key, `fleet monitor --once` when a writer is stale or an alert
   fails, `migrate` when it kept the original instead of deleting it, and
-  `config --edit` when the edited file is invalid.
+  `config --edit` when the edited file is invalid. Since v0.54.0, also `resume
+  clean` (`--completed`, `--older-than` or neither) when it couldn't remove a
+  resume state or a parent snapshot: it warns of each, prints how many it
+  removed, and used to exit `0`
+  ([#2319](https://github.com/scttfrdmn/cargoship/issues/2319)).
+- **An upload ID or version that can't name one is a usage error** (since
+  v0.54.0, [#2319](https://github.com/scttfrdmn/cargoship/issues/2319)):
+  `cargoship resume ../../victim` exits `2` before it prints anything, as
+  `resume clean` does, where it printed `Resuming upload: ../../victim` and
+  exited `1`. `dataset diff --from` or `--to` with a date that isn't one
+  (`2026-13-45`), a version below 1 (`0`, `v0`, `-1`), or a selector with a
+  path in it exits `2` before it lists anything, and one that names no version
+  or upload in the listing exits `2` after it. Each listed every manifest
+  under the prefix, then exited `1`; a version below 1 was taken for HEAD.
 - **An upload that left files out exits `1`** (since v0.53.0): `upload`,
   `sync`, `create upload`, `migrate`, `cargoship resume` and `ghostship run
   --once`, when files vanished, were replaced or changed while the run read
@@ -122,8 +143,14 @@ restore again later. See
   fleet** (since v0.51.0): a writer that checks in but reports a refused config,
   a source with no recent successful backup, no sources, or a clock ahead of
   S3's; or a pass that finds no writers at all (`no writers found`), unless
-  `--allow-empty` is passed. `fleet status` exits `1` only for a heartbeat it
-  can't read: an unhealthy writer shows `HEALTHY NO` and leaves the exit code
+  `--allow-empty` is passed. Since v0.54.0 it exits `1` too for a writer whose
+  heartbeat exists but can't be read (no `s3:GetObject`, no `kms:Decrypt`, or
+  another error), for a pass whose listing of the writers fails
+  ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)), and for a
+  writer that checks in healthy but whose source's last cycle warned, such as
+  one that left files out
+  ([#2327](https://github.com/scttfrdmn/cargoship/issues/2327)).
+  `fleet status` exits `1` only for a heartbeat it can't read: an unhealthy writer shows `HEALTHY NO` and leaves the exit code
   `0`.
 - **A declined prompt exits `1`** (since v0.51.0): `delete`, `scuttle`,
   `dataset prune` and `upload --auto-tier` did nothing, and say so. So does a
@@ -142,14 +169,34 @@ restore again later. See
 - Interrupting with `Ctrl-C` follows the shell's usual signal convention
   (`130` for `SIGINT`, `143` for `SIGTERM`). `upload` catches both, saves its
   resume state and then exits with that code, as `create upload` and
-  `cargoship resume` do since v0.52.0; `balance --execute` catches both too
+  `cargoship resume` do since v0.52.0, and `sync` and `migrate` since v0.54.0
+  ([#2314](https://github.com/scttfrdmn/cargoship/issues/2314)), which the
+  signal used to kill mid-run; `balance --execute` catches both too
   since v0.52.0, and exits `0` when the signal lands once its updated
-  manifest is stored, which it says. Other commands are simply ended by the
-  signal. A second signal, or systemd's `SIGKILL` after its stop timeout,
-  ends the command at once. On Windows, Ctrl-C and Ctrl-Break are `SIGINT`,
+  manifest is stored, which it says. `ghostship run` stops once the cycle
+  it is in has saved its state, and exits `0`; with `--once`, the cycle's
+  failure exits `1`. Other commands are simply ended by the signal. A second
+  signal, or systemd's `SIGKILL` after its stop timeout,
+  ends the command at once; for `ghostship run` since v0.54.0, which swallowed
+  every signal after the first. On Windows, Ctrl-C and Ctrl-Break are `SIGINT`,
   and closing the console is `SIGTERM`, with about 5 seconds to save; a
   logoff or shutdown usually ends the process without a signal, unless it
   runs as a service.
+
+::: warning Changed in v0.54.0
+`upload --git-metadata` and `upload --dvc-stage` are refused, before anything
+is stored, when they can't record what they ask for. They used to warn and
+exit `0`, with no git or DVC metadata in the manifest
+([#2317](https://github.com/scttfrdmn/cargoship/issues/2317)):
+
+- Exit `2` for a `--git-metadata` source that isn't in a git repository with
+  a commit.
+- Exit `1` for a `dvc.yaml` or `dvc.lock` that can't be read or parsed, and
+  for `--git-metadata` with no git installed or any other git failure, with
+  git's message: its "detected dubious ownership" refusal of a repository
+  another user owns, as when running as root on a NAS share, or git running
+  past 15 seconds.
+:::
 
 ::: warning Changed in v0.53.0
 **New exit `1`s.** Each of these exited `0` before:

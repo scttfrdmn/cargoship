@@ -425,6 +425,13 @@ func fixtureS3Client() *s3.Client {
 // is the fixture's KeyPrefix and then the object's path in the tree.
 func restoreObjectTree(t *testing.T, bucket, dir string) {
 	t.Helper()
+	restoreObjectTreeUnder(t, bucket, dir, "")
+}
+
+// restoreObjectTreeUnder is restoreObjectTree, storing each object with
+// SSE-KMS under kmsKey, a key ARN, when it isn't "".
+func restoreObjectTreeUnder(t *testing.T, bucket, dir, kmsKey string) {
+	t.Helper()
 	ctx := context.Background()
 	client := fixtureS3Client()
 	root := filepath.Join(dir, "objects")
@@ -446,11 +453,15 @@ func restoreObjectTree(t *testing.T, bucket, dir string) {
 		if readErr != nil {
 			return readErr
 		}
-		_, putErr := client.PutObject(ctx, &s3.PutObjectInput{
+		in := &s3.PutObjectInput{
 			Bucket: aws.String(bucket),
 			Key:    aws.String(keyPrefix + filepath.ToSlash(rel)),
 			Body:   bytes.NewReader(data),
-		})
+		}
+		if kmsKey != "" {
+			in.ServerSideEncryption, in.SSEKMSKeyId = s3types.ServerSideEncryptionAwsKms, aws.String(kmsKey)
+		}
+		_, putErr := client.PutObject(ctx, in)
 		if putErr != nil {
 			return fmt.Errorf("put %s: %w", rel, putErr)
 		}
@@ -469,6 +480,21 @@ func restoreObjectTree(t *testing.T, bucket, dir string) {
 // object tree, and for an encrypted fixture the emulator's record of its KMS
 // key.
 //
+// The tree holds each object's bytes, not how it was stored, and S3 dates an
+// object as the replay stores it. So an encrypted fixture's objects are stored
+// under its KMS key. That is how v0.51.1 stored its fixture's, and v0.30.0's
+// staging transporter its chunked one's. It isn't how v0.30.0 stored
+// encrypted-direct: its direct uploader set no SSE (#946, fixed in v0.43.0),
+// so that data is under the bucket's default encryption, at the prefix root
+// (#591). A read refuses an encrypted manifest naming data outside KMS that
+// was stored since v0.44.0 (#2300 review), and a replay can store nothing
+// earlier, nor can the cut-off be moved for the binary this test runs: a
+// switch that loosens the check mustn't reach it. So that replay isn't
+// faithful there. A read notes such data when it and its version's manifest
+// were stored before v0.44.0, and pkg/manifest's guard tests pin the real
+// shape: "a v0.30.0 encrypted direct upload, its data at the prefix root", and
+// the cases of an encrypted version over one.
+//
 // An encrypted manifest is bound to the bucket it was written in (#568), so
 // every test replays an encrypted fixture there, and a second replay finds the
 // bucket made: the emulator answers BucketAlreadyExists for its one account's
@@ -484,8 +510,8 @@ func replayFixture(t *testing.T, bucket, dir string) {
 			t.Fatalf("create bucket: %v", err)
 		}
 	}
-	restoreObjectTree(t, bucket, dir)
 	if records == nil {
+		restoreObjectTree(t, bucket, dir)
 		return
 	}
 	for k, v := range records {
@@ -494,6 +520,22 @@ func replayFixture(t *testing.T, bucket, dir string) {
 		}
 	}
 	checkReplayedKMSKey(t, dir, records)
+	restoreObjectTreeUnder(t, bucket, dir, fixtureKeyARN(t, dir, records))
+}
+
+// fixtureKeyARN returns the ARN of the KMS key an encrypted fixture's records
+// hold, as checkReplayedKMSKey has proven there is one.
+func fixtureKeyARN(t *testing.T, dir string, records map[string]string) string {
+	t.Helper()
+	for k, v := range records {
+		var key struct{ Arn string }
+		if err := json.Unmarshal([]byte(v), &key); err != nil || key.Arn == "" {
+			t.Fatalf("%s in %s: record %s names no key ARN (%v)", kmsStateFile, dir, k, err)
+		}
+		return key.Arn
+	}
+	t.Fatalf("%s in %s holds no KMS record", kmsStateFile, dir)
+	return ""
 }
 
 // fixtureKMSRecords returns the KMS records an encrypted fixture keeps in
