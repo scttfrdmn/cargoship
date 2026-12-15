@@ -299,9 +299,22 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   `upload --incremental` and `resume` since v0.52.0. So one stored under another
   KMS key is refused, whatever key that is, and so is one that names an
   encrypted version's objects. One stored under the dataset's key is accepted.
-  One written under another key before the v0.52.0 release gets a warning
-  instead, since an `upload --incremental` without `--encrypt-manifest` after a
-  key change stored it that way then.
+
+  It is also judged against the key that version's envelope is sealed under
+  ([#2415](https://github.com/scttfrdmn/cargoship/issues/2415)). That version's
+  data, and the key its manifest records, are whatever its writer chose. The
+  envelope's key is the one KMS authenticates. A plaintext version stored under
+  another key than the envelope's is a change of key, whenever it was written.
+  Readers refuse it, naming both keys, until `--trust-manifest-key` names both,
+  as for a change between encrypted versions
+  ([above](#encrypted-manifests-and-the-key-they-are-sealed-under)). That is what
+  an `upload --incremental` without `--encrypt-manifest`, by a release before
+  v0.52.0, stored after a key change. Before v0.54.0's release that version got
+  a warning only, and its data alone was checked. So someone who may seal under
+  another key could store the encrypted version below it again, naming no data:
+  reads passed with no flag, and a restore left that version's files out. One
+  written before v0.52.0 under the envelope's key, but not the data's, still
+  gets a warning.
 - **What it can't detect.** Anyone allowed `kms:GenerateDataKey` on the key, which
   storing an object under it takes, can write a plaintext manifest the check
   accepts. Each fleet writer is allowed that for its own prefix, so a compromised
@@ -326,8 +339,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   - a planted version that builds on none, which names only data of its own, or
     none at all (a version replaced by a plaintext one, above);
   - a version that builds on a plaintext one written before v0.52.0 over an
-    encrypted one, which got the warning above. Above that version the dataset
-    is judged as one without `--encrypt-manifest`.
+    encrypted one, which was accepted above: stored under the key that one is
+    sealed under, or with both keys of the change trusted. Above that version the
+    dataset is judged as one without `--encrypt-manifest`.
 
   Neither plain `verify` nor `sync`'s check of the chain it builds on refuses a
   planted version that names an encrypted version's objects, as a compacted

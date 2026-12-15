@@ -651,8 +651,14 @@ opens. A genuine key rotation looks the same: a `sync --kms-key-id NEW
 --encrypt-manifest` over versions sealed under the old key, or a sync whose alias
 now points at a new key. Either key can be the one someone else used: a version
 planted under their key, or an older version stored in place under their key
-below yours ([#2415](https://github.com/scttfrdmn/cargoship/issues/2415)). Find
-out which it is, for each key the refusal names:
+below yours ([#2415](https://github.com/scttfrdmn/cargoship/issues/2415)). The
+refusal can also name a plaintext version above the one refused: `upload V1's
+encrypted manifest … is sealed under KMS key OLD, but upload V2, which builds on
+it, has a plaintext manifest stored with SSE-KMS under NEW`. A release before
+v0.52.0 stored such a version for an `upload --incremental --kms-key-id NEW`
+without `--encrypt-manifest` after a move from OLD, and before v0.54.0's release
+a read only warned about it. It is a change of key like any other. Find out which
+it is, for each key the refusal names:
 
 1. **Did you change the key?** Compare the new key with your own record: your sync
    commands, config, or the alias's history (CloudTrail `UpdateAlias`). AWS KMS
@@ -666,8 +672,12 @@ If both keys are the dataset's, pass `--trust-manifest-key OLD_KEY_ARN
 `download`, `browse`, `shell`, `verify`, the `dvc` commands, and `list`, `info`,
 `dataset list`, `dataset versions` and `dataset diff`, which only warn). A change
 of key is trusted only with both keys: trusting one of them, even your own,
-accepts nothing. The flag takes a key ARN or key ID, not an
-alias, and can be repeated or given a comma list. To stop needing it, write a full
+accepts nothing. A key that only data or a plaintext manifest is stored under,
+not an envelope, can be the account's AWS managed key, `aws/s3`, whose ARN looks
+like any other's. Check that it isn't before you trust it (`aws kms describe-key
+--key-id alias/aws/s3` shows that key's ARN), since S3 lets anyone who may write
+to the bucket store objects under it. The flag takes a key ARN or
+key ID, not an alias, and can be repeated or given a comma list. To stop needing it, write a full
 version under the new key: `sync --force --kms-key-id NEW --encrypt-manifest`. If
 either key isn't the dataset's, treat it as an incident, as above, and give readers
 `kms:Decrypt` on the dataset's keys only.
