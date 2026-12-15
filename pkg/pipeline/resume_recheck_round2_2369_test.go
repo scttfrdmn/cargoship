@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -97,27 +98,37 @@ func TestRecheckStored_AChangeAsItIsReadIsStoredAgain_2369(t *testing.T) {
 	old := []byte("cargoship-test 2369 changed as it is re-read\n")
 	mtime := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name   string
-		change func(t *testing.T, path string)
+		name string
+		// ctime is whether the change shows only in the status change time.
+		ctime bool
+		// change changes the file at path, from a re-reader's goroutine, so
+		// it returns its error rather than fail the test.
+		change func(path string) error
 	}{
-		{"its modification time moves", func(t *testing.T, path string) {
-			require.NoError(t, os.Chtimes(path, mtime, mtime.Add(time.Second)))
+		{"its modification time moves", false, func(path string) error {
+			return os.Chtimes(path, mtime, mtime.Add(time.Second))
 		}},
-		{"its status changes, with its times kept", func(t *testing.T, path string) {
-			before := statusChangeTime(statOf(t, path))
-			if before.IsZero() {
-				t.Skip("no status change time on this platform")
+		{"its status changes, with its times kept", true, func(path string) error {
+			info, err := os.Stat(path)
+			if err != nil {
+				return err
 			}
+			before := statusChangeTime(info)
 			// A coarse kernel clock can give a change made at once the same
 			// time: change it until its status change time moves.
 			for range 200 {
-				require.NoError(t, os.Chtimes(path, mtime, mtime))
-				if !statusChangeTime(statOf(t, path)).Equal(before) {
-					return
+				if err := os.Chtimes(path, mtime, mtime); err != nil {
+					return err
+				}
+				if info, err = os.Stat(path); err != nil {
+					return err
+				}
+				if !statusChangeTime(info).Equal(before) {
+					return nil
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
-			t.Fatal("the status change time never moved")
+			return errors.New("the status change time never moved")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -125,14 +136,19 @@ func TestRecheckStored_AChangeAsItIsReadIsStoredAgain_2369(t *testing.T) {
 			path := filepath.Join(dir, "f.dat")
 			writeBytes(old)(t, path)
 			require.NoError(t, os.Chtimes(path, mtime, mtime))
+			if tc.ctime && statusChangeTime(statOf(t, path)).IsZero() {
+				t.Skip("no status change time on this platform (statusChangeTime)")
+			}
 			e := wholeEntry(old, sha256Hex(old))(filepath.ToSlash(path))
 			e.ModTime = mtime
 			p := recheckPipeline(dir, e)
+			var changeErr error
 			p.recheckReadHook = func(name string, r io.Reader) io.Reader {
-				tc.change(t, filepath.FromSlash(name))
+				changeErr = tc.change(filepath.FromSlash(name))
 				return r
 			}
 			out := captureStdout2004(t, func() { p.recheckStored(context.Background(), newSMBMounts()) })
+			require.NoError(t, changeErr)
 			_, matched := p.resumeIdx.matched[chunkFileKey(e.Path, 0)]
 			assert.False(t, matched, "a file that changed as it was read isn't taken as stored")
 			assert.Contains(t, out, "Re-read 1 file (")
