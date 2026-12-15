@@ -223,15 +223,16 @@ func (d *deleteDrops) report(w io.Writer, allow bool) {
 	if d.unreadable != "" {
 		_, _ = fmt.Fprintf(w, "\n⚠️  Which files deleting upload %s takes out of its dataset can't be told: its version chain "+
 			"runs through upload %s, whose manifest couldn't be read (--allow-unreadable). Restore what you need from "+
-			"upload %s first, or fix access to that manifest and retry.\n", d.uploadID, d.unreadable, d.uploadID)
+			"upload %s first, or fix access to that manifest and retry.\n", d.uploadID, printable(d.unreadable), d.uploadID)
 		return
 	}
 	_, _ = fmt.Fprintf(w, "\n⚠️  Upload %s is the last version of dataset %s that holds %d file(s) no other version holds without it, "+
 		"and no version recorded deleted: %s. Deleting it takes them out of the backup.\n",
-		d.uploadID, d.dataset, len(d.files), namedList(d.files))
+		d.uploadID, printable(d.dataset), len(d.files), d.namedFiles())
 	for _, u := range d.unreadKept {
 		_, _ = fmt.Fprintf(w, "   Upload %s, a version of the dataset, is counted as holding none of them: its version chain "+
-			"runs through upload %s, whose manifest couldn't be read (--allow-unreadable).\n", u.uploadID, u.through)
+			"runs through upload %s, whose manifest couldn't be read (--allow-unreadable).\n", printable(u.uploadID),
+			printable(u.through))
 	}
 	switch {
 	case !d.promised:
@@ -252,7 +253,9 @@ func (d *deleteDrops) refusal(pruneURL string, allow bool) error {
 		return nil
 	}
 	prune := ""
-	if d.keepLast > 0 {
+	// #2387: a dataset ID made printable is another dataset's, so a command
+	// that names one isn't offered.
+	if d.keepLast > 0 && printable(d.dataset) == d.dataset {
 		prune = fmt.Sprintf(", or prune it as the dataset's oldest version: cargoship dataset prune %s --dataset-id %s "+
 			"--keep-last %d --allow-dropping-files", pruneURL, d.dataset, d.keepLast)
 	}
@@ -262,7 +265,19 @@ func (d *deleteDrops) refusal(pruneURL string, allow bool) error {
 		"deleted: %s%s. Either a later full version left them out, as a full version leaves out the files deleted locally "+
 		"(sync --force uploads one, and so do the sync and ghostship cycles that `cargoship dataset prune --help` names), "+
 		"or they are new in this version. Restore them from upload %s if they matter; pass --allow-dropping-files to "+
-		"delete it anyway%s", d.uploadID, d.dataset, len(d.files), namedList(d.files), d.unreadNote(), d.uploadID, prune)
+		"delete it anyway%s", d.uploadID, printable(d.dataset), len(d.files), d.namedFiles(), d.unreadNote(), d.uploadID,
+		prune)
+}
+
+// namedFiles is namedList of d's files, each made printable (#2387): a
+// manifest's paths are whatever its writer recorded, and a fleet writer's
+// credentials can record one that holds a terminal escape or a newline.
+func (d *deleteDrops) namedFiles() string {
+	named := make([]string, 0, min(len(d.files), manifest.MaxNamedSkipped))
+	for _, f := range d.files[:cap(named)] {
+		named = append(named, printable(f))
+	}
+	return namedListOf(named, len(d.files))
 }
 
 // unreadNote names, for the refusal, the kept versions counted as holding
@@ -273,7 +288,7 @@ func (d *deleteDrops) unreadNote() string {
 	}
 	parts := make([]string, len(d.unreadKept))
 	for i, u := range d.unreadKept {
-		parts[i] = fmt.Sprintf("upload %s, through upload %s", u.uploadID, u.through)
+		parts[i] = fmt.Sprintf("upload %s, through upload %s", printable(u.uploadID), printable(u.through))
 	}
 	return " (a kept version whose chain runs through a manifest that couldn't be read is counted as holding none of them: " +
 		strings.Join(parts, "; ") + ")"
