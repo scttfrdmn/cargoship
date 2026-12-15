@@ -12,12 +12,16 @@ import (
 
 // TestMisbalancedGuard pins what #1940's guard of prune and delete says
 // (PR 5 of its design): nothing for no check or a clean one; a refusal that
-// names each version that fails, the files it counts and both remedies of
-// each; and, for files whose order can't be told, a warning that the
-// command goes ahead, with no refusal.
+// names each version that fails, the files it counts, its repair, and the
+// archived objects to restore first; and, #2432, a refusal of files whose
+// order can't be told until --accept-unresolved, which then says where the
+// files go.
 func TestMisbalancedGuard(t *testing.T) {
-	const why = "Pruning can delete the chunk that holds its own bytes"
-	moved := func(p string) manifest.MovedFile { return manifest.MovedFile{Path: p, Key: "k/" + p, Why: "w " + p} }
+	const why = "Pruning deletes the chunks a repair or a check of such a file reads"
+	moved := func(p string, archived ...string) manifest.MovedFile {
+		return manifest.MovedFile{Path: p, Key: "k/" + p, Why: "w " + p, Archived: archived}
+	}
+	check := func(r manifest.RebalanceCheckResult) *guardCheck { return &guardCheck{RebalanceCheckResult: &r} }
 
 	t.Run("no check", func(t *testing.T) {
 		var g *misbalancedGuard
@@ -31,9 +35,10 @@ func TestMisbalancedGuard(t *testing.T) {
 		assert.NoError(t, g.refusal("prune", why))
 	})
 	t.Run("two versions that fail", func(t *testing.T) {
-		g := &misbalancedGuard{bucket: "b", prefix: "p", failed: []*manifest.RebalanceCheckResult{
-			{UploadID: "u1", Misbalanced: []manifest.MovedFile{moved("a")}, Unresolved: []manifest.MovedFile{moved("b")}},
-			{UploadID: "u2", Unresolved: []manifest.MovedFile{moved("c")}},
+		g := &misbalancedGuard{bucket: "b", prefix: "p", failed: []*guardCheck{
+			check(manifest.RebalanceCheckResult{UploadID: "u1", Misbalanced: []manifest.MovedFile{moved("a")},
+				Unresolved: []manifest.MovedFile{moved("b")}, OrderUnknown: []manifest.MovedFile{moved("d")}}),
+			check(manifest.RebalanceCheckResult{UploadID: "u2", Unresolved: []manifest.MovedFile{moved("c")}}),
 		}}
 		err := g.refusal("delete", why)
 		require.Error(t, err)
@@ -45,6 +50,8 @@ func TestMisbalancedGuard(t *testing.T) {
 			assert.Contains(t, msg, "`cargoship balance "+url+" --repair`, then the same with --execute")
 			assert.Contains(t, msg, "`cargoship balance "+url+" --repair --execute --accept-unresolved`")
 		}
+		assert.Contains(t, msg, ", which accepts them as they are and lets prune and delete remove what is left")
+		assert.NotContains(t, msg, "Restore", "nothing is archived")
 		assert.True(t, strings.HasSuffix(msg, "Then run delete again"), msg)
 
 		var out, errOut strings.Builder
@@ -52,20 +59,116 @@ func TestMisbalancedGuard(t *testing.T) {
 		assert.Contains(t, out.String(), "🔎 Version u1 holds files")
 		assert.Contains(t, out.String(), "   ✗ a MISBALANCED: w a (k/a)\n")
 		assert.Contains(t, out.String(), "   ✗ b UNRESOLVED: w b (k/b)\n")
+		assert.Contains(t, out.String(), "   ✗ d ORDER UNKNOWN: w d (k/d)\n", "a failing version's other files too")
 		assert.Contains(t, out.String(), "🔎 Version u2 holds files")
 		assert.Empty(t, errOut.String())
 	})
-	t.Run("order unknown only", func(t *testing.T) {
-		g := &misbalancedGuard{bucket: "b", prefix: "p", unknown: []*manifest.RebalanceCheckResult{
-			{UploadID: "u1", OrderUnknown: []manifest.MovedFile{moved("a"), moved("b")}},
+	t.Run("an archived chunk", func(t *testing.T) {
+		g := &misbalancedGuard{bucket: "b", prefix: "p", failed: []*guardCheck{
+			check(manifest.RebalanceCheckResult{UploadID: "u1", Unresolved: []manifest.MovedFile{moved("a", "p/x.tar")}}),
+		}, unknown: []*guardCheck{
+			check(manifest.RebalanceCheckResult{UploadID: "u2", OrderUnknown: []manifest.MovedFile{moved("b", "p/y.tar", "p/x.tar")}}),
 		}}
-		assert.NoError(t, g.refusal("prune", why))
+		err := g.refusal("prune", why)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "Nothing was changed. Restore the archived objects the check needs first: "+
+			"p/x.tar, p/y.tar; the check then reads them")
+	})
+	t.Run("order unknown only", func(t *testing.T) {
+		unknown := func(into string, by []string) []*guardCheck {
+			return []*guardCheck{{RebalanceCheckResult: &manifest.RebalanceCheckResult{UploadID: "u1",
+				OrderUnknown: []manifest.MovedFile{moved("a"), moved("b")}}, into: into, by: by}}
+		}
+		g := &misbalancedGuard{bucket: "b", prefix: "p", unknown: unknown("", nil)}
+		err := g.refusal("prune", why)
+		require.Error(t, err)
+		msg := err.Error()
+		assert.True(t, strings.HasPrefix(msg, "refusing to prune: version u1 holds 2 file(s) that such a balance "+
+			"moved, whose balance can't be ordered against its version's compaction and that nothing vouches for "+
+			"(ORDER UNKNOWN). "), msg)
+		assert.Contains(t, msg, "run the prune again with --accept-unresolved; a compaction that merges them records "+
+			"them as unresolved, and verify --deep keeps reporting them")
+		assert.NotContains(t, msg, "cargoship balance", "nothing to repair")
 		var out, errOut strings.Builder
 		g.report(&out, &errOut, "prune")
-		assert.Empty(t, out.String())
-		assert.Contains(t, errOut.String(), "⚠️  order unknown: version u1 holds 2 file(s) ")
-		assert.Contains(t, errOut.String(), ": a, b. The prune goes ahead (#1940).")
-		assert.Contains(t, errOut.String(), "`cargoship balance "+uploadURL("b", "p", "u1")+
-			" --repair --execute --accept-unresolved`")
+		assert.Contains(t, out.String(), "   ✗ a ORDER UNKNOWN: w a (k/a)\n")
+		assert.Empty(t, errOut.String(), "not accepted")
+
+		for _, tc := range []struct {
+			name, verb, into string
+			by               []string
+			says             string
+		}{
+			{"merged", "prune", "u3", nil, "The prune records them as unresolved in the compaction of version u3 " +
+				"(rebalance_check), where verify --deep reports them (#2432)."},
+			{"removed", "delete", "", nil, "The delete deletes them with their version (#2432)."},
+			{"kept", "delete", "", []string{"u0"}, "The version is kept, and they stay as they are; verify --deep " +
+				"still reports them (#2432)."},
+		} {
+			t.Run("accepted, "+tc.name, func(t *testing.T) {
+				g := &misbalancedGuard{bucket: "b", prefix: "p", accept: true, unknown: unknown(tc.into, tc.by)}
+				assert.NoError(t, g.refusal(tc.verb, why))
+				var out, errOut strings.Builder
+				g.report(&out, &errOut, tc.verb)
+				assert.Contains(t, errOut.String(), "⚠️  --accept-unresolved accepts the 2 file(s) of version u1 whose "+
+					"order can't be told: a, b. "+tc.says)
+				assert.NotContains(t, errOut.String(), "goes ahead", "nor in a dry run, nor when another check refuses")
+			})
+		}
 	})
+	t.Run("a copy", func(t *testing.T) {
+		g := &misbalancedGuard{bucket: "b", prefix: "p", copies: []*guardCheck{{RebalanceCheckResult: &manifest.RebalanceCheckResult{
+			UploadID: "u1", Misbalanced: []manifest.MovedFile{moved("a")}}, copied: "its manifest records upload ID u0"}}}
+		assert.NoError(t, g.refusal("delete", why))
+		var out, errOut strings.Builder
+		g.report(&out, &errOut, "delete")
+		assert.Empty(t, out.String())
+		assert.Contains(t, errOut.String(), "⚠️  Version u1 is a copy (its manifest records upload ID u0), and balance "+
+			"--repair refuses a copy, so the delete doesn't refuse it")
+		assert.Contains(t, errOut.String(), "   ✗ a MISBALANCED: w a (k/a)\n")
+	})
+}
+
+// TestMisbalancedTarget pins which uploads delete's guard of the files a
+// balance before v0.52.0 moved checks, and which it checks as a copy, warning
+// only (#2432 review finding 2): exactly those balance --repair refuses, by
+// the predicate it uses, copiedUpload. Before, a copy in another bucket, or
+// under another upload ID, was refused, and so was its repair, and no flag
+// got past both.
+func TestMisbalancedTarget(t *testing.T) {
+	m := &manifest.Manifest{UploadID: "u1", Bucket: "b", Prefix: "p"}
+	for _, tc := range []struct {
+		name                string
+		src                 manifest.ManifestSource
+		interrupted, orphan bool
+		bucket, prefix      string
+		check               bool
+		copied              string
+	}{
+		{name: "where it says", bucket: "b", prefix: "p", check: true},
+		{name: "the prefix spelled with slashes", bucket: "b", prefix: "/p/", check: true},
+		{name: "another bucket", bucket: "b2", prefix: "p", check: true,
+			copied: "its manifest records s3://b/p but was read from s3://b2/p"},
+		{name: "another prefix", bucket: "b", prefix: "q", check: true,
+			copied: "its manifest records s3://b/p but was read from s3://b/q"},
+		{name: "another upload ID", src: manifest.ManifestSource{RelocatedFrom: "u0"}, bucket: "b", prefix: "p",
+			check: true, copied: "its manifest records upload ID u0"},
+		{name: "interrupted", interrupted: true, bucket: "b", prefix: "p"},
+		{name: "no manifest", orphan: true, bucket: "b", prefix: "p"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check, copied := misbalancedTarget(m, tc.src, tc.interrupted, tc.orphan, tc.bucket, tc.prefix)
+			assert.Equal(t, tc.check, check)
+			assert.Equal(t, tc.copied, copied)
+			if tc.check {
+				err := refuseRelocatedRebalance(m, tc.bucket, tc.prefix, true)
+				if tc.copied == "" || tc.src.RelocatedFrom != "" {
+					// readBalanceManifest refuses an upload-ID copy before.
+					assert.NoError(t, err)
+				} else {
+					assert.ErrorContains(t, err, "refusing to repair u1: "+tc.copied+" (a copied or moved upload)")
+				}
+			}
+		})
+	}
 }

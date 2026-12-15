@@ -609,11 +609,26 @@ these files, `sync --force` stores a full version with their own bytes.
 
 Since v0.54.0, `dataset prune` and `delete` refuse a version with a
 MISBALANCED or an UNRESOLVED file that isn't marked checked, their dry runs
-too, exit `1`, with nothing changed: merging such a file into a compaction, or
-removing its version, deletes the chunk that holds its own bytes, which
-`--repair` points it back at. Each names the commands for the version. Once
-`--repair --execute` repairs it, or `--accept-unresolved` marks it checked,
-they go ahead. An order-unknown file is a warning on stderr; they go ahead.
+too, exit `1`, with nothing changed. Merging such a file into a compaction, or
+removing its version, deletes the chunks its repair or its check reads. Each
+refusal names the commands for the version, and any archived chunk to restore
+first. Once `--repair --execute` repairs the version, or `--accept-unresolved`
+marks it checked, they go ahead.
+
+They also refuse a version with an order-unknown file
+([#2432](https://github.com/scttfrdmn/cargoship/issues/2432)). Their own
+`--accept-unresolved` gets past that, and accepts only those files. A prune
+records them in the merging compaction's `rebalance_check.unresolved`, so
+`verify --deep` keeps reporting them.
+
+Two more cases:
+
+- **A version the command keeps.** It is checked too, for the files a balance
+  of a version the command removes moved. A compaction an earlier prune left
+  standing can name such a file without listing its original chunk.
+- **A copy.** One read from a bucket, prefix or upload ID other than the one it
+  records is checked, but only warns, as `--repair` refuses a copy.
+
 A release before v0.54.0 doesn't check, so don't run its prune or delete on
 such a dataset.
 

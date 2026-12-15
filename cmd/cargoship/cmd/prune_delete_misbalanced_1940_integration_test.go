@@ -166,23 +166,53 @@ func TestPrune_RefusesToCompactOverAnUnresolvedVersion(t *testing.T) {
 	assert.Contains(t, out, "Compacted upload "+v3)
 }
 
-// TestPrune_AnOrderUnknownVersionIsAWarning: with v2's compaction backup
-// gone too, when v2 was balanced can't be told and nothing vouches for
-// f000.dat (ORDER UNKNOWN). As in verify --deep, that is a warning: the
-// prune goes ahead, exit 0 (#1940 design, §5.1).
-func TestPrune_AnOrderUnknownVersionIsAWarning(t *testing.T) {
+// TestPrune_RefusesAnOrderUnknownVersionUntilAccepted pins #2432 review
+// finding 1. With v2's compaction backup gone too, when v2 was balanced can't
+// be told and nothing vouches for f000.dat (ORDER UNKNOWN). The prune only
+// warned (§5.1), merged the entry into v3's compaction, where it reads as
+// clean, as v3 isn't compacted and nothing else names the chunk, and
+// verify --deep of v3 then said PASS with no warning: a scheduled prune's
+// stderr was the only trace. The prune now refuses, its dry run too, exit 1,
+// with nothing changed, until --accept-unresolved, which records f000.dat
+// in the merge's rebalance_check.unresolved, where verify --deep reports it.
+func TestPrune_RefusesAnOrderUnknownVersionUntilAccepted(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "prune-order-unknown-1940"
 	_, v2, v3, dataset := misbalancedMidChain(t, e, prefix, true)
 	_, err := e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket),
 		Key: aws.String(manifest.UploadKey(prefix, v2, manifest.ManifestFileNameGZ) + manifest.CompactionBackupSuffix)})
 	require.NoError(t, err)
+	keys := e.keys(t, prefix)
 
-	out, err := e.pruneOut(t, prefix, dataset, "--force")
+	for _, args := range [][]string{{"--dry-run"}, {"--force"}} {
+		out, err := e.pruneOut(t, prefix, dataset, args...)
+		require.Error(t, err, "%v: an order-unknown file isn't merged unasked\n%s", args, out)
+		assert.Equal(t, 1, ExitCode(err), "%v", args)
+		assert.Contains(t, out, "f000.dat ORDER UNKNOWN", "%v", args)
+		assert.Contains(t, err.Error(), "refusing to prune: version "+v2+" holds 1 file(s) that such a balance moved, "+
+			"whose balance can't be ordered", "%v", args)
+		assert.Contains(t, err.Error(), "run the prune again with --accept-unresolved", "%v", args)
+		assert.Contains(t, err.Error(), "Nothing was changed", "%v", args)
+		assert.NotContains(t, out, "Compacted upload", "%v", args)
+		assert.Equal(t, keys, e.keys(t, prefix), "%v: nothing is stored or deleted", args)
+	}
+
+	out, err := e.pruneOut(t, prefix, dataset, "--force", "--accept-unresolved")
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "⚠️  order unknown: version "+v2+" holds 1 file(s)")
+	assert.Contains(t, out, "⚠️  --accept-unresolved accepts the 1 file(s) of version "+v2+" whose order can't be told: ")
+	assert.Contains(t, out, "f000.dat. The prune records them as unresolved in the compaction of version "+v3)
 	assert.Contains(t, out, "Compacted upload "+v3)
-	assert.NotContains(t, out, "refusing to prune")
+	merged := e.manifestOf(t, prefix, v3)
+	require.NotNil(t, merged.RebalanceCheck, "the compaction is marked")
+	require.Len(t, merged.RebalanceCheck.Unresolved, 1)
+	assert.True(t, strings.HasSuffix(merged.RebalanceCheck.Unresolved[0], "/f000.dat"), merged.RebalanceCheck.Unresolved)
+
+	v3URL := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v3
+	out, err = runOut(t, NewVerifyCmd(), v3URL, "--deep", "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, v3+": marked checked by ")
+	assert.Contains(t, out, "accepted as unresolved, as they are: "+merged.RebalanceCheck.Unresolved[0]+"\n")
+	assert.Contains(t, out, "⚠️  accepted as unresolved: 1 moved files: "+merged.RebalanceCheck.Unresolved[0]+".")
 }
 
 // TestPruneAndDelete_ACheckThatCantRunRefuses: when S3 refuses a read the
@@ -249,20 +279,21 @@ func TestPrune_AVersionBalancedWhilePlainIsPrunedAsBefore(t *testing.T) {
 // removes as verify --deep does, and refuses one with a MISBALANCED or an
 // UNRESOLVED file, its dry run too, exit 1, naming balance --repair, with
 // nothing deleted (#1940 design, PR 5). Once it is repaired, or its files
-// accepted as unresolved, the delete goes ahead. An ORDER UNKNOWN file is a
-// warning only.
+// accepted as unresolved, the delete goes ahead. #2432: an ORDER UNKNOWN
+// file, which only warned, refuses too, until delete --accept-unresolved.
 func TestDelete_RefusesAMisbalancedVersion(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		vacate     bool     // the original chunk is gone
 		dropBackup bool     // and the compaction's backup
 		says       string   // what the check prints of f000.dat
-		repair     []string // what gets the delete past it
+		repair     []string // the balance that gets the delete past it
+		accept     bool     // or delete --accept-unresolved
 	}{
 		{name: "misbalanced", says: "f000.dat MISBALANCED", repair: []string{"--repair", "--execute"}},
 		{name: "unresolved", vacate: true, says: "f000.dat UNRESOLVED",
 			repair: []string{"--repair", "--execute", "--accept-unresolved"}},
-		{name: "order unknown", vacate: true, dropBackup: true},
+		{name: "order unknown", vacate: true, dropBackup: true, says: "f000.dat ORDER UNKNOWN", accept: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -280,23 +311,16 @@ func TestDelete_RefusesAMisbalancedVersion(t *testing.T) {
 			keys := e.keys(t, prefix)
 			require.Contains(t, keys, manifestKey)
 
-			if tc.repair == nil {
-				out, err := runOut(t, NewDeleteCmd(), url, "--dry-run", "--region", testRegion)
-				require.NoError(t, err, out)
-				assert.Contains(t, out, "⚠️  order unknown: version "+kept+" holds 1 file(s)")
-				assert.NotContains(t, out, "REFUSED")
-				out, err = runOut(t, NewDeleteCmd(), url, "--yes", "--region", testRegion)
-				require.NoError(t, err, out)
-				assert.NotContains(t, e.keys(t, prefix), manifestKey, "the version is deleted")
-				return
-			}
-
 			out, err := runOut(t, NewDeleteCmd(), url, "--dry-run", "--region", testRegion)
 			require.Error(t, err, out)
 			assert.Equal(t, 1, ExitCode(err))
 			assert.Contains(t, out, tc.says)
 			assert.Contains(t, out, "⛔ This delete would be REFUSED: refusing to delete: version "+kept+" holds 1 file(s)")
-			assert.Contains(t, out, "cargoship balance "+url+" --repair")
+			if tc.accept {
+				assert.Contains(t, out, "run the delete again with --accept-unresolved")
+			} else {
+				assert.Contains(t, out, "cargoship balance "+url+" --repair")
+			}
 
 			out, err = runOut(t, NewDeleteCmd(), url, "--yes", "--region", testRegion)
 			require.Error(t, err, out)
@@ -305,9 +329,19 @@ func TestDelete_RefusesAMisbalancedVersion(t *testing.T) {
 			assert.Contains(t, err.Error(), "Nothing was changed")
 			assert.Equal(t, keys, e.keys(t, prefix), "nothing is deleted")
 
+			args := []string{url, "--yes", "--region", testRegion}
+			if tc.accept {
+				out, err = runOut(t, NewDeleteCmd(), append(args, "--accept-unresolved")...)
+				require.NoError(t, err, out)
+				assert.Contains(t, out, "⚠️  --accept-unresolved accepts the 1 file(s) of version "+kept+" whose order "+
+					"can't be told: ")
+				assert.Contains(t, out, "f000.dat. The delete deletes them with their version (#2432).")
+				assert.NotContains(t, e.keys(t, prefix), manifestKey, "the version is deleted")
+				return
+			}
 			out, err = runOut(t, NewBalanceCmd(), append([]string{url, "--region", testRegion}, tc.repair...)...)
 			require.NoError(t, err, out)
-			out, err = runOut(t, NewDeleteCmd(), url, "--yes", "--region", testRegion)
+			out, err = runOut(t, NewDeleteCmd(), args...)
 			require.NoError(t, err, out)
 			assert.NotContains(t, e.keys(t, prefix), manifestKey, "the version is deleted")
 		})

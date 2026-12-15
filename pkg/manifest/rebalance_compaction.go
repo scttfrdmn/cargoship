@@ -16,6 +16,9 @@ type MemberRebalanceCheck struct {
 	marked     bool              // the version carries a RebalanceCheck
 	unresolved map[string]bool   // that check's Unresolved paths
 	cleared    map[entryKey]bool // the entries the order or the mark cleared
+	// accepted are the entries whose order can't be told that the operator
+	// accepted as they are (RebalanceCheckResult.MemberCheck, #2432).
+	accepted map[entryKey]bool
 }
 
 // CheckMemberRebalanced checks m, a version of a chain as stored, for a
@@ -64,8 +67,10 @@ func CheckMemberRebalanced(ctx context.Context, c RebalanceCheckClient, m *Manif
 // a version's, and that version's own manifest, ID and backup are at hand
 // then. So merged is marked when every entry it keeps that a balance before
 // v0.52.0 moved, and recorded no origin for, is one its version's check
-// cleared, or is in a version marked checked. The paths that version's mark
-// records as unresolved are recorded again, of the entries the merge keeps.
+// cleared, or is in a version marked checked, or one the operator accepted
+// (RebalanceCheckResult.MemberCheck, #2432). The paths that version's mark
+// records as unresolved are recorded again, of the entries the merge keeps,
+// and so are those of the entries accepted, so verify --deep reports them.
 //
 // It is nil, and merged isn't marked, when an entry is left that no check
 // cleared, or when no such entry is kept: a merge with none has nothing a
@@ -87,7 +92,10 @@ func CompactionRebalanceCheck(merged *Manifest, checks []*MemberRebalanceCheck, 
 			if mc.unresolved[f.Path] {
 				unresolved = append(unresolved, f.Path)
 			}
-		case !mc.cleared[entryKeyOf(f)]:
+		case mc.cleared[entryKeyOf(f)]:
+		case mc.accepted[entryKeyOf(f)]:
+			unresolved = append(unresolved, f.Path)
+		default:
 			return nil
 		}
 	}

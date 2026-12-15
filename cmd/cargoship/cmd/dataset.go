@@ -52,7 +52,7 @@ read-only; 'prune' performs destructive, irreversible garbage collection.`,
 func newDatasetPruneCmd() *cobra.Command {
 	var region, datasetID string
 	var keepLast int
-	var dryRun, force, allowMixed, allowDropping bool
+	var dryRun, force, allowMixed, allowDropping, acceptUnresolved bool
 	cmd := &cobra.Command{
 		Use:   "prune S3_URL --dataset-id ID --keep-last N",
 		Short: "Delete old versions of a dataset, keeping the newest N (garbage collection)",
@@ -116,15 +116,24 @@ rewrite isn't marked.
 Before that, in a dry run too, prune checks each version it removes or
 compacts as verify --deep does, and refuses (exit 1, nothing changed) when one
 holds such a file that verify --deep fails, as MISBALANCED or UNRESOLVED
-(#1940): merging it, or removing its version, deletes the chunk that holds its
-own bytes, the one balance --repair points it back at. Repair the version with
-balance --repair, or accept its files with balance --repair --execute
---accept-unresolved, and prune again. A file whose order can't be told is a
-warning on stderr, and the prune goes ahead. A check that can't run refuses
-the prune. It costs requests only for a version with such files, as in
-verify --deep: the HEADs and GETs of the backups above, and GETs of chunks
-only for the files the order and the mark don't clear. A release before
-v0.54.0 doesn't check.
+(#1940): merging it, or removing its version, deletes the chunks a repair or
+a check of it reads. Restore any archived chunk the check names first. Then
+repair the version with balance --repair, or accept its files with balance
+--repair --execute --accept-unresolved, and prune again. It also refuses a
+version holding a file whose order can't be told (ORDER UNKNOWN), unless
+--accept-unresolved: the compaction that merges it then records it as
+unresolved, and verify --deep keeps reporting it (#2432). A version the prune
+keeps is checked too, of the files a balance of a version it removes moved,
+whose original chunks it deletes. A copy, a version read from a bucket or a
+prefix other than the one it records, which balance --repair refuses, is
+checked, but warns only. A check that can't run refuses the prune. A check
+costs requests only for a version with such files, as in verify --deep: the
+HEADs and GETs of the backups above, a HEAD of each such file's chunk for its
+mark, and GETs of chunk data only for the files the order and the mark don't
+clear, which in a dry run too can cost retrieval fees (STANDARD_IA,
+GLACIER_IR). A prune that keeps being refused, on a schedule, pays them each
+run. The compaction's own check reuses these reads. A release before v0.54.0
+doesn't check.
 
 Before it deletes anything, prune lists the versions again, and deletes
 nothing and exits 1 when a kept version builds on one it removes, through its
@@ -376,8 +385,9 @@ records neither, so it only warns.`,
 			// fails, in a dry run too: merging it, or removing its version,
 			// deletes the chunk that holds its own bytes, which balance
 			// --repair points it back at.
-			if err := refuseMisbalancedPrune(ctx, out, cmd.ErrOrStderr(), s3Client, bucket, prefix, plan,
-				byUploadID(all)); err != nil {
+			misbalanced, err := refuseMisbalancedPrune(ctx, out, cmd.ErrOrStderr(), s3Client, bucket, prefix, plan,
+				byUploadID(all), acceptUnresolved)
+			if err != nil {
 				return err
 			}
 			// #1637: an object a balance before #1637 wrote is at its prior
@@ -480,7 +490,8 @@ records neither, so it only warns.`,
 			//    has one per branch (#1019).
 			own := map[string]bool{}
 			for _, id := range plan.CompactIDs {
-				compacted, err := compactVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, datasetID)
+				compacted, err := compactVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, datasetID,
+					misbalanced.members)
 				if err != nil {
 					return fmt.Errorf("compaction of %s failed — nothing deleted: %w", id, err)
 				}
@@ -589,6 +600,10 @@ records neither, so it only warns.`,
 	cmd.Flags().BoolVar(&allowMixed, "allow-mixed-roots", false,
 		"Compact a kept version whose chain's versions were uploaded from different source directories into one manifest "+
 			"(restore then refuses it, and readers warn, without the same flag)")
+	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
+		"Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be "+
+			"told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, "+
+			"and verify --deep keeps reporting them. It doesn't accept MISBALANCED or UNRESOLVED files; balance --repair does")
 	return cmd
 }
 
@@ -1020,10 +1035,18 @@ func mixedCompactions(ctx context.Context, out io.Writer, plan *manifest.PrunePl
 // compaction backups beside the uploads their chunks are under, a GET of
 // each one stored, and a HEAD of each chunk the order doesn't clear. One
 // that fails warns on warn, and leaves the merge unmarked, as before.
+//
+// #2432: a version prune's guard checked, by upload ID in guarded, takes
+// that check instead, which also read the chunks, and records the files
+// --accept-unresolved accepted; it costs no more requests.
 func rebalanceChecksOf(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, uploadID string,
-	chain []*manifest.Manifest) []*manifest.MemberRebalanceCheck {
+	chain []*manifest.Manifest, guarded map[string]*manifest.MemberRebalanceCheck) []*manifest.MemberRebalanceCheck {
 	checks := make([]*manifest.MemberRebalanceCheck, len(chain))
 	for i, m := range chain {
+		if c := guarded[m.UploadID]; c != nil {
+			checks[i] = c
+			continue
+		}
 		c, err := manifest.CheckMemberRebalanced(ctx, s3Client, m, bucket, prefix)
 		if err != nil {
 			_, _ = fmt.Fprintf(warn, "Warning: couldn't check the files a balance before v0.52.0 moved in upload %s, so the "+
@@ -1081,7 +1104,8 @@ const preCompactBackupSuffix = manifest.CompactionBackupSuffix
 // legacy key, conditional on that key, while a balance of the version
 // stored its manifest at the normalized key and then removed the legacy
 // one, the compaction: neither write saw the other.
-func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, uploadID, datasetID string) (compacted bool, err error) {
+func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, uploadID, datasetID string,
+	guarded map[string]*manifest.MemberRebalanceCheck) (compacted bool, err error) {
 	reads := make(map[string]manifest.ManifestSource)
 	fetch := func(ctx context.Context, id string) (*manifest.Manifest, error) {
 		m, src, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, nil, bucket, prefix, id, manifest.DownloadOptions{ETag: true})
@@ -1110,7 +1134,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	}
 	// #1940 design, §6: each version's files a balance before v0.52.0 moved
 	// are judged as stored, before the merge, to mark the merge checked.
-	checks := rebalanceChecksOf(ctx, warn, s3Client, bucket, prefix, uploadID, chain)
+	checks := rebalanceChecksOf(ctx, warn, s3Client, bucket, prefix, uploadID, chain, guarded)
 	merged := manifest.MergeChain(chain)
 	// #1637: a direct upload before v0.31.0 recorded full keys, which only
 	// its own format reads as such; written into this one, some would name

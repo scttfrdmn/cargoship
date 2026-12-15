@@ -64,15 +64,24 @@ rewrite isn't marked.
 Before that, in a dry run too, prune checks each version it removes or
 compacts as verify --deep does, and refuses (exit 1, nothing changed) when one
 holds such a file that verify --deep fails, as MISBALANCED or UNRESOLVED
-(#1940): merging it, or removing its version, deletes the chunk that holds its
-own bytes, the one balance --repair points it back at. Repair the version with
-balance --repair, or accept its files with balance --repair --execute
---accept-unresolved, and prune again. A file whose order can't be told is a
-warning on stderr, and the prune goes ahead. A check that can't run refuses
-the prune. It costs requests only for a version with such files, as in
-verify --deep: the HEADs and GETs of the backups above, and GETs of chunks
-only for the files the order and the mark don't clear. A release before
-v0.54.0 doesn't check.
+(#1940): merging it, or removing its version, deletes the chunks a repair or
+a check of it reads. Restore any archived chunk the check names first. Then
+repair the version with balance --repair, or accept its files with balance
+--repair --execute --accept-unresolved, and prune again. It also refuses a
+version holding a file whose order can't be told (ORDER UNKNOWN), unless
+--accept-unresolved: the compaction that merges it then records it as
+unresolved, and verify --deep keeps reporting it (#2432). A version the prune
+keeps is checked too, of the files a balance of a version it removes moved,
+whose original chunks it deletes. A copy, a version read from a bucket or a
+prefix other than the one it records, which balance --repair refuses, is
+checked, but warns only. A check that can't run refuses the prune. A check
+costs requests only for a version with such files, as in verify --deep: the
+HEADs and GETs of the backups above, a HEAD of each such file's chunk for its
+mark, and GETs of chunk data only for the files the order and the mark don't
+clear, which in a dry run too can cost retrieval fees (STANDARD_IA,
+GLACIER_IR). A prune that keeps being refused, on a schedule, pays them each
+run. The compaction's own check reuses these reads. A release before v0.54.0
+doesn't check.
 
 Before it deletes anything, prune lists the versions again, and deletes
 nothing and exits 1 when a kept version builds on one it removes, through its
@@ -164,6 +173,7 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
 ### Options
 
 ```
+      --accept-unresolved      Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, and verify --deep keeps reporting them. It doesn't accept MISBALANCED or UNRESOLVED files; balance --repair does
       --allow-dropping-files   Prune a dataset whose kept versions don't track deletes even though files that only the pruned versions hold leave the backup
       --allow-mixed-roots      Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
       --dataset-id string      Dataset ID to prune (from 'cargoship dataset list')

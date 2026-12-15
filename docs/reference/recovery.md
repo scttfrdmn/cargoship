@@ -722,8 +722,12 @@ version's bytes under those files' names
    remove the chunks the repair points back at. Since v0.54.0, `dataset prune`
    and `delete` refuse such a version, their dry runs too
    (`refusing to prune: version … holds N file(s) …`, exit `1`), until it is
-   repaired or `--accept-unresolved` marks it checked. A release before v0.54.0
-   doesn't, so stop any scheduled prune or delete that one runs.
+   repaired or `--accept-unresolved` marks it checked. They refuse a version
+   with an ORDER UNKNOWN file too, until their own `--accept-unresolved`
+   ([#2432](https://github.com/scttfrdmn/cargoship/issues/2432)). A release
+   before v0.54.0 doesn't, so stop any scheduled prune or delete that one runs.
+   If a refusal names an archived chunk, restore it first: it may be the only
+   copy of the file's own bytes.
 2. **See the repair:** `cargoship balance s3://BUCKET/PREFIX/uploads/UPLOAD_ID --repair`,
    the command the output names, is a dry run. It shows each MISBALANCED file it
    would point back at its original chunk, which still holds its own bytes, and

@@ -55,15 +55,18 @@ per-file checksum, or its copy in the chunk it came from. A file whose bytes
 aren't its own is MISBALANCED, and one at risk that nothing vouches for is
 UNRESOLVED: either fails --deep. balance --repair points each MISBALANCED
 file whose original chunk still holds its own bytes back at that chunk, and
-marks the version checked; until then, dataset prune and delete refuse such
-a version (since v0.54.0; older releases don't), and don't otherwise balance
-it, which can remove those chunks. For a file it can't
-repair, if the source still holds it, sync --force stores a full version with
-its own bytes; if the bucket has S3 Versioning, the manifest's noncurrent
-version from before the balance names the original chunks. One whose order
-can't be told (the backup is gone, archived, or can't be read) and that
-nothing vouches for is a warning; an archived backup is named, to restore
-with S3 RestoreObject. An incremental version that names only its own chunks
+marks the version checked. Until then, dataset prune and delete refuse such
+a version (since v0.54.0; older releases don't). Don't otherwise balance it
+either: that can remove those chunks. For a file it can't repair, if the
+source still holds it, sync --force stores a full version with its own
+bytes; if the bucket has S3 Versioning, the manifest's noncurrent version
+from before the balance names the original chunks. One whose order can't be
+told (the backup is gone, archived, or can't be read) and that nothing
+vouches for is a warning, and prune and delete refuse its version without
+--accept-unresolved; an archived backup is named, to restore with S3
+RestoreObject. The files a version's mark records as accepted unresolved,
+by balance --repair --accept-unresolved or a prune's compaction, are a
+warning too. An incremental version that names only its own chunks
 costs no request. Else this costs two HEADs, and a GET of each one stored, of
 the backup of each upload such a file's chunk is under: one at
 &lt;prefix&gt;/uploads/, one at &lt;prefix&gt;//uploads/ (/uploads/ at a bucket root),

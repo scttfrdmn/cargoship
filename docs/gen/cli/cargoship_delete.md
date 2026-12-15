@@ -68,12 +68,19 @@ can't be listed at all, it refuses outright.
 
 It also refuses, its dry run too (exit 1), a version holding a file that a
 balance of a release from v0.31.0 to v0.51.1 moved and that verify --deep
-fails, as MISBALANCED or UNRESOLVED (#1940): deleting it deletes the chunk
-that holds the file's own bytes. It checks those files as verify --deep
-does, and so costs requests only for a version that has them. Repair it
-first with balance --repair, or accept its files with balance --repair
---execute --accept-unresolved. A file whose order can't be told is a warning
-on stderr. A check that can't run refuses the delete. A release before
+fails, as MISBALANCED or UNRESOLVED (#1940): deleting it deletes the chunks
+a repair or a check of the file reads. It checks those files as verify
+--deep does, and so costs requests only for a version that has them: GETs
+of chunk data, in a dry run too, can cost retrieval fees (STANDARD_IA,
+GLACIER_IR). Restore any archived chunk the check names first. Then repair
+the version with balance --repair, or accept its files with balance
+--repair --execute --accept-unresolved. It refuses a version holding a file
+whose order can't be told (ORDER UNKNOWN) too, unless --accept-unresolved
+(#2432). A version that depends on it, as --allow-dependents leaves one, is
+checked as well, of the files a balance of it moved. A copy, which balance
+--repair refuses (another bucket, prefix or upload ID), is checked, but
+warns only; an interrupted upload, or one that saved no manifest, isn't
+checked. A check that can't run refuses the delete. A release before
 v0.54.0 doesn't check.
 
 A version that is the last of its dataset to hold some files takes them out
@@ -143,6 +150,7 @@ cargoship delete [s3://bucket/prefix/uploads/upload-id] [flags]
 ### Options
 
 ```
+      --accept-unresolved      Delete though the version holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are. It doesn't accept MISBALANCED or UNRESOLVED files; balance --repair does
       --allow-dependents       Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable, and keep none of its files: when the dataset's syncs don't track deletes, a delete that drops files no other version holds also needs --allow-dropping-files)
       --allow-dropping-files   Delete the last version of its dataset that holds some files though the dataset's syncs don't track deletes, so the files leave the backup with it
       --allow-relocated        Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed

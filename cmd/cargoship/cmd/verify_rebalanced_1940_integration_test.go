@@ -185,7 +185,7 @@ func TestVerifyDeep_ChecksTheFilesAnOldBalanceMoved(t *testing.T) {
 			name: "compacted, then balanced, with another version's bytes: misbalanced", compact: true, fails: true,
 			want: []string{"f000.dat MISBALANCED: its bytes differ from those of its original chunk",
 				"❌ Balanced files FAIL", "For a file it can't repair, if the source still holds it, `cargoship sync --force`",
-				"until then, dataset prune and delete refuse the version (older releases don't), and don't otherwise balance it"},
+				"Until then, dataset prune and delete refuse the version (older releases don't). Don't otherwise balance it either"},
 		},
 		{
 			name: "compacted, then balanced, with its own bytes: vouched by its original chunk", compact: true, right: true,
@@ -196,7 +196,7 @@ func TestVerifyDeep_ChecksTheFilesAnOldBalanceMoved(t *testing.T) {
 			name: "compacted, then balanced, its original chunk vacated: unresolved", compact: true, vacate: true, fails: true,
 			want: []string{"f000.dat UNRESOLVED: no per-file checksum, and no stored chunk of the manifest holds it",
 				"❌ Balanced files FAIL", "For a file it can't repair, if the source still holds it, `cargoship sync --force`",
-				"until then, dataset prune and delete refuse the version (older releases don't), and don't otherwise balance it"},
+				"Until then, dataset prune and delete refuse the version (older releases don't). Don't otherwise balance it either"},
 		},
 		{
 			name: "compacted, the backup gone, its original chunk vacated: order unknown, a warning", compact: true,

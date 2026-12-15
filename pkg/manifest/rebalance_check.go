@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -45,6 +46,10 @@ type MovedFile struct {
 	Original string `json:"original,omitempty"`
 	// Why says what the check found.
 	Why string `json:"why"`
+	// Archived are the objects, as stored, of the chunks its content check
+	// needed that are archived and not restored (#2432): restoring them lets
+	// the check read them.
+	Archived []string `json:"archived,omitempty"`
 }
 
 // RebalanceCheckResult is what CheckRebalancedFiles found in one stored
@@ -77,6 +82,39 @@ type RebalanceCheckResult struct {
 	// ArchivedBackups say which compaction backups the order of an
 	// OrderUnknown file needs are archived, and to restore them.
 	ArchivedBackups []string `json:"archived_backups,omitempty"`
+	// Accepted are the paths the mark of a manifest marked checked
+	// (CheckedBy) records as unresolved, that an operator accepted as they are
+	// (RebalanceCheck.Unresolved). verify --deep reports them (#2432).
+	Accepted []string `json:"accepted,omitempty"`
+
+	// cleared are the entries the order, the mark or the content cleared,
+	// and unknown those of OrderUnknown, for MemberCheck.
+	cleared, unknown map[entryKey]bool
+}
+
+// MemberCheck is r as a compaction that merges r's manifest takes it
+// (CompactionRebalanceCheck, #1940 design §6): the entries r cleared, by
+// the order, the mark or their content, are cleared. With accept, r's
+// OrderUnknown entries are accepted, as prune --accept-unresolved accepts
+// them (#2432): the merge records their paths as unresolved, so verify
+// --deep keeps reporting them. Of a manifest marked checked, it is that
+// mark's.
+func (r *RebalanceCheckResult) MemberCheck(accept bool) *MemberRebalanceCheck {
+	if r.CheckedBy != "" {
+		mc := &MemberRebalanceCheck{marked: true, unresolved: make(map[string]bool, len(r.Accepted))}
+		for _, p := range r.Accepted {
+			mc.unresolved[p] = true
+		}
+		return mc
+	}
+	mc := &MemberRebalanceCheck{cleared: maps.Clone(r.cleared)}
+	if mc.cleared == nil {
+		mc.cleared = map[entryKey]bool{}
+	}
+	if accept {
+		mc.accepted = maps.Clone(r.unknown)
+	}
+	return mc
 }
 
 // Failed reports whether the check found a misbalanced or an unresolved file.
@@ -125,6 +163,19 @@ func CheckRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manife
 	return r, err
 }
 
+// CheckRebalancedFilesUnder is CheckRebalancedFiles of only the entries of m
+// whose rebalance chunk is under the uploads/<id>/ of one of uploads: what
+// a balance of one of those versions moved (#2432). A prune or a delete
+// that removes those versions deletes the original chunks such an entry's
+// content is checked against, which m, a version it keeps, may not list.
+func CheckRebalancedFilesUnder(ctx context.Context, c RebalanceCheckClient, m *Manifest, bucket, readPrefix string,
+	uploads []string) (*RebalanceCheckResult, error) {
+	ck := newRebalanceChecker(c, m, bucket, readPrefix, false)
+	ck.only = uploads
+	r, _, err := ck.check(ctx)
+	return r, err
+}
+
 // contentChecked is an entry the order and the mark didn't clear, and what
 // its content showed.
 type contentChecked struct {
@@ -141,13 +192,20 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 	r := &RebalanceCheckResult{UploadID: m.UploadID}
 	if m.RebalanceCheck != nil {
 		r.CheckedBy = m.RebalanceCheck.CargoshipVersion
+		r.Accepted = slices.Clone(m.RebalanceCheck.Unresolved)
 		return r, nil, nil
 	}
+	r.cleared, r.unknown = map[entryKey]bool{}, map[entryKey]bool{}
 	var entries []*FileEntry
 	for i := range m.Files {
-		if f := &m.Files[i]; f.RebalancedFrom == "" && IsRebalanceChunkKey(m.Prefix, m.Bucket, f.S3Key) {
-			entries = append(entries, f)
+		f := &m.Files[i]
+		if f.RebalancedFrom != "" || !IsRebalanceChunkKey(m.Prefix, m.Bucket, f.S3Key) {
+			continue
 		}
+		if ck.only != nil && !slices.Contains(ck.only, uploadOfKey(m.Prefix, m.Bucket, f.S3Key)) {
+			continue
+		}
+		entries = append(entries, f)
 	}
 	r.Unrecorded = len(entries)
 	if len(entries) == 0 {
@@ -162,6 +220,7 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 		}
 		if v == orderClean {
 			r.ByOrder++
+			r.cleared[entryKeyOf(f)] = true
 			continue
 		}
 		marked, err := ck.marked(ctx, f.S3Key)
@@ -170,6 +229,7 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 		}
 		if marked {
 			r.ByMark++
+			r.cleared[entryKeyOf(f)] = true
 			continue
 		}
 		left = append(left, contentChecked{f: f, verdict: v})
@@ -210,6 +270,7 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 		switch {
 		case p.vouched:
 			r.ByContent++
+			r.cleared[entryKeyOf(p.f)] = true
 		case p.found.misbalanced:
 			r.Misbalanced = append(r.Misbalanced, p.found.MovedFile)
 		case p.verdict == orderAtRisk:
@@ -226,6 +287,7 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 				}
 			}
 			r.OrderUnknown = append(r.OrderUnknown, p.found.MovedFile)
+			r.unknown[entryKeyOf(p.f)] = true
 		}
 	}
 	return r, left, nil
@@ -239,6 +301,7 @@ type rebalanceChecker struct {
 	readPrefix string
 	keys       *ObjectKeys // where m's chunks are, as restore reads them
 	repair     bool        // for RepairRebalancedFiles
+	only       []string    // CheckRebalancedFilesUnder's uploads; nil checks every entry
 	e1         *bool
 	backups    map[string]*backupInfo // by upload ID
 	marks      map[string]bool        // by chunk key, as recorded
@@ -662,6 +725,7 @@ func (ck *rebalanceChecker) vouch(f *FileEntry, chunks map[string]*chunkRead) (v
 	res := vouchResult{MovedFile: MovedFile{Path: f.Path, Key: f.S3Key}}
 	if c := chunks[f.S3Key]; c.archived != "" {
 		res.Why = c.archived
+		res.Archived = []string{ck.objectKey(f.S3Key)}
 		return res, false
 	}
 	moved := chunks[f.S3Key].members[name]
@@ -687,6 +751,7 @@ func (ck *rebalanceChecker) vouch(f *FileEntry, chunks map[string]*chunkRead) (v
 	for _, o := range ck.candidates(f) {
 		if chunks[o].archived != "" {
 			archived = append(archived, o)
+			res.Archived = append(res.Archived, ck.objectKey(o))
 			continue
 		}
 		if c := chunks[o].members[name]; c != nil && c.read && sameSecond(c.hdr.ModTime, f.ModTime) {
