@@ -194,7 +194,8 @@ func (p *Pipeline) sweepRoots() []string {
 // sweepKeeps returns the full keys of the data objects under base, the
 // upload's own uploads/<id>/, that the sweep keeps: those m names (chunks,
 // and direct files with the objects their duplicates share), those this run
-// sent, and those deleteReplaced deleted or counted, which a cycle's
+// sent but a left-out file's that no PUT stored (leftOutUnstored), and those
+// deleteReplaced deleted or counted, which a cycle's
 // reportUnnamed names instead. A chunk's key is relative
 // to the prefix, as the uploaders take it (objectKeyFor); a direct file's is
 // full.
@@ -253,14 +254,38 @@ func (p *Pipeline) sweepKeeps(m *manifest.Manifest, base string) (keep, stored m
 		}
 	}
 	if p.directUploader != nil {
+		unstored := p.leftOutUnstored()
 		for _, k := range p.directUploader.SentKeys() {
-			add(k)
+			if !unstored[k] {
+				add(k)
+			}
 		}
 	}
 	for k := range p.replacedObjects() {
 		add(k)
 	}
 	return keep, stored
+}
+
+// leftOutUnstored returns the keys of the direct files the run left out
+// (#1766) that no PUT of this run left an object at: S3 refused each
+// (SkippedFile.object is nil). The sweep doesn't keep them as keys this run
+// sent (sweepKeeps). #2311: what such a key holds is a stopped run's. A
+// resume sends again a file the stopped run stored that changed since, and
+// one it then leaves out loses its entry from the manifest, so the stopped
+// run's object at its key was kept by that rule, named by no manifest, and
+// neither deleted nor counted: deleteSkippedObjects deletes only what a PUT
+// of this run left. A key a PUT of this run may have stored at is the left-out
+// file's object, which deleteSkippedObjects deletes or counts, so the sweep
+// keeps it, and counts it only once.
+func (p *Pipeline) leftOutUnstored() map[string]bool {
+	out := map[string]bool{}
+	for _, f := range p.skipped {
+		if f.object == nil {
+			out[p.directUploader.buildS3Key(f.Path)] = true
+		}
+	}
+	return out
 }
 
 // cleanedKeeps splits keep (sweepKeeps) for the files/ root under the prefix

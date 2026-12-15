@@ -227,15 +227,17 @@ func TestCooldown_FleetConditionsAreApart(t *testing.T) {
 		// #2304: an unreadable heartbeat and a failed listing too.
 		require.NoError(t, mgr.NotifyUnreadableWriter(ctx, "w1", errors.New("AccessDenied"), 2*time.Hour))
 		require.NoError(t, mgr.NotifyFleetListFailed(ctx, "w1", errors.New("AccessDenied"), 2*time.Hour))
+		// #2327: and a cycle that warned.
+		require.NoError(t, mgr.NotifyWarnedWriter(ctx, "w1", "source /data: this cycle left out 1 file", 2*time.Hour))
 	}
 
 	send()
-	require.Len(t, log.types(), 6, "each condition has its own cooldown")
+	require.Len(t, log.types(), 7, "each condition has its own cooldown")
 	for _, ty := range log.types() {
 		assert.Equal(t, AlertTypeStaleWriter, ty, "the wire type is unchanged")
 	}
 	send()
-	assert.Len(t, log.types(), 6, "and each is held by its own cooldown")
+	assert.Len(t, log.types(), 7, "and each is held by its own cooldown")
 }
 
 // TestCooldown_ExpiredEntriesArePruned: the cooldown map was never pruned, and

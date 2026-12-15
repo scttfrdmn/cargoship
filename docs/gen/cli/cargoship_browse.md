@@ -29,6 +29,13 @@ may have replaced an encrypted manifest (--encrypt-manifest), so browse
 restores nothing from it; --trust-plaintext-manifest accepts one you know is
 genuine. One written before v0.44.0 gets a warning.
 
+A version whose chain's versions were uploaded from different source
+directories, or a compacted chain of them, lists the older directories' files
+under their whole path, with a file a newer version replaced among them. A
+selection that holds any of them is refused, as download refuses it, before
+anything is restored or retrieved; one of files under the version's own root
+is restored with a warning. --allow-mixed-roots restores the selection anyway.
+
 Examples:
   # Open the interactive browser
   cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4e5f60718 ./restored
@@ -44,6 +51,7 @@ cargoship browse S3_URL [OUTPUT_DIR] [flags]
 ### Options
 
 ```
+      --allow-mixed-roots          Restore a version whose chain's versions were uploaded from different source directories, or a prune compacted such a chain: files a newer version replaced come back, and an older directory's files are written under their whole path
       --allow-relocated            Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
       --as-of string               With --dataset-id: browse the newest version made on or before this day (YYYY-MM-DD, in the local time zone)
       --dataset-id string          Browse a version of this dataset (S3_URL is then the bucket/prefix); see 'cargoship dataset list'
