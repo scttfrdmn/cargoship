@@ -13,7 +13,7 @@ import (
 // TestCasePairs (#2297 review): a directory that holds two names equal but
 // for the case of their ASCII letters is found as a walk lists it, and
 // only such a directory: names in two directories, a name under another,
-// names with no letter and letters beyond ASCII aren't one.
+// and names with no letter aren't one.
 func TestCasePairs(t *testing.T) {
 	type visit struct {
 		path string
@@ -40,7 +40,7 @@ func TestCasePairs(t *testing.T) {
 		{name: "a name under one equal but for case",
 			walk: []visit{{"/r", true}, {"/r/d", true}, {"/r/d/D", true}, {"/r/d/D/x", false}}},
 		{name: "names with no letter", walk: []visit{{"/r", true}, {"/r/1", false}, {"/r/2", false}}},
-		{name: "letters beyond ASCII", walk: []visit{{"/r", true}, {"/r/Ä", false}, {"/r/ä", false}}},
+		{name: "letters beyond ASCII (round 2)", walk: []visit{{"/r", true}, {"/r/Ä", false}, {"/r/ä", false}}, want: "/r/ä"},
 		{name: "one name", walk: []visit{{"/r", true}, {"/r/Data", true}, {"/r/Data/data", false}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -145,4 +145,41 @@ func TestPathTypeCollisions_FoldsAsTheRestoreDoes(t *testing.T) {
 	assert.Empty(t, PathTypeCollisions(foldingVersion(t, "false", "v1", "a", "ä", "Ä/x")))
 	assert.Equal(t, map[string]string{"Ä/x": "v1", "ä": "v1"}, mergedFiles(foldingVersion(t, "true", "v1", "ä", "Ä/x")),
 		"the merge keeps both")
+}
+
+// TestCasePairs_FoldsAsVerifyDoes pins #2297's review, round 2, point 2:
+// the pair check folds names as verify does (foldedKey, foldsFully), not
+// by ASCII letters alone. Verify of a version that records that its source
+// ignores case folds fully, as a restore to APFS does, while the pair
+// check folded only ASCII letters, so a source that keeps apart names APFS
+// folds together, as NTFS keeps straße and strasse, or an NFD name and its
+// NFC form, recorded that it ignores case. Verify of that version then
+// failed, and `sync --force` recorded the same, so it failed for good. Such
+// a pair now records that the source keeps case, the merge's safe side,
+// and verify compares exactly.
+func TestCasePairs_FoldsAsVerifyDoes(t *testing.T) {
+	nfd, nfc := string([]rune{0x65, 0x301}), string(rune(0xE9)) // é in NFD and in NFC
+	sharpS, kelvin, longS := string(rune(0xDF)), string(rune(0x212A)), string(rune(0x17F))
+	for _, tc := range []struct {
+		name string
+		a, b string // a file, then a directory, in /r
+		pair bool
+	}{
+		{name: "straße beside strasse/", a: "stra" + sharpS + "e", b: "strasse", pair: true},
+		{name: "NFD beside NFC", a: nfd, b: nfc, pair: true},
+		{name: "NFD beside NFC of another case", a: nfd, b: string(rune(0xC9)), pair: true},
+		{name: "the Kelvin sign beside k", a: kelvin, b: "k", pair: true},
+		{name: "the long s beside S", a: longS, b: "S", pair: true},
+		{name: "ß beside s", a: sharpS, b: "s"},
+		{name: "two digits", a: "1", b: "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c CasePairs
+			c.See("/r", true)
+			c.See("/r/"+tc.a, false)
+			assert.Equal(t, tc.pair, c.See("/r/"+tc.b, true))
+			v := foldingVersion(t, "true", "v1", tc.a, tc.b+"/x")
+			assert.Equal(t, tc.pair, len(PathTypeCollisions(v)) > 0, "a pair is what verify finds")
+		})
+	}
 }

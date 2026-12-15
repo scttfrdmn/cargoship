@@ -354,7 +354,11 @@ share of a Linux filesystem, a directory WSL made case sensitive, or a
 case-sensitive volume mounted inside it. Such a directory can hold both `dir`
 and `Dir/`. When the scan finds a directory that holds two names equal but for
 case, the version records that its source keeps case, so the dataset keeps
-both, and no file is hidden.
+both, and no file is hidden. The scan compares names as `verify` does, by
+Unicode case and normalization, so the same goes for `straße` beside `strasse`
+and for a name in NFD beside its NFC form, which NTFS keeps apart. The scan
+compares the names of every directory it lists, including an excluded one and
+one it can't read.
 
 A file the previous version holds that is now a symbolic link or a special file
 (a FIFO, a socket, a device) isn't recorded deleted. Sync stores regular files

@@ -104,10 +104,11 @@ type Manifest struct {
 	// default, false on one that keeps it, as Linux's do. The upload looks
 	// up a name of the source under its other case (ProbeSourceFoldsCase),
 	// writing nothing, and records false when its scan finds a directory
-	// that holds two names equal but for case (CasePairs, #2297 review): a
-	// filesystem can ignore case at the root and keep it below. A version
-	// whose only change is deletions records what the version it builds on
-	// does. A newer version's file hides an older version's entries at the places
+	// that holds two names equal but for case or Unicode normalization, as
+	// verify folds them (CasePairs, #2297 review): a filesystem can ignore
+	// case at the root and keep it below, and NTFS keeps apart names APFS
+	// folds together. A version whose only change is deletions records
+	// what the version it builds on does. A newer version's file hides an older version's entries at the places
 	// above and below it (MergeChain, #2195), and on a source that ignores
 	// case Dir/ and dir are one place, compared so by their ASCII letters.
 	// Nil when the source holds no name to look up, and on every manifest

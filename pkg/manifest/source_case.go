@@ -78,19 +78,30 @@ func probeDir(dir string, most, dirs int) (*bool, int, []string) {
 }
 
 // CasePairs finds, as a walk of a source lists it, a directory that holds
-// two names equal but for the case of their ASCII letters (#2297 review).
-// Such a directory keeps case, whatever the probe of the root found
-// (ProbeSourceFoldsCase), and it is what a merge that folded the names of
-// a version of it would take for a type change: the file dir beside the
-// directory Dir/, both in the source, had a version that stored dir hide
-// Dir/x, and the version after it store Dir/x and hide dir, for as long as
-// both stay. A version whose scan finds one records that its source keeps
-// case. The zero value is ready to use.
+// two names that a source that ignores case could take for one: names equal
+// as verify folds them (foldedKey, foldsFully: Unicode case folding and
+// normalization, as APFS folds them). Such a directory keeps them apart,
+// whatever the probe of the root found (ProbeSourceFoldsCase), and a
+// version whose scan finds one records that its source keeps case. The zero
+// value is ready to use.
+//
+// Two names equal but for the case of their ASCII letters are what a merge
+// that folded the names of a version would take for a type change (#2297
+// review): the file dir beside the directory Dir/, both in the source, had
+// a version that stored dir hide Dir/x, and the version after it store
+// Dir/x and hide dir, for as long as both stay. Any other two are what
+// verify of a version that records its source ignores case would take for
+// a pair that a restore loses (round 2): an NTFS source keeps straße apart
+// from strasse, and an NFD name from its NFC form, and verify failed such
+// a version, as did each one `sync --force` wrote. The version records that
+// its source keeps case, the merge's safe side, so verify compares its
+// names exactly.
 //
 // It holds, for each directory on the walk's current path, a hash of each
-// name in it seen so far that holds an ASCII letter, folded (foldASCII).
-// Two names that hash alike count as a pair, which records that the source
-// keeps case: the safe answer.
+// name seen in it so far, folded. Two names that hash alike count as a
+// pair, which records that the source keeps case: the safe answer. Every
+// name is hashed: one of ASCII characters other than letters can fold
+// alike with another, as ; does with the Greek question mark (U+037E).
 type CasePairs struct {
 	seed   maphash.Seed
 	seeded bool
@@ -118,20 +129,20 @@ func (c *CasePairs) See(path string, dir bool) bool {
 	path = filepath.Clean(path)
 	parent := filepath.Dir(path)
 	for n := len(c.trail); n > 0 && c.trail[n-1].path != parent; n = len(c.trail) {
+		c.trail[n-1] = caseDir{} // round 2: its names go, not only its place on the trail
 		c.trail = c.trail[:n-1]
 	}
 	if n := len(c.trail); n > 0 {
-		if h, ok := c.foldedHash(filepath.Base(path)); ok {
-			top := &c.trail[n-1]
-			if _, seen := top.names[h]; seen {
-				c.found, c.trail = path, nil
-				return true
-			}
-			if top.names == nil {
-				top.names = make(map[uint64]struct{})
-			}
-			top.names[h] = struct{}{}
+		h := maphash.String(c.seed, foldedKey(filepath.Base(path), foldsFully, true))
+		top := &c.trail[n-1]
+		if _, seen := top.names[h]; seen {
+			c.found, c.trail = path, nil
+			return true
 		}
+		if top.names == nil {
+			top.names = make(map[uint64]struct{})
+		}
+		top.names[h] = struct{}{}
 	}
 	if dir {
 		c.trail = append(c.trail, caseDir{path: path})
@@ -141,16 +152,6 @@ func (c *CasePairs) See(path string, dir bool) bool {
 
 // Found returns the path See found the second name of a pair at, or "".
 func (c *CasePairs) Found() string { return c.found }
-
-// foldedHash is the hash of name with its ASCII letters lower-cased
-// (foldASCII), and whether name holds one: one that doesn't is equal but
-// for case to no other name.
-func (c *CasePairs) foldedHash(name string) (uint64, bool) {
-	if !strings.ContainsFunc(name, func(r rune) bool { return 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' }) {
-		return 0, false
-	}
-	return maphash.String(c.seed, foldASCII(name)), true
-}
 
 // foldsCaseAt reports whether name, a name in dir, is opened under its
 // ASCII letters' other case as the same file, and ok whether that tells:

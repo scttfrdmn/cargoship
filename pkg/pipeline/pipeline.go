@@ -818,6 +818,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 	// answer to every path of the version. A directory below that holds two
 	// names equal but for case keeps case, and a merge that folded them took
 	// them for a type change, so the scan records that the source keeps case.
+	// Round 2: so does one that holds two names verify folds alike.
 	if mb, ok := p.manifestBuilder.(*manifest.Builder); ok && mb.SourceFoldsCase() {
 		p.scanner.casePairs = &manifest.CasePairs{}
 		p.scanner.keepsCase = func() {
