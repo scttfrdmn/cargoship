@@ -219,7 +219,8 @@ Being explicit about the boundaries is part of the model:
   it is left out of the run, which exits `1`, rather than stored torn
   ([Files that change during the upload](/intro/data-safety#files-that-change-during-the-upload)).
   To back such files up, upload from a filesystem snapshot or an application's
-  dump, or pause the writers.
+  dump, or pause the writers
+  ([Backing up live data](/guides/backing-up-live-data)).
 - **Not detection of a copy an earlier release stored torn.** Before v0.53.0 a
   file rewritten in place while it was read could be stored torn, with the
   checksum of the torn bytes
