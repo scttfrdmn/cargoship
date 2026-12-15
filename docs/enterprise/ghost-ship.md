@@ -1388,7 +1388,15 @@ Given a prefix below the bucket root,
 `fleet status` that finds no writers says to try the bucket root, where signed-config agents
 report (on stderr with `--json`). A heartbeat that exists but
 can't be read, usually for lack of `kms:Decrypt`, is reported after the others, and
-`fleet status` exits 1; `fleet monitor` fails that pass.
+`fleet status` exits 1. `fleet monitor` fails that pass and alerts on the writer, which it
+can't check, so the writer could stop unnoticed. It alerts too on a pass whose listing of
+the writers fails, such as for lack of `s3:ListBucket`, and that pass still checks the
+budgets. An alert names the permission only when AWS refused the request (`AccessDenied`);
+for a throttled request, a server error or a network fault it names the error instead.
+Each pass logs `fleet check complete` with how many writers it found, and how many
+were stale, unhealthy and unreadable. Before v0.54.0 `fleet monitor` run as a daemon only
+logged both cases, every pass, and sent no alert
+([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)).
 
 A writer's age is from the earlier of the heartbeat's `updated_at`, on the writer's clock,
 and when S3 stored it, on S3's, so a writer whose clock runs ahead can't look fresh after
@@ -1466,11 +1474,12 @@ agents report. Pass `--allow-empty` for a fleet whose agents haven't reported ye
 
 `fleet monitor` fires a stale-writer alert (and evaluates budgets) through the channels you
 configure with `cargoship alerts`; run it on a schedule from the control machine. The
-unhealthy-writer and empty-fleet alerts are stale-writer alerts too, so the same channels
-and a `WriterStaleSeconds` alarm catch them. The alert secrets must be in its environment
+unhealthy-writer, unreadable-heartbeat, failed-listing and empty-fleet alerts are
+stale-writer alerts too, so the same channels and a `WriterStaleSeconds` alarm catch them.
+The alert secrets must be in its environment
 (see [environment variables](/reference/environment-variables)). With `--once` it exits 1
-when a writer is stale or unhealthy, no writer is found, or an alert or budget check
-fails. On the box itself, use Compose:
+when a writer is stale, unhealthy or unreadable, the writers can't be listed, no writer is
+found, or an alert or budget check fails. On the box itself, use Compose:
 
 ```bash
 docker compose -f ./lab-nas-1/compose.yaml ps
