@@ -1480,9 +1480,10 @@ agents report. Pass `--allow-empty` for a fleet whose agents haven't reported ye
 ### What fleet monitor alerts on
 
 Each condition alerts at most once per cooldown window (24 hours) for each writer, or for
-the fleet. A pass where the listing works ends the window of "Listing failed", and a
-pass where the budget check works ends the window of "Budget check failed", so a failure
-after a recovery alerts at once:
+the fleet. A pass where the listing works cuts the window of "Listing failed" to 1 hour
+from its last alert, and a pass where the budget check works does the same for "Budget
+check failed". So a failure after a recovery alerts within the hour, and one that fails
+on alternate passes alerts at most hourly:
 
 | Condition | When |
 |---|---|

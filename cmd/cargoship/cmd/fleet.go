@@ -512,8 +512,9 @@ Examples:
 			monitorBudgets := func(ctx context.Context) error {
 				bErr := mgr.MonitorBudgets(ctx)
 				if bErr == nil {
-					// The #2352 review: a check that works ends the failed
-					// check's cooldown, so a new failure alerts at once.
+					// The #2352 review: a check that works cuts the failed
+					// check's cooldown to an hour from its last alert, so a
+					// new failure alerts within the hour.
 					mgr.BudgetCheckRecovered(args[0])
 					return nil
 				}

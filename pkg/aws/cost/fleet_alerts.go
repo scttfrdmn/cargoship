@@ -150,29 +150,38 @@ func (m *Manager) NotifyBudgetCheckFailed(ctx context.Context, target string, ch
 	return m.notifier.SendAlert(ctx, alert)
 }
 
-// FleetListRecovered ends the cooldown of target's failed-listing alert
-// (NotifyFleetListFailed), for a fleet monitor pass whose listing worked, so
-// a listing that fails again alerts at once (the #2352 review). Its cooldown
-// was time-only: a failure, a recovery, then a new failure within the
-// cooldown period sent nothing for the new one.
+// fleetRecoveryCooldown is the most of a failed listing's or failed budget
+// check's alert cooldown that a fleet monitor pass that finds it working
+// again leaves: the cooldown ends at most this long after the alert was last
+// sent (the #2352 review). Without a recovery it is the whole cooldown
+// period, 24h by default. So a new failure after a recovery alerts within
+// the hour, and one that fails on alternate passes alerts at most hourly,
+// not on each failure: every 5 minutes, at the default interval.
+const fleetRecoveryCooldown = time.Hour
+
+// FleetListRecovered shortens the cooldown of target's failed-listing alert
+// (NotifyFleetListFailed), for a fleet monitor pass whose listing worked, to
+// end at most fleetRecoveryCooldown after the alert was last sent. Its
+// cooldown was time-only: a failure, a recovery, then a new failure within
+// the cooldown period sent nothing for the new one.
 func (m *Manager) FleetListRecovered(target string) {
-	m.clearFleetCondition(target, conditionFleetListFailed)
+	m.shortenFleetCondition(target, conditionFleetListFailed)
 }
 
 // BudgetCheckRecovered is FleetListRecovered for target's failed budget
 // check (NotifyBudgetCheckFailed), on a pass whose budget check worked.
 func (m *Manager) BudgetCheckRecovered(target string) {
-	m.clearFleetCondition(target, conditionBudgetCheckFailed)
+	m.shortenFleetCondition(target, conditionBudgetCheckFailed)
 }
 
-// clearFleetCondition ends the cooldowns of target's fleet alerts of
-// condition on every channel.
-func (m *Manager) clearFleetCondition(target, condition string) {
+// shortenFleetCondition cuts the cooldowns of target's fleet alerts of
+// condition, on every channel, to fleetRecoveryCooldown.
+func (m *Manager) shortenFleetCondition(target, condition string) {
 	if m.notifier == nil || m.notifier.cooldowns == nil {
 		return
 	}
 	scope := alertScope(&BudgetAlert{Type: AlertTypeStaleWriter, ProjectID: target})
-	m.notifier.cooldowns.clear(scope, AlertTypeStaleWriter, condition)
+	m.notifier.cooldowns.shorten(scope, AlertTypeStaleWriter, condition, fleetRecoveryCooldown)
 }
 
 // deniedAccess reports whether err is AWS refusing a request for want of

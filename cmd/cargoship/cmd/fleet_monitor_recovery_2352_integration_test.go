@@ -4,11 +4,13 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -65,13 +67,51 @@ func runMonitorDaemonSteps(t *testing.T, url string, steps []monitorStep, args .
 	return log.String()
 }
 
-// TestFleetMonitorDaemon_AlertsAgainAfterARecovery pins the #2352 review's
-// item 4. The failed-budget-check and failed-listing alerts had time-only
-// cooldowns, so a failure, a recovery, then a new failure within the
-// cooldown period (24h by default) sent nothing for the new one. A pass
-// where the condition is clean ends its cooldown, so the new failure alerts
-// at once.
-func TestFleetMonitorDaemon_AlertsAgainAfterARecovery(t *testing.T) {
+// cooldownLeft returns how long after its last alert each cooldown of
+// condition in the cooldown files under the test's data directories ends.
+func cooldownLeft(t *testing.T, condition string) []time.Duration {
+	t.Helper()
+	var dirs []string
+	if d := os.Getenv("XDG_DATA_HOME"); d != "" {
+		dirs = append(dirs, filepath.Join(d, "cargoship"))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, filepath.Join(home, ".cargoship"))
+	}
+	var left []time.Duration
+	for _, dir := range dirs {
+		files, err := filepath.Glob(filepath.Join(dir, "alert_cooldowns*.json"))
+		require.NoError(t, err)
+		for _, f := range files {
+			b, err := os.ReadFile(f)
+			require.NoError(t, err)
+			var doc struct {
+				Cooldowns []struct {
+					Condition string    `json:"condition"`
+					At        time.Time `json:"at"`
+					Until     time.Time `json:"until"`
+				} `json:"cooldowns"`
+			}
+			require.NoError(t, json.Unmarshal(b, &doc), f)
+			for _, c := range doc.Cooldowns {
+				if c.Condition == condition {
+					left = append(left, c.Until.Sub(c.At))
+				}
+			}
+		}
+	}
+	return left
+}
+
+// TestFleetMonitorDaemon_ARecoveryShortensTheCooldown pins the #2352
+// review's item 4. The failed-budget-check and failed-listing alerts had
+// time-only cooldowns, so a failure, a recovery, then a new failure within
+// the cooldown period (24h by default) sent nothing for the new one. A pass
+// where the condition is clean cuts its cooldown to an hour from the last
+// alert, so the new failure alerts within the hour. One that flaps, as
+// here, fail, recover, fail, within the hour, alerts once: cooldowns ended
+// at the recovery sent an alert for each failure.
+func TestFleetMonitorDaemon_ARecoveryShortensTheCooldown(t *testing.T) {
 	healthy := func(t *testing.T, e *uploadEmulator) {
 		t.Helper()
 		e.heartbeat(t, "nas", fleet.WriterStatus{WriterID: "w1", UpdatedAt: time.Now(),
@@ -97,9 +137,16 @@ func TestFleetMonitorDaemon_AlertsAgainAfterARecovery(t *testing.T) {
 			{corrupt, "budget monitoring failed", 3},
 		}, "--threshold", "1h")
 		got := hook.matching(`"stale_writer"`, "could not check the budgets")
-		if len(got) != 2 {
-			t.Errorf("%d alerts for two failed budget checks with a recovery between them, want 2:\n%v\n%s",
+		if len(got) != 1 {
+			t.Errorf("%d alerts for two failed budget checks within the hour, a recovery between them, want 1:\n%v\n%s",
 				len(got), hook.all(), log)
+		}
+		left := cooldownLeft(t, "budget_check_failed")
+		require.NotEmpty(t, left, "no cooldown recorded for the alert")
+		for _, d := range left {
+			if d > time.Hour {
+				t.Errorf("the recovery left the failed budget check's cooldown at %v after its alert, want an hour at most", d)
+			}
 		}
 	})
 
@@ -131,9 +178,16 @@ func TestFleetMonitorDaemon_AlertsAgainAfterARecovery(t *testing.T) {
 			{func() { deny.Store(true) }, "failed to list writer statuses", 3},
 		}, "--threshold", "1h")
 		got := hook.matching(`"stale_writer"`, "could not list the writers")
-		if len(got) != 2 {
-			t.Errorf("%d alerts for two failed listings with a recovery between them, want 2:\n%v\n%s",
+		if len(got) != 1 {
+			t.Errorf("%d alerts for two failed listings within the hour, a recovery between them, want 1:\n%v\n%s",
 				len(got), hook.all(), log)
+		}
+		left := cooldownLeft(t, "list_failed")
+		require.NotEmpty(t, left, "no cooldown recorded for the alert")
+		for _, d := range left {
+			if d > time.Hour {
+				t.Errorf("the recovery left the failed listing's cooldown at %v after its alert, want an hour at most", d)
+			}
 		}
 	})
 }
