@@ -63,6 +63,11 @@ Each state file contains upload progress, configuration, and file hashes.
 
 			// Direct resume by upload ID
 			uploadID := args[0]
+			// #2319: a usage error, before it says anything, as resume clean
+			// refuses it. It said it was resuming the upload, then exited 1.
+			if err := resume.ValidateUploadID(uploadID); err != nil {
+				return fmt.Errorf("%w: %w ('cargoship resume list' lists the uploads it can resume)", ErrUsage, err)
+			}
 			// #2217: a budget in the config file refuses the resume (#1694)
 			// before it says anything. The refusal came at the gate, after
 			// the upload's state was printed. The gate keeps its own check.
@@ -388,22 +393,25 @@ Each file is typically 10-50 KB.
 			}
 			fmt.Println()
 
+			// #2319: one it couldn't remove (ErrNotRemoved) is warned of, and
+			// fails the clean, exit 1, after the count of those it removed.
+			// The clean said it succeeded, and exited 0.
+			kind := "old"
+			var count int
 			if cleanCompleted {
-				// Clean only completed uploads
-				count, err := cleanCompletedStates(cmd.ErrOrStderr())
-				if err != nil {
-					return fmt.Errorf("failed to clean completed states: %w", err)
-				}
-				fmt.Printf("✅ Removed %d completed upload state(s)\n", count)
+				kind = "completed"
+				count, err = cleanCompletedStates(cmd.ErrOrStderr())
 			} else {
-				// Clean by age
-				count, err := resume.CleanupOldStates(maxAge, cmd.ErrOrStderr())
-				if err != nil {
-					return fmt.Errorf("failed to clean old states: %w", err)
-				}
-				fmt.Printf("✅ Removed %d old upload state(s)\n", count)
+				count, err = resume.CleanupOldStates(maxAge, cmd.ErrOrStderr())
 			}
-
+			switch {
+			case errors.Is(err, resume.ErrNotRemoved):
+				fmt.Printf("⚠️  Removed %d %s upload state(s), but not all\n", count, kind)
+				return fmt.Errorf("resume clean: %w", err)
+			case err != nil:
+				return fmt.Errorf("failed to clean %s states: %w", kind, err)
+			}
+			fmt.Printf("✅ Removed %d %s upload state(s)\n", count, kind)
 			return nil
 		},
 	}
@@ -1809,7 +1817,8 @@ func makeProgressBar(percent float64, width int) string {
 
 // cleanCompletedStates removes state files for completed uploads, and writes
 // a warning on warn for each it skipped or couldn't remove (#1906: on
-// os.Stderr, and on stdout).
+// os.Stderr, and on stdout). When it couldn't remove one, it returns the
+// number it removed and an error that matches resume.ErrNotRemoved (#2319).
 func cleanCompletedStates(warn io.Writer) (int, error) {
 	states, skipped, err := resume.ListStates()
 	if err != nil {
@@ -1817,11 +1826,12 @@ func cleanCompletedStates(warn io.Writer) (int, error) {
 	}
 	warnSkippedStates(warn, skipped)
 
-	count := 0
+	count, failed := 0, 0
 	for _, state := range states {
 		if state.IsComplete() {
 			if err := resume.DeleteState(state.UploadID); err != nil {
 				_, _ = fmt.Fprintf(warn, "⚠️  Warning: Failed to delete state %s: %v\n", state.UploadID, err)
+				failed++
 				continue
 			}
 			count++
@@ -1833,10 +1843,11 @@ func cleanCompletedStates(warn io.Writer) (int, error) {
 		// #1936 review: a line for each snapshot it couldn't remove.
 		for _, e := range joinedErrors(err) {
 			_, _ = fmt.Fprintf(warn, "⚠️  Warning: %v\n", e)
+			failed++
 		}
 	}
 
-	return count, nil
+	return count, resume.NotRemovedError(failed) // #2319
 }
 
 // warnSkippedStates writes a warning line on w for each state file

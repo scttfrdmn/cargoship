@@ -73,8 +73,18 @@ falls back to a plaintext manifest.
 Use this when even file *names and structure* are sensitive (e.g. clinical or
 proprietary datasets), not just file contents. The final manifest is stored as
 `manifest.encrypted.json.gz`, and the partial manifest of a running upload as
-`manifest.partial.encrypted.json.gz`. An encrypted manifest is also authenticated:
-`info` and `verify` report it as `encrypted (KMS envelope, authenticated)`.
+`manifest.partial.encrypted.json.gz`. An encrypted manifest is also authenticated,
+as sealed under the KMS key that opened it: `info` and `verify` report it as
+`encrypted (KMS envelope, authenticated as sealed under arn:aws:kms:…)`.
+
+That shows only that its writer could use that key. Since v0.54.0 a reader
+judges that key against the dataset's: the key of the version it builds on, and
+the key its data is stored under. One sealed under another key is refused, and
+so is a rotation to a new key (`sync --kms-key-id NEW --encrypt-manifest` over
+versions under the old one), until you pass `--trust-manifest-key NEW_KEY_ARN`.
+To skip the flag, rotate with a full version (`sync --force`). AWS KMS automatic
+rotation keeps the key, so it needs neither. See
+[Encrypted manifests and the key they are sealed under](/project/security#encrypted-manifests-and-the-key-they-are-sealed-under).
 
 A plaintext manifest is checked by how it's stored. Since v0.51.0 a reader
 (`restore`, `download`, `browse`, the archive shell, `verify --deep`) refuses a

@@ -37,7 +37,7 @@ func (f *storageFakeS3) GetObject(_ context.Context, in *s3.GetObjectInput, _ ..
 		return nil, &types.NoSuchKey{}
 	}
 	out := &s3.GetObjectOutput{Body: &storageBody{Reader: strings.NewReader("data"), f: f},
-		ServerSideEncryption: types.ServerSideEncryption(o.enc.Algorithm)}
+		ServerSideEncryption: types.ServerSideEncryption(o.enc.Algorithm), LastModified: aws.Time(o.written)}
 	if o.enc.KMSKeyID != "" {
 		out.SSEKMSKeyId = aws.String(o.enc.KMSKeyID)
 	}
@@ -243,9 +243,12 @@ func TestManifestStorageGuard_CheckHead(t *testing.T) {
 			wantNote: "trusted on request", wantHeads: 2},
 		{name: "data not under a KMS key takes one HEAD",
 			objects: map[string]storedObject{chunk: {sses3, recent}, plain: {sses3, recent}}, src: plainSrc, wantHeads: 1},
-		{name: "an encrypted manifest takes none",
+		// #2300: one HEAD of its data, for the key it is sealed under, and
+		// none of the manifest object.
+		{name: "an encrypted manifest takes no HEAD of itself",
 			objects: map[string]storedObject{chunk: {kms, recent}},
-			src:     ManifestSource{Bucket: "b", Key: UploadKey(prefix, id, EncryptedManifestFileNameGZ), Encrypted: true}},
+			src: ManifestSource{Bucket: "b", Key: UploadKey(prefix, id, EncryptedManifestFileNameGZ), Encrypted: true,
+				KeyID: kms.KMSKeyID}, wantHeads: 1},
 		{name: "a manifest whose storage can't be read is refused",
 			objects: map[string]storedObject{chunk: {kms, recent}, plain: {kms, recent}},
 			headErr: map[string]error{plain: errors.New("throttled")}, src: plainSrc, wantRefus: true, wantHeads: 2},
