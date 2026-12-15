@@ -713,8 +713,10 @@ refusal names the key, the key it was judged against, and the version above:
   it, by the key of the first data under a KMS key at or below the plaintext
   version. After `sync --kms-key-id NEW --encrypt-manifest` over a plaintext
   dataset under OLD, pass `--trust-manifest-key OLD` on each run while the
-  plaintext versions are in the chain, or write a full version under NEW. If you
-  don't know OLD, someone else stored that version, maybe under the account's
+  plaintext versions are in the chain, or write a full version under NEW. Reads of
+  the result need `--trust-manifest-key NEW`, the key it is sealed under, not OLD.
+  If OLD is the account's `aws/s3` key, don't trust it on each run: write the full
+  version instead (`sync --force`). If you don't know OLD, someone else stored that version, maybe under the account's
   `aws/s3` key, which anyone who may write to the bucket can use: treat it as an
   incident, as above.
 - **`… was read from its encrypted manifest …, but what it holds records no
