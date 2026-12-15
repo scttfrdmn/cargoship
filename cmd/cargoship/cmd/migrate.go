@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/migration"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // NewMigrateCmd creates the migrate command
@@ -116,7 +118,12 @@ Examples:
 
 			// Load AWS configuration (#986: --region, else AWS_REGION / the
 			// profile, else the destination bucket's region).
-			ctx := context.Background()
+			// #2314: the command's context, so a caller can cancel the
+			// migration (main's is Background).
+			ctx := cmd.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
 			destBucket, destPrefix, _ := parseS3URL(destination)
 			cfg, err := loadAWSConfig(ctx, region, destBucket)
 			if err != nil {
@@ -194,8 +201,20 @@ Examples:
 				fmt.Println()
 			}
 
-			// Perform migration
-			result, err := migrator.Migrate(ctx, req)
+			// Perform migration. #2314: SIGINT or SIGTERM stops it as it stops
+			// upload (#1244): the upload keeps what it stored, saves its
+			// partial manifest and resume state, aborts its open multipart
+			// uploads, the extracted files are removed (unless --keep-temp),
+			// and migrate exits 130 or 143. It caught neither, so a signal
+			// killed it mid-run and left the extraction directory behind.
+			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
+			result, err := migrator.Migrate(runCtx, req)
+			stopSignals()
+			if sig := caughtSignal(); stoppedBySignal(sig, err) {
+				return newMigrateInterruptedError(sig, err, keepTemp)
+			} else if sig != nil {
+				warnMigrateSignal(cmd.ErrOrStderr(), sig, result, err)
+			}
 			if err != nil {
 				return fmt.Errorf("migration failed: %w", err)
 			}
@@ -262,6 +281,71 @@ Examples:
 		"Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#1249, #1078)")
 
 	return cmd
+}
+
+// migrateInterruptedError is a migration that SIGINT or SIGTERM stopped
+// (#2314). It unwraps to the *InterruptedError, so it exits 130 or 143.
+// UploadID is the upload the signal stopped, or "" when it came before the
+// upload started, which stores nothing. tempDir is where --keep-temp kept
+// the extracted files ("" when they were removed, or it isn't known).
+type migrateInterruptedError struct {
+	*InterruptedError
+	keepTemp bool
+	tempDir  string
+}
+
+// newMigrateInterruptedError is the error of a migration that sig stopped,
+// which failed with err; keepTemp is --keep-temp.
+func newMigrateInterruptedError(sig os.Signal, err error, keepTemp bool) error {
+	e := &migrateInterruptedError{InterruptedError: &InterruptedError{Signal: sig}, keepTemp: keepTemp}
+	var stopped *migration.InterruptedUploadError
+	if errors.As(err, &stopped) {
+		e.UploadID = stopped.UploadID
+		if st, lerr := resume.LoadState(stopped.UploadID); keepTemp && lerr == nil {
+			e.tempDir = st.SourceDir
+		}
+	}
+	return e
+}
+
+// Error names the signal, what is kept, and the way on.
+func (e *migrateInterruptedError) Error() string {
+	name := signalName(e.Signal)
+	if e.UploadID == "" {
+		return fmt.Sprintf("migration interrupted by %s before it stored anything: the extracted files are removed, and "+
+			"the original archive is kept. Run the same command again to migrate it", name)
+	}
+	kept := fmt.Sprintf("migration interrupted by %s: upload %s keeps what it stored, its partial manifest and its "+
+		"local resume state, and the original archive is kept", name, e.UploadID)
+	switch {
+	case e.keepTemp && e.tempDir != "":
+		return fmt.Sprintf("%s. --keep-temp kept the extracted files in %s: run `cargoship resume %s` to finish the "+
+			"upload from them, or run the same command again to migrate the archive afresh, and `cargoship delete` "+
+			"upload %s", kept, e.tempDir, e.UploadID, e.UploadID)
+	case e.keepTemp:
+		return fmt.Sprintf("%s. --keep-temp kept the extracted files under the --temp-dir: run `cargoship resume %s` "+
+			"to finish the upload from them, or run the same command again to migrate the archive afresh, and "+
+			"`cargoship delete` upload %s", kept, e.UploadID, e.UploadID)
+	}
+	return fmt.Sprintf("%s. The extracted files it uploads from are removed, so it can't be resumed: run the same "+
+		"command again to migrate the archive afresh, and `cargoship delete` upload %s to remove what it stored",
+		kept, e.UploadID)
+}
+
+// Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and
+// 143 for SIGTERM.
+func (e *migrateInterruptedError) Unwrap() error { return e.InterruptedError }
+
+// warnMigrateSignal warns on w of sig, which reached a migration that ended
+// with result and err without stopping it (#2038 review): after its upload
+// completed, which stands, or as it failed on its own, whose error is
+// reported.
+func warnMigrateSignal(w io.Writer, sig os.Signal, result *migration.MigrateResult, err error) {
+	if err == nil && result != nil && result.UploadID != "" {
+		warnLateSignal(w, sig, result.UploadID)
+		return
+	}
+	warnSignalOnFailure(w, sig, "the migration")
 }
 
 // handleDryRun handles dry-run mode. The costs are priced by

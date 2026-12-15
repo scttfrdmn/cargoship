@@ -693,6 +693,19 @@ delete, so their objects stay. `cargoship delete` removes them by the upload's
 URL (see
 [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload)).
 
+Since v0.54.0, Ctrl-C or `SIGTERM` (a cron timeout, a systemd stop, a
+shutdown) stops a sync as it stops an upload
+([#2314](https://github.com/scttfrdmn/cargoship/issues/2314)): it keeps what
+it stored, saves its partial manifest and its local resume state, aborts its
+open multipart uploads, and exits `130` or `143` naming
+`cargoship resume <upload-id>`. Before, the signal killed it: nothing was
+saved, a chunk's open multipart upload kept billing its parts, and the resume
+uploaded everything again. A sync now saves its partial manifest beside its
+chunks while it runs, as an upload does, and deletes it once the version is
+recorded, which needs `s3:DeleteObject`, as a failed sync's cleanup does. A
+sync with `--writer-id` saves none, since a fleet writer's role can't delete
+it, so the resume of one uploads its changes again.
+
 An interrupted sync can also be resumed, with `cargoship resume <upload-id>`
 ([Resuming](/guides/resuming)). A file it stored that is deleted from the
 source before the resume is left out of the version. With `--track-deletes`

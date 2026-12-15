@@ -2,6 +2,7 @@ package migration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -435,6 +436,9 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 	}
 
 	result, err := pipe.Run(ctx, sourcePath)
+	if stopped := interruptedUpload(ctx, result, err); stopped != nil {
+		return nil, stopped // #2314
+	}
 	if err != nil {
 		return nil, fmt.Errorf("pipeline run failed: %w", err)
 	}
@@ -477,6 +481,43 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 		"chunks", stats.ChunksCreated)
 
 	return stats, nil
+}
+
+// InterruptedUploadError is a migration whose upload a cancel of its context
+// stopped, as the CLI's SIGINT or SIGTERM handler cancels it (#2314). The
+// upload keeps what it stored, its partial manifest and its local resume
+// state, as an interrupted `cargoship upload` does; the extracted files are
+// removed unless KeepTemp. It unwraps to the context's cause, so
+// errors.Is(err, context.Canceled) holds for a plain cancel.
+//
+// The upload's failure was "pipeline completed with errors: N errors", which
+// wrapped neither the cancel nor the upload ID, so a caller could tell an
+// interruption from a failure of its own only by its signal handler, and
+// couldn't name the upload left in S3.
+type InterruptedUploadError struct {
+	UploadID string
+	Cause    error
+}
+
+// Error names the upload and the cause.
+func (e *InterruptedUploadError) Error() string {
+	return fmt.Sprintf("upload %s interrupted: %v", e.UploadID, e.Cause)
+}
+
+// Unwrap returns the context's cause.
+func (e *InterruptedUploadError) Unwrap() error { return e.Cause }
+
+// interruptedUpload returns the *InterruptedUploadError of a pipeline run
+// that returned result and runErr when a cancel of ctx stopped it, and nil
+// for a run that succeeded or failed on its own. A run stopped for the
+// cancel finds ctx done and is marked interrupted (pipeline.Result
+// Interrupted); one that failed otherwise as the cancel came returns its own
+// error.
+func interruptedUpload(ctx context.Context, result *pipeline.Result, runErr error) error {
+	if result == nil || !result.Interrupted || ctx.Err() == nil || (runErr != nil && !errors.Is(runErr, context.Canceled)) {
+		return nil
+	}
+	return &InterruptedUploadError{UploadID: result.UploadID, Cause: context.Cause(ctx)}
 }
 
 // chunkShards returns the shards m's chunks are in, ascending, each once.
