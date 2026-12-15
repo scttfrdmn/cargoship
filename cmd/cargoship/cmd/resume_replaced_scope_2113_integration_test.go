@@ -33,7 +33,10 @@ import (
 // own uploads/<id>/files/ now, or under the files/ root a direct upload
 // before #2052 stored it in under the prefix path.Join cleaned (#2095), the
 // bucket root's for a prefix that cleans to it (#2107), when no upload's
-// manifest is stored in that root. Any other is kept and named.
+// manifest is stored in that root. Any other is kept and named. #2381: a
+// manifest of this upload's ID in that root is its manifest under another
+// spelling of the prefix, so the resume is refused before it stores or
+// deletes anything.
 func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 	const other = "20261201-0000000000002113"
 	for _, tc := range []struct {
@@ -46,6 +49,10 @@ func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 		// beside is an object stored in a.txt's root besides.
 		beside func(prefix, id string) string
 		kept   bool
+		// refused is the root, under another spelling of the prefix, where
+		// beside is this upload ID's manifest, which refuses the resume
+		// (#2381).
+		refused string
 	}{
 		{name: "the upload's own key", prefix: "p", stored: true,
 			key: func(prefix, id string) string { return manifest.UploadKey(prefix, id, "files/a.txt") }},
@@ -62,13 +69,13 @@ func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 			key: func(prefix, id string) string { return path.Join(prefix, "uploads", id, "files", "a.txt") },
 			beside: func(prefix, id string) string {
 				return path.Join(prefix, "uploads", id, manifest.ManifestFileNameGZ)
-			}},
+			}, refused: "x/y"},
 		{name: "at the bucket root, under a root detour, in the root of a bucket-root upload", prefix: "x/..", stored: true,
 			kept: true,
 			key:  func(prefix, id string) string { return path.Join(prefix, "uploads", id, "files", "a.txt") },
 			beside: func(prefix, id string) string {
 				return path.Join(prefix, "uploads", id, manifest.ManifestFileNameGZ)
-			}},
+			}, refused: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -88,6 +95,17 @@ func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 			var err error
 			stderr := captureStderr(t, func() { out, err = runResumeCmd(t, id) })
 			t.Log(stderr)
+			if beside != "" {
+				// #2381: beside is this upload ID's manifest, under the prefix
+				// as path.Join cleans it, so the resume is refused before it
+				// stores or deletes anything.
+				require.Error(t, err, out)
+				assert.Contains(t, err.Error(), "refusing to resume upload "+id+" under s3://"+e.bucket+"/"+tc.prefix+
+					": it is complete under s3://"+e.bucket+"/"+tc.refused+", another spelling of this prefix")
+				assert.True(t, e.holds(t, beside), "%s stays", beside)
+				assert.True(t, e.holds(t, key), "%s stays", key)
+				return
+			}
 			require.NoError(t, err, out)
 			m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, tc.prefix, id)
 			require.NoError(t, err, "the upload's final manifest is stored")

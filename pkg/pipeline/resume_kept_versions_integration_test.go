@@ -1,0 +1,98 @@
+//go:build integration
+
+package pipeline
+
+import (
+	"bytes"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// directManifest2381 is the manifest of direct upload id under prefix of one
+// file per key of keys, recorded at that key.
+func directManifest2381(t *testing.T, f *modeFixture, prefix, id string, keys ...string) *manifest.Builder {
+	t.Helper()
+	b, err := manifest.NewBuilder(id, "/src", f.bucket, prefix, f.region)
+	require.NoError(t, err)
+	now := time.Now()
+	for i, k := range keys {
+		p := fmt.Sprintf("/src/f%d.txt", i)
+		b.AddFile(manifest.FileEntry{Path: p, Size: 1, ModTime: now})
+		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: k, Size: 1, ModTime: now, Mode: 0o600})
+	}
+	return b
+}
+
+// put2381 stores body at key in f's bucket.
+func put2381(t *testing.T, f *modeFixture, key string, body []byte) {
+	t.Helper()
+	_, err := f.plain.PutObject(f.ctx, &s3.PutObjectInput{Bucket: aws.String(f.bucket), Key: aws.String(key),
+		Body: bytes.NewReader(body)})
+	require.NoError(t, err)
+}
+
+// TestReadDatasetNames pins what a resume reads of the other uploads of its
+// dataset (#2381): the keys each final and partial manifest under the
+// prefix names, by the uploads that name them, but those of the upload it
+// resumes, as `cargoship delete` counts them (#1432). A manifest it can't
+// read, or one stored under another upload's ID, is an error: what it names
+// is unknown.
+func TestReadDatasetNames(t *testing.T) {
+	f := newModeFixture(t)
+	prefix := fmt.Sprintf("dataset-names-2381-%d", time.Now().UnixNano())
+	a, b, c := "20261214-00000000000000aa", "20261214-00000000000000bb", "20261214-00000000000000cc"
+	aFile := manifest.UploadKey(prefix, a, "files/a.txt")
+	aOther := manifest.UploadKey(prefix, a, "files/other.txt")
+	bOwn := manifest.UploadKey(prefix, b, "files/b.txt")
+	own := manifest.UploadKey(prefix, a, "files/own.txt")
+
+	// B, a version prune compacted, names a file A stored, and its own.
+	require.NoError(t, directManifest2381(t, f, prefix, b, aFile, bOwn).Finalize().UploadToS3(f.ctx, f.plain, true))
+	// C, interrupted, names A's other file in its partial manifest.
+	snap, err := directManifest2381(t, f, prefix, c, aOther).SnapshotJSON()
+	require.NoError(t, err)
+	partial, err := snap.Compressed()
+	require.NoError(t, err)
+	put2381(t, f, manifest.UploadKey(prefix, c, manifest.PartialManifestFileNameGZ), partial)
+	// A's own manifest, which the resume just stored, is left out.
+	require.NoError(t, directManifest2381(t, f, prefix, a, own).Finalize().UploadToS3(f.ctx, f.plain, true))
+
+	named, err := readDatasetNames(f.ctx, f.plain, nil, f.bucket, prefix, a)
+	require.NoError(t, err)
+	assert.Equal(t, []string{b}, named[aFile])
+	assert.Equal(t, []string{b}, named[bOwn])
+	assert.Equal(t, []string{c}, named[aOther], "an interrupted upload's partial manifest names what it stored")
+	assert.NotContains(t, named, own, "the resumed upload's own manifest isn't another's")
+
+	t.Run("a manifest it can't read", func(t *testing.T) {
+		bad := "20261214-00000000000000dd"
+		put2381(t, f, manifest.UploadKey(prefix, bad, manifest.ManifestFileNameGZ), []byte("not a manifest"))
+		t.Cleanup(func() {
+			_, _ = f.plain.DeleteObject(f.ctx, &s3.DeleteObjectInput{Bucket: aws.String(f.bucket),
+				Key: aws.String(manifest.UploadKey(prefix, bad, manifest.ManifestFileNameGZ))})
+		})
+		_, err := readDatasetNames(f.ctx, f.plain, nil, f.bucket, prefix, a)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "read the manifest of upload "+bad+": ")
+	})
+
+	t.Run("a partial manifest of another upload's ID", func(t *testing.T) {
+		moved := "20261214-00000000000000ee"
+		put2381(t, f, manifest.UploadKey(prefix, moved, manifest.PartialManifestFileNameGZ), partial) // C's
+		t.Cleanup(func() {
+			_, _ = f.plain.DeleteObject(f.ctx, &s3.DeleteObjectInput{Bucket: aws.String(f.bucket),
+				Key: aws.String(manifest.UploadKey(prefix, moved, manifest.PartialManifestFileNameGZ))})
+		})
+		_, err := readDatasetNames(f.ctx, f.plain, nil, f.bucket, prefix, a)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "read the partial manifest of upload "+moved+": ")
+	})
+}

@@ -203,6 +203,9 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				config.S3Prefix, config.ResumeUploadID); err != nil {
 				return nil, err
 			}
+			if err := refuseOtherSpelling(ctx, config); err != nil { // #2381
+				return nil, err
+			}
 			// Download partial manifest from S3. #913: an --encrypt-manifest
 			// upload's partial is encrypted, so read it with the KMS client.
 			var partialManifest *manifest.Manifest
@@ -274,6 +277,9 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				// #119: no saved progress in S3 — the run was interrupted before
 				// the first partial-manifest save, or already completed. Resume as
 				// a fresh upload under the resume ID rather than failing hard.
+				if err := refusePrunedResume(ctx, config); err != nil { // #2381
+					return nil, err
+				}
 				fmt.Printf("📦 No saved progress for %s in S3 — starting a fresh upload.\n", config.ResumeUploadID)
 				config.UploadID = config.ResumeUploadID
 				config.ResumeMode = false
