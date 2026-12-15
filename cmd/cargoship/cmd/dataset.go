@@ -870,8 +870,20 @@ func droppedFiles(ctx context.Context, out io.Writer, plan *manifest.PrunePlan, 
 		}
 	}
 	_, _ = fmt.Fprintf(out, "  ⚠️  Drop: %d file(s) no kept version holds leave the backup with the pruned versions: %s.\n",
-		len(dropped), namedList(dropped))
+		len(dropped), printableList(dropped))
 	return nil
+}
+
+// printableList is namedList of paths, each made printable (printable,
+// #2299 review): a manifest's paths are whatever its writer recorded, and
+// a fleet writer's credentials can record one that holds a terminal escape
+// or a newline.
+func printableList(paths []string) string {
+	named := make([]string, 0, min(len(paths), manifest.MaxNamedSkipped))
+	for _, p := range paths[:cap(named)] {
+		named = append(named, printable(p))
+	}
+	return namedListOf(named, len(paths))
 }
 
 // unrecordedDropsError is droppedFiles' refusal of a prune that drops kept,
@@ -886,7 +898,7 @@ func unrecordedDropsError(kept []string, changed []manifest.TypeChange) error {
 	_, _ = fmt.Fprintf(&b, "refusing to prune: the kept versions record that this dataset's syncs don't track deletes "+
 		"(sync, or ghostship run, without --track-deletes), so a file deleted from the source stays in the "+
 		"backup. This prune would remove the last versions that hold %d file(s) that no kept version does and "+
-		"no version recorded deleted: %s. ", len(kept), namedList(kept))
+		"no version recorded deleted: %s. ", len(kept), printableList(kept))
 	if len(changed) > 0 {
 		subject, them := "They", "them"
 		switch {
@@ -898,12 +910,14 @@ func unrecordedDropsError(kept []string, changed []manifest.TypeChange) error {
 				them = "it"
 			}
 		}
+		// #2299 review: both by their place under the root, made printable.
 		named := make([]string, 0, min(len(changed), manifest.MaxNamedSkipped))
 		for _, c := range changed[:cap(named)] {
 			if c.Under {
-				named = append(named, fmt.Sprintf("%s (under %s, a file in a kept version)", c.Path, c.File))
+				named = append(named, fmt.Sprintf("%s (under %s, a file in a kept version)", printable(c.At), printable(c.File)))
 			} else {
-				named = append(named, fmt.Sprintf("%s (a directory holding %s in a kept version)", c.Path, c.File))
+				named = append(named, fmt.Sprintf("%s (a directory holding %s in a kept version)", printable(c.At),
+					printable(c.File)))
 			}
 		}
 		_, _ = fmt.Fprintf(&b, "%s left the kept versions when a path changed between a directory and a file in "+

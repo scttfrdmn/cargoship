@@ -104,3 +104,54 @@ func TestDroppedFiles_AFileAFullVersionLeftOutNamesNoTypeChange(t *testing.T) {
 	assert.NotContains(t, err.Error(), "#2195")
 	assert.Contains(t, err.Error(), "A full version leaves out the files deleted locally. sync --force uploads one.")
 }
+
+// TestDroppedFiles_ATypeChangeNamesBothFilesInOneForm (#2299 review): the
+// refusal named the dropped file by its recorded path, absolute, beside
+// the kept file's place under the root, as "/src/d/x (under d, …)". Both
+// are named by their place under the root.
+func TestDroppedFiles_ATypeChangeNamesBothFilesInOneForm(t *testing.T) {
+	under := func(m *manifest.Manifest) *manifest.Manifest {
+		m.SourcePath = "/src"
+		for i := range m.Files {
+			m.Files[i].Path = "/src/" + m.Files[i].Path
+		}
+		return m
+	}
+	_, err := pruneDrops(t, []*manifest.Manifest{
+		under(syncVersion(1, "", false, []string{"a", "d/x"})),
+		under(syncVersion(2, "u1", false, []string{"d"})),
+		under(syncVersion(3, "u2", false, []string{"e"})),
+	}, 2)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no version recorded deleted: /src/d/x.", "the list names the recorded path, as before")
+	assert.Contains(t, err.Error(), ": d/x (under d, a file in a kept version).")
+	assert.NotContains(t, err.Error(), "/src/d/x (under")
+}
+
+// TestDroppedFiles_PathsArePrintable (#2299 review): a manifest's paths are
+// whatever its writer recorded, and a fleet writer's credentials can write
+// one, so a path that holds a terminal escape or a newline was printed as
+// it is, in the refusal and in the drop warning. They are made printable
+// (printable): a newline becomes a space, and an escape is dropped.
+func TestDroppedFiles_PathsArePrintable(t *testing.T) {
+	const dir = "d\x1b[2J"
+	vs := func(td bool) []*manifest.Manifest {
+		return []*manifest.Manifest{
+			syncVersion(1, "", td, []string{"a", dir + "/x\ny"}),
+			syncVersion(2, "u1", td, []string{dir}),
+			syncVersion(3, "u2", td, []string{"e"}),
+		}
+	}
+	_, err := pruneDrops(t, vs(false), 2)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "\x1b")
+	assert.NotContains(t, err.Error(), "\n")
+	assert.Contains(t, err.Error(), "deleted: d[2J/x y.")
+	assert.Contains(t, err.Error(), "d[2J/x y (under d[2J, a file in a kept version)")
+
+	out, err := pruneDrops(t, vs(true), 2)
+	require.NoError(t, err)
+	assert.Contains(t, out, "Drop: 1 file(s)")
+	assert.NotContains(t, out, "\x1b")
+	assert.Contains(t, out, "d[2J/x y.\n")
+}

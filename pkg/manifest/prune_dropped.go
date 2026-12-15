@@ -289,20 +289,32 @@ func (p *PrunePlan) UnrecordedDrops(dropped []string) []string {
 // no kept version holds the file, and only the versions the prune removes do.
 type TypeChange struct {
 	Path string // the dropped file, as DroppedPaths names it
-	// File is the place (restoredAt) of a file a kept version holds there:
-	// the directory above Path that became a file when Under, and otherwise
-	// the least place under Path, which became a directory.
+	// At is the place (restoredAt) of the dropped file, where a restore of
+	// its version writes it under the version's root, and File the place of
+	// a file a kept version holds there: the directory above At that became
+	// a file when Under, and otherwise the least place under At, which
+	// became a directory. The two are in one form, so a message names both
+	// alike (#2299 review).
+	At    string
 	File  string
 	Under bool
 }
 
 // TypeChanges returns, in order, those of dropped (from DroppedPaths or
 // DroppedPathsByEntries) that a kept version can't hold because it holds
-// their place as the other type (#2299), each with a kept file there. A
-// dropped path is judged at each place a pruned version that stores it so
-// puts it, other than a kept one, as UnrecordedDrops judges it. Places
-// compare exactly, so a change in case alone isn't one. Nil before
-// DroppedPaths runs.
+// their place as the other type (#2299), each with a kept file there. Nil
+// before DroppedPaths runs.
+//
+// A dropped path is judged at each place a pruned version that stores it
+// so puts it, other than a kept one, as UnrecordedDrops judges it, and is
+// returned only when each of those places is one (#2299 review): the
+// refusal names a path when any of its places is unrecorded, and a place
+// that isn't a type change has another cause. A place counts only when its
+// version's root is a kept version's root, as the root rule compares roots
+// (chainRootsOf): places are under each version's own root, and under a
+// chain of two roots d/x of one isn't under the file d of the other, whose
+// root replaced it. Places compare exactly, so a change in case alone isn't
+// one.
 //
 // Without it a prune of a dataset whose syncs don't track deletes was
 // refused for such files with only the causes of a full version or a fork,
@@ -315,29 +327,36 @@ func (p *PrunePlan) TypeChanges(dropped []string) []TypeChange {
 	for _, d := range dropped {
 		spelled[filepath.ToSlash(d)] = true
 	}
+	roots := chainRootsOf(slices.Concat(p.Keep, p.Prune))
+	keptRoot := func(r rootOf) bool {
+		return slices.ContainsFunc(roots[:len(p.Keep)], func(k rootOf) bool {
+			return k.ok == r.ok && (!r.ok || r.same(k))
+		})
+	}
 	below := keptBelow(p.keptAt)
-	found, where := make(map[string]TypeChange), restoredAt{}
-	for _, m := range p.Prune {
+	found, other, where := make(map[string]TypeChange), make(map[string]bool), restoredAt{}
+	for i, m := range p.Prune {
+		sameRoot := keptRoot(roots[len(p.Keep)+i])
 		for j := range m.Files {
 			f := &m.Files[j]
 			d := filepath.ToSlash(f.Path)
-			if _, ok := found[d]; ok || f.S3Key == "" || !spelled[d] {
+			if f.S3Key == "" || !spelled[d] || other[d] {
 				continue
 			}
 			at := where.of(m, f.Path)
 			if p.keptAt[at] {
-				continue
+				continue // the prune drops no copy there
 			}
-			for up := parentPlace(at); up != ""; up = parentPlace(up) {
-				if p.keptAt[up] {
-					found[d] = TypeChange{File: up, Under: true}
-					break
-				}
+			c, ok := TypeChange{}, false
+			if sameRoot {
+				c, ok = p.typeChangeAt(at, below)
 			}
-			if _, ok := found[d]; !ok {
-				if k, ok := below[at]; ok {
-					found[d] = TypeChange{File: k}
-				}
+			switch _, seen := found[d]; {
+			case !ok:
+				other[d] = true
+				delete(found, d)
+			case !seen:
+				found[d] = c
 			}
 		}
 	}
@@ -349,6 +368,21 @@ func (p *PrunePlan) TypeChanges(dropped []string) []TypeChange {
 		}
 	}
 	return out
+}
+
+// typeChangeAt returns the type change of a dropped file at place at, and
+// whether there is one: a kept file at a directory above it, or the least
+// kept place under it (below, from keptBelow).
+func (p *PrunePlan) typeChangeAt(at string, below map[string]string) (TypeChange, bool) {
+	for up := parentPlace(at); up != ""; up = parentPlace(up) {
+		if p.keptAt[up] {
+			return TypeChange{At: at, File: up, Under: true}, true
+		}
+	}
+	if k, ok := below[at]; ok {
+		return TypeChange{At: at, File: k}, true
+	}
+	return TypeChange{}, false
 }
 
 // keptBelow returns, for each directory place above a place of kept, the

@@ -402,9 +402,11 @@ A path that changed between a file and a directory, as above, drops files
 the same way: a kept version holds the file `d`, so the older
 version's `d/x` is in no kept version, and a prune of that version removes its
 last copy. Since v0.54.0 the refusal names that cause and the kept file in the
-way, as `d/x (under d, a file in a kept version)`, and names the full-version
-and fork causes only for the other files
-([#2299](https://github.com/scttfrdmn/cargoship/issues/2299)).
+way, both by their paths under the source root, as `d/x (under d, a file in a
+kept version)`, and names the full-version and fork causes only for the other
+files ([#2299](https://github.com/scttfrdmn/cargoship/issues/2299)). Under a
+chain of two source roots, a file of the older root isn't named so: the root
+changed, which is one of the other causes.
 
 `cargoship delete` of one version judges it the same way
 ([#1891](https://github.com/scttfrdmn/cargoship/issues/1891)): the version is

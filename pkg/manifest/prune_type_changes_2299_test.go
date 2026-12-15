@@ -32,7 +32,32 @@ func TestTypeChanges(t *testing.T) {
 				under("/src", datasetVersion(3, "u2", off, []FileEntry{fileEntry("/src/e", "d3e", 3)})),
 			},
 			dropped: []string{"/src/d/x"},
-			want:    []TypeChange{{Path: "/src/d/x", File: "d", Under: true}},
+			want:    []TypeChange{{Path: "/src/d/x", At: "d/x", File: "d", Under: true}},
+		},
+		// #2299 review: places are compared under each version's own root,
+		// so under two roots a file at d/x of one isn't under the file d of
+		// the other. The root changed (a chain of two source roots), and
+		// the refusal names that cause.
+		{
+			name: "a chain of two source roots",
+			vs: []*Manifest{
+				under("/a", datasetVersion(1, "", off, []FileEntry{fileEntry("/a/a", "d1a", 1), fileEntry("/a/d/x", "d1x", 1)})),
+				under("/b", datasetVersion(2, "", off, []FileEntry{fileEntry("/b/a", "d2a", 2), fileEntry("/b/d", "d2d", 2)})),
+				under("/b", datasetVersion(3, "u2", off, []FileEntry{fileEntry("/b/e", "d3e", 3)})),
+			},
+			dropped: []string{"/a/d/x"},
+		},
+		// #2299 review: a path dropped at two places is refused when either
+		// is unrecorded, so it is a type change only when both are.
+		{
+			name: "a path at two places, one of them no type change",
+			vs: []*Manifest{
+				datasetVersion(1, "", off, []FileEntry{fileEntry("/src/d/x", "d1x", 1)}), // no root: its place is the path
+				under("/src", datasetVersion(2, "u1", off, []FileEntry{fileEntry("/src/a", "d2a", 2), fileEntry("/src/d/x", "d2x", 2)})),
+				under("/src", datasetVersion(3, "u2", off, []FileEntry{fileEntry("/src/d", "d3d", 3)})),
+				under("/src", datasetVersion(4, "u3", off, []FileEntry{fileEntry("/src/e", "d4e", 4)})),
+			},
+			dropped: []string{"/src/d/x"},
 		},
 		{
 			name: "a file became a directory: the least kept file under it",
@@ -42,7 +67,7 @@ func TestTypeChanges(t *testing.T) {
 				datasetVersion(3, "u2", off, []FileEntry{fileEntry("e", "d3e", 3)}),
 			},
 			dropped: []string{"data"},
-			want:    []TypeChange{{Path: "data", File: "data/x/z"}},
+			want:    []TypeChange{{Path: "data", At: "data", File: "data/x/z"}},
 		},
 		{
 			name: "only the type change of two drops",
@@ -52,7 +77,7 @@ func TestTypeChanges(t *testing.T) {
 				datasetVersion(3, "u2", off, []FileEntry{fileEntry("e", "d3e", 3)}),
 			},
 			dropped: []string{"b", "d/e/x"},
-			want:    []TypeChange{{Path: "d/e/x", File: "d", Under: true}},
+			want:    []TypeChange{{Path: "d/e/x", At: "d/e/x", File: "d", Under: true}},
 		},
 		{
 			name: "a file a full version left out beside a kept one",
