@@ -151,25 +151,45 @@ mode a file, as already stored when each file in it has the size and
 modification time the partial manifest records. With per-file checksums, the
 default, that isn't enough: before the scan, the resume re-reads each file the
 interrupted run stored and compares its SHA-256 with the checksum the partial
-manifest records. A file whose bytes changed is stored again, as a file whose
-size or modification time changed is, so a rewrite that keeps both, as
-`touch -r`, `rsync --times` or a tool that restores times leaves it, is caught
-([#2369](https://github.com/scttfrdmn/cargoship/issues/2369)). Before v0.54.0
-the resume skipped such a file and kept its old bytes: it exited `0`,
-`verify --deep` passed the file, since the stored bytes match the checksum
-recorded for them, and a restore returned the old content.
+manifest records. A file whose bytes changed while the upload was stopped is
+stored again, as a file whose size or modification time changed is, even when
+the rewrite kept both, as `touch -r`, `rsync --times` or a tool that restores
+times leaves it ([#2369](https://github.com/scttfrdmn/cargoship/issues/2369)).
+Before v0.54.0 the resume skipped such a file and kept its old bytes: it
+exited `0`, `verify --deep` passed the file, since the stored bytes match the
+checksum recorded for them, and a restore returned the old content.
 
-The re-read costs one read of everything the interrupted run stored, in
-parallel, with as many readers as the upload has archive workers. The resume
-says what it read, in a line such as `🔎 Re-read 1000 files (3.9 MiB) the
-interrupted run stored, in 50ms, to check them against their checksums: none
-changed`. `--quiet` drops the line.
+The re-read also records which file it read: its identity (device and inode,
+or volume and file ID on Windows) and its status change time. Before the
+resume skips the file, it checks the file is still that one, unchanged since.
+So a rewrite made during the resume, after the re-read reached the file, is
+stored again too: a file replaced by a rename over it (as `rsync` and an
+editor's save do) has another identity, and one rewritten in place has
+another status change time, which, unlike the modification time, can't be
+set back. Two cases are still missed. Windows records no status change time,
+so there a file rewritten in place during the resume, at the same size and
+with its last write time set back, keeps the old bytes. And on any system, a
+change finer than the file system's time granularity can go unseen. A change
+made after the resume has skipped the file is like a change made after an
+upload completes: the next upload or sync takes it.
+
+The re-read costs one read of everything the interrupted run stored, in path
+order, with as many readers as the upload has archive workers. A file whose
+size or modification time already changed isn't read, since it is stored
+again anyway. A long re-read says so as it starts, and each says what it
+read, in a line such as `🔎 Re-read 1000 files (3.9 MiB) the interrupted run
+stored, in 50ms, to check them against their checksums: none changed`.
+`--quiet` drops both lines. A stored file that can't be read now, as a
+`chmod 000` file or one another program has locked can't be, is stored again
+rather than trusted, with a warning naming it. If it can't be read for the
+upload either, the resume fails on it, where before v0.54.0 it skipped it.
 
 An upload made with `--no-file-checksums` records no checksum to compare, so
 its resume still goes by size and modification time alone. A file rewritten
 that way while such an upload was stopped keeps the bytes stored before. If
-that may have happened, start a new upload instead of resuming, and
-`cargoship delete` the stopped one; for a sync, run `sync --force`, which
+that may have happened, start a new upload instead of resuming, then
+`cargoship delete` the stopped one and remove its resume state with
+`cargoship resume clean <upload-id>`; for a sync, run `sync --force`, which
 uploads every file again.
 
 Before it skips a chunk, or in direct mode a file, the resume checks that S3

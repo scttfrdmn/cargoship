@@ -694,7 +694,7 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			// class it was stored in, not by an access time its read can have
 			// updated. #1955 review round 2: under youngest-file too, when it
 			// has no record.
-			if class, ok := s.storedTier(ctx, filepath.ToSlash(path), st.size, mtime, hasRecord); ok {
+			if class, ok := s.storedTier(ctx, filepath.ToSlash(path), st.size, mtime, st.id, hasRecord); ok {
 				metadata[chunking.StoredTierKey] = string(class)
 			}
 

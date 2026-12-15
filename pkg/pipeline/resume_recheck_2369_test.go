@@ -2,9 +2,10 @@ package pipeline
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
+	"runtime"
 	"testing"
 	"time"
 
@@ -37,36 +38,49 @@ func TestRecheckStored_2369(t *testing.T) {
 		read, matched bool
 		// skipped is whether the resume may take the file as stored.
 		skipped bool
+		// after, when set, changes the file once it is written at mtime.
+		after func(t *testing.T, path string)
 	}{
-		{"unchanged", writeBytes(old), wholeEntry(old, sha256Hex(old)), true, true, true},
-		{"rewritten at its size", writeBytes(other), wholeEntry(old, sha256Hex(old)), true, false, false},
-		{"no checksum recorded (--no-file-checksums)", writeBytes(other), wholeEntry(old, ""), false, false, true},
-		{"a size change isn't read", writeBytes(append(append([]byte{}, old...), 'x')), wholeEntry(old, sha256Hex(old)), false, false, false},
-		{"gone", func(*testing.T, string) {}, wholeEntry(old, sha256Hex(old)), false, false, false},
+		{"unchanged", writeBytes(old), wholeEntry(old, sha256Hex(old)), true, true, true, nil},
+		{"rewritten at its size", writeBytes(other), wholeEntry(old, sha256Hex(old)), true, false, false, nil},
+		{"no checksum recorded (--no-file-checksums)", writeBytes(other), wholeEntry(old, ""), false, false, true, nil},
+		{"a size change isn't read", writeBytes(append(append([]byte{}, old...), 'x')), wholeEntry(old, sha256Hex(old)), false, false, false, nil},
+		// #2369 review: nor is an mtime change, which the resume stores again
+		// anyway, and it isn't counted as changed by the re-read.
+		{"an mtime change isn't read", writeBytes(other), wholeEntry(old, sha256Hex(old)), false, false, false,
+			func(t *testing.T, path string) {
+				require.NoError(t, os.Chtimes(path, mtime, mtime.Add(time.Second)))
+			}},
+		{"gone", func(*testing.T, string) {}, wholeEntry(old, sha256Hex(old)), false, false, false, nil},
 		{"a duplicate isn't read", writeBytes(old), func(path string) manifest.FileEntry {
 			e := wholeEntry(old, sha256Hex(old))(path)
 			e.IsDuplicate = true
 			return e
-		}, false, false, false},
-		{"a split part, unchanged", writeBytes(split), partEntry(split, 6, 0, 20), true, true, true},
+		}, false, false, false, nil},
+		{"a split part, unchanged", writeBytes(split), partEntry(split, 6, 0, 20), true, true, true, nil},
 		{"a split part, changed outside it", func(t *testing.T, path string) {
 			b := append([]byte{}, split...)
 			b[30] ^= 0xff
 			writeBytes(b)(t, path)
-		}, partEntry(split, 6, 0, 20), true, true, true},
+		}, partEntry(split, 6, 0, 20), true, true, true, nil},
 		{"a split part, changed inside it", func(t *testing.T, path string) {
 			b := append([]byte{}, split...)
 			b[22] ^= 0xff
 			writeBytes(b)(t, path)
-		}, partEntry(split, 6, 0, 20), true, false, false},
-		{"a split part past the file's end", writeBytes(split[:15]), partEntry(split, 6, 0, 20), false, false, false},
+		}, partEntry(split, 6, 0, 20), true, false, false, nil},
+		{"a split part past the file's end", writeBytes(split[:15]), partEntry(split, 6, 0, 20), false, false, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "f.dat")
 			tc.write(t, path)
+			id := ""
 			if _, err := os.Stat(path); err == nil {
 				require.NoError(t, os.Chtimes(path, mtime, mtime))
+				if tc.after != nil {
+					tc.after(t, path)
+				}
+				id = identityOf(t, path)
 			}
 			e := tc.entry(filepath.ToSlash(path))
 			e.ModTime = mtime
@@ -74,7 +88,8 @@ func TestRecheckStored_2369(t *testing.T) {
 
 			out := captureStdout2004(t, func() { p.recheckStored(context.Background(), newSMBMounts()) })
 			key := chunkFileKey(e.Path, e.PartIndex)
-			assert.Equal(t, tc.matched, p.resumeIdx.matched[key], "matched")
+			_, matched := p.resumeIdx.matched[key]
+			assert.Equal(t, tc.matched, matched, "matched")
 			if tc.read {
 				assert.Contains(t, out, "Re-read 1 file (", "it says what it read")
 				if tc.matched {
@@ -87,7 +102,7 @@ func TestRecheckStored_2369(t *testing.T) {
 			}
 
 			f := chunking.File{Path: e.Path, Size: e.Size, ModTime: mtime, Offset: e.Offset, Length: e.Length,
-				PartIndex: e.PartIndex, TotalParts: e.TotalParts}
+				PartIndex: e.PartIndex, TotalParts: e.TotalParts, Metadata: map[string]string{sourceIDKey: id}}
 			_, ok := p.resumeIdx.storedChunkFor([]chunking.File{f})
 			assert.Equal(t, tc.skipped, ok, "the resume skips its stored chunk")
 		})
@@ -120,7 +135,8 @@ func TestRecheckStored_DirectFile_2369(t *testing.T) {
 			p := recheckPipeline(dir, e)
 			p.config.Quiet = true
 			p.recheckStored(context.Background(), newSMBMounts())
-			_, ok := p.resumeIdx.storedDirectFile(chunking.File{Path: e.Path, Size: e.Size, ModTime: mtime}, key)
+			_, ok := p.resumeIdx.storedDirectFile(chunking.File{Path: e.Path, Size: e.Size, ModTime: mtime,
+				Metadata: map[string]string{sourceIDKey: identityOf(t, path)}}, key)
 			assert.Equal(t, tc.skipped, ok)
 		})
 	}
@@ -134,12 +150,13 @@ func TestRecheckStored_StoppedReadsNothing_2369(t *testing.T) {
 	path := filepath.Join(dir, "f.dat")
 	writeBytes(old)(t, path)
 	e := wholeEntry(old, sha256Hex(old))(filepath.ToSlash(path))
+	e.ModTime = statOf(t, path).ModTime()
 	p := recheckPipeline(dir, e)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	out := captureStdout2004(t, func() { p.recheckStored(ctx, newSMBMounts()) })
-	assert.Empty(t, out)
-	assert.False(t, p.resumeIdx.unchanged(e))
+	assert.Empty(t, out, "a re-read cut short says nothing, and certainly not \"none changed\"")
+	assert.False(t, p.resumeIdx.unchanged(e, identityOf(t, path)))
 }
 
 // TestRecheckStored_ReadsInParallel_2369 checks that the re-read covers every
@@ -152,7 +169,9 @@ func TestRecheckStored_ReadsInParallel_2369(t *testing.T) {
 		b := []byte("cargoship-test 2369 parallel " + string(rune('a'+i%26)) + "\n")
 		path := filepath.Join(dir, "f"+string(rune('a'+i/26))+string(rune('a'+i%26))+".dat")
 		writeBytes(b)(t, path)
-		entries = append(entries, wholeEntry(b, sha256Hex(b))(filepath.ToSlash(path)))
+		e := wholeEntry(b, sha256Hex(b))(filepath.ToSlash(path))
+		e.ModTime = statOf(t, path).ModTime()
+		entries = append(entries, e)
 		size += int64(len(b))
 	}
 	p := recheckPipeline(dir, entries...)
@@ -161,7 +180,7 @@ func TestRecheckStored_ReadsInParallel_2369(t *testing.T) {
 	assert.Contains(t, out, "Re-read 50 files ("+sweptBytes(size)+")")
 	assert.Contains(t, out, "none changed")
 	for _, e := range entries {
-		assert.True(t, p.resumeIdx.unchanged(e), e.Path)
+		assert.True(t, p.resumeIdx.unchanged(e, identityOf(t, filepath.FromSlash(e.Path))), e.Path)
 	}
 }
 
@@ -199,43 +218,53 @@ func recheckPipeline(dir string, entries ...manifest.FileEntry) *Pipeline {
 		resumeIdx: newResumeIndex(m)}
 }
 
-// BenchmarkRecheckStored_2369 measures #2369's re-read on a resume of many
-// small files: what the interrupted run stored, files of size bytes each,
-// read with the default 8 archive workers. The files are in the page cache,
-// as they are just written, so it measures the open, stat and hash, not the
-// disk.
-func BenchmarkRecheckStored_2369(b *testing.B) {
-	for _, bc := range []struct {
-		name  string
-		files int
-		size  int
-	}{
-		{"10000x4KiB", 10000, 4 << 10},
-		{"1000x1MiB", 1000, 1 << 20},
-	} {
-		b.Run(bc.name, func(b *testing.B) {
-			dir := b.TempDir()
-			entries := make([]manifest.FileEntry, bc.files)
-			buf := make([]byte, bc.size)
-			for i := range entries {
-				buf[0], buf[1], buf[2] = byte(i), byte(i>>8), byte(i>>16)
-				path := filepath.Join(dir, "f"+strconv.Itoa(i)+".dat")
-				if err := os.WriteFile(path, buf, 0o600); err != nil {
-					b.Fatal(err)
-				}
-				entries[i] = wholeEntry(buf, sha256Hex(buf))(filepath.ToSlash(path))
-			}
-			p := recheckPipeline(dir, entries...)
-			p.config.ArchiverWorkers, p.config.Quiet = 8, true
-			b.SetBytes(int64(bc.files * bc.size))
-			b.ResetTimer()
-			for range b.N {
-				p.recheckStored(context.Background(), newSMBMounts())
-			}
-			b.StopTimer()
-			if !p.resumeIdx.unchanged(entries[0]) {
-				b.Fatal("the re-read found an unchanged file changed")
-			}
-		})
+// TestRecheckStored_WarnsOfFilesItCantRead_2369 pins the #2369 review's
+// first nit: a stored file the re-read can't open was dropped without a
+// word, and the resume stored it again, or failed on it. The run now warns,
+// naming it, and stores it again rather than trusting it.
+func TestRecheckStored_WarnsOfFilesItCantRead_2369(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a file mode that denies the owner's read")
 	}
+	old := []byte("cargoship-test 2369 unreadable\n")
+	dir := t.TempDir()
+	var entries []manifest.FileEntry
+	for _, name := range []string{"ok.dat", "locked.dat"} {
+		path := filepath.Join(dir, name)
+		writeBytes(old)(t, path)
+		e := wholeEntry(old, sha256Hex(old))(filepath.ToSlash(path))
+		e.ModTime = statOf(t, path).ModTime()
+		entries = append(entries, e)
+	}
+	locked := filepath.Join(dir, "locked.dat")
+	require.NoError(t, os.Chmod(locked, 0))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o600) })
+	p := recheckPipeline(dir, entries...)
+	var out string
+	errOut := captureStderr(t, func() {
+		out = captureStdout2004(t, func() { p.recheckStored(context.Background(), newSMBMounts()) })
+	})
+	assert.Contains(t, errOut, "Could not re-read 1 file the interrupted run stored")
+	assert.Contains(t, errOut, fmt.Sprintf("%q", filepath.ToSlash(locked)))
+	assert.Contains(t, errOut, "permission denied")
+	assert.Contains(t, errOut, "so this run stores it again instead of trusting it")
+	assert.Contains(t, out, "Re-read 1 file (", "the readable one is read")
+	_, ok := p.resumeIdx.matched[chunkFileKey(entries[1].Path, 0)]
+	assert.False(t, ok, "the file it couldn't read isn't taken as stored")
+}
+
+// TestRecheckStored_SaysALongReReadIsStarting_2369 pins the #2369 review's
+// fourth nit: a long re-read said nothing until it ended.
+func TestRecheckStored_SaysALongReReadIsStarting_2369(t *testing.T) {
+	dir := t.TempDir()
+	entries := make([]manifest.FileEntry, recheckAnnounceFiles)
+	for i := range entries {
+		// Gone since: counted, and not read.
+		entries[i] = wholeEntry([]byte("x"), sha256Hex([]byte("x")))(filepath.ToSlash(filepath.Join(dir, fmt.Sprintf("gone%05d", i))))
+	}
+	p := recheckPipeline(dir, entries...)
+	out := captureStdout2004(t, func() { p.recheckStored(context.Background(), newSMBMounts()) })
+	assert.Contains(t, out, fmt.Sprintf("🔎 Re-reading %d files (%s) the interrupted run stored", recheckAnnounceFiles,
+		sweptBytes(int64(recheckAnnounceFiles))))
+	assert.NotContains(t, out, "Re-read ", "it read none of them")
 }
