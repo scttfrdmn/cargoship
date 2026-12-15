@@ -76,9 +76,14 @@ other file and writes its manifest, which doesn't list the files it left out:
 - Nothing the manifest lists holds bytes read while the file changed. A chunk
   that streamed a file can't take its bytes back: the chunk keeps them as a tar
   member the manifest doesn't name, which `restore` and `verify --deep` pass
-  over. A file uploaded as its own object whose last upload S3 stored has that
-  object deleted once the manifest is stored, or, for a fleet writer, whose
-  role can't delete, named on stderr and counted by the budget.
+  over. A file uploaded as its own object, any of whose uploads S3 stored, or
+  may have, has that object deleted once the manifest is stored, or, for a
+  fleet writer, whose role can't delete, named on stderr and counted by the
+  budget. Before v0.54.0 only the last upload was looked at, so an object an
+  earlier one stored stayed, neither deleted nor counted
+  ([#2311](https://github.com/scttfrdmn/cargoship/issues/2311)). No manifest
+  names that object, so removing it loses nothing; see
+  [The object of a file left out](/reference/recovery#the-object-of-a-file-left-out).
 - **A large share still fails.** A run that leaves out more than half of the
   files it counts (the source's, for a sync) writes no manifest and exits 1,
   as a source that was unmounted, or deleted, while the run read it looks like
