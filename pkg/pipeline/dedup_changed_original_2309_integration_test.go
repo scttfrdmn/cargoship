@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -71,9 +70,6 @@ func TestUpload_DedupCopyOfAFileThatChangedAfterItWasHashedIsLeftOut(t *testing.
 		{"direct, the same size and modification time, no checksums", true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.sameStat && !tc.checksums && runtime.GOOS == "windows" {
-				t.Skip("Windows' stat gives no status change time (statusChangeTime)")
-			}
 			src := t.TempDir()
 			first := []byte("cargoship-test 2309 the file read first")
 			old := bytes.Repeat([]byte("cargoship-test 2309 the original's bytes as hashed "), 1500)
@@ -81,6 +77,9 @@ func TestUpload_DedupCopyOfAFileThatChangedAfterItWasHashedIsLeftOut(t *testing.
 			orig, copyOf := filepath.Join(src, "a.dat"), filepath.Join(src, "b.dat")
 			require.NoError(t, os.WriteFile(orig, old, 0o600))
 			require.NoError(t, os.WriteFile(copyOf, old, 0o600))
+			if tc.sameStat && !tc.checksums {
+				requireChangeTime(t, orig) // #2418: on Windows too
+			}
 			hashedAt := time.Now().Add(-time.Hour).Truncate(time.Second)
 			require.NoError(t, os.Chtimes(orig, hashedAt, hashedAt))
 

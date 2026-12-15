@@ -40,9 +40,8 @@ func TestRecheckStored_ARewriteAfterTheReReadIsStoredAgain_2369(t *testing.T) {
 		}{
 			{"unchanged", func(*testing.T, string) {}, true},
 			{"rewritten in place", func(t *testing.T, path string) {
-				if statusChangeTime(statOf(t, path)).IsZero() {
-					t.Skip("no status change time on this platform: an in-place rewrite that sets the mtime back isn't seen")
-				}
+				requireChangeTime(t, path) // #2418: on Windows too
+				waitForCtimeTick(t, path)
 				writeBytes(other)(t, path)
 				require.NoError(t, os.Chtimes(path, mtime, mtime))
 			}, false},
