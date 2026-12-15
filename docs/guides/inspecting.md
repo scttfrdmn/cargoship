@@ -488,6 +488,21 @@ original's manifest, and kept the compaction. prune now stores the undo in the
 bucket it runs against, as it does the compaction, and `balance` stores a
 manifest that records no bucket in the one it was read from (#2090).
 
+A release before v0.16.0 recorded each chunk's key with its bucket in it, as a
+bucket-qualified path or a path-style URL. A copy of such an upload in another
+bucket is read there, because restore and verify drop the key's bucket, but
+`dataset prune` refuses a dataset with one, before it writes or deletes
+anything (#2154). The error says
+`prune does not yet support a copy whose keys name the bucket it was copied from`,
+and names the version, both buckets and the key. Before, prune wrote the
+compaction, whose keys then named objects that aren't stored in that bucket.
+The deletions were then refused, saying another command had deleted those
+objects, which left the version compacted without the objects it named,
+until `manifest.json.gz.pre-compact.bak` was put back. Prune such a dataset in
+the bucket its keys name. A copy whose keys don't name a bucket, as every
+release since v0.16.0 records them, is pruned in the bucket it was copied
+to.
+
 A chunk an earlier release stored at another key
 ([archive layout](/reference/format/archive-layout)) is read there. When that
 key is in the folder of an upload stored there, such as the same upload

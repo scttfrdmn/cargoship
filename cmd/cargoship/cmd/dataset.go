@@ -248,6 +248,17 @@ records neither, so it only warns.`,
 					return fmt.Errorf("prune does not yet support a copied or moved dataset: version %s records prefix %q but was read from %q "+
 						"(restore and verify read it from here; delete --allow-relocated removes it one upload at a time)", m.UploadID, m.Prefix, prefix)
 				}
+				// #2154: a version copied here from another bucket is pruned
+				// here, and its compaction records this bucket (#2090). A
+				// key that names the bucket it was copied from, as an
+				// uploader before v0.16.0 recorded each chunk's, then
+				// resolves to an object that isn't stored, so prune would
+				// write a compaction it can't keep. Before it writes anything.
+				if key := keyNamingRecordedBucket(m, bucket); key != "" {
+					return fmt.Errorf("prune does not yet support a copy whose keys name the bucket it was copied from: version %s records bucket %q, "+
+						"and its key %q names it, but it was read from bucket %q, so a compaction here would name objects that aren't stored "+
+						"(restore and verify read it from here; prune it in bucket %q, which its keys name)", m.UploadID, m.Bucket, key, bucket, m.Bucket)
+				}
 				members = append(members, m)
 			}
 			if len(encrypted) > 0 {
@@ -2472,6 +2483,41 @@ func warnDatasetKeys(ctx context.Context, w io.Writer, all []*manifest.Manifest,
 	}
 	notes, err := manifest.CheckListedManifestKeys(members, sources, trusted)
 	warnManifestKeys(w, notes, err)
+}
+
+// keyNamingRecordedBucket is a key of m, read from bucket, that names the
+// bucket m records instead, or "" when there is none (#2154): a key that
+// resolves to another object under bucket than under m's own
+// (manifest.ResolveObjectKey), such as the bucket-qualified path or
+// path-style URL an uploader before v0.16.0 recorded each chunk's key as. A
+// manifest that records bucket, or no bucket, names none, and so does one
+// whose keys are relative to its prefix, as every release since v0.16.0
+// records them: those resolve to one object under either bucket.
+func keyNamingRecordedBucket(m *manifest.Manifest, bucket string) string {
+	if m.Bucket == "" || m.Bucket == bucket {
+		return ""
+	}
+	names := func(key string) bool {
+		return key != "" && manifest.ResolveObjectKey(m.Prefix, m.Bucket, key) != manifest.ResolveObjectKey(m.Prefix, bucket, key)
+	}
+	for _, c := range m.Chunks {
+		if names(c.S3Key) {
+			return c.S3Key
+		}
+	}
+	for _, f := range m.Files {
+		if names(f.S3Key) {
+			return f.S3Key
+		}
+	}
+	for _, s := range m.Shards {
+		for _, key := range s.ChunkKeys {
+			if names(key) {
+				return key
+			}
+		}
+	}
+	return ""
 }
 
 // encryptedPruneRefusal is prune's refusal of datasetID, under bucket and
