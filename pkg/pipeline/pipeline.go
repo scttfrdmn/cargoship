@@ -206,6 +206,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			if err := refuseOtherSpelling(ctx, config); err != nil { // #2381
 				return nil, err
 			}
+			p.names = resumeNames(config) // #2381 review: read once, for the check below and the sweep
 			// Download partial manifest from S3. #913: an --encrypt-manifest
 			// upload's partial is encrypted, so read it with the KMS client.
 			var partialManifest *manifest.Manifest
@@ -252,6 +253,10 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				if err := refuseOtherTarget(partialManifest, config); err != nil {
 					return nil, err
 				}
+				// #2381 review: a pruned upload whose partial manifest was left.
+				if err := refuseNamedResume(ctx, config, p.names, true); err != nil {
+					return nil, err
+				}
 				p.resumeSource = partialManifest.SourcePath
 				// Create builder from existing manifest
 				builder, err = manifest.NewBuilderFromExisting(partialManifest)
@@ -277,7 +282,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				// #119: no saved progress in S3 — the run was interrupted before
 				// the first partial-manifest save, or already completed. Resume as
 				// a fresh upload under the resume ID rather than failing hard.
-				if err := refusePrunedResume(ctx, config); err != nil { // #2381
+				if err := refuseNamedResume(ctx, config, p.names, false); err != nil { // #2381
 					return nil, err
 				}
 				fmt.Printf("📦 No saved progress for %s in S3 — starting a fresh upload.\n", config.ResumeUploadID)

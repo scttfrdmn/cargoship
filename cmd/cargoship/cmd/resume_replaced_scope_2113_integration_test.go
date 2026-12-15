@@ -36,7 +36,8 @@ import (
 // manifest is stored in that root. Any other is kept and named. #2381: a
 // manifest of this upload's ID in that root is its manifest under another
 // spelling of the prefix, so the resume is refused before it stores or
-// deletes anything.
+// deletes anything. The keep of a file in such a root is reached now only
+// when S3 denies the listing of that spelling (refuseOtherSpelling).
 func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 	const other = "20261201-0000000000002113"
 	for _, tc := range []struct {
@@ -48,7 +49,9 @@ func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 		stored bool
 		// beside is an object stored in a.txt's root besides.
 		beside func(prefix, id string) string
-		kept   bool
+		// kept is whether the resume keeps a.txt's copy, of one it isn't
+		// refused.
+		kept bool
 		// refused is the root, under another spelling of the prefix, where
 		// beside is this upload ID's manifest, which refuses the resume
 		// (#2381).
@@ -65,14 +68,13 @@ func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 			key: func(prefix, _ string) string { return manifest.UploadKey(prefix, other, "files/a.txt") }},
 		{name: "the upload's own final manifest", prefix: "p", kept: true,
 			key: func(prefix, id string) string { return manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ) }},
-		{name: "under the prefix cleaned, in the root of an upload stored there", prefix: "x//y", stored: true, kept: true,
+		{name: "under the prefix cleaned, in the root of an upload stored there", prefix: "x//y", stored: true,
 			key: func(prefix, id string) string { return path.Join(prefix, "uploads", id, "files", "a.txt") },
 			beside: func(prefix, id string) string {
 				return path.Join(prefix, "uploads", id, manifest.ManifestFileNameGZ)
 			}, refused: "x/y"},
 		{name: "at the bucket root, under a root detour, in the root of a bucket-root upload", prefix: "x/..", stored: true,
-			kept: true,
-			key:  func(prefix, id string) string { return path.Join(prefix, "uploads", id, "files", "a.txt") },
+			key: func(prefix, id string) string { return path.Join(prefix, "uploads", id, "files", "a.txt") },
 			beside: func(prefix, id string) string {
 				return path.Join(prefix, "uploads", id, manifest.ManifestFileNameGZ)
 			}, refused: ""},
@@ -113,9 +115,6 @@ func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 			assert.Equal(t, manifest.UploadKey(tc.prefix, id, "files/b.txt"), m.Files[0].S3Key)
 			assert.Equal(t, map[string]string{"b.txt": files2052["b.txt"]}, restoredTree(t, e, tc.prefix, id),
 				"the upload restores")
-			if beside != "" {
-				assert.True(t, e.holds(t, beside), "%s stays", beside)
-			}
 			if !tc.kept {
 				assert.False(t, e.holds(t, key), "the resume deletes %s, a.txt's copy", key)
 				assert.NotContains(t, stderr, "Kept")

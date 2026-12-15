@@ -186,6 +186,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			// refused before it stores anything doesn't say how it frames.
 			var frameWarn bytes.Buffer
 			cfg := newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient, &frameWarn)
+			cfg.ReadKMSClient = readKMS // #2381 review: the other uploads' manifests, encrypted ones too
 			if err := replanResume(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, cfg, state.SourceDir,
 				incrementalWay{resumed: state.UploadID, by: resumeByCommand}); err != nil {
 				return err

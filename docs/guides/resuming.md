@@ -173,9 +173,11 @@ whole upload:
   read, the sweep deletes none of the objects it would take for a stopped
   run's, names each on stderr (`⚠️  Kept <n> objects (<size>) a stopped run
   may have left under …: the manifests of the uploads under … couldn't all be
-  read …`), and the budget counts them. The sweep reads the manifests only
-  when it finds something to delete. Before v0.54.0 it deleted such an object,
-  and the version that names it no longer restored.
+  read …`), and the budget counts them. The resume reads the manifests once,
+  before it stores anything (see the refusals below), and the sweep uses that
+  read. It reads an encrypted one with KMS, whatever the upload's own
+  encryption. Before v0.54.0 it deleted such an object, and the version that
+  names it no longer restored.
 - If such a root can't be listed:
   - every object in a root below the upload's own is kept, named on stderr,
     `⚠️  Kept <n> objects (<size>) a stopped run left under …: the resume
@@ -940,7 +942,7 @@ longer judge it as an interrupted upload, and none of them tells you to delete
 it.
 
 Since v0.54.0 two more resumes are refused, exit `1`, before they store
-anything ([#2381](https://github.com/scttfrdmn/cargoship/issues/2381)). Each
+anything ([#2381](https://github.com/scttfrdmn/cargoship/issues/2381)). Most
 took a stale or mistyped `--upload-id` on a host without the upload's local
 state, and ran as a new upload under its ID:
 
@@ -949,16 +951,29 @@ state, and ran as a new upload under its ID:
   compacted names. A resume under the removed version's ID found no manifest,
   so it stored its files and chunks at those keys, over objects the later
   version reads, and its sweep deleted the rest its own manifest doesn't
-  name. The later version no longer restored. When none of the upload's
-  manifests is stored, the resume reads the other manifests under the prefix,
-  and refuses when one names an object stored under the upload's ID:
+  name. The later version no longer restored. A prune before v0.52.0 left
+  the removed version's partial manifest, and a resume of it then resumed
+  it as interrupted: it stored a changed file over an object the later
+  version reads, and deleted the files it replaced, which that version reads
+  too. Every resume reads the other manifests under the prefix, and refuses
+  when one names an object stored under the upload's ID:
   `refusing to resume upload <upload-id>: none of its manifests is stored
   under s3://<bucket>/<prefix>/uploads/, but upload <id> names <n> objects
-  stored under its ID, …`. A manifest it can't read refuses the resume too,
-  since that manifest may name such an object; a run that saved no partial
-  manifest stored little or nothing. Start a new upload instead, without
-  `--resume` and `--upload-id`. A ghostship cycle resumes its own upload from
-  its own state, and isn't checked.
+  stored under its ID, …`, or `… its partial manifest is stored under …`.
+  Start a new upload instead, without `--resume` and `--upload-id`. A
+  manifest it can't read refuses a resume with no partial manifest too,
+  since that manifest may name such an object, and such a run stored little
+  or nothing: `… and the manifests stored there couldn't all be read …`. Fix
+  the access and retry. A resume with a partial manifest only warns then,
+  `⚠️  Could not read the manifests stored under …`, as for the other checks
+  of an interrupted upload, and its sweep keeps what it would take for a
+  stopped run's (above). It reads an encrypted manifest with KMS,
+  whatever the upload's own encryption. To check, the resume lists the
+  objects under the prefix's `uploads/` once, one LIST request per 1,000
+  objects, and reads each other upload's manifest once, in the form it is
+  stored in. A ghostship cycle's resume is checked the same way, but a
+  manifest it can't read only warns, since its writer's role may not read the
+  others, by design.
 - **Another spelling of the prefix.** S3 keys `x//y` and `x/y` apart, and
   `path.Join` cleans both to one path. A direct upload before v0.52.0 to
   `x//y` stored its files under `x/y/uploads/<upload-id>/files/`, apart from
@@ -967,18 +982,19 @@ state, and ran as a new upload under its ID:
   upload looked only under the prefix as the resume spells it, so a resume
   under the other spelling stored its files where the upload's are, and its
   sweep deleted those its own manifest doesn't name. The resume looks under
-  the prefix as `path.Join` cleans it too (the bucket root for `x/..`), or,
-  for a prefix it leaves as it is, under the prefix with one `//` or `/./`
-  between two of its segments. It
-  refuses an upload with a manifest there:
+  the prefix as `path.Join` cleans it too (the bucket root for `x/..`), and
+  under that path with one `//` or `/./` between two of its segments, but for
+  the spelling typed: `x/y` and `x/./y` for `x//y`. It refuses an upload with
+  a manifest there:
   `refusing to resume upload <upload-id> under s3://<bucket>/x/y: it is complete
   under s3://<bucket>/x//y, another spelling of this prefix …`, or, for one with
   only a partial manifest there, `… it was started under s3://<bucket>/x//y,
   …; resume it under s3://<bucket>/x//y, the prefix it was started with`. A
   spelling with more than one such segment, or with a `..` segment, isn't
   looked under. A listing S3 denies is said on stderr, and doesn't stop the
-  resume. A ghostship cycle's prefix is its signed config's, and isn't
-  checked.
+  resume. Any other failure, such as a throttle, refuses it, since it says
+  nothing of the upload: retry. A ghostship cycle's prefix is its signed
+  config's, and isn't checked.
 
 An upload started with `--incremental` builds on another version, and its resume
 checks that version as the upload did. Since v0.52.0 that includes

@@ -128,9 +128,13 @@ func (p *Pipeline) sweepResumed(ctx context.Context, m *manifest.Manifest) {
 			"no manifest names. The upload is complete; any such object stays billed until `cargoship delete` removes "+
 			"the upload\n", p.config.UploadID)
 	default:
-		// #2381: an object another upload's manifest names is that upload's.
-		p.sweepNamed(ctx, client, m, datasetNames(client, readKMS(p.config), p.config.S3Bucket, p.config.S3Prefix,
-			p.config.UploadID))
+		// #2381: an object another upload's manifest names is that upload's,
+		// as the resume read them before it stored anything (p.names).
+		names := p.names
+		if names == nil {
+			names = datasetNames(client, readKMS(p.config), p.config.S3Bucket, p.config.S3Prefix, p.config.UploadID)
+		}
+		p.sweepNamed(ctx, client, m, names)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -112,8 +113,9 @@ func TestSweepNamed_KeepsWhatAnotherUploadsManifestNames(t *testing.T) {
 }
 
 // TestOtherSpellings pins the spellings of a prefix a resume looks under for
-// its upload's manifest (#2381): the prefix as path.Join cleans it, or, for
-// one it leaves as it is, each with one "//" or "/./" between two segments.
+// its upload's manifest (#2381): the prefix as path.Join cleans it, and that
+// path with one "//" or "/./" between two segments, but for the one typed
+// (review: only the cleaned one, for a prefix typed unclean).
 func TestOtherSpellings(t *testing.T) {
 	for _, tc := range []struct {
 		prefix string
@@ -124,8 +126,11 @@ func TestOtherSpellings(t *testing.T) {
 		{"x/y", []string{"x//y", "x/./y"}},
 		{"/x/y/", []string{"x//y", "x/./y"}},
 		{"a/b/c", []string{"a//b/c", "a/./b/c", "a/b//c", "a/b/./c"}},
-		{"x//y", []string{"x/y"}},
-		{"x/./y", []string{"x/y"}},
+		{"x//y", []string{"x/y", "x/./y"}},
+		{"x/./y", []string{"x/y", "x//y"}},
+		{"top//y/", []string{"top/y", "top/./y"}},
+		{"a//b/c", []string{"a/b/c", "a/./b/c", "a/b//c", "a/b/./c"}},
+		{"a//b//c", []string{"a/b/c", "a//b/c", "a/./b/c", "a/b//c", "a/b/./c"}},
 		{"x/..", []string{""}}, // the bucket root, which a state saved before #2107 can resume to
 		{"x/../..", nil},
 	} {
@@ -151,6 +156,9 @@ func TestRefuseOtherSpelling(t *testing.T) {
 			want: []string{"refusing to resume upload u under s3://b/x/y: it is complete under s3://b/x//y, another " +
 				"spelling of this prefix that path.Join cleans to the same path (its manifest is " +
 				"s3://b/x//y/uploads/u/manifest.json.gz)", "start a new upload instead, without --resume and --upload-id"}},
+		{name: "complete under x/./y, resumed as x//y", prefix: "x//y",
+			objects: []string{"x/./y/uploads/u/" + manifest.ManifestFileNameGZ},
+			want:    []string{"refusing to resume upload u under s3://b/x//y: it is complete under s3://b/x/./y,"}},
 		{name: "complete under x/y, resumed as x//y", prefix: "x//y",
 			objects: []string{"x/y/uploads/u/" + manifest.EncryptedManifestFileNameGZ},
 			want:    []string{"refusing to resume upload u under s3://b/x//y: it is complete under s3://b/x/y,"}},
@@ -189,16 +197,29 @@ func TestRefuseOtherSpelling(t *testing.T) {
 		})
 	}
 
-	t.Run("a listing that fails is said, and doesn't refuse", func(t *testing.T) {
-		f := &fakeSweep{listErr: errors.New("AccessDenied: list")}
+	t.Run("a listing S3 denies is said, and doesn't refuse", func(t *testing.T) {
+		f := &fakeSweep{listErr: &smithy.GenericAPIError{Code: "AccessDenied", Message: "list"}}
 		var err error
 		stderr := captureStderr(t, func() { err = refuseOtherSpelling(context.Background(), cfg("x/y", f)) })
 		require.NoError(t, err)
 		assert.Equal(t, 2, strings.Count(stderr, "\n"), stderr)
 		assert.Contains(t, stderr, "⚠️  Could not check whether upload u is stored under s3://b/x//y/uploads/, another "+
-			"spelling of this prefix (AccessDenied: list). If it is, resuming it here can store this run's files over "+
-			"its files\n")
+			"spelling of this prefix (api error AccessDenied: list). If it is, resuming it here can store this run's "+
+			"files over its files\n")
 		assert.Contains(t, stderr, "s3://b/x/./y/uploads/")
+	})
+
+	// Review: a throttle or a 5xx says nothing of the upload, so it refuses.
+	t.Run("a listing that fails otherwise refuses", func(t *testing.T) {
+		f := &fakeSweep{listErr: &smithy.GenericAPIError{Code: "SlowDown", Message: "reduce your request rate"}}
+		var err error
+		stderr := captureStderr(t, func() { err = refuseOtherSpelling(context.Background(), cfg("x/y", f)) })
+		require.Error(t, err)
+		assert.Empty(t, stderr)
+		assert.Contains(t, err.Error(), "refusing to resume upload u under s3://b/x/y: couldn't check whether it is "+
+			"stored under s3://b/x//y/uploads/, another spelling of this prefix that path.Join cleans to the same path "+
+			"(api error SlowDown: reduce your request rate).")
+		assert.Contains(t, err.Error(), "Nothing was stored; retry")
 	})
 
 	t.Run("a ghostship cycle isn't checked", func(t *testing.T) {
@@ -208,6 +229,119 @@ func TestRefuseOtherSpelling(t *testing.T) {
 		require.NoError(t, refuseOtherSpelling(context.Background(), c))
 		assert.Empty(t, f.calls)
 	})
+}
+
+// TestRefuseNamedResume pins #2381's refusal of a resume under an ID whose
+// objects another upload's manifest names, as a version `cargoship dataset
+// prune` compacted names a removed version's. Review: a resume that found a
+// partial manifest of the upload, as a prune before v0.52.0 left one, wasn't
+// checked, and a ghostship cycle's resume wasn't either. Either is only
+// warned when the manifests can't all be read: a cycle's writer may not read
+// them, and an unreadable manifest is a warning to an interrupted resume.
+func TestRefuseNamedResume(t *testing.T) {
+	cfg := func(cycle string) *PipelineConfig {
+		return &PipelineConfig{S3Bucket: "b", S3Prefix: "p", ResumeUploadID: "u", SyncCycle: cycle}
+	}
+	names := func(named map[string][]string, err error) otherNames {
+		return func(context.Context) (map[string][]string, error) { return named, err }
+	}
+	named := map[string][]string{"p/uploads/u/files/b.txt": {"B"}, "p/uploads/u/files/a.txt": {"B"},
+		"p/uploads/other/x": {"B"}}
+	unreadable := errors.New("read the manifest of upload B: AccessDenied")
+	for _, tc := range []struct {
+		name    string
+		cycle   string
+		names   otherNames
+		partial bool
+		want    []string // in the error; none for no refusal
+		warned  string   // on stderr
+	}{
+		{name: "no partial manifest", names: names(named, nil), want: []string{"refusing to resume upload u: none of " +
+			"its manifests is stored under s3://b/p/uploads/, but upload B names 2 objects stored under its ID, " +
+			"s3://b/p/uploads/u/files/a.txt among them. Most likely it completed, and `cargoship dataset prune` " +
+			"removed its manifest and kept what a later version reads. A run under its ID stores its files at those " +
+			"keys and then removes what its own manifest doesn't name, so that version would no longer restore. " +
+			"Nothing was stored; start a new upload instead, without --resume and --upload-id"}},
+		{name: "a partial manifest", names: names(named, nil), partial: true, want: []string{"refusing to resume upload " +
+			"u: its partial manifest is stored under s3://b/p/uploads/, but upload B names 2 objects stored under its " +
+			"ID, s3://b/p/uploads/u/files/a.txt among them. Most likely it completed, and `cargoship dataset prune` " +
+			"removed its final manifest, kept what a later version reads, and left its partial manifest, as a prune " +
+			"before v0.52.0 did."}},
+		{name: "a cycle", cycle: resume.CycleGhostship, names: names(named, nil), partial: true,
+			want: []string{"refusing to resume upload u: its partial manifest is stored under"}},
+		{name: "none named", names: names(map[string][]string{"p/uploads/other/x": {"B"}}, nil), partial: true},
+		{name: "no client", partial: true},
+		{name: "unreadable, no partial manifest", names: names(nil, unreadable), want: []string{"refusing to resume " +
+			"upload u: none of its manifests is stored under s3://b/p/uploads/, and the manifests stored there " +
+			"couldn't all be read", "(read the manifest of upload B: AccessDenied)", "fix the access and retry"}},
+		// As a manifest the other checks can't read is a warning (#1759).
+		{name: "unreadable, a partial manifest", names: names(nil, unreadable), partial: true,
+			warned: "⚠️  Could not read the manifests stored under s3://b/p/uploads/ to check that none names an object " +
+				"stored under upload u (read the manifest of upload B: AccessDenied). A version `cargoship dataset " +
+				"prune` compacted names the objects of the versions it removed; if one names this upload's, this resume " +
+				"can store its files over them\n"},
+		{name: "unreadable, a cycle", cycle: resume.CycleGhostship, names: names(nil, unreadable), partial: true,
+			warned: "⚠️  Could not read the manifests stored under s3://b/p/uploads/ to check that none names an object " +
+				"stored under upload u (read the manifest of upload B: AccessDenied). A version `cargoship dataset " +
+				"prune` compacted names the objects of the versions it removed; if one names this upload's, this cycle " +
+				"can store its files over them\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			stderr := captureStderr(t, func() { err = refuseNamedResume(context.Background(), cfg(tc.cycle), tc.names, tc.partial) })
+			assert.Equal(t, tc.warned, stderr)
+			if len(tc.want) == 0 {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			for _, w := range tc.want {
+				assert.Contains(t, err.Error(), w)
+			}
+		})
+	}
+}
+
+// TestManifestIDs pins how a resume finds the other uploads' manifests: each
+// upload once, with whether one of the kind listed is encrypted, so each is
+// read in the form it is stored in (#2381 review: four GETs of the encrypted
+// names came before the plaintext one).
+func TestManifestIDs(t *testing.T) {
+	f := &fakeSweep{}
+	for _, k := range []string{
+		"p/uploads/A/" + manifest.ManifestFileNameGZ,
+		"p/uploads/A/files/a.txt",
+		"p/uploads/B/" + manifest.EncryptedManifestFileNameGZ,
+		"p/uploads/C/" + manifest.PartialManifestFileNameGZ,
+		"p/uploads/D/" + manifest.PartialEncryptedManifestFileNameGZ,
+		"p/uploads/E/" + manifest.ManifestFileName,
+		"p/uploads/E/" + manifest.EncryptedManifestFileName,
+	} {
+		f.objects = append(f.objects, object(k, 1, time.Now()))
+	}
+	finals, partials, err := manifestIDs(context.Background(), f, "b", "p")
+	require.NoError(t, err)
+	assert.Equal(t, []listedManifest{{id: "A"}, {id: "B", encrypted: true}, {id: "E", encrypted: true}}, finals)
+	assert.Equal(t, []listedManifest{{id: "C"}, {id: "D", encrypted: true}}, partials)
+}
+
+// TestUnderUpload pins the keys a resume keeps of what the other uploads'
+// manifests name (#2381 review: it kept every one): those under a root of
+// the upload it resumes, under any spelling of the prefix.
+func TestUnderUpload(t *testing.T) {
+	for key, want := range map[string]bool{
+		"uploads/u/files/a.txt":         true,
+		"p/uploads/u/files/a.txt":       true,
+		"p//uploads/u/shard-0/c.tar":    true,
+		"/x/uploads/u/files/a.txt":      true,
+		"x/y/uploads/u/files/a.txt":     true,
+		"p/uploads/uu/files/a.txt":      false,
+		"p/uploads/v/files/a.txt":       false,
+		"p/xuploads/u/files/a.txt":      false,
+		"p/uploads/v/files/uploads/u/x": true, // a nested root, which the upload's roots don't hold, kept to be safe
+	} {
+		assert.Equal(t, want, underUpload(key, "u"), key)
+	}
 }
 
 // TestResumeRoots pins the roots a resume's refusal of a pruned version's ID

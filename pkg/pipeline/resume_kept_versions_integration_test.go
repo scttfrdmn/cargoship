@@ -5,6 +5,10 @@ package pipeline
 import (
 	"bytes"
 	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +33,30 @@ func directManifest2381(t *testing.T, f *modeFixture, prefix, id string, keys ..
 		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: k, Size: 1, ModTime: now, Mode: 0o600})
 	}
 	return b
+}
+
+// getCounter2381 records the key of each GetObject it passes on.
+type getCounter2381 struct {
+	next http.RoundTripper
+	mu   sync.Mutex
+	got  []string
+}
+
+func (g *getCounter2381) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "" {
+		g.mu.Lock()
+		// Path style: /<bucket>/<key>.
+		_, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		g.got = append(g.got, key)
+		g.mu.Unlock()
+	}
+	return g.next.RoundTrip(r)
+}
+
+func (g *getCounter2381) keys() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.got)
 }
 
 // put2381 stores body at key in f's bucket.
@@ -68,9 +96,21 @@ func TestReadDatasetNames(t *testing.T) {
 	named, err := readDatasetNames(f.ctx, f.plain, nil, f.bucket, prefix, a)
 	require.NoError(t, err)
 	assert.Equal(t, []string{b}, named[aFile])
-	assert.Equal(t, []string{b}, named[bOwn])
 	assert.Equal(t, []string{c}, named[aOther], "an interrupted upload's partial manifest names what it stored")
 	assert.NotContains(t, named, own, "the resumed upload's own manifest isn't another's")
+	// Review: only what is under the resumed upload's roots is kept.
+	assert.NotContains(t, named, bOwn, "B's own object isn't under A's root")
+	for k := range named {
+		assert.True(t, underUpload(k, a), "%s is under a root of A's", k)
+	}
+
+	// Review: each manifest is read in the form its listing found it in, one
+	// GET each, not after GETs of the four encrypted names.
+	gets := &getCounter2381{next: http.DefaultTransport}
+	_, err = readDatasetNames(f.ctx, f.client(gets), nil, f.bucket, prefix, a)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{manifest.UploadKey(prefix, b, manifest.ManifestFileNameGZ),
+		manifest.UploadKey(prefix, c, manifest.PartialManifestFileNameGZ)}, gets.keys())
 
 	t.Run("a manifest it can't read", func(t *testing.T) {
 		bad := "20261214-00000000000000dd"
