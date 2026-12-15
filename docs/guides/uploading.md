@@ -416,7 +416,8 @@ vanished, was replaced, or changed on each of its reads is **left out**:
   That exit `1` means "stored without these files", not "nothing stored".
 - Running the upload again stores them, if they hold still then. A file that
   is written all the time, such as a live database, VM image or log, is left
-  out every time: back it up from a filesystem snapshot, or pause its writers.
+  out every time: back it up from a filesystem snapshot, or pause its writers
+  ([Backing up live data](/guides/backing-up-live-data)).
 - An upload that leaves out more than half of its files fails and writes no
   manifest, since a source unmounted while the upload reads it looks the same.
 

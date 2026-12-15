@@ -22,6 +22,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/scttfrdmn/cargoship/internal/zstdlimit"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -837,7 +838,7 @@ func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, c
 	var decompressor io.Reader
 	switch manifest.ChunkCompression(chunkKey, compressionType) {
 	case "zstd":
-		decoder, err := zstd.NewReader(result.Body)
+		decoder, err := zstdlimit.NewReader(result.Body) // #2303: bounded to the window CargoShip writes
 		if err != nil {
 			return nil, "", fmt.Errorf("failed to create zstd decoder: %w", err)
 		}
