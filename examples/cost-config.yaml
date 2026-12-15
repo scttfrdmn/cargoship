@@ -38,12 +38,13 @@ cost_control:
 
   # Pricing Configuration
   pricing:
-    # Read by cargoship-cost, not by the cargoship CLI. The tool's --config
-    # starts from zero, so without this key it is false, and every price is
-    # the dated built-in table, not the live Price List API: keep it in any
-    # cost_control block you copy from this file. The CLI reads neither it
-    # nor currency or pricing_cache_duration; it prices live by default, and
-    # estimate --offline-pricing uses the table (#2391).
+    # Read by cargoship-cost, not by the cargoship CLI. true, the tool's
+    # default, prices from the live Price List API; false, from the dated
+    # built-in table. A --config that leaves a key out keeps its default
+    # (#2395); before, it was false here, so every price was the table's.
+    # The CLI reads neither it nor currency or pricing_cache_duration; it
+    # prices live by default, and estimate --offline-pricing uses the table
+    # (#2391).
     use_aws_pricing_api: true
     currency: "USD"
     pricing_cache_duration: "24h"
