@@ -190,14 +190,17 @@ resume skips the file, it checks the file is still that one, unchanged since.
 So a rewrite made during the resume, after the re-read reached the file, is
 stored again too: a file replaced by a rename over it (as `rsync` and an
 editor's save do) has another identity, and one rewritten in place has
-another status change time, which, unlike the modification time, can't be
-set back. A rewrite during the resume can still be missed in these cases:
+another status change time, which the calls that set a file's times
+(`utimes`, and `SetFileTime` on Windows) don't set. A rewrite during the
+resume can still be missed in these cases:
 
-- **In place, on Windows.** NTFS keeps a change time, but Go's `os.Stat`
-  doesn't expose it, so CargoShip reads no status change time on Windows
-  ([#2418](https://github.com/scttfrdmn/cargoship/issues/2418)). There a
-  file rewritten in place during the resume, at the same size and with its
-  last write time set back, keeps the old bytes.
+- **In place, on a volume that keeps no change time.** On Windows the
+  status change time is NTFS's and ReFS's ChangeTime, which CargoShip reads
+  from the open file, since Go's `os.Stat` doesn't expose it
+  ([#2418](https://github.com/scttfrdmn/cargoship/issues/2418)). FAT and
+  exFAT keep none, nor do some network file systems. There a file rewritten
+  in place during the resume, at the same size and with its last write time
+  set back, keeps the old bytes.
 - **A rename, on a Linux SMB mount without `serverino`.** With `noserverino`
   the client makes inode numbers up, so a file's identity there is its
   device alone, and only its status change time shows a rename over it.
@@ -207,6 +210,10 @@ set back. A rewrite during the resume can still be missed in these cases:
   time until the cache expires.
 - **Within the time granularity.** On any system, a change finer than the
   file system's time granularity can go unseen.
+- **By a writer that keeps the change time.** One that sets the system clock
+  back, or on Windows sets ChangeTime itself through
+  `SetFileInformationByHandle` or stops its handle updating it, keeps the
+  change time its rewrite would have given.
 
 A change made after the resume has skipped the file is like one made after
 an upload completes: the resumed upload doesn't hold it. The next full
