@@ -91,7 +91,10 @@ is set, worker counts are sized from the first directory. --resume and
 
 	// Performance tuning flags
 	cmd.Flags().Int("shards", 8, "Number of S3 prefix shards for parallel uploads")
-	cmd.Flags().Int("workers", 4, "Workers per stage (scanner, archiver, uploader)")
+	cmd.Flags().Int("workers", 4, "Workers per stage (scanner, archiver, uploader). Unset, each stage's count is "+
+		"chosen from the source's file count and size, or is 4 when the source can't be measured")
+	// #2320: the help said "(default 4)", which is only the fallback.
+	cmd.Flags().Lookup("workers").DefValue = "adaptive"
 	// #1492: the default was 200, which nothing read, so every upload was
 	// adaptive; 0 keeps that.
 	cmd.Flags().Int64("chunk-size-mb", 0, fmt.Sprintf("Fixed chunk size in MB, %d-%d; 0 sizes chunks adaptively", minChunkSizeMB, maxChunkSizeMB))
@@ -309,6 +312,15 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			return err
 		}
 	}
+	// #2318 review round 4: a resume is checked on the class it keeps, below,
+	// as is a new upload a resume starts instead.
+	policyClass := storageClass
+	if resumeMode {
+		policyClass = ""
+	}
+	if err := refuseFilePolicies(settings, "upload", policyClass); err != nil { // #2318: --ignore-budget too, before any request
+		return err
+	}
 
 	// Build HTTP transport configuration based on network profile and flags
 	var httpConfig *cargoconfig.HTTPTransportConfig
@@ -517,6 +529,8 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// The destination's versions are read with KMS, since an encrypted one may
 	// hold the version's number (building the client makes no request).
 	readKMS := newKMSClient(awsCfg, s3Client, bucket)
+	// #2381 review: and a resume reads the other uploads' manifests with it.
+	pipelineConfig.ReadKMSClient = readKMS
 	// resumeKey returns the KMS key a resume of the upload, started with
 	// started's encryption, takes. #1459, #1624 review round 3: it is checked
 	// against security.require_encryption first, since only a new upload can
@@ -583,6 +597,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			resumeMode, found = false, nil
 			pipelineConfig.ResumeMode, pipelineConfig.ResumeUploadID = false, ""
 			if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
+				return err
+			}
+			if err := refuseOldDefaultClass(settings, "upload", storageClass); err != nil { // #2318 review round 4: a new upload's class
 				return err
 			}
 			// Round 7b (c): the completed upload stays changed since, so a
@@ -661,6 +678,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				return kerr
 			}
 			kmsKeyID, storageClass, projectID, keptTags = kept.kmsKeyID, kept.storageClass, kept.project, kept.tags
+			if err := refuseOldDefaultClass(settings, "upload", storageClass); err != nil { // #2318 review round 3, as above
+				return err
+			}
 			// #2403 review round 2, item 1: with no local state here, a
 			// partial manifest that records no key may be one stored in place
 			// of an --encrypt-manifest upload's encrypted one. Only the objects
@@ -694,8 +714,11 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				return err
 			}
 			// #1459: nothing to resume was found, so it runs as a new upload,
-			// with its own key.
+			// with its own key. #2318 review round 4: and its own class.
 			if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
+				return err
+			}
+			if err := refuseOldDefaultClass(settings, "upload", storageClass); err != nil {
 				return err
 			}
 			// #2403 review round 2, item 1: under the upload's ID, over the
@@ -884,7 +907,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		result, err := pipe.Run(runCtx, sourceDir)
 		sig := caughtSignal()
 		if interruptedRun(sig, result, err) {
-			return interruptedDir(&InterruptedError{Signal: sig, UploadID: dirConfig.UploadID}, args, i)
+			// #2392: saved, or stopped before it saved one.
+			return interruptedDir(&InterruptedError{Signal: sig, UploadID: dirConfig.UploadID,
+				Unsaved: !resumableState(dirConfig.UploadID), Started: result != nil,
+				Partial: result != nil && result.PartialManifestStored, Dir: args[i]}, args, i)
 		}
 		if sig != nil {
 			// The run had already completed, and the upload stands; or it
@@ -1119,6 +1145,20 @@ func (e *createInterruptedError) Error() string {
 	msg := fmt.Sprintf("upload %s of %s interrupted by %s: the chunks stored so far and the resume state are kept; "+
 		"run the same command with --resume and %s as its only SOURCE_DIR to continue it",
 		e.UploadID, e.dir, signalName(e.Signal), e.dir)
+	switch {
+	case e.dir != "" && e.Unsaved && !e.Started: // #2392
+		msg = fmt.Sprintf("upload %s of %s interrupted by %s before it stored anything: nothing is kept and no "+
+			"resume state was saved, so uploading %s again is all it takes", e.UploadID, e.dir, signalName(e.Signal), e.dir)
+	case e.dir != "" && e.Unsaved && e.Partial: // #2392 review: create upload --resume finds it
+		msg = fmt.Sprintf("upload %s of %s interrupted by %s: the chunks stored so far and its partial manifest are "+
+			"kept, but its local resume state isn't; run the same command with --resume and %s as its only SOURCE_DIR "+
+			"to continue it, which finds the upload by its partial manifest", e.UploadID, e.dir, signalName(e.Signal), e.dir)
+	case e.dir != "" && e.Unsaved:
+		msg = fmt.Sprintf("upload %s of %s interrupted by %s: what it stored so far is kept, but no resume state was "+
+			"saved, so --resume can't continue it. Uploading %s again uploads it as a new upload, and "+
+			"`cargoship delete` upload %s removes what this one stored", e.UploadID, e.dir, signalName(e.Signal), e.dir,
+			e.UploadID)
+	}
 	if e.dir == "" {
 		msg = fmt.Sprintf("create upload interrupted by %s before the upload of %s started; it stopped no upload",
 			signalName(e.Signal), e.left[0])
@@ -1301,24 +1341,31 @@ type createResumeFound struct {
 // partial manifest names stored, as the gate prices them (gateState): the
 // run booked only what the resume swept, so the storage S3 billed for the
 // rest between the first run and the resume was never booked.
+//
+// #2365: it is gateState's, so the record books what the gate priced, from
+// when. A state that records no StartTime took the partial manifest's start
+// here, without the state, so a direct upload booked none of the files the
+// state records stored, while the gate, given the state as it was, priced
+// none of them as stored, and a chunked upload's record booked what the
+// resume found stored from a start the gate didn't price it from.
 func (f *createResumeFound) resumedRun(state *resume.UploadState, result *pipeline.Result) *resumedRun {
-	if run := resumedRunOf(state, result); run != nil || f == nil || f.partial == nil || f.partial.CreatedAt.IsZero() {
-		return run
-	}
-	run := &resumedRun{since: f.partial.CreatedAt, result: result}
-	if state == nil {
-		run.state = f.gateState(nil)
-	}
-	return run
+	return resumedRunOf(f.gateState(state), result)
 }
 
 // gateState is the state the gate prices a create upload --resume by
 // (resumedLoad, #2199): its local state, state, or, with none on this host,
 // what its partial manifest records: when the upload started, and the files
-// it names stored. nil for a run that resumes nothing.
+// it names stored. nil for a run that resumes nothing. #2365: a state that
+// records no StartTime starts when the partial manifest says, with the
+// state's own counts; the state itself isn't changed.
 func (f *createResumeFound) gateState(state *resume.UploadState) *resume.UploadState {
-	if state != nil || f == nil || f.partial == nil || f.partial.CreatedAt.IsZero() {
+	if f == nil || f.partial == nil || f.partial.CreatedAt.IsZero() || (state != nil && !state.StartTime.IsZero()) {
 		return state
+	}
+	if state != nil {
+		st := *state
+		st.StartTime = f.partial.CreatedAt
+		return &st
 	}
 	st := &resume.UploadState{StartTime: f.partial.CreatedAt}
 	for _, e := range f.partial.Files {

@@ -60,16 +60,20 @@ JSON output (--json):
   the changed files only, for an incremental run), direct, storage_class
   (empty with auto_tier), skipped {symlinks, special}, and previous_upload_id
   for an incremental run. sync adds dataset_id and version, and deleted with
-  --track-deletes. When there is nothing to upload, upload_id is empty and
-  unchanged is true. When the upload --resume would resume already completed,
+  --track-deletes. When there is nothing to upload, upload_id is empty,
+  unchanged is true, and direct is how the version it follows stores its
+  files. When the upload --resume would resume already completed,
   already_completed is true, upload_id and manifest_key are that upload's, and
   files, bytes and chunks are 0: nothing was uploaded. A sync --dry-run sets
-  dry_run, with files and bytes the changes it would upload. On failure the object is {"error", "exit_code",
-  "upload_id" once the run has one}, and the exit code is the same as without
-  --json. A run that left out files that vanished, were replaced or changed
-  while they were read stored and recorded the rest: its object is the
-  result, with skipped_files [{path, reason (vanished, replaced or changed),
-  detail}], error and exit_code 1.
+  dry_run, with or without changes; files and bytes are the changes it would
+  upload, and direct is whether it would store them one object a file. On
+  failure the object is {"error", "exit_code", "upload_id" once the run has
+  one}, and the exit code is the same as without --json. A command line that
+  can't be parsed, as one with an unknown flag or a flag value of the wrong
+  type, prints its error on stderr only, and exits 2. A run that left out
+  files that vanished, were replaced or changed while they were read stored
+  and recorded the rest: its object is the result, with skipped_files [{path,
+  reason (vanished, replaced or changed), detail}], error and exit_code 1.
 
 
 ```
@@ -89,7 +93,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --direct-upload-workers int        Worker count for direct upload; 0 means the default (default 256)
       --dvc-auto                         Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name; if storing them fails, the upload is kept and it exits 1
       --dvc-output-dir string            Directory to write .dvc files (default: source directory); only with --generate-dvc-files
-      --dvc-stage string                 DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock)
+      --dvc-stage string                 DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock); before anything is uploaded, a stage dvc.yaml doesn't have exits 2, and a dvc.yaml or dvc.lock that can't be read exits 1
       --enable-dedup                     Enable cross-shard file deduplication: a file whose content another file in the upload has is stored once
       --encrypt-manifest                 Encrypt manifest with KMS envelope encryption (requires --kms-key-id)
       --fail-on string                   With --check-access, abort if the worst finding is at least this severe: none, unknown, warn, critical (warn/critical do NOT trip on checks that couldn't be evaluated — use 'unknown' to also fail when a check was denied) (default "none")
@@ -97,7 +101,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --force-restart                    Ignore saved state and start fresh upload (bypasses resume detection)
       --frame-size string                Cut compressed chunks into random-access zstd frames every N bytes (e.g. 16MiB, 64MB; at least 64KiB); 0 disables framing (default "16MiB")
       --generate-dvc-files               Generate DVC sidecar .dvc files after upload; if that fails, the upload is kept and it exits 1
-      --git-metadata                     Embed Git repository metadata (commit, branch, tag, remote) in the manifest
+      --git-metadata                     Embed Git repository metadata (commit, branch, tag, remote) in the manifest; before anything is uploaded, a source in no git repository with a commit exits 2, and one whose metadata can't be read, or with no git installed, exits 1
   -h, --help                             help for upload
       --ignore-budget                    Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)
       --incremental                      Enable incremental sync: only upload new or changed files
@@ -133,9 +137,9 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
 
                                            See: https://github.com/scttfrdmn/cargoship/issues/168 (default "youngest-file")
       --tracing                          Enable distributed tracing
-      --tracing-endpoint string          Tracing endpoint URL (required for the otlp exporter)
-      --tracing-exporter string          Tracing exporter: stdout, otlp, none (default "stdout")
-      --tracing-sample-rate float        Trace sampling rate (0.0-1.0, default: 1.0 = 100%) (default 1)
+      --tracing-endpoint string          Tracing endpoint URL, with --tracing (required for the otlp exporter)
+      --tracing-exporter string          Tracing exporter, with --tracing: stdout, otlp, none (default "stdout")
+      --tracing-sample-rate float        Trace sampling rate, with --tracing (0.0-1.0; 1.0 = 100%) (default 1)
       --transporter string               S3 transporter type: basic, optimized, none (staging and adaptive are deprecated aliases of basic) (default "basic")
       --trust-plaintext-manifest         Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
       --writer-id string                 Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)

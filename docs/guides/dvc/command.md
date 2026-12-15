@@ -30,6 +30,29 @@ names. Before, the rewrite replaced it, and named the chunks the balance had
 deleted. A store that gives no ETag for the manifest leaves nothing to check
 against, so the rewrite is a plain one, and the upload warns that it can't check.
 
+`--dvc-stage <name>` records one stage's command, deps, outs and params from
+`dvc.yaml` and `dvc.lock` in the manifest. `--git-metadata` records the commit,
+branch, tag and remote of the git repository the source is in. If either can't
+record what it was asked for, the upload is refused before anything is
+stored ([#2317](https://github.com/scttfrdmn/cargoship/issues/2317)):
+
+- Exit `2` when the flag can't apply to the source. That is a `--dvc-stage`
+  that `dvc.yaml` doesn't have, or no `dvc.yaml` at all (since v0.51.0), or a
+  `--git-metadata` source that isn't in a git repository, or whose repository
+  has no commit yet (since v0.54.0).
+- Exit `1` when the metadata can't be read: a `dvc.yaml` or `dvc.lock` that
+  can't be read or parsed, git not installed, or any other git failure. The
+  error repeats git's message, such as its "detected dubious ownership" refusal
+  of a repository another user owns (common when running as root on a NAS
+  share; `git config --global --add safe.directory <path>` allows it), or says
+  git ran past 15 seconds.
+
+Before v0.54.0 these cases only warned, and the upload exited `0` with no
+DVC or git metadata in its manifest, and `"error": null` under `--json`. Fix
+the cause, or run without the flag to upload without that metadata. A
+`dvc.lock` that's missing, or that has no entry for the stage yet, isn't an
+error: the stage is recorded from `dvc.yaml` alone.
+
 ## Inspecting stages
 
 ### `dvc stages` — list pipeline stages
@@ -92,7 +115,15 @@ Downloads the manifest and writes one `.dvc` sidecar per file, at the file's
 path relative to the upload's source. Each records the file's MD5 (the hash DVC
 compares), its size, and the CargoShip object that holds it. The output
 directory can be given as the second argument or with `--output-dir` (default
-`dvc-files`). `cargoship upload --generate-dvc-files` writes the same sidecars
+`dvc-files`). An existing `.dvc` file is kept, and counted as kept, unless you
+pass `--force`, which replaces it. Only a regular file there counts. A
+symlink, a directory or another non-regular file at a sidecar's path stops
+the export with an error (exit 1), with `--force` too, and is left as it was.
+The error says how far the export got, such as `wrote 2 of the 5 .dvc files
+before it, and kept 1 existing one`. Before v0.54.0, without `--force`, a directory or a FIFO there was counted as
+a kept sidecar, so the file had none, and `--force` replaced a FIFO
+([#2366](https://github.com/scttfrdmn/cargoship/issues/2366)).
+`cargoship upload --generate-dvc-files` writes the same sidecars
 straight after an upload, into `--dvc-output-dir` (default: the source
 directory). Since v0.53.0, `--dvc-output-dir` without `--generate-dvc-files`
 is a usage error (exit 2), and a `--generate-dvc-files` or `--dvc-auto` step

@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
@@ -274,6 +275,9 @@ type Pipeline struct {
 
 	// Configuration
 	config *PipelineConfig
+	// names is what other uploads' manifests name, read once for a resume
+	// (#2381 review): its checks before it stores anything, and its sweep.
+	names otherNames
 
 	// Stages
 	scanner        *ScannerStage
@@ -373,6 +377,12 @@ type Pipeline struct {
 	saversStop     chan struct{}
 	saversStopOnce sync.Once
 	saversWG       sync.WaitGroup
+	// partialStored is set once the upload's partial manifest is in S3: a
+	// save of this run's stored it, or a resume read the one an earlier run
+	// stored (#2392 review). An interrupted run reports it
+	// (Result.PartialManifestStored): create upload --resume continues from
+	// it with no local state.
+	partialStored atomic.Bool
 	// saveBound is how long a resume-state save may run once the run is
 	// cancelled; zero is interruptSaveTimeout. Tests shorten it (#1779 review
 	// round 2).
@@ -446,6 +456,10 @@ type PipelineConfig struct {
 	KMSKeyID        string      // KMS key ID or ARN for data chunk encryption
 	EncryptManifest bool        // Enable KMS envelope encryption for manifest
 	KMSClient       interface{} // *kms.Client for manifest encryption (type: *github.com/aws/aws-sdk-go-v2/service/kms.Client)
+	// ReadKMSClient reads the other uploads' manifests a resume checks
+	// (#2381 review), encrypted or not, whatever this upload's encryption.
+	// nil reads with KMSClient.
+	ReadKMSClient *kms.Client
 
 	// Advanced transporter configuration (v0.6.2)
 	// If set, uses advanced S3 transporters (staging, adaptive, optimized) instead of basic SDK transfer manager
@@ -516,6 +530,12 @@ type PipelineConfig struct {
 	// followed it to the directory in SourcePath (#1359, manifest.ResolveSourceRoot).
 	// Recorded in the manifest as source_link; empty for a directory.
 	SourceLink string
+
+	// ProbeSourceCase, when set, answers in place of
+	// manifest.ProbeSourceFoldsCase whether the source ignores case (#2297
+	// review): a hook for tests, which force an answer the filesystem they
+	// run on can't give. A run leaves it nil.
+	ProbeSourceCase func(dir string) *bool
 
 	// #271: FileChecksums captures a per-file content SHA-256 during archiving
 	// so `verify --deep` can confirm end-to-end source->restore identity.
@@ -726,6 +746,12 @@ type Result struct {
 	// the CLI). The stored chunks are kept, with the partial manifest and the
 	// local state that record them, for --resume (#1244).
 	Interrupted bool
+	// PartialManifestStored is set, on an interrupted run, when the upload's
+	// partial manifest is in S3 (#2392 review): this run saved it, at the
+	// interrupt or before, or it resumed the one an earlier run saved. A
+	// `create upload --resume` continues from it even where the local
+	// resume state wasn't saved.
+	PartialManifestStored bool
 	// DirectUpload is set when the run stored each file as its own object
 	// (direct mode) rather than packing files into chunks (#1294).
 	DirectUpload bool

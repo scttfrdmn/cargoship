@@ -188,7 +188,7 @@ Examples:
 			// #2302: as download refuses them (#1713 review), files outside
 			// the version's source root, before any retrieval is requested.
 			if !allowMixed {
-				if err := outsideRootRefusal(se, m, es.mixedRoots, uploadID, result.SelectedPaths, "the files selected",
+				if err := outsideRootRefusal(se, m, es.mixedRoots, uploadID, result.SelectedPaths, "restore", "the files selected", true,
 					func(root string) string {
 						return "re-run with --allow-mixed-roots to restore them anyway, or select only files under " + root
 					}); err != nil {
@@ -296,16 +296,16 @@ Examples:
 	return cmd
 }
 
-// outsideRootRefusal is the refusal to restore targets, files of m, the
-// dataset of upload uploadID, when some of them aren't under the source root
-// m's version records, without --allow-mixed-roots (#2302). As download
-// refuses them (#1713 review), it goes by the files asked for (what), not by
-// whether the chain records two roots: such a file may be a copy a newer
-// version replaced, and is written under its whole path. hint, given that
-// root, says how to go ahead. A target se doesn't resolve is the restore's
-// to report.
+// outsideRootRefusal is the refusal to verb (restore, or the shell's read)
+// targets, files of m, the dataset of upload uploadID, when some of them
+// aren't under the source root m's version records, without
+// --allow-mixed-roots (#2302). As download refuses them (#1713 review), it
+// goes by the files asked for (what), not by whether the chain records two
+// roots: such a file may be a copy a newer version replaced, and, when writes
+// is set, is written under its whole path. hint, given that root, says how to
+// go ahead. A target se doesn't resolve is the restore's to report.
 func outsideRootRefusal(se *manifest.SelectiveExtractor, m *manifest.Manifest, mr mixedRoots, uploadID string,
-	targets []string, what string, hint func(root string) string) error {
+	targets []string, verb, what string, writes bool, hint func(root string) string) error {
 	files := make([]manifest.FileEntry, 0, len(targets))
 	for _, target := range targets {
 		if e, err := se.ResolveFile(target); err == nil && e != nil {
@@ -316,5 +316,5 @@ func outsideRootRefusal(se *manifest.SelectiveExtractor, m *manifest.Manifest, m
 	if sel.Files == 0 {
 		return nil
 	}
-	return mr.outsideRefusal("restore", uploadID, what, sel, hint(sel.SourcePath))
+	return mr.outsideRefusalOf(verb, uploadID, what, sel, writes, hint(sel.SourcePath))
 }

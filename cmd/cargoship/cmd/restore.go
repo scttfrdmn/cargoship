@@ -769,6 +769,13 @@ func (mr mixedRoots) named() string {
 // and is placed (its .dvc file, for export) under its whole path. hint says
 // how to go ahead.
 func (mr mixedRoots) outsideRefusal(verb, uploadID, what string, sel manifest.OutsideRoot, hint string) error {
+	return mr.outsideRefusalOf(verb, uploadID, what, sel, true, hint)
+}
+
+// outsideRefusalOf is outsideRefusal, which says where the files would be
+// placed only when writes is set: the archive shell's cat and head write
+// nothing (#2411 review).
+func (mr mixedRoots) outsideRefusalOf(verb, uploadID, what string, sel manifest.OutsideRoot, writes bool, hint string) error {
 	count := fmt.Sprintf("%d of %s are", sel.Files, what)
 	if sel.Files == 1 {
 		count = "1 of " + what + " is"
@@ -777,9 +784,13 @@ func (mr mixedRoots) outsideRefusal(verb, uploadID, what string, sel manifest.Ou
 	if len(mr.roots) > 0 {
 		why = fmt.Sprintf("its version chain records %d source roots (%s)", len(mr.roots), mr.named())
 	}
+	placed := ""
+	if writes {
+		placed = ", and is placed under its whole path"
+	}
 	return fmt.Errorf("refusing to %s upload %s: %s outside the source root its version records (%s), such as %s, as %s. "+
-		"Files are matched by their whole path, so such a file may be a copy a newer version replaced, and is placed "+
-		"under its whole path; %s", verb, uploadID, count, sel.SourcePath, sel.First, why, hint)
+		"Files are matched by their whole path, so such a file may be a copy a newer version replaced%s; %s",
+		verb, uploadID, count, sel.SourcePath, sel.First, why, placed, hint)
 }
 
 // readGuard returns the guard a reader reads the upload's data through

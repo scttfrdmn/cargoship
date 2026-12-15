@@ -322,7 +322,7 @@ func readBalanceManifest(ctx context.Context, s3Client *s3.Client, kmsClient *km
 	m, src, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, uploadID,
 		manifest.DownloadOptions{ETag: true})
 	if err != nil {
-		return nil, src, fmt.Errorf("failed to download manifest: %w", err)
+		return nil, src, manifestReadError(err) // #2392: once
 	}
 	return m, src, nil
 }

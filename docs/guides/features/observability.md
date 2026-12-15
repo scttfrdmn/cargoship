@@ -26,6 +26,11 @@ stage by stage in a tracing backend.
   records none (before v0.52.0 it recorded every trace), and a rate outside the
   range is refused.
 
+The last three apply only with `--tracing`. Since v0.54.0, passing one without
+`--tracing` is a usage error (exit `2`), before anything is uploaded. Before, it
+was accepted, and the upload ran with no tracing
+([#2316](https://github.com/scttfrdmn/cargoship/issues/2316)).
+
 The spans cover the upload as a whole (`upload`), each pipeline stage
 (`pipeline.<stage>`) and each chunk (`pipeline.job`).
 
@@ -52,6 +57,12 @@ such as `:9090` or `0.0.0.0:9090`, which listens on every interface, is refused.
 To let a Prometheus server on another host scrape it, add
 `--allow-public-observability`, and keep the port behind a firewall. The same rule
 applies to the `--pprof-addr` profiling endpoint.
+
+`--pprof-addr` applies only with `--pprof`, and `--allow-public-observability`
+only with `--pprof` or `upload --prometheus-addr`. Since v0.54.0, either one
+without the flag it applies to is a usage error (exit `2`). Before, it was
+accepted and did nothing
+([#2316](https://github.com/scttfrdmn/cargoship/issues/2316)).
 
 ## CloudWatch metrics
 

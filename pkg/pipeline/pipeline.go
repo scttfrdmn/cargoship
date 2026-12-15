@@ -203,6 +203,10 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				config.S3Prefix, config.ResumeUploadID); err != nil {
 				return nil, err
 			}
+			if err := refuseOtherSpelling(ctx, config); err != nil { // #2381
+				return nil, err
+			}
+			p.names = resumeNames(config) // #2381 review: read once, for the check below, deleteReplaced and the sweep
 			// Download partial manifest from S3. #913: an --encrypt-manifest
 			// upload's partial is encrypted, so read it with the KMS client.
 			// #2364: and only one sealed under the upload's key is trusted.
@@ -263,7 +267,12 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				if err := refuseOtherTarget(partialManifest, config); err != nil {
 					return nil, err
 				}
+				// #2381 review: a pruned upload whose partial manifest was left.
+				if err := refuseNamedResume(ctx, config, p.names, true); err != nil {
+					return nil, err
+				}
 				p.resumeSource = partialManifest.SourcePath
+				p.partialStored.Store(true) // #2392 review: an earlier run's
 				// Create builder from existing manifest
 				builder, err = manifest.NewBuilderFromExisting(partialManifest)
 				if err != nil {
@@ -288,6 +297,9 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				// #119: no saved progress in S3 — the run was interrupted before
 				// the first partial-manifest save, or already completed. Resume as
 				// a fresh upload under the resume ID rather than failing hard.
+				if err := refuseNamedResume(ctx, config, p.names, false); err != nil { // #2381
+					return nil, err
+				}
 				fmt.Printf("📦 No saved progress for %s in S3 — starting a fresh upload.\n", config.ResumeUploadID)
 				config.UploadID = config.ResumeUploadID
 				config.ResumeMode = false
@@ -359,6 +371,13 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			}
 			// #1359: the link the source was given as, when it was one.
 			builder.SetSourceLink(filepath.ToSlash(config.SourceLink))
+			// #2297: how the source compares names, so a merge of the
+			// chain finds a type change whose names differ only in case.
+			probe := manifest.ProbeSourceFoldsCase
+			if config.ProbeSourceCase != nil {
+				probe = config.ProbeSourceCase
+			}
+			builder.SetSourceFoldsCase(probe(config.SourcePath))
 		}
 
 		p.manifestBuilder = builder
@@ -860,6 +879,18 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 		return fmt.Errorf("failed to create scanner: %w", err)
 	}
 	p.scanner.visited = p.scanVisited // #1741: nil but in tests
+	// #2297 review: the probe answers for the root, and a merge applies the
+	// answer to every path of the version. A directory below that holds two
+	// names equal but for case keeps case, and a merge that folded them took
+	// them for a type change, so the scan records that the source keeps case.
+	// Round 2: so does one that holds two names verify folds alike.
+	if mb, ok := p.manifestBuilder.(*manifest.Builder); ok && mb.SourceFoldsCase() {
+		p.scanner.casePairs = &manifest.CasePairs{}
+		p.scanner.keepsCase = func() {
+			keeps := false
+			mb.SetSourceFoldsCase(&keeps)
+		}
+	}
 	if p.resumeIdx != nil {
 		// #904: number this run's chunks above every stored one, so a re-uploaded
 		// chunk's key can't overwrite a stored chunk that other entries still use.
@@ -1614,6 +1645,7 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 		}
 	}
 	p.noteUnchecked(all, unchecked, gone, func(key string, o replacedObject) { p.noteUndeletedIn(classes[key], o.total()) })
+	keys = p.keptReplaced(ctx, keys, left, classes, gone) // #2381 review round 2
 	deleted := 0
 	warn := func(key, why string) {
 		o, ok := left[key]
@@ -1840,6 +1872,7 @@ func (p *Pipeline) markInterrupted(ctx context.Context, result *Result, err erro
 	result.Interrupted = true
 	result.Errors = append(result.Errors, err)
 	p.saveInterruptedState(ctx)
+	result.PartialManifestStored = p.partialStored.Load() // #2392 review
 }
 
 // keepResumeState runs instead of uploadManifest when a chunk or the scan failed
@@ -2193,6 +2226,7 @@ func (p *Pipeline) savePartialManifest(ctx context.Context) error {
 		return fmt.Errorf("failed to upload partial manifest to S3: %w", err)
 	}
 	saved = true
+	p.partialStored.Store(true) // #2392 review
 
 	return nil
 }

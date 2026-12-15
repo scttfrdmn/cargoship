@@ -366,10 +366,10 @@ the `docker compose exec ghostship cargoship sync --force …` command to run, w
 of the watch path's patterns as an `--exclude`, and its encryption
 ([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Before, it named a bare `cargoship sync --force`,
 which backed up the excluded files. If you ran that bare sync, its full version holds
-the files the patterns keep out, and the command now named leaves them out. When they
+the files the patterns keep out, and the command now named excludes them. When they
 are most of the dataset, the deletion guard refuses that full version (`refusing to
 upload a full version of … without N of the M files … (upload …; P%, over the 50%
-cap)`), and names new excludes as a cause. Check that the files it leaves out are the
+cap)`), and names new excludes as a cause. Check that the files it would drop are the
 ones the patterns keep out, then add `--max-delete-percent` to the command, once, a
 little above the `P%` it reports: for 64%, `--max-delete-percent 70`. The guard still
 refuses a run whose source is missing more than that, which `--max-delete-percent 100`
@@ -1108,11 +1108,25 @@ A daemon already runs every cycle, so drop the cron entry beside it. Also, an ag
 saves a config over a saved config of a higher version. If one appears (another agent the
 lock didn't stop), the save is refused, and the next cycle reloads the saved config and
 checks the pulled config against it, running the saved config's version if the pulled
-one is refused. That check reads the saved config and then replaces it, two steps, so it
-is the lock that keeps another agent's save out from between them; without the lock it only
-narrows the window. An agent that can't create the lock file, because it can't write the
-baseline directory, warns and runs without it: it can't save a config there either, so
-it adopts none (see above).
+one is refused. Since v0.54.0
+([#2408](https://github.com/scttfrdmn/cargoship/issues/2408)), it doesn't save another
+config over a saved one of the same version, or a config with an unbound signature over a
+saved one with a bound signature, either. A version names one config, and a writer that
+has adopted a bound config refuses an unbound one (both below). But the agent checks the
+pulled config only against the config it runs, which may be older. Those saves are refused the same way,
+and the same-version error names both SHA-256 digests. Before, such a config replaced the
+saved one and was adopted. That let a config edited without a version bump, or a replayed
+one, past the one-config-per-version check. An unbound one left the writer's saved config
+unbound, so every later start accepted unbound configs. These checks apply only over a
+saved config that verifies against the trusted key, so after a key rotation the config
+signed with the new key replaces it. The scope check is not among them. A pulled config of a
+higher version that widens scope is judged against the config the agent runs, not against
+a newer one that another agent saved and this one hasn't loaded. That is one more reason
+to run one agent per writer. Each of these checks reads the saved config and then replaces
+it, two steps, so it is the lock that keeps another agent's save out from between them;
+without the lock it only narrows the window. An agent that can't create the lock file,
+because it can't write the baseline directory, warns and runs without it: it can't save a
+config there either, so it adopts none (see above).
 
 ::: warning Keep the baseline directory on a local disk
 The lock is only as good as the file system's locking. On an NFS or SMB share, a lock
@@ -1442,7 +1456,9 @@ printable and why it isn't valid, and its heartbeat isn't used. In `--json` it h
 `"heartbeat": "invalid_writer_id"` and `invalid_writer_id`, the reason. `fleet monitor`
 counts it as stale and alerts on it. Before, the id was shown and alerted on as it was, so
 a newline in it split the `fleet status` row and added a header to the alert email's
-`Subject:` ([#2305](https://github.com/scttfrdmn/cargoship/issues/2305)).
+`Subject:` ([#2305](https://github.com/scttfrdmn/cargoship/issues/2305)). The Slack
+alert's `Project` field is made printable the same way since v0.54.0
+([#2352](https://github.com/scttfrdmn/cargoship/issues/2352)).
 
 A writer that checks in on time can still be failing, so `fleet monitor` checks a fresh
 heartbeat too. It alerts on the writer as **unhealthy** when it reports a `config_error`
@@ -1478,7 +1494,10 @@ agents report. Pass `--allow-empty` for a fleet whose agents haven't reported ye
 ### What fleet monitor alerts on
 
 Each condition alerts at most once per cooldown window (24 hours) for each writer, or for
-the fleet:
+the fleet. A pass where the listing works cuts the window of "Listing failed" to 1 hour
+from its last alert, and a pass where the budget check works does the same for "Budget
+check failed". So a failure after a recovery alerts within the hour, and one that fails
+on alternate passes alerts at most hourly:
 
 | Condition | When |
 |---|---|
@@ -1488,6 +1507,7 @@ the fleet:
 | Unreadable | Its heartbeat exists, but the monitor can't read it: no `s3:GetObject`, or no `kms:Decrypt` on the fleet key, or another error, such as throttling. Since v0.54.0 ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)). |
 | Listing failed | The listing of `writers/` failed, for lack of `s3:ListBucket` or another error, so no writer can be checked. Since v0.54.0 ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)). |
 | Empty fleet | No writer was found, unless `--allow-empty` is passed. |
+| Budget check failed | The pass couldn't check the budgets: the budget store can't be read, a budget can't be checked, or a budget alert failed to send, so no budget alert would go out. It is sent through the alert channels the monitor last loaded, so a store that stops loading doesn't silence it. Before v0.54.0 the monitor only logged it, and with `--once` a budget alert that failed to send didn't fail the run ([#2352](https://github.com/scttfrdmn/cargoship/issues/2352)). |
 
 It logs, and doesn't alert on: a source that failed its last cycle but succeeded within
 `--threshold` (degraded), a writer's `config_warning`, and a source's `note`.

@@ -41,7 +41,7 @@ func TestCheckUnreadableSelection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var w strings.Builder
-			got, err := checkUnreadableSelection(&w, tc.unreadable, "ds", tc.version, tc.sel, tc.selErr)
+			got, err := checkUnreadableSelection(&w, tc.unreadable, "ds", tc.version > 0, "with --version", tc.sel, tc.selErr)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
@@ -56,6 +56,16 @@ func TestCheckUnreadableSelection(t *testing.T) {
 				t.Errorf("warning %q, want one: %v", w.String(), tc.wantWarn)
 			}
 		})
+	}
+}
+
+func TestSelectorUploadID(t *testing.T) {
+	for sel, want := range map[string]string{"20261214-0123456789abcdef": "20261214-0123456789abcdef", " abc ": "abc",
+		"": "", "head": "", "HEAD": "", "2": "", "v2": "", "2026-01-02": ""} {
+		got, ok := selectorUploadID(sel)
+		if got != want || ok != (want != "") {
+			t.Errorf("selectorUploadID(%q) = %q, %v; want %q", sel, got, ok, want)
+		}
 	}
 }
 

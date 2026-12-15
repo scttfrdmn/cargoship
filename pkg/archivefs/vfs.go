@@ -128,9 +128,10 @@ func (v *VirtualFS) IsDir(absPath string) bool {
 }
 
 // Resolve resolves p against cwd, returning a normalized virtual path (no
-// leading slash, "" for root). Handles ".", "..", and absolute paths.
+// leading slash, "" for root). Handles ".", "..", and absolute paths. p is
+// taken as written: a name may begin or end with a space (#2366), so a caller
+// that reads raw input trims or splits it before calling Resolve.
 func (v *VirtualFS) Resolve(cwd, p string) string {
-	p = strings.TrimSpace(p)
 	if p == "" || p == "." {
 		return cwd
 	}

@@ -38,7 +38,19 @@ manifest alone and confirms they still hold:
   file `d` beside `d/x.txt`. A restore can't write both. One version can hold
   such a pair when a `dataset prune` compacted it from a chain merged before
   [#2195](https://github.com/scttfrdmn/cargoship/issues/2195), and the error
-  names the file. Before, `verify --deep` passed it,
+  names the file. Before, `verify --deep` passed it. Since v0.54.0, when the
+  version records that its source ignores case, and no version the dataset
+  holds files of records that its source keeps case, a file `dir` beside
+  `Dir/x.txt` is such a pair too, and so is `ä` beside `Ä/x.txt`, as a restore
+  to a destination that ignores case refuses them
+  ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)). A source that
+  holds two such names in one directory, as NTFS can hold `straße` beside
+  `strasse/`, records that it keeps case, so its names, and those of a dataset
+  that holds its files, are compared exactly. A version written before v0.54.0
+  records nothing of its source. When it is the version checked, its names are
+  compared with case, as before. When it is an older version, the checked
+  version's answer stands, so `verify` still fails a `Dir/x.txt` that such a
+  release's sync kept beside `dir`,
 - which checksums the manifest records. It warns when it records none, because
   then `--deep` has nothing to check the data against,
 - for a plaintext manifest, that the few data objects it HEADs are there (see

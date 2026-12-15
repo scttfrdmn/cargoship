@@ -75,7 +75,7 @@ func TestRefusePulledConfig_NamesBothDigests(t *testing.T) {
 	next := &adoptedConfig{cfg: cfg, raw: []byte("version: 7\ndescription: x\n")}
 	err := refusePulledConfig(prev.reference(), next)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "sha256 "+configDigest(prev.raw))
-	assert.Contains(t, err.Error(), "sha256 "+configDigest(next.raw))
+	assert.Contains(t, err.Error(), "sha256 "+fleet.ConfigDigest(prev.raw))
+	assert.Contains(t, err.Error(), "sha256 "+fleet.ConfigDigest(next.raw))
 	assert.Contains(t, err.Error(), "version above 7")
 }
