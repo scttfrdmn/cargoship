@@ -257,17 +257,26 @@ case ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)): the file `di
 hides an older `Dir/x.dat`, and files under `Data/` hide an older file `data`.
 On a source that keeps case those are two paths, and both stay. Letters beyond
 ASCII are compared as recorded, since filesystems that ignore case don't all
-fold them alike. The merged view of a chain records `true` only when the newest
-version and each version the view holds a file of record `true`; when one of
-them doesn't, the view compares names exactly. So when a version excludes a
-directory in which an older version found a pair, the older version's files are
-still compared exactly. When the view `verify` checks records `true`, it fails
-one that holds `dir` beside `Dir/x.dat`. It compares names as a restore to a
-destination that ignores case and Unicode normalization does, so it fails
-`ä` beside `Ä/x.dat` too, as such a restore refuses the pair. A source that
-holds such a pair in one directory records `false` (above), so `verify`
-compares its names exactly. A version that records nothing, as each written
-before v0.54.0, is compared with case.
+fold them alike.
+
+The merged view of a chain records what its newest version records, except
+that it records `false` when a version the view holds a file of records `false`.
+A version that records nothing, as each written before v0.54.0, defers to the
+newest. So when a version excludes a directory in which an older version found
+a pair, the older version's files are still compared exactly. And `verify` of
+an upgraded dataset still fails a `Dir/x.dat` that a sync before v0.54.0 kept
+beside `dir`. The view's value is only what `verify` compares by; the merge
+itself hides older entries by each newer version's own value. A compaction a
+`dataset prune` writes is the view, so it records `false` while it holds a file
+of a version that does.
+
+When the view `verify` checks records `true`, it fails one that holds `dir`
+beside `Dir/x.dat`. It compares names as a restore to a destination that
+ignores case and Unicode normalization does, so it fails `ä` beside `Ä/x.dat`
+too, as such a restore refuses the pair. A source that holds such a pair in one
+directory records `false` (above), so `verify` compares its names exactly. A
+view whose newest version records nothing, as each written before v0.54.0, is
+compared with case.
 
 A reader that doesn't know the field compares paths with their case, as
 v0.53.x does: it keeps both entries, and a restore to a destination that

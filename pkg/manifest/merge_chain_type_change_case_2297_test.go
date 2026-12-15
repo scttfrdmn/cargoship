@@ -124,9 +124,10 @@ func TestPathTypeCollisions_FoldsCaseAsTheSourceDoes(t *testing.T) {
 // view held an older version's cs/dir beside cs/Dir/x, which that version's
 // scan had seen and recorded false for. Verify then failed path-types on
 // the pair, at each version from then on. The view now records that its
-// source ignores case only when each version it holds an entry of does:
-// one that kept case, or recorded nothing, makes it compare exactly, the
-// safe side, which hides no file.
+// source ignores case only when no version it holds an entry of records
+// that its source keeps case. Round 4: one that records nothing, as each
+// before v0.54.0, defers to the newest, so verify still finds the pair a
+// merge before #2297 left (TestMergeChain_AnUpgradedDatasetsCaseResidueFailsVerify).
 func TestMergeChain_TheViewFoldsCaseOnlyWhereEachVersionItHoldsDoes(t *testing.T) {
 	folds := func(m *Manifest) string { // as foldingVersion takes it
 		if m.SourceFoldsCase == nil {
@@ -142,8 +143,8 @@ func TestMergeChain_TheViewFoldsCaseOnlyWhereEachVersionItHoldsDoes(t *testing.T
 	}{
 		{"a newer version that ignores case over an older one's pair", []*Manifest{
 			foldingVersion(t, "true", "v2", "b"), foldingVersion(t, "false", "v1", "a", "cs/dir", "cs/Dir/x")}, no},
-		{"an older version that records nothing", []*Manifest{
-			foldingVersion(t, "true", "v2", "b"), foldingVersion(t, "", "v1", "a")}, no},
+		{"an older version that records nothing defers to the newest", []*Manifest{
+			foldingVersion(t, "true", "v2", "b"), foldingVersion(t, "", "v1", "a")}, yes},
 		{"each version ignores case", []*Manifest{
 			foldingVersion(t, "true", "v2", "b"), foldingVersion(t, "true", "v1", "a")}, yes},
 		{"an older version none of whose entries the view holds", []*Manifest{
@@ -152,6 +153,22 @@ func TestMergeChain_TheViewFoldsCaseOnlyWhereEachVersionItHoldsDoes(t *testing.T
 			foldingVersion(t, "false", "v2", "b"), foldingVersion(t, "true", "v1", "a")}, no},
 		{"the newest records nothing", []*Manifest{
 			foldingVersion(t, "", "v2", "b"), foldingVersion(t, "true", "v1", "a")}, ""},
+		// Round 4, nit 4: a version whose only change is deletions records
+		// the view it builds on, false here, so the view after it stays false
+		// though its tombstones leave no file of v1's, until a version that
+		// stores a file records true.
+		{"a deletion-only newest of the view it builds on", []*Manifest{
+			onlyDeleting2297(foldingVersion(t, "false", "v3"), "a"), foldingVersion(t, "true", "v2", "b"),
+			foldingVersion(t, "false", "v1", "a")}, no},
+		{"a version after it", []*Manifest{
+			foldingVersion(t, "true", "v4", "c"), onlyDeleting2297(foldingVersion(t, "false", "v3"), "a"),
+			foldingVersion(t, "true", "v2", "b"), foldingVersion(t, "false", "v1", "a")}, yes},
+		// A compaction a prune writes is the view (compactVersion), false
+		// while it holds a file of a version that keeps case, and a newer
+		// version that ignores case is compared exactly over it.
+		{"a version over a compaction of a view that keeps case", []*Manifest{
+			foldingVersion(t, "true", "v3", "c"), MergeChain([]*Manifest{foldingVersion(t, "true", "v2", "b"),
+				foldingVersion(t, "false", "v1", "a")})}, no},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			newest := folds(tc.chain[0])
@@ -165,4 +182,38 @@ func TestMergeChain_TheViewFoldsCaseOnlyWhereEachVersionItHoldsDoes(t *testing.T
 	res := &ValidationResult{}
 	CheckPathTypes(res, v)
 	assert.True(t, res.Checks["path-types"])
+}
+
+// onlyDeleting2297 is m with the deletions of each of paths, under /src, and
+// no file.
+func onlyDeleting2297(m *Manifest, paths ...string) *Manifest {
+	m.Files = nil
+	for _, p := range paths {
+		m.DeletedPaths = append(m.DeletedPaths, "/src/"+p)
+	}
+	return m
+}
+
+// TestMergeChain_AnUpgradedDatasetsCaseResidueFailsVerify pins #2297's
+// review, round 4, point 1. A merge before #2297 kept Dir/x beside dir when
+// the directory became the file, which a restore to a destination that
+// ignores case refuses. Such versions record nothing of their source. Round
+// 3 compared a view that holds a file of one exactly, so verify of an
+// upgraded dataset passed the pair once a v0.54.0 sync recorded true over
+// it. Only a version that records that its source keeps case does that
+// now; one that records nothing defers to the newest.
+func TestMergeChain_AnUpgradedDatasetsCaseResidueFailsVerify(t *testing.T) {
+	v := MergeChain([]*Manifest{foldingVersion(t, "true", "v3", "b"), foldingVersion(t, "", "v2", "dir"),
+		foldingVersion(t, "", "v1", "a", "Dir/x")})
+	require.Equal(t, map[string]string{"a": "v1", "Dir/x": "v1", "b": "v3", "dir": "v2"},
+		mergedFiles(foldingVersion(t, "true", "v3", "b"), foldingVersion(t, "", "v2", "dir"),
+			foldingVersion(t, "", "v1", "a", "Dir/x")), "the residue: v2, before #2297, hid nothing")
+	assert.Equal(t, []PathTypeCollision{{Path: "/src/dir", Under: "/src/Dir/x", Files: 1}}, PathTypeCollisions(v))
+	res := &ValidationResult{}
+	CheckPathTypes(res, v)
+	assert.False(t, res.Checks["path-types"])
+	if assert.Len(t, res.Errors, 1) {
+		assert.Contains(t, res.Errors[0].Message, "(its source ignores case)")
+		assert.Contains(t, res.Errors[0].Message, "or before #2297 when their names differ only in case")
+	}
 }

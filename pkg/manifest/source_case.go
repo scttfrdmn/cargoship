@@ -209,6 +209,12 @@ func foldsCase(m *Manifest) bool {
 	return m.SourceFoldsCase != nil && *m.SourceFoldsCase
 }
 
+// recordsKeepingCase reports whether m records that its source keeps case:
+// false, not nothing, which each version before v0.54.0 records.
+func recordsKeepingCase(m *Manifest) bool {
+	return m.SourceFoldsCase != nil && !*m.SourceFoldsCase
+}
+
 // foldASCII is k with its ASCII letters lower-cased: a place of a version
 // whose source ignores case, as typed places compare it (placeKey, #2297).
 // Only ASCII letters are folded. Every filesystem that ignores case folds

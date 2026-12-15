@@ -369,11 +369,30 @@ source as a full version, which holds only the files the source does.
 
 The scan compares each name a directory holds with the names beside it,
 including the name of an excluded directory and of one it can't read. It reads
-no name inside such a directory, so a pair there isn't found. A dataset still
-compares its names without case only when every version it holds files of
-records that its source ignores case. So when a later sync excludes a directory
-in which an earlier version found a pair, the earlier version's files are still
-compared exactly, and `verify` passes them.
+no name inside such a directory, so a pair there isn't found. When `verify`
+checks a dataset, it compares the names without case only when the latest
+version records that its source ignores case and no version the dataset holds
+files of records that its source keeps case. So when a later sync excludes a
+directory in which an earlier version found a pair, the earlier version's files
+are still compared exactly, and `verify` passes them. This is only how `verify`
+compares the dataset's names: when a sync merges the versions, each newer
+version's files still hide the older entries by how its own source compares
+names.
+
+A version written before v0.54.0 records nothing about its source, so it leaves
+the comparison to the latest version. Such a release's sync of `Dir/` becoming
+`dir` kept `Dir/x.dat` beside `dir`, and `verify` of the upgraded dataset fails
+that pair and names `sync --force`, as a restore to a destination that ignores
+case refuses it. The cost is one rarer false failure. A version written before
+v0.54.0 can also hold such a pair legitimately, in a directory that keeps case.
+If a later sync excludes that directory, `verify` fails the pair too. Run
+`sync --force` to upload the source as a full version.
+
+A `dataset prune` that compacts a version writes the dataset's merged view as
+the new base. When that view holds files of a version that records that its
+source keeps case, the base records that too. Later versions are then compared
+exactly while the dataset holds any of the base's files, even after the pair is
+gone from the source, until `sync --force` uploads a full version.
 
 A file the previous version holds that is now a symbolic link or a special file
 (a FIFO, a socket, a device) isn't recorded deleted. Sync stores regular files

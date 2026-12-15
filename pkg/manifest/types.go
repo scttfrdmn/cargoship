@@ -112,8 +112,9 @@ type Manifest struct {
 	// version's file hides an older version's entries at the places above
 	// and below it (MergeChain, #2195), and on a source that ignores case
 	// Dir/ and dir are one place, compared so by their ASCII letters. A
-	// merged view records true only when the newest version and each
-	// version it holds a file of do (round 3). Nil when the source holds
+	// merged view, which verify compares by, records the newest version's
+	// answer, but false when a version it holds a file of records false
+	// (rounds 3 and 4); one that records nothing defers. Nil when the source holds
 	// no name to look up, and on every manifest written before v0.54.0:
 	// places are compared with their case.
 	// Omitempty and inert; a reader that doesn't know it ignores it.

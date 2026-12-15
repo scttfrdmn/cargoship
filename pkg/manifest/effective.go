@@ -498,15 +498,19 @@ func MergeChain(chain []*Manifest) *Manifest {
 	// and the merged one holds the older versions' entries too.
 	eff.RebalanceCheck = nil
 	// #2297 review round 3: so does the newest's record that its source
-	// ignores case. The view compares names without case only when each
-	// version it holds an entry of read them from a source that does: a
+	// ignores case. The view compares names without case only when no
+	// version it holds an entry of records that its source keeps case: a
 	// version that excluded cs/, a directory that keeps case below a root
 	// that ignores it, records true, while the view holds an older version's
 	// cs/dir beside cs/Dir/x, whose scan saw both and recorded false, and
 	// verify failed the pair from then on. Comparing exactly hides no file.
+	// Round 4: a version that records nothing, as each before v0.54.0,
+	// defers to the newest. Such a version's merge left Dir/x beside dir,
+	// which a restore to a destination that ignores case refuses, and verify
+	// passed it once it compared an upgraded dataset exactly.
 	if foldsCase(newest) {
 		for depth, mm := range chain {
-			if holds[depth] && !foldsCase(mm) {
+			if holds[depth] && recordsKeepingCase(mm) {
 				eff.SourceFoldsCase = new(bool)
 				break
 			}
@@ -664,12 +668,16 @@ type PathTypeCollision struct {
 //
 // #2297: places are compared as m's source compares names: of a source
 // that ignores case (SourceFoldsCase), dir beside Dir/x is such a pair,
-// which a restore to a destination that ignores case refuses. Of a merged
-// view, that is its newest version's. The merge folds only ASCII letters,
-// since folding more than the source does would hide a file. Here folding
-// more only names a pair, so names fold as a restore to a destination
-// that ignores case and normalization folds them (foldsFully, #2297
-// review): Ä/x beside ä is one too, as the restore finds it.
+// which a restore to a destination that ignores case refuses. A merged
+// view records its newest version's answer, but when a version it holds a
+// file of records that its source keeps case, the view records that too,
+// and its names are compared exactly (MergeChain, #2297 review rounds 3
+// and 4). The merge itself hides by each newer version's own answer, and
+// folds only ASCII letters, since folding more than the source does would
+// hide a file. Here folding more only names a pair, so names fold as a
+// restore to a destination that ignores case and normalization folds them
+// (foldsFully, #2297 review): Ä/x beside ä is one too, as the restore
+// finds it.
 func PathTypeCollisions(m *Manifest) []PathTypeCollision {
 	if m == nil {
 		return nil
