@@ -136,8 +136,10 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   link is (#2235). `sync` failed with "source path … is not a directory", and `upload` with "nothing
   to upload". The manifest now records the directory as `source_path` and the junction as
   `source_link`. A junction that doesn't resolve, or points to a file, is refused, exit 1.
-- **`upload --check-access` to a bucket that doesn't exist** fails at the preflight, before anything
-  is uploaded (#2209).
+- **`upload --check-access` fails when its checks can't reach the bucket** (#2209), with "access
+  check failed: can't reach the bucket", before anything is uploaded. A bucket that doesn't exist
+  still stops the upload earlier, at its own bucket check ("bucket B is not accessible: …"), as
+  before.
 - **A failed DVC step fails the upload** (#2213). A `--generate-dvc-files` or `--dvc-auto` step that
   failed was a warning, and `upload` exited 0. It now exits 1, and the error says the upload is
   stored. A `--generate-dvc-files` with no manifest to read, which was silent under `--quiet`, fails
