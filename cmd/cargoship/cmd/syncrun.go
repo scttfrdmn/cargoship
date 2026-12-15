@@ -201,7 +201,8 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// nowhere.
 	var chainNotes strings.Builder
 	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix,
-		parent: parentCheck{writerKeys: writerKeysOf(p.enc.kmsKeyID), trustKeys: p.trustKeys, notes: &chainNotes}}
+		parent: parentCheck{writerKeys: writerKeysOf(p.enc.kmsKeyID), seals: p.enc.encryptManifest, trustKeys: p.trustKeys,
+			notes: &chainNotes}}
 	// chain is the version chain read from S3, newest first, for the source
 	// roots it records (#1870), and listed every manifest stored under the
 	// prefix, which a full version is numbered among (#1870 review round 2).
@@ -4437,6 +4438,11 @@ type parentCheck struct {
 	// it names when the chain has an encrypted version (resolveWriterKeys,
 	// #2363 review), each time a chain is judged.
 	writerKeys []string
+	// seals is set when the writer seals the version it writes under
+	// writerKeys (--encrypt-manifest): that version over a plaintext HEAD is
+	// judged as a read of it will judge it
+	// (manifest.ManifestStorageGuard.WriterSeals, #2363 review 3).
+	seals bool
 }
 
 // writerKeysOf is parentCheck.writerKeys for a writer given --kms-key-id
@@ -4680,10 +4686,14 @@ func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifes
 	writerKeys, unresolved := s.resolveWriterKeys(ctx, notes, latest, srcs)
 	guard := manifest.NewManifestStorageGuard(s.s3, s.bucket, s.prefix, latest.UploadID).
 		Chain(manifest.NewReadChain(s.prefix, chain, srcs)).Trust(s.parent.trust).
-		TrustKeys(s.parent.trustKeys).WriterKeys(writerKeys) // #2363
+		TrustKeys(s.parent.trustKeys).WriterKeys(writerKeys).WriterSeals(s.parent.seals) // #2363
 	if err := guard.CheckChain(ctx); err != nil {
 		if unresolved != "" && errors.Is(err, manifest.ErrManifestKeyNotTrusted) {
-			return nil, fmt.Errorf("upload %s, %s: %w (%s)", latest.UploadID, role.name, err, unresolved)
+			// #2363 review 3: the failure leads, as trusting a key isn't its
+			// remedy.
+			return nil, fmt.Errorf("upload %s, %s: %s. Without the key the alias names, this writer can't tell a "+
+				"version sealed under it from one sealed under another, so it refuses each: %w", latest.UploadID,
+				role.name, unresolved, err)
 		}
 		return nil, fmt.Errorf("upload %s, %s: %w", latest.UploadID, role.name, err)
 	}

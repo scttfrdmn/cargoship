@@ -298,7 +298,7 @@ version instead.
 			// version under, judge the encrypted versions it builds on.
 			store := syncManifestStore{s3: s3Client, kms: kmsClient, bucket: bucket, prefix: prefix,
 				parent: parentCheck{trust: trustPlaintext, notes: os.Stderr, trustKeys: trustKeys,
-					writerKeys: writerKeysOf(kmsKeyID)}}
+					writerKeys: writerKeysOf(kmsKeyID), seals: encryptManifest}}
 
 			// Step 1: Try to download previous manifest (if exists and not forced)
 			var previousManifest *manifest.Manifest

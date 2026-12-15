@@ -843,7 +843,7 @@ func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client,
 	id, role := state.Settings.PreviousUploadID, way.chain()
 	store := syncManifestStore{s3: client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix,
 		parent: parentCheck{trust: given.trust, notes: warn, trustKeys: given.trustKeys,
-			writerKeys: writerKeysOf(state.KMSKeyID)}} // #2363
+			writerKeys: writerKeysOf(state.KMSKeyID), seals: state.EncryptManifest}} // #2363
 	prev := given.m
 	var read manifest.ManifestSource // #2363 review: judged as read, not read again
 	if prev == nil || prev.UploadID != id {

@@ -68,7 +68,7 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	}
 	id := s.PreviousUploadID
 	store := syncManifestStore{s3: client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix,
-		parent: parentCheck{notes: warn, writerKeys: writerKeysOf(state.KMSKeyID)}} // #2363
+		parent: parentCheck{notes: warn, writerKeys: writerKeysOf(state.KMSKeyID), seals: state.EncryptManifest}} // #2363
 	prev, read := judged.m, judged.src
 	if prev == nil || prev.UploadID != id {
 		var err error
