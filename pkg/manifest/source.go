@@ -436,8 +436,12 @@ type ManifestKeyError struct {
 	// (or the writer's) builds on. For a read's refusal (#2421 review), Over
 	// is the plaintext version that builds on UploadID, whose manifest is
 	// stored under Want, another key than UploadID's envelope is sealed
-	// under; Parent is then "".
+	// under; Parent is then "". Keyless says that plaintext version records no
+	// KMS key for its data and was written before v0.52.0: an upload
+	// --incremental without --kms-key-id stored it, and its data, under the
+	// bucket's default encryption (#2421 review 2).
 	Writer, Over string
+	Keyless      bool
 	More         int
 }
 
@@ -525,6 +529,11 @@ func (e *ManifestKeyError) judged() string {
 		want = "the AWS managed key"
 	}
 	if e.Parent == "" && e.Over != "" && e.Writer == "" {
+		if e.Keyless {
+			return fmt.Sprintf("upload %s, which builds on it, has a plaintext manifest stored with SSE-KMS under %s, and "+
+				"records no KMS key for its data: it was stored without --kms-key-id, under the bucket's default key",
+				e.Over, want)
+		}
 		return fmt.Sprintf("upload %s, which builds on it, has a plaintext manifest stored with SSE-KMS under %s", e.Over, want)
 	}
 	if e.Parent == "" {
@@ -559,6 +568,19 @@ func (e *ManifestKeyError) way() string {
 		return fmt.Sprintf("if that data is this dataset's (a resume before v0.51.0 that added --kms-key-id stored what "+
 			"it uploaded first outside KMS, as a release before v0.43.0 stored a direct upload's), store it again under "+
 			"%s (aws s3 cp with --sse aws:kms --sse-kms-key-id %s), or pass --trust-manifest-key %s", e.Key, e.Key, e.Key)
+	}
+	if e.keyChange() && e.Keyless {
+		// #2421 review 2: no key was passed, and the second key is the
+		// bucket's default, which may be aws/s3.
+		return fmt.Sprintf("a change of key is trusted only when both keys are. A release before v0.52.0 stored such a "+
+			"version for an upload --incremental without --kms-key-id over an encrypted one, and its data, under the "+
+			"bucket's default encryption. If that is this dataset's history, pass --trust-manifest-key %s "+
+			"--trust-manifest-key %s to read it. If %s is the account's AWS managed key (aws kms describe-key --key-id "+
+			"alias/aws/s3 shows that key's ARN), S3 lets anyone who may write to the bucket store objects under it, so "+
+			"trusting it accepts any plaintext version stored under it over upload %s: trust it only for that read, "+
+			"knowing that. A full version (sync --force) builds on neither version, so the versions after it need "+
+			"neither key. If you don't know that history, or %s, someone else stored one of these versions, and the "+
+			"dataset was tampered with", e.Key, e.Want, e.Want, e.UploadID, e.Key)
 	}
 	if e.keyChange() {
 		// #2415: both keys, and both versions, which Error's head and judged
@@ -761,43 +783,86 @@ func (c *ReadChain) sealedLink(i int) *ManifestKeyError {
 }
 
 // CheckManifestKeys judges the KMS keys chain c's encrypted versions are
-// sealed under, as a read of the chain judges them, as far as that takes no
-// request (#2300): a version whose manifest is encrypted, and builds on one
+// sealed under, as a read of the chain judges them, as far as that reads no
+// data (#2300): a version whose manifest is encrypted, and builds on one
 // whose manifest is encrypted too, must be sealed under that version's key,
-// and one whose key the read didn't learn is refused.
+// and one whose key the read didn't learn is refused. With s3c it also
+// judges each plaintext version that builds on an encrypted one against the
+// key that one is sealed under, as a read judges it (keyOver, #2421 review
+// 2), for a HEAD of the plaintext manifest each: a change of key there is
+// trusted only when both keys are. A nil s3c takes no request, and judges
+// no plaintext version.
 // It is for a command that reads the chain's manifests but none of its data,
 // such as dvc export; a read of the data judges more (ManifestStorageGuard).
 // A refusal of a version sealed under a key of trusted, the keys
 // --trust-manifest-key names, is a note instead. It returns the notes, and
-// the refusals joined, each a *ManifestKeyError; nil for a nil c.
-func CheckManifestKeys(c *ReadChain, trusted []string) (notes []string, err error) {
+// the refusals joined, each a *ManifestKeyError, with a HEAD that failed
+// (ErrManifestUnchecked); nil for a nil c.
+func CheckManifestKeys(ctx context.Context, s3c S3ObjectReader, c *ReadChain, trusted []string) (notes []string, err error) {
 	if c == nil {
 		return nil, nil
 	}
-	g := &ManifestStorageGuard{trustKeys: trusted}
+	g := &ManifestStorageGuard{c: s3c, trustKeys: trusted, chain: c}
+	var unchecked []error
 	for i := range c.versions {
 		if refusal := c.sealedLink(i); refusal != nil {
 			_ = g.refuseKey(refusal)
 		}
+		if s3c != nil {
+			if err := g.plaintextLinkVerdict(ctx, i); err != nil {
+				unchecked = append(unchecked, err)
+			}
+		}
 	}
-	return g.notes, errors.Join(g.refused...)
+	return g.notes, errors.Join(append(g.refused, unchecked...)...)
+}
+
+// plaintextLinkVerdict is CheckManifestKeys's keyOver of chain version i,
+// when its manifest is plaintext, was read, and builds on a version whose
+// manifest is encrypted and was read: a HEAD of its manifest shows the key
+// it is stored under. keyOver records the refusal, or the note; the error
+// returned is a HEAD that failed.
+func (g *ManifestStorageGuard) plaintextLinkVerdict(ctx context.Context, i int) error {
+	v := g.chain.versions[i]
+	j, ok := g.chain.index[v.parent]
+	if v.src.Encrypted || v.src.Key == "" || v.parent == "" || !ok {
+		return nil
+	}
+	if p := g.chain.versions[j]; !p.src.Encrypted || p.src.Key == "" {
+		return nil
+	}
+	sm := &storedManifest{uploadID: v.id, found: true, location: "s3://" + v.src.Bucket + "/" + v.src.Key, src: v.src,
+		pending: true}
+	g.stat(ctx, sm)
+	if sm.err != nil {
+		return fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, sm.err)
+	}
+	_, _ = g.keyOver(sm, v.parent)
+	return nil
 }
 
 // CheckListedManifestKeys is CheckManifestKeys for manifests listed under a
 // prefix rather than one chain, as the dataset commands list them: each
 // version whose manifest is encrypted, and builds on a listed one whose
-// manifest is encrypted too, must be sealed under that one's key. srcs holds
-// the manifest object each was read from, by upload ID.
-func CheckListedManifestKeys(manifests []*Manifest, srcs map[string]ManifestSource, trusted []string) (notes []string, err error) {
+// manifest is encrypted too, must be sealed under that one's key, and with
+// s3c each plaintext one that builds on a listed encrypted one is judged
+// against its key. srcs holds the manifest object each was read from, by
+// upload ID.
+func CheckListedManifestKeys(ctx context.Context, s3c S3ObjectReader, manifests []*Manifest, srcs map[string]ManifestSource,
+	trusted []string) (notes []string, err error) {
 	c := &ReadChain{index: map[string]int{}}
 	for _, m := range manifests {
 		if m == nil {
 			continue
 		}
 		c.index[m.UploadID] = len(c.versions)
-		c.versions = append(c.versions, readVersion{id: m.UploadID, src: srcs[m.UploadID], parent: m.PreviousManifestID})
+		v := readVersion{id: m.UploadID, src: srcs[m.UploadID], parent: m.PreviousManifestID}
+		if m.Encryption != nil {
+			v.claim = m.Encryption.DataKMSKeyID
+		}
+		c.versions = append(c.versions, v)
 	}
-	return CheckManifestKeys(c, trusted)
+	return CheckManifestKeys(ctx, s3c, c, trusted)
 }
 
 // namedObjectKeys returns the keys of the data objects m names, as it records
@@ -1577,8 +1642,12 @@ func (g *ManifestStorageGuard) keyOver(sm *storedManifest, over string) (verdict
 		return nil, false
 	}
 	sm.keyed.changed = true
+	keyless := false
+	if j, ok := g.chain.index[sm.uploadID]; ok {
+		keyless = g.chain.versions[j].claim == "" && sm.written.Before(plaintextOverEncryptedSince)
+	}
 	sm.keyed.verdict = g.refuseKey(&ManifestKeyError{UploadID: over, Location: "s3://" + p.src.Bucket + "/" + p.src.Key,
-		Key: p.src.KeyID, Want: sm.enc.KMSKeyID, Over: sm.uploadID})
+		Key: p.src.KeyID, Want: sm.enc.KMSKeyID, Over: sm.uploadID, Keyless: keyless})
 	return sm.keyed.verdict, true
 }
 

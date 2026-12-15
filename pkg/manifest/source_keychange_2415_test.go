@@ -118,7 +118,7 @@ func TestManifestStorageGuard_AKeyChangeIsTrustedOnlyWithBothKeys(t *testing.T) 
 
 			if tc.links || tc.refused == "" {
 				_, chain = buildChain(tc.chain)
-				notes, err := CheckManifestKeys(chain, trust)
+				notes, err := CheckManifestKeys(context.Background(), nil, chain, trust)
 				if !tc.links {
 					return
 				}

@@ -2231,7 +2231,7 @@ func newDatasetDiffCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			warnDatasetKeys(ctx, cmd.ErrOrStderr(), all, sources, datasetID, trustKeys) // #2300
+			warnDatasetKeys(ctx, s3Client, cmd.ErrOrStderr(), all, sources, datasetID, trustKeys) // #2300
 			fetch := inMemoryFetch(all)
 			resolve := func(sel string) (*manifest.Manifest, error) {
 				m, err := resolveSelector(ctx, all, fetch, datasetID, sel, time.Local)
@@ -2452,10 +2452,12 @@ func inMemoryFetch(all []*manifest.Manifest) manifest.ChainFetcher {
 // under the key of the version they build on (#2300), as list warns of one
 // upload's chain. sources holds the manifest object each was read from, and
 // trusted is --trust-manifest-key's keys. The dataset commands read no data,
-// so they judge no more than that (manifest.CheckListedManifestKeys); a
-// restore of a version selected by --dataset-id judges its chain as it reads.
-func warnDatasetKeys(ctx context.Context, w io.Writer, all []*manifest.Manifest, sources map[string]manifest.ManifestSource,
-	datasetID string, trusted []string) {
+// so they judge no more than that, and each plaintext version over an
+// encrypted one against its key, through s3c (manifest.CheckListedManifestKeys,
+// #2421 review 2); a restore of a version selected by --dataset-id judges its
+// chain as it reads.
+func warnDatasetKeys(ctx context.Context, s3c manifest.S3ObjectReader, w io.Writer, all []*manifest.Manifest,
+	sources map[string]manifest.ManifestSource, datasetID string, trusted []string) {
 	members := all
 	if datasetID != "" {
 		members = nil
@@ -2470,7 +2472,7 @@ func warnDatasetKeys(ctx context.Context, w io.Writer, all []*manifest.Manifest,
 			}
 		}
 	}
-	notes, err := manifest.CheckListedManifestKeys(members, sources, trusted)
+	notes, err := manifest.CheckListedManifestKeys(ctx, s3c, members, sources, trusted)
 	warnManifestKeys(w, notes, err)
 }
 
@@ -2528,7 +2530,7 @@ the newest version's changes ('dataset versions' lists those).`,
 			if err != nil {
 				return err
 			}
-			warnDatasetKeys(ctx, cmd.ErrOrStderr(), all, sources, "", trustKeys) // #2300
+			warnDatasetKeys(ctx, s3Client, cmd.ErrOrStderr(), all, sources, "", trustKeys) // #2300
 			// #1428: each row is a dataset's newest version, and a manifest
 			// that can't be read could be any dataset's newest, or a dataset
 			// of its own.
@@ -2721,7 +2723,7 @@ unreadable manifests names it with its error.`,
 			if err != nil {
 				return err
 			}
-			warnDatasetKeys(ctx, cmd.ErrOrStderr(), all, sources, datasetID, trustKeys) // #2300
+			warnDatasetKeys(ctx, s3Client, cmd.ErrOrStderr(), all, sources, datasetID, trustKeys) // #2300
 			versions, encrypted, unreadable := datasetVersionsOf(ctx, datasetID, all, unreadable)
 			// #1428: a manifest that can't be read could be a version of this
 			// dataset, missing from the list. Say so, on stderr.

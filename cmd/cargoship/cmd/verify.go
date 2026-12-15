@@ -792,7 +792,7 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 // manifests a command read are sealed under, and returns err, the refusals,
 // with the opt-out; nil when there are none (#2300). It is for a command that
 // reads an upload's manifests but none of its data, so it judges only what
-// takes no request (manifest.CheckManifestKeys), as the dvc commands do.
+// reads none (manifest.CheckManifestKeys), as the dvc commands do.
 func keysRefusal(w io.Writer, verb string, notes []string, err error) error {
 	for _, n := range notes {
 		_, _ = fmt.Fprintf(w, "⚠️  %s\n", n)

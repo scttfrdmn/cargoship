@@ -657,8 +657,16 @@ encrypted manifest … is sealed under KMS key OLD, but upload V2, which builds 
 it, has a plaintext manifest stored with SSE-KMS under NEW`. A release before
 v0.52.0 stored such a version for an `upload --incremental --kms-key-id NEW`
 without `--encrypt-manifest` after a move from OLD, and before v0.54.0's release
-a read only warned about it. It is a change of key like any other. Find out which
-it is, for each key the refusal names:
+a read only warned about it. It is a change of key like any other. If the
+refusal adds that the plaintext version `records no KMS key for its data: it was
+stored without --kms-key-id, under the bucket's default key`, a release before
+v0.52.0 stored it for an `upload --incremental` without `--kms-key-id`, under the
+bucket's default encryption. If that is the dataset's history, trust both keys
+for the read. When the second key is the account's `aws/s3` key, trusting it
+accepts any plaintext version stored under it over the encrypted one, which
+anyone who may write to the bucket can store: trust it only for that read,
+knowing that. A full version (`sync --force`) builds on neither, so the versions
+after it need neither key. Find out which it is, for each key the refusal names:
 
 1. **Did you change the key?** Compare the new key with your own record: your sync
    commands, config, or the alias's history (CloudTrail `UpdateAlias`). AWS KMS
@@ -729,7 +737,8 @@ refusal names the key, the key it was judged against, and the version above:
   version. After `sync --kms-key-id NEW --encrypt-manifest` over a plaintext
   dataset under OLD, pass `--trust-manifest-key OLD` on each run while the
   plaintext versions are in the chain, or write a full version under NEW. Reads of
-  the result need `--trust-manifest-key NEW`, the key it is sealed under, not OLD.
+  the result need both keys, `--trust-manifest-key OLD --trust-manifest-key NEW`,
+  as for any change of key.
   If OLD is the account's `aws/s3` key, don't trust it on each run: write the full
   version instead (`sync --force`). If you don't know OLD, someone else stored that version, maybe under the account's
   `aws/s3` key, which anyone who may write to the bucket can use: treat it as an

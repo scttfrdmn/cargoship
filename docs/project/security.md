@@ -191,7 +191,9 @@ says how to trust them: a change of key is trusted only when both keys are
   `restore jobs download`, `download`, `browse`, the archive
   shell's `get`, `cat` and `head`, `verify --deep`, and the `dvc` commands
   (`stages`, `status`, `export`). The `dvc` commands read the manifests but no
-  data, so they judge only an encrypted version over an encrypted one. **Which
+  data. They judge an encrypted version over an encrypted one, and, with a `HEAD`
+  of its manifest, a plaintext version over an encrypted one against the key that
+  one is sealed under. **Which
   warn:** plain `verify`, `list`, `info`, `dataset list`, `dataset versions` and
   `dataset diff`. Their exit code doesn't change. Each takes `--trust-manifest-key`.
 - **Writers** ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)): `sync`,
@@ -228,9 +230,9 @@ says how to trust them: a change of key is trusted only when both keys are
     So `sync --kms-key-id K2 --encrypt-manifest` over a plaintext dataset under K1
     is refused, and passes with `--trust-manifest-key K1` on each run while the
     plaintext versions are in the chain it builds on. Reads of what it writes need
-    `--trust-manifest-key K2`, as after any move to a new key: a read trusts the
-    change by the key the version is sealed under, so it names the new key where
-    the writer names the old one. When K1 is the account's `aws/s3` key, as under a
+    both keys trusted (`--trust-manifest-key K1 --trust-manifest-key K2`), as for
+    any change of key, where the writer names only the old one: its own key
+    counts as trusted. When K1 is the account's `aws/s3` key, as under a
     bucket default of `aws:kms` with no key named, don't trust it on each run, since
     that accepts a plaintext version anyone who may write to the bucket stores under
     it. Write a full version under K2 instead (`sync --force`). Under the same key,
@@ -326,7 +328,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   another key could store the encrypted version below it again, naming no data:
   reads passed with no flag, and a restore left that version's files out. One
   written before v0.52.0 under the envelope's key, but not the data's, still
-  gets a warning.
+  gets a warning. One written before v0.52.0 that records no data key, as an
+  `upload --incremental` without `--kms-key-id` stored it and its data under the
+  bucket's default key, is refused like any change of key when that default is a
+  KMS key. The refusal says so, and what trusting the bucket's default means when
+  it is the account's `aws/s3` key
+  ([recovery](/reference/recovery#an-encrypted-manifest-sealed-under-another-key)).
 - **What it can't detect.** Anyone allowed `kms:GenerateDataKey` on the key, which
   storing an object under it takes, can write a plaintext manifest the check
   accepts. Each fleet writer is allowed that for its own prefix, so a compromised
@@ -353,7 +360,15 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   - a version that builds on a plaintext one written before v0.52.0 over an
     encrypted one, which was accepted above: stored under the key that one is
     sealed under, or with both keys of the change trusted. Above that version the
-    dataset is judged as one without `--encrypt-manifest`.
+    dataset is judged as one without `--encrypt-manifest`;
+  - a plaintext version stored outside KMS over an encrypted one stored again,
+    under another key, naming no data. A release before v0.52.0 stored such a
+    plaintext version for an `upload --incremental` without `--kms-key-id`, in a
+    bucket whose default is SSE-S3. Neither it nor the version below shows a key
+    to compare with the envelope's, so reads and writers accept it with no flag,
+    and a restore leaves out the files only the replaced version held. Under an
+    encrypted version, a read and a writer refuse it, by the key of the first data
+    under a KMS key below.
 
   Neither plain `verify` nor `sync`'s check of the chain it builds on refuses a
   planted version that names an encrypted version's objects, as a compacted

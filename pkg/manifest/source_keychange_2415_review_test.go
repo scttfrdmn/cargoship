@@ -29,6 +29,7 @@ import (
 func TestManifestStorageGuard_APlaintextVersionOverAnEncryptedOneIsAKeyChange(t *testing.T) {
 	k := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/mine"}
 	other := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/other"}
+	sses3 := ObjectEncryption{Algorithm: "AES256"}
 	now := plaintextOverEncryptedSince.Add(time.Hour)
 	old := plaintextOverEncryptedSince.Add(-24 * time.Hour) // before v0.52.0, after v0.44.0
 	at := func(e ObjectEncryption, when time.Time) storedObject { return storedObject{e, when} }
@@ -36,7 +37,8 @@ func TestManifestStorageGuard_APlaintextVersionOverAnEncryptedOneIsAKeyChange(t 
 	sealed := func(id string, e ObjectEncryption, d *storedObject) chainVersion {
 		return chainVersion{id: id, encrypted: true, manifest: at(e, now), data: d}
 	}
-	plain := chainVersion{id: "v2", manifest: at(k, old), data: data(k, old)}
+	// As an upload --incremental --kms-key-id K stored it, recording K.
+	plain := chainVersion{id: "v2", manifest: at(k, old), data: data(k, old), claim: k.KMSKeyID}
 	claimed := chainVersion{id: "v2", manifest: at(k, old), claim: k.KMSKeyID}
 
 	for _, tc := range []struct {
@@ -71,6 +73,18 @@ func TestManifestStorageGuard_APlaintextVersionOverAnEncryptedOneIsAKeyChange(t 
 		{name: "a plaintext HEAD",
 			chain: []chainVersion{plain, sealed("v1", other, nil)},
 			read:  chunkOf("v2"), trust: []ObjectEncryption{k}, refused: "v1", above: "v2", from: other, to: k},
+		// #2421 review 2, A2: v1 stored again keeps naming its data under K,
+		// so judge's check of v2 against it passes, and plain verify judges
+		// no version but the HEAD against data (judge's same-key keyOver).
+		{name: "a plaintext HEAD over v1 stored again naming its data under K",
+			chain: []chainVersion{plain, sealed("v1", other, data(k, now))},
+			read:  chunkOf("v2"), trust: []ObjectEncryption{k}, refused: "v1", above: "v2", from: other, to: k},
+		// A3: v2's data is outside KMS, so judgeVersion's walk finds no key
+		// and never reaches overVerdict (keyOverWalk).
+		{name: "a plaintext HEAD under K whose data is outside KMS",
+			chain: []chainVersion{{id: "v2", manifest: at(k, old), data: data(sses3, old), claim: k.KMSKeyID},
+				sealed("v1", other, nil)},
+			read: chunkOf("v2"), trust: []ObjectEncryption{k}, refused: "v1", above: "v2", from: other, to: k},
 		// The genuine shape: a move from OTHER to K by an upload
 		// --incremental without --encrypt-manifest before v0.52.0, which
 		// stored the plaintext version under its own data key.
@@ -145,6 +159,71 @@ func TestManifestStorageGuard_APlaintextVersionOverAnEncryptedOneIsAKeyChange(t 
 		g := NewManifestStorageGuard(f, "b", "p", "v3").Chain(c).WriterKeys([]string{k.KMSKeyID}).TrustKeys([]string{other.KMSKeyID})
 		require.NoError(t, g.CheckChain(context.Background()))
 		assert.Contains(t, strings.Join(g.Notes(), "\n"), "trusted on request (--trust-manifest-key "+other.KMSKeyID+")")
+	})
+}
+
+// TestManifestStorageGuard_AKeylessPlaintextVersionOverAnEncryptedOne pins
+// #2421's review 2, item 2. Before v0.52.0 an upload --incremental without
+// --kms-key-id over an --encrypt-manifest version stored its plaintext
+// manifest and data under the bucket's default encryption, recording no key.
+// In a bucket whose default is SSE-KMS that is a change of key too, refused
+// until both keys are trusted: a planter with s3:PutObject stores exactly
+// that shape under the default. But the refusal described an upload
+// --incremental --kms-key-id the user never ran, and then said trusting the
+// AWS managed key, which S3 reports by its ARN, vouches for nothing, the
+// only way past it it gave. It now names the keyless case, and says what
+// trusting the bucket's default key means, and that sync --force is the way
+// to stop needing it.
+func TestManifestStorageGuard_AKeylessPlaintextVersionOverAnEncryptedOne(t *testing.T) {
+	k := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/mine"}
+	// S3 reports the AWS managed key's ARN, which looks like any other; the
+	// emulator reports no key ID for it, so it can't run this.
+	awsS3 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/aws-managed-s3"}
+	cmk := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/bucket-default"}
+	now := plaintextOverEncryptedSince.Add(time.Hour)
+	old := plaintextOverEncryptedSince.Add(-24 * time.Hour)
+	at := func(e ObjectEncryption, when time.Time) storedObject { return storedObject{e, when} }
+	v1 := chainVersion{id: "v1", encrypted: true, manifest: at(k, now), data: &storedObject{k, now}, claim: k.KMSKeyID}
+	ctx := context.Background()
+
+	for _, def := range []ObjectEncryption{awsS3, cmk} {
+		t.Run(def.KMSKeyID, func(t *testing.T) {
+			d := at(def, old)
+			chain := []chainVersion{{id: "v2", manifest: at(def, old), data: &d}, v1}
+
+			f, c := buildChain(chain)
+			g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(c).TrustKeys([]string{k.KMSKeyID})
+			err := g.CheckHead(ctx)
+			require.Error(t, err, "a keyless version under another key than v1's is a change of key")
+			var ke *ManifestKeyError
+			require.ErrorAs(t, err, &ke)
+			assert.True(t, ke.Keyless)
+			msg := err.Error()
+			for _, s := range []string{"upload v2, which builds on it", "records no KMS key for its data",
+				"without --kms-key-id", "bucket's default", "--trust-manifest-key " + k.KMSKeyID + " --trust-manifest-key " +
+					def.KMSKeyID, "alias/aws/s3", "trust it only for that read", "sync --force", "tampered with"} {
+				assert.Contains(t, msg, s)
+			}
+			for _, s := range []string{"--incremental --kms-key-id", "vouches for nothing"} {
+				assert.NotContains(t, msg, s, "no key was passed, and trusting the default key is the way past it")
+			}
+
+			f, c = buildChain(chain)
+			g = NewManifestStorageGuard(f, "b", "p", "v2").Chain(c).TrustKeys([]string{k.KMSKeyID, def.KMSKeyID}).FailReads()
+			_, err = g.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(chunkOf("v1"))})
+			require.NoError(t, err, "both keys trusted")
+			assert.Contains(t, strings.Join(g.Notes(), "\n"), "trusted on request (--trust-manifest-key ")
+		})
+	}
+
+	// One that records its key was stored with --kms-key-id: a move.
+	t.Run("a version that records its key", func(t *testing.T) {
+		d := at(cmk, old)
+		f, c := buildChain([]chainVersion{{id: "v2", manifest: at(cmk, old), data: &d, claim: cmk.KMSKeyID}, v1})
+		err := NewManifestStorageGuard(f, "b", "p", "v2").Chain(c).CheckHead(ctx)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "as an upload --incremental --kms-key-id "+cmk.KMSKeyID)
+		assert.NotContains(t, err.Error(), "without --kms-key-id,")
 	})
 }
 

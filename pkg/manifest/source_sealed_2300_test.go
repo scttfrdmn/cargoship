@@ -552,7 +552,7 @@ func TestCheckManifestKeys(t *testing.T) {
 	_, rotated := buildChain([]chainVersion{{id: "v3", encrypted: true, manifest: sealedAt(sealedK2)},
 		{id: "v2", encrypted: true, manifest: sealedAt(sealedK2)},
 		{id: "v1", encrypted: true, manifest: sealedAt(sealedK1)}})
-	notes, err := CheckManifestKeys(rotated, nil)
+	notes, err := CheckManifestKeys(context.Background(), nil, rotated, nil)
 	assert.Empty(t, notes)
 	var ke *ManifestKeyError
 	require.ErrorAs(t, err, &ke)
@@ -561,27 +561,27 @@ func TestCheckManifestKeys(t *testing.T) {
 	assert.ErrorIs(t, err, ErrManifestDowngrade)
 
 	// #2415: a change of key is trusted only when both keys are.
-	_, err = CheckManifestKeys(rotated, []string{sealedK2.KMSKeyID})
+	_, err = CheckManifestKeys(context.Background(), nil, rotated, []string{sealedK2.KMSKeyID})
 	require.ErrorAs(t, err, &ke)
 	assert.Equal(t, "v2", ke.UploadID)
-	notes, err = CheckManifestKeys(rotated, []string{sealedK2.KMSKeyID, sealedK1.KMSKeyID})
+	notes, err = CheckManifestKeys(context.Background(), nil, rotated, []string{sealedK2.KMSKeyID, sealedK1.KMSKeyID})
 	require.NoError(t, err)
 	require.Len(t, notes, 1)
 	assert.Contains(t, notes[0], "trusted on request (--trust-manifest-key "+sealedK1.KMSKeyID+" and "+sealedK2.KMSKeyID+")")
 
 	_, same := buildChain([]chainVersion{{id: "v2", encrypted: true, manifest: sealedAt(sealedK1)},
 		{id: "v1", encrypted: true, manifest: sealedAt(sealedK1)}})
-	notes, err = CheckManifestKeys(same, nil)
+	notes, err = CheckManifestKeys(context.Background(), nil, same, nil)
 	assert.NoError(t, err)
 	assert.Empty(t, notes)
-	notes, err = CheckManifestKeys(nil, nil)
+	notes, err = CheckManifestKeys(context.Background(), nil, nil, nil)
 	assert.NoError(t, err)
 	assert.Empty(t, notes)
 
 	// #2300 review: one opened without learning its key is refused too.
 	_, unknown := buildChain([]chainVersion{{id: "v2", encrypted: true, manifest: sealedAt(sealedK1), unsealed: true},
 		{id: "v1", encrypted: true, manifest: sealedAt(sealedK1)}})
-	_, err = CheckManifestKeys(unknown, []string{sealedK1.KMSKeyID})
+	_, err = CheckManifestKeys(context.Background(), nil, unknown, []string{sealedK1.KMSKeyID})
 	require.ErrorAs(t, err, &ke)
 	assert.Equal(t, "v2", ke.UploadID)
 	assert.Empty(t, ke.Key)
@@ -600,7 +600,7 @@ func TestCheckListedManifestKeys(t *testing.T) {
 	}
 	srcs := map[string]ManifestSource{"a2": src("a2", k1), "a1": src("a1", k1),
 		"b2": src("b2", k2), "b1": src("b1", k1), "c1": src("c1", k2)}
-	notes, err := CheckListedManifestKeys(listed, srcs, nil)
+	notes, err := CheckListedManifestKeys(context.Background(), nil, listed, srcs, nil)
 	assert.Empty(t, notes)
 	var ke *ManifestKeyError
 	require.ErrorAs(t, err, &ke)
@@ -608,13 +608,13 @@ func TestCheckListedManifestKeys(t *testing.T) {
 	assert.Equal(t, "b1", ke.Parent)
 	assert.NotContains(t, err.Error(), "upload a2")
 
-	_, err = CheckListedManifestKeys(listed, srcs, []string{k2})
+	_, err = CheckListedManifestKeys(context.Background(), nil, listed, srcs, []string{k2})
 	require.ErrorAs(t, err, &ke, "#2415: trusted only with both keys")
-	notes, err = CheckListedManifestKeys(listed, srcs, []string{k2, k1})
+	notes, err = CheckListedManifestKeys(context.Background(), nil, listed, srcs, []string{k2, k1})
 	require.NoError(t, err)
 	assert.Len(t, notes, 1)
 
-	notes, err = CheckListedManifestKeys(listed[:2], srcs, nil)
+	notes, err = CheckListedManifestKeys(context.Background(), nil, listed[:2], srcs, nil)
 	assert.NoError(t, err)
 	assert.Empty(t, notes)
 }
