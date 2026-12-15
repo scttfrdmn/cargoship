@@ -882,7 +882,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		result, err := pipe.Run(runCtx, sourceDir)
 		sig := caughtSignal()
 		if interruptedRun(sig, result, err) {
-			return interruptedDir(&InterruptedError{Signal: sig, UploadID: dirConfig.UploadID}, args, i)
+			// #2392: saved, or stopped before it saved one.
+			return interruptedDir(&InterruptedError{Signal: sig, UploadID: dirConfig.UploadID,
+				Unsaved: !resumableState(dirConfig.UploadID), Started: result != nil,
+				Partial: result != nil && result.PartialManifestStored, Dir: args[i]}, args, i)
 		}
 		if sig != nil {
 			// The run had already completed, and the upload stands; or it
@@ -1117,6 +1120,20 @@ func (e *createInterruptedError) Error() string {
 	msg := fmt.Sprintf("upload %s of %s interrupted by %s: the chunks stored so far and the resume state are kept; "+
 		"run the same command with --resume and %s as its only SOURCE_DIR to continue it",
 		e.UploadID, e.dir, signalName(e.Signal), e.dir)
+	switch {
+	case e.dir != "" && e.Unsaved && !e.Started: // #2392
+		msg = fmt.Sprintf("upload %s of %s interrupted by %s before it stored anything: nothing is kept and no "+
+			"resume state was saved, so uploading %s again is all it takes", e.UploadID, e.dir, signalName(e.Signal), e.dir)
+	case e.dir != "" && e.Unsaved && e.Partial: // #2392 review: create upload --resume finds it
+		msg = fmt.Sprintf("upload %s of %s interrupted by %s: the chunks stored so far and its partial manifest are "+
+			"kept, but its local resume state isn't; run the same command with --resume and %s as its only SOURCE_DIR "+
+			"to continue it, which finds the upload by its partial manifest", e.UploadID, e.dir, signalName(e.Signal), e.dir)
+	case e.dir != "" && e.Unsaved:
+		msg = fmt.Sprintf("upload %s of %s interrupted by %s: what it stored so far is kept, but no resume state was "+
+			"saved, so --resume can't continue it. Uploading %s again uploads it as a new upload, and "+
+			"`cargoship delete` upload %s removes what this one stored", e.UploadID, e.dir, signalName(e.Signal), e.dir,
+			e.UploadID)
+	}
 	if e.dir == "" {
 		msg = fmt.Sprintf("create upload interrupted by %s before the upload of %s started; it stopped no upload",
 			signalName(e.Signal), e.left[0])

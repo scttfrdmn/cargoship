@@ -174,8 +174,15 @@ restore again later. See
   signal used to kill mid-run; `balance --execute` catches both too
   since v0.52.0, and exits `0` when the signal lands once its updated
   manifest is stored, which it says. `ghostship run` stops once the cycle
-  it is in has saved its state, and exits `0`; with `--once`, the cycle's
-  failure exits `1`. Other commands are simply ended by the signal. A second
+  it is in has saved its state, logs `ghostship stopped` with the signal,
+  and exits `0`: a stop is how the agent ends, and systemd counts an exit of
+  `143` as a failed stop unless the unit sets `SuccessExitStatus=143`. With
+  `--once`, a cycle the signal stopped exits `130` or `143` since v0.54.0
+  ([#2392](https://github.com/scttfrdmn/cargoship/issues/2392)), so cron or a
+  timer sees an interrupted backup; it exited `1`, as a failed cycle does. A
+  `--once` cycle that failed on its own as the signal came still exits `1`,
+  with a warning that the signal arrived. Other commands are simply ended by
+  the signal. A second
   signal, or systemd's `SIGKILL` after its stop timeout,
   ends the command at once; for `ghostship run` since v0.54.0, which swallowed
   every signal after the first. On Windows, Ctrl-C and Ctrl-Break are `SIGINT`,

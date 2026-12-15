@@ -377,6 +377,12 @@ type Pipeline struct {
 	saversStop     chan struct{}
 	saversStopOnce sync.Once
 	saversWG       sync.WaitGroup
+	// partialStored is set once the upload's partial manifest is in S3: a
+	// save of this run's stored it, or a resume read the one an earlier run
+	// stored (#2392 review). An interrupted run reports it
+	// (Result.PartialManifestStored): create upload --resume continues from
+	// it with no local state.
+	partialStored atomic.Bool
 	// saveBound is how long a resume-state save may run once the run is
 	// cancelled; zero is interruptSaveTimeout. Tests shorten it (#1779 review
 	// round 2).
@@ -740,6 +746,12 @@ type Result struct {
 	// the CLI). The stored chunks are kept, with the partial manifest and the
 	// local state that record them, for --resume (#1244).
 	Interrupted bool
+	// PartialManifestStored is set, on an interrupted run, when the upload's
+	// partial manifest is in S3 (#2392 review): this run saved it, at the
+	// interrupt or before, or it resumed the one an earlier run saved. A
+	// `create upload --resume` continues from it even where the local
+	// resume state wasn't saved.
+	PartialManifestStored bool
 	// DirectUpload is set when the run stored each file as its own object
 	// (direct mode) rather than packing files into chunks (#1294).
 	DirectUpload bool

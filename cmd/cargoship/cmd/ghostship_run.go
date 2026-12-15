@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -705,7 +706,7 @@ Examples:
 
 			// Outbound-only daemon; stop cleanly on SIGINT/SIGTERM, and at
 			// once on a second one (#2314 review).
-			ctx, stop := notifyContext(cmd.Context())
+			ctx, caught, stop := notifyContext(cmd.Context())
 			defer stop()
 
 			// #615: heartbeat identity + in-memory per-source accumulator (so LastSuccess
@@ -986,8 +987,12 @@ Examples:
 						st.CycleIntervalSeconds = int64(effInterval / time.Second)
 					}
 				}
-				if werr := fleet.WriteStatus(ctx, sources[0].s3Client, sources[0].bucket, sources[0].prefix, st, sources[0].enc.kmsKeyID); werr != nil {
-					logger.Warn("failed to write heartbeat", "err", werr)
+				hbCtx, hbDone := heartbeatContext(ctx)
+				werr := fleet.WriteStatus(hbCtx, sources[0].s3Client, sources[0].bucket, sources[0].prefix, st, sources[0].enc.kmsKeyID)
+				cause := context.Cause(hbCtx) // before hbDone, which cancels it
+				hbDone()
+				if werr != nil {
+					logger.Warn("failed to write heartbeat", heartbeatFailure(werr, cause, ctx.Err() != nil)...)
 				}
 				if firstErr == nil {
 					firstErr = leftOut
@@ -1003,6 +1008,7 @@ Examples:
 			}
 			// #1612: a refresh that adopts a new scan_interval changes effInterval.
 			err = runLoopEvery(ctx, func() time.Duration { return effInterval }, once, cycle)
+			err = ghostshipStopped(logger, caught(), once, err) // #2392
 			if once && startupRefusal != nil {
 				// #1027: the cycle ran on the last-good config. Fail the run anyway, so
 				// cron or whatever runs --once sees that the published config was refused.
@@ -1202,6 +1208,140 @@ func hasConfigErrors(issues []launch.ConfigIssue) bool {
 	}
 	return false
 }
+
+// liveHeartbeatTimeout bounds a live agent's heartbeat write: a slow network,
+// with the SDK's retries, has that long. stopHeartbeatTimeout bounds it once
+// a signal stopped the agent: well inside systemd's 90-second stop timeout,
+// after the pipeline's 60 seconds of saves (#2392 review).
+const (
+	liveHeartbeatTimeout = 2 * time.Minute
+	stopHeartbeatTimeout = 10 * time.Second
+)
+
+// heartbeatContext is the context a cycle's heartbeat is written on: one of
+// its own, that the agent's ctx doesn't cancel. #2392: a signal cancels ctx,
+// and the heartbeat of the cycle the signal stopped failed with "context
+// canceled", so the fleet's status kept the heartbeat before it, and never
+// recorded that cycle's interruption. Its review: a signal during the write
+// cancelled it too, and a 10-second cap on every write was short for a slow
+// network. The write has liveHeartbeatTimeout, and stopHeartbeatTimeout from
+// when ctx is done, before the write or during it. A second signal still
+// ends the agent at once.
+func heartbeatContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return heartbeatContextWithin(ctx, liveHeartbeatTimeout, stopHeartbeatTimeout)
+}
+
+// heartbeatContextWithin is heartbeatContext with its bounds: live, and stop
+// from when ctx is done. A ctx already done gives the write the stop bound
+// as its deadline.
+//
+// #2392 review round 2: a bound that ends the write is its context's cause
+// (heartbeatBoundError), which the cycle's warning logs. The SDK's error
+// says "context canceled" either way, the very symptom #2392 fixed, so an
+// operator couldn't tell the stop bound running out from that bug. And
+// once the returned cancel has run, ctx's end no longer arms the stop
+// timer (released): context.AfterFunc's stop doesn't wait for a function
+// that has already started.
+func heartbeatContextWithin(ctx context.Context, live, stop time.Duration) (context.Context, context.CancelFunc) {
+	stopped := &heartbeatBoundError{bound: stop, stopping: true}
+	if ctx.Err() != nil {
+		return context.WithTimeoutCause(context.WithoutCancel(ctx), stop, stopped)
+	}
+	timed, cancelTimed := context.WithTimeoutCause(context.WithoutCancel(ctx), live, &heartbeatBoundError{bound: live})
+	hb, cancel := context.WithCancelCause(timed)
+	var mu sync.Mutex
+	var timer *time.Timer
+	released := false
+	release := context.AfterFunc(ctx, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !released {
+			timer = time.AfterFunc(stop, func() { cancel(stopped) })
+		}
+	})
+	return hb, func() {
+		release()
+		mu.Lock()
+		released = true
+		if timer != nil {
+			timer.Stop()
+		}
+		mu.Unlock()
+		cancel(nil)
+		cancelTimed()
+	}
+}
+
+// heartbeatBoundError is the cause of a heartbeat write that ran out of a
+// bound: the live one, or, once the agent was stopping, the stop one
+// (#2392 review round 2). It is a context.DeadlineExceeded.
+type heartbeatBoundError struct {
+	bound    time.Duration
+	stopping bool
+}
+
+// Error says which bound the write ran out of.
+func (e *heartbeatBoundError) Error() string {
+	if e.stopping {
+		return fmt.Sprintf("the agent was stopping, and its heartbeat ran out of its %s stop bound", e.bound)
+	}
+	return fmt.Sprintf("the heartbeat ran out of its %s bound", e.bound)
+}
+
+// Unwrap is context.DeadlineExceeded.
+func (e *heartbeatBoundError) Unwrap() error { return context.DeadlineExceeded }
+
+// heartbeatFailure is the fields of the warning of a heartbeat write that
+// failed with err: whether the agent was stopping, and the cause of the
+// write's context, where a bound ended it (heartbeatBoundError), which the
+// SDK's "context canceled" doesn't say.
+func heartbeatFailure(err, cause error, stopping bool) []any {
+	args := []any{"err", err, "stopping", stopping}
+	if bound := (*heartbeatBoundError)(nil); errors.As(cause, &bound) {
+		args = append(args, "cause", bound.Error())
+	}
+	return args
+}
+
+// ghostshipStopped is the error of a ghostship run that caught sig (nil if
+// none) and ended with err (#2392). A --once run the signal stopped, its
+// cycle failing with the cancellation (stoppedBySignal), exits 130 or 143,
+// as an upload does; it exited 1. One that failed on its own as the signal
+// came reports that failure, with a warning, as #2038's review has the other
+// commands do. The daemon still exits 0, and logs the signal: a stop is how
+// it ends, and systemd counts an exit of 143 as a failed stop unless the
+// unit sets SuccessExitStatus=143, where it takes an exit 0, or the death by
+// SIGTERM a second signal brings, as clean.
+func ghostshipStopped(logger *slog.Logger, sig os.Signal, once bool, err error) error {
+	switch {
+	case sig == nil:
+		return err
+	case !once:
+		logger.Info("ghostship stopped", "signal", signalName(sig))
+		return err
+	case stoppedBySignal(sig, err):
+		return &ghostshipInterruptedError{InterruptedError: &InterruptedError{Signal: sig}, cause: err}
+	case err != nil:
+		logger.Warn("a signal arrived as the cycle failed on its own; its error is reported, not an interruption",
+			"signal", signalName(sig))
+	}
+	return err
+}
+
+// ghostshipInterruptedError is a `ghostship run --once` whose cycle SIGINT or
+// SIGTERM stopped (#2392). It reads as the cycle's error, which says what the
+// agent does with the upload, and unwraps to the *InterruptedError, so it
+// exits 130 or 143, and to that error.
+type ghostshipInterruptedError struct {
+	*InterruptedError
+	cause error
+}
+
+// Error is the cycle's error.
+func (e *ghostshipInterruptedError) Error() string { return e.cause.Error() }
+
+// Unwrap returns the *InterruptedError and the cycle's error.
+func (e *ghostshipInterruptedError) Unwrap() []error { return []error{e.InterruptedError, e.cause} }
 
 // runLoop runs fn immediately, then (unless once) every interval until the context
 // is canceled. When once is true it returns fn's error; in loop mode per-cycle
