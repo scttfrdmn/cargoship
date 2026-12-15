@@ -21,6 +21,14 @@ v0.51.0, only a mistyped top-level command did. Under a group such as `cost`,
 `fleet`, `ghostship` or `restore jobs`, it printed the group's help and exited
 `0`, having done nothing.
 
+An error a command meets as it runs exits `1`, whatever path or text it quotes.
+Before v0.54.0, a message with `accepts `, `unknown command `, `required
+flag(s) ` or `requires at least` anywhere in it exited `2`, so `upload "./who
+accepts this" s3://B/p`, with no such directory, read as a bad command line
+([#2319](https://github.com/scttfrdmn/cargoship/issues/2319)). Cobra's own
+usage errors are now recognised where cobra raises them, and its wording only
+at the start of a message.
+
 ## In scripts
 
 ```bash
@@ -108,7 +116,20 @@ restore again later. See
 - **Partial failures exit `1`** (since v0.46.0): `delete` and `scuttle` when S3
   refused any key, `fleet monitor --once` when a writer is stale or an alert
   fails, `migrate` when it kept the original instead of deleting it, and
-  `config --edit` when the edited file is invalid.
+  `config --edit` when the edited file is invalid. Since v0.54.0, also `resume
+  clean` (`--completed`, `--older-than` or neither) when it couldn't remove a
+  resume state or a parent snapshot: it warns of each, prints how many it
+  removed, and used to exit `0`
+  ([#2319](https://github.com/scttfrdmn/cargoship/issues/2319)).
+- **An upload ID or version that can't name one is a usage error** (since
+  v0.54.0, [#2319](https://github.com/scttfrdmn/cargoship/issues/2319)):
+  `cargoship resume ../../victim` exits `2` before it prints anything, as
+  `resume clean` does, where it printed `Resuming upload: ../../victim` and
+  exited `1`. `dataset diff --from` or `--to` with a date that isn't one
+  (`2026-13-45`), a negative version, or a selector with a path in it exits
+  `2` before it lists anything, and one that names no version or upload in the
+  listing exits `2` after it. Each listed every manifest under the prefix,
+  then exited `1`; a negative version was taken for HEAD.
 - **An upload that left files out exits `1`** (since v0.53.0): `upload`,
   `sync`, `create upload`, `migrate`, `cargoship resume` and `ghostship run
   --once`, when files vanished, were replaced or changed while the run read
