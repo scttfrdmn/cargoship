@@ -390,9 +390,12 @@ type Pipeline struct {
 	// out (replacedFiles), whose objects are deleted too. undeleted is what
 	// of them couldn't be deleted (Result.Undeleted). #2049: replacedDeleted
 	// is what of them was deleted (Result.ReplacedDeleted). Set and read on
-	// Run's goroutine.
+	// Run's goroutine. #2310: replacedCopies is the keys of those of
+	// replacedFiles whose files the source still has, recorded as copies of
+	// another file (Builder.Replaced).
 	replacedChunks  []manifest.ChunkEntry
 	replacedFiles   []manifest.FileEntry
+	replacedCopies  map[string]bool
 	undeleted       map[types.StorageClass]ClassTotal
 	replacedDeleted map[types.StorageClass]ClassTotal
 	// #2004: when Run started, by the local clock, and what the sweep of a

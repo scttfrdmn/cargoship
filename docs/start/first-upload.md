@@ -57,6 +57,7 @@ Two positional arguments:
    files", not "nothing stored". Run the upload again once they hold still, or
    back up files that are always being written, such as a live database, from
    a snapshot (see
+   [Backing up live data](/guides/backing-up-live-data) and
    [Files that change during the upload](/intro/data-safety#files-that-change-during-the-upload)).
 5. Prints a summary with the upload's `s3://…/uploads/<upload-id>` URL and the
    commands to verify, inspect and list it. The upload ID is the date plus 16 hex

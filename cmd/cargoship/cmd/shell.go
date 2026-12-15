@@ -66,7 +66,13 @@ is genuine. One written before v0.44.0 gets a warning.
 
 An upload copied or moved here, whose manifest records another upload ID, is
 refused unless --allow-relocated is given; then it is read from its own
-objects, as restore, browse and download read it.`,
+objects, as restore, browse and download read it.
+
+A version whose chain's versions were uploaded from different source
+directories, or a compacted chain of them, lists the older directories' files
+under their whole path, with a file a newer version replaced among them. get
+refuses such a file, as download does, unless it is given
+--allow-mixed-roots: get --allow-mixed-roots <file> [dst].`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// #1651, and the #1767 review: checked with or without a URL, so
@@ -116,16 +122,26 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, t
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	sh, err := openArchiveShell(ctx, s3URL, region, cacheGB, trustPlaintext, allowRelocated)
+	if err != nil {
+		return err
+	}
+	sh.writef("CargoShip Archive Shell  —  type 'help' for commands, 'exit' to quit.\n\n")
+	return sh.run(ctx)
+}
 
+// openArchiveShell loads the manifest from s3URL and returns the filesystem
+// REPL over it, reading stdin and writing stdout, as runArchiveShell runs it.
+func openArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, trustPlaintext, allowRelocated bool) (*archiveShell, error) {
 	// #1238: the upload's URL, parsed as info parses it.
 	bucket, actualPrefix, uploadID, err := parseUploadURL(s3URL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	cfg, err := loadAWSConfig(ctx, region, bucket)
 	if err != nil {
-		return fmt.Errorf("failed to load AWS config: %w", err)
+		return nil, fmt.Errorf("failed to load AWS config: %w", err)
 	}
 
 	s3Client := newS3Client(cfg)
@@ -134,7 +150,7 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, t
 	// The whole dataset of an incremental version, not its delta (#975).
 	m, es, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, allowRelocated)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// SetBucket/SetPrefix: fetch from where the manifest was read, not the
@@ -146,19 +162,19 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, t
 	se := shellExtractor(m, storage, cacheGB).SetBucket(bucket).SetPrefix(actualPrefix)
 	view, paths := shellView(m)
 
-	sh := &archiveShell{
-		vfs:     archivefs.New(view),
-		paths:   paths,
-		se:      se,
-		storage: storage,
-		s3URL:   s3URL,
-		cwd:     "",
-		in:      bufio.NewScanner(os.Stdin),
-		out:     os.Stdout,
-	}
-
-	sh.writef("CargoShip Archive Shell  —  type 'help' for commands, 'exit' to quit.\n\n")
-	return sh.run(ctx)
+	return &archiveShell{
+		vfs:      archivefs.New(view),
+		paths:    paths,
+		se:       se,
+		storage:  storage,
+		eff:      m,
+		mixed:    es.mixedRoots,
+		uploadID: uploadID,
+		s3URL:    s3URL,
+		cwd:      "",
+		in:       bufio.NewScanner(os.Stdin),
+		out:      os.Stdout,
+	}, nil
 }
 
 // shellView returns a copy of m whose file paths are dataset-relative, the tree
@@ -202,10 +218,17 @@ type archiveShell struct {
 	// storage is the guard se reads through (#1581); nil reads unchecked.
 	storage    manifestStorageVerdict
 	notesShown int // how many of storage's notes were printed
-	s3URL      string
-	cwd        string // current virtual directory ("" = root)
-	in         *bufio.Scanner
-	out        io.Writer
+	// eff is the dataset se restores from, upload uploadID's, and mixed how
+	// its files don't share one source root (#1713): get refuses a file
+	// outside the root eff records unless asked (#2302). A shell without eff
+	// (a test's) doesn't check.
+	eff      *manifest.Manifest
+	mixed    mixedRoots
+	uploadID string
+	s3URL    string
+	cwd      string // current virtual directory ("" = root)
+	in       *bufio.Scanner
+	out      io.Writer
 }
 
 // reportStorage prints the notes storage made since the last command, and
@@ -320,6 +343,7 @@ func (sh *archiveShell) cmdHelp() {
   stage list        List all DVC pipeline stages
   stage <name>      List files in a DVC stage
   get [-f] <file> [dst]  Extract file to local path (default: .; -f replaces an existing file)
+                    (--allow-mixed-roots: get a file outside the version's source root)
   help              Show this help
   exit / quit       Exit the shell`)
 }
@@ -498,6 +522,7 @@ func (sh *archiveShell) cmdGet(ctx context.Context, args []string) {
 	// #915: an existing local file is kept unless asked otherwise (the default
 	// destination is ".", so a get used to replace a same-named local file).
 	policy := manifest.ExistingRefuse
+	allowMixed := false
 	var rest []string
 	for _, a := range args {
 		switch a {
@@ -505,13 +530,15 @@ func (sh *archiveShell) cmdGet(ctx context.Context, args []string) {
 			policy = manifest.ExistingOverwrite
 		case "--skip-existing":
 			policy = manifest.ExistingSkip
+		case "--allow-mixed-roots": // #2302
+			allowMixed = true
 		default:
 			rest = append(rest, a)
 		}
 	}
 	args = rest
 	if len(args) == 0 {
-		sh.writeln("usage: get [--overwrite|-f] <file> [dest]")
+		sh.writeln("usage: get [--overwrite|-f|--skip-existing] [--allow-mixed-roots] <file> [dest]")
 		return
 	}
 	sh.se.SetExisting(policy)
@@ -525,7 +552,19 @@ func (sh *archiveShell) cmdGet(ctx context.Context, args []string) {
 	if len(args) > 1 {
 		dest = args[1]
 	}
-	stats, err := sh.se.BatchRestore(ctx, []string{sh.manifestPath(p)}, dest)
+	target := sh.manifestPath(p)
+	// #2302: as download refuses it (#1713 review), a file outside the
+	// version's source root, a copy a newer version may have replaced.
+	if sh.eff != nil && !allowMixed {
+		if err := outsideRootRefusal(sh.se, sh.eff, sh.mixed, sh.uploadID, []string{target}, "the files asked for",
+			func(root string) string {
+				return "run get --allow-mixed-roots to get it anyway, or get only files under " + root
+			}); err != nil {
+			sh.writef("get: %v\n", err)
+			return
+		}
+	}
+	stats, err := sh.se.BatchRestore(ctx, []string{target}, dest)
 	if err != nil {
 		sh.writef("get: restore failed: %v\n", err)
 		return

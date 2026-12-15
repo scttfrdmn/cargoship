@@ -357,7 +357,9 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 
 	// Initialize deduplication index if enabled (Issue #108)
 	if config.EnableDeduplication && config.UseRealS3 {
-		p.dedupIndex = manifest.NewFileDeduplicationIndex()
+		index := manifest.NewFileDeduplicationIndex()
+		index.SetChangeTime(statusChangeTime) // #2309 review: RecheckOriginal
+		p.dedupIndex = index
 		p.dedupEnabled = true
 	}
 
@@ -1367,17 +1369,7 @@ func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject
 		// empty S3Key; fill in each one's real location (from its content's first
 		// occurrence, now uploaded) so duplicates are restorable.
 		builder.PatchDuplicateLocations(dedupIndex)
-		dedupMetadata := dedupIndex.ExportToManifest()
-		builder.SetDeduplication(dedupMetadata)
-
-		// Log deduplication statistics
-		if dedupMetadata.DuplicateFiles > 0 {
-			p.infof("📊 Deduplication: %d/%d files were duplicates (%.1f%% space saved, %.2f MB saved)\n",
-				dedupMetadata.DuplicateFiles,
-				dedupMetadata.UniqueFiles+dedupMetadata.DuplicateFiles,
-				dedupMetadata.DeduplicationPct,
-				float64(dedupMetadata.BytesSaved)/(1024*1024))
-		}
+		builder.SetDeduplication(dedupIndex.ExportToManifest())
 	}
 
 	// Issue #185: Embed DVC pipeline and Git metadata when provided.
@@ -1406,14 +1398,36 @@ func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject
 	// tombstone either: a sync's version before it keeps its copy, and the
 	// next run's scan finds the file as it is then.
 	manifestData, _ = manifestData.WithoutEntries(skippedEntryKeys(p.skipped))
+	// #2309 review: its deduplication record counts the copies it lists, and
+	// records the originals it lists as stored as they were hashed.
+	var dedupMetadata *manifest.ManifestDeduplication
+	if dedupIndex, ok := p.dedupIndex.(*manifest.FileDeduplicationIndex); ok && p.dedupEnabled && manifestData.Deduplication != nil {
+		listed := *manifestData
+		listed.Deduplication = dedupIndex.ExportListed(manifestData.Files)
+		manifestData, dedupMetadata = &listed, listed.Deduplication
+	}
 	// #1440: a stored chunk this resume uploaded again holds no file the
 	// manifest restores. The builder keeps it, so a partial manifest saved if
 	// this write fails still records it for the next resume. #1959: nor does
 	// one whose files the source no longer has, or a direct file's object.
 	manifestData, p.replacedChunks = manifestData.WithoutUnboundChunks(p.resumeIdx.storedChunkKeys())
-	p.replacedFiles = p.replacedDirectFiles(manifestData, dropped)
+	// #2310: nor the object of a direct file the interrupted run stored that
+	// this run recorded as a copy of another (Builder.ReplaceFile).
+	copies := builder.Replaced()
+	p.replacedFiles = p.replacedDirectFiles(manifestData, append(slices.Clone(dropped), copies...))
+	p.replacedCopies = make(map[string]bool, len(copies))
+	for _, f := range copies {
+		p.replacedCopies[f.S3Key] = true
+	}
 	p.finalManifest = manifestData // expose via GetManifest()
 	p.manifestMu.Unlock()
+	if dedupMetadata != nil && dedupMetadata.DuplicateFiles > 0 {
+		p.infof("📊 Deduplication: %d/%d files were duplicates (%.1f%% space saved, %.2f MB saved)\n",
+			dedupMetadata.DuplicateFiles,
+			dedupMetadata.UniqueFiles+dedupMetadata.DuplicateFiles,
+			dedupMetadata.DeduplicationPct,
+			float64(dedupMetadata.BytesSaved)/(1024*1024))
+	}
 
 	// Get S3 client
 	s3Client := p.config.S3Client.(*s3.Client)
