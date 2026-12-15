@@ -710,7 +710,11 @@ func (p accrualPricer) carriedRecap(e *AccrualEntry, now time.Time) (AccrualRepr
 // one k as v0.52.x's is, and isn't above the ceiling the trigger checks
 // unless the ceiling is lowered under it, when capping it there is what
 // the cap means. The table's prices are v0.52.x's (its STANDARD storage,
-// PUT and part prices, and RequestsToUpload).
+// PUT and part prices, and RequestsToUpload), which
+// TestPricedUncapped_TheTableIsV052xs pins: if one changed, an entry
+// v0.52.x stored would stop matching, and accrue above its ceiling for good
+// with nothing said, so a change to one prices this marker at v0.52.x's
+// (the #2427 review, N-b).
 func (p accrualPricer) pricedUncapped(e *AccrualEntry, now time.Time) bool {
 	table := *e
 	p.price(&table, even(1), now)
@@ -748,11 +752,16 @@ func cappedRate(stored AccrualRate, list float64, now time.Time) AccrualRate {
 // wrote, re-priced to its ceiling by a re-pricing this process made (in
 // b.recapIDs, which a save adds each to as it makes it): the project, and
 // the entry's storage price at list and net before and from the re-pricing
-// on. An id is taken from b.recapIDs once noted, so a later save says
-// nothing; one a save made, and a failed write of it stored, is noted by
-// the next save that writes it (the #2427 review, I2: on an S3 store a
-// later shard's conflict re-read a ledger that held it, and nothing said
-// it). The caller holds b.mu.
+// on. An id is taken from b.recapIDs once noted, so a later save of this
+// process, such as a ghostship agent's next cycle's, says nothing (the
+// #2427 review, T1). b.recapIDs is this process's, kept across a save's
+// attempts, so a re-pricing an attempt's write stored before a later
+// shard's conflict is noted by the attempt that succeeds (the #2427
+// review, I2). One a failed save left in the store is noted only if a
+// later save of this process writes it: a command that saves once, such as
+// an upload, exits saying nothing of it, and no read warns of it
+// (warnPendingRecapsLocked), as the store holds the re-pricing (N-d). The
+// caller holds b.mu.
 func (b *accrualBook) noteRecapsLocked(written AccrualLedger) {
 	if len(b.recapIDs) == 0 {
 		return
@@ -1655,14 +1664,19 @@ const (
 		"so each accrues at its class's rate there, raised by the ledger's entries in its region or by its own cost, to no more than the dearest region charges for the class " +
 		"(×%.2f the table's for DEEP_ARCHIVE, ×%.2f for STANDARD), and the rest of its recorded cost is booked once, at its upload; " +
 		"for its region's rate, allow pricing:GetProducts and run `cargoship budget reconcile PROJECT --location s3://BUCKET/PREFIX --apply`"
+	// recapCeiling is why noteAccrualRecap's and warnAccrualRecapPending's
+	// entry is re-priced, true of one v0.52.x priced and of one a later
+	// release priced under a ceiling since lowered (the #2427 review, N-a).
+	recapCeiling = "above its ceiling, the most the dearest region charges for STANDARD (v0.52.x set no ceiling, and a later release can lower it), "
 	// noteAccrualRecap is a save's note of a carried entry it re-priced to
 	// its ceiling (#2280, noteRecapsLocked).
-	noteAccrualRecap = "budget store: project %q's carried-forward entry, which v0.52.x priced at %s list / %s net per GB-month (×%.3g the built-in table's STANDARD list price, with no ceiling), " +
-		"accrues at %s list / %s net per GB-month (×%.3g, no more than the dearest region charges for STANDARD) from %s on; what it accrued before is unchanged"
+	noteAccrualRecap = "budget store: project %q's carried-forward entry, priced at %s list / %s net per GB-month (×%.3g the built-in table's STANDARD list price), " +
+		recapCeiling + "accrues at %s list / %s net per GB-month (×%.3g) from %s on; what it accrued before is unchanged"
 	// warnAccrualRecapPending is a read's warning of a carried entry the
 	// next save re-prices to its ceiling (#2280, warnPendingRecapsLocked).
-	warnAccrualRecapPending = "budget store: project %q's carried-forward entry, which v0.52.x priced at %s list / %s net per GB-month (×%.3g the built-in table's STANDARD list price, with no ceiling), " +
-		"is capped at %s list / %s net (×%.3g) by this release's next save of the store, from that save on; the save writes the accrual ledger in format 2, " +
+	warnAccrualRecapPending = "budget store: project %q's carried-forward entry, priced at %s list / %s net per GB-month (×%.3g the built-in table's STANDARD list price), " +
+		recapCeiling + "is capped at %s list / %s net (×%.3g) by this release's next save of the store, this command's own if it saves one, from that save on; " +
+		"the save writes the accrual ledger in format 2, " +
 		"which v0.53.0 and earlier refuse, with every upload a cost budget applies to (--ignore-budget skips the check), so upgrade every machine that shares the store before any of them saves it"
 )
 

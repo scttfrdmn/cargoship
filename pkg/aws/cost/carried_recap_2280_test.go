@@ -467,6 +467,54 @@ func TestManager_NotesARecapItsSaveWrote(t *testing.T) {
 	}
 }
 
+// TestManager_NotesARecapOnceAcrossItsSaves (the #2427 review, T1): a
+// process that saves the store again and again, as a ghostship agent does
+// every cycle, notes a carried entry it re-priced once, at the save that
+// wrote it, and never again: noteRecapsLocked takes the re-pricing's id from
+// b.recapIDs as it notes it, and every later save writes the entry with it.
+func TestManager_NotesARecapOnceAcrossItsSaves(t *testing.T) {
+	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
+	ctx := context.Background()
+	at := time.Now().UTC().Truncate(time.Second)
+	c := CarriedTotals{Records: 10, SizeBytes: gib, Cost: 0.523, First: at.AddDate(-1, 0, 0), Last: at.AddDate(0, -10, 0)}
+	legacy := LedgerState{Version: StoreVersion, Carried: map[string]CarriedTotals{"carried": c}}
+	was := preCapLedger(t, accrualPricer{contract: pricelist.NewContract(nil)}, legacy, at.AddDate(0, -6, 0))
+	const note = "what it accrued before is unchanged"
+	stores := map[string]func(t *testing.T) BudgetStore{
+		"local": func(t *testing.T) BudgetStore {
+			s, _ := localTestStore(t)
+			writeLegacyStore(t, s, legacy)
+			require.NoError(t, s.accrualStore().saveAccrual(was, ""))
+			return s
+		},
+		"s3": func(t *testing.T) BudgetStore {
+			isolateBudgetStore(t)
+			f := newFakeS3()
+			s := newTestS3Store(f)
+			_, tok, err := s.Load()
+			require.NoError(t, err)
+			require.NoError(t, s.Save(legacy, tok))
+			require.NoError(t, s.accrualStore().saveAccrual(was, ""))
+			return newTestS3Store(f)
+		},
+	}
+	for name, store := range stores {
+		t.Run(name, func(t *testing.T) {
+			s := store(t)
+			var log bytes.Buffer
+			m := testManager(t, s, &log)
+			for i := range 3 {
+				id := "up" + strconv.Itoa(i)
+				require.NoError(t, m.RecordCompletedUploadByClass(ctx, id, twoClassUsage[:1], "us-east-1", id, "p", nil))
+				assert.Equal(t, 1, strings.Count(log.String(), note), "noted once, by save %d of one process:\n%s", i+1, log.String())
+			}
+			r, err := accrualStoreFor(s).loadAccrual()
+			require.NoError(t, err)
+			assert.Len(t, carriedOf(t, r.ledger).Repricings, 1, "re-priced once")
+		})
+	}
+}
+
 // TestCarriedRecap_IDIsTheSavingProcesss: the id of a carried entry's
 // re-pricing is salted with the saving process's (recapSalt), so two
 // writers that re-price one entry at one time, which S3's one-second Date
@@ -541,4 +589,50 @@ func TestManager_WarnsOfARecapTheNextSaveMakes(t *testing.T) {
 	require.NoError(t, testManager(t, fresh, &log).RecordCompletedUploadByClass(context.Background(), "up1", twoClassUsage[:1], "us-east-1", "up1", "q", nil))
 	_ = testManager(t, fresh, &log).AccrualLedger()
 	assert.NotContains(t, log.String(), pending, "one this release priced isn't re-priced")
+}
+
+// TestPricedUncapped_TheTableIsV052xs (the #2427 review, N-b) pins the
+// table prices pricedUncapped prices a carried entry at to tell one v0.52.x
+// stored: STANDARD's storage, PUT and part prices, and the requests
+// RequestsToUpload counts, as v0.52.0 to v0.52.2 had them. pricedUncapped
+// compares an entry's prices with today's table's, so if one of these
+// changed, an entry v0.52.x stored would stop matching, and accrue above
+// its ceiling for good, neither capped nor warned of. One such entry, with
+// the numbers v0.52.2 stored, is still taken for one.
+func TestPricedUncapped_TheTableIsV052xs(t *testing.T) {
+	const revisit = "pricedUncapped tells a carried entry v0.52.x stored by this table price, which changed: price the marker at v0.52.x's (#2280)"
+	std := config.StorageClassStandard
+	price, own := pricingfallback.StoragePriceErringHigh(std)
+	assert.True(t, own, revisit)
+	assert.Equal(t, 0.023, price, revisit)
+	assert.Equal(t, 0.005, pricingfallback.PutRequestPrice(std), revisit)
+	assert.Equal(t, 0.005, pricingfallback.PartRequestPrice(std), revisit)
+	for _, c := range []struct {
+		objects int64
+		avg     float64
+		puts    float64
+	}{
+		{objects: 10, avg: 1 << 10, puts: 10},
+		{objects: 1, avg: 16<<20 - 1, puts: 1},
+		{objects: 1, avg: 16 << 20, puts: 3},
+		{objects: 3, avg: 200 << 20, puts: 18},
+	} {
+		assert.Equal(t, pricingfallback.UploadRequests{Puts: c.puts}, pricingfallback.RequestsToUpload(std, c.objects, c.avg),
+			"%d object(s) of %.0f bytes: %s", c.objects, c.avg, revisit)
+	}
+
+	// 10 records of 10 MiB in all, carried, at ×20 the table's: $0.023 × 20
+	// a GB-month, and 10 PUTs at $0.005 per 1,000 × 20, as v0.52.2's
+	// scaledTo stored it.
+	start := day(2026, 3, 1)
+	e := AccrualEntry{
+		ID: "carried", Project: "p", UploadID: CarriedForwardKey, Class: std, RawBytes: 10 << 20, Objects: 10,
+		Start: start, AccrueFrom: start, Origin: AccrualCarried,
+		Rate:    AccrualRate{List: 0.46, Net: 0.46, Source: RateRegional, PricedAt: day(2026, 6, 10), VerifiedOn: "2026-12-03"},
+		OneTime: pricelist.Amount{ListCost: 0.001, NetCost: 0.001},
+	}
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	assert.True(t, p.pricedUncapped(&e, day(2026, 11, 20)), revisit)
+	_, ok := p.carriedRecap(&e, day(2026, 11, 20))
+	assert.True(t, ok, "and capped: %s", revisit)
 }
