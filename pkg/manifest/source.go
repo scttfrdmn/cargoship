@@ -866,9 +866,11 @@ type storedManifest struct {
 	dated bool
 	reads map[sealedRead]error
 	// claimed is judgeClaim's verdict on it, once claimDone (#2404 review
-	// item 4).
-	claimed   error
-	claimDone bool
+	// item 4), and storedOver refuseStoredOver's, once storedOverDone.
+	claimed        error
+	claimDone      bool
+	storedOver     error
+	storedOverDone bool
 }
 
 // ownData is what HEADs of a chain version's own data objects found: the
@@ -1008,10 +1010,6 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 		return err
 	}
 	switch {
-	case w.lookup != nil && errors.Is(w.lookup, ErrDataStoredOver):
-		// #2404 review item 7: a refusal, as a read has it, which plain
-		// verify reports as not trusted, not as not checked.
-		return g.refuseStoredOver(ctx, 0, w.lookup)
 	case w.lookup != nil:
 		return w.lookup
 	case w.found, len(w.unseen) == 0:
@@ -1043,10 +1041,30 @@ var ErrDataStoredOver = errors.New("its data was copied or re-stored outside KMS
 func (g *ManifestStorageGuard) refuseStoredOver(ctx context.Context, i int, lookup error) error {
 	v := g.chain.versions[i]
 	sm := g.manifestOf(ctx, v.id)
-	if sm.encrypted {
-		return g.refuseKey(&ManifestKeyError{UploadID: v.id, Location: sm.location, Key: sm.src.KeyID, Err: lookup})
+	if sm.storedOverDone {
+		return sm.storedOver
 	}
-	return g.refuse(&UnauthenticatedManifestError{UploadID: v.id, Location: sm.location, Err: lookup})
+	sm.storedOverDone = true
+	if sm.encrypted {
+		sm.storedOver = g.refuseKey(&ManifestKeyError{UploadID: v.id, Location: sm.location, Key: sm.src.KeyID, Err: lookup})
+	} else {
+		sm.storedOver = g.refuse(&UnauthenticatedManifestError{UploadID: v.id, Location: sm.location, Err: lookup})
+	}
+	return sm.storedOver
+}
+
+// failedWalk is the walk of chain version i when a HEAD of the data it
+// decides found err (ownData.err): a lookup that failed, or, when what showed
+// how that data is stored was stored over (ErrDataStoredOver), the version's
+// refusal (refuseStoredOver). As a verdict, every check returns it as the
+// refusal it is, a writer's check of an encrypted version too (#2404 review
+// item 7): plain verify returned the lookup as it was, and reported the
+// manifest's storage as not checked.
+func (g *ManifestStorageGuard) failedWalk(ctx context.Context, i int, err error) walk {
+	if errors.Is(err, ErrDataStoredOver) {
+		return walk{verdict: g.refuseStoredOver(ctx, i, err)}
+	}
+	return walk{lookup: err}
 }
 
 // ErrDataObjectMissing is wrapped by CheckHead's error when it found no data
@@ -1107,17 +1125,14 @@ func (g *ManifestStorageGuard) CheckChain(ctx context.Context) error {
 		}
 		var ue *UnauthenticatedManifestError
 		switch {
-		case w.lookup != nil && errors.Is(w.lookup, ErrDataStoredOver):
-			// #2397: what showed how the data is stored was stored over: a
-			// refusal, as a read has it, not a check that couldn't run.
-			errs = append(errs, g.refuseStoredOver(ctx, i, w.lookup))
 		case w.lookup != nil && isAccessDenied(w.lookup):
 			errs = append(errs, g.judgeClaim(ctx, i))
 		case w.lookup != nil:
 			errs = append(errs, fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, w.lookup))
-		case errors.As(w.verdict, &ue) && ue.Err != nil:
+		case errors.As(w.verdict, &ue) && ue.Err != nil && !errors.Is(ue.Err, ErrDataStoredOver):
 			// How the manifest object is stored couldn't be read: unchecked, not
-			// refused.
+			// refused. Data stored over (refuseStoredOver, #2397) is refused,
+			// as a read refuses it.
 			errs = append(errs, fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, ue.Err))
 		case w.verdict == nil && len(w.unseen) > 0:
 			// Some of the data it decides wasn't seen, and none found is under
@@ -1552,7 +1567,7 @@ func (g *ManifestStorageGuard) judgeVersion(ctx context.Context, i int) walk {
 		o := g.ownOf(ctx, j)
 		switch {
 		case o.err != nil:
-			return walk{lookup: o.err}
+			return g.failedWalk(ctx, i, o.err)
 		case o.found && o.enc.KMS():
 			w = walk{verdict: g.verdict(ctx, sm, o.key, o.enc, o.stored)}
 			if j == i && w.verdict == nil && sm.err == nil && sm.found && sm.enc.KMS() && sm.enc.KMSKeyID == o.enc.KMSKeyID {
@@ -1604,7 +1619,7 @@ func (g *ManifestStorageGuard) overVerdict(ctx context.Context, sm *storedManife
 		o := g.ownOf(ctx, j)
 		switch {
 		case o.err != nil:
-			return walk{lookup: o.err}
+			return g.failedWalk(ctx, g.chain.index[sm.uploadID], o.err)
 		case o.found && o.enc.KMS():
 			sm.over, sm.overDone = g.judge(sm, o.key, o.enc, over), true
 			return walk{verdict: sm.over}
@@ -1972,7 +1987,7 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 	var w walk
 	switch o := g.ownOf(ctx, i); {
 	case o.err != nil:
-		return walk{lookup: o.err}
+		return g.failedWalk(ctx, i, o.err)
 	case o.found:
 		if verdict := g.sealedVerdict(ctx, sm, o.key, o.enc, o.stored); verdict != nil {
 			return walk{verdict: verdict}
@@ -2003,7 +2018,7 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 		}
 		switch o := g.ownOf(ctx, k); {
 		case o.err != nil:
-			return walk{lookup: o.err}
+			return g.failedWalk(ctx, i, o.err)
 		case o.found && o.enc.KMS():
 			if encryption.SameKey(o.enc.KMSKeyID, key) {
 				return walk{}

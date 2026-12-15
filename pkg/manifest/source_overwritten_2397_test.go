@@ -214,12 +214,17 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 				assert.ErrorIs(t, err, ErrManifestDowngrade)
 				assert.NotErrorIs(t, err, ErrManifestUnchecked, "a refusal, not a check that couldn't run")
 				assert.Contains(t, err.Error(), "or stored over, since its manifest")
-				// --trust-plaintext-manifest gets past it, as for a read.
+				// --trust-plaintext-manifest gets past it, as for a read, and
+				// under an encrypted HEAD, which a writer judges once #2363
+				// is in, --trust-manifest-key with its key.
 				f, chain = build()
 				g := NewManifestStorageGuard(f, "b", "p", head).Chain(chain).Trust(true)
+				if tc.chain[0].encrypted {
+					g.TrustKeys([]string{k2.KMSKeyID})
+				}
 				require.NoError(t, g.CheckChain(ctx))
 				require.NotEmpty(t, g.Notes())
-				assert.Contains(t, g.Notes()[0], "or stored over, since its manifest")
+				assert.Contains(t, strings.Join(g.Notes(), "\n"), "or stored over, since its manifest")
 			case tc.refused != "":
 				require.Error(t, err, "sync must not build on the version")
 				assert.ErrorIs(t, err, ErrManifestDowngrade)
