@@ -322,8 +322,9 @@ opens the directory once, as it starts, checks that it opened the directory it
 pinned, and reads it only through that handle, following no link below it
 ([#2273](https://github.com/scttfrdmn/cargoship/issues/2273)). Its scan and its
 upload read the directory it checked, whatever the path names by then.
-Windows can refuse to rename a directory above the watch path while a
-cycle holds that handle, for the whole cycle rather than only during its scan.
+On Windows a directory above the watch path can't be renamed while a cycle
+holds that handle (`Access is denied`): for the whole cycle now, where before
+only during its scan and its reads.
 
 ### `exclude_patterns`
 

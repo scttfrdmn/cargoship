@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -61,12 +63,13 @@ func newLinkSwap2273(t *testing.T, base, rel, otherRel string) *linkSwap2273 {
 }
 
 // swap renames the directory away and puts the link in its place. Windows
-// can refuse to rename a directory another handle is open in, which a cycle
-// holding its watch path open may be: the swap is then not made, and said.
+// refuses to rename a directory above one a handle is open in (Access is
+// denied), as a cycle holds its watch path open: the swap is then not made,
+// and said. Any other failure fails the test.
 func (s *linkSwap2273) swap() {
 	s.t.Helper()
 	if err := os.Rename(s.dir, s.dir+".old"); err != nil {
-		if runtime.GOOS != "windows" {
+		if runtime.GOOS != "windows" || !errors.Is(err, fs.ErrPermission) {
 			s.t.Errorf("rename %s away: %v", s.dir, err)
 			return
 		}

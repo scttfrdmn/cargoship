@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -46,7 +48,7 @@ func TestScanLocalTreeAt_ReadsTheRootItWasGiven(t *testing.T) {
 
 			swapped := filepath.Join(base, tc.rel)
 			if err := os.Rename(swapped, swapped+".old"); err != nil {
-				if runtime.GOOS == "windows" {
+				if runtime.GOOS == "windows" && errors.Is(err, fs.ErrPermission) {
 					t.Skipf("Windows refused to rename %s, which a handle is open in: %v", swapped, err)
 				}
 				require.NoError(t, err)

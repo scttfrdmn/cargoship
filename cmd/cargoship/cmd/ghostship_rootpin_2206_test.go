@@ -3,9 +3,11 @@ package cmd
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 
@@ -46,6 +48,33 @@ func linkShareToOther(t *testing.T, base string) {
 	if err := os.Symlink(filepath.Join(base, "other"), share); err != nil {
 		t.Skipf("can't make a symbolic link here: %v", err)
 	}
+}
+
+// linkShareToOtherUnlessRefused is linkShareToOther, but returns Windows's
+// refusal to rename base/share while a handle is open below it, as a cycle
+// holds its watch path open from its start (#2273). Any other failure fails
+// the test.
+func linkShareToOtherUnlessRefused(t *testing.T, base string) error {
+	t.Helper()
+	share := filepath.Join(base, "share")
+	if err := os.Rename(share, share+".old"); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+		require.NoError(t, err)
+	}
+	if err := os.Symlink(filepath.Join(base, "other"), share); err != nil {
+		t.Skipf("can't make a symbolic link here: %v", err)
+	}
+	return nil
+}
+
+// replaceDocsChange is replaceDocs, as a change TestRunOneSync_RechecksTheRoot
+// makes: Windows allows it while a handle is open on the directory itself.
+func replaceDocsChange(t *testing.T, base string) error {
+	t.Helper()
+	replaceDocs(t, base)
+	return nil
 }
 
 // replaceDocs renames base/share/docs away and moves base/other/docs into its
@@ -120,30 +149,39 @@ func TestRootPin_Check(t *testing.T) {
 // caught by the next, before anything is stored. Each hook runs once its
 // stage's check has passed. A cycle with force reads nothing from S3 before
 // its upload, and its client refuses every request.
+//
+// #2273: a cycle holds its watch path open from its start, and Windows
+// refuses to rename a directory above it then (Access is denied). There the
+// swap of a parent can't be made: its refusal stops the cycle, and the test
+// checks that it was the OS's permission error.
 func TestRunOneSync_RechecksTheRoot(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		after  string // the check the change follows
-		change func(t *testing.T, base string)
+		after  string                                // the check the change follows
+		change func(t *testing.T, base string) error // nil, or Windows's refusal of the swap
 		want   string
 	}{
-		{"a link swapped in after the check before the scan", rootBeforeScan, linkShareToOther,
+		{"a link swapped in after the check before the scan", rootBeforeScan, linkShareToOtherUnlessRefused,
 			"is now reached through the link"},
-		{"the directory replaced after the check before the scan", rootBeforeScan, replaceDocs,
+		{"the directory replaced after the check before the scan", rootBeforeScan, replaceDocsChange,
 			"is another directory than the one this cycle checked"},
-		{"a link swapped in after the scan", rootAfterScan, linkShareToOther, "is now reached through the link"},
-		{"the directory replaced after the scan", rootAfterScan, replaceDocs,
+		{"a link swapped in after the scan", rootAfterScan, linkShareToOtherUnlessRefused,
+			"is now reached through the link"},
+		{"the directory replaced after the scan", rootAfterScan, replaceDocsChange,
 			"is another directory than the one this cycle checked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base, docs := rootPinTree(t)
 			pin := pinRoot(docs, docs)
 			var checked []string
+			var refused error // Windows's refusal of the swap (#2273)
 			check := func(stage string) error {
 				checked = append(checked, stage)
 				err := pin.check(stage)
 				if err == nil && stage == tc.after {
-					tc.change(t, base)
+					if refused = tc.change(t, base); refused != nil {
+						return refused
+					}
 				}
 				return err
 			}
@@ -152,6 +190,12 @@ func TestRunOneSync_RechecksTheRoot(t *testing.T) {
 				HTTPClient: refusingHTTP{sent: &sent}, RetryMaxAttempts: 1})
 			_, err := runOneSync(context.Background(), syncRunParams{s3Client: client, bucket: "b", prefix: "p",
 				sourcePath: docs, force: true, rootCheck: check})
+			if refused != nil {
+				t.Logf("Windows refused the swap while the cycle held its watch path: %v", refused)
+				assert.ErrorIs(t, err, fs.ErrPermission, "the cycle stopped on the refusal")
+				assert.Zero(t, sent.Load(), "nothing may be sent to S3")
+				return
+			}
 			next := map[string]string{rootBeforeScan: rootAfterScan, rootAfterScan: rootBeforeUpload}[tc.after]
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)

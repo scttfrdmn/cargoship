@@ -161,7 +161,7 @@ func swapTree(t *testing.T) (base, docs string) {
 func swapForLink(t *testing.T, dir, to string) {
 	t.Helper()
 	if err := os.Rename(dir, dir+".old"); err != nil {
-		if runtime.GOOS == "windows" {
+		if runtime.GOOS == "windows" && errors.Is(err, fs.ErrPermission) {
 			t.Logf("Windows refused to rename %s, which a handle is open in: %v", dir, err)
 			return
 		}

@@ -3,7 +3,9 @@ package pipeline
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -90,7 +92,7 @@ func TestRun_ReadsTheRootItHolds(t *testing.T) {
 
 			result, err := p.Run(context.Background(), docs)
 			if refused != nil {
-				if runtime.GOOS != "windows" {
+				if runtime.GOOS != "windows" || !errors.Is(refused, fs.ErrPermission) {
 					t.Fatalf("rename %s away: %v", swapped, refused)
 				}
 				t.Skipf("Windows refused to rename %s, which the run holds a handle in: %v", swapped, refused)
