@@ -137,6 +137,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --tracing-exporter string          Tracing exporter: stdout, otlp, none (default "stdout")
       --tracing-sample-rate float        Trace sampling rate (0.0-1.0, default: 1.0 = 100%) (default 1)
       --transporter string               S3 transporter type: basic, optimized, none (staging and adaptive are deprecated aliases of basic) (default "basic")
+      --trust-manifest-key key-arn       Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable, or a comma list) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
       --trust-plaintext-manifest         Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
       --writer-id string                 Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)
   -y, --yes                              Skip confirmation prompts (auto-accept warnings)

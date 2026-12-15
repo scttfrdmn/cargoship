@@ -45,9 +45,10 @@ func newGhostshipRunCmd() *cobra.Command {
 		compression   int
 		trackDeletes  bool
 		ignoreBudget  bool
-		tagChunks     bool   // #1077: opt-in lifecycle tag
-		kmsKeyID      string // #990
-		encryptMan    bool   // #990
+		tagChunks     bool         // #1077: opt-in lifecycle tag
+		kmsKeyID      string       // #990
+		encryptMan    bool         // #990
+		trustKeys     manifestKeys // #2363: --trust-manifest-key, for the chain a cycle builds on
 
 		// #1632: the #1450 opt-ins of a single source (SOURCE_DIR S3_URL).
 		// A config sets them on each watch path.
@@ -255,7 +256,7 @@ Examples:
 				region: region, storageClass: storageClass, shardCount: shardCount,
 				shardStrategy: shardStrategy, compression: compression, chunkFlags: chunkFlags, trackDeletes: trackDeletes,
 				tagChunks: tagChunks, kmsKeyID: kmsKeyID, encryptManifest: encryptMan,
-				fileKMSKeyID: fileKMSKeyID, settings: settings,
+				fileKMSKeyID: fileKMSKeyID, settings: settings, trustKeys: trustKeys,
 			}
 
 			var (
@@ -509,6 +510,7 @@ Examples:
 					shardStrategy: shardStrategy, compressionLevel: compression, chunkFlags: chunkFlags, trackDeletes: trackDeletes,
 					tagChunks: tagChunks, enc: syncEncryption{kmsKeyID: kmsKeyID, encryptManifest: encryptMan},
 					allowEmptySource: allowEmptySource, maxDeletePercent: maxDeletePercent, guardFlagOptIns: true, // #1632
+					trustKeys: trustKeys, // #2363
 				}}
 			}
 
@@ -982,6 +984,7 @@ Examples:
 		"AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree); default: the config file's storage.kms_key_id")
 	cmd.Flags().BoolVar(&encryptMan, "encrypt-manifest", false,
 		"Encrypt manifests with KMS envelope encryption (needs a KMS key); a config's encrypt_manifest: true also turns it on")
+	addTrustManifestKeyFlag(cmd, &trustKeys) // #2363: the chain each cycle builds on
 	cmd.Flags().BoolVar(&dropEncryption, "drop-encryption", false,
 		"With SOURCE_DIR S3_URL: back up with weaker encryption than the dataset has (no --kms-key-id, or no --encrypt-manifest) by starting a new dataset with a full version; refused without it. A config sets drop_encryption on a watch path instead")
 	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp+"; a config's tag_chunks: true also turns it on") // #1077
@@ -1029,6 +1032,10 @@ type runDefaults struct {
 	// (nil: no file settings, as in tests that build runDefaults directly).
 	fileKMSKeyID string
 	settings     *config.FileSettings
+	// trustKeys is --trust-manifest-key (#2363): each cycle's check of the
+	// chain it builds on notes, not refuses, an encrypted version sealed
+	// under one, as after a rotation of the fleet's key.
+	trustKeys []string
 }
 
 // runEncryption resolves a config run's encryption from the signed config and
@@ -1117,6 +1124,7 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 			trackDeletes:     d.trackDeletes,
 			// #1077: opt-in lifecycle tag, from --tag-chunks or the signed config.
 			tagChunks: d.tagChunks || cfg.TagChunks,
+			trustKeys: d.trustKeys, // #2363
 			// #710: honour the signed config's per-path exclusions. Previously accepted,
 			// validated, and silently ignored — an operator could sign exclusions and the
 			// agent would back everything up anyway.

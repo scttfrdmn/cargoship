@@ -34,14 +34,17 @@ import (
 // (`cargoship ghostship run`) reuses it to drive the same real engine on an
 // interval. prefix is already writer-folded (see pipeline.WriterPrefix).
 type syncRunParams struct {
-	s3Client         *s3.Client
-	bucket           string
-	prefix           string
-	sourcePath       string
-	region           string
-	writerID         string
-	storageClass     string
-	tagChunks        bool // #1077: opt-in lifecycle tag (ghostship run --tag-chunks / tag_chunks)
+	s3Client     *s3.Client
+	bucket       string
+	prefix       string
+	sourcePath   string
+	region       string
+	writerID     string
+	storageClass string
+	tagChunks    bool // #1077: opt-in lifecycle tag (ghostship run --tag-chunks / tag_chunks)
+	// trustKeys is ghostship run's --trust-manifest-key (#2363): the check of
+	// the chain a cycle builds on notes an encrypted version sealed under one.
+	trustKeys        []string
 	shardCount       int
 	shardStrategy    string
 	compressionLevel int // 0 = content-aware per-chunk selection
@@ -186,7 +189,10 @@ type syncRunResult struct {
 // also treats a non-Success pipeline result as an error, so a daemon cycle that
 // fails is surfaced rather than silently logged as done.
 func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr error) {
-	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix}
+	// #2363: the key it stores the version under is the dataset's, for the
+	// check of the versions it builds on.
+	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix,
+		parent: parentCheck{writerKeys: writerKeysOf(p.enc.kmsKeyID), trustKeys: p.trustKeys}}
 	// chain is the version chain read from S3, newest first, for the source
 	// roots it records (#1870), and listed every manifest stored under the
 	// prefix, which a full version is numbered among (#1870 review round 2).
@@ -4383,6 +4389,22 @@ func fleetEncryptionWay(m *manifest.Manifest) func(pass, keep string) string {
 type parentCheck struct {
 	trust bool      // --trust-plaintext-manifest: refusals become notes
 	notes io.Writer // gets what the check couldn't prove; nil drops it
+	// trustKeys is --trust-manifest-key: the refusal of an encrypted version
+	// sealed under one is a note (#2363), as a read has it.
+	trustKeys []string
+	// writerKeys is the key the writer stores the version it writes under
+	// (--kms-key-id): an encrypted version sealed under it is built on, as
+	// after a key rotation (manifest.ManifestStorageGuard.WriterKeys, #2363).
+	writerKeys []string
+}
+
+// writerKeysOf is parentCheck.writerKeys for a writer given --kms-key-id
+// kmsKeyID; none without one.
+func writerKeysOf(kmsKeyID string) []string {
+	if kmsKeyID == "" {
+		return nil
+	}
+	return []string{kmsKeyID}
 }
 
 // sourcedFetcher reads the version chain of head, the newest version, as a
@@ -4518,6 +4540,17 @@ var syncBuildsOn = chainRole{name: "the version this sync builds on", fullOnLega
 // the role couldn't read wasn't refused, while the note said the versions
 // after that one are checked.
 func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Manifest, role chainRole) ([]*manifest.Manifest, error) {
+	return s.guardedChainRead(ctx, latest, manifest.ManifestSource{}, role)
+}
+
+// guardedChainRead is guardedChain for latest read from read, the manifest
+// object a lister read it from, with the key KMS reported for an encrypted
+// one (#2363); the zero ManifestSource when the caller didn't read it from
+// S3. The guard judges an encrypted version by that key, which only a read
+// of the manifest shows: one whose read the caller didn't make is read
+// again, a GET and a KMS Decrypt.
+func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifest.Manifest, read manifest.ManifestSource,
+	role chainRole) ([]*manifest.Manifest, error) {
 	notes := s.parent.notes
 	if notes == nil {
 		notes = io.Discard
@@ -4566,6 +4599,9 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 		return nil, err
 	}
 	src, err := s.locateManifest(ctx, latest, role)
+	if err == nil && src.Encrypted {
+		src, err = s.sealedSource(ctx, latest, src, read, role)
+	}
 	if err != nil {
 		if unread(err) {
 			_, _ = fmt.Fprintf(notes, "⚠️  the manifest of upload %s, %s, can't be read (%v), so its version chain isn't "+
@@ -4576,7 +4612,8 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 	}
 	srcs[latest.UploadID] = src
 	guard := manifest.NewManifestStorageGuard(s.s3, s.bucket, s.prefix, latest.UploadID).
-		Chain(manifest.NewReadChain(s.prefix, chain, srcs)).Trust(s.parent.trust)
+		Chain(manifest.NewReadChain(s.prefix, chain, srcs)).Trust(s.parent.trust).
+		TrustKeys(s.parent.trustKeys).WriterKeys(s.parent.writerKeys) // #2363
 	if err := guard.CheckChain(ctx); err != nil {
 		return nil, fmt.Errorf("upload %s, %s: %w", latest.UploadID, role.name, err)
 	}
@@ -4584,6 +4621,30 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 		_, _ = fmt.Fprintf(notes, "⚠️  %s\n", n)
 	}
 	return chain, nil
+}
+
+// sealedSource returns src, latest's encrypted manifest object as
+// locateManifest found it, with the KMS key it is sealed under (#2363): read's,
+// when the caller read it from that object, or else that of a read of it now.
+// A read that finds no encrypted manifest there is an error: it was replaced
+// since it was found.
+func (s syncManifestStore) sealedSource(ctx context.Context, latest *manifest.Manifest, src, read manifest.ManifestSource,
+	role chainRole) (manifest.ManifestSource, error) {
+	if read.Encrypted && read.KeyID != "" && read.Bucket == src.Bucket && read.Key == src.Key {
+		src.KeyID = read.KeyID
+		return src, nil
+	}
+	_, again, err := s.readVersion(ctx, latest.UploadID, true)
+	switch {
+	case err != nil:
+		return manifest.ManifestSource{}, fmt.Errorf("read the encrypted manifest of upload %s, %s: %w", latest.UploadID,
+			role.name, err)
+	case !again.Encrypted:
+		return manifest.ManifestSource{}, fmt.Errorf("upload %s, %s: its encrypted manifest s3://%s/%s was found, but a "+
+			"read of it found s3://%s/%s, a plaintext one: it was replaced since", latest.UploadID, role.name, src.Bucket,
+			src.Key, again.Bucket, again.Key)
+	}
+	return again, nil
 }
 
 // locateManifest finds latest's own manifest object, of the form latest

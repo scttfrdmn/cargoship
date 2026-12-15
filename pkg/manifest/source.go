@@ -504,7 +504,7 @@ func (e *ManifestKeyError) Unwrap() []error {
 // ErrManifestUnchecked means how the data a plaintext manifest decides is
 // stored couldn't be read, so the manifest couldn't be judged (CheckChain,
 // #1629): a HEAD failed for a reason other than the object not being there.
-var ErrManifestUnchecked = errors.New("couldn't check a plaintext manifest against how its data is stored")
+var ErrManifestUnchecked = errors.New("couldn't check a manifest against how its data is stored")
 
 // ReadChain is what a ManifestStorageGuard knows of the chain of versions a
 // read resolved (#1615), newest first: the manifest object each version was
@@ -819,6 +819,7 @@ type ManifestStorageGuard struct {
 	trustKeys      []string // keys whose sealed manifests are trusted (#2300)
 	since          time.Time
 	chain          *ReadChain
+	writerKeys     []string // the keys the writer stores the dataset under (WriterKeys, #2363)
 
 	mu       sync.Mutex
 	versions map[string]*storedManifest
@@ -908,6 +909,18 @@ func (g *ManifestStorageGuard) Trust(trust bool) *ManifestStorageGuard {
 // each is a key of the dataset, as one is after a key rotation.
 func (g *ManifestStorageGuard) TrustKeys(keys []string) *ManifestStorageGuard {
 	g.trustKeys = append([]string(nil), keys...)
+	return g
+}
+
+// WriterKeys tells CheckChain the KMS keys the writer stores the dataset
+// under, its --kms-key-id (#2363): an encrypted version sealed under one is
+// accepted without a request, as only someone who may use that key can seal
+// one, and the operator names it as the dataset's. A sync after a key
+// rotation builds on the version it sealed under the new key, which a read
+// refuses without --trust-manifest-key. An alias names no key here (see
+// encryption.SameKey). A read doesn't take it: see TrustKeys.
+func (g *ManifestStorageGuard) WriterKeys(keys []string) *ManifestStorageGuard {
+	g.writerKeys = append([]string(nil), keys...)
 	return g
 }
 
@@ -1049,10 +1062,18 @@ func (g *ManifestStorageGuard) Missing() []string {
 // under a KMS key, so one stored under none is refused. That can't tell one
 // KMS key from another, as the data's own storage can.
 //
+// #2363: each encrypted version is judged by the key it is sealed under, as a
+// read judges it before serving any data (checkSealedVersion): a writer
+// skipped them, so it built each new version on one planted under another
+// key it may decrypt with, and each inherited the planted version's
+// deletions until a read refused the dataset.
+//
 // It returns the refusals, which wrap ErrManifestDowngrade, joined with a
 // failure to read how an object is stored, which wraps ErrManifestUnchecked;
 // nil when there is neither. Notes has what it couldn't prove. A HEAD request
-// or two per plaintext version, and none for an encrypted one.
+// or two per plaintext version, and up to as many of its data for an
+// encrypted one that builds on no encrypted version and isn't sealed under a
+// key of WriterKeys.
 func (g *ManifestStorageGuard) CheckChain(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1061,7 +1082,8 @@ func (g *ManifestStorageGuard) CheckChain(ctx context.Context) error {
 	}
 	var errs []error
 	for i, v := range g.chain.versions {
-		if g.manifestOf(ctx, v.id).encrypted {
+		if sm := g.manifestOf(ctx, v.id); sm.encrypted {
+			errs = append(errs, g.checkSealedVersion(ctx, i, sm))
 			continue
 		}
 		w := g.judgeVersion(ctx, i)
@@ -1089,6 +1111,37 @@ func (g *ManifestStorageGuard) CheckChain(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// checkSealedVersion is CheckChain's judgement of chain version i, whose
+// manifest sm is encrypted (#2363): as a read judges it (judgeSealed), by the
+// encrypted version it builds on, or else by its own data and the first
+// evidence below it. A version sealed under a key of WriterKeys is accepted
+// first, for no request. A HEAD that fails otherwise than as missing or
+// refused leaves it unchecked, as it does a plaintext one. When none of the
+// data it is judged by could be seen (it is gone, or S3 won't show it to
+// this writer, as to a write-only fleet writer), nothing ties its key to the
+// dataset's, so it is refused: a read would judge it against each object as
+// it is read, and a writer reads none.
+func (g *ManifestStorageGuard) checkSealedVersion(ctx context.Context, i int, sm *storedManifest) error {
+	if sm.src.KeyID != "" && slices.ContainsFunc(g.writerKeys, func(k string) bool { return encryption.SameKey(k, sm.src.KeyID) }) {
+		return nil
+	}
+	w := g.judgeSealed(ctx, i)
+	switch {
+	case w.verdict != nil:
+		return w.verdict
+	case w.lookup != nil:
+		return fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, sm.uploadID, w.lookup)
+	case w.found || len(w.unseen) == 0:
+		return nil
+	}
+	o := g.own[w.unseen[0]]
+	why := o.denied
+	if why == nil {
+		why = fmt.Errorf("HEAD s3://%s/%s: %w", g.bucket, o.key, ErrDataObjectMissing)
+	}
+	return g.refuseKey(&ManifestKeyError{UploadID: sm.uploadID, Location: sm.location, Key: sm.src.KeyID, Err: why})
 }
 
 // checkForeign judges, for CheckChain, the manifests that decide data object

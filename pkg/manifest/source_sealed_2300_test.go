@@ -492,16 +492,17 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeys(t *testing.T) {
 	}
 }
 
-// TestManifestStorageGuard_CheckChainLeavesEncryptedVersionsToReads pins that
-// sync's check of the chain it builds on still takes no request for an
-// encrypted version and doesn't judge its key (#2300): a sync after a key
-// rotation builds on the version sealed under the new key, as its writer
-// can, and the readers judge it.
-func TestManifestStorageGuard_CheckChainLeavesEncryptedVersionsToReads(t *testing.T) {
+// TestManifestStorageGuard_CheckChainBuildsOnTheWritersKey pins that a sync
+// after a key rotation builds on the version sealed under the new key, as its
+// writer can (#2300): since #2363 sync's check of the chain judges encrypted
+// versions' keys, and the key it stores the dataset under (WriterKeys) is the
+// dataset's, for no request. v1, below, is judged by its own data.
+func TestManifestStorageGuard_CheckChainBuildsOnTheWritersKey(t *testing.T) {
 	f, chain := buildChain([]chainVersion{{id: "v2", encrypted: true, manifest: sealedAt(sealedK2)},
 		{id: "v1", encrypted: true, manifest: sealedAt(sealedK1), data: sealedData(sealedK1)}})
-	require.NoError(t, NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).CheckChain(context.Background()))
-	assert.Zero(t, f.heads)
+	require.NoError(t, NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).WriterKeys([]string{sealedK2.KMSKeyID}).
+		CheckChain(context.Background()))
+	assert.Equal(t, 1, f.heads, "one HEAD, of v1's data")
 }
 
 // TestManifestStorageGuard_ASealedVersionsFailedHEADIsARefusal pins that a

@@ -63,7 +63,7 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	}
 	id := s.PreviousUploadID
 	store := syncManifestStore{s3: client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix,
-		parent: parentCheck{notes: warn}}
+		parent: parentCheck{notes: warn, writerKeys: writerKeysOf(state.KMSKeyID)}} // #2363
 	prev, _, err := store.readVersion(ctx, id, state.EncryptManifest)
 	if err != nil {
 		return fmt.Errorf("resume refused: upload %s is a version of upload %s, and a resume works out again what it "+

@@ -741,11 +741,13 @@ func beforeRefusal(err error, state *resume.UploadState) error {
 // prevFile is what `upload --resume` takes of the version the upload builds
 // on, and the other resumes take none of (#1795 review round 2): its
 // --prev-manifest file, m, --trust-plaintext-manifest, trust, and
-// --allow-mixed-roots, allowMixed (#1827). The zero value is theirs.
+// --allow-mixed-roots, allowMixed (#1827), and --trust-manifest-key,
+// trustKeys (#2363). The zero value is theirs.
 type prevFile struct {
 	m          *manifest.Manifest
 	trust      bool
 	allowMixed bool
+	trustKeys  []string
 }
 
 // resumeGuards runs the checks every resume of state's interrupted upload
@@ -817,7 +819,8 @@ func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client,
 	}
 	id, role := state.Settings.PreviousUploadID, way.chain()
 	store := syncManifestStore{s3: client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix,
-		parent: parentCheck{trust: given.trust, notes: warn}}
+		parent: parentCheck{trust: given.trust, notes: warn, trustKeys: given.trustKeys,
+			writerKeys: writerKeysOf(state.KMSKeyID)}} // #2363
 	prev := given.m
 	if prev == nil || prev.UploadID != id {
 		var err error

@@ -77,8 +77,9 @@ func NewUploadCmd() *cobra.Command {
 		// Issue #179: Incremental sync
 		incrementalMode bool
 		prevManifest    string
-		trustPlaintext  bool // #1652: --trust-plaintext-manifest, for the chain --incremental builds on
-		allowMixedRoots bool // #1713: --allow-mixed-roots, a version of another root than --prev-manifest's
+		trustPlaintext  bool         // #1652: --trust-plaintext-manifest, for the chain --incremental builds on
+		trustKeys       manifestKeys // #2363: --trust-manifest-key, for an encrypted version of it
+		allowMixedRoots bool         // #1713: --allow-mixed-roots, a version of another root than --prev-manifest's
 
 		// Issue #180: DVC .dvc file generation
 		generateDVCFiles bool
@@ -965,7 +966,7 @@ Examples:
 			// be read, as --incremental's does.
 			var numbered *numberCheck
 			if resumed != nil {
-				given := prevFile{m: prevLoaded, trust: trustPlaintext, allowMixed: allowMixedRoots}
+				given := prevFile{m: prevLoaded, trust: trustPlaintext, trustKeys: trustKeys, allowMixed: allowMixedRoots}
 				if parent, numbered, err = resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, resumed, role,
 					incrementalWay{resumed: resumeUploadID}, given); err != nil {
 					// #1786 review round 4: the upload completed after the check
@@ -986,8 +987,10 @@ Examples:
 			if incrementalMode {
 				// #1652: the version it builds on is judged as sync judges its
 				// parent: no weaker encryption than it, and a chain a read trusts.
+				// #2363: and its encrypted versions by their key.
 				guarded := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix,
-					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr()}}
+					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr(), trustKeys: trustKeys,
+						writerKeys: writerKeysOf(kmsKeyID)}}
 				located := prevManifestLocated(s3Client, bucket, prefix)
 				// #2139 review of 7f3f385a, M1: a --prev-manifest that records
 				// "/p" and was moved to the current layout is planned on as
@@ -1839,6 +1842,7 @@ Examples:
 	cmd.Flags().BoolVar(&incrementalMode, "incremental", false, "Enable incremental sync: only upload new or changed files")
 	cmd.Flags().StringVar(&prevManifest, "prev-manifest", "", "Path to previous manifest JSON (or .json.gz) for incremental sync")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1652: for the version chain --incremental builds on
+	addTrustManifestKeyFlag(cmd, &trustKeys)            // #2363: and an encrypted version of it
 	cmd.Flags().BoolVar(&allowMixedRoots, "allow-mixed-roots", false,
 		"With --incremental, record a version of another directory than --prev-manifest's upload, or one on a chain that "+
 			"already has two source roots (#1827): the chain then has two source roots, which restore refuses without "+
