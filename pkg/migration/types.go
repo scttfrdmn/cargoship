@@ -2,6 +2,8 @@ package migration
 
 import (
 	"time"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // MigrateRequest contains parameters for a migration operation
@@ -89,6 +91,12 @@ type MigrateResult struct {
 	// one per chunk, as migrate always packs into chunks (#1811). The budget
 	// recorder prices each one.
 	ObjectsStored int64
+
+	// SmallObjects is, of ObjectsStored, the chunks under 128 KB, at what S3
+	// stores of each (pipeline.Result.SmallObjects, #2275): the budget
+	// recorder bills each at its class's minimum. nil when the upload
+	// doesn't know each chunk's size, which it then bills on their average.
+	SmallObjects *pricingfallback.SmallObjects
 
 	// CompressionRatio is the achieved compression ratio
 	CompressionRatio float64

@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -186,7 +187,11 @@ func TestSweepObjects(t *testing.T) {
 		"p/uploads/u/shard-2/chunk-997.tar.zst"}, f.deleted)
 	// #2043 review M1: by class, for the budget to book their early deletion.
 	assert.Equal(t, SweepTotal{Objects: 3, Bytes: 700, ByClass: map[types.StorageClass]ClassTotal{
-		types.StorageClassStandard: {Objects: 2, Bytes: 300, Stored: 300}, types.StorageClassGlacierIr: {Objects: 1, Bytes: 400, Stored: 400}}}, p.swept)
+		types.StorageClassStandard: {Objects: 2, Bytes: 300, Stored: 300}, types.StorageClassGlacierIr: {Objects: 1, Bytes: 400, Stored: 400}},
+		// #2275: and of each, its size, as S3 lists it.
+		SmallByClass: map[types.StorageClass]SmallTotal{
+			types.StorageClassStandard:  {Sized: 2, Small: pricingfallback.SmallObjectsOf(100, 200)},
+			types.StorageClassGlacierIr: {Sized: 1, Small: pricingfallback.SmallObjectsOf(400)}}}, p.swept)
 	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 3, Bytes: 51, Stored: 51}},
 		p.undeleted, "chunk-8, -9 and -10 are kept for their date, and counted")
 	assert.Contains(t, stderr, "⚠️  Kept 3 objects (51 B) a stopped run left under s3://b/p/uploads/u/, which no "+
@@ -222,7 +227,8 @@ func TestSweepObjects_ARefusedDeleteIsCounted(t *testing.T) {
 			"it; the budget counts it")
 		assert.NotContains(t, stderr, "chunk-999")
 		assert.Equal(t, SweepTotal{Objects: 1, Bytes: 10, ByClass: map[types.StorageClass]ClassTotal{
-			types.StorageClassStandard: {Objects: 1, Bytes: 10, Stored: 10}}}, p.swept, "only what it deleted")
+			types.StorageClassStandard: {Objects: 1, Bytes: 10, Stored: 10}}, SmallByClass: map[types.StorageClass]SmallTotal{
+			types.StorageClassStandard: {Sized: 1, Small: pricingfallback.SmallObjectsOf(10)}}}, p.swept, "only what it deleted")
 		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Objects: 1, Bytes: 20, Stored: 20}}, p.undeleted)
 	})
 	t.Run("the whole request", func(t *testing.T) {
@@ -744,4 +750,23 @@ func TestSweptBytes(t *testing.T) {
 		3 << 20: "3.0 MiB", 5 << 30: "5.0 GiB"} {
 		assert.Equal(t, want, sweptBytes(n), "%d", n)
 	}
+}
+
+// TestResult_DeletedSmallIn pins #2275: of what a resume deleted in a class,
+// what its sweep deleted and what deleteReplaced did, the objects under
+// 128 KB, where it knows each one's size.
+func TestResult_DeletedSmallIn(t *testing.T) {
+	var swept SweepTotal
+	swept.noteDeleted(types.StorageClassStandardIa, 3000)
+	swept.noteDeleted(types.StorageClassStandardIa, 1<<20)
+	p := &Pipeline{}
+	p.noteReplacedDeleted(types.StorageClassStandardIa, ClassTotal{Bytes: 9, Stored: 2000, Objects: 1})
+	p.noteReplacedDeleted(types.StorageClassGlacierIr, ClassTotal{Bytes: 9, Stored: 9, Objects: 1, Estimated: true})
+	r := &Result{Swept: swept, ReplacedDeleted: p.replacedDeleted, ReplacedSmallByClass: p.replacedSmall}
+	if got := r.DeletedSmallIn(types.StorageClassStandardIa); assert.NotNil(t, got) {
+		assert.Equal(t, pricingfallback.SmallObjectsOf(3000, 2000), *got, "the sweep's and deleteReplaced's")
+	}
+	assert.Nil(t, r.DeletedSmallIn(types.StorageClassGlacierIr), "an estimate of what S3 stored of one")
+	assert.Nil(t, r.DeletedSmallIn(types.StorageClassStandard), "nothing deleted there")
+	assert.Nil(t, (*Result)(nil).DeletedSmallIn(types.StorageClassStandardIa))
 }

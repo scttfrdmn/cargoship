@@ -98,7 +98,7 @@ func TestListReconcileLocation_ListsTheCleanedRootBeforeTheManifest(t *testing.T
 			require.NoError(t, err)
 			assert.False(t, missing)
 			assert.Empty(t, warned.String(), "nothing to warn of")
-			assert.Equal(t, map[string]cost.ListedUpload{"V": typedV}, got, "counted from its root under the prefix as typed")
+			assert.Equal(t, map[string]cost.ListedUpload{"V": typedV}, withoutSmall(t, got), "counted from its root under the prefix as typed")
 			assert.Empty(t, f.got, "no manifest is read")
 			assert.Contains(t, f.listed, "b/x/y/uploads/V/", "its root under the prefix cleaned is listed")
 		})
@@ -163,7 +163,7 @@ func TestListReconcileLocation_ADeniedListingOfTheCleanedRootReadsTheManifest(t 
 			got, _, err := listReconcileLocation(context.Background(), f, "b", "x//y", &warned)
 			require.NoError(t, err)
 			assert.Equal(t, tc.warns, warned.String())
-			assert.Equal(t, map[string]cost.ListedUpload{"V": tc.want}, got)
+			assert.Equal(t, map[string]cost.ListedUpload{"V": tc.want}, withoutSmall(t, got))
 			assert.Equal(t, []string{key}, f.got, "the manifest is read")
 		})
 	}
@@ -184,7 +184,7 @@ func TestListReconcileLocation_ListsTheCleanedRootOnce(t *testing.T) {
 	got, _, err := listReconcileLocation(context.Background(), f, "b", "x//y", nil)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]cost.ListedUpload{"V": {Manifest: true, Newest: cleanedAt,
-		Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 2, Objects: 2, Oldest: cleanedAt, Newest: cleanedAt}}}}, got)
+		Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 2, Objects: 2, Oldest: cleanedAt, Newest: cleanedAt}}}}, withoutSmall(t, got))
 	var cleaned []string
 	for _, l := range f.listed {
 		if strings.HasPrefix(l, "b/x/y/") {
@@ -302,7 +302,7 @@ func TestListReconcileLocation_HoldsOnePageOfTheCleanedRoot(t *testing.T) {
 			got, missing, err := listReconcileLocation(context.Background(), r, "b", "x//y", &warn)
 			require.NoError(t, err)
 			require.False(t, missing)
-			assert.Equal(t, map[string]cost.ListedUpload{"V": tc.want}, got)
+			assert.Equal(t, map[string]cost.ListedUpload{"V": tc.want}, withoutSmall(t, got))
 			var requests []string
 			for _, l := range r.log {
 				if strings.HasPrefix(l, "LIST x/y/") || strings.HasPrefix(l, "GET ") {

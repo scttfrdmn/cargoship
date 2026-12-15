@@ -154,7 +154,7 @@ func TestListReconcileLocation_CountsADirectUploadsFilesUnderTheCleanedPrefix(t 
 			if tc.warns != "" {
 				unmeasured = unmeasuredXY
 			}
-			assert.Equal(t, map[string]cost.ListedUpload{"V": {Manifest: true, Data: tc.want, Newest: newest, Unmeasured: unmeasured}}, got)
+			assert.Equal(t, map[string]cost.ListedUpload{"V": {Manifest: true, Data: tc.want, Newest: newest, Unmeasured: unmeasured}}, withoutSmall(t, got))
 		})
 	}
 }
@@ -195,7 +195,7 @@ func TestListReconcileLocation_AManifestItCantReadLeavesItsUploadUnmeasured(t *t
 		"B": {Manifest: true, Newest: cleanedAt, Unmeasured: unmeasuredXY},
 		"C": {Manifest: true, Newest: cleanedAt, Unmeasured: unmeasuredXY},
 		"V": {Manifest: true, Newest: cleanedAt, Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 2, Objects: 2, Oldest: cleanedAt, Newest: cleanedAt}}},
-	}, got)
+	}, withoutSmall(t, got))
 	for _, want := range []string{
 		`warning: read the manifest "s3://b/x//y/uploads/A/manifest.json.gz": `,
 		`warning: the manifest "s3://b/x//y/uploads/B/manifest.json" can't be read: `,

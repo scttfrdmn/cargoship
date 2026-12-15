@@ -87,7 +87,8 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 		// (DeletedClass.Raw), which leaves it raw. So was a measured class
 		// whose deletion was an estimate, which this recorded raw.
 		d := cost.DeletedClass{DeletedObjects: t.Objects, RemainingObjects: u.Objects}
-		if u.StoredBytes > 0 || fresh && t.Stored > 0 {
+		measured := u.StoredBytes > 0 || fresh && t.Stored > 0
+		if measured {
 			d.DeletedBytes, d.RemainingBytes = t.Stored, u.StoredBytes
 			u.StoredBytes += t.Stored
 		} else {
@@ -96,10 +97,11 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 		classes[string(class)] = d
 		u.SizeBytes += t.Bytes
 		u.Objects += t.Objects
-		// #2198: the deleted objects' sizes aren't counted each, so the
-		// class's small objects aren't known: it is billed on its average
-		// object size.
-		u.Small = nil
+		// #2275: with the small objects of what was deleted, so each object
+		// is billed at its class's minimum, and its early deletion too
+		// (plusDeleted). #2198 billed the class on its average object size,
+		// as the deleted objects weren't sized one by one.
+		u.Small = plusDeleted(u.Small, fresh, measured, result.DeletedSmallIn(class))
 	}
 	c.usage = usage
 	if !recordCompletedCost(ctx, warn, mgr, c) {
@@ -109,6 +111,25 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 		Reason: cost.CloseDelete, Classes: classes}})
 	printDeletions(warn, warn, reps, "the objects the resume removed", "the resumed upload")
 	printOverruns(warn, mgr.BudgetOverruns(earlyDeletionBookings(reps)), "the early deletion it booked")
+}
+
+// plusDeleted is the small objects of a class a resume's record counts what
+// the run deleted in (recordResumeCost, #2275): own, the class's own, and
+// deleted, those of what it deleted (pipeline.Result.DeletedSmallIn). fresh
+// is a class with nothing else in it, and measured one priced on what S3
+// stores, which the deleted objects' sizes are of. nil, so the class is
+// billed on its average object size, where either isn't known, or the class
+// is priced on its raw bytes.
+func plusDeleted(own *pricingfallback.SmallObjects, fresh, measured bool,
+	deleted *pricingfallback.SmallObjects) *pricingfallback.SmallObjects {
+	switch {
+	case !measured || deleted == nil || !fresh && own == nil:
+		return nil
+	case fresh:
+		s := *deleted
+		return &s
+	}
+	return &pricingfallback.SmallObjects{Objects: own.Objects + deleted.Objects, Bytes: own.Bytes + deleted.Bytes}
 }
 
 // resumedRun is what a resume's record of its whole upload knows of what

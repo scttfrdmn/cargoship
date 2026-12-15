@@ -412,6 +412,9 @@ type Pipeline struct {
 	replacedCopies  map[string]bool
 	undeleted       map[types.StorageClass]ClassTotal
 	replacedDeleted map[types.StorageClass]ClassTotal
+	// replacedSmall is, of replacedDeleted's objects, those whose sizes the
+	// run knows, and those under 128 KB (#2275, Result.ReplacedSmallByClass).
+	replacedSmall map[types.StorageClass]SmallTotal
 	// #2004: when Run started, by the local clock, and what the sweep of a
 	// resumed upload removed (Result.Swept). The sweep leaves anything S3
 	// dates from then on. Set and read on Run's goroutine.
@@ -799,6 +802,11 @@ type Result struct {
 	// storage duration for the rest of it, so the budget books that early
 	// deletion, as it does the sweep's (ByClass).
 	ReplacedDeleted map[types.StorageClass]ClassTotal
+	// ReplacedSmallByClass is, of each class's ReplacedDeleted objects,
+	// those whose sizes the run knows, and of them those under 128 KB
+	// (#2275), as SmallByClass counts StoredByClass's. DeletedSmallIn gives
+	// them, with the sweep's (SweepTotal.SmallByClass).
+	ReplacedSmallByClass map[types.StorageClass]SmallTotal
 	// SmallByClass is, of each class's StoredByClass objects, those whose
 	// sizes the run knows, and of them those under 128 KB, which S3 bills at
 	// the class's minimum (#2198). SmallObjectsIn gives them where it knows

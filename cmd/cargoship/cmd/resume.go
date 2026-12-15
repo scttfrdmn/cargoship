@@ -1699,6 +1699,23 @@ func resumeRecordedBytes(m *manifest.Manifest, result *pipeline.Result, fallback
 // files are counted as the rest are, at the most. Gated on what is left
 // alone, the part already stored was booked without ever being checked
 // against the budget.
+//
+// #2275: neither part knows its files' small objects (budgetLoad.small), so
+// each is priced on its objects' average size, which bills a mix of small
+// and large files low in a class with a 128 KB minimum. That average is the
+// best figure there is.
+//   - The state counts the files the stopped runs stored, and their bytes,
+//     but not which ones.
+//   - The scan's sizes are the source's now. They don't say how its files
+//     divide between the parts, and for a source that changed since the
+//     stop they aren't what was stored.
+//   - A bound for part of a set that errs high (SmallObjects.Bound) needs
+//     each part priced as part of the scan's set, but the gate prices them
+//     as two uploads, each its own set (cost.NewUpload), and the parts can
+//     count more than the scan holds.
+//
+// upload --resume's and create upload --resume's gate (resumedLoad) is the
+// same.
 func resumeGateLoad(ctx context.Context, state *resume.UploadState) budgetLoad {
 	cfg := newResumePipelineConfig(state, nil, nil, io.Discard)
 	left := max(state.TotalFiles-state.CompletedFiles, 0)

@@ -309,6 +309,13 @@ func (p *Pipeline) noteReplacedDeleted(class types.StorageClass, o ClassTotal) {
 	t := p.replacedDeleted[class]
 	t.add(o)
 	p.replacedDeleted[class] = t
+	// #2275: and its size, unless what S3 stores of it is an estimate.
+	if p.replacedSmall == nil {
+		p.replacedSmall = make(map[types.StorageClass]SmallTotal, 1)
+	}
+	sized := p.replacedSmall[class]
+	sized.add(o)
+	p.replacedSmall[class] = sized
 }
 
 // addUndeleted adds what deleteReplaced couldn't delete to r (#1959): to

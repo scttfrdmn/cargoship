@@ -1379,6 +1379,7 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		result.Swept = p.swept                     // #2004
 		result.LegacyKept = p.legacyKept           // #2312
 		result.ReplacedDeleted = p.replacedDeleted // #2049
+		result.ReplacedSmallByClass = p.replacedSmall
 	}
 
 	return result

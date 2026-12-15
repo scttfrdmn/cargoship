@@ -46,23 +46,32 @@ type SweepTotal struct {
 	// storage duration for the rest of it, so the budget books that early
 	// deletion, as `cargoship delete` does (#2043 review M1).
 	ByClass map[types.StorageClass]ClassTotal
+	// SmallByClass is, of each class's ByClass objects, those of them under
+	// 128 KB, which S3 bills at the class's minimum, and that one deleted
+	// early bills for the rest of its class's minimum duration at it
+	// (#2275). The sweep knows each one's size, as S3 lists it, so Sized is
+	// ByClass's Objects.
+	SmallByClass map[types.StorageClass]SmallTotal
 }
 
 // noteDeleted adds a data object of bytes in class, which the sweep deleted,
-// to ByClass. bytes is the size S3 listed it at, which is what S3 stores of
-// it (ClassTotal.Stored, #2110 item 3).
+// to ByClass, and to SmallByClass (#2275). bytes is the size S3 listed it
+// at, which is what S3 stores of it (ClassTotal.Stored, #2110 item 3).
 func (s *SweepTotal) noteDeleted(class types.StorageClass, bytes int64) {
 	if class == "" {
 		class = types.StorageClassStandard
 	}
 	if s.ByClass == nil {
 		s.ByClass = make(map[types.StorageClass]ClassTotal, 1)
+		s.SmallByClass = make(map[types.StorageClass]SmallTotal, 1)
 	}
+	o := ClassTotal{Bytes: bytes, Stored: bytes, Objects: 1}
 	t := s.ByClass[class]
-	t.Bytes += bytes
-	t.Stored += bytes
-	t.Objects++
+	t.add(o)
 	s.ByClass[class] = t
+	sized := s.SmallByClass[class]
+	sized.add(o)
+	s.SmallByClass[class] = sized
 }
 
 // sweepAPI is the S3 calls the sweep makes; *s3.Client satisfies it. The
