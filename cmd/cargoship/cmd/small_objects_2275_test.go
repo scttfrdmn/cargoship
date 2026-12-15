@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -91,6 +92,13 @@ func TestRecordFoundCompleted_RecordsEachObjectAtTheClassMinimum(t *testing.T) {
 		{"a direct upload", direct, true},
 		{"a chunked upload", func() (*manifest.Manifest, []int64) { return chunked(true) }, true},
 		{"a chunk's size unproven", func() (*manifest.Manifest, []int64) { return chunked(false) }, false},
+		// #2275 review: a chunk the manifest counts (TotalChunks) but doesn't
+		// list, whose size it doesn't give.
+		{"a chunk it doesn't list", func() (*manifest.Manifest, []int64) {
+			m, sizes := chunked(true)
+			m.TotalChunks++
+			return m, append(sizes, 0)
+		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reconcileStore(t)
@@ -197,4 +205,31 @@ func TestPlusDeleted(t *testing.T) {
 			assert.Equal(t, tc.want, plusDeleted(tc.own, tc.fresh, tc.measured, tc.deleted))
 		})
 	}
+}
+
+// TestHoldCleanedRoots_CountsNoneOfAHeldUploadsSmallObjects pins #2275 at
+// holdCleanedRoots' refusal (#2136), as TestListReconcileLocation's do at
+// addCleanedFiles'. An upload under x//y whose manifest isn't listed there,
+// and whose root under the prefix cleaned holds objects but no manifest of
+// it, is held unmeasured, its Data and Rebalance dropped. Its Small was
+// kept, so the listing counted small objects of data it counts none of
+// (withoutSmall's invariant). It is dropped with them.
+func TestHoldCleanedRoots_CountsNoneOfAHeldUploadsSmallObjects(t *testing.T) {
+	at := time.Now().Add(-time.Hour)
+	f := &fakeBuckets{pageSize: 1}
+	f.put("b", "x/y/uploads/V/files/a.txt", 10, s3types.ObjectStorageClassStandard, at)
+	var u cost.ListedUpload
+	addListedData(&u, s3types.Object{Key: aws.String("x//y/uploads/V/shard-0/chunk-0.tar.zst"), Size: aws.Int64(7),
+		StorageClass: s3types.ObjectStorageClassStandardIa})
+	require.NotEmpty(t, u.Small, "the listing counted its small objects")
+	uploads := map[string]cost.ListedUpload{"V": u}
+
+	missing, err := holdCleanedRoots(context.Background(), f, "b", "x//y", []string{"V"}, nil, uploads)
+	require.NoError(t, err)
+	require.False(t, missing)
+	held := uploads["V"]
+	require.NotEmpty(t, held.Unmeasured, "held unmeasured")
+	assert.Nil(t, held.Data)
+	assert.Nil(t, held.Small, "no small objects of data it counts none of")
+	assert.Equal(t, map[string]cost.ListedUpload{"V": held}, withoutSmall(t, uploads))
 }

@@ -364,9 +364,11 @@ these cases:
   and each chunk's where it proves it.
 - Since v0.54.0, an entry `budget reconcile` opens from a listing for the
   whole of an upload's data in a class: the listing gives each object's size.
-  A later correction of the entry bills what is left as if as many of its
-  small objects as can be are among it, which errs high, and re-prices none
-  of its past.
+  A later correction of the entry re-prices none of its past. It bills what
+  is left as if as many of its small objects as can be are among it, which
+  errs high. Since what a correction lists need not be what the entry
+  recorded, the INTELLIGENT_TIERING monitoring fee is then charged on as many
+  objects as the bytes can hold, which errs high too.
 - The budget gate, for a direct upload: the scan gives each file's size.
 - What a refused run left stored, which the listing sizes.
 

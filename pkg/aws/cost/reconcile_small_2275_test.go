@@ -126,3 +126,88 @@ func TestPlanReconcile_AResizeKeepsTheListedSmallObjectsAndThePast(t *testing.T)
 	assert.GreaterOrEqual(t, got.ListCost, exact-1e-12)
 	assert.Equal(t, config.StorageClassStandardIA, resized.Class)
 }
+
+// listedOf is an upload's data in class as a listing counts it, Data and
+// Small: small objects of smallSize and large ones of largeSize.
+func listedOf(class string, small, smallSize, large, largeSize int64) ListedUpload {
+	var s ListedSmall
+	for range small {
+		s.Add(smallSize)
+	}
+	for range large {
+		s.Add(largeSize)
+	}
+	u := storedUpload(dataIn(class, s.Bytes, s.Objects))
+	u.Small = map[string]ListedSmall{class: s}
+	return u
+}
+
+// monitoredIn is how many objects a calendar month of en, the one starting
+// at from, charges INTELLIGENT_TIERING's monitoring fee on: its storage less
+// what its bytes cost, in thousands of the fee.
+func monitoredIn(t *testing.T, en AccrualEntry, from time.Time, objects, bytes int64) float64 {
+	t.Helper()
+	r := en.rateAt(from)
+	require.Positive(t, r.MonitoringList, "INTELLIGENT_TIERING's fee is priced")
+	billed, _ := pricingfallback.BilledObjects(en.Class, objects, bytes, nil, objects, bytes)
+	got := en.Cost(from, from.AddDate(0, 1, 0)).Storage.ListCost
+	return (got - billed.ClassGB*r.List) / r.MonitoringList * 1000
+}
+
+// TestPlanReconcile_ChargesTheMonitoringFeeHighAfterACorrection pins #2275
+// for INTELLIGENT_TIERING. An entry reconcile opens of a class's whole data
+// with its listed small objects charges the monitoring fee on exactly the
+// objects of 128 KB or more, 10 of 990 of 4 KiB and 10 of 1 MiB, where on
+// the average it was charged on as many as the bytes can hold, 110, which
+// errs high. A later correction lists what is there then, which need not be
+// part of what the entry recorded: the 990 merged into 4 of about 1 MiB,
+// 14 large objects. SmallObjects.Bound, which takes what is left for part
+// of the set, charged 10 of them, low. A correction's remainder is charged
+// on as many as the bytes can hold again (#2275 review). A deletion's,
+// which is part of the set, stays exact.
+func TestPlanReconcile_ChargesTheMonitoringFeeHighAfterACorrection(t *testing.T) {
+	const it = "INTELLIGENT_TIERING"
+	u := listedOf(it, 990, 4<<10, 10, 1<<20)
+	out, rep := planOf(t, ReconcileRequest{Project: "p", Adopt: true,
+		Listings: []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{"up-s": u})}})
+	require.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(rep))
+	require.Len(t, out.Entries, 1)
+	opened := out.Entries[0]
+	require.Equal(t, config.StorageClassIntelligentTiering, opened.Class)
+	require.NotNil(t, opened.Small)
+	m := u.Data[it]
+	first := time.Date(reconcileAt.Year(), reconcileAt.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+	assert.InDelta(t, 10, monitoredIn(t, opened, first, m.Objects, m.Bytes), 1e-6, "the fee on exactly the large objects")
+	averaged := opened
+	averaged.Small = nil
+	assert.InDelta(t, float64(pricingfallback.MonitoredAtMost(m.Objects, m.Bytes)),
+		monitoredIn(t, averaged, first, m.Objects, m.Bytes), 1e-6, "on the average, as many as the bytes can hold")
+	require.Equal(t, int64(110), pricingfallback.MonitoredAtMost(m.Objects, m.Bytes))
+
+	t.Run("a correction", func(t *testing.T) {
+		later := reconcileAt.AddDate(0, 2, 0)
+		v := storedUpload(dataIn(it, m.Bytes, 14))
+		var merged ListedSmall
+		for range 14 {
+			merged.Add(m.Bytes / 14)
+		}
+		merged.Bytes = m.Bytes
+		v.Small = map[string]ListedSmall{it: merged}
+		out2, rep, err := planReconcile(out, ReconcileRequest{Project: "p", At: later,
+			Listings: []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{"up-s": v})}}, testOpen, nil)
+		require.NoError(t, err)
+		require.Equal(t, []ReconcileCode{ReconcileResized}, codesOf(rep))
+		resized := entryByID(t, out2, opened.ID)
+		month := later.AddDate(0, 1, 0)
+		from := time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, time.UTC)
+		assert.InDelta(t, 14, monitoredIn(t, resized, from, 14, m.Bytes), 1e-6,
+			"each of the 14 large objects a correction found, not 10")
+	})
+	t.Run("a deletion", func(t *testing.T) {
+		deleted := opened
+		deleted.Closes = []AccrualClose{{ID: "d1", At: reconcileAt.AddDate(0, 0, 1), Reason: CloseDelete,
+			StoredBytes: 5 * 4 << 10, Objects: 5, RemainingBytes: m.Bytes - 5*4<<10, RemainingObjects: m.Objects - 5}}
+		assert.InDelta(t, 10, monitoredIn(t, deleted, first, m.Objects-5, m.Bytes-5*4<<10), 1e-6,
+			"what a deletion left is part of the set: the fee on exactly its large objects")
+	})
+}

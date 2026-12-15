@@ -770,3 +770,13 @@ func TestResult_DeletedSmallIn(t *testing.T) {
 	assert.Nil(t, r.DeletedSmallIn(types.StorageClassStandard), "nothing deleted there")
 	assert.Nil(t, (*Result)(nil).DeletedSmallIn(types.StorageClassStandardIa))
 }
+
+// TestSweepTotal_NoteDeletedMakesEachMap pins #2275 review nit 3: a
+// SweepTotal whose ByClass is set, but not its SmallByClass, counts an
+// object it deletes in both, where it wrote to a nil map.
+func TestSweepTotal_NoteDeletedMakesEachMap(t *testing.T) {
+	s := SweepTotal{ByClass: map[types.StorageClass]ClassTotal{types.StorageClassStandardIa: {Bytes: 5, Stored: 5, Objects: 1}}}
+	require.NotPanics(t, func() { s.noteDeleted(types.StorageClassStandardIa, 10) })
+	assert.Equal(t, ClassTotal{Bytes: 15, Stored: 15, Objects: 2}, s.ByClass[types.StorageClassStandardIa])
+	assert.Equal(t, SmallTotal{Sized: 1, Small: pricingfallback.SmallObjectsOf(10)}, s.SmallByClass[types.StorageClassStandardIa])
+}

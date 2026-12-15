@@ -818,7 +818,12 @@ Since v0.54.0, a file is format 2 when it holds either of these entries:
 - a `STANDARD_IA`, `ONEZONE_IA` or `GLACIER_IR` upload's that records its
   small objects ([#2198](https://github.com/scttfrdmn/cargoship/issues/2198)).
   An upload records them when it knows each object's size, as a `sync`
-  always does. These classes bill each object under 128 KB at 128 KB.
+  always does. These classes bill each object under 128 KB at 128 KB. Since
+  v0.54.0, `migrate`, a resume that deletes what a stopped run left, and an
+  upload recorded from its manifest record them too, and so does an entry
+  `budget reconcile` opens for an upload's whole data in such a class, with
+  `--adopt` or for a class none of its entries is in
+  ([#2275](https://github.com/scttfrdmn/cargoship/issues/2275)).
 
 Any other file is format 1, which every release since v0.52.0 reads. A
 build that doesn't know these fields drops them when it saves. Without them
@@ -833,7 +838,10 @@ ledger, and refuse an upload that a cost budget applies to. (A release
 before v0.52.0 doesn't read the ledger at all.) The ledger turns to format 2
 with the first such entry a v0.54.0 machine writes to it. Upgrade every
 machine that shares a budget store to v0.54.0 before any of them makes a
-resumed upload, or one to those three classes.
+resumed upload, or one to those three classes, or runs `budget reconcile
+--apply` on a store with such data: an entry it opens there is format 2
+too, and the v0.53.0 machines then refuse their budgeted uploads until they
+are upgraded.
 
 Before v0.54.0 both fields were written in format 1. A v0.52.x save
 rewrote any file that held them, and dropped them for good. An entry they

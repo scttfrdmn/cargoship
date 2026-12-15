@@ -63,6 +63,8 @@ func (s *SweepTotal) noteDeleted(class types.StorageClass, bytes int64) {
 	}
 	if s.ByClass == nil {
 		s.ByClass = make(map[types.StorageClass]ClassTotal, 1)
+	}
+	if s.SmallByClass == nil {
 		s.SmallByClass = make(map[types.StorageClass]SmallTotal, 1)
 	}
 	o := ClassTotal{Bytes: bytes, Stored: bytes, Objects: 1}

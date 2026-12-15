@@ -1375,11 +1375,11 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 			p.storedManifest = sent
 			p.manifestMu.Unlock()
 		}
-		p.addUndeleted(result)                     // #1959
-		result.Swept = p.swept                     // #2004
-		result.LegacyKept = p.legacyKept           // #2312
-		result.ReplacedDeleted = p.replacedDeleted // #2049
-		result.ReplacedSmallByClass = p.replacedSmall
+		p.addUndeleted(result)                        // #1959
+		result.Swept = p.swept                        // #2004
+		result.LegacyKept = p.legacyKept              // #2312
+		result.ReplacedDeleted = p.replacedDeleted    // #2049
+		result.ReplacedSmallByClass = p.replacedSmall // #2275
 	}
 
 	return result
