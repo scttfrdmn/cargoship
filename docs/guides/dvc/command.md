@@ -165,15 +165,25 @@ files' sidecars would be one file in the output directory
 that ignores case, such as macOS's default APFS volume, `Data.csv.dvc` and
 `data.csv.dvc` are one file. The same holds for two names that differ only in
 Unicode normalization (NFC or NFD), on a volume that ignores it. The names are
-compared as `restore` compares the paths it writes, and the error names both
-files of each pair and the sidecar path they share. Before, the export wrote
+compared as `restore` compares the paths it writes. The error names both
+files of each pair and the sidecar paths that are one file. It spells out two
+names that print alike (`"caf\u00e9.txt"` and `"cafe\u0301.txt"`), and marks a
+pair from two versions of a chain `(older)` and `(newer)`. Before, the export wrote
 `Data.csv.dvc`, then found it at `data.csv.dvc` and counted it as an existing
 sidecar it kept, so `data.csv` had none and the export exited 0. With `--force`,
 `data.csv`'s sidecar replaced `Data.csv`'s. `upload --generate-dvc-files` then
 writes no sidecar either: its step fails, and the upload, which is kept, exits 1.
-Export to a directory on a volume that tells the names
-apart, as most Linux file systems do. Or rename one file of each pair at the
-source and upload it again.
+To get the sidecars, do either of these:
+
+- Export to a directory on a volume that tells the names apart, as most Linux
+  file systems do. A case-sensitive APFS volume tells case apart, but no APFS
+  volume tells NFC from NFD.
+- Export a version without such a pair. Rename one file of each pair at the
+  source if both are still there. Then upload a full version: a plain `upload`
+  (a new dataset), or `sync --force`. A pair from two versions of a chain
+  persists in every later incremental version, since a sync without
+  `--track-deletes` keeps the older version's name. So renaming at the source
+  and running a plain `sync` is not enough.
 
 ## Restoring by stage
 
