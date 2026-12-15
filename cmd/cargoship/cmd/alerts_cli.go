@@ -664,9 +664,6 @@ func parseSeverity(severity string) (cost.BudgetAlertSeverity, error) {
 	return "", fmt.Errorf("%w: invalid --severity %q (must be info, warning or critical)", ErrUsage, severity)
 }
 
-// validateAlertChannel refuses a channel the alerts commands don't have
-// before the budget store is loaded (#1463). The refusal used to come after
-// the load, and exited 1.
 // channelFlags are `alerts configure`'s flags, by the channels they configure.
 var channelFlags = []struct {
 	channels []string
@@ -696,6 +693,9 @@ func refuseOtherChannelsFlags(cmd *cobra.Command, channel string) error {
 	return nil
 }
 
+// validateAlertChannel refuses a channel the alerts commands don't have
+// before the budget store is loaded (#1463). The refusal used to come after
+// the load, and exited 1.
 func validateAlertChannel(channel string) error {
 	switch strings.ToLower(channel) {
 	case "email", "slack", "webhook", "cloudwatch":
