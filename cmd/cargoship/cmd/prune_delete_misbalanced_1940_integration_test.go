@@ -1,0 +1,272 @@
+//go:build integration
+
+package cmd
+
+import (
+	"context"
+	"crypto/rand"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// misbalancedMidChain is a dataset under prefix of three versions, synced
+// with --no-file-checksums. A prune compacted v2, and a balance of a release
+// from v0.31.0 to v0.51.1 then moved v2's f000.dat (oldBalance), reading
+// v1's bytes from v1's chunk of the same ID (#1930). v3, synced since, changes
+// only f001.dat, so it builds on v2's entry for f000.dat, and a prune keeping
+// one version merges that entry into v3's compaction. want is what v3 holds;
+// f000.dat as v2 stored it. With vacate, the balance vacated f000.dat's own
+// chunk and deleted it.
+func misbalancedMidChain(t *testing.T, e *uploadEmulator, prefix string, vacate bool) (want map[string]string, v2, v3, dataset string) {
+	t.Helper()
+	body := func(tag string) string {
+		b := make([]byte, 16*1024)
+		_, err := rand.Read(b)
+		require.NoError(t, err)
+		return tag + string(b)
+	}
+	sync := func(src string) {
+		require.NoError(t, e.sync(t, src, prefix, "--shard-count", "4", "--no-file-checksums"))
+	}
+	touch := func(src, name, data string, after time.Duration) {
+		p := filepath.Join(src, name)
+		require.NoError(t, os.WriteFile(p, []byte(data), 0o600))
+		mt := time.Now().Add(after)
+		require.NoError(t, os.Chtimes(p, mt, mt))
+	}
+	want = map[string]string{"f000.dat": body("v1"), "f001.dat": body("v1")}
+	src := writeSourceTree(t, want)
+	sync(src)
+	want["f000.dat"] = body("v2")
+	touch(src, "f000.dat", want["f000.dat"], 10*time.Minute)
+	sync(src)
+
+	vs := deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 2)
+	v1 := vs[0]
+	if v1.PreviousManifestID != "" {
+		v1 = vs[1]
+	}
+	for _, v := range vs {
+		if v.PreviousManifestID == v1.UploadID {
+			v2 = v.UploadID
+		}
+	}
+	require.NotEmpty(t, v2, "v2 builds on v1")
+	ds, err := manifest.DatasetIDOf(t.Context(), v1, nil)
+	require.NoError(t, err)
+	dataset = ds
+
+	v1Key, p, _ := e.fileChunk(t, v1, "f000.dat")
+	_, v1Data := e.chunkMembers(t, v1Key)
+	require.NotEmpty(t, v1Data[p], "v1's chunk holds f000.dat")
+	out, err := e.pruneKeeping(t, prefix, dataset, 1)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "Compacted upload "+v2)
+	e.oldBalance(t, prefix, v2, v1Data[p], vacate)
+
+	want["f001.dat"] = body("v3")
+	touch(src, "f001.dat", want["f001.dat"], 20*time.Minute)
+	sync(src)
+	for _, v := range deletionTestVersions(t, e, prefix) {
+		if v.PreviousManifestID == v2 {
+			v3 = v.UploadID
+		}
+	}
+	require.NotEmpty(t, v3, "v3 builds on v2")
+	return want, v2, v3, dataset
+}
+
+// pruneOut runs dataset prune --keep-last 1 of dataset under prefix, with
+// args, and returns what it printed and its error.
+func (e *uploadEmulator) pruneOut(t *testing.T, prefix, dataset string, args ...string) (string, error) {
+	t.Helper()
+	return runOut(t, NewDatasetCmd(), append([]string{"prune", "s3://" + e.bucket + "/" + prefix,
+		"--dataset-id", dataset, "--keep-last", "1", "--region", testRegion}, args...)...)
+}
+
+// TestPrune_RefusesToCompactOverAMisbalancedVersion pins #1940's guard, PR 5
+// of its design. v2 holds f000.dat as v1's bytes, which a balance of a release
+// from v0.31.0 to v0.51.1 stored after a prune compacted v2 (#1930), and its
+// original chunk, which still holds v2's own bytes, is listed and stored, so
+// balance --repair can point f000.dat back at it. A prune keeping only v3
+// merged v2's entry into v3's compaction and deleted v2's objects that the
+// compaction doesn't name, the original chunk among them, so the repair had
+// nothing left to point at. Prune now checks the versions it removes or
+// compacts as verify --deep does, and refuses one with a MISBALANCED or an
+// UNRESOLVED file, in a dry run too, naming balance --repair, with nothing
+// changed. Once the version is repaired, the prune goes ahead, and v3
+// restores v2's own f000.dat.
+func TestPrune_RefusesToCompactOverAMisbalancedVersion(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "prune-misbalanced-1940"
+	want, v2, v3, dataset := misbalancedMidChain(t, e, prefix, false)
+	v2URL := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v2
+	keys := e.keys(t, prefix)
+
+	for _, args := range [][]string{{"--dry-run"}, {"--force"}} {
+		out, err := e.pruneOut(t, prefix, dataset, args...)
+		require.Error(t, err, "%v: a version with a MISBALANCED file isn't compacted over\n%s", args, out)
+		assert.Equal(t, 1, ExitCode(err), "%v", args)
+		assert.Contains(t, out, "f000.dat MISBALANCED: its bytes differ from those of its original chunk", "%v", args)
+		assert.Contains(t, err.Error(), "refusing to prune: version "+v2+" holds 1 file(s)", "%v", args)
+		assert.Contains(t, err.Error(), "cargoship balance "+v2URL+" --repair", "%v", args)
+		assert.Contains(t, err.Error(), "Nothing was changed", "%v", args)
+		assert.NotContains(t, out, "Compacted upload", "%v", args)
+		assert.Equal(t, keys, e.keys(t, prefix), "%v: nothing is stored or deleted", args)
+	}
+
+	out, err := runOut(t, NewBalanceCmd(), v2URL, "--repair", "--execute", "--region", testRegion)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "f000.dat REPAIRED")
+
+	out, err = e.pruneOut(t, prefix, dataset, "--force")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Compacted upload "+v3)
+	v3URL := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v3
+	out, err = runOut(t, NewVerifyCmd(), v3URL, "--deep", "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "MISBALANCED")
+	restoresAll(t, v3URL, want)
+}
+
+// TestPrune_RefusesToCompactOverAnUnresolvedVersion: with f000.dat's original
+// chunk vacated and deleted, nothing vouches for the bytes v2 holds as it
+// (UNRESOLVED), and prune refuses to merge it until balance --repair
+// --accept-unresolved marks v2 checked with it recorded as unresolved.
+func TestPrune_RefusesToCompactOverAnUnresolvedVersion(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "prune-unresolved-1940"
+	_, v2, v3, dataset := misbalancedMidChain(t, e, prefix, true)
+	v2URL := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v2
+
+	out, err := e.pruneOut(t, prefix, dataset, "--force")
+	require.Error(t, err, out)
+	assert.Equal(t, 1, ExitCode(err))
+	assert.Contains(t, out, "f000.dat UNRESOLVED")
+	assert.Contains(t, err.Error(), "cargoship balance "+v2URL+" --repair --execute --accept-unresolved")
+	assert.NotContains(t, out, "Compacted upload")
+
+	out, err = runOut(t, NewBalanceCmd(), v2URL, "--repair", "--execute", "--accept-unresolved", "--region", testRegion)
+	require.NoError(t, err, out)
+	out, err = e.pruneOut(t, prefix, dataset, "--force")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Compacted upload "+v3)
+}
+
+// TestPrune_AnOrderUnknownVersionIsAWarning: with v2's compaction backup
+// gone too, when v2 was balanced can't be told and nothing vouches for
+// f000.dat (ORDER UNKNOWN). As in verify --deep, that is a warning: the
+// prune goes ahead, exit 0 (#1940 design, §5.1).
+func TestPrune_AnOrderUnknownVersionIsAWarning(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "prune-order-unknown-1940"
+	_, v2, v3, dataset := misbalancedMidChain(t, e, prefix, true)
+	_, err := e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey(prefix, v2, manifest.ManifestFileNameGZ) + manifest.CompactionBackupSuffix)})
+	require.NoError(t, err)
+
+	out, err := e.pruneOut(t, prefix, dataset, "--force")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "⚠️  order unknown: version "+v2+" holds 1 file(s)")
+	assert.Contains(t, out, "Compacted upload "+v3)
+	assert.NotContains(t, out, "refusing to prune")
+}
+
+// TestPrune_AVersionBalancedWhilePlainIsPrunedAsBefore: a balance of a
+// release from v0.31.0 to v0.51.1 of a version no prune had compacted read
+// each file from that version's own chunks, which its chunk IDs name
+// uniquely, so the guard doesn't fire (#1940 design, condition 1).
+func TestPrune_AVersionBalancedWhilePlainIsPrunedAsBefore(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "prune-balanced-plain-1940"
+	_, ids, dataset := compactionRaceChain(t, e, prefix, 3, "--no-file-checksums")
+	v2 := e.manifestOf(t, prefix, ids[1])
+	k, p, _ := e.fileChunk(t, v2, "f000.dat")
+	_, own := e.chunkMembers(t, k)
+	e.oldBalance(t, prefix, ids[1], own[p], false)
+
+	out, err := e.pruneOut(t, prefix, dataset, "--force")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Compacted upload "+ids[2])
+	assert.NotContains(t, out, "refusing to prune")
+	assert.NotContains(t, out, "order unknown")
+}
+
+// TestDelete_RefusesAMisbalancedVersion: delete checks the version it
+// removes as verify --deep does, and refuses one with a MISBALANCED or an
+// UNRESOLVED file, its dry run too, exit 1, naming balance --repair, with
+// nothing deleted (#1940 design, PR 5). Once it is repaired, or its files
+// accepted as unresolved, the delete goes ahead. An ORDER UNKNOWN file is a
+// warning only.
+func TestDelete_RefusesAMisbalancedVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		vacate     bool     // the original chunk is gone
+		dropBackup bool     // and the compaction's backup
+		says       string   // what the check prints of f000.dat
+		repair     []string // what gets the delete past it
+	}{
+		{name: "misbalanced", says: "f000.dat MISBALANCED", repair: []string{"--repair", "--execute"}},
+		{name: "unresolved", vacate: true, says: "f000.dat UNRESOLVED",
+			repair: []string{"--repair", "--execute", "--accept-unresolved"}},
+		{name: "order unknown", vacate: true, dropBackup: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			const prefix = "delete-misbalanced-1940"
+			_, kept, _ := misbalancedVersion(t, e, prefix, tc.vacate, func() (map[string]string, []string, string) {
+				return compactionRaceChain(t, e, prefix, 2, "--no-file-checksums")
+			})
+			if tc.dropBackup {
+				_, err := e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket),
+					Key: aws.String(manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ) + manifest.CompactionBackupSuffix)})
+				require.NoError(t, err)
+			}
+			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + kept
+			manifestKey := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)
+			keys := e.keys(t, prefix)
+			require.Contains(t, keys, manifestKey)
+
+			if tc.repair == nil {
+				out, err := runOut(t, NewDeleteCmd(), url, "--dry-run", "--region", testRegion)
+				require.NoError(t, err, out)
+				assert.Contains(t, out, "⚠️  order unknown: version "+kept+" holds 1 file(s)")
+				assert.NotContains(t, out, "REFUSED")
+				out, err = runOut(t, NewDeleteCmd(), url, "--yes", "--region", testRegion)
+				require.NoError(t, err, out)
+				assert.NotContains(t, e.keys(t, prefix), manifestKey, "the version is deleted")
+				return
+			}
+
+			out, err := runOut(t, NewDeleteCmd(), url, "--dry-run", "--region", testRegion)
+			require.Error(t, err, out)
+			assert.Equal(t, 1, ExitCode(err))
+			assert.Contains(t, out, tc.says)
+			assert.Contains(t, out, "⛔ This delete would be REFUSED: refusing to delete: version "+kept+" holds 1 file(s)")
+			assert.Contains(t, out, "cargoship balance "+url+" --repair")
+
+			out, err = runOut(t, NewDeleteCmd(), url, "--yes", "--region", testRegion)
+			require.Error(t, err, out)
+			assert.Equal(t, 1, ExitCode(err))
+			assert.Contains(t, err.Error(), "refusing to delete: version "+kept+" holds 1 file(s)")
+			assert.Contains(t, err.Error(), "Nothing was changed")
+			assert.Equal(t, keys, e.keys(t, prefix), "nothing is deleted")
+
+			out, err = runOut(t, NewBalanceCmd(), append([]string{url, "--region", testRegion}, tc.repair...)...)
+			require.NoError(t, err, out)
+			out, err = runOut(t, NewDeleteCmd(), url, "--yes", "--region", testRegion)
+			require.NoError(t, err, out)
+			assert.NotContains(t, e.keys(t, prefix), manifestKey, "the version is deleted")
+		})
+	}
+}
