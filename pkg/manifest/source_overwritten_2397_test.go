@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,6 +91,28 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 				return v
 			}()},
 			refused: "v2", storedOver: true},
+		// #2404 review item 4: the junk dated before v1's manifest again, by
+		// storing v1's manifest over too, outside KMS. v1's manifest records
+		// K1 and is stored outside KMS since v0.44.0, which judgeClaim
+		// refuses; only a read of v1's data under K1 refused it.
+		{name: "v1's manifest stored again outside KMS, after junk over its first chunk",
+			chain: []chainVersion{plantedPlain, func() chainVersion {
+				v := v1(at(sses3, later), at(k1, written), at(sses3, later.Add(time.Hour)))
+				v.claim = k1.KMSKeyID
+				return v
+			}()},
+			refused: "v1"},
+		// #2404 review item 3: S3 dates an object completed from a multipart
+		// upload by when the upload was started. Junk completed from one
+		// started before v1's manifest was written is dated before it, as
+		// genuine data is, and manifests record no ETag of their data to
+		// tell it by. So the planted v2 is accepted, and a restore of v1's
+		// other files exits 0 with the tombstoned ones missing. This pins
+		// the gap security.md documents; verify --deep of v1 finds the junk
+		// by its chunk's SHA-256.
+		{name: "junk from a multipart upload started before v1's manifest, undetected",
+			chain:     []chainVersion{plantedPlain, v1(at(sses3, written.Add(-time.Minute)), at(k1, written), at(k1, written))},
+			wantHeads: 1},
 		// Genuine data outside KMS: stored before its manifest, as a resume
 		// before v0.51.0 that added --kms-key-id stored what it uploaded
 		// first (#1527); and a version compacted since, whose manifest was
@@ -137,8 +160,26 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 			switch {
 			case tc.storedOver:
 				require.Error(t, err)
-				assert.ErrorIs(t, err, ErrDataStoredOver)
 				assert.Contains(t, err.Error(), "s3://b/"+chunkOf("v1")+" (and 2 more of its data objects)")
+				// #2404 review item 7: a refusal, which plain verify reports
+				// as "not trusted", not a check that couldn't run. A refusal
+				// doesn't unwrap to its reason, so ErrDataStoredOver is in
+				// its message, not its chain.
+				assert.ErrorIs(t, err, ErrManifestDowngrade, "verify reports it as not trusted")
+				assert.Contains(t, err.Error(), "copied or re-stored outside KMS, or stored over, since its manifest")
+				// Item 6: under a plaintext HEAD --trust-plaintext-manifest
+				// gets past it; under an encrypted one it is the HEAD's key
+				// that isn't shown, so it takes --trust-manifest-key.
+				f, chain = build()
+				g := NewManifestStorageGuard(f, "b", "p", head).Chain(chain).Trust(true)
+				if tc.chain[0].encrypted {
+					assert.ErrorIs(t, g.CheckHead(ctx), ErrManifestKeyNotTrusted)
+					f, chain = build()
+					g = NewManifestStorageGuard(f, "b", "p", head).Chain(chain).TrustKeys([]string{k2.KMSKeyID})
+				}
+				require.NoError(t, g.CheckHead(ctx))
+				require.NotEmpty(t, g.Notes())
+				assert.Contains(t, strings.Join(g.Notes(), "\n"), "or stored over, since its manifest")
 			case tc.refused != "":
 				require.Error(t, err, "verify must refuse the version")
 				assert.ErrorIs(t, err, ErrManifestDowngrade)
@@ -172,13 +213,13 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 				require.Error(t, err, "sync must not build on the version")
 				assert.ErrorIs(t, err, ErrManifestDowngrade)
 				assert.NotErrorIs(t, err, ErrManifestUnchecked, "a refusal, not a check that couldn't run")
-				assert.Contains(t, err.Error(), "stored over since")
+				assert.Contains(t, err.Error(), "or stored over, since its manifest")
 				// --trust-plaintext-manifest gets past it, as for a read.
 				f, chain = build()
 				g := NewManifestStorageGuard(f, "b", "p", head).Chain(chain).Trust(true)
 				require.NoError(t, g.CheckChain(ctx))
 				require.NotEmpty(t, g.Notes())
-				assert.Contains(t, g.Notes()[0], "stored over since")
+				assert.Contains(t, g.Notes()[0], "or stored over, since its manifest")
 			case tc.refused != "":
 				require.Error(t, err, "sync must not build on the version")
 				assert.ErrorIs(t, err, ErrManifestDowngrade)

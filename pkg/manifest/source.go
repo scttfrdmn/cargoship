@@ -865,6 +865,10 @@ type storedManifest struct {
 	// (storedBefore), and reads holds, for one, sealedVerdict's verdicts.
 	dated bool
 	reads map[sealedRead]error
+	// claimed is judgeClaim's verdict on it, once claimDone (#2404 review
+	// item 4).
+	claimed   error
+	claimDone bool
 }
 
 // ownData is what HEADs of a chain version's own data objects found: the
@@ -1004,6 +1008,10 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 		return err
 	}
 	switch {
+	case w.lookup != nil && errors.Is(w.lookup, ErrDataStoredOver):
+		// #2404 review item 7: a refusal, as a read has it, which plain
+		// verify reports as not trusted, not as not checked.
+		return g.refuseStoredOver(ctx, 0, w.lookup)
 	case w.lookup != nil:
 		return w.lookup
 	case w.found, len(w.unseen) == 0:
@@ -1019,9 +1027,27 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 // ErrDataStoredOver marks the failure to judge a version by its data because
 // every data object of it the guard found is stored outside KMS, and S3 dates
 // it after the version's manifest (#2397). Genuine data is stored before its
-// manifest, so that object was stored over since, and shows nothing of the
-// key the version's data was stored under.
-var ErrDataStoredOver = errors.New("its data was stored over since its manifest was written")
+// manifest, so that object was copied or stored again outside KMS since, or
+// stored over, and shows nothing of the key the version's data was stored
+// under.
+var ErrDataStoredOver = errors.New("its data was copied or re-stored outside KMS, or stored over, since its manifest " +
+	"was written")
+
+// refuseStoredOver is the refusal of chain version i when what showed how the
+// data it decides is stored was stored over (lookup wraps ErrDataStoredOver,
+// #2397): of the key its manifest is sealed under, when it is encrypted, as a
+// read refuses it (judgeChain), or of its plaintext manifest. A refusal, not a
+// check that couldn't run (#2404 review item 7): --trust-plaintext-manifest
+// gets past it under a plaintext manifest, and --trust-manifest-key naming the
+// key under an encrypted one.
+func (g *ManifestStorageGuard) refuseStoredOver(ctx context.Context, i int, lookup error) error {
+	v := g.chain.versions[i]
+	sm := g.manifestOf(ctx, v.id)
+	if sm.encrypted {
+		return g.refuseKey(&ManifestKeyError{UploadID: v.id, Location: sm.location, Key: sm.src.KeyID, Err: lookup})
+	}
+	return g.refuse(&UnauthenticatedManifestError{UploadID: v.id, Location: sm.location, Err: lookup})
+}
 
 // ErrDataObjectMissing is wrapped by CheckHead's error when it found no data
 // object and the first one it looked for isn't there: S3 answered not found,
@@ -1084,8 +1110,7 @@ func (g *ManifestStorageGuard) CheckChain(ctx context.Context) error {
 		case w.lookup != nil && errors.Is(w.lookup, ErrDataStoredOver):
 			// #2397: what showed how the data is stored was stored over: a
 			// refusal, as a read has it, not a check that couldn't run.
-			sm := g.manifestOf(ctx, v.id)
-			errs = append(errs, g.refuse(&UnauthenticatedManifestError{UploadID: v.id, Location: sm.location, Err: w.lookup}))
+			errs = append(errs, g.refuseStoredOver(ctx, i, w.lookup))
 		case w.lookup != nil && isAccessDenied(w.lookup):
 			errs = append(errs, g.judgeClaim(ctx, i))
 		case w.lookup != nil:
@@ -1104,7 +1129,26 @@ func (g *ManifestStorageGuard) CheckChain(ctx context.Context) error {
 			errs = append(errs, w.verdict)
 		}
 	}
-	return errors.Join(errs...)
+	return joinOnce(errs)
+}
+
+// joinOnce is errors.Join of errs, with each refusal once: the walk of every
+// version above a version claimVerdict refuses returns that refusal (#2404
+// review item 4).
+func joinOnce(errs []error) error {
+	seen := map[error]bool{}
+	var out []error
+	for _, err := range errs {
+		switch err.(type) {
+		case *UnauthenticatedManifestError, *ManifestKeyError:
+			if seen[err] {
+				continue
+			}
+			seen[err] = true
+		}
+		out = append(out, err)
+	}
+	return errors.Join(out...)
 }
 
 // checkForeign judges, for CheckChain, the manifests that decide data object
@@ -1136,8 +1180,19 @@ func (g *ManifestStorageGuard) checkForeign(ctx context.Context, key string) (ve
 // under a KMS key isn't refused, unless it builds on a version whose manifest
 // is encrypted and is stored under another key than that version records
 // (claimOver, #2232); nor is one when no version at or below it records a
-// key.
+// key. It judges each version once (#2404 review item 4: claimVerdict judges
+// one for the walks of every version above it too).
 func (g *ManifestStorageGuard) judgeClaim(ctx context.Context, i int) error {
+	sm := g.manifestOf(ctx, g.chain.versions[i].id)
+	if !sm.claimDone {
+		sm.claimDone = true
+		sm.claimed = g.judgeClaimOnce(ctx, i)
+	}
+	return sm.claimed
+}
+
+// judgeClaimOnce is judgeClaim's judgement of chain version i.
+func (g *ManifestStorageGuard) judgeClaimOnce(ctx context.Context, i int) error {
 	v := g.chain.versions[i]
 	claim, claimer := g.claimAt(i)
 	if claim == "" {
@@ -1168,6 +1223,31 @@ func (g *ManifestStorageGuard) judgeClaim(ctx context.Context, i int) error {
 		return nil
 	}
 	return g.refuse(refusal)
+}
+
+// claimVerdict judges chain version i, whose plaintext manifest records the
+// KMS key its data is stored under and whose data was found outside KMS, by
+// how its manifest is stored (judgeClaim), once (#2404 review item 4). Data
+// outside KMS shows no key, so the walk goes on below it. Someone who stored
+// junk over its first object, and its manifest again after it, so the junk
+// predates the manifest (storedOver), erased the evidence of its key that
+// way, and a version planted over it was accepted by plain verify and the
+// writers. Such a manifest is stored outside KMS since v0.44.0 while it
+// records a key, which judgeClaim refuses. Nil for a version that records no
+// key, and for a manifest the read dated before v0.44.0, which is read as
+// before.
+func (g *ManifestStorageGuard) claimVerdict(ctx context.Context, i int) error {
+	v := g.chain.versions[i]
+	if v.claim == "" {
+		return nil
+	}
+	sm := g.manifestOf(ctx, v.id)
+	if sm.encrypted || g.before(sm.src.Stored) {
+		// An encrypted one's data outside KMS is judged against its key
+		// (sealedVerdict).
+		return nil
+	}
+	return g.judgeClaim(ctx, i)
 }
 
 // claimAt returns the KMS key the nearest chain version at or below i records
@@ -1415,7 +1495,7 @@ func (g *ManifestStorageGuard) judgeChain(ctx context.Context) error {
 		}
 		errs = append(errs, w.verdict)
 	}
-	g.chainErr = errors.Join(errs...)
+	g.chainErr = joinOnce(errs)
 	return g.chainErr
 }
 
@@ -1480,6 +1560,11 @@ func (g *ManifestStorageGuard) judgeVersion(ctx context.Context, i int) walk {
 			}
 			return w
 		case o.found:
+			// #2404 review item 4: outside KMS, it shows no key, unless
+			// how its manifest is stored refuses the version.
+			if verdict := g.claimVerdict(ctx, j); verdict != nil {
+				return walk{verdict: verdict}
+			}
 			w.found = true
 		case o.key != "":
 			w.unseen = append(w.unseen, j)
@@ -1655,10 +1740,16 @@ func (g *ManifestStorageGuard) storedOverError(ctx context.Context, i int, over 
 	if len(over) > 1 {
 		more = fmt.Sprintf(" (and %d more of its data objects)", len(over)-1)
 	}
+	// #2404 review item 5: a dataset under a KMS key copied to a bucket whose
+	// default encryption is SSE-S3 (aws s3 sync, S3 Batch Operations,
+	// DataSync), or stored again in place without --sse aws:kms, is refused
+	// so too: nothing tells it from data stored over. The message says so,
+	// and how to store it so it reads.
 	return fmt.Errorf("%w: upload %s's data object s3://%s/%s%s is stored outside KMS, and S3 dates it after its "+
-		"manifest %s, stored %s. Genuine data is stored before its manifest, so it was stored over since, and shows "+
-		"nothing of how the upload's data was stored", ErrDataStoredOver, sm.uploadID, g.bucket, over[0], more,
-		sm.location, written.UTC().Format(time.RFC3339))
+		"manifest %s, stored %s. Genuine data is stored before its manifest, so this shows nothing of how the "+
+		"upload's data was stored. If you copied the dataset, or stored its objects again, outside KMS, store them "+
+		"under its KMS key (with --sse aws:kms --sse-kms-key-id KEY) for it to be judged by them", ErrDataStoredOver,
+		sm.uploadID, g.bucket, over[0], more, sm.location, written.UTC().Format(time.RFC3339))
 }
 
 // headData HEADs data object key and, when it isn't there or S3 refuses the
@@ -1924,6 +2015,9 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 			}
 			w.found = true
 		case o.found:
+			if verdict := g.claimVerdict(ctx, k); verdict != nil { // #2404 review item 4
+				return walk{verdict: verdict}
+			}
 			w.found = true
 		case o.key != "":
 			w.unseen = append(w.unseen, k)

@@ -217,13 +217,35 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   KMS that S3 dates after its version's plaintext manifest counts as stored over,
   and the next object is judged instead. Sometimes every object found was stored
   over while a KMS key is the version's: its manifest records one, or is stored
-  under one. Then nothing shows how the version's data is stored. Reads through
-  it and `sync`'s check of the chain both refuse it, unless
-  `--trust-plaintext-manifest` is passed. Some cases read as before:
-  - a dataset outside KMS copied to another bucket (`aws s3 sync` copies a
-    version's manifest before its data);
+  under one. Then nothing shows how the version's data is stored:
+  - plain `verify` reports the manifest as not trusted;
+  - `sync`, `upload --incremental` and `ghostship run` refuse to build on it;
+  - a read refuses it when it reads data under a KMS key through it, as a
+    restore of the version's other files does. A read doesn't judge data outside
+    KMS against a plaintext manifest, so `restore` and `verify --deep` of a
+    version whose data is all outside KMS still read it.
+
+  The way past is `--trust-plaintext-manifest`. When the newest version is
+  encrypted, it is the key that version is sealed under that nothing then shows
+  to be the dataset's, so the way past is `--trust-manifest-key` with that key.
+  Some cases read as before:
+  - a dataset outside KMS, whose manifests record no key, copied to another
+    bucket (`aws s3 sync` copies a version's manifest before its data);
   - objects at the prefix root from before v0.31.0, since an upload of another
     chain could store one over another then.
+- **A dataset under a KMS key copied or stored again outside KMS** is refused
+  the same way. That is one copied to a bucket whose default encryption is
+  SSE-S3 (`aws s3 sync`, S3 Batch Operations, DataSync), or whose objects were
+  stored again in place without `--sse aws:kms`. Nothing tells its data from data
+  stored over. The message says so. Store the copy's objects under the dataset's
+  KMS key, or pass the flag above. Lifecycle transitions and S3
+  Intelligent-Tiering don't change an object's `LastModified`.
+- **Its manifest stored again too.** Someone who also stores the version's
+  manifest again, after the junk, makes the data predate it. That manifest
+  records the dataset's key but is stored outside KMS since v0.44.0. So when a
+  version's data is found outside KMS while its manifest records a key, the
+  manifest is judged by how it is stored, as for a writer that can't see the
+  data, and such a manifest is refused.
 - **What it can't detect.** Anyone allowed `kms:GenerateDataKey` on the key, which
   storing an object under it takes, can write a plaintext manifest the check
   accepts. Each fleet writer is allowed that for its own prefix, so a compromised
@@ -232,6 +254,17 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   manifest was written by someone who may use the key. An encrypted manifest
   shows the same of the key it is sealed under, and that key is judged as
   [above](#encrypted-manifests-and-the-key-they-are-sealed-under).
+
+  Data stored over is told only by its date, and S3 dates an object completed
+  from a multipart upload by when the upload was started. So someone who started
+  one at a version's data key before its manifest was written, and completes it
+  later, stores junk dated before the manifest, as genuine data is, and a version
+  planted over it is accepted. Manifests record no S3 ETag of their data, only a
+  SHA-256 of each chunk, which a `HEAD` doesn't return, so nothing the check reads
+  shows it. `verify --deep` of the version stored over finds it by that checksum.
+  A lifecycle rule that aborts incomplete multipart uploads
+  (`AbortIncompleteMultipartUpload`) limits how long such an upload can be held
+  open.
 
   A dataset's key may change between versions, and in a dataset without
   `--encrypt-manifest` nothing shows which key is the dataset's. So there the
