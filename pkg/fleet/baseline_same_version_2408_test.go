@@ -45,7 +45,7 @@ func TestBaselineStore_SaveKeepsTheConfigSavedUnderAVersion(t *testing.T) {
 	if !errors.Is(err, ErrBaselineVersionTaken) {
 		t.Fatalf("Save(another version 3) over version 3 = %v, want ErrBaselineVersionTaken", err)
 	}
-	for _, want := range []string{"holds a different config at version 3", ConfigDigest(v3b) + "; baseline sha256 " + ConfigDigest(v3), "#1337"} {
+	for _, want := range []string{"holds a different config at version 3", "this config sha256 " + ConfigDigest(v3b) + "; saved baseline sha256 " + ConfigDigest(v3), "#1337"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal %q doesn't name %q", err, want)
 		}
@@ -99,7 +99,7 @@ func TestBaselineStore_SaveKeepsABoundBaseline(t *testing.T) {
 	save := func(version int, sig ConfigSignature) error {
 		return s.Save(Baseline{Control: control, WriterID: "w1", Version: version, Config: raw(version), Signature: sig}, pub)
 	}
-	saved := func() *Baseline {
+	saved := func(t *testing.T) *Baseline {
 		t.Helper()
 		b, err := s.Load(control, "w1", pub)
 		if err != nil {
@@ -130,7 +130,7 @@ func TestBaselineStore_SaveKeepsABoundBaseline(t *testing.T) {
 					t.Errorf("the refusal %q doesn't name %q", err, want)
 				}
 			}
-			if b := saved(); b.Version != 3 || !b.Bound() {
+			if b := saved(t); b.Version != 3 || !b.Bound() {
 				t.Errorf("the saved baseline is version %d, bound %v; want version 3, bound, kept", b.Version, b.Bound())
 			}
 			if err := save(tc.version, bound(priv, tc.version)); err != nil {
@@ -149,7 +149,7 @@ func TestBaselineStore_SaveKeepsABoundBaseline(t *testing.T) {
 				t.Errorf("Save(version %d, bound %v) = %v, want it saved", step.version, step.sig.Bound(), err)
 			}
 		}
-		if b := saved(); b.Version != 4 || !b.Bound() {
+		if b := saved(t); b.Version != 4 || !b.Bound() {
 			t.Errorf("the saved baseline is version %d, bound %v; want version 4, bound", b.Version, b.Bound())
 		}
 	})

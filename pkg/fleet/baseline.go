@@ -187,7 +187,7 @@ func (s *BaselineStore) Save(b Baseline, pub ed25519.PublicKey) error {
 		case cur.Version == b.Version && !bytes.Equal(cur.Config, b.Config):
 			// The digests in the order the agent's #1337 refusal prints
 			// them: the config being adopted, then the saved one.
-			return fmt.Errorf("fleet config baseline %s holds a different config at version %d (sha256 %s; baseline sha256 %s), "+
+			return fmt.Errorf("fleet config baseline %s holds a different config at version %d (this config sha256 %s; saved baseline sha256 %s), "+
 				"so another process for writer %q adopted that version first, and a version names one config (#1337, #2408): %w",
 				s.Path(b.Control, b.WriterID), cur.Version, ConfigDigest(b.Config), ConfigDigest(cur.Config), b.WriterID, ErrBaselineVersionTaken)
 		case cur.Bound() && !b.Bound():
