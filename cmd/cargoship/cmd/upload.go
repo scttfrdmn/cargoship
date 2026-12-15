@@ -991,7 +991,7 @@ Examples:
 				// #2363: and its encrypted versions by their key.
 				guarded := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix,
 					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr(), trustKeys: trustKeys,
-						writerKeys: writerKeysOf(kmsKeyID)}}
+						writerKeys: writerKeysOf(kmsKeyID), seals: encryptManifest}}
 				located := prevManifestLocated(s3Client, bucket, prefix)
 				// #2139 review of 7f3f385a, M1: a --prev-manifest that records
 				// "/p" and was moved to the current layout is planned on as
