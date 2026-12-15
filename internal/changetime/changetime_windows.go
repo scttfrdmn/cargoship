@@ -32,9 +32,11 @@ type withChange struct {
 // which Of gives (#2418). It is read from f's handle first, so a change
 // between the two reads shows as one. A volume that keeps no ChangeTime
 // reports 0, and a handle that can't be asked for it gives none either:
-// that stat carries none.
+// that stat carries none, and the checks compare the size and modification
+// time alone. handleChangeTime's error is dropped here for that reason; its
+// test fails on it.
 func Stat(f *os.File) (os.FileInfo, error) {
-	change := handleChangeTime(f)
+	change, _ := handleChangeTime(f)
 	info, err := f.Stat()
 	if err != nil || change.IsZero() {
 		return info, err
@@ -50,20 +52,25 @@ func Of(info os.FileInfo) time.Time {
 	return time.Time{}
 }
 
-// handleChangeTime is the ChangeTime of the file f's handle is open on, or
-// the zero time where it can't be read or the volume keeps none.
-func handleChangeTime(f *os.File) time.Time {
+// handleChangeTime is the ChangeTime of the file f's handle is open on: the
+// zero time where the volume keeps none, and an error where it can't be read
+// (#2424 review: the error was dropped, so a test couldn't tell a reader
+// that failed from a volume that keeps none).
+func handleChangeTime(f *os.File) (time.Time, error) {
 	rc, err := f.SyscallConn()
 	if err != nil {
-		return time.Time{}
+		return time.Time{}, err
 	}
 	var bi fileBasicInfo
 	var infoErr error
 	if err := rc.Control(func(h uintptr) {
 		infoErr = windows.GetFileInformationByHandleEx(windows.Handle(h), windows.FileBasicInfo,
 			(*byte)(unsafe.Pointer(&bi)), uint32(unsafe.Sizeof(bi)))
-	}); err != nil || infoErr != nil {
-		return time.Time{}
+	}); err != nil {
+		return time.Time{}, err
 	}
-	return fromFiletime(bi.ChangeTime)
+	if infoErr != nil {
+		return time.Time{}, &os.PathError{Op: "GetFileInformationByHandleEx", Path: f.Name(), Err: infoErr}
+	}
+	return fromFiletime(bi.ChangeTime), nil
 }

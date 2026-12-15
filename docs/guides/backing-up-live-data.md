@@ -30,7 +30,7 @@ a `detail` and a `reason`:
 
 | `reason` | What happened | What to do |
 |----------|---------------|------------|
-| `changed` | The file changed during each of its reads (a chunk) or each of its PUTs (a direct upload): its size, its modification time or its status change time (on Windows since v0.54.0, but on FAT or exFAT, which keep none). | It is being written. Back it up from a snapshot or a dump, or pause its writer. |
+| `changed` | The file changed during each of its reads (a chunk) or each of its PUTs (a direct upload): its size, its modification time or its status change time (on Windows since v0.54.0, but on FAT, exFAT and some network file systems, which keep none). The status change time moves on a change to the file's metadata too, so on Windows a change of its attributes alone during the read, as a backup agent's clearing of the archive bit, gives `changed`. | It is being written. Back it up from a snapshot or a dump, or pause its writer. If only its attributes change, upload it when the program changing them is done. |
 | `vanished` | The file was deleted after the scan found it. | Usually a temporary file. If it is one, exclude it with `--exclude`. |
 | `replaced` | Another file was renamed over it after the scan found it, as an editor or a database does when it saves. | Back it up from a snapshot. If it is a temporary file, exclude it with `--exclude`. |
 

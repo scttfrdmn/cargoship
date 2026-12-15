@@ -77,11 +77,17 @@ func TestUpload_DedupCopyOfAFileThatChangedAfterItWasHashedIsLeftOut(t *testing.
 			orig, copyOf := filepath.Join(src, "a.dat"), filepath.Join(src, "b.dat")
 			require.NoError(t, os.WriteFile(orig, old, 0o600))
 			require.NoError(t, os.WriteFile(copyOf, old, 0o600))
-			if tc.sameStat && !tc.checksums {
+			byChangeTime := tc.sameStat && !tc.checksums // only the change time shows the rewrite
+			if byChangeTime {
 				requireChangeTime(t, orig) // #2418: on Windows too
 			}
 			hashedAt := time.Now().Add(-time.Hour).Truncate(time.Second)
 			require.NoError(t, os.Chtimes(orig, hashedAt, hashedAt))
+			if byChangeTime {
+				// #2424 review: so the rewrite during the run, after the
+				// hash, gets a later change time on a coarse clock.
+				waitForCtimeTick(t, orig)
+			}
 
 			newer := bytes.Repeat([]byte("cargoship-test 2309 the original's bytes once changed "), 1700)
 			mtime := hashedAt.Add(time.Minute)

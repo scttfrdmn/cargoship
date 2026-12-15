@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/scttfrdmn/cargoship/internal/changetime"
 	"github.com/scttfrdmn/cargoship/internal/noatime"
 )
 
@@ -237,7 +236,7 @@ func (d *FileDeduplicationIndex) computeFileHash(filePath string) (string, os.Fi
 // offset, and its stat, which carries its status change time on Windows too
 // (changetime.Stat, #2418).
 func hashOpenedFile(f *os.File) (string, os.FileInfo, error) {
-	fi, err := changetime.Stat(f)
+	fi, err := f.Stat() // TEMPORARY (#2424 review): the next commit restores changetime.Stat
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to stat file: %w", err)
 	}

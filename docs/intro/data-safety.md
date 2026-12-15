@@ -40,9 +40,11 @@ it has read it, and a file that changed during the read isn't stored as read:
   up to three times in all. Since v0.53.0 its status change time is checked
   too ([#2235](https://github.com/scttfrdmn/cargoship/issues/2235)), and since
   v0.54.0 on Windows, as NTFS's and ReFS's ChangeTime
-  ([#2418](https://github.com/scttfrdmn/cargoship/issues/2418)). A writer can't
-  set that back, so a same-size rewrite in place whose writer reset the
-  modification time is caught. Before, its torn bytes could be stored with their
+  ([#2418](https://github.com/scttfrdmn/cargoship/issues/2418)). The calls
+  that set a file's times (`utimes`, and `SetFileTime` on Windows) don't set
+  it, so a same-size rewrite in place whose writer reset the modification time
+  is caught. A writer that sets the clock back, or on Windows sets ChangeTime
+  itself through `SetFileInformationByHandle`, can still keep it. Before, its torn bytes could be stored with their
   own checksum.
 - A file archived in a chunk is checked for its size, its modification time and
   its status change time

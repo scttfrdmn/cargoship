@@ -108,11 +108,31 @@ func TestDirectUpload_AChangeEveryPUTNamesItsChangeTime(t *testing.T) {
 	scan := chunking.File{Path: p, Size: int64(len(old)), ModTime: scanned}
 
 	n := 0
+	last := openedChangeTime(t, p) // the change time the last rewrite gave
 	client := &tearingS3Client{tearOn: map[int]bool{1: true, 2: true, 3: true}, change: func() {
 		n++
 		body := bytes.Repeat([]byte{byte('a' + n)}, len(old))
-		require.NoError(t, os.WriteFile(p, body, 0o600))
-		require.NoError(t, os.Chtimes(p, scanned, scanned))
+		// #2424 review: the PUTs are a retry delay (1 ms) apart, and a
+		// coarse clock (NTFS's 15.6 ms tick) stamps rewrites that close
+		// alike, so each is made again until its change time is past the
+		// last one's. On the uploader's goroutine: assert, not require.
+		for deadline := time.Now().Add(10 * time.Second); ; {
+			if !assert.NoError(t, os.WriteFile(p, body, 0o600)) || !assert.NoError(t, os.Chtimes(p, scanned, scanned)) {
+				return
+			}
+			c, err := changeTimeAt(p)
+			if !assert.NoError(t, err) {
+				return
+			}
+			if c.After(last) {
+				last = c
+				return
+			}
+			if !assert.True(t, time.Now().Before(deadline), "the change time never moved past %s", last) {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
 	}}
 	b := &sentBytesBuilder{}
 	job := runDirectJob(t, client, b, src, scan)

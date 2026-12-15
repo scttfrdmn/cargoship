@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/internal/changetime"
+	"github.com/scttfrdmn/cargoship/internal/testutil"
 )
 
 // changeTimeAt is the status change time of the file at path, read as the
@@ -40,9 +41,21 @@ func openedChangeTime(t *testing.T, path string) time.Time {
 // status change time (FAT, exFAT: #2418), where a same-size rewrite in
 // place whose writer sets the modification time back can't be seen. It
 // skips from the test's goroutine: call it before the run starts.
+//
+// #2424 review: it skipped whenever the reader gave no change time, so a
+// reader broken on NTFS showed as skips, which Cross-Platform Smoke doesn't
+// print. A volume that keeps one (NTFS, ReFS, every Unix file system) and
+// gave none fails the test.
 func requireChangeTime(t *testing.T, path string) {
 	t.Helper()
-	if openedChangeTime(t, path).IsZero() {
-		t.Skip("this volume keeps no status change time")
+	if !openedChangeTime(t, path).IsZero() {
+		return
 	}
+	keeps, fileSystem, err := testutil.VolumeKeepsChangeTime(path)
+	require.NoError(t, err)
+	if keeps {
+		t.Fatalf("%s is on a volume that keeps a status change time (%q), and changetime.Stat gave none: the "+
+			"reader is broken (#2418)", path, fileSystem)
+	}
+	t.Skipf("this volume (%s) keeps no status change time", fileSystem)
 }

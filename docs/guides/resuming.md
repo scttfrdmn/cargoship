@@ -190,8 +190,9 @@ resume skips the file, it checks the file is still that one, unchanged since.
 So a rewrite made during the resume, after the re-read reached the file, is
 stored again too: a file replaced by a rename over it (as `rsync` and an
 editor's save do) has another identity, and one rewritten in place has
-another status change time, which, unlike the modification time, can't be
-set back. A rewrite during the resume can still be missed in these cases:
+another status change time, which the calls that set a file's times
+(`utimes`, and `SetFileTime` on Windows) don't set. A rewrite during the
+resume can still be missed in these cases:
 
 - **In place, on a volume that keeps no change time.** On Windows the
   status change time is NTFS's and ReFS's ChangeTime, which CargoShip reads
@@ -209,6 +210,10 @@ set back. A rewrite during the resume can still be missed in these cases:
   time until the cache expires.
 - **Within the time granularity.** On any system, a change finer than the
   file system's time granularity can go unseen.
+- **By a writer that keeps the change time.** One that sets the system clock
+  back, or on Windows sets ChangeTime itself through
+  `SetFileInformationByHandle` or stops its handle updating it, keeps the
+  change time its rewrite would have given.
 
 A change made after the resume has skipped the file is like one made after
 an upload completes: the resumed upload doesn't hold it. The next full

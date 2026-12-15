@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/testutil"
 )
 
 // statOpen is Stat of the file at path.
@@ -36,7 +38,12 @@ func TestStat_AnInPlaceRewriteMovesTheChangeTime_2418(t *testing.T) {
 	before := statOpen(t, path)
 	was := Of(before)
 	if was.IsZero() {
-		t.Skip("this volume keeps no change time")
+		// #2424 review: only where the volume keeps none. On one that keeps
+		// one, a zero is a broken reader, which a skip would hide.
+		keeps, fileSystem, err := testutil.VolumeKeepsChangeTime(path)
+		require.NoError(t, err)
+		require.False(t, keeps, "the volume keeps a change time (%q), and Stat gave none", fileSystem)
+		t.Skipf("this volume (%s) keeps no change time", fileSystem)
 	}
 	assert.WithinDuration(t, time.Now(), was, time.Hour, "the change time is when the file last changed")
 
