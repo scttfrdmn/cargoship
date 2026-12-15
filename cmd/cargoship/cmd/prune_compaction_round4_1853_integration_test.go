@@ -143,7 +143,7 @@ func (e *uploadEmulator) pruneSplit(t *testing.T, prefix, dataset string, keep i
 // versions.
 func (e *uploadEmulator) compactAndStopKeeping(t *testing.T, prefix, dataset, kept string, keep int) {
 	t.Helper()
-	stop := &raceStep{every: true, status: http.StatusForbidden, match: isListOf(prefix + "/uploads/" + kept + "/")}
+	stop := &raceStep{every: true, status: http.StatusForbidden, match: listOnceCompacted(prefix+"/uploads/"+kept+"/", kept)}
 	raceProxy(t, stop)
 	out, err := e.pruneKeeping(t, prefix, dataset, keep)
 	stop.off.Store(true)

@@ -1,0 +1,151 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// TestRefuseUnstoredKeptObjects pins the check #2438 adds before prune
+// writes anything, on the released v0.14.0 chunked fixture (#322), whose
+// chunk keys are path-style URLs that name the bucket it uploaded to, and a
+// version written on it. Stored in another bucket, the versions read the
+// chunk (#2151 resolves each key against its own version's bucket), but
+// their compaction, which records the bucket prune runs in, names it where
+// it isn't: refused, saying so. In the bucket its keys name it is stored,
+// and nothing is refused; with the chunk gone, the refusal says it was
+// missing before prune changed anything. A LIST that fails refuses too, or
+// in a dry run is a warning, and a root prune listed already isn't listed
+// again.
+func TestRefuseUnstoredKeptObjects(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join("..", "..", "..", "tests", "e2e", "testdata", "archives", "v0.14.0", "chunked", "objects")
+	var stored []s3types.Object
+	var v1 *manifest.Manifest
+	require.NoError(t, filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		key := filepath.ToSlash(rel)
+		stored = append(stored, s3types.Object{Key: aws.String(key), Size: aws.Int64(1)})
+		if strings.HasSuffix(key, "manifest.json.gz") {
+			v1, err = manifest.LoadManifestFromFile(path)
+		}
+		return err
+	}))
+	require.NotNil(t, v1)
+	require.NotEmpty(t, v1.Bucket)
+	const prefix = "archives"
+	chunk := v1.UploadID + "/shard-0/chunk-0.tar.zst"
+	v2 := func(bucket string) *manifest.Manifest {
+		return &manifest.Manifest{UploadID: "20261215-00000000000a2438", PreviousManifestID: v1.UploadID, Prefix: prefix,
+			Bucket: bucket, Version: manifest.ManifestVersion, DatasetID: v1.UploadID}
+	}
+	check := func(f *fakeBuckets, bucket string, known *objectListing) error {
+		head := v2(bucket)
+		return refuseUnstoredKeptObjects(ctx, nil, f, bucket, prefix, v1.UploadID, []*manifest.Manifest{head},
+			[]string{head.UploadID}, []*manifest.Manifest{v1, head}, known)
+	}
+	bucketOf := func(name string, objects []s3types.Object) *fakeBuckets {
+		return &fakeBuckets{objects: map[string][]s3types.Object{name: objects}, pageSize: 1000}
+	}
+
+	t.Run("in another bucket", func(t *testing.T) {
+		err := check(bucketOf("copy", stored), "copy", nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "refusing to prune: compacting 1 kept version(s) would name data objects at keys that aren't stored, so nothing was changed")
+		assert.Contains(t, err.Error(), "compacted, version 20261215-00000000000a2438 names 1 data object(s) that aren't stored: "+
+			"s3://copy/archives/"+v1.Bucket+"/archives/uploads/"+chunk)
+		assert.Contains(t, err.Error(), "The versions read every object they name as they are now")
+	})
+	t.Run("in the bucket its keys name", func(t *testing.T) {
+		assert.NoError(t, check(bucketOf(v1.Bucket, stored), v1.Bucket, nil))
+	})
+	t.Run("its chunk missing", func(t *testing.T) {
+		gone := slices.DeleteFunc(slices.Clone(stored), func(o s3types.Object) bool { return strings.HasSuffix(aws.ToString(o.Key), chunk) })
+		require.Less(t, len(gone), len(stored))
+		err := check(bucketOf(v1.Bucket, gone), v1.Bucket, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "refusing to prune: 1 kept version(s) name data objects that aren't stored, so nothing was changed")
+		assert.Contains(t, err.Error(), "s3://"+v1.Bucket+"/archives/uploads/"+chunk)
+		assert.Contains(t, err.Error(), "were missing before prune changed anything")
+	})
+	t.Run("a LIST that fails", func(t *testing.T) {
+		f := bucketOf(v1.Bucket, stored)
+		f.fail = errors.New("the network went away")
+		err := check(f, v1.Bucket, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "whether every object the kept versions name is stored can't be told, so nothing was changed")
+		assert.Contains(t, err.Error(), "the network went away")
+
+		var warned strings.Builder
+		head := v2(v1.Bucket)
+		require.NoError(t, refuseUnstoredKeptObjects(ctx, &warned, f, v1.Bucket, prefix, v1.UploadID, []*manifest.Manifest{head},
+			[]string{head.UploadID}, []*manifest.Manifest{v1, head}, nil), "a dry run says what it can")
+		assert.Contains(t, warned.String(), "Warning: couldn't tell whether every object the kept versions name is stored")
+		assert.Contains(t, warned.String(), "the network went away")
+	})
+	t.Run("a root listed already", func(t *testing.T) {
+		f := bucketOf(v1.Bucket, stored)
+		keys := []string{"archives/uploads/" + chunk}
+		_, listed, err := existingObjects(ctx, f, v1.Bucket, prefix, keys, nil)
+		require.NoError(t, err)
+		root := v1.Bucket + "/archives/uploads/" + v1.UploadID + "/"
+		require.Equal(t, []string{root}, f.listed)
+		f.listed = nil
+		require.NoError(t, check(f, v1.Bucket, listingOf(prefix, keys, listed)))
+		assert.NotContains(t, f.listed, root, "not listed again")
+	})
+}
+
+// TestRefuseUnstoredKeptObjects_AChunkAtItsPriorKey pins a cause #2438's
+// question asked after, besides another command, which the #2437 review
+// found (N4), in the bucket the version was stored in. A release before
+// format 2.1 recorded a chunk at a bucket root by a key with the bucket in
+// it, and stored it at the key the bucket's name taken off makes; since
+// #1637 a read resolves the key it records, and finds the chunk at that
+// earlier key only for a manifest of a format before 2.1
+// (mayBeAtPriorKey). In a bucket named "uploads", the key resolves to
+// another key that isn't stored. The merged chain still knows which
+// format wrote each chunk, but its compaction, encoded, is of the newest
+// version's format, and names the chunk only where it isn't: prune wrote
+// it, and then refused its deletes, saying another command had removed
+// the chunk. It refuses before it writes anything now, saying the
+// compaction would name keys that aren't stored.
+func TestRefuseUnstoredKeptObjects_AChunkAtItsPriorKey(t *testing.T) {
+	ctx := context.Background()
+	const bucket, id1, id2 = "uploads", "20260101-0000000000002438", "20261215-0000000000002438"
+	recorded := bucket + "/uploads/" + id1 + "/shard-0/chunk-0.tar.zst"
+	v1 := &manifest.Manifest{UploadID: id1, Bucket: bucket, Version: "2.0",
+		Chunks: []manifest.ChunkEntry{{S3Key: recorded, FileCount: 1, FilePaths: []string{"a.txt"}, CompressedSize: 1}},
+		Files:  []manifest.FileEntry{{Path: "a.txt", Size: 1, ChunkID: 0, S3Key: recorded}}}
+	v2 := &manifest.Manifest{UploadID: id2, PreviousManifestID: id1, Bucket: bucket, Version: manifest.ManifestVersion, DatasetID: id1}
+	stored := "uploads/" + id1 + "/shard-0/chunk-0.tar.zst"
+	f := &fakeBuckets{objects: map[string][]s3types.Object{bucket: {{Key: aws.String(stored), Size: aws.Int64(1)}}}, pageSize: 1000}
+	all := []*manifest.Manifest{v1, v2}
+
+	missing, err := keptObjectsMissing(ctx, f, bucket, "", []*manifest.Manifest{v2}, all)
+	require.NoError(t, err)
+	require.Empty(t, missing, "the versions as they are read the chunk at its earlier key, or the test tests nothing")
+
+	err = refuseUnstoredKeptObjects(ctx, nil, f, bucket, "", id1, []*manifest.Manifest{v2}, []string{id2}, all, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "refusing to prune: compacting 1 kept version(s) would name data objects at keys that aren't stored, so nothing was changed")
+	assert.Contains(t, err.Error(), "compacted, version "+id2)
+	assert.NotContains(t, err.Error(), "s3://"+bucket+"/"+stored, "it is stored")
+}

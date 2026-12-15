@@ -61,15 +61,23 @@ incremental version that names only its own chunks), and a HEAD of each such
 chunk the order doesn't clear. A check that can't run warns on stderr, and the
 rewrite isn't marked.
 
-Before it deletes anything, prune lists the versions again, and deletes
-nothing and exits 1 when a kept version builds on one it removes, through its
-manifest as stored then or through such a backup. It also checks that every
-object the kept versions name is stored, with one LIST request per 1,000
-objects under each upload they are in, and, for an upload with an object not
-found there, one more under its legacy location, where a release before
-v0.44.0 given the prefix with a trailing slash stored it. When one isn't
-(another command deleted it while prune ran, or an interrupted delete did),
-prune deletes nothing, exits 1, and names the version and the objects.
+Before it changes anything, in a dry run too, prune checks that every object
+the kept versions name, as each will be once compacted, is stored. When one
+isn't, it changes nothing, exits 1, and names the version and the objects,
+and whether they were missing already (a delete by hand, a lifecycle rule,
+or a delete or balance that didn't finish) or are keys a compaction would
+name that the versions don't read. Before it deletes anything, prune lists
+the versions again, and deletes nothing and exits 1 when a kept version
+builds on one it removes, through its manifest as stored then or through
+such a backup. It also checks again that every object the kept versions name
+is stored, and when one isn't (another command deleted it while prune ran)
+deletes nothing, exits 1, and names the version and the objects. Each check
+lists each upload the kept versions name objects in, one LIST request per
+1,000 objects, and, for an upload with an object not found there, one more
+under its legacy location, where a release before v0.44.0 given the prefix
+with a trailing slash stored it. The first check doesn't list again the
+uploads of the versions prune removes, which it listed for the plan; a dry
+run lists those too.
 
 Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those

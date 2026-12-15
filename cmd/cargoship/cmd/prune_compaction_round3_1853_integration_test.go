@@ -120,13 +120,28 @@ func interruptCompaction(kept string) *raceStep {
 	}}
 }
 
+// listOnceCompacted picks a LIST of the keys under root once upload kept's
+// compaction is written: the LIST of the check before the deletes, not that
+// of the check before prune writes anything (#2438).
+func listOnceCompacted(root, kept string) func(*http.Request) bool {
+	var written atomic.Bool
+	write, list := isManifestWrite(kept), isListOf(root)
+	return func(r *http.Request) bool {
+		if write(r) {
+			written.Store(true)
+			return false
+		}
+		return written.Load() && list(r)
+	}
+}
+
 // compactAndStop runs a prune of dataset that compacts kept and stops before
 // any delete, as S3 refuses the LIST by which it checks the kept versions'
-// objects, and removes the compaction's backup: kept is self-contained, and
-// nothing beside it says what it built on.
+// objects once it has compacted, and removes the compaction's backup: kept
+// is self-contained, and nothing beside it says what it built on.
 func (e *uploadEmulator) compactAndStop(t *testing.T, prefix, dataset, kept string) {
 	t.Helper()
-	stop := &raceStep{every: true, status: http.StatusForbidden, match: isListOf(prefix + "/uploads/" + kept + "/")}
+	stop := &raceStep{every: true, status: http.StatusForbidden, match: listOnceCompacted(prefix+"/uploads/"+kept+"/", kept)}
 	raceProxy(t, stop)
 	out, err := e.pruneKeeping(t, prefix, dataset, 1)
 	stop.off.Store(true)
@@ -523,43 +538,66 @@ func TestPrune_AVersionRemovedWhileAnotherIsntKnownKeepsTheBackup(t *testing.T) 
 	}
 }
 
-// TestPrune_AFailedListInTheGuardDeletesNothing pins that the check of the
+// TestPrune_AFailedListInTheGuardDeletesNothing pins that each check of the
 // kept versions' objects fails closed: S3 refuses its LIST, so whether each
-// is stored can't be told, and prune deletes nothing.
+// is stored can't be told, and prune deletes nothing. Refused for the check
+// before prune writes anything (#2438), it compacts nothing either; refused
+// once it has compacted, the compaction stands, checked, and a prune run
+// again deletes what it didn't.
 func TestPrune_AFailedListInTheGuardDeletesNothing(t *testing.T) {
-	e := newUploadEmulator(t)
-	const prefix = "guard-list-fails"
-	want, ids, dataset := compactionRaceChain(t, e, prefix, 2)
-	pruned, kept := ids[0], ids[1]
-	before := e.keys(t, prefix)
-	stop := &raceStep{every: true, status: http.StatusForbidden, match: isListOf(prefix + "/uploads/" + kept + "/")}
-	raceProxy(t, stop)
-
-	out, err := e.pruneKeeping(t, prefix, dataset, 1)
-	stop.off.Store(true)
-	require.Error(t, err, out)
-	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-	assert.Contains(t, err.Error(), "whether every object the kept versions name is stored can't be told")
-	after := e.keys(t, prefix)
-	for _, k := range before {
-		if strings.Contains(k, "/uploads/"+kept+"/manifest") {
-			continue // the compaction rewrites v2's manifest
+	for _, once := range []bool{false, true} {
+		name := "before it writes anything"
+		if once {
+			name = "once it has compacted"
 		}
-		assert.Contains(t, after, k, "nothing is deleted")
-	}
-	require.Contains(t, versionsUnder(t, e, prefix), pruned)
+		t.Run(name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			prefix := "guard-list-fails"
+			if once {
+				prefix += "-compacted"
+			}
+			want, ids, dataset := compactionRaceChain(t, e, prefix, 2)
+			pruned, kept := ids[0], ids[1]
+			before := e.keys(t, prefix)
+			match := isListOf(prefix + "/uploads/" + kept + "/")
+			if once {
+				match = listOnceCompacted(prefix+"/uploads/"+kept+"/", kept)
+			}
+			stop := &raceStep{every: true, status: http.StatusForbidden, match: match}
+			raceProxy(t, stop)
 
-	out, err = e.pruneKeeping(t, prefix, dataset, 1)
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "Pruned 1 version(s)")
-	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
+			out, err := e.pruneKeeping(t, prefix, dataset, 1)
+			stop.off.Store(true)
+			require.Error(t, err, out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+			assert.Contains(t, err.Error(), "whether every object the kept versions name is stored can't be told")
+			after := e.keys(t, prefix)
+			for _, k := range before {
+				assert.Contains(t, after, k, "nothing is deleted")
+			}
+			require.Contains(t, versionsUnder(t, e, prefix), pruned)
+			if once {
+				assert.Empty(t, e.manifestOf(t, prefix, kept).PreviousManifestID, "the compaction stands")
+			} else {
+				assert.Equal(t, before, after, "nor written")
+				assert.Equal(t, pruned, e.manifestOf(t, prefix, kept).PreviousManifestID, "it isn't compacted")
+			}
+
+			out, err = e.pruneKeeping(t, prefix, dataset, 1)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "Pruned 1 version(s)")
+			restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
+		})
+	}
 }
 
 // TestPrune_TheGuardListsEachKeptUploadOnce pins the cost the help states
-// for the check of the kept versions' objects: one LIST per 1,000 objects
+// for each check of the kept versions' objects: one LIST per 1,000 objects
 // under each upload they are in. It also listed each upload's legacy root
 // ("<prefix>//uploads/<id>/", #1012), which only a release before v0.44.0
-// given the prefix with a trailing slash stored objects in.
+// given the prefix with a trailing slash stored objects in. There are two
+// checks, the one before prune writes anything (#2438) and the one before
+// it deletes, so the kept upload is listed twice, once for each.
 func TestPrune_TheGuardListsEachKeptUploadOnce(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "guard-lists-once"
@@ -579,7 +617,7 @@ func TestPrune_TheGuardListsEachKeptUploadOnce(t *testing.T) {
 	out, err := e.pruneKeeping(t, prefix, dataset, 1)
 	require.NoError(t, err, out)
 	require.NotContains(t, versionsUnder(t, e, prefix), pruned)
-	assert.Equal(t, int32(1), normalized.Load(), "the guard lists the kept upload")
+	assert.Equal(t, int32(2), normalized.Load(), "each guard lists the kept upload once")
 	assert.Zero(t, legacy.Load(), "and not its legacy root, which no version here stored anything in")
 }
 
