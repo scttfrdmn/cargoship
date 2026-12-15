@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -30,6 +31,52 @@ type fileSettings struct {
 // class an estimate prices, and use_transfer_acceleration: true is refused
 // (#1493). It doesn't upload, so the rest of the block has no effect.
 var readS3Keys = []string{"storage_class", "use_transfer_acceleration"}
+
+// unreadCostKeys are the cost_control key paths no cargoship-cost command
+// reads (#2400): none of estimate, report, budget, pricing and validate
+// reaches a reader of theirs. "*" is any key of a map: a storage class of
+// price_overrides, a key of reporting. A key some command reads isn't here,
+// though the others don't: a --config file serves every command. The audit
+// is in the comments.
+var unreadCostKeys = [][]string{
+	{"auto_optimize"},            // read nowhere
+	{"require_approval_over"},    // only CheckCostApproval, which no command calls; validate only range-checks it
+	{"require_live_pricing"},     // only the upload budget gate (RequiresLivePricing)
+	{"project_budgets"},          // only budget enforcement and the store's save; budget reports the period budget
+	{"global_budget"},            // likewise
+	{"upload_history_location"},  // read nowhere: the CLI reads its own config file's
+	{"reporting", "*"},           // only the scheduled reports (PerformScheduledTasks), which no command runs
+	{"pricing", "egress_waiver"}, // only egress estimates (EstimateEgressCost)
+	{"pricing", "price_overrides", "*", "retrieval_per_gb"}, // only retrieval estimates (Contract.Retrieval)
+}
+
+// keysAt are the key paths under tree, joined with "." after prefix, that
+// path names: "*" is each key of a map, in order.
+func keysAt(tree map[string]any, prefix string, path []string) []string {
+	if len(path) == 0 {
+		return nil
+	}
+	var keys []string
+	names := []string{path[0]}
+	if path[0] == "*" {
+		names = slices.Sorted(maps.Keys(tree))
+	}
+	for _, k := range names {
+		v, ok := tree[k]
+		if !ok {
+			continue
+		}
+		at := prefix + "." + k
+		if len(path) == 1 {
+			keys = append(keys, at)
+			continue
+		}
+		if sub, ok := v.(map[string]any); ok {
+			keys = append(keys, keysAt(sub, at, path[1:])...)
+		}
+	}
+	return keys
+}
 
 // loadRunConfig is the run's AWSConfig, from the --config file at path, and
 // what that file sets itself. No path is DefaultAWSConfig, and no settings.
@@ -73,8 +120,8 @@ func readFileSettings(path string) (fileSettings, error) {
 			own.unread = append(own.unread, "s3."+k)
 		}
 	}
-	if _, ok := doc.CostControl["auto_optimize"]; ok {
-		own.unread = append(own.unread, "cost_control.auto_optimize") // read nowhere
+	for _, path := range unreadCostKeys {
+		own.unread = append(own.unread, keysAt(doc.CostControl, "cost_control", path)...)
 	}
 	slices.Sort(own.unread)
 	return own, nil

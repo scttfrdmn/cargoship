@@ -4,9 +4,9 @@
 # (pkg/aws/config.AWSConfig; the tool builds from source, cmd/cargoship-cost,
 # and isn't in the release archives). It is NOT a CLI config: don't copy it to
 # ~/.cargoship.yaml. The cargoship CLI reads only a few keys from its own config
-# file, and most of this file's cost_control (require_approval_over,
-# reporting, ...) aren't among them, so each run would name them as unread. Worse, the CLI
-# doesn't read budgets from its config file: since v0.52.0 a ~/.cargoship.yaml
+# file, and most of this file's cost_control (use_aws_pricing_api, currency,
+# ...) aren't among them, so each run would name them as unread. Worse, the
+# CLI doesn't read budgets from its config file: since v0.52.0 a ~/.cargoship.yaml
 # that sets cost_control.max_monthly_budget or alert_threshold stops upload,
 # sync and the other budget-checked commands with exit 2 (#1694). CLI budgets
 # live in the budget store: set them with `cargoship budget set <project>
@@ -33,12 +33,18 @@ s3:
   storage_class: "INTELLIGENT_TIERING"
   use_transfer_acceleration: false
 
-# Cost Control Configuration. (auto_optimize is read nowhere, and named on
-# stderr as unread, #2400.)
+# Cost Control Configuration. The budget keys are -command budget's (a
+# budget_periods list takes the place of max_monthly_budget and
+# alert_threshold); the pricing keys are -command estimate's and -command
+# pricing's. cargoship-cost names on stderr, as unread, the cost_control keys
+# no command of its reads (#2400): auto_optimize, require_approval_over
+# (-command validate only range-checks it), require_live_pricing,
+# project_budgets, global_budget, upload_history_location, every reporting
+# key, pricing.egress_waiver and a price override's retrieval_per_gb. It
+# estimates neither egress nor retrieval, and runs no scheduled report.
 cost_control:
   max_monthly_budget: 5000.0      # USD
   alert_threshold: 0.85           # Alert at 85% of budget
-  require_approval_over: 1000.0   # Require approval for operations > $1000
 
   # Pricing Configuration
   pricing:
@@ -79,23 +85,8 @@ cost_control:
       STANDARD:
         put_per_1000: 0.004            # PUT, COPY, POST, LIST
         get_per_1000: 0.0003           # GET, SELECT
-      GLACIER:
-        retrieval_per_gb: 0.008        # every retrieval tier
       INTELLIGENT_TIERING:
         monitoring_per_1000_objects: 0.002
-
-  # Cost Reporting Configuration
-  reporting:
-    enabled: true
-    frequency: "weekly"          # daily, weekly, monthly
-    detailed_breakdown: true
-    export_format: "json"        # json, csv, pdf
-    report_bucket: "cost-reports-bucket"
-
-    email_recipients:
-      - "finance@company.com"
-      - "ops-team@company.com"
-      - "cto@company.com"
 
 ---
 # Alternative Configuration Examples (cost_control blocks only)

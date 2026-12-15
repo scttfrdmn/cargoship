@@ -192,3 +192,74 @@ func TestSetupRun_TheExampleNamesNoUnreadKey(t *testing.T) {
 	_, stderr := setupWith(t, filepath.Join("..", "..", "examples", "cost-config.yaml"), "", "lab", "") // its profile, production, isn't in the test's shared config
 	assert.Empty(t, stderr)
 }
+
+// TestSetupRun_NamesEachUnreadCostControlKey pins the #2400 audit of
+// cost_control: each of these keys has no reader any of cargoship-cost's
+// commands (estimate, report, budget, pricing, validate) reaches, or, for
+// require_approval_over, only -command validate's range check. Each is named
+// on stderr, by its full path.
+func TestSetupRun_NamesEachUnreadCostControlKey(t *testing.T) {
+	regionEnv(t, "")
+	for _, tc := range []struct {
+		key, doc string
+	}{
+		{"cost_control.require_approval_over", "cost_control:\n  require_approval_over: 1000\n"},
+		{"cost_control.require_live_pricing", "cost_control:\n  require_live_pricing: true\n"},
+		{"cost_control.project_budgets", "cost_control:\n  project_budgets:\n    lab:\n      max_budget: 100\n"},
+		{"cost_control.global_budget", "cost_control:\n  global_budget:\n    max_budget: 1000\n"},
+		{"cost_control.upload_history_location", "cost_control:\n  upload_history_location: \"1\"\n"},
+		{"cost_control.reporting.enabled", "cost_control:\n  reporting:\n    enabled: true\n"},
+		{"cost_control.reporting.frequency", "cost_control:\n  reporting:\n    frequency: weekly\n"},
+		{"cost_control.reporting.email_recipients", "cost_control:\n  reporting:\n    email_recipients: [ops@example.com]\n"},
+		{"cost_control.reporting.detailed_breakdown", "cost_control:\n  reporting:\n    detailed_breakdown: true\n"},
+		{"cost_control.reporting.export_format", "cost_control:\n  reporting:\n    export_format: csv\n"},
+		{"cost_control.reporting.report_bucket", "cost_control:\n  reporting:\n    report_bucket: reports\n"},
+		{"cost_control.pricing.egress_waiver", "cost_control:\n  pricing:\n    egress_waiver:\n      program: gdew\n"},
+		{"cost_control.pricing.price_overrides.GLACIER.retrieval_per_gb",
+			"cost_control:\n  pricing:\n    price_overrides:\n      GLACIER:\n        retrieval_per_gb: 0.008\n"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			_, stderr := setupWith(t, configFileOf(t, tc.doc), "", "", "")
+			assert.Contains(t, stderr, "doesn't read")
+			assert.Contains(t, stderr, tc.key+"\n", "not named, or not by its full path")
+		})
+	}
+}
+
+// TestSetupRun_DoesntNameACostControlKeyItReads: a file of every
+// cost_control key some command reads warns of nothing (#2400). The budget
+// keys are -command budget's, and the pricing keys -command estimate's and
+// -command pricing's: a config file serves every command.
+func TestSetupRun_DoesntNameACostControlKeyItReads(t *testing.T) {
+	regionEnv(t, "")
+	_, stderr := setupWith(t, configFileOf(t, `cost_control:
+  max_monthly_budget: 5000
+  alert_threshold: 0.8
+  active_budget_period_index: 0
+  budget_periods:
+    - type: monthly
+      max_budget: 1000
+      max_volume_gb: 500
+      alert_threshold: 0.8
+      volume_alert_threshold: 0.75
+      grant_name: lab
+      enable_rollover: false
+  pricing:
+    use_aws_pricing_api: false
+    currency: USD
+    pricing_cache_duration: 12h
+    discounts:
+      - name: EDP
+        percent: 8
+        storage_classes: [GLACIER]
+        components: [storage]
+    price_overrides:
+      GLACIER:
+        storage_per_gb_month: 0.003
+        put_per_1000: 0.03
+        get_per_1000: 0.0004
+      INTELLIGENT_TIERING:
+        monitoring_per_1000_objects: 0.002
+`), "", "", "")
+	assert.Empty(t, stderr)
+}
