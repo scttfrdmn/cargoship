@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
@@ -274,6 +275,9 @@ type Pipeline struct {
 
 	// Configuration
 	config *PipelineConfig
+	// names is what other uploads' manifests name, read once for a resume
+	// (#2381 review): its checks before it stores anything, and its sweep.
+	names otherNames
 
 	// Stages
 	scanner        *ScannerStage
@@ -446,6 +450,10 @@ type PipelineConfig struct {
 	KMSKeyID        string      // KMS key ID or ARN for data chunk encryption
 	EncryptManifest bool        // Enable KMS envelope encryption for manifest
 	KMSClient       interface{} // *kms.Client for manifest encryption (type: *github.com/aws/aws-sdk-go-v2/service/kms.Client)
+	// ReadKMSClient reads the other uploads' manifests a resume checks
+	// (#2381 review), encrypted or not, whatever this upload's encryption.
+	// nil reads with KMSClient.
+	ReadKMSClient *kms.Client
 
 	// Advanced transporter configuration (v0.6.2)
 	// If set, uses advanced S3 transporters (staging, adaptive, optimized) instead of basic SDK transfer manager

@@ -1247,6 +1247,9 @@ Examples:
 			pipelineConfig.KMSKeyID = kmsKeyID
 			pipelineConfig.EncryptManifest = encryptManifest
 			pipelineConfig.KMSClient = kmsClient
+			// #2381 review: a resume reads the other uploads' manifests under
+			// the prefix, encrypted ones too, whatever this upload's encryption.
+			pipelineConfig.ReadKMSClient = readKMS
 
 			// Issue #108: Deduplication configuration. #2313: a resume's is its
 			// upload's.
