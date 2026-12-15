@@ -645,8 +645,9 @@ which it is:
   objects stored again in place without `--sse aws:kms`. Store each object it
   names under the dataset's key again, for example
   `aws s3 cp s3://BUCKET/KEY s3://BUCKET/KEY --sse aws:kms --sse-kms-key-id KEY_ARN`,
-  or pass `--trust-plaintext-manifest`. When the newest version is encrypted,
-  pass `--trust-manifest-key` with the key it is sealed under instead.
+  or pass `--trust-plaintext-manifest`. When an encrypted version builds on
+  it, the refusal is of that version's key: pass `--trust-manifest-key` with
+  the key it is sealed under instead.
 - **Someone stored junk over it,** to erase the evidence of the version's key
   and plant a version over it that leaves files out. `verify --deep` of the
   version stored over checks each chunk against the SHA-256 its manifest
@@ -655,6 +656,15 @@ which it is:
 
 A writer can also store a full version that doesn't build on the chain:
 `sync --force`, or an `upload` without `--incremental`.
+
+A version whose data was found outside KMS while its plaintext manifest records
+a KMS key, and is stored outside KMS since v0.44.0, gets the refusal
+`… records its data stored with SSE-KMS under …, but is stored …: it is not
+trusted` instead (#2397). It has the same two causes, a copy that didn't keep
+the key or a manifest stored again after junk, and the same ways past. When an
+encrypted version builds on it, nothing shows that version's key either: with
+`--trust-plaintext-manifest` it is refused for its key, and takes
+`--trust-manifest-key` too.
 
 #### An encrypted manifest sealed under another key
 

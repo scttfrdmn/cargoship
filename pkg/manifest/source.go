@@ -320,6 +320,14 @@ type UnauthenticatedManifestError struct {
 	Over string
 }
 
+// copiedOutsideKMS is the other way a Claimed refusal's manifest gets stored
+// outside the key it records (#2404 review 2): a copy of the dataset that
+// didn't keep its objects under the key.
+const copiedOutsideKMS = "A copy of a dataset under a KMS key that didn't keep its objects under the key (aws s3 sync or " +
+	"cp to a bucket whose default encryption is SSE-S3, S3 Batch Operations, DataSync), or its objects stored again " +
+	"in place that way, stores its manifests like this too: if that is how it got here, store its objects again under " +
+	"the key it records (--sse aws:kms --sse-kms-key-id KEY)"
+
 // overEncrypted is why a plaintext version over an encrypted one is judged
 // against the encrypted one's data (#2232).
 const overEncrypted = "No CargoShip writer has stored a plaintext version over an encrypted one since v0.52.0, and " +
@@ -334,7 +342,7 @@ func (e *UnauthenticatedManifestError) Error() string {
 	if e.Claimed {
 		return fmt.Sprintf("%s. CargoShip has stored such a manifest under its data key since v0.44.0, and nothing "+
 			"authenticates a plaintext manifest, so this one may have replaced an encrypted manifest (--encrypt-manifest), "+
-			"written by someone who can't use the key: it is not trusted", e.claimed())
+			"written by someone who can't use the key: it is not trusted. %s", e.claimed(), copiedOutsideKMS)
 	}
 	if e.DataKey == "" && e.Err != nil {
 		return fmt.Sprintf("upload %s's plaintext manifest %s couldn't be checked against how the data it reads is stored: %v. "+
@@ -867,8 +875,12 @@ type storedManifest struct {
 	reads map[sealedRead]error
 	// claimed is judgeClaim's verdict on it, once claimDone (#2404 review
 	// item 4), and storedOver refuseStoredOver's, once storedOverDone.
+	// claimRefusal is what judgeClaim refused of it, the refusal or not
+	// (--trust-plaintext-manifest notes it), for the walk of an encrypted
+	// version above it (#2404 review 2).
 	claimed        error
 	claimDone      bool
+	claimRefusal   *UnauthenticatedManifestError
 	storedOver     error
 	storedOverDone bool
 }
@@ -1237,6 +1249,7 @@ func (g *ManifestStorageGuard) judgeClaimOnce(ctx context.Context, i int) error 
 			refusal.claimed(), sm.written.UTC().Format(time.DateOnly)))
 		return nil
 	}
+	sm.claimRefusal = refusal
 	return g.refuse(refusal)
 }
 
@@ -1250,19 +1263,23 @@ func (g *ManifestStorageGuard) judgeClaimOnce(ctx context.Context, i int) error 
 // writers. Such a manifest is stored outside KMS since v0.44.0 while it
 // records a key, which judgeClaim refuses. Nil for a version that records no
 // key, and for a manifest the read dated before v0.44.0, which is read as
-// before.
-func (g *ManifestStorageGuard) claimVerdict(ctx context.Context, i int) error {
+// before. refused is what judgeClaim refused, also when Trust noted it
+// instead (#2404 review 2: the walk of an encrypted version above it refuses
+// that version's key for it).
+func (g *ManifestStorageGuard) claimVerdict(ctx context.Context, i int) (refused *UnauthenticatedManifestError,
+	verdict error) {
 	v := g.chain.versions[i]
 	if v.claim == "" {
-		return nil
+		return nil, nil
 	}
 	sm := g.manifestOf(ctx, v.id)
 	if sm.encrypted || g.before(sm.src.Stored) {
 		// An encrypted one's data outside KMS is judged against its key
 		// (sealedVerdict).
-		return nil
+		return nil, nil
 	}
-	return g.judgeClaim(ctx, i)
+	verdict = g.judgeClaim(ctx, i)
+	return sm.claimRefusal, verdict
 }
 
 // claimAt returns the KMS key the nearest chain version at or below i records
@@ -1302,6 +1319,7 @@ func (g *ManifestStorageGuard) claimOver(ctx context.Context, sm *storedManifest
 		g.notes = append(g.notes, writtenOverEncrypted(refusal.claimed(), over, sm.written))
 		return nil
 	}
+	sm.claimRefusal = refusal
 	sm.over = g.refuse(refusal)
 	return sm.over
 }
@@ -1577,7 +1595,7 @@ func (g *ManifestStorageGuard) judgeVersion(ctx context.Context, i int) walk {
 		case o.found:
 			// #2404 review item 4: outside KMS, it shows no key, unless
 			// how its manifest is stored refuses the version.
-			if verdict := g.claimVerdict(ctx, j); verdict != nil {
+			if _, verdict := g.claimVerdict(ctx, j); verdict != nil {
 				return walk{verdict: verdict}
 			}
 			w.found = true
@@ -1648,17 +1666,34 @@ func (g *ManifestStorageGuard) overVerdict(ctx context.Context, sm *storedManife
 // them is taken as found, as before: a dataset outside KMS copied to another
 // bucket (aws s3 sync copies a version's manifest before its data) has
 // nothing of a key to erase.
+//
+// #2404 review 2: an object found outside KMS that wasn't stored over ended
+// the search too, so whoever stored junk over a version's first object and
+// then its manifest again, after the junk, erased the evidence of its key:
+// the version's other objects, under its key, were never looked at. So when
+// a KMS key may be in play (keySampled), the search goes on through the
+// other samples for one under KMS, and takes the first found outside KMS
+// only when none is. A HEAD of a further sample that fails leaves what was
+// found as it would have been without it. A chain outside KMS takes no more
+// requests.
 func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 	if o, ok := g.own[i]; ok {
 		return o
 	}
 	o := &ownData{}
 	g.own[i] = o
-	var over []string // the objects found stored over
-	var first ownData // what was found of the first of them
+	var over []string    // the objects found stored over
+	var first ownData    // what was found of the first of them
+	var outside *ownData // the first found outside KMS and not stored over, when the search goes on
+	sampled := g.keySampled(i)
 	defer func() {
 		switch {
-		case o.found || o.err != nil || o.denied != nil || len(over) == 0:
+		case o.found:
+		case outside != nil:
+			// What the search found before a further sample's HEAD failed,
+			// or found nothing more.
+			o.key, o.found, o.stored, o.enc, o.denied, o.err = outside.key, true, outside.stored, outside.enc, nil, nil
+		case o.err != nil || o.denied != nil || len(over) == 0:
 		case g.keyInPlay(ctx, i):
 			o.err = g.storedOverError(ctx, i, over)
 		default:
@@ -1681,6 +1716,12 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 				over = append(over, at)
 				continue
 			}
+			if !enc.KMS() && sampled {
+				if outside == nil {
+					outside = &ownData{key: at, stored: stored, enc: enc}
+				}
+				continue
+			}
 			o.key, o.found, o.stored, o.enc = at, true, stored, enc
 			return o
 		case isNotFound(err):
@@ -1694,6 +1735,22 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 		}
 	}
 	return o
+}
+
+// keySampled reports whether ownOf looks on past plaintext chain version
+// i's data found outside KMS for data under a KMS key (#2404 review 2): when
+// the version's manifest records a KMS key for its data (data_kms_key_id),
+// or a version of the chain has an encrypted manifest. Neither takes a
+// request. An encrypted version's data found outside KMS is refused as it is
+// (sealedVerdict), so the search ends there, as before.
+func (g *ManifestStorageGuard) keySampled(i int) bool {
+	switch v := g.chain.versions[i]; {
+	case v.src.Encrypted:
+		return false
+	case v.claim != "":
+		return true
+	}
+	return slices.ContainsFunc(g.chain.versions, func(r readVersion) bool { return r.src.Encrypted })
 }
 
 // prefixRootDataUntil is when CargoShip stopped storing data at the prefix
@@ -2006,6 +2063,7 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 	// version was stored before v0.44.0, which may be under the bucket's
 	// default key (#946): that is noted, and the walk goes on below it.
 	refusal := ManifestKeyError{UploadID: sm.uploadID, Location: sm.location, Key: key, Parent: v.parent}
+	var unshown *UnauthenticatedManifestError // a manifest below refused, and trusted, for its data outside KMS
 	for k := j; k < len(g.chain.versions); k++ {
 		below := g.chain.versions[k].id
 		pm := g.manifestOf(ctx, below)
@@ -2030,15 +2088,33 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 			}
 			w.found = true
 		case o.found:
-			if verdict := g.claimVerdict(ctx, k); verdict != nil { // #2404 review item 4
+			// #2404 review item 4: outside KMS, it shows no key, unless how
+			// its manifest is stored refuses it.
+			refused, verdict := g.claimVerdict(ctx, k)
+			if verdict != nil {
 				return walk{verdict: verdict}
+			}
+			if unshown == nil {
+				unshown = refused
 			}
 			w.found = true
 		case o.key != "":
 			w.unseen = append(w.unseen, k)
 		}
 	}
-	return w // nothing at or below the version it builds on shows a key
+	// Nothing at or below the version it builds on shows a key. #2404 review
+	// 2: when that is because a manifest there was refused for its data
+	// outside KMS, and trusted on request, this version's key is refused for
+	// it: --trust-plaintext-manifest trusts no key, and accepted a version
+	// planted over junk and a manifest stored again.
+	if unshown != nil {
+		r := refusal
+		r.Err = unshown
+		if verdict := g.refuseKey(&r); verdict != nil {
+			return walk{verdict: verdict}
+		}
+	}
+	return w
 }
 
 // sealedLinkVerdict is the refusal of chain version i, whose manifest is

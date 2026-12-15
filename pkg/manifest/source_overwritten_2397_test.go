@@ -30,6 +30,9 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 	k1 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/one"}
 	k2 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/two"}
 	sses3 := ObjectEncryption{Algorithm: "AES256"}
+	// awsS3 is the AWS managed aws/s3 key, which anyone who may write to the
+	// bucket may store an object under.
+	awsS3 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/aws-s3-managed"}
 	written := kmsManifestsSince.Add(time.Hour)
 	later := written.Add(24 * time.Hour)
 	at := func(e ObjectEncryption, when time.Time) storedObject { return storedObject{e, when} }
@@ -67,7 +70,14 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 		// that, and sync's check refuses it.
 		refused    string
 		storedOver bool
-		wantHeads  int // CheckHead's HEAD requests, when nothing is refused
+		// keyRefused: the refusal is of the HEAD's key, which
+		// --trust-plaintext-manifest doesn't get past (#2404 review 2).
+		keyRefused bool
+		// claimRefused: v1's manifest is refused (judgeClaim), under an
+		// encrypted HEAD, and --trust-plaintext-manifest leaves the HEAD's
+		// key refused, which nothing then shows.
+		claimRefused bool
+		wantHeads    int // CheckHead's HEAD requests, when nothing is refused
 	}{
 		{name: "a plaintext HEAD over a version whose first chunk was stored over outside KMS",
 			chain:   []chainVersion{plantedPlain, v1(at(sses3, later), at(k1, written), at(k1, written))},
@@ -92,16 +102,62 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 			}()},
 			refused: "v2", storedOver: true},
 		// #2404 review item 4: the junk dated before v1's manifest again, by
-		// storing v1's manifest over too, outside KMS. v1's manifest records
-		// K1 and is stored outside KMS since v0.44.0, which judgeClaim
-		// refuses; only a read of v1's data under K1 refused it.
+		// storing v1's manifest over too, outside KMS. Only a read of v1's
+		// data under K1 refused it. #2404 review 2: v1's next object, under
+		// K1, is looked at now, which refuses v2's manifest outside KMS.
 		{name: "v1's manifest stored again outside KMS, after junk over its first chunk",
 			chain: []chainVersion{plantedPlain, func() chainVersion {
 				v := v1(at(sses3, later), at(k1, written), at(sses3, later.Add(time.Hour)))
 				v.claim = k1.KMSKeyID
 				return v
 			}()},
+			refused: "v2"},
+		// With junk over every object sampled, v1's manifest, which records
+		// K1 and is stored outside KMS since v0.44.0, is what judgeClaim
+		// refuses.
+		{name: "the same, junk over every object sampled",
+			chain: []chainVersion{plantedPlain, func() chainVersion {
+				v := v1(at(sses3, later), at(sses3, later), at(sses3, later.Add(time.Hour)))
+				v.claim, v.extra[c3] = k1.KMSKeyID, at(k1, written)
+				return v
+			}()},
 			refused: "v1"},
+		// #2404 review 2, item 1: the same under a planted encrypted HEAD.
+		// The refusal was v1's, of its plaintext manifest, so
+		// --trust-plaintext-manifest accepted the planted v2, and two more
+		// ways needed no flag: v1's manifest stored again under the AWS
+		// managed key, or without the key it records. The search stopped at
+		// v1's first object, found outside KMS, so its other objects, under
+		// K1, were never looked at. They are now, and refuse v2's key.
+		{name: "under an encrypted HEAD, v1's manifest stored again outside KMS, after junk over its first chunk",
+			chain: []chainVersion{plantedSealed, func() chainVersion {
+				v := v1(at(sses3, later), at(k1, written), at(sses3, later.Add(time.Hour)))
+				v.claim = k1.KMSKeyID
+				return v
+			}()},
+			refused: "v2", keyRefused: true},
+		{name: "the same, v1's manifest stored again under the AWS managed key",
+			chain: []chainVersion{plantedSealed, func() chainVersion {
+				v := v1(at(sses3, later), at(k1, written), at(awsS3, later.Add(time.Hour)))
+				v.claim = k1.KMSKeyID
+				return v
+			}()},
+			refused: "v2", keyRefused: true},
+		{name: "the same, v1's manifest stored again without the key it records",
+			chain:   []chainVersion{plantedSealed, v1(at(sses3, later), at(k1, written), at(sses3, later.Add(time.Hour)))},
+			refused: "v2", keyRefused: true},
+		// And with junk over every object the guard samples, nothing of v1
+		// is under K1 but what a restore reads. v1's manifest, stored again
+		// outside KMS while it records K1, is refused (judgeClaim). Trusted
+		// with --trust-plaintext-manifest, v2's key, which nothing shows, is
+		// refused: that flag trusts no key.
+		{name: "the same, junk over every object sampled",
+			chain: []chainVersion{plantedSealed, func() chainVersion {
+				v := v1(at(sses3, later), at(sses3, later), at(sses3, later.Add(time.Hour)))
+				v.claim, v.extra[c3] = k1.KMSKeyID, at(k1, written)
+				return v
+			}()},
+			refused: "v1", claimRefused: true},
 		// #2404 review item 3: S3 dates an object completed from a multipart
 		// upload by when the upload was started. Junk completed from one
 		// started before v1's manifest was written is dated before it, as
@@ -113,6 +169,16 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 		{name: "junk from a multipart upload started before v1's manifest, undetected",
 			chain:     []chainVersion{plantedPlain, v1(at(sses3, written.Add(-time.Minute)), at(k1, written), at(k1, written))},
 			wantHeads: 1},
+		// #2404 review 2: unless v1 records its key, as every --kms-key-id
+		// manifest since v0.44.0 does: its other samples are looked at, so
+		// the junk must be over each of them.
+		{name: "the same, of a version that records its key",
+			chain: []chainVersion{plantedPlain, func() chainVersion {
+				v := v1(at(sses3, written.Add(-time.Minute)), at(k1, written), at(k1, written))
+				v.claim = k1.KMSKeyID
+				return v
+			}()},
+			refused: "v2"},
 		// Genuine data outside KMS: stored before its manifest, as a resume
 		// before v0.51.0 that added --kms-key-id stored what it uploaded
 		// first (#1527); and a version compacted since, whose manifest was
@@ -184,6 +250,37 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 				require.Error(t, err, "verify must refuse the version")
 				assert.ErrorIs(t, err, ErrManifestDowngrade)
 				assert.Contains(t, err.Error(), "upload "+tc.refused)
+				if tc.refused == "v1" {
+					// #2404 review 2, nit 2: a copy outside KMS gets this too.
+					assert.Contains(t, err.Error(), "A copy of a dataset under a KMS key that didn't keep its objects")
+				}
+				if tc.keyRefused {
+					assert.ErrorIs(t, err, ErrManifestKeyNotTrusted)
+					assert.Contains(t, err.Error(), k1.KMSKeyID, "v1's data under K1, which the HEAD isn't sealed under")
+					f, chain = build()
+					g := NewManifestStorageGuard(f, "b", "p", head).Chain(chain).Trust(true)
+					assert.ErrorIs(t, g.CheckHead(ctx), ErrManifestKeyNotTrusted,
+						"--trust-plaintext-manifest doesn't trust a key")
+					f, chain = build()
+					g = NewManifestStorageGuard(f, "b", "p", head).Chain(chain).TrustKeys([]string{k2.KMSKeyID})
+					require.NoError(t, g.CheckHead(ctx), "v1's data under K1 is v2's key's only doubt")
+				}
+				if tc.claimRefused {
+					assert.NotErrorIs(t, err, ErrManifestKeyNotTrusted)
+					assert.Contains(t, err.Error(), "upload v1's plaintext manifest")
+					f, chain = build()
+					g := NewManifestStorageGuard(f, "b", "p", head).Chain(chain).Trust(true)
+					err := g.CheckHead(ctx)
+					require.Error(t, err, "--trust-plaintext-manifest doesn't trust a key")
+					assert.ErrorIs(t, err, ErrManifestKeyNotTrusted)
+					assert.Contains(t, err.Error(), "upload v2's encrypted manifest")
+					assert.Contains(t, err.Error(), "--trust-manifest-key "+k2.KMSKeyID)
+					assert.Contains(t, err.Error(), "upload v1's plaintext manifest", "the refusal says why")
+					f, chain = build()
+					g = NewManifestStorageGuard(f, "b", "p", head).Chain(chain).Trust(true).TrustKeys([]string{k2.KMSKeyID})
+					require.NoError(t, g.CheckHead(ctx))
+					assert.Len(t, g.Notes(), 2, "v1's manifest, and v2's key: %q", g.Notes())
+				}
 			default:
 				require.NoError(t, err)
 				assert.Equal(t, tc.wantHeads, f.heads, "HEAD requests")
@@ -233,4 +330,35 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 			}
 		})
 	}
+}
+
+// TestManifestStorageGuard_ARefusalReachedFromSeveralWalksIsListedOnce pins
+// joinOnce and the judgeClaim cache (#2404 review 2, nit 3). v1's plaintext
+// manifest records K1 but is stored outside KMS, and each of its data objects
+// found is outside KMS: claimVerdict refuses it, from the walk of each
+// version above it as well as its own. The refusal is listed once in what
+// CheckChain returns, and, trusted, noted once.
+func TestManifestStorageGuard_ARefusalReachedFromSeveralWalksIsListedOnce(t *testing.T) {
+	k1 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/one"}
+	sses3 := ObjectEncryption{Algorithm: "AES256"}
+	written := kmsManifestsSince.Add(time.Hour)
+	later := written.Add(24 * time.Hour)
+	at := func(e ObjectEncryption, when time.Time) storedObject { return storedObject{e, when} }
+	c1 := UploadKey("p", "v1", "shard-0/chunk-1.tar.zst")
+	c2 := UploadKey("p", "v1", "shard-0/chunk-2.tar.zst")
+	v1 := chainVersion{id: "v1", manifest: at(sses3, later), data: &storedObject{sses3, written}, claim: k1.KMSKeyID,
+		foreign: []string{c1, c2}, extra: map[string]storedObject{c1: at(sses3, written), c2: at(sses3, written)}}
+	versions := []chainVersion{{id: "v3", manifest: at(sses3, later)}, {id: "v2", manifest: at(sses3, later)}, v1}
+	const refusal = "upload v1's plaintext manifest"
+
+	f, chain := buildChain(versions)
+	err := NewManifestStorageGuard(f, "b", "p", "v3").Chain(chain).CheckChain(context.Background())
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrManifestDowngrade)
+	assert.Equal(t, 1, strings.Count(err.Error(), refusal), "listed once: %v", err)
+
+	f, chain = buildChain(versions)
+	g := NewManifestStorageGuard(f, "b", "p", "v3").Chain(chain).Trust(true)
+	require.NoError(t, g.CheckChain(context.Background()))
+	assert.Equal(t, 1, strings.Count(strings.Join(g.Notes(), "\n"), refusal), "noted once: %q", g.Notes())
 }
