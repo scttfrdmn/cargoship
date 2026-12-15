@@ -56,7 +56,7 @@ func TestContentHashesLeaveAccessTimeAlone(t *testing.T) {
 			return err
 		},
 		"FileDeduplicationIndex.computeFileHash": func() error {
-			_, _, _, err := NewFileDeduplicationIndex().computeFileHash(path)
+			_, _, err := NewFileDeduplicationIndex().computeFileHash(path)
 			return err
 		},
 	} {
