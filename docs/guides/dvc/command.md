@@ -30,6 +30,25 @@ names. Before, the rewrite replaced it, and named the chunks the balance had
 deleted. A store that gives no ETag for the manifest leaves nothing to check
 against, so the rewrite is a plain one, and the upload warns that it can't check.
 
+`--dvc-stage <name>` records one stage's command, deps, outs and params from
+`dvc.yaml` and `dvc.lock` in the manifest. `--git-metadata` records the commit,
+branch, tag and remote of the git repository the source is in. If either can't
+record what it was asked for, the upload is refused before anything is
+stored ([#2317](https://github.com/scttfrdmn/cargoship/issues/2317)):
+
+- Exit `2` when the flag can't apply to the source. That is a `--dvc-stage`
+  that `dvc.yaml` doesn't have, or no `dvc.yaml` at all (since v0.51.0), or a
+  `--git-metadata` source that isn't in a git repository, or whose repository
+  has no commit yet (since v0.54.0).
+- Exit `1` when the metadata can't be read: a `dvc.yaml` or `dvc.lock` that
+  can't be read or parsed, git not installed, or a git error.
+
+Before v0.54.0 these cases only warned, and the upload exited `0` with no
+DVC or git metadata in its manifest, and `"error": null` under `--json`. Fix
+the cause, or run without the flag to upload without that metadata. A
+`dvc.lock` that's missing, or that has no entry for the stage yet, isn't an
+error: the stage is recorded from `dvc.yaml` alone.
+
 ## Inspecting stages
 
 ### `dvc stages` — list pipeline stages

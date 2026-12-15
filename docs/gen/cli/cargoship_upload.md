@@ -89,7 +89,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --direct-upload-workers int        Worker count for direct upload; 0 means the default (default 256)
       --dvc-auto                         Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name; if storing them fails, the upload is kept and it exits 1
       --dvc-output-dir string            Directory to write .dvc files (default: source directory); only with --generate-dvc-files
-      --dvc-stage string                 DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock)
+      --dvc-stage string                 DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock); before anything is uploaded, a stage dvc.yaml doesn't have exits 2, and a dvc.yaml or dvc.lock that can't be read exits 1
       --enable-dedup                     Enable cross-shard file deduplication: a file whose content another file in the upload has is stored once
       --encrypt-manifest                 Encrypt manifest with KMS envelope encryption (requires --kms-key-id)
       --fail-on string                   With --check-access, abort if the worst finding is at least this severe: none, unknown, warn, critical (warn/critical do NOT trip on checks that couldn't be evaluated — use 'unknown' to also fail when a check was denied) (default "none")
@@ -97,7 +97,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --force-restart                    Ignore saved state and start fresh upload (bypasses resume detection)
       --frame-size string                Cut compressed chunks into random-access zstd frames every N bytes (e.g. 16MiB, 64MB; at least 64KiB); 0 disables framing (default "16MiB")
       --generate-dvc-files               Generate DVC sidecar .dvc files after upload; if that fails, the upload is kept and it exits 1
-      --git-metadata                     Embed Git repository metadata (commit, branch, tag, remote) in the manifest
+      --git-metadata                     Embed Git repository metadata (commit, branch, tag, remote) in the manifest; before anything is uploaded, a source in no git repository with a commit exits 2, and one whose metadata can't be read, or with no git installed, exits 1
   -h, --help                             help for upload
       --ignore-budget                    Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)
       --incremental                      Enable incremental sync: only upload new or changed files
