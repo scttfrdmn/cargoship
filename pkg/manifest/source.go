@@ -1312,7 +1312,7 @@ func (g *ManifestStorageGuard) checkSealedKeys(ctx context.Context) []error {
 // version were stored before v0.44.0.
 func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refused func(key string) bool) []error {
 	var errs []error
-	judged := map[string]bool{} // the keys refused or noted
+	var judged []string // the keys refused or noted
 	judge := func(from int, over, overKey string) {
 		key, object, below, err := g.keyBelowPlaintext(ctx, from, overKey)
 		switch {
@@ -1321,13 +1321,10 @@ func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refu
 			return
 		case key == "" || g.writerKey(key) || encryption.SameKey(key, overKey) || refused(key):
 			return
+		case slices.ContainsFunc(judged, func(k string) bool { return encryption.SameKey(k, key) }):
+			return
 		}
-		for k := range judged {
-			if encryption.SameKey(k, key) {
-				return
-			}
-		}
-		judged[key] = true
+		judged = append(judged, key)
 		pm := g.manifestOf(ctx, below)
 		if flag := g.trustedKey(key); flag != "" {
 			g.notes = append(g.notes, fmt.Sprintf("trusted on request (--trust-manifest-key %s): the data of upload %s, "+
