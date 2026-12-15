@@ -47,9 +47,10 @@ func NewRestoreCmd() *cobra.Command {
 		datasetID      string            // #521: version-aware restore
 		version        int
 		asOfStr        string
-		allowRelocated bool // #1426
-		trustPlaintext bool // #1560
-		allowMixed     bool // #1713: --allow-mixed-roots
+		allowRelocated bool         // #1426
+		trustPlaintext bool         // #1560
+		trustKeys      manifestKeys // #2300
+		allowMixed     bool         // #1713: --allow-mixed-roots
 	)
 
 	cmd := &cobra.Command{
@@ -210,7 +211,7 @@ Examples:
 			// #1560: a read of data whose plaintext manifest isn't stored
 			// under the data's KMS key fails, so nothing is written from it;
 			// #1615: and so does one through a plaintext manifest of its chain.
-			storage := es.readGuard(s3Client, bucket, prefix, uploadID, trustPlaintext)
+			storage := es.readGuard(s3Client, bucket, prefix, uploadID, trustPlaintext, trustKeys)
 			se := oneCallExtractor(m, storage).
 				SetBucket(bucket).
 				SetPrefix(prefix).
@@ -381,6 +382,7 @@ Examples:
 							job.AllowRelocated = allowRelocated          // #1619
 							job.AllowMixedRoots = allowMixed             // #1713 review
 							job.TrustPlaintext = trustPlaintext          // #2214
+							job.TrustManifestKeys = trustKeys            // #2300
 							// #2128: the policy the pre-flight passed this restore under.
 							job.Overwrite, job.SkipExisting = existing.overwrite, existing.skip
 							jobErr = jobStore.Save(job)
@@ -443,7 +445,7 @@ Examples:
 				if stats.Restored > 0 {
 					written = fmt.Sprintf(" (%d file(s) of versions whose manifests are trusted were restored to %s)", stats.Restored, outputDir)
 				}
-				return fmt.Errorf("restore refused: %w%s; %s", serr, written, trustPlaintextHint)
+				return fmt.Errorf("restore refused: %w%s; %s", serr, written, manifestTrustHint(serr))
 			}
 
 			// #336: BatchRestore is deliberately partially tolerant — it counts a
@@ -510,6 +512,7 @@ Examples:
 	cmd.Flags().StringVar(&asOfStr, "as-of", "", "With --dataset-id: restore the newest version made on or before this day (YYYY-MM-DD, in the local time zone)")
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 	addAllowMixedRootsFlag(cmd, &allowMixed, "Restore")
 
 	cmd.AddCommand(newRestoreJobsCmd())
@@ -782,9 +785,12 @@ func (mr mixedRoots) outsideRefusal(verb, uploadID, what string, sel manifest.Ou
 // readGuard returns the guard a reader reads the upload's data through
 // (#1560, #1581): a read of data whose plaintext manifest, or a plaintext
 // manifest of its chain, isn't stored under the data's KMS key fails, so
-// nothing is written from it (#1615). trust is --trust-plaintext-manifest.
-func (es effectiveSource) readGuard(c manifest.S3ObjectReader, bucket, prefix, uploadID string, trust bool) *manifest.ManifestStorageGuard {
-	return manifest.NewManifestStorageGuard(c, bucket, prefix, uploadID).Chain(es.chain).FailReads().Trust(trust)
+// nothing is written from it (#1615); so does one through an encrypted
+// manifest sealed under a key that isn't shown to be the dataset's (#2300).
+// trust is --trust-plaintext-manifest, and keys --trust-manifest-key.
+func (es effectiveSource) readGuard(c manifest.S3ObjectReader, bucket, prefix, uploadID string, trust bool,
+	keys []string) *manifest.ManifestStorageGuard {
+	return manifest.NewManifestStorageGuard(c, bucket, prefix, uploadID).Chain(es.chain).FailReads().Trust(trust).TrustKeys(keys)
 }
 
 // downloadUploadManifest reads upload uploadID's manifest under bucket and

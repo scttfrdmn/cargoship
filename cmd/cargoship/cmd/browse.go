@@ -36,9 +36,10 @@ func newBrowseCmd(selectFiles browseSelector) *cobra.Command {
 		datasetID      string // #603: version-aware browse
 		version        int
 		asOfStr        string
-		allowRelocated bool // #1426
-		trustPlaintext bool // #1581
-		allowMixed     bool // #2302: --allow-mixed-roots
+		allowRelocated bool         // #1426
+		trustPlaintext bool         // #1581
+		trustKeys      manifestKeys // #2300
+		allowMixed     bool         // #2302: --allow-mixed-roots
 	)
 
 	cmd := &cobra.Command{
@@ -177,7 +178,7 @@ Examples:
 			// #1581: as restore (#1560), a read of data whose plaintext
 			// manifest isn't stored under the data's KMS key fails; #1615: and
 			// so does one through a plaintext manifest of its chain.
-			storage := es.readGuard(s3Client, bucket, prefix, uploadID, trustPlaintext)
+			storage := es.readGuard(s3Client, bucket, prefix, uploadID, trustPlaintext, trustKeys)
 			se := oneCallExtractor(m, storage).SetBucket(bucket).
 				SetPrefix(prefix).
 				SetExisting(existing.policy()).
@@ -289,6 +290,7 @@ Examples:
 	cmd.Flags().StringVar(&asOfStr, "as-of", "", "With --dataset-id: browse the newest version made on or before this day (YYYY-MM-DD, in the local time zone)")
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 	addAllowMixedRootsFlag(cmd, &allowMixed, "Restore")
 
 	return cmd

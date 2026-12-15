@@ -9,12 +9,13 @@ cargoship dataset diff S3_URL --dataset-id ID --from V --to V [flags]
 ### Options
 
 ```
-      --dataset-id string   Dataset ID (from 'cargoship dataset list')
-      --from string         Baseline version: a number (v2 → 2), a date (YYYY-MM-DD, local time: the last version made by the end of that day), or an upload ID
-  -h, --help                help for diff
-      --json                Output as JSON
-  -r, --region string       AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --to string           Target version: a number, a date (local time) or an upload ID; default HEAD (latest)
+      --dataset-id string            Dataset ID (from 'cargoship dataset list')
+      --from string                  Baseline version: a number (v2 → 2), a date (YYYY-MM-DD, local time: the last version made by the end of that day), or an upload ID
+  -h, --help                         help for diff
+      --json                         Output as JSON
+  -r, --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --to string                    Target version: a number, a date (local time) or an upload ID; default HEAD (latest)
+      --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable, or a comma list) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
 ```
 
 ### Options inherited from parent commands

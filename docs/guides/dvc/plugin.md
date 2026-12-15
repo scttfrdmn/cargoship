@@ -150,7 +150,11 @@ key and whose plaintext manifest isn't stored under that key, since it may have
 replaced an encrypted one (see
 [Plaintext manifests over KMS-encrypted data](/project/security#plaintext-manifests-over-kms-encrypted-data)).
 A `dvc pull` of a file from such an upload fails with the error `restore`
-printed. The plugin has no option to pass `--trust-plaintext-manifest`.
+printed. The plugin has no option to pass `--trust-plaintext-manifest`. Since
+v0.54.0 the same goes for an encrypted manifest sealed under another key than
+the version it builds on, as after a key rotation, which `restore` takes
+`--trust-manifest-key` for (see
+[Encrypted manifests and the key they are sealed under](/project/security#encrypted-manifests-and-the-key-they-are-sealed-under)).
 
 First find out how the manifest got there
 ([Recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).

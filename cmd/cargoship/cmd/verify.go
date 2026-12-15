@@ -12,6 +12,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -26,8 +27,9 @@ func NewVerifyCmd() *cobra.Command {
 		verbose  bool
 		deep     bool
 
-		allowRelocated bool // #1426
-		trustPlaintext bool // #1560
+		allowRelocated bool         // #1426
+		trustPlaintext bool         // #1560
+		trustKeys      manifestKeys // #2300
 	)
 
 	cmd := &cobra.Command{
@@ -225,7 +227,8 @@ Exit Codes:
 				var missing []string
 				if !deep {
 					// #1581: --deep checks this against every object it reads.
-					storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Chain(readChain).Trust(trustPlaintext)
+					storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Chain(readChain).
+						Trust(trustPlaintext).TrustKeys(trustKeys)
 					missing = warnManifestStorage(ctx, os.Stdout, bucket, storage)
 				}
 				fmt.Println()
@@ -338,7 +341,8 @@ Exit Codes:
 						// #1560: check each plaintext manifest against how its
 						// version's data is stored, as the data is read; #1615:
 						// each of the chain's, the one read above all.
-						storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Chain(readChain).Trust(trustPlaintext)
+						storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Chain(readChain).
+							Trust(trustPlaintext).TrustKeys(trustKeys)
 						derr := runDeepVerify(ctx, storage, storage, m, bucket, prefix, verbose)
 						if errors.Is(derr, manifest.ErrManifestDowngrade) {
 							return errors.Join(ErrSilent, derr)
@@ -409,6 +413,7 @@ Exit Codes:
 	cmd.MarkFlagsMutuallyExclusive("quick", "deep")
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 
 	return cmd
 }
@@ -645,6 +650,43 @@ func addTrustPlaintextManifestFlag(cmd *cobra.Command, v *bool) {
 			"(written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest")
 }
 
+// addTrustManifestKeyFlag adds --trust-manifest-key, for a command that
+// reads an upload's data or its chain's manifests (#2300).
+func addTrustManifestKeyFlag(cmd *cobra.Command, v *manifestKeys) {
+	cmd.Flags().Var(v, "trust-manifest-key",
+		"Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable, or a "+
+			"comma list) as its dataset's, as after a key rotation; without it, one sealed under another key than the "+
+			"version it builds on, or its data, is not trusted")
+}
+
+// manifestKeys is --trust-manifest-key's value: the KMS keys, each named by
+// its key ARN or key ID, whose sealed manifests are trusted (#2300). An alias
+// is refused: it names whichever key it points at now. A value may list keys
+// separated by commas, as pflag's string slices take them (#2300 review): no
+// key ARN or ID holds one.
+type manifestKeys []string
+
+// String joins the keys.
+func (k *manifestKeys) String() string { return strings.Join(*k, ",") }
+
+// Type names the value in help.
+func (k *manifestKeys) Type() string { return "key-arn" }
+
+// Set adds the keys s lists, separated by commas; none when any of them
+// doesn't name one key.
+func (k *manifestKeys) Set(s string) error {
+	keys := strings.Split(s, ",")
+	for i, key := range keys {
+		keys[i] = strings.TrimSpace(key)
+		if !encryption.NamesOneKey(keys[i]) {
+			return fmt.Errorf("%q doesn't name one KMS key: give its key ARN (an alias names whichever key it points at "+
+				"now; 'aws kms describe-key --key-id ALIAS' shows the ARN of the one it does)", keys[i])
+		}
+	}
+	*k = append(*k, keys...)
+	return nil
+}
+
 // manifestStorageVerdict is what a manifest.ManifestStorageGuard found (#1560).
 type manifestStorageVerdict interface {
 	Err() error
@@ -655,6 +697,25 @@ type manifestStorageVerdict interface {
 // manifest (#1560).
 const trustPlaintextHint = "if you know the manifest is genuine (written by a CargoShip older than v0.44.0, or rewritten " +
 	"by hand), pass --trust-plaintext-manifest"
+
+// trustKeyHint names the opt-out in a refusal of an encrypted manifest sealed
+// under a key that isn't shown to be its dataset's (#2300).
+const trustKeyHint = "if the key a manifest is sealed under is one of this dataset's (a sync with a new --kms-key-id), " +
+	"pass --trust-manifest-key with that key's ARN"
+
+// manifestTrustHint names the opt-out for err, a guard's refusals
+// (#1560, #2300): trustPlaintextHint for a plaintext manifest's, trustKeyHint
+// for an encrypted one's, both for both.
+func manifestTrustHint(err error) string {
+	var plain *manifest.UnauthenticatedManifestError
+	switch key := errors.Is(err, manifest.ErrManifestKeyNotTrusted); {
+	case key && errors.As(err, &plain):
+		return trustPlaintextHint + "; " + trustKeyHint
+	case key:
+		return trustKeyHint
+	}
+	return trustPlaintextHint
+}
 
 // reportManifestStorage prints what storage found about the upload's
 // manifests and returns its refusal, wrapped with the opt-out (#1560). A nil
@@ -670,8 +731,8 @@ func reportManifestStorage(storage manifestStorageVerdict) error {
 	if err == nil {
 		return nil
 	}
-	fmt.Printf("\n❌ Deep verification FAIL — the manifest is not trusted:\n   %v\n   💡 %s\n", err, trustPlaintextHint)
-	return fmt.Errorf("deep verification failed: %w; %s", err, trustPlaintextHint)
+	fmt.Printf("\n❌ Deep verification FAIL — the manifest is not trusted:\n   %v\n   💡 %s\n", err, manifestTrustHint(err))
+	return fmt.Errorf("deep verification failed: %w; %s", err, manifestTrustHint(err))
 }
 
 // readRefusal prints to w what storage noted while verb read an upload's data,
@@ -690,7 +751,7 @@ func readRefusal(w io.Writer, storage manifestStorageVerdict, verb string, resto
 	if restored > 0 {
 		written = fmt.Sprintf(" (%d file(s) of versions whose manifests are trusted were written to %s)", restored, dir)
 	}
-	return fmt.Errorf("%s refused: %w%s; %s", verb, err, written, trustPlaintextHint)
+	return fmt.Errorf("%s refused: %w%s; %s", verb, err, written, manifestTrustHint(err))
 }
 
 // warnManifestStorage is what verify says about how the manifest it read is
@@ -715,7 +776,7 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 	case errors.Is(err, manifest.ErrManifestDowngrade):
 		_, _ = fmt.Fprintf(w, "⚠️  The manifest is not trusted: %v\n"+
 			"   verify --deep refuses this manifest, and restore, download, browse and shell read no data through it.\n"+
-			"   💡 %s\n", err, trustPlaintextHint)
+			"   💡 %s\n", err, manifestTrustHint(err))
 	case errors.Is(err, manifest.ErrDataObjectMissing):
 		// #2140 review: an older version's HEAD may have been refused, so
 		// only the first object looked for is known to be missing.
@@ -724,6 +785,35 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: %v\n", err)
 	}
 	return missing
+}
+
+// keysRefusal prints to w the notes of judging the KMS keys the encrypted
+// manifests a command read are sealed under, and returns err, the refusals,
+// with the opt-out; nil when there are none (#2300). It is for a command that
+// reads an upload's manifests but none of its data, so it judges only what
+// takes no request (manifest.CheckManifestKeys), as the dvc commands do.
+func keysRefusal(w io.Writer, verb string, notes []string, err error) error {
+	for _, n := range notes {
+		_, _ = fmt.Fprintf(w, "⚠️  %s\n", n)
+	}
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s refused: %w; %s", verb, err, trustKeyHint)
+}
+
+// warnManifestKeys is keysRefusal for a command that only shows the manifests
+// it read, as list, info and the dataset commands do: it prints the refusals
+// on w, and the command goes on (#2300).
+func warnManifestKeys(w io.Writer, notes []string, err error) {
+	for _, n := range notes {
+		_, _ = fmt.Fprintf(w, "⚠️  %s\n", n)
+	}
+	if err == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  WARNING: a manifest shown is not trusted: %v\n"+
+		"   restore, download, browse, shell, dvc and verify --deep refuse it.\n   💡 %s\n", err, trustKeyHint)
 }
 
 // checksumName names m's checksum algorithm for output: "sha256", or
