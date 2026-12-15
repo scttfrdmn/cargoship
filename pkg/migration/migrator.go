@@ -232,6 +232,7 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 				"key", source.Key,
 				"error", err)
 			result.Errors = append(result.Errors, fmt.Errorf("delete original: %w", err))
+			result.OriginalDeleteFailed = err.Error() // #2320 review
 		} else {
 			result.OriginalArchiveDeleted = true
 		}
@@ -239,7 +240,8 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 
 	// Success! A refused --delete-original is not: the caller asked for the
 	// original to be gone and it isn't, so a script must not proceed as if it were.
-	result.Success = deleteBlocker == nil && uploadResult.LeftOut == nil // #1766
+	// #2320 review: nor is a delete of the original that failed.
+	result.Success = deleteBlocker == nil && uploadResult.LeftOut == nil && result.OriginalDeleteFailed == "" // #1766
 	result.Duration = time.Since(startTime)
 	result.ExtractionTime = extractDuration
 	result.UploadTime = uploadDuration

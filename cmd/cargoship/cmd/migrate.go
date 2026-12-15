@@ -225,21 +225,7 @@ Examples:
 				}
 			}
 
-			if !result.Success {
-				if result.OriginalDeleteRefused != "" {
-					return fmt.Errorf("migration uploaded the data but kept the original archive: %s", result.OriginalDeleteRefused)
-				}
-				// #1766: the upload left files out, and recorded the rest.
-				for _, e := range result.Errors {
-					var left *pipeline.SkippedFilesError
-					if errors.As(e, &left) {
-						return fmt.Errorf("migration stored the archive's other files: %w", left)
-					}
-				}
-				return fmt.Errorf("migration completed with errors")
-			}
-
-			return nil
+			return migrateFailure(result, sourceArchive, destination)
 		},
 	}
 
@@ -468,4 +454,29 @@ func shardsLine(ids []int) string {
 		names[i] = fmt.Sprintf("shard-%d", id)
 	}
 	return fmt.Sprintf("%d (%s)", len(ids), strings.Join(names, ", "))
+}
+
+// migrateFailure is the error a migration that isn't a Success exits 1 with,
+// nil for one that is.
+func migrateFailure(result *migration.MigrateResult, sourceArchive, destination string) error {
+	if result.Success {
+		return nil
+	}
+	if result.OriginalDeleteRefused != "" {
+		return fmt.Errorf("migration uploaded the data but kept the original archive: %s", result.OriginalDeleteRefused)
+	}
+	// #2320 review: the delete of the original failed, and the run exited 0.
+	if result.OriginalDeleteFailed != "" {
+		return fmt.Errorf("migration stored %s as upload %s under %s, but the original archive wasn't deleted: %s. "+
+			"The migration itself is complete; once `cargoship verify --deep` of the upload passes, delete the original "+
+			"yourself", sourceArchive, result.UploadID, destination, result.OriginalDeleteFailed)
+	}
+	// #1766: the upload left files out, and recorded the rest.
+	for _, e := range result.Errors {
+		var left *pipeline.SkippedFilesError
+		if errors.As(e, &left) {
+			return fmt.Errorf("migration stored the archive's other files: %w", left)
+		}
+	}
+	return fmt.Errorf("migration completed with errors")
 }

@@ -76,7 +76,9 @@ On failure, stdout gets an error object instead:
 Since v0.54.0 ([#2320](https://github.com/scttfrdmn/cargoship/issues/2320)) an
 error raised before the run starts prints the error object too, with
 `"exit_code": 2`: a wrong number of arguments, a config file that can't be
-read, or an unknown `--context`. Before, stdout was empty. A command line that
+read, an unknown `--context`, a `--memory-limit` that isn't a size, or
+`--pprof` on a public address without `--allow-public-observability`. Before,
+stdout was empty. A command line that
 can't be parsed, such as one with an unknown flag or a flag value of the wrong
 type, still prints its error on stderr only, and exits `2`. The parse stops at
 that flag, so whether `--json` was passed isn't known.

@@ -855,6 +855,12 @@ Check the reason before you delete the original by hand. It is on stderr, under
 ([#2320](https://github.com/scttfrdmn/cargoship/issues/2320)) it was on stdout,
 under "Warnings:".
 
+If the delete itself fails, as without `s3:DeleteObject` on the original,
+`migrate` says `migration stored … as upload … under …, but the original
+archive wasn't deleted: …` and exits `1`. The new upload is stored and
+complete. Check it with `cargoship verify --deep`, then delete the original
+yourself. Before v0.54.0 this exited `0`, with the original still there.
+
 ### An upload is refused by a budget or quota
 
 `upload`, `sync`, `create upload`, `migrate`, `resume` and each `ghostship run`

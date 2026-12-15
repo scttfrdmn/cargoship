@@ -31,6 +31,12 @@ func TestUploadJSON_ErrorsBeforeTheRunPrintTheErrorObject(t *testing.T) {
 			args: []string{"sync", "./src", "s3://b/p", "--json"}, want: ".cargoship.yaml"},
 		{name: "upload, an unknown --context", args: []string{"upload", "./src", "s3://b/p", "--json", "--context", "bogus"},
 			want: "bogus"},
+		// #2320 review: the root's pre-run exited 2 itself (checkErr), so
+		// these printed no object either, and ran no deferred cleanup.
+		{name: "upload, a --memory-limit that isn't a size", args: []string{"upload", "./src", "s3://b/p", "--json",
+			"--memory-limit", "bogus"}, want: "--memory-limit"},
+		{name: "sync, --pprof on a public address", args: []string{"sync", "./src", "s3://b/p", "--json",
+			"--pprof", "--pprof-addr", "0.0.0.0:6060"}, want: "refusing to start runtime profiler"},
 		{name: "without --json", args: []string{"upload", "./src"}},
 		{name: "an unknown flag", args: []string{"upload", "--json", "--bogus", "./src", "s3://b/p"}},
 	} {

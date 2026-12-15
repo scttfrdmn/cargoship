@@ -90,4 +90,34 @@ func TestUploadJSON_UnchangedIsTheDatasetsMode(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, same.Unchanged)
 	assert.True(t, same.Direct, "the upload it follows is stored direct")
+
+	// #2320 review: a version of deletions only stores no file, so the mode is
+	// its chain's.
+	t.Run("a version of deletions only", func(t *testing.T) {
+		src := writeSourceTree(t, map[string]string{
+			"one.txt": "cargoship-test 2320 deletions one\n",
+			"two.txt": "cargoship-test 2320 deletions two\n",
+		})
+		const prefix = "unchanged-deletions-2320"
+		dest := "s3://" + e.bucket + "/" + prefix
+		v1, err := runJSONCmd(t, NewSyncCmd(), src, dest, "--ignore-budget")
+		require.NoError(t, err)
+		require.True(t, v1.Direct)
+		require.NoError(t, os.Remove(filepath.Join(src, "two.txt")))
+		v2, err := runJSONCmd(t, NewSyncCmd(), src, dest, "--ignore-budget", "--track-deletes")
+		require.NoError(t, err)
+		require.Equal(t, 1, v2.Deleted, "a version of the deletion alone")
+		require.Zero(t, v2.Files)
+
+		same, err := runJSONCmd(t, NewUploadCmd(), src, dest, "--ignore-budget", "--incremental",
+			"--prev-manifest", e.prevManifestFile(t, prefix, v2.UploadID))
+		require.NoError(t, err)
+		assert.True(t, same.Unchanged)
+		assert.True(t, same.Direct, "the chain the version of deletions builds on is stored direct")
+
+		again, err := runJSONCmd(t, NewSyncCmd(), src, dest, "--ignore-budget", "--dry-run")
+		require.NoError(t, err)
+		assert.True(t, again.Unchanged)
+		assert.True(t, again.Direct, "sync merges the chain too")
+	})
 }

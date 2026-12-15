@@ -66,8 +66,7 @@ func NewRootCmdWithVersion(lo io.Writer, versionInfo string) *cobra.Command {
 			if _, err := newContextManager(cmd); err != nil {
 				return err
 			}
-			globalPersistentPreRun(cmd, args)
-			return nil
+			return globalPersistentPreRun(cmd, args) // #2320 review: its errors, not an exit
 		},
 		PersistentPostRun: globalPersistentPostRun,
 		SilenceUsage:      true, // Usage too heavy to print out every time this thing fails
@@ -337,10 +336,14 @@ func refuseUnreadableConfig(cmd *cobra.Command) error {
 	return nil
 }
 
-func globalPersistentPreRun(cmd *cobra.Command, _ []string) {
-	// Set up single logging first
-	// setupSingleLoggingWithCmd(cmd)
-
+// globalPersistentPreRun sets up what every command runs with: the logger,
+// context awareness, --memory-limit, --pprof and --profile. A flag it can't
+// take is a usage error, exit 2, returned (#2320 review): it called checkErr,
+// which exited the process itself, so `upload --json` and `sync --json`
+// printed no error object (reportJSONUsageErrors) and no deferred cleanup ran.
+// --memory-limit is checked before the profiler starts, so a bad one starts
+// nothing.
+func globalPersistentPreRun(cmd *cobra.Command, _ []string) error {
 	// #894: logs, warnings and the top-level error line go to stderr, so they
 	// never mix into a command's --json output and `2>/dev/null` hides them.
 	// stdout (the root's out writer) carries help, shell completion and each
@@ -351,46 +354,48 @@ func globalPersistentPreRun(cmd *cobra.Command, _ []string) {
 	// Initialize context awareness
 	initializeContextAwareness(cmd)
 
+	memLimit, err := cmd.Flags().GetString("memory-limit")
+	if err != nil {
+		return fmt.Errorf("--memory-limit: %w", err)
+	}
+	var memLimitInt64 int64
+	if memLimit != "" {
+		memLimitB, merr := humanize.ParseBytes(memLimit)
+		if merr != nil {
+			return fmt.Errorf("%w: --memory-limit %q isn't a size, such as 4GiB: %w", ErrUsage, memLimit, merr)
+		}
+		if memLimitInt64, err = uint64ToInt64(memLimitB); err != nil {
+			return fmt.Errorf("%w: --memory-limit %s is over the largest limit, %d bytes: %w", ErrUsage, memLimit,
+				int64(math.MaxInt64), err)
+		}
+	}
+
 	// Enable runtime profiling if requested
 	if runtimeProfile {
 		addr, _ := cmd.Flags().GetString("pprof-addr")
 		allowPublic, _ := cmd.Flags().GetBool("allow-public-observability")
 		// CSH-SEC-007: refuse to expose the unauthenticated pprof endpoint on a
 		// non-loopback interface unless explicitly allowed.
-		checkErr(bindguard.Guard("pprof", addr, allowPublic), "refusing to start runtime profiler")
+		if err := bindguard.Guard("pprof", addr, allowPublic); err != nil {
+			return fmt.Errorf("%w: refusing to start runtime profiler: %w", ErrUsage, err)
+		}
 		enableRuntimeProfiling(addr)
 	}
-	/*
-		lo, ok := cmd.Context().Value(inventory.LogWriterKey).(io.Writer)
-		if ok {
-			setupLogging(lo)
-		} else {
-			log.Warn().Msg("could not set up log writer")
-		}
-	*/
-	memLimit, err := cmd.Flags().GetString("memory-limit")
-	checkErr(err, "Could not find memory limit")
 	if memLimit != "" {
-		memLimitB, merr := humanize.ParseBytes(memLimit)
-		checkErr(merr, fmt.Sprintf("could not convert %v to bytes", memLimit))
-		memLimitInt64, err := uint64ToInt64(memLimitB)
-		checkErr(err, "memory limit value exceeds int64 range")
 		debug.SetMemoryLimit(memLimitInt64)
-		slog.Info("overriding memory handling with limit", "mem-limit", memLimit, "mem-limit-bytes", memLimitB)
+		slog.Info("overriding memory handling with limit", "mem-limit", memLimit, "mem-limit-bytes", memLimitInt64)
 	}
-	// log.Fatal().Msgf("Profile is set to %+v", profile)
 	if profile {
 		slog.Info("enabling cpu profiling")
 		var err error
-		cpufile, err = os.CreateTemp("", "cpuprofile")
-		if err != nil {
-			panic(err)
+		if cpufile, err = os.CreateTemp("", "cpuprofile"); err != nil {
+			return fmt.Errorf("--profile: create the CPU profile file: %w", err)
 		}
-		err = pprof.StartCPUProfile(cpufile)
-		if err != nil {
-			panic(err)
+		if err = pprof.StartCPUProfile(cpufile); err != nil {
+			return fmt.Errorf("--profile: start the CPU profile: %w", err)
 		}
 	}
+	return nil
 }
 
 func globalPersistentPostRun(_ *cobra.Command, _ []string) {
