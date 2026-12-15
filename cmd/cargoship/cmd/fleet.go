@@ -430,7 +430,9 @@ The monitor can't check a writer it can't read, so it alerts on that too
   - a pass whose listing of the writers fails, such as with no s3:ListBucket.
     Such a pass still checks the budgets.
 An alert names the permission only when AWS refused the request (AccessDenied);
-for any other error it names the error.
+for any other error it names the error. It alerts as well on a pass whose
+budget check fails (#2352): the budget store can't be read, a budget can't be
+checked, or a budget alert failed to send, so no budget alert would go out.
 Each pass logs "fleet check complete" with how many writers it found, and how
 many were stale, unhealthy, unreadable and warned.
 
@@ -509,8 +511,20 @@ Examples:
 			// both fleet-freshness and budget alerting.
 			monitorBudgets := func(ctx context.Context) error {
 				bErr := mgr.MonitorBudgets(ctx)
-				if bErr != nil {
-					logger.Error("budget monitoring failed", "err", bErr)
+				if bErr == nil {
+					return nil
+				}
+				logger.Error("budget monitoring failed", "err", bErr)
+				if ctx.Err() != nil || errors.Is(bErr, context.Canceled) {
+					return bErr // stopping: it failed for that
+				}
+				// #2352: and it is alerted on, as a failed listing is (#2304):
+				// without --once a pass's error is only logged, so a budget
+				// store that stopped loading stopped every budget alert, and
+				// nobody was told.
+				if aErr := mgr.NotifyBudgetCheckFailed(ctx, args[0], bErr, threshold); aErr != nil {
+					logger.Error("failed to send failed-budget-check alert", "target", args[0], "err", aErr)
+					return fmt.Errorf("%w (and its alert failed to send: %w)", bErr, aErr)
 				}
 				return bErr
 			}
