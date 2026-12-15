@@ -398,6 +398,14 @@ v0.52.0 records none, and continues the versions below it only when they form
 one line, with no fork. In each case a copy whose branch isn't known is taken
 for unrecorded, and the prune is refused.
 
+A path that changed between a file and a directory, as above, drops files
+the same way: a kept version holds the file `d`, so the older
+version's `d/x` is in no kept version, and a prune of that version removes its
+last copy. Since v0.54.0 the refusal names that cause and the kept file in the
+way, as `d/x (under d, a file in a kept version)`, and names the full-version
+and fork causes only for the other files
+([#2299](https://github.com/scttfrdmn/cargoship/issues/2299)).
+
 `cargoship delete` of one version judges it the same way
 ([#1891](https://github.com/scttfrdmn/cargoship/issues/1891)): the version is
 the one removed, and every other version of its dataset is kept. No version

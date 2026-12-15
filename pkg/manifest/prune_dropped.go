@@ -282,6 +282,90 @@ func (p *PrunePlan) UnrecordedDrops(dropped []string) []string {
 	return out
 }
 
+// A TypeChange is a file a prune drops whose place a kept version holds as
+// the other type (#2299): a file at a directory above it, or files under it.
+// The path changed between a directory and a file in the source, and the
+// newer version's file hides the older version's entries there (#2195), so
+// no kept version holds the file, and only the versions the prune removes do.
+type TypeChange struct {
+	Path string // the dropped file, as DroppedPaths names it
+	// File is the place (restoredAt) of a file a kept version holds there:
+	// the directory above Path that became a file when Under, and otherwise
+	// the least place under Path, which became a directory.
+	File  string
+	Under bool
+}
+
+// TypeChanges returns, in order, those of dropped (from DroppedPaths or
+// DroppedPathsByEntries) that a kept version can't hold because it holds
+// their place as the other type (#2299), each with a kept file there. A
+// dropped path is judged at each place a pruned version that stores it so
+// puts it, other than a kept one, as UnrecordedDrops judges it. Places
+// compare exactly, so a change in case alone isn't one. Nil before
+// DroppedPaths runs.
+//
+// Without it a prune of a dataset whose syncs don't track deletes was
+// refused for such files with only the causes of a full version or a fork,
+// which sent the user to the wrong place.
+func (p *PrunePlan) TypeChanges(dropped []string) []TypeChange {
+	if len(dropped) == 0 || len(p.keptAt) == 0 {
+		return nil
+	}
+	spelled := make(map[string]bool, len(dropped))
+	for _, d := range dropped {
+		spelled[filepath.ToSlash(d)] = true
+	}
+	below := keptBelow(p.keptAt)
+	found, where := make(map[string]TypeChange), restoredAt{}
+	for _, m := range p.Prune {
+		for j := range m.Files {
+			f := &m.Files[j]
+			d := filepath.ToSlash(f.Path)
+			if _, ok := found[d]; ok || f.S3Key == "" || !spelled[d] {
+				continue
+			}
+			at := where.of(m, f.Path)
+			if p.keptAt[at] {
+				continue
+			}
+			for up := parentPlace(at); up != ""; up = parentPlace(up) {
+				if p.keptAt[up] {
+					found[d] = TypeChange{File: up, Under: true}
+					break
+				}
+			}
+			if _, ok := found[d]; !ok {
+				if k, ok := below[at]; ok {
+					found[d] = TypeChange{File: k}
+				}
+			}
+		}
+	}
+	var out []TypeChange
+	for _, d := range dropped {
+		if c, ok := found[filepath.ToSlash(d)]; ok {
+			c.Path = d
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// keptBelow returns, for each directory place above a place of kept, the
+// least place of kept under it.
+func keptBelow(kept map[string]bool) map[string]string {
+	below := make(map[string]string)
+	for k := range kept {
+		for d := parentPlace(k); d != ""; d = parentPlace(d) {
+			if least, ok := below[d]; ok && least <= k {
+				break // every place above d holds one no greater too
+			}
+			below[d] = k
+		}
+	}
+	return below
+}
+
 // pathMention is how a version mentions a path: it stores it, records it
 // deleted, or both.
 type pathMention struct {

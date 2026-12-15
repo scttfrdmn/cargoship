@@ -851,8 +851,11 @@ func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
 // v0.52.0, every expiry, every 30 days). Or the dataset forked with no full
 // version (#1019): two agents under one writer id, or two syncs that
 // overlapped, each built a version on one, and the prune keeps one fork
-// (#1826 review round 2). A file a version recorded deleted while the syncs
-// tracked deletes isn't refused (#1757 review).
+// (#1826 review round 2). Or a path changed between a directory and a file
+// in the source, and a kept version's file stands where the dropped file
+// can't be beside it (#2195); the refusal names that cause for those
+// (unrecordedDropsError, #2299). A file a version recorded deleted while the
+// syncs tracked deletes isn't refused (#1757 review).
 func droppedFiles(ctx context.Context, out io.Writer, plan *manifest.PrunePlan, fetch manifest.ChainFetcher, allow bool) error {
 	dropped, err := plan.DroppedPaths(ctx, fetch)
 	if err != nil {
@@ -863,25 +866,68 @@ func droppedFiles(ctx context.Context, out io.Writer, plan *manifest.PrunePlan, 
 	}
 	if plan.KeepsDeletedFiles() && !allow {
 		if kept := plan.UnrecordedDrops(dropped); len(kept) > 0 {
-			return fmt.Errorf("refusing to prune: the kept versions record that this dataset's syncs don't track deletes "+
-				"(sync, or ghostship run, without --track-deletes), so a file deleted from the source stays in the "+
-				"backup. This prune would remove the last versions that hold %d file(s) that no kept version does and "+
-				"no version recorded deleted: %s. A full version leaves out the files deleted locally. sync --force "+
-				"uploads one. So do a sync or ghostship cycle in place of a chain of two source roots, or of a version "+
-				"compacted from one, or of a chain with legacy chunks; a ghostship cycle on a version that records a "+
-				"relative root; and a ghostship cycle whose cached version was deleted, or whose manifest cache entry "+
-				"expired: before v0.52.0 at every expiry, every 30 days, and since then when the entry can't be "+
-				"re-validated, because a data object or a manifest it needs is gone, the entry records no chain and the "+
-				"writer can't read its manifests, or listing the writer's uploads/ was denied. A dataset that forked "+
-				"drops such files with no full version: two agents under one writer id, or two syncs that overlapped, "+
-				"each built a version on the same one, and the prune keeps only one of them. Restore them from a version "+
-				"this prune removes if they matter, or keep more versions; pass --allow-dropping-files to prune them anyway",
-				len(kept), namedList(kept))
+			return unrecordedDropsError(kept, plan.TypeChanges(kept))
 		}
 	}
 	_, _ = fmt.Fprintf(out, "  ⚠️  Drop: %d file(s) no kept version holds leave the backup with the pruned versions: %s.\n",
 		len(dropped), namedList(dropped))
 	return nil
+}
+
+// unrecordedDropsError is droppedFiles' refusal of a prune that drops kept,
+// files no kept version holds and no version recorded deleted. changed are
+// those of them whose path changed between a directory and a file in the
+// source (manifest.TypeChanges): the refusal names that cause, and the kept
+// file at each one's place, and names the causes of a full version or a fork
+// only for the others (#2299). It named only those, so a refusal after a type
+// change (#2195) sent the user to look for a sync --force or a fork.
+func unrecordedDropsError(kept []string, changed []manifest.TypeChange) error {
+	var b strings.Builder
+	_, _ = fmt.Fprintf(&b, "refusing to prune: the kept versions record that this dataset's syncs don't track deletes "+
+		"(sync, or ghostship run, without --track-deletes), so a file deleted from the source stays in the "+
+		"backup. This prune would remove the last versions that hold %d file(s) that no kept version does and "+
+		"no version recorded deleted: %s. ", len(kept), namedList(kept))
+	if len(changed) > 0 {
+		subject, them := "They", "them"
+		switch {
+		case len(changed) == len(kept) && len(kept) == 1:
+			subject, them = "It", "it"
+		case len(changed) < len(kept):
+			subject = fmt.Sprintf("%d of them", len(changed))
+			if len(changed) == 1 {
+				them = "it"
+			}
+		}
+		named := make([]string, 0, min(len(changed), manifest.MaxNamedSkipped))
+		for _, c := range changed[:cap(named)] {
+			if c.Under {
+				named = append(named, fmt.Sprintf("%s (under %s, a file in a kept version)", c.Path, c.File))
+			} else {
+				named = append(named, fmt.Sprintf("%s (a directory holding %s in a kept version)", c.Path, c.File))
+			}
+		}
+		_, _ = fmt.Fprintf(&b, "%s left the kept versions when a path changed between a directory and a file in "+
+			"the source (#2195): a kept version holds a file that can't be beside %s: %s. ",
+			subject, them, namedListOf(named, len(changed)))
+	}
+	if len(changed) < len(kept) {
+		full := "A full version"
+		if len(changed) > 0 {
+			full = "For the others: a full version"
+		}
+		b.WriteString(full + " leaves out the files deleted locally. sync --force " +
+			"uploads one. So do a sync or ghostship cycle in place of a chain of two source roots, or of a version " +
+			"compacted from one, or of a chain with legacy chunks; a ghostship cycle on a version that records a " +
+			"relative root; and a ghostship cycle whose cached version was deleted, or whose manifest cache entry " +
+			"expired: before v0.52.0 at every expiry, every 30 days, and since then when the entry can't be " +
+			"re-validated, because a data object or a manifest it needs is gone, the entry records no chain and the " +
+			"writer can't read its manifests, or listing the writer's uploads/ was denied. A dataset that forked " +
+			"drops such files with no full version: two agents under one writer id, or two syncs that overlapped, " +
+			"each built a version on the same one, and the prune keeps only one of them. ")
+	}
+	b.WriteString("Restore them from a version this prune removes if they matter, or keep more versions; " +
+		"pass --allow-dropping-files to prune them anyway")
+	return errors.New(b.String())
 }
 
 // mixedCompactions refuses a prune of plan whose compaction would merge a
