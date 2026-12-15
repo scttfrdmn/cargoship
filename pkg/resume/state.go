@@ -64,7 +64,7 @@ func saveState(state *UploadState, modes fileModes) error {
 		return fmt.Errorf("failed to create state directory: %w", err)
 	}
 	modes.dir, modes.upload, modes.warned = stateDir, state.UploadID, &state.notPrivateWarned
-	modes.restrict(stateDir, 0o700)
+	dirErr := modes.chmod(stateDir, 0o700)
 
 	// Update last save time
 	state.LastSave = time.Now()
@@ -80,13 +80,13 @@ func saveState(state *UploadState, modes fileModes) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(finalFile, strings.TrimSuffix(finalFile, StateFileExtension)+StateTempExtension, data, modes)
+	return writeAtomic(finalFile, strings.TrimSuffix(finalFile, StateFileExtension)+StateTempExtension, data, modes, dirErr)
 }
 
 // fileModes is how a save sets the modes of the state directory and its
 // files (#1440): os.Chmod, with a warning on os.Stderr when that fails, but
 // in tests. dir is the state directory, and upload the ID of the upload whose
-// state or snapshot is saved; warned is set once the save warned.
+// state or snapshot is saved; *warned is set once a save of it warned.
 type fileModes struct {
 	chmod  func(name string, mode os.FileMode) error
 	warn   io.Writer
@@ -98,12 +98,12 @@ type fileModes struct {
 // osModes are the fileModes of SaveState and SaveParentSnapshot.
 func osModes() fileModes { return fileModes{chmod: os.Chmod, warn: os.Stderr} }
 
-// restrict sets path's mode to mode. #1440: a mode it can't set, as on a
-// directory another user owns or a file system that keeps no modes, failed
-// the save, so the run kept no state to resume. The save goes on, and it
+// warnNotPrivate warns of err, the chmod of a save that couldn't make the
+// state private, once the save is done. #1440: a mode the save can't set, as
+// on a directory another user owns or a file system that keeps no modes,
+// failed the save, so the run kept no state to resume. The save goes on, and
 // warns, unless it has (*m.warned), that other users may read the state.
-func (m fileModes) restrict(path string, mode os.FileMode) {
-	err := m.chmod(path, mode)
+func (m fileModes) warnNotPrivate(err error) {
 	if err == nil || (m.warned != nil && *m.warned) {
 		return
 	}
@@ -117,12 +117,17 @@ func (m fileModes) restrict(path string, mode os.FileMode) {
 
 // writeAtomic writes data to finalFile through tempFile and a rename, so a
 // crash never leaves finalFile half written. Both are the user's alone.
-func writeAtomic(finalFile, tempFile string, data []byte, modes fileModes) error {
+// dirErr is the error of the state directory's chmod: the save warns of it,
+// or else of the temp file's, once finalFile is written.
+func writeAtomic(finalFile, tempFile string, data []byte, modes fileModes, dirErr error) error {
 	if err := os.WriteFile(tempFile, data, 0o600); err != nil {
 		return fmt.Errorf("failed to write temp state file: %w", err)
 	}
 	// WriteFile keeps the mode of a temp file a crashed save left behind.
-	modes.restrict(tempFile, 0o600)
+	notPrivate := dirErr
+	if err := modes.chmod(tempFile, 0o600); err != nil && notPrivate == nil {
+		notPrivate = err
+	}
 
 	// Atomic rename
 	if err := os.Rename(tempFile, finalFile); err != nil {
@@ -131,6 +136,7 @@ func writeAtomic(finalFile, tempFile string, data []byte, modes fileModes) error
 		return fmt.Errorf("failed to rename temp state file: %w", err)
 	}
 
+	modes.warnNotPrivate(notPrivate)
 	return nil
 }
 
@@ -198,12 +204,12 @@ func saveParentSnapshot(uploadID string, snap *ParentSnapshot, modes fileModes) 
 		return fmt.Errorf("failed to create state directory: %w", err)
 	}
 	modes.dir, modes.upload, modes.warned = stateDir, uploadID, new(bool)
-	modes.restrict(stateDir, 0o700)
+	dirErr := modes.chmod(stateDir, 0o700)
 	data, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal parent snapshot to JSON: %w", err)
 	}
-	return writeAtomic(finalFile, finalFile+".tmp", data, modes)
+	return writeAtomic(finalFile, finalFile+".tmp", data, modes, dirErr)
 }
 
 // LoadParentSnapshot loads the parent snapshot of upload uploadID. It

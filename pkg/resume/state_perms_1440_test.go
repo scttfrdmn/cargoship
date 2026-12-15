@@ -148,3 +148,34 @@ func TestSaveState_SavesWhatItCantMakePrivate(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(warn.String(), "Warning"), warn.String())
 	assert.Contains(t, warn.String(), id)
 }
+
+// TestSaveState_WarnsOnlyOfASavedState pins #1440's review: the warning that
+// other users may read the state says it is saved, and it was written as soon
+// as a chmod failed, before the write, so a save that then failed warned of a
+// state it never saved. It warns once the state is saved, and not otherwise.
+func TestSaveState_WarnsOnlyOfASavedState(t *testing.T) {
+	var warn bytes.Buffer
+	modes := fileModes{
+		chmod: func(name string, _ os.FileMode) error {
+			return &fs.PathError{Op: "chmod", Path: name, Err: fs.ErrPermission}
+		},
+		warn: &warn,
+	}
+	dir, err := GetStateDir()
+	require.NoError(t, err)
+	id := "20261215-perms1440-unsaved"
+	state, err := statePath(dir, id)
+	require.NoError(t, err)
+	snap, err := parentSnapshotPath(dir, id)
+	require.NoError(t, err)
+	// A directory where each file goes, so the save's rename fails.
+	for _, final := range []string{state, snap} {
+		require.NoError(t, os.MkdirAll(filepath.Join(final, "x"), 0o700))
+		t.Cleanup(func() { _ = os.RemoveAll(final) })
+	}
+
+	require.Error(t, saveState(&UploadState{UploadID: id, StartTime: time.Now()}, modes))
+	assert.Empty(t, warn.String(), "a state save that failed warned of a saved state")
+	require.Error(t, saveParentSnapshot(id, &ParentSnapshot{UploadID: id}, modes))
+	assert.Empty(t, warn.String(), "a snapshot save that failed warned of a saved state")
+}

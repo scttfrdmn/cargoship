@@ -730,6 +730,7 @@ Examples:
 			if unfinishedNote != "" {
 				logger.Warn("unfinished uploads", "note", unfinishedNote)
 			}
+			unfinished.warn = func(msg string) { logger.Warn("unfinished uploads", "note", msg) } // #1440
 
 			// #1359: what a cycle backs up for watch path p. A symbolic link is
 			// refused unless the config sets follow_root_symlink on it; then the
