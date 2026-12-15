@@ -86,8 +86,10 @@ refusal holds whatever `--kms-key-id` says. An alias is matched through
 it points at now. An alias ARN in another account or region than the objects' key
 names another key, which takes no KMS request to tell. A genuine upload whose
 alias was pointed at another key, or whose bucket's default key changed, while it
-was interrupted is refused so too: point the alias or set the default back while
-it resumes, or resume it with `cargoship resume` on the host that started it.
+was interrupted is refused so too: resume it with `cargoship resume` on the host
+that started it. Only an upload started without `--encrypt-manifest` may instead
+point the alias or set the default back and resume here, since `create upload`
+writes the manifest in plaintext.
 
 When some can't be checked, and none shows another key, the resume is refused with
 exit `1`, unless `--kms-key-id` names the key the rest is stored under (`""` for

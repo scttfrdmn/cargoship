@@ -36,7 +36,12 @@ import (
 // listing is (n < 0), as a policy that denies s3:ListBucket refuses it, and
 // then checks each object with a HEAD. The mode listing asks for them
 // URL-encoded too since #2403 review round 5, for one page of 1000 keys,
-// named (ListedTransferMode), which those two leave to S3's default.
+// named (ListedTransferMode), which those two leave to S3's default. That
+// MaxKeys is all that tells them apart here (#2403 review round 6, nit 3),
+// so a change to the MaxKeys of either, such as dropping the mode listing's,
+// which S3 takes as its default anyway, must change this filter too: with
+// none, the stored-object checks' listings are counted and failed as the
+// mode listing's.
 func failModeListings(t *testing.T, prefix, id string, n int, status int, code string) *atomic.Int64 {
 	t.Helper()
 	var listed, all atomic.Int64

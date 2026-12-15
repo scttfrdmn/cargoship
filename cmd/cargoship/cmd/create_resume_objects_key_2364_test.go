@@ -221,7 +221,8 @@ func TestRefuseKeyOnlyTheObjectsShow(t *testing.T) {
 		{name: "the run's alias points elsewhere", s3: &storedKeyS3{objects: []string{chunk}, heads: underK},
 			keys: aliases, runKey: "alias/elsewhere", usage: true,
 			refused: []string{arn, "under KMS key alias/elsewhere (now key " + other + ")", "has no partial manifest",
-				"--kms-key-id " + arn, "If alias/elsewhere pointed at " + arn + " when it was started, point it back"}},
+				"--kms-key-id " + arn, "If it was started without --encrypt-manifest, and alias/elsewhere pointed at " +
+					arn + " then, point it back at that key while it resumes here."}},
 		// Round 3, nit 5: not "would store under alias/gone", which may be
 		// the same key.
 		{name: "the run's alias can't be resolved", s3: &storedKeyS3{objects: []string{chunk}, heads: underK},
@@ -237,7 +238,8 @@ func TestRefuseKeyOnlyTheObjectsShow(t *testing.T) {
 		{name: "no key, a partial that records none", s3: &storedKeyS3{objects: []string{partial, chunk}, heads: underK},
 			partial: true, usage: true, refused: []string{"its partial manifest records no key", "cargoship resume " + id,
 				"its encrypted partial manifest replaced by the one there",
-				"If the bucket's default encryption was SSE-KMS under " + arn + " when it was started, set it back"},
+				"If it was started without --encrypt-manifest, and the bucket's default encryption was SSE-KMS under " +
+					arn + " then, set it back while it resumes here."},
 			unsaid: []string{"interrupted before its first partial-manifest save"}},
 		// Round 3, nit 2: a partial that records a key is judged too.
 		{name: "a partial that records another key", s3: &storedKeyS3{objects: []string{partial, chunk}, heads: underK},
@@ -262,7 +264,9 @@ func TestRefuseKeyOnlyTheObjectsShow(t *testing.T) {
 				heads: map[string]*s3.HeadObjectOutput{chunk: under(types.ServerSideEncryptionAwsKms, s3Key)}},
 			keys: generating, keySet: true, warned: "the rest is stored as --kms-key-id says"},
 		{name: "no key, a bucket default of another key", s3: &storedKeyS3{objects: []string{chunk}, def: kmsDefault(other),
-			heads: underK}, usage: true, refused: []string{"SSE-KMS under " + other, "set it back"}},
+			heads: underK}, usage: true, refused: []string{"SSE-KMS under " + other,
+			"If it was started without --encrypt-manifest, and the bucket's default encryption was SSE-KMS under " +
+				arn + " then, set it back while it resumes here."}},
 		{name: `no key, a bucket default of another key, --kms-key-id ""`, s3: &storedKeyS3{objects: []string{chunk},
 			def: kmsDefault(other), heads: underK}, keySet: true, usage: true, refused: []string{"SSE-KMS under " + other}},
 		// Round 3, item 1: was "another key", exit 2, with no way past.

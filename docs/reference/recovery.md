@@ -198,7 +198,8 @@ what to run.
      `--encrypt-manifest` also resumes here with `--kms-key-id` set to the key
      the message names. If it names an alias with the key it points at now,
      or the bucket's default encryption, and that changed while the upload was
-     interrupted, point the alias or set the default back while it resumes. If
+     interrupted, an upload started without `--encrypt-manifest` may point the
+     alias or set the default back and resume here. If
      it says instead that the encryption of the objects `can't be checked`
      (exit `1`), grant what it names (`s3:ListBucket`, `s3:GetObject`,
      `s3:GetEncryptionConfiguration` or `kms:DescribeKey`) and run the command

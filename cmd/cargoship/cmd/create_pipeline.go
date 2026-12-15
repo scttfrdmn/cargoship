@@ -2216,8 +2216,11 @@ func (r *runStore) stores(ctx context.Context, stored string) (*runMismatch, err
 			return nil, r.defErr
 		}
 		named, under = r.defKey, "with no KMS key, under the bucket's default encryption, "+r.defDesc
-		changed = fmt.Sprintf(" If the bucket's default encryption was SSE-KMS under %s when it was started, set it "+
-			"back while it resumes.", stored)
+		// #2403 review round 6, nit 1: create upload writes its manifest in
+		// plaintext, so the advice holds, read alone, only for an upload
+		// started without --encrypt-manifest.
+		changed = fmt.Sprintf(" If it was started without --encrypt-manifest, and the bucket's default encryption "+
+			"was SSE-KMS under %s then, set it back while it resumes here.", stored)
 	}
 	switch {
 	case encryption.SameKey(stored, named):
@@ -2239,8 +2242,8 @@ func (r *runStore) stores(ctx context.Context, stored string) (*runMismatch, err
 	if b != named {
 		under += " (now key " + b + ")"
 		if r.key != "" {
-			changed = fmt.Sprintf(" If %s pointed at %s when it was started, point it back at that key while it "+
-				"resumes.", named, stored)
+			changed = fmt.Sprintf(" If it was started without --encrypt-manifest, and %s pointed at %s then, "+
+				"point it back at that key while it resumes here.", named, stored)
 		}
 	}
 	return &runMismatch{under: under, changed: changed}, nil

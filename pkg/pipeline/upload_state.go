@@ -366,8 +366,11 @@ func keepListedMode(config *PipelineConfig, uploadID, mode string) {
 // file named with a character XML 1.0 can't carry, such as U+0001, failed a
 // plain listing, as the SDK can't parse S3's answer: `create upload
 // --resume` with chunk flags then exited 1, and the pipeline chose the mode
-// afresh. A key that doesn't decode is passed over. The page is asked for at
-// S3's default of 1000 keys, by name, so it reads as the one page it is.
+// afresh. A key that doesn't decode is taken as it is (listedKeys). The page
+// is asked for at S3's default of 1000 keys, by name, so it reads as the one
+// page it is. #1856's harness (failModeListings, in
+// create_resume_listed_direct_1856_integration_test.go) tells this listing
+// from the stored-object checks' by that MaxKeys: change it there too.
 func ListedTransferMode(ctx context.Context, client listObjectsAPI, bucket, prefix, uploadID string) (string, error) {
 	base := manifest.UploadKey(prefix, uploadID, "")
 	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
@@ -407,17 +410,19 @@ func ListedTransferMode(ctx context.Context, client listObjectsAPI, bucket, pref
 }
 
 // listedKeys are the keys of out, a page of a ListObjectsV2, decoded when S3
-// encoded them (EncodingType url); one that doesn't decode is passed over.
+// encoded them (EncodingType url). #2403 review round 6, nit 2: S3 encodes
+// "%" as "%25", so a key that doesn't decode is one a store that echoes the
+// encoding didn't encode, and is taken as it is, with its files/ or shard-
+// marker. Passed over, it lost the only sign of a direct upload, or took an
+// upload that shows both kinds for a chunked one.
 func listedKeys(out *s3.ListObjectsV2Output) []string {
 	keys := make([]string, 0, len(out.Contents))
 	for _, o := range out.Contents {
 		k := aws.ToString(o.Key)
 		if out.EncodingType == types.EncodingTypeUrl {
-			d, err := url.QueryUnescape(k)
-			if err != nil {
-				continue
+			if d, err := url.QueryUnescape(k); err == nil {
+				k = d
 			}
-			k = d
 		}
 		keys = append(keys, k)
 	}
