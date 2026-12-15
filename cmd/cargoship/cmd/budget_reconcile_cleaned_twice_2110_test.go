@@ -1,0 +1,224 @@
+package cmd
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// TestBudgetReconcile_TheCleanedPrefixLeavesOutWhatAnUploadThereCounts pins
+// #2110, item 2. V, a direct upload before #2052 to s3://b/x//y, stored its
+// manifest under x//y and its files under the prefix cleaned, x/y, and the
+// listing of x//y counts them in V's entry (addCleanedFiles, #2095). When the
+// run lists x/y too, as a --location, or because an entry is recorded there,
+// its listing found V's files again, as data of an upload with no final
+// manifest there, and reported them untracked (no_final_manifest), "an
+// upload still running, or interrupted", while V's entry counts them. A run
+// with --adopt never adopted them (it adopts no data without a final
+// manifest), so they weren't counted twice, but the report and --json's
+// untracked did count them twice. Now the listing of x/y leaves out what the
+// listing of x//y counted, and reports only the rest.
+func TestBudgetReconcile_TheCleanedPrefixLeavesOutWhatAnUploadThereCounts(t *testing.T) {
+	written := time.Now().Add(-time.Hour)
+	for _, tc := range []struct {
+		name string
+		// extra is more of V's root under x/y, by key, in bytes.
+		extra map[string]int64
+		adopt bool
+		// untracked is what the run reports untracked of V under x/y, in
+		// bytes and objects; zero is nothing.
+		untracked [2]int64
+		// measured is whether the listing of x//y counts V.
+		measured bool
+	}{
+		{name: "the files of V alone", measured: true},
+		{name: "the files of V alone, with --adopt", adopt: true, measured: true},
+		{name: "an object outside files/, which it doesn't count", extra: map[string]int64{"x/y/uploads/V/other.bin": 5},
+			untracked: [2]int64{5, 1}, measured: true},
+		{name: "an object in files/ that isn't a file of V, which refuses V", extra: map[string]int64{"x/y/uploads/V/files/c.txt": 7},
+			untracked: [2]int64{37, 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			f := &fakeBuckets{pageSize: 1}
+			f.put("b", fileA2136, 10, s3types.ObjectStorageClassStandard, written)
+			f.put("b", fileB2136, 20, s3types.ObjectStorageClassStandard, written)
+			for k, n := range tc.extra {
+				f.put("b", k, n, s3types.ObjectStorageClassStandard, written)
+			}
+			storeManifest2095(t, f, ownV2136, manifestV2136())
+			recordV2136(t, "s3://b/x//y")
+
+			for range 2 {
+				out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/x/y"}, apply: true,
+					adopt: tc.adopt, jsonOutput: true})
+				require.NoError(t, err, out)
+				var rep cost.ReconcileReport
+				require.NoError(t, json.Unmarshal([]byte(out), &rep), out)
+				var got [2]int64
+				for _, x := range rep.Untracked {
+					require.Equal(t, "V", x.UploadID, out)
+					require.Equal(t, "s3://b/x/y", x.Location, "nothing of V is untracked under x//y: %s", out)
+					assert.Equal(t, cost.ReconcileNoFinalManifest, x.Code, out)
+					got = [2]int64{got[0] + x.Bytes, got[1] + x.Objects}
+				}
+				assert.Equal(t, tc.untracked, got, "what the run reports untracked of V under x/y: %s", out)
+				var listed int64
+				for _, l := range rep.Listed {
+					if l.Location == "s3://b/x/y" {
+						listed = int64(l.Uploads)
+					}
+				}
+				var holds int64 // V, when anything of it under x/y is untracked
+				if tc.untracked[1] > 0 {
+					holds = 1
+				}
+				assert.Equal(t, holds, listed, "the uploads the listing of x/y holds: %s", out)
+			}
+			es := accrualEntryOf(t, "V")
+			require.Len(t, es, 1, "no run opens a second entry of V's files")
+			assert.Equal(t, "s3://b/x//y", es[0].Location)
+			if tc.measured {
+				assert.Empty(t, es[0].Closes, "V's entry counts its files under x/y as recorded")
+			}
+		})
+	}
+}
+
+// TestBudgetReconcile_ReportsWhatTheCleanedPrefixHoldsOnceInText pins
+// #2110, item 2, in the report's words: V's files under x/y aren't named as
+// an interrupted upload's there.
+func TestBudgetReconcile_ReportsWhatTheCleanedPrefixHoldsOnceInText(t *testing.T) {
+	reconcileStore(t)
+	written := time.Now().Add(-time.Hour)
+	f := &fakeBuckets{pageSize: 1000}
+	f.put("b", fileA2136, 10, s3types.ObjectStorageClassStandard, written)
+	f.put("b", fileB2136, 20, s3types.ObjectStorageClassStandard, written)
+	storeManifest2095(t, f, ownV2136, manifestV2136())
+	recordV2136(t, "s3://b/x//y")
+
+	out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/x//y", "s3://b/x/y"}})
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "no_final_manifest", out)
+	assert.NotContains(t, out, "Untracked", out)
+	assert.Contains(t, out, `"s3://b/x/y": 0 uploads`, out)
+}
+
+// TestLeaveCleanedCounted pins #2110, item 2's rule: what the listing of
+// s3://b/x//y counted of V under x/y is taken out of the listing of
+// s3://b/x/y, and only that.
+func TestLeaveCleanedCounted(t *testing.T) {
+	std := string(s3types.ObjectStorageClassStandard)
+	ia := string(s3types.ObjectStorageClassStandardIa)
+	counted := cleanedCounts{"V": {std: {Bytes: 30, Objects: 2}}}
+	for _, tc := range []struct {
+		name string
+		at   cost.ListedUpload // V's listing under x/y
+		// cleanedAt is the location the listing of V is at.
+		cleanedAt string
+		want      *cost.ListedUpload // nil is left out
+	}{
+		{name: "all of it counted", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}}}},
+		{name: "more of its class", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 35, Objects: 3}}},
+			want: &cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 5, Objects: 1}}}},
+		{name: "another class", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}, ia: {Bytes: 9, Objects: 1}}},
+			want: &cost.ListedUpload{Data: map[string]cost.ListedClass{ia: {Bytes: 9, Objects: 1}}}},
+		{name: "a partial manifest beside it", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}}, Other: 1},
+			want: &cost.ListedUpload{Other: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listings := []cost.ReconcileListing{
+				{Location: "s3://b/x//y", Uploads: map[string]cost.ListedUpload{"V": {Manifest: true}}},
+				{Location: "s3://b/x/y", Uploads: map[string]cost.ListedUpload{"V": tc.at}},
+			}
+			leaveCleanedCounted(listings, []cleanedCounts{counted, nil})
+			got, held := listings[1].Uploads["V"]
+			if tc.want == nil {
+				assert.False(t, held, "V is left out of x/y's listing: %+v", got)
+				return
+			}
+			assert.Equal(t, *tc.want, got)
+		})
+	}
+	// Each of these is left as listed.
+	for _, tc := range []struct {
+		name string
+		at   cost.ListedUpload
+		// location is the second listing's.
+		location string
+	}{
+		{name: "a final manifest of it there", at: cost.ListedUpload{Manifest: true,
+			Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}}}, location: "s3://b/x/y"},
+		{name: "fewer objects than were counted, changed between the listings",
+			at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 1}}}, location: "s3://b/x/y"},
+		{name: "fewer bytes than were counted", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 29, Objects: 2}}},
+			location: "s3://b/x/y"},
+		{name: "as many objects, in other bytes", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 31, Objects: 2}}},
+			location: "s3://b/x/y"},
+		{name: "none of the class counted", at: cost.ListedUpload{Data: map[string]cost.ListedClass{ia: {Bytes: 30, Objects: 2}}},
+			location: "s3://b/x/y"},
+		{name: "another bucket's x/y", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}}},
+			location: "s3://c/x/y"},
+		{name: "another prefix", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}}},
+			location: "s3://b/x/y/z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listings := []cost.ReconcileListing{
+				{Location: "s3://b/x//y", Uploads: map[string]cost.ListedUpload{"V": {Manifest: true}}},
+				{Location: tc.location, Uploads: map[string]cost.ListedUpload{"V": tc.at}},
+			}
+			leaveCleanedCounted(listings, []cleanedCounts{counted, nil})
+			assert.Equal(t, tc.at, listings[1].Uploads["V"])
+		})
+	}
+}
+
+// TestBudgetReconcile_SaysWhyAnUploadAtAPrefixThatCleansToTheRootIsUnmeasured
+// pins #2110, item 4. A direct upload before #2052 to s3://b/x/.. stored its
+// manifest under x/.. and its files at the bucket root's uploads/V/files/…,
+// where nothing tells them from a bucket-root upload's, so no reader takes
+// them for V's, and reconcile counts none of them: V's entry is left as
+// booked (manifest_only). Its reason said that a direct upload before v0.31.0
+// stored its files at <prefix>/<path>, which isn't where these are. Now it
+// says where they are, and why they aren't counted. The run counts V once
+// either way, with the bucket root listed and --adopt.
+func TestBudgetReconcile_SaysWhyAnUploadAtAPrefixThatCleansToTheRootIsUnmeasured(t *testing.T) {
+	for _, prefix := range []string{"x/..", "."} {
+		t.Run(prefix, func(t *testing.T) {
+			reconcileStore(t)
+			written := time.Now().Add(-time.Hour)
+			f := &fakeBuckets{pageSize: 1000}
+			f.put("b", "uploads/V/files/a.txt", 10, s3types.ObjectStorageClassStandard, written)
+			f.put("b", "uploads/V/files/b.txt", 20, s3types.ObjectStorageClassStandard, written)
+			m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: prefix, SourcePath: "/src",
+				Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: "uploads/V/files/a.txt", Size: 10},
+					{Path: "/src/b.txt", S3Key: "uploads/V/files/b.txt", Size: 20}}}
+			storeManifest2095(t, f, prefix+"/uploads/V/manifest.json.gz", m)
+			location := "s3://b/" + prefix
+			recordV2136(t, location)
+
+			for range 2 {
+				out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b"}, apply: true, adopt: true})
+				require.NoError(t, err, out)
+				assert.Contains(t, out, `manifest_only "V"`, out)
+				assert.Contains(t, out, `its manifest is stored but nothing else is under "uploads/V/": a direct upload before `+
+					`v0.52.0 to a prefix that cleans to the bucket root, as "`+prefix+`" does, stored its files at the bucket root, `+
+					`under "s3://b/uploads/V/", where nothing tells them from a bucket-root upload's, so reconcile counts none `+
+					`of them, and leaves the entry as booked`, out)
+				assert.NotContains(t, out, "before v0.31.0", out)
+			}
+			es := accrualEntryOf(t, "V")
+			require.Len(t, es, 1, "no run opens a second entry of V's files")
+			assert.Equal(t, location, es[0].Location)
+			assert.Empty(t, es[0].Closes)
+			assert.Equal(t, int64(30), es[0].StoredBytes)
+		})
+	}
+}

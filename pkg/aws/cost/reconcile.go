@@ -48,6 +48,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,6 +58,28 @@ import (
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
+
+// manifestOnlyAt is why an entry of upload, whose manifest is stored at key
+// with nothing else under its root there, is left as booked
+// (ReconcileManifestOnly). A direct upload before v0.31.0 stored its files at
+// <prefix>/<path>, outside the root. #2110, item 4: under a prefix that
+// cleans to the bucket root, as x/.. and . do, a direct upload before v0.52.0
+// stored them under the bucket root's uploads/<id>/, where nothing tells them
+// from a bucket-root upload's (manifest.CleanedPrefix names no root there),
+// so no reader takes them for its own, nor does reconcile, and it counts
+// none of them. The entry counts them as booked, which is right while they
+// are stored.
+func manifestOnlyAt(key, upload string) string {
+	root := "uploads/" + upload + "/"
+	if bucket, prefix, err := ParseLocation(key); err == nil && prefix != "" && path.Clean(prefix) == "." {
+		return fmt.Sprintf("its manifest is stored but nothing else is under %q: a direct upload before v0.52.0 to a prefix "+
+			"that cleans to the bucket root, as %q does, stored its files at the bucket root, under %q, where nothing tells "+
+			"them from a bucket-root upload's, so reconcile counts none of them, and leaves the entry as booked", root, prefix,
+			"s3://"+bucket+"/"+root)
+	}
+	return fmt.Sprintf("its manifest is stored but nothing else is under %q: a direct upload before v0.31.0 stored its files "+
+		"at <prefix>/<path>, outside it, so reconcile can't tell whether its data is gone", root)
+}
 
 // DefaultReconcileMinAge is how long before the snapshot an upload must have
 // been recorded, and its entries closed, for reconcile to judge it: another
@@ -1290,10 +1313,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 	switch {
 	case !listed || len(u.Data) == 0:
 		if listed && (u.Manifest || u.Other > 0 || u.Unmeasured != "") {
-			why := u.Unmeasured
-			if why == "" {
-				why = fmt.Sprintf("its manifest is stored but nothing else is under %q: a direct upload before v0.31.0 stored its files at <prefix>/<path>, outside it, so reconcile can't tell whether its data is gone", "uploads/"+g.upload+"/")
-			}
+			why := cmp.Or(u.Unmeasured, manifestOnlyAt(key, g.upload))
 			for _, i := range scoped {
 				p.skip(&p.out.Entries[i], key, ReconcileManifestOnly, why)
 			}

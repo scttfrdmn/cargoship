@@ -513,6 +513,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	start := mgr.StartReconcile()
 	at := start.At
 	listings := make([]cost.ReconcileListing, 0, len(locations))
+	counted := make([]cleanedCounts, 0, len(locations)) // each listing's (leaveCleanedCounted)
 	var unlisted []string
 	for _, loc := range locations {
 		bucket, prefix, _ := cost.ParseLocation(loc) // each is one ParseLocation made
@@ -538,7 +539,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			}
 			return fmt.Errorf("list %q%s, so nothing was changed: %w", loc, why, err)
 		}
-		uploads, missing, err := listReconcileLocation(ctx, c, bucket, prefix, o.stderr)
+		uploads, cleaned, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, o.stderr)
 		if err == nil && !missing && manifest.CleanedPrefix(prefix) != "" { // #2136
 			missing, err = holdCleanedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), setOf(locations), uploads)
 		}
@@ -549,7 +550,9 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			return fmt.Errorf("%w%s; nothing was changed", err, why)
 		}
 		listings = append(listings, cost.ReconcileListing{Location: loc, Region: region(), BucketMissing: missing, Uploads: uploads})
+		counted = append(counted, cleaned)
 	}
+	leaveCleanedCounted(listings, counted) // #2110, item 2
 	rep, err := mgr.Reconcile(ctx, cost.ReconcileRequest{
 		Project: o.project, At: at, MinAge: o.minAge, Listings: listings, Given: given,
 		BucketsGone: o.bucketsGone, Adopt: o.adopt, Unlisted: unlisted, MovedAt: movedAt,
@@ -615,11 +618,31 @@ func setOf(ss []string) map[string]bool {
 // the copies of them a resume kept there (addCleanedFiles, #2149), and says
 // on warn, when it isn't nil, of each upload it can't count whole, which it
 // leaves unmeasured, with no data counted.
+//
+// #2110, item 4: not under a prefix that cleans to the bucket root, as x/..
+// and . do, which manifest.CleanedPrefix names no root for. A direct upload
+// before #2052 there stored its files at the bucket root's uploads/<id>/,
+// the keys a bucket-root upload's have, and nothing tells the two apart, so
+// no reader takes them for its own (#2095). Reconcile keeps to that rule:
+// it finds the upload's manifest alone, and leaves its entry as booked
+// (cost.ReconcileManifestOnly), which counts the files as the upload booked
+// them, and the reason says where they are.
+//
 // missing is S3 answering that the bucket doesn't
 // exist; any other failure is an error, and so is a listing cut short
 // (listEveryObject).
 func listReconcileLocation(ctx context.Context, c reconcileClient, bucket, prefix string, warn io.Writer) (map[string]cost.ListedUpload, bool, error) {
-	uploads := map[string]cost.ListedUpload{}
+	uploads, _, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, warn)
+	return uploads, missing, err
+}
+
+// listReconcileLocationCounting is listReconcileLocation, and counts, by
+// upload, what it counted of each under the prefix cleaned
+// (addCleanedFiles), which leaveCleanedCounted takes out of a listing of
+// that prefix (#2110, item 2).
+func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucket, prefix string, warn io.Writer) (
+	map[string]cost.ListedUpload, cleanedCounts, bool, error) {
+	uploads, counts := map[string]cost.ListedUpload{}, cleanedCounts{}
 	cleaned := manifest.CleanedPrefix(prefix)
 	manifests := map[string]listedPlaintextManifest{}
 	chunked := map[string]bool{}
@@ -655,7 +678,7 @@ func listReconcileLocation(ctx context.Context, c reconcileClient, bucket, prefi
 			uploads[id] = u
 		})
 		if missing || err != nil {
-			return nil, missing, err
+			return nil, nil, missing, err
 		}
 	}
 	// #2106 review, Low: a chunked upload, whose root holds a chunk, stores
@@ -665,11 +688,90 @@ func listReconcileLocation(ctx context.Context, c reconcileClient, bucket, prefi
 		delete(manifests, id)
 	}
 	if len(manifests) > 0 { // under a prefix path.Join changes only
-		if missing, err := addCleanedFiles(ctx, c, bucket, prefix, cleaned, uploads, manifests, warn); missing || err != nil {
-			return nil, missing, err
+		if missing, err := addCleanedFiles(ctx, c, bucket, prefix, cleaned, uploads, manifests, counts, warn); missing || err != nil {
+			return nil, nil, missing, err
 		}
 	}
-	return uploads, false, nil
+	return uploads, counts, false, nil
+}
+
+// cleanedCounts is, by upload, what the listing of a prefix path.Join
+// changes counted of each under the prefix cleaned, by class
+// (addCleanedFiles).
+type cleanedCounts map[string]map[string]cost.ListedClass
+
+// leaveCleanedCounted takes out of the listing of each location that is
+// another listed location's prefix as path.Join cleaned it, s3://b/x/y for
+// s3://b/x//y, what the listing of that other location counted there of an
+// upload whose final manifest is stored under it (counts, by listing, as
+// listings are), so it is counted once (#2110, item 2). The files a direct
+// upload before #2052 to x//y stored under x/y were found by the listing of
+// x/y too, when the run lists it, as data of an upload with no final manifest
+// there, and reported untracked (no_final_manifest), "an upload still
+// running, or interrupted", while the upload's entry counts them. --adopt
+// adopts no data without a final manifest, so the ledger never counted them
+// twice, but the report and --json's untracked did. The rest of the upload
+// there, which nothing counted, is left, with the dates of all of it, which
+// bound its own; the upload, when nothing is left, but its manifests,
+// partial manifests and backups. A listing there with a final manifest of the
+// upload, or that counts less of a class than was counted, as one does when
+// objects changed between the two listings, is left as it is.
+func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCounts) {
+	at := make(map[string]int, len(listings))
+	for i, l := range listings {
+		at[l.Location] = i
+	}
+	for i, l := range listings {
+		if len(counts[i]) == 0 || l.BucketMissing {
+			continue
+		}
+		bucket, prefix, _ := cost.ParseLocation(l.Location) // each is one ParseLocation made
+		j, ok := at[cost.UploadLocation(bucket, manifest.CleanedPrefix(prefix))]
+		if !ok || listings[j].BucketMissing {
+			continue
+		}
+		for id, counted := range counts[i] {
+			u, ok := listings[j].Uploads[id]
+			if !ok || u.Manifest || u.Unmeasured != "" || len(u.Rebalance) > 0 {
+				continue
+			}
+			rest, ok := withoutCounted(u.Data, counted)
+			switch {
+			case !ok:
+			case len(rest) == 0 && u.Other == 0:
+				delete(listings[j].Uploads, id)
+			default:
+				u.Data = rest
+				listings[j].Uploads[id] = u
+			}
+		}
+	}
+}
+
+// withoutCounted is data, an upload's listed data by class, less counted,
+// what was counted of it elsewhere, with each class it counts none of left
+// out, or nil when none is left. ok is false when counted is more of a class
+// than data is.
+func withoutCounted(data, counted map[string]cost.ListedClass) (rest map[string]cost.ListedClass, ok bool) {
+	rest = maps.Clone(data)
+	for class, c := range counted {
+		d, listed := rest[class]
+		switch {
+		case !listed || d.Objects < c.Objects || d.Bytes < c.Bytes:
+			return nil, false
+		case d.Objects == c.Objects && d.Bytes != c.Bytes:
+			return nil, false
+		case d.Objects == c.Objects:
+			delete(rest, class)
+		default:
+			d.Objects, d.Bytes = d.Objects-c.Objects, d.Bytes-c.Bytes
+			rest[class] = d
+		}
+	}
+	if len(rest) == 0 {
+		return nil, true
+	}
+	return rest, true
 }
 
 // addListedData counts o, one of u's data objects, in the class S3 lists it
@@ -808,8 +910,13 @@ func plaintextManifestRank(li int, name string) (rank int, ok bool) {
 // resume may have run on the upload at all. No listing tells these apart, so
 // the upload is refused, its entry left as booked, with a warning that says
 // how to remove such objects. So is one whose check S3 denies reconcile.
+//
+// #2110, item 2: it notes in counts, by upload, what it counted of each
+// there, by class, which leaveCleanedCounted takes out of a listing of the
+// prefix cleaned. None of a refused upload.
 func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cleaned string,
-	uploads map[string]cost.ListedUpload, manifests map[string]listedPlaintextManifest, warn io.Writer) (missing bool, err error) {
+	uploads map[string]cost.ListedUpload, manifests map[string]listedPlaintextManifest, counts cleanedCounts,
+	warn io.Writer) (missing bool, err error) {
 	stored := manifest.NewStoredUploads(c, bucket)
 	refuse := func(why, id string) {
 		u := uploads[id]
@@ -875,12 +982,13 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 		case held != "":
 			continue // #2149: the copies are that upload's, and a delete keeps them
 		}
-		u := uploads[id]
+		u, there := uploads[id], cost.ListedUpload{}
 		kept := sweptKept{stored: stored, root: manifest.CleanedFilesRoot(prefix, id), copies: copies}
 		count := func(o s3types.Object) {
 			if files[aws.ToString(o.Key)] || kept.counts(ctx, o) {
 				addListedData(&u, o)
 				noteListed(&u, o)
+				addListedData(&there, o)
 			}
 		}
 		for _, o := range first {
@@ -908,6 +1016,9 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			continue
 		}
 		uploads[id] = u
+		if len(there.Data) > 0 {
+			counts[id] = there.Data
+		}
 	}
 	return false, nil
 }
