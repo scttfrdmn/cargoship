@@ -376,23 +376,29 @@ whole upload:
   counts what it would delete there, in its one line (below).
 - A direct upload from v0.31.0 through v0.43.x stored each file at
   `uploads/<upload-id>/<path>`, without the `files/` segment
-  ([#1020](https://github.com/scttfrdmn/cargoship/issues/1020)). Since
-  v0.54.0 a resume of such an upload skips each file that run stored there,
-  unchanged, as it skips any other stored file, and the manifest names that
-  object, where restore and `verify` read it
-  ([#2312](https://github.com/scttfrdmn/cargoship/issues/2312)). Before
-  v0.54.0 the resume stored every such file again under `files/`. The
-  stopped run's copies stayed, billed, named by no manifest and counted
-  nowhere, as the sweep takes only `shard-<n>/` and `files/` objects. A file
-  is skipped only at the exact key such a run gave its path, in the upload's
-  own root. These files are stored again, as before, and the stopped run's
-  copy of each stays, billed, with no warning:
-  - a file under a prefix that `path.Join` changes, such as `x//y`, `x/..`
-    or `/x`;
-  - a file whose path starts with `files/` or `shard-`, or one at the
-    source root whose name starts with `manifest`, as CargoShip writes those
-    keys there now;
-  - a file that changed after the stop.
+  ([#1020](https://github.com/scttfrdmn/cargoship/issues/1020)), and saved
+  no partial manifest
+  ([#1318](https://github.com/scttfrdmn/cargoship/issues/1318)). Nothing
+  records which files a stopped run of one stored, so its resume says
+  `📦 No saved progress for <upload-id> in S3 — starting a fresh upload.`
+  and stores every file again, under `files/` or in chunks. Before v0.54.0
+  the stopped run's copies stayed, billed, named by no manifest and counted
+  nowhere, as the sweep took only `shard-<n>/` and `files/` objects. Since
+  v0.54.0 the sweep takes them too, once the manifest is stored, by the
+  rules it takes any other object by: it deletes each copy, of a file the
+  source still has or not, and counts it in what it says it removed
+  ([#2312](https://github.com/scttfrdmn/cargoship/issues/2312)). A cycle's
+  resume names and counts them instead (below). Two kinds of copy stay,
+  billed, with no warning:
+  - one at the upload's root whose name starts with `manifest.`, such as a
+    source file named `manifest.json`: one of the upload's manifests can be
+    at that key, so the sweep never takes it;
+  - one under a prefix with an interior `//`, or a `.` or `..` segment
+    (`x//y`): such a run stored the copies under the prefix cleaned,
+    `x/y/uploads/<upload-id>/<path>`, which the sweep doesn't list. Check
+    that `x/y/uploads/<upload-id>/` holds no `manifest…` object, then remove
+    the objects there outside `files/` by hand, as for [the copies at the
+    bucket root](#copies-at-the-bucket-root-from-before-v0-52-0).
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
   not even its own partial manifest or the stored chunks it left out of its
   manifest (below), since the writer's role can't, by design. It names what it

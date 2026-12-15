@@ -221,9 +221,6 @@ func chunkListRoot(prefix, rel string) string {
 // uploads/<id>/, as a chunk's is (chunkListRoot), and "" where recorded
 // has none: such a file is HEADed (storedSize). The file's own directory
 // was listed, one listing for each directory of the upload.
-//
-// #2312: for the key a release before #1020 gave the file (preFilesKey), it
-// is key's root, which that key is in.
 func (p *Pipeline) directListRoot(recorded, key string) string {
 	id := p.config.UploadID
 	if id == "" {
@@ -233,9 +230,6 @@ func (p *Pipeline) directListRoot(recorded, key string) string {
 		if root, ok := strings.CutSuffix(recorded, rel); ok && strings.HasSuffix(root, "/") {
 			return root
 		}
-	}
-	if pre := p.preFilesKey(key); pre != "" && recorded == pre {
-		return manifest.UploadKey(p.config.S3Prefix, id, "")
 	}
 	seg := "uploads/" + id + "/"
 	for i := 0; ; {
@@ -473,59 +467,15 @@ func chunkFiles(files []chunking.File) []manifest.ChunkFile {
 // Sent again, it would be stored at key, and the object at the recorded key
 // left, under no root anything lists. #2107 review: but not under a prefix
 // that cleans to the bucket root (storedAtKey).
-//
-// #2312: so is preFiles, the key a release before #1020 gave the file
-// (Pipeline.preFilesKey), when it isn't "".
-func (ix *resumeIndex) storedDirectFile(f chunking.File, key, preFiles string) (manifest.FileEntry, bool) {
+func (ix *resumeIndex) storedDirectFile(f chunking.File, key string) (manifest.FileEntry, bool) {
 	if ix == nil {
 		return manifest.FileEntry{}, false
 	}
 	e, ok := ix.entries[chunkFileKey(f.Path, f.PartIndex)]
-	atKey := storedAtKey(ix.prefix, e.S3Key, key) || (preFiles != "" && e.S3Key == preFiles)
-	if !ok || !atKey || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) || e.Mode == nil {
+	if !ok || !storedAtKey(ix.prefix, e.S3Key, key) || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) || e.Mode == nil {
 		return manifest.FileEntry{}, false
 	}
 	return e, true
-}
-
-// preFilesKey returns the key a direct upload from v0.31.0 through v0.43.x,
-// before #1020, gave the file this run keys at key: the same path in the
-// upload's root, without the files/ segment (uploads/<id>/<path>). A resume
-// skips a file the stopped run stored there, which its entry records, and
-// the readers read it there, by that key (#2312). It sent each such file
-// again, to key, and the stopped run's copy stayed, named by no manifest,
-// left by the sweep, which takes only shard-<n>/ and files/ objects for
-// data, and counted nowhere.
-//
-// It is bound to the file: the key is this file's, in this run's upload,
-// under this run's prefix, and no other key under the prefix is accepted for
-// it, as a planted partial manifest can record (#2088 review H1). It is ""
-// where that key isn't exactly the one such a release gave the file, which
-// joined its keys with path.Join, nor the one the readers read the entry's
-// key as: under a prefix path.Join changes (x//y, x/.., /p). Such a file is
-// sent again, as before. So is one whose key there is in a part of the
-// upload's root that CargoShip writes today, which nothing tells such a file
-// from: files/ (another file's key), shard-<n>/ (a chunk's), and a name at
-// the root starting with "manifest", the upload's manifests (#1020's
-// reason).
-func (p *Pipeline) preFilesKey(key string) string {
-	if p == nil || p.config == nil || !manifest.IsUploadIDSegment(p.config.UploadID) {
-		return ""
-	}
-	id := p.config.UploadID
-	root := manifest.UploadKey(p.config.S3Prefix, id, "")
-	rel, ok := strings.CutPrefix(key, root+DirectFilesSegment+"/")
-	if !ok || rel == "" {
-		return ""
-	}
-	first, _, nested := strings.Cut(rel, "/")
-	if first == DirectFilesSegment || strings.HasPrefix(first, "shard-") || (!nested && strings.HasPrefix(first, "manifest")) {
-		return ""
-	}
-	if legacy := root + rel; path.Join(p.config.S3Prefix, "uploads", id, rel) == legacy {
-		return legacy
-	}
-	return ""
 }
 
 // storedAtKey reports whether recorded, the key a partial manifest records
@@ -567,14 +517,12 @@ func cleansToRoot(prefix string) bool {
 // uploads/*/files/* outright, so a HEAD of each file failed the resume.
 // #2270 review: client is a headObjectAPI, as the pipeline's S3 client is
 // an interface{}: one that can't list, as a test's double can't, HEADs the
-// file as before, where one that can't HEAD either sends it again. #2312:
-// or at the key a release before #1020 gave it (preFilesKey), in the same
-// root.
+// file as before, where one that can't HEAD either sends it again.
 func (p *Pipeline) directFileStored(ctx context.Context, file chunking.File, key string, client headObjectAPI, bucket string) (bool, error) {
 	if p == nil || p.config == nil || !p.config.ResumeMode {
 		return false, nil
 	}
-	e, ok := p.resumeIdx.storedDirectFile(file, key, p.preFilesKey(key))
+	e, ok := p.resumeIdx.storedDirectFile(file, key)
 	if !ok {
 		return false, nil
 	}

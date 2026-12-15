@@ -129,11 +129,10 @@ func (p *Pipeline) resumedObject(ctx context.Context, key string) (listedObject,
 // the same ID stored there, or one at this run's key beside the one the
 // entry records under the prefix cleaned. A prefix with a leading slash, as
 // a state before #1012 carries, has no cleaned root, so its file, stored
-// at /x/uploads/<id>/files/…, took rule. #2312: a file stored at the key a
-// release before #1020 gave it (preFilesKey) takes that object's class.
+// at /x/uploads/<id>/files/…, took rule.
 func (p *Pipeline) storedFileClass(ctx context.Context, f chunking.File, key string, rule types.StorageClass) types.StorageClass {
 	if p != nil {
-		if e, ok := p.resumeIdx.storedDirectFile(f, key, p.preFilesKey(key)); ok {
+		if e, ok := p.resumeIdx.storedDirectFile(f, key); ok {
 			key = e.S3Key
 		}
 	}

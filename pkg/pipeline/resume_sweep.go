@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -86,9 +87,10 @@ type sweepAPI interface {
 // uninterrupted run would (#1959). The sweep follows `cargoship delete`'s
 // rules:
 //
-//   - A data object (under shard-<n>/ or files/) is deleted when m doesn't
-//     name it, this run didn't send it, deleteReplaced didn't handle it, and
-//     S3 dates it before this run started.
+//   - A data object (under shard-<n>/ or files/, or at a key a direct upload
+//     from v0.31.0 to v0.43.x stored a file at, #2312) is deleted when m
+//     doesn't name it, this run didn't send it, deleteReplaced didn't handle
+//     it, and S3 dates it before this run started.
 //   - A multipart upload initiated before this run started is aborted once it
 //     has received no part for sweepQuietPeriod. One that received a part
 //     since is left and named: a run may still be storing it.
@@ -376,9 +378,18 @@ type sweepListing struct {
 // collapsed key, which only the first root holds. A listing that fails
 // doesn't stop the next root's; the first that failed is returned, its root
 // with its error, with what the others listed.
+//
+// #2312: a data object is one under shard-<n>/ or files/, and, in the root a
+// direct upload from v0.31.0 to v0.43.x stored this upload's files in
+// (preFilesRoot), one at a key such an upload stored a file at
+// (preFilesShaped). Such an upload saved no partial manifest, so its resume
+// starts afresh and stores every file again under files/; the stopped run's
+// copies stayed, billed and named by no manifest, since the sweep took only
+// the first two.
 func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2APIClient, roots []string,
 	keep map[string]bool) sweepListing {
 	l := sweepListing{seen: map[string]bool{}}
+	preFiles := p.preFilesRoot(roots[0])
 	for _, base := range roots {
 		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(p.config.S3Bucket),
 			Prefix: aws.String(base)})
@@ -402,7 +413,8 @@ func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2AP
 					l.partials = append(l.partials, key)
 					continue
 				}
-				data := strings.HasPrefix(rel, "shard-") || strings.HasPrefix(rel, DirectFilesSegment+"/")
+				data := strings.HasPrefix(rel, "shard-") || strings.HasPrefix(rel, DirectFilesSegment+"/") ||
+					(preFiles && base == roots[0] && preFilesShaped(rel))
 				if !data || keep[key] || keep[listedKey(key)] {
 					continue
 				}
@@ -411,6 +423,39 @@ func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2AP
 		}
 	}
 	return l
+}
+
+// manifestObjectPrefix starts the name of every manifest object CargoShip
+// stores at an upload's root, final, partial or encrypted, compressed or not,
+// and a compaction's backup of one (manifest's manifestNamePrefix).
+const manifestObjectPrefix = "manifest."
+
+// preFilesRoot reports whether base, the upload's own root (sweepRoots), is
+// where a direct upload from v0.31.0 to v0.43.x stored this upload's files
+// (#2312). That uploader path.Join-ed the prefix, "uploads", the upload ID
+// and each file's path, with no files/ segment (#1020), so the root is base
+// only when path.Join keeps the prefix as manifest.UploadKey does. Under a
+// prefix it changes, x//y or x/.. for one, the files were stored under the
+// prefix cleaned, which the sweep doesn't list for them.
+func (p *Pipeline) preFilesRoot(base string) bool {
+	id := p.config.UploadID
+	return manifest.IsUploadIDSegment(id) && path.Join(p.config.S3Prefix, "uploads", id)+"/" == base
+}
+
+// preFilesShaped reports whether rel, a key below the upload's own root that
+// is under neither shard-<n>/ nor files/, is one a direct upload from v0.31.0
+// to v0.43.x stored a file at (#2312), and no CargoShip writes there now: a
+// path with no ".", ".." or empty segment, as path.Join left it
+// (plainSegments), that isn't a manifest's name at the root. Such a key names
+// none of the upload's own objects since #1020, so it is a stopped run's copy
+// of a file, as a key under files/ is. A root file whose name starts with
+// "manifest." is left whatever it is, as one of the upload's manifests may be
+// stored at its key.
+func preFilesShaped(rel string) bool {
+	if !strings.Contains(rel, "/") && strings.HasPrefix(rel, manifestObjectPrefix) {
+		return false
+	}
+	return rel != "" && plainSegments(rel)
 }
 
 // beforeCutoff splits objs at cutoff (sweepCutoff): old, those S3 dates
