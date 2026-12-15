@@ -30,9 +30,18 @@ import (
 //
 // #2270: the resume's check of the stored objects it skips lists them too,
 // for their keys and sizes, and judges no mode either, so it isn't counted.
-// It alone asks for the keys URL-encoded. It is refused only where every
+// It asks for the keys URL-encoded, and so does create upload --resume's
+// check of the upload's class and key (listedUpload, #2403 review round 4),
+// which judges no mode either. It is refused only where every
 // listing is (n < 0), as a policy that denies s3:ListBucket refuses it, and
-// then checks each object with a HEAD.
+// then checks each object with a HEAD. The mode listing asks for them
+// URL-encoded too since #2403 review round 5, for one page of 1000 keys,
+// named (ListedTransferMode), which those two leave to S3's default. That
+// MaxKeys is all that tells them apart here (#2403 review round 6, nit 3),
+// so a change to the MaxKeys of either, such as dropping the mode listing's,
+// which S3 takes as its default anyway, must change this filter too: with
+// none, the stored-object checks' listings are counted and failed as the
+// mode listing's.
 func failModeListings(t *testing.T, prefix, id string, n int, status int, code string) *atomic.Int64 {
 	t.Helper()
 	var listed, all atomic.Int64
@@ -47,7 +56,7 @@ func failModeListings(t *testing.T, prefix, id string, n int, status int, code s
 			return false
 		}
 		switch {
-		case q.Get("encoding-type") == "url": // the stored-object check's
+		case q.Get("encoding-type") == "url" && q.Get("max-keys") != "1000": // the stored-object checks
 			if n >= 0 {
 				return false
 			}
@@ -100,7 +109,9 @@ func TestCreateUploadResume_AFailedListingRefusesChunkFlags(t *testing.T) {
 		{"denied, --shards", []string{"--shards", "4"}, -1, http.StatusForbidden, "AccessDenied", true},
 		{"denied, --chunk-size-mb", []string{"--chunk-size-mb", "5"}, -1, http.StatusForbidden, "AccessDenied", true},
 		{"a 503 burst, --shards", []string{"--shards", "4"}, 3, http.StatusServiceUnavailable, "SlowDown", true},
-		{"denied, no chunk flags", nil, -1, http.StatusForbidden, "AccessDenied", false},
+		// #2403 review round 2: nothing records the upload's key either, so
+		// a listing that fails refuses it unless --kms-key-id says the key.
+		{`denied, no chunk flags, --kms-key-id ""`, []string{"--kms-key-id", ""}, -1, http.StatusForbidden, "AccessDenied", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prefix := "create-resume-unlisted-1856-" + string(rune('a'+i))
@@ -114,7 +125,11 @@ func TestCreateUploadResume_AFailedListingRefusesChunkFlags(t *testing.T) {
 			out, err := e.createUploadLoud(t, append([]string{src, "--prefix", prefix, "--resume", "--upload-id", id}, tc.args...)...)
 			if !tc.refuse {
 				require.NoError(t, err, out)
+				// #2403 review round 2: the key check lists it, then the
+				// pipeline, as before, and both warn. Round 4: the key check
+				// asks for the keys URL-encoded, so isn't counted.
 				assert.Equal(t, int64(1), listed.Load(), "the pipeline lists it, as before, and warns")
+				assert.Contains(t, out, "the rest is stored as --kms-key-id says")
 				assert.Len(t, e.manifestsUnder(t, prefix), 1, "the upload completes")
 				return
 			}
