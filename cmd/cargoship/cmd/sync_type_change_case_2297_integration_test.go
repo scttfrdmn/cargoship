@@ -417,3 +417,163 @@ func TestSync_AnExcludedDirectoryWhosePairAnOlderVersionHoldsKeepsVerifyPassing(
 		"cs/Dir/x.dat": body("x")}
 	assert.Equal(t, want, restoredVersionTree(t, e, prefix, 0), "HEAD keeps v1's cs/, which v2 left out")
 }
+
+// probeAnswers makes each sync of the test probe its source as answering
+// folds (syncSourceCaseProbe), nil as a release before v0.54.0 recorded
+// nothing, until it is called again.
+func probeAnswers(t *testing.T, folds *bool) {
+	t.Helper()
+	prev := syncSourceCaseProbe
+	t.Cleanup(func() { syncSourceCaseProbe = prev })
+	syncSourceCaseProbe = func(string) *bool { return cloneFolds(folds) }
+}
+
+// cloneFolds is a copy of folds, or nil.
+func cloneFolds(folds *bool) *bool {
+	if folds == nil {
+		return nil
+	}
+	f := *folds
+	return &f
+}
+
+// viewFoldsCase is what the merged view of m's chain under prefix records
+// of its source's names (SourceFoldsCase): "true", "false", or "".
+func viewFoldsCase(t *testing.T, e *uploadEmulator, prefix string, m *manifest.Manifest) string {
+	t.Helper()
+	eff, err := manifest.ResolveEffective(context.Background(), m, func(ctx context.Context, id string) (*manifest.Manifest, error) {
+		return manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
+	})
+	require.NoError(t, err)
+	if eff.SourceFoldsCase == nil {
+		return ""
+	}
+	return strconv.FormatBool(*eff.SourceFoldsCase)
+}
+
+// TestSync_AnUpgradedDatasetsCaseResidueStillFailsVerify pins #2297's
+// review, round 4, point 1, end to end. Before v0.54.0 a sync of the
+// directory Dir/ that became the file dir kept Dir/x.dat beside dir, and
+// recorded nothing of how its source compares names. Round 3 compared a
+// view that holds a file of such a version exactly, so once a v0.54.0 sync
+// recorded that the source ignores case, verify passed the pair, while a
+// restore to a destination that ignores case refused it. A version that
+// records nothing defers to the newest now, so verify fails the pair and
+// names `sync --force`, as the restore refuses it.
+func TestSync_AnUpgradedDatasetsCaseResidueStillFailsVerify(t *testing.T) {
+	yes := true
+	e := newUploadEmulator(t)
+	prefix := "case-residue-upgraded-2297"
+	body := func(s string) string { return "cargoship-test " + s + "\n" }
+	src := writeSourceTree(t, map[string]string{"a.dat": body("a"), "Dir/x.dat": body("x")})
+	old := time.Now().Add(-3 * time.Hour)
+	for _, p := range []string{"a.dat", "Dir/x.dat"} {
+		require.NoError(t, os.Chtimes(filepath.Join(src, filepath.FromSlash(p)), old, old))
+	}
+	probeAnswers(t, nil) // v1 and v2, as a release before v0.54.0 wrote them
+	require.NoError(t, runSyncCmd(t, e, src, prefix))
+	require.NoError(t, os.RemoveAll(filepath.Join(src, "Dir")))
+	touchFile(t, src, "dir", body("dir, a file where Dir/ was"), time.Now().Add(-2*time.Hour))
+	require.NoError(t, runSyncCmd(t, e, src, prefix))
+	probeAnswers(t, &yes) // v3, by v0.54.0 on a source that ignores case
+	touchFile(t, src, "b.dat", body("b"), time.Now().Add(-time.Hour))
+	require.NoError(t, runSyncCmd(t, e, src, prefix))
+
+	vs := deletionTestVersions(t, e, prefix) // oldest first
+	require.Len(t, vs, 3)
+	assert.Nil(t, vs[0].SourceFoldsCase)
+	assert.Nil(t, vs[1].SourceFoldsCase)
+	if assert.NotNil(t, vs[2].SourceFoldsCase) {
+		assert.True(t, *vs[2].SourceFoldsCase)
+	}
+	assert.Equal(t, "true", viewFoldsCase(t, e, prefix, vs[2]), "v1 and v2 record nothing, so the view is v3's")
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + vs[2].UploadID
+	out, err := runOut(t, NewVerifyCmd(), url, "--region", testRegion, "--deep")
+	if assert.Error(t, err, "verify must fail the residue:\n%s", out) {
+		assert.Contains(t, out, "Validation: FAIL")
+		assert.Contains(t, out, filepath.Join(src, "dir")+" is also the directory of 1 other file(s) ("+
+			filepath.Join(src, "Dir", "x.dat")+" among them)")
+		assert.Contains(t, out, "its source ignores case")
+		assert.Contains(t, out, "or before #2297 when their names differ only in case")
+		assert.Contains(t, out, "sync --force")
+	}
+	if foldsCaseHere(t) {
+		rout, rerr := runOut(t, NewRestoreCmd(), url, t.TempDir(), "--all", "--region", testRegion)
+		assert.Error(t, rerr, "a restore here refuses the pair, as verify does:\n%s", rout)
+	}
+}
+
+// TestSync_ACompactionAndADeletionOnlyVersionRecordTheViewsAnswer pins
+// #2297's review, round 4, nit 4. A view that holds a file of a version
+// that records that its source keeps case records false, though the
+// newest version records true. A version whose only change is deletions
+// records the view it builds on, so it records false, and so does the view
+// after it, though its tombstones leave no file of that version's, until a
+// version that stores a file records true. A compaction a `dataset prune`
+// writes is the view, so it records false, and a later view compares
+// exactly while it holds any file of the compaction's, until `sync --force`.
+func TestSync_ACompactionAndADeletionOnlyVersionRecordTheViewsAnswer(t *testing.T) {
+	no, yes := false, true
+	body := func(s string) string { return "cargoship-test " + s + "\n" }
+	t.Run("a deletion-only version", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		prefix := "case-view-deletion-only-2297"
+		src := writeSourceTree(t, map[string]string{"a.dat": body("a"), "b.dat": body("b")})
+		probeAnswers(t, &no)
+		require.NoError(t, runSyncCmd(t, e, src, prefix, "--track-deletes"))
+		probeAnswers(t, &yes)
+		touchFile(t, src, "c.dat", body("c"), time.Now().Add(time.Minute))
+		require.NoError(t, runSyncCmd(t, e, src, prefix, "--track-deletes"))
+		require.NoError(t, os.Remove(filepath.Join(src, "a.dat")))
+		require.NoError(t, os.Remove(filepath.Join(src, "b.dat")))
+		require.NoError(t, runSyncCmd(t, e, src, prefix, "--track-deletes", "--max-delete-percent", "100"))
+		vs := deletionTestVersions(t, e, prefix)
+		require.Len(t, vs, 3)
+		assert.Equal(t, "false", viewFoldsCase(t, e, prefix, vs[1]), "v2's view holds v1's files")
+		require.Empty(t, vs[2].Files, "v3 is a deletion-only version, of v1's last files")
+		if assert.NotNil(t, vs[2].SourceFoldsCase) {
+			assert.False(t, *vs[2].SourceFoldsCase, "v3 records the view it builds on")
+		}
+		assert.Equal(t, "false", viewFoldsCase(t, e, prefix, vs[2]))
+
+		touchFile(t, src, "d.dat", body("d"), time.Now().Add(2*time.Minute))
+		require.NoError(t, runSyncCmd(t, e, src, prefix, "--track-deletes"))
+		vs = deletionTestVersions(t, e, prefix)
+		require.Len(t, vs, 4)
+		assert.Equal(t, "true", viewFoldsCase(t, e, prefix, vs[3]), "the view holds no file of v1's")
+	})
+	t.Run("a compaction", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		prefix := "case-view-compaction-2297"
+		src := writeSourceTree(t, map[string]string{"a.dat": body("a")})
+		probeAnswers(t, &no)
+		require.NoError(t, runSyncCmd(t, e, src, prefix))
+		probeAnswers(t, &yes)
+		touchFile(t, src, "b.dat", body("b"), time.Now().Add(time.Minute))
+		require.NoError(t, runSyncCmd(t, e, src, prefix))
+		vs := deletionTestVersions(t, e, prefix)
+		require.Len(t, vs, 2)
+		out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+prefix, "--dataset-id", vs[0].DatasetID,
+			"--keep-last", "1", "--force", "--region", testRegion)
+		require.NoError(t, err, out)
+		vs = deletionTestVersions(t, e, prefix)
+		require.Len(t, vs, 1, "the prune compacted v2")
+		if assert.NotNil(t, vs[0].SourceFoldsCase) {
+			assert.False(t, *vs[0].SourceFoldsCase, "the compaction holds v1's a.dat")
+		}
+
+		touchFile(t, src, "c.dat", body("c"), time.Now().Add(2*time.Minute))
+		require.NoError(t, runSyncCmd(t, e, src, prefix))
+		vs = deletionTestVersions(t, e, prefix)
+		require.Len(t, vs, 2)
+		if assert.NotNil(t, vs[1].SourceFoldsCase) {
+			assert.True(t, *vs[1].SourceFoldsCase)
+		}
+		assert.Equal(t, "false", viewFoldsCase(t, e, prefix, vs[1]), "the view holds the compaction's files")
+
+		require.NoError(t, runSyncCmd(t, e, src, prefix, "--force"))
+		vs = deletionTestVersions(t, e, prefix)
+		require.Len(t, vs, 3)
+		assert.Equal(t, "true", viewFoldsCase(t, e, prefix, vs[2]), "a full version holds no older file")
+	})
+}
