@@ -100,7 +100,7 @@ func planDeleteDrops(ctx context.Context, m *manifest.Manifest, uploadID string,
 	dropped, err := plan.DroppedPathsByEntries(ctx, inMemoryFetch(others), removedBy(prefix, keys))
 	if err != nil {
 		return nil, fmt.Errorf("unable to tell which files the delete of upload %s takes out of its dataset %s, so nothing was deleted: %w",
-			uploadID, dataset, err)
+			uploadID, printable(dataset), err)
 	}
 	files := plan.UnrecordedDrops(dropped)
 	if len(files) == 0 {
@@ -228,7 +228,7 @@ func (d *deleteDrops) report(w io.Writer, allow bool) {
 	}
 	_, _ = fmt.Fprintf(w, "\n⚠️  Upload %s is the last version of dataset %s that holds %d file(s) no other version holds without it, "+
 		"and no version recorded deleted: %s. Deleting it takes them out of the backup.\n",
-		d.uploadID, printable(d.dataset), len(d.files), d.namedFiles())
+		d.uploadID, printable(d.dataset), len(d.files), printableList(d.files))
 	for _, u := range d.unreadKept {
 		_, _ = fmt.Fprintf(w, "   Upload %s, a version of the dataset, is counted as holding none of them: its version chain "+
 			"runs through upload %s, whose manifest couldn't be read (--allow-unreadable).\n", printable(u.uploadID),
@@ -254,10 +254,12 @@ func (d *deleteDrops) refusal(pruneURL string, allow bool) error {
 	}
 	prune := ""
 	// #2387: a dataset ID made printable is another dataset's, so a command
-	// that names one isn't offered.
+	// that names one isn't offered. One that is printable is quoted for a
+	// shell (#2388 review): a manifest's writer records whatever ID it is
+	// given, and one a shell splits names another dataset, or a command.
 	if d.keepLast > 0 && printable(d.dataset) == d.dataset {
 		prune = fmt.Sprintf(", or prune it as the dataset's oldest version: cargoship dataset prune %s --dataset-id %s "+
-			"--keep-last %d --allow-dropping-files", pruneURL, d.dataset, d.keepLast)
+			"--keep-last %d --allow-dropping-files", shellArg(pruneURL), shellArg(d.dataset), d.keepLast)
 	}
 	return fmt.Errorf("refusing to delete %s: every other version of its dataset (dataset ID %s) records that its sync "+
 		"doesn't track deletes (sync, or ghostship run, without --track-deletes), so a file deleted from the source stays "+
@@ -265,19 +267,8 @@ func (d *deleteDrops) refusal(pruneURL string, allow bool) error {
 		"deleted: %s%s. Either a later full version left them out, as a full version leaves out the files deleted locally "+
 		"(sync --force uploads one, and so do the sync and ghostship cycles that `cargoship dataset prune --help` names), "+
 		"or they are new in this version. Restore them from upload %s if they matter; pass --allow-dropping-files to "+
-		"delete it anyway%s", d.uploadID, printable(d.dataset), len(d.files), d.namedFiles(), d.unreadNote(), d.uploadID,
+		"delete it anyway%s", d.uploadID, printable(d.dataset), len(d.files), printableList(d.files), d.unreadNote(), d.uploadID,
 		prune)
-}
-
-// namedFiles is namedList of d's files, each made printable (#2387): a
-// manifest's paths are whatever its writer recorded, and a fleet writer's
-// credentials can record one that holds a terminal escape or a newline.
-func (d *deleteDrops) namedFiles() string {
-	named := make([]string, 0, min(len(d.files), manifest.MaxNamedSkipped))
-	for _, f := range d.files[:cap(named)] {
-		named = append(named, printable(f))
-	}
-	return namedListOf(named, len(d.files))
 }
 
 // unreadNote names, for the refusal, the kept versions counted as holding
