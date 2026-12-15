@@ -155,6 +155,35 @@ func (c *alertCooldowns) delivered(k cooldownKey, period time.Duration) {
 	}
 }
 
+// clear ends the cooldowns of scope's alerts of kind and condition, on every
+// channel, so the next is sent at once (the #2352 review). fleet monitor
+// clears a condition on a pass that finds it clean: its cooldown was
+// time-only, so a new failure after a recovery was held back for the rest of
+// the cooldown period, 24h by default. A send in progress keeps its
+// reservation. With a path, the file is rewritten without them, so a process
+// that reads it next (a cron `fleet monitor --once`) isn't held back. One that
+// read them already keeps its copy, as a re-read keeps what a process holds.
+// A clear that finds nothing writes nothing.
+func (c *alertCooldowns) clear(scope string, kind BudgetAlertType, condition string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refresh()
+	cleared := false
+	for k := range c.entries {
+		if k.scope == scope && k.kind == kind && k.condition == condition {
+			delete(c.entries, k)
+			cleared = true
+		}
+	}
+	if !cleared || c.path == "" {
+		return
+	}
+	c.prune(c.now())
+	if err := c.write(); err != nil {
+		c.warn("can't save the alert cooldowns; the next process may hold back an alert this one cleared", err)
+	}
+}
+
 // prune drops the entries that no longer hold anything back: past their own
 // expiry, the cooldown period of the process that delivered them, so a
 // process with a short period doesn't drop a long-running one's entries. A

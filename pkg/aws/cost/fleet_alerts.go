@@ -150,6 +150,31 @@ func (m *Manager) NotifyBudgetCheckFailed(ctx context.Context, target string, ch
 	return m.notifier.SendAlert(ctx, alert)
 }
 
+// FleetListRecovered ends the cooldown of target's failed-listing alert
+// (NotifyFleetListFailed), for a fleet monitor pass whose listing worked, so
+// a listing that fails again alerts at once (the #2352 review). Its cooldown
+// was time-only: a failure, a recovery, then a new failure within the
+// cooldown period sent nothing for the new one.
+func (m *Manager) FleetListRecovered(target string) {
+	m.clearFleetCondition(target, conditionFleetListFailed)
+}
+
+// BudgetCheckRecovered is FleetListRecovered for target's failed budget
+// check (NotifyBudgetCheckFailed), on a pass whose budget check worked.
+func (m *Manager) BudgetCheckRecovered(target string) {
+	m.clearFleetCondition(target, conditionBudgetCheckFailed)
+}
+
+// clearFleetCondition ends the cooldowns of target's fleet alerts of
+// condition on every channel.
+func (m *Manager) clearFleetCondition(target, condition string) {
+	if m.notifier == nil || m.notifier.cooldowns == nil {
+		return
+	}
+	scope := alertScope(&BudgetAlert{Type: AlertTypeStaleWriter, ProjectID: target})
+	m.notifier.cooldowns.clear(scope, AlertTypeStaleWriter, condition)
+}
+
 // deniedAccess reports whether err is AWS refusing a request for want of
 // permission (#2304 review): S3's AccessDenied, which is also its answer to a
 // GetObject of an SSE-KMS object by a caller without kms:Decrypt on the key,

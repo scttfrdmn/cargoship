@@ -512,6 +512,9 @@ Examples:
 			monitorBudgets := func(ctx context.Context) error {
 				bErr := mgr.MonitorBudgets(ctx)
 				if bErr == nil {
+					// The #2352 review: a check that works ends the failed
+					// check's cooldown, so a new failure alerts at once.
+					mgr.BudgetCheckRecovered(args[0])
 					return nil
 				}
 				logger.Error("budget monitoring failed", "err", bErr)
@@ -556,6 +559,7 @@ Examples:
 					}
 					return errors.Join(lErr, fleetCheckError(pass, monitorBudgets(ctx)))
 				}
+				mgr.FleetListRecovered(args[0]) // the #2352 review, as for the budget check
 				instances.retain(listedWriters(statuses, silent, unreadable))
 				pass := fleetPass{writers: len(statuses) + len(silent)}
 				// #1212: a writer whose heartbeat can't be read (no kms:Decrypt on
