@@ -451,6 +451,12 @@ the conflicting files are listed. Choose what you want:
 - `--overwrite` replaces the existing files. Each one is replaced atomically, so
   a failed restore leaves the existing file as it was.
 - `--skip-existing` keeps the existing files and restores everything else.
+  Only a regular file counts as an existing copy of a file. A directory, a
+  symbolic link (one that leads to a file included) or anything else that isn't
+  a regular file at a file's path fails that file, and what is there is left as
+  it was. The other files are restored and the restore exits `1`. Before
+  v0.54.0 these were counted as kept, so the restore exited `0` with no copy of
+  the file ([#2301](https://github.com/scttfrdmn/cargoship/issues/2301)).
 
 The same flags apply to `download`, `browse` and `restore jobs download`. In
 `cargoship shell`, use `get -f` to replace an existing file. A restore from
