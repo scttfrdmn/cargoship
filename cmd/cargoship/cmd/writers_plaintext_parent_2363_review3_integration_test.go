@@ -49,13 +49,16 @@ func TestSync_EncryptingAPlaintextDatasetUnderANewKeyNeedsTheOldKeyTrusted(t *te
 	require.NotEmpty(t, head.PreviousManifestID, "it builds on the plaintext version")
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + head.UploadID
 
-	// A read of it trusts the keys a read's rule needs: K2 sealed over data
-	// under K1.
-	both := k1 + "," + k2
-	out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--trust-manifest-key", both, "--region", testRegion)
+	// #2363 review 4: a read trusts the change by the key the version is
+	// sealed under, K2, where the writer was given K1.
+	out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--trust-manifest-key", k1, "--region", testRegion)
+	require.Error(t, err, "the key the writer trusted isn't the one a read needs:\n%s", out)
+	assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
+	assert.Contains(t, err.Error(), "--trust-manifest-key "+k2)
+	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--trust-manifest-key", k2, "--region", testRegion)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Deep verification PASS")
-	out, err = runOut(t, NewRestoreCmd(), url, t.TempDir(), "--all", "--trust-manifest-key", both, "--region", testRegion)
+	out, err = runOut(t, NewRestoreCmd(), url, t.TempDir(), "--all", "--trust-manifest-key", k2, "--region", testRegion)
 	require.NoError(t, err, out)
 
 	// The next sync builds on it with K1 trusted, while the plaintext
@@ -73,6 +76,27 @@ func TestSync_EncryptingAPlaintextDatasetUnderANewKeyNeedsTheOldKeyTrusted(t *te
 		require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k1))
 		touchFile(t, src, "b.txt", "cargoship-test review3 b\n", time.Now().Add(-time.Hour))
 		require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k1, "--encrypt-manifest"))
+		require.Len(t, encryptedVersions(t, e, prefix), 1)
+	})
+
+	// #2363 review 4: the alias was resolved only over a chain with an
+	// encrypted version, so the HEAD's data key, an ARN, never matched the
+	// writer's alias, and the writer's own key was named as one that may
+	// mean tampering.
+	t.Run("the same key, named by an alias", func(t *testing.T) {
+		ctx := context.Background()
+		k, err := e.kms.CreateKey(ctx, &kms.CreateKeyInput{})
+		require.NoError(t, err)
+		alias := fmt.Sprintf("alias/cargoship-test-review4-%d", time.Now().UnixNano())
+		_, err = e.kms.CreateAlias(ctx, &kms.CreateAliasInput{AliasName: aws.String(alias), TargetKeyId: k.KeyMetadata.KeyId})
+		require.NoError(t, err)
+		const prefix = "plain-then-sealed-alias"
+		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test review4 alias a\n"})
+		require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", alias))
+		e.storeUnderARN(t, prefix, alias, aws.ToString(k.KeyMetadata.Arn), map[string]bool{}) // as real S3 reports it
+		touchFile(t, src, "b.txt", "cargoship-test review4 alias b\n", time.Now().Add(-time.Hour))
+		require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", alias, "--encrypt-manifest"),
+			"a sync that turns --encrypt-manifest on under its own key, named by an alias, needs nothing")
 		require.Len(t, encryptedVersions(t, e, prefix), 1)
 	})
 }

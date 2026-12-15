@@ -4454,8 +4454,8 @@ type parentCheck struct {
 	// a key of trustKeys (manifest.ManifestStorageGuard.WriterKeys, #2363
 	// review 2), so after a move to a new key the old one is trusted while a
 	// version sealed under it is in the chain. An alias is resolved to the key
-	// it names when the chain has an encrypted version (resolveWriterKeys,
-	// #2363 review), each time a chain is judged.
+	// it names when the chain has an encrypted version, or the writer seals
+	// (resolveWriterKeys, #2363 review), each time a chain is judged.
 	writerKeys []string
 	// seals is set when the writer seals the version it writes under
 	// writerKeys (--encrypt-manifest): that version over a plaintext HEAD is
@@ -4784,7 +4784,12 @@ func (e *unclaimedSealError) Unwrap() error { return manifest.ErrManifestDowngra
 // which a writer that seals under the alias is allowed), when a version of
 // the chain read (srcs) has an encrypted manifest (#2363 review): KMS
 // reports the key ARN a manifest is sealed under, which an alias never
-// matched, so every version sealed under the alias was refused. A key ARN or
+// matched, so every version sealed under the alias was refused. A writer
+// that seals (parent.seals) resolves it over a plaintext chain too (#2363
+// review 4): the version it would seal over a plaintext HEAD is judged by
+// the key of the data below it, which S3 reports as a key ARN, so an alias
+// writer that turned --encrypt-manifest on over its own plaintext dataset
+// was refused, its own key named as one that may mean tampering. A key ARN or
 // key ID takes no request. It is resolved each time a chain is judged: up to
 // twice a run, for `upload --incremental` and `cargoship resume`.
 //
@@ -4798,8 +4803,8 @@ func (e *unclaimedSealError) Unwrap() error { return manifest.ErrManifestDowngra
 func (s syncManifestStore) resolveWriterKeys(ctx context.Context, notes io.Writer, latest *manifest.Manifest,
 	srcs map[string]manifest.ManifestSource) (keys []string, unresolved string) {
 	keys = s.parent.writerKeys
-	if !slices.ContainsFunc(keys, func(k string) bool { return !encryption.NamesOneKey(k) }) ||
-		!slices.ContainsFunc(slices.Collect(maps.Values(srcs)), func(src manifest.ManifestSource) bool { return src.Encrypted }) {
+	sealed := slices.ContainsFunc(slices.Collect(maps.Values(srcs)), func(src manifest.ManifestSource) bool { return src.Encrypted })
+	if !slices.ContainsFunc(keys, func(k string) bool { return !encryption.NamesOneKey(k) }) || (!sealed && !s.parent.seals) {
 		return keys, ""
 	}
 	keys = slices.Clone(keys)
