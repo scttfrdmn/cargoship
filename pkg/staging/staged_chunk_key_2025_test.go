@@ -3,6 +3,7 @@ package staging
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"testing"
 	"time"
 
@@ -44,8 +45,10 @@ func stage2025(t *testing.T, sbm *StagingBufferManager, stream string, data []by
 // StreamID, so a staged chunk could never be fetched or released: it stayed
 // staged, its buffer with it, until CleanupExpired dropped it ten minutes
 // on. A chunk is now kept under its request's StreamID, and released by it.
-// A stream staged again replaces its chunk, whose buffer goes back to the
-// pool, rather than leave it behind.
+// A stream staged again replaces its chunk rather than leave it behind. Each
+// holds its bytes: a stream released and staged again with the same ones is
+// no duplicate of the chunk it released, which the deduplicator remembers
+// (the #2429 review, I1).
 func TestStagingBufferManager_FetchesAStagedChunkByItsStream(t *testing.T) {
 	sbm := newTestBufferManager(t, DefaultStagingConfig())
 	ctx, cancel := context.WithCancel(context.Background())
@@ -61,6 +64,7 @@ func TestStagingBufferManager_FetchesAStagedChunkByItsStream(t *testing.T) {
 	got, err := sbm.GetStagedChunk(stream)
 	require.NoError(t, err, "fetched by the stream it was staged for")
 	assert.Same(t, staged, got)
+	assert.Equal(t, data, got.Data)
 	assert.Equal(t, 1, sbm.GetActiveCount())
 
 	sbm.ReleaseStagedChunk(stream)
@@ -68,14 +72,116 @@ func TestStagingBufferManager_FetchesAStagedChunkByItsStream(t *testing.T) {
 	_, err = sbm.GetStagedChunk(stream)
 	assert.Error(t, err)
 
-	stage2025(t, sbm, stream, data)
-	again := stage2025(t, sbm, stream, bytes.Repeat([]byte{9}, 64<<10))
+	restaged := stage2025(t, sbm, stream, data)
+	assert.Equal(t, data, restaged.Data, "staged again with the bytes it released, it holds them")
+	assert.False(t, restaged.IsDuplicate)
+	nines := bytes.Repeat([]byte{9}, 64<<10)
+	again := stage2025(t, sbm, stream, nines)
 	assert.Equal(t, 1, sbm.GetActiveCount(), "a stream staged again keeps one chunk")
 	got, err = sbm.GetStagedChunk(stream)
 	require.NoError(t, err)
-	assert.Same(t, again, got, "the latest")
+	assert.Same(t, again, got, "the last stored")
+	assert.Equal(t, nines, got.Data)
 	sbm.ReleaseStagedChunk(stream)
 	assert.Equal(t, 0, sbm.GetActiveCount())
+}
+
+// testParts2429 is n parts of size random bytes, each its own.
+func testParts2429(t *testing.T, n, size int) [][]byte {
+	t.Helper()
+	parts := make([][]byte, n)
+	for i := range parts {
+		parts[i] = make([]byte, size)
+		_, err := rand.Read(parts[i])
+		require.NoError(t, err)
+	}
+	return parts
+}
+
+// TestStagingBufferManager_ARestageLeavesAFetchedChunksBytes (the #2429
+// review, I1, a): a stream staged again dropped the chunk it replaced and
+// returned that chunk's buffer to the pool, which handed it to the next
+// request, whose bytes were read into it. A caller that had fetched the
+// chunk, and was still uploading from its Data, read another stream's
+// bytes, and nothing said so. Only a release the caller asks for recycles a
+// buffer now.
+func TestStagingBufferManager_ARestageLeavesAFetchedChunksBytes(t *testing.T) {
+	config := DefaultStagingConfig()
+	config.TargetChunkSizeMB = 5 // the pool keeps a buffer of a 5 MiB part
+	sbm := newTestBufferManager(t, config)
+	// Each part is its own, and the deduplicator's similarity analysis of
+	// 5 MiB parts is slow: it doesn't analyze them.
+	sbm.deduplicator.config.ChunkSizeThreshold = 6 << 20
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sbm.Start(ctx)
+	t.Cleanup(func() { _ = sbm.Shutdown() })
+
+	parts := testParts2429(t, 3, 5<<20)
+	a1, a2, b := parts[0], parts[1], parts[2]
+	stage2025(t, sbm, "a", a1)
+	held, err := sbm.GetStagedChunk("a")
+	require.NoError(t, err)
+	stage2025(t, sbm, "a", a2)
+	stage2025(t, sbm, "b", b)
+	assert.True(t, bytes.Equal(a1, held.Data), "the chunk fetched before its stream was staged again keeps its bytes")
+	for stream, want := range map[string][]byte{"a": a2, "b": b} {
+		got, err := sbm.GetStagedChunk(stream)
+		require.NoError(t, err)
+		assert.True(t, bytes.Equal(want, got.Data), "%s holds its own bytes", stream)
+	}
+}
+
+// TestStagingBufferManager_TheSameBytesStagedAgainKeepTheirChunk (the
+// #2429 review, I1, b): the deduplicator took the second of two stagings of
+// one stream's bytes for a duplicate of the first, with no Data, and the
+// store then dropped the first, the only chunk that held them, so the
+// stream's chunk held nothing. The stream keeps its chunk. A duplicate of
+// bytes another stream's chunk holds still holds none of its own, and once
+// no chunk holds them, as when that one is released, a stream staged with
+// them holds them itself.
+func TestStagingBufferManager_TheSameBytesStagedAgainKeepTheirChunk(t *testing.T) {
+	sbm := newTestBufferManager(t, DefaultStagingConfig())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sbm.Start(ctx)
+	t.Cleanup(func() { _ = sbm.Shutdown() })
+
+	x := testParts2429(t, 1, 64<<10)[0]
+	first := stage2025(t, sbm, "s", x)
+	second := stage2025(t, sbm, "s", x)
+	assert.Same(t, first, second, "the stream keeps the chunk that holds its bytes")
+	got, err := sbm.GetStagedChunk("s")
+	require.NoError(t, err)
+	assert.True(t, bytes.Equal(x, got.Data), "and its bytes")
+	assert.False(t, got.IsDuplicate)
+	assert.Equal(t, 1, sbm.GetActiveCount())
+	assert.Zero(t, sbm.GetDuplicateReferenceCount(got.Hash), "no reference to itself is left")
+
+	dup := stage2025(t, sbm, "t", x)
+	assert.True(t, dup.IsDuplicate, "a duplicate of bytes s's chunk holds")
+	assert.Nil(t, dup.Data)
+	assert.Equal(t, 1, sbm.GetDuplicateReferenceCount(got.Hash))
+
+	sbm.ReleaseStagedChunk("s")
+	sbm.ReleaseStagedChunk("t")
+	own := stage2025(t, sbm, "u", x)
+	assert.False(t, own.IsDuplicate, "no chunk holds them")
+	assert.True(t, bytes.Equal(x, own.Data))
+}
+
+// TestNewPredictiveStager_RefusesANonPositiveAnalysisWindow (the #2429
+// review, N1): the content analyzer's window is made ContentAnalysisWindow
+// KiB long, which panicked when negative, and its read of a request took
+// nothing for ever at 0.
+func TestNewPredictiveStager_RefusesANonPositiveAnalysisWindow(t *testing.T) {
+	for _, window := range []int{-1, 0} {
+		config := DefaultStagingConfig()
+		config.ContentAnalysisWindow = window
+		var err error
+		require.NotPanics(t, func() { _, err = NewPredictiveStager(context.Background(), config) })
+		assert.ErrorContains(t, err, "content analysis window", "a window of %d KiB", window)
+	}
 }
 
 // TestPredictiveStager_FetchesAStagedChunkByItsStream: through the stager,

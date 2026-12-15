@@ -140,9 +140,13 @@ func (sbm *StagingBufferManager) StageChunk(req *StagingRequest, boundary ChunkB
 	}
 }
 
-// GetStagedChunk retrieves a staged chunk for upload: the latest staged
-// for the request of streamID (StagingRequest.StreamID), until it is
-// released (#2025).
+// GetStagedChunk retrieves a staged chunk for upload: the one last stored
+// for a request of streamID (StagingRequest.StreamID), until it is released
+// (#2025). With more than one worker (MaxConcurrentStaging), two requests
+// of one stream are stored in the order their workers finish, not the order
+// they were queued. A chunk the stream is staged again over is the
+// manager's no longer, but its Data is left as it is for a caller that
+// fetched it: only ReleaseStagedChunk recycles a chunk's buffer.
 func (sbm *StagingBufferManager) GetStagedChunk(streamID string) (*StagedChunk, error) {
 	sbm.mu.RLock()
 	defer sbm.mu.RUnlock()
@@ -167,24 +171,39 @@ func (sbm *StagingBufferManager) GetStagedChunk(streamID string) (*StagedChunk, 
 func (sbm *StagingBufferManager) ReleaseStagedChunk(streamID string) {
 	sbm.mu.Lock()
 	defer sbm.mu.Unlock()
-	sbm.releaseLocked(streamID)
+	sbm.releaseLocked(streamID, true)
 }
 
-// releaseLocked drops the chunk staged for streamID, if there is one: its
-// buffer goes back to the pool, and its duplicate reference is removed. The
-// caller holds sbm.mu.
-func (sbm *StagingBufferManager) releaseLocked(streamID string) {
+// releaseLocked drops the chunk staged for streamID, if there is one, and
+// its duplicate reference, and with recycle returns its buffer to the pool.
+// Only a release the caller asks for recycles it: a chunk a re-stage of its
+// stream replaces may still be read by a caller that fetched it, and a
+// buffer the pool hands out again is written with another request's bytes
+// (the #2429 review, I1). The caller holds sbm.mu.
+func (sbm *StagingBufferManager) releaseLocked(streamID string, recycle bool) {
 	chunk, exists := sbm.activeBuffers[streamID]
 	if !exists {
 		return
 	}
-	if chunk.Data != nil {
+	if recycle && chunk.Data != nil {
 		sbm.bufferPool.ReturnBuffer(chunk.Data)
 	}
 	if chunk.Hash != "" {
 		sbm.removeDuplicateReference(chunk.Hash, chunk.ID)
 	}
 	delete(sbm.activeBuffers, streamID)
+}
+
+// holdsLocked reports whether a staged chunk holds the bytes of hash, as a
+// duplicate of them needs one to (the #2429 review, I1). The caller holds
+// sbm.mu.
+func (sbm *StagingBufferManager) holdsLocked(hash string) bool {
+	for _, c := range sbm.activeBuffers {
+		if c.Data != nil && c.Hash == hash {
+			return true
+		}
+	}
+	return false
 }
 
 // GetActiveCount returns the number of actively staged chunks.
@@ -226,7 +245,7 @@ func (sbm *StagingBufferManager) CleanupExpired() {
 
 	for streamID, chunk := range sbm.activeBuffers {
 		if now.Sub(chunk.StagedAt) > expiration {
-			sbm.releaseLocked(streamID)
+			sbm.releaseLocked(streamID, true)
 		}
 	}
 }
@@ -317,15 +336,26 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 		chunk.Hash = sbm.deduplicator.computeStrongHash(actualData)
 
 	case ActionDuplicate:
-		// Don't store data, just reference existing chunk
-		sbm.bufferPool.ReturnBuffer(buffer) // Return unused buffer
-		chunk.Data = nil
 		chunk.Hash = dedupeResult.ExistingHash
-
-		// Track reference
+		// Reference the chunk that holds these bytes, while one does. The
+		// deduplicator remembers bytes a released chunk held, so a stream
+		// released and staged again with them, or one whose chunk holding
+		// them expired, has no other: it holds them itself (the #2429
+		// review, I1).
 		sbm.mu.Lock()
-		sbm.duplicateRefs[dedupeResult.ExistingHash] = append(sbm.duplicateRefs[dedupeResult.ExistingHash], chunk.ID)
+		held := sbm.holdsLocked(chunk.Hash)
+		if held {
+			sbm.duplicateRefs[chunk.Hash] = append(sbm.duplicateRefs[chunk.Hash], chunk.ID)
+		}
 		sbm.mu.Unlock()
+		if held {
+			sbm.bufferPool.ReturnBuffer(buffer) // Return unused buffer
+			chunk.Data = nil
+		} else {
+			chunk.Data = actualData
+			chunk.IsDuplicate, chunk.DuplicateHash, chunk.BytesSaved = false, "", 0
+			chunk.DeduplicationAction = ActionStore
+		}
 
 	case ActionDeltaCompress:
 		// Store delta-compressed data (simplified implementation)
@@ -354,11 +384,21 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 
 	// #2025: under its request's StreamID, which GetStagedChunk and
 	// ReleaseStagedChunk name it by; its own ID no caller knows before it is
-	// staged. A chunk staged for the stream before is released, not left
-	// behind until it expires.
+	// staged. A chunk staged for the stream before is dropped, not left
+	// behind until it expires, but its buffer isn't recycled: a caller that
+	// fetched it may still read it. The same bytes staged again for the
+	// stream keep its chunk, which holds them, rather than replace it with a
+	// reference to itself, which would hold nothing once it was dropped (the
+	// #2429 review, I1).
 	sbm.mu.Lock()
-	sbm.releaseLocked(req.StreamID)
-	sbm.activeBuffers[req.StreamID] = chunk
+	if old := sbm.activeBuffers[req.StreamID]; old != nil && chunk.Data == nil && chunk.IsDuplicate &&
+		old.Data != nil && old.Hash == chunk.Hash {
+		sbm.removeDuplicateReference(chunk.Hash, chunk.ID)
+		chunk = old
+	} else {
+		sbm.releaseLocked(req.StreamID, false)
+		sbm.activeBuffers[req.StreamID] = chunk
+	}
 	sbm.mu.Unlock()
 
 	// Notify completion

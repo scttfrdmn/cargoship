@@ -8,6 +8,7 @@ package staging
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -249,6 +250,12 @@ type ChunkPerformanceRecord struct {
 func NewPredictiveStager(ctx context.Context, config *StagingConfig) (*PredictiveStager, error) {
 	if config == nil {
 		config = DefaultStagingConfig()
+	}
+	// The #2429 review, N1: the content analyzer's window is made this size,
+	// which panics when negative, and its read of a request takes nothing
+	// for ever when it is 0.
+	if config.ContentAnalysisWindow <= 0 {
+		return nil, fmt.Errorf("staging: a content analysis window of %d KiB isn't positive", config.ContentAnalysisWindow)
 	}
 	stagingBuffer, err := NewStagingBufferManager(config)
 	if err != nil {
