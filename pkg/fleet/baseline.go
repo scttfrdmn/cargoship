@@ -76,9 +76,10 @@ func NewBaselineStore(dir string) (*BaselineStore, error) {
 // Dir returns the directory the store keeps its baselines in.
 func (s *BaselineStore) Dir() string { return s.dir }
 
-// configSHA names config bytes in an error: the hex SHA-256, as
-// `shasum -a 256` prints it.
-func configSHA(raw []byte) string {
+// ConfigDigest names config bytes in a refusal: the hex SHA-256, as
+// `shasum -a 256` prints it. The baseline store's refusals and the agent's
+// use it alike, so an operator can match one digest across them (#2408).
+func ConfigDigest(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
@@ -142,18 +143,32 @@ var ErrBaselineSuperseded = errors.New("superseded by a newer baseline")
 // before it saves again, as for ErrBaselineSuperseded.
 var ErrBaselineVersionTaken = errors.New("another config is saved under that version")
 
+// ErrBaselineBound means the store holds a verified baseline whose signature
+// is bound to the writer and control location (format 2), and the one being
+// saved isn't (#2408): another process for the writer adopted a bound
+// config, and once a writer has, it refuses an unbound one (#1027). Save keeps
+// the bound one, and the caller reloads it before it saves again, as for
+// ErrBaselineSuperseded.
+var ErrBaselineBound = errors.New("the saved baseline's signature is bound, and this one's isn't")
+
 // Save records b as the baseline for its writer and control location. It writes a
 // temporary file and renames it over the old one, so a crash leaves either the
-// old baseline or the new one. It refuses, with an error wrapping
-// ErrBaselineSuperseded, to replace a baseline that verifies against pub and
-// has a higher version than b (#1614): saving it would let a restart accept
-// b's version again. It refuses too, with an error wrapping
-// ErrBaselineVersionTaken, to replace one of b's version with other config
-// bytes (#2408): a version names one config (#1337), and the caller checked b
-// against the config it runs, which may be older than the saved one. The
-// same bytes, re-signed or with other pins, are saved. One that doesn't
-// verify, or doesn't parse, is replaced, as the caller already decided what
-// it records.
+// old baseline or the new one. Over a baseline that verifies against pub, it
+// refuses:
+//   - b of a lower version, with an error wrapping ErrBaselineSuperseded
+//     (#1614): saving it would let a restart accept b's version again;
+//   - b of the same version with other config bytes, with an error wrapping
+//     ErrBaselineVersionTaken (#2408): a version names one config (#1337);
+//   - b with an unbound signature when the saved one is bound, with an error
+//     wrapping ErrBaselineBound (#2408): a writer that adopted a bound config
+//     refuses an unbound one (#1027).
+//
+// The caller checked b against the config it runs, which may be older than
+// the saved one, so these are the checks it couldn't make. The same bytes,
+// re-signed bound or with other pins, are saved. A saved baseline that
+// doesn't verify (a rotated key, or a signature format this build doesn't
+// know), or doesn't parse, is replaced, as the caller already decided what it
+// records.
 //
 // The check is a Load and then a rename, not one atomic step: a baseline
 // saved between the two is replaced. The lock (Lock) is what keeps that from
@@ -170,9 +185,16 @@ func (s *BaselineStore) Save(b Baseline, pub ed25519.PublicKey) error {
 			return fmt.Errorf("fleet config baseline %s holds version %d, above version %d, so another process for writer %q "+
 				"adopted a newer config (#1614): %w", s.Path(b.Control, b.WriterID), cur.Version, b.Version, b.WriterID, ErrBaselineSuperseded)
 		case cur.Version == b.Version && !bytes.Equal(cur.Config, b.Config):
-			return fmt.Errorf("fleet config baseline %s holds a different config at version %d (sha256 %s, not %s), so another "+
-				"process for writer %q adopted that version first, and a version names one config (#1337, #2408): %w",
-				s.Path(b.Control, b.WriterID), cur.Version, configSHA(cur.Config), configSHA(b.Config), b.WriterID, ErrBaselineVersionTaken)
+			// The digests in the order the agent's #1337 refusal prints
+			// them: the config being adopted, then the saved one.
+			return fmt.Errorf("fleet config baseline %s holds a different config at version %d (sha256 %s; baseline sha256 %s), "+
+				"so another process for writer %q adopted that version first, and a version names one config (#1337, #2408): %w",
+				s.Path(b.Control, b.WriterID), cur.Version, ConfigDigest(b.Config), ConfigDigest(cur.Config), b.WriterID, ErrBaselineVersionTaken)
+		case cur.Bound() && !b.Bound():
+			return fmt.Errorf("fleet config baseline %s holds version %d signed bound to writer %q and its control prefix, and "+
+				"version %d's signature isn't bound (the old format), so another process for the writer adopted a bound config, "+
+				"and a writer that has adopted one refuses an unbound one (#1027, #2408): %w",
+				s.Path(b.Control, b.WriterID), cur.Version, b.WriterID, b.Version, ErrBaselineBound)
 		}
 	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {

@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -155,4 +157,148 @@ func TestGhostshipRun_ASameVersionConfigDoesntReplaceTheSavedOne(t *testing.T) {
 		hb := f.rawStatus(t, "w1")
 		assert.Contains(t, hb["config_error"], "already adopted a different config at version 3")
 	})
+
+	// The #2408 review: the agent runs an unbound version 1, and another
+	// process saved version 3 bound. The control prefix holds version 3's
+	// bytes with the old format's signature, the sidecar left from before
+	// the migration that re-signed them bound. Against version 1 the pulled
+	// config passes, and the store saved it, so the writer's baseline was
+	// unbound and every later start accepted unbound configs. The store now
+	// keeps the bound one, and the agent reloads it and runs it.
+	t.Run("an unbound signature of the saved bound version", func(t *testing.T) {
+		f := newFleetPull(t)
+		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2408\n"})
+		f.publishUnbound(t, "w1", f.config("w1", 1, "", src))
+
+		allowShortIntervals(t)
+		log, stop := f.startAgent(t, "w1", "--interval", "200ms", "--min-interval", "100ms")
+		f.waitForStatus(t, log, "w1")
+
+		v3 := f.config("w1", 3, "", src)
+		f.saveBaselineAsAnotherProcess(t, "w1", 3, []byte(v3))
+		f.publishUnbound(t, "w1", v3)
+		waitFor(t, log, "ran the saved version 3", func(s string) bool {
+			return strings.Contains(s, "running the config in this writer's reloaded baseline")
+		})
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			hb, err := f.readRawStatus("w1")
+			if err == nil && hb["config_version"] == float64(3) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no heartbeat with config_version 3 (last: %v, %v):\n%s", hb, err, log.String())
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		stop()
+
+		logs := log.String()
+		assert.Contains(t, logs, "holds version 3 signed bound to writer", "the refused save says why")
+		assert.Contains(t, logs, "the saved one is signed bound to this writer, and this one isn't", "and what the agent does next")
+		assert.Contains(t, logs, "its signature isn't bound to this writer and control prefix", "the pull is refused against the saved one")
+		store, err := fleet.NewBaselineStore(f.baselineDir)
+		require.NoError(t, err)
+		b, err := store.Load(fleet.ControlLocation(f.e.bucket, fleet.ControlPrefix(f.base, "w1")), "w1", f.publicKey(t))
+		require.NoError(t, err)
+		assert.True(t, b.Bound(), "the saved baseline stays bound")
+		assert.Equal(t, v3, string(b.Config))
+	})
+}
+
+// TestGhostshipRun_APinSaveAnotherProcessTookReloads pins the #2408 review at
+// the pin save: a cycle that pins a followed link saves the config it runs,
+// with the pin, and a save refused because another process for the writer
+// saved a baseline this one hasn't checked against makes the next cycle
+// reload it. No test reached this save refused for any reason but an
+// unwritable directory, and the newer baseline (#1614) was the only one
+// routed to the reload: a bound one, where the config the agent runs is
+// unbound, was saved over, so the writer's baseline became unbound.
+func TestGhostshipRun_APinSaveAnotherProcessTookReloads(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privilege on Windows")
+	}
+	for _, tc := range []struct {
+		name string
+		// start publishes the config the agent starts on; another is what
+		// another process saves while it runs, and refusal why the pulled
+		// config is refused against it once it is reloaded.
+		start   func(t *testing.T, f *fleetPull, cfg string)
+		another func(f *fleetPull, link string) (version int, raw string)
+		refusal string
+	}{
+		{
+			name:  "a bound baseline, where the agent runs an unbound config",
+			start: func(t *testing.T, f *fleetPull, cfg string) { f.publishUnbound(t, "w1", cfg) },
+			another: func(f *fleetPull, link string) (int, string) {
+				return 1, f.linkConfig("w1", 1, "", link, true) // the same bytes, signed bound
+			},
+			refusal: "its signature isn't bound to this writer and control prefix",
+		},
+		{
+			name:  "a newer baseline (#1614)",
+			start: func(t *testing.T, f *fleetPull, cfg string) { f.publish(t, "w1", "w1", cfg) },
+			another: func(f *fleetPull, link string) (int, string) {
+				return 2, f.linkConfig("w1", 2, "", link, true)
+			},
+			refusal: "rollback",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFleetPull(t)
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			run42 := filepath.Join(base, "run-42")
+			require.NoError(t, os.Mkdir(run42, 0o750))
+			require.NoError(t, os.WriteFile(filepath.Join(run42, "a.txt"), []byte("cargoship-test 2408 run-42\n"), 0o600))
+			// The link doesn't exist yet, so the first cycles pin nothing.
+			link := filepath.Join(base, "latest")
+			tc.start(t, f, f.linkConfig("w1", 1, "", link, true))
+
+			allowShortIntervals(t)
+			log, stop := f.startAgent(t, "w1", "--interval", "200ms", "--min-interval", "100ms")
+			waitFor(t, log, "ran a cycle", func(s string) bool { return strings.Contains(s, "sync cycle failed") })
+
+			version, raw := tc.another(f, link)
+			f.saveBaselineAsAnotherProcess(t, "w1", version, []byte(raw))
+			require.NoError(t, os.Symlink(run42, link))
+
+			waitFor(t, log, "refused the pin save and reloaded the baseline", func(s string) bool {
+				return strings.Contains(s, "could not save the pin of watch path "+link) &&
+					strings.Contains(s, "The next cycle reloads the saved baseline first") &&
+					strings.Contains(s, "running the config in this writer's reloaded baseline")
+			})
+			// The cycles on the reloaded config pin the link and save it.
+			deadline := time.Now().Add(30 * time.Second)
+			for f.rootLinksOf(t, "w1")[link] != run42 {
+				if time.Now().After(deadline) {
+					t.Fatalf("the pin was never saved with the reloaded baseline:\n%s", log.String())
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			// The heartbeat after that cycle names the version it ran.
+			for {
+				hb, err := f.readRawStatus("w1")
+				if err == nil && hb["config_version"] == float64(version) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("no heartbeat with config_version %d (last: %v, %v):\n%s", version, hb, err, log.String())
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			stop()
+
+			logs := log.String()
+			assert.Contains(t, logs, tc.refusal, "the pulled config is refused against the reloaded baseline")
+			assert.NotContains(t, logs, "writable by the agent's user", "the refused pin save is no permission problem")
+			store, err := fleet.NewBaselineStore(f.baselineDir)
+			require.NoError(t, err)
+			b, err := store.Load(fleet.ControlLocation(f.e.bucket, fleet.ControlPrefix(f.base, "w1")), "w1", f.publicKey(t))
+			require.NoError(t, err)
+			assert.Equal(t, version, b.Version, "the other process's baseline is kept")
+			assert.Equal(t, raw, string(b.Config))
+			assert.True(t, b.Bound(), "and stays bound")
+		})
+	}
 }

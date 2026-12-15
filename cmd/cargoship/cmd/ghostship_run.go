@@ -413,9 +413,9 @@ Examples:
 				if pErr == nil {
 					// #1419: adopt only a config the writer can save, or the
 					// next start checks against an older one, or none at all.
-					if sErr := puller.save(next, lastGood); sErr != nil {
-						next, pErr = nil, puller.unsavedRefusal(next.cfg.Version, ref, sErr)
-						reloadBaseline = baselineTaken(sErr) // #1614, #2408
+					if reload, sErr := puller.adopt(next, lastGood, ref); sErr != nil {
+						next, pErr = nil, sErr
+						reloadBaseline = reload // #1614, #2408
 					}
 				}
 				// The last-good config is checked too: it is what the run
@@ -643,9 +643,9 @@ Examples:
 					}
 					if rErr == nil {
 						// #1419: as at startup, a config that can't be saved isn't adopted.
-						if sErr := puller.save(next, fallback); sErr != nil {
-							rErr = puller.unsavedRefusal(next.cfg.Version, ref, sErr)
-							reloadBaseline = baselineTaken(sErr) // #1614, #2408
+						if reload, sErr := puller.adopt(next, fallback, ref); sErr != nil {
+							rErr = sErr
+							reloadBaseline = reload // #1614, #2408
 						}
 					}
 					refusal := ""
@@ -753,16 +753,12 @@ Examples:
 						// #1419: a pin that isn't saved is lost on restart, which
 						// then pins the link afresh wherever it points, so the
 						// path isn't backed up until the pin can be saved.
-						if sErr := puller.savePins(running); sErr != nil {
+						if reload, sErr := puller.savePin(running, p.sourcePath, dir); sErr != nil {
 							delete(links, p.sourcePath)
-							fix := fmt.Sprintf("Make %s writable by the agent's user", puller.store.Dir())
-							if baselineTaken(sErr) { // #1614, #2408
+							if reload { // #1614, #2408
 								reloadBaseline = true
-								fix = "The next cycle reloads the saved baseline first"
 							}
-							return p, fmt.Errorf("could not save the pin of watch path %s to %s in this writer's baseline (%w), "+
-								"so it refuses to back it up: after a restart the link would be pinned afresh, wherever it "+
-								"then points (#1359, #1419). %s", p.sourcePath, dir, sErr, fix)
+							return p, sErr
 						}
 					}
 					logger.Info("pinned a symbolic-link watch path to its directory", "source", p.sourcePath, "directory", dir)
