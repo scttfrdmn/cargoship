@@ -127,8 +127,34 @@ func inertPolicyNote(path string, keys []string) string {
 // wrote (#2318 review).
 func oldDefaultStorageClassesNote(path string) string {
 	return fmt.Sprintf("%s sets %s to the six-class default that cargoship setup before v0.42.0 (or config --show "+
-		"before v0.41.1) wrote into the file. Nothing enforces it, so it has no effect, and it can be removed",
+		"before v0.41.1) wrote into the file. Nothing enforces it, so it has no effect, and it can be removed. "+
+		"It doesn't list GLACIER_IR, so until it is removed, a write to GLACIER_IR is refused",
 		path, oldSetupPolicyKey)
+}
+
+// refuseOldDefaultClass refuses a writer, action, that stores in one of
+// classes while its config file s sets security.allowed_storage_classes to
+// the six-class default an older setup wrote (#2318 review round 3). That
+// list is warned about, not refused, since nobody chose it; but it doesn't
+// list GLACIER_IR, which came after it, so a write to GLACIER_IR would go
+// ahead as though the list allowed it. A class of "" is one the run doesn't
+// choose, as under --auto-tier, which never picks GLACIER_IR.
+func refuseOldDefaultClass(s *config.FileSettings, action string, classes ...string) error {
+	if s == nil || !s.OldDefaultStorageClasses {
+		return nil
+	}
+	for _, c := range classes {
+		if c == "" || config.OldSetupListsClass(c) {
+			continue
+		}
+		class := cargoconfig.NormalizeStorageClass(c)
+		return fmt.Errorf("%w: refusing to %s: it stores in %s, and %s sets %s to the six-class default that cargoship setup before "+
+			"v0.42.0 (or config --show before v0.41.1) wrote into the file, which doesn't list %s. Nothing enforces "+
+			"that list, so the write would go ahead as though it allowed %s. Remove %s from the file, and the write "+
+			"proceeds; 'cargoship config --validate' checks the file",
+			ErrUsage, action, class, s.Path, oldSetupPolicyKey, class, class, oldSetupPolicyKey)
+	}
+	return nil
 }
 
 // keysUnder returns the keys that are one of sections or under one.
@@ -153,10 +179,14 @@ func keysUnder(keys, sections []string) []string {
 // skip this). Every other command keeps just that warning: those that write
 // nothing, and balance --execute and dataset prune, which repack or rewrite
 // what is already stored (#2318 review).
-func refuseFilePolicies(s *config.FileSettings, action string) error {
+//
+// classes are the storage classes the command stores in, once it has them:
+// with the six-class default an older setup wrote, a class it doesn't list
+// is refused too (refuseOldDefaultClass).
+func refuseFilePolicies(s *config.FileSettings, action string, classes ...string) error {
 	keys := filePolicyKeys(s)
 	if len(keys) == 0 {
-		return nil
+		return refuseOldDefaultClass(s, action, classes...)
 	}
 	them := "them"
 	if len(keys) == 1 {
@@ -167,11 +197,26 @@ func refuseFilePolicies(s *config.FileSettings, action string) error {
 		setup = " (" + oldSetupPolicyKey + " isn't the six-class default an older cargoship setup wrote, which is only " +
 			"warned about, so it reads as a list someone chose)"
 	}
+	var example string
+	if slices.ContainsFunc(keys, func(k string) bool { return slices.Contains(exampleConfigPolicyKeys, k) }) {
+		example = exampleConfigPolicyNote
+	}
 	return fmt.Errorf("%w: refusing to %s: %s sets %s, but CargoShip doesn't enforce %s: no file is left out for its extension "+
 		"or size, and no region or storage class is refused. Remove %s from the file%s; security.require_encryption, "+
-		"which is enforced, can stay. 'cargoship config --validate' checks the file",
-		ErrUsage, action, s.Path, summarizeKeys(keys), them, them, setup)
+		"which is enforced, can stay.%s 'cargoship config --validate' checks the file",
+		ErrUsage, action, s.Path, summarizeKeys(keys), them, them, setup, example)
 }
+
+// exampleConfigPolicyKeys are the policy keys the example config set before
+// v0.46.0 (#2318 review round 3): config --edit wrote it into a new file,
+// and config --generate printed it, saying to save it as the config file.
+var exampleConfigPolicyKeys = []string{"security.allowed_regions", "security.blocked_extensions", "security.max_file_size"}
+
+// exampleConfigPolicyNote is what refuseFilePolicies says when it refuses one
+// of exampleConfigPolicyKeys.
+const exampleConfigPolicyNote = " Before v0.46.0, config --edit wrote, and config --generate printed to be saved as " +
+	"the config file, an example that set allowed_regions [us-west-2, us-east-1], max_file_size 10GB and " +
+	"blocked_extensions [.exe, .bat, .sh]: in a file that came from either, those values are the example's, not a policy."
 
 // oldSetupPolicyKey is the policy key cargoship setup wrote, with its default
 // list, into every config file it saved before v0.42.0 (#909), and config

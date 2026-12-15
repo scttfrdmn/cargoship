@@ -21,10 +21,15 @@ Every other key is accepted, and `config --validate` checks its value, but it ha
 **no effect**: no command reads it. So that a setting you rely on isn't silently
 ignored, each run names the file's unread keys on stderr, and
 `cargoship config --validate` lists them all and counts each as a warning (it
-still exits 0, so an existing config keeps working). The exceptions are the keys
-the commands below refuse, a budget and a `security` policy key nothing
-enforces: `config --validate` reports each as an error and exits `2`, as the
-commands do. Before v0.54.0 it passed such a file with a warning
+still exits 0, so an existing config keeps working). The exceptions are the
+settings the commands below refuse: a budget, a `security` policy key nothing
+enforces, `security.require_encryption` beside `storage.sse_encryption: false`,
+a `cost_control.budget_store_location` that isn't an absolute path, `~/path` or
+`s3://bucket/prefix` (unless `CARGOSHIP_BUDGET_STORE` overrides it, when it is a
+warning), and a `storage.default_storage_class` of `GLACIER_IR` beside the
+six-class list an older setup wrote (see below). `config --validate` reports each
+as an error and exits `2`, as the commands do. Before v0.54.0 it passed such a
+file, with a warning or none
 ([#2330](https://github.com/scttfrdmn/cargoship/issues/2330)).
 
 The rest of `cost_control` is not read either. Budgets live in the budget store: set them with
@@ -51,14 +56,21 @@ class is refused. A file that sets any of them is refused, exit `2`, by those
 same commands, with `--ignore-budget` too, since they aren't budgets
 ([#2318](https://github.com/scttfrdmn/cargoship/issues/2318)). Remove them from
 the file; `security.require_encryption` is enforced and can stay. Every other
-command only warns about them, a dry run included, as do `balance --execute`
-and `dataset prune`, which repack or rewrite what is already stored. So does a
-key set to a value that restricts nothing (no value, an empty list, or a
-`max_file_size` of `0`). The six-class
-`allowed_storage_classes` list that `cargoship setup` wrote before v0.42.0 (and
-`config --show` before v0.41.1) is CargoShip's default, not a policy, so it is
-only warned about, and can be removed; see
-[Configuration](/reference/configuration#security).
+command only warns about them, a dry run included, and so do `balance --execute`
+and `dataset prune`, which repack or rewrite what is already stored. A key set to
+a value that restricts nothing (no value, an empty list, or a `max_file_size` of
+`0`) isn't refused either: every command only warns about it. Before v0.46.0,
+`config --edit` wrote an example into a new file, and `config --generate`
+printed it to be saved as the config file; it set `allowed_regions`,
+`max_file_size` and `blocked_extensions`, and a file that came from it is
+refused until they are removed.
+
+The six-class `allowed_storage_classes` list that `cargoship setup` wrote before
+v0.42.0 (and `config --show` before v0.41.1) is CargoShip's default, not a
+policy, so it is only warned about, and can be removed. It doesn't list
+`GLACIER_IR`, so while it is in the file a write to `GLACIER_IR` is refused,
+exit `2`, wherever the class comes from; remove the list and the write proceeds.
+See [Configuration](/reference/configuration#security).
 
 ::: warning Changed in v0.52.0
 Before v0.52.0 these commands only warned about a budget in the config file,

@@ -307,7 +307,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			return err
 		}
 	}
-	if err := refuseFilePolicies(settings, "upload"); err != nil { // #2318: --ignore-budget too, before any request
+	if err := refuseFilePolicies(settings, "upload", storageClass); err != nil { // #2318: --ignore-budget too, before any request
 		return err
 	}
 
@@ -658,6 +658,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				return kerr
 			}
 			kmsKeyID, storageClass, projectID, keptTags = kept.kmsKeyID, kept.storageClass, kept.project, kept.tags
+			if err := refuseOldDefaultClass(settings, "upload", storageClass); err != nil { // #2318 review round 3, as above
+				return err
+			}
 			pipelineConfig.KMSKeyID, pipelineConfig.S3StorageClass = kmsKeyID, storageClass
 			if kept.shardCount > 0 {
 				pipelineConfig.ShardCount = kept.shardCount

@@ -522,7 +522,7 @@ Examples:
 			// but can't be loaded refuses the run: skipping the gate silently left
 			// every budget unenforced. #2171: --ignore-budget skips the check, as
 			// sync's does, not the record of each cycle.
-			if err := refuseFilePolicies(userSettings(), "run"); err != nil { // #2318: --ignore-budget too
+			if err := refuseFilePolicies(userSettings(), "run", sourceClasses(sources)...); err != nil { // #2318: --ignore-budget too
 				return err
 			}
 			var costMgr *cost.Manager
@@ -607,6 +607,12 @@ Examples:
 					}
 					next, rErr := puller.pull(ctx, ref)
 					if rErr == nil {
+						// #2318 review round 3: a class the config file's old
+						// setup list doesn't name is refused, as at startup,
+						// before the config is saved.
+						rErr = refuseOldDefaultClass(settings, "run", sourceClasses(next.sources)...)
+					}
+					if rErr == nil {
 						// #1419: as at startup, a config that can't be saved isn't adopted.
 						if sErr := puller.save(next, fallback); sErr != nil {
 							rErr = puller.unsavedRefusal(next.cfg.Version, ref, sErr)
@@ -616,7 +622,8 @@ Examples:
 					refusal := ""
 					if rErr != nil {
 						refusal = rErr.Error()
-						if fallback == running {
+						// A reloaded baseline another process saved is checked too.
+						if fallback == running || refuseOldDefaultClass(settings, "run", sourceClasses(fallback.sources)...) != nil {
 							configError = refusal
 							logger.Warn("config refresh refused; keeping last-good", "err", rErr, "running_version", configVersion)
 							return
@@ -1059,6 +1066,16 @@ func runEncryption(cfg *launch.GhostShipConfig, d runDefaults) (syncEncryption, 
 		}
 	}
 	return enc, nil
+}
+
+// sourceClasses are the storage classes sources store in (#2318 review
+// round 3).
+func sourceClasses(sources []syncRunParams) []string {
+	classes := make([]string, 0, len(sources))
+	for _, s := range sources {
+		classes = append(classes, s.storageClass)
+	}
+	return classes
 }
 
 // buildRunPlan turns a ghostship config into the per-source sync params for the

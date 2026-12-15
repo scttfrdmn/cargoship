@@ -421,7 +421,7 @@ Examples:
 			// the upload's whole configuration and shard analysis were
 			// printed, as if it were about to write. The gate keeps its own
 			// check.
-			if err := refuseFilePolicies(userSettings(), "upload"); err != nil { // #2318: --ignore-budget too
+			if err := refuseFilePolicies(userSettings(), "upload", storageClass); err != nil { // #2318: --ignore-budget too
 				return err
 			}
 			if !ignoreBudget {
@@ -646,6 +646,11 @@ Examples:
 							}
 						}
 						kmsKeyID, encryptManifest, storageClass = kept.kmsKeyID, kept.encryptManifest, kept.storageClass
+						if !autoTier { // #2318 review round 3: the class the resume stores in, checked as above
+							if err := refuseOldDefaultClass(settings, "upload", storageClass); err != nil {
+								return err
+							}
+						}
 						hotDays, coldDays, archiveDays = kept.tiers.hotDays, kept.tiers.coldDays, kept.tiers.archiveDays
 						tierMax, tierStrategy = kept.tiers.max, kept.tiers.strategy
 						resumeMode, shardCount, dvcProject = kept.mode, kept.shardCount, kept.project

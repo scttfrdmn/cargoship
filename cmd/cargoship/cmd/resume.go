@@ -94,6 +94,12 @@ Each state file contains upload progress, configuration, and file hashes.
 			if err := refuseRootedPrefix(state); err != nil {
 				return err
 			}
+			// #2318 review round 3: the class the upload started in, which
+			// the resume stores the rest in. refuseFilePolicies, above, comes
+			// before the state that records it is loaded.
+			if err := refuseOldDefaultClass(userSettings(), "resume", state.StorageClass); err != nil {
+				return err
+			}
 			if err := keepResumedState(cmd.ErrOrStderr(), state); err != nil {
 				return err
 			}

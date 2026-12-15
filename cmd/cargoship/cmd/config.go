@@ -467,6 +467,18 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 			errors = append(errors, msg)
 			refused++
 		}
+		// #2318 review round 3: the six-class default an older setup wrote
+		// is a warning, which names GLACIER_IR (oldDefaultStorageClassesNote);
+		// a storage.default_storage_class of GLACIER_IR beside it is an error,
+		// since each writer that stores in it refuses (refuseOldDefaultClass).
+		if sc := cargoconfig.NormalizeStorageClass(settings.StorageClass); settings.OldDefaultStorageClasses &&
+			cargoconfig.IsValidStorageClass(sc) && !config.OldSetupListsClass(string(sc)) {
+			errors = append(errors, fmt.Sprintf("storage.default_storage_class is %s, which %s, the six-class default an "+
+				"older cargoship setup wrote, doesn't list, so upload, sync, create upload, migrate and ghostship run "+
+				"refuse to store in it, unless given another --storage-class: remove %s from the file",
+				sc, oldSetupPolicyKey, oldSetupPolicyKey))
+			refused++
+		}
 		if settings.BudgetStore != "" {
 			if _, err := configStoreSpec(settings.BudgetStore); err != nil {
 				msg := fmt.Sprintf("%s in %s: %v", budgetStoreConfigKey, settings.Path, err)

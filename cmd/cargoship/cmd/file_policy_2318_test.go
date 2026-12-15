@@ -7,11 +7,13 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/config"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // filePolicyConfigs are config files that set a security policy key CargoShip
@@ -230,12 +232,154 @@ func TestOldSetupDefaultStorageClasses_AreWarnedNotRefused(t *testing.T) {
 			}
 			assert.Equal(t, "Warning: "+path+" sets security.allowed_storage_classes to the six-class default that "+
 				"cargoship setup before v0.42.0 (or config --show before v0.41.1) wrote into the file. Nothing enforces "+
-				"it, so it has no effect, and it can be removed.\n", warned.String(),
+				"it, so it has no effect, and it can be removed. It doesn't list GLACIER_IR, so until it is removed, "+
+				"a write to GLACIER_IR is refused.\n", warned.String(),
 				"said once, as what it is, not also among the keys nothing reads")
 			require.NoError(t, err, "config --validate passes the default list, with a warning: %s", out)
 			assert.Contains(t, out, "Configuration is valid")
 			assert.Contains(t, out, "Warnings: 1")
 			assert.Contains(t, out, "• "+path+" sets security.allowed_storage_classes to the six-class default")
+		})
+	}
+}
+
+// TestOldSetupDefaultStorageClasses_RefuseGlacierIR pins the #2318 review's
+// round 3. The six-class default an older setup wrote is warned about, not
+// refused, but it doesn't list GLACIER_IR, and a write to GLACIER_IR went
+// ahead with only the warning, as though the list allowed it. Each writer
+// now refuses it, exit 2, before any AWS call, wherever the class comes
+// from: --storage-class, the file's storage.default_storage_class, a
+// ghostship config's s3_config.storage_class or a watch path's, or the class
+// a resumed upload started in. A class the list names isn't refused, and nor
+// is GLACIER_IR without the list.
+func TestOldSetupDefaultStorageClasses_RefuseGlacierIR(t *testing.T) {
+	path := unparseableConfigHome(t, "")
+	src := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("cargoship-test glacier ir\n"), 0o600))
+	fileDefault := func(class string) string { return "storage:\n    default_storage_class: " + class + "\n" }
+	box := func(s3Line, wpLine string) string {
+		p := filepath.Join(t.TempDir(), "box.yaml")
+		require.NoError(t, os.WriteFile(p, []byte("id: box-1\nversion: 1\ns3_config:\n  bucket: bkt\n"+s3Line+
+			"watch_paths:\n  - path: "+src+"\n"+wpLine), 0o600))
+		return p
+	}
+	started := func(class string) string {
+		st := &resume.UploadState{
+			UploadID: "20261214-" + strings.ToLower(strings.ReplaceAll(class, "_", "-")), SourceDir: src, Bucket: "b",
+			Prefix: "p", Region: "us-east-1", StorageClass: class, StartTime: time.Now(), TotalFiles: 1, TotalBytes: 26,
+		}
+		require.NoError(t, resume.SaveState(st))
+		return st.UploadID
+	}
+	for _, tc := range []struct {
+		name, action string
+		file         func(class string) string // what the config file adds, or nil
+		args         func(class string) []string
+	}{
+		{"upload --storage-class", "upload", nil, func(c string) []string {
+			return []string{"upload", src, "s3://b/p", "--quiet", "--storage-class", c}
+		}},
+		{"upload, the file's default class", "upload", fileDefault, func(string) []string {
+			return []string{"upload", src, "s3://b/p", "--quiet"}
+		}},
+		{"sync --storage-class", "sync", nil, func(c string) []string {
+			return []string{"sync", src, "s3://b/p", "--quiet", "--storage-class", c}
+		}},
+		{"sync, the file's default class", "sync", fileDefault, func(string) []string {
+			return []string{"sync", src, "s3://b/p", "--quiet"}
+		}},
+		{"create upload --storage-class", "upload", nil, func(c string) []string {
+			return []string{"create", "upload", src, "--bucket", "b", "--quiet", "--storage-class", c}
+		}},
+		{"migrate, the file's default class", "migrate", fileDefault, func(string) []string {
+			return []string{"migrate", "s3://b/legacy/a.tar.zst", "s3://b/mig", "--quiet"}
+		}},
+		{"ghostship run --storage-class", "run", nil, func(c string) []string {
+			return []string{"ghostship", "run", src, "s3://b/p", "--writer-id", "w1", "--once", "--storage-class", c}
+		}},
+		{"ghostship run, s3_config.storage_class", "run", nil, func(c string) []string {
+			return []string{"ghostship", "run", "--config", box("  storage_class: "+c+"\n", ""), "--once"}
+		}},
+		{"ghostship run, a watch path's storage_class", "run", nil, func(c string) []string {
+			return []string{"ghostship", "run", "--config", box("", "    storage_class: "+c+"\n"), "--once"}
+		}},
+		{"resume of an upload started in it", "resume", nil, func(c string) []string {
+			return []string{"resume", started(c)}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, c := range []struct {
+				class, list string
+				refused     bool
+			}{
+				{"GLACIER_IR", oldSetupFile(oldSetupClasses...), true},
+				{"GLACIER", oldSetupFile(oldSetupClasses...), false},   // a class the list names
+				{"GLACIER_IR", "aws:\n    region: us-east-1\n", false}, // no list
+			} {
+				text := c.list
+				if tc.file != nil {
+					text += tc.file(c.class)
+				}
+				require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+				out, err := runRoot(t, tc.args(c.class)...)
+				if !c.refused {
+					if err != nil { // past the config, at the dead endpoint
+						assert.NotEqual(t, ExitUsage, ExitCode(err), "%s isn't refused (%+v): %v\n%s", c.class, c, err, out)
+						assert.NotContains(t, err.Error(), "six-class default", "%+v", c)
+					}
+					continue
+				}
+				require.Error(t, err, "a write to GLACIER_IR must be refused: %s", out)
+				assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+				for _, want := range []string{"refusing to " + tc.action + ": it stores in GLACIER_IR, and " + path +
+					" sets security.allowed_storage_classes to the six-class default", "which doesn't list GLACIER_IR",
+					"Nothing enforces that list", "Remove security.allowed_storage_classes from the file, and the write proceeds"} {
+					assert.Contains(t, err.Error(), want)
+				}
+			}
+		})
+	}
+
+	t.Run("upload --auto-tier", func(t *testing.T) { // the tiers are never GLACIER_IR
+		require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses...)+fileDefault("GLACIER_IR")), 0o600))
+		out, err := runRoot(t, "upload", src, "s3://b/p", "--quiet", "--auto-tier")
+		if err != nil {
+			assert.NotEqual(t, ExitUsage, ExitCode(err), "%v\n%s", err, out)
+			assert.NotContains(t, err.Error(), "six-class default")
+		}
+	})
+
+	t.Run("config --validate", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses...)), 0o600))
+		out, err := runRootAll(t, "config", "--validate")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "Warnings: 1")
+		assert.Contains(t, out, "It doesn't list GLACIER_IR, so until it is removed, a write to GLACIER_IR is refused")
+
+		require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses...)+fileDefault("glacier_ir")), 0o600))
+		out, err = runRootAll(t, "config", "--validate")
+		require.Error(t, err, "the writers refuse the file's own default class: %s", out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.Contains(t, out, "• storage.default_storage_class is GLACIER_IR, which security.allowed_storage_classes, "+
+			"the six-class default an older cargoship setup wrote, doesn't list")
+	})
+}
+
+// TestFilePolicyRefusal_NamesTheOldExampleConfig: before v0.46.0, config
+// --edit wrote, and config --generate printed to be saved, an example that
+// set allowed_regions, max_file_size and blocked_extensions (#2318 review
+// round 3). A refusal of one of them says so; one of allowed_storage_classes
+// alone, which the example didn't set but to the old default, doesn't.
+func TestFilePolicyRefusal_NamesTheOldExampleConfig(t *testing.T) {
+	const note = "Before v0.46.0, config --edit wrote, and config --generate printed to be saved as the config file, " +
+		"an example that set allowed_regions [us-west-2, us-east-1], max_file_size 10GB and blocked_extensions [.exe, .bat, .sh]"
+	for _, c := range filePolicyConfigs {
+		t.Run(c.key, func(t *testing.T) {
+			unparseableConfigHome(t, c.yaml)
+			_, err := runRoot(t, writerArgs(t)[0].args...)
+			require.Error(t, err)
+			assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+			assert.Equal(t, c.key != oldSetupPolicyKey, strings.Contains(err.Error(), note), "%v", err)
 		})
 	}
 }
@@ -286,8 +430,8 @@ func TestInertPolicyKeys_AreWarnedNotRefused(t *testing.T) {
 		require.Error(t, err, out)
 		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
 		assert.Contains(t, err.Error(), "sets security.blocked_extensions, but CargoShip doesn't enforce it")
-		assert.NotContains(t, err.Error(), "allowed_regions", "the inert keys aren't refused")
-		assert.NotContains(t, err.Error(), "max_file_size", "the inert keys aren't refused")
+		assert.NotContains(t, err.Error(), "security.allowed_regions", "the inert keys aren't refused")
+		assert.NotContains(t, err.Error(), "security.max_file_size", "the inert keys aren't refused")
 	})
 }
 

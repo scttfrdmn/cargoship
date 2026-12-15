@@ -5,6 +5,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,4 +75,32 @@ func TestOldSetupDefaultStorageClasses_UploadRuns(t *testing.T) {
 	require.Error(t, err, "a list someone chose is refused: %s", out)
 	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
 	assert.Empty(t, e.keys(t, prefix), "nothing may be stored")
+}
+
+// TestOldSetupDefaultStorageClasses_RefreshRefusesGlacierIR pins the #2318
+// review's round 3 for a running agent: with the six-class default an older
+// setup wrote in its config file, a config pulled on refresh that stores in
+// GLACIER_IR, which the list doesn't name, is refused, and the agent keeps
+// running the config it had, which it doesn't replace in its baseline.
+func TestOldSetupDefaultStorageClasses_RefreshRefusesGlacierIR(t *testing.T) {
+	path := unparseableConfigHome(t, "")
+	f := newFleetPull(t)
+	require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses...)), 0o600))
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test refresh 2318\n"})
+	f.publishSignedBeforeStrictKeys(t, "w1", scanIntervalConfig(1, f.e.bucket, src, "300ms"))
+
+	allowShortIntervals(t)
+	log, stop := f.startAgent(t, "w1", "--min-interval", "100ms")
+	waitFor(t, log, "backed up", func(s string) bool { return strings.Contains(s, "backup cycle complete") })
+	saved := f.savedBaseline(t, "w1")
+
+	f.publishSignedBeforeStrictKeys(t, "w1", strings.Replace(scanIntervalConfig(2, f.e.bucket, src, "300ms"),
+		"s3_config:\n", "s3_config:\n  storage_class: GLACIER_IR\n", 1))
+	waitFor(t, log, "refused v2", func(s string) bool {
+		i := strings.Index(s, "config refresh refused; keeping last-good")
+		return i >= 0 && strings.Contains(s[i:], "it stores in GLACIER_IR") && strings.Contains(s[i:], cycleLine)
+	})
+	stop()
+	assert.NotContains(t, log.String(), "adopted new config", "v2 isn't adopted")
+	assert.Equal(t, saved, f.savedBaseline(t, "w1"), "nor saved as the baseline")
 }
