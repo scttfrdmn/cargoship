@@ -1796,6 +1796,11 @@ func withNote(err error, note string) error {
 // runErr, or nil when it succeeded. runOneSync returns each with the note of
 // a snapshot the cycle couldn't save (#1906): a return of its own dropped it.
 func cycleFailure(ctx context.Context, p syncRunParams, result *pipeline.Result, runErr error) error {
+	// #2314: the agent's SIGINT or SIGTERM cancelled the cycle's context.
+	if result != nil && result.Interrupted && ctx.Err() != nil && unconfirmedManifest(result) == nil &&
+		(runErr == nil || errors.Is(runErr, context.Canceled)) {
+		return &cycleInterruptedError{uploadID: result.UploadID, cause: context.Cause(ctx)}
+	}
 	switch {
 	case runErr != nil:
 		return fmt.Errorf("sync run: %w", runErr)
@@ -1816,6 +1821,28 @@ func cycleFailure(ctx context.Context, p syncRunParams, result *pipeline.Result,
 	}
 	return fmt.Errorf("sync completed with %d error(s)", len(result.Errors))
 }
+
+// cycleInterruptedError is a ghostship cycle whose context was cancelled
+// mid-run, as the agent's SIGINT or SIGTERM cancels it (#2314). The cycle
+// keeps what it stored and its local resume state, as an interrupted sync
+// does. The pipeline's line used to say to "run the same command with
+// --resume", which ghostship run doesn't take; this says what the agent does
+// with it. It unwraps to the cancellation.
+type cycleInterruptedError struct {
+	uploadID string
+	cause    error // context.Cause of the cycle's context
+}
+
+// Error says what the cycle kept, and what the agent does next.
+func (e *cycleInterruptedError) Error() string {
+	return fmt.Sprintf("cycle upload %s interrupted (%v): what it stored and its local resume state are kept. The agent "+
+		"doesn't resume it: its next cycle backs up the changes again as a new upload, and once a cycle completes it "+
+		"retires this upload's state and lists the upload among its unfinished uploads, for `cargoship delete`",
+		e.uploadID, e.cause)
+}
+
+// Unwrap returns the cause, and context.Canceled.
+func (e *cycleInterruptedError) Unwrap() []error { return []error{e.cause, context.Canceled} }
 
 // refusedShown is how many of a refused cycle's objects its failure names.
 const refusedShown = 20

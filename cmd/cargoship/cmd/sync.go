@@ -687,6 +687,10 @@ version instead.
 				}
 			}
 
+			// #2314: a sync saves its partial manifest, as upload does, but
+			// not under --writer-id, the fleet's layout, whose writer roles
+			// can't delete it once the version is recorded.
+			savePartial := resolvedWriterID == ""
 			pipelineConfig := newSyncPipelineConfig(syncPipelineParams{
 				bucket:           bucket,
 				prefix:           prefix,
@@ -714,6 +718,7 @@ version instead.
 				s3Client:         writeClient,    // #1506
 				enc:              enc,            // #990
 				cleanupOnFailure: true,           // #1563
+				partialManifest:  savePartial,    // #2314
 				chunkFlags:       chunkFlags,     // #1647
 				projectID:        projectID,      // #1897
 				// #1798 review round 1: an incremental keeps its dataset's mode.
@@ -775,7 +780,26 @@ version instead.
 				}
 			}
 
-			result, err := pipe.Run(ctx, absPath)
+			// #2314: SIGINT or SIGTERM stops the run as it stops upload's
+			// (#1244): it keeps what it stored, saves its partial manifest and
+			// resume state, aborts its open multipart uploads, and the sync
+			// exits 130 or 143. Sync caught neither, so a cron timeout or a
+			// shutdown killed it mid-run and saved nothing.
+			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
+			result, err := pipe.Run(runCtx, absPath)
+			stopSignals()
+			if sig := caughtSignal(); interruptedRun(sig, result, err) {
+				// #2314 review: resumable only when the run saved a state. One
+				// stopped before its first write (with no result: the upload
+				// ID check's listing) saved none.
+				return &syncInterruptedError{InterruptedError: &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID},
+					partial: pipelineConfig.EnablePartialManifest, saved: resumableState(pipelineConfig.UploadID),
+					started: result != nil}
+			} else if sig != nil {
+				// After the sync completed, or as it failed on its own (#2038
+				// review), as upload says it.
+				warnRunSignal(cmd.ErrOrStderr(), sig, pipelineConfig.UploadID, result, err)
+			}
 			if err != nil {
 				return fmt.Errorf("sync failed: %w", err)
 			}
@@ -927,6 +951,15 @@ type syncPipelineParams struct {
 	// (fleet.WriterIAMPolicy), so its cycles leave them for the operator's
 	// `cargoship delete`.
 	cleanupOnFailure bool
+	// partialManifest saves the run's partial manifest beside its chunks, as
+	// upload does (#2314), so `cargoship resume` of an interrupted sync skips
+	// what it stored. Without one, the resume found "no saved progress" and
+	// uploaded everything again. The run deletes it once the version is
+	// recorded, so a ghostship cycle, whose writer's role can't delete
+	// (fleet.WriterIAMPolicy), saves none, nor does a `cargoship sync
+	// --writer-id`, the fleet's layout, which the operator runs in the
+	// agent's container with that role (a refused cycle names such a sync).
+	partialManifest bool
 	// ghostship is set for a `cargoship ghostship run` agent's cycle, which
 	// its resume state records (#1625 review round 3).
 	ghostship bool
@@ -1040,8 +1073,9 @@ func passOr(remedy string) func(pass, keep string) string {
 //
 // #1038: it starts from pipeline.DefaultUploadConfig, which sets UseRealS3, the
 // manifest and the archive format, including the frame index sync never had.
-// Sync keeps two choices of its own, as before: no partial manifests and no
-// cleanup on failure. Ghostship agents run sync with write-only credentials
+// Partial manifests and cleanup on failure are the caller's (partialManifest,
+// cleanupOnFailure): `cargoship sync` has both since #1563 and #2314, and a
+// ghostship cycle neither. Ghostship agents run with write-only credentials
 // (pkg/fleet's policy grants no s3:DeleteObject), and both need deletes.
 func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	cfg := pipeline.DefaultUploadConfig()
@@ -1105,6 +1139,7 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	// interrupted run is not cleaned up (its deletes would be cancelled too);
 	// delete removes it.
 	cfg.CleanupOnFailure = p.cleanupOnFailure
+	cfg.EnablePartialManifest = p.partialManifest // #2314
 
 	// #1647: a chunk-only flag packs the tree into chunks. #1798 review
 	// round 1: but an incremental keeps the transfer mode of the dataset it
@@ -3609,6 +3644,46 @@ func syncResultError(result *pipeline.Result) error {
 	return fmt.Errorf("sync failed with %d error(s); no manifest was written, so rerun sync to upload the remaining files: %w",
 		len(result.Errors), result.Errors[0])
 }
+
+// syncInterruptedError is a `cargoship sync` that SIGINT or SIGTERM stopped
+// (#2314). It unwraps to the *InterruptedError, so it exits 130 or 143, and
+// names the command that continues it: sync has no --resume. partial is set
+// when the sync saves a partial manifest (syncPipelineParams.partialManifest),
+// saved when it saved a resume state `cargoship resume` takes up, and started
+// when the pipeline reached its stages, which a run stopped before its first
+// write didn't.
+type syncInterruptedError struct {
+	*InterruptedError
+	partial, saved, started bool
+}
+
+// Error names the signal, what is kept, and the command that continues the
+// sync. #2314 review: one that saved no resume state isn't called
+// resumable: `cargoship resume` said "failed to load upload state".
+func (e *syncInterruptedError) Error() string {
+	name := signalName(e.Signal)
+	switch {
+	case !e.saved && !e.started:
+		return fmt.Sprintf("sync upload %s interrupted by %s before it stored anything: nothing is kept and no resume "+
+			"state was saved, so running the sync again is all it takes", e.UploadID, name)
+	case !e.saved:
+		return fmt.Sprintf("sync upload %s interrupted by %s: what it stored so far is kept, but no resume state was "+
+			"saved, so `cargoship resume` can't continue it. Run the sync again, which uploads the changes as a new "+
+			"upload, and `cargoship delete` upload %s to remove what this one stored", e.UploadID, name, e.UploadID)
+	}
+	kept, resume := "what it stored so far, its partial manifest and the resume state are kept", "continue it"
+	if !e.partial {
+		kept = "what it stored so far and the resume state are kept, but a sync with --writer-id saves no partial manifest"
+		resume = "finish it, uploading its changes again"
+	}
+	return fmt.Sprintf("sync upload %s interrupted by %s: %s; run `cargoship resume %s` to %s. Running the sync "+
+		"again instead uploads the changes as a new upload, and leaves this one's objects stored until "+
+		"`cargoship delete` removes them", e.UploadID, name, kept, e.UploadID, resume)
+}
+
+// Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and
+// 143 for SIGTERM.
+func (e *syncInterruptedError) Unwrap() error { return e.InterruptedError }
 
 // unconfirmedManifest returns the error of a run whose final manifest may or
 // may not be stored (#1622), or nil. The pipeline doesn't print it: each

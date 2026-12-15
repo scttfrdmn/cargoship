@@ -112,7 +112,8 @@ func TestRunOneSync_AnUnsavedSnapshotIsNamedWhenTheCycleCanBeResumed(t *testing.
 		require.NoError(t, err)
 		require.Nil(t, snap, "the snapshot couldn't be saved")
 		require.Error(t, cycleErr)
-		assert.Regexp(t, `^sync (completed with \d+ error|run: )`, cycleErr.Error(), "still the cycle's error, first")
+		// #2314: an interrupted cycle's error says so, and what the agent does next.
+		assert.Regexp(t, `^cycle upload `+id+` interrupted \(context canceled\): `, cycleErr.Error(), "still the cycle's error, first")
 		assert.ErrorContains(t, cycleErr, snapshotNote1848, "the heartbeat's last_error says what a resume won't see")
 		assert.ErrorContains(t, cycleErr, "the snapshot of the version this cycle builds on (upload ")
 		assert.ErrorContains(t, cycleErr, "so a resume of this cycle (upload "+id+") doesn't see a rewrite of it made "+

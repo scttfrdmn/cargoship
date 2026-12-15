@@ -817,10 +817,15 @@ func (m *Manager) UpdateProjectBudget(projectID string, u BudgetLimitsUpdate) (c
 	return b, nil
 }
 
-// periodName is p's type, as a log gives it; lifetime for none.
+// periodName is p's type, as a log gives it: the --period name budget set
+// takes, so a fixed window, stored as custom, is fixed (#2331); lifetime for
+// none.
 func periodName(p *config.BudgetPeriod) string {
-	if p == nil {
+	switch {
+	case p == nil:
 		return string(WindowLifetime)
+	case p.Type == config.BudgetPeriodCustom:
+		return string(WindowFixed)
 	}
 	return string(p.Type)
 }
