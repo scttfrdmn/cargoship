@@ -23,9 +23,9 @@ package cost
 //
 // Every document carries its "format": 1, or 2 for one that holds an entry
 // a build of format 1 would bill low once it had dropped what it doesn't
-// know (docFormat, #2306). A document of a format above accrualFormat was
-// written by a newer cargoship, and this one neither reads nor writes it
-// (R4).
+// know (docFormat, #2306), or would refuse (a carried entry's re-pricing,
+// #2280). A document of a format above accrualFormat was written by a newer
+// cargoship, and this one neither reads nor writes it (R4).
 
 import (
 	"bytes"
@@ -68,7 +68,8 @@ const (
 	//     format 1, so any save by a v0.52.x binary rewrote such a document
 	//     without them, for good (#2306): each such entry was then billed on
 	//     its average object size, and a resumed upload's from its record,
-	//     both erring low.
+	//     both erring low. Also one that holds a carried entry re-priced to
+	//     its ceiling (#2280), which a build of format 1 finds corrupt.
 	accrualFormat = 2
 
 	// accrualShards is how many shard objects an S3 store's ledger has.

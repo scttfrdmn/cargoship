@@ -304,7 +304,8 @@ type AccrualEntry struct {
 	// the entry stores accrues at its Rate, and Rate until the first. Each
 	// is priced from the AWS Price List, or a price override, never from the
 	// fallback table. The entry keeps its one Start, so its minimum storage
-	// duration counts from there whatever its rate.
+	// duration counts from there whatever its rate. A carried entry's only
+	// one caps it at its ceiling (#2280, recapCarried).
 	Repricings []AccrualRepricing `json:"repricings,omitempty"`
 	// Hand is the change by hand an entry of origin AccrualByHand was opened
 	// by (#2036), zero on every other entry.
@@ -963,11 +964,18 @@ func fraction(part, whole int64) float64 {
 //     object), and without it INTELLIGENT_TIERING's fee is charged on as
 //     many objects as the bytes can hold (MonitoredAtMost), never fewer
 //     than with it.
+//
+// A carried entry re-priced to its ceiling (#2280, recapCarried) is 2 too:
+// a build of format 1 refuses any re-pricing of a carried entry, so it would
+// find the document corrupt, where format 2 tells it a newer cargoship
+// wrote it. Format 2 is v0.54.0's, which no earlier release reads.
 func (e *AccrualEntry) format() int {
 	switch {
 	case e.Resumed != nil:
 		return 2
 	case e.Small != nil && pricingfallback.MinBillableObjectBytes(e.Class) == pricingfallback.SmallObjectBytes:
+		return 2
+	case e.Origin == AccrualCarried && len(e.Repricings) > 0:
 		return 2
 	}
 	return 1
@@ -1210,17 +1218,20 @@ func (e *AccrualEntry) validate() error {
 // one priced otherwise than from the AWS Price List or a price override
 // (reconcile never re-prices to the fallback table), or at a rate that
 // isn't a price (validateRate); and any on a provisional adoption, which a
-// save re-prices from its start, or a carried entry, which stands for no
-// upload's data.
+// save re-prices from its start. A carried entry stands for no upload's
+// data, so no reconcile re-prices it: its only re-pricing is to its ceiling
+// (#2280, recapCarried), priced at the regional bound or a price override
+// (RateRegional or RateCustom), and no other is allowed.
 func (e *AccrualEntry) validateRepricings() error {
 	if len(e.Repricings) == 0 {
 		return nil
 	}
+	sources, from := [2]string{RateLive, RateCustom}, "a re-pricing is priced from the AWS Price List or a price override"
 	switch {
 	case e.Provisional != nil:
 		return errors.New("it is a provisional adoption, which a save re-prices from its start, so it has no re-pricing")
 	case e.Origin == AccrualCarried:
-		return errors.New("it is a carried entry, which stands for no upload's data, so it has no re-pricing")
+		sources, from = [2]string{RateRegional, RateCustom}, "a carried entry, which stands for no upload's data, is re-priced only to its ceiling, at the regional bound or a price override"
 	}
 	seen := make(map[string]bool, len(e.Repricings))
 	for i, r := range e.Repricings {
@@ -1237,9 +1248,8 @@ func (e *AccrualEntry) validateRepricings() error {
 		case i > 0 && !r.At.After(e.Repricings[i-1].At):
 			return fmt.Errorf("re-pricing %q at %s isn't after the one before it (%s)", r.ID,
 				r.At.UTC().Format(time.RFC3339Nano), e.Repricings[i-1].At.UTC().Format(time.RFC3339Nano))
-		case r.Rate.Source != RateLive && r.Rate.Source != RateCustom:
-			return fmt.Errorf("re-pricing %q is priced from %q, but a re-pricing is priced from the AWS Price List or a price override (%q or %q)",
-				r.ID, r.Rate.Source, RateLive, RateCustom)
+		case r.Rate.Source != sources[0] && r.Rate.Source != sources[1]:
+			return fmt.Errorf("re-pricing %q is priced from %q, but %s (%q or %q)", r.ID, r.Rate.Source, from, sources[0], sources[1])
 		}
 		seen[r.ID] = true
 		if err := validateRate(e.Class, r.Rate); err != nil {

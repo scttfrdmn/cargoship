@@ -650,6 +650,90 @@ func (p accrualPricer) carriedFloor(c CarriedTotals, now time.Time) float64 {
 	return dearer(&all, c.Cost+c.DiscountApplied)
 }
 
+// recapCarried is l with each carried entry an earlier release stored above
+// its ceiling re-priced to it from now on (#2280). Those releases scaled
+// every price of a carried entry by k, with no ceiling (#2278), and nothing
+// re-priced it: `budget reconcile` skips a carried entry, which stands for
+// no upload's data, and `budget entry` refuses one. carriedEntry prices a
+// new one at most at the ceiling; this caps a stored one so, with a
+// re-pricing at now (carriedRecap), which changes nothing before it
+// (atRates): what the entry accrued before now, settled into the digest or
+// not, is unchanged. Its rate and its one-time cost are kept. A carried
+// entry is re-priced once: one that has a re-pricing has been, and one
+// carriedEntry priced is within the ceiling already. l is changed in place
+// (adoptLegacy's clone).
+func (p accrualPricer) recapCarried(l AccrualLedger, now time.Time) AccrualLedger {
+	for i := range l.Entries {
+		if r, ok := p.carriedRecap(&l.Entries[i], now); ok {
+			l.Entries[i].Repricings = []AccrualRepricing{r} // it had none
+		}
+	}
+	return l
+}
+
+// carriedRecap is the re-pricing that caps carried entry e at its ceiling
+// from now on, and whether e takes one (recapCarried): a carried entry with
+// no re-pricing, open at now and started before it, whose storage price at
+// list is above the ceiling's. The rate is the one carriedEntry gives a
+// carried entry whose k is past the ceiling (regional, of no region and no
+// evidence), under the contract pricing at now: RateRegional, or RateCustom
+// where a price override prices STANDARD's storage.
+func (p accrualPricer) carriedRecap(e *AccrualEntry, now time.Time) (AccrualRepricing, bool) {
+	if e.Origin != AccrualCarried || e.Provisional != nil || len(e.Repricings) > 0 || !now.After(e.Start) {
+		return AccrualRepricing{}, false
+	}
+	if end, closed := e.ClosedAt(); closed && !now.Before(end) {
+		return AccrualRepricing{}, false
+	}
+	capped, _ := p.rate(e.Class, e.RecordedClass, now, regional(e, nil, math.Inf(1)))
+	if !(e.Rate.List > capped.List*(1+1e-9)) {
+		return AccrualRepricing{}, false
+	}
+	at := now.UTC()
+	sum := sha256.Sum256([]byte("carried-ceiling\x00" + e.ID + "\x00" + at.Format(time.RFC3339Nano)))
+	return AccrualRepricing{ID: hex.EncodeToString(sum[:16]), At: at, Rate: capped}, true
+}
+
+// carriedRecaps is the carried entries of after that adoption re-priced to
+// their ceiling (recapCarried) from before, a read of the store: each one
+// whose re-pricing before doesn't hold. A save notes each (noteRecapsLocked).
+func carriedRecaps(before, after AccrualLedger) []AccrualEntry {
+	had := make(map[string]int, len(before.Entries))
+	for _, e := range before.Entries {
+		if e.Origin == AccrualCarried {
+			had[e.ID] = len(e.Repricings)
+		}
+	}
+	var out []AccrualEntry
+	for _, e := range after.Entries {
+		if e.Origin == AccrualCarried && len(e.Repricings) > had[e.ID] {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// noteRecapsLocked notes, once, each carried entry a save re-priced to its
+// ceiling (carriedRecaps): the project, and the entry's storage price at
+// list before and from the re-pricing on, each as a multiple of the table's
+// STANDARD price. The caller holds b.mu.
+func (b *accrualBook) noteRecapsLocked(recapped []AccrualEntry) {
+	if b.logger == nil {
+		return
+	}
+	table, _ := pricingfallback.StoragePriceErringHigh(config.StorageClassStandard)
+	for _, e := range recapped {
+		r := e.Repricings[len(e.Repricings)-1]
+		b.logger.Info(fmt.Sprintf(noteAccrualRecap, e.Project, formatRate(e.Rate.List), e.Rate.List/table,
+			formatRate(r.Rate.List), r.Rate.List/table, r.At.UTC().Format(time.RFC3339)))
+	}
+}
+
+// formatRate is a price per GB-month, in USD, as a note gives it.
+func formatRate(usd float64) string {
+	return "$" + strconv.FormatFloat(usd, 'g', 4, 64)
+}
+
 // recordedEntry is the entry for record r, which this build recorded,
 // priced from estimate as the record was (P11): its rates, its object count
 // when it was given, and its requests. ok is false when the estimate can't
@@ -791,7 +875,7 @@ func adoptLegacy(l AccrualLedger, legacy LedgerState, p accrualPricer, now time.
 	for _, project := range slices.Sorted(maps.Keys(projects)) {
 		out = p.leftLedger(out, project, legacy.Carried[project], inLedger, now)
 	}
-	return out, skipped
+	return p.recapCarried(out, now), skipped
 }
 
 // leftLedger returns l with project's records that have left the legacy
@@ -1176,7 +1260,8 @@ func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error
 	}
 	pricer := b.pricer
 	pricer.live = b.lookup.at(ctx)
-	var regionless int // the records the save adopts at their region's bound (#2266)
+	var regionless int          // the records the save adopts at their region's bound (#2266)
+	var recapped []AccrualEntry // the carried entries it re-prices to their ceiling (#2280)
 	written, err := saveAccrualMerged(b.store, &first, func(r accrualRead, attempt int) (AccrualLedger, error) {
 		if r.mirror {
 			return AccrualLedger{}, errAccrualFromMirror
@@ -1202,6 +1287,7 @@ func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error
 		before := l
 		l, _ = adoptLegacy(l, legacy, pricer, cmp.Or(r.now, b.now()))
 		regionless = regionalAdoptions(before, l)
+		recapped = carriedRecaps(before, l)
 		if r.now.IsZero() {
 			return l, l.Validate()
 		}
@@ -1212,6 +1298,7 @@ func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error
 	}
 	b.stored, b.pending, b.problem, b.mirror = written, nil, nil, false
 	b.refreshLocked(b.now())
+	b.noteRecapsLocked(recapped)
 	if regionless > 0 {
 		b.warn(fmt.Errorf("%d legacy records adopted outside us-east-1, or with no region", regionless),
 			fmt.Sprintf(warnAccrualRegional, maxRegionalPremium(config.StorageClassDeepArchive), maxRegionalPremium(config.StorageClassStandard)))
@@ -1449,6 +1536,10 @@ const (
 		"so each accrues at its class's rate there, raised by the ledger's entries in its region or by its own cost, to no more than the dearest region charges for the class " +
 		"(×%.2f the table's for DEEP_ARCHIVE, ×%.2f for STANDARD), and the rest of its recorded cost is booked once, at its upload; " +
 		"for its region's rate, allow pricing:GetProducts and run `cargoship budget reconcile PROJECT --location s3://BUCKET/PREFIX --apply`"
+	// noteAccrualRecap is a save's note of a carried entry it re-priced to
+	// its ceiling (#2280, noteRecapsLocked).
+	noteAccrualRecap = "budget store: project %q's carried-forward entry, which an earlier release priced at %s per GB-month (×%.3g the built-in table's STANDARD price, with no ceiling), " +
+		"accrues at %s per GB-month (×%.3g, no more than the dearest region charges for STANDARD) from %s on; what it accrued before is unchanged"
 )
 
 // warn logs err, the reason the ledger can't be read or written, once per

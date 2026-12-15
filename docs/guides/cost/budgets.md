@@ -811,14 +811,17 @@ its own. A command that only reads the store, such as `budget status` or
 
 Each of the ledger's files (and each of an S3 store's objects) names its
 format ([#2306](https://github.com/scttfrdmn/cargoship/issues/2306)).
-Since v0.54.0, a file is format 2 when it holds either of these entries:
+Since v0.54.0, a file is format 2 when it holds any of these entries:
 
 - a resumed upload's, which books what its interrupted runs stored (above,
   [#2199](https://github.com/scttfrdmn/cargoship/issues/2199));
 - a `STANDARD_IA`, `ONEZONE_IA` or `GLACIER_IR` upload's that records its
   small objects ([#2198](https://github.com/scttfrdmn/cargoship/issues/2198)).
   An upload records them when it knows each object's size, as a `sync`
-  always does. These classes bill each object under 128 KB at 128 KB.
+  always does. These classes bill each object under 128 KB at 128 KB;
+- a carried-forward entry re-priced to its ceiling (below,
+  [#2280](https://github.com/scttfrdmn/cargoship/issues/2280)). An older
+  build would refuse that re-pricing and take the file for a damaged one.
 
 Any other file is format 1, which every release since v0.52.0 reads. A
 build that doesn't know these fields drops them when it saves. Without them
@@ -833,7 +836,8 @@ ledger, and refuse an upload that a cost budget applies to. (A release
 before v0.52.0 doesn't read the ledger at all.) The ledger turns to format 2
 with the first such entry a v0.54.0 machine writes to it. Upgrade every
 machine that shares a budget store to v0.54.0 before any of them makes a
-resumed upload, or one to those three classes.
+resumed upload, or one to those three classes, or saves a store whose
+carried-forward entry an earlier release priced above the ceiling.
 
 Before v0.54.0 both fields were written in format 1. A v0.52.x save
 rewrote any file that held them, and dropped them for good. An entry they
@@ -962,6 +966,19 @@ in its first month
 ([#2278](https://github.com/scttfrdmn/cargoship/issues/2278)). Most of a
 difference that large is requests for more objects than the totals count,
 which no later month books again.
+
+Releases through v0.53.0 raised a carried-forward entry's monthly price by the
+whole difference, with no ceiling, and nothing re-priced it afterwards. From
+v0.54.0, the first save of the ledger (with an upload, or another recorded
+operation) caps such an entry at `STANDARD`'s ceiling from that save on. What
+it accrued before the save stays as it was, including the days already
+settled into the project's digest. The save logs one note per entry
+it re-prices to stderr, naming the project and the old and new price per
+GB-month. Each entry is re-priced once; later saves leave it alone. The
+re-priced entry is written in ledger [format 2](#the-accrual-ledger), so
+v0.53.0 and earlier refuse the ledger, as they do any format-2 ledger.
+Upgrade every machine that shares the budget store
+([#2280](https://github.com/scttfrdmn/cargoship/issues/2280)).
 
 A record that leaves the store keeps its entry. One folded into a
 carried-forward total isn't counted a second time, and one that a release
