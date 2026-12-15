@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,15 +64,7 @@ var fileBudgetSections = []string{
 // command that doesn't check budgets, budget set among them, keeps just that
 // warning.
 func refuseFileBudgets(s *config.FileSettings, action string) error {
-	var keys []string
-	for _, k := range s.CostControl {
-		for _, sec := range fileBudgetSections {
-			if k == sec || strings.HasPrefix(k, sec+".") {
-				keys = append(keys, k)
-				break
-			}
-		}
-	}
+	keys := fileBudgetKeys(s)
 	if len(keys) == 0 {
 		return nil
 	}
@@ -81,6 +74,76 @@ func refuseFileBudgets(s *config.FileSettings, action string) error {
 		"then remove them from the file; or pass --ignore-budget to %s without the budget check",
 		ErrUsage, action, s.Path, summarizeKeys(keys), action)
 }
+
+// writerCommands are the commands that refuse a config file's budget
+// (refuseFileBudgets) and its security policies (refuseFilePolicies).
+const writerCommands = "upload, sync, create upload, resume, migrate and ghostship run"
+
+// fileBudgetKeys are the keys of s that set a budget (#1694): those under
+// fileBudgetSections.
+func fileBudgetKeys(s *config.FileSettings) []string {
+	return keysUnder(s.CostControl, fileBudgetSections)
+}
+
+// filePolicySections are the security keys that read as policy but that
+// nothing enforces (#2318). security.require_encryption, which is enforced,
+// isn't among them.
+var filePolicySections = []string{
+	"security.allowed_regions",
+	"security.allowed_storage_classes",
+	"security.blocked_extensions",
+	"security.max_file_size",
+}
+
+// filePolicyKeys are the keys of s that set a security policy nothing
+// enforces (#2318).
+func filePolicyKeys(s *config.FileSettings) []string {
+	return keysUnder(s.Unread, filePolicySections)
+}
+
+// keysUnder returns the keys that are one of sections or under one.
+func keysUnder(keys, sections []string) []string {
+	var under []string
+	for _, k := range keys {
+		for _, sec := range sections {
+			if k == sec || strings.HasPrefix(k, sec+".") {
+				under = append(under, k)
+				break
+			}
+		}
+	}
+	return under
+}
+
+// refuseFilePolicies refuses a command, action, that uploads, when its config
+// file s sets a security policy nothing enforces (#2318): no file was left
+// out for its extension or size, and no region or storage class refused, and
+// the warning of keys nothing reads was the only sign. Each writer refuses,
+// whether or not it checks budgets (--ignore-budget doesn't skip this); a
+// command that uploads nothing keeps just that warning.
+func refuseFilePolicies(s *config.FileSettings, action string) error {
+	keys := filePolicyKeys(s)
+	if len(keys) == 0 {
+		return nil
+	}
+	them := "them"
+	if len(keys) == 1 {
+		them = "it"
+	}
+	var setup string
+	if slices.Contains(keys, oldSetupPolicyKey) {
+		setup = " (cargoship setup before v0.42.0 wrote " + oldSetupPolicyKey + ", with six default classes, into the file it saved)"
+	}
+	return fmt.Errorf("%w: refusing to %s: %s sets %s, but CargoShip doesn't enforce %s: no file is left out for its extension "+
+		"or size, and no region or storage class is refused. Remove %s from the file%s; security.require_encryption, "+
+		"which is enforced, can stay. 'cargoship config --validate' checks the file",
+		ErrUsage, action, s.Path, summarizeKeys(keys), them, them, setup)
+}
+
+// oldSetupPolicyKey is the policy key cargoship setup wrote, with its default
+// list, into every config file it saved before v0.42.0 (#909), and config
+// --show over the file before v0.41.1 (#891): each saved the whole Config.
+const oldSetupPolicyKey = "security.allowed_storage_classes"
 
 // enforceBudgetCaps is the pre-write cost/volume gate (#629): it refuses an upload or
 // sync cycle that would exceed a configured volume quota or cost budget for projectID,

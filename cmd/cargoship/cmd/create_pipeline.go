@@ -307,6 +307,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			return err
 		}
 	}
+	if err := refuseFilePolicies(settings, "upload"); err != nil { // #2318: --ignore-budget too, before any request
+		return err
+	}
 
 	// Build HTTP transport configuration based on network profile and flags
 	var httpConfig *cargoconfig.HTTPTransportConfig

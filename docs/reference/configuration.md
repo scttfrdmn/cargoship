@@ -72,7 +72,9 @@ Only these keys change what a command does; a command-line flag wins over each:
 
 Every other key below is accepted and validated but has **no effect**. Each run
 names a file's unread keys on stderr, and `cargoship config --validate` lists them
-and counts each as a warning (it still exits 0). The rest of `cost_control` isn't read: budgets live in the
+and counts each as a warning (it still exits 0), except the keys the commands
+refuse, which it reports as errors, exit `2`: a budget, and the
+[`security` policy keys](#security) nothing enforces. The rest of `cost_control` isn't read: budgets live in the
 budget store (`cargoship budget set`). A file that sets a budget there
 (`cost_control.project_budgets`, `global_budget`, `budget_periods`,
 `max_monthly_budget` or `alert_threshold`) is refused by every budget-checked
@@ -167,10 +169,26 @@ The file has nine top-level sections. Defaults below are the values
 | Key | Read | Type | Default | Notes |
 |-----|------|------|---------|-------|
 | `require_encryption` | **Yes** | bool | `false` | `upload`, `sync`, `create upload`, `migrate` and `ghostship run` refuse to run without a KMS key; `resume` refuses an upload started without one. |
-| `allowed_regions` | No | list | — | Not enforced. |
-| `allowed_storage_classes` | No | list | six of the classes below (all but `GLACIER_IR`) | Not enforced. |
-| `max_file_size` | No | size | — | Not enforced. |
-| `blocked_extensions` | No | list | — | Not enforced. |
+| `allowed_regions` | No | list | — | Not enforced, so refused: see below. |
+| `allowed_storage_classes` | No | list | six of the classes below (all but `GLACIER_IR`) | Not enforced, so refused: see below. |
+| `max_file_size` | No | size | — | Not enforced, so refused: see below. |
+| `blocked_extensions` | No | list | — | Not enforced, so refused: see below. |
+
+These four read as policy, but no command enforces them: no file is left out for
+its extension or size, and no region or storage class is refused. So a file that
+sets any of them is refused, exit `2`, by every command that uploads: `upload`,
+`sync`, `create upload`, `resume`, `migrate` and `ghostship run`, with
+`--ignore-budget` too, since they aren't budgets. The error names the keys:
+remove them from the file. `require_encryption` is enforced and can stay.
+`cargoship setup` before v0.42.0, and `config --show` before v0.41.1, saved the
+whole configuration over the file, `allowed_storage_classes` and its six default
+classes included, so a file either one wrote is refused until you remove that
+key. A command that uploads nothing (`list`, `verify`, `restore`, a `sync --dry-run` or
+`migrate --dry-run`) only warns about them, and `config --validate` reports each
+as an error, exit `2`. Before v0.54.0 they only drew the warning of keys nothing
+reads, and the run went ahead
+([#2318](https://github.com/scttfrdmn/cargoship/issues/2318)). To choose the
+storage class, use `--storage-class` or `storage.default_storage_class`.
 
 Valid storage classes: `STANDARD`, `STANDARD_IA`, `ONEZONE_IA`,
 `INTELLIGENT_TIERING`, `GLACIER_IR`, `GLACIER`, `DEEP_ARCHIVE`.

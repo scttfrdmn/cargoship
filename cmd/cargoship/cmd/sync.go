@@ -266,6 +266,9 @@ version instead.
 			// with nothing to upload, or only deletions to record, wasn't
 			// refused at all. A dry run writes nothing, and isn't. The gate
 			// keeps its own check.
+			if err := refuseFilePolicies(settings, "sync"); err != nil && !dryRun { // #2318: --ignore-budget too, not a dry run
+				return err
+			}
 			if !ignoreBudget && !dryRun {
 				if err := refuseFileBudgets(settings, "sync"); err != nil {
 					return err

@@ -424,14 +424,31 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	// #1460: a value the other commands refuse (a boolean key that isn't
 	// true or false, a bad contract price) is an error here too; it used to
 	// be dropped, so the file validated while every command refused it.
+	// #2330: a key every writer refuses, a budget (#1694) or a security policy
+	// nothing enforces (#2318), is an error, exit 2. Each was a warning, and
+	// the file validated.
+	refused := 0
 	if settingsErr == nil {
 		printConfigKeyReport(os.Stdout, settings)
+		budgets, policies := fileBudgetKeys(settings), filePolicyKeys(settings)
+		refused = len(budgets) + len(policies)
 		// #1630: each one is a warning, counted in the summary. They were
 		// listed, then summed up as "Warnings: 0".
 		for _, k := range settings.Unread {
+			if slices.Contains(policies, k) {
+				errors = append(errors, k+" sets a security policy CargoShip doesn't enforce, so "+writerCommands+
+					" refuse to run with it: remove it from the file")
+				continue
+			}
 			warnings = append(warnings, k+" is set, but CargoShip doesn't read it (no effect)")
 		}
 		for _, k := range settings.CostControl {
+			if slices.Contains(budgets, k) {
+				errors = append(errors, k+" sets a budget, which CargoShip doesn't read from the config file, so "+writerCommands+
+					" refuse to run with it unless given --ignore-budget: set it in the budget store with 'cargoship budget set', "+
+					"then remove it from the file")
+				continue
+			}
 			warnings = append(warnings, k+" is set, but CargoShip doesn't read it (budgets live in the budget store)")
 		}
 	} else {
@@ -454,6 +471,10 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 			fmt.Printf("   • %s\n", err)
 		}
 		fmt.Println()
+		if refused > 0 { // #2330: what the writers refuse with exit 2
+			return fmt.Errorf("%w: configuration validation failed with %d error(s): %s sets %d key(s) that "+
+				writerCommands+" refuse", ErrUsage, len(errors), settings.Path, refused)
+		}
 		return fmt.Errorf("configuration validation failed with %d error(s)", len(errors))
 	}
 

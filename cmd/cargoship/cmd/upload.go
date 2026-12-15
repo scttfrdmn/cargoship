@@ -421,6 +421,9 @@ Examples:
 			// the upload's whole configuration and shard analysis were
 			// printed, as if it were about to write. The gate keeps its own
 			// check.
+			if err := refuseFilePolicies(userSettings(), "upload"); err != nil { // #2318: --ignore-budget too
+				return err
+			}
 			if !ignoreBudget {
 				if err := refuseFileBudgets(userSettings(), "upload"); err != nil {
 					return err

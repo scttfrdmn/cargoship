@@ -21,7 +21,11 @@ Every other key is accepted, and `config --validate` checks its value, but it ha
 **no effect**: no command reads it. So that a setting you rely on isn't silently
 ignored, each run names the file's unread keys on stderr, and
 `cargoship config --validate` lists them all and counts each as a warning (it
-still exits 0, so an existing config keeps working).
+still exits 0, so an existing config keeps working). The exceptions are the keys
+the commands below refuse, a budget and a `security` policy key nothing
+enforces: `config --validate` reports each as an error and exits `2`, as the
+commands do. Before v0.54.0 it passed such a file with a warning
+([#2330](https://github.com/scttfrdmn/cargoship/issues/2330)).
 
 The rest of `cost_control` is not read either. Budgets live in the budget store: set them with
 `cargoship budget set <project> --cost USD --volume GB`, or `budget set --global`
@@ -39,6 +43,15 @@ budget check. Every other command only warns about the keys.
 The command refuses before it prints or checks anything else, so a run with
 nothing to upload is refused too. A `sync --dry-run` or `migrate --dry-run`
 writes nothing, and isn't refused.
+
+The `security` keys `allowed_regions`, `allowed_storage_classes`,
+`blocked_extensions` and `max_file_size` read as policy, but nothing enforces
+them: no file is left out for its extension or size, and no region or storage
+class is refused. A file that sets any of them is refused, exit `2`, by those
+same commands, with `--ignore-budget` too, since they aren't budgets
+([#2318](https://github.com/scttfrdmn/cargoship/issues/2318)). Remove them from
+the file; `security.require_encryption` is enforced and can stay. A command that
+uploads nothing, a dry run included, only warns about them.
 
 ::: warning Changed in v0.52.0
 Before v0.52.0 these commands only warned about a budget in the config file,

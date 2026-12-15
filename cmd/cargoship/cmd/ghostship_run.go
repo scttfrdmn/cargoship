@@ -524,6 +524,9 @@ Examples:
 			// but can't be loaded refuses the run: skipping the gate silently left
 			// every budget unenforced. #2171: --ignore-budget skips the check, as
 			// sync's does, not the record of each cycle.
+			if err := refuseFilePolicies(userSettings(), "run"); err != nil { // #2318: --ignore-budget too
+				return err
+			}
 			var costMgr *cost.Manager
 			if !ignoreBudget {
 				mgr, mErr := loadBudgetGate(cmd.Context(), cmd.ErrOrStderr(), "run")
