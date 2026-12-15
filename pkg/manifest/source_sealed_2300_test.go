@@ -139,8 +139,8 @@ func TestManifestStorageGuard_JudgesEncryptedVersionsByTheirKey(t *testing.T) {
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: before(k2), data: data(bucketKey)},
 				{id: "v1", encrypted: true, manifest: before(k1), data: data(bucketKey)}},
 			read: []string{chunkOf("v1")}, wantRefus: "v2", wantWant: k1.KMSKeyID},
-		// #2300 review: no CargoShip writer since v0.43.0 stores an encrypted
-		// version's data outside KMS, so a planted one naming objects anyone
+		// #2300 review: no CargoShip writer since v0.51.0 (#946, #1527) stores an
+		// encrypted version's data outside KMS, so a planted one naming objects anyone
 		// may write under SSE-S3 is refused, as one under another key is.
 		{name: "a single version whose data isn't under a KMS key",
 			chain: []chainVersion{{id: "v1", encrypted: true, manifest: at(k1), data: data(sses3)}},
