@@ -260,19 +260,21 @@ func TestRunOneSync_APrunedRecordOutlivesASave(t *testing.T) {
 	assertDatasetRestores(t, e, p.prefix, want)
 }
 
-// failRootListing is c with the listings #1984's record makes of upload id's
-// roots failing with err: the "/"-delimited listings of each, when tree,
-// and with them, each listing of an uploads tree from a version's
-// manifests' names (manifestsListed, #2378), which asks of id's.
-func failRootListing(c *s3.Client, id string, err error, tree bool) *s3.Client {
+// failRootListing is c with the "/"-delimited listings #1984's record makes
+// of upload id's roots failing with rootErr, where it isn't nil, and every
+// listing of an uploads tree from a version's manifests' names
+// (manifestsListed, #2378), whichever version's, with treeErr, where it
+// isn't.
+func failRootListing(c *s3.Client, id string, rootErr, treeErr error) *s3.Client {
 	fail := middleware.InitializeMiddlewareFunc("failRootListing", func(ctx context.Context, in middleware.InitializeInput,
 		next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
 		l, ok := in.Parameters.(*s3.ListObjectsV2Input)
 		switch {
 		case !ok:
-		case aws.ToString(l.Delimiter) == "/" && strings.HasSuffix(aws.ToString(l.Prefix), "/"+id+"/"),
-			tree && strings.HasSuffix(aws.ToString(l.StartAfter), "/"+manifestNamesFrom()):
-			return middleware.InitializeOutput{}, middleware.Metadata{}, err
+		case rootErr != nil && aws.ToString(l.Delimiter) == "/" && strings.HasSuffix(aws.ToString(l.Prefix), "/"+id+"/"):
+			return middleware.InitializeOutput{}, middleware.Metadata{}, rootErr
+		case treeErr != nil && strings.HasSuffix(aws.ToString(l.StartAfter), "/"+manifestNamesFrom()):
+			return middleware.InitializeOutput{}, middleware.Metadata{}, treeErr
 		}
 		return next.HandleInitialize(ctx, in)
 	})
@@ -309,7 +311,11 @@ func TestRunOneSync_AFailedListingOfAPrunedVersionsRoot(t *testing.T) {
 			pruneWriter(t, e, p, 2)
 			require.NotEmpty(t, e.keysUnder(t, p.prefix, v1), "the prune kept a.dat's chunk")
 			q := p
-			q.s3Client = failRootListing(p.s3Client, v1, tc.err, tc.tree)
+			var treeErr error
+			if tc.tree {
+				treeErr = tc.err
+			}
+			q.s3Client = failRootListing(p.s3Client, v1, tc.err, treeErr)
 
 			res, err := runOneSync(context.Background(), q)
 			switch {
@@ -336,11 +342,24 @@ func TestRunOneSync_AFailedListingOfAPrunedVersionsRoot(t *testing.T) {
 		p, _, v1, _, _ := threeVersionsWriter1976(t, e)
 		pruneWriter(t, e, p, 2)
 		q := p
-		q.s3Client = failRootListing(p.s3Client, "no-such-upload", denied, true)
+		q.s3Client = failRootListing(p.s3Client, "", nil, denied)
 		res, err := runOneSync(context.Background(), q)
 		require.NoError(t, err)
 		assert.True(t, res.NoChanges)
 		assert.Equal(t, []string{v1}, prunedOf(t, p), "each root's listing finds what the tree's would have")
+	})
+
+	t.Run("a tree S3 denies, and a root's listing that fails", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		p, _, v1, _, _ := threeVersionsWriter1976(t, e)
+		pruneWriter(t, e, p, 2)
+		q := p
+		q.s3Client = failRootListing(p.s3Client, v1,
+			&smithy.GenericAPIError{Code: "CargoshipTest1984", Message: "cargoship-test 1984 listing failed"}, denied)
+		_, err := runOneSync(context.Background(), q)
+		require.Error(t, err, "the listing of each root fails the cycle, as the tree's would have")
+		assert.Contains(t, err.Error(), "cargoship-test 1984 listing failed")
+		assert.Empty(t, prunedOf(t, p), "nothing recorded")
 	})
 }
 
@@ -405,8 +424,11 @@ func countRootListings(c *s3.Client, r *rootListings) *s3.Client {
 // countPrunedListings is c with each listing of an uploads tree that starts
 // at a version's manifests' names (manifestsListed, #2378) counted in r
 // under "tree " and the version's ID, and each "/"-delimited listing of a
-// prefix ending in "/<id>/" under id, as countRootListings counts it.
-func countPrunedListings(c *s3.Client, r *rootListings) *s3.Client {
+// prefix ending in "/<id>/" under id, as countRootListings counts it. A
+// listing of a tree returns a page of a key, where one is true: one then
+// starts at the manifests' names of each version it asks of, as the next
+// page after one in or before the version before it does.
+func countPrunedListings(c *s3.Client, r *rootListings, one bool) *s3.Client {
 	count := middleware.InitializeMiddlewareFunc("countPrunedListings", func(ctx context.Context,
 		in middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata,
 		error) {
@@ -414,6 +436,11 @@ func countPrunedListings(c *s3.Client, r *rootListings) *s3.Client {
 			key := ""
 			if root, ok := strings.CutSuffix(aws.ToString(l.StartAfter), "/"+manifestNamesFrom()); ok {
 				key = "tree " + root[strings.LastIndex(root, "/")+1:]
+				if one {
+					paged := *l
+					paged.MaxKeys = aws.Int32(1)
+					in.Parameters = &paged
+				}
 			} else if root, ok := strings.CutSuffix(aws.ToString(l.Prefix), "/"); ok && aws.ToString(l.Delimiter) == "/" {
 				key = root[strings.LastIndex(root, "/")+1:]
 			}
@@ -441,7 +468,10 @@ func countPrunedListings(c *s3.Client, r *rootListings) *s3.Client {
 // each version's root was listed, once, or twice for one with no manifest
 // at its current root. It doesn't ask of one the entry records pruned, nor
 // of the entry's own, in any cycle, and lists no version's root on its own
-// when the tree's listing finds an object of it.
+// when the tree's listing finds an object of it. Upload IDs sort at random
+// within a day, so whether a listing would have started at one of those is
+// pinned at pages of a key, where each version asked of gets one (#2398
+// review N2).
 func TestRunOneSync_ARecordedOrOwnVersionIsntListed(t *testing.T) {
 	e := newUploadEmulator(t)
 	p, _, v1, v2, _ := threeVersionsWriter1976(t, e)
@@ -462,18 +492,18 @@ func TestRunOneSync_ARecordedOrOwnVersionIsntListed(t *testing.T) {
 	} {
 		r := &rootListings{n: map[string]int{}}
 		q := p
-		q.s3Client = countPrunedListings(p.s3Client, r)
+		q.s3Client = countPrunedListings(p.s3Client, r, false)
 		quietCycle(t, q)
 		assert.Equal(t, []string{v1}, prunedOf(t, p), tc.name)
 		assert.Equal(t, tc.lists, r.of("tree "+v1)+r.of("tree "+v2), tc.name)
 		assert.Zero(t, r.of("tree "+own)+r.of(own), "%s: the entry's own version", tc.name)
 		assert.Zero(t, r.of(v1)+r.of(v2), "%s: no root is listed on its own", tc.name)
 	}
-	assert.Zero(t, func() int {
-		r := &rootListings{n: map[string]int{}}
-		q := p
-		q.s3Client = countPrunedListings(p.s3Client, r)
-		quietCycle(t, q)
-		return r.of("tree " + v1)
-	}(), "v1, recorded pruned, isn't asked of again")
+	r := &rootListings{n: map[string]int{}}
+	q := p
+	q.s3Client = countPrunedListings(p.s3Client, r, true)
+	quietCycle(t, q)
+	assert.Positive(t, r.of("tree "+v2), "at a page of a key, a listing starts at each version asked of")
+	assert.Zero(t, r.of("tree "+v1)+r.of(v1), "v1, recorded pruned, isn't asked of again")
+	assert.Zero(t, r.of("tree "+own)+r.of(own), "the entry's own version isn't asked of")
 }

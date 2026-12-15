@@ -15,17 +15,21 @@ import (
 )
 
 // chainOf2378 is the keys of n versions under prefix p, each with a final
-// manifest, k chunks under a shard prefix and a file of a direct upload,
-// with an upload of another dataset between each two, and the IDs of the
-// versions, in order.
-func chainOf2378(n, k int) (keys, ids []string) {
+// manifest named final, or none where final is "", as a prune leaves one,
+// k chunks under a shard prefix and a file of a direct upload, with an
+// upload of another dataset between each two, and the IDs of the versions,
+// in order.
+func chainOf2378(n, k int, final string) (keys, ids []string) {
 	cur := func(id, name string) string { return manifest.UploadsPrefixes("p")[0] + id + "/" + name }
 	for i := range n {
 		id := fmt.Sprintf("20261214-%016x", 2*i+1)
 		other := fmt.Sprintf("20261214-%016x", 2*i+2)
 		ids = append(ids, id)
-		keys = append(keys, cur(id, manifest.ManifestFileNameGZ), cur(id, "files/a.txt"),
-			cur(other, manifest.ManifestFileNameGZ), cur(other, "shard-1/chunk-1.tar.zst"))
+		keys = append(keys, cur(id, "files/a.txt"), cur(other, manifest.ManifestFileNameGZ),
+			cur(other, "shard-1/chunk-1.tar.zst"))
+		if final != "" {
+			keys = append(keys, cur(id, final))
+		}
 		for j := range k {
 			keys = append(keys, cur(id, fmt.Sprintf("shard-1/chunk-%d.tar.zst", j)))
 		}
@@ -41,7 +45,7 @@ func chainOf2378(n, k int) (keys, ids []string) {
 // from the first version's manifests, which finds every version's that is
 // there: 1 LIST for a chain whose objects fit in a page.
 func TestPrunedVersions_AChainCostsOneListingOfItsTree(t *testing.T) {
-	keys, ids := chainOf2378(30, 2)
+	keys, ids := chainOf2378(30, 2, manifest.ManifestFileNameGZ)
 	var lists atomic.Int32
 	got, err := prunedVersions(context.Background(), keyLister{keys: keys, lists: &lists}, "b", "p", ids)
 	require.NoError(t, err)
@@ -55,12 +59,45 @@ func TestPrunedVersions_AChainCostsOneListingOfItsTree(t *testing.T) {
 // names instead once a page ends in a version whose manifest it found, so
 // it costs at most a LIST a version, as the listing of each root did.
 func TestPrunedVersions_LargeRootsCostNoMoreThanAListingOfEach(t *testing.T) {
-	keys, ids := chainOf2378(30, 50)
+	keys, ids := chainOf2378(30, 50, manifest.ManifestFileNameGZ)
 	var lists atomic.Int32
 	got, err := prunedVersions(context.Background(), keyLister{keys: keys, lists: &lists, page: 10}, "b", "p", ids)
 	require.NoError(t, err)
 	assert.Empty(t, got)
 	assert.LessOrEqual(t, lists.Load(), int32(len(ids)), "a page of 10 keys, and 50 chunks a root")
+}
+
+// TestPrunedVersions_APrunedRootCostsAListingOfItsManifestsNames pins #2398's
+// review: a root with no final manifest was listed on through its chunks,
+// which sort after the manifests' names, a LIST a page of them: 151 LISTs
+// for 30 pruned versions of 50 chunks at a page of 10, where a listing of
+// each root costs 60, and 6 every cycle for a version whose manifest is at
+// its pre-#1012 root only and whose current root holds 5,000 chunks, where
+// one costs 2. A page that ends in a root past its last final manifest's
+// name ends the look at that root.
+func TestPrunedVersions_APrunedRootCostsAListingOfItsManifestsNames(t *testing.T) {
+	t.Run("30 pruned versions", func(t *testing.T) {
+		keys, ids := chainOf2378(30, 50, "")
+		var lists atomic.Int32
+		got, err := prunedVersions(context.Background(), keyLister{keys: keys, lists: &lists, page: 10}, "b", "p", ids)
+		require.NoError(t, err)
+		assert.Equal(t, ids, got)
+		assert.LessOrEqual(t, lists.Load(), int32(len(ids)+1),
+			"a LIST a root of the uploads tree, and one of the pre-#1012 tree, which holds none of them")
+	})
+	t.Run("a manifest at the pre-#1012 root only", func(t *testing.T) {
+		const id = "20261214-0000000000000001"
+		lps := manifest.UploadsPrefixes("p")
+		keys := []string{lps[1] + id + "/" + manifest.ManifestFileName}
+		for j := range 5000 {
+			keys = append(keys, fmt.Sprintf("%s%s/shard-%d/chunk-%d.tar.zst", lps[0], id, j%8, j))
+		}
+		var lists atomic.Int32
+		got, err := prunedVersions(context.Background(), keyLister{keys: keys, lists: &lists}, "b", "p", []string{id})
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		assert.Equal(t, int32(2), lists.Load(), "one LIST of each tree, as one of each root")
+	})
 }
 
 // TestPrunedVersions_FindsWhatAListingOfEachRootFinds holds the listing of the
@@ -138,11 +175,16 @@ func TestPrunedVersions_FindsWhatAListingOfEachRootFinds(t *testing.T) {
 }
 
 // TestManifestNamesFrom: the listing of a root starts after a name that sorts
-// before each of a final manifest's names, so it finds them.
+// before each of a final manifest's names, so it finds them, and ends at one
+// past the last of them, as a chunk's name is.
 func TestManifestNamesFrom(t *testing.T) {
 	for _, name := range []string{manifest.ManifestFileNameGZ, manifest.ManifestFileName,
 		manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName} {
 		require.True(t, isFinalManifestName(name))
 		assert.Less(t, manifestNamesFrom(), name)
+		assert.LessOrEqual(t, name, manifestNamesThrough())
+	}
+	for _, name := range []string{"shard-1/chunk-1.tar.zst", manifest.ManifestFileNameGZ + preCompactBackupSuffix} {
+		assert.Greater(t, name, manifestNamesThrough())
 	}
 }

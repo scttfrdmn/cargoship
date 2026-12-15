@@ -993,13 +993,15 @@ the deleted one.
 The record costs a writer that can't read its manifests a listing of the
 `uploads/` tree each cycle, for the versions the dataset reads files from that
 aren't recorded yet, other than the version the entry names. The listing starts
-at the first such version's manifests, so it passes over that version's files
-and chunks. When a page ends inside a version whose manifest it found, or
-before a version it hasn't found one of, the next page starts at that next
-version's manifests ([#2378](https://github.com/scttfrdmn/cargoship/issues/2378)).
-So a chain whose versions' objects fit in a page of 1,000 costs one LIST,
-however many versions it has. A chain of large versions costs at most a LIST a
-version. Before, each version got its own listing: 37 LISTs a cycle that
+at the first such version's manifests, so it passes over that version's files.
+When a page ends inside a version whose manifest it found, inside one past the
+manifests' names, as at its chunks, or before a version it hasn't found a
+manifest of, the next page starts at the manifests of the next version it
+hasn't ([#2378](https://github.com/scttfrdmn/cargoship/issues/2378)). So a chain
+whose versions' objects fit in a page of 1,000 costs one LIST, however many
+versions it has. A chain of large versions, or of versions a prune left without
+a manifest, costs at most a LIST a version, as a listing of each version's root
+does. Before, each version got its own listing: 37 LISTs a cycle that
 changes nothing on a chain of 30 versions, against 9 on one of 2. A version
 with no manifest there, as one a prune removed or one a release before v0.44.0
 stored, is looked for in the `PREFIX//uploads/` tree such a release used. A

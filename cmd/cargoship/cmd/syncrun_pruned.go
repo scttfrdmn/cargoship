@@ -163,11 +163,13 @@ func eachPruned(ctx context.Context, client s3ListObjectsAPI, bucket, prefix str
 //
 // The listing passes over the objects of the uploads between the roots, and
 // of each root, which a listing of each root with a "/" delimiter doesn't.
-// So a page that ends before a root it hasn't found a manifest of, or in one
-// it has, is followed by one that starts at the manifests' names of the
-// next root it hasn't, past that root's files and chunks: each root costs a
-// LIST at most, as a listing of each root does (#2378), and a chain whose
-// objects fit in a page costs one.
+// So a page that ends before a root it hasn't found a manifest of, in one it
+// has, or in one past the last of the manifests' names (manifestNamesThrough),
+// as at a chunk, is followed by one that starts at the manifests' names of
+// the next root it hasn't found a manifest of, past that root's files: a
+// root costs a LIST, as a listing of each root does (#2378), and a chain
+// whose objects fit in a page costs one. Only a root with more objects named
+// between its manifests' names than a page holds costs more.
 func manifestsListed(ctx context.Context, client s3ListObjectsAPI, bucket, tree string, ids []string,
 	kept, held map[string]bool) error {
 	roots := make([]string, len(ids))
@@ -176,7 +178,7 @@ func manifestsListed(ctx context.Context, client s3ListObjectsAPI, bucket, tree 
 	}
 	slices.Sort(roots) // not as ids sort: "a-b/" sorts before "a/"
 	idOf := func(root string) string { return strings.TrimSuffix(strings.TrimPrefix(root, tree), "/") }
-	from := manifestNamesFrom()
+	from, through := manifestNamesFrom(), manifestNamesThrough()
 	in := &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(tree),
 		StartAfter: aws.String(roots[0] + from)}
 	for i := 0; ; {
@@ -201,6 +203,13 @@ func manifestsListed(ctx context.Context, client s3ListObjectsAPI, bucket, tree 
 		if !aws.ToBool(page.IsTruncated) {
 			return nil
 		}
+		if n := len(page.Contents); n > 0 {
+			// Past the last final manifest's name, as its chunks are, a root
+			// has none to find (#2398 review).
+			if name, ok := strings.CutPrefix(aws.ToString(page.Contents[n-1].Key), roots[i]); ok && name > through {
+				i++
+			}
+		}
 		for i < len(roots) && kept[idOf(roots[i])] {
 			i++
 		}
@@ -219,14 +228,27 @@ func manifestsListed(ctx context.Context, client s3ListObjectsAPI, bucket, tree 
 	}
 }
 
+// finalManifestNames is the names of an upload's final manifest
+// (isFinalManifestName).
+func finalManifestNames() []string {
+	return []string{manifest.ManifestFileNameGZ, manifest.ManifestFileName,
+		manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName}
+}
+
 // manifestNamesFrom is a name in an upload's root that sorts before each of
-// its final manifest's names (isFinalManifestName), and after as few other
-// names as can be told: the least of them, less its last byte. A listing of
-// a root that starts after it lists the manifests first.
+// its final manifest's names, and after as few other names as can be told:
+// the least of them, less its last byte. A listing of a root that starts
+// after it lists the manifests first.
 func manifestNamesFrom() string {
-	least := slices.Min([]string{manifest.ManifestFileNameGZ, manifest.ManifestFileName,
-		manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName})
+	least := slices.Min(finalManifestNames())
 	return least[:len(least)-1]
+}
+
+// manifestNamesThrough is the greatest of an upload's final manifest's
+// names. A listing of a root that has passed it, as one that has reached
+// the root's chunks has, lists no final manifest there.
+func manifestNamesThrough() string {
+	return slices.Max(finalManifestNames())
 }
 
 // isPruned reports whether upload id under prefix holds an object under its
