@@ -406,7 +406,7 @@ Examples:
 				// back to, so every start after it did too.
 				var classErr error
 				if pErr == nil {
-					if classErr = oldDefaultClassRefusal(settings, "run", sourceClasses(next.sources)...); classErr != nil {
+					if classErr = pulledConfigClassRefusal(settings, next.cfg.Version, sourceClasses(next.sources)...); classErr != nil {
 						next, pErr = nil, classErr
 					}
 				}
@@ -422,7 +422,9 @@ Examples:
 				// falls back to.
 				var lastGoodErr error
 				if pErr != nil && lastGood != nil {
-					lastGoodErr = oldDefaultClassRefusal(settings, "run", sourceClasses(lastGood.sources)...)
+					if reason := oldDefaultClassReason(settings, sourceClasses(lastGood.sources)...); reason != "" {
+						lastGoodErr = errors.New(reason)
+					}
 				}
 				switch {
 				case pErr == nil:
@@ -637,7 +639,7 @@ Examples:
 						// setup list doesn't name is refused, as at startup,
 						// before the config is saved. Not a usage error: it
 						// is the writer's config error.
-						rErr = oldDefaultClassRefusal(settings, "run", sourceClasses(next.sources)...)
+						rErr = pulledConfigClassRefusal(settings, next.cfg.Version, sourceClasses(next.sources)...)
 					}
 					if rErr == nil {
 						// #1419: as at startup, a config that can't be saved isn't adopted.
@@ -653,7 +655,8 @@ Examples:
 						// config can't (#2318 review round 4).
 						var fallbackErr error
 						if fallback != running {
-							if fallbackErr = oldDefaultClassRefusal(settings, "run", sourceClasses(fallback.sources)...); fallbackErr != nil {
+							if reason := oldDefaultClassReason(settings, sourceClasses(fallback.sources)...); reason != "" {
+								fallbackErr = errors.New(reason)
 								rErr = fmt.Errorf("%w; the reloaded baseline (version %d) can't run either: %w",
 									rErr, fallback.cfg.Version, fallbackErr)
 							}

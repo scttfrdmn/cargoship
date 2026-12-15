@@ -136,12 +136,17 @@ func TestOldSetupDefaultStorageClasses_StartupFallsBackToLastGood(t *testing.T) 
 		out, err = f.runOnce(t, "w1")
 		require.Error(t, err, "run %d: --once fails while the published config is refused: %s", run, out)
 		assert.Equal(t, 1, ExitCode(err), "run %d ran the last-good config, so it isn't a usage error: %v\n%s", run, err, out)
-		assert.Contains(t, err.Error(), "it stores in GLACIER_IR", "run %d", run)
+		// Round 5: the refusal names the version, and doesn't say the run
+		// is refused, since it goes ahead on the last-good config.
+		assert.Contains(t, err.Error(), "refusing config version 2: it stores in GLACIER_IR", "run %d", run)
+		assert.NotContains(t, err.Error(), "refusing to run", "run %d", run)
+		assert.Contains(t, out, "warning: refusing config version 2: it stores in GLACIER_IR", "run %d: stderr", run)
 		assert.Contains(t, err.Error(), "this cycle ran the last config this writer adopted (version 1)", "run %d", run)
 		assert.Equal(t, saved, f.savedBaseline(t, "w1"), "run %d: v2 isn't saved as the baseline", run)
 		st := f.status(t, "w1")
 		assert.Equal(t, 1, st.ConfigVersion, "run %d", run)
-		assert.Contains(t, st.ConfigError, "it stores in GLACIER_IR", "run %d", run)
+		assert.Contains(t, st.ConfigError, "refusing config version 2: it stores in GLACIER_IR", "run %d", run)
+		assert.NotContains(t, st.ConfigError, "refusing to run", "run %d", run)
 	}
 
 	// A writer with no baseline has nothing to fall back to: exit 2.
@@ -274,5 +279,101 @@ func TestOldSetupDefaultStorageClasses_RefreshChecksAReloadedBaseline(t *testing
 	assert.NotContains(t, log.String(), "running the config in this writer's reloaded baseline", "version 3 isn't run")
 	assert.EqualValues(t, 1, hb["config_version"], "the agent keeps the config it runs")
 	assert.Contains(t, hb["config_error"], "rollback", "the pulled config's reason")
-	assert.Contains(t, hb["config_error"], "it stores in GLACIER_IR", "and the baseline's")
+	assert.Contains(t, hb["config_error"], "the reloaded baseline (version 3) can't run either: it stores in GLACIER_IR",
+		"and the baseline's")
+}
+
+// TestOldSetupDefaultStorageClasses_ANewUploadInsteadOfAResume pins the
+// #2318 review's round 5, item 1: a run that finds an upload to resume, and
+// so skips the class in its first check, but starts a new upload instead,
+// checks the new upload's class. Beside the six-class default an older setup
+// wrote, with a file default of GLACIER_IR, each is refused, exit 2, and
+// stores nothing:
+//   - upload, whose resume of an interrupted upload is declined (no
+//     terminal, so the prompt starts a fresh upload);
+//   - upload --resume of a completed upload whose source changed since;
+//   - create upload --resume --upload-id of one.
+func TestOldSetupDefaultStorageClasses_ANewUploadInsteadOfAResume(t *testing.T) {
+	path := unparseableConfigHome(t, "")
+	e := newUploadEmulator(t)
+	refuseAll := oldSetupFile(oldSetupClasses...) + "storage:\n    default_storage_class: GLACIER_IR\n"
+	refused := func(t *testing.T, out string, err error, prefix string, before []string) {
+		t.Helper()
+		require.Error(t, err, "a new upload in GLACIER_IR must be refused: %s", out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.Contains(t, err.Error(), "refusing to upload: it stores in GLACIER_IR")
+		assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing may be stored")
+	}
+
+	t.Run("upload, its resume declined", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(path, []byte(refuseAll), 0o600))
+		src := smallTree(t)
+		abs, err := filepath.Abs(src)
+		require.NoError(t, err)
+		prefix := fmt.Sprintf("declined-2318-%d", time.Now().UnixNano())
+		id := fmt.Sprintf("20261214-declined%d", time.Now().UnixNano())
+		require.NoError(t, resume.SaveState(&resume.UploadState{
+			UploadID: id, StartTime: time.Now(), LastSave: time.Now(),
+			SourceDir: abs, Bucket: e.bucket, Prefix: manifest.NormalizePrefix(prefix), Region: testRegion,
+			StorageClass: "STANDARD", TotalFiles: 3, CompletedFiles: 1,
+			Settings: &resume.UploadSettings{FileChecksums: true, TransferMode: resume.TransferModeChunked},
+		}))
+		t.Cleanup(func() { _ = resume.DeleteState(id) })
+		out, err := e.upload(t, src, prefix)
+		refused(t, out, err, prefix, nil)
+	})
+
+	for i, create := range []bool{false, true} {
+		name := "upload --resume of a completed upload, changed since"
+		if create {
+			name = "create upload --resume --upload-id of a completed upload, changed since"
+		}
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(path, nil, 0o600))
+			prefix := fmt.Sprintf("superseded-2318-%d-%d", i, time.Now().UnixNano())
+			src, id := completedWithLeftState(t, e, prefix)
+			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			newTonight(t, src)
+			before := e.keys(t, prefix)
+			require.NoError(t, os.WriteFile(path, []byte(refuseAll), 0o600))
+
+			var out string
+			var err error
+			if create {
+				out, err = e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--ignore-budget")
+			} else {
+				out, err = e.upload(t, src, prefix, "--resume")
+			}
+			refused(t, out, err, prefix, before)
+		})
+	}
+}
+
+// TestOldSetupDefaultStorageClasses_StartupWithNoRunnableBaseline pins the
+// #2318 review's round 5: a --config-url start whose pulled config is
+// refused for its class, and whose baseline stores in GLACIER_IR too, has
+// nothing to fall back to. It exits 2, giving both reasons, and saves
+// nothing over the baseline.
+func TestOldSetupDefaultStorageClasses_StartupWithNoRunnableBaseline(t *testing.T) {
+	path := unparseableConfigHome(t, "")
+	f := newFleetPull(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test baseline 2318\n"})
+	glacierIR := func(version int) string {
+		return strings.Replace(f.config("w1", version, "", src), "s3_config:\n", "s3_config:\n  storage_class: GLACIER_IR\n", 1)
+	}
+
+	// v1 is adopted while the file has no list.
+	f.publish(t, "w1", "w1", glacierIR(1))
+	out, err := f.runOnce(t, "w1")
+	require.NoError(t, err, "run 1, on v1: %s", out)
+	saved := f.savedBaseline(t, "w1")
+
+	require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses...)), 0o600))
+	f.publish(t, "w1", "w1", glacierIR(2))
+	out, err = f.runOnce(t, "w1")
+	require.Error(t, err, out)
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+	assert.Contains(t, err.Error(), "refusing config version 2: it stores in GLACIER_IR")
+	assert.Contains(t, err.Error(), "the last config this writer adopted (version 1) can't run either: it stores in GLACIER_IR")
+	assert.Equal(t, saved, f.savedBaseline(t, "w1"), "v2 isn't saved as the baseline")
 }

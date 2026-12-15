@@ -140,33 +140,44 @@ func oldDefaultStorageClassesNote(path string) string {
 // ahead as though the list allowed it. A class of "" is one the run doesn't
 // choose, as under --auto-tier, which never picks GLACIER_IR.
 func refuseOldDefaultClass(s *config.FileSettings, action string, classes ...string) error {
-	if err := oldDefaultClassRefusal(s, action, classes...); err != nil {
-		return fmt.Errorf("%w: %w", ErrUsage, err)
+	if reason := oldDefaultClassReason(s, classes...); reason != "" {
+		return fmt.Errorf("%w: refusing to %s: %s", ErrUsage, action, reason)
 	}
 	return nil
 }
 
-// oldDefaultClassRefusal is refuseOldDefaultClass's refusal, not marked a
-// usage error. ghostship run refuses a pulled config with it and runs the
-// last config it adopted, so there it is the writer's config error, and a
-// --once run that fails for it exits 1, as for any other refused config
-// (#2318 review round 4).
-func oldDefaultClassRefusal(s *config.FileSettings, action string, classes ...string) error {
+// pulledConfigClassRefusal is refuseOldDefaultClass for a config ghostship
+// run pulls, version: it names the version, as the agent's other refusals of
+// a pulled config do, and it isn't a usage error. The agent runs the last
+// config it adopted instead, so there it is the writer's config error, and a
+// --once run that fails for it exits 1 (#2318 review rounds 4 and 5). It
+// said "refusing to run" while the run went ahead.
+func pulledConfigClassRefusal(s *config.FileSettings, version int, classes ...string) error {
+	if reason := oldDefaultClassReason(s, classes...); reason != "" {
+		return fmt.Errorf("refusing config version %d: %s", version, reason)
+	}
+	return nil
+}
+
+// oldDefaultClassReason says why a write to one of classes is refused while
+// the config file s sets the six-class default an older setup wrote, or is ""
+// when none is.
+func oldDefaultClassReason(s *config.FileSettings, classes ...string) string {
 	if s == nil || !s.OldDefaultStorageClasses {
-		return nil
+		return ""
 	}
 	for _, c := range classes {
 		if c == "" || config.OldSetupListsClass(c) {
 			continue
 		}
 		class := cargoconfig.NormalizeStorageClass(c)
-		return fmt.Errorf("refusing to %s: it stores in %s, and %s sets %s to the six-class default that cargoship setup before "+
+		return fmt.Sprintf("it stores in %s, and %s sets %s to the six-class default that cargoship setup before "+
 			"v0.42.0 (or config --show before v0.41.1) wrote into the file, which doesn't list %s. Nothing enforces "+
 			"that list, so the write would go ahead as though it allowed %s. Remove %s from the file, and the write "+
 			"proceeds; 'cargoship config --validate' checks the file",
-			action, class, s.Path, oldSetupPolicyKey, class, class, oldSetupPolicyKey)
+			class, s.Path, oldSetupPolicyKey, class, class, oldSetupPolicyKey)
 	}
-	return nil
+	return ""
 }
 
 // keysUnder returns the keys that are one of sections or under one.
