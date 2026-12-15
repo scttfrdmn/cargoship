@@ -45,7 +45,7 @@ func (e *uploadEmulator) readThroughGuard(t *testing.T, c *s3.Client, prefix, id
 	ctx := context.Background()
 	_, es, err := resolveEffectiveManifest(ctx, c, e.kms, e.bucket, prefix, id, false)
 	require.NoError(t, err)
-	g := es.readGuard(c, e.bucket, prefix, id, false)
+	g := es.readGuard(c, e.bucket, prefix, id, false, nil)
 	out, err := g.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key)})
 	if err == nil {
 		_, _ = io.Copy(io.Discard, out.Body)

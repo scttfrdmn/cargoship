@@ -186,10 +186,30 @@ func (e *KMSEncryptor) EncryptManifest(ctx context.Context, manifestJSON []byte,
 // 1. Decrypt the data encryption key (DEK) using KMS Decrypt
 // 2. Decrypt the manifest data using the DEK with AES-256-GCM
 // 3. Return the plaintext manifest JSON
+//
+// It authenticates the manifest as sealed for expected by someone who could
+// use the KMS key that unwrapped its data key, whichever key that is; see
+// DecryptManifestWithKey for the key.
 func (e *KMSEncryptor) DecryptManifest(ctx context.Context, encrypted *EncryptedManifest, expected ManifestIdentity) ([]byte, error) {
+	plain, _, err := e.DecryptManifestWithKey(ctx, encrypted, expected)
+	return plain, err
+}
+
+// DecryptManifestWithKey is DecryptManifest, also returning the KMS key that
+// unwrapped the manifest's data key, as KMS reported it: a key ARN (#2300).
+//
+// That is the key the envelope authenticates the manifest under, and the
+// only one: anyone who may use some KMS key the reader may decrypt with can
+// seal a manifest that decrypts, so a reader must judge the key, not just
+// that the manifest decrypted. The envelope's own KMSKeyID is what its writer
+// chose to record and is never returned as the key, except when KMS reported
+// none and that ID names one key, which KMS then checked the data key
+// against (Decrypt's KeyId). keyID is "" when neither says which key it was.
+func (e *KMSEncryptor) DecryptManifestWithKey(ctx context.Context, encrypted *EncryptedManifest,
+	expected ManifestIdentity) (plain []byte, keyID string, err error) {
 	// Validate algorithm
 	if encrypted.Algorithm != "AES-256-GCM" {
-		return nil, fmt.Errorf("unsupported encryption algorithm: %s (expected AES-256-GCM)", encrypted.Algorithm)
+		return nil, "", fmt.Errorf("unsupported encryption algorithm: %s (expected AES-256-GCM)", encrypted.Algorithm)
 	}
 
 	// CSH-SEC-004: a bound manifest is decrypted only under the identity the
@@ -200,7 +220,7 @@ func (e *KMSEncryptor) DecryptManifest(ctx context.Context, encrypted *Encrypted
 	var aad []byte
 	if encrypted.BindingVersion >= 1 {
 		if expected.UploadID == "" {
-			return nil, fmt.Errorf("encrypted manifest is identity-bound (v%d) but no expected upload identity was provided", encrypted.BindingVersion)
+			return nil, "", fmt.Errorf("encrypted manifest is identity-bound (v%d) but no expected upload identity was provided", encrypted.BindingVersion)
 		}
 		kmsContext = expected.encryptionContext()
 		aad = expected.aad()
@@ -209,17 +229,17 @@ func (e *KMSEncryptor) DecryptManifest(ctx context.Context, encrypted *Encrypted
 	// Decode base64-encoded fields
 	encryptedDEK, err := base64.StdEncoding.DecodeString(encrypted.EncryptedDEK)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode encrypted DEK: %w", err)
+		return nil, "", fmt.Errorf("failed to decode encrypted DEK: %w", err)
 	}
 
 	iv, err := base64.StdEncoding.DecodeString(encrypted.IV)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode IV: %w", err)
+		return nil, "", fmt.Errorf("failed to decode IV: %w", err)
 	}
 
 	encryptedData, err := base64.StdEncoding.DecodeString(encrypted.EncryptedData)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode encrypted data: %w", err)
+		return nil, "", fmt.Errorf("failed to decode encrypted data: %w", err)
 	}
 
 	// Step 1: Decrypt the DEK using KMS. For a bound manifest the same
@@ -236,20 +256,24 @@ func (e *KMSEncryptor) DecryptManifest(ctx context.Context, encrypted *Encrypted
 	}
 	decryptOutput, err := e.kmsClient.Decrypt(ctx, in)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decrypt DEK using KMS: %w", err)
+		return nil, "", fmt.Errorf("failed to decrypt DEK using KMS: %w", err)
 	}
 
 	plaintextDEK := decryptOutput.Plaintext
+	keyID = aws.ToString(decryptOutput.KeyId)
+	if keyID == "" && isSpecificKeyID(encrypted.KMSKeyID) {
+		keyID = encrypted.KMSKeyID // KMS checked the data key against it (KeyId)
+	}
 
 	// Step 2: Decrypt the manifest data using AES-256-GCM
 	block, err := aes.NewCipher(plaintextDEK)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create AES cipher: %w", err)
+		return nil, "", fmt.Errorf("failed to create AES cipher: %w", err)
 	}
 
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create GCM mode: %w", err)
+		return nil, "", fmt.Errorf("failed to create GCM mode: %w", err)
 	}
 
 	// Decrypt and authenticate. aad is nil for a legacy (unbound) manifest and
@@ -257,10 +281,10 @@ func (e *KMSEncryptor) DecryptManifest(ctx context.Context, encrypted *Encrypted
 	// if the DEK unwrapped.
 	manifestJSON, err := gcm.Open(nil, iv, encryptedData, aad)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decrypt manifest data (authentication failed): %w", err)
+		return nil, "", fmt.Errorf("failed to decrypt manifest data (authentication failed): %w", err)
 	}
 
-	return manifestJSON, nil
+	return manifestJSON, keyID, nil
 }
 
 // EncryptManifestBytes is a convenience function that encrypts manifest bytes
@@ -277,6 +301,71 @@ func EncryptManifestBytes(ctx context.Context, kmsClient KMSClient, kmsKeyID str
 func DecryptManifestBytes(ctx context.Context, kmsClient KMSClient, encrypted *EncryptedManifest, expected ManifestIdentity) ([]byte, error) {
 	encryptor := NewKMSEncryptor(kmsClient, encrypted.KMSKeyID)
 	return encryptor.DecryptManifest(ctx, encrypted, expected)
+}
+
+// DecryptManifestBytesWithKey is DecryptManifestBytes, also returning the KMS
+// key that unwrapped the manifest's data key (DecryptManifestWithKey, #2300).
+func DecryptManifestBytesWithKey(ctx context.Context, kmsClient KMSClient, encrypted *EncryptedManifest,
+	expected ManifestIdentity) (plain []byte, keyID string, err error) {
+	return NewKMSEncryptor(kmsClient, encrypted.KMSKeyID).DecryptManifestWithKey(ctx, encrypted, expected)
+}
+
+// SameKey reports whether KMS key identifiers a and b name the same key
+// (#2300): the same string; or a key ARN and a key ID of the same key, as an
+// SDK or an emulator may report one; or two ARNs of one multi-region key's
+// replicas (its "mrk-" key ID in two regions of one account), which share
+// their key material. An alias names whichever key it points at now, so it
+// is the same key only as the same alias. Empty is no key.
+func SameKey(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	ka, oka := parseKeyID(a)
+	kb, okb := parseKeyID(b)
+	switch {
+	case !oka || !okb || ka.id != kb.id:
+		return false
+	case ka.account == "" || kb.account == "":
+		return true // a bare key ID, of the caller's account
+	case ka.partition != kb.partition || ka.account != kb.account:
+		return false
+	}
+	return ka.region == kb.region || strings.HasPrefix(ka.id, "mrk-")
+}
+
+// NamesOneKey reports whether id names one KMS key, by its key ARN or key
+// ID, as SameKey compares them; an alias doesn't, nor does anything else.
+func NamesOneKey(id string) bool {
+	_, ok := parseKeyID(id)
+	return ok && id != ""
+}
+
+// keyName is a KMS key ID, and for a key ARN, where the key is.
+type keyName struct {
+	partition, region, account, id string
+}
+
+// parseKeyID splits a key ARN (arn:PARTITION:kms:REGION:ACCOUNT:key/ID) or a
+// bare key ID; ok is false for an alias or anything else.
+func parseKeyID(s string) (keyName, bool) {
+	if !strings.HasPrefix(s, "arn:") {
+		if strings.ContainsAny(s, ":/") {
+			return keyName{}, false
+		}
+		return keyName{id: s}, true
+	}
+	parts := strings.SplitN(s, ":", 6)
+	if len(parts) != 6 || parts[2] != "kms" || parts[1] == "" || parts[4] == "" {
+		return keyName{}, false
+	}
+	id, ok := strings.CutPrefix(parts[5], "key/")
+	if !ok || id == "" || strings.Contains(id, "/") {
+		return keyName{}, false
+	}
+	return keyName{partition: parts[1], region: parts[3], account: parts[4], id: id}, true
 }
 
 // isSpecificKeyID reports whether id names one KMS key (a key ARN or key ID)

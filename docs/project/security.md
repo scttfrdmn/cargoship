@@ -44,7 +44,10 @@ The manifest holds file metadata: absolute source paths (often including user
 names), sizes, timestamps, the host name and the source directory. With
 `--encrypt-manifest`, CargoShip encrypts it client-side with AES-256-GCM before
 upload, using a data key wrapped by your KMS CMK — so the manifest is never stored
-unencrypted and integrity is authenticated. It also packs every file into chunks,
+unencrypted, and a change to the stored envelope makes it fail to open. That
+shows less than it seems about who wrote it: see
+[Encrypted manifests and the key they are sealed under](#encrypted-manifests-and-the-key-they-are-sealed-under).
+It also packs every file into chunks,
 so no object key names a file (#1037), and since v0.43.0 the partial manifest of an
 interrupted upload is encrypted too (#913).
 
@@ -56,6 +59,127 @@ cargoship upload ./data s3://bucket/prefix \
 
 Downloads and inspection (`download`, `list`, `info`) detect and decrypt encrypted
 manifests automatically, given the right KMS permissions.
+
+## Encrypted manifests and the key they are sealed under
+
+An encrypted manifest is sealed: AES-256-GCM under a data key that KMS wraps,
+bound to its upload ID. Opening one shows two things: it hasn't changed since it
+was sealed, and whoever sealed it could use the KMS key it is sealed under. It
+doesn't show that the key is your dataset's. Anyone who may write to the bucket,
+and encrypt under some KMS key you may decrypt with, can seal a manifest of their
+own, say one that leaves files out, and store it in place of yours. Before v0.54.0
+a reader trusted any encrypted manifest it could open
+([#2300](https://github.com/scttfrdmn/cargoship/issues/2300)).
+
+Since v0.54.0 a reader records the key that opened each manifest. That is the key
+ARN KMS reports when it unwraps the data key. The key the envelope names, which its
+writer chose, counts only when KMS reports none and the envelope names one key,
+which KMS then checked. A manifest whose key neither shows is refused, and
+`--trust-manifest-key` can't name its key. AWS KMS always reports the key. The
+reader then judges the key against the dataset's:
+
+- **Over an encrypted version.** A version that builds on one whose manifest is
+  encrypted must be sealed under that version's key. Checking this takes no
+  request.
+- **Over a plaintext version, or over none.** The version must be sealed under the
+  key its own data is stored under (SSE-KMS, read with a `HEAD`). Its own data
+  stored outside KMS, with SSE-S3 or no encryption, is refused too. It must also
+  be sealed under the key of the first evidence at or below the version it builds
+  on: an encrypted version's key, or data under a KMS key. Data outside KMS there
+  is no evidence, since a dataset written without a KMS key may be encrypted from
+  some version on.
+- **Each data object read** through an encrypted manifest must be stored under the
+  key that manifest is sealed under. An object under another key is refused, and
+  so is one outside KMS, with SSE-S3 or no encryption: anyone who may write to the
+  bucket can store one that way. No CargoShip writer since v0.51.0 stores an
+  encrypted version's data any other way. Two older writers did, and their uploads
+  are refused too, unless the warning below covers them:
+  - A release before v0.43.0 stored a direct upload's data under the bucket's
+    default encryption ([#946](https://github.com/scttfrdmn/cargoship/issues/946)).
+  - Before v0.51.0 a `resume` could add `--kms-key-id` and `--encrypt-manifest` to
+    an upload started without them, so what it uploaded first stayed outside KMS
+    ([#1527](https://github.com/scttfrdmn/cargoship/issues/1527)).
+
+  For such an upload, store its objects again under the key (`aws s3 cp` with
+  `--sse aws:kms --sse-kms-key-id KEY`, onto themselves), or pass
+  `--trust-manifest-key KEY` with the dataset's own key. A version that names
+  objects under another upload's root is judged the same way, and gets no
+  warning: only `dataset prune` writes such a version, and it refuses a dataset
+  with encrypted manifests. An object a release up to v0.30.0 stored at the
+  prefix root is the data of the versions that name it, not of the upload read
+  ([#591](https://github.com/scttfrdmn/cargoship/issues/591)): a direct upload
+  then stored a file it uploaded again over that object, so each version that
+  names it may have written it. It is the evidence a version over the newest of
+  them is judged by, as an older version's own data under its root is. A copy of a dataset
+  must keep its objects under its key: S3 stores a copied object under the
+  destination's default encryption unless the copy names a key.
+- **Data stored before v0.44.0** under another key, or outside KMS, gets a warning
+  instead, when its version's manifest was stored before v0.44.0 too. Before
+  v0.43.0, direct uploads, `--transporter none` and resumed uploads stored their
+  data under the bucket's default encryption
+  ([#946](https://github.com/scttfrdmn/cargoship/issues/946)); the cut-off is the
+  release after that fix. What is dated is the data object and the manifest of
+  the version whose data it is, not the manifest being judged, so a
+  `sync --encrypt-manifest` today over a version written then still reads. The
+  warning covers only a version's own data, never objects under another upload's
+  root that a manifest names. For an object at the prefix root, each version that
+  names it counts as its own, and that version's manifest is the one dated. S3 dates an object when it stores it, with one exception: an
+  object a multipart upload stores is dated when the upload was started. So
+  someone who started a multipart upload at an old version's key before the
+  cut-off, or who completes one left unfinished then, can store an object dated
+  that early. Its content isn't the version's, which `verify --deep` finds by
+  each file's checksum. A lifecycle rule that aborts incomplete
+  multipart uploads closes the second way. This doesn't apply to the rule for a
+  version over an encrypted version.
+- **A `HEAD` that fails.** When a `HEAD` of the data a version is judged against
+  fails for any reason other than the object being gone or S3 refusing it (a
+  throttle or a 5xx, say), the read is refused, as it is for a plaintext manifest,
+  since nothing then shows the key is the dataset's. Retrying reads it. Plain
+  `verify` warns instead.
+
+A key ARN and its bare key ID count as the same key, and so do the replicas of a
+multi-region key (`mrk-…`) in one account. An alias never matches a key, because
+KMS always reports a key ARN. The refusal names both keys and says how to trust
+one. `info` and `verify` print the key that opened the manifest:
+`Manifest form: encrypted (KMS envelope, authenticated as sealed under arn:aws:kms:…)`.
+
+- **Key rotation.** AWS KMS automatic rotation (`aws kms enable-key-rotation`)
+  keeps the key and its ARN, so it changes nothing here. Moving to a new key does
+  change things. That means a `sync --kms-key-id NEW --encrypt-manifest` over
+  versions sealed under the old key, including a sync whose alias now points at a
+  new key. The version it writes looks to a reader just like a planted one, since
+  its writer needed only the bucket and the new key. A deletion-only version
+  ([#2194](https://github.com/scttfrdmn/cargoship/issues/2194)) is exactly what
+  someone planting a manifest writes. Readers refuse it, naming both keys, until
+  you pass `--trust-manifest-key NEW_KEY_ARN` to say the new key is the dataset's.
+  The flag is repeatable, or takes a comma list, of key ARNs or key IDs, not
+  aliases. The versions
+  after it, sealed under the new key too, need nothing more of their own, but every
+  read of the dataset above the rotation needs the flag. The next version's data
+  under the new key doesn't vouch for it, because a planter can store data under
+  their key too. To rotate without the flag, write a full version under the new key
+  with `sync --force --kms-key-id NEW --encrypt-manifest`. It builds on no version
+  under the old key. `--trust-plaintext-manifest` doesn't trust a key.
+- **Which commands refuse** (exit `1`): `restore` (also with `--dataset-id`, of the
+  version it selects, and so a `dvc pull`, whose remote can't pass the flag),
+  `restore jobs download`, `download`, `browse`, the archive
+  shell's `get`, `cat` and `head`, `verify --deep`, and the `dvc` commands
+  (`stages`, `status`, `export`). The `dvc` commands read the manifests but no
+  data, so they judge only an encrypted version over an encrypted one. **Which
+  warn:** plain `verify`, `list`, `info`, `dataset list`, `dataset versions` and
+  `dataset diff`. Their exit code doesn't change. Each takes `--trust-manifest-key`.
+- **What it can't detect.** Anyone who may use the dataset's key can seal a manifest
+  that the check accepts. A planted version that builds on no other version, and
+  names only data of its own stored under the key it is sealed under, is accepted:
+  nothing else is read to compare it with. So is one over versions whose data shows
+  no key (data outside KMS, or data that a warning above covers). That is the same
+  gap a plaintext manifest has, below. `sync`'s check of the chain it builds on, and those of
+  `upload --incremental` and a `ghostship run` cycle, don't judge encrypted
+  versions' keys. A version they write over a planted one is refused as it is read.
+- **Closing the gap.** Give readers `kms:Decrypt` on the dataset's keys only. A
+  manifest sealed under any other key then fails to open. Key policies that let
+  only your writers encrypt under the dataset's keys keep anyone else from sealing
+  one that opens.
 
 ## Plaintext manifests over KMS-encrypted data
 
@@ -89,8 +213,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   accepts. Each fleet writer is allowed that for its own prefix, so a compromised
   writer can replace its own manifests with ones that pass. Data that isn't under a
   KMS key leaves nothing to check against. The check shows only that a plaintext
-  manifest was written by someone who may use the key; an encrypted manifest is
-  what authenticates the contents.
+  manifest was written by someone who may use the key. An encrypted manifest
+  shows the same of the key it is sealed under, and that key is judged as
+  [above](#encrypted-manifests-and-the-key-they-are-sealed-under).
 
   A dataset's key may change between versions, and in a dataset without
   `--encrypt-manifest` nothing shows which key is the dataset's. So there the
@@ -136,7 +261,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   [A restore refuses the manifest as not trusted](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted).
   The DVC remote can't pass it (see [the DVC plugin](/guides/dvc/plugin#a-plaintext-manifest-is-refused)).
 
-To make a manifest's contents tamper-evident, use `--encrypt-manifest`. To keep a
+To make a manifest's contents tamper-evident, use `--encrypt-manifest`. A change
+to the stored envelope then fails to open, and a manifest sealed under another key
+than the dataset's is refused, as
+[above](#encrypted-manifests-and-the-key-they-are-sealed-under). To keep a
 replaced manifest recoverable, turn on S3 Versioning and Object Lock.
 
 ## KMS setup

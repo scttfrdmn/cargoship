@@ -1960,9 +1960,14 @@ func (p *Pipeline) saveInterruptedState(ctx context.Context) {
 
 // interruptedMessage is what an interrupted run prints, given which of its
 // resume states it saved: the partial manifest in S3, and the local state (a
-// sync saves no partial manifest). #1722: it said "the resume state is saved"
-// when only the partial manifest was, as on every resumed run, which saved
-// no local state.
+// ghostship cycle saves no partial manifest). #1722: it said "the resume
+// state is saved" when only the partial manifest was, as on every resumed
+// run, which saved no local state.
+//
+// #2314 (#1742 item 2): it says nothing of how to continue the run. It said
+// "run the same command with --resume" for every run, which only upload and
+// create upload take: sync, migrate, `cargoship resume` and a ghostship
+// cycle each continue another way, which the command's own error names.
 func interruptedMessage(uploadID string, partial, local bool) string {
 	var saved string
 	switch {
@@ -1973,8 +1978,7 @@ func interruptedMessage(uploadID string, partial, local bool) string {
 	default:
 		return ""
 	}
-	return fmt.Sprintf("\nUpload %s interrupted: the chunks stored so far are kept and %s; "+
-		"run the same command with --resume to continue it\n", uploadID, saved)
+	return fmt.Sprintf("\nUpload %s interrupted: the chunks stored so far are kept and %s\n", uploadID, saved)
 }
 
 // savePartialManifestPeriodically saves the partial manifest to S3 once the
