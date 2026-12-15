@@ -2,6 +2,8 @@ package manifest
 
 import (
 	"context"
+	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -16,10 +18,27 @@ import (
 // manifestObjectNames2169 is every name a release of CargoShip has stored
 // one of an upload's manifest objects at, directly in its root: the final
 // manifests, plain and encrypted, compressed or not, the partial ones, and a
-// compaction's backup.
-var manifestObjectNames2169 = []string{
-	ManifestFileNameGZ, ManifestFileName, EncryptedManifestFileNameGZ, EncryptedManifestFileName,
-	PartialManifestFileNameGZ, PartialEncryptedManifestFileNameGZ, ManifestFileNameGZ + CompactionBackupSuffix,
+// compaction's backup. #2433 review, N3: it is the names of the keys
+// ManifestObjectKeys and PartialManifestObjectKeys give, so a name a later
+// release adds there is checked too.
+var manifestObjectNames2169 = manifestObjectNamesOf()
+
+// manifestObjectNamesOf is manifestObjectNames2169.
+func manifestObjectNamesOf() []string {
+	names := []string{ManifestFileNameGZ + CompactionBackupSuffix}
+	for _, k := range slices.Concat(ManifestObjectKeys("p", "u"), PartialManifestObjectKeys("p", "u")) {
+		names = append(names, path.Base(k))
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// TestManifestObjectNames2169 pins the list the #2169 tests check: the
+// seven names a release has stored a manifest object at.
+func TestManifestObjectNames2169(t *testing.T) {
+	assert.ElementsMatch(t, []string{ManifestFileNameGZ, ManifestFileName, EncryptedManifestFileNameGZ,
+		EncryptedManifestFileName, PartialManifestFileNameGZ, PartialEncryptedManifestFileNameGZ,
+		ManifestFileNameGZ + CompactionBackupSuffix}, manifestObjectNames2169)
 }
 
 // TestCleanedLeftoverOf_AFileNamedLikeAManifestIsNoManifest pins #2169. A
@@ -110,36 +129,56 @@ func TestIsManifestObjectName(t *testing.T) {
 }
 
 // pagedLister lists keys a page of one at a time, with each page's last key
-// as the token to the next, as S3 pages a listing. broken, when set, is how
-// a truncated page goes wrong: "no-token", with no token, or "same-token",
-// with the one it was asked with.
+// as the token to the next, as S3 pages a listing. With a delimiter, the
+// keys below one past the prefix are one entry, a common prefix, as S3
+// rolls them up. broken, when set, is how a truncated page goes wrong:
+// "no-token", with no token, "same-token", with the one it was asked with,
+// or "no-truncated", with a token but no IsTruncated (#2433 review, N1).
 type pagedLister struct {
-	keys     []string
-	broken   string
-	requests int
+	keys       []string
+	broken     string
+	requests   int
+	delimiters []string // each request's
 }
 
 func (l *pagedLister) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
 	l.requests++
-	var keys []string
+	l.delimiters = append(l.delimiters, aws.ToString(in.Delimiter))
+	prefix, delim := aws.ToString(in.Prefix), aws.ToString(in.Delimiter)
+	var entries []string
+	rolled := map[string]bool{}
 	for _, k := range l.keys {
-		if strings.HasPrefix(k, aws.ToString(in.Prefix)) && k > aws.ToString(in.ContinuationToken) {
-			keys = append(keys, k)
+		rest, ok := strings.CutPrefix(k, prefix)
+		if !ok {
+			continue
+		}
+		if i := strings.Index(rest, delim); delim != "" && i >= 0 {
+			k = prefix + rest[:i+len(delim)]
+			rolled[k] = true
+		}
+		if k > aws.ToString(in.ContinuationToken) && !slices.Contains(entries, k) {
+			entries = append(entries, k)
 		}
 	}
-	slices.Sort(keys)
-	out := &s3.ListObjectsV2Output{}
-	if len(keys) > 1 {
-		keys = keys[:1]
-		out.IsTruncated, out.NextContinuationToken = aws.Bool(true), aws.String(keys[0])
+	slices.Sort(entries)
+	out := &s3.ListObjectsV2Output{IsTruncated: aws.Bool(false)}
+	if len(entries) > 1 {
+		entries = entries[:1]
+		out.IsTruncated, out.NextContinuationToken = aws.Bool(true), aws.String(entries[0])
 		switch {
 		case l.broken == "no-token":
 			out.NextContinuationToken = nil
 		case l.broken == "same-token" && in.ContinuationToken != nil:
-			out.NextContinuationToken, keys = in.ContinuationToken, nil
+			out.NextContinuationToken, entries = in.ContinuationToken, nil
+		case l.broken == "no-truncated":
+			out.IsTruncated = nil
 		}
 	}
-	for _, k := range keys {
+	for _, k := range entries {
+		if rolled[k] {
+			out.CommonPrefixes = append(out.CommonPrefixes, types.CommonPrefix{Prefix: aws.String(k)})
+			continue
+		}
 		out.Contents = append(out.Contents, types.Object{Key: aws.String(k)})
 	}
 	return out, nil
@@ -164,6 +203,16 @@ func TestStoredUploads_ListsPastWhatIsNoManifest(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, got, "no manifest object in the root, nor in its pre-#1012 twin")
 
+	// #2433 review, N1: a page with a token that says nothing of more
+	// following, from a store that breaks S3's contract, is read as more
+	// following, not as the last page.
+	t.Run("no-truncated", func(t *testing.T) {
+		l := &pagedLister{keys: []string{root + "manifest.a.txt", root + "manifest.b.txt", root + ManifestFileNameGZ},
+			broken: "no-truncated"}
+		got, err := NewStoredUploads(l, "b").Holding(context.Background(), root+"shard-0/chunk-0.tar.zst")
+		require.NoError(t, err)
+		assert.Equal(t, root, got, "it reads on to the manifest")
+	})
 	for _, broken := range []string{"no-token", "same-token"} {
 		t.Run(broken, func(t *testing.T) {
 			l := &pagedLister{keys: []string{root + "manifest.a.txt", root + "manifest.b.txt", root + "manifest.c.txt",
@@ -180,4 +229,29 @@ func TestStoredUploads_ListsPastWhatIsNoManifest(t *testing.T) {
 			assert.Greater(t, l.requests, before)
 		})
 	}
+}
+
+// TestStoredUploads_AskedWithADelimiter pins the delimiter Holding lists a
+// root with (#2433 review, N2): the objects below a directory of the root
+// named manifest.d/ are one entry, not a page each, so a root with many
+// there is read in a page or two, and none of them is taken for an object
+// directly in the root.
+func TestStoredUploads_AskedWithADelimiter(t *testing.T) {
+	const root = "p/uploads/u/"
+	var keys []string
+	for i := range 100 {
+		keys = append(keys, fmt.Sprintf("%smanifest.d/%03d/%s", root, i, ManifestFileNameGZ))
+	}
+	l := &pagedLister{keys: keys}
+	got, err := NewStoredUploads(l, "b").Holding(context.Background(), root+"shard-0/chunk-0.tar.zst")
+	require.NoError(t, err)
+	assert.Empty(t, got, "no manifest object directly in the root, nor in its pre-#1012 twin")
+	assert.Equal(t, 2, l.requests, "a page for the root's manifest.d/, and one for its pre-#1012 twin")
+	assert.Equal(t, slices.Repeat([]string{"/"}, l.requests), l.delimiters, "each request's delimiter")
+
+	l = &pagedLister{keys: append(keys, root+ManifestFileNameGZ)}
+	got, err = NewStoredUploads(l, "b").Holding(context.Background(), root+"shard-0/chunk-0.tar.zst")
+	require.NoError(t, err)
+	assert.Equal(t, root, got)
+	assert.Equal(t, 2, l.requests, "manifest.d/, then the manifest")
 }

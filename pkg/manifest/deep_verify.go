@@ -1112,7 +1112,10 @@ func (s *StoredUploads) holds(ctx context.Context, root string) (bool, error) {
 // page after page until it does, as names such as manifest.a.txt sort
 // before manifest.json.gz. A page that says more follow but gives no new
 // token to read them by is an error, so the root is checked again, not
-// taken as holding none.
+// taken as holding none. #2433 review, N1: so is one that gives a token but
+// says nothing of whether more follow, which a store that breaks S3's
+// contract may send: it is read as more following. One that says none
+// follow ends the listing, whatever token it gives.
 func (s *StoredUploads) listsManifest(ctx context.Context, root string) (bool, error) {
 	in := &s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(root + manifestNamePrefix),
 		Delimiter: aws.String("/"), MaxKeys: aws.Int32(1000)}
@@ -1127,10 +1130,10 @@ func (s *StoredUploads) listsManifest(ctx context.Context, root string) (bool, e
 				return true, nil
 			}
 		}
-		if !aws.ToBool(out.IsTruncated) {
+		token := aws.ToString(out.NextContinuationToken)
+		if more := out.IsTruncated; more != nil && !*more || more == nil && token == "" {
 			return false, nil
 		}
-		token := aws.ToString(out.NextContinuationToken)
 		if token == "" || seen[token] {
 			return false, errors.New("S3 said more objects follow, but gave no new continuation token to list them by")
 		}
@@ -1145,7 +1148,8 @@ func (s *StoredUploads) listsManifest(ctx context.Context, root string) (bool, e
 const manifestNamePrefix = "manifest."
 
 // IsManifestObjectName reports whether name, an object's directly in an
-// upload's root, is one of the upload's manifest objects may have (#2169):
+// upload's root, is a name one of an upload's manifest objects may have
+// (#2169):
 // it starts "manifest." and has "json" among its dot-separated parts. Every
 // name a release of CargoShip has stored a manifest object at has: the final
 // manifests, ManifestFileName and EncryptedManifestFileName, plain and

@@ -290,10 +290,11 @@ whole upload:
   own that holds an upload's manifest. That is another upload, stored at a
   prefix inside the first one's `files/`, such as
   `…/uploads/<upload-id>/files/sub/uploads/<other-id>/`. Since v0.54.0 a
-  file of yours named like one, such as `…/files/src/vendor/uploads/v1/manifest.txt`,
-  makes no root another upload's: only an object with the name of a manifest
-  object does
-  ([manifest objects](/reference/format/archive-layout),
+  file of yours named `manifest.…` with no `json` part, such as
+  `…/files/src/vendor/uploads/v1/manifest.txt`, makes no root another
+  upload's: only an object with a manifest object's name does, and a file
+  of yours with one, such as `manifest.json`, still does
+  ([manifest objects](/reference/format/archive-layout#s3-key-scheme),
   [#2169](https://github.com/scttfrdmn/cargoship/issues/2169)).
 - Since v0.54.0 it keeps an object that another upload's manifest under
   the prefix names, final or partial, as `cargoship delete` does
