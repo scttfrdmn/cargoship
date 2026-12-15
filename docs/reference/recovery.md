@@ -546,14 +546,27 @@ isn't the dataset's, treat it as an incident, as above, and give readers
 `kms:Decrypt` on the dataset's keys only.
 
 If the refusal says the manifest names data stored with SSE-S3, or with no
-server-side encryption, not under a KMS key, no CargoShip writer since v0.43.0
-stored that data. Either the objects were copied without naming the key (S3
-stores a copy under the destination's default encryption unless the copy names
-one, as `--sse aws:kms --sse-kms-key-id KEY` does), or someone else stored them
-there. If you copied them, copy them again under the dataset's key. Otherwise
-treat it as an incident. If it says KMS didn't report which key unwrapped the
-manifest's data key, the read went through a KMS endpoint that doesn't report it.
-AWS KMS always does, so read it through AWS KMS.
+server-side encryption, not under a KMS key, no CargoShip writer since v0.51.0
+stored that data. Find out which of these it is:
+
+- **A resume before v0.51.0 that added `--kms-key-id` and `--encrypt-manifest`**
+  to an upload started without them left what it uploaded first outside KMS
+  ([#1527](https://github.com/scttfrdmn/cargoship/issues/1527)). So did a release
+  before v0.43.0, for a direct upload, when it ran after v0.44.0 shipped
+  ([#946](https://github.com/scttfrdmn/cargoship/issues/946)); one that ran before
+  gets a warning instead.
+- **A copy that didn't name the key.** S3 stores a copy under the destination's
+  default encryption unless the copy names one.
+- **Someone else stored them there.**
+
+In the first two cases, store the objects again under the dataset's key, for
+example `aws s3 cp s3://BUCKET/KEY s3://BUCKET/KEY --sse aws:kms --sse-kms-key-id KEY_ARN`
+for each object the refusals name, or pass `--trust-manifest-key KEY_ARN` with the
+dataset's own key to each read. Otherwise treat it as an incident.
+
+If it says KMS didn't report which key unwrapped the manifest's data key, the read
+went through a KMS endpoint that doesn't report it. AWS KMS always does, so read
+it through AWS KMS.
 
 ### A chunk fails verification / looks damaged
 

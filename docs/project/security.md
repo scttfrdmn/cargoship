@@ -91,22 +91,42 @@ reader then judges the key against the dataset's:
 - **Each data object read** through an encrypted manifest must be stored under the
   key that manifest is sealed under. An object under another key is refused, and
   so is one outside KMS, with SSE-S3 or no encryption: anyone who may write to the
-  bucket can store one that way. No CargoShip writer since v0.43.0 stores an
-  encrypted version's data any other way. A version that names another upload's
-  objects is judged the same way. Only `dataset prune` writes such a version, and
-  it refuses a dataset with encrypted manifests. A copy of a dataset must keep its
-  objects under its key: S3 stores a copied object under the destination's default
-  encryption unless the copy names a key (`aws s3 cp --sse aws:kms --sse-kms-key-id KEY`).
+  bucket can store one that way. No CargoShip writer since v0.51.0 stores an
+  encrypted version's data any other way. Two older writers did, and their uploads
+  are refused too, unless the warning below covers them:
+  - A release before v0.43.0 stored a direct upload's data under the bucket's
+    default encryption ([#946](https://github.com/scttfrdmn/cargoship/issues/946)).
+  - Before v0.51.0 a `resume` could add `--kms-key-id` and `--encrypt-manifest` to
+    an upload started without them, so what it uploaded first stayed outside KMS
+    ([#1527](https://github.com/scttfrdmn/cargoship/issues/1527)).
+
+  For such an upload, store its objects again under the key (`aws s3 cp` with
+  `--sse aws:kms --sse-kms-key-id KEY`, onto themselves), or pass
+  `--trust-manifest-key KEY` with the dataset's own key. A version that names
+  another upload's objects is judged the same way, and gets no warning: only
+  `dataset prune` writes such a version, and it refuses a dataset with encrypted
+  manifests. An object a release up to v0.30.0 stored at the prefix root is the
+  data of the version that names it, not of the upload read
+  ([#591](https://github.com/scttfrdmn/cargoship/issues/591)). A copy of a dataset
+  must keep its objects under its key: S3 stores a copied object under the
+  destination's default encryption unless the copy names a key.
 - **Data stored before v0.44.0** under another key, or outside KMS, gets a warning
-  instead, when its version's manifest was stored before v0.44.0 too. Until v0.43.0,
-  direct uploads, `--transporter none` and resumed uploads stored their data under
-  the bucket's default encryption
-  ([#946](https://github.com/scttfrdmn/cargoship/issues/946)). What is dated is
-  the data object and the manifest of the version whose data it is, not the
-  manifest being judged, so a `sync --encrypt-manifest` today over a version
-  written then still reads. S3 dates an object when it stores it, so neither a
-  manifest nor a data object planted now can be that old. This doesn't apply to
-  the rule for a version over an encrypted version.
+  instead, when its version's manifest was stored before v0.44.0 too. Before
+  v0.43.0, direct uploads, `--transporter none` and resumed uploads stored their
+  data under the bucket's default encryption
+  ([#946](https://github.com/scttfrdmn/cargoship/issues/946)); the cut-off is the
+  release after that fix. What is dated is the data object and the manifest of
+  the version whose data it is, not the manifest being judged, so a
+  `sync --encrypt-manifest` today over a version written then still reads. The
+  warning covers only a version's own data, never another upload's objects that a
+  manifest names. S3 dates an object when it stores it, with one exception: an
+  object a multipart upload stores is dated when the upload was started. So
+  someone who started a multipart upload at an old version's key before the
+  cut-off, or who completes one left unfinished then, can store an object dated
+  that early. Its content isn't the version's, which `verify --deep` finds by
+  each file's checksum. A lifecycle rule that aborts incomplete
+  multipart uploads closes the second way. This doesn't apply to the rule for a
+  version over an encrypted version.
 - **A `HEAD` that fails.** When a `HEAD` of the data a version is judged against
   fails for any reason other than the object being gone or S3 refusing it (a
   throttle or a 5xx, say), the read is refused, as it is for a plaintext manifest,

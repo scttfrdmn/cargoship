@@ -482,12 +482,18 @@ func restoreObjectTreeUnder(t *testing.T, bucket, dir, kmsKey string) {
 //
 // The tree holds each object's bytes, not how it was stored, and S3 dates an
 // object as the replay stores it. So an encrypted fixture's objects are stored
-// under its KMS key, as every --kms-key-id upload's are since v0.43.0. A read
-// refuses an encrypted manifest that names data outside KMS and was stored
-// since v0.44.0 (#2300 review), and a replay can store nothing earlier: a
-// release before v0.43.0 stored such an upload's data under the bucket's
-// default encryption, which a read notes for data and a manifest S3 dated
-// before v0.44.0 (pkg/manifest's guard tests pin that).
+// under its KMS key. That is how v0.51.1 stored its fixture's, and v0.30.0's
+// staging transporter its chunked one's. It isn't how v0.30.0 stored
+// encrypted-direct: its direct uploader set no SSE (#946, fixed in v0.43.0),
+// so that data is under the bucket's default encryption, at the prefix root
+// (#591). A read refuses an encrypted manifest naming data outside KMS that
+// was stored since v0.44.0 (#2300 review), and a replay can store nothing
+// earlier, nor can the cut-off be moved for the binary this test runs: a
+// switch that loosens the check mustn't reach it. So that replay isn't
+// faithful there. A read notes such data when it and its version's manifest
+// were stored before v0.44.0, and pkg/manifest's guard tests pin the real
+// shape: "a v0.30.0 encrypted direct upload, its data at the prefix root", and
+// the cases of an encrypted version over one.
 //
 // An encrypted manifest is bound to the bucket it was written in (#568), so
 // every test replays an encrypted fixture there, and a second replay finds the

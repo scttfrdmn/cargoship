@@ -48,6 +48,9 @@ func TestManifestStorageGuard_JudgesEncryptedVersionsByTheirKey(t *testing.T) {
 	// oldData is how an upload's data object stored then is dated: before its
 	// manifest.
 	oldData := func(e ObjectEncryption) *storedObject { return &storedObject{e, kmsManifestsSince.Add(-2 * time.Hour)} }
+	// rootData is where a release up to v0.30.0 stored a direct upload's
+	// file: at the prefix root (#591).
+	const rootData = "p/data.bin"
 	bucketKey := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/bucket-default"}
 	mrkWest := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/mrk-1"}
 	mrkEast := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-east-1:111122223333:key/mrk-1"}
@@ -168,10 +171,43 @@ func TestManifestStorageGuard_JudgesEncryptedVersionsByTheirKey(t *testing.T) {
 			chain: []chainVersion{{id: "x", encrypted: true, manifest: at(k2), foreign: []string{chunkOf("z")},
 				extra: map[string]storedObject{chunkOf("z"): at(bucketKey), UploadKey("p", "z", ManifestFileNameGZ): before(bucketKey)}}},
 			read: []string{chunkOf("z")}, wantRefus: "x", wantWant: bucketKey.KMSKeyID},
+		// #2300 review 2: nor for that version's own data. No genuine
+		// encrypted version names another upload's objects (prune refuses an
+		// encrypted dataset), so the note is only for data a version wrote.
 		{name: "a version that names the data of a version stored before v0.44.0",
 			chain: []chainVersion{{id: "x", encrypted: true, manifest: at(k2), foreign: []string{chunkOf("z")},
 				extra: map[string]storedObject{chunkOf("z"): *oldData(sses3), UploadKey("p", "z", ManifestFileNameGZ): before(sses3)}}},
-			read: []string{chunkOf("z")}, wantNote: "before v0.44.0"},
+			read: []string{chunkOf("z")}, wantRefus: "x"},
+		// #2300 review 2: releases up to v0.30.0 stored a direct upload's
+		// objects at the prefix root (#591). One an older version names there
+		// is that version's, not the upload read's.
+		{name: "a v0.30.0 encrypted direct upload, its data at the prefix root",
+			chain: []chainVersion{{id: "v1", encrypted: true, manifest: before(k1), foreign: []string{rootData},
+				extra: map[string]storedObject{rootData: *oldData(sses3)}}},
+			read: []string{rootData}, wantNote: "before v0.44.0"},
+		{name: "an encrypted version over a v0.30.0 direct upload, its data at the prefix root",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1), data: data(k1)},
+				{id: "v1", manifest: before(sses3), foreign: []string{rootData}, extra: map[string]storedObject{rootData: *oldData(sses3)}}},
+			read: []string{chunkOf("v2"), rootData}},
+		{name: "the same, that data under the bucket's default key",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1), data: data(k1)},
+				{id: "v1", manifest: before(bucketKey), foreign: []string{rootData},
+					extra: map[string]storedObject{rootData: *oldData(bucketKey)}}},
+			read: []string{chunkOf("v2"), rootData}},
+		{name: "an encrypted version over a v0.30.0 encrypted direct upload, its data at the prefix root",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1), data: data(k1)},
+				{id: "v1", encrypted: true, manifest: before(k1), foreign: []string{rootData},
+					extra: map[string]storedObject{rootData: *oldData(sses3)}}},
+			read: []string{chunkOf("v2"), rootData}, wantNote: "before v0.44.0"},
+		{name: "a version that names such data as its own",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k2), foreign: []string{rootData}},
+				{id: "v1", manifest: before(sses3), foreign: []string{rootData}, extra: map[string]storedObject{rootData: *oldData(sses3)}}},
+			read: []string{rootData}, wantRefus: "v2"},
+		// #2300 review 2: the way past a refusal for data outside KMS that
+		// is the dataset's (a resume before v0.51.0 that added the key, #1527).
+		{name: "data outside KMS, the dataset's key trusted",
+			chain: []chainVersion{{id: "v1", encrypted: true, manifest: at(k1), data: data(sses3)}},
+			read:  []string{chunkOf("v1")}, trustKeys: []string{k1.KMSKeyID}, wantNote: "trusted on request"},
 		// #2300 review: the data's age is its own version's. A version whose
 		// manifest was stored before v0.44.0 may have its data under the
 		// bucket's default encryption (#946), so that data shows no key.
@@ -316,7 +352,8 @@ func TestManifestStorageGuard_ManifestKeyErrorSays(t *testing.T) {
 			err: &ManifestKeyError{UploadID: "v1", Location: "s3://b/m", Key: "K2", DataKey: "p/uploads/v1/c",
 				Data: &ObjectEncryption{Algorithm: "AES256"}},
 			want: []string{"but it names data stored with SSE-S3 (AES256), not under a KMS key (object p/uploads/v1/c).",
-				"(a sync with --kms-key-id K2), pass --trust-manifest-key K2"}},
+				"if that data is this dataset's", "store it again under K2 (aws s3 cp with --sse aws:kms --sse-kms-key-id K2), " +
+					"or pass --trust-manifest-key K2"}},
 		{name: "against the data outside KMS of the plaintext version it builds on",
 			err: &ManifestKeyError{UploadID: "v2", Location: "s3://b/m", Key: "K2", Parent: "v1", Below: "v1",
 				DataKey: "p/uploads/v1/c", Data: &ObjectEncryption{}},

@@ -216,7 +216,19 @@ func TestReaders_RefuseAManifestPlantedOverDataOutsideKMS(t *testing.T) {
 		require.Error(t, err, out)
 		assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
 		assert.Contains(t, err.Error(), "not under a KMS key")
+		assert.Contains(t, err.Error(), "store it again under "+other)
 		assert.NotContains(t, out, "Deep verification PASS")
+	})
+	// #2300 review 2: the way past for such data that is the dataset's, as a
+	// resume before v0.51.0 that added the key left it (#1527).
+	t.Run("trusted with its key, it reads", func(t *testing.T) {
+		dest := t.TempDir()
+		out, err := runOut(t, NewRestoreCmd(), url, dest, "--all", "--trust-manifest-key", other, "--region", testRegion)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "trusted on request (--trust-manifest-key "+other+")")
+		got, err := os.ReadFile(filepath.Join(dest, "a.txt"))
+		require.NoError(t, err, out)
+		assert.Equal(t, "cargoship-test 2300 planted a\n", string(got))
 	})
 }
 
