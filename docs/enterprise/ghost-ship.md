@@ -1326,8 +1326,10 @@ Since v0.54.0 a cycle builds only on versions sealed under its own key, the conf
 ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). With `encrypt_manifest:
 true`, a config that moves `kms_key_id` to a new key leaves the writer's chain sealed under
 the old one. Each cycle then refuses to build on it, stores nothing, and puts the refusal in
-the source's `last_error`. To avoid that, list the old key in the same signed config, in
-`trust_manifest_keys` ([#2416](https://github.com/scttfrdmn/cargoship/issues/2416)):
+the source's `last_error`. The same holds for a config that turns on `encrypt_manifest`
+with a new `kms_key_id` over plaintext versions whose data is under the old key. To avoid
+that, list the old key in the same signed config, in `trust_manifest_keys`
+([#2416](https://github.com/scttfrdmn/cargoship/issues/2416)):
 
 ```yaml
 version: 8                  # bumped, as on every change
