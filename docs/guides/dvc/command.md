@@ -115,7 +115,15 @@ Downloads the manifest and writes one `.dvc` sidecar per file, at the file's
 path relative to the upload's source. Each records the file's MD5 (the hash DVC
 compares), its size, and the CargoShip object that holds it. The output
 directory can be given as the second argument or with `--output-dir` (default
-`dvc-files`). `cargoship upload --generate-dvc-files` writes the same sidecars
+`dvc-files`). An existing `.dvc` file is kept, and counted as kept, unless you
+pass `--force`, which replaces it. Only a regular file there counts. A
+symlink, a directory or another non-regular file at a sidecar's path stops
+the export with an error (exit 1), with `--force` too, and is left as it was.
+The error says how far the export got, such as `wrote 2 of the 5 .dvc files
+before it, and kept 1 existing one`. Before v0.54.0, without `--force`, a directory or a FIFO there was counted as
+a kept sidecar, so the file had none, and `--force` replaced a FIFO
+([#2366](https://github.com/scttfrdmn/cargoship/issues/2366)).
+`cargoship upload --generate-dvc-files` writes the same sidecars
 straight after an upload, into `--dvc-output-dir` (default: the source
 directory). Since v0.53.0, `--dvc-output-dir` without `--generate-dvc-files`
 is a usage error (exit 2), and a `--generate-dvc-files` or `--dvc-auto` step
