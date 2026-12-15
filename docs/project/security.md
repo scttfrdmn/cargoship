@@ -103,11 +103,14 @@ reader then judges the key against the dataset's:
   For such an upload, store its objects again under the key (`aws s3 cp` with
   `--sse aws:kms --sse-kms-key-id KEY`, onto themselves), or pass
   `--trust-manifest-key KEY` with the dataset's own key. A version that names
-  another upload's objects is judged the same way, and gets no warning: only
-  `dataset prune` writes such a version, and it refuses a dataset with encrypted
-  manifests. An object a release up to v0.30.0 stored at the prefix root is the
-  data of the version that names it, not of the upload read
-  ([#591](https://github.com/scttfrdmn/cargoship/issues/591)). A copy of a dataset
+  objects under another upload's root is judged the same way, and gets no
+  warning: only `dataset prune` writes such a version, and it refuses a dataset
+  with encrypted manifests. An object a release up to v0.30.0 stored at the
+  prefix root is the data of the versions that name it, not of the upload read
+  ([#591](https://github.com/scttfrdmn/cargoship/issues/591)): a direct upload
+  then stored a file it uploaded again over that object, so each version that
+  names it may have written it. It is the evidence a version over the newest of
+  them is judged by, as an older version's own data under its root is. A copy of a dataset
   must keep its objects under its key: S3 stores a copied object under the
   destination's default encryption unless the copy names a key.
 - **Data stored before v0.44.0** under another key, or outside KMS, gets a warning
@@ -118,8 +121,9 @@ reader then judges the key against the dataset's:
   release after that fix. What is dated is the data object and the manifest of
   the version whose data it is, not the manifest being judged, so a
   `sync --encrypt-manifest` today over a version written then still reads. The
-  warning covers only a version's own data, never another upload's objects that a
-  manifest names. S3 dates an object when it stores it, with one exception: an
+  warning covers only a version's own data, never objects under another upload's
+  root that a manifest names. For an object at the prefix root, each version that
+  names it counts as its own, and that version's manifest is the one dated. S3 dates an object when it stores it, with one exception: an
   object a multipart upload stores is dated when the upload was started. So
   someone who started a multipart upload at an old version's key before the
   cut-off, or who completes one left unfinished then, can store an object dated

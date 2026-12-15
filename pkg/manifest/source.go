@@ -538,7 +538,10 @@ type readVersion struct {
 	id  string
 	src ManifestSource
 	// own is the first ownSamples data objects it names under its own root
-	// (uploads/<id>/), resolved; empty when it names none.
+	// (uploads/<id>/), resolved, or at the prefix root, where releases up to
+	// v0.30.0 stored a direct upload's (#591): for the upload read, each one
+	// there, and for an older version, each one no newer version names
+	// (#2300 review 3). Empty when it names none.
 	own []string
 	// foreign is the first data object it names under another version's
 	// root, resolved; "" when it names none.
@@ -591,7 +594,8 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 				rc.alts[key] = at.Alternates(key) // #2132
 			}
 			// An object under no upload's root is the upload read's, as
-			// versionOf has it.
+			// versionOf has it, and the data of the newest version that
+			// names it (rootless).
 			id, under := uploadOf(rc.prefix, key)
 			if _, taken := rc.rootless[key]; !under && !taken {
 				rc.rootless[key] = m.UploadID
@@ -605,6 +609,14 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 				rc.foreign[key] = append(rc.foreign[key], m.UploadID)
 				if v.foreign == "" {
 					v.foreign = key
+				}
+				// #2300 review 3: an older version's object at the prefix
+				// root is its own data too, which a version over it is
+				// judged by (sealedWalk), as by data under its root: a
+				// version planted from metadata over a v0.30.0 direct
+				// upload was judged by nothing.
+				if !under && rc.rootless[key] == m.UploadID && len(v.own) < ownSamples {
+					v.own = append(v.own, key)
 				}
 			}
 		}
@@ -1836,10 +1848,13 @@ func (g *ManifestStorageGuard) sealedLinkVerdict(ctx context.Context, i int) err
 // under another version's root (#2300 review 2): no genuine encrypted version
 // does, as prune, which alone writes one that names other versions' objects,
 // refuses a dataset with an encrypted manifest. The object's version is
-// ownerOf's: an older version's object at the prefix root is its. One whose
-// key the read didn't learn was refused as the chain was judged, before any of its data
-// was read (sealedLinkVerdict), and returns that refusal; one located but not
-// read decides nothing read, and returns nil.
+// ownerOf's: an older version's object at the prefix root is its. But one at
+// the prefix root that sm names is dated by sm (#2300 review 3): before #591
+// each version of a chain that uploaded a file again stored it over that
+// object. One whose key the read didn't learn was refused as the chain was
+// judged, before any of its data was read (sealedLinkVerdict), and returns
+// that refusal; one located but not read decides nothing read, and returns
+// nil.
 func (g *ManifestStorageGuard) sealedVerdict(ctx context.Context, sm *storedManifest, key string, enc ObjectEncryption,
 	stored time.Time) error {
 	if sm.src.KeyID == "" {
@@ -1856,8 +1871,17 @@ func (g *ManifestStorageGuard) sealedVerdict(ctx context.Context, sm *storedMani
 	if sm.sealed != nil && sm.sealed.verdict != nil {
 		return sm.sealed.verdict
 	}
-	owner := g.ownerOf(key)
-	named := owner != sm.uploadID && slices.Contains(g.namersOf(key), sm.uploadID)
+	owner, named := g.ownerOf(key), false
+	if owner != sm.uploadID && slices.Contains(g.namersOf(key), sm.uploadID) {
+		if _, rooted := uploadOf(g.prefix, g.resolvedOf(key)); rooted {
+			named = true
+		} else {
+			// #2300 review 3: before #591 a direct upload stored a file
+			// it uploaded again over the object at PREFIX/relpath, so
+			// any version that names one there may have written it.
+			owner = sm.uploadID
+		}
+	}
 	read := sealedRead{enc: enc, owner: owner, old: g.before(stored), named: named}
 	if v, ok := sm.reads[read]; ok {
 		return v

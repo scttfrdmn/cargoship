@@ -189,11 +189,29 @@ func TestManifestStorageGuard_JudgesEncryptedVersionsByTheirKey(t *testing.T) {
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1), data: data(k1)},
 				{id: "v1", manifest: before(sses3), foreign: []string{rootData}, extra: map[string]storedObject{rootData: *oldData(sses3)}}},
 			read: []string{chunkOf("v2"), rootData}},
+		// #2300 review 3: that data under a KMS key is the evidence the
+		// encrypted version is judged by, as an ancestor's own data under its
+		// root is: another key, here dated before v0.44.0, is noted.
 		{name: "the same, that data under the bucket's default key",
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1), data: data(k1)},
 				{id: "v1", manifest: before(bucketKey), foreign: []string{rootData},
 					extra: map[string]storedObject{rootData: *oldData(bucketKey)}}},
-			read: []string{chunkOf("v2"), rootData}},
+			read: []string{chunkOf("v2"), rootData}, wantNote: "before v0.44.0"},
+		// #2300 review 3: a version planted from metadata over such an
+		// upload, naming no data, is judged by that data. The review-2 fix
+		// judged the object by its own version alone, so nothing judged it.
+		{name: "a version planted from metadata over a direct upload, its data at the prefix root",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k2)},
+				{id: "v1", manifest: at(k1), foreign: []string{rootData}, extra: map[string]storedObject{rootData: at(k1)}}},
+			read: []string{rootData}, wantRefus: "v2", wantWant: k1.KMSKeyID},
+		{name: "the same, over a v0.30.0 one",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k2)},
+				{id: "v1", manifest: before(k1), foreign: []string{rootData}, extra: map[string]storedObject{rootData: *oldData(k1)}}},
+			read: []string{rootData}, wantNote: "before v0.44.0"},
+		{name: "the genuine version over it, sealed under its key",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1)},
+				{id: "v1", manifest: at(k1), foreign: []string{rootData}, extra: map[string]storedObject{rootData: at(k1)}}},
+			read: []string{rootData}},
 		{name: "an encrypted version over a v0.30.0 encrypted direct upload, its data at the prefix root",
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1), data: data(k1)},
 				{id: "v1", encrypted: true, manifest: before(k1), foreign: []string{rootData},
@@ -203,6 +221,44 @@ func TestManifestStorageGuard_JudgesEncryptedVersionsByTheirKey(t *testing.T) {
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k2), foreign: []string{rootData}},
 				{id: "v1", manifest: before(sses3), foreign: []string{rootData}, extra: map[string]storedObject{rootData: *oldData(sses3)}}},
 			read: []string{rootData}, wantRefus: "v2"},
+		// #2300 review 3: before #591 a direct upload overwrote the object at
+		// PREFIX/relpath of a file it uploaded again, so each version of a
+		// v0.30.0 chain that changed a file names one object, which any of
+		// them may have written: each is dated by its own manifest.
+		{name: "a v0.30.0 encrypted chain whose newer version stored a file again at the prefix root",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: before(k1), foreign: []string{rootData},
+				extra: map[string]storedObject{rootData: *oldData(sses3)}},
+				{id: "v1", encrypted: true, manifest: before(k1), foreign: []string{rootData}}},
+			read: []string{rootData}, wantNote: "before v0.44.0"},
+		{name: "the same, that object under the bucket's default key",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: before(k1), foreign: []string{rootData},
+				extra: map[string]storedObject{rootData: *oldData(bucketKey)}},
+				{id: "v1", encrypted: true, manifest: before(k1), foreign: []string{rootData}}},
+			read: []string{rootData}, wantNote: "before v0.44.0"},
+		{name: "a sync with --encrypt-manifest today over that chain",
+			chain: []chainVersion{{id: "v3", encrypted: true, manifest: at(k1), data: data(k1)},
+				{id: "v2", encrypted: true, manifest: before(k1), foreign: []string{rootData},
+					extra: map[string]storedObject{rootData: *oldData(sses3)}},
+				{id: "v1", encrypted: true, manifest: before(k1), foreign: []string{rootData}}},
+			read: []string{chunkOf("v3"), rootData}, wantNote: "before v0.44.0"},
+		{name: "a v0.30.0 plaintext version that stored it again, over an encrypted one",
+			chain: []chainVersion{{id: "v2", manifest: before(sses3), foreign: []string{rootData},
+				extra: map[string]storedObject{rootData: *oldData(sses3)}},
+				{id: "v1", encrypted: true, manifest: before(k1), foreign: []string{rootData}}},
+			read: []string{rootData}, wantNote: "before v0.44.0"},
+		// That object is the newest one's own data, not an older one's: a
+		// read of the newest one's files alone doesn't judge the older one by
+		// it, as a key rotation stored it under the new key.
+		{name: "an older version isn't judged by the object a newer one stored over its file",
+			chain: []chainVersion{{id: "v2", manifest: at(k2), data: data(k2), foreign: []string{rootData},
+				extra: map[string]storedObject{rootData: at(k2)}},
+				{id: "v1", manifest: at(k1), foreign: []string{rootData}}},
+			read: []string{chunkOf("v2")}},
+		{name: "a version that names such an object, planted under an older one",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: before(k1), foreign: []string{rootData},
+				extra: map[string]storedObject{rootData: *oldData(sses3)}},
+				{id: "v1", encrypted: true, manifest: at(k1), foreign: []string{rootData}}},
+			read: []string{rootData}, wantRefus: "v1"},
 		// #2300 review 2: the way past a refusal for data outside KMS that
 		// is the dataset's (a resume before v0.51.0 that added the key, #1527).
 		{name: "data outside KMS, the dataset's key trusted",
