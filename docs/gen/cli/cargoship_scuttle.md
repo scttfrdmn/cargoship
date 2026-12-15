@@ -7,8 +7,8 @@
 🚨 NUCLEAR OPTION: Delete every object under a bucket or prefix.
 
 The scuttle command is the nuclear option that deletes EVERYTHING it lists:
-- every object under the prefix (the whole bucket without --prefix), whether
-  CargoShip wrote it or not
+- every object under the prefix (the whole bucket without --prefix; an empty
+  --prefix is refused), whether CargoShip wrote it or not
 - that includes every upload's manifests, chunks and shards
 - This operation is IRREVERSIBLE and PERMANENT (on a versioned bucket it adds
   delete markers; earlier object versions stay until a lifecycle rule or
@@ -94,7 +94,7 @@ cargoship scuttle [flags]
       --dry-run         Show what would be deleted without actually deleting
       --force           Skip ALL confirmations (EXTREMELY DANGEROUS)
   -h, --help            help for scuttle
-  -p, --prefix string   S3 prefix to delete (default: entire bucket)
+  -p, --prefix string   S3 prefix to delete (left off: the entire bucket; an empty prefix is refused)
   -r, --region string   AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
 ```
 
