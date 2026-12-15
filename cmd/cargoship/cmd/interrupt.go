@@ -100,9 +100,10 @@ func signalName(sig os.Signal) string {
 	return sig.String()
 }
 
-// signalHandler is how upload, resume, create upload and balance --execute
-// catch SIGINT and SIGTERM: cancelOnSignal, which a test swaps for a handler
-// whose signal it delivers when it chooses (#2038 review).
+// signalHandler is how upload, resume, create upload, balance --execute,
+// sync and migrate (#2314) catch SIGINT and SIGTERM: cancelOnSignal, which a
+// test swaps for a handler whose signal it delivers when it chooses (#2038
+// review).
 var signalHandler = cancelOnSignal
 
 // cancelOnSignal returns a context that SIGINT or SIGTERM cancels, a function
@@ -115,6 +116,21 @@ func cancelOnSignal(parent context.Context) (ctx context.Context, caught func() 
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
 	return cancelOnSignals(parent, ch, func() { signal.Stop(ch) })
+}
+
+// notifyContext is signal.NotifyContext for SIGINT and SIGTERM, which
+// `ghostship run` stops on, with the default handling back once ctx is done,
+// as cancelOnSignal's is: a second signal ends the agent at once if its
+// cycle's save hangs. NotifyContext kept both signals registered until stop,
+// which RunE deferred, so every signal after the first was swallowed (#2314
+// review). context.Cause(ctx) is still the signal's "… signal received".
+func notifyContext(parent context.Context) (ctx context.Context, stop context.CancelFunc) {
+	ctx, stop = signal.NotifyContext(parent, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
+	return ctx, stop
 }
 
 // cancelOnSignals is cancelOnSignal for the signals delivered to ch, which

@@ -69,7 +69,8 @@ func TestSweepOrphanedSnapshots_LogsASnapshotItCantRemove(t *testing.T) {
 // TestResumeClean_WarnsOfEachSnapshotItCantRemove pins #1936's review, N3:
 // the snapshots that couldn't be removed are one error, joined, and `resume
 // clean` printed it with one "⚠️  Warning:" before its first line only. Each
-// is its own warning line now.
+// is its own warning line now. #2319: and the clean fails, exit 1, since it
+// didn't remove them.
 func TestResumeClean_WarnsOfEachSnapshotItCantRemove(t *testing.T) {
 	for _, args := range [][]string{{"clean"}, {"clean", "--completed"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -81,9 +82,11 @@ func TestResumeClean_WarnsOfEachSnapshotItCantRemove(t *testing.T) {
 				c := NewResumeCmd()
 				c.SetArgs(args)
 				c.SetErr(&errOut)
+				c.SilenceErrors, c.SilenceUsage = true, true
 				err = c.Execute()
 			})
-			require.NoError(t, err)
+			require.ErrorIs(t, err, resume.ErrNotRemoved)
+			assert.Equal(t, ExitError, ExitCode(err))
 			lines := strings.Split(strings.TrimSpace(errOut.String()), "\n")
 			require.Len(t, lines, len(ids), "a line for each:\n%s", errOut.String())
 			for i, id := range ids {

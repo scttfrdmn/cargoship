@@ -8,10 +8,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -658,8 +656,9 @@ Examples:
 				}
 			}
 
-			// Outbound-only daemon; stop cleanly on SIGINT/SIGTERM.
-			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+			// Outbound-only daemon; stop cleanly on SIGINT/SIGTERM, and at
+			// once on a second one (#2314 review).
+			ctx, stop := notifyContext(cmd.Context())
 			defer stop()
 
 			// #615: heartbeat identity + in-memory per-source accumulator (so LastSuccess

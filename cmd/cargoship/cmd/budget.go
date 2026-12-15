@@ -377,7 +377,7 @@ func runBudgetStatus(ctx context.Context, warn io.Writer, store, projectID strin
 	// #1247: the recorded totals are cumulative, as the volume quota is
 	// enforced on them; the cost budget is enforced on its window (#1475).
 	if status.PeriodStart != "" {
-		fmt.Printf("History: since %s (%d days). The volume quota and the figures below are cumulative; the cost budget is enforced on its window.\n", status.PeriodStart, status.DaysElapsed)
+		fmt.Println(historyLine(status.PeriodStart, status.DaysElapsed))
 	} else {
 		fmt.Println("History: nothing recorded yet. The volume quota and the figures below are cumulative; the cost budget is enforced on its window.")
 	}
@@ -773,4 +773,15 @@ func loadCostManagerAt(ctx context.Context, store string) (*cost.Manager, error)
 	}
 
 	return manager, nil
+}
+
+// historyLine is budget status's line of the history its figures cover, since
+// start, days long. #2331: one day is "1 day", not "1 days".
+func historyLine(start string, days int) string {
+	unit := "days"
+	if days == 1 {
+		unit = "day"
+	}
+	return fmt.Sprintf("History: since %s (%d %s). The volume quota and the figures below are cumulative; "+
+		"the cost budget is enforced on its window.", start, days, unit)
 }

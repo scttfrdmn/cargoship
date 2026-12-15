@@ -381,7 +381,7 @@ func parseMovedAt(args []string) (map[string]time.Time, error) {
 		}
 		t, err := parseTimeArg(at)
 		if err != nil {
-			return nil, fmt.Errorf("%w: --moved-at %q: TIME %q isn't an RFC 3339 time (2027-01-31T12:00:00Z) or a date (2027-01-31)", ErrUsage, arg, at)
+			return nil, fmt.Errorf("%w: --moved-at %q: TIME %q isn't an RFC 3339 time (2026-11-30T12:00:00Z) or a date (2026-11-30)", ErrUsage, arg, at)
 		}
 		if _, dup := out[upload]; dup {
 			return nil, fmt.Errorf("%w: --moved-at names upload %q twice", ErrUsage, upload)
@@ -417,7 +417,7 @@ func parseAttribute(args []string) ([]cost.ReconcileAttribute, error) {
 		}
 		t, err := parseTimeArg(at)
 		if err != nil {
-			return nil, fmt.Errorf("%w: --attribute %q: TIME %q isn't an RFC 3339 time (2027-01-31T12:00:00Z) or a date (2027-01-31)", ErrUsage, arg, at)
+			return nil, fmt.Errorf("%w: --attribute %q: TIME %q isn't an RFC 3339 time (2026-11-30T12:00:00Z) or a date (2026-11-30)", ErrUsage, arg, at)
 		}
 		out = append(out, cost.ReconcileAttribute{UploadID: upload, Class: class, At: t})
 	}
