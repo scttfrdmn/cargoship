@@ -45,7 +45,19 @@ one of those refusals.
   a new upload, so it is safe in a retry loop. If the upload it would resume
   already completed, it says so and exits `0`, uploading nothing, while the
   source is unchanged since that upload. Once the source changes, it starts a
-  new upload ([below](#already-completed-nothing-to-resume)).
+  new upload ([below](#already-completed-nothing-to-resume)). If it can't look
+  for an interrupted upload, as when the state directory `~/.cargoship/state`
+  can't be read, it exits `1` and uploads nothing (since v0.54.0,
+  [#2385](https://github.com/scttfrdmn/cargoship/issues/2385)). Before, it
+  warned "Failed to check for interrupted uploads" and started a new upload,
+  sending every file again. Fix the directory as the message says, and run it
+  again. So too when a state file can't be read, as a corrupt one, and it may
+  be the upload's: when no readable state of the upload is found, when the
+  one found completed, or when the skipped file was saved after the one found
+  was last saved, so it may be a later run of the same upload. The message
+  names each file. Fix it, move it aside, or remove it with
+  `cargoship resume clean <upload-id>`. An interrupted state of the upload is
+  resumed beside a skipped file saved before it, with a warning for the file.
 - **`--force-restart`** ignores the saved state and starts a new upload.
 :::
 

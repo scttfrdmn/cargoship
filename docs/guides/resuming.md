@@ -610,7 +610,17 @@ cargoship upload ./my-data s3://my-bucket/archives/ --resume
 when there is none: it says `--resume: no interrupted upload of … to resume;
 starting a new upload` and starts one. The prompt is also skipped, and a fresh upload started, when
 the saved state is older than 7 days or less than 1% complete; `--resume` still
-resumes those.
+resumes those. When the saved states can't be read at all, as from a state
+directory (`~/.cargoship/state`) the user can't read, `--resume` can't tell
+whether there is an upload to resume, so it exits `1` and uploads nothing
+(since v0.54.0, [#2385](https://github.com/scttfrdmn/cargoship/issues/2385)).
+Before, it warned and started a new upload of every file. So too when a state
+file can't be read, as a corrupt one, and it may be the upload's: no readable
+state of the upload is found, or the one found completed, or the skipped file
+was saved after the one found was last saved, so it may be a later run of the
+same upload. The message names each file, to fix, move aside, or remove with
+`cargoship resume clean <upload-id>`. An interrupted state of the upload is
+resumed beside a skipped file saved before it, with a warning.
 
 ::: warning States saved before v0.51.0
 A state saved before v0.51.0 recorded 0 files and 0 bytes in total, so it always
