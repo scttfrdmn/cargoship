@@ -1108,11 +1108,25 @@ A daemon already runs every cycle, so drop the cron entry beside it. Also, an ag
 saves a config over a saved config of a higher version. If one appears (another agent the
 lock didn't stop), the save is refused, and the next cycle reloads the saved config and
 checks the pulled config against it, running the saved config's version if the pulled
-one is refused. That check reads the saved config and then replaces it, two steps, so it
-is the lock that keeps another agent's save out from between them; without the lock it only
-narrows the window. An agent that can't create the lock file, because it can't write the
-baseline directory, warns and runs without it: it can't save a config there either, so
-it adopts none (see above).
+one is refused. Since v0.54.0
+([#2408](https://github.com/scttfrdmn/cargoship/issues/2408)), it doesn't save another
+config over a saved one of the same version, or a config with an unbound signature over a
+saved one with a bound signature, either. A version names one config, and a writer that
+has adopted a bound config refuses an unbound one (both below). But the agent checks the
+pulled config only against the config it runs, which may be older. Those saves are refused the same way,
+and the same-version error names both SHA-256 digests. Before, such a config replaced the
+saved one and was adopted. That let a config edited without a version bump, or a replayed
+one, past the one-config-per-version check. An unbound one left the writer's saved config
+unbound, so every later start accepted unbound configs. These checks apply only over a
+saved config that verifies against the trusted key, so after a key rotation the config
+signed with the new key replaces it. The scope check is not among them. A pulled config of a
+higher version that widens scope is judged against the config the agent runs, not against
+a newer one that another agent saved and this one hasn't loaded. That is one more reason
+to run one agent per writer. Each of these checks reads the saved config and then replaces
+it, two steps, so it is the lock that keeps another agent's save out from between them;
+without the lock it only narrows the window. An agent that can't create the lock file,
+because it can't write the baseline directory, warns and runs without it: it can't save a
+config there either, so it adopts none (see above).
 
 ::: warning Keep the baseline directory on a local disk
 The lock is only as good as the file system's locking. On an NFS or SMB share, a lock
