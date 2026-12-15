@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -88,7 +89,12 @@ type sweepAPI interface {
 //
 //   - A data object (under shard-<n>/ or files/) is deleted when m doesn't
 //     name it, this run didn't send it, deleteReplaced didn't handle it, and
-//     S3 dates it before this run started.
+//     S3 dates it before this run started. #2312: an object at a key a
+//     direct upload from v0.31.0 to v0.43.x stored a file at is never
+//     deleted; keptLegacy says and counts those m doesn't name. One such an
+//     upload stored under shard-<n>/ or files/, of a source file whose path
+//     starts with one, is told from a stopped run's data object by a HEAD
+//     (keepLegacyData, review round 4), and one whose HEAD fails is kept.
 //   - A multipart upload initiated before this run started is aborted once it
 //     has received no part for sweepQuietPeriod. One that received a part
 //     since is left and named: a run may still be storing it.
@@ -159,18 +165,24 @@ func (p *Pipeline) sweepWith(ctx context.Context, client sweepAPI, m *manifest.M
 }
 
 // sweepNamed is sweepResumed's sweep, made with client, which keeps what
-// names says another upload's manifest names (keptNamed, #2381).
+// names says another upload's manifest names (keptNamed, #2381). #2359
+// review round 5: of the copies a direct upload before v0.44.0 stored too,
+// before keptLegacy says them as copies to remove by hand, as a version
+// `cargoship dataset prune` compacted names an upload's objects at their
+// keys. names is read once in the sweep (namesOnce).
 func (p *Pipeline) sweepNamed(ctx context.Context, client sweepAPI, m *manifest.Manifest, names otherNames) {
 	roots := p.sweepRoots()
 	keep, stored := p.sweepKeeps(m, roots[0])
 	listed := p.unnamedObjects(ctx, client, roots, keep)
-	listed.names = names
+	listed.names = namesOnce(names)
 	cutoff := p.sweepCutoff(listed.clock)
 	if p.config.SyncCycle == resume.CycleGhostship {
+		p.keptLegacy(ctx, client, roots, p.keptNamed(ctx, listed.legacy, listed.names, roots, "cycle")) // #2312
 		p.reportUnnamed(ctx, client, roots, cutoff, listed, keep, stored)
 		return
 	}
-	p.sweepObjects(ctx, client, roots, cutoff, listed, keep, stored)
+	data := p.sweepObjects(ctx, client, roots, cutoff, listed, keep, stored)
+	p.keptLegacy(ctx, client, roots, p.keptNamed(ctx, append(listed.legacy, data...), listed.names, roots, "run")) // #2312
 	p.sweepUploads(ctx, client, roots, cutoff)
 	s := p.swept
 	var what []string
@@ -396,6 +408,7 @@ func (p *Pipeline) sweepCutoff(clock s3Clock) time.Time {
 // sweepListing is what unnamedObjects lists under the upload.
 type sweepListing struct {
 	left     []sweptObject   // the data objects no manifest names, of any date
+	legacy   []sweptObject   // the objects at a direct upload's keys before #1020 no manifest names (#2312)
 	partials []string        // the keys of the partial manifests
 	seen     map[string]bool // each key listed under a root (cleanedKeeps)
 	clock    s3Clock         // S3's clock, from the listing's responses
@@ -417,9 +430,22 @@ type sweepListing struct {
 // collapsed key, which only the first root holds. A listing that fails
 // doesn't stop the next root's; the first that failed is returned, its root
 // with its error, with what the others listed.
+//
+// A data object is one under shard-<n>/ or files/. #2312: in the root a
+// direct upload from v0.31.0 to v0.43.x stored this upload's files in
+// (preFilesRoot), an object at a key such an upload stored a file at
+// (preFilesShaped) that keep holds in neither form is returned apart, as
+// legacy, of any date, for keptLegacy to report: the sweep never deletes
+// one. Such an upload saved no partial manifest, so its resume starts afresh
+// and stores every file again; the stopped run's copies stayed, billed,
+// named by no manifest, and said nowhere. A copy it stored under shard-<n>/
+// or files/, of a source file whose path starts with one, is data here, as
+// nothing in its key tells it from a stopped run's: sweepObjects HEADs it
+// before it deletes it (keepLegacyData).
 func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2APIClient, roots []string,
 	keep map[string]bool) sweepListing {
 	l := sweepListing{seen: map[string]bool{}}
+	preFiles := p.preFilesRoot(roots[0])
 	for _, base := range roots {
 		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(p.config.S3Bucket),
 			Prefix: aws.String(base)})
@@ -444,7 +470,12 @@ func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2AP
 					continue
 				}
 				data := strings.HasPrefix(rel, "shard-") || strings.HasPrefix(rel, DirectFilesSegment+"/")
-				if !data || keep[key] || keep[listedKey(key)] {
+				legacy := !data && preFiles && base == roots[0] && preFilesShaped(rel)
+				if !data && !legacy || keep[key] || keep[listedKey(key)] {
+					continue
+				}
+				if legacy {
+					l.legacy = append(l.legacy, sweptFrom(o))
 					continue
 				}
 				l.left = append(l.left, sweptFrom(o))
@@ -452,6 +483,40 @@ func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2AP
 		}
 	}
 	return l
+}
+
+// manifestObjectPrefix starts the name of every manifest object CargoShip
+// stores at an upload's root, final, partial or encrypted, compressed or not,
+// and a compaction's backup of one (manifest's manifestNamePrefix).
+const manifestObjectPrefix = "manifest."
+
+// preFilesRoot reports whether base, the upload's own root (sweepRoots), is
+// where a direct upload from v0.31.0 to v0.43.x stored this upload's files
+// (#2312). That uploader path.Join-ed the prefix, "uploads", the upload ID
+// and each file's path, with no files/ segment (#1020), so the root is base
+// only when path.Join keeps the prefix as manifest.UploadKey does. Under a
+// prefix it changes, x//y or x/.. for one, the files were stored under the
+// prefix cleaned, which the sweep doesn't list for them, and doesn't report.
+func (p *Pipeline) preFilesRoot(base string) bool {
+	id := p.config.UploadID
+	return manifest.IsUploadIDSegment(id) && path.Join(p.config.S3Prefix, "uploads", id)+"/" == base
+}
+
+// preFilesShaped reports whether rel, a key below the upload's own root that
+// is under neither shard-<n>/ nor files/, is one a direct upload from v0.31.0
+// to v0.43.x stored a file at (#2312), and no CargoShip writes there now: a
+// path with no ".", ".." or empty segment, as path.Join left it
+// (plainSegments), that isn't a manifest's name at the root. Such a key names
+// none of the objects CargoShip has stored there since #1020, so one no
+// manifest names is most likely a stopped run's copy of a file, which the
+// sweep keeps and reports (keptLegacy). A root file whose name starts with
+// "manifest." is left out whatever it is, as one of the upload's manifests
+// may be stored at its key.
+func preFilesShaped(rel string) bool {
+	if !strings.Contains(rel, "/") && strings.HasPrefix(rel, manifestObjectPrefix) {
+		return false
+	}
+	return rel != "" && plainSegments(rel)
 }
 
 // beforeCutoff splits objs at cutoff (sweepCutoff): old, those S3 dates
@@ -663,11 +728,17 @@ func (p *Pipeline) cleanedLeftovers(ctx context.Context, client s3.ListObjectsV2
 // holds the two keys as one object; and those S3 dates from cutoff on, or
 // not at all (keptRecent, #2203). Those files are kept, named, and counted in
 // Result.Undeleted, as an object the resume couldn't delete is, erring high
-// (#1959). who is "run" or "cycle", and to what the sweep does there.
+// (#1959), but for a copy finds takes (legacyAmong) of those shared holds and
+// those in a root below. who is "run" or "cycle", and to what the sweep does
+// there.
 func (p *Pipeline) cleanedLeft(ctx context.Context, client s3.ListObjectsV2APIClient, cutoff time.Time,
-	kept, shared map[string]bool, who, to string) []sweptObject {
+	kept, shared map[string]bool, who, to string, finds *legacyFinds) []sweptObject {
 	root := manifest.CleanedFilesRoot(p.config.S3Prefix, p.config.UploadID)
 	left, sharedLeft, nested, unchecked, err := p.cleanedLeftovers(ctx, client, root, kept, shared)
+	// #2312 review round 5: a copy a direct upload before v0.44.0 stored is
+	// kept as one, not said as a file that can be deleted.
+	nested = p.legacyAmong(ctx, finds, nested)
+	sharedLeft = p.legacyAmong(ctx, finds, sharedLeft)
 	b := p.config.S3Bucket
 	where := fmt.Sprintf("a stopped %s left in s3://%s/%s, where a direct upload before v0.52.0 stored this upload's "+
 		"files, which no manifest names", who, b, root)
@@ -720,14 +791,14 @@ func (p *Pipeline) keptUnchecked(unchecked []sweptObject, err error, where, one,
 
 // keptCounted counts objs, files the sweep keeps that may be a stopped run's
 // (cleanedLeft), in Result.Undeleted, and returns their bytes and their keys,
-// the first unnamedShown named.
+// the first unnamedShown named, each as shownKey shows it.
 func (p *Pipeline) keptCounted(objs []sweptObject) (bytes int64, keys string) {
 	var named []string
 	for i, o := range objs {
 		bytes += o.bytes
 		p.noteUndeletedIn(o.class, ClassTotal{Bytes: o.bytes, Stored: o.bytes, Objects: 1})
 		if i < unnamedShown {
-			named = append(named, "s3://"+p.config.S3Bucket+"/"+o.key)
+			named = append(named, shownKey("s3://"+p.config.S3Bucket+"/"+o.key)) // #2312 review round 5
 		}
 	}
 	if n := len(objs) - unnamedShown; n > 0 {
@@ -767,11 +838,13 @@ func (p *Pipeline) keptNested(nested []sweptObject, where, one, many string) {
 // sweep, and a key in no root below it asks nothing. One in a root below it
 // is another upload's: it is left when its root holds a manifest, and kept,
 // said and counted when it holds none (keptNested, review B1′), as are those
-// it couldn't check (keptUnchecked); who is "run" or "cycle".
+// it couldn't check (keptUnchecked), but for a copy finds takes of those in
+// a root that holds none (legacyAmong); who is "run" or "cycle".
 func (p *Pipeline) ownUnheld(ctx context.Context, client s3.ListObjectsV2APIClient, roots []string, left []sweptObject,
-	who string) []sweptObject {
+	who string, finds *legacyFinds) []sweptObject {
 	free, nested, unchecked, err := unheld(ctx, manifest.NewStoredUploads(client, p.config.S3Bucket), left, sweptKey, roots)
 	where := p.ownWhere(roots, who)
+	nested = p.legacyAmong(ctx, finds, nested) // #2312 review round 5
 	p.keptNested(nested, where, "object", "objects")
 	p.keptUnchecked(unchecked, err, where, "object", "objects")
 	return free
@@ -787,20 +860,30 @@ func (p *Pipeline) ownWhere(roots []string, who string) string {
 // doesn't hold and S3 dates before cutoff, in no root below them that holds
 // an upload's manifest (ownUnheld), and what cleanedLeft takes; stored is
 // keep's keys as stored (sweepKeeps). #2203: those it keeps for their date
-// are said and counted (keptRecent).
+// are said and counted (keptRecent). #2312: it returns, undeleted, those a
+// direct upload before v0.44.0 stored under files/ or shard-, of those it
+// would delete and those it keeps for another reason (legacyFinds).
 func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, roots []string, cutoff time.Time,
-	listed sweepListing, keep, stored map[string]bool) {
+	listed sweepListing, keep, stored map[string]bool) (legacy []sweptObject) {
 	if listed.err != nil {
 		fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s to remove what a stopped run left there: %v. Any "+
 			"object such a run stored there that no manifest names stays billed, and the budget doesn't count it\n",
 			p.config.S3Bucket, listed.failed, listed.err)
 	}
-	left := p.ownUnheld(ctx, client, roots, listed.left, "run")
+	finds := &legacyFinds{client: client, roots: roots}
+	left := p.ownUnheld(ctx, client, roots, listed.left, "run", finds)
 	left, recent := beforeCutoff(left, cutoff)
 	p.keptRecent(recent, cutoff, p.ownWhere(roots, "run"))
 	kept, shared := cleanedKeeps(keep, stored, listed.seen)
-	left = append(left, p.cleanedLeft(ctx, client, cutoff, kept, shared, "run", "remove")...) // #2111
-	left = p.keptNamed(ctx, left, listed.names, roots, "run")                                 // #2381
+	left = append(left, p.cleanedLeft(ctx, client, cutoff, kept, shared, "run", "remove", finds)...) // #2111
+	left = p.keptNamed(ctx, left, listed.names, roots, "run")                                        // #2381
+	// #2312 review round 4: a copy a direct upload before v0.44.0 stored of a
+	// source file under files/ or shard-, which no key tells from these. What
+	// another upload's manifest names of these is kept first, as its data
+	// (#2381), and sweepNamed keeps what it names of the copies found here
+	// before keptLegacy says them, so none of it is said as a copy to remove
+	// by hand.
+	left = p.legacyAmong(ctx, finds, left)
 	// #2061: an object is booked deleted only when the answer lists it so, or
 	// a HEAD finds it gone (manifest.DeleteConfirmed, #2035). A Quiet delete's
 	// answer lists only the keys S3 couldn't delete, so an empty 200 from a
@@ -835,6 +918,7 @@ func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, roots []st
 			p.noteUndeletedIn(o.class, ClassTotal{Bytes: o.bytes, Stored: o.bytes, Objects: 1})
 		}
 	}
+	return finds.found
 }
 
 // unnamedShown is how many of a stopped cycle's objects reportUnnamed names.
@@ -866,12 +950,12 @@ func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2API
 			"so does the upload's partial manifest, which this writer's role can't delete\n", p.config.S3Bucket,
 			listed.failed, listed.err)
 	}
-	left := p.ownUnheld(ctx, client, roots, listed.left, "cycle")
+	left := p.ownUnheld(ctx, client, roots, listed.left, "cycle", nil)
 	left, recent := beforeCutoff(left, cutoff)
 	p.keptRecent(recent, cutoff, p.ownWhere(roots, "cycle")) // #2203
 	kept, shared := cleanedKeeps(keep, stored, listed.seen)
-	left = append(left, p.cleanedLeft(ctx, client, cutoff, kept, shared, "cycle", "find")...) // #2111
-	left = p.keptNamed(ctx, left, listed.names, roots, "cycle")                               // #2381
+	left = append(left, p.cleanedLeft(ctx, client, cutoff, kept, shared, "cycle", "find", nil)...) // #2111
+	left = p.keptNamed(ctx, left, listed.names, roots, "cycle")                                    // #2381
 	// What this resume left out of its manifest, which keep holds, so left
 	// doesn't. #2113: only the upload's own objects are named and counted;
 	// ownReplaced says each other one is kept, as it may be another upload's,

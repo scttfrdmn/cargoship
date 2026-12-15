@@ -1798,8 +1798,9 @@ Examples:
 					fmt.Printf("   Shards Created:    %d\n", shardCount)
 				}
 				fmt.Printf("   Duration:          %v\n", result.TotalTime)
-				fmt.Printf("   Average Throughput: %.2f MB/s\n\n", float64(result.TotalBytes)/(1024*1024)/result.TotalTime.Seconds())
-				fmt.Printf("📍 Location:\n")
+				fmt.Printf("   Average Throughput: %.2f MB/s\n", float64(result.TotalBytes)/(1024*1024)/result.TotalTime.Seconds())
+				printLegacyKept(os.Stdout, result.LegacyKept) // #2312
+				fmt.Printf("\n📍 Location:\n")
 				fmt.Printf("   S3 URL:            s3://%s/%s\n", bucket, prefix)
 				// #1300: name the manifest this upload wrote (the encrypted one under --encrypt-manifest).
 				fmt.Printf("   Manifest:          s3://%s/%s\n\n", bucket, finalManifestKey(prefix, result.UploadID, encryptManifest))

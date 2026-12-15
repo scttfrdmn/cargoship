@@ -1044,6 +1044,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Duration:   %v\n", result.TotalTime)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Throughput: %.2f MB/s\n", float64(result.TotalBytes)/(1024*1024)/result.TotalTime.Seconds())
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   S3 Location: s3://%s/%s\n", bucket, prefix)
+			printLegacyKept(cmd.OutOrStdout(), result.LegacyKept) // #2312
 		}
 
 		// JSON output mode: one line per directory, naming its upload (#1017).
@@ -1053,6 +1054,8 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				Files: result.TotalFiles, Bytes: result.TotalBytes,
 				DurationSeconds: math.Round(result.TotalTime.Seconds()*100) / 100,
 				SkippedFiles:    result.SkippedFiles, // #1766
+				// #2312: the copies a direct upload before v0.44.0 left.
+				LegacyKept: legacyKeptOf(result.LegacyKept),
 			}); err != nil {
 				return err
 			}
@@ -1241,6 +1244,9 @@ type createUploadJSON struct {
 	// they vanished, were replaced, or changed while they were read (#1766):
 	// its manifest records the rest, and the command exits 1.
 	SkippedFiles []pipeline.SkippedFile `json:"skipped_files,omitempty"`
+	// LegacyKept is what a resume kept at keys a direct upload before
+	// v0.44.0 stored its files at, which no manifest names (#2312).
+	LegacyKept *legacyKeptJSON `json:"legacy_kept,omitempty"`
 }
 
 // createUploadProgress returns the TUI progress callback for one directory's

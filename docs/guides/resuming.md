@@ -520,6 +520,80 @@ whole upload:
   the resume warns and the files stay. If the root's manifests can't be
   listed, the files are kept, named, and counted. A cycle's resume names and
   counts what it would delete there, in its one line (below).
+- A direct upload from v0.31.0 through v0.43.x stored each file at
+  `uploads/<upload-id>/<path>`, without the `files/` segment
+  ([#1020](https://github.com/scttfrdmn/cargoship/issues/1020)), and saved
+  no partial manifest
+  ([#1318](https://github.com/scttfrdmn/cargoship/issues/1318)). Nothing
+  records which files a stopped run of one stored, so its resume says
+  `📦 No saved progress for <upload-id> in S3 — starting a fresh upload.`
+  and stores every file again, under `files/` or in chunks. The stopped
+  run's copies stay where they are: the resume deletes none of them, those
+  under `files/` or `shard-<n>/` included (the next item). Since v0.54.0 it
+  says them on stderr, once its manifest is
+  stored, `⚠️  Kept <n> objects (<size> in <class>) under
+  s3://<bucket>/<prefix>/uploads/<upload-id>/ at keys a direct upload before
+  v0.44.0 stored its files at, which no manifest names (#2312). …`, lists
+  their keys in `~/.cargoship/legacy-copies/<upload-id>.txt`, and gives them
+  in the summary (`Kept, pre-v0.44.0: …`) and in `--json` as `legacy_kept`
+  ([#2312](https://github.com/scttfrdmn/cargoship/issues/2312)). Before
+  v0.54.0 nothing said them. They stay billed until you remove them, and the
+  budget doesn't count them. See [Copies a direct upload before v0.44.0
+  left](#copies-a-direct-upload-before-v0-44-0-left) to remove them. A
+  ghostship cycle's resume says them the same way. The resume doesn't say:
+  - an object at the upload's root whose name starts with `manifest.`, such
+    as a copy of a source file named `manifest.json`: one of the upload's
+    manifests can be at that key;
+  - the copies under a prefix with an interior `//`, or a `.` or `..`
+    segment (`x//y`), but for those under `files/`: such a run stored them
+    under the prefix cleaned, `x/y/uploads/<upload-id>/<path>`, which the
+    resume doesn't list for them. Look for them there, outside `files/`, as
+    the section below describes.
+- **Such a run's copy under `files/` or `shard-<n>/`.** That run stored a
+  source file whose path starts with `files/` or `shard-`, from a top-level
+  directory named `files` or under a top-level entry named `shard-…`, at
+  `uploads/<upload-id>/files/…` or `uploads/<upload-id>/shard-…`, where a
+  release since v0.44.0 stores its own files and chunks, so nothing in its
+  key tells it from what a stopped run of this release left. Since v0.54.0
+  the resume HEADs each object there that it would delete, or that it
+  would keep for another reason, as a second copy of one of its files or
+  one in an upload root below its own, and keeps one that carries the
+  `cargoship-file-path` metadata such a run gave each copy: it is said,
+  listed and counted with the others (the item above), one in an upload
+  root below after the keys file's `# check first` line. Under a prefix
+  with an interior `//`, or a `.` or `..` segment, the same goes for one
+  under `x/y/uploads/<upload-id>/files/`. One whose HEAD fails, for any
+  reason but a 404, is kept too, said in a warning of its own, and counted
+  by the budget as an object the resume couldn't delete. Before it stores
+  anything, the resume also refuses to store a file or chunk at the key of
+  such a copy, or of an object whose HEAD fails, which would replace it, as
+  when the source holds both `a.txt` and `files/a.txt`: `refusing to resume
+  upload <upload-id> (#2312): 1 object is a copy a direct upload before
+  v0.44.0 stored of a file, … (where it would store a.txt)`. Copy that copy
+  out, delete it, and resume again. For an object whose HEAD S3 denied,
+  grant the run `s3:GetObject` on it, which a HEAD needs, or check its
+  credentials, as a HEAD's 403 has no body to tell expired ones apart;
+  for one whose HEAD failed otherwise, as on `SlowDown`, resume again. If the upload's
+  root can't be listed for that check, the resume warns and goes on. The
+  check HEADs, 16 at a time, each object there that no partial manifest
+  names at a key this resume stores a file or chunk at. A stopped direct
+  upload from v0.44.0 through v0.46.x saved no partial manifest, so its
+  resume HEADs each file it stored whose source file is still there: at S3
+  Standard's $0.0004 per 1,000 requests, about $0.20 and some minutes for
+  500,000 files, before it stores anything. A copy that another upload's
+  manifest names, as a version `cargoship dataset prune` compacted names
+  the objects of the versions it removed, is that upload's data: the
+  resume keeps it and says so, as for its other objects (above), and
+  lists it neither in the warning of copies to remove by hand nor in the
+  keys file. It refuses to store
+  over one, by the rule above: `refusing to resume upload <upload-id>
+  (#2381): upload <id> names 1 object stored under its ID, …`. When those
+  manifests can't all be read, it keeps and counts every copy instead, and
+  its refusal says to check that none names a copy before you delete it.
+  A resume before v0.54.0 deleted such a copy, or stored a file over it,
+  with no word. A ghostship cycle's resume deletes
+  nothing, and names and counts them in its one line; it doesn't check
+  before it stores, as its writer's role can't HEAD what it stored.
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
   not even its own partial manifest or the stored chunks it left out of its
   manifest (below), since the writer's role can't, by design. It names what it
@@ -1592,6 +1666,90 @@ To remove them, for each upload ID:
    `aws s3api delete-object --bucket b --key <key> --version-id <version-id>`
    deletes one. A lifecycle rule with `NoncurrentVersionExpiration` expires
    them instead.
+
+### Copies a direct upload before v0.44.0 left
+
+A direct upload from v0.31.0 through v0.43.x stored each file at
+`uploads/<upload-id>/<path>`, and saved no partial manifest. A resume of one
+stores every file again, and keeps the copies the stopped run stored, which
+no manifest names (see [What a resume keeps](#what-a-resume-keeps)). It
+deletes none, since nothing ties them to the source it resumed: a `create upload --resume --upload-id` that names
+another upload's ID, on a host without that upload's state, finds that
+upload's copies there. Nor can it tell them from the objects of a run of
+that release that is still storing the upload on another host, whose
+manifest would name them
+([#2312](https://github.com/scttfrdmn/cargoship/issues/2312)).
+
+Such a run's copy of a file whose path starts with `files/` or `shard-`,
+at `uploads/<upload-id>/files/…` or `uploads/<upload-id>/shard-…`, is
+among them: the resume tells it from its own objects there by the
+`cargoship-file-path` metadata such a run gave each copy. When one of this
+resume's files or chunks would be stored at such a copy's key, the resume
+refuses before it stores anything, naming the key: copy it out (step 2),
+delete it, and resume again. When it refuses because a HEAD failed, the
+object may be the stopped run's own: don't delete it, but grant the run
+`s3:GetObject` on it, or check its credentials, if S3 denied the HEAD, and
+resume again. When it refuses because another upload's manifest names the
+object, don't delete it either: it is that upload's data. A resume
+before v0.54.0 deleted such a copy,
+or stored a file over it; a versioned bucket keeps it as a noncurrent
+version, which `aws s3api list-object-versions` lists, and an unversioned
+one doesn't.
+
+The resume lists the keys of the copies it keeps, one per line, in
+`~/.cargoship/legacy-copies/<upload-id>.txt`, and the warning names the
+file. To remove them, in bucket `b`:
+
+1. Make sure no run of the upload by a release before v0.44.0 is still
+   going, on any host. Such a run writes its manifest when it finishes,
+   naming the copies, and the upload then restores only with them.
+2. Copy out any you want. Each copy is the file as that run read it:
+   `aws s3 cp 's3://b/<key>' <dir>/` downloads one. If the upload ID was
+   another upload's, the copies are that upload's files, which may be the
+   only copy of them.
+3. Check each key the file lists after its line `# check first: …`. Each
+   is in an upload root below this one,
+   `…/uploads/<upload-id>/<dir>/uploads/<other-id>/…`, that held no
+   manifest, or that the resume couldn't check for one, so it may be
+   another upload's. The warning names those apart too. Leave any whose root
+   holds a `manifest…` object, and remove the others by hand.
+4. Remove the rest, each exactly as listed. This loop stops at the
+   `# check first` line, so it leaves the keys of step 3:
+
+```bash
+while IFS= read -r key; do
+  case $key in '# check first'*) break ;; esac
+  aws s3api delete-object --bucket b --key "$key"
+done < ~/.cargoship/legacy-copies/<upload-id>.txt
+```
+
+On a versioned bucket each stays as a noncurrent version, still billed,
+until you delete that version or a `NoncurrentVersionExpiration` rule
+expires it, as for [the copies at the bucket
+root](#copies-at-the-bucket-root-from-before-v0-52-0). A key with a line
+break in it isn't in the file; the warning says how many there are. When the
+file couldn't be written, the warning says why. List the keys then with
+`aws s3api list-objects-v2 --bucket b --prefix '<prefix>/uploads/<upload-id>/'
+--query 'Contents[].[Key]' --output text`, and leave out every name at the
+root that starts with `manifest.`, and every key under `files/` or
+`shard-<n>/` but those the warning names: the rest there are the upload's
+own. When the warning ends `and <n> more`, a key there is a copy when its
+object carries the `cargoship-file-path` metadata, which `aws s3api
+head-object --bucket b --key <key> --query Metadata` shows. Check that way
+too each key under `files/` or `shard-<n>/` that a warning of its own says
+the resume kept: one whose HEAD failed, one S3 dates from the second the
+resume started on, and one in a root it couldn't check for a manifest. It
+can't tell those apart by a HEAD. Check a key in an upload root below this
+one as step 3 says, and leave one that another upload's manifest names, as
+the warning that keeps it says.
+
+Under a prefix with an interior `//`, or a `.` or `..` segment, the resume
+lists only the copies under `files/`: such a run stored the rest under the
+prefix cleaned, `x/y/uploads/<upload-id>/` under `x//y`. List that root the
+same way, first checking that it holds no `manifest…` object, and leave out
+the keys under `files/`: the copies there are in the keys file, but for
+those a warning of its own names, which you check as above, and the rest
+are the upload's own.
 
 ### Removing what a stopped run stored under a stray prefix
 

@@ -424,6 +424,21 @@ func (s *storedListings) size(ctx context.Context, client listObjectsAPI, bucket
 	return n, ok, nil
 }
 
+// all returns the size of each object S3 lists under root in bucket, by
+// key: the listing size looks keys up in, which it makes when no check has
+// yet (#2312 review round 4: refuseOverLegacy, so a resume lists the root
+// once). Once made, a root's sizes are never written again, so they are
+// read here without its turn, which size took and gave back after them.
+func (s *storedListings) all(ctx context.Context, client listObjectsAPI, bucket, root string) (map[string]int64, error) {
+	if _, _, err := s.size(ctx, client, bucket, root, root); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	l := s.roots[bucket+"/"+root]
+	s.mu.Unlock()
+	return l.sizes, nil
+}
+
 // warn says, once a resume, that a listing failed each time it was made, so
 // the check HEADs each object under its root.
 func (s *storedListings) warn(err error) {

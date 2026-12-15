@@ -417,6 +417,7 @@ type Pipeline struct {
 	// dates from then on. Set and read on Run's goroutine.
 	runStarted time.Time
 	swept      SweepTotal
+	legacyKept LegacyKept // #2312: Result.LegacyKept
 
 	// #1497: the classes of the objects a resume skips, listed once.
 	resumed resumedClasses
@@ -786,6 +787,11 @@ type Result struct {
 	// objects a stopped run stored under it that no manifest names, and the
 	// multipart uploads it left open.
 	Swept SweepTotal
+	// LegacyKept is what the sweep of a resumed upload found and kept at keys
+	// a direct upload before v0.44.0 stored its files at, which no manifest
+	// names (#2312). The resume deletes none of them, and the budget doesn't
+	// count them.
+	LegacyKept LegacyKept
 	// ReplacedDeleted is what a resume left out of its final manifest and
 	// deleted (#2049), by the class each object was in, counted as
 	// Undeleted counts what it couldn't, with what S3 stores of it (#2110

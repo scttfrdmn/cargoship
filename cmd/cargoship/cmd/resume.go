@@ -271,6 +271,8 @@ Each state file contains upload progress, configuration, and file hashes.
 				location: cost.UploadLocation(state.Bucket, state.Prefix), resumed: resumedRunOf(state, result),
 			}, result)
 			fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
+			// #2312: the copies a direct upload before v0.44.0 left, which it kept.
+			printLegacyKept(cmd.OutOrStdout(), result.LegacyKept)
 			return leftOutError(cmd.ErrOrStderr(), result) // #1766: the files it left out exit 1
 		},
 	}
