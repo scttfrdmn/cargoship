@@ -160,7 +160,10 @@ exit `0`, with no git or DVC metadata in the manifest
 - Exit `2` for a `--git-metadata` source that isn't in a git repository with
   a commit.
 - Exit `1` for a `dvc.yaml` or `dvc.lock` that can't be read or parsed, and
-  for `--git-metadata` with no git installed.
+  for `--git-metadata` with no git installed or any other git failure, with
+  git's message: its "detected dubious ownership" refusal of a repository
+  another user owns, as when running as root on a NAS share, or git running
+  past 15 seconds.
 :::
 
 ::: warning Changed in v0.53.0

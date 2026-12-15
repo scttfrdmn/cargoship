@@ -9,7 +9,6 @@ import (
 	"maps"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -917,22 +916,19 @@ Examples:
 			if includeGitMetadata {
 				extracted, gitErr := manifest.ExtractGitMetadata(absPath)
 				switch {
-				case gitErr != nil:
-					return fmt.Errorf("--git-metadata: the git metadata of %s can't be read: %w; run without "+
-						"--git-metadata to upload it without. Nothing was uploaded", absPath, gitErr)
-				case extracted.Commit == "":
+				case errors.Is(gitErr, manifest.ErrNotGitWorkTree), errors.Is(gitErr, manifest.ErrNoGitCommit):
 					// #1461: this was silent, and an empty record was kept. #2317:
 					// then it warned, and the upload stored the tree with no git
-					// metadata, though it was asked for, and exited 0. With git
-					// installed, the source is in no repository with a commit:
-					// the flag can't apply to it, as --dvc-stage can't to a stage
-					// that isn't there.
-					if _, lerr := exec.LookPath("git"); lerr != nil {
-						return fmt.Errorf("--git-metadata: git isn't installed (%w), so the commit of %s can't be "+
-							"read; install git, or run without --git-metadata. Nothing was uploaded", lerr, absPath)
-					}
-					return fmt.Errorf("%w: --git-metadata: %s is not in a git repository with a commit, so there is "+
-						"no git metadata to record; run it without --git-metadata. Nothing was uploaded", ErrUsage, absPath)
+					// metadata, though it was asked for, and exited 0. The source
+					// is in no work tree with a commit: the flag can't apply to
+					// it, as --dvc-stage can't to a stage that isn't there.
+					return fmt.Errorf("%w: --git-metadata: %s is not in a git repository with a commit (%v), so there is "+
+						"no git metadata to record; run it without --git-metadata. Nothing was uploaded", ErrUsage, absPath, gitErr)
+				case gitErr != nil:
+					// #2317 review: any other failure, as git's refusal of a
+					// repository another user owns, or its timeout, is one to fix.
+					return fmt.Errorf("--git-metadata: the git metadata of %s can't be read: %w; fix it, or run without "+
+						"--git-metadata to upload it without. Nothing was uploaded", absPath, gitErr)
 				default:
 					gitMetadataData = extracted
 					if !quiet && gitMetadataData.Commit != "" {

@@ -41,7 +41,11 @@ stored ([#2317](https://github.com/scttfrdmn/cargoship/issues/2317)):
   `--git-metadata` source that isn't in a git repository, or whose repository
   has no commit yet (since v0.54.0).
 - Exit `1` when the metadata can't be read: a `dvc.yaml` or `dvc.lock` that
-  can't be read or parsed, git not installed, or a git error.
+  can't be read or parsed, git not installed, or any other git failure. The
+  error repeats git's message, such as its "detected dubious ownership" refusal
+  of a repository another user owns (common when running as root on a NAS
+  share; `git config --global --add safe.directory <path>` allows it), or says
+  git ran past 15 seconds.
 
 Before v0.54.0 these cases only warned, and the upload exited `0` with no
 DVC or git metadata in its manifest, and `"error": null` under `--json`. Fix

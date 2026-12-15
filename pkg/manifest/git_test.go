@@ -135,24 +135,26 @@ func TestExtractGitMetadata_OutsideRepo(t *testing.T) {
 	skipIfNoGit(t)
 	dir := t.TempDir() // plain directory, not a git repo
 
-	meta, err := ExtractGitMetadata(dir)
-	require.NoError(t, err, "non-repo must not produce an error")
-	require.NotNil(t, meta)
+	top := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel")
+	top.Env = gitEnv()
+	if out, err := top.Output(); err == nil {
+		t.Skipf("the temporary directory is in the git work tree %s", strings.TrimSpace(string(out)))
+	}
 
-	assert.Empty(t, meta.Commit)
-	assert.Empty(t, meta.Branch)
-	assert.Empty(t, meta.Tag)
-	assert.Empty(t, meta.Remote)
-	assert.False(t, meta.Dirty)
+	// #2317 review: an error the caller can tell from any other failure.
+	meta, err := ExtractGitMetadata(dir)
+	require.ErrorIs(t, err, ErrNotGitWorkTree)
+	assert.Contains(t, err.Error(), "not a git repository", "git's own message")
+	assert.Nil(t, meta)
 }
 
 func TestExtractGitMetadata_NonexistentPath(t *testing.T) {
 	skipIfNoGit(t)
 
 	meta, err := ExtractGitMetadata("/nonexistent/path/that/cannot/exist")
-	require.NoError(t, err)
-	require.NotNil(t, meta)
-	assert.Empty(t, meta.Commit)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrNotGitWorkTree, "a path that isn't there is no answer about git")
+	assert.Nil(t, meta)
 }
 
 func TestExtractGitMetadata_DetachedHEAD(t *testing.T) {
@@ -313,10 +315,10 @@ func TestExtractGitMetadata_PathTraversalSanitized(t *testing.T) {
 func TestExtractGitMetadata_EmptyString(t *testing.T) {
 	skipIfNoGit(t)
 
-	// Empty string resolves to the current working directory; just ensure no panic.
+	// Empty string resolves to the current working directory; just ensure no
+	// panic, and metadata or an error, never neither.
 	meta, err := ExtractGitMetadata("")
-	require.NoError(t, err)
-	require.NotNil(t, meta)
+	assert.True(t, (meta == nil) != (err == nil), "meta %v, err %v", meta, err)
 }
 
 // TestExtractGitMetadata_CommitIsFull40Chars verifies the SHA is the full form.

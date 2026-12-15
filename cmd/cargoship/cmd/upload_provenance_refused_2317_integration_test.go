@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -52,6 +54,41 @@ func gitIn(t *testing.T, dir string, args ...string) {
 	require.NoError(t, err, "git %v: %s", args, out)
 }
 
+// outsideAnyWorkTree is smallTree's source, after a check that no git work
+// tree holds it, as one would if the temporary directory were inside a
+// checkout. The extraction drops GIT_DIR, GIT_CEILING_DIRECTORIES and the
+// other variables that move git to another repository (gitCleanEnv), so none
+// is set for the test either.
+func outsideAnyWorkTree(t *testing.T) string {
+	t.Helper()
+	src := smallTree(t)
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "GIT_") {
+			t.Setenv(k, "")
+			require.NoError(t, os.Unsetenv(k))
+		}
+	}
+	if git, err := exec.LookPath("git"); err == nil {
+		if out, err := exec.Command(git, "-C", src, "rev-parse", "--show-toplevel").Output(); err == nil {
+			t.Skipf("the temporary directory is in the git work tree %s", strings.TrimSpace(string(out)))
+		}
+	}
+	return src
+}
+
+// fakeGit puts first on PATH a git that prints msg on stderr and exits with
+// code, whatever it is asked, as a git that refuses the repository does.
+func fakeGit(t *testing.T, msg string, code int) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake git is a shell script")
+	}
+	dir := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %q >&2\nexit %d\n", msg, code)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // TestUpload_AFailedProvenanceExtractionIsRefused pins #2317. `upload
 // --git-metadata` of a source outside a git repository, and `--dvc-stage`
 // with a dvc.yaml or dvc.lock that can't be parsed, only warned: the upload
@@ -75,7 +112,7 @@ func TestUpload_AFailedProvenanceExtractionIsRefused(t *testing.T) {
 		exit int
 		says string
 	}{
-		{"--git-metadata outside a git repository", smallTree, []string{"--git-metadata"}, ExitUsage,
+		{"--git-metadata outside a git repository", outsideAnyWorkTree, []string{"--git-metadata"}, ExitUsage,
 			"is not in a git repository with a commit"},
 		{"--git-metadata in a repository with no commit", func(t *testing.T) string {
 			src := smallTree(t)
@@ -87,6 +124,13 @@ func TestUpload_AFailedProvenanceExtractionIsRefused(t *testing.T) {
 			t.Setenv("PATH", t.TempDir()) // no git on it
 			return src
 		}, []string{"--git-metadata"}, ExitError, "git isn't installed"},
+		// #2317 review: a git that fails for another reason exits 1 with its
+		// message. It exited 2, "not in a git repository", for all of them.
+		{"--git-metadata with a git that refuses the repository", func(t *testing.T) string {
+			src := smallTree(t)
+			fakeGit(t, "fatal: detected dubious ownership in repository at '"+src+"'", 128)
+			return src
+		}, []string{"--git-metadata"}, ExitError, "detected dubious ownership in repository at"},
 		{"--dvc-stage with a dvc.yaml that can't be parsed", dvcTree(map[string]string{"dvc.yaml": "stages: [\n"}),
 			[]string{"--dvc-stage", "train"}, ExitError, "parse dvc.yaml"},
 		{"--dvc-stage with a dvc.lock that can't be parsed", dvcTree(map[string]string{
