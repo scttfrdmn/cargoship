@@ -285,9 +285,14 @@ func (p *configPuller) unsavedRefusal(version int, ref *configReference, err err
 		instead = fmt.Sprintf("the last one saved is version %d", ref.cfg.Version)
 	}
 	fix := fmt.Sprintf("Make %s writable by the agent's user", p.store.Dir())
-	if errors.Is(err, fleet.ErrBaselineSuperseded) { // #1614
+	switch {
+	case errors.Is(err, fleet.ErrBaselineSuperseded): // #1614
 		instead = "the saved one is newer"
 		fix = "The next cycle reloads it first, and checks the pulled config against it"
+	case errors.Is(err, fleet.ErrBaselineVersionTaken): // #2408
+		instead = fmt.Sprintf("the saved one is another config of version %d", version)
+		fix = fmt.Sprintf("The next cycle reloads it first, and checks the pulled config against it; "+
+			"publish the change with a version above %d", version)
 	}
 	return fmt.Errorf("refusing config version %d: could not save it as this writer's baseline (%w). A writer adopts "+
 		"only a config it can save, because every later start checks the pulled config against the saved one for a "+
@@ -296,15 +301,24 @@ func (p *configPuller) unsavedRefusal(version int, ref *configReference, err err
 }
 
 // savePins persists a as the writer's baseline, with its pins (#1359): the
-// cycle that pins a followed link saves them at once. An error wrapping
-// fleet.ErrBaselineSuperseded means the saved baseline is of a higher version
-// than a, adopted by another process for this writer (#1614): the caller
-// reloads it before it saves again.
+// cycle that pins a followed link saves them at once. An error for which
+// baselineTaken holds means another process for this writer adopted a config
+// this one hasn't checked against: of a higher version than a (#1614), or
+// another config of a's version (#2408). The caller reloads it before it
+// saves again.
 func (p *configPuller) savePins(a *adoptedConfig) error {
 	return p.store.Save(fleet.Baseline{
 		Control: p.control(), WriterID: p.writerID, Version: a.cfg.Version,
 		Config: a.raw, Signature: a.signature, AdoptedAt: a.adoptedAt, RootLinks: a.rootLinks,
 	}, p.pub)
+}
+
+// baselineTaken reports whether err, from saving a baseline, means another
+// process for this writer saved one this process hasn't checked against: a
+// newer one (#1614), or another config of the same version (#2408). The next
+// refresh reloads it, and checks the pulled config against it.
+func baselineTaken(err error) bool {
+	return errors.Is(err, fleet.ErrBaselineSuperseded) || errors.Is(err, fleet.ErrBaselineVersionTaken)
 }
 
 // refusePulledConfig returns why a writer must not adopt next in place of prev,

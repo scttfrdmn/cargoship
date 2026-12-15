@@ -415,7 +415,7 @@ Examples:
 					// next start checks against an older one, or none at all.
 					if sErr := puller.save(next, lastGood); sErr != nil {
 						next, pErr = nil, puller.unsavedRefusal(next.cfg.Version, ref, sErr)
-						reloadBaseline = errors.Is(sErr, fleet.ErrBaselineSuperseded)
+						reloadBaseline = baselineTaken(sErr) // #1614, #2408
 					}
 				}
 				// The last-good config is checked too: it is what the run
@@ -645,7 +645,7 @@ Examples:
 						// #1419: as at startup, a config that can't be saved isn't adopted.
 						if sErr := puller.save(next, fallback); sErr != nil {
 							rErr = puller.unsavedRefusal(next.cfg.Version, ref, sErr)
-							reloadBaseline = errors.Is(sErr, fleet.ErrBaselineSuperseded)
+							reloadBaseline = baselineTaken(sErr) // #1614, #2408
 						}
 					}
 					refusal := ""
@@ -756,9 +756,9 @@ Examples:
 						if sErr := puller.savePins(running); sErr != nil {
 							delete(links, p.sourcePath)
 							fix := fmt.Sprintf("Make %s writable by the agent's user", puller.store.Dir())
-							if errors.Is(sErr, fleet.ErrBaselineSuperseded) { // #1614
+							if baselineTaken(sErr) { // #1614, #2408
 								reloadBaseline = true
-								fix = "The next cycle reloads the newer baseline first"
+								fix = "The next cycle reloads the saved baseline first"
 							}
 							return p, fmt.Errorf("could not save the pin of watch path %s to %s in this writer's baseline (%w), "+
 								"so it refuses to back it up: after a restart the link would be pinned afresh, wherever it "+

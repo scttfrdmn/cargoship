@@ -1108,9 +1108,15 @@ A daemon already runs every cycle, so drop the cron entry beside it. Also, an ag
 saves a config over a saved config of a higher version. If one appears (another agent the
 lock didn't stop), the save is refused, and the next cycle reloads the saved config and
 checks the pulled config against it, running the saved config's version if the pulled
-one is refused. That check reads the saved config and then replaces it, two steps, so it
-is the lock that keeps another agent's save out from between them; without the lock it only
-narrows the window. An agent that can't create the lock file, because it can't write the
+one is refused. Nor does it save another config over a saved one of the same version
+(since v0.54.0, [#2408](https://github.com/scttfrdmn/cargoship/issues/2408)): a version
+names one config (below), and the agent checked the pulled config only against the older
+one it runs. That save is refused the same way, and the error names both SHA-256 digests.
+Before, such a config replaced the saved one and was adopted, which let a config edited
+without a version bump, or a replayed one, past the one-config-per-version check. Each of
+these checks reads the saved config and then replaces it, two steps, so it is the lock
+that keeps another agent's save out from between them; without the lock it only narrows
+the window. An agent that can't create the lock file, because it can't write the
 baseline directory, warns and runs without it: it can't save a config there either, so
 it adopts none (see above).
 

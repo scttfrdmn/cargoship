@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -75,6 +76,13 @@ func NewBaselineStore(dir string) (*BaselineStore, error) {
 // Dir returns the directory the store keeps its baselines in.
 func (s *BaselineStore) Dir() string { return s.dir }
 
+// configSHA names config bytes in an error: the hex SHA-256, as
+// `shasum -a 256` prints it.
+func configSHA(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 // Path returns the file holding the baseline for writerID at control.
 func (s *BaselineStore) Path(control, writerID string) string {
 	sum := sha256.Sum256([]byte(control + "\x00" + writerID))
@@ -127,13 +135,25 @@ func (s *BaselineStore) Load(control, writerID string, pub ed25519.PublicKey) (*
 // newer one, and the caller reloads it before it saves again.
 var ErrBaselineSuperseded = errors.New("superseded by a newer baseline")
 
+// ErrBaselineVersionTaken means the store holds a verified baseline of the
+// same version as the one being saved, but another config (#2408): another
+// process for the writer adopted that version first. A version names one
+// config (#1337), so Save keeps the saved one, and the caller reloads it
+// before it saves again, as for ErrBaselineSuperseded.
+var ErrBaselineVersionTaken = errors.New("another config is saved under that version")
+
 // Save records b as the baseline for its writer and control location. It writes a
 // temporary file and renames it over the old one, so a crash leaves either the
 // old baseline or the new one. It refuses, with an error wrapping
 // ErrBaselineSuperseded, to replace a baseline that verifies against pub and
 // has a higher version than b (#1614): saving it would let a restart accept
-// b's version again. One that doesn't verify, or doesn't parse, is replaced,
-// as the caller already decided what it records.
+// b's version again. It refuses too, with an error wrapping
+// ErrBaselineVersionTaken, to replace one of b's version with other config
+// bytes (#2408): a version names one config (#1337), and the caller checked b
+// against the config it runs, which may be older than the saved one. The
+// same bytes, re-signed or with other pins, are saved. One that doesn't
+// verify, or doesn't parse, is replaced, as the caller already decided what
+// it records.
 //
 // The check is a Load and then a rename, not one atomic step: a baseline
 // saved between the two is replaced. The lock (Lock) is what keeps that from
@@ -144,9 +164,16 @@ var ErrBaselineSuperseded = errors.New("superseded by a newer baseline")
 // another host doesn't see, or for an agent that runs without it because it
 // can't create the lock file, which can't write a baseline either.
 func (s *BaselineStore) Save(b Baseline, pub ed25519.PublicKey) error {
-	if cur, err := s.Load(b.Control, b.WriterID, pub); err == nil && cur.Version > b.Version {
-		return fmt.Errorf("fleet config baseline %s holds version %d, above version %d, so another process for writer %q "+
-			"adopted a newer config (#1614): %w", s.Path(b.Control, b.WriterID), cur.Version, b.Version, b.WriterID, ErrBaselineSuperseded)
+	if cur, err := s.Load(b.Control, b.WriterID, pub); err == nil {
+		switch {
+		case cur.Version > b.Version:
+			return fmt.Errorf("fleet config baseline %s holds version %d, above version %d, so another process for writer %q "+
+				"adopted a newer config (#1614): %w", s.Path(b.Control, b.WriterID), cur.Version, b.Version, b.WriterID, ErrBaselineSuperseded)
+		case cur.Version == b.Version && !bytes.Equal(cur.Config, b.Config):
+			return fmt.Errorf("fleet config baseline %s holds a different config at version %d (sha256 %s, not %s), so another "+
+				"process for writer %q adopted that version first, and a version names one config (#1337, #2408): %w",
+				s.Path(b.Control, b.WriterID), cur.Version, configSHA(cur.Config), configSHA(b.Config), b.WriterID, ErrBaselineVersionTaken)
+		}
 	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("create fleet config baseline directory %s: %w", s.dir, err)
