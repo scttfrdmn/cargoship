@@ -699,9 +699,10 @@ const trustPlaintextHint = "if you know the manifest is genuine (written by a Ca
 	"by hand), pass --trust-plaintext-manifest"
 
 // trustKeyHint names the opt-out in a refusal of an encrypted manifest sealed
-// under a key that isn't shown to be its dataset's (#2300).
-const trustKeyHint = "if the key a manifest is sealed under is one of this dataset's (a sync with a new --kms-key-id), " +
-	"pass --trust-manifest-key with that key's ARN"
+// under a key that isn't shown to be its dataset's (#2300). A change of key
+// takes both keys (#2415).
+const trustKeyHint = "if each key the refusal names is one of this dataset's (a sync with a new --kms-key-id), pass " +
+	"--trust-manifest-key with each key's ARN: a change of key is trusted only with both keys"
 
 // manifestTrustHint names the opt-out for err, a guard's refusals
 // (#1560, #2300): trustPlaintextHint for a plaintext manifest's, trustKeyHint

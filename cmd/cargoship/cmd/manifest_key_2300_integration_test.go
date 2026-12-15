@@ -238,12 +238,13 @@ func TestReaders_RefuseAManifestPlantedOverDataOutsideKMS(t *testing.T) {
 // version sealed under K2 over one sealed under K1, as #2194's deletion-only
 // sync does, and nothing in the bucket tells it from repro 2's planted one:
 // its writer needs only to write to the bucket and use K2. So readers refuse
-// it, naming K2, until --trust-manifest-key K2 says K2 is the dataset's key;
-// the versions after it, under K2 too, need nothing more. A rotation by a
-// full version (sync --force) builds on no version under K1, and reads as it
-// is. Since #2363 the writer refuses the same link, from its key K2 to K1,
-// until --trust-manifest-key K1 says K1 is the dataset's, on each run while
-// a version under K1 is in the chain.
+// it, naming K2 and K1. Since #2415 a change of key is trusted only when
+// both keys are, so it takes --trust-manifest-key K1 and K2, and the versions
+// after it, under K2 too, need nothing more. A rotation by a full version
+// (sync --force) builds on no version under K1, and reads as it is. Since
+// #2363 the writer refuses the same link, from its key K2 to K1, until
+// --trust-manifest-key K1 says K1 is the dataset's, on each run while a
+// version under K1 is in the chain.
 func TestReaders_AKeyRotationOfAnEncryptedDatasetIsTrustedOnRequest(t *testing.T) {
 	e := newUploadEmulator(t)
 	k1, k2 := e.newKey(t), e.newKey(t)
@@ -270,35 +271,38 @@ func TestReaders_AKeyRotationOfAnEncryptedDatasetIsTrustedOnRequest(t *testing.T
 		t.Log(out)
 		require.Error(t, err, out)
 		assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
-		assert.Contains(t, err.Error(), "--trust-manifest-key "+k2)
+		assert.Contains(t, err.Error(), "--trust-manifest-key "+k1+" --trust-manifest-key "+k2)
 		dest := t.TempDir()
 		out, err = runOut(t, NewRestoreCmd(), url(head.UploadID), dest, "--all", "--region", testRegion)
 		require.Error(t, err, out)
 		assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
 		assertNoFiles(t, dest)
 	})
+	both := k1 + "," + k2
 	t.Run("trusted on request", func(t *testing.T) {
-		out, err := runOut(t, NewVerifyCmd(), url(head.UploadID), "--deep", "--trust-manifest-key", k2, "--region", testRegion)
+		out, err := runOut(t, NewVerifyCmd(), url(head.UploadID), "--deep", "--trust-manifest-key", both, "--region", testRegion)
 		t.Log(out)
 		require.NoError(t, err, out)
 		assert.Contains(t, out, "Deep verification PASS")
 		assert.Contains(t, out, "trusted on request")
 		dest := t.TempDir()
-		out, err = runOut(t, NewRestoreCmd(), url(head.UploadID), dest, "--all", "--trust-manifest-key", k2, "--region", testRegion)
+		out, err = runOut(t, NewRestoreCmd(), url(head.UploadID), dest, "--all", "--trust-manifest-key", both, "--region", testRegion)
 		require.NoError(t, err, out)
 		assert.Contains(t, out, "trusted on request")
 		dir := filepath.Join(t.TempDir(), "dvc")
-		out, err = runOut(t, NewDVCCmd(), "export", url(head.UploadID), dir, "--trust-manifest-key", k2, "--region", testRegion)
+		out, err = runOut(t, NewDVCCmd(), "export", url(head.UploadID), dir, "--trust-manifest-key", both, "--region", testRegion)
 		require.NoError(t, err, out)
 		assert.Contains(t, out, "trusted on request")
-		out, err = runOut(t, NewListCmd(), url(head.UploadID), "--trust-manifest-key", k2, "--region", testRegion)
+		out, err = runOut(t, NewListCmd(), url(head.UploadID), "--trust-manifest-key", both, "--region", testRegion)
 		require.NoError(t, err, out)
 		assert.NotContains(t, out, "WARNING: a manifest shown is not trusted")
 	})
-	t.Run("trusting another key isn't trusting this one", func(t *testing.T) {
-		out, err := runOut(t, NewVerifyCmd(), url(head.UploadID), "--deep", "--trust-manifest-key", k1, "--region", testRegion)
-		require.Error(t, err, out)
-		assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
+	t.Run("trusting one key isn't trusting the change", func(t *testing.T) {
+		for _, k := range []string{k1, k2} {
+			out, err := runOut(t, NewVerifyCmd(), url(head.UploadID), "--deep", "--trust-manifest-key", k, "--region", testRegion)
+			require.Error(t, err, out)
+			assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
+		}
 	})
 
 	// The next sync, with data, builds on it under K2.
@@ -308,7 +312,7 @@ func TestReaders_AKeyRotationOfAnEncryptedDatasetIsTrustedOnRequest(t *testing.T
 	require.Len(t, vs, 3)
 	require.Equal(t, head.UploadID, vs[2].PreviousManifestID)
 	dest := t.TempDir()
-	out, err := runOut(t, NewRestoreCmd(), url(vs[2].UploadID), dest, "--all", "--trust-manifest-key", k2, "--region", testRegion)
+	out, err := runOut(t, NewRestoreCmd(), url(vs[2].UploadID), dest, "--all", "--trust-manifest-key", both, "--region", testRegion)
 	require.NoError(t, err, out)
 	assert.FileExists(t, filepath.Join(dest, "a.txt"))
 	assert.FileExists(t, filepath.Join(dest, "c.txt"))

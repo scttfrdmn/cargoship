@@ -627,7 +627,7 @@ command its refusal names.
 #### An encrypted manifest sealed under another key
 
 ```
-restore refused: upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz is sealed under KMS key arn:aws:kms:…:key/NEW, but upload 20261203-…, the version it builds on, is sealed under arn:aws:kms:…:key/OLD. … it is not trusted; if arn:aws:kms:…:key/NEW is a key of this dataset (a sync with --kms-key-id arn:aws:kms:…:key/NEW after arn:aws:kms:…:key/OLD), pass --trust-manifest-key arn:aws:kms:…:key/NEW
+restore refused: upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz is sealed under KMS key arn:aws:kms:…:key/NEW, but upload 20261203-…, the version it builds on, is sealed under arn:aws:kms:…:key/OLD. … it is not trusted; a change of key is trusted only when both keys are. If arn:aws:kms:…:key/OLD and arn:aws:kms:…:key/NEW are both keys of this dataset (a move from …/OLD to …/NEW, as a sync with --kms-key-id …/NEW after one with …/OLD makes), pass --trust-manifest-key arn:aws:kms:…:key/OLD --trust-manifest-key arn:aws:kms:…:key/NEW. If either isn't a key you know, someone else sealed or stored that version, and the dataset was tampered with
 ```
 
 Since v0.54.0 a reader judges the KMS key an encrypted manifest is sealed under
@@ -637,7 +637,10 @@ version it builds on, and the key its data is stored under. Anyone who may write
 to the bucket and use some KMS key you may decrypt with can seal a manifest that
 opens. A genuine key rotation looks the same: a `sync --kms-key-id NEW
 --encrypt-manifest` over versions sealed under the old key, or a sync whose alias
-now points at a new key. Find out which it is:
+now points at a new key. Either key can be the one someone else used: a version
+planted under their key, or an older version stored in place under their key
+below yours ([#2415](https://github.com/scttfrdmn/cargoship/issues/2415)). Find
+out which it is, for each key the refusal names:
 
 1. **Did you change the key?** Compare the new key with your own record: your sync
    commands, config, or the alias's history (CloudTrail `UpdateAlias`). AWS KMS
@@ -646,13 +649,15 @@ now points at a new key. Find out which it is:
    key, and KMS events record the `GenerateDataKey` on the new key. A write by your
    own sync role points to a rotation, and one by another identity doesn't.
 
-If the key is the dataset's, pass `--trust-manifest-key NEW_KEY_ARN` to each read
-(`restore`, `restore jobs download`, `download`, `browse`, `shell`, `verify`, the
-`dvc` commands, and `list`, `info`, `dataset list`, `dataset versions` and
-`dataset diff`, which only warn). The flag takes a key ARN or key ID, not an
+If both keys are the dataset's, pass `--trust-manifest-key OLD_KEY_ARN
+--trust-manifest-key NEW_KEY_ARN` to each read (`restore`, `restore jobs download`,
+`download`, `browse`, `shell`, `verify`, the `dvc` commands, and `list`, `info`,
+`dataset list`, `dataset versions` and `dataset diff`, which only warn). A change
+of key is trusted only with both keys: trusting one of them, even your own,
+accepts nothing. The flag takes a key ARN or key ID, not an
 alias, and can be repeated or given a comma list. To stop needing it, write a full
-version under the new key: `sync --force --kms-key-id NEW --encrypt-manifest`. If the key
-isn't the dataset's, treat it as an incident, as above, and give readers
+version under the new key: `sync --force --kms-key-id NEW --encrypt-manifest`. If
+either key isn't the dataset's, treat it as an incident, as above, and give readers
 `kms:Decrypt` on the dataset's keys only.
 
 If the refusal says the manifest names data stored with SSE-S3, or with no

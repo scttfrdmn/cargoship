@@ -139,8 +139,10 @@ reader then judges the key against the dataset's:
 
 A key ARN and its bare key ID count as the same key, and so do the replicas of a
 multi-region key (`mrk-…`) in one account. An alias never matches a key, because
-KMS always reports a key ARN. The refusal names both keys and says how to trust
-one. `info` and `verify` print the key that opened the manifest:
+KMS always reports a key ARN. The refusal names both keys and both versions, and
+says how to trust them: a change of key is trusted only when both keys are
+([#2415](https://github.com/scttfrdmn/cargoship/issues/2415)). `info` and
+`verify` print the key that opened the manifest:
 `Manifest form: encrypted (KMS envelope, authenticated as sealed under arn:aws:kms:…)`.
 
 - **Key rotation.** AWS KMS automatic rotation (`aws kms enable-key-rotation`)
@@ -151,11 +153,16 @@ one. `info` and `verify` print the key that opened the manifest:
   its writer needed only the bucket and the new key. A deletion-only version
   ([#2194](https://github.com/scttfrdmn/cargoship/issues/2194)) is exactly what
   someone planting a manifest writes. Readers refuse it, naming both keys, until
-  you pass `--trust-manifest-key NEW_KEY_ARN` to say the new key is the dataset's.
-  The flag is repeatable, or takes a comma list, of key ARNs or key IDs, not
-  aliases. The versions
+  you pass `--trust-manifest-key OLD_KEY_ARN --trust-manifest-key NEW_KEY_ARN` to
+  say both keys are the dataset's. Trusting one of them isn't enough
+  ([#2415](https://github.com/scttfrdmn/cargoship/issues/2415)). Before v0.54.0's
+  release a read charged the change to the new key alone, so trusting your own key
+  accepted a version under it built on one sealed under any other key: someone
+  could store that older version in place, leaving files out. A key in the refusal
+  that you don't know means the dataset was tampered with. The flag is repeatable,
+  or takes a comma list, of key ARNs or key IDs, not aliases. The versions
   after it, sealed under the new key too, need nothing more of their own, but every
-  read of the dataset above the rotation needs the flag. The next version's data
+  read of the dataset above the rotation needs both keys. The next version's data
   under the new key doesn't vouch for it, because a planter can store data under
   their key too. To rotate without the flag, write a full version under the new key
   with `sync --force --kms-key-id NEW --encrypt-manifest`. It builds on no version
@@ -166,7 +173,8 @@ one. `info` and `verify` print the key that opened the manifest:
   versions sealed under its own key or a key `--trust-manifest-key` names (see
   Writers, below). So after the move, pass `sync --trust-manifest-key OLD_KEY_ARN`
   on each run while a version sealed under the old key is in the chain the sync
-  builds on. A full version under the new key (`sync --force`, above) ends that, for
+  builds on. A writer's own key counts as trusted, so the old key is the one it
+  needs. A full version under the new key (`sync --force`, above) ends that, for
   readers and writers both. Trusting the new key gets a writer nothing.
 
   An alias given as `--kms-key-id` is resolved to the key it points at now, with
@@ -226,11 +234,11 @@ one. `info` and `verify` print the key that opened the manifest:
   other version, and names only data of its own stored under the key it is sealed
   under: nothing else is read to compare it with. It also accepts one over versions
   whose data shows no key (data outside KMS, or data that a warning above covers).
-  That is the same gap a plaintext manifest has, below. A reader that trusts a key also accepts
-  a version sealed under it over one sealed under any other key
-  ([#2415](https://github.com/scttfrdmn/cargoship/issues/2415)). So trust a key only
-  when you know why the dataset's key changed. A writer refuses all three, unless
-  the planted version's key is its own or one it is told to trust.
+  That is the same gap a plaintext manifest has, below. A writer refuses both,
+  unless the planted version's key is its own or one it is told to trust. A
+  change of key is trusted only when both keys are
+  ([#2415](https://github.com/scttfrdmn/cargoship/issues/2415)), so trust a key
+  only when you know why the dataset's key changed.
 - **Closing the gap.** Give readers `kms:Decrypt` on the dataset's keys only. A
   manifest sealed under any other key then fails to open. Key policies that let
   only your writers encrypt under the dataset's keys keep anyone else from sealing

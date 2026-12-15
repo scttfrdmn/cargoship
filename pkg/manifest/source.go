@@ -529,12 +529,26 @@ func (e *ManifestKeyError) way() string {
 			"it uploaded first outside KMS, as a release before v0.43.0 stored a direct upload's), store it again under "+
 			"%s (aws s3 cp with --sse aws:kms --sse-kms-key-id %s), or pass --trust-manifest-key %s", e.Key, e.Key, e.Key)
 	}
-	was := ""
-	if e.Want != "" {
-		was = " after " + e.Want
+	if e.keyChange() {
+		// #2415: both keys, and both versions, which Error's head and judged
+		// name.
+		return fmt.Sprintf("a change of key is trusted only when both keys are. If %s and %s are both keys of this "+
+			"dataset (a move from %s to %s, as a sync with --kms-key-id %s after one with %s makes), pass "+
+			"--trust-manifest-key %s --trust-manifest-key %s. If either isn't a key you know, someone else sealed or "+
+			"stored that version, and the dataset was tampered with", e.Want, e.Key, e.Want, e.Key, e.Key, e.Want,
+			e.Want, e.Key)
 	}
-	return fmt.Sprintf("if %s is a key of this dataset (a sync with --kms-key-id %s%s), pass --trust-manifest-key %s",
-		e.Key, e.Key, was, e.Key)
+	return fmt.Sprintf("if %s is a key of this dataset (a sync with --kms-key-id %s), pass --trust-manifest-key %s",
+		e.Key, e.Key, e.Key)
+}
+
+// keyChange reports whether e refuses a change of key (#2415): from Want, the
+// key of the version it builds on, of a version below it, or of data it
+// reads, to Key. Such a refusal is trusted only when both keys are. A
+// writer's refusal (Writer) isn't one: a writer builds only on versions under
+// keys it trusts, each of them.
+func (e *ManifestKeyError) keyChange() bool {
+	return e.Key != "" && e.Want != "" && e.Err == nil && e.Data == nil && e.Writer == ""
 }
 
 // Unwrap returns ErrManifestKeyNotTrusted and ErrManifestDowngrade.
@@ -1248,7 +1262,7 @@ func (g *ManifestStorageGuard) checkSealedKeys(ctx context.Context) []error {
 
 // trusts reports whether key is one TrustKeys names.
 func (g *ManifestStorageGuard) trusts(key string) bool {
-	return slices.ContainsFunc(g.trustKeys, func(k string) bool { return encryption.SameKey(k, key) })
+	return g.trustedKey(key) != ""
 }
 
 // checkForeign judges, for CheckChain, the manifests that decide data object
@@ -1870,21 +1884,44 @@ func (g *ManifestStorageGuard) refuse(refusal *UnauthenticatedManifestError) err
 
 // refuseKey records refusal, of an encrypted manifest (#2300), or notes it
 // when the key it is sealed under is one TrustKeys names, and returns what it
-// recorded. Trust (--trust-plaintext-manifest) doesn't touch it.
+// recorded. Trust (--trust-plaintext-manifest) doesn't touch it. A refusal of
+// a change of key (keyChange) is noted only when TrustKeys names both keys
+// (#2415): a read charged the change to the newer version's key alone, so
+// trusting the operator's own key accepted a version under it built on one
+// sealed, or whose data is stored, under any other key.
 func (g *ManifestStorageGuard) refuseKey(refusal *ManifestKeyError) error {
-	for _, k := range g.trustKeys {
-		if encryption.SameKey(k, refusal.Key) {
-			what := refusal.Err
-			if what == nil {
-				what = errors.New(refusal.judged())
-			}
-			g.notes = append(g.notes, fmt.Sprintf("trusted on request (--trust-manifest-key %s): upload %s's encrypted "+
-				"manifest %s is sealed under KMS key %s: %v", k, refusal.UploadID, refusal.Location, refusal.Key, what))
+	k := g.trustedKey(refusal.Key)
+	switch {
+	case k == "":
+	case !refusal.keyChange():
+		what := refusal.Err
+		if what == nil {
+			what = errors.New(refusal.judged())
+		}
+		g.notes = append(g.notes, fmt.Sprintf("trusted on request (--trust-manifest-key %s): upload %s's encrypted "+
+			"manifest %s is sealed under KMS key %s: %v", k, refusal.UploadID, refusal.Location, refusal.Key, what))
+		return nil
+	default:
+		if w := g.trustedKey(refusal.Want); w != "" {
+			g.notes = append(g.notes, fmt.Sprintf("trusted on request (--trust-manifest-key %s and %s): upload %s's "+
+				"encrypted manifest %s is sealed under KMS key %s, and %s", w, k, refusal.UploadID, refusal.Location,
+				refusal.Key, refusal.judged()))
 			return nil
 		}
 	}
 	g.refused = append(g.refused, refusal)
 	return refusal
+}
+
+// trustedKey returns the key TrustKeys names that is key; "" when none is.
+func (g *ManifestStorageGuard) trustedKey(key string) string {
+	if key == "" {
+		return ""
+	}
+	if i := slices.IndexFunc(g.trustKeys, func(k string) bool { return encryption.SameKey(k, key) }); i >= 0 {
+		return g.trustKeys[i]
+	}
+	return ""
 }
 
 // judgeSealed judges chain version i, whose manifest is encrypted, by the KMS

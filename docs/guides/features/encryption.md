@@ -81,10 +81,12 @@ That shows only that its writer could use that key. Since v0.54.0 a reader
 judges that key against the dataset's: the key of the version it builds on, and
 the key its data is stored under. One sealed under another key is refused, and
 so is a rotation to a new key (`sync --kms-key-id NEW --encrypt-manifest` over
-versions under the old one), until you pass `--trust-manifest-key NEW_KEY_ARN`.
-The syncs under the new key need the old one: `sync --trust-manifest-key
-OLD_KEY_ARN` on each run while a version sealed under it is in the chain, as a
-writer builds only on versions sealed under its own key or one it is told to trust.
+versions under the old one), until you pass both keys:
+`--trust-manifest-key OLD_KEY_ARN --trust-manifest-key NEW_KEY_ARN`. A change of
+key is trusted only when both keys are. The syncs under the new key need the old
+one: `sync --trust-manifest-key OLD_KEY_ARN` on each run while a version sealed
+under it is in the chain, as a writer builds only on versions sealed under its own
+key or one it is told to trust.
 To skip the flag, rotate with a full version (`sync --force`). AWS KMS automatic
 rotation keeps the key, so it needs neither. See
 [Encrypted manifests and the key they are sealed under](/project/security#encrypted-manifests-and-the-key-they-are-sealed-under).
