@@ -3,6 +3,7 @@ package extraction
 
 import (
 	"archive/tar"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/scttfrdmn/cargoship/internal/zstdlimit"
 )
 
 // S3GetObjectAPI defines the interface for S3 GetObject operation
@@ -173,16 +176,47 @@ func (e *Extractor) createDecompressor(r io.Reader) (io.ReadCloser, error) {
 	case CompressionGzip:
 		return gzip.NewReader(r)
 	case CompressionZstd:
-		decoder, err := zstd.NewReader(r)
+		// #2303: an archive a user migrates may come from the zstd CLI, whose
+		// --long and --ultra windows reach 128 MiB, so it is bounded at
+		// zstdlimit.ForeignWindow, not at the window CargoShip writes. Its
+		// first frame's window is read first, for the error a larger one
+		// fails with.
+		br := bufio.NewReader(r)
+		hdr, _ := br.Peek(zstdlimit.MaxFrameHeader)
+		window, _ := zstdlimit.FrameWindow(hdr)
+		decoder, err := zstdlimit.NewForeignReader(br)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create zstd decoder: %w", err)
 		}
-		return io.NopCloser(decoder), nil
+		return &foreignZstd{dec: decoder, window: window}, nil
 	case CompressionNone:
 		return io.NopCloser(r), nil
 	default:
 		return nil, fmt.Errorf("unsupported compression format: %v", e.config.CompressionFormat)
 	}
+}
+
+// foreignZstd is a migrated archive's zstd decoder (#2303). A read that
+// fails for a frame's window, above zstdlimit.ForeignWindow, says so and
+// what to do (zstdlimit.ForeignWindowError), and Close releases the decoder.
+type foreignZstd struct {
+	dec    *zstd.Decoder
+	window uint64 // what the archive's first frame declares, or 0
+}
+
+// Read implements io.Reader.
+func (z *foreignZstd) Read(p []byte) (int, error) {
+	n, err := z.dec.Read(p)
+	if err != nil && err != io.EOF {
+		err = zstdlimit.ForeignWindowError(err, z.window)
+	}
+	return n, err
+}
+
+// Close releases the decoder.
+func (z *foreignZstd) Close() error {
+	z.dec.Close()
+	return nil
 }
 
 // closeReader safely closes the reader if it implements io.Closer

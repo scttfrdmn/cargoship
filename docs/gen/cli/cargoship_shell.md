@@ -35,6 +35,12 @@ An upload copied or moved here, whose manifest records another upload ID, is
 refused unless --allow-relocated is given; then it is read from its own
 objects, as restore, browse and download read it.
 
+A version whose chain's versions were uploaded from different source
+directories, or a compacted chain of them, lists the older directories' files
+under their whole path, with a file a newer version replaced among them. get
+refuses such a file, as download does, unless it is given
+--allow-mixed-roots: get --allow-mixed-roots &lt;file&gt; [dst].
+
 ```
 cargoship shell [S3_URL] [flags]
 ```

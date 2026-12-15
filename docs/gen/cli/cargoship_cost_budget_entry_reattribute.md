@@ -36,7 +36,7 @@ cargoship cost budget entry reattribute <project-id> [flags]
 
 ```
   cargoship budget entry reattribute project1 --to project2 --upload 1a2b3c \
-    --location s3://my-bucket/backups --class STANDARD --at 2027-01-31 \
+    --location s3://my-bucket/backups --class STANDARD --at 2026-11-30 \
     --note "project2 took the dataset over" --apply
 ```
 
