@@ -527,6 +527,8 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// The destination's versions are read with KMS, since an encrypted one may
 	// hold the version's number (building the client makes no request).
 	readKMS := newKMSClient(awsCfg, s3Client, bucket)
+	// #2381 review: and a resume reads the other uploads' manifests with it.
+	pipelineConfig.ReadKMSClient = readKMS
 	// resumeKey returns the KMS key a resume of the upload, started with
 	// started's encryption, takes. #1459, #1624 review round 3: it is checked
 	// against security.require_encryption first, since only a new upload can
