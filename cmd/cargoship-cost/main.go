@@ -18,18 +18,20 @@ import (
 )
 
 var (
-	configFile   = flag.String("config", "", "Path to CargoShip configuration file")
-	command      = flag.String("command", "", "Command to execute: estimate, report, budget, pricing, validate")
-	operation    = flag.String("operation", "upload", "Operation type for estimate (upload, download)")
-	size         = flag.String("size", "", "Size for estimate (e.g., 1GB, 500MB, 2TB)")
-	objects      = flag.Int64("objects", 0, "Data objects the estimated upload stores: one per file for a direct upload, one per chunk otherwise (0: assume one per 100 MiB)")
-	storageClass = flag.String("storage-class", "STANDARD", "Storage class (STANDARD, STANDARD_IA, GLACIER, etc.)")
-	region       = flag.String("region", "us-east-1", "AWS region")
-	period       = flag.String("period", "month", "Report period (today, week, month, last_month)")
-	format       = flag.String("format", "json", "Output format (json, csv, table)")
-	output       = flag.String("output", "", "Output file path (default: stdout)")
-	verbose      = flag.Bool("verbose", false, "Enable verbose logging")
-	awsProfile   = flag.String("aws-profile", "", "AWS profile to use")
+	configFile = flag.String("config", "", "Path to CargoShip configuration file")
+	command    = flag.String("command", "", "Command to execute: estimate, report, budget, pricing, validate")
+	operation  = flag.String("operation", "upload", "Operation type for estimate (upload, download)")
+	size       = flag.String("size", "", "Size for estimate (e.g., 1GB, 500MB, 2TB)")
+	objects    = flag.Int64("objects", 0, "Data objects the estimated upload stores: one per file for a direct upload, one per chunk otherwise (0: assume one per 100 MiB)")
+	// #2400: both defaulted to a value, which always won over the --config
+	// file (and, for the region, over AWS_REGION and the profile).
+	storageClassFlag = flag.String("storage-class", "", "Storage class (STANDARD, STANDARD_IA, GLACIER, etc.; default: the --config file's s3.storage_class, else STANDARD)")
+	regionFlag       = flag.String("region", "", "AWS region (default: the --config file's region, else AWS_REGION / AWS_DEFAULT_REGION / the profile's, else us-east-1)")
+	period           = flag.String("period", "month", "Report period (today, week, month, last_month)")
+	format           = flag.String("format", "json", "Output format (json, csv, table)")
+	output           = flag.String("output", "", "Output file path (default: stdout)")
+	verbose          = flag.Bool("verbose", false, "Enable verbose logging")
+	awsProfile       = flag.String("aws-profile", "", "AWS profile to use")
 )
 
 func main() {
@@ -52,36 +54,20 @@ func main() {
 
 	ctx := context.Background()
 
-	// Load configuration
-	var cargoConfig *cargoconfig.AWSConfig
-	if *configFile != "" {
-		cfg, err := loadConfig(*configFile)
-		if err != nil {
-			logger.Error("Failed to load configuration", "error", err)
-			os.Exit(2) // a config it can't use is a usage error, as in cargoship (#1349, #1493)
-		}
-		cargoConfig = cfg
-	} else {
-		cargoConfig = cargoconfig.DefaultAWSConfig()
-	}
-
-	// Override with command line flags
-	if *awsProfile != "" {
-		cargoConfig.Profile = *awsProfile
-	}
-	if *region != "" {
-		cargoConfig.Region = *region
-	}
-
-	// Load AWS configuration
-	awsCfg, err := cargoconfig.LoadAWSConfig(ctx, cargoConfig.Profile, cargoConfig.Region)
+	// Load the configuration and the AWS configuration, the region resolved
+	// (#2400)
+	run, code, err := setupRun(ctx, os.Stderr)
 	if err != nil {
-		logger.Error("Failed to load AWS configuration", "error", err)
-		os.Exit(1)
+		msg := "Failed to load configuration"
+		if code == exitAWS {
+			msg = "Failed to load AWS configuration"
+		}
+		logger.Error(msg, "error", err)
+		os.Exit(code)
 	}
 
 	// Create cost manager
-	costManager, err := cost.NewManager(&cargoConfig.CostControl, awsCfg, logger)
+	costManager, err := cost.NewManager(&run.config.CostControl, run.aws, logger)
 	if err != nil {
 		logger.Error("Failed to create cost manager", "error", err)
 		os.Exit(1)
@@ -90,13 +76,13 @@ func main() {
 	// Execute command
 	switch *command {
 	case "estimate":
-		err = handleEstimate(ctx, costManager, logger)
+		err = handleEstimate(ctx, costManager, run.region, run.storageClass, logger)
 	case "report":
 		err = handleReport(ctx, costManager, logger)
 	case "budget":
 		err = handleBudget(costManager, logger)
 	case "pricing":
-		err = handlePricing(ctx, costManager, logger)
+		err = handlePricing(ctx, costManager, run.region, logger)
 	case "validate":
 		err = handleValidate(costManager, logger)
 	default:
@@ -111,7 +97,9 @@ func main() {
 	}
 }
 
-func handleEstimate(ctx context.Context, costManager *cost.Manager, logger *slog.Logger) error {
+// handleEstimate writes the estimate of -size of storageClass in region,
+// both as setupRun resolves them (#2400).
+func handleEstimate(ctx context.Context, costManager *cost.Manager, region, storageClass string, logger *slog.Logger) error {
 	if *size == "" {
 		return fmt.Errorf("size is required for estimate command")
 	}
@@ -124,7 +112,7 @@ func handleEstimate(ctx context.Context, costManager *cost.Manager, logger *slog
 	sizeGB := float64(sizeBytes) / (1024 * 1024 * 1024)
 
 	// Parse storage class
-	storageClassEnum, err := parseStorageClass(*storageClass)
+	storageClassEnum, err := parseStorageClass(storageClass)
 	if err != nil {
 		return fmt.Errorf("invalid storage class: %w", err)
 	}
@@ -133,7 +121,7 @@ func handleEstimate(ctx context.Context, costManager *cost.Manager, logger *slog
 	if *objects < 0 {
 		return fmt.Errorf("invalid -objects %d: give a count of 0 or more", *objects)
 	}
-	estimate, err := costManager.EstimateOperationCost(ctx, *operation, sizeGB, *objects, storageClassEnum, *region)
+	estimate, err := costManager.EstimateOperationCost(ctx, *operation, sizeGB, *objects, storageClassEnum, region)
 	if err != nil {
 		return fmt.Errorf("failed to estimate cost: %w", err)
 	}
@@ -185,8 +173,10 @@ func handleBudget(costManager *cost.Manager, logger *slog.Logger) error {
 	}
 }
 
-func handlePricing(ctx context.Context, costManager *cost.Manager, logger *slog.Logger) error {
-	pricing, err := costManager.GetCurrentPricing(ctx, *region)
+// handlePricing writes the current prices in region, as setupRun resolves
+// it (#2400).
+func handlePricing(ctx context.Context, costManager *cost.Manager, region string, logger *slog.Logger) error {
+	pricing, err := costManager.GetCurrentPricing(ctx, region)
 	if err != nil {
 		return fmt.Errorf("failed to get current pricing: %w", err)
 	}
