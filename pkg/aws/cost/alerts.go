@@ -109,9 +109,9 @@ type BudgetAlert struct {
 	ActionRequired bool   `json:"action_required"`
 
 	// condition tells apart alerts that share a Type, for the cooldown: fleet
-	// monitor's stale, silent, unhealthy and unreadable writer, empty fleet
-	// and failed listing alerts are all stale_writer (#1605, #2304). It isn't
-	// sent, so the wire format is unchanged.
+	// monitor's stale, silent, unhealthy, unreadable and warned writer, empty
+	// fleet and failed listing alerts are all stale_writer (#1605, #2304,
+	// #2327). It isn't sent, so the wire format is unchanged.
 	condition string
 
 	// scope is which global budget a global alert is about, for its cooldown
@@ -242,6 +242,7 @@ const (
 	conditionEmptyFleet       = "empty_fleet"
 	conditionUnreadableWriter = "unreadable"  // #2304
 	conditionFleetListFailed  = "list_failed" // #2304
+	conditionWarnedWriter     = "warned"      // #2327
 )
 
 // alertScope is what an alert is about, for its cooldown (#1605): "fleet:"
@@ -1319,8 +1320,9 @@ func (m *Manager) MonitorBudgets(ctx context.Context) error {
 // Manager's configured notifier. The writer id is carried in the alert's ProjectID,
 // and the notifier's cooldown is per writer and condition, apart from the
 // writer's budget project (#1605). Each fleet alert has its own condition, one
-// of the constants from conditionStaleWriter on: stale, silent, unhealthy and
-// unreadable for a writer, and empty_fleet and list_failed for the fleet.
+// of the constants from conditionStaleWriter on: stale, silent, unhealthy,
+// unreadable and warned for a writer, and empty_fleet and list_failed for the
+// fleet.
 // A no-op (nil) when alerting is disabled or no channel is configured.
 func (m *Manager) NotifyStaleWriter(ctx context.Context, writerID string, age, threshold time.Duration) error {
 	alert := &BudgetAlert{

@@ -39,6 +39,7 @@ func newBrowseCmd(selectFiles browseSelector) *cobra.Command {
 		allowRelocated bool         // #1426
 		trustPlaintext bool         // #1581
 		trustKeys      manifestKeys // #2300
+		allowMixed     bool         // #2302: --allow-mixed-roots
 	)
 
 	cmd := &cobra.Command{
@@ -68,6 +69,13 @@ under that key, as CargoShip has stored it since v0.44.0. One stored without it
 may have replaced an encrypted manifest (--encrypt-manifest), so browse
 restores nothing from it; --trust-plaintext-manifest accepts one you know is
 genuine. One written before v0.44.0 gets a warning.
+
+A version whose chain's versions were uploaded from different source
+directories, or a compacted chain of them, lists the older directories' files
+under their whole path, with a file a newer version replaced among them. A
+selection that holds any of them is refused, as download refuses it, before
+anything is restored or retrieved; one of files under the version's own root
+is restored with a warning. --allow-mixed-roots restores the selection anyway.
 
 Examples:
   # Open the interactive browser
@@ -177,6 +185,17 @@ Examples:
 				SetNewestNameWins(existing.newestNameWins). // #1433
 				SetKeepCopies(existing.keepCopies)          // #1972
 
+			// #2302: as download refuses them (#1713 review), files outside
+			// the version's source root, before any retrieval is requested.
+			if !allowMixed {
+				if err := outsideRootRefusal(se, m, es.mixedRoots, uploadID, result.SelectedPaths, "the files selected",
+					func(root string) string {
+						return "re-run with --allow-mixed-roots to restore them anyway, or select only files under " + root
+					}); err != nil {
+					return err
+				}
+			}
+
 			// #2017 review round 2: as restore decides them, the copies are
 			// decided before a Glacier retrieval is requested.
 			copies, err := planCopies(se, result.SelectedPaths)
@@ -272,6 +291,30 @@ Examples:
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
 	addTrustManifestKeyFlag(cmd, &trustKeys)
+	addAllowMixedRootsFlag(cmd, &allowMixed, "Restore")
 
 	return cmd
+}
+
+// outsideRootRefusal is the refusal to restore targets, files of m, the
+// dataset of upload uploadID, when some of them aren't under the source root
+// m's version records, without --allow-mixed-roots (#2302). As download
+// refuses them (#1713 review), it goes by the files asked for (what), not by
+// whether the chain records two roots: such a file may be a copy a newer
+// version replaced, and is written under its whole path. hint, given that
+// root, says how to go ahead. A target se doesn't resolve is the restore's
+// to report.
+func outsideRootRefusal(se *manifest.SelectiveExtractor, m *manifest.Manifest, mr mixedRoots, uploadID string,
+	targets []string, what string, hint func(root string) string) error {
+	files := make([]manifest.FileEntry, 0, len(targets))
+	for _, target := range targets {
+		if e, err := se.ResolveFile(target); err == nil && e != nil {
+			files = append(files, *e)
+		}
+	}
+	sel := manifest.SelectionOutsideRoot(m, files)
+	if sel.Files == 0 {
+		return nil
+	}
+	return mr.outsideRefusal("restore", uploadID, what, sel, hint(sel.SourcePath))
 }

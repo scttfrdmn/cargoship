@@ -69,6 +69,10 @@ other file and writes its manifest, which doesn't list the files it left out:
 - A `sync` or `ghostship run` cycle's heartbeat shows it as a warning beside a
   healthy source (amber), not as a failure: `fleet status` and the dashboard
   show the writer healthy, with the warning. `ghostship run --once` exits 1.
+  Since v0.54.0 `fleet monitor` alerts on the warning, and `fleet monitor
+  --once` exits 1; before, the monitor only logged it
+  ([#2327](https://github.com/scttfrdmn/cargoship/issues/2327); see
+  [What fleet monitor alerts on](/enterprise/ghost-ship#what-fleet-monitor-alerts-on)).
 - Nothing the manifest lists holds bytes read while the file changed. A chunk
   that streamed a file can't take its bytes back: the chunk keeps them as a tar
   member the manifest doesn't name, which `restore` and `verify --deep` pass

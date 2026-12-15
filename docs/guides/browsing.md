@@ -72,7 +72,12 @@ relative (`.\data`, `data`, `.`, or none). Before that, on macOS and Linux the
 shell showed flat names holding the whole Windows path, `cat` and `head`
 couldn't open them, and `get` reported the wrong location. `restore` wrote a
 relative root's files as flat names too. Like `restore`, `get` refuses to
-replace an existing file unless you pass `-f`.
+replace an existing file unless you pass `-f`. Like `download`, it refuses a
+file outside the version's source root, of a chain uploaded from more than one
+directory, unless you pass `--allow-mixed-roots` (`get --allow-mixed-roots
+FILE`, since v0.54.0,
+[#2302](https://github.com/scttfrdmn/cargoship/issues/2302); see
+[Integrity: verified as it restores](/guides/restoring#integrity-verified-as-it-restores)).
 
 Flags: `-r`/`--region` (default: `AWS_REGION` or the profile, else the bucket's region) and `--cache-gb` to size the LRU
 chunk cache (default 10 GB, which `0` also means). Below 0, or above 8589934591 (the
@@ -127,6 +132,12 @@ cargoship browse s3://my-bucket/.../20260721-a1b2c3d4e5f60718 --tier standard --
 - `--tier` — `expedited` (not for DEEP_ARCHIVE), `standard` (default), `bulk`.
 - `--overwrite` / `--skip-existing` — as for `restore`; without either, a restore
   that would replace a file is refused.
+- `--allow-mixed-roots` — restore a selection that holds files outside the
+  version's source root, of a chain uploaded from more than one directory.
+  Without it, such a selection is refused before anything is restored or
+  retrieved, as `download` refuses it; a selection under the root gets a
+  warning only (since v0.54.0,
+  [#2302](https://github.com/scttfrdmn/cargoship/issues/2302)).
 - `--dataset-id` with `--version N` or `--as-of YYYY-MM-DD` — browse a version of a
   `sync` dataset; `S3_URL` is then the bucket and prefix (see
   [Restoring a dataset version](/guides/restoring#restoring-a-dataset-version)).

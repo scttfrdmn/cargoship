@@ -57,13 +57,26 @@ func writerProblems(st fleet.WriterStatus, now time.Time, limit time.Duration) (
 	return problems, failingFor
 }
 
-// healthyWriterWarning is what fleet monitor logs for a healthy writer that
-// warned: a source's warning (#1561), its config_warning (#1612), or both.
-func healthyWriterWarning(st fleet.WriterStatus) string {
+// sourceWarnings is the warning of each source whose last cycle warned
+// (#1561), such as one that left files out (#1766), with its path, made
+// printable: what fleet monitor alerts on as a warned writer (#2327). nil
+// when none warned.
+func sourceWarnings(sources []fleet.SourceStatus) []string {
 	var ws []string
-	if w := firstSourceError(st.Sources); w != "" {
-		ws = append(ws, w)
+	for _, s := range sources {
+		if s.Warning != "" {
+			ws = append(ws, fmt.Sprintf("source %s: %s", printable(s.Path), printable(s.Warning)))
+		}
 	}
+	return ws
+}
+
+// healthyWriterWarning is what fleet monitor logs for a writer that warned:
+// its sources' warnings (#1561, #2327), its config_warning (#1612), or both.
+// Only the sources' are alerted on. A config_warning says why the writer
+// doesn't cycle on the interval it was given, and the writer still backs up.
+func healthyWriterWarning(st fleet.WriterStatus) string {
+	ws := sourceWarnings(st.Sources)
 	if st.ConfigWarning != "" {
 		ws = append(ws, "config warning: "+printable(st.ConfigWarning))
 	}
@@ -88,6 +101,9 @@ type fleetPass struct {
 	// unreadable counts the writers whose heartbeat couldn't be read, which
 	// are alerted on too (#2304).
 	unreadable int
+	// warned counts the writers, checking in and not unhealthy, whose last
+	// cycle warned, which are alerted on too (#2327).
+	warned int
 	// empty is set when no writer was found and --allow-empty wasn't given
 	// (#1421).
 	empty bool
@@ -108,6 +124,9 @@ func fleetCheckError(p fleetPass, budgetErr error) error {
 	}
 	if p.unhealthy > 0 {
 		problems = append(problems, fmt.Sprintf("%d of %d writer(s) unhealthy", p.unhealthy, p.writers))
+	}
+	if p.warned > 0 {
+		problems = append(problems, fmt.Sprintf("%d of %d writer(s) warned", p.warned, p.writers))
 	}
 	if p.alertFailures > 0 {
 		problems = append(problems, fmt.Sprintf("%d stale-writer alert(s) failed to send", p.alertFailures))

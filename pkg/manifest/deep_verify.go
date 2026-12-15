@@ -23,6 +23,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/scttfrdmn/cargoship/internal/zstdlimit"
 )
 
 // ChunkVerifyStatus is the outcome of deep-verifying a single chunk object.
@@ -1439,7 +1441,7 @@ type frameStreamVerifier struct {
 // decodeSpans makes the verifier decode each frame and check its uncompressed
 // size (#1427). The caller must call close.
 func (w *frameStreamVerifier) decodeSpans() error {
-	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+	dec, err := zstdlimit.NewReader(nil, zstd.WithDecoderConcurrency(1)) // #2303
 	if err != nil {
 		return fmt.Errorf("zstd reader: %w", err)
 	}
@@ -2169,7 +2171,7 @@ func (dv *DeepVerifier) verifyChunkFiles(ctx context.Context, chunk *ChunkEntry,
 		// One goroutine: the decoder reads the object in the caller's, so it
 		// and the drain below never read it at once, and it reads ahead no
 		// more than a frame needs.
-		dec, err := zstd.NewReader(in, zstd.WithDecoderConcurrency(1))
+		dec, err := zstdlimit.NewReader(in, zstd.WithDecoderConcurrency(1)) // #2303: bounded to the window CargoShip writes
 		if err != nil {
 			return nil, readFailure(chunk.S3Key, src, fmt.Errorf("zstd reader: %w", err))
 		}

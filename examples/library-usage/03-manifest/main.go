@@ -91,8 +91,11 @@ func extractFileFromChunk(chunkPath, targetFile, outputDir string) (string, erro
 	}
 	defer file.Close()
 
-	// Create zstd decoder
-	decoder, err := zstd.NewReader(file)
+	// Create zstd decoder, bounded to the 8 MiB window CargoShip writes: by
+	// default a decoder accepts a 512 MiB window, and allocates whatever
+	// window a frame declares before decoding it, so a corrupt or crafted
+	// chunk could make it allocate 512 MiB (cargoship#2303).
+	decoder, err := zstd.NewReader(file, zstd.WithDecoderMaxWindow(8<<20), zstd.WithDecoderMaxMemory(8<<20))
 	if err != nil {
 		return "", fmt.Errorf("failed to create zstd decoder: %w", err)
 	}
