@@ -302,7 +302,8 @@ source. See [Files that change during the upload](/intro/data-safety#files-that-
 2. **Files written all the time,** such as a database, a VM image or a busy
    log, change during every run. Back them up from a filesystem snapshot or
    the application's dump, or pause their writers during the run, and exclude
-   the live files from the run that reads the rest.
+   the live files from the run that reads the rest. See
+   [Backing up live data](/guides/backing-up-live-data).
 3. **Too many left out:** `refusing to record the upload: it left out N of M files (more than P%) …`
    wrote no manifest. A share unmounted, or deleted, while the run read it
    looks like files vanishing one by one. Check the source and run it again.
