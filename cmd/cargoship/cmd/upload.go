@@ -263,6 +263,14 @@ Examples:
 			}
 			// #1463: the observability flags are checked before any AWS call;
 			// they were checked once the bucket had been reached, and exited 1.
+			// #2316: the tracing ones are read only with --tracing, so without
+			// it they were taken and dropped without a word.
+			if !enableTracing {
+				if err := flagsApplyOnly(cmd, "with --tracing", "tracing-exporter", "tracing-endpoint",
+					"tracing-sample-rate"); err != nil {
+					return err
+				}
+			}
 			if err := validateTracingFlags(enableTracing, tracingExporter, tracingEndpoint); err != nil {
 				return err
 			}
@@ -1801,9 +1809,10 @@ Examples:
 
 	// Issue #155: Observability flags
 	cmd.Flags().BoolVar(&enableTracing, "tracing", false, "Enable distributed tracing")
-	cmd.Flags().StringVar(&tracingExporter, "tracing-exporter", "stdout", "Tracing exporter: stdout, otlp, none")
-	cmd.Flags().StringVar(&tracingEndpoint, "tracing-endpoint", "", "Tracing endpoint URL (required for the otlp exporter)")
-	cmd.Flags().Float64Var(&tracingSampleRate, "tracing-sample-rate", 1.0, "Trace sampling rate (0.0-1.0, default: 1.0 = 100%)")
+	// #2316: the --tracing-* flags apply only with --tracing.
+	cmd.Flags().StringVar(&tracingExporter, "tracing-exporter", "stdout", "Tracing exporter, with --tracing: stdout, otlp, none")
+	cmd.Flags().StringVar(&tracingEndpoint, "tracing-endpoint", "", "Tracing endpoint URL, with --tracing (required for the otlp exporter)")
+	cmd.Flags().Float64Var(&tracingSampleRate, "tracing-sample-rate", 1.0, "Trace sampling rate, with --tracing (0.0-1.0; 1.0 = 100%)")
 	cmd.Flags().StringVar(&prometheusAddr, "prometheus-addr", "", "Prometheus metrics HTTP address (e.g., localhost:9090); a non-loopback address needs --allow-public-observability")
 
 	// Issue #163: Encryption flags
