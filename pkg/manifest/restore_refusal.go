@@ -5,8 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
 )
 
 // RestoreRefusal is the error BatchRestore would refuse a restore of
@@ -44,6 +48,175 @@ func (se *SelectiveExtractor) RestoreRefusal(ctx context.Context, targets []stri
 		return err
 	}
 	return ctx.Err()
+}
+
+// ConditionalRefusal is a refusal of a whole restore that DryRunRefusal
+// finds the restore makes for some of the answers its probes of the
+// destination can give, and not for others (#2146).
+type ConditionalRefusal struct {
+	// If is the answers it is made for, as "the destination ignores case".
+	If string
+	// Err is the refusal, as RestoreRefusal returns it for those answers.
+	Err error
+}
+
+func (e *ConditionalRefusal) Error() string { return fmt.Sprintf("if %s, %v", e.If, e.Err) }
+
+// Unwrap is the refusal. A ConditionalRefusal isn't one: a restore given
+// the other answers isn't refused.
+func (e *ConditionalRefusal) Unwrap() error { return e.Err }
+
+// DryRunRefusal is what a dry run can say of RestoreRefusal's refusal of a
+// restore of targets to destDir without writing anything at destDir
+// (#2146). RestoreRefusal decides some refusals by its probes of the
+// destination, which write files there (collisionsProbing), and a dry run
+// writes nothing there (#2112). So this decides as RestoreRefusal does for
+// each answer the probes can give: whether the destination ignores case,
+// and Unicode normalization, and, on Windows, whether its volume makes 8.3
+// short names. It returns the refusal made for every answer, as
+// RestoreRefusal makes it on a destination that does none of these; or a
+// *ConditionalRefusal, one made for some answers, with the fewest of these
+// it is made for; or nil, when none refuses the restore.
+//
+// It looks at destDir as it is, and only reads: files already there
+// (#915), and what else the existing-file policy decides by, are found as
+// the restore finds them. A destDir that isn't there is neither made nor
+// probed: the restore makes it empty, so it holds no file already there. One
+// that can't be opened for another reason refuses the restore, as it does
+// BatchRestore.
+func (se *SelectiveExtractor) DryRunRefusal(targets []string, destDir string) error {
+	if len(targets) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(destDir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// root is nil: the restore makes destDir, empty
+	case err != nil:
+		return fmt.Errorf("open destination directory: %w", err)
+	default:
+		defer func() { _ = root.Close() }()
+	}
+	entries := make([]*FileEntry, len(targets))
+	for i, target := range targets {
+		entries[i] = se.resolveEntry(target)
+	}
+	// The policy's decision depends on the answers only by the names
+	// superseded, so it is made once for each set of them.
+	existing := map[string]error{}
+	decide := func(a probeAnswer) error {
+		superseded, _, err := se.outputCollisions(destDir, entries, a.fold, a.foldNorm, a.shortNamesAnswer(), assumedAnswers{})
+		if err != nil {
+			return err
+		}
+		if len(superseded) > 0 && !se.newestNameWins {
+			return supersededError(superseded)
+		}
+		if root == nil {
+			return nil
+		}
+		key := strings.Join(slices.Sorted(maps.Keys(superseded)), "\x00")
+		if err, ok := existing[key]; ok {
+			return err
+		}
+		_, _, err = se.existingDecided(root, destDir, withoutSuperseded(entries, superseded))
+		existing[key] = err
+		return err
+	}
+	var first error
+	var may *ConditionalRefusal
+	var mayAnswers int
+	every := true
+	for i, a := range probeAnswers() {
+		err := decide(a)
+		if i == 0 {
+			first = err
+		}
+		if err == nil {
+			every = false
+			continue
+		}
+		if may == nil || a.count() < mayAnswers {
+			may, mayAnswers = &ConditionalRefusal{If: a.String(), Err: err}, a.count()
+		}
+	}
+	switch {
+	case every:
+		return first
+	case may != nil:
+		return may
+	}
+	return nil
+}
+
+// probeAnswer is an answer a restore's probes of its destination can give
+// (collisionsProbing): whether it ignores case (fold) and Unicode
+// normalization (foldNorm), and whether its volume makes 8.3 short names.
+type probeAnswer struct{ fold, foldNorm, shortNames bool }
+
+// probeAnswers are the answers a restore's probes can give, the one of a
+// destination that does none of what they ask first. Only a restore on
+// Windows asks whether the volume makes short names (shortNamesProbe).
+func probeAnswers() []probeAnswer {
+	shortNames := []bool{false}
+	if runtime.GOOS == "windows" {
+		shortNames = append(shortNames, true)
+	}
+	var answers []probeAnswer
+	for _, fold := range []bool{false, true} {
+		for _, foldNorm := range []bool{false, true} {
+			for _, short := range shortNames {
+				answers = append(answers, probeAnswer{fold, foldNorm, short})
+			}
+		}
+	}
+	return answers
+}
+
+// shortNamesAnswer is a's answer as outputCollisions asks it: nil, as off
+// Windows, for a volume that makes no short names.
+func (a probeAnswer) shortNamesAnswer() func() (bool, error) {
+	if !a.shortNames {
+		return nil
+	}
+	return func() (bool, error) { return true, nil }
+}
+
+// count is how many of what the probes ask a's destination does.
+func (a probeAnswer) count() int {
+	n := 0
+	for _, yes := range []bool{a.fold, a.foldNorm, a.shortNames} {
+		if yes {
+			n++
+		}
+	}
+	return n
+}
+
+// String says what a's destination does, as "the destination ignores
+// case".
+func (a probeAnswer) String() string {
+	var ignored []string
+	if a.fold {
+		ignored = append(ignored, "case")
+	}
+	if a.foldNorm {
+		ignored = append(ignored, "Unicode normalization")
+	}
+	var does []string
+	if len(ignored) > 0 {
+		does = append(does, "ignores "+strings.Join(ignored, " and "))
+	}
+	if a.shortNames {
+		does = append(does, "makes 8.3 short names")
+	}
+	if len(does) == 0 {
+		does = append(does, "keeps case and Unicode normalization")
+		if runtime.GOOS == "windows" {
+			does = append(does, "makes no 8.3 short names")
+		}
+	}
+	return "the destination " + strings.Join(does, ", and ")
 }
 
 // madeDir is a directory makeDestDirs created, as it found it then.
