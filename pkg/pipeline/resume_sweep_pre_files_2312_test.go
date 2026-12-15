@@ -3,11 +3,13 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -502,6 +504,134 @@ func TestSweepWith_KeepsACopyADirectRunBefore1020StoredUnderFilesOrShard(t *test
 			"It stays billed; the budget counts it, as it counts an object the resume couldn't delete: "+
 			"s3://b/p/uploads/u/files/x.txt\n")
 	})
+
+	// #2312 review round 5: its keys are shown as the other #2312 lines show
+	// them (shownKey), so one can't move the cursor or clear the line.
+	t.Run("a HEAD that fails says the key as shownKey does", func(t *testing.T) {
+		key := "p/uploads/u/files/\x1b[2Kx.txt"
+		f := &legacySweep{prefixSweep: &prefixSweep{fakeSweep: &fakeSweep{objects: []types.Object{
+			object(key, 20, before)}}},
+			headErr: map[string]error{key: &smithy.GenericAPIError{Code: "InternalError", Message: "internal"}},
+		}
+		p := sweepPipeline(started)
+		p.directUploader = &DirectUploaderStage{}
+		stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, &manifest.Manifest{}) })
+		assert.Contains(t, stderr, "couldn't delete: \"s3://b/p/uploads/u/files/\\x1b[2Kx.txt\"\n")
+		assert.NotContains(t, stderr, "\x1b")
+	})
+}
+
+// TestSweepWith_KeepsACopyItKeepsForAnotherReasonAsOne pins #2312 review
+// round 5. keepLegacyData HEADed only the objects the sweep would delete. A
+// copy a direct upload from v0.31.0 to v0.43.x stored under files/ that the
+// sweep keeps for another reason first was never HEADed: under x//y, one
+// whose key, its slashes collapsed, is a file's of this upload (cleanedLeft's
+// shared), and one in an upload root below this upload's that holds no
+// manifest (keptNested), under the upload's own root or the prefix cleaned.
+// It was counted in Result.Undeleted, not Result.LegacyKept, left out of the
+// keys file, and its line said it could be deleted, though it may be the
+// only copy of a file. Now each is HEADed, and one that carries the metadata
+// is kept and reported with the others, a nested one after the keys file's
+// "# check first" line. One without it is said as before.
+func TestSweepWith_KeepsACopyItKeepsForAnotherReasonAsOne(t *testing.T) {
+	started := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	before := started.Add(-time.Hour)
+	for _, tc := range []struct {
+		name, prefix string
+		m            *manifest.Manifest
+		copyKey      string // a copy that release stored, which the sweep keeps
+		plain        string // an object kept the same way, without the metadata
+		file         string // the keys file
+		said         string // what the line for plain says
+		under        string
+	}{
+		{
+			// The reviewer's reproduction: such a run stored files/a.txt at
+			// x/y/uploads/u/files/a.txt, which a store that collapses slashes
+			// holds as this upload's a.txt.
+			name: "a second copy under the prefix cleaned", prefix: "x//y",
+			m: &manifest.Manifest{Files: []manifest.FileEntry{
+				{Path: "/src/a.txt", S3Key: "x//y/uploads/u/files/a.txt"},
+				{Path: "/src/files/a.txt", S3Key: "x//y/uploads/u/files/files/a.txt"},
+				{Path: "/src/b.txt", S3Key: "x//y/uploads/u/files/b.txt"},
+			}},
+			copyKey: "x/y/uploads/u/files/a.txt", plain: "x/y/uploads/u/files/b.txt",
+			file:  "x/y/uploads/u/files/a.txt\n",
+			said:  "there it is a second copy, billed, which you can delete",
+			under: "s3://b/x/y/uploads/u/",
+		},
+		{
+			// The reviewer's reproduction: such a run stored
+			// files/wp/uploads/2024/x.jpg in what reads as an upload root
+			// below this upload's.
+			name: "in a root below the upload's own", prefix: "p",
+			m:       &manifest.Manifest{},
+			copyKey: "p/uploads/u/files/wp/uploads/2024/x.jpg", plain: "p/uploads/u/files/wp/uploads/2025/y.jpg",
+			file: legacyCheckFirst + ": each key below is in an upload root below this upload's that holds no " +
+				"manifest, or couldn't be checked for one. Another upload may be stored there: check before you " +
+				"remove it.\np/uploads/u/files/wp/uploads/2024/x.jpg\n",
+			said:  "If no upload is stored at that prefix, you can delete it",
+			under: "s3://b/p/uploads/u/",
+		},
+		{
+			name: "in a root below, under the prefix cleaned", prefix: "x//y",
+			m:       &manifest.Manifest{},
+			copyKey: "x/y/uploads/u/files/wp/uploads/2024/x.jpg", plain: "x/y/uploads/u/files/wp/uploads/2025/y.jpg",
+			file: legacyCheckFirst + ": each key below is in an upload root below this upload's that holds no " +
+				"manifest, or couldn't be checked for one. Another upload may be stored there: check before you " +
+				"remove it.\nx/y/uploads/u/files/wp/uploads/2024/x.jpg\n",
+			said:  "If no upload is stored at that prefix, you can delete it",
+			under: "s3://b/x/y/uploads/u/",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objects := []types.Object{object(tc.copyKey, 20, before), object(tc.plain, 3, before)}
+			for _, e := range tc.m.Files {
+				objects = append(objects, object(e.S3Key, 1, before))
+			}
+			f := &legacySweep{prefixSweep: &prefixSweep{fakeSweep: &fakeSweep{objects: objects}},
+				legacy: map[string]bool{tc.copyKey: true}}
+			p := sweepPipeline(started)
+			p.config.S3Prefix = tc.prefix
+			p.directUploader = &DirectUploaderStage{}
+			stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, tc.m) })
+			assert.Empty(t, f.deleted)
+			assert.Equal(t, []string{tc.copyKey, tc.plain}, f.asked(), "each is HEADed")
+			got := p.legacyKept
+			require.NotEmpty(t, got.KeysFile)
+			data, err := os.ReadFile(got.KeysFile)
+			require.NoError(t, err)
+			assert.Equal(t, tc.file, string(data), "the keys file lists it")
+			got.KeysFile = ""
+			assert.Equal(t, LegacyKept{Objects: 1, Bytes: 20, ByClass: map[types.StorageClass]ClassTotal{
+				types.StorageClassStandard: {Objects: 1, Bytes: 20, Stored: 20}}}, got)
+			assert.Contains(t, stderr, "⚠️  Kept 1 object (20 B in STANDARD) under "+tc.under+" at keys a direct "+
+				"upload before v0.44.0 stored its files at")
+			assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 3,
+				Stored: 3}}, p.undeleted, "the budget counts only the one kept for another reason")
+			for _, line := range strings.Split(stderr, "\n") {
+				if strings.Contains(line, tc.said) {
+					assert.NotContains(t, line, tc.copyKey, "the copy isn't said as one that can be deleted")
+					assert.Contains(t, line, tc.plain)
+				}
+			}
+			assert.Contains(t, stderr, tc.said, "the other is said as before")
+		})
+	}
+
+	// A cycle's writer can't HEAD (#2270): it HEADs none, and says them as
+	// before.
+	t.Run("a cycle HEADs none", func(t *testing.T) {
+		f := &legacySweep{prefixSweep: &prefixSweep{fakeSweep: &fakeSweep{objects: []types.Object{
+			object("p/uploads/u/files/wp/uploads/2024/x.jpg", 20, before)}}},
+			legacy: map[string]bool{"p/uploads/u/files/wp/uploads/2024/x.jpg": true}}
+		p := sweepPipeline(started)
+		p.config.SyncCycle = resume.CycleGhostship
+		p.directUploader = &DirectUploaderStage{}
+		stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, &manifest.Manifest{}) })
+		assert.Empty(t, f.asked())
+		assert.Contains(t, stderr, "If no upload is stored at that prefix, you can delete it")
+	})
 }
 
 // TestRefuseOverLegacy pins the other half of #2312 review round 4: a resume
@@ -579,10 +709,45 @@ func TestRefuseOverLegacy(t *testing.T) {
 		p := sweepPipeline(time.Time{})
 		err := p.refuseOverLegacyWith(context.Background(), f, src, true)
 		require.Error(t, err)
-		assert.Equal(t, "refusing to resume upload u (#2312): the HEAD that tells whether 1 object is such a copy "+
-			"failed (api error AccessDenied: Access Denied), at a key this resume would store a file at, which would "+
-			"replace it. Copy out any you want to keep, delete it, then resume again, as the Resuming guide "+
-			"describes: s3://b/p/uploads/u/files/d/e.txt (where it would store d/e.txt)", err.Error())
+		assert.Equal(t, "refusing to resume upload u (#2312): the HEAD that tells whether 1 object is a copy a "+
+			"direct upload before v0.44.0 stored of a file, which may be the only copy of that file, failed (api "+
+			"error AccessDenied: Access Denied), at a key this resume would store a file at, which would replace it. "+
+			"Grant this run s3:GetObject on it, which a HEAD needs, then resume again: s3://b/p/uploads/u/files/d/"+
+			"e.txt (where it would store d/e.txt)", err.Error())
+	})
+
+	// #2312 review round 5: an object whose HEAD failed may be the stopped
+	// run's own, so the refusal says to delete only a copy. One S3 denied
+	// needs s3:GetObject, without which it can't be copied out either; one
+	// that failed otherwise, only another try.
+	t.Run("a HEAD that fails otherwise says to resume again", func(t *testing.T) {
+		f := newFake()
+		f.legacy = nil
+		f.headErr = map[string]error{"p/uploads/u/files/d/e.txt": &smithy.GenericAPIError{Code: "SlowDown",
+			Message: "Please reduce your request rate."}}
+		p := sweepPipeline(time.Time{})
+		err := p.refuseOverLegacyWith(context.Background(), f, src, true)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "which would replace it. Resume again once S3 answers the HEAD: an error "+
+			"such as SlowDown or InternalError passes: s3://b/p/uploads/u/files/d/e.txt (where it would store "+
+			"d/e.txt)")
+		assert.NotContains(t, err.Error(), "delete")
+	})
+
+	t.Run("a copy and a HEAD that fails", func(t *testing.T) {
+		f := newFake()
+		f.headErr = map[string]error{"p/uploads/u/files/d/e.txt": &smithy.GenericAPIError{Code: "AccessDenied",
+			Message: "Access Denied"}}
+		p := sweepPipeline(time.Time{})
+		err := p.refuseOverLegacyWith(context.Background(), f, src, true)
+		require.Error(t, err)
+		assert.Equal(t, "refusing to resume upload u (#2312): 1 object is a copy a direct upload before v0.44.0 "+
+			"stored of a file, which may be the only copy of that file, and the HEAD that tells whether 1 object is "+
+			"such a copy failed (api error AccessDenied: Access Denied), at a key this resume would store a file at, "+
+			"which would replace it. Copy out any copy you want to keep, delete the copy, as the Resuming guide "+
+			"describes; grant this run s3:GetObject on each object whose HEAD S3 denied, which a HEAD needs; then "+
+			"resume again: s3://b/p/uploads/u/files/a.txt (where it would store a.txt), s3://b/p/uploads/u/files/d/"+
+			"e.txt (where it would store d/e.txt) (its HEAD failed)", err.Error())
 	})
 
 	t.Run("no copy refuses nothing", func(t *testing.T) {
@@ -615,13 +780,33 @@ func TestRefuseOverLegacy(t *testing.T) {
 		assert.Empty(t, f.asked())
 	})
 
+	// #2312 review round 5: the pipeline's client is an *s3.Client, of an S3
+	// that denies each request, so each guard is what stops the check: a
+	// request that arrives says it didn't. A cycle's writer can't HEAD what it
+	// stored (#2270), so a check would refuse each resumed cycle that left an
+	// object.
 	t.Run("a cycle, or a run that resumes nothing, isn't checked", func(t *testing.T) {
-		p := sweepPipeline(time.Time{})
-		p.config.SyncCycle = resume.CycleGhostship
-		require.NoError(t, p.refuseOverLegacy(context.Background(), src, true))
-		p = sweepPipeline(time.Time{})
-		p.config.ResumeUploadID = ""
-		require.NoError(t, p.refuseOverLegacy(context.Background(), src, true))
+		var asked atomic.Int32
+		client := xmlS3(t, func(w http.ResponseWriter, _ *http.Request) {
+			asked.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+		})
+		checked := func(set func(*PipelineConfig)) int32 {
+			t.Helper()
+			asked.Store(0)
+			p := sweepPipeline(time.Time{})
+			p.config.S3Client = client
+			set(p.config)
+			var err error
+			captureStderr(t, func() { err = p.refuseOverLegacy(context.Background(), src, true) })
+			require.NoError(t, err, "a listing that fails warns")
+			return asked.Load()
+		}
+		assert.NotZero(t, checked(func(*PipelineConfig) {}), "a resume is checked")
+		assert.Zero(t, checked(func(c *PipelineConfig) { c.SyncCycle = resume.CycleGhostship }), "a cycle isn't")
+		assert.NotZero(t, checked(func(c *PipelineConfig) { c.SyncCycle = resume.CycleSync }), "a sync's is")
+		assert.Zero(t, checked(func(c *PipelineConfig) { c.ResumeUploadID = "" }), "a run that resumes nothing isn't")
+		assert.Zero(t, checked(func(c *PipelineConfig) { c.UseRealS3 = false }), "a simulated run isn't")
 	})
 }
 

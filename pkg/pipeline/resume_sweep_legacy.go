@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -71,12 +72,13 @@ func legacyKeysDir() (string, error) {
 // found under roots, the upload's own, at keys a direct upload from v0.31.0
 // to v0.43.x stored its files at that no manifest names, with those
 // keepLegacyData found such an upload stored under files/ or shard-, or
-// under the prefix cleaned (review round 4), and counts them in
-// p.legacyKept (Result.LegacyKept), not in Result.Undeleted: the budget
-// doesn't count them (#2312). It deletes none. One in an upload root below
-// the upload's own that holds a manifest is another upload's, and left out
-// (unheld). One in such a root that holds none, or whose roots couldn't be
-// checked, is kept and named apart, for another upload may be stored there.
+// under the prefix cleaned (review rounds 4 and 5, legacyFinds), and counts
+// them in p.legacyKept (Result.LegacyKept), not in Result.Undeleted: the
+// budget doesn't count them (#2312). It deletes none. One in an upload root
+// below the upload's own that holds a manifest is another upload's, and left
+// out (unheld). One in such a root that holds none, under roots or under the
+// prefix cleaned, or whose roots couldn't be checked, is kept and named
+// apart, for another upload may be stored there.
 // Their keys are written to a file under legacyKeysDir, one per line, those
 // named apart last, after a legacyCheckFirst line, for the cleanup by hand
 // docs/guides/resuming.md describes; one that holds a line break is left out
@@ -86,6 +88,21 @@ func (p *Pipeline) keptLegacy(ctx context.Context, client s3.ListObjectsV2APICli
 		return
 	}
 	free, nested, unchecked, err := unheld(ctx, manifest.NewStoredUploads(client, p.config.S3Bucket), legacy, sweptKey, roots)
+	// #2312 review round 5: one under the prefix cleaned in an upload root
+	// below the upload's own there, which cleanedLeftovers found holds no
+	// manifest (cleanedUnheld), as unheld asks only below roots.
+	if c := manifest.CleanedFilesRoot(p.config.S3Prefix, p.config.UploadID); c != "" {
+		up := strings.TrimSuffix(c, DirectFilesSegment+"/")
+		own := free[:0:0]
+		for _, o := range free {
+			if strings.HasPrefix(o.key, c) && manifest.InUploadRootBelow(up, o.key) {
+				nested = append(nested, o)
+				continue
+			}
+			own = append(own, o)
+		}
+		free = own
+	}
 	byKey := func(a, b sweptObject) int { return strings.Compare(a.key, b.key) }
 	free = slices.SortedFunc(slices.Values(free), byKey)
 	apart := slices.SortedFunc(slices.Values(append(slices.Clip(nested), unchecked...)), byKey)
@@ -280,7 +297,21 @@ type legacyHeads struct {
 	legacy []sweptObject // stored, with it
 	gone   []sweptObject // a HEAD found no object
 	failed []sweptObject // a HEAD failed otherwise
+	denied int           // how many of failed S3 denied (headDenied)
 	err    error         // the first such failure
+}
+
+// headDenied reports whether err is S3 refusing a HEAD: AccessDenied or
+// Forbidden, or a 403 with no code (deniedHead), as a HEAD's has no body.
+func headDenied(err error) bool {
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "AccessDenied", "Forbidden":
+			return true
+		}
+	}
+	return deniedHead(err)
 }
 
 // headLegacy HEADs each of objs, for whether it carries legacyPathMeta,
@@ -316,6 +347,9 @@ func headLegacy(ctx context.Context, client headObjectAPI, bucket string, objs [
 			h.gone = append(h.gone, objs[i])
 		case a.err != nil:
 			h.failed = append(h.failed, objs[i])
+			if headDenied(a.err) {
+				h.denied++
+			}
 			if h.err == nil {
 				h.err = a.err
 			}
@@ -346,8 +380,8 @@ func (p *Pipeline) legacyDataRoots(roots []string) []string {
 	return in
 }
 
-// keepLegacyData returns those of left, the objects sweepObjects would
-// delete, that aren't a copy a direct upload from v0.31.0 to v0.43.x stored
+// keepLegacyData returns those of left, objects sweepObjects would delete
+// or keeps for another reason (legacyAmong), that aren't a copy a direct upload from v0.31.0 to v0.43.x stored
 // (#2312 review round 4), and those that are, for keptLegacy to say and
 // count with the others. Such an upload stored a source file whose path
 // starts with files/ or shard- at uploads/<id>/files/… or
@@ -397,6 +431,32 @@ func (p *Pipeline) keepLegacyData(ctx context.Context, client headObjectAPI, roo
 		}
 	}
 	return rest, h.legacy
+}
+
+// legacyFinds gathers, for keptLegacy, the copies a direct upload from
+// v0.31.0 to v0.43.x stored under files/ or shard- that a resume's sweep
+// (sweepObjects) finds by HEAD (keepLegacyData, legacyAmong): among the
+// objects it would delete, and among those it keeps for another reason
+// first (#2312 review round 5), a second copy of one of this upload's files
+// under the prefix cleaned (cleanedLeft's shared) and one in an upload root
+// below this upload's that holds no manifest (keptNested), whose lines say
+// it can be deleted. A ghostship cycle's sweep has none, and HEADs nothing:
+// its writer can't (#2270).
+type legacyFinds struct {
+	client headObjectAPI
+	roots  []string // the upload's own (sweepRoots)
+	found  []sweptObject
+}
+
+// legacyAmong returns those of objs that keepLegacyData doesn't find are
+// such a copy, and adds those it does to f; a nil f returns objs.
+func (p *Pipeline) legacyAmong(ctx context.Context, f *legacyFinds, objs []sweptObject) []sweptObject {
+	if f == nil || len(objs) == 0 {
+		return objs
+	}
+	rest, legacy := p.keepLegacyData(ctx, f.client, f.roots, objs)
+	f.found = append(f.found, legacy...)
+	return rest
 }
 
 // refuseOverLegacy refuses a resume, before it stores anything, that would
@@ -487,6 +547,10 @@ func (p *Pipeline) refuseOverLegacyWith(ctx context.Context, client storedObject
 	if len(over) == 0 {
 		return nil
 	}
+	failed := make(map[string]bool, len(h.failed))
+	for _, o := range h.failed {
+		failed[o.key] = true
+	}
 	var keys []string
 	for i, o := range over {
 		if i == unnamedShown {
@@ -497,6 +561,9 @@ func (p *Pipeline) refuseOverLegacyWith(ctx context.Context, client storedObject
 		if src, ok := stores[o.key]; ok {
 			k += " (where it would store " + shownKey(src) + ")"
 		}
+		if failed[o.key] && len(h.legacy) > 0 {
+			k += " (its HEAD failed)"
+		}
 		keys = append(keys, k)
 	}
 	var why []string
@@ -505,19 +572,54 @@ func (p *Pipeline) refuseOverLegacyWith(ctx context.Context, client storedObject
 			"the only copy of that file", n, plural(n, "object is", "objects are each")))
 	}
 	if n := len(h.failed); n > 0 {
-		why = append(why, fmt.Sprintf("the HEAD that tells whether %d %s such a copy failed (%v)", n,
-			plural(n, "object is", "objects are"), h.err))
+		such := "such a copy"
+		if len(h.legacy) == 0 {
+			such = "a copy a direct upload before v0.44.0 stored of a file, which may be the only copy of that file,"
+		}
+		why = append(why, fmt.Sprintf("the HEAD that tells whether %d %s %s failed (%v)", n,
+			plural(n, "object is", "objects are"), such, h.err))
 	}
-	what, them := "a chunk", "them"
+	what := "a chunk"
 	if direct {
 		what = "a file"
 	}
-	if len(over) == 1 {
-		them = "it"
-	}
 	return fmt.Errorf("refusing to resume upload %s (#2312): %s, at a key this resume would store %s at, which "+
-		"would replace it. Copy out any you want to keep, delete %s, then resume again, as the Resuming guide "+
-		"describes: %s", p.config.UploadID, strings.Join(why, ", and "), what, them, strings.Join(keys, ", "))
+		"would replace it. %s: %s", p.config.UploadID, strings.Join(why, ", and "), what,
+		overLegacyRemedy(len(h.legacy), h.denied, len(h.failed)), strings.Join(keys, ", "))
+}
+
+// overLegacyRemedy is what refuseOverLegacyWith's refusal says to do, by
+// cause (#2312 review round 5), of copies, the objects that are a copy a
+// direct upload before v0.44.0 stored, and failed, those whose HEAD failed,
+// denied of them by S3. A copy is copied out and deleted. An object whose
+// HEAD failed may be the stopped run's own, so it isn't to be deleted: one S3
+// denied needs s3:GetObject, which a HEAD needs, and without which it can't
+// be copied out either; one that failed otherwise, as SlowDown or a 500 does,
+// needs only another try.
+func overLegacyRemedy(copies, denied, failed int) string {
+	switch {
+	case failed == 0:
+		return fmt.Sprintf("Copy out any you want to keep, delete %s, then resume again, as the Resuming guide "+
+			"describes", plural(copies, "it", "them"))
+	case copies == 0 && denied == failed:
+		return fmt.Sprintf("Grant this run s3:GetObject on %s, which a HEAD needs, then resume again",
+			plural(denied, "it", "them"))
+	case copies == 0 && denied == 0:
+		return "Resume again once S3 answers the HEAD: an error such as SlowDown or InternalError passes"
+	}
+	var do []string
+	if copies > 0 {
+		do = append(do, fmt.Sprintf("copy out any copy you want to keep, delete %s, as the Resuming guide describes",
+			plural(copies, "the copy", "the copies")))
+	}
+	if denied > 0 {
+		do = append(do, "grant this run s3:GetObject on each object whose HEAD S3 denied, which a HEAD needs")
+	}
+	s := strings.Join(do, "; ") + "; then resume again"
+	if failed > denied {
+		s += ", which asks again each HEAD that failed"
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // chunkShaped reports whether rel, a key below an upload's root, is one the

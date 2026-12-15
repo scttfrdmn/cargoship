@@ -409,21 +409,32 @@ whole upload:
   `uploads/<upload-id>/files/…` or `uploads/<upload-id>/shard-…`, where a
   release since v0.44.0 stores its own files and chunks, so nothing in its
   key tells it from what a stopped run of this release left. Since v0.54.0
-  the resume HEADs each object there that it would delete, and keeps one
-  that carries the `cargoship-file-path` metadata such a run gave each
-  copy: it is said, listed and counted with the others (the item above).
-  Under a prefix with an interior `//`, or a `.` or `..` segment, the same
-  goes for one under `x/y/uploads/<upload-id>/files/`. One whose HEAD fails,
-  for any reason but a 404, is kept too, said in a warning of its own, and
-  counted by the budget as an object the resume couldn't delete. Before it
-  stores anything, the resume also refuses to store a file or chunk at the
-  key of such a copy, which would replace it, as when the source holds both
-  `a.txt` and `files/a.txt`: `refusing to resume upload <upload-id>
-  (#2312): 1 object is a copy a direct upload before v0.44.0 stored of a
-  file, … (where it would store a.txt)`. Copy that copy out, delete it, and
-  resume again. If the upload's root can't be listed for that check, the
-  resume warns and goes on. A resume before v0.54.0 deleted such a copy, or
-  stored a file over it, with no word. A ghostship cycle's resume deletes
+  the resume HEADs each object there that it would delete, or that it
+  would keep for another reason, as a second copy of one of its files or
+  one in an upload root below its own, and keeps one that carries the
+  `cargoship-file-path` metadata such a run gave each copy: it is said,
+  listed and counted with the others (the item above), one in an upload
+  root below after the keys file's `# check first` line. Under a prefix
+  with an interior `//`, or a `.` or `..` segment, the same goes for one
+  under `x/y/uploads/<upload-id>/files/`. One whose HEAD fails, for any
+  reason but a 404, is kept too, said in a warning of its own, and counted
+  by the budget as an object the resume couldn't delete. Before it stores
+  anything, the resume also refuses to store a file or chunk at the key of
+  such a copy, or of an object whose HEAD fails, which would replace it, as
+  when the source holds both `a.txt` and `files/a.txt`: `refusing to resume
+  upload <upload-id> (#2312): 1 object is a copy a direct upload before
+  v0.44.0 stored of a file, … (where it would store a.txt)`. Copy that copy
+  out, delete it, and resume again. For an object whose HEAD S3 denied,
+  grant the run `s3:GetObject` on it, which a HEAD needs; for one whose
+  HEAD failed otherwise, as on `SlowDown`, resume again. If the upload's
+  root can't be listed for that check, the resume warns and goes on. The
+  check HEADs, 16 at a time, each object there that no partial manifest
+  names at a key this resume stores a file or chunk at. A stopped direct
+  upload from v0.44.0 through v0.46.x saved no partial manifest, so its
+  resume HEADs each file it stored whose source file is still there: at S3
+  Standard's $0.0004 per 1,000 requests, about $0.20 and some minutes for
+  500,000 files, before it stores anything. A resume before v0.54.0 deleted
+  such a copy, or stored a file over it, with no word. A ghostship cycle's resume deletes
   nothing, and names and counts them in its one line; it doesn't check
   before it stores, as its writer's role can't HEAD what it stored.
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
@@ -1404,7 +1415,10 @@ among them: the resume tells it from its own objects there by the
 `cargoship-file-path` metadata such a run gave each copy. When one of this
 resume's files or chunks would be stored at such a copy's key, the resume
 refuses before it stores anything, naming the key: copy it out (step 2),
-delete it, and resume again. A resume before v0.54.0 deleted such a copy,
+delete it, and resume again. When it refuses because a HEAD failed, the
+object may be the stopped run's own: don't delete it, but grant the run
+`s3:GetObject` on it if S3 denied the HEAD, and resume again. A resume
+before v0.54.0 deleted such a copy,
 or stored a file over it; a versioned bucket keeps it as a noncurrent
 version, which `aws s3api list-object-versions` lists, and an unversioned
 one doesn't.
@@ -1448,14 +1462,19 @@ root that starts with `manifest.`, and every key under `files/` or
 `shard-<n>/` but those the warning names: the rest there are the upload's
 own. When the warning ends `and <n> more`, a key there is a copy when its
 object carries the `cargoship-file-path` metadata, which `aws s3api
-head-object --bucket b --key <key> --query Metadata` shows. Check a key in
-an upload root below this one as step 3 says.
+head-object --bucket b --key <key> --query Metadata` shows. Check that way
+too each key under `files/` or `shard-<n>/` that a warning of its own says
+the resume kept: one whose HEAD failed, one S3 dates from the second the
+resume started on, and one in a root it couldn't check for a manifest. It
+HEADs none of those. Check a key in an upload root below this one as step 3
+says.
 
 Under a prefix with an interior `//`, or a `.` or `..` segment, the resume
 lists only the copies under `files/`: such a run stored the rest under the
 prefix cleaned, `x/y/uploads/<upload-id>/` under `x//y`. List that root the
 same way, first checking that it holds no `manifest…` object, and leave out
-the keys under `files/`: the copies there are in the keys file, and the rest
+the keys under `files/`: the copies there are in the keys file, but for
+those a warning of its own names, which you check as above, and the rest
 are the upload's own.
 
 ### Removing what a stopped run stored under a stray prefix
