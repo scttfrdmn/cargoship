@@ -940,9 +940,10 @@ Examples:
 				}
 				hbCtx, hbDone := heartbeatContext(ctx)
 				werr := fleet.WriteStatus(hbCtx, sources[0].s3Client, sources[0].bucket, sources[0].prefix, st, sources[0].enc.kmsKeyID)
+				cause := context.Cause(hbCtx) // before hbDone, which cancels it
 				hbDone()
 				if werr != nil {
-					logger.Warn("failed to write heartbeat", "err", werr)
+					logger.Warn("failed to write heartbeat", heartbeatFailure(werr, cause, ctx.Err() != nil)...)
 				}
 				if firstErr == nil {
 					firstErr = leftOut
@@ -1172,25 +1173,75 @@ func heartbeatContext(ctx context.Context) (context.Context, context.CancelFunc)
 }
 
 // heartbeatContextWithin is heartbeatContext with its bounds: live, and stop
-// from when ctx is done.
+// from when ctx is done. A ctx already done gives the write the stop bound
+// as its deadline.
+//
+// #2392 review round 2: a bound that ends the write is its context's cause
+// (heartbeatBoundError), which the cycle's warning logs. The SDK's error
+// says "context canceled" either way, the very symptom #2392 fixed, so an
+// operator couldn't tell the stop bound running out from that bug. And
+// once the returned cancel has run, ctx's end no longer arms the stop
+// timer (released): context.AfterFunc's stop doesn't wait for a function
+// that has already started.
 func heartbeatContextWithin(ctx context.Context, live, stop time.Duration) (context.Context, context.CancelFunc) {
-	hb, cancel := context.WithTimeout(context.WithoutCancel(ctx), live)
+	stopped := &heartbeatBoundError{bound: stop, stopping: true}
+	if ctx.Err() != nil {
+		return context.WithTimeoutCause(context.WithoutCancel(ctx), stop, stopped)
+	}
+	timed, cancelTimed := context.WithTimeoutCause(context.WithoutCancel(ctx), live, &heartbeatBoundError{bound: live})
+	hb, cancel := context.WithCancelCause(timed)
 	var mu sync.Mutex
 	var timer *time.Timer
+	released := false
 	release := context.AfterFunc(ctx, func() {
 		mu.Lock()
 		defer mu.Unlock()
-		timer = time.AfterFunc(stop, cancel)
+		if !released {
+			timer = time.AfterFunc(stop, func() { cancel(stopped) })
+		}
 	})
 	return hb, func() {
 		release()
 		mu.Lock()
+		released = true
 		if timer != nil {
 			timer.Stop()
 		}
 		mu.Unlock()
-		cancel()
+		cancel(nil)
+		cancelTimed()
 	}
+}
+
+// heartbeatBoundError is the cause of a heartbeat write that ran out of a
+// bound: the live one, or, once the agent was stopping, the stop one
+// (#2392 review round 2). It is a context.DeadlineExceeded.
+type heartbeatBoundError struct {
+	bound    time.Duration
+	stopping bool
+}
+
+// Error says which bound the write ran out of.
+func (e *heartbeatBoundError) Error() string {
+	if e.stopping {
+		return fmt.Sprintf("the agent was stopping, and its heartbeat ran out of its %s stop bound", e.bound)
+	}
+	return fmt.Sprintf("the heartbeat ran out of its %s bound", e.bound)
+}
+
+// Unwrap is context.DeadlineExceeded.
+func (e *heartbeatBoundError) Unwrap() error { return context.DeadlineExceeded }
+
+// heartbeatFailure is the fields of the warning of a heartbeat write that
+// failed with err: whether the agent was stopping, and the cause of the
+// write's context, where a bound ended it (heartbeatBoundError), which the
+// SDK's "context canceled" doesn't say.
+func heartbeatFailure(err, cause error, stopping bool) []any {
+	args := []any{"err", err, "stopping", stopping}
+	if bound := (*heartbeatBoundError)(nil); errors.As(cause, &bound) {
+		args = append(args, "cause", bound.Error())
+	}
+	return args
 }
 
 // ghostshipStopped is the error of a ghostship run that caught sig (nil if

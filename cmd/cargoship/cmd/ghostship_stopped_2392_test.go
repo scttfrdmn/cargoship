@@ -61,14 +61,20 @@ func TestGhostshipStopped_2392(t *testing.T) {
 // on: one the agent's doesn't cancel, before the write or during it (the
 // #2392 review), with the live bound, and the stop bound from when the
 // agent's context is done.
+//
+// Round 2: the bounds are pinned at their values, 2 minutes live and 10
+// seconds stopping (the test compared the deadline with the constant
+// itself), and a bound that ends the write is its context's cause, which
+// the warning logs.
 func TestHeartbeatContext_2392(t *testing.T) {
 	agent, cancel := context.WithCancel(context.Background())
 	ctx, done := heartbeatContext(agent)
 	deadline, ok := ctx.Deadline()
 	assert.True(t, ok)
-	assert.WithinDuration(t, time.Now().Add(liveHeartbeatTimeout), deadline, time.Second, "a live agent's write has the live bound")
+	assert.WithinDuration(t, time.Now().Add(2*time.Minute), deadline, time.Second, "a live agent's write has 2 minutes")
 	done()
 	assert.Error(t, ctx.Err(), "its own cancel ends it")
+	assert.NotErrorAs(t, context.Cause(ctx), new(*heartbeatBoundError), "no bound ended it")
 	assert.NoError(t, agent.Err())
 
 	const stop = 50 * time.Millisecond
@@ -78,9 +84,45 @@ func TestHeartbeatContext_2392(t *testing.T) {
 	assert.NoError(t, during.Err(), "the agent's cancel doesn't end the write at once")
 	assert.Eventually(t, func() bool { return during.Err() != nil }, 5*time.Second, 5*time.Millisecond,
 		"it ends the write the stop bound later")
+	assertStopBound(t, during, stop)
 
 	before, done2 := heartbeatContextWithin(agent, time.Hour, stop) // a signal before it
 	defer done2()
 	assert.NoError(t, before.Err())
 	assert.Eventually(t, func() bool { return before.Err() != nil }, 5*time.Second, 5*time.Millisecond)
+	assertStopBound(t, before, stop)
+
+	// heartbeatContext's own stop bound: a write begun once the agent is
+	// stopping has 10 seconds.
+	stopping, done3 := heartbeatContext(agent)
+	defer done3()
+	deadline, ok = stopping.Deadline()
+	assert.True(t, ok)
+	assert.WithinDuration(t, time.Now().Add(10*time.Second), deadline, time.Second, "a stopping agent's write has 10 seconds")
+}
+
+// assertStopBound checks that ctx was ended by its stop bound, stop, and
+// that the warning of a write it ended says the agent was stopping.
+func assertStopBound(t *testing.T, ctx context.Context, stop time.Duration) {
+	t.Helper()
+	var bound *heartbeatBoundError
+	if assert.ErrorAs(t, context.Cause(ctx), &bound) {
+		assert.True(t, bound.stopping)
+		assert.Equal(t, stop, bound.bound)
+	}
+	assert.ErrorIs(t, context.Cause(ctx), context.DeadlineExceeded)
+	sdk := fmt.Errorf("put writer status: operation error S3: PutObject, %w", ctx.Err())
+	got := fmt.Sprint(heartbeatFailure(sdk, context.Cause(ctx), true))
+	assert.Contains(t, got, "stopping true")
+	assert.Contains(t, got, "cause the agent was stopping, and its heartbeat ran out of its "+stop.String()+" stop bound", got)
+}
+
+// TestHeartbeatFailure_2392 pins the warning's fields of a write that failed
+// on its own, with no bound to blame.
+func TestHeartbeatFailure_2392(t *testing.T) {
+	err := errors.New("put writer status: access denied")
+	assert.Equal(t, []any{"err", err, "stopping", false}, heartbeatFailure(err, nil, false))
+	live := &heartbeatBoundError{bound: 2 * time.Minute}
+	assert.Equal(t, []any{"err", err, "stopping", false, "cause", "the heartbeat ran out of its 2m0s bound"},
+		heartbeatFailure(err, live, false))
 }
