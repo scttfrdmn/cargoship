@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -298,7 +299,7 @@ func keepListedTransferMode(ctx context.Context, client listObjectsAPI, config *
 	}
 	mode, err := ListedTransferMode(ctx, client, config.S3Bucket, config.S3Prefix, uploadID)
 	if err != nil {
-		fmt.Printf("Warning: could not list upload %s to find how its files are stored (%v); choosing the transfer mode afresh\n",
+		fmt.Fprintf(os.Stderr, "Warning: could not list upload %s to find how its files are stored (%v); choosing the transfer mode afresh\n",
 			uploadID, err)
 		return
 	}

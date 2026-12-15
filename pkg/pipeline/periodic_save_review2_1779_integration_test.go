@@ -146,7 +146,8 @@ func TestInterrupt_ASaveAbandonedAtTheBoundIsWarned(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var took time.Duration
-	out := stdoutOf(t, func() {
+	// #2420: the warning is on stderr.
+	out := captureStderr(t, func() {
 		finished := make(chan struct{})
 		go func() {
 			defer close(finished)
@@ -176,8 +177,8 @@ func TestInterrupt_ASaveAbandonedAtTheBoundIsWarned(t *testing.T) {
 	assert.Less(t, took, 2*bound+5*time.Second, "the run waits for the save in flight, then its own, each bounded")
 }
 
-// stdoutOf returns what fn writes to os.Stdout, where the pipeline prints its
-// warnings.
+// stdoutOf returns what fn writes to os.Stdout. The pipeline's warnings are
+// on stderr (#2420).
 func stdoutOf(t *testing.T, fn func()) string {
 	t.Helper()
 	r, w, err := os.Pipe()
