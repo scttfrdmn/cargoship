@@ -868,7 +868,22 @@ may have stored`.
   state records, and one whose encryption the local state contradicts is
   refused (exit `1`). An upload started with `--encrypt-manifest` is refused
   (exit `2`), naming `cargoship resume <upload-id>`, on the host that started it
-  when only its encrypted partial manifest is there. A local resume state that
+  when only its encrypted partial manifest is there. Without the local state,
+  only the partial manifest, if there is one, records the key, and anyone who
+  may write to the bucket can store that, so the objects the upload stored show
+  it: since v0.54.0 `create upload --resume` reads how up to 8 of them are
+  encrypted, the oldest chunks first, and exits `2` when one is under a KMS key
+  the run wouldn't store the rest under (the key it takes, or, with no key, the
+  bucket's default encryption), naming that key
+  ([#2364](https://github.com/scttfrdmn/cargoship/issues/2364)). When they
+  can't be checked, it exits `1`, naming what the check takes (`s3:ListBucket`,
+  `s3:GetObject`, `s3:GetEncryptionConfiguration` or `kms:DescribeKey`) and any
+  object it read under a KMS key, unless `--kms-key-id` names the key (`""` for
+  none, which is right only if that key is the bucket's default). Pass it only
+  for an upload started without `--encrypt-manifest`: `create upload` writes its
+  manifest in plaintext, and nothing here tells whether it was. Before, it
+  started the upload afresh under its ID and stored its chunks again without
+  the key. A local resume state that
   can't be read (a corrupt file), or a HEAD of the encrypted partial manifest
   that S3 refuses, fails the resume (exit `1`) rather than counting as none:
   for the state, remove it with `cargoship resume clean <upload-id>` (since

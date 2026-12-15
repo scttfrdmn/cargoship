@@ -209,6 +209,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			p.names = resumeNames(config) // #2381 review: read once, for the check below, deleteReplaced and the sweep
 			// Download partial manifest from S3. #913: an --encrypt-manifest
 			// upload's partial is encrypted, so read it with the KMS client.
+			// #2364: and only one sealed under the upload's key is trusted.
 			var partialManifest *manifest.Manifest
 			var downloadErr error
 			if config.EncryptManifest {
@@ -216,8 +217,8 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				if !ok || kmsClient == nil || config.KMSKeyID == "" {
 					return nil, fmt.Errorf("resuming an --encrypt-manifest upload needs its KMS key and client")
 				}
-				partialManifest, downloadErr = manifest.DownloadPartialManifestFromS3WithDecryption(
-					ctx, config.S3Client.(*s3.Client), kmsClient, config.S3Bucket, config.S3Prefix, config.ResumeUploadID)
+				partialManifest, downloadErr = manifest.DownloadPartialManifestSealedUnder(ctx, config.S3Client.(*s3.Client),
+					kmsClient, config.S3Bucket, config.S3Prefix, config.ResumeUploadID, config.KMSKeyID)
 			} else {
 				partialManifest, downloadErr = manifest.DownloadPartialManifestFromS3(
 					ctx,
@@ -226,16 +227,29 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 					config.S3Prefix,
 					config.ResumeUploadID,
 				)
-				if isNoSuchKeyErr(downloadErr) {
-					// Without the KMS settings an encrypted partial is invisible here,
-					// and the resume would restart the upload in plaintext under the
-					// same ID.
-					encKey := manifest.UploadKey(config.S3Prefix, config.ResumeUploadID, manifest.PartialEncryptedManifestFileNameGZ)
-					if _, herr := config.S3Client.(*s3.Client).HeadObject(ctx, &s3.HeadObjectInput{
-						Bucket: aws.String(config.S3Bucket), Key: aws.String(encKey),
-					}); herr == nil {
-						return nil, fmt.Errorf("upload %s was started with --encrypt-manifest; resume it with the same KMS settings "+
-							"(refusing to write its manifest in plaintext)", config.ResumeUploadID)
+				// Without the KMS settings an encrypted partial is invisible here,
+				// and the resume would restart the upload in plaintext under the
+				// same ID. #2403 review item 1: and it was looked for only when
+				// there was no plaintext partial, so one planted beside it,
+				// recording no encryption, resumed the upload in plaintext.
+				if downloadErr == nil || isNoSuchKeyErr(downloadErr) {
+					if sealed := encryptedPartialKey(ctx, config.S3Client.(*s3.Client), config.S3Bucket, config.S3Prefix,
+						config.ResumeUploadID); sealed != "" {
+						// #2403 review round 2, item 2: the local state can
+						// say the upload wasn't started so, and then the two
+						// disagree. Resuming with the KMS settings, as this
+						// said to, was refused too.
+						if stateRecordsPlaintext(config) {
+							return nil, StrayEncryptedPartial(config.ResumeUploadID, config.S3Bucket, sealed)
+						}
+						beside := ""
+						if downloadErr == nil {
+							beside = fmt.Sprintf(". Its partial manifest is encrypted, s3://%s/%s; the plaintext one "+
+								"beside it (%s) is not read: nothing authenticates it, and anyone who may write to the "+
+								"bucket can store one", config.S3Bucket, sealed, manifest.PartialManifestFileNameGZ)
+						}
+						return nil, fmt.Errorf("upload %s was started with --encrypt-manifest%s; resume it with the same "+
+							"KMS settings (refusing to write its manifest in plaintext)", config.ResumeUploadID, beside)
 					}
 				}
 			}
@@ -794,6 +808,45 @@ func isNoSuchKeyErr(err error) bool {
 		}
 	}
 	return false
+}
+
+// encryptedPartialKey returns the key of upload uploadID's encrypted partial
+// manifest under bucket/prefix, at either key layout (#1012), as a HEAD finds
+// it; "" when no HEAD finds one. A resume without the KMS settings refuses
+// an upload that has one (#913, #2403 review item 1).
+func encryptedPartialKey(ctx context.Context, client headObjectAPI, bucket, prefix, uploadID string) string {
+	for _, base := range manifest.UploadsPrefixes(prefix) {
+		key := base + uploadID + "/" + manifest.PartialEncryptedManifestFileNameGZ
+		if _, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err == nil {
+			return key
+		}
+	}
+	return ""
+}
+
+// StrayEncryptedPartial is the refusal to resume upload uploadID, whose local
+// resume state records that it was started without --encrypt-manifest, while
+// an encrypted partial manifest is stored for it at key in bucket (#2403
+// review round 2, item 2). Anyone who may write to the bucket can store one,
+// and its resume then said the upload was started with --encrypt-manifest,
+// and to resume it so, which was refused too. The resume is still refused,
+// since which of the two is wrong can't be told from here.
+func StrayEncryptedPartial(uploadID, bucket, key string) error {
+	return fmt.Errorf("refusing to resume upload %s: its local resume state records that it was started without "+
+		"--encrypt-manifest, and an encrypted partial manifest is stored for it, s3://%s/%s, so the two disagree. "+
+		"Anyone who may write to the bucket can store that object: if the upload was started without "+
+		"--encrypt-manifest, delete that object, and resume the upload again", uploadID, bucket, key)
+}
+
+// stateRecordsPlaintext reports whether this host's local resume state of the
+// upload config resumes, of its source to its destination (as
+// localUploadState takes it), records that it was started without
+// --encrypt-manifest. Every state has recorded that since #119, before any
+// partial manifest was encrypted (#913).
+func stateRecordsPlaintext(config *PipelineConfig) bool {
+	st, err := resume.LoadState(config.ResumeUploadID)
+	return err == nil && st.Bucket == config.S3Bucket && st.Prefix == config.S3Prefix &&
+		sameSourcePath(st.SourceDir, config.SourcePath) && !st.EncryptManifest
 }
 
 // buildScannerConfig derives the scanner stage config from the pipeline config.
