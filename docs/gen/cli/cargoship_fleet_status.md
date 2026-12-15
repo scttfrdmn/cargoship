@@ -67,9 +67,14 @@ finished a backup. A new writer is like this until its first backup ends; see
 'fleet monitor' for when it counts as stale. In --json such a writer has
 "heartbeat": "missing", "unparseable", or "wrong_writer_id" (with
 "heartbeat_writer_id", the writer it names), "last_activity" and
-"completed_backup", and no "updated_at". These rows don't change the exit
-code. A heartbeat that exists but can't be read (a fleet with a KMS key needs
-kms:Decrypt on it) is reported after the others, and the command exits 1.
+"completed_backup", and no "updated_at". A writer id is the one its key
+names, and a key under writers/ whose id no agent can have (one 'ghostship
+run --writer-id' would refuse) is listed so too, as HEALTHY NO, with its id
+made printable and why it was refused (#2305). Its heartbeat isn't used. In
+--json it has "heartbeat": "invalid_writer_id" and "invalid_writer_id", the
+reason. These rows don't change the exit code. A heartbeat that exists but
+can't be read (a fleet with a KMS key needs kms:Decrypt on it) is reported
+after the others, and the command exits 1.
 
 Examples:
   cargoship fleet status s3://backups/nas

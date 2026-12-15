@@ -141,7 +141,21 @@ can't delete the chunk it replaced either, and warns with its key instead.
 
 Keep `s3:ListBucket` on the prefix. Besides listing uploads, a new upload uses it
 to check that no upload already has its ID before it writes; without it that
-check is skipped.
+check is skipped. Since v0.53.0 two more commands use it:
+
+- **Every resume** lists the upload's `uploads/<upload-id>/` to check that what
+  it skips is still stored
+  ([#2201](https://github.com/scttfrdmn/cargoship/issues/2201),
+  [#2270](https://github.com/scttfrdmn/cargoship/issues/2270)). Without the
+  listing it checks each object with a `HeadObject`, which needs
+  `s3:GetObject` on it, and fails the resume when that is refused too.
+- **A `scuttle` of a prefix inside an upload's root**, and
+  `ghostship scuttle --purge-data`, list the whole root,
+  `<prefix>/uploads/<upload-id>/`, after the deletion
+  ([#2216](https://github.com/scttfrdmn/cargoship/issues/2216)). Grant
+  `s3:ListBucket` on the root, not only on the prefix you scuttle. Without it
+  the scuttle warns, and the upload's accrual entry stays open at its old size
+  until `budget reconcile --apply`.
 :::
 
 ### An S3 budget store

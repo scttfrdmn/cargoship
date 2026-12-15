@@ -45,8 +45,9 @@ in its lock file.
 A cycle runs every scan_interval of the config (--config or --config-url), and a
 pulled config that changes it applies from the cycle that adopts it. --interval
 overrides it, with a warning in the log and in the heartbeat's config_warning;
-without either, a cycle runs hourly. --interval must be positive, except with
---once. A --interval or scan_interval below 1m runs every minute, and a
+without either, a cycle runs hourly. --interval must be positive, and --once,
+which runs one cycle, refuses it, exit 2 (#2316). A --interval or
+scan_interval below 1m runs every minute, and a
 negative scan_interval is ignored, each with the same warning: validate-config
 and sign-config refuse such a scan_interval, but an agent that already runs
 one keeps backing up. For fleet monitor, which gives a writer twice its cycle
@@ -88,7 +89,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
       --interval duration            How often to run a backup cycle when the config sets no scan_interval (one below 1m runs every minute); given, it overrides scan_interval, with a warning in the log and the heartbeat (default 1h0m0s)
       --kms-key-id string            AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree); default: the config file's storage.kms_key_id
       --manifest-cache-dir string    Directory for the local manifest cache (default ~/.cargoship/manifest-cache)
-      --max-delete-percent int       With SOURCE_DIR S3_URL: refuse a cycle that records more than this share (1-100) of the previous version's files deleted; 100 turns the cap off. A config sets max_delete_percent on a watch path instead (default 50)
+      --max-delete-percent int       With SOURCE_DIR S3_URL: refuse a cycle that records more than this share (1-100) of the previous version's files deleted, or that leaves out more than this share of the source's files because they vanished, were replaced or changed while it read them; 100 turns these caps off. A config sets max_delete_percent on a watch path instead (default 50)
       --no-manifest-cache            Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle
       --once                         Run a single cycle and exit (for cron / testing)
       --public-key string            PEM ed25519 public key the pulled config must verify against (required with --config-url, and refused without it)

@@ -44,6 +44,12 @@ func TestResumedRun_WhatTheInterruptedRunsStored(t *testing.T) {
 			types.StorageClassStandard: {Bytes: 8, Stored: 8, Objects: 1},
 		}},
 	}
+	// A create upload --resume with no local state: its partial manifest
+	// names one 3 GiB file stored, and one not yet (#2307).
+	noState := &createResumeFound{partial: &manifest.Manifest{CreatedAt: started, Files: []manifest.FileEntry{
+		{Path: "/src/stored.bin", Size: 3 << 30, S3Key: "data/uploads/u/files/stored.bin"},
+		{Path: "/src/pending.bin", Size: 1 << 30},
+	}}}
 	tests := []struct {
 		name string
 		run  *resumedRun
@@ -80,6 +86,12 @@ func TestResumedRun_WhatTheInterruptedRunsStored(t *testing.T) {
 			partial: &manifest.Manifest{CreatedAt: started}}).resumedRun(nil, chunked),
 			cost.ClassUsage{StorageClass: std, SizeBytes: 1000, StoredBytes: 800, Objects: 5},
 			&cost.ResumedUsage{Since: started, Bytes: 420, Objects: 3}},
+		// #2307: a direct upload with no local state booked only what the
+		// resume swept, not the files the partial manifest names stored,
+		// which the gate prices from its start (gateState).
+		{"direct, no local state: the files the partial manifest names stored", noState.resumedRun(nil, direct),
+			cost.ClassUsage{StorageClass: std, SizeBytes: 4 << 30, StoredBytes: 4 << 30, Objects: 3},
+			&cost.ResumedUsage{Since: started, Bytes: 3<<30 + 8, Objects: 2}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -94,6 +106,13 @@ func TestResumedRun_WhatTheInterruptedRunsStored(t *testing.T) {
 	got := resumedRunOf(state, chunked).usage([]cost.ClassUsage{{StorageClass: std, SizeBytes: 9, Resumed: set}})
 	assert.Same(t, set, got[0].Resumed, "a class that says its own is kept")
 	assert.Nil(t, (*createResumeFound)(nil).resumedRun(nil, chunked), "a run that resumes nothing")
+
+	// #2307: with no local state, the ledger books what the gate prices.
+	gated := noState.gateState(nil)
+	require.NotNil(t, gated)
+	assert.Equal(t, &cost.ResumedUsage{Since: gated.StartTime, Bytes: gated.CompletedBytes, Objects: gated.CompletedFiles},
+		noState.resumedRun(nil, nil).of(cost.ClassUsage{StorageClass: std, SizeBytes: 4 << 30, Objects: 2}),
+		"the files the partial manifest names stored, from its start, as gateState gives the gate them")
 }
 
 // TestResumedLoad_PricesTheStoredPartFromTheFirstRun pins #2199's gate for

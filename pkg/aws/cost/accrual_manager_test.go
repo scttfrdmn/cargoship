@@ -492,7 +492,7 @@ func TestManager_AccrualProblemsKeepTheLegacyStore(t *testing.T) {
 		store func(t *testing.T) (BudgetStore, func() map[string][]byte)
 		warn  []string
 	}{
-		{"a newer format", local(`{"format": 2, "entries": {"a": "shape"}}`), []string{"a newer cargoship wrote the accrual ledger", "format 2"}},
+		{"a newer format", local(`{"format": 3, "entries": {"a": "shape"}}`), []string{"a newer cargoship wrote the accrual ledger", "format 3", "reads formats 1 to 2"}},
 		{"unparseable", local(`{"format": 1, "entries": [`), []string{"can't be read", "won't write it"}},
 		{"refused by Validate", local(strings.Replace(string(valid), `"raw_bytes": 1073741824`, `"raw_bytes": -1`, 1)), []string{"can't be read", "negative size"}},
 		{"reads denied", s3(true, false), []string{"may not read or write the accrual ledger", "s3:GetObject", "arn:aws:s3:::test-bucket/.cargoship/accrual/*"}},

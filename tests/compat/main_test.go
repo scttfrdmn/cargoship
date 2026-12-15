@@ -19,9 +19,11 @@
 // record cap leave every accrual object byte-for-byte unchanged; this build
 // adopts each old record once, and an old trim changes no accrual total; and
 // this build never rewrites an accrual document of a newer format, or one it
-// can't read. Until enforcement moves to the accrual ledger (#1444's PR 7),
-// this build warns of such a document and carries on with the records;
-// from PR 7 it refuses.
+// can't read. The releases that read and write the ledger themselves
+// (ledgerReleases) refuse a document that holds what they would erase, and
+// leave it as it was (#2306). Until enforcement moves to the accrual ledger
+// (#1444's PR 7), this build warns of such a document and carries on with
+// the records; from PR 7 it refuses.
 //
 // Run with:
 //

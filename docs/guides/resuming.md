@@ -128,8 +128,8 @@ stored before v0.52.0 under a prefix with an interior `//`, or a `.` or `..`
 segment, lists the root under the prefix cleaned, where its files are.
 
 A listing that fails, a `503 SlowDown` still failing after the SDK's
-retries for one, is made again, up to three times a root, a second and then
-two apart. Only one that fails all three is warned of, once a resume,
+retries for one, is made again, up to three times a root in all, after
+waiting 1 s, then 2 s. Only one that fails all three is warned of, once a resume,
 `⚠️  Could not list what the upload stored, to check the objects this resume
 skips (…, 3 times)`, and the resume then checks each object it would skip
 with one `HeadObject` instead, which needs `s3:GetObject` on it. A HEAD that
@@ -530,8 +530,9 @@ Since v0.52.0 that holds on every resume
   looks like this.
   The cap is the `--max-delete-percent` the sync ran with, or a watch path's
   `max_delete_percent` for a `cargoship ghostship run` cycle, which the resume
-  state saves. For an upload, or a state saved before v0.52.0, it is 50%, and
-  `100` turns it off, as for sync. A resume takes no flag to raise it.
+  state saves; one set to `100` turns the cap off, as for sync. For an upload,
+  or a state saved before v0.52.0, it is 50%, fixed: a resume takes no flag to
+  change it.
   Check that the source is whole and run the resume again. If the files
   really are gone, clean up and start a fresh upload or sync as above. Up to
   the cap the resume goes ahead and leaves out the files that are gone (above).
