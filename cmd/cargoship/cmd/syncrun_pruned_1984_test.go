@@ -18,13 +18,17 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
-// keyLister answers a "/"-delimited listing from keys, as S3 does: the keys
-// directly under the prefix, and the prefixes one "/" below it. lists counts
-// the listings, and fail, when set, fails the listing of a prefix it holds.
+// keyLister answers a listing from keys, as S3 does, in key order: with a
+// "/" delimiter, the keys directly under the prefix, and the prefixes one
+// "/" below it; without one, the keys under the prefix after StartAfter, or
+// after the continuation token, page keys a page (1,000 when 0, #2378).
+// lists counts the listings, and fail, when set, fails the listing of a
+// prefix it holds. A delimited listing is one page.
 type keyLister struct {
 	keys  []string
 	fail  map[string]error
 	lists *atomic.Int32
+	page  int
 }
 
 func (l keyLister) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
@@ -35,11 +39,21 @@ func (l keyLister) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _
 	if err := l.fail[prefix]; err != nil {
 		return nil, err
 	}
+	after := aws.ToString(in.StartAfter)
+	if t := aws.ToString(in.ContinuationToken); t != "" {
+		after = t
+	}
+	limit := l.page
+	if limit == 0 {
+		limit = 1000
+	}
+	keys := slices.Clone(l.keys)
+	slices.Sort(keys)
 	out := &s3.ListObjectsV2Output{}
 	seen := map[string]bool{}
-	for _, k := range l.keys {
+	for _, k := range keys {
 		rest, under := strings.CutPrefix(k, prefix)
-		if !under {
+		if !under || k <= after {
 			continue
 		}
 		if i := strings.Index(rest, "/"); aws.ToString(in.Delimiter) == "/" && i >= 0 {
@@ -48,6 +62,11 @@ func (l keyLister) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _
 				out.CommonPrefixes = append(out.CommonPrefixes, types.CommonPrefix{Prefix: aws.String(p)})
 			}
 			continue
+		}
+		if in.Delimiter == nil && len(out.Contents) == limit {
+			out.IsTruncated = aws.Bool(true)
+			out.NextContinuationToken = out.Contents[len(out.Contents)-1].Key
+			break
 		}
 		out.Contents = append(out.Contents, types.Object{Key: aws.String(k)})
 	}
@@ -82,14 +101,17 @@ func TestPrunedVersions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{pruned, backedUp, direct}, got,
 		"a manifest under either root keeps a version, a backup isn't one, and a root with nothing is a delete's")
-	assert.Equal(t, int32(11), lists.Load(),
-		"one listing of kept, whose manifest is at its current root, and two of each other version (#2030 review L1)")
+	assert.Equal(t, int32(4), lists.Load(), "#2378: one listing of the uploads tree, one of the pre-#1012 tree for "+
+		"the versions with no manifest at their current root, and two of gone, which neither listing found an object "+
+		"of, root by root, as each version's were (#2030 review L1)")
 
 	t.Run("a failed listing is the cycle's", func(t *testing.T) {
 		boom := errors.New("cargoship-test 1984 listing failed")
-		l := keyLister{keys: keys, fail: map[string]error{manifest.UploadsPrefixes("p")[1] + pruned + "/": boom}}
-		_, err := prunedVersions(context.Background(), l, "b", "p", []string{pruned, kept})
-		require.ErrorIs(t, err, boom)
+		for _, at := range []string{manifest.UploadsPrefixes("p")[0], manifest.UploadsPrefixes("p")[1] + gone + "/"} {
+			l := keyLister{keys: keys, fail: map[string]error{at: boom}}
+			_, err := prunedVersions(context.Background(), l, "b", "p", []string{gone, kept})
+			require.ErrorIs(t, err, boom, at)
+		}
 	})
 	t.Run("none asked, none listed", func(t *testing.T) {
 		var n atomic.Int32

@@ -107,9 +107,14 @@ func noChangeListings2298(t *testing.T, way string, n int) int {
 // roots are in once, from the first root it needs to the last, and the
 // legacy tree once, which no release since #1012 writes: a run that
 // changes nothing costs as many LISTs on a chain of 30 versions as on one
-// of 2. A cycle that diffs against its manifest cache also lists each
-// version's roots for a manifest a `dataset prune` removed (recordPruned,
-// #1984), one LIST a version, which isn't the check's.
+// of 2.
+//
+// #2378: so does a cycle that diffs against its manifest cache. It also
+// looks for the versions whose manifest a `dataset prune` removed
+// (recordPruned, #1984), which listed each version's root, one LIST a
+// version: 37 LISTs a cycle on a chain of 30 versions, against 9 on one of
+// 2. It now lists the uploads/ tree once, from the manifests of the first
+// version it asks about.
 func TestSync_TheChainDataCheckCostsNoMoreForALongerChain(t *testing.T) {
 	for _, way := range chainPaths2298 {
 		t.Run(way, func(t *testing.T) {
@@ -118,12 +123,8 @@ func TestSync_TheChainDataCheckCostsNoMoreForALongerChain(t *testing.T) {
 				counts[n] = noChangeListings2298(t, way, n)
 			}
 			t.Logf("%s: LISTs of a run that changes nothing, by versions: %v", way, counts)
-			perVersion := 0
-			if way == "cycle from the cache" {
-				perVersion = 1 // recordPruned's
-			}
-			assert.Equal(t, counts[2]+8*perVersion, counts[10], "%s: %v", way, counts)
-			assert.Equal(t, counts[2]+28*perVersion, counts[30], "%s: %v", way, counts)
+			assert.Equal(t, counts[2], counts[10], "%s: %v", way, counts)
+			assert.Equal(t, counts[2], counts[30], "%s: %v", way, counts)
 		})
 	}
 }

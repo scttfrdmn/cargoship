@@ -1014,16 +1014,27 @@ or was stopped between its write of the manifest and the check. When a version a
 balance may have emptied is gone beside one that was deleted, the heartbeat names
 the deleted one.
 
-The record costs a writer that can't read its manifests one listing per cycle for
-each version the dataset reads files from that isn't recorded yet, other than the
-version the entry names. That listing is of the version's `uploads/<id>/`, with a
-`/` delimiter, so its chunks aren't listed. A version with no manifest there, as one
-a prune removed or one a release before v0.44.0 stored, gets a second listing, of
-the `PREFIX//uploads/<id>/` such a release used. That is every cycle, in any
-dataset, as nothing a cycle already lists shows that a prune with `--keep-last 2`
-or more removed a manifest under a version it didn't compact. So a dataset that
-reads files from many versions costs as many listings each cycle. A version
-recorded isn't listed again. A prune and then a balance with no cycle
+The record costs a writer that can't read its manifests a listing of the
+`uploads/` tree each cycle, for the versions the dataset reads files from that
+aren't recorded yet, other than the version the entry names. The listing starts
+at the first such version's manifests, so it passes over that version's files.
+When a page ends inside a version whose manifest it found, inside one past the
+manifests' names, as at its chunks, or before a version it hasn't found a
+manifest of, the next page starts at the manifests of the next version it
+hasn't ([#2378](https://github.com/scttfrdmn/cargoship/issues/2378)). So a chain
+whose versions' objects fit in a page of 1,000 costs one LIST, however many
+versions it has. A chain of large versions, or of versions a prune left without
+a manifest, costs at most a LIST a version, as a listing of each version's root
+does. Before, each version got its own listing: 37 LISTs a cycle that
+changes nothing on a chain of 30 versions, against 9 on one of 2. A version
+with no manifest there, as one a prune removed or one a release before v0.44.0
+stored, is looked for in the `PREFIX//uploads/` tree such a release used. A
+version neither listing finds a manifest or any object of, as a direct upload
+whose manifest a prune removed, gets the listings of its own two roots, with a
+`/` delimiter. So does every version, when S3 denies the listing of a tree.
+That is every cycle, in any dataset, as nothing a cycle already lists shows
+that a prune with `--keep-last 2` or more removed a manifest under a version it
+didn't compact. A version recorded isn't listed again. A prune and then a balance with no cycle
 between them still read as a delete, and the cycle after uploads a full version, a
 cost, not a loss. So does an entry a build before v0.52.0 saved, when a balance
 empties a root before a cycle of this build records it.
