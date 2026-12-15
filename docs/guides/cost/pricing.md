@@ -364,13 +364,29 @@ these cases:
   and each chunk's where it proves it.
 - Since v0.54.0, an entry `budget reconcile` opens from a listing for the
   whole of an upload's data in a class: the listing gives each object's size.
-  A later correction of the entry re-prices none of its past. It bills what
-  is left as if as many of its small objects as can be are among it, which
-  errs high. Since what a correction lists need not be what the entry
-  recorded, the INTELLIGENT_TIERING monitoring fee is then charged on as many
-  objects as the bytes can hold, which errs high too.
 - The budget gate, for a direct upload: the scan gives each file's size.
 - What a refused run left stored, which the listing sizes.
+
+An entry with these sizes keeps them when part of it is deleted, by a
+`delete`, a `dataset prune`, a `scuttle` or a `balance`, or when `budget
+reconcile` corrects it. What is left is billed as if as many of its small
+objects as can be are among it, which errs high. What is left is what a
+listing found, though, and a listing can hold objects the entry didn't
+record: copies a direct upload before v0.44.0 left, which the budget doesn't
+count, objects a lifecycle rule moved into the class, or balance chunks no
+entry holds. So since v0.54.0 the INTELLIGENT_TIERING monitoring fee on what
+is left is charged on as many objects as the bytes can hold, which errs high
+too. v0.53.0 took what was left to be part of what the entry recorded, which
+could bill the fee low: from 990 objects of 4 KiB and 10 of 1 MiB, a delete
+of the 990 that left 4 legacy copies of 200 KB beside the 10 was billed the
+fee on 10 objects, where S3 bills 14
+([#2275](https://github.com/scttfrdmn/cargoship/issues/2275)). This applies
+to the entries v0.53.0 recorded too: the days since such a close that the
+ledger hasn't yet settled into the project's history are re-priced up, and
+the months it has settled are unchanged, but where a re-pricing replays
+them, as a provisional entry's does. A v0.53.0 machine that shares the
+budget store bills those days the fee on fewer objects, so the two report
+different spend for them until every machine is upgraded.
 
 Elsewhere CargoShip knows only how many objects there are and their total:
 

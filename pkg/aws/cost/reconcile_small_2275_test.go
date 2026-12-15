@@ -1,6 +1,7 @@
 package cost
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -163,8 +164,14 @@ func monitoredIn(t *testing.T, en AccrualEntry, from time.Time, objects, bytes i
 // part of what the entry recorded: the 990 merged into 4 of about 1 MiB,
 // 14 large objects. SmallObjects.Bound, which takes what is left for part
 // of the set, charged 10 of them, low. A correction's remainder is charged
-// on as many as the bytes can hold again (#2275 review). A deletion's,
-// which is part of the set, stays exact.
+// on as many as the bytes can hold again (#2275 review).
+//
+// #2428 review, round 2: so is a deletion's. What it leaves is a listing
+// after it of every data object under the upload's root, which can hold
+// objects the set didn't: 4 of 200,000 B beside the 10 of 1 MiB, copies a
+// direct upload before v0.44.0 left, say, were charged as 10 where S3
+// charges 14. What a close in raw bytes leaves is part of what was open,
+// and is charged as that was.
 func TestPlanReconcile_ChargesTheMonitoringFeeHighAfterACorrection(t *testing.T) {
 	const it = "INTELLIGENT_TIERING"
 	u := listedOf(it, 990, 4<<10, 10, 1<<20)
@@ -183,31 +190,61 @@ func TestPlanReconcile_ChargesTheMonitoringFeeHighAfterACorrection(t *testing.T)
 	assert.InDelta(t, float64(pricingfallback.MonitoredAtMost(m.Objects, m.Bytes)),
 		monitoredIn(t, averaged, first, m.Objects, m.Bytes), 1e-6, "on the average, as many as the bytes can hold")
 	require.Equal(t, int64(110), pricingfallback.MonitoredAtMost(m.Objects, m.Bytes))
+	// monthAfter is the first of the month after at's.
+	monthAfter := func(at time.Time) time.Time {
+		return time.Date(at.Year(), at.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+	}
+
+	later := reconcileAt.AddDate(0, 2, 0)
+	v := storedUpload(dataIn(it, m.Bytes, 14))
+	var merged ListedSmall
+	for range 14 {
+		merged.Add(m.Bytes / 14)
+	}
+	merged.Bytes = m.Bytes
+	v.Small = map[string]ListedSmall{it: merged}
+	out2, rep, err := planReconcile(out, ReconcileRequest{Project: "p", At: later,
+		Listings: []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{"up-s": v})}}, testOpen, nil)
+	require.NoError(t, err)
+	require.Equal(t, []ReconcileCode{ReconcileResized}, codesOf(rep))
+	resized := entryByID(t, out2, opened.ID)
 
 	t.Run("a correction", func(t *testing.T) {
-		later := reconcileAt.AddDate(0, 2, 0)
-		v := storedUpload(dataIn(it, m.Bytes, 14))
-		var merged ListedSmall
-		for range 14 {
-			merged.Add(m.Bytes / 14)
-		}
-		merged.Bytes = m.Bytes
-		v.Small = map[string]ListedSmall{it: merged}
-		out2, rep, err := planReconcile(out, ReconcileRequest{Project: "p", At: later,
-			Listings: []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{"up-s": v})}}, testOpen, nil)
-		require.NoError(t, err)
-		require.Equal(t, []ReconcileCode{ReconcileResized}, codesOf(rep))
-		resized := entryByID(t, out2, opened.ID)
-		month := later.AddDate(0, 1, 0)
-		from := time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, time.UTC)
-		assert.InDelta(t, 14, monitoredIn(t, resized, from, 14, m.Bytes), 1e-6,
+		assert.InDelta(t, 14, monitoredIn(t, resized, monthAfter(later), 14, m.Bytes), 1e-6,
 			"each of the 14 large objects a correction found, not 10")
 	})
 	t.Run("a deletion", func(t *testing.T) {
 		deleted := opened
 		deleted.Closes = []AccrualClose{{ID: "d1", At: reconcileAt.AddDate(0, 0, 1), Reason: CloseDelete,
 			StoredBytes: 5 * 4 << 10, Objects: 5, RemainingBytes: m.Bytes - 5*4<<10, RemainingObjects: m.Objects - 5}}
-		assert.InDelta(t, 10, monitoredIn(t, deleted, first, m.Objects-5, m.Bytes-5*4<<10), 1e-6,
-			"what a deletion left is part of the set: the fee on exactly its large objects")
+		left := m.Bytes - 5*4<<10
+		require.Equal(t, int64(110), pricingfallback.MonitoredAtMost(m.Objects-5, left))
+		assert.InDelta(t, 110, monitoredIn(t, deleted, monthAfter(reconcileAt.AddDate(0, 0, 1)), m.Objects-5, left), 1e-6,
+			"what a deletion's listing found left need not be part of the set: as many as the bytes can hold")
+	})
+	t.Run("a deletion that leaves objects the set didn't hold", func(t *testing.T) {
+		at := reconcileAt.AddDate(0, 0, 1)
+		left := int64(10<<20 + 4*200_000)
+		out3, rep, err := planDeletion(out, AccrualDeletion{UploadID: opened.UploadID, Location: testLocation, Reason: CloseDelete,
+			Classes: map[string]DeletedClass{it: {DeletedBytes: 990 * 4 << 10, DeletedObjects: 990, RemainingBytes: left,
+				RemainingObjects: 14}}}, at)
+		require.NoError(t, err)
+		require.Len(t, rep.Closed, 1)
+		deleted := entryByID(t, out3, opened.ID)
+		require.Len(t, deleted.Closes, 1)
+		require.False(t, deleted.Closes[0].Whole)
+		assert.InDelta(t, 14, monitoredIn(t, deleted, monthAfter(at), 14, left), 1e-6,
+			"S3 charges the fee on each of the 14 objects of 128 KB or more the deletion left, not 10")
+	})
+	t.Run("a correction, then a close in raw bytes", func(t *testing.T) {
+		// The raw close leaves 13 of the 14 the correction listed, which
+		// are as much a listing's as they were.
+		at := later.AddDate(0, 0, 1)
+		closed := resized
+		closed.Closes = append(slices.Clone(resized.Closes), AccrualClose{ID: "w1", At: at, Reason: CloseDelete, Raw: true,
+			StoredBytes: m.Bytes / 14, Objects: 1, RemainingBytes: m.Bytes - m.Bytes/14, RemainingObjects: 13})
+		left := m.Bytes - m.Bytes/14
+		assert.InDelta(t, 13, monitoredIn(t, closed, monthAfter(at), 13, left), 1e-6,
+			"each of the 13 large objects left of what the correction found")
 	})
 }

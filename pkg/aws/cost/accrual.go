@@ -739,10 +739,11 @@ type accrualSpan struct {
 	from, to       time.Time
 	bytes, objects int64
 	rate           *AccrualRate
-	// listed is what is open as a correction found it (corrected): a
-	// listing that may hold objects the entry's Small doesn't describe, so
-	// its INTELLIGENT_TIERING fee is charged on as many objects as its
-	// bytes can hold (#2275 review).
+	// listed is what is open as a partial close's listing found it, or
+	// what is left of that (listedRemainder): a listing that may hold
+	// objects the entry's Small doesn't describe, so its
+	// INTELLIGENT_TIERING fee is charged on as many objects as its bytes can
+	// hold (#2275 review).
 	listed bool
 }
 
@@ -813,21 +814,29 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 		if leftBytes <= 0 && leftObjects <= 0 {
 			return spans, charges // fully closed at at
 		}
-		cur = accrualSpan{from: at, bytes: leftBytes, objects: leftObjects, listed: cur.listed || c.corrected()}
+		cur = accrualSpan{from: at, bytes: leftBytes, objects: leftObjects, listed: cur.listed || c.listedRemainder()}
 	}
 	return e.atRates(spans, cur), charges
 }
 
-// corrected reports whether c is a partial close whose remainder a
-// correction gives, not a deletion (#2275 review): a reconcile's resize,
-// which lists the data as it is now, or a change by hand. What is left may
-// then hold objects the entry's set didn't, so it isn't shown to be part of
-// that set, which SmallObjects.Bound's count of the objects
-// INTELLIGENT_TIERING monitors assumes: from 990 objects of 4 KiB and 10 of
-// 1 MiB, the 14 of 1 MiB a listing finds after the small ones were merged
-// counted 10. A deletion's (delete, prune, scuttle, balance) is part of it.
-func (c AccrualClose) corrected() bool {
-	return !c.Whole && (c.Reason == CloseReconcile || c.Reason == CloseHand)
+// listedRemainder reports whether what c leaves open is what a listing
+// found (#2275 review): every partial close's but one in raw bytes (Raw),
+// which leaves the share of what was open it didn't delete. A reconcile's
+// resize lists the data as it is now, and a deletion (delete, prune,
+// scuttle, balance) lists what is left after it, every data object under
+// the upload's root. Either may hold objects the entry's set didn't: copies
+// a direct upload before v0.44.0 left, which the budget doesn't count,
+// objects a lifecycle rule moved into the class, or balance chunks no
+// cohort's range holds. So what is left isn't shown to be part of that set,
+// which SmallObjects.Bound's count of the objects INTELLIGENT_TIERING
+// monitors assumes: from 990 objects of 4 KiB and 10 of 1 MiB, the 14 of
+// 1 MiB a listing finds after the small ones were merged, or deleted beside
+// 4 of 200,000 B it holds too, counted 10. #2428 review, round 2: a deletion
+// was taken for part of the set, which billed that low. A change by hand
+// (CloseHand) gives what is left too. What a raw close leaves is part of
+// what was open, and listed when that was (timeline).
+func (c AccrualClose) listedRemainder() bool {
+	return !c.Whole && !c.Raw
 }
 
 // atRates is spans with s appended, split at each of e's re-pricings
@@ -1020,12 +1029,12 @@ func (e *AccrualEntry) monthlyAt(r *AccrualRate, bytes, objects int64) pricelist
 	return e.monthlyOf(r, bytes, objects, false)
 }
 
-// monthlyOf is monthlyAt, of what a correction found when listed
-// (accrualSpan.listed): its INTELLIGENT_TIERING fee is then charged on as
-// many objects as its bytes can hold (MonitoredAtMost), which errs high, as
-// it is for an entry with no Small, since it may not be part of the set
-// Small describes (#2275 review). Its storage is billed as monthlyAt bills
-// it, never below the average's rule.
+// monthlyOf is monthlyAt, of what a partial close's listing found when
+// listed (accrualSpan.listed): its INTELLIGENT_TIERING fee is then charged
+// on as many objects as its bytes can hold (MonitoredAtMost), which errs
+// high, as it is for an entry with no Small, since it may not be part of
+// the set Small describes (#2275 review). Its storage is billed as
+// monthlyAt bills it, never below the average's rule.
 func (e *AccrualEntry) monthlyOf(r *AccrualRate, bytes, objects int64, listed bool) pricelist.Amount {
 	if bytes <= 0 && objects <= 0 {
 		return pricelist.Amount{}
