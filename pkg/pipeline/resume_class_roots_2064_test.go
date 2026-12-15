@@ -76,7 +76,7 @@ func TestResumedClass_ListsALegacyStatesRoots(t *testing.T) {
 	t.Run("the tier the scan gives a stored file", func(t *testing.T) {
 		p, f, _ := legacyResume(sel)
 		s := &ScannerStage{config: &ScannerConfig{TierSelector: sel, TierChunkingStrategy: "tier-aware"}, pipeline: p}
-		class, ok := s.storedTier(ctx, f.Path, f.Size, f.ModTime, false)
+		class, ok := s.storedTier(ctx, f.Path, f.Size, f.ModTime, scannedID(f), false)
 		assert.Equal(t, types.StorageClassDeepArchive, class)
 		assert.True(t, ok)
 	})

@@ -107,7 +107,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --incremental                      Enable incremental sync: only upload new or changed files
       --json                             Print one JSON result object on stdout when the run ends (progress and logs go to stderr)
       --kms-key-id string                AWS KMS key ID or ARN for encryption (data chunks encrypted with SSE-KMS)
-      --no-file-checksums                Disable per-file content checksums (faster uploads, but 'verify --deep' can't confirm per-file integrity)
+      --no-file-checksums                Disable per-file content checksums (faster uploads, but 'verify --deep' can't confirm per-file integrity, and a resume takes a stored file as unchanged on its size and modification time alone)
       --optimization                     Pace each chunk upload with a BBR-fed congestion pacer that backs off on S3 503 SlowDown (--congestion-control picks the algorithm) (default true)
       --prev-manifest string             Path to previous manifest JSON (or .json.gz) for incremental sync
       --project string                   Project ID for cost tracking (e.g. 'dvc_cache' for DVC remotes)
