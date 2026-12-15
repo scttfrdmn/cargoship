@@ -44,7 +44,28 @@ func TestEstimate_EmptyDirectory(t *testing.T) {
 			})
 			require.NoError(t, err, "stdout:\n%s\nstderr:\n%s", stdout, stderr)
 			if tt.jsonOut {
-				assert.Empty(t, stdout, "nothing to estimate: no JSON document")
+				// #2320: a document of zeros, not an empty stdout a JSON
+				// reader fails on.
+				var got struct {
+					Estimate struct {
+						TotalUploadCost  *float64 `json:"total_upload_cost"`
+						TotalMonthlyCost *float64 `json:"total_monthly_cost"`
+						ArchiveCount     *int     `json:"archive_count"`
+						Region           string   `json:"region"`
+						StorageClass     string   `json:"storage_class"`
+					} `json:"cost_estimate"`
+					SizeBasis string `json:"size_basis"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout is not one JSON document:\n%s\nstderr:\n%s", stdout, stderr)
+				require.NotNil(t, got.Estimate.TotalUploadCost)
+				require.NotNil(t, got.Estimate.TotalMonthlyCost)
+				require.NotNil(t, got.Estimate.ArchiveCount)
+				assert.Zero(t, *got.Estimate.TotalUploadCost)
+				assert.Zero(t, *got.Estimate.TotalMonthlyCost)
+				assert.Zero(t, *got.Estimate.ArchiveCount)
+				assert.Equal(t, "us-east-1", got.Estimate.Region)
+				assert.Equal(t, "STANDARD", got.Estimate.StorageClass)
+				assert.Equal(t, "uncompressed", got.SizeBasis)
 				assert.Contains(t, stderr, "No files found to archive")
 			} else {
 				assert.Contains(t, stdout, "No files found to archive")

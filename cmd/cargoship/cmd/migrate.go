@@ -216,11 +216,12 @@ Examples:
 				displayResult(result, sourceArchive, destination)
 			}
 
-			// Display warnings/errors
+			// #2320: errors, on stderr. They were "Warnings:" on stdout,
+			// among the results.
 			if len(result.Errors) > 0 {
-				fmt.Println("\n⚠️  Warnings:")
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "\n❌ Errors:")
 				for _, err := range result.Errors {
-					fmt.Printf("  • %v\n", err)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "  • %v\n", err)
 				}
 			}
 

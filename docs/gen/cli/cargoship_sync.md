@@ -84,16 +84,20 @@ JSON output (--json):
   the changed files only, for an incremental run), direct, storage_class
   (empty with auto_tier), skipped {symlinks, special}, and previous_upload_id
   for an incremental run. sync adds dataset_id and version, and deleted with
-  --track-deletes. When there is nothing to upload, upload_id is empty and
-  unchanged is true. When the upload --resume would resume already completed,
+  --track-deletes. When there is nothing to upload, upload_id is empty,
+  unchanged is true, and direct is how the version it follows stores its
+  files. When the upload --resume would resume already completed,
   already_completed is true, upload_id and manifest_key are that upload's, and
   files, bytes and chunks are 0: nothing was uploaded. A sync --dry-run sets
-  dry_run, with files and bytes the changes it would upload. On failure the object is {"error", "exit_code",
-  "upload_id" once the run has one}, and the exit code is the same as without
-  --json. A run that left out files that vanished, were replaced or changed
-  while they were read stored and recorded the rest: its object is the
-  result, with skipped_files [{path, reason (vanished, replaced or changed),
-  detail}], error and exit_code 1.
+  dry_run, with or without changes; files and bytes are the changes it would
+  upload, and direct is whether it would store them one object a file. On
+  failure the object is {"error", "exit_code", "upload_id" once the run has
+  one}, and the exit code is the same as without --json. A command line that
+  can't be parsed, as one with an unknown flag or a flag value of the wrong
+  type, prints its error on stderr only, and exits 2. A run that left out
+  files that vanished, were replaced or changed while they were read stored
+  and recorded the rest: its object is the result, with skipped_files [{path,
+  reason (vanished, replaced or changed), detail}], error and exit_code 1.
 
 
 ```

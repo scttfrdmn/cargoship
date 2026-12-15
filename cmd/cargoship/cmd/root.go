@@ -135,6 +135,7 @@ func NewRootCmdWithVersion(lo io.Writer, versionInfo string) *cobra.Command {
 	// lumping them in with runtime failures.
 	attachUsageClassifier(cmd)
 	rejectUnknownSubcommands(cmd) // #1461
+	reportJSONUsageErrors(cmd)    // #2320: after rejectUnknownSubcommands, which sets Args too
 
 	// #1651: the logger every command installs in its pre-run, installed
 	// now too. An error raised before the pre-run, as a flag cobra can't

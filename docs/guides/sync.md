@@ -1219,13 +1219,18 @@ cargoship sync ./my-data s3://my-bucket/backups/ --json
 
 - `files` and `bytes` are this version's new and changed files, not the whole
   dataset.
-- With nothing to upload, `upload_id` is empty, `"unchanged": true` is set, and
-  `dataset_id` and `version` name the current version.
-- `--dry-run` sets `"dry_run": true`, with `files` and `bytes` the changes it
-  would upload.
+- With nothing to upload, `upload_id` is empty, `"unchanged": true` is set,
+  `dataset_id` and `version` name the current version, and `direct` is how the
+  dataset stores its files.
+- `--dry-run` sets `"dry_run": true`, with changes or without, with `files` and
+  `bytes` the changes it would upload, and `direct` whether it would store them
+  one object a file. Before v0.54.0 a dry run with no changes omitted
+  `dry_run`, and every dry run said `"direct": false`.
 - `--track-deletes` adds `deleted`, the deletions this version records.
 - A failure prints `{"error": …, "exit_code": …}` instead, with the same exit code
-  as without `--json`.
+  as without `--json`, and since v0.54.0 so does an error raised before the sync
+  starts, such as a wrong number of arguments. A command line that can't be
+  parsed, as one with an unknown flag, prints its error on stderr only.
 - A sync that left out files that vanished, were replaced or changed while it
   read them (since v0.53.0) recorded its version without them: it prints the
   result with `skipped_files`, `error` and `"exit_code": 1`, and exits 1

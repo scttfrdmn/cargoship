@@ -89,7 +89,10 @@ is set, worker counts are sized from the first directory. --resume and
 
 	// Performance tuning flags
 	cmd.Flags().Int("shards", 8, "Number of S3 prefix shards for parallel uploads")
-	cmd.Flags().Int("workers", 4, "Workers per stage (scanner, archiver, uploader)")
+	cmd.Flags().Int("workers", 4, "Workers per stage (scanner, archiver, uploader). Unset, each stage's count is "+
+		"chosen from the source's file count and size, or is 4 when the source can't be measured")
+	// #2320: the help said "(default 4)", which is only the fallback.
+	cmd.Flags().Lookup("workers").DefValue = "adaptive"
 	// #1492: the default was 200, which nothing read, so every upload was
 	// adaptive; 0 keeps that.
 	cmd.Flags().Int64("chunk-size-mb", 0, fmt.Sprintf("Fixed chunk size in MB, %d-%d; 0 sizes chunks adaptively", minChunkSizeMB, maxChunkSizeMB))

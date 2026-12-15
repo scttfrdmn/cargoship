@@ -565,6 +565,10 @@ version instead.
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n", mixedChainNote(previousManifest, mixed))
 				}
 				jsonRes.Unchanged = true
+				// #2320: a dry run with no changes is a dry run too, and
+				// direct is how the dataset stores its files.
+				jsonRes.DryRun = dryRun
+				jsonRes.Direct = parentTransferMode(previousManifest) == resume.TransferModeDirect
 				if jsonOut && previousManifest != nil {
 					// #1279: the current version, which this sync leaves as it is.
 					id, next := manifest.NextVersion(ctx, previousManifest, store.fetcherFor(previousManifest))
@@ -602,6 +606,9 @@ version instead.
 				// #1279: files and bytes are what the sync would upload.
 				jsonRes.DryRun = true
 				jsonRes.Files, jsonRes.Bytes, jsonRes.Deleted = int64(len(changedFiles)), totalSize, len(delta.Deleted)
+				if jsonOut { // #2320: as the sync would store them
+					jsonRes.Direct = syncDryRunDirect(ctx, absPath, changedFiles, excludes, previousManifest, chunkFlags, encryptManifest)
+				}
 				return nil
 			}
 			// #1888: a version that gives its dataset an encrypted manifest says

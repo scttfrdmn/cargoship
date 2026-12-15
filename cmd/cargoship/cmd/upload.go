@@ -1126,6 +1126,8 @@ Examples:
 					}
 					jsonRes.Unchanged, jsonRes.PreviousUploadID = true, prevUploadID
 					jsonRes.Skipped = planSkipped
+					// #2320: how the version it follows stores its files.
+					jsonRes.Direct = parentTransferMode(plan.prev) == resume.TransferModeDirect
 					return nil
 				}
 				// #1562: numbered after the dataset's HEAD, not after --prev-manifest.

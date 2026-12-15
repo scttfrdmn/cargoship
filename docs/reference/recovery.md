@@ -850,7 +850,10 @@ remounting the source directory looks like a first sync, and uploads everything.
 new upload at its size, and the archive held nothing the new format can't store
 ([#911](https://github.com/scttfrdmn/cargoship/issues/911)). Otherwise it keeps
 the original, prints the reason, and exits `1`. Your data is in both places.
-Check the reason before you delete the original by hand.
+Check the reason before you delete the original by hand. It is on stderr, under
+"Errors:" with `original archive kept:`; before v0.54.0
+([#2320](https://github.com/scttfrdmn/cargoship/issues/2320)) it was on stdout,
+under "Warnings:".
 
 ### An upload is refused by a budget or quota
 
