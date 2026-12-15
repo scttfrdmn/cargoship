@@ -118,9 +118,10 @@ func extractionDirs(t *testing.T, dir string) []string {
 // context.Background() and caught no signal: SIGINT or SIGTERM killed it
 // mid-run, saving no checkpoint, leaving its extraction directory behind,
 // and saying nothing. It stops as upload does now: the upload keeps what it
-// stored, its partial manifest and its resume state, the original archive
-// is kept, the extracted files are removed unless --keep-temp, and migrate
-// exits 130 or 143, saying which upload is left and the way on.
+// stored and its partial manifest, the original archive is kept, the
+// extracted files are removed unless --keep-temp, and with them the resume
+// state (#2314 review), and migrate exits 130 or 143, saying which upload is
+// left and the way on.
 func TestMigrate_StopsOnASignal(t *testing.T) {
 	t.Run("the extracted files removed", func(t *testing.T) {
 		e := newUploadEmulator(t)
@@ -129,10 +130,15 @@ func TestMigrate_StopsOnASignal(t *testing.T) {
 		tempDir := t.TempDir()
 
 		r := e.signalledMigrate(t, key, prefix, tempDir, syscall.SIGTERM, "--delete-original")
-		e.assertMigrateInterrupted(t, r, key, prefix)
-		assert.ErrorContains(t, r.err, "The extracted files it uploads from are removed, so it can't be resumed")
+		e.assertMigrateInterrupted(t, r, key, prefix, false)
+		assert.ErrorContains(t, r.err, "The extracted files it uploads from are removed, so it can't be resumed, "+
+			"and its local resume state is removed with them")
 		assert.ErrorContains(t, r.err, "`cargoship delete` upload "+r.id)
 		assert.Empty(t, extractionDirs(t, tempDir), "the extracted files are removed")
+		// #2314 review: and the state whose source they were. `cargoship
+		// delete` doesn't remove a local state, so `resume list` offered it
+		// for ever.
+		assert.False(t, resume.StateExists(r.id), "the resume state of the removed files is removed: %v", r.err)
 	})
 	t.Run("while it extracts the archive", func(t *testing.T) {
 		e := newUploadEmulator(t)
@@ -195,7 +201,7 @@ func TestMigrate_StopsOnASignal(t *testing.T) {
 		tempDir := t.TempDir()
 
 		r := e.signalledMigrate(t, key, prefix, tempDir, syscall.SIGINT, "--keep-temp")
-		e.assertMigrateInterrupted(t, r, key, prefix)
+		e.assertMigrateInterrupted(t, r, key, prefix, true)
 		assert.Equal(t, ExitInterrupted, ExitCode(r.err), "%v", r.err)
 		dirs := extractionDirs(t, tempDir)
 		require.Len(t, dirs, 1, "--keep-temp keeps the extracted files")
@@ -209,26 +215,67 @@ func TestMigrate_StopsOnASignal(t *testing.T) {
 		require.NoError(t, err, "the resume completes the upload")
 		assert.Len(t, m.Files, interruptedFiles)
 	})
+	// #2314 review: a signal before the upload's first write, as the
+	// pipeline checks its upload ID, said the extracted files were removed,
+	// though --keep-temp kept them, and named no directory.
+	t.Run("--keep-temp, before the upload's first write", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		const key, prefix = "legacy/archive-2314.tar.gz", "migrate-signal-keep-first-write-2314"
+		putLegacyArchive(t, e, key, map[string]string{"a.txt": "cargoship-test 2314 a\n"})
+		tempDir := t.TempDir()
+		endpoint, held := heldUploadIDCheck(t, prefix)
+		useEndpoint(t, endpoint)
+		keep := make(chan os.Signal, 1)
+		signal.Notify(keep, syscall.SIGTERM)
+		defer signal.Stop(keep)
+		done := make(chan signalledRun, 1)
+		go func() { done <- e.migrateCmd(key, prefix, tempDir, "--keep-temp") }()
+		select {
+		case <-held:
+		case <-time.After(60 * time.Second):
+			t.Fatal("the migration's upload never checked its upload ID")
+		}
+		require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGTERM))
+		var r signalledRun
+		select {
+		case r = <-done:
+		case <-time.After(60 * time.Second):
+			t.Fatal("the migration did not return after SIGTERM")
+		}
+
+		require.Error(t, r.err, r.out)
+		assert.Equal(t, ExitTerminated, ExitCode(r.err), "%v", r.err)
+		dirs := extractionDirs(t, tempDir)
+		require.Len(t, dirs, 1, "--keep-temp keeps the extracted files")
+		assert.ErrorContains(t, r.err, "migration interrupted by SIGTERM before it stored anything: --keep-temp kept "+
+			"the extracted files in "+dirs[0])
+		assert.NotContains(t, r.err.Error(), "the extracted files are removed")
+		assert.Empty(t, stateUnder(e.bucket, prefix), "no resume state is saved")
+	})
 }
 
 // assertMigrateInterrupted checks what every migration r a signal stopped
-// mid-upload says and keeps.
-func (e *uploadEmulator) assertMigrateInterrupted(t *testing.T, r signalledRun, key, prefix string) {
+// mid-upload says and keeps; kept is whether --keep-temp kept the extracted
+// files, and with them the resume state.
+func (e *uploadEmulator) assertMigrateInterrupted(t *testing.T, r signalledRun, key, prefix string, kept bool) {
 	t.Helper()
 	require.Error(t, r.err, "a migration stopped by a signal must say so: %s", r.out)
 	var stopped *InterruptedError
 	require.True(t, errors.As(r.err, &stopped), "%v", r.err)
 	assert.Equal(t, stopped.ExitCode(), ExitCode(r.err))
 	assert.Equal(t, r.id, stopped.UploadID)
-	assert.ErrorContains(t, r.err, "upload "+r.id+" keeps what it stored, its partial manifest and its local resume state")
+	if kept {
+		assert.ErrorContains(t, r.err, "upload "+r.id+" keeps what it stored, its partial manifest and its local resume state")
+		assert.True(t, resume.StateExists(r.id), "the resume state is kept: %v", r.err)
+	} else {
+		assert.ErrorContains(t, r.err, "upload "+r.id+" keeps what it stored and its partial manifest")
+	}
 	assert.ErrorContains(t, r.err, "the original archive is kept")
 	assert.NotContains(t, r.err.Error(), "--resume", "migrate has no --resume flag")
 
-	assert.True(t, resume.StateExists(r.id), "the resume state is kept: %v", r.err)
 	partial, err := manifest.DownloadPartialManifestFromS3(context.Background(), e.s3, e.bucket, prefix, r.id)
 	require.NoError(t, err, "the partial manifest is saved")
 	assert.NotEmpty(t, partial.Chunks, "the partial manifest records the chunk stored before the signal")
-	assert.Empty(t, e.openMultipartKeys(t, prefix), "no multipart upload is left open")
 	_, err = e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key)})
 	assert.NoError(t, err, "the original archive is kept")
 }

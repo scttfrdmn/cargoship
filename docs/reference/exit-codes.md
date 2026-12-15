@@ -150,7 +150,8 @@ restore again later. See
   it is in has saved its state, and exits `0`; with `--once`, the cycle's
   failure exits `1`. Other commands are simply ended by the signal. A second
   signal, or systemd's `SIGKILL` after its stop timeout,
-  ends the command at once. On Windows, Ctrl-C and Ctrl-Break are `SIGINT`,
+  ends the command at once; for `ghostship run` since v0.54.0, which swallowed
+  every signal after the first. On Windows, Ctrl-C and Ctrl-Break are `SIGINT`,
   and closing the console is `SIGTERM`, with about 5 seconds to save; a
   logoff or shutdown usually ends the process without a signal, unless it
   runs as a service.

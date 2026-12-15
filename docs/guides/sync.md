@@ -698,7 +698,8 @@ shutdown) stops a sync as it stops an upload
 ([#2314](https://github.com/scttfrdmn/cargoship/issues/2314)): it keeps what
 it stored, saves its partial manifest and its local resume state, aborts its
 open multipart uploads, and exits `130` or `143` naming
-`cargoship resume <upload-id>`. Before, the signal killed it: nothing was
+`cargoship resume <upload-id>`. A signal before its first write stores and
+saves nothing, and says to run the sync again. Before, the signal killed it: nothing was
 saved, a chunk's open multipart upload kept billing its parts, and the resume
 uploaded everything again. A sync now saves its partial manifest beside its
 chunks while it runs, as an upload does, and deletes it once the version is

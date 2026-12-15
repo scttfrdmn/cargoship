@@ -55,3 +55,23 @@ func TestInterruptedUpload(t *testing.T) {
 		})
 	}
 }
+
+// TestReviewErrors_2314 pins the errors the #2314 review added: the failure
+// of an upload whose final manifest is unconfirmed names the upload and
+// unwraps to the pipeline's error, and a failure with KeepTemp names the
+// directory that holds the extracted files and unwraps to the failure.
+func TestReviewErrors_2314(t *testing.T) {
+	u := &pipeline.ManifestUnconfirmedError{Bucket: "b", Key: "p/uploads/u-2314/manifest.json.gz",
+		WriteErr: errors.New("cargoship-test 2314: write"), ReadErr: errors.New("cargoship-test 2314: read")}
+	err := error(&UnconfirmedUploadError{UploadID: "u-2314", Err: u})
+	assert.ErrorContains(t, err, "upload u-2314: the final manifest s3://b/p/uploads/u-2314/manifest.json.gz may or may not be stored")
+	var got *pipeline.ManifestUnconfirmedError
+	require.True(t, errors.As(err, &got))
+	assert.Same(t, u, got)
+
+	kept := &KeptFilesError{Dir: "/x/cargoship-migrate-1", Err: err}
+	assert.EqualError(t, kept, err.Error()+"; the extracted files are kept in /x/cargoship-migrate-1")
+	var unconfirmed *UnconfirmedUploadError
+	require.True(t, errors.As(kept, &unconfirmed), "it unwraps to the failure")
+	assert.Equal(t, "u-2314", unconfirmed.UploadID)
+}

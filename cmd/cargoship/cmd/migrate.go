@@ -211,9 +211,12 @@ Examples:
 			result, err := migrator.Migrate(runCtx, req)
 			stopSignals()
 			if sig := caughtSignal(); stoppedBySignal(sig, err) {
-				return newMigrateInterruptedError(sig, err, keepTemp)
+				return newMigrateInterruptedError(sig, err)
 			} else if sig != nil {
 				warnMigrateSignal(cmd.ErrOrStderr(), sig, result, err)
+			}
+			if u := unconfirmedMigration(err, destBucket, destPrefix); u != nil {
+				return u // #2314 review
 			}
 			if err != nil {
 				return fmt.Errorf("migration failed: %w", err)
@@ -287,49 +290,92 @@ Examples:
 // (#2314). It unwraps to the *InterruptedError, so it exits 130 or 143.
 // UploadID is the upload the signal stopped, or "" when it came before the
 // upload started, which stores nothing. tempDir is where --keep-temp kept
-// the extracted files ("" when they were removed, or it isn't known).
+// the extracted files, "" when they were removed. state says what became of
+// the upload's local resume state once its files were removed.
 type migrateInterruptedError struct {
 	*InterruptedError
-	keepTemp bool
-	tempDir  string
+	tempDir string
+	state   string
 }
 
 // newMigrateInterruptedError is the error of a migration that sig stopped,
-// which failed with err; keepTemp is --keep-temp.
-func newMigrateInterruptedError(sig os.Signal, err error, keepTemp bool) error {
-	e := &migrateInterruptedError{InterruptedError: &InterruptedError{Signal: sig}, keepTemp: keepTemp}
+// which failed with err.
+func newMigrateInterruptedError(sig os.Signal, err error) error {
+	e := &migrateInterruptedError{InterruptedError: &InterruptedError{Signal: sig}}
+	var kept *migration.KeptFilesError
+	if errors.As(err, &kept) {
+		e.tempDir = kept.Dir
+	}
 	var stopped *migration.InterruptedUploadError
 	if errors.As(err, &stopped) {
 		e.UploadID = stopped.UploadID
-		if st, lerr := resume.LoadState(stopped.UploadID); keepTemp && lerr == nil {
-			e.tempDir = st.SourceDir
+		if e.tempDir == "" {
+			e.state = dropSourcelessState(stopped.UploadID)
 		}
 	}
 	return e
+}
+
+// dropSourcelessState removes the local resume state of upload id, whose
+// source, the extracted files, the migration removed (#2314 review): no
+// resume can read them, and `cargoship delete` doesn't remove a local state,
+// so `resume list` offered the upload as resumable for ever. It returns what
+// to tell the user, as a clause that follows "it can't be resumed".
+func dropSourcelessState(id string) string {
+	if err := resume.DeleteState(id); err != nil {
+		return fmt.Sprintf(", but its local resume state couldn't be removed (%v): `cargoship resume clean %s` "+
+			"removes it", err, id)
+	}
+	return ", and its local resume state is removed with them"
 }
 
 // Error names the signal, what is kept, and the way on.
 func (e *migrateInterruptedError) Error() string {
 	name := signalName(e.Signal)
 	if e.UploadID == "" {
+		if e.tempDir != "" {
+			return fmt.Sprintf("migration interrupted by %s before it stored anything: --keep-temp kept the extracted "+
+				"files in %s, and the original archive is kept. Run the same command again to migrate it, which "+
+				"extracts it again, and remove %s", name, e.tempDir, e.tempDir)
+		}
 		return fmt.Sprintf("migration interrupted by %s before it stored anything: the extracted files are removed, and "+
 			"the original archive is kept. Run the same command again to migrate it", name)
 	}
-	kept := fmt.Sprintf("migration interrupted by %s: upload %s keeps what it stored, its partial manifest and its "+
-		"local resume state, and the original archive is kept", name, e.UploadID)
-	switch {
-	case e.keepTemp && e.tempDir != "":
-		return fmt.Sprintf("%s. --keep-temp kept the extracted files in %s: run `cargoship resume %s` to finish the "+
-			"upload from them, or run the same command again to migrate the archive afresh, and `cargoship delete` "+
-			"upload %s", kept, e.tempDir, e.UploadID, e.UploadID)
-	case e.keepTemp:
-		return fmt.Sprintf("%s. --keep-temp kept the extracted files under the --temp-dir: run `cargoship resume %s` "+
-			"to finish the upload from them, or run the same command again to migrate the archive afresh, and "+
-			"`cargoship delete` upload %s", kept, e.UploadID, e.UploadID)
+	if e.tempDir != "" {
+		return fmt.Sprintf("migration interrupted by %s: upload %s keeps what it stored, its partial manifest and its "+
+			"local resume state, and the original archive is kept. --keep-temp kept the extracted files in %s: run "+
+			"`cargoship resume %s` to finish the upload from them, or run the same command again to migrate the "+
+			"archive afresh, and `cargoship delete` upload %s", name, e.UploadID, e.tempDir, e.UploadID, e.UploadID)
 	}
-	return fmt.Sprintf("%s. The extracted files it uploads from are removed, so it can't be resumed: run the same "+
-		"command again to migrate the archive afresh, and `cargoship delete` upload %s to remove what it stored",
-		kept, e.UploadID)
+	return fmt.Sprintf("migration interrupted by %s: upload %s keeps what it stored and its partial manifest, and the "+
+		"original archive is kept. The extracted files it uploads from are removed, so it can't be resumed%s. Run the "+
+		"same command again to migrate the archive afresh, and `cargoship delete` upload %s to remove what it stored",
+		name, e.UploadID, e.state, e.UploadID)
+}
+
+// unconfirmedMigration is the error of a migration, which failed with err,
+// whose upload's final manifest may or may not be stored in bucket under
+// prefix (#1622), or nil. #2314 review: it said "pipeline completed with
+// errors: 1 errors", so a re-run stored the archive again as a second upload.
+// With --keep-temp, `cargoship resume` finishes the upload from the kept
+// files; without, their resume state is removed with them.
+func unconfirmedMigration(err error, bucket, prefix string) error {
+	var u *migration.UnconfirmedUploadError
+	if !errors.As(err, &u) {
+		return nil
+	}
+	upload := "s3://" + bucket + "/" + manifest.UploadsPrefix(prefix) + u.UploadID
+	var kept *migration.KeptFilesError
+	if errors.As(err, &kept) {
+		return fmt.Errorf("migration failed: %w. The original archive is kept. Run `cargoship resume %s`: it writes "+
+			"the manifest from the kept files if it isn't stored, and if it is, says the upload already completed, "+
+			"which it then is. Running the migration again instead stores the archive as a second upload",
+			err, u.UploadID)
+	}
+	return fmt.Errorf("migration failed: %w. The original archive is kept. The extracted files are removed, so the "+
+		"upload can't be resumed%s. Before you run the migration again, which stores the archive as a second upload, check whether upload %s "+
+		"is stored with `cargoship verify %s`: if it is, the migration is complete; if not, `cargoship delete` "+
+		"upload %s, then run it again", err, dropSourcelessState(u.UploadID), u.UploadID, upload, u.UploadID)
 }
 
 // Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and

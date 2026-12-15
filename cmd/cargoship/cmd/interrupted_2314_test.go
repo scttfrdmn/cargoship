@@ -29,24 +29,41 @@ func TestInterruptedErrors_2314(t *testing.T) {
 		code int
 		want []string
 	}{
-		{"sync", &syncInterruptedError{InterruptedError: stop(syscall.SIGTERM, "u1"), partial: true}, ExitTerminated,
+		{"sync", &syncInterruptedError{InterruptedError: stop(syscall.SIGTERM, "u1"), partial: true, saved: true,
+			started: true}, ExitTerminated,
 			[]string{"sync upload u1 interrupted by SIGTERM: what it stored so far, its partial manifest and the resume " +
 				"state are kept; run `cargoship resume u1` to continue it", "Running the sync again instead uploads the " +
 				"changes as a new upload"}},
-		{"sync --writer-id", &syncInterruptedError{InterruptedError: stop(syscall.SIGINT, "u1")}, ExitInterrupted,
+		{"sync --writer-id", &syncInterruptedError{InterruptedError: stop(syscall.SIGINT, "u1"), saved: true,
+			started: true}, ExitInterrupted,
 			[]string{"a sync with --writer-id saves no partial manifest; run `cargoship resume u1` to finish it, " +
 				"uploading its changes again"}},
+		// #2314 review: a sync that saved no state isn't called resumable.
+		{"sync, before its first write", &syncInterruptedError{InterruptedError: stop(syscall.SIGTERM, "u1"),
+			partial: true}, ExitTerminated,
+			[]string{"sync upload u1 interrupted by SIGTERM before it stored anything: nothing is kept and no resume " +
+				"state was saved, so running the sync again is all it takes"}},
+		{"sync, its state not saved", &syncInterruptedError{InterruptedError: stop(syscall.SIGINT, "u1"),
+			partial: true, started: true}, ExitInterrupted,
+			[]string{"what it stored so far is kept, but no resume state was saved, so `cargoship resume` can't " +
+				"continue it", "`cargoship delete` upload u1"}},
 		{"migrate, before the upload", &migrateInterruptedError{InterruptedError: stop(syscall.SIGTERM, "")}, ExitTerminated,
-			[]string{"migration interrupted by SIGTERM before it stored anything", "the original archive is kept"}},
-		{"migrate", &migrateInterruptedError{InterruptedError: stop(syscall.SIGTERM, "u1")}, ExitTerminated,
-			[]string{"upload u1 keeps what it stored, its partial manifest and its local resume state, and the original " +
-				"archive is kept", "so it can't be resumed", "`cargoship delete` upload u1"}},
-		{"migrate --keep-temp", &migrateInterruptedError{InterruptedError: stop(syscall.SIGINT, "u1"), keepTemp: true,
+			[]string{"migration interrupted by SIGTERM before it stored anything: the extracted files are removed",
+				"the original archive is kept"}},
+		{"migrate --keep-temp, before the upload", &migrateInterruptedError{InterruptedError: stop(syscall.SIGTERM, ""),
+			tempDir: "/x/cargoship-migrate-1"}, ExitTerminated,
+			[]string{"before it stored anything: --keep-temp kept the extracted files in /x/cargoship-migrate-1",
+				"which extracts it again, and remove /x/cargoship-migrate-1"}},
+		{"migrate", &migrateInterruptedError{InterruptedError: stop(syscall.SIGTERM, "u1"),
+			state: ", and its local resume state is removed with them"}, ExitTerminated,
+			[]string{"upload u1 keeps what it stored and its partial manifest, and the original archive is kept",
+				"so it can't be resumed, and its local resume state is removed with them",
+				"`cargoship delete` upload u1"}},
+		{"migrate --keep-temp", &migrateInterruptedError{InterruptedError: stop(syscall.SIGINT, "u1"),
 			tempDir: "/x/cargoship-migrate-1"}, ExitInterrupted,
-			[]string{"--keep-temp kept the extracted files in /x/cargoship-migrate-1: run `cargoship resume u1` to " +
-				"finish the upload from them"}},
-		{"migrate --keep-temp, the directory unknown", &migrateInterruptedError{InterruptedError: stop(syscall.SIGINT, "u1"),
-			keepTemp: true}, ExitInterrupted, []string{"--keep-temp kept the extracted files under the --temp-dir"}},
+			[]string{"upload u1 keeps what it stored, its partial manifest and its local resume state",
+				"--keep-temp kept the extracted files in /x/cargoship-migrate-1: run `cargoship resume u1` to " +
+					"finish the upload from them"}},
 		{"a ghostship cycle", &cycleInterruptedError{uploadID: "u1", cause: errors.New("terminated signal received")},
 			ExitError, []string{"cycle upload u1 interrupted (terminated signal received)", "The agent doesn't resume " +
 				"it: its next cycle backs up the changes again as a new upload"}},
@@ -58,6 +75,9 @@ func TestInterruptedErrors_2314(t *testing.T) {
 				assert.ErrorContains(t, tc.err, w)
 			}
 			assert.NotContains(t, tc.err.Error(), "--resume")
+			if e, ok := tc.err.(*migrateInterruptedError); ok && e.tempDir == "" {
+				assert.NotContains(t, tc.err.Error(), "--keep-temp kept", "the files were removed")
+			}
 		})
 	}
 }
@@ -67,16 +87,29 @@ func TestInterruptedErrors_2314(t *testing.T) {
 // names, and none when the signal came before the upload started.
 func TestNewMigrateInterruptedError_2314(t *testing.T) {
 	err := newMigrateInterruptedError(syscall.SIGTERM, fmt.Errorf("upload failed: %w",
-		&migration.InterruptedUploadError{UploadID: "u-2314", Cause: context.Canceled}), false)
+		&migration.InterruptedUploadError{UploadID: "u-2314", Cause: context.Canceled}))
 	var stopped *InterruptedError
 	require.True(t, errors.As(err, &stopped))
 	assert.Equal(t, "u-2314", stopped.UploadID)
 	assert.Equal(t, ExitTerminated, ExitCode(err))
 
-	err = newMigrateInterruptedError(syscall.SIGINT, fmt.Errorf("extraction failed: %w", context.Canceled), true)
+	err = newMigrateInterruptedError(syscall.SIGINT, fmt.Errorf("extraction failed: %w", context.Canceled))
 	require.True(t, errors.As(err, &stopped))
 	assert.Empty(t, stopped.UploadID)
-	assert.ErrorContains(t, err, "before it stored anything")
+	assert.ErrorContains(t, err, "before it stored anything: the extracted files are removed")
+
+	// #2314 review: the directory --keep-temp kept is the migrator's to name,
+	// whether the upload had started or not.
+	err = newMigrateInterruptedError(syscall.SIGINT, &migration.KeptFilesError{Dir: "/x/cargoship-migrate-2",
+		Err: fmt.Errorf("refused before upload: %w", context.Canceled)})
+	require.True(t, errors.As(err, &stopped))
+	assert.Empty(t, stopped.UploadID)
+	assert.ErrorContains(t, err, "before it stored anything: --keep-temp kept the extracted files in /x/cargoship-migrate-2")
+	err = newMigrateInterruptedError(syscall.SIGINT, &migration.KeptFilesError{Dir: "/x/cargoship-migrate-3",
+		Err: fmt.Errorf("upload failed: %w", &migration.InterruptedUploadError{UploadID: "u-2314", Cause: context.Canceled})})
+	require.True(t, errors.As(err, &stopped))
+	assert.Equal(t, "u-2314", stopped.UploadID)
+	assert.ErrorContains(t, err, "--keep-temp kept the extracted files in /x/cargoship-migrate-3: run `cargoship resume u-2314`")
 }
 
 // TestCycleFailure_Interrupted_2314 pins which failures of a ghostship cycle

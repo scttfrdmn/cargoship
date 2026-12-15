@@ -789,8 +789,12 @@ version instead.
 			result, err := pipe.Run(runCtx, absPath)
 			stopSignals()
 			if sig := caughtSignal(); interruptedRun(sig, result, err) {
+				// #2314 review: resumable only when the run saved a state. One
+				// stopped before its first write (with no result: the upload
+				// ID check's listing) saved none.
 				return &syncInterruptedError{InterruptedError: &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID},
-					partial: pipelineConfig.EnablePartialManifest}
+					partial: pipelineConfig.EnablePartialManifest, saved: resumableState(pipelineConfig.UploadID),
+					started: result != nil}
 			} else if sig != nil {
 				// After the sync completed, or as it failed on its own (#2038
 				// review), as upload says it.
@@ -3644,15 +3648,29 @@ func syncResultError(result *pipeline.Result) error {
 // syncInterruptedError is a `cargoship sync` that SIGINT or SIGTERM stopped
 // (#2314). It unwraps to the *InterruptedError, so it exits 130 or 143, and
 // names the command that continues it: sync has no --resume. partial is set
-// when the sync saves a partial manifest (syncPipelineParams.partialManifest).
+// when the sync saves a partial manifest (syncPipelineParams.partialManifest),
+// saved when it saved a resume state `cargoship resume` takes up, and started
+// when the pipeline reached its stages, which a run stopped before its first
+// write didn't.
 type syncInterruptedError struct {
 	*InterruptedError
-	partial bool
+	partial, saved, started bool
 }
 
 // Error names the signal, what is kept, and the command that continues the
-// sync.
+// sync. #2314 review: one that saved no resume state isn't called
+// resumable: `cargoship resume` said "failed to load upload state".
 func (e *syncInterruptedError) Error() string {
+	name := signalName(e.Signal)
+	switch {
+	case !e.saved && !e.started:
+		return fmt.Sprintf("sync upload %s interrupted by %s before it stored anything: nothing is kept and no resume "+
+			"state was saved, so running the sync again is all it takes", e.UploadID, name)
+	case !e.saved:
+		return fmt.Sprintf("sync upload %s interrupted by %s: what it stored so far is kept, but no resume state was "+
+			"saved, so `cargoship resume` can't continue it. Run the sync again, which uploads the changes as a new "+
+			"upload, and `cargoship delete` upload %s to remove what this one stored", e.UploadID, name, e.UploadID)
+	}
 	kept, resume := "what it stored so far, its partial manifest and the resume state are kept", "continue it"
 	if !e.partial {
 		kept = "what it stored so far and the resume state are kept, but a sync with --writer-id saves no partial manifest"
@@ -3660,7 +3678,7 @@ func (e *syncInterruptedError) Error() string {
 	}
 	return fmt.Sprintf("sync upload %s interrupted by %s: %s; run `cargoship resume %s` to %s. Running the sync "+
 		"again instead uploads the changes as a new upload, and leaves this one's objects stored until "+
-		"`cargoship delete` removes them", e.UploadID, signalName(e.Signal), kept, e.UploadID, resume)
+		"`cargoship delete` removes them", e.UploadID, name, kept, e.UploadID, resume)
 }
 
 // Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and

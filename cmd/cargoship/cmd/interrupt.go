@@ -118,6 +118,21 @@ func cancelOnSignal(parent context.Context) (ctx context.Context, caught func() 
 	return cancelOnSignals(parent, ch, func() { signal.Stop(ch) })
 }
 
+// notifyContext is signal.NotifyContext for SIGINT and SIGTERM, which
+// `ghostship run` stops on, with the default handling back once ctx is done,
+// as cancelOnSignal's is: a second signal ends the agent at once if its
+// cycle's save hangs. NotifyContext kept both signals registered until stop,
+// which RunE deferred, so every signal after the first was swallowed (#2314
+// review). context.Cause(ctx) is still the signal's "… signal received".
+func notifyContext(parent context.Context) (ctx context.Context, stop context.CancelFunc) {
+	ctx, stop = signal.NotifyContext(parent, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
+	return ctx, stop
+}
+
 // cancelOnSignals is cancelOnSignal for the signals delivered to ch, which
 // release stops delivering: signal.Stop for cancelOnSignal, and a test's own
 // channel for a test.

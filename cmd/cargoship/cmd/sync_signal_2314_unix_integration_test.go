@@ -39,6 +39,12 @@ func stateUnder(bucket, prefix string) string {
 	return ""
 }
 
+// #2314 review: these runs' chunks are far below the 64 MiB part size, so
+// they open no multipart upload, and an assertion that none is left open
+// can't fail. That an interrupt aborts the ones it finds open is pinned in
+// pkg/pipeline (TestUpload_InterruptAbortsOpenMultipartUploads, #1437), on
+// the cancel these commands' handlers make.
+
 // signalledRun is a sync that a signal reached mid-run.
 type signalledRun struct {
 	id    string // its upload ID
@@ -131,7 +137,6 @@ func TestSync_StopsOnASignal(t *testing.T) {
 			require.NoError(t, err, "the partial manifest is saved")
 			require.NotEmpty(t, partial.Chunks, "the partial manifest records the chunk stored before the signal")
 			assert.Empty(t, syncUploadIDs(t, e, prefix), "no version is recorded")
-			assert.Empty(t, e.openMultipartKeys(t, prefix), "no multipart upload is left open")
 
 			// The resume continues from the stored chunk.
 			var mu sync.Mutex
@@ -179,7 +184,6 @@ func TestSync_StopsOnASignal_WriterID(t *testing.T) {
 	assert.True(t, resume.StateExists(r.id), "the resume state is kept: %v", r.err)
 	_, err := manifest.DownloadPartialManifestFromS3(context.Background(), e.s3, e.bucket, stored, r.id)
 	assert.True(t, manifest.IsNotFound(err), "no partial manifest is saved: %v", err)
-	assert.Empty(t, e.openMultipartKeys(t, stored), "no multipart upload is left open")
 }
 
 // TestGhostshipCycle_StopsOnASignal pins #2314 for a `ghostship run` cycle,
@@ -224,5 +228,84 @@ func TestGhostshipCycle_StopsOnASignal(t *testing.T) {
 	assert.ErrorContains(t, err, "its next cycle backs up the changes again as a new upload")
 	assert.NotContains(t, err.Error(), "--resume", "ghostship run has no --resume flag")
 	assert.True(t, resume.StateExists(id), "the cycle's resume state is kept: %v", err)
-	assert.Empty(t, e.openMultipartKeys(t, p.prefix), "no multipart upload is left open")
+}
+
+// heldUploadIDCheck returns an endpoint that holds the pipeline's check
+// that a fresh upload's ID is unused under prefix (manifest.RefuseUsedUploadID,
+// a listing of uploads/<id>/ before the first write) until the client gives
+// up on it, and a channel that receives once it is held.
+func heldUploadIDCheck(t *testing.T, prefix string) (endpoint string, held <-chan struct{}) {
+	t.Helper()
+	ch := make(chan struct{}, 1)
+	endpoint = requestProxy(t, func(r *http.Request) bool {
+		q := r.URL.Query()
+		p := q.Get("prefix")
+		return r.Method == http.MethodGet && q.Get("list-type") == "2" && q.Get("max-keys") == "1" &&
+			strings.HasPrefix(p, prefix+"/uploads/") && strings.HasSuffix(p, "/") &&
+			!strings.Contains(strings.TrimSuffix(strings.TrimPrefix(p, prefix+"/uploads/"), "/"), "/")
+	}, func(w http.ResponseWriter, r *http.Request, forward http.Handler) {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done(): // the run gave up on it
+		case <-time.After(20 * time.Second): // nothing gave up on it
+			forward.ServeHTTP(w, r)
+		}
+	})
+	return endpoint, ch
+}
+
+// TestSync_ASignalBeforeItsFirstWrite_2314 pins the #2314 review's item 1: a
+// signal that lands before the sync's first write, as the pipeline checks
+// that its upload ID is unused, was reported as resumable: "run `cargoship
+// resume <id>` to continue it". No state was saved, so that resume failed
+// with "failed to load upload state". The sync says nothing is kept, and
+// that running it again is all it takes.
+func TestSync_ASignalBeforeItsFirstWrite_2314(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2314 a\n", "b.txt": "cargoship-test 2314 b\n"})
+	const prefix = "sync-signal-first-write-2314"
+	endpoint, held := heldUploadIDCheck(t, prefix)
+	useEndpoint(t, endpoint)
+	keep := make(chan os.Signal, 1)
+	signal.Notify(keep, syscall.SIGTERM)
+	defer signal.Stop(keep)
+
+	done := make(chan signalledRun, 1)
+	go func() {
+		var buf bytes.Buffer
+		c := NewSyncCmd()
+		c.SetArgs([]string{src, "s3://" + e.bucket + "/" + prefix, "--region", testRegion, "--quiet"})
+		c.SetOut(&buf)
+		c.SetErr(&buf)
+		c.SilenceUsage = true
+		err := c.Execute()
+		done <- signalledRun{out: buf.String(), err: err}
+	}()
+	select {
+	case <-held:
+	case <-time.After(60 * time.Second):
+		t.Fatal("the sync never checked its upload ID")
+	}
+	require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGTERM))
+	var r signalledRun
+	select {
+	case r = <-done:
+	case <-time.After(60 * time.Second):
+		t.Fatal("the sync did not return after SIGTERM")
+	}
+
+	require.Error(t, r.err, r.out)
+	assert.Equal(t, ExitTerminated, ExitCode(r.err), "%v", r.err)
+	var stopped *InterruptedError
+	require.True(t, errors.As(r.err, &stopped), "%v", r.err)
+	t.Cleanup(func() { _ = resume.DeleteState(stopped.UploadID) })
+	assert.ErrorContains(t, r.err, "sync upload "+stopped.UploadID+" interrupted by SIGTERM before it stored anything: "+
+		"nothing is kept and no resume state was saved, so running the sync again is all it takes")
+	assert.NotContains(t, r.err.Error(), "cargoship resume", "there is nothing to resume")
+	assert.False(t, resume.StateExists(stopped.UploadID), "no resume state is saved")
+	useEndpoint(t, substrateURL)
+	assert.Empty(t, e.keys(t, prefix), "nothing is stored")
 }

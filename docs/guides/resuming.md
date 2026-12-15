@@ -100,14 +100,20 @@ its open multipart uploads, and exits `130` or `143`. Neither takes
   manifest, since a writer's role can't delete one, so its resume uploads the
   changes again. Running the sync again instead uploads the changes as a new
   upload, and leaves the interrupted one's objects until `cargoship delete`
-  removes them.
+  removes them. A signal before the sync's first write, as it checks that its
+  upload ID is unused, stores nothing and saves no resume state, and the error
+  says that running the sync again is all it takes.
 - **`migrate`**: the extracted files it uploads from are removed, so the
-  upload can't be resumed. Run the migration again, and remove the interrupted
-  upload with `cargoship delete`. With `--keep-temp` the extracted files are
-  kept, and `cargoship resume <upload-id>` finishes the upload from them. The
-  original archive is kept either way, `--delete-original` or not. A signal
-  before the upload starts, while the archive is downloaded and extracted,
-  stops the migration with nothing stored.
+  upload can't be resumed, and its local resume state is removed with them,
+  so `cargoship resume list` doesn't offer it. Run the migration again, and
+  remove the interrupted upload with `cargoship delete`. With `--keep-temp`
+  the extracted files are kept, the error names their directory, and
+  `cargoship resume <upload-id>` finishes the upload from them. The original
+  archive is kept either way, `--delete-original` or not. A signal before the
+  upload stores anything, while the archive is downloaded and extracted or as
+  the upload starts, stops the migration with nothing stored. Past the
+  extraction, `--keep-temp` keeps the files then too, and the error names
+  their directory.
 
 Before v0.54.0 a signal killed both mid-run. Neither saved a checkpoint, the
 multipart upload of a chunk in flight was left open, billing its parts, and
