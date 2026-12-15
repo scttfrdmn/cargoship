@@ -49,7 +49,13 @@ shows less than it seems about who wrote it: see
 [Encrypted manifests and the key they are sealed under](#encrypted-manifests-and-the-key-they-are-sealed-under).
 It also packs every file into chunks,
 so no object key names a file (#1037), and since v0.43.0 the partial manifest of an
-interrupted upload is encrypted too (#913).
+interrupted upload is encrypted too (#913). That partial manifest says what the
+interrupted run stored, which its resume skips and names in the final manifest. So
+since [#2364](https://github.com/scttfrdmn/cargoship/issues/2364) a resume trusts it
+only when it is sealed under the upload's own key. For an alias, that is the key the
+alias points at now. A resume also refuses a plaintext partial manifest in its place
+stored since the v0.43.0 release. If you re-point the alias while an upload is
+interrupted, point it back while the upload resumes, or start the upload again.
 
 ```bash
 cargoship upload ./data s3://bucket/prefix \

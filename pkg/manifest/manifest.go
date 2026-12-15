@@ -2035,12 +2035,19 @@ func downloadS3Object(ctx context.Context, s3Client *s3.Client, bucket, key stri
 // downloadS3ObjectETag is downloadS3Object, also returning the object's ETag
 // (#1791).
 func downloadS3ObjectETag(ctx context.Context, s3Client *s3.Client, bucket, key string) ([]byte, string, error) {
+	data, etag, _, err := downloadS3ObjectStored(ctx, s3Client, bucket, key)
+	return data, etag, err
+}
+
+// downloadS3ObjectStored is downloadS3ObjectETag, also returning when S3 says
+// the object was stored, which its writer doesn't choose (#2364).
+func downloadS3ObjectStored(ctx context.Context, s3Client *s3.Client, bucket, key string) ([]byte, string, time.Time, error) {
 	result, err := s3Client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(key),
 	})
 	if err != nil {
-		return nil, "", err
+		return nil, "", time.Time{}, err
 	}
 	defer func() {
 		if closeErr := result.Body.Close(); closeErr != nil {
@@ -2052,10 +2059,10 @@ func downloadS3ObjectETag(ctx context.Context, s3Client *s3.Client, bucket, key 
 	// CSH-SEC-003: bound the manifest object read; validate S3's reported size
 	// up front, then cap the read itself in case ContentLength is unset or lies.
 	if err := checkContentLength(result.ContentLength, MaxManifestObjectBytes, "manifest object "+key); err != nil {
-		return nil, "", err
+		return nil, "", time.Time{}, err
 	}
 	data, err := readAllLimited(result.Body, MaxManifestObjectBytes, "manifest object "+key)
-	return data, aws.ToString(result.ETag), err
+	return data, aws.ToString(result.ETag), aws.ToTime(result.LastModified), err
 }
 
 // ParseS3URL parses an S3 URL into bucket and prefix

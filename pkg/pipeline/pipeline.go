@@ -205,6 +205,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			}
 			// Download partial manifest from S3. #913: an --encrypt-manifest
 			// upload's partial is encrypted, so read it with the KMS client.
+			// #2364: and only one sealed under the upload's key is trusted.
 			var partialManifest *manifest.Manifest
 			var downloadErr error
 			if config.EncryptManifest {
@@ -212,8 +213,8 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				if !ok || kmsClient == nil || config.KMSKeyID == "" {
 					return nil, fmt.Errorf("resuming an --encrypt-manifest upload needs its KMS key and client")
 				}
-				partialManifest, downloadErr = manifest.DownloadPartialManifestFromS3WithDecryption(
-					ctx, config.S3Client.(*s3.Client), kmsClient, config.S3Bucket, config.S3Prefix, config.ResumeUploadID)
+				partialManifest, downloadErr = manifest.DownloadPartialManifestSealedUnder(ctx, config.S3Client.(*s3.Client),
+					kmsClient, config.S3Bucket, config.S3Prefix, config.ResumeUploadID, config.KMSKeyID)
 			} else {
 				partialManifest, downloadErr = manifest.DownloadPartialManifestFromS3(
 					ctx,

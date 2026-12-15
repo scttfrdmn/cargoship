@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
@@ -84,24 +85,38 @@ func sealPartialJSON(ctx context.Context, kmsClient encryption.KMSClient, kmsKey
 // DecryptPartialManifest parses an object written by EncryptedPartialBytes for
 // uploadID.
 func DecryptPartialManifest(ctx context.Context, kmsClient encryption.KMSClient, data []byte, uploadID string) (*Manifest, error) {
+	m, _, err := DecryptPartialManifestWithKey(ctx, kmsClient, data, uploadID)
+	return m, err
+}
+
+// DecryptPartialManifestWithKey is DecryptPartialManifest, also returning the
+// KMS key that unwrapped the partial's data key (#2364), as
+// encryption.DecryptManifestBytesWithKey reports it: "" when KMS didn't
+// report it and the envelope names no one key.
+func DecryptPartialManifestWithKey(ctx context.Context, kmsClient encryption.KMSClient, data []byte,
+	uploadID string) (*Manifest, string, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("decompress encrypted partial manifest: %w", err)
+		return nil, "", fmt.Errorf("decompress encrypted partial manifest: %w", err)
 	}
 	defer func() { _ = zr.Close() }()
 	wrapper, err := readAllLimited(zr, MaxManifestJSONBytes, "decompressed encrypted partial manifest")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var sealed encryption.EncryptedManifest
 	if err := json.Unmarshal(wrapper, &sealed); err != nil {
-		return nil, fmt.Errorf("parse encrypted partial manifest: %w", err)
+		return nil, "", fmt.Errorf("parse encrypted partial manifest: %w", err)
 	}
-	plain, err := encryption.DecryptManifestBytes(ctx, kmsClient, &sealed, partialIdentity(uploadID))
+	plain, keyID, err := encryption.DecryptManifestBytesWithKey(ctx, kmsClient, &sealed, partialIdentity(uploadID))
 	if err != nil {
-		return nil, fmt.Errorf("decrypt partial manifest: %w", err)
+		return nil, "", fmt.Errorf("decrypt partial manifest: %w", err)
 	}
-	return parseManifestJSON(plain)
+	m, err := parseManifestJSON(plain)
+	if err != nil {
+		return nil, "", err
+	}
+	return m, keyID, nil
 }
 
 // DownloadPartialManifestFromS3WithDecryption loads the partial manifest of an
@@ -123,4 +138,147 @@ func DownloadPartialManifestFromS3WithDecryption(ctx context.Context, s3Client *
 		return nil, fmt.Errorf("download encrypted partial manifest: %w", err)
 	}
 	return DownloadPartialManifestFromS3(ctx, s3Client, bucket, prefix, uploadID)
+}
+
+// encryptedPartialsSince is when every --encrypt-manifest upload's partial
+// manifest was stored encrypted: the release of v0.43.0 (#913). Until then
+// each was stored in plaintext.
+var encryptedPartialsSince = time.Date(2026, 11, 26, 2, 0, 0, 0, time.UTC)
+
+// DownloadPartialManifestSealedUnder loads the partial manifest of upload
+// uploadID, an --encrypt-manifest upload under KMS key keyID, to resume it
+// (#2364). The partial records what the interrupted run stored, which the
+// resume skips and its final manifest names, sealed under keyID.
+// DownloadPartialManifestFromS3WithDecryption reads one under any key the
+// caller can decrypt with, and a plaintext one where there is no encrypted
+// one, which resumes used to trust. Anyone who may write to the bucket and
+// seal a partial under a second key the writer may decrypt with could store
+// one in its place, as could anyone at all with a plaintext one, steering
+// what the resume skips and what its manifest names.
+//
+// So here an encrypted partial sealed under another key than keyID is refused
+// (*PartialManifestKeyError), as is one whose key KMS didn't report. keyID is
+// compared as encryption.SameKey compares keys. An alias is resolved to the
+// key it points at now (encryption.ResolveKey), which is the key the
+// interrupted run sealed under unless the alias has been re-pointed since. A
+// plaintext partial, read only when there is no encrypted one, is refused
+// when S3 dates it since v0.43.0, when every --encrypt-manifest upload's
+// partial was encrypted (ErrManifestDowngrade). An earlier one is the
+// partial of a run of an earlier release, read as it was.
+func DownloadPartialManifestSealedUnder(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient,
+	bucket, prefix, uploadID, keyID string) (*Manifest, error) {
+	data, key, _, err := downloadPartialObject(ctx, s3Client, bucket, prefix, uploadID, PartialEncryptedManifestFileNameGZ)
+	switch {
+	case err == nil:
+		m, sealed, err := DecryptPartialManifestWithKey(ctx, kmsClient, data, uploadID)
+		if err != nil {
+			return nil, err
+		}
+		if err := judgePartialKey(ctx, kmsClient, uploadID, "s3://"+bucket+"/"+key, sealed, keyID); err != nil {
+			return nil, err
+		}
+		markMoved(ctx, s3Client, bucket, prefix, m)
+		return m, nil
+	case !isNotFound(err):
+		return nil, fmt.Errorf("download encrypted partial manifest: %w", err)
+	}
+	data, key, stored, err := downloadPartialObject(ctx, s3Client, bucket, prefix, uploadID, PartialManifestFileNameGZ)
+	if err != nil {
+		return nil, fmt.Errorf("failed to download partial manifest from S3: %w", err)
+	}
+	if !stored.Before(encryptedPartialsSince) {
+		return nil, fmt.Errorf("%w: upload %s was started with --encrypt-manifest, but its partial manifest, which records "+
+			"what its interrupted run stored, is a plaintext one, s3://%s/%s, stored %s. Every --encrypt-manifest upload's "+
+			"partial manifest has been encrypted since v0.43.0 (#913), and nothing authenticates a plaintext one: anyone who "+
+			"may write to the bucket can store one, steering which files the resume skips and what its manifest names, so "+
+			"it is not trusted. If a release before v0.43.0 ran the interrupted upload, start the upload again as a new one",
+			ErrManifestDowngrade, uploadID, bucket, key, stored.UTC().Format(time.RFC3339))
+	}
+	m, err := FromJSONCompressed(data)
+	if err != nil {
+		return nil, err
+	}
+	markMoved(ctx, s3Client, bucket, prefix, m)
+	return m, nil
+}
+
+// downloadPartialObject reads object name of upload uploadID as
+// downloadUploadObject does, also returning the key it read and when S3 says
+// the object was stored.
+func downloadPartialObject(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID,
+	name string) ([]byte, string, time.Time, error) {
+	var err error
+	for _, key := range uploadKeyCandidates(prefix, uploadID, name) {
+		var data []byte
+		var stored time.Time
+		if data, _, stored, err = downloadS3ObjectStored(ctx, s3Client, bucket, key); err == nil || !isNotFound(err) {
+			return data, key, stored, err
+		}
+	}
+	return nil, "", time.Time{}, err
+}
+
+// judgePartialKey refuses the partial manifest of upload uploadID, read from
+// location, unless KMS key sealed, which unwrapped its data key, is keyID,
+// the upload's own (DownloadPartialManifestSealedUnder).
+func judgePartialKey(ctx context.Context, kmsClient encryption.KMSClient, uploadID, location, sealed, keyID string) error {
+	if encryption.SameKey(sealed, keyID) {
+		return nil
+	}
+	e := &PartialManifestKeyError{UploadID: uploadID, Location: location, Key: sealed, Want: keyID}
+	if sealed == "" {
+		return e
+	}
+	resolved, err := encryption.ResolveKey(ctx, kmsClient, keyID, partialIdentity(uploadID))
+	if err != nil {
+		return fmt.Errorf("check upload %s's partial manifest %s, sealed under KMS key %s, against the upload's key: %w",
+			uploadID, location, sealed, err)
+	}
+	if encryption.SameKey(sealed, resolved) {
+		return nil
+	}
+	if resolved != keyID {
+		e.WantResolved = resolved
+	}
+	return e
+}
+
+// PartialManifestKeyError is a resume's refusal of the partial manifest of
+// upload UploadID, read from Location, sealed under KMS key Key rather than
+// the upload's own, Want (DownloadPartialManifestSealedUnder, #2364). Key is
+// "" when KMS didn't report it and the envelope names no one key.
+// WantResolved is the key Want points at now, when Want is an alias.
+type PartialManifestKeyError struct {
+	UploadID, Location, Key, Want, WantResolved string
+}
+
+// Error says which key the partial manifest is sealed under, the upload's,
+// and why that is refused.
+func (e *PartialManifestKeyError) Error() string {
+	want := e.Want
+	if e.WantResolved != "" {
+		want += " (now key " + e.WantResolved + ")"
+	}
+	const why = "Anyone who may write to the bucket and seal a partial manifest under a KMS key you may decrypt with " +
+		"can store one in its place, steering which files the resume skips and what its manifest names"
+	if e.Key == "" {
+		return fmt.Sprintf("upload %s's partial manifest %s, which records what its interrupted run stored, was read, but "+
+			"KMS didn't report which key unwrapped its data key, and its envelope names no one key KMS checked. Nothing "+
+			"shows it is sealed under the upload's key, %s. %s, so it is not trusted; resume it through AWS KMS, which "+
+			"reports the key", e.UploadID, e.Location, want, why)
+	}
+	way := "resume it under the key it was started with, or start the upload again as a new one"
+	if e.WantResolved != "" {
+		way = "if " + e.Want + " pointed at " + e.Key + " when the upload was started, point it there again while the " +
+			"upload resumes, or start the upload again as a new one"
+	}
+	return fmt.Sprintf("upload %s's partial manifest %s, which records what its interrupted run stored, is sealed under "+
+		"KMS key %s, not under the upload's key, %s. %s, so it is not trusted; %s", e.UploadID, e.Location, e.Key, want,
+		why, way)
+}
+
+// Unwrap returns ErrManifestKeyNotTrusted and ErrManifestDowngrade, as a
+// ManifestKeyError does.
+func (e *PartialManifestKeyError) Unwrap() []error {
+	return []error{ErrManifestKeyNotTrusted, ErrManifestDowngrade}
 }
