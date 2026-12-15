@@ -143,8 +143,14 @@ restore again later. See
   fleet** (since v0.51.0): a writer that checks in but reports a refused config,
   a source with no recent successful backup, no sources, or a clock ahead of
   S3's; or a pass that finds no writers at all (`no writers found`), unless
-  `--allow-empty` is passed. `fleet status` exits `1` only for a heartbeat it
-  can't read: an unhealthy writer shows `HEALTHY NO` and leaves the exit code
+  `--allow-empty` is passed. Since v0.54.0 it exits `1` too for a writer whose
+  heartbeat exists but can't be read (no `s3:GetObject`, no `kms:Decrypt`, or
+  another error), for a pass whose listing of the writers fails
+  ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)), and for a
+  writer that checks in healthy but whose source's last cycle warned, such as
+  one that left files out
+  ([#2327](https://github.com/scttfrdmn/cargoship/issues/2327)).
+  `fleet status` exits `1` only for a heartbeat it can't read: an unhealthy writer shows `HEALTHY NO` and leaves the exit code
   `0`.
 - **A declined prompt exits `1`** (since v0.51.0): `delete`, `scuttle`,
   `dataset prune` and `upload --auto-tier` did nothing, and say so. So does a

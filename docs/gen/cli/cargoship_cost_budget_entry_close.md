@@ -22,7 +22,7 @@ cargoship cost budget entry close <project-id> [flags]
 
 ```
   cargoship budget entry close project1 --upload 1a2b3c --location s3://my-bucket/backups \
-    --class STANDARD --at 2027-01-31 --note "deleted with the bucket's console" --apply
+    --class STANDARD --at 2026-11-30 --note "deleted with the bucket's console" --apply
 ```
 
 ### Options
