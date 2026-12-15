@@ -46,6 +46,14 @@ checked too, and alerted on as unhealthy (#1420), when:
 A source that failed its last cycle but succeeded within the threshold is
 logged as degraded, not alerted on.
 
+A writer that isn't unhealthy, but whose last cycle warned, is alerted on as
+warned (#2327): a source's cycle worked around a problem without failing, such
+as files it left out because they vanished or changed while it read them
+(#1766), which the next cycle stores unless they change again. 'fleet status'
+shows such a writer HEALTHY yes, with the warning as its LAST ERROR (amber). A
+writer's config_warning (#1612), which says why it doesn't cycle on the
+interval it was given, is logged, not alerted on, and so is a source's note.
+
 Without --once, the monitor remembers the instance_id each writer's heartbeat
 carries, which an agent draws each time it starts (#1613). A new one is logged
 as a restart. One that comes back after another is two agents running as one
@@ -77,7 +85,7 @@ The monitor can't check a writer it can't read, so it alerts on that too
 An alert names the permission only when AWS refused the request (AccessDenied);
 for any other error it names the error.
 Each pass logs "fleet check complete" with how many writers it found, and how
-many were stale, unhealthy and unreadable.
+many were stale, unhealthy, unreadable and warned.
 
 Alerts are de-duplicated by the alert cooldown: a writer alerts at most once per
 cooldown window for each condition. The cooldown is kept in a file in this host's
@@ -85,8 +93,8 @@ data directory, so --once runs from cron share it; it is per host or container, 
 one whose data directory isn't kept starts each run with none. With no alert channel
 configured, this still logs the fleet
 state on every pass. Runs on an interval; --once does a single pass (for cron), and
-exits 1 when a writer is stale, unhealthy or unreadable, the writers can't be
-listed, no writer is found, or an alert or budget check fails.
+exits 1 when a writer is stale, unhealthy, unreadable or warned, the writers
+can't be listed, no writer is found, or an alert or budget check fails.
 
 Examples:
   cargoship fleet monitor s3://backups/nas --threshold 2h --interval 15m
