@@ -34,7 +34,10 @@ JSON output (--json):
   --json. A run that left out files that vanished, were replaced or changed
   while they were read stored and recorded the rest: its object is the
   result, with skipped_files [{path, reason (vanished, replaced or changed),
-  detail}], error and exit_code 1.
+  detail}], error and exit_code 1. A resume that found objects at keys a
+  direct upload before v0.44.0 stored its files at, which no manifest names,
+  keeps them, and adds legacy_kept {objects, bytes, by_class {<class>:
+  {objects, bytes}}, keys_file}: they stay billed until removed by hand.
 `
 
 // uploadResult is the JSON document `upload --json` and `sync --json` print
@@ -89,6 +92,11 @@ type uploadResult struct {
 	SkippedFiles []pipeline.SkippedFile `json:"skipped_files,omitempty"`
 	Error        string                 `json:"error,omitempty"`
 	ExitCode     int                    `json:"exit_code,omitempty"`
+
+	// LegacyKept is what a resume kept under its upload at keys a direct
+	// upload before v0.44.0 stored its files at, which no manifest names
+	// (#2312). nil when it kept none.
+	LegacyKept *legacyKeptJSON `json:"legacy_kept,omitempty"`
 }
 
 // skippedEntries counts the entries the scan left out: they are not stored.
@@ -118,6 +126,7 @@ func (r *uploadResult) setFromPipeline(pipe *pipeline.Pipeline, result *pipeline
 	r.Direct = pipe.UsedDirectUpload()
 	r.Skipped.Symlinks, r.Skipped.Special = pipe.SkippedEntries()
 	r.ManifestKey = finalManifestKey(r.Prefix, r.UploadID, encryptManifest)
+	r.LegacyKept = legacyKeptOf(result.LegacyKept) // #2312
 }
 
 // setCompleted fills the result of a resume that found its upload, done,

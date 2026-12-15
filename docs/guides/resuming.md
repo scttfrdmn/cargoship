@@ -381,24 +381,26 @@ whole upload:
   ([#1318](https://github.com/scttfrdmn/cargoship/issues/1318)). Nothing
   records which files a stopped run of one stored, so its resume says
   `📦 No saved progress for <upload-id> in S3 — starting a fresh upload.`
-  and stores every file again, under `files/` or in chunks. Before v0.54.0
-  the stopped run's copies stayed, billed, named by no manifest and counted
-  nowhere, as the sweep took only `shard-<n>/` and `files/` objects. Since
-  v0.54.0 the sweep takes them too, once the manifest is stored, by the
-  rules it takes any other object by: it deletes each copy, of a file the
-  source still has or not, and counts it in what it says it removed
-  ([#2312](https://github.com/scttfrdmn/cargoship/issues/2312)). A cycle's
-  resume names and counts them instead (below). Two kinds of copy stay,
-  billed, with no warning:
-  - one at the upload's root whose name starts with `manifest.`, such as a
-    source file named `manifest.json`: one of the upload's manifests can be
-    at that key, so the sweep never takes it;
-  - one under a prefix with an interior `//`, or a `.` or `..` segment
-    (`x//y`): such a run stored the copies under the prefix cleaned,
-    `x/y/uploads/<upload-id>/<path>`, which the sweep doesn't list. Check
-    that `x/y/uploads/<upload-id>/` holds no `manifest…` object, then remove
-    the objects there outside `files/` by hand, as for [the copies at the
-    bucket root](#copies-at-the-bucket-root-from-before-v0-52-0).
+  and stores every file again, under `files/` or in chunks. The stopped
+  run's copies stay where they are: the resume never deletes an object at
+  such a key. Since v0.54.0 it says them on stderr, once its manifest is
+  stored, `⚠️  Kept <n> objects (<size> in <class>) under
+  s3://<bucket>/<prefix>/uploads/<upload-id>/ at keys a direct upload before
+  v0.44.0 stored its files at, which no manifest names (#2312). …`, lists
+  their keys in `~/.cargoship/legacy-copies/<upload-id>.txt`, and gives them
+  in the summary (`Kept, pre-v0.44.0: …`) and in `--json` as `legacy_kept`
+  ([#2312](https://github.com/scttfrdmn/cargoship/issues/2312)). Before
+  v0.54.0 nothing said them. They stay billed until you remove them, and the
+  budget doesn't count them. See [Copies a direct upload before v0.44.0
+  left](#copies-a-direct-upload-before-v0-44-0-left) to remove them. A
+  ghostship cycle's resume says them the same way. The resume doesn't say:
+  - an object at the upload's root whose name starts with `manifest.`, such
+    as a copy of a source file named `manifest.json`: one of the upload's
+    manifests can be at that key;
+  - the copies under a prefix with an interior `//`, or a `.` or `..`
+    segment (`x//y`): such a run stored them under the prefix cleaned,
+    `x/y/uploads/<upload-id>/<path>`, which the resume doesn't list for them.
+    Look for them there, outside `files/`, as the section below describes.
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
   not even its own partial manifest or the stored chunks it left out of its
   manifest (below), since the writer's role can't, by design. It names what it
@@ -1357,6 +1359,55 @@ To remove them, for each upload ID:
    `aws s3api delete-object --bucket b --key <key> --version-id <version-id>`
    deletes one. A lifecycle rule with `NoncurrentVersionExpiration` expires
    them instead.
+
+### Copies a direct upload before v0.44.0 left
+
+A direct upload from v0.31.0 through v0.43.x stored each file at
+`uploads/<upload-id>/<path>`, and saved no partial manifest. A resume of one
+stores every file again, and keeps the copies the stopped run stored, which
+no manifest names (see [What a resume keeps](#what-a-resume-keeps)). It
+never deletes them, since nothing ties them to the source it resumed: a
+`create upload --resume --upload-id` that names another upload's ID, on a
+host without that upload's state, finds that upload's copies there. Nor can
+it tell them from the objects of a run of that release that is still
+storing the upload on another host, whose manifest would name them
+([#2312](https://github.com/scttfrdmn/cargoship/issues/2312)).
+
+The resume lists their keys, one per line, in
+`~/.cargoship/legacy-copies/<upload-id>.txt`, and the warning names the
+file. To remove them, in bucket `b`:
+
+1. Make sure no run of the upload by a release before v0.44.0 is still
+   going, on any host. Such a run writes its manifest when it finishes,
+   naming the copies, and the upload then restores only with them.
+2. Copy out any you want. Each copy is the file as that run read it:
+   `aws s3 cp 's3://b/<key>' <dir>/` downloads one. If the upload ID was
+   another upload's, the copies are that upload's files, which may be the
+   only copy of them.
+3. Check each key: one in an upload root below this one,
+   `…/uploads/<upload-id>/<dir>/uploads/<other-id>/…`, may be another
+   upload's. The warning names those apart. Leave any whose root holds a
+   `manifest…` object.
+4. Remove the rest, each exactly as listed:
+
+```bash
+while IFS= read -r key; do
+  aws s3api delete-object --bucket b --key "$key"
+done < ~/.cargoship/legacy-copies/<upload-id>.txt
+```
+
+On a versioned bucket each stays as a noncurrent version, still billed,
+until you delete that version or a `NoncurrentVersionExpiration` rule
+expires it, as for [the copies at the bucket
+root](#copies-at-the-bucket-root-from-before-v0-52-0). A key with a line
+break in it isn't in the file; the warning says how many there are. When the
+file couldn't be written, the warning says why. List the keys then with
+`aws s3api list-objects-v2 --bucket b --prefix '<prefix>/uploads/<upload-id>/'
+--query 'Contents[].[Key]' --output text`, and leave out every key under
+`files/` or `shard-<n>/`, and every name at the root that starts with
+`manifest.`. Under a prefix with an interior `//`, or a `.` or `..` segment,
+list the prefix cleaned, `x/y/uploads/<upload-id>/` under `x//y`, the same
+way, first checking that it holds no `manifest…` object.
 
 ### Removing what a stopped run stored under a stray prefix
 

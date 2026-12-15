@@ -69,7 +69,10 @@ JSON output (--json):
   --json. A run that left out files that vanished, were replaced or changed
   while they were read stored and recorded the rest: its object is the
   result, with skipped_files [{path, reason (vanished, replaced or changed),
-  detail}], error and exit_code 1.
+  detail}], error and exit_code 1. A resume that found objects at keys a
+  direct upload before v0.44.0 stored its files at, which no manifest names,
+  keeps them, and adds legacy_kept {objects, bytes, by_class {&lt;class&gt;:
+  {objects, bytes}}, keys_file}: they stay billed until removed by hand.
 
 
 ```

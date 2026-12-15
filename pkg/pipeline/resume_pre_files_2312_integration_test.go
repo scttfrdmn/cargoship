@@ -5,12 +5,12 @@ package pipeline
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,30 +26,38 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
-// TestResume_SweepsTheCopiesADirectRunBefore1020Left is #2312's end to end
-// check. A direct upload from v0.31.0 to v0.43.x stored each file at
-// uploads/<id>/<path>, before #1020 moved them under files/, and saved no
+// TestResume_KeepsAndReportsTheCopiesADirectRunBefore1020Left is #2312's
+// end to end check. A direct upload from v0.31.0 to v0.43.x stored each file
+// at uploads/<id>/<path>, before #1020 moved them under files/, and saved no
 // partial manifest (#1318) and no file's mode (#1342): what it left of a run
 // stopped part way is those objects and a local resume state with no
 // settings. Its resume finds no saved progress, starts afresh under the
-// upload's ID, and stores every file again. The stopped run's copies stayed:
-// swept 0, undeleted 0, named by no manifest, billed, with no word. The
-// sweep takes them now, once the manifest is stored, as it takes any object
-// a stopped run left, whether the resume stores its files or packs them into
-// chunks: each copy is deleted and counted, that of a file the source no
-// longer has too. Another upload's object at such a key is left.
+// upload's ID, and stores every file again. The stopped run's copies
+// stayed, billed, named by no manifest, with no word. They still stay, as
+// nothing ties them to this resume's source or tells them from a run of
+// that release still storing the upload (review round 2), but the resume
+// says them, by count and bytes by class, lists their keys in a file, and
+// counts them in Result.LegacyKept, whether it stores the files or packs
+// them into chunks. Another upload's object at such a key is left out.
 //
 // The stopped run is made as such a release left it: each object PUT at
-// that key with the metadata that uploader gave it, no partial manifest, and
-// a state file with only the fields such a release wrote.
-func TestResume_SweepsTheCopiesADirectRunBefore1020Left(t *testing.T) {
-	for _, mode := range []string{resume.TransferModeDirect, resume.TransferModeChunked} {
-		t.Run(mode, func(t *testing.T) { resumeAfterADirectRunBefore1020(t, mode) })
+// that key, in the state's class, with the metadata that uploader gave it,
+// no partial manifest, and a state file with only the fields such a release
+// wrote, its shards' entries among them.
+func TestResume_KeepsAndReportsTheCopiesADirectRunBefore1020Left(t *testing.T) {
+	for _, tc := range []struct {
+		mode  string
+		class types.StorageClass
+	}{
+		{resume.TransferModeDirect, types.StorageClassGlacierIr},
+		{resume.TransferModeChunked, types.StorageClassStandard},
+	} {
+		t.Run(tc.mode, func(t *testing.T) { resumeAfterADirectRunBefore1020(t, tc.mode, tc.class) })
 	}
 }
 
-func resumeAfterADirectRunBefore1020(t *testing.T, mode string) {
-	const files, storedFirst = 8, 5
+func resumeAfterADirectRunBefore1020(t *testing.T, mode string, class types.StorageClass) {
+	const files, storedFirst, shards = 8, 5, 4
 	f := newModeFixture(t)
 	src := t.TempDir()
 	writePrefixedFiles(t, src, "d", files-1, 8*1024)
@@ -74,13 +82,14 @@ func resumeAfterADirectRunBefore1020(t *testing.T, mode string) {
 		key := path.Join(prefix, "uploads", uploadID, rel)
 		require.Equal(t, root+rel, key, "such a release keyed %s in the upload's own root", rel)
 		_, err = f.plain.PutObject(f.ctx, &s3.PutObjectInput{Bucket: aws.String(f.bucket), Key: aws.String(key),
-			Body: bytes.NewReader(body), ContentType: aws.String("application/octet-stream"),
+			Body: bytes.NewReader(body), ContentType: aws.String("application/octet-stream"), StorageClass: class,
 			Metadata: map[string]string{"cargoship-mode": "direct", "cargoship-file-path": abs,
 				"cargoship-file-size": strconv.Itoa(len(body))}})
 		require.NoError(t, err)
 		copies = append(copies, key)
 		copyBytes += int64(len(body))
 	}
+	slices.Sort(copies)
 	// Another upload's object, at such a key.
 	other := path.Join(prefix, "uploads", uploadID+"-other", "d00000.dat")
 	_, err := f.plain.PutObject(f.ctx, &s3.PutObjectInput{Bucket: aws.String(f.bucket), Key: aws.String(other),
@@ -89,39 +98,42 @@ func resumeAfterADirectRunBefore1020(t *testing.T, mode string) {
 	_, err = manifest.DownloadPartialManifestFromS3(f.ctx, f.plain, f.bucket, prefix, uploadID)
 	require.Error(t, err, "such a release saved no partial manifest for a direct upload")
 
-	// The state such a release saved: no settings, no transfer mode.
+	// The state such a release saved (pkg/resume.UploadState at v0.43.1): no
+	// settings, no transfer mode, and an entry per shard, which a direct
+	// upload left at zero.
 	stateDir, err := resume.GetStateDir()
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(stateDir, 0o700))
 	started := time.Now().Add(-time.Minute).UTC()
+	shardStates := make([]map[string]any, shards)
+	for i := range shardStates {
+		shardStates[i] = map[string]any{"shard_id": i, "completed_files": 0, "completed_bytes": 0}
+	}
 	state, err := json.Marshal(map[string]any{
 		"upload_id": uploadID, "start_time": started, "last_save_time": started.Add(30 * time.Second),
-		"source_dir": src, "bucket": f.bucket, "prefix": prefix, "region": f.region, "encrypt_manifest": false,
-		"shard_count": 4, "total_files": files, "total_bytes": 7*8*1024 + 4*1024 + 2*1024,
+		"source_dir": src, "bucket": f.bucket, "prefix": prefix, "region": f.region,
+		"storage_class": string(class), "encrypt_manifest": false, "shard_count": shards, "shards": shardStates,
+		"total_files": files + 1, "total_bytes": 7*8*1024 + 4*1024 + 2*1024,
 		"completed_files": storedFirst + 1, "completed_bytes": copyBytes,
 	})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(stateDir, uploadID+resume.StateFileExtension), state, 0o600))
+	loaded, err := resume.LoadState(uploadID)
+	require.NoError(t, err)
+	require.Nil(t, loaded.Settings, "such a release recorded no settings")
+	require.Len(t, loaded.Shards, shards)
 
 	// The file is gone from the source before the resume.
 	require.NoError(t, os.Remove(filepath.Join(src, "gone00000.dat")))
-	// The resume starts in a later second than S3 dated the copies to,
-	// whatever the skew between the clocks (#2182, #2203), as the #2052 test
-	// waits.
-	wait := time.Until(time.Now().Truncate(time.Second).Add(1100 * time.Millisecond))
-	if s3Wait := time.Until(f.lastModified(t, root, "/gone00000.dat").Truncate(time.Second).Add(3100 * time.Millisecond)); s3Wait > wait {
-		wait = s3Wait
-	}
-	time.Sleep(wait)
 
 	base := PipelineConfig{
 		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
-		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,
+		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region, S3StorageClass: loaded.StorageClass,
 		UseRealS3: true, S3PartSize: 5 * 1024 * 1024, UploadID: uploadID,
 		EnableManifest: true, EnablePartialManifest: true, CleanupOnFailure: true,
 		PartialManifestSaveInterval: time.Hour, LocalStateSaveInterval: time.Hour,
 		SourcePath: src, DirectUploadWorkers: 2,
-		EnableMultiPrefix: true, ShardCount: 4, WorkersPerPrefix: 1,
+		EnableMultiPrefix: true, ShardCount: loaded.ShardCount, WorkersPerPrefix: 1,
 	}
 	cfg := resumeConfig(t, base, uploadID)
 	if mode == resume.TransferModeDirect {
@@ -132,20 +144,31 @@ func resumeAfterADirectRunBefore1020(t *testing.T, mode string) {
 	cfg.S3Client = f.client(http.DefaultTransport)
 	p, err := NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err := p.Run(f.ctx, src)
+	var r *Result
+	stderr := captureStderr(t, func() {
+		r, err = p.Run(f.ctx, src)
+	})
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 
-	assert.Equal(t, int64(len(copies)), r.Swept.Objects, "the resume sweeps each copy the stopped run left")
-	assert.Equal(t, copyBytes, r.Swept.Bytes)
-	assert.Zero(t, r.Undeleted, "nothing is kept")
-	for _, k := range copies {
+	kept := r.LegacyKept
+	assert.Equal(t, LegacyKept{Objects: int64(len(copies)), Bytes: copyBytes, ByClass: map[types.StorageClass]ClassTotal{
+		class: {Objects: int64(len(copies)), Bytes: copyBytes, Stored: copyBytes}}, KeysFile: kept.KeysFile}, kept,
+		"the resume counts each copy the stopped run left, in the class S3 holds it in")
+	require.NotEmpty(t, kept.KeysFile)
+	data, err := os.ReadFile(kept.KeysFile)
+	require.NoError(t, err)
+	assert.Equal(t, strings.Join(copies, "\n")+"\n", string(data), "their keys, one per line")
+	assert.Contains(t, stderr, fmt.Sprintf("⚠️  Kept 6 objects (%s in %s) under s3://%s/%s at keys a direct upload "+
+		"before v0.44.0 stored its files at, which no manifest names (#2312).", sweptBytes(copyBytes), class, f.bucket, root))
+	assert.Contains(t, stderr, "Their keys are in "+kept.KeysFile+", one per line.")
+	assert.Zero(t, r.Swept.Objects, "the sweep deletes none of them")
+	assert.Zero(t, r.Undeleted, "and the budget counts none")
+	for _, k := range append(slices.Clone(copies), other) {
 		_, err := f.plain.HeadObject(f.ctx, &s3.HeadObjectInput{Bucket: aws.String(f.bucket), Key: aws.String(k)})
-		var nf *types.NotFound
-		assert.True(t, errors.As(err, &nf), "%s is deleted: %v", k, err)
+		assert.NoError(t, err, "%s is kept", k)
 	}
-	_, err = f.plain.HeadObject(f.ctx, &s3.HeadObjectInput{Bucket: aws.String(f.bucket), Key: aws.String(other)})
-	assert.NoError(t, err, "the other upload's object is left as it was")
+	assert.NotContains(t, stderr, other, "another upload's object isn't named")
 
 	m, err := manifest.DownloadFromS3(f.ctx, f.plain, f.bucket, prefix, uploadID)
 	require.NoError(t, err)
@@ -162,8 +185,8 @@ func resumeAfterADirectRunBefore1020(t *testing.T, mode string) {
 		}
 	}
 	for _, k := range f.allKeys(t, root) {
-		assert.True(t, named[k] || strings.HasPrefix(strings.TrimPrefix(k, root), manifestObjectPrefix),
-			"%s is stored under the upload and named by no manifest", k)
+		assert.True(t, named[k] || slices.Contains(copies, k) || strings.HasPrefix(strings.TrimPrefix(k, root),
+			manifestObjectPrefix), "%s is stored under the upload, named by no manifest and not reported", k)
 	}
 
 	restored := restoreAll1766(t, f.plain, f.bucket, prefix, m)
