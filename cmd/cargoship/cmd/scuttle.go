@@ -35,8 +35,8 @@ func NewScuttleCmd() *cobra.Command {
 		Long: `🚨 NUCLEAR OPTION: Delete every object under a bucket or prefix.
 
 The scuttle command is the nuclear option that deletes EVERYTHING it lists:
-- every object under the prefix (the whole bucket without --prefix), whether
-  CargoShip wrote it or not
+- every object under the prefix (the whole bucket without --prefix; an empty
+  --prefix is refused), whether CargoShip wrote it or not
 - that includes every upload's manifests, chunks and shards
 - This operation is IRREVERSIBLE and PERMANENT (on a versioned bucket it adds
   delete markers; earlier object versions stay until a lifecycle rule or
@@ -120,6 +120,13 @@ Examples:
 			// Validate required flags
 			if bucket == "" {
 				return fmt.Errorf("%w: --bucket is required", ErrUsage) // #1464: a usage error
+			}
+			// #2315: an empty --prefix was taken as no --prefix, the whole
+			// bucket, so `--prefix "$DATASET" --force` with DATASET unset
+			// deleted every object in it without asking.
+			if prefix == "" && cmd.Flags().Changed("prefix") {
+				return fmt.Errorf("%w: --prefix is empty, which would target every object in bucket %s; "+
+					"to scuttle the whole bucket, leave --prefix off", ErrUsage, bucket)
 			}
 
 			// Load AWS config
@@ -383,7 +390,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name (required)")
-	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix to delete (default: entire bucket)")
+	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix to delete (left off: the entire bucket; an empty prefix is refused)")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&force, "force", false, "Skip ALL confirmations (EXTREMELY DANGEROUS)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be deleted without actually deleting")

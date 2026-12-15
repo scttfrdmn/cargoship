@@ -518,7 +518,7 @@ cargoship budget status genomics-2026
 Budget Status for Project: genomics-2026
 
 History: since 2026-10-12 (50 days). The volume quota and the figures below are cumulative; the cost budget is enforced on its window.
-Window: calendar month, 2026-12-01 to 2026-12-31 (UTC): $310.20 accrued so far
+Window: fixed, 2026-07-01 to 2027-06-30 inclusive (UTC): $310.20 accrued so far
 
 === Cost Budget ===
   Maximum Budget:    $5000.00
@@ -848,9 +848,8 @@ monitoring fee. The entry books them every month for as long as it is
 stored, and they are priced in the first of these ways that applies:
 
 - **The AWS Price List prices the record's region and class.** The monthly
-  prices are the Price List's, as an upload's own entry is priced
-  (`use_aws_pricing_api`, and `pricing:GetProducts` for the credentials), so
-  they are exact. Nothing else changes them. The monitoring fee is
+  prices are the Price List's, as an upload's own entry is priced (which
+  needs `pricing:GetProducts` for the credentials), so they are exact. Nothing else changes them. The monitoring fee is
   cargoship's built-in table's, as it is for an upload.
 - **It doesn't, and the record is outside `us-east-1`** (or names no region).
   The built-in table holds only `us-east-1`'s prices. Where the ledger holds
@@ -900,8 +899,8 @@ stored, and they are priced in the first of these ways that applies:
 
   The save that adopts such records warns once, "have no AWS Price List
   price for their region", unless the entries are provisional (below). To
-  price one at its region's rate later, allow `pricing:GetProducts` with
-  `use_aws_pricing_api` on, and run `budget reconcile PROJECT --location
+  price one at its region's rate later, allow `pricing:GetProducts`, and
+  run `budget reconcile PROJECT --location
   s3://bucket/prefix --apply` with the location its upload is stored in:
   an entry adopted from a release before v0.52.0 has no location, and
   reconcile re-prices it only in a run that locates it
@@ -929,7 +928,7 @@ rejects stops only that lookup.
 | The Price List | The record's entry |
 |---|---|
 | doesn't answer (no network, a timeout, a reset connection, throttling, a server error), doesn't take the credentials (expired or not recognized), or the command was cancelled | Stored now, priced from the table as above, and marked provisional. The first later save the Price List answers re-prices it at the Price List's prices, from the record's time, the months already settled included, and clears the mark. It is re-priced once. One exception: an entry deleted in full, and settled into its project's history, before then is no longer in the ledger, and keeps its provisional prices. A cancelled command still takes a price the Price List gave earlier in the same run. |
-| refuses the credentials (no `pricing:GetProducts`), is turned off (`use_aws_pricing_api: false`), lists no price for the region and class, or rejects the query | Stored now, priced from the table as above, for good, since a later save would get the same answer. |
+| refuses the credentials (no `pricing:GetProducts`), lists no price for the region and class, or rejects the query | Stored now, priced from the table as above, for good, since a later save would get the same answer. |
 
 When the upload's own entry, which failed to save, later takes over
 another machine's adoption of its record, whichever row priced the
@@ -1704,7 +1703,7 @@ it became Q's:
 
 ```bash
 cargoship budget entry reattribute P --to Q --upload 1a2b3c \
-  --location s3://new-bucket/backups --class STANDARD --at 2027-01-31 \
+  --location s3://new-bucket/backups --class STANDARD --at 2026-11-30 \
   --note "Q took the dataset over" --apply
 ```
 
@@ -1898,7 +1897,7 @@ low by as much. On an S3 store, they are S3's.
 know when the copy was made, bounded or not:
 
 ```bash
-cargoship budget reconcile project1 --adopt --moved-at 1a2b3c=2027-01-31T09:00:00Z --apply
+cargoship budget reconcile project1 --adopt --moved-at 1a2b3c=2026-11-30T09:00:00Z --apply
 ```
 
 TIME is when the copy where the upload is now was made, as RFC 3339 or a
@@ -2030,7 +2029,7 @@ that project with `--adopt` and `--attribute UPLOAD:CLASS=TIME`, with
 `--note` saying why:
 
 ```bash
-cargoship budget reconcile project1 --adopt --attribute 1a2b3c:GLACIER_IR=2027-01-31 \
+cargoship budget reconcile project1 --adopt --attribute 1a2b3c:GLACIER_IR=2026-11-30 \
   --note "replicated for project1, by the bucket's tags" --apply
 ```
 
@@ -2196,11 +2195,11 @@ ledger, tells it from a change a listing made.
 ```bash
 # What a close by hand would write
 cargoship budget entry close project1 --upload 1a2b3c --location s3://my-bucket/backups \
-  --class STANDARD --at 2027-01-31 --note "deleted with the bucket's console"
+  --class STANDARD --at 2026-11-30 --note "deleted with the bucket's console"
 
-# Make an entry's data another project's from 31 January
+# Make an entry's data another project's from 30 November
 cargoship budget entry reattribute project1 --to project2 --upload 1a2b3c \
-  --location s3://my-bucket/backups --class STANDARD --at 2027-01-31 \
+  --location s3://my-bucket/backups --class STANDARD --at 2026-11-30 \
   --note "project2 took the dataset over" --apply
 ```
 

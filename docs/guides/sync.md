@@ -1077,7 +1077,16 @@ leaves an older version so, as does a lifecycle rule or a person removing its
 objects. Before, a sync reported no changes and exited `0`, and a sync with a
 change recorded those files as unchanged, so they were never uploaded again and a
 restore of HEAD failed. Now the sync lists the upload roots the dataset reads
-from, as `upload --incremental` does, before any "No changes" exit. It names the
+from, as `upload --incremental` does, before any "No changes" exit. It lists them
+on every run, so an object removed since the last run is caught by the next. Since
+v0.54.0 the sync lists them in one listing of the `uploads/` tree, from the first
+root to the last, plus one of the legacy `//uploads/` tree, which no release since
+v0.44.0 writes ([#2298](https://github.com/scttfrdmn/cargoship/issues/2298)). So a
+run that changes nothing costs a LIST per 1,000 objects there, however many
+versions the dataset has. Before, it cost 2 LISTs for each version, the root and
+its legacy twin: 60 on a chain of 30 versions. When other uploads under the
+prefix hold many objects between those roots, the tree's listing stops after as
+many LISTs as there are roots, and the rest are listed root by root. It names the
 version it builds on, a missing object and the files that don't restore, records
 nothing, and exits `1`. Run `sync --force` to upload every file as a full version
 of the dataset. A file the source no longer holds can't be uploaded again. A

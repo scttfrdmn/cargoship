@@ -140,7 +140,9 @@ func (l *listedRoots) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input
 
 // TestChainSkipsStored pins #1805 review round 2's check of the files a plan
 // skipped on the word of the versions before --prev-manifest's: each data
-// object is found with one listing per upload root, as delete finds them.
+// object is found by a listing. #2298: one listing of the uploads tree the
+// roots are in, and one of the legacy tree, in place of one of each root
+// and its legacy twin.
 func TestChainSkipsStored(t *testing.T) {
 	src, _, v2, fetch := chainOf1805(t)
 	plan, err := planIncrementalFrom(context.Background(), &bytes.Buffer{}, v2, src, fetch, anyLocation)
@@ -151,7 +153,7 @@ func TestChainSkipsStored(t *testing.T) {
 	t.Run("stored", func(t *testing.T) {
 		l := &listedRoots{objects: []string{key}}
 		require.NoError(t, chainSkipsStored(context.Background(), l, "b", "p", plan))
-		assert.Contains(t, l.listed, "p/uploads/u-older.txt/")
+		assert.ElementsMatch(t, []string{"p/uploads/", "p//uploads/"}, l.listed)
 		seen := map[string]bool{}
 		for _, p := range l.listed {
 			assert.False(t, seen[p], "%s is listed once", p)
