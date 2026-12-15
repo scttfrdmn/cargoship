@@ -738,7 +738,10 @@ may have stored`.
   --resume` took these from its flags, so a resume without `--tag-chunks` of
   a `--tag-chunks` upload stored the rest of its chunks untagged, which a
   lifecycle rule never moves, and exited `0`. A state saved before v0.44.0
-  records none of them, so the flags' are taken.
+  records none of them, so the flags' are taken. An upload the resume finds
+  already completed is held to them too: `upload --resume --tag-chunks` of a
+  completed upload stored without the tag exits `2`, rather than saying there
+  is nothing to upload while none of its chunks is tagged.
   Since v0.52.0 `create upload --resume` does too, from the upload's local state
   ([#1740](https://github.com/scttfrdmn/cargoship/issues/1740)). Before, it
   resumed with its own settings, so an interrupted `upload --incremental`
