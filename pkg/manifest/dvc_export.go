@@ -194,12 +194,20 @@ func DVCLocalPathFunc(m *Manifest, localRoot string) func(entryPath string) (str
 
 // writeDVCFile creates the .dvc sidecar for one FileEntry at rel+".dvc" inside
 // root, keeping an existing one unless opts.Overwrite. It returns 1 when it
-// wrote a file.
+// wrote a file. Only a regular file there is an existing .dvc file: anything
+// else is refused, with Overwrite too (#2366).
 func writeDVCFile(root *os.Root, rel string, entry FileEntry, uploadID, bucket string, opts *DVCGenerateOptions) (int, error) {
 	dvcRel := rel + ".dvc"
 	if fi, err := root.Lstat(dvcRel); err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 {
+		switch {
+		case fi.Mode()&os.ModeSymlink != 0:
 			return 0, fmt.Errorf("refusing to write %s: it is a symlink", dvcRel)
+		case fi.IsDir():
+			// #2366: a directory was kept as the .dvc file, so the file had
+			// none, and the export said it skipped one that exists.
+			return 0, fmt.Errorf("refusing to write %s: it is a directory", dvcRel)
+		case !fi.Mode().IsRegular():
+			return 0, fmt.Errorf("refusing to write %s: it is not a regular file", dvcRel)
 		}
 		if !opts.Overwrite {
 			if opts.OnSkip != nil {

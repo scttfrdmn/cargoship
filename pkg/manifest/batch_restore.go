@@ -3900,7 +3900,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 	case "zstd":
 		dec, err := zstdlimit.NewReader(r) // #2303: bounded to the window CargoShip writes
 		if err != nil {
-			return 0, 0, fmt.Errorf("zstd decoder: %w", err)
+			return 0, 0, fmt.Errorf("zstd decoder for chunk %s: %w", s3Key, err)
 		}
 		defer dec.Close()
 		stopDecoder = dec.Close // it reads ahead; stop it before draining r
@@ -3908,7 +3908,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 	case "gzip":
 		gz, err := gzip.NewReader(r)
 		if err != nil {
-			return 0, 0, fmt.Errorf("gzip reader: %w", err)
+			return 0, 0, fmt.Errorf("gzip reader for chunk %s: %w", s3Key, err)
 		}
 		defer func() { _ = gz.Close() }()
 		tarReader = tar.NewReader(gz)
@@ -3925,7 +3925,9 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 			break
 		}
 		if err != nil {
-			return restored, totalBytes, fmt.Errorf("tar read: %w", err)
+			// #2366: with the chunk's key. A chunk that doesn't decode said
+			// only "tar read: window size exceeded", naming no chunk.
+			return restored, totalBytes, fmt.Errorf("tar read of chunk %s: %w", s3Key, err)
 		}
 		entry, ok := want[hdr.Name]
 		dupCandidate := len(dups) > 0 && dupSizes[hdr.Size] && hdr.Typeflag == tar.TypeReg
@@ -3934,7 +3936,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 		}
 		if dupCandidate {
 			hold := proof != nil && entry != nil && entry.Checksum == ""
-			n, w, h, err := se.writeMemberAndDuplicates(tarReader, hdr, entry, dups, root, destDir, hold, refused)
+			n, w, h, err := se.writeMemberAndDuplicates(tarReader, s3Key, hdr, entry, dups, root, destDir, hold, refused)
 			restored += n
 			totalBytes += w
 			if h != nil {
@@ -3955,7 +3957,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 			return restored, totalBytes, err
 		}
 		hold := proof != nil && entry.Checksum == ""
-		written, _, f, err := se.streamMember(tarReader, hdr, entry, root, rel, hold)
+		written, _, f, err := se.streamMember(tarReader, s3Key, hdr, entry, root, rel, hold)
 		if isWriteRefusal(err) {
 			// #2105 item 4: the member is read in full, so the stream goes on.
 			*refused = append(*refused, err)
@@ -4091,7 +4093,8 @@ func (se *SelectiveExtractor) prepareRestore(root *os.Root, destDir string, entr
 // as on the frame path. It used to be skipped for one, so in a chunk with no
 // checksum either, where nothing proves the bytes, a header could stream any
 // number of them to disk.
-func (se *SelectiveExtractor) streamMember(tr io.Reader, hdr *tar.Header, entry *FileEntry, root *os.Root, rel string, hold bool) (int64, []byte, *atomicFile, error) {
+func (se *SelectiveExtractor) streamMember(tr io.Reader, s3Key string, hdr *tar.Header, entry *FileEntry, root *os.Root, rel string,
+	hold bool) (int64, []byte, *atomicFile, error) {
 	if se.verify {
 		if err := checkMemberSize(hdr, entry); err != nil {
 			return 0, nil, nil, err
@@ -4119,10 +4122,10 @@ func (se *SelectiveExtractor) streamMember(tr io.Reader, hdr *tar.Header, entry 
 		// this path is left untouched (#907).
 		f.abort()
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			return 0, nil, nil, fmt.Errorf("truncated archive: %s declares %d bytes but the stored chunk ended after %d",
-				entry.Path, hdr.Size, written)
+			return 0, nil, nil, fmt.Errorf("truncated archive: %s declares %d bytes but the stored chunk %s ended after %d",
+				entry.Path, hdr.Size, s3Key, written)
 		}
-		return 0, nil, nil, fmt.Errorf("read %s: %w", entry.Path, err)
+		return 0, nil, nil, fmt.Errorf("read %s from chunk %s: %w", entry.Path, s3Key, err) // #2366
 	}
 	sum := h.Sum(nil)
 	// No algorithm pre-gate: digestMismatch fails closed on an algorithm it
@@ -4162,7 +4165,7 @@ func (se *SelectiveExtractor) streamMember(tr io.Reader, hdr *tar.Header, entry 
 // others are written. Its bytes stay where the others are copied from: a
 // refused entry's temporary file until the call ends, or the scratch file,
 // which becomes the next duplicate instead.
-func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, hdr *tar.Header, entry *FileEntry,
+func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key string, hdr *tar.Header, entry *FileEntry,
 	dups map[string][]*FileEntry, root *os.Root, destDir string, hold bool, refused *[]error) (int, int64, *heldFile, error) {
 	var restored int
 	var written int64
@@ -4176,7 +4179,7 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, hdr *tar.He
 			return 0, 0, nil, err
 		}
 		// Finished, not yet published, so that its bytes outlast a refusal.
-		n, s, f, err := se.streamMember(tr, hdr, entry, root, rel, true)
+		n, s, f, err := se.streamMember(tr, s3Key, hdr, entry, root, rel, true)
 		if err != nil {
 			return 0, 0, nil, err
 		}
@@ -4196,7 +4199,7 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, hdr *tar.He
 		}
 	} else {
 		var err error
-		if scratch, sum, err = spoolMember(tr, hdr, root); err != nil {
+		if scratch, sum, err = spoolMember(tr, s3Key, hdr, root); err != nil {
 			return 0, 0, nil, err
 		}
 		scratch.check = se.atWrite
@@ -4252,9 +4255,10 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, hdr *tar.He
 	return restored, written, kept, nil
 }
 
-// spoolMember streams the tar member hdr from tr to an uncommitted scratch file
-// at the top of root, returning it with the member's SHA-256.
-func spoolMember(tr io.Reader, hdr *tar.Header, root *os.Root) (*atomicFile, []byte, error) {
+// spoolMember streams the tar member hdr of the chunk at s3Key from tr to an
+// uncommitted scratch file at the top of root, returning it with the member's
+// SHA-256.
+func spoolMember(tr io.Reader, s3Key string, hdr *tar.Header, root *os.Root) (*atomicFile, []byte, error) {
 	a, err := createAtomic(root, restoreTempPrefix+"member", 0)
 	if err != nil {
 		return nil, nil, err
@@ -4262,7 +4266,7 @@ func spoolMember(tr io.Reader, hdr *tar.Header, root *os.Root) (*atomicFile, []b
 	h := sha256.New()
 	if _, err := io.CopyN(io.MultiWriter(a, h), tr, hdr.Size); err != nil {
 		a.abort()
-		return nil, nil, fmt.Errorf("read %s: %w", hdr.Name, err)
+		return nil, nil, fmt.Errorf("read %s from chunk %s: %w", hdr.Name, s3Key, err)
 	}
 	return a, h.Sum(nil), nil
 }

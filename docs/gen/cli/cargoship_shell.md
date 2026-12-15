@@ -39,7 +39,14 @@ A version whose chain's versions were uploaded from different source
 directories, or a compacted chain of them, lists the older directories' files
 under their whole path, with a file a newer version replaced among them. get
 refuses such a file, as download does, unless it is given
---allow-mixed-roots: get --allow-mixed-roots &lt;file&gt; [dst].
+--allow-mixed-roots: get --allow-mixed-roots &lt;file&gt; [dst]. So do cat and head
+(cat --allow-mixed-roots &lt;file&gt;).
+
+A command line is split into words as a POSIX shell splits it: quote a path
+that holds a space ("my file.txt" or 'my file.txt'), or put a backslash
+before the space (my\ file.txt). Inside double quotes, \" and \\ stand for "
+and \; inside single quotes, nothing is special. Nothing is expanded: no
+variables, ~ or globs (find matches its pattern itself).
 
 ```
 cargoship shell [S3_URL] [flags]

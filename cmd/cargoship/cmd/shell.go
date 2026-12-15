@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -73,7 +74,14 @@ A version whose chain's versions were uploaded from different source
 directories, or a compacted chain of them, lists the older directories' files
 under their whole path, with a file a newer version replaced among them. get
 refuses such a file, as download does, unless it is given
---allow-mixed-roots: get --allow-mixed-roots <file> [dst].`,
+--allow-mixed-roots: get --allow-mixed-roots <file> [dst]. So do cat and head
+(cat --allow-mixed-roots <file>).
+
+A command line is split into words as a POSIX shell splits it: quote a path
+that holds a space ("my file.txt" or 'my file.txt'), or put a backslash
+before the space (my\ file.txt). Inside double quotes, \" and \\ stand for "
+and \; inside single quotes, nothing is special. Nothing is expanded: no
+variables, ~ or globs (find matches its pattern itself).`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// #1651, and the #1767 review: checked with or without a URL, so
@@ -303,7 +311,15 @@ func (sh *archiveShell) run(ctx context.Context) error {
 }
 
 func (sh *archiveShell) dispatch(ctx context.Context, line string) (exit bool) {
-	fields := strings.Fields(line)
+	// #2366: split as a shell splits words, so a path can hold a space.
+	fields, err := splitShellLine(line)
+	if err != nil {
+		sh.writef("%v\n", err)
+		return false
+	}
+	if len(fields) == 0 {
+		return false
+	}
 	verb := fields[0]
 	args := fields[1:]
 
@@ -349,6 +365,7 @@ func (sh *archiveShell) cmdHelp() {
   pwd               Print current directory
   cat <file>        Stream file content to stdout
   head <file> [n]   Print first n lines of a file (default: 10)
+                    (cat and head take --allow-mixed-roots, as get does)
   stat <file>       Show file metadata
   find <pattern>    Find files by glob (e.g. *.csv, data/*.parquet)
   stage list        List all DVC pipeline stages
@@ -356,7 +373,9 @@ func (sh *archiveShell) cmdHelp() {
   get [-f] <file> [dst]  Extract file to local path (default: .; -f replaces an existing file)
                     (--allow-mixed-roots: get a file outside the version's source root)
   help              Show this help
-  exit / quit       Exit the shell`)
+  exit / quit       Exit the shell
+
+Quote a path with a space: cat "my file.txt", cat 'my file.txt' or cat my\ file.txt.`)
 }
 
 func (sh *archiveShell) cmdPwd() {
@@ -447,13 +466,17 @@ func (sh *archiveShell) cmdStat(args []string) {
 }
 
 func (sh *archiveShell) cmdCat(ctx context.Context, args []string) {
+	allowMixed, args := mixedRootsArg(args)
 	if len(args) == 0 {
-		sh.writeln("usage: cat <file>")
+		sh.writeln("usage: cat [--allow-mixed-roots] <file>")
 		return
 	}
 	p := sh.vfs.Resolve(sh.cwd, args[0])
 	if sh.vfs.Stat(p) == nil {
 		sh.writef("cat: %s: no such file\n", args[0])
+		return
+	}
+	if sh.refuseOutsideRoot("cat", "read", p, allowMixed) {
 		return
 	}
 	sh.streamFile(ctx, "cat", p, func(f *os.File) {
@@ -462,8 +485,9 @@ func (sh *archiveShell) cmdCat(ctx context.Context, args []string) {
 }
 
 func (sh *archiveShell) cmdHead(ctx context.Context, args []string) {
+	allowMixed, args := mixedRootsArg(args)
 	if len(args) == 0 {
-		sh.writeln("usage: head <file> [n]")
+		sh.writeln("usage: head [--allow-mixed-roots] <file> [n]")
 		return
 	}
 	n := 10
@@ -475,6 +499,9 @@ func (sh *archiveShell) cmdHead(ctx context.Context, args []string) {
 	p := sh.vfs.Resolve(sh.cwd, args[0])
 	if sh.vfs.Stat(p) == nil {
 		sh.writef("head: %s: no such file\n", args[0])
+		return
+	}
+	if sh.refuseOutsideRoot("head", "read", p, allowMixed) {
 		return
 	}
 	sh.streamFile(ctx, "head", p, func(f *os.File) {
@@ -564,16 +591,8 @@ func (sh *archiveShell) cmdGet(ctx context.Context, args []string) {
 		dest = args[1]
 	}
 	target := sh.manifestPath(p)
-	// #2302: as download refuses it (#1713 review), a file outside the
-	// version's source root, a copy a newer version may have replaced.
-	if sh.eff != nil && !allowMixed {
-		if err := outsideRootRefusal(sh.se, sh.eff, sh.mixed, sh.uploadID, []string{target}, "the files asked for",
-			func(root string) string {
-				return "run get --allow-mixed-roots to get it anyway, or get only files under " + root
-			}); err != nil {
-			sh.writef("get: %v\n", err)
-			return
-		}
+	if sh.refuseOutsideRoot("get", "get", p, allowMixed) {
+		return
 	}
 	stats, err := sh.se.BatchRestore(ctx, []string{target}, dest)
 	if err != nil {
@@ -591,6 +610,103 @@ func (sh *archiveShell) cmdGet(ctx context.Context, args []string) {
 		sh.writef("✅ Restored → %s\n", local)
 	}
 	sh.reportStorage(stats.Failed > 0)
+}
+
+// refuseOutsideRoot reports, after saying why, that cmdName refuses the shell
+// path p: a file outside the version's source root, a copy a newer version
+// may have replaced, which download refuses (#1713 review), unless
+// allowMixed. get refuses it since #2302; cat and head, which write nothing
+// but show the copy as the file, since #2366. verb is what the hint says the
+// command does with it.
+func (sh *archiveShell) refuseOutsideRoot(cmdName, verb, p string, allowMixed bool) bool {
+	if sh.eff == nil || allowMixed {
+		return false
+	}
+	err := outsideRootRefusal(sh.se, sh.eff, sh.mixed, sh.uploadID, []string{sh.manifestPath(p)}, "the files asked for",
+		func(root string) string {
+			return fmt.Sprintf("run %s --allow-mixed-roots to %s it anyway, or %s only files under %s", cmdName, verb, verb, root)
+		})
+	if err == nil {
+		return false
+	}
+	sh.writef("%s: %v\n", cmdName, err)
+	return true
+}
+
+// mixedRootsArg takes --allow-mixed-roots out of cat's or head's args.
+func mixedRootsArg(args []string) (bool, []string) {
+	allow := false
+	rest := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "--allow-mixed-roots" {
+			allow = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	return allow, rest
+}
+
+// splitShellLine splits an archive shell command line into words as a POSIX
+// shell does (#2366). The shell split on white space alone, so no path with a
+// space could be named. White space separates words; '…' keeps everything in it as
+// written; "…" does too, but for \" and \\, which stand for " and \; and
+// outside quotes a backslash keeps the character after it as written. Quotes
+// join what they hold to the word around them, and "" is an empty word.
+// Nothing is expanded: no variables, ~ or globs. An unterminated quote, or a
+// backslash with nothing after it, is an error.
+func splitShellLine(line string) ([]string, error) {
+	var words []string
+	var w strings.Builder
+	inWord := false
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; c {
+		case ' ', '\t', '\n', '\v', '\f', '\r':
+			if inWord {
+				words = append(words, w.String())
+				w.Reset()
+				inWord = false
+			}
+		case '\\':
+			if i+1 == len(line) {
+				return nil, errors.New("the line ends with a backslash, which escapes nothing: put \\\\ for one")
+			}
+			i++
+			w.WriteByte(line[i])
+			inWord = true
+		case '\'':
+			end := strings.IndexByte(line[i+1:], '\'')
+			if end < 0 {
+				return nil, errors.New("unterminated ' quote: close it with another '")
+			}
+			w.WriteString(line[i+1 : i+1+end])
+			i += end + 1
+			inWord = true
+		case '"':
+			closed := false
+			for i++; i < len(line); i++ {
+				if line[i] == '"' {
+					closed = true
+					break
+				}
+				if line[i] == '\\' && i+1 < len(line) && (line[i+1] == '"' || line[i+1] == '\\') {
+					i++
+				}
+				w.WriteByte(line[i])
+			}
+			if !closed {
+				return nil, errors.New(`unterminated " quote: close it with another "`)
+			}
+			inWord = true
+		default:
+			w.WriteByte(c)
+			inWord = true
+		}
+	}
+	if inWord {
+		words = append(words, w.String())
+	}
+	return words, nil
 }
 
 // failureReasons joins a restore's recorded failure reasons for one line.

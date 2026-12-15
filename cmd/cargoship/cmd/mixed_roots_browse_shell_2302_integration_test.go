@@ -109,9 +109,10 @@ func TestShellGet_AChainOfTwoSourceRootsNeedsTheFlag(t *testing.T) {
 	require.NotEmpty(t, aY, "the shell lists A's y.txt: %v", sh.paths)
 	require.NotEmpty(t, bY, "the shell lists B's y.txt: %v", sh.paths)
 
-	// The shell splits a command on white space, and a temporary directory's
-	// path may hold a space, so get is asked for a name in its directory,
-	// into a destination relative to the working directory.
+	// get is asked for a name in its directory, into a destination relative
+	// to the working directory. (A temporary directory's path may hold a
+	// space, which the shell split a command on before #2366; the #2366
+	// test names a whole path, quoted.)
 	t.Chdir(t.TempDir())
 	get := func(flags, shellPath, dest string) string {
 		t.Helper()
