@@ -23,6 +23,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/changetime"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -637,7 +638,8 @@ type sentFile struct {
 // bounded to that size, and the checksum is taken from the bytes the SDK read
 // for the request rather than from an earlier pass, which a change in between
 // left describing other bytes. A stat after the PUT that differs in size,
-// modification time or (but on Windows) status change time (#2235 item 5) means
+// modification time or status change time (#2235 item 5; on Windows since
+// #2418, but on a volume that keeps none) means
 // the file changed while it was read; that attempt fails, so the caller sends
 // it again.
 //
@@ -647,7 +649,7 @@ type sentFile struct {
 // it, which leaves what an earlier PUT stored there as it was.
 func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chunking.File, s3Key string,
 	class types.StorageClass) (sentFile, *skippedObject, error) {
-	before, err := f.Stat()
+	before, err := changetime.Stat(f) // #2418: with its change time on Windows too
 	if err != nil {
 		return sentFile{}, nil, fmt.Errorf("stat %s: %w", file.Path, err)
 	}
@@ -692,15 +694,15 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 		left = &skippedObject{key: s3Key, class: class, size: size}
 	}
 
-	after, err := f.Stat()
+	after, err := changetime.Stat(f)
 	if err != nil {
 		if putErr != nil {
 			return sentFile{}, left, putErr
 		}
 		return sentFile{}, left, fmt.Errorf("stat %s after upload: %w", file.Path, err)
 	}
-	// #2235 item 5: and, but on Windows, its status change time, as the
-	// chunk path's check does (checkUnchanged, #2200). A same-size rewrite
+	// #2235 item 5: and its status change time, as the chunk path's check
+	// does (checkUnchanged, #2200), on Windows too since #2418. A same-size rewrite
 	// in place whose writer set the mtime back passed the size and the mtime,
 	// so its torn bytes were stored, with their own checksum.
 	if after.Size() != size || !after.ModTime().Equal(before.ModTime()) ||

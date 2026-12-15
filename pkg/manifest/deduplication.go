@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/changetime"
 	"github.com/scttfrdmn/cargoship/internal/noatime"
 )
 
@@ -233,9 +234,10 @@ func (d *FileDeduplicationIndex) computeFileHash(filePath string) (string, os.Fi
 }
 
 // hashOpenedFile returns the SHA-256 hash of f's content from its current
-// offset, and its stat.
+// offset, and its stat, which carries its status change time on Windows too
+// (changetime.Stat, #2418).
 func hashOpenedFile(f *os.File) (string, os.FileInfo, error) {
-	fi, err := f.Stat()
+	fi, err := changetime.Stat(f)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to stat file: %w", err)
 	}
@@ -287,7 +289,8 @@ func (d *FileDeduplicationIndex) storedChangeLocked(loc *FileLocation, entry *Fi
 // the stat of each file it hashes from then on (#2309 review), which
 // RecheckOriginal compares a later stat's with. The upload pipeline sets the
 // file's ctime, which a writer can't set back as it can the modification
-// time; Windows gives none. Without it, the index records none.
+// time; on Windows its ChangeTime, which a stat changetime.Stat took carries
+// (#2418). Without it, the index records none.
 func (d *FileDeduplicationIndex) SetChangeTime(fn func(os.FileInfo) time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

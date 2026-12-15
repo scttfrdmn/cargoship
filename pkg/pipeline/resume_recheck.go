@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/changetime"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -41,11 +42,11 @@ import (
 // scan, compared the size and mtime alone, so a rewrite during the resume,
 // which can take minutes on a NAS, kept the old bytes. A rename over the
 // file gives it another identity, and an in-place rewrite another status
-// change time; but CargoShip reads none on Windows (statusChangeTime: NTFS
-// keeps one, which Go's stat doesn't give, #2418), so there an in-place
-// rewrite at the same size that sets the last write time back, made after
-// the re-read reached the file, still goes unseen, as does a change finer
-// than the file system's time granularity (checkUnchanged).
+// change time, on Windows its ChangeTime since #2418. On a volume that keeps
+// none (FAT, exFAT) an in-place rewrite at the same size that sets the last
+// write time back, made after the re-read reached the file, still goes
+// unseen, as does a change finer than the file system's time granularity
+// (checkUnchanged).
 //
 // An entry with no checksum (an upload made with --no-file-checksums) is
 // judged by its size and modification time alone, as before. A file whose
@@ -213,7 +214,7 @@ func recheckReason(err error, fullPath string) string {
 // recheckStat is what the re-read saw of a file whose bytes had its
 // checksum: a hash of its identity (scanTrail.identity's form, as
 // openedIdentity gives it), and its status change time in nanoseconds, 0
-// where the platform records none (statusChangeTime).
+// where the volume keeps none (statusChangeTime).
 type recheckStat struct {
 	id    uint64
 	ctime int64
@@ -290,7 +291,7 @@ func (p *Pipeline) recheckEntry(ctx context.Context, mounts *smbMounts, e manife
 		return recheckResult{outcome: recheckFailed, err: err}
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
+	info, err := changetime.Stat(f) // #2418: with its change time on Windows too
 	if err != nil {
 		return recheckResult{outcome: recheckFailed, err: err}
 	}
@@ -351,9 +352,9 @@ func entryBytes(f *os.File, info os.FileInfo, e manifest.FileEntry) (io.Reader, 
 // at its entry's size and modification time, and with the status change
 // time the re-read saw. storedChunkFor and storedDirectFile have checked
 // that the scan's identity is the re-read's. A file rewritten in place
-// since the re-read has another status change time, but on Windows, where
-// CargoShip reads none (statusChangeTime), and is stored again. A file it
-// can't check is stored again too.
+// since the re-read has another status change time, but on a volume that
+// keeps none (statusChangeTime), and is stored again. A file it can't check
+// is stored again too.
 func (p *Pipeline) stillAsReread(ctx context.Context, files []chunking.File) bool {
 	ix := p.resumeIdx
 	for _, file := range files {
@@ -383,7 +384,7 @@ func (ix *resumeIndex) statHolds(ctx context.Context, file chunking.File, e mani
 		return false
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
+	info, err := changetime.Stat(f)
 	if err != nil {
 		return false
 	}

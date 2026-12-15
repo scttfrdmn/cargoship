@@ -38,17 +38,19 @@ it has read it, and a file that changed during the read isn't stored as read:
 - A file uploaded as its own object is sent again when its size or modification
   time changed ([#1015](https://github.com/scttfrdmn/cargoship/issues/1015)),
   up to three times in all. Since v0.53.0 its status change time is checked
-  too, except on Windows
-  ([#2235](https://github.com/scttfrdmn/cargoship/issues/2235)). A writer can't
+  too ([#2235](https://github.com/scttfrdmn/cargoship/issues/2235)), and since
+  v0.54.0 on Windows, as NTFS's and ReFS's ChangeTime
+  ([#2418](https://github.com/scttfrdmn/cargoship/issues/2418)). A writer can't
   set that back, so a same-size rewrite in place whose writer reset the
   modification time is caught. Before, its torn bytes could be stored with their
   own checksum.
-- A file archived in a chunk is checked for its size, its modification time and,
-  except on Windows, its status change time
-  ([#2200](https://github.com/scttfrdmn/cargoship/issues/2200)). In a chunk of
-  three or more files it is read again, up to three reads in all. A file in a
-  chunk of one or two files is streamed into the chunk as it is read, so it
-  can't be read again. Before v0.53.0 a file rewritten in place while a chunk
+- A file archived in a chunk is checked for its size, its modification time and
+  its status change time
+  ([#2200](https://github.com/scttfrdmn/cargoship/issues/2200); on Windows
+  since v0.54.0, [#2418](https://github.com/scttfrdmn/cargoship/issues/2418)).
+  In a chunk of three or more files it is read again, up to three reads in
+  all. A file in a chunk of one or two files is streamed into the chunk as it
+  is read, so it can't be read again. Before v0.53.0 a file rewritten in place while a chunk
   read it, such as a database or a VM image, could be stored torn, and
   `verify --deep` passed it.
 
@@ -97,11 +99,14 @@ other file and writes its manifest, which doesn't list the files it left out:
 Before v0.53.0 each of these failed the upload: no manifest, and the files
 already stored deleted, so a busy share's every sync cycle failed.
 
-A change within the file system's timestamp resolution isn't seen, nor, on
-Windows, a same-size rewrite whose writer sets the modification time back: on
-Windows both modes compare only the size and modification time. For data that
-changes during a backup, upload from a filesystem snapshot at a fixed path or
-from an application's dump, or pause the writers; see
+A change within the file system's timestamp resolution isn't seen, nor, on a
+volume that keeps no status change time, a same-size rewrite whose writer sets
+the modification time back: there both modes compare only the size and
+modification time. On Windows, FAT and exFAT volumes keep none, and nor do
+some network file systems; NTFS and ReFS keep one, which CargoShip reads
+since v0.54.0 ([#2418](https://github.com/scttfrdmn/cargoship/issues/2418)).
+For data that changes during a backup, upload from a filesystem snapshot at a
+fixed path or from an application's dump, or pause the writers; see
 [Backing up live data](/guides/backing-up-live-data).
 
 ### Symbolic links
@@ -289,11 +294,11 @@ To protect history against tampering, use S3 Versioning and Object Lock.
   Since v0.54.0 a resume re-reads what the interrupted run stored, compares
   each file with its recorded checksum, and stores again one edited while the
   upload was stopped. An edit during the resume is caught by the file's
-  identity and status change time, except on Windows, where CargoShip reads
-  no status change time: NTFS keeps one, but Go's `os.Stat` doesn't expose it
-  ([#2418](https://github.com/scttfrdmn/cargoship/issues/2418)). There an
-  in-place edit made after the re-read reached the file, which keeps its size
-  and sets its last write time back, keeps the old bytes. On any system, an
+  identity and status change time (on Windows, NTFS's and ReFS's ChangeTime,
+  [#2418](https://github.com/scttfrdmn/cargoship/issues/2418)). On a volume
+  that keeps no change time, such as FAT or exFAT, an in-place edit made
+  after the re-read reached the file, which keeps its size and sets its last
+  write time back, keeps the old bytes. On any system, an
   edit finer than the file system's time granularity can go unseen, and so
   can one an NFS or SMB client's attribute cache hides. An upload made with
   `--no-file-checksums` has no checksums to compare: its resume goes by size

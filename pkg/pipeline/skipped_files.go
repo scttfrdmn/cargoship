@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/changetime"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -31,10 +32,10 @@ const (
 	// scan found (#1711, #1732).
 	SkipReplaced SkipReason = "replaced"
 	// SkipChanged is a file that changed while it was read: its size,
-	// modification time or, but on Windows, status change time differed once
-	// the read was over (#910, #1015, #2200). One archived among two or more
-	// others was read three times first; one uploaded as its own object was
-	// sent three times.
+	// modification time or status change time (on Windows since #2418)
+	// differed once the read was over (#910, #1015, #2200). One archived
+	// among two or more others was read three times first; one uploaded as
+	// its own object was sent three times.
 	SkipChanged SkipReason = "changed"
 )
 
@@ -423,8 +424,8 @@ func (p *Pipeline) skippedCopies(left []SkippedFile) []SkippedFile {
 // recheckOriginals stats each original the builder records as stored
 // without a checksum again, and records in index any change since it was
 // hashed (manifest.Builder.UncheckedOriginals, #2309 review). It opens each
-// as the archiver does (probeContainedSourceFile). On Windows, whose stat
-// gives no status change time (statusChangeTime), a rewrite that kept the
+// as the archiver does (probeContainedSourceFile). On a volume that keeps no
+// status change time (statusChangeTime: FAT, exFAT), a rewrite that kept the
 // size and set the modification time back isn't seen.
 func (p *Pipeline) recheckOriginals(builder *manifest.Builder, index *manifest.FileDeduplicationIndex) {
 	for _, loc := range builder.UncheckedOriginals(index) {
@@ -433,14 +434,15 @@ func (p *Pipeline) recheckOriginals(builder *manifest.Builder, index *manifest.F
 	}
 }
 
-// statSource is the stat of the source file at path, opened below root.
+// statSource is the stat of the source file at path, opened below root,
+// with its change time on Windows too (changetime.Stat, #2418).
 func statSource(root, path string) (os.FileInfo, error) {
 	f, err := probeContainedSourceFile(root, path, "", nil)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	return f.Stat()
+	return changetime.Stat(f)
 }
 
 // copiesOfSkipped is skippedCopies' copies of the files in left.
