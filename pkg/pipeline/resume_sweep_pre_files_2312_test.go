@@ -505,6 +505,27 @@ func TestSweepWith_KeepsACopyADirectRunBefore1020StoredUnderFilesOrShard(t *test
 			"s3://b/p/uploads/u/files/x.txt\n")
 	})
 
+	// #2359 review round 5: one in an upload root below this upload's keeps
+	// keptNested's caution, that it may be another upload's.
+	t.Run("a HEAD that fails in a root below says it may be another upload's", func(t *testing.T) {
+		const key = "p/uploads/u/files/wp/uploads/2024/x.jpg"
+		f := &legacySweep{prefixSweep: &prefixSweep{fakeSweep: &fakeSweep{objects: []types.Object{
+			object(key, 20, before)}}},
+			headErr: map[string]error{key: &smithy.GenericAPIError{Code: "InternalError", Message: "internal"}},
+		}
+		p := sweepPipeline(started)
+		p.directUploader = &DirectUploaderStage{}
+		stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, &manifest.Manifest{}) })
+		assert.Empty(t, f.deleted)
+		assert.Contains(t, stderr, "couldn't delete: s3://b/"+key+". 1 of them is in an upload root below this "+
+			"upload's that holds no manifest. An upload stored at a prefix inside this upload's files/ stores its "+
+			"objects in such a root when its manifest is under another spelling of that prefix, so it may be that "+
+			"upload's: check that none is before you remove it\n")
+		assert.NotContains(t, stderr, "you can delete")
+		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 20,
+			Stored: 20}}, p.undeleted, "counted once")
+	})
+
 	// #2312 review round 5: its keys are shown as the other #2312 lines show
 	// them (shownKey), so one can't move the cursor or clear the line.
 	t.Run("a HEAD that fails says the key as shownKey does", func(t *testing.T) {
@@ -634,6 +655,91 @@ func TestSweepWith_KeepsACopyItKeepsForAnotherReasonAsOne(t *testing.T) {
 	})
 }
 
+// TestSweepNamed_KeepsTheCopiesAKeptVersionNames pins #2359 review round 5
+// (#2381). keptLegacy said each copy a direct upload before v0.44.0 stored
+// as one to remove by hand, and listed it in the keys file's free section,
+// which the guide's loop deletes, though another upload's manifest may name
+// it: a version `cargoship dataset prune` compacted names the objects of the
+// versions it removed. keptNamed kept only those the sweep would delete. Now
+// the copies at the upload's root, and those it finds by HEAD under files/
+// in a root below, go through keptNamed first: one another manifest names
+// is kept as that upload's, and, when the manifests can't all be read,
+// every one is kept and counted, as the sweep's others are. The manifests
+// are read once in the sweep.
+func TestSweepNamed_KeepsTheCopiesAKeptVersionNames(t *testing.T) {
+	started := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	before := started.Add(-time.Hour)
+	const nested = "p/uploads/u/files/wp/uploads/2024/x.jpg"
+	sweep := func(t *testing.T, names otherNames) (*Pipeline, *legacySweep, string, int) {
+		t.Helper()
+		f := &legacySweep{prefixSweep: &prefixSweep{fakeSweep: &fakeSweep{objects: []types.Object{
+			object("p/uploads/u/a.txt", 10, before),       // a copy V names
+			object("p/uploads/u/b.txt", 30, before),       // a copy none names
+			object("p/uploads/u/files/x.txt", 20, before), // a copy of files/x.txt V names
+			object(nested, 40, before),                    // one in a root below, V names
+		}}},
+			legacy: map[string]bool{"p/uploads/u/files/x.txt": true, nested: true}}
+		p := sweepPipeline(started)
+		p.directUploader = &DirectUploaderStage{}
+		reads := 0
+		stderr := captureStderr(t, func() {
+			p.sweepNamed(context.Background(), f, &manifest.Manifest{}, func(ctx context.Context) (map[string][]string, error) {
+				reads++
+				return names(ctx)
+			})
+		})
+		return p, f, stderr, reads
+	}
+
+	t.Run("a copy a kept version names is its data", func(t *testing.T) {
+		p, f, stderr, reads := sweep(t, func(context.Context) (map[string][]string, error) {
+			return map[string][]string{"p/uploads/u/a.txt": {"V"}, "p/uploads/u/files/x.txt": {"V"}, nested: {"V"}}, nil
+		})
+		assert.Equal(t, 1, reads, "read once in the sweep")
+		assert.Empty(t, f.deleted)
+		got := p.legacyKept
+		require.NotEmpty(t, got.KeysFile)
+		data, err := os.ReadFile(got.KeysFile)
+		require.NoError(t, err)
+		assert.Equal(t, "p/uploads/u/b.txt\n", string(data), "only the copy none names is listed")
+		assert.Equal(t, int64(1), got.Objects)
+		assert.Contains(t, stderr, "⚠️  Kept 2 objects (50 B) under s3://b/p/uploads/u/ that this upload's manifest "+
+			"doesn't name: upload V names them, so they are its data")
+		assert.Contains(t, stderr, "s3://b/p/uploads/u/a.txt, s3://b/"+nested+"\n")
+		assert.Empty(t, p.undeleted, "the budget counts none")
+	})
+
+	t.Run("a cycle's the same way", func(t *testing.T) {
+		f := &legacySweep{prefixSweep: &prefixSweep{fakeSweep: &fakeSweep{objects: []types.Object{
+			object("p/uploads/u/a.txt", 10, before), object("p/uploads/u/b.txt", 30, before)}}}}
+		p := sweepPipeline(started)
+		p.config.SyncCycle = resume.CycleGhostship
+		p.directUploader = &DirectUploaderStage{}
+		stderr := captureStderr(t, func() {
+			p.sweepNamed(context.Background(), f, &manifest.Manifest{}, func(context.Context) (map[string][]string, error) {
+				return map[string][]string{"p/uploads/u/a.txt": {"V"}}, nil
+			})
+		})
+		data, err := os.ReadFile(p.legacyKept.KeysFile)
+		require.NoError(t, err)
+		assert.Equal(t, "p/uploads/u/b.txt\n", string(data))
+		assert.Contains(t, stderr, "upload V names it, so it is its data")
+	})
+
+	t.Run("manifests it can't read keep and count them all", func(t *testing.T) {
+		p, f, stderr, reads := sweep(t, func(context.Context) (map[string][]string, error) {
+			return nil, errors.New("read the manifest of upload V: AccessDenied")
+		})
+		assert.Equal(t, 1, reads, "a read that failed isn't made again in the sweep")
+		assert.Empty(t, f.deleted)
+		assert.Zero(t, p.legacyKept.Objects, "none is said as a copy to remove by hand")
+		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 4, Bytes: 100,
+			Stored: 100}}, p.undeleted, "each is counted, as one the sweep couldn't check")
+		assert.Contains(t, stderr, "couldn't all be read to check that none names them (read the manifest of upload "+
+			"V: AccessDenied)")
+	})
+}
+
 // TestRefuseOverLegacy pins the other half of #2312 review round 4: a resume
 // refuses, before it stores anything, to store a file or chunk at a key
 // that holds a copy a direct upload from v0.31.0 to v0.43.x stored, as S3
@@ -712,8 +818,8 @@ func TestRefuseOverLegacy(t *testing.T) {
 		assert.Equal(t, "refusing to resume upload u (#2312): the HEAD that tells whether 1 object is a copy a "+
 			"direct upload before v0.44.0 stored of a file, which may be the only copy of that file, failed (api "+
 			"error AccessDenied: Access Denied), at a key this resume would store a file at, which would replace it. "+
-			"Grant this run s3:GetObject on it, which a HEAD needs, then resume again: s3://b/p/uploads/u/files/d/"+
-			"e.txt (where it would store d/e.txt)", err.Error())
+			"Grant this run s3:GetObject on it, which a HEAD needs, or check its credentials, then resume again: "+
+			"s3://b/p/uploads/u/files/d/e.txt (where it would store d/e.txt)", err.Error())
 	})
 
 	// #2312 review round 5: an object whose HEAD failed may be the stopped
@@ -745,8 +851,8 @@ func TestRefuseOverLegacy(t *testing.T) {
 			"stored of a file, which may be the only copy of that file, and the HEAD that tells whether 1 object is "+
 			"such a copy failed (api error AccessDenied: Access Denied), at a key this resume would store a file at, "+
 			"which would replace it. Copy out any copy you want to keep, delete the copy, as the Resuming guide "+
-			"describes; grant this run s3:GetObject on each object whose HEAD S3 denied, which a HEAD needs; then "+
-			"resume again: s3://b/p/uploads/u/files/a.txt (where it would store a.txt), s3://b/p/uploads/u/files/d/"+
+			"describes; grant this run s3:GetObject on each object whose HEAD S3 denied, which a HEAD needs, or check "+
+			"its credentials; then resume again: s3://b/p/uploads/u/files/a.txt (where it would store a.txt), s3://b/p/uploads/u/files/d/"+
 			"e.txt (where it would store d/e.txt) (its HEAD failed)", err.Error())
 	})
 
@@ -778,6 +884,42 @@ func TestRefuseOverLegacy(t *testing.T) {
 			"shard- (")
 		assert.Contains(t, stderr, "SlowDown")
 		assert.Empty(t, f.asked())
+	})
+
+	// #2359 review round 5 (#2381): a copy another upload's manifest names is
+	// that upload's data, as a version `cargoship dataset prune` compacted
+	// names the objects of the versions it removed. The resume is refused by
+	// #2381's rule, and the copy isn't offered for deletion; when the
+	// manifests can't all be read, the advice to delete a copy says so.
+	t.Run("a copy another upload's manifest names", func(t *testing.T) {
+		f := newFake()
+		p := sweepPipeline(time.Time{})
+		p.names = func(context.Context) (map[string][]string, error) {
+			return map[string][]string{"p/uploads/u/files/a.txt": {"V"}}, nil
+		}
+		err := p.refuseOverLegacyWith(context.Background(), f, src, true)
+		require.Error(t, err)
+		assert.Equal(t, "refusing to resume upload u (#2381): upload V names 1 object stored under its ID, at a key "+
+			"this resume would store a file at, which would replace it, so that version would no longer restore. "+
+			"Don't delete it: it is that upload's data. Nothing was stored; start a new upload instead, without "+
+			"--resume and --upload-id, and remove any local resume state of this upload with `cargoship resume clean "+
+			"u`: s3://b/p/uploads/u/files/a.txt", err.Error())
+		assert.NotContains(t, err.Error(), "Copy out")
+	})
+
+	t.Run("a copy, with manifests it can't read", func(t *testing.T) {
+		f := newFake()
+		p := sweepPipeline(time.Time{})
+		p.names = func(context.Context) (map[string][]string, error) {
+			return nil, errors.New("read the manifest of upload V: AccessDenied")
+		}
+		err := p.refuseOverLegacyWith(context.Background(), f, src, true)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "Copy out any you want to keep, delete it, then resume again, as the Resuming "+
+			"guide describes. Before you delete a copy, check that no other upload's manifest under s3://b/p/uploads/ "+
+			"names it, which a version `cargoship dataset prune` compacted does of the objects of the versions it "+
+			"removed: they couldn't all be read (read the manifest of upload V: AccessDenied): "+
+			"s3://b/p/uploads/u/files/a.txt (where it would store a.txt)")
 	})
 
 	// #2312 review round 5: the pipeline's client is an *s3.Client, of an S3

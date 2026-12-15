@@ -464,6 +464,23 @@ func manifestUnder(ctx context.Context, client s3.ListObjectsV2APIClient, bucket
 	return partial, false, nil
 }
 
+// namesOnce is names, read at most once, its answer, or its error, given to
+// each call (#2359 review round 5): the sweep asks it of what it would delete
+// and of the copies keptLegacy says, and a read that failed isn't made
+// again there. nil for a nil names.
+func namesOnce(names otherNames) otherNames {
+	if names == nil {
+		return nil
+	}
+	var once sync.Once
+	var named map[string][]string
+	var err error
+	return func(ctx context.Context) (map[string][]string, error) {
+		once.Do(func() { named, err = names(ctx) })
+		return named, err
+	}
+}
+
 // keptNamed returns those of objs, objects the sweep would take for a
 // stopped run's under roots, that no other upload's manifest names (names,
 // #2381). One that another names is that upload's, as a version `cargoship
@@ -516,7 +533,7 @@ func (p *Pipeline) keptNamed(ctx context.Context, objs []sweptObject, names othe
 	for i, o := range kept {
 		bytes += o.bytes
 		if i < unnamedShown {
-			keys = append(keys, "s3://"+b+"/"+o.key)
+			keys = append(keys, shownKey("s3://"+b+"/"+o.key))
 		}
 	}
 	if n := len(kept) - unnamedShown; n > 0 {

@@ -165,20 +165,24 @@ func (p *Pipeline) sweepWith(ctx context.Context, client sweepAPI, m *manifest.M
 }
 
 // sweepNamed is sweepResumed's sweep, made with client, which keeps what
-// names says another upload's manifest names (keptNamed, #2381).
+// names says another upload's manifest names (keptNamed, #2381). #2359
+// review round 5: of the copies a direct upload before v0.44.0 stored too,
+// before keptLegacy says them as copies to remove by hand, as a version
+// `cargoship dataset prune` compacted names an upload's objects at their
+// keys. names is read once in the sweep (namesOnce).
 func (p *Pipeline) sweepNamed(ctx context.Context, client sweepAPI, m *manifest.Manifest, names otherNames) {
 	roots := p.sweepRoots()
 	keep, stored := p.sweepKeeps(m, roots[0])
 	listed := p.unnamedObjects(ctx, client, roots, keep)
-	listed.names = names
+	listed.names = namesOnce(names)
 	cutoff := p.sweepCutoff(listed.clock)
 	if p.config.SyncCycle == resume.CycleGhostship {
-		p.keptLegacy(ctx, client, roots, listed.legacy) // #2312
+		p.keptLegacy(ctx, client, roots, p.keptNamed(ctx, listed.legacy, listed.names, roots, "cycle")) // #2312
 		p.reportUnnamed(ctx, client, roots, cutoff, listed, keep, stored)
 		return
 	}
 	data := p.sweepObjects(ctx, client, roots, cutoff, listed, keep, stored)
-	p.keptLegacy(ctx, client, roots, append(listed.legacy, data...)) // #2312
+	p.keptLegacy(ctx, client, roots, p.keptNamed(ctx, append(listed.legacy, data...), listed.names, roots, "run")) // #2312
 	p.sweepUploads(ctx, client, roots, cutoff)
 	s := p.swept
 	var what []string
@@ -875,8 +879,10 @@ func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, roots []st
 	left = p.keptNamed(ctx, left, listed.names, roots, "run")                                        // #2381
 	// #2312 review round 4: a copy a direct upload before v0.44.0 stored of a
 	// source file under files/ or shard-, which no key tells from these. What
-	// another upload's manifest names is kept first, as its data (#2381), so
-	// none of it is said as a copy to remove by hand.
+	// another upload's manifest names of these is kept first, as its data
+	// (#2381), and sweepNamed keeps what it names of the copies found here
+	// before keptLegacy says them, so none of it is said as a copy to remove
+	// by hand.
 	left = p.legacyAmong(ctx, finds, left)
 	// #2061: an object is booked deleted only when the answer lists it so, or
 	// a HEAD finds it gone (manifest.DeleteConfirmed, #2035). A Quiet delete's

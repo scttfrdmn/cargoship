@@ -303,6 +303,8 @@ type legacyHeads struct {
 
 // headDenied reports whether err is S3 refusing a HEAD: AccessDenied or
 // Forbidden, or a 403 with no code (deniedHead), as a HEAD's has no body.
+// So a HEAD with expired or invalid credentials reads as one too, and the
+// refusal's advice says to check them (#2359 review round 5).
 func headDenied(err error) bool {
 	var apiErr smithy.APIError
 	if errors.As(err, &apiErr) {
@@ -417,8 +419,8 @@ func (p *Pipeline) keepLegacyData(ctx context.Context, client headObjectAPI, roo
 		fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) a stopped run may have left under upload %s, which no manifest "+
 			"names: the HEAD that tells whether %s a copy a direct upload before v0.44.0 stored, which may be the only "+
 			"copy of a file, failed (%v) (#2312). %s billed; the budget counts %s, as it counts an object the resume "+
-			"couldn't delete: %s\n", len(h.failed), plural(len(h.failed), "object", "objects"), sweptBytes(bytes),
-			p.config.UploadID, they, h.err, stays, them, keys)
+			"couldn't delete: %s%s\n", len(h.failed), plural(len(h.failed), "object", "objects"), sweptBytes(bytes),
+			p.config.UploadID, they, h.err, stays, them, keys, p.nestedCaution(h.failed))
 	}
 	plain := make(map[string]bool, len(h.plain))
 	for _, o := range h.plain {
@@ -457,6 +459,31 @@ func (p *Pipeline) legacyAmong(ctx context.Context, f *legacyFinds, objs []swept
 	rest, legacy := p.keepLegacyData(ctx, f.client, f.roots, objs)
 	f.found = append(f.found, legacy...)
 	return rest
+}
+
+// nestedCaution is what the failed-HEAD line of keepLegacyData adds for those
+// of objs in an upload root below this upload's, under its own root or the
+// prefix cleaned, as keptNested's line says of them (#2359 review round 5):
+// they reach it only from a root that holds no manifest (unheld,
+// cleanedUnheld), where another upload may be stored. "" when none is.
+func (p *Pipeline) nestedCaution(objs []sweptObject) string {
+	own := []string{manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, "")}
+	if c := manifest.CleanedFilesRoot(p.config.S3Prefix, p.config.UploadID); c != "" {
+		own = append(own, strings.TrimSuffix(c, DirectFilesSegment+"/"))
+	}
+	n := 0
+	for _, o := range objs {
+		if slices.ContainsFunc(own, func(r string) bool { return manifest.InUploadRootBelow(r, o.key) }) {
+			n++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(". %d of them %s in an upload root below this upload's that holds no manifest. An upload "+
+		"stored at a prefix inside this upload's files/ stores its objects in such a root when its manifest is under "+
+		"another spelling of that prefix, so %s may be that upload's: check that none is before you remove %s",
+		n, plural(n, "is", "are"), plural(n, "it", "they"), plural(n, "it", "them"))
 }
 
 // refuseOverLegacy refuses a resume, before it stores anything, that would
@@ -547,6 +574,15 @@ func (p *Pipeline) refuseOverLegacyWith(ctx context.Context, client storedObject
 	if len(over) == 0 {
 		return nil
 	}
+	// #2359 review round 5 (#2381): one another upload's manifest names is
+	// that upload's data, as a version `cargoship dataset prune` compacted
+	// names the objects of the versions it removed. It is refused as
+	// refuseNamedResume refuses, and none is offered for deletion; when the
+	// manifests can't all be read, the advice to delete a copy says so.
+	unread, err := p.refuseOverNamed(ctx, over, direct)
+	if err != nil {
+		return err
+	}
 	failed := make(map[string]bool, len(h.failed))
 	for _, o := range h.failed {
 		failed[o.key] = true
@@ -583,9 +619,70 @@ func (p *Pipeline) refuseOverLegacyWith(ctx context.Context, client storedObject
 	if direct {
 		what = "a file"
 	}
+	remedy := overLegacyRemedy(len(h.legacy), h.denied, len(h.failed))
+	if unread != nil && len(h.legacy) > 0 {
+		remedy += fmt.Sprintf(". Before you delete a copy, check that no other upload's manifest under s3://%s/%s "+
+			"names it, which a version `cargoship dataset prune` compacted does of the objects of the versions it "+
+			"removed: they couldn't all be read (%v)", b, manifest.UploadsPrefix(p.config.S3Prefix), unread)
+	}
 	return fmt.Errorf("refusing to resume upload %s (#2312): %s, at a key this resume would store %s at, which "+
-		"would replace it. %s: %s", p.config.UploadID, strings.Join(why, ", and "), what,
-		overLegacyRemedy(len(h.legacy), h.denied, len(h.failed)), strings.Join(keys, ", "))
+		"would replace it. %s: %s", p.config.UploadID, strings.Join(why, ", and "), what, remedy,
+		strings.Join(keys, ", "))
+}
+
+// refuseOverNamed is refuseOverLegacyWith's check of over, the objects it
+// would refuse to store over, against the other manifests under the prefix
+// (p.names, #2381): a refusal, by #2381's rule, when one names any of them,
+// as this resume would replace that upload's data, or the error that kept
+// them from being read, for the refusal's advice to say. It reads nothing
+// for a run that has no names, as one with no other manifest to read.
+func (p *Pipeline) refuseOverNamed(ctx context.Context, over []sweptObject, direct bool) (unread, refusal error) {
+	if p.names == nil {
+		return nil, nil
+	}
+	named, err := p.names(ctx)
+	switch {
+	case err != nil && endedBy(ctx, err):
+		return nil, err
+	case err != nil:
+		return err, nil
+	}
+	var by, keys []string
+	for _, o := range over {
+		ids := named[o.key]
+		if len(ids) == 0 {
+			continue
+		}
+		keys = append(keys, o.key)
+		for _, id := range ids {
+			if !slices.Contains(by, id) {
+				by = append(by, id)
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	slices.Sort(by)
+	b := p.config.S3Bucket
+	shown := make([]string, 0, min(len(keys), unnamedShown)+1)
+	for i, k := range keys {
+		if i == unnamedShown {
+			shown = append(shown, fmt.Sprintf("and %d more", len(keys)-unnamedShown))
+			break
+		}
+		shown = append(shown, shownKey("s3://"+b+"/"+k))
+	}
+	what := "a chunk"
+	if direct {
+		what = "a file"
+	}
+	return nil, fmt.Errorf("refusing to resume upload %s (#2381): %s %s %d %s stored under its ID, at a key this "+
+		"resume would store %s at, which would replace it, so that version would no longer restore. Don't delete "+
+		"%s: %s that upload's data. Nothing was stored; %s: %s", p.config.UploadID,
+		plural(len(by), "upload", "uploads"), strings.Join(by, ", ")+plural(len(by), " names", " name"), len(keys),
+		plural(len(keys), "object", "objects"), what, plural(len(keys), "it", "them"),
+		plural(len(keys), "it is", "they are"), namedRemedy(p.config), strings.Join(shown, ", "))
 }
 
 // overLegacyRemedy is what refuseOverLegacyWith's refusal says to do, by
@@ -594,15 +691,17 @@ func (p *Pipeline) refuseOverLegacyWith(ctx context.Context, client storedObject
 // denied of them by S3. A copy is copied out and deleted. An object whose
 // HEAD failed may be the stopped run's own, so it isn't to be deleted: one S3
 // denied needs s3:GetObject, which a HEAD needs, and without which it can't
-// be copied out either; one that failed otherwise, as SlowDown or a 500 does,
-// needs only another try.
+// be copied out either, or credentials that aren't expired or invalid, which
+// a HEAD's 403 reads as too (headDenied); one that failed otherwise, as
+// SlowDown or a 500 does, needs only another try.
 func overLegacyRemedy(copies, denied, failed int) string {
 	switch {
 	case failed == 0:
 		return fmt.Sprintf("Copy out any you want to keep, delete %s, then resume again, as the Resuming guide "+
 			"describes", plural(copies, "it", "them"))
 	case copies == 0 && denied == failed:
-		return fmt.Sprintf("Grant this run s3:GetObject on %s, which a HEAD needs, then resume again",
+		return fmt.Sprintf("Grant this run s3:GetObject on %s, which a HEAD needs, or check its credentials, then "+
+			"resume again",
 			plural(denied, "it", "them"))
 	case copies == 0 && denied == 0:
 		return "Resume again once S3 answers the HEAD: an error such as SlowDown or InternalError passes"
@@ -613,7 +712,8 @@ func overLegacyRemedy(copies, denied, failed int) string {
 			plural(copies, "the copy", "the copies")))
 	}
 	if denied > 0 {
-		do = append(do, "grant this run s3:GetObject on each object whose HEAD S3 denied, which a HEAD needs")
+		do = append(do, "grant this run s3:GetObject on each object whose HEAD S3 denied, which a HEAD needs, or "+
+			"check its credentials")
 	}
 	s := strings.Join(do, "; ") + "; then resume again"
 	if failed > denied {

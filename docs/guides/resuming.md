@@ -484,16 +484,27 @@ whole upload:
   upload <upload-id> (#2312): 1 object is a copy a direct upload before
   v0.44.0 stored of a file, … (where it would store a.txt)`. Copy that copy
   out, delete it, and resume again. For an object whose HEAD S3 denied,
-  grant the run `s3:GetObject` on it, which a HEAD needs; for one whose
-  HEAD failed otherwise, as on `SlowDown`, resume again. If the upload's
+  grant the run `s3:GetObject` on it, which a HEAD needs, or check its
+  credentials, as a HEAD's 403 has no body to tell expired ones apart;
+  for one whose HEAD failed otherwise, as on `SlowDown`, resume again. If the upload's
   root can't be listed for that check, the resume warns and goes on. The
   check HEADs, 16 at a time, each object there that no partial manifest
   names at a key this resume stores a file or chunk at. A stopped direct
   upload from v0.44.0 through v0.46.x saved no partial manifest, so its
   resume HEADs each file it stored whose source file is still there: at S3
   Standard's $0.0004 per 1,000 requests, about $0.20 and some minutes for
-  500,000 files, before it stores anything. A resume before v0.54.0 deleted
-  such a copy, or stored a file over it, with no word. A ghostship cycle's resume deletes
+  500,000 files, before it stores anything. A copy that another upload's
+  manifest names, as a version `cargoship dataset prune` compacted names
+  the objects of the versions it removed, is that upload's data: the
+  resume keeps it and says so, as for its other objects (above), and
+  lists it neither in the warning of copies to remove by hand nor in the
+  keys file. It refuses to store
+  over one, by the rule above: `refusing to resume upload <upload-id>
+  (#2381): upload <id> names 1 object stored under its ID, …`. When those
+  manifests can't all be read, it keeps and counts every copy instead, and
+  its refusal says to check that none names a copy before you delete it.
+  A resume before v0.54.0 deleted such a copy, or stored a file over it,
+  with no word. A ghostship cycle's resume deletes
   nothing, and names and counts them in its one line; it doesn't check
   before it stores, as its writer's role can't HEAD what it stored.
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
@@ -1586,7 +1597,9 @@ resume's files or chunks would be stored at such a copy's key, the resume
 refuses before it stores anything, naming the key: copy it out (step 2),
 delete it, and resume again. When it refuses because a HEAD failed, the
 object may be the stopped run's own: don't delete it, but grant the run
-`s3:GetObject` on it if S3 denied the HEAD, and resume again. A resume
+`s3:GetObject` on it, or check its credentials, if S3 denied the HEAD, and
+resume again. When it refuses because another upload's manifest names the
+object, don't delete it either: it is that upload's data. A resume
 before v0.54.0 deleted such a copy,
 or stored a file over it; a versioned bucket keeps it as a noncurrent
 version, which `aws s3api list-object-versions` lists, and an unversioned
@@ -1635,8 +1648,9 @@ head-object --bucket b --key <key> --query Metadata` shows. Check that way
 too each key under `files/` or `shard-<n>/` that a warning of its own says
 the resume kept: one whose HEAD failed, one S3 dates from the second the
 resume started on, and one in a root it couldn't check for a manifest. It
-HEADs none of those. Check a key in an upload root below this one as step 3
-says.
+can't tell those apart by a HEAD. Check a key in an upload root below this
+one as step 3 says, and leave one that another upload's manifest names, as
+the warning that keeps it says.
 
 Under a prefix with an interior `//`, or a `.` or `..` segment, the resume
 lists only the copies under `files/`: such a run stored the rest under the
