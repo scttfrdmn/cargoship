@@ -372,3 +372,48 @@ func TestSync_AnUnreadableExcludedDirectoryBesideItsPairLosesNoFile(t *testing.T
 		"vol/private": body("private, a file beside Private/")}
 	assert.Equal(t, want, restoredVersionTree(t, e, prefix, 0), "HEAD holds vol/Private/x.dat, which v2 left out")
 }
+
+// TestSync_AnExcludedDirectoryWhosePairAnOlderVersionHoldsKeepsVerifyPassing
+// pins #2297's review, round 3, point 1. Below a root that ignores case,
+// cs/, a directory that keeps it, holds the file cs/dir beside cs/Dir/x.dat,
+// so v1 records that its source keeps case. v2, which excludes cs/, reads
+// no name inside it, and records that its source ignores case, while HEAD
+// keeps v1's cs/ entries. The merged view took v2's answer, and verify then
+// failed path-types on cs/dir beside cs/Dir/x.dat, at v2 and at each
+// version after it, until a `sync --force`. The view now compares names
+// without case only when every version it holds entries of records that its
+// source ignores case.
+func TestSync_AnExcludedDirectoryWhosePairAnOlderVersionHoldsKeepsVerifyPassing(t *testing.T) {
+	if foldsCaseHere(t) {
+		t.Skip("this filesystem ignores case, so one directory can't hold both dir and Dir")
+	}
+	sourceIgnoresCase(t)
+	e := newUploadEmulator(t)
+	prefix := "case-kept-excluded-2297"
+	body := func(s string) string { return "cargoship-test " + s + "\n" }
+	v1 := map[string]string{"a.dat": body("a"), "cs/dir": body("dir, a file beside Dir/"), "cs/Dir/x.dat": body("x")}
+	src := writeSourceTree(t, v1)
+	old := time.Now().Add(-3 * time.Hour)
+	for p := range v1 {
+		require.NoError(t, os.Chtimes(filepath.Join(src, filepath.FromSlash(p)), old, old))
+	}
+	require.NoError(t, runSyncCmd(t, e, src, prefix))
+	touchFile(t, src, "b.dat", body("b"), time.Now().Add(-time.Hour))
+	require.NoError(t, runSyncCmd(t, e, src, prefix, "--exclude", "cs"))
+
+	vs := deletionTestVersions(t, e, prefix) // oldest first
+	require.Len(t, vs, 2)
+	if assert.NotNil(t, vs[0].SourceFoldsCase) {
+		assert.False(t, *vs[0].SourceFoldsCase, "cs/ holds dir and Dir/, so v1's source keeps case there")
+	}
+	if assert.NotNil(t, vs[1].SourceFoldsCase) {
+		assert.True(t, *vs[1].SourceFoldsCase, "v2 reads no name inside cs/, and its root ignores case")
+	}
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + vs[1].UploadID
+	out, err := runOut(t, NewVerifyCmd(), url, "--region", testRegion, "--deep")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Deep verification PASS")
+	want := map[string]string{"a.dat": body("a"), "b.dat": body("b"), "cs/dir": body("dir, a file beside Dir/"),
+		"cs/Dir/x.dat": body("x")}
+	assert.Equal(t, want, restoredVersionTree(t, e, prefix, 0), "HEAD keeps v1's cs/, which v2 left out")
+}
