@@ -1,10 +1,18 @@
 package resume
 
 import (
+	"bytes"
+	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestSaveState_IsPrivate pins #1440: the state directory was 0755 and each
@@ -52,4 +60,91 @@ func TestSaveState_IsPrivate(t *testing.T) {
 	if got := info.Mode().Perm(); got != 0o600 {
 		t.Errorf("state file mode %o, want 0600", got)
 	}
+}
+
+// TestSaveState_TightensAnOlderStateFile pins #1440 for the files: a state
+// file and a parent snapshot an older version wrote 0644, and the temp file of
+// a save that crashed, which os.WriteFile keeps the mode of, are each 0600
+// after the next save. Windows has no Unix mode bits to check.
+func TestSaveState_TightensAnOlderStateFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows doesn't keep Unix mode bits")
+	}
+	dir, err := GetStateDir()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o755)) //nolint:gosec // the old mode, under test
+	id := "20261215-perms1440-files"
+	t.Cleanup(func() { _ = DeleteState(id) })
+
+	state, err := statePath(dir, id)
+	require.NoError(t, err)
+	stateTemp := strings.TrimSuffix(state, StateFileExtension) + StateTempExtension
+	snap, err := parentSnapshotPath(dir, id)
+	require.NoError(t, err)
+	snapTemp := snap + ".tmp"
+	t.Cleanup(func() { _ = os.Remove(stateTemp); _ = os.Remove(snapTemp) })
+	for _, old := range []string{state, stateTemp, snap, snapTemp} {
+		require.NoError(t, os.WriteFile(old, []byte("{}"), 0o600))
+		require.NoError(t, os.Chmod(old, 0o644)) //nolint:gosec // the old mode, under test
+	}
+
+	require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), KMSKeyID: "alias/cargoship-test"}))
+	require.NoError(t, SaveParentSnapshot(id, &ParentSnapshot{UploadID: id, Objects: map[string]string{"k": "e"}}))
+
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.Equal(t, "0700", fmt.Sprintf("%04o", info.Mode().Perm()), "state directory")
+	for _, f := range []string{state, snap} {
+		info, err := os.Stat(f)
+		require.NoError(t, err)
+		assert.Equal(t, "0600", fmt.Sprintf("%04o", info.Mode().Perm()), filepath.Base(f))
+	}
+	for _, f := range []string{stateTemp, snapTemp} {
+		_, err := os.Stat(f)
+		assert.ErrorIs(t, err, fs.ErrNotExist, "%s was renamed over its file", filepath.Base(f))
+	}
+}
+
+// TestSaveState_SavesWhatItCantMakePrivate pins #1440's fallback: a state
+// directory or file whose mode can't be set (one another user owns, or a file
+// system that keeps no modes) failed the save, so the run kept no state to
+// resume. The state is saved now, and the save warns that other users may
+// read it, once for a run, which saves its state every 30 s.
+func TestSaveState_SavesWhatItCantMakePrivate(t *testing.T) {
+	var warn bytes.Buffer
+	var tried []string
+	modes := fileModes{
+		chmod: func(name string, _ os.FileMode) error {
+			tried = append(tried, filepath.Base(name))
+			return &fs.PathError{Op: "chmod", Path: name, Err: fs.ErrPermission}
+		},
+		warn: &warn,
+	}
+	dir, err := GetStateDir()
+	require.NoError(t, err)
+	id := "20261215-perms1440-nochmod"
+	t.Cleanup(func() { _ = DeleteState(id) })
+
+	state := &UploadState{UploadID: id, StartTime: time.Now(), Bucket: "b", KMSKeyID: "alias/cargoship-test"}
+	require.NoError(t, saveState(state, modes))
+	require.NoError(t, saveState(state, modes), "a second save of the run")
+	loaded, err := LoadState(id)
+	require.NoError(t, err)
+	assert.Equal(t, "alias/cargoship-test", loaded.KMSKeyID)
+	assert.Contains(t, tried, filepath.Base(dir), "the directory wasn't tightened")
+	assert.Contains(t, tried, id+StateTempExtension, "the temp file wasn't tightened")
+	assert.Equal(t, 1, strings.Count(warn.String(), "Warning"), "one warning a run:\n%s", warn.String())
+	assert.Contains(t, warn.String(), dir)
+	assert.Contains(t, warn.String(), "other users of this machine may be able to read")
+	assert.Contains(t, warn.String(), id)
+
+	warn.Reset()
+	require.NoError(t, saveParentSnapshot(id, &ParentSnapshot{UploadID: id, Objects: map[string]string{"k": "e"}}, modes))
+	snap, err := LoadParentSnapshot(id)
+	require.NoError(t, err)
+	require.NotNil(t, snap)
+	assert.Equal(t, "e", snap.Objects["k"])
+	assert.Equal(t, 1, strings.Count(warn.String(), "Warning"), warn.String())
+	assert.Contains(t, warn.String(), id)
 }

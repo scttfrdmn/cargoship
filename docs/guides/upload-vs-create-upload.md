@@ -14,7 +14,7 @@ specifically need its lower-level streaming-pipeline tuning knobs.
 | | `cargoship upload` | `cargoship create upload` |
 |---|---|---|
 | Role | Canonical, feature-rich | Streaming-pipeline variant |
-| Sharding | Adaptive shard count (4–32) + strategies | Fixed `--shards` (default 8) |
+| Sharding | Adaptive shard count (4–32) + strategies | Fixed `--shards`, 1–32 (default 8) |
 | Tier-aware storage | Yes (`--auto-tier`, `--tier-*`) | No |
 | Deduplication | Yes (`--enable-dedup`) | No |
 | KMS encryption | Yes (`--kms-key-id`, `--encrypt-manifest`) | `--kms-key-id` (SSE-KMS; the config file's `storage.kms_key_id` by default, and `security.require_encryption` applies). No `--encrypt-manifest` |

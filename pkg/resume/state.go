@@ -35,8 +35,15 @@ func GetStateDir() (string, error) {
 }
 
 // SaveState saves the upload state atomically using temp file + rename
-// This ensures the state file is never corrupted even if the process crashes
+// This ensures the state file is never corrupted even if the process crashes.
+// The state directory is made 0700 and the file 0600 (#1440); a mode it can't
+// set is a warning on stderr, once for the state, not an error.
 func SaveState(state *UploadState) error {
+	return saveState(state, osModes())
+}
+
+// saveState is SaveState, setting modes with modes.
+func saveState(state *UploadState, modes fileModes) error {
 	if state == nil {
 		return fmt.Errorf("state cannot be nil")
 	}
@@ -56,9 +63,8 @@ func SaveState(state *UploadState) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return fmt.Errorf("failed to create state directory: %w", err)
 	}
-	if err := os.Chmod(stateDir, 0o700); err != nil {
-		return fmt.Errorf("failed to restrict state directory: %w", err)
-	}
+	modes.dir, modes.upload, modes.warned = stateDir, state.UploadID, &state.notPrivateWarned
+	modes.restrict(stateDir, 0o700)
 
 	// Update last save time
 	state.LastSave = time.Now()
@@ -74,20 +80,49 @@ func SaveState(state *UploadState) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(finalFile, strings.TrimSuffix(finalFile, StateFileExtension)+StateTempExtension, data)
+	return writeAtomic(finalFile, strings.TrimSuffix(finalFile, StateFileExtension)+StateTempExtension, data, modes)
+}
+
+// fileModes is how a save sets the modes of the state directory and its
+// files (#1440): os.Chmod, with a warning on os.Stderr when that fails, but
+// in tests. dir is the state directory, and upload the ID of the upload whose
+// state or snapshot is saved; warned is set once the save warned.
+type fileModes struct {
+	chmod  func(name string, mode os.FileMode) error
+	warn   io.Writer
+	dir    string
+	upload string
+	warned *bool
+}
+
+// osModes are the fileModes of SaveState and SaveParentSnapshot.
+func osModes() fileModes { return fileModes{chmod: os.Chmod, warn: os.Stderr} }
+
+// restrict sets path's mode to mode. #1440: a mode it can't set, as on a
+// directory another user owns or a file system that keeps no modes, failed
+// the save, so the run kept no state to resume. The save goes on, and it
+// warns, unless it has (*m.warned), that other users may read the state.
+func (m fileModes) restrict(path string, mode os.FileMode) {
+	err := m.chmod(path, mode)
+	if err == nil || (m.warned != nil && *m.warned) {
+		return
+	}
+	if m.warned != nil {
+		*m.warned = true
+	}
+	_, _ = fmt.Fprintf(m.warn, "⚠️  Warning: the resume state of upload %s is saved, but other users of this machine "+
+		"may be able to read it, with its bucket, prefix, KMS key ID and file names: %v. Make %s yours alone, "+
+		"mode 0700, and its files 0600\n", m.upload, err, m.dir)
 }
 
 // writeAtomic writes data to finalFile through tempFile and a rename, so a
 // crash never leaves finalFile half written. Both are the user's alone.
-func writeAtomic(finalFile, tempFile string, data []byte) error {
+func writeAtomic(finalFile, tempFile string, data []byte, modes fileModes) error {
 	if err := os.WriteFile(tempFile, data, 0o600); err != nil {
 		return fmt.Errorf("failed to write temp state file: %w", err)
 	}
 	// WriteFile keeps the mode of a temp file a crashed save left behind.
-	if err := os.Chmod(tempFile, 0o600); err != nil {
-		_ = os.Remove(tempFile)
-		return fmt.Errorf("failed to restrict temp state file: %w", err)
-	}
+	modes.restrict(tempFile, 0o600)
 
 	// Atomic rename
 	if err := os.Rename(tempFile, finalFile); err != nil {
@@ -140,8 +175,14 @@ type UnlistedManifest struct {
 }
 
 // SaveParentSnapshot saves snap as the parent snapshot of upload uploadID,
-// atomically, with the state file's permissions.
+// atomically, with the state file's permissions, and warns as SaveState when
+// it can't set them.
 func SaveParentSnapshot(uploadID string, snap *ParentSnapshot) error {
+	return saveParentSnapshot(uploadID, snap, osModes())
+}
+
+// saveParentSnapshot is SaveParentSnapshot, setting modes with modes.
+func saveParentSnapshot(uploadID string, snap *ParentSnapshot, modes fileModes) error {
 	if snap == nil {
 		return fmt.Errorf("parent snapshot cannot be nil")
 	}
@@ -156,14 +197,13 @@ func SaveParentSnapshot(uploadID string, snap *ParentSnapshot) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return fmt.Errorf("failed to create state directory: %w", err)
 	}
-	if err := os.Chmod(stateDir, 0o700); err != nil {
-		return fmt.Errorf("failed to restrict state directory: %w", err)
-	}
+	modes.dir, modes.upload, modes.warned = stateDir, uploadID, new(bool)
+	modes.restrict(stateDir, 0o700)
 	data, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal parent snapshot to JSON: %w", err)
 	}
-	return writeAtomic(finalFile, finalFile+".tmp", data)
+	return writeAtomic(finalFile, finalFile+".tmp", data, modes)
 }
 
 // LoadParentSnapshot loads the parent snapshot of upload uploadID. It
