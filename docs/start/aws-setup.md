@@ -119,8 +119,9 @@ Add these only if you use the matching features:
 
 - **Glacier/Deep Archive restores** — `s3:RestoreObject`.
 - **KMS encryption** — `kms:GenerateDataKey`, `kms:Decrypt` and `kms:DescribeKey`
-  on your key. `kms:DescribeKey` resolves an alias, and the AWS managed `aws/s3`
-  key a bucket default of SSE-KMS with no key uses, for the check above.
+  on your key. `kms:DescribeKey` resolves an alias for the check above, so grant
+  it on the AWS managed `aws/s3` key too if the bucket's default encryption is
+  SSE-KMS with no key named, as the check resolves that key the same way.
 - **Lifecycle policies** — `s3:PutLifecycleConfiguration`,
   `s3:GetLifecycleConfiguration`.
 - **Chunk tags for lifecycle tiering** — `s3:PutObjectTagging` if you upload with

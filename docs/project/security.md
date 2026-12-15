@@ -104,7 +104,9 @@ bucket's default encryption stores objects under.
 - **What it can't detect.** It knows only what the objects it reads show. Given the
   upload's key (`--kms-key-id`, `storage.kms_key_id`, a bucket default of that key,
   or a planted partial manifest that records it), it resumes such an upload, and
-  writes its manifest in plaintext, since `create upload` writes none encrypted. A
+  writes its manifest in plaintext, since `create upload` writes none encrypted.
+  The exit-`1` refusal says to pass `--kms-key-id` only for an upload started
+  without `--encrypt-manifest`, as nothing here tells whether it was. A
   `--kms-key-id` passed where the objects can't be checked is taken as given. So
   without `s3:GetEncryptionConfiguration`, a resume without a key over objects
   under a KMS key gets only the exit-`1` refusal, which `--kms-key-id ""` gets past,

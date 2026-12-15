@@ -866,7 +866,9 @@ may have stored`.
   can't be checked, it exits `1`, naming what the check takes (`s3:ListBucket`,
   `s3:GetObject`, `s3:GetEncryptionConfiguration` or `kms:DescribeKey`) and any
   object it read under a KMS key, unless `--kms-key-id` names the key (`""` for
-  none, which is right only if that key is the bucket's default). Before, it
+  none, which is right only if that key is the bucket's default). Pass it only
+  for an upload started without `--encrypt-manifest`: `create upload` writes its
+  manifest in plaintext, and nothing here tells whether it was. Before, it
   started the upload afresh under its ID and stored its chunks again without
   the key. A local resume state that
   can't be read (a corrupt file), or a HEAD of the encrypted partial manifest

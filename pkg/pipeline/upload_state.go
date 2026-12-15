@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -359,17 +360,26 @@ func keepListedMode(config *PipelineConfig, uploadID, mode string) {
 // direct; a listing of it that fails is returned, as the root's is. A root
 // that shows chunks is chunked as before: the chunked uploaders store chunks
 // under the prefix as typed.
+//
+// #2403 review round 5, nit 2: the keys are asked for URL-encoded, and
+// decoded, as the stored-object checks ask for them (listStoredSizes). One
+// file named with a character XML 1.0 can't carry, such as U+0001, failed a
+// plain listing, as the SDK can't parse S3's answer: `create upload
+// --resume` with chunk flags then exited 1, and the pipeline chose the mode
+// afresh. A key that doesn't decode is passed over. The page is asked for at
+// S3's default of 1000 keys, by name, so it reads as the one page it is.
 func ListedTransferMode(ctx context.Context, client listObjectsAPI, bucket, prefix, uploadID string) (string, error) {
 	base := manifest.UploadKey(prefix, uploadID, "")
 	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
-		Bucket: aws.String(bucket), Prefix: aws.String(base),
+		Bucket: aws.String(bucket), Prefix: aws.String(base), MaxKeys: aws.Int32(1000),
+		EncodingType: types.EncodingTypeUrl,
 	})
 	if err != nil {
 		return "", err
 	}
 	var direct, chunked bool
-	for _, o := range out.Contents {
-		rel := strings.TrimPrefix(aws.ToString(o.Key), base)
+	for _, k := range listedKeys(out) {
+		rel := strings.TrimPrefix(k, base)
 		switch {
 		case strings.HasPrefix(rel, "files/"):
 			direct = true
@@ -380,6 +390,7 @@ func ListedTransferMode(ctx context.Context, client listObjectsAPI, bucket, pref
 	if cleaned := manifest.CleanedFilesRoot(prefix, uploadID); cleaned != "" && !direct && !chunked {
 		out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
 			Bucket: aws.String(bucket), Prefix: aws.String(cleaned), MaxKeys: aws.Int32(1),
+			EncodingType: types.EncodingTypeUrl,
 		})
 		if err != nil {
 			return "", fmt.Errorf("list s3://%s/%s: %w", bucket, cleaned, err)
@@ -393,6 +404,24 @@ func ListedTransferMode(ctx context.Context, client listObjectsAPI, bucket, pref
 		return resume.TransferModeChunked, nil
 	}
 	return "", nil
+}
+
+// listedKeys are the keys of out, a page of a ListObjectsV2, decoded when S3
+// encoded them (EncodingType url); one that doesn't decode is passed over.
+func listedKeys(out *s3.ListObjectsV2Output) []string {
+	keys := make([]string, 0, len(out.Contents))
+	for _, o := range out.Contents {
+		k := aws.ToString(o.Key)
+		if out.EncodingType == types.EncodingTypeUrl {
+			d, err := url.QueryUnescape(k)
+			if err != nil {
+				continue
+			}
+			k = d
+		}
+		keys = append(keys, k)
+	}
+	return keys
 }
 
 // cloneBool copies p, so the state and the config don't share it.

@@ -149,6 +149,11 @@ func TestRefuseKeyOnlyTheObjectsShow(t *testing.T) {
 		keyID = "1234abcd-12ab-34cd-56ef-1234567890ab"
 		other = "arn:aws:kms:us-west-2:111122223333:key/0000abcd-12ab-34cd-56ef-1234567890ab"
 		s3Key = "arn:aws:kms:us-west-2:111122223333:key/5555abcd-12ab-34cd-56ef-1234567890ab"
+		// notEncryptManifest is what each exit-1 refusal says of the way
+		// past it (#2403 review round 5, item 1).
+		notEncryptManifest = "Pass --kms-key-id only for an upload started without --encrypt-manifest: create upload " +
+			"writes its manifest, which names every file, in plaintext, and nothing here tells whether it was started " +
+			"with --encrypt-manifest"
 	)
 	base := manifest.UploadKey("p", id, "")
 	chunk := base + "shard-0/chunk-0000.tar.zst"
@@ -267,7 +272,11 @@ func TestRefuseKeyOnlyTheObjectsShow(t *testing.T) {
 			// and when --kms-key-id "" is right.
 			refused: []string{"can't be checked", "s3:GetEncryptionConfiguration", "AccessDenied",
 				"s3://b/" + chunk + " is under KMS key " + arn, "--kms-key-id " + arn + ", the key its objects are under",
-				`--kms-key-id "" only if ` + arn + " is the key the bucket's default encryption stores objects under"}},
+				`--kms-key-id "" only if ` + arn + " is the key the bucket's default encryption stores objects under",
+				// Round 5, item 1: create upload writes a plaintext manifest,
+				// so that is only for an upload started without
+				// --encrypt-manifest, which nothing here can tell.
+				"if it was started with that key and without --encrypt-manifest", notEncryptManifest}},
 		{name: `no key, a bucket default that can't be read, --kms-key-id ""`, s3: &storedKeyS3{objects: []string{chunk},
 			defaultErr: errors.New("AccessDenied"), heads: underK}, keySet: true,
 			warned: "s3:GetEncryptionConfiguration", warnSays: []string{"s3://b/" + chunk + " is under KMS key " + arn}},
@@ -279,10 +288,11 @@ func TestRefuseKeyOnlyTheObjectsShow(t *testing.T) {
 			heads: map[string]*s3.HeadObjectOutput{chunk: {ServerSideEncryption: types.ServerSideEncryptionAwsKms}}}},
 		{name: "a listing that fails", s3: &storedKeyS3{listErr: errors.New("AccessDenied")},
 			refused: []string{"can't be checked", "list s3://b/" + base, "AccessDenied", "cargoship resume " + id,
-				`--kms-key-id naming the key it was started with, or --kms-key-id "" if it was started without one`}},
+				`--kms-key-id naming the key it was started with, or --kms-key-id "" if it was started without one`,
+				notEncryptManifest}},
 		{name: "a HEAD that fails, with a partial", s3: &storedKeyS3{objects: []string{chunk}, headErr: errors.New("Forbidden")},
 			partial: true, refused: []string{"can't be checked", "s3://b/" + chunk, "Forbidden",
-				`--kms-key-id "", as its partial manifest records no key`}},
+				`--kms-key-id "", as its partial manifest records no key`, notEncryptManifest}},
 		{name: "a HEAD that fails, with a partial that records a key", s3: &storedKeyS3{objects: []string{chunk},
 			headErr: errors.New("Forbidden")}, partial: true, partialKey: arn, runKey: arn,
 			refused: []string{"can't be checked", "--kms-key-id " + arn + ", the key its partial manifest records"}},

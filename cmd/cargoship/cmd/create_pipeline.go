@@ -2120,7 +2120,19 @@ func (f *createResumeFound) keyShownRefusal(bucket string, o storedObject, other
 // object in bucket was read under a KMS key that couldn't be judged
 // against how the run stores the rest. It isn't a usage error: the reads
 // that failed, or --kms-key-id, get past it.
+//
+// #2403 review round 5, item 1: create upload writes no encrypted manifest,
+// so the --kms-key-id it offers is the way past only for an upload started
+// without --encrypt-manifest. It offered the key its objects are under
+// without saying so, and an --encrypt-manifest upload resumed with it wrote
+// its manifest in plaintext, with no warning. Only an encrypted partial
+// manifest tells that the upload was started with --encrypt-manifest, and
+// there is none here: findCreateResume refuses one before this is reached.
 func (f *createResumeFound) keyUnchecked(bucket string, shown *storedObject, cause error) error {
+	plain := fmt.Sprintf("Pass --kms-key-id only for an upload started without --encrypt-manifest: create upload "+
+		"writes its manifest, which names every file, in plaintext, and nothing here tells whether it was started "+
+		"with --encrypt-manifest, as only its encrypted partial manifest would, and none is here; resume an upload "+
+		"started with it with `cargoship resume %s` on the host that started it", f.id)
 	if shown == nil {
 		pass := `--kms-key-id naming the key it was started with, or --kms-key-id "" if it was started without one`
 		switch k := f.partialKey(); {
@@ -2133,15 +2145,16 @@ func (f *createResumeFound) keyUnchecked(bucket string, shown *storedObject, cau
 		return fmt.Errorf("refusing to resume upload %s: nothing else records the key it was started with: its local "+
 			"resume state isn't on this host, and %s; and the encryption of the objects it stored, which shows the key, "+
 			"can't be checked: %w. Resume it with `cargoship resume %s` on the host that started it, or grant what the "+
-			"check takes and run the same command again, or run it with %s, which stores the rest unchecked",
-			f.id, f.recordedKey(), cause, f.id, pass)
+			"check takes and run the same command again, or run it with %s, which stores the rest unchecked. %s",
+			f.id, f.recordedKey(), cause, f.id, pass, plain)
 	}
 	k := shown.kmsKey
 	var pass string
 	switch r := f.partialKey(); {
 	case f.partial == nil:
-		pass = fmt.Sprintf("--kms-key-id %s, the key its objects are under, if it was started with that key, or "+
-			`with --kms-key-id "" only if %s is the key the bucket's default encryption stores objects under`, k, k)
+		pass = fmt.Sprintf("--kms-key-id %s, the key its objects are under, if it was started with that key and "+
+			`without --encrypt-manifest, or with --kms-key-id "" only if %s is the key the bucket's default encryption `+
+			"stores objects under", k, k)
 	case r == "":
 		pass = fmt.Sprintf(`--kms-key-id "" only if %s is the key the bucket's default encryption stores objects `+
 			"under, as its partial manifest records no key", k)
@@ -2152,7 +2165,7 @@ func (f *createResumeFound) keyUnchecked(bucket string, shown *storedObject, cau
 		"resume state isn't on this host, and %s; and s3://%s/%s is under KMS key %s, which can't be checked against "+
 		"how this run would store the rest of it: %w. Resume it with `cargoship resume %s` on the host that started "+
 		"it, or grant what the check takes and run the same command again, or run it with %s, which stores the rest "+
-		"unchecked", f.id, f.recordedKey(), bucket, shown.key, k, cause, f.id, pass)
+		"unchecked. %s", f.id, f.recordedKey(), bucket, shown.key, k, cause, f.id, pass, plain)
 }
 
 // runStore is how a resume stores the rest of upload id in bucket: under

@@ -204,7 +204,10 @@ what to run.
      `s3:GetEncryptionConfiguration` or `kms:DescribeKey`) and run the command
      again, or pass the key you know it was started with (`--kms-key-id ""` for
      none, which is right only if the key the message names is the bucket's
-     default).
+     default). Pass it only for an upload started without `--encrypt-manifest`:
+     `create upload` writes the manifest in plaintext, and with the encrypted
+     partial manifest gone nothing here tells whether it was. Resume one that
+     was with `cargoship resume <upload-id>` on the host that started it.
    - `refusing to resume upload …: its local resume state records that it was started without --encrypt-manifest, and an encrypted partial manifest is stored for it, …, so the two disagree …`
      (exit `1`):
      anyone who may write to the bucket can store that object. If the upload

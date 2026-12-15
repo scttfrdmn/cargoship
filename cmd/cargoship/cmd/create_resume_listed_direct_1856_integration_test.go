@@ -34,7 +34,9 @@ import (
 // check of the upload's class and key (listedUpload, #2403 review round 4),
 // which judges no mode either. It is refused only where every
 // listing is (n < 0), as a policy that denies s3:ListBucket refuses it, and
-// then checks each object with a HEAD.
+// then checks each object with a HEAD. The mode listing asks for them
+// URL-encoded too since #2403 review round 5, for one page of 1000 keys,
+// named (ListedTransferMode), which those two leave to S3's default.
 func failModeListings(t *testing.T, prefix, id string, n int, status int, code string) *atomic.Int64 {
 	t.Helper()
 	var listed, all atomic.Int64
@@ -49,7 +51,7 @@ func failModeListings(t *testing.T, prefix, id string, n int, status int, code s
 			return false
 		}
 		switch {
-		case q.Get("encoding-type") == "url": // the stored-object check's
+		case q.Get("encoding-type") == "url" && q.Get("max-keys") != "1000": // the stored-object checks
 			if n >= 0 {
 				return false
 			}
