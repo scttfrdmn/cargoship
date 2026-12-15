@@ -2270,18 +2270,19 @@ func resolveSelector(ctx context.Context, all []*manifest.Manifest, fetch manife
 }
 
 // checkSelector refuses, as a usage error, a version selector that can't name
-// a version whatever the listing holds (#2319): a negative version number, a
+// a version whatever the listing holds (#2319): a version number below 1, a
 // date that isn't one (2026-13-45, 2026-1-5), or a string with a path in it,
 // which no upload ID holds. Each was taken for an upload ID, so dataset diff
 // listed every manifest under the prefix, found none by that ID, and exited 1.
-// A negative number was taken for HEAD.
+// A number below 1 (-1, and since the #2319 review 0, v0 and -0) was taken
+// for HEAD.
 func checkSelector(sel string) error {
 	sel = strings.TrimSpace(sel)
 	if sel == "" || strings.EqualFold(sel, "head") {
 		return nil
 	}
 	if n, err := strconv.Atoi(strings.TrimPrefix(sel, "v")); err == nil {
-		if n < 0 {
+		if n < 1 {
 			return fmt.Errorf("%w: version %q: a version number is 1 or more (or head, the newest)", ErrUsage, sel)
 		}
 		return nil

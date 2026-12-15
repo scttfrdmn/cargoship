@@ -126,10 +126,10 @@ restore again later. See
   `cargoship resume ../../victim` exits `2` before it prints anything, as
   `resume clean` does, where it printed `Resuming upload: ../../victim` and
   exited `1`. `dataset diff --from` or `--to` with a date that isn't one
-  (`2026-13-45`), a negative version, or a selector with a path in it exits
-  `2` before it lists anything, and one that names no version or upload in the
-  listing exits `2` after it. Each listed every manifest under the prefix,
-  then exited `1`; a negative version was taken for HEAD.
+  (`2026-13-45`), a version below 1 (`0`, `v0`, `-1`), or a selector with a
+  path in it exits `2` before it lists anything, and one that names no version
+  or upload in the listing exits `2` after it. Each listed every manifest
+  under the prefix, then exited `1`; a version below 1 was taken for HEAD.
 - **An upload that left files out exits `1`** (since v0.53.0): `upload`,
   `sync`, `create upload`, `migrate`, `cargoship resume` and `ghostship run
   --once`, when files vanished, were replaced or changed while the run read

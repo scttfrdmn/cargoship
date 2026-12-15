@@ -90,7 +90,7 @@ func TestResume_ABadUploadIDIsAUsageError(t *testing.T) {
 
 // TestDatasetDiff_ABadSelectorIsAUsageErrorBeforeTheListing pins #2319 item
 // 3: a selector that can't name a version (a date that isn't one, a
-// negative number, an ID with a path in it) listed every manifest under the
+// number below 1, an ID with a path in it) listed every manifest under the
 // prefix, then exited 1. It is now refused first, exit 2: the endpoint here
 // is dead, so a command that listed fails differently.
 func TestDatasetDiff_ABadSelectorIsAUsageErrorBeforeTheListing(t *testing.T) {
@@ -100,6 +100,9 @@ func TestDatasetDiff_ABadSelectorIsAUsageErrorBeforeTheListing(t *testing.T) {
 		{"--from", "2026-02-30"},
 		{"--from", "-1"},
 		{"--from", "v-2"},
+		{"--from", "0"}, // #2319 review: taken for HEAD, as -1 was
+		{"--from", "v0"},
+		{"--to", "-0"},
 		{"--from", "uploads/20261201-a1b2"},
 		{"--to", "2026-13-45"},
 	} {
