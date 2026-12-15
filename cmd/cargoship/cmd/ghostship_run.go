@@ -104,8 +104,9 @@ in its lock file.
 A cycle runs every scan_interval of the config (--config or --config-url), and a
 pulled config that changes it applies from the cycle that adopts it. --interval
 overrides it, with a warning in the log and in the heartbeat's config_warning;
-without either, a cycle runs hourly. --interval must be positive, except with
---once. A --interval or scan_interval below 1m runs every minute, and a
+without either, a cycle runs hourly. --interval must be positive, and --once,
+which runs one cycle, refuses it, exit 2 (#2316). A --interval or
+scan_interval below 1m runs every minute, and a
 negative scan_interval is ignored, each with the same warning: validate-config
 and sign-config refuse such a scan_interval, but an agent that already runs
 one keeps backing up. For fleet monitor, which gives a writer twice its cycle
@@ -169,11 +170,18 @@ Examples:
 					}
 				}
 			}
-			// #1650: time.NewTicker panicked on a non-positive one after the
-			// first cycle. --once runs one cycle, so its --interval is never
-			// used and isn't checked. A positive one below minInterval is
-			// raised to it, with a warning (cycleInterval, #1612 review): an
-			// agent deployed with one must still start.
+			// #2316: --once runs one cycle, so an --interval given with it was
+			// accepted and never used. It's refused, as fleet monitor's is.
+			if once {
+				if err := flagsApplyOnly(cmd, "without --once: a --once run backs up once, and doesn't repeat it (#2316)",
+					"interval"); err != nil {
+					return err
+				}
+			}
+			// #1650: time.NewTicker panicked on a non-positive --interval after
+			// the first cycle. A positive one below minInterval is raised to it,
+			// with a warning (cycleInterval, #1612 review): an agent deployed
+			// with one must still start.
 			if err := checkMinInterval(minInterval, minScanInterval); err != nil {
 				return err
 			}
@@ -985,7 +993,9 @@ Examples:
 	cmd.Flags().BoolVar(&allowEmptySource, "allow-empty-source", false,
 		"With SOURCE_DIR S3_URL: back up a source directory that holds no files (refused by default: an unmounted share looks empty). A config sets allow_empty_source on a watch path instead")
 	cmd.Flags().IntVar(&maxDeletePercent, "max-delete-percent", manifest.DefaultMaxDeletePercent,
-		"With SOURCE_DIR S3_URL: refuse a cycle that records more than this share (1-100) of the previous version's files deleted; 100 turns the cap off. A config sets max_delete_percent on a watch path instead")
+		"With SOURCE_DIR S3_URL: refuse a cycle that records more than this share (1-100) of the previous version's files deleted, "+
+			"or that leaves out more than this share of the source's files because they vanished, were replaced or changed while "+
+			"it read them; 100 turns these caps off. A config sets max_delete_percent on a watch path instead")
 	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false, "Skip the per-writer budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)")
 	cmd.Flags().BoolVar(&noManifestCache, "no-manifest-cache", false,
 		"Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle")

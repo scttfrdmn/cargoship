@@ -82,8 +82,11 @@ func (p *Pipeline) replacedObjects() map[string]replacedObject {
 		out[key] = o
 	}
 	for _, f := range p.replacedFiles {
-		out[f.S3Key] = replacedObject{key: f.S3Key, bytes: f.Size, stored: f.Size,
-			what: fmt.Sprintf("the stored copy of %s, a file the source no longer has", f.Path)}
+		what := fmt.Sprintf("the stored copy of %s, a file the source no longer has", f.Path)
+		if p.replacedCopies[f.S3Key] { // #2310
+			what = fmt.Sprintf("the stored copy of %s as it was, a file this resume recorded as a copy of another", f.Path)
+		}
+		out[f.S3Key] = replacedObject{key: f.S3Key, bytes: f.Size, stored: f.Size, what: what}
 	}
 	return out
 }

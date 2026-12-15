@@ -12,7 +12,7 @@ yet been declared beta; see [maturity](/project/maturity) for what is stable.
 
 If you are deploying fleet mode on a NAS, read this first and then the
 [NAS guide](/enterprise/qnap). If you used an earlier release, read
-[Upgrading and behaviour changes](/start/upgrading) first: v0.42–v0.52 changed what
+[Upgrading and behaviour changes](/start/upgrading) first: v0.42–v0.53 changed what
 several commands refuse.
 
 ## What is solid enough to lean on

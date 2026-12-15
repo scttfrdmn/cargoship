@@ -1271,11 +1271,20 @@ type createResumeFound struct {
 // result books of what the upload's interrupted runs stored, from when the
 // first of them started (#2199): its local state's, state, or, with no state
 // on this host, its partial manifest's. nil for a run that resumed nothing.
+//
+// #2307: with no state on this host, a direct upload's files are those its
+// partial manifest names stored, as the gate prices them (gateState): the
+// run booked only what the resume swept, so the storage S3 billed for the
+// rest between the first run and the resume was never booked.
 func (f *createResumeFound) resumedRun(state *resume.UploadState, result *pipeline.Result) *resumedRun {
 	if run := resumedRunOf(state, result); run != nil || f == nil || f.partial == nil || f.partial.CreatedAt.IsZero() {
 		return run
 	}
-	return &resumedRun{since: f.partial.CreatedAt, result: result}
+	run := &resumedRun{since: f.partial.CreatedAt, result: result}
+	if state == nil {
+		run.state = f.gateState(nil)
+	}
+	return run
 }
 
 // gateState is the state the gate prices a create upload --resume by

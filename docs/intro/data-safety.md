@@ -12,17 +12,23 @@ current release; where earlier releases differ, the page says so.
 | Regular files' contents | **Yes** | Every byte, with a SHA-256 and an MD5 per file by default (`--no-file-checksums` turns the per-file ones off). |
 | Modification time | **Yes** | Recorded and restored. |
 | Permission bits | **Yes** | Restored without setuid, setgid or sticky bits. A chunked upload stores them in each file's tar header (restored since v0.44.0). A file archived as `0000` restored as `0644` until v0.48.0, which restores it as `0000`. A file `balance --execute` moved before v0.52.0 restores as `0644`, as balance wrote it into its new chunk with that mode ([#1954](https://github.com/scttfrdmn/cargoship/issues/1954)); since v0.52.0 it keeps the mode, owner and group its source chunk recorded, so a file an earlier balance moved keeps `0644` ([finding them](/reference/recovery#files-a-balance-moved-restore-as-0644)). A [direct upload](/intro/concepts#direct-upload) records them in the manifest's [`mode`](/reference/format/manifest#mode-since-v0-47-0) field since v0.47.0. A direct upload made before v0.47.0 records no mode: its files restore as `0644`, or keep the mode of the file they replace under `--overwrite`, so a `0600` key or a `0755` script in it comes back `0644`. |
-| Symbolic links | **No**, except the source itself | A link inside the tree is skipped and named on stderr. A source path that is a link to a directory is followed. See [Symbolic links](#symbolic-links). |
+| Symbolic links | **No**, except the source itself | A link inside the tree is not scanned, and is named on stderr. A source path that is a link to a directory is followed. See [Symbolic links](#symbolic-links). |
 | Empty directories | **No** | Not recorded. Restore creates only the directories that hold files. |
 | Hard links | **As copies** | Each name is stored as a separate, full copy and restores as a separate file. The link between them is lost. |
 | Ownership (user, group) | **No** | A chunked upload's tar headers carry the uid and gid, but restore never applies them: restored files belong to whoever runs the restore. |
 | Extended attributes, ACLs, file flags, macOS resource forks and Finder metadata | **No** | Not read. |
 | Sparse files | **At full size** | Holes are read as zeros, stored, and written back as zeros, so a restored sparse file takes its full size on disk. |
-| FIFOs, sockets, device nodes | **No** | Skipped with a warning naming each one. |
-| Files deleted while the scan runs | **No** | Skipped. |
+| FIFOs, sockets, device nodes | **No** | Not scanned; a warning names each one. |
+| Files deleted while the scan runs | **No** | Not scanned: the scan doesn't find them, so the manifest doesn't record them, and the exit code doesn't change. |
 | Files that vanish, are replaced or change while the upload reads them | **Left out, and the upload exits 1** | Since v0.53.0 the upload stores and records every other file and writes its manifest, which doesn't list them. It names each on stderr and in `--json`'s `skipped_files`, and exits 1; the next run stores them as they are then. A sync or fleet cycle's heartbeat shows a warning, not a failure. More than half the files left out (sync's `--max-delete-percent`) still fails the upload. See [Files that change during the upload](#files-that-change-during-the-upload). |
 | Files that can't be read | **The upload fails** | For example, permission denied. It exits 1 and writes no final manifest. |
 | Names that aren't valid UTF-8 | **The upload fails** | Each one is named on stderr, and the run writes no final manifest (since v0.44.0). Storing such names losslessly is tracked in [#1049](https://github.com/scttfrdmn/cargoship/issues/1049). |
+
+"Not scanned" and "left out" differ: an entry not scanned is never part of a
+backup and doesn't on its own change the exit code, while a file left out was found and
+couldn't be stored as it was, so the run exits 1. In `--json`, `skipped` counts
+the first and `skipped_files` lists the second
+([the `--json` result](/reference/commands/upload#the-json-result-upload-sync)).
 
 ### Files that change during the upload
 
@@ -63,6 +69,10 @@ other file and writes its manifest, which doesn't list the files it left out:
 - A `sync` or `ghostship run` cycle's heartbeat shows it as a warning beside a
   healthy source (amber), not as a failure: `fleet status` and the dashboard
   show the writer healthy, with the warning. `ghostship run --once` exits 1.
+  Since v0.54.0 `fleet monitor` alerts on the warning, and `fleet monitor
+  --once` exits 1; before, the monitor only logged it
+  ([#2327](https://github.com/scttfrdmn/cargoship/issues/2327); see
+  [What fleet monitor alerts on](/enterprise/ghost-ship#what-fleet-monitor-alerts-on)).
 - Nothing the manifest lists holds bytes read while the file changed. A chunk
   that streamed a file can't take its bytes back: the chunk keeps them as a tar
   member the manifest doesn't name, which `restore` and `verify --deep` pass
@@ -85,9 +95,11 @@ Before v0.53.0 each of these failed the upload: no manifest, and the files
 already stored deleted, so a busy share's every sync cycle failed.
 
 A change within the file system's timestamp resolution isn't seen, nor, on
-Windows, a same-size rewrite whose writer sets the modification time back.
-Direct mode checks the size and modification time only. For data that changes
-during a backup, upload from a filesystem snapshot, or pause the writers.
+Windows, a same-size rewrite whose writer sets the modification time back: on
+Windows both modes compare only the size and modification time. For data that
+changes during a backup, upload from a filesystem snapshot at a fixed path or
+from an application's dump, or pause the writers; see
+[Backing up live data](/guides/backing-up-live-data).
 
 ### Symbolic links
 

@@ -1049,6 +1049,10 @@ type accrualBook struct {
 	// droppedPending is whether pending entries have been dropped, which is
 	// warned of once.
 	droppedPending bool
+	// correctionsWarned is the ids of the pending entries that record what
+	// their records don't, which warnCorrectionsLocked last warned of, so it
+	// warns once of each (#2308).
+	correctionsWarned map[string]bool
 }
 
 // maxPendingAccrual is how many unsaved entries a book keeps: as many as the
@@ -1357,8 +1361,41 @@ func (b *accrualBook) failed(err error) error {
 		otherwise = fmt.Sprintf(warnAccrualUnsavedUnusable, b.problem)
 	}
 	b.warn(err, otherwise)
+	b.warnCorrectionsLocked()
 	b.refreshLocked(b.now())
 	return err
+}
+
+// warnCorrectionsLocked warns of the pending entries that record what their
+// legacy records don't carry, once a save has failed: an upload's small
+// objects (AccrualEntry.Small, #2198) and what a resume's interrupted runs
+// stored before it (Resumed, #2199). The book keeps them for this process's
+// next save, which saves them so. A process that ends first leaves their
+// records to a later save's adoption (adoptedEntry), which knows neither:
+// its entry bills each object on the average size, and a resumed upload
+// from its record, which errs low (#2308). It warns again only when an
+// entry it hasn't warned of is among them. The caller holds b.mu.
+//
+// Keeping the entries across processes would take a spool beside the
+// store, of each host's own, or both fields on the legacy record, which
+// every release before this one drops; neither is kept, and the warning
+// says what is lost instead.
+func (b *accrualBook) warnCorrectionsLocked() {
+	var n int
+	fresh := false
+	warned := make(map[string]bool)
+	for _, e := range b.pending {
+		if e.Small == nil && e.Resumed == nil {
+			continue
+		}
+		n++
+		warned[e.ID] = true
+		fresh = fresh || !b.correctionsWarned[e.ID]
+	}
+	b.correctionsWarned = warned
+	if fresh && b.logger != nil {
+		b.logger.Warn(fmt.Sprintf(warnAccrualCorrections, n))
+	}
 }
 
 // applyOrKeep is l with own applied, or l when they don't merge.
@@ -1400,6 +1437,12 @@ const (
 	warnAccrualUnsavedUnusable = "budget store: the accrual ledger couldn't be saved, and an earlier read or save found it can't be used (%v), " +
 		"so a cost budget can't be enforced: an upload a cost budget applies to is refused until a load reads it (--ignore-budget skips the check)"
 	warnAccrualPartial = "budget store: part of the accrual ledger is left out of the view, and a cost budget is enforced on the rest"
+	// warnAccrualCorrections is a failed save's warning of this process's
+	// entries that record what their records don't (#2308,
+	// warnCorrectionsLocked).
+	warnAccrualCorrections = "budget store: %d of this process's accrual entries that couldn't be saved record what their uploads' records don't: " +
+		"the objects under 128 KB, or what a resume's interrupted runs stored before it. This process's next save retries them; " +
+		"if it ends first, a later save adopts their records instead, which bills each upload on its average object size, and a resumed one from its record, both erring low"
 	// warnAccrualRegional is a save's adoption of records it couldn't price
 	// for their region (#2266, regionalAdoptions).
 	warnAccrualRegional = "budget store: records adopted into the accrual ledger have no AWS Price List price for their region (the built-in table is us-east-1's), " +

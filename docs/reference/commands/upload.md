@@ -45,7 +45,7 @@ exit code is the same as without `--json`. The
 | `direct` | boolean | `true` when each file was stored as its own object (a [direct upload](/intro/concepts#direct-upload)) rather than packed into chunks. |
 | `storage_class` | string | The class the data was stored in. Empty with `--auto-tier`, which picks a class per chunk (per file in direct mode). |
 | `auto_tier` | boolean | `true` with `--auto-tier`; omitted otherwise. |
-| `skipped.symlinks`, `skipped.special` | number | Entries the scan left out and didn't store: symbolic links, and FIFOs, sockets and devices. |
+| `skipped.symlinks`, `skipped.special` | number | Entries not scanned, which no upload stores: symbolic links inside the tree, and FIFOs, sockets and devices. They don't change the exit code. |
 | `previous_upload_id` | string | The upload this one builds on, for an incremental run. Omitted otherwise. |
 | `dataset_id`, `version` | string, number | `sync` only: the dataset version written, or the current one when `unchanged`. |
 | `deleted` | number | `sync --track-deletes` only: the deletions recorded. Omitted when `0`. |
@@ -53,6 +53,11 @@ exit code is the same as without `--json`. The
 | `dry_run` | boolean | `true` for `sync --dry-run`: nothing was uploaded. Omitted otherwise. |
 | `skipped_files` | array | Since v0.53.0: the files the run left out because they vanished, were replaced or changed while it read them, each with `path`, `reason` (`vanished`, `replaced` or `changed`) and `detail`. The manifest records every other file. Omitted when none. |
 | `error`, `exit_code` | string, number | Set with `skipped_files`: the run's error, and `1`, its exit code. Omitted otherwise. |
+
+Two words, used this way throughout these docs: **not scanned** is what
+`skipped` counts, entries an upload never backs up; **left out** is what
+`skipped_files` lists, regular files the scan found but the run couldn't
+store as they were, which make it exit `1`.
 
 On failure, stdout gets an error object instead:
 
@@ -90,13 +95,24 @@ manifest, so stdout is its result, with `skipped_files`, `error` and
 }
 ```
 
-(Other fields omitted.) Run the upload again to store the files, once they
-hold still; see
+(Other fields omitted.) Such an exit `1` means "stored without these files",
+not "nothing was stored". Run the upload again to store the files once they
+hold still, or back them up from a snapshot; see
 [What is and isn't backed up](/intro/data-safety#files-that-change-during-the-upload).
 
+A script that treats every non-zero exit as a failure skips the verify of an
+upload that was stored. Check for `skipped_files` first:
+
 ```bash
-out=$(cargoship upload ./data s3://my-bucket/archives/ --json) || {
-  echo "upload failed: $(jq -r .error <<<"$out")" >&2; exit 1; }
+out=$(cargoship upload ./data s3://my-bucket/archives/ --json)
+status=$?
+if [ "$status" -ne 0 ]; then
+  if [ "$status" -eq 1 ] && jq -e '.skipped_files' <<<"$out" >/dev/null; then
+    echo "stored without: $(jq -r '[.skipped_files[].path] | join(", ")' <<<"$out")" >&2
+  else
+    echo "upload failed: $(jq -r .error <<<"$out")" >&2; exit "$status"
+  fi
+fi
 id=$(jq -r .upload_id <<<"$out")
 cargoship verify "s3://my-bucket/archives/uploads/$id" --deep
 ```

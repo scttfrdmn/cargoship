@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // NewFleetCmd is the control-side view over a ghostship fleet (#615). Agents write
@@ -65,7 +66,8 @@ no sources, its last config pull was refused (a config_error: it runs the last
 config it adopted), or its clock ran ahead of S3's (below). LAST ERROR is the
 first that applies of: the clock skew, a failing source's error ("source PATH
 failed" when it left none), the refused config pull, a source's warning
-("warning: ...", for a writer that is still healthy), and a source's note
+("warning: ...", for a writer that is still healthy, such as a cycle that left
+files out, which 'fleet monitor' alerts on), and a source's note
 ("note: ..."). A note is a standing condition that needs no action now, such
 as a manifest cache entry written before v0.52.0 that records no chain, until
 it expires: it never makes a writer HEALTHY NO, and 'fleet monitor' doesn't
@@ -111,9 +113,14 @@ finished a backup. A new writer is like this until its first backup ends; see
 'fleet monitor' for when it counts as stale. In --json such a writer has
 "heartbeat": "missing", "unparseable", or "wrong_writer_id" (with
 "heartbeat_writer_id", the writer it names), "last_activity" and
-"completed_backup", and no "updated_at". These rows don't change the exit
-code. A heartbeat that exists but can't be read (a fleet with a KMS key needs
-kms:Decrypt on it) is reported after the others, and the command exits 1.
+"completed_backup", and no "updated_at". A writer id is the one its key
+names, and a key under writers/ whose id no agent can have (one 'ghostship
+run --writer-id' would refuse) is listed so too, as HEALTHY NO, with its id
+made printable and why it was refused (#2305). Its heartbeat isn't used. In
+--json it has "heartbeat": "invalid_writer_id" and "invalid_writer_id", the
+reason. These rows don't change the exit code. A heartbeat that exists but
+can't be read (a fleet with a KMS key needs kms:Decrypt on it) is reported
+after the others, and the command exits 1.
 
 Examples:
   cargoship fleet status s3://backups/nas
@@ -174,12 +181,64 @@ Examples:
 func listWriterStatuses(ctx context.Context, client *s3.Client, bucket, prefix string) (
 	statuses []fleet.WriterStatus, silent []fleet.SilentWriter, unreadable *fleet.UnreadableHeartbeatsError, err error) {
 	statuses, silent, err = fleet.ListWriterStatuses(ctx, client, bucket, prefix)
+	if errors.As(err, &unreadable) {
+		err = nil
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	statuses, silent, unreadable = flagInvalidWriterIDs(statuses, silent, unreadable)
 	sort.Slice(statuses, func(i, j int) bool { return statuses[i].WriterID < statuses[j].WriterID })
 	sort.Slice(silent, func(i, j int) bool { return silent[i].WriterID < silent[j].WriterID })
-	if errors.As(err, &unreadable) {
-		return statuses, silent, unreadable, nil
+	return statuses, silent, unreadable, nil
+}
+
+// flagInvalidWriterIDs moves each writer whose id pipeline.SanitizeWriterID
+// refuses to the writers with no usable heartbeat, with InvalidID set and
+// its id made printable (#2305). A writer id is the S3 key's, and no agent
+// can have such an id, so a principal that can write elsewhere under
+// writers/ wrote the key. Listed as it was, its id reached the status table,
+// with a terminal escape or a newline in it, and the Subject: of the alert
+// email, where a newline added a header. Its heartbeat isn't used: it would
+// show a writer that doesn't exist as healthy. unreadable is nil when no
+// valid writer's heartbeat was unreadable.
+func flagInvalidWriterIDs(statuses []fleet.WriterStatus, silent []fleet.SilentWriter,
+	unreadable *fleet.UnreadableHeartbeatsError) ([]fleet.WriterStatus, []fleet.SilentWriter, *fleet.UnreadableHeartbeatsError) {
+	invalid := func(id string) (fleet.SilentWriter, bool) {
+		if _, err := pipeline.SanitizeWriterID(id); err != nil {
+			return fleet.SilentWriter{WriterID: printable(id), InvalidID: err}, true
+		}
+		return fleet.SilentWriter{}, false
 	}
-	return statuses, silent, nil, err
+	var flagged []fleet.SilentWriter
+	keptStatuses := make([]fleet.WriterStatus, 0, len(statuses))
+	for _, st := range statuses {
+		if s, bad := invalid(st.WriterID); bad {
+			flagged = append(flagged, s)
+			continue
+		}
+		keptStatuses = append(keptStatuses, st)
+	}
+	keptSilent := make([]fleet.SilentWriter, 0, len(silent))
+	for _, sw := range silent {
+		if s, bad := invalid(sw.WriterID); bad {
+			flagged = append(flagged, s)
+			continue
+		}
+		keptSilent = append(keptSilent, sw)
+	}
+	if unreadable != nil {
+		for id := range unreadable.Writers {
+			if s, bad := invalid(id); bad {
+				flagged = append(flagged, s)
+				delete(unreadable.Writers, id)
+			}
+		}
+		if len(unreadable.Writers) == 0 {
+			unreadable = nil
+		}
+	}
+	return keptStatuses, append(keptSilent, flagged...), unreadable
 }
 
 // fleetStatusRow is one writer in fleet status --json: its heartbeat as it
@@ -208,6 +267,9 @@ type fleetStatusRow struct {
 	CompletedBackup *bool `json:"completed_backup,omitempty"`
 	// ListError is why the writer's objects couldn't be listed.
 	ListError string `json:"list_error,omitempty"`
+	// InvalidWriterID is why the writer id its key names is one no agent
+	// can have, for a "heartbeat": "invalid_writer_id" row (#2305).
+	InvalidWriterID string `json:"invalid_writer_id,omitempty"`
 }
 
 // fleetStatusRows returns the --json rows: the heartbeats, each stale or not
@@ -226,6 +288,11 @@ func fleetStatusRows(statuses []fleet.WriterStatus, silent []fleet.SilentWriter,
 	}
 	for _, s := range silent {
 		row := fleetStatusRow{WriterStatus: fleet.WriterStatus{WriterID: s.WriterID}, Heartbeat: "missing"}
+		if s.InvalidID != nil { // #2305: nothing under it was looked at
+			row.Heartbeat, row.InvalidWriterID = "invalid_writer_id", s.InvalidID.Error()
+			rows = append(rows, row)
+			continue
+		}
 		switch {
 		case s.WrongWriterID != "": // #1592: it parses, so it isn't "unparseable"
 			row.Heartbeat, row.HeartbeatWriterID = "wrong_writer_id", s.WrongWriterID
@@ -247,6 +314,9 @@ func fleetStatusRows(statuses []fleet.WriterStatus, silent []fleet.SilentWriter,
 // and what its objects show: for the status table, the monitor's log and its
 // alert.
 func silentWriterDetail(s fleet.SilentWriter, now time.Time) string {
+	if s.InvalidID != nil { // #2305
+		return printable(fmt.Sprintf("not a valid writer id, so no agent wrote under it, and its heartbeat isn't used: %v", s.InvalidID))
+	}
 	what := "no heartbeat"
 	switch {
 	case s.WrongWriterID != "": // #1423
@@ -290,8 +360,8 @@ and budget alerts go out through the same configured channels (see 'cargoship al
 S3_URL is as for 'fleet status': s3://BUCKET for agents run with --config-url.
 
 A writer with objects under writers/<id>/ but no usable heartbeat (none, or one
-that doesn't parse) can't report its freshness, so it is stale too, with one
-exception. An agent writes its first heartbeat when its first backup ends, so a
+that doesn't parse, or an id no agent can have, #2305) can't report its
+freshness, so it is stale too, with one exception. An agent writes its first heartbeat when its first backup ends, so a
 new writer is in its first backup, not stale, while it has no heartbeat, no
 completed backup, and has written an object within the threshold. Once its
 uploads stop for longer than the threshold, it is stale. A first backup can't
@@ -323,6 +393,14 @@ checked too, and alerted on as unhealthy (#1420), when:
 A source that failed its last cycle but succeeded within the threshold is
 logged as degraded, not alerted on.
 
+A writer that isn't unhealthy, but whose last cycle warned, is alerted on as
+warned (#2327): a source's cycle worked around a problem without failing, such
+as files it left out because they vanished or changed while it read them
+(#1766), which the next cycle stores unless they change again. 'fleet status'
+shows such a writer HEALTHY yes, with the warning as its LAST ERROR (amber). A
+writer's config_warning (#1612), which says why it doesn't cycle on the
+interval it was given, is logged, not alerted on, and so is a source's note.
+
 Without --once, the monitor remembers the instance_id each writer's heartbeat
 carries, which an agent draws each time it starts (#1613). A new one is logged
 as a restart. One that comes back after another is two agents running as one
@@ -336,12 +414,25 @@ cycle, can go unnoticed for a long time: an alert means two agents, but no
 alert doesn't mean one.
 
 --interval is how often the monitor checks the fleet, 1m or more: a shorter
-one is raised to 1m, with a warning.
+one is raised to 1m, with a warning. A --once run makes one pass, so it
+refuses --interval, exit 2 (#2316).
 
 A pass that finds no writer at all fails and alerts too (#1421): the URL is
 usually wrong. For a prefix below the bucket root it prints the bucket-root
 URL that --config-url agents report under. --allow-empty accepts an empty
 fleet, for one whose agents haven't reported yet.
+
+The monitor can't check a writer it can't read, so it alerts on that too
+(#2304), with or without --once:
+  - a writer whose heartbeat exists but can't be read: for lack of
+    s3:GetObject on writers/<id>/status.json or, for a fleet with a KMS key,
+    kms:Decrypt on that key (#1212), or for another error, such as throttling;
+  - a pass whose listing of the writers fails, such as with no s3:ListBucket.
+    Such a pass still checks the budgets.
+An alert names the permission only when AWS refused the request (AccessDenied);
+for any other error it names the error.
+Each pass logs "fleet check complete" with how many writers it found, and how
+many were stale, unhealthy, unreadable and warned.
 
 Alerts are de-duplicated by the alert cooldown: a writer alerts at most once per
 cooldown window for each condition. The cooldown is kept in a file in this host's
@@ -349,8 +440,8 @@ data directory, so --once runs from cron share it; it is per host or container, 
 one whose data directory isn't kept starts each run with none. With no alert channel
 configured, this still logs the fleet
 state on every pass. Runs on an interval; --once does a single pass (for cron), and
-exits 1 when a writer is stale or unhealthy, no writer is found, or an alert or
-budget check fails.
+exits 1 when a writer is stale, unhealthy, unreadable or warned, the writers
+can't be listed, no writer is found, or an alert or budget check fails.
 
 Examples:
   cargoship fleet monitor s3://backups/nas --threshold 2h --interval 15m
@@ -363,10 +454,17 @@ Examples:
 			}
 			profile, _ := cmd.Flags().GetString("profile")
 			region, _ := cmd.Flags().GetString("region")
+			// #2316: --once makes one pass, so an --interval given with it was
+			// accepted and never used. It's refused, as ghostship run's is.
+			if once {
+				if err := flagsApplyOnly(cmd, "without --once: a --once run makes one pass, and doesn't repeat it (#2316)",
+					"interval"); err != nil {
+					return err
+				}
+			}
 			// #1650: time.NewTicker panicked on a non-positive --interval after
 			// the first pass, and a non-positive --threshold made every writer stale.
-			// --once makes one pass, so its --interval isn't used or checked; its
-			// --threshold judges that pass, so it is.
+			// --threshold judges a --once pass too, so it is checked either way.
 			if !once && interval <= 0 {
 				return fmt.Errorf("%w: --interval must be positive, got %s (#1650)", ErrUsage, interval)
 			}
@@ -407,24 +505,69 @@ Examples:
 
 			// #1613: each writer's instance ids, across this monitor's passes.
 			instances := newInstanceTracker()
+			// Evaluate budgets through the same notifier so one monitor loop covers
+			// both fleet-freshness and budget alerting.
+			monitorBudgets := func(ctx context.Context) error {
+				bErr := mgr.MonitorBudgets(ctx)
+				if bErr != nil {
+					logger.Error("budget monitoring failed", "err", bErr)
+				}
+				return bErr
+			}
 			check := func(ctx context.Context) error {
 				statuses, silent, unreadable, lErr := listWriterStatuses(ctx, client, bucket, prefix)
+				if ctx.Err() != nil {
+					if lErr != nil || unreadable != nil {
+						// Stopping (SIGINT, SIGTERM): a read that failed failed for
+						// that, so it isn't alerted on as the fleet's.
+						return ctx.Err()
+					}
+					// #2304 review: the listing completed before the stop, so
+					// the writers it read are still judged, and their alerts
+					// sent on a context the stop doesn't cancel, for at most
+					// fleetStopAlertTimeout.
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), fleetStopAlertTimeout)
+					defer cancel()
+				}
 				if lErr != nil {
+					// #2304: without --once a pass's error is only logged, so a
+					// listing that failed on every pass (no s3:ListBucket) never
+					// alerted, and it returned before the budgets were checked.
 					logger.Error("failed to list writer statuses", "err", lErr)
-					return lErr
+					var pass fleetPass
+					if aErr := mgr.NotifyFleetListFailed(ctx, args[0], lErr, threshold); aErr != nil {
+						pass.alertFailures++
+						logger.Error("failed to send failed-listing alert", "target", args[0], "err", aErr)
+					}
+					return errors.Join(lErr, fleetCheckError(pass, monitorBudgets(ctx)))
 				}
 				instances.retain(listedWriters(statuses, silent, unreadable))
+				pass := fleetPass{writers: len(statuses) + len(silent)}
 				// #1212: a writer whose heartbeat can't be read (no kms:Decrypt on
 				// the fleet key) can't be checked for staleness; it fails the pass.
+				// #2304: and it is alerted on, as it could die unnoticed: without
+				// --once a pass's error is only logged.
 				var unreadableErr error
 				if unreadable != nil {
 					unreadableErr = unreadable
-					for id, rerr := range unreadable.Writers {
+					ids := make([]string, 0, len(unreadable.Writers))
+					for id := range unreadable.Writers {
+						ids = append(ids, id)
+					}
+					sort.Strings(ids)
+					for _, id := range ids {
+						rerr := unreadable.Writers[id]
+						pass.writers++
+						pass.unreadable++
 						logger.Error("writer heartbeat unreadable", "writer_id", id, "err", rerr)
+						if aErr := mgr.NotifyUnreadableWriter(ctx, id, rerr, threshold); aErr != nil {
+							pass.alertFailures++
+							logger.Error("failed to send unreadable-heartbeat alert", "writer_id", id, "err", aErr)
+						}
 					}
 				}
 				now := time.Now()
-				pass := fleetPass{writers: len(statuses) + len(silent)}
 				for _, st := range statuses {
 					// #1613: recorded before the stale check, so a stale writer's id
 					// counts too. Two agents stay a problem for threshold after the
@@ -465,12 +608,30 @@ Examples:
 						}
 						continue
 					}
-					if !st.Healthy() {
+					degraded := !st.Healthy()
+					if degraded {
 						logger.Warn("writer degraded: a source failed its last cycle, but succeeded within the threshold",
 							"writer_id", st.WriterID, "age", humanizeAge(age), "err", firstSourceError(st.Sources))
+					}
+					// #2327: a cycle that worked around a problem without failing,
+					// such as one that left files out (#1766), is amber, and is
+					// alerted on. It was only logged, so a writer whose cycles
+					// left the same files out each time never backed them up,
+					// and nothing said so.
+					if ws := sourceWarnings(st.Sources); len(ws) > 0 {
+						pass.warned++
+						logger.Warn("writer warned: its last cycle worked around a problem without failing", "writer_id", st.WriterID,
+							"age", humanizeAge(age), "detail", healthyWriterWarning(st))
+						if aErr := mgr.NotifyWarnedWriter(ctx, st.WriterID, strings.Join(ws, "; "), limit); aErr != nil {
+							pass.alertFailures++
+							logger.Error("failed to send warned-writer alert", "writer_id", st.WriterID, "err", aErr)
+						}
 						continue
 					}
-					if w := healthyWriterWarning(st); w != "" { // #1561, #1612: a healthy writer's warnings
+					if degraded {
+						continue
+					}
+					if w := healthyWriterWarning(st); w != "" { // #1612: a config_warning is logged, not alerted on
 						logger.Warn("writer ok, but its last cycle warned", "writer_id", st.WriterID, "age", humanizeAge(age), "detail", w)
 						continue
 					}
@@ -512,17 +673,12 @@ Examples:
 						logger.Error("failed to send empty-fleet alert", "target", args[0], "err", aErr)
 					}
 				}
-				logger.Info("fleet check complete", "writers", pass.writers, "stale", pass.stale, "unhealthy", pass.unhealthy)
-				// Evaluate budgets through the same notifier so one monitor loop covers
-				// both fleet-freshness and budget alerting.
-				bErr := mgr.MonitorBudgets(ctx)
-				if bErr != nil {
-					logger.Error("budget monitoring failed", "err", bErr)
-				}
+				logger.Info("fleet check complete", "writers", pass.writers, "stale", pass.stale, "unhealthy", pass.unhealthy,
+					"unreadable", pass.unreadable, "warned", pass.warned)
 				// #1045: --once is for cron, and it exited 0 whatever it found. A
 				// pass that found a stale or unhealthy writer, or none, or
 				// couldn't alert, fails. (The interval loop logs and carries on.)
-				return errors.Join(fleetCheckError(pass, bErr), unreadableErr)
+				return errors.Join(fleetCheckError(pass, monitorBudgets(ctx)), unreadableErr)
 			}
 
 			if !once {
@@ -700,14 +856,15 @@ func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.Writer
 	_, _ = fmt.Fprintln(tw, "WRITER\tHOST\tINSTANCE\tVERSION\tCONFIG\tAGE\tHEALTHY\tSOURCES\tUNFINISHED\tHELD\tLAST ERROR")
 	for _, st := range statuses {
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
-			orDash(st.WriterID), orDash(printable(st.Hostname)), orDash(shortInstanceID(st.InstanceID)), orDash(printable(st.CargoshipVersion)),
+			orDash(printable(st.WriterID)), orDash(printable(st.Hostname)), orDash(shortInstanceID(st.InstanceID)), orDash(printable(st.CargoshipVersion)),
 			configVersionLabel(st.ConfigVersion), humanizeAge(st.Age(now)), writerHealthLabel(st, now, threshold), len(st.Sources),
 			countLabel(st.Unfinished()), countLabel(st.HeldStates()), orDash(writerLastError(st)))
 	}
 	// A writer with no usable heartbeat (#1342) has no known host, instance,
 	// version, config, age, sources, unfinished uploads or held states.
 	for _, s := range silent {
-		_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\t%s\t-\t-\t-\t%s\n", orDash(s.WriterID), healthLabel(false), silentWriterDetail(s, now))
+		_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\t%s\t-\t-\t-\t%s\n", orDash(printable(s.WriterID)), healthLabel(false),
+			printable(silentWriterDetail(s, now)))
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("render fleet table: %w", err)

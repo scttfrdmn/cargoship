@@ -544,6 +544,9 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 
 	// Upload with retries
 	var lastErr error
+	// #2311: the object the PUTs may have left at s3Key. Each PUT S3 didn't
+	// refuse may have replaced it, and one it refused leaves it as it was.
+	var left *skippedObject
 	for attempt := 0; attempt < s.config.MaxRetries; attempt++ {
 		if attempt > 0 {
 			select {
@@ -553,7 +556,10 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 			}
 		}
 
-		sent, err := s.putFile(ctx, f, file, s3Key, class)
+		sent, stored, err := s.putFile(ctx, f, file, s3Key, class)
+		if stored != nil {
+			left = stored
+		}
 		if err != nil {
 			lastErr = err
 			continue
@@ -592,27 +598,27 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 		return class, sent.size, nil
 	}
 
-	// #1766: a file that changed during each PUT is left out. The last PUT
-	// stored an object of it that no manifest will name; the run deletes it
-	// once its manifest is stored (deleteSkippedObjects).
+	// #1766: a file that changed during each PUT is left out. Its PUTs may
+	// have stored an object of it that no manifest will name; the run deletes
+	// it once its manifest is stored, or counts it in Undeleted
+	// (deleteSkippedObjects). #2311: whichever PUT stored it. Taken from the
+	// last PUT alone, a torn object the first PUT stored was neither deleted
+	// nor counted when S3 refused the later ones (BadDigest: the file changed
+	// while they were sent).
 	var changed *sentChangedError
 	if errors.As(lastErr, &changed) {
 		sk := SkippedFile{Path: file.Path, Reason: SkipChanged,
-			Detail: fmt.Sprintf("%s, on each of its %d uploads", changed.msg, s.config.MaxRetries)}
-		if changed.stored {
-			sk.object = &skippedObject{key: s3Key, class: class, size: changed.size}
-		}
+			Detail: fmt.Sprintf("%s, on each of its %d uploads", changed.msg, s.config.MaxRetries), object: left}
 		return "", 0, &skippedFileError{file: sk}
 	}
 	return "", 0, fmt.Errorf("upload failed after %d attempts for %s: %w", s.config.MaxRetries, file.Path, lastErr)
 }
 
 // sentChangedError is putFile's error for a file that changed while its PUT
-// read it (#1015): S3 may have stored size bytes of it, which may be torn.
+// read it (#1015). What S3 may have stored of it, which may be torn, is the
+// object putFile returns with it.
 type sentChangedError struct {
-	msg    string // what changed, without the advice Error adds
-	size   int64
-	stored bool // the PUT succeeded, or failed without S3 refusing it
+	msg string // what changed, without the advice Error adds
 }
 
 func (e *sentChangedError) Error() string { return e.msg + "; upload it again" }
@@ -634,14 +640,20 @@ type sentFile struct {
 // modification time or (but on Windows) status change time (#2235 item 5) means
 // the file changed while it was read; that attempt fails, so the caller sends
 // it again.
-func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chunking.File, s3Key string, class types.StorageClass) (sentFile, error) {
+//
+// #2311: it returns, too, whatever the error, the object the PUT may have
+// left at s3Key: one S3 stored, or may have, as the PUT failed without S3
+// refusing it (WriteRefused). It is nil when no PUT was sent or S3 refused
+// it, which leaves what an earlier PUT stored there as it was.
+func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chunking.File, s3Key string,
+	class types.StorageClass) (sentFile, *skippedObject, error) {
 	before, err := f.Stat()
 	if err != nil {
-		return sentFile{}, fmt.Errorf("stat %s: %w", file.Path, err)
+		return sentFile{}, nil, fmt.Errorf("stat %s: %w", file.Path, err)
 	}
 	size := before.Size()
 	if size > MaxSinglePutSize { // grew past the limit since the scan (#1047)
-		return sentFile{}, errTooLargeForDirect(file.Path, size)
+		return sentFile{}, nil, errTooLargeForDirect(file.Path, size)
 	}
 	section := io.NewSectionReader(f, 0, size)
 	var body io.ReadSeeker = section
@@ -673,13 +685,19 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 		input.SSEKMSKeyId = aws.String(s.config.SSEKMSKeyID)
 	}
 	_, putErr := s.config.S3Client.PutObject(ctx, input)
+	// #1766: a refused PUT stored nothing; any other may have stored the
+	// bytes it sent.
+	var left *skippedObject
+	if putErr == nil || !WriteRefused(putErr) {
+		left = &skippedObject{key: s3Key, class: class, size: size}
+	}
 
 	after, err := f.Stat()
 	if err != nil {
 		if putErr != nil {
-			return sentFile{}, putErr
+			return sentFile{}, left, putErr
 		}
-		return sentFile{}, fmt.Errorf("stat %s after upload: %w", file.Path, err)
+		return sentFile{}, left, fmt.Errorf("stat %s after upload: %w", file.Path, err)
 	}
 	// #2235 item 5: and, but on Windows, its status change time, as the
 	// chunk path's check does (checkUnchanged, #2200). A same-size rewrite
@@ -689,25 +707,24 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 		!statusChangeTime(after).Equal(statusChangeTime(before)) {
 		// #1766: and a PUT that failed, too. S3 refuses a body that changed
 		// as it was sent when its checksum no longer matches (BadDigest),
-		// so the change is what failed it. A refused PUT stored nothing;
-		// any other may have stored the bytes it sent.
-		return sentFile{}, &sentChangedError{size: size, stored: putErr == nil || !WriteRefused(putErr), msg: fmt.Sprintf(
+		// so the change is what failed it.
+		return sentFile{}, left, &sentChangedError{msg: fmt.Sprintf(
 			"%s changed while it was being uploaded (%s, became %s)", file.Path, describeStat(before), describeStat(after))}
 	}
 	if putErr != nil {
-		return sentFile{}, putErr
+		return sentFile{}, left, putErr
 	}
 	sent := sentFile{size: size, modTime: before.ModTime(), mode: manifest.UnixModeBits(before.Mode())}
 	if hasher != nil {
 		sum, ok := hasher.sum(size)
 		if !ok {
-			return sentFile{}, fmt.Errorf("%s: the upload did not read the file once in full (%d of %d bytes hashed); upload it again",
+			return sentFile{}, left, fmt.Errorf("%s: the upload did not read the file once in full (%d of %d bytes hashed); upload it again",
 				file.Path, hasher.n, size)
 		}
 		sent.checksum = sum
 		sent.contentHash = hasher.contentHash()
 	}
-	return sent, nil
+	return sent, left, nil
 }
 
 // sentBytesHasher hashes the bytes read from a seekable upload body. The SDK can

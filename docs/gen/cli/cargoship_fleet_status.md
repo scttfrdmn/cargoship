@@ -21,7 +21,8 @@ no sources, its last config pull was refused (a config_error: it runs the last
 config it adopted), or its clock ran ahead of S3's (below). LAST ERROR is the
 first that applies of: the clock skew, a failing source's error ("source PATH
 failed" when it left none), the refused config pull, a source's warning
-("warning: ...", for a writer that is still healthy), and a source's note
+("warning: ...", for a writer that is still healthy, such as a cycle that left
+files out, which 'fleet monitor' alerts on), and a source's note
 ("note: ..."). A note is a standing condition that needs no action now, such
 as a manifest cache entry written before v0.52.0 that records no chain, until
 it expires: it never makes a writer HEALTHY NO, and 'fleet monitor' doesn't
@@ -67,9 +68,14 @@ finished a backup. A new writer is like this until its first backup ends; see
 'fleet monitor' for when it counts as stale. In --json such a writer has
 "heartbeat": "missing", "unparseable", or "wrong_writer_id" (with
 "heartbeat_writer_id", the writer it names), "last_activity" and
-"completed_backup", and no "updated_at". These rows don't change the exit
-code. A heartbeat that exists but can't be read (a fleet with a KMS key needs
-kms:Decrypt on it) is reported after the others, and the command exits 1.
+"completed_backup", and no "updated_at". A writer id is the one its key
+names, and a key under writers/ whose id no agent can have (one 'ghostship
+run --writer-id' would refuse) is listed so too, as HEALTHY NO, with its id
+made printable and why it was refused (#2305). Its heartbeat isn't used. In
+--json it has "heartbeat": "invalid_writer_id" and "invalid_writer_id", the
+reason. These rows don't change the exit code. A heartbeat that exists but
+can't be read (a fleet with a KMS key needs kms:Decrypt on it) is reported
+after the others, and the command exits 1.
 
 Examples:
   cargoship fleet status s3://backups/nas

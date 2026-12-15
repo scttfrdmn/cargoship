@@ -77,6 +77,7 @@ const sidebar = {
         { text: 'Uploading data', link: '/guides/uploading' },
         { text: 'upload vs. create upload', link: '/guides/upload-vs-create-upload' },
         { text: 'Incremental sync', link: '/guides/sync' },
+        { text: 'Backing up live data', link: '/guides/backing-up-live-data' },
         { text: 'Listing & inspecting uploads', link: '/guides/inspecting' },
         { text: 'Downloading & extracting', link: '/guides/downloading' },
         { text: 'Verifying integrity', link: '/guides/verifying' },

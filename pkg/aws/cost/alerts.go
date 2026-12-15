@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
@@ -108,8 +109,9 @@ type BudgetAlert struct {
 	ActionRequired bool   `json:"action_required"`
 
 	// condition tells apart alerts that share a Type, for the cooldown: fleet
-	// monitor's stale, silent and unhealthy writer and empty fleet alerts are
-	// all stale_writer (#1605). It isn't sent, so the wire format is unchanged.
+	// monitor's stale, silent, unhealthy, unreadable and warned writer, empty
+	// fleet and failed listing alerts are all stale_writer (#1605, #2304,
+	// #2327). It isn't sent, so the wire format is unchanged.
 	condition string
 
 	// scope is which global budget a global alert is about, for its cooldown
@@ -234,10 +236,13 @@ type cooldownKey struct {
 // has a cooldown of its own, so an unhealthy alert for a writer doesn't hold
 // back its stale alert once its host dies.
 const (
-	conditionStaleWriter     = "stale"
-	conditionSilentWriter    = "silent"
-	conditionUnhealthyWriter = "unhealthy"
-	conditionEmptyFleet      = "empty_fleet"
+	conditionStaleWriter      = "stale"
+	conditionSilentWriter     = "silent"
+	conditionUnhealthyWriter  = "unhealthy"
+	conditionEmptyFleet       = "empty_fleet"
+	conditionUnreadableWriter = "unreadable"  // #2304
+	conditionFleetListFailed  = "list_failed" // #2304
+	conditionWarnedWriter     = "warned"      // #2327
 )
 
 // alertScope is what an alert is about, for its cooldown (#1605): "fleet:"
@@ -637,11 +642,14 @@ func (n *BudgetAlertNotifier) sendEmailAlert(ctx context.Context, alert *BudgetA
 		return fmt.Errorf("SMTP from address not configured")
 	}
 
-	// Build email subject
+	// Build email subject. #2305: a fleet alert's ProjectID is a writer id
+	// from an S3 key, which nothing checks, so a CR or LF in it added a
+	// header to the message (net/smtp makes a bare LF a CRLF).
 	subject := fmt.Sprintf("[CargoShip Budget Alert] %s - %s", alert.Severity, alert.Type)
 	if alert.ProjectID != "" {
 		subject = fmt.Sprintf("%s - Project: %s", subject, alert.ProjectID)
 	}
+	subject = oneLine(subject)
 
 	// Build email body
 	body := n.formatEmailBody(alert)
@@ -732,6 +740,24 @@ func (n *BudgetAlertNotifier) sendEmailTLS(addr string, auth smtp.Auth, from str
 	return client.Quit()
 }
 
+// oneLine is s made safe for one line of an email, a header's above all
+// (#2305): whitespace, a CR or LF among it, becomes a space, and other
+// characters that don't print, such as a terminal escape, are dropped. A
+// fleet alert's ProjectID is a writer id from an S3 key, which nothing
+// checks.
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsPrint(r):
+			return r
+		case unicode.IsSpace(r):
+			return ' '
+		default:
+			return -1
+		}
+	}, s)
+}
+
 // formatEmailBody formats the alert as an email body
 func (n *BudgetAlertNotifier) formatEmailBody(alert *BudgetAlert) string {
 	var buf bytes.Buffer
@@ -743,7 +769,7 @@ func (n *BudgetAlertNotifier) formatEmailBody(alert *BudgetAlert) string {
 	fmt.Fprintf(&buf, "Time: %s\n\n", alert.Timestamp.Format(time.RFC3339))
 
 	if alert.ProjectID != "" {
-		fmt.Fprintf(&buf, "Project: %s\n", alert.ProjectID)
+		fmt.Fprintf(&buf, "Project: %s\n", oneLine(alert.ProjectID)) // #2305: as in the Subject
 	} else {
 		buf.WriteString("Scope: Global\n")
 	}
@@ -1292,8 +1318,11 @@ func (m *Manager) MonitorBudgets(ctx context.Context) error {
 // NotifyStaleWriter sends a stale-writer alert (#615/#630) for a ghostship fleet
 // writer that has not checked in within its freshness threshold, through the
 // Manager's configured notifier. The writer id is carried in the alert's ProjectID,
-// and the notifier's cooldown is per writer and condition (stale, silent,
-// unhealthy), apart from the writer's budget project (#1605).
+// and the notifier's cooldown is per writer and condition, apart from the
+// writer's budget project (#1605). Each fleet alert has its own condition, one
+// of the constants from conditionStaleWriter on: stale, silent, unhealthy,
+// unreadable and warned for a writer, and empty_fleet and list_failed for the
+// fleet.
 // A no-op (nil) when alerting is disabled or no channel is configured.
 func (m *Manager) NotifyStaleWriter(ctx context.Context, writerID string, age, threshold time.Duration) error {
 	alert := &BudgetAlert{
