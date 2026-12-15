@@ -338,7 +338,8 @@ under it, as one a `dataset prune` compacted from such a chain may. Run `sync
 
 On a source that ignores case, as macOS's APFS and NTFS do by default, the
 directory `Dir/` that became the file `dir` is one path, and since v0.54.0 it is
-replaced too ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)). Each
+replaced too ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)),
+unless the version records that its source keeps case (below). Each
 version records whether its source ignores case (`source_folds_case` in the
 [manifest](/reference/format/manifest)). Before, the dataset kept `Dir/x.dat`
 beside `dir`: a restore of the latest version refused with an output path
@@ -356,9 +357,23 @@ and `Dir/`. When the scan finds a directory that holds two names equal but for
 case, the version records that its source keeps case, so the dataset keeps
 both, and no file is hidden. The scan compares names as `verify` does, by
 Unicode case and normalization, so the same goes for `straße` beside `strasse`
-and for a name in NFD beside its NFC form, which NTFS keeps apart. The scan
-compares the names of every directory it lists, including an excluded one and
-one it can't read.
+and for a name in NFD beside its NFC form, which NTFS keeps apart.
+
+One such pair, in any directory, makes the whole version record that its source
+keeps case, and so does each version after it while the pair stays. Those
+versions compare every name with its case, as before v0.54.0: a directory
+`Dir/` that becomes the file `dir` anywhere in the source isn't replaced, the
+dataset keeps `Dir/x.dat` beside `dir`, and a restore to a destination that
+ignores case refuses the pair and names both. Run `sync --force` to upload the
+source as a full version, which holds only the files the source does.
+
+The scan compares each name a directory holds with the names beside it,
+including the name of an excluded directory and of one it can't read. It reads
+no name inside such a directory, so a pair there isn't found. A dataset still
+compares its names without case only when every version it holds files of
+records that its source ignores case. So when a later sync excludes a directory
+in which an earlier version found a pair, the earlier version's files are still
+compared exactly, and `verify` passes them.
 
 A file the previous version holds that is now a symbolic link or a special file
 (a FIFO, a socket, a device) isn't recorded deleted. Sync stores regular files

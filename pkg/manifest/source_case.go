@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 // probeNamesMax bounds how many names of a source ProbeSourceFoldsCase
@@ -133,7 +134,7 @@ func (c *CasePairs) See(path string, dir bool) bool {
 		c.trail = c.trail[:n-1]
 	}
 	if n := len(c.trail); n > 0 {
-		h := maphash.String(c.seed, foldedKey(filepath.Base(path), foldsFully, true))
+		h := maphash.String(c.seed, pairKey(filepath.Base(path)))
 		top := &c.trail[n-1]
 		if _, seen := top.names[h]; seen {
 			c.found, c.trail = path, nil
@@ -152,6 +153,20 @@ func (c *CasePairs) See(path string, dir bool) bool {
 
 // Found returns the path See found the second name of a pair at, or "".
 func (c *CasePairs) Found() string { return c.found }
+
+// pairKey is name folded as verify folds it (foldedKey, foldsFully), which
+// takes a name of ASCII characters alone to its upper case: so such a name
+// is upper-cased, and only any other is folded (#2297 review round 3). The
+// fold costs a name about 400 ns and 3 allocations, on the walk's goroutine,
+// at each name of a source that ignores case.
+func pairKey(name string) string {
+	for i := 0; i < len(name); i++ {
+		if name[i] >= utf8.RuneSelf {
+			return foldedKey(name, foldsFully, true)
+		}
+	}
+	return strings.ToUpper(name)
+}
 
 // foldsCaseAt reports whether name, a name in dir, is opened under its
 // ASCII letters' other case as the same file, and ok whether that tells:

@@ -242,10 +242,12 @@ directory can hold both the file `dir` and the directory `Dir/`. So when the
 scan finds a directory that holds two names equal as `verify` compares them
 (below), the version records `false`, whatever the probe found. That covers
 `dir` beside `Dir`, and also `straße` beside `strasse` and a name in NFD
-beside its NFC form, which NTFS keeps apart. The scan looks at the names of
-every directory it lists, including an excluded one and one it can't read. A
-version whose only change is deletions records what the version it builds on
-does.
+beside its NFC form, which NTFS keeps apart. One such pair in any directory
+makes the whole version record `false`. The scan compares each name a directory
+holds with the names beside it, including the name of an excluded directory and
+of one it can't read, but it reads no name inside such a directory. A version
+whose only change is deletions records what the merged view of the chain it
+builds on does (below).
 
 A reader uses it when it merges a chain. A newer version's file hides an older
 version's entries at the paths above and below it
@@ -255,8 +257,12 @@ case ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)): the file `di
 hides an older `Dir/x.dat`, and files under `Data/` hide an older file `data`.
 On a source that keeps case those are two paths, and both stay. Letters beyond
 ASCII are compared as recorded, since filesystems that ignore case don't all
-fold them alike. When the version `verify` checks records `true`, it fails one
-that holds `dir` beside `Dir/x.dat`. It compares names as a restore to a
+fold them alike. The merged view of a chain records `true` only when the newest
+version and each version the view holds a file of record `true`; when one of
+them doesn't, the view compares names exactly. So when a version excludes a
+directory in which an older version found a pair, the older version's files are
+still compared exactly. When the view `verify` checks records `true`, it fails
+one that holds `dir` beside `Dir/x.dat`. It compares names as a restore to a
 destination that ignores case and Unicode normalization does, so it fails
 `ä` beside `Ä/x.dat` too, as such a restore refuses the pair. A source that
 holds such a pair in one directory records `false` (above), so `verify`

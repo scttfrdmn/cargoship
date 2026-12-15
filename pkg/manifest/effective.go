@@ -390,7 +390,8 @@ func MergeChain(chain []*Manifest) *Manifest {
 	key, folds := mergeKeys(chain)
 	fileByPath := make(map[string][]FileEntry)
 	decided := make(map[string]bool)
-	var newer typedPaths // the stored files of the versions newer than mm
+	var newer typedPaths              // the stored files of the versions newer than mm
+	holds := make([]bool, len(chain)) // #2297 review round 3: whether the view holds an entry of each
 	for depth, mm := range chain {
 		// #1982 review round 2: each path's key, once.
 		keys := make([]string, len(mm.Files))
@@ -448,6 +449,7 @@ func MergeChain(chain []*Manifest) *Manifest {
 			// drop.
 			f.recordedIn = f.recordedIn.recordedUnder(mm, newest)
 			fileByPath[k] = append(fileByPath[k], f)
+			holds[depth] = true
 		}
 		// #2195: after its own files, which can't hide each other: one scan
 		// can't find a file both at a path and under it. #2297: as its
@@ -495,6 +497,21 @@ func MergeChain(chain []*Manifest) *Manifest {
 	// #1940: a check of balanced files vouches for the manifest it marks,
 	// and the merged one holds the older versions' entries too.
 	eff.RebalanceCheck = nil
+	// #2297 review round 3: so does the newest's record that its source
+	// ignores case. The view compares names without case only when each
+	// version it holds an entry of read them from a source that does: a
+	// version that excluded cs/, a directory that keeps case below a root
+	// that ignores it, records true, while the view holds an older version's
+	// cs/dir beside cs/Dir/x, whose scan saw both and recorded false, and
+	// verify failed the pair from then on. Comparing exactly hides no file.
+	if foldsCase(newest) {
+		for depth, mm := range chain {
+			if holds[depth] && !foldsCase(mm) {
+				eff.SourceFoldsCase = new(bool)
+				break
+			}
+		}
+	}
 	eff.Files = make([]FileEntry, 0, len(fileByPath))
 	var totalBytes int64
 	for _, parts := range fileByPath {

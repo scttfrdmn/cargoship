@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -181,5 +182,31 @@ func TestCasePairs_FoldsAsVerifyDoes(t *testing.T) {
 			v := foldingVersion(t, "true", "v1", tc.a, tc.b+"/x")
 			assert.Equal(t, tc.pair, len(PathTypeCollisions(v)) > 0, "a pair is what verify finds")
 		})
+	}
+}
+
+// TestPairKey_ASCIINamesFoldAsVerifyDoes pins the pair check's fast path
+// (#2297 review round 3): a name of ASCII characters alone is upper-cased
+// rather than folded, which holds only while verify's fold (foldedKey,
+// foldsFully) takes each such name to its upper case. Every ASCII
+// character, and every two of them, is held to it, k and s among them,
+// which fold with the Kelvin sign and the long s; names beyond ASCII are
+// folded.
+func TestPairKey_ASCIINamesFoldAsVerifyDoes(t *testing.T) {
+	for a := range utf8.RuneSelf {
+		one := string(rune(a))
+		if got, want := pairKey(one), foldedKey(one, foldsFully, true); got != want {
+			t.Fatalf("pairKey(%q) = %q, verify folds it to %q", one, got, want)
+		}
+		for b := range utf8.RuneSelf {
+			two := one + string(rune(b))
+			if got, want := pairKey(two), foldedKey(two, foldsFully, true); got != want {
+				t.Fatalf("pairKey(%q) = %q, verify folds it to %q", two, got, want)
+			}
+		}
+	}
+	for _, name := range []string{"stra" + string(rune(0xDF)) + "e", string(rune(0x212A)), string(rune(0x17F)),
+		string([]rune{0x65, 0x301}), "IMG_0001.jpeg" + string(rune(0xE9))} {
+		assert.Equal(t, foldedKey(name, foldsFully, true), pairKey(name), "%q", name)
 	}
 }

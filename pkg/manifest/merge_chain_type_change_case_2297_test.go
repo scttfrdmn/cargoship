@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -114,4 +115,54 @@ func TestPathTypeCollisions_FoldsCaseAsTheSourceDoes(t *testing.T) {
 	assert.Empty(t, PathTypeCollisions(foldingVersion(t, "", "v1", "a", "dir", "Dir/x")))
 	assert.Empty(t, PathTypeCollisions(foldingVersion(t, "true", "v1", "a", "dir", "dirt/x")),
 		"a name that only starts with the file's is no relative")
+}
+
+// TestMergeChain_TheViewFoldsCaseOnlyWhereEachVersionItHoldsDoes pins
+// #2297's review, round 3, point 1. The merged view took the newest
+// version's source_folds_case, so a version that excluded cs/, a directory
+// that keeps case below a root that ignores it, recorded true, while the
+// view held an older version's cs/dir beside cs/Dir/x, which that version's
+// scan had seen and recorded false for. Verify then failed path-types on
+// the pair, at each version from then on. The view now records that its
+// source ignores case only when each version it holds an entry of does:
+// one that kept case, or recorded nothing, makes it compare exactly, the
+// safe side, which hides no file.
+func TestMergeChain_TheViewFoldsCaseOnlyWhereEachVersionItHoldsDoes(t *testing.T) {
+	folds := func(m *Manifest) string { // as foldingVersion takes it
+		if m.SourceFoldsCase == nil {
+			return ""
+		}
+		return strconv.FormatBool(*m.SourceFoldsCase)
+	}
+	no, yes := "false", "true"
+	for _, tc := range []struct {
+		name  string
+		chain []*Manifest
+		want  string
+	}{
+		{"a newer version that ignores case over an older one's pair", []*Manifest{
+			foldingVersion(t, "true", "v2", "b"), foldingVersion(t, "false", "v1", "a", "cs/dir", "cs/Dir/x")}, no},
+		{"an older version that records nothing", []*Manifest{
+			foldingVersion(t, "true", "v2", "b"), foldingVersion(t, "", "v1", "a")}, no},
+		{"each version ignores case", []*Manifest{
+			foldingVersion(t, "true", "v2", "b"), foldingVersion(t, "true", "v1", "a")}, yes},
+		{"an older version none of whose entries the view holds", []*Manifest{
+			foldingVersion(t, "true", "v2", "a"), foldingVersion(t, "false", "v1", "a")}, yes},
+		{"the newest keeps case", []*Manifest{
+			foldingVersion(t, "false", "v2", "b"), foldingVersion(t, "true", "v1", "a")}, no},
+		{"the newest records nothing", []*Manifest{
+			foldingVersion(t, "", "v2", "b"), foldingVersion(t, "true", "v1", "a")}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newest := folds(tc.chain[0])
+			assert.Equal(t, tc.want, folds(MergeChain(tc.chain)))
+			assert.Equal(t, newest, folds(tc.chain[0]), "the newest version's own record is left as it is")
+		})
+	}
+	v := MergeChain([]*Manifest{foldingVersion(t, "true", "v2", "b"),
+		foldingVersion(t, "false", "v1", "a", "cs/dir", "cs/Dir/x")})
+	assert.Empty(t, PathTypeCollisions(v), "cs/dir beside cs/Dir/x, as v1's source kept them")
+	res := &ValidationResult{}
+	CheckPathTypes(res, v)
+	assert.True(t, res.Checks["path-types"])
 }

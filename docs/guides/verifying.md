@@ -38,13 +38,14 @@ manifest alone and confirms they still hold:
   file `d` beside `d/x.txt`. A restore can't write both. One version can hold
   such a pair when a `dataset prune` compacted it from a chain merged before
   [#2195](https://github.com/scttfrdmn/cargoship/issues/2195), and the error
-  names the file. Before, `verify --deep` passed it. Since v0.54.0, of a
-  version whose source ignores case, a file `dir` beside `Dir/x.txt` is such a
-  pair too, and so is `ä` beside `Ä/x.txt`, as a restore to a destination that
-  ignores case refuses them
-  ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)). A source
-  that holds two such names in one directory, as NTFS can hold `straße` beside
-  `strasse/`, records that it keeps case, so its names are compared exactly. A
+  names the file. Before, `verify --deep` passed it. Since v0.54.0, when the
+  version and every version the dataset holds files of record that their
+  source ignores case, a file `dir` beside `Dir/x.txt` is such a pair too, and
+  so is `ä` beside `Ä/x.txt`, as a restore to a destination that ignores case
+  refuses them ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)).
+  A source that holds two such names in one directory, as NTFS can hold
+  `straße` beside `strasse/`, records that it keeps case, so its names, and
+  those of a dataset that holds its files, are compared exactly. A
   version written before v0.54.0 records nothing of its source, so its names
   are compared with case, as before,
 - which checksums the manifest records. It warns when it records none, because
