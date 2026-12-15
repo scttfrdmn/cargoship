@@ -56,8 +56,8 @@ type syncRunParams struct {
 	allowEmptySource bool
 	maxDeletePercent int
 	// #1632: a single source's opt-ins are flags (--allow-empty-source,
-	// --max-delete-percent), so its refusals name those, not the config's
-	// keys.
+	// --max-delete-percent, and #2416 --trust-manifest-key), so its refusals
+	// name those, not the config's keys.
 	guardFlagOptIns bool
 	// #710: patterns from the signed config's watch_paths[].exclude_patterns. Matched
 	// per path segment relative to the source, so a directory pattern excludes its
@@ -4302,8 +4302,11 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		// #1629: a manifest of the chain is refused as a read refuses it, so
 		// a version built on it wouldn't restore. The cache doesn't stand in:
 		// S3 was read.
-		return previousManifestResolution{source: deltaSourceNone, err: parentRefusedError(p, err,
-			fleetForceSync(p, "to start a new full version that doesn't build on it"))}
+		way := fleetForceSync(p, "to start a new full version that doesn't build on it")
+		if k := (*manifest.ManifestKeyError)(nil); !p.guardFlagOptIns && errors.As(err, &k) && k.Writer != "" {
+			way = fleetTrustKeyWay(k, way) // #2416: k names the flag, which a config's agent needn't take
+		}
+		return previousManifestResolution{source: deltaSourceNone, err: parentRefusedError(p, err, way)}
 	case !isAccessDenied(err):
 		// #1784: the full version the refusal names keeps the watch path's
 		// excludes and encryption. #1849: none gets past a manifest under the
@@ -4380,6 +4383,21 @@ func parentRefusedError(p syncRunParams, err error, way string) error {
 	return fmt.Errorf("refusing to back up on top of the previous version under s3://%s/%s: %w. A version built on it "+
 		"wouldn't restore. Find out who wrote that manifest; once you know the dataset is genuine, %s",
 		p.bucket, p.prefix, err, way)
+}
+
+// fleetTrustKeyWay is the way past the refusal, by the cycle of an agent run
+// with a config, of a version sealed under another key than its own, k a
+// writer's refusal (#2416), with full the way to a full version
+// (fleetForceSync). Its key is the signed config's s3_config.kms_key_id, so
+// the key it sealed under before the config moved it is listed in the same
+// config, in trust_manifest_keys, until a full version under the new key
+// exists: each cycle checks the chain it builds on again. k names
+// --trust-manifest-key, the flag-mode way.
+func fleetTrustKeyWay(k *manifest.ManifestKeyError, full string) string {
+	return fmt.Sprintf("if %s is this writer's key from before its signed config moved s3_config.kms_key_id to %s, "+
+		"list it in that config's trust_manifest_keys. Each cycle checks the chain it builds on, so keep it listed "+
+		"until a full version sealed under %s exists. To store one, or to stop building on this version, %s",
+		k.Key, k.Writer, k.Writer, full)
 }
 
 // refuseFleetEncryptionDowngrade is refuseEncryptionDowngrade for an agent

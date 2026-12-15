@@ -1305,6 +1305,53 @@ watch path's own `storage_class` overrides it. With neither, the class is `--sto
 else the agent host's `storage.default_storage_class`, else `STANDARD`. Before v0.51.0 the
 host's `storage.default_storage_class` was ignored.
 
+### Moving a fleet to a new KMS key
+
+Since v0.54.0 a cycle builds only on versions sealed under its own key, the config's
+`s3_config.kms_key_id`, or under a key it is told to trust
+([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). With `encrypt_manifest:
+true`, a config that moves `kms_key_id` to a new key leaves the writer's chain sealed under
+the old one. Each cycle then refuses to build on it, stores nothing, and puts the refusal in
+the source's `last_error`. To avoid that, list the old key in the same signed config, in
+`trust_manifest_keys` ([#2416](https://github.com/scttfrdmn/cargoship/issues/2416)):
+
+```yaml
+version: 8                  # bumped, as on every change
+encrypt_manifest: true
+trust_manifest_keys:        # the fleet's key before this config
+  - arn:aws:kms:us-west-2:123456789012:key/OLD-KEY-ID
+s3_config:
+  bucket: backups
+  kms_key_id: arn:aws:kms:us-west-2:123456789012:key/NEW-KEY-ID
+```
+
+1. Let the writer's role use the new key. While its cycles read versions sealed under the
+   old key, it still needs `kms:Decrypt` on that one.
+2. Sign the config with the new `kms_key_id` and the old key in `trust_manifest_keys`, and
+   publish it. The next cycle builds on the chain sealed under the old key, and seals its
+   own version under the new one. It logs the version it trusted ("trusted on request"),
+   and its heartbeat carries that as the source's `note`.
+3. Keep the old key listed. Each cycle checks the chain it builds on again, so every cycle
+   needs the old key while a version sealed under it is in that chain. That is every
+   cycle, until a full version under the new key exists. A config that drops the key
+   sooner is adopted, and its cycles are refused again.
+4. Store that full version once: run `cargoship sync --force WATCH_PATH s3://BUCKET
+   --writer-id ID --kms-key-id NEW_KEY_ARN --encrypt-manifest` where the agent runs
+   (`docker compose exec ghostship cargoship sync …` for a bundle from `ghostship init`),
+   with the watch path's `--exclude` patterns, `--region` and `--storage-class` as the
+   cycle uses them. A refused cycle's error names this command in full. Then sign a config
+   without `trust_manifest_keys`. Its cycles build on the full version.
+
+`trust_manifest_keys` takes key ARNs or key IDs. An alias is refused: it names whichever key
+it points at now, which after the move is the new one. `validate-config` and `sign-config`
+refuse a config with an alias, or with an entry that isn't a key ARN or key ID. An agent
+refuses such a pulled config too, and keeps running its last-good one. In flag mode,
+`ghostship run --trust-manifest-key OLD_KEY_ARN` does the same, on each run. With a config,
+the keys of both are trusted. A minted write-only writer can't read its encrypted
+manifests, so it builds on its manifest cache and isn't refused after a move. The list
+changes nothing for it. Reading a version built across the move needs the keys trusted too:
+see [key rotation](/project/security#encrypted-manifests-and-the-key-they-are-sealed-under).
+
 ## Monitoring
 
 Each backup cycle writes a heartbeat to `writers/<id>/status.json`, SSE-KMS under the
@@ -1374,13 +1421,14 @@ info, never warning or alerting on it. The table shows a source's note as the la
 beside its `warning`. A failed cycle clears it, as it clears the warning. An agent before
 v0.52.0 writes none, and its heartbeat reads as one with no note. Two kinds are written.
 The first says what the cycle's check of the chain it builds on accepted without proving
-it: a version sealed under a key you passed to `ghostship run --trust-manifest-key`
-("trusted on request"), or a manifest too old to show whether it was replaced
+it: a version sealed under a key the config lists in `trust_manifest_keys`, or that you
+passed to `ghostship run --trust-manifest-key` ("trusted on request"), or a manifest too old to show whether it was replaced
 ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). The agent logs it at info
 too. A version sealed under any other key than the fleet's `kms_key_id` isn't a note: the
 cycle refuses to build on it and fails, with the refusal as its `last_error`. After the
 fleet moves to a new key, that is each cycle while a version sealed under the old key is
-in the chain, until the agent runs with `--trust-manifest-key OLD_KEY_ARN`. The second is about the manifest cache. Every manifest cache entry written before
+in the chain, unless the config lists the old key in `trust_manifest_keys`
+([moving a fleet to a new KMS key](#moving-a-fleet-to-a-new-kms-key)). The second is about the manifest cache. Every manifest cache entry written before
 v0.52.0 records no chain of the versions its dataset runs through. A writer that can read its manifests reads the chain
 once, on its first cycle after the upgrade, and records it. A writer that can't, such as
 one with the write-only role, notes on every cycle that a version the chain runs through

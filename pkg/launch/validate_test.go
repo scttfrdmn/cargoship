@@ -121,6 +121,62 @@ func TestValidateConfig(t *testing.T) {
 	})
 }
 
+// TestValidateConfig_TrustManifestKeys pins #2416's check of a config's
+// trust_manifest_keys: each entry names one KMS key, by its key ARN or key
+// ID. An alias names whichever key it points at now, the new one after a
+// rotation, and anything else trusts no key, so either is refused.
+func TestValidateConfig_TrustManifestKeys(t *testing.T) {
+	const (
+		id  = "1234abcd-12ab-34cd-56ef-1234567890ab"
+		arn = "arn:aws:kms:us-east-1:123456789012:key/" + id
+		mrk = "arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/mrk-1234abcd12ab34cd56ef1234567890ab"
+	)
+	tests := []struct {
+		name  string
+		keys  []string
+		field string // "" when valid
+		want  string // in the error's message
+	}{
+		{"key ARN", []string{arn}, "", ""},
+		{"key ID", []string{id}, "", ""},
+		{"multi-Region key ARN in another partition", []string{mrk}, "", ""},
+		{"several", []string{arn, id}, "", ""},
+		{"alias", []string{"alias/fleet-old"}, "trust_manifest_keys[0]", "an alias names whichever key it points at now"},
+		{"alias ARN", []string{"arn:aws:kms:us-east-1:123456789012:alias/fleet-old"}, "trust_manifest_keys[0]",
+			"an alias names whichever key it points at now"},
+		{"empty", []string{""}, "trust_manifest_keys[0]", "doesn't name one KMS key"},
+		{"padded", []string{" " + arn}, "trust_manifest_keys[0]", "doesn't name one KMS key"},
+		{"not a key ID", []string{"fleet-old"}, "trust_manifest_keys[0]", "doesn't name one KMS key"},
+		{"not a KMS ARN", []string{"arn:aws:s3:::fleet-old"}, "trust_manifest_keys[0]", "doesn't name one KMS key"},
+		{"the second of two", []string{arn, "alias/x"}, "trust_manifest_keys[1]", "alias/x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := validConfig()
+			c.TrustManifestKeys = tt.keys
+			issues := ValidateConfig(c)
+			if tt.field == "" {
+				if hasIssue(issues, SeverityError, "trust_manifest_keys") {
+					t.Fatalf("%q must be valid: %+v", tt.keys, issues)
+				}
+				return
+			}
+			var found bool
+			for _, is := range issues {
+				if is.Severity == SeverityError && is.Field == tt.field {
+					found = true
+					if !strings.Contains(is.Message, tt.want) {
+						t.Errorf("message %q doesn't say %q", is.Message, tt.want)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("expected an error on %s, got: %+v", tt.field, issues)
+			}
+		})
+	}
+}
+
 func TestWatchScopeWidenings(t *testing.T) {
 	base := validConfig()
 

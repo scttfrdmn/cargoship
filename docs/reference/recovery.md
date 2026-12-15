@@ -690,7 +690,11 @@ refusal names the key, the key it was judged against, and the version above:
   NEW`.** After a move to NEW, as a sync with a new `--kms-key-id` or an alias
   re-pointed, OLD is the dataset's old key. Pass `--trust-manifest-key OLD` on each
   run while a version sealed under it is in the chain, or write a full version under
-  NEW, after which no run needs it. Trusting NEW gets nothing past it. If you don't
+  NEW, after which no run needs it. For a fleet agent, list OLD in the signed
+  config's `trust_manifest_keys` beside the new `kms_key_id`
+  ([#2416](https://github.com/scttfrdmn/cargoship/issues/2416); see [moving a fleet
+  to a new KMS key](/enterprise/ghost-ship#moving-a-fleet-to-a-new-kms-key)).
+  Trusting NEW gets nothing past it. If you don't
   know OLD, someone else sealed that version: treat it as an incident, as above.
   Data stored under OLD shows nothing, as anyone who may seal under a key may
   store data under it too.

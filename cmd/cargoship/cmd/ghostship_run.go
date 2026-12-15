@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -1097,6 +1098,13 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 		return "", nil, nil, err
 	}
 
+	// #2416: the keys the signed config trusts, beside --trust-manifest-key's,
+	// in a slice of the plan's own: d's is reused at each refresh.
+	var trustKeys []string
+	if len(d.trustKeys)+len(cfg.TrustManifestKeys) > 0 {
+		trustKeys = slices.Concat(d.trustKeys, cfg.TrustManifestKeys)
+	}
+
 	prefix := pipeline.WriterPrefix("", writerID)
 	for _, wp := range cfg.WatchPaths {
 		// #990: s3_config.storage_class is the config's box-wide default. It was
@@ -1123,7 +1131,7 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 			trackDeletes:     d.trackDeletes,
 			// #1077: opt-in lifecycle tag, from --tag-chunks or the signed config.
 			tagChunks: d.tagChunks || cfg.TagChunks,
-			trustKeys: d.trustKeys, // #2363
+			trustKeys: trustKeys, // #2363, #2416
 			// #710: honour the signed config's per-path exclusions. Previously accepted,
 			// validated, and silently ignored — an operator could sign exclusions and the
 			// agent would back everything up anyway.

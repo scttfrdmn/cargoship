@@ -3,6 +3,7 @@ package launch
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -31,6 +32,27 @@ var validStorageClasses = map[string]bool{
 	"INTELLIGENT_TIERING": true, "GLACIER": true, "GLACIER_IR": true, "DEEP_ARCHIVE": true,
 }
 
+// kmsKeyName matches what names one KMS key (#2416): its key ID, a UUID or,
+// for a multi-Region key, mrk- and 32 hex digits, alone or in its key ARN.
+var kmsKeyName = regexp.MustCompile(`^(arn:aws[a-z-]*:kms:[a-z]{2}(-[a-z]+)+-[0-9]+:[0-9]{12}:key/)?` +
+	`([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})$`)
+
+// trustKeyProblem says why k, an entry of trust_manifest_keys, doesn't name
+// one KMS key, or "" when it does (#2416). An alias is refused as
+// --trust-manifest-key refuses one: it names whichever key it points at now,
+// which after a rotation is the new key, not the one to trust.
+func trustKeyProblem(k string) string {
+	if strings.HasPrefix(k, "alias/") || strings.Contains(k, ":alias/") {
+		return fmt.Sprintf("%q is an alias: give the key ARN of the key to trust (an alias names whichever key it "+
+			"points at now; 'aws kms describe-key --key-id ALIAS' shows the ARN of the one it does)", k)
+	}
+	if !kmsKeyName.MatchString(k) {
+		return fmt.Sprintf("%q doesn't name one KMS key: give its key ARN (arn:aws:kms:REGION:ACCOUNT:key/KEY-ID) "+
+			"or key ID", k)
+	}
+	return ""
+}
+
 // ValidateConfig checks a ghost ship config for correctness and dangerous
 // combinations WITHOUT mutating it (#614). It is the strict, non-mutating
 // counterpart to validateGhostShipConfig, which only checks presence and fills
@@ -52,6 +74,13 @@ func ValidateConfig(c *GhostShipConfig) []ConfigIssue {
 	}
 	if c.EncryptManifest && strings.TrimSpace(c.S3Config.KMSKeyID) == "" {
 		add(SeverityError, "encrypt_manifest", "encrypt_manifest requires s3_config.kms_key_id")
+	}
+	// #2416: a key the guard compares sealed manifests' keys with, so it must
+	// name one key. Anything else would trust no key and say nothing.
+	for i, k := range c.TrustManifestKeys {
+		if why := trustKeyProblem(k); why != "" {
+			add(SeverityError, fmt.Sprintf("trust_manifest_keys[%d]", i), why)
+		}
 	}
 	// #1493: accepted and never read, so a config that asked for S3 Transfer
 	// Acceleration got none; refused rather than ignored.

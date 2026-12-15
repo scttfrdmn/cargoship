@@ -91,6 +91,15 @@ type GhostShipConfig struct {
 	// with SSE-KMS under that key.
 	EncryptManifest bool `json:"encrypt_manifest,omitempty" yaml:"encrypt_manifest,omitempty"`
 
+	// TrustManifestKeys are KMS keys, each named by its key ARN or key ID
+	// (not an alias), whose sealed manifests `cargoship ghostship run` builds
+	// on as its dataset's, like --trust-manifest-key (#2416). A writer builds
+	// only on versions sealed under its own key, s3_config.kms_key_id
+	// (#2363), so a config that moves kms_key_id to a new key lists the old
+	// one here, in the same signed bytes, until a full version sealed under
+	// the new key exists: each cycle checks the chain it builds on again.
+	TrustManifestKeys []string `json:"trust_manifest_keys,omitempty" yaml:"trust_manifest_keys,omitempty"`
+
 	// Archival configuration
 	S3Config           cargoshipconfig.S3Config `json:"s3_config" yaml:"s3_config"`
 	OptimizationConfig *s3optimization.Config   `json:"optimization_config" yaml:"optimization_config"`
