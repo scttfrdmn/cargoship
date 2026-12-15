@@ -1064,8 +1064,10 @@ state, and ran as a new upload under its ID:
   whatever the upload's own encryption. To check, the resume lists the
   objects under the prefix's `uploads/` once, one LIST request per 1,000
   objects, and reads each other upload's manifest once, in the form it is
-  stored in, and again once its own manifest is stored only if that read
-  failed. A ghostship cycle's resume is checked the same way, but a
+  stored in. If that read failed, it reads them again once its own manifest
+  is stored, before it deletes what it left out of its manifest, and if that
+  read fails too, once more in its sweep: up to twice more, each on a bound
+  of its own. A ghostship cycle's resume is checked the same way, but a
   manifest it can't read only warns, since its writer's role may not read the
   others, by design.
 - **Another spelling of the prefix.** S3 keys `x//y` and `x/y` apart, and
@@ -1087,8 +1089,8 @@ state, and ran as a new upload under its ID:
   only a partial manifest there, `… it was started under s3://<bucket>/x//y,
   …; resume it under s3://<bucket>/x//y, the prefix it was started with`. A
   spelling with more than one such segment, or with a `..` segment, isn't
-  looked under. A listing S3 denies is said on stderr, and doesn't stop the
-  resume. Any other failure, such as a throttle, refuses it, since it says
+  looked under. The listings S3 denies are said on stderr, in one line
+  that names each spelling, and don't stop the resume. Any other failure, such as a throttle, refuses it, since it says
   nothing of the upload: retry. A ghostship cycle's prefix is its signed
   config's, and isn't checked.
 
