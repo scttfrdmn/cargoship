@@ -157,6 +157,14 @@ upload copied to the bucket root stores its objects at exactly those keys. A
 folder counts from its first manifest object (a partial manifest included),
 so don't run those commands on an upload while its copy is still being
 written to the bucket root, before the copy's first manifest is stored. A
+manifest object is one directly in the folder with a manifest's name:
+`manifest.json.gz` or `manifest.json`, their `manifest.encrypted.…` forms,
+`manifest.partial.json.gz`, `manifest.partial.encrypted.json.gz`, a
+compaction's `manifest.json.gz.pre-compact.bak`, or any other `manifest.…`
+name with a `json` part, which a later release may give one. Since v0.54.0 a
+file of your own there named `manifest.txt` or `manifest.yaml`, say, doesn't
+count, but one named exactly like a manifest object still does
+([#2169](https://github.com/scttfrdmn/cargoship/issues/2169)). A
 direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or
 `..` segment, stored its files under the prefix cleaned
 (`x/y/uploads/{upload-id}/files/…` for `s3://b/x//y`, or

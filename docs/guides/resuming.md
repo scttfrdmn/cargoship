@@ -289,7 +289,12 @@ whole upload:
 - It leaves an object, or a multipart upload, in an upload root below its
   own that holds an upload's manifest. That is another upload, stored at a
   prefix inside the first one's `files/`, such as
-  `…/uploads/<upload-id>/files/sub/uploads/<other-id>/`.
+  `…/uploads/<upload-id>/files/sub/uploads/<other-id>/`. Since v0.54.0 a
+  file of yours named like one, such as `…/files/src/vendor/uploads/v1/manifest.txt`,
+  makes no root another upload's: only an object with the name of a manifest
+  object does
+  ([manifest objects](/reference/format/archive-layout),
+  [#2169](https://github.com/scttfrdmn/cargoship/issues/2169)).
 - Since v0.54.0 it keeps an object that another upload's manifest under
   the prefix names, final or partial, as `cargoship delete` does
   ([#2381](https://github.com/scttfrdmn/cargoship/issues/2381)). A version

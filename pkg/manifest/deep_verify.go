@@ -1040,8 +1040,14 @@ func NewStoredUploads(c s3.ListObjectsV2APIClient, bucket string) *StoredUploads
 
 // Holding returns the root of an upload that key is in (UploadRootsOf) and
 // whose manifest is stored there, final or partial, plaintext or encrypted:
-// an object named "manifest.…" directly in the root. It returns "" when key
-// is in no such root.
+// an object directly in the root with a manifest object's name
+// (IsManifestObjectName). It returns "" when key is in no such root.
+//
+// #2169: any object named "manifest.…" there counted, so a file of a direct
+// upload named so, such as src/vendor/uploads/v1/manifest.txt, made the
+// upload root it is in, …/files/src/vendor/uploads/v1/, another upload's,
+// whose objects a resume's sweep and reconcile left unbooked. A name no
+// manifest object has doesn't count now.
 //
 // An object at a PriorObjectKey that is in such a root may be that upload's,
 // such as the same upload's copy at the bucket root, so delete, prune and
@@ -1088,23 +1094,74 @@ func (s *StoredUploads) holds(ctx context.Context, root string) (bool, error) {
 	}
 
 	p := root + manifestNamePrefix
-	out, err := s.c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(p), MaxKeys: aws.Int32(1)})
+	held, err := s.listsManifest(ctx, root)
 	if err != nil {
 		l.err = fmt.Errorf("list s3://%s/%s: %w", s.bucket, p, err)
 		s.mu.Lock()
 		delete(s.roots, root)
 		s.mu.Unlock()
 	} else {
-		l.held = len(out.Contents) > 0
+		l.held = held
 	}
 	close(l.done)
 	return l.held, l.err
 }
 
+// listsManifest reports whether a LIST of root's objects whose names start
+// "manifest." finds one with a manifest object's name (#2169). It reads
+// page after page until it does, as names such as manifest.a.txt sort
+// before manifest.json.gz. A page that says more follow but gives no new
+// token to read them by is an error, so the root is checked again, not
+// taken as holding none.
+func (s *StoredUploads) listsManifest(ctx context.Context, root string) (bool, error) {
+	in := &s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(root + manifestNamePrefix),
+		Delimiter: aws.String("/"), MaxKeys: aws.Int32(1000)}
+	seen := map[string]bool{}
+	for {
+		out, err := s.c.ListObjectsV2(ctx, in)
+		if err != nil {
+			return false, err
+		}
+		for _, o := range out.Contents {
+			if name, ok := strings.CutPrefix(aws.ToString(o.Key), root); ok && IsManifestObjectName(name) {
+				return true, nil
+			}
+		}
+		if !aws.ToBool(out.IsTruncated) {
+			return false, nil
+		}
+		token := aws.ToString(out.NextContinuationToken)
+		if token == "" || seen[token] {
+			return false, errors.New("S3 said more objects follow, but gave no new continuation token to list them by")
+		}
+		seen[token] = true
+		in.ContinuationToken = aws.String(token)
+	}
+}
+
 // manifestNamePrefix starts the name of every manifest object of an upload:
-// ManifestFileName, EncryptedManifestFileName, the partial manifests, and
-// their compressed forms.
+// ManifestFileName, EncryptedManifestFileName, the partial manifests, their
+// compressed forms, and a compaction's backup of one.
 const manifestNamePrefix = "manifest."
+
+// IsManifestObjectName reports whether name, an object's directly in an
+// upload's root, is one of the upload's manifest objects may have (#2169):
+// it starts "manifest." and has "json" among its dot-separated parts. Every
+// name a release of CargoShip has stored a manifest object at has: the final
+// manifests, ManifestFileName and EncryptedManifestFileName, plain and
+// compressed, the partial ones, PartialManifestFileNameGZ and
+// PartialEncryptedManifestFileNameGZ, and a compaction's backup,
+// ManifestFileNameGZ+CompactionBackupSuffix. A manifest is JSON, so a name a
+// later release gives one most likely has it too, which an older release
+// then still takes for a manifest's. A file a direct upload stored as
+// manifest.txt, manifest.yaml or manifest.webmanifest isn't one; a file
+// named exactly like a manifest object, such as a web app's manifest.json,
+// still counts as one, which errs toward leaving objects in place, as every
+// such object did before #2169.
+func IsManifestObjectName(name string) bool {
+	rest, ok := strings.CutPrefix(name, manifestNamePrefix)
+	return ok && !strings.Contains(rest, "/") && slices.Contains(strings.Split(rest, "."), "json")
+}
 
 // stripURLScheme removes a leading scheme://host/ from an S3 key stored as a
 // full URL. Only a "://" in true scheme position counts: S3 permits ':' in
