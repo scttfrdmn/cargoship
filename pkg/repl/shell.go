@@ -73,10 +73,12 @@ func (s *Shell) Start() error {
 			break // EOF or error
 		}
 
-		input := strings.TrimSpace(scanner.Text())
+		// #2411 review: SplitLine drops the white space around a line, and
+		// trimming it first took an escaped space from its end.
+		input := scanner.Text()
 
 		// Skip empty lines
-		if input == "" {
+		if strings.TrimSpace(input) == "" {
 			continue
 		}
 
@@ -153,8 +155,9 @@ func (s *Shell) showGoodbye() {
 
 // handleSpecialCommands processes special REPL commands
 func (s *Shell) handleSpecialCommands(input string) bool {
-	parts := strings.Fields(input)
-	if len(parts) == 0 {
+	// A line SplitLine refuses is executeCommand's to report.
+	parts, err := SplitLine(input)
+	if err != nil || len(parts) == 0 {
 		return false
 	}
 
@@ -198,8 +201,13 @@ func (s *Shell) handleSpecialCommands(input string) bool {
 
 // executeCommand runs a CargoShip command
 func (s *Shell) executeCommand(input string) {
-	// Parse command and arguments
-	args := strings.Fields(input)
+	// Parse command and arguments. #2411 review: as the archive shell
+	// splits them (#2366), so an argument can hold a space.
+	args, err := SplitLine(input)
+	if err != nil {
+		fmt.Printf("Error: %v\n", err)
+		return
+	}
 	if len(args) == 0 {
 		return
 	}

@@ -3,7 +3,6 @@ package cmd
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -77,11 +76,13 @@ refuses such a file, as download does, unless it is given
 --allow-mixed-roots: get --allow-mixed-roots <file> [dst]. So do cat and head
 (cat --allow-mixed-roots <file>).
 
-A command line is split into words as a POSIX shell splits it: quote a path
-that holds a space ("my file.txt" or 'my file.txt'), or put a backslash
-before the space (my\ file.txt). Inside double quotes, \" and \\ stand for "
-and \; inside single quotes, nothing is special. Nothing is expanded: no
-variables, ~ or globs (find matches its pattern itself).`,
+A command line, in the archive shell and the generic REPL, is split into
+words as a POSIX shell splits it: quote a path that holds a space
+("my file.txt" or 'my file.txt'), or put a backslash before the space
+(my\ file.txt). A name that begins or ends with a space is named quoted too
+(" lead.txt"). Inside double quotes, \" and \\ stand for " and \; inside
+single quotes, nothing is special. Nothing is expanded: no variables, ~ or
+globs (find matches its pattern itself).`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// #1651, and the #1767 review: checked with or without a URL, so
@@ -300,8 +301,10 @@ func (sh *archiveShell) run(ctx context.Context) error {
 			sh.writeln("") // newline after Ctrl+D
 			return nil
 		}
-		line := strings.TrimSpace(sh.in.Text())
-		if line == "" {
+		// #2366: repl.SplitLine drops the white space around a line itself.
+		// Trimming it first took an escaped space from its end (`trail.txt\ `).
+		line := sh.in.Text()
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		if done := sh.dispatch(ctx, line); done {
@@ -312,7 +315,7 @@ func (sh *archiveShell) run(ctx context.Context) error {
 
 func (sh *archiveShell) dispatch(ctx context.Context, line string) (exit bool) {
 	// #2366: split as a shell splits words, so a path can hold a space.
-	fields, err := splitShellLine(line)
+	fields, err := repl.SplitLine(line)
 	if err != nil {
 		sh.writef("%v\n", err)
 		return false
@@ -622,7 +625,13 @@ func (sh *archiveShell) refuseOutsideRoot(cmdName, verb, p string, allowMixed bo
 	if sh.eff == nil || allowMixed {
 		return false
 	}
-	err := outsideRootRefusal(sh.se, sh.eff, sh.mixed, sh.uploadID, []string{sh.manifestPath(p)}, "the files asked for",
+	// #2411 review: get restores the file, and cat and head only read it, so
+	// their refusal says "read", and not where the file would be placed.
+	refused, writes := "read", cmdName == "get"
+	if writes {
+		refused = "restore"
+	}
+	err := outsideRootRefusal(sh.se, sh.eff, sh.mixed, sh.uploadID, []string{sh.manifestPath(p)}, refused, "the files asked for", writes,
 		func(root string) string {
 			return fmt.Sprintf("run %s --allow-mixed-roots to %s it anyway, or %s only files under %s", cmdName, verb, verb, root)
 		})
@@ -645,68 +654,6 @@ func mixedRootsArg(args []string) (bool, []string) {
 		rest = append(rest, a)
 	}
 	return allow, rest
-}
-
-// splitShellLine splits an archive shell command line into words as a POSIX
-// shell does (#2366). The shell split on white space alone, so no path with a
-// space could be named. White space separates words; '…' keeps everything in it as
-// written; "…" does too, but for \" and \\, which stand for " and \; and
-// outside quotes a backslash keeps the character after it as written. Quotes
-// join what they hold to the word around them, and "" is an empty word.
-// Nothing is expanded: no variables, ~ or globs. An unterminated quote, or a
-// backslash with nothing after it, is an error.
-func splitShellLine(line string) ([]string, error) {
-	var words []string
-	var w strings.Builder
-	inWord := false
-	for i := 0; i < len(line); i++ {
-		switch c := line[i]; c {
-		case ' ', '\t', '\n', '\v', '\f', '\r':
-			if inWord {
-				words = append(words, w.String())
-				w.Reset()
-				inWord = false
-			}
-		case '\\':
-			if i+1 == len(line) {
-				return nil, errors.New("the line ends with a backslash, which escapes nothing: put \\\\ for one")
-			}
-			i++
-			w.WriteByte(line[i])
-			inWord = true
-		case '\'':
-			end := strings.IndexByte(line[i+1:], '\'')
-			if end < 0 {
-				return nil, errors.New("unterminated ' quote: close it with another '")
-			}
-			w.WriteString(line[i+1 : i+1+end])
-			i += end + 1
-			inWord = true
-		case '"':
-			closed := false
-			for i++; i < len(line); i++ {
-				if line[i] == '"' {
-					closed = true
-					break
-				}
-				if line[i] == '\\' && i+1 < len(line) && (line[i+1] == '"' || line[i+1] == '\\') {
-					i++
-				}
-				w.WriteByte(line[i])
-			}
-			if !closed {
-				return nil, errors.New(`unterminated " quote: close it with another "`)
-			}
-			inWord = true
-		default:
-			w.WriteByte(c)
-			inWord = true
-		}
-	}
-	if inWord {
-		words = append(words, w.String())
-	}
-	return words, nil
 }
 
 // failureReasons joins a restore's recorded failure reasons for one line.

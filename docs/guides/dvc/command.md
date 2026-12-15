@@ -119,7 +119,8 @@ directory can be given as the second argument or with `--output-dir` (default
 pass `--force`, which replaces it. Only a regular file there counts. A
 symlink, a directory or another non-regular file at a sidecar's path stops
 the export with an error (exit 1), with `--force` too, and is left as it was.
-Before v0.54.0, without `--force`, a directory or a FIFO there was counted as
+The error says how far the export got, such as `wrote 2 of the 5 .dvc files
+before it, and kept 1 existing one`. Before v0.54.0, without `--force`, a directory or a FIFO there was counted as
 a kept sidecar, so the file had none, and `--force` replaced a FIFO
 ([#2366](https://github.com/scttfrdmn/cargoship/issues/2366)).
 `cargoship upload --generate-dvc-files` writes the same sidecars

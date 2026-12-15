@@ -114,7 +114,15 @@ func (m *Manifest) GenerateDVCFiles(outputDir string, opts *DVCGenerateOptions) 
 	}
 	defer func() { _ = root.Close() }()
 
-	written := 0
+	// #2411 review: an error stops the export midway, so it says how far it
+	// got, of the .dvc files it would write.
+	total := 0
+	for _, entry := range m.Files {
+		if entry.ContentHash != "" {
+			total++
+		}
+	}
+	written, kept := 0, 0
 	rd := readingOf(m.SourcePath, m.Files)
 	for _, entry := range m.Files {
 		if entry.ContentHash == "" {
@@ -123,15 +131,30 @@ func (m *Manifest) GenerateDVCFiles(outputDir string, opts *DVCGenerateOptions) 
 
 		rel, err := dvcRelPath(rd, entry.Path)
 		if err != nil {
-			return written, err
+			return written, fmt.Errorf("%w; %s", err, dvcProgress(written, kept, total))
 		}
 		n, err := writeDVCFile(root, rel, entry, m.UploadID, m.Bucket, opts)
 		if err != nil {
-			return written, fmt.Errorf("write .dvc file for %s: %w", entry.Path, err)
+			return written, fmt.Errorf("write .dvc file for %s: %w; %s", entry.Path, err, dvcProgress(written, kept, total))
 		}
 		written += n
+		kept += 1 - n
 	}
 	return written, nil
+}
+
+// dvcProgress says how far an export got before an error stopped it: the .dvc
+// files written and kept, of total.
+func dvcProgress(written, kept, total int) string {
+	s := fmt.Sprintf("wrote %d of the %d .dvc files before it", written, total)
+	switch kept {
+	case 0:
+	case 1:
+		s += ", and kept 1 existing one"
+	default:
+		s += fmt.Sprintf(", and kept %d existing ones", kept)
+	}
+	return s
 }
 
 // dvcRelPath is where an entry's .dvc file goes, relative to the output

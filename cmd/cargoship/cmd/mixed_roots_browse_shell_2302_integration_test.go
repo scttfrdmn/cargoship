@@ -127,6 +127,8 @@ func TestShellGet_AChainOfTwoSourceRootsNeedsTheFlag(t *testing.T) {
 	assert.Contains(t, said, "--allow-mixed-roots", "get refuses A's y.txt")
 	assert.Contains(t, said, m2.SourcePath, "naming the root v2 records")
 	assert.Contains(t, said, m1.SourcePath, "and the file outside it")
+	assert.Contains(t, said, "get: refusing to restore upload ", "#2411 review: get still restores")
+	assert.Contains(t, said, "and is placed under its whole path", "and says where the file would be placed")
 	assert.NotContains(t, said, "Restored")
 	_, err = os.Lstat("refused")
 	assert.True(t, os.IsNotExist(err), "a refused get writes nothing: %v", err)

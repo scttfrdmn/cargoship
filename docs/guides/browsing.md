@@ -86,12 +86,16 @@ The shell splits a command line into words as a POSIX shell does, so a path
 with a space can be named (since v0.54.0,
 [#2366](https://github.com/scttfrdmn/cargoship/issues/2366); before, it split
 on white space alone). Quote it, `cat "my file.txt"` or `cat 'my file.txt'`, or
-put a backslash before the space, `cat my\ file.txt`. Inside double quotes,
+put a backslash before the space, `cat my\ file.txt`. A name is looked up as
+written, so one that begins or ends with a space is named quoted too
+(`cat " lead.txt"`, `cat 'trail.txt '`). Inside double quotes,
 `\"` and `\\` stand for `"` and `\`; inside single quotes nothing is special.
 Outside quotes a backslash keeps the next character as written, so a name with
 a backslash in it is written `\\` or quoted. Nothing is expanded: no variables,
 `~` or globs (`find` matches its own pattern). An unterminated quote, or a line
-that ends in a backslash, is refused, and the command isn't run.
+that ends in a backslash, is refused, and the command isn't run. The generic
+REPL, `cargoship shell` with no URL, splits its lines the same way
+(`upload "my data" s3://bucket/prefix`).
 
 Flags: `-r`/`--region` (default: `AWS_REGION` or the profile, else the bucket's region) and `--cache-gb` to size the LRU
 chunk cache (default 10 GB, which `0` also means). Below 0, or above 8589934591 (the

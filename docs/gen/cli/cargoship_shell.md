@@ -42,11 +42,13 @@ refuses such a file, as download does, unless it is given
 --allow-mixed-roots: get --allow-mixed-roots &lt;file&gt; [dst]. So do cat and head
 (cat --allow-mixed-roots &lt;file&gt;).
 
-A command line is split into words as a POSIX shell splits it: quote a path
-that holds a space ("my file.txt" or 'my file.txt'), or put a backslash
-before the space (my\ file.txt). Inside double quotes, \" and \\ stand for "
-and \; inside single quotes, nothing is special. Nothing is expanded: no
-variables, ~ or globs (find matches its pattern itself).
+A command line, in the archive shell and the generic REPL, is split into
+words as a POSIX shell splits it: quote a path that holds a space
+("my file.txt" or 'my file.txt'), or put a backslash before the space
+(my\ file.txt). A name that begins or ends with a space is named quoted too
+(" lead.txt"). Inside double quotes, \" and \\ stand for " and \; inside
+single quotes, nothing is special. Nothing is expanded: no variables, ~ or
+globs (find matches its pattern itself).
 
 ```
 cargoship shell [S3_URL] [flags]

@@ -57,3 +57,28 @@ func TestGenerateDVCFiles_RefusesWhatIsNotARegularFile(t *testing.T) {
 		}
 	}
 }
+
+// TestGenerateDVCFiles_ARefusalSaysHowFarItGot pins the #2411 review's item
+// 7: a refused sidecar stops the export midway, and the error didn't say how
+// many .dvc files it had written by then, nor how many it kept. It says both
+// now, of the number it would have written.
+func TestGenerateDVCFiles_ARefusalSaysHowFarItGot(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt.dvc"), []byte("outs: []\n"), 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "d.txt.dvc"), 0o700))
+	m := makeTestManifest([]FileEntry{
+		{Path: "a.txt", Size: 1, ContentHash: "aa", S3Key: "k"},
+		{Path: "b.txt", Size: 1, ContentHash: "bb", S3Key: "k"},
+		{Path: "c.txt", Size: 1, ContentHash: "cc", S3Key: "k"},
+		{Path: "nohash.txt", Size: 1, S3Key: "k"},
+		{Path: "d.txt", Size: 1, ContentHash: "dd", S3Key: "k"},
+		{Path: "e.txt", Size: 1, ContentHash: "ee", S3Key: "k"},
+	})
+	n, err := m.GenerateDVCFiles(dir, &DVCGenerateOptions{OnSkip: func(string) {}})
+	require.Error(t, err)
+	assert.Equal(t, 2, n)
+	assert.Contains(t, err.Error(), "refusing to write d.txt.dvc: it is a directory")
+	assert.Contains(t, err.Error(), "wrote 2 of the 5 .dvc files before it, and kept 1 existing one")
+	_, statErr := os.Stat(filepath.Join(dir, "e.txt.dvc"))
+	assert.ErrorIs(t, statErr, os.ErrNotExist, "the export stops at the refusal")
+}

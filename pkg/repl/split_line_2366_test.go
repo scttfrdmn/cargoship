@@ -1,4 +1,4 @@
-package cmd
+package repl
 
 import (
 	"testing"
@@ -7,8 +7,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSplitShellLine pins the splitter #2366 item 2 adds to the archive shell.
-func TestSplitShellLine(t *testing.T) {
+// TestSplitLine pins the splitter #2366 item 2 adds to the archive shell, and
+// the #2411 review to this REPL.
+func TestSplitLine(t *testing.T) {
 	for _, tc := range []struct {
 		line string
 		want []string
@@ -37,7 +38,7 @@ func TestSplitShellLine(t *testing.T) {
 		{"   ", nil},
 	} {
 		t.Run(tc.line, func(t *testing.T) {
-			got, err := splitShellLine(tc.line)
+			got, err := SplitLine(tc.line)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})
@@ -52,7 +53,7 @@ func TestSplitShellLine(t *testing.T) {
 		`cat "a" 'b"`: `unterminated ' quote`,
 	} {
 		t.Run("refused: "+line, func(t *testing.T) {
-			got, err := splitShellLine(line)
+			got, err := SplitLine(line)
 			require.Error(t, err, "%q", got)
 			assert.Contains(t, err.Error(), want)
 		})

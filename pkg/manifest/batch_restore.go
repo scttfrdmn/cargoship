@@ -3619,7 +3619,7 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 	// defeating #439's check of a hostile one.
 	comp, err = frameBytes(comp, partial, fr)
 	if err != nil {
-		se.noteFailure(stats, all, fmt.Errorf("%s: %w in %s", label, err, key))
+		se.noteFailure(stats, all, fmt.Errorf("%s: %w in %q", label, err, key))
 		return
 	}
 
@@ -3634,7 +3634,7 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 		}
 		got := sha256.Sum256(comp)
 		if hex.EncodeToString(got[:]) != fr.Checksum {
-			se.noteFailure(stats, all, fmt.Errorf("%s: frame checksum mismatch in %s", label, key))
+			se.noteFailure(stats, all, fmt.Errorf("%s: frame checksum mismatch in %q", label, key))
 			return
 		}
 	}
@@ -3643,7 +3643,8 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 	// comp is the frame alone even when the Range was ignored (#1429).
 	raw, err := decodeZstdFrameFrom(comp, fr.UncompressedSize, decodeStart(fr.UncompressedSize, decodeReserved, se.bufferLimit()))
 	if err != nil {
-		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
+		// #2411 review: the chunk is named, as the whole-chunk path names it.
+		se.noteFailure(stats, all, fmt.Errorf("%s: frame of chunk %q: %w", label, key, err))
 		return
 	}
 	// comp is the frame alone, so its decoded bytes start at fr.UncompressedOffset.
@@ -3702,8 +3703,8 @@ func (se *SelectiveExtractor) writeFrameFile(raw []byte, decodedStart int64, ent
 		return 0, fmt.Errorf("%s: %w in %s (its size is not in its tar header)", entry.Path, errNotInFrame, entry.S3Key)
 	}
 	if hdr.Size != entry.Size {
-		return 0, fmt.Errorf("%s: the archive holds %d bytes but the manifest records %d "+
-			"(the file changed while it was being uploaded)", entry.Path, hdr.Size, entry.Size)
+		return 0, fmt.Errorf("%s in chunk %q: the archive holds %d bytes but the manifest records %d "+
+			"(the file changed while it was being uploaded)", entry.Path, entry.S3Key, hdr.Size, entry.Size)
 	}
 	// #974: the same header carries the archived mode.
 	hdrMode := hdr.Mode
@@ -3713,7 +3714,7 @@ func (se *SelectiveExtractor) writeFrameFile(raw []byte, decodedStart int64, ent
 	// recorded checksum. No algorithm pre-gate: checksumMismatch fails closed on
 	// an unverifiable algorithm (CSH-SEC-005).
 	if se.checksumMismatch(entry, content) {
-		return 0, fmt.Errorf("checksum mismatch for %s: stored data does not match manifest", entry.Path)
+		return 0, fmt.Errorf("checksum mismatch for %s in chunk %q: stored data does not match manifest", entry.Path, entry.S3Key)
 	}
 
 	outPath, err := se.restorePath(destDir, entry.Path)
@@ -3900,7 +3901,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 	case "zstd":
 		dec, err := zstdlimit.NewReader(r) // #2303: bounded to the window CargoShip writes
 		if err != nil {
-			return 0, 0, fmt.Errorf("zstd decoder for chunk %s: %w", s3Key, err)
+			return 0, 0, fmt.Errorf("zstd decoder for chunk %q: %w", s3Key, err)
 		}
 		defer dec.Close()
 		stopDecoder = dec.Close // it reads ahead; stop it before draining r
@@ -3908,7 +3909,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 	case "gzip":
 		gz, err := gzip.NewReader(r)
 		if err != nil {
-			return 0, 0, fmt.Errorf("gzip reader for chunk %s: %w", s3Key, err)
+			return 0, 0, fmt.Errorf("gzip reader for chunk %q: %w", s3Key, err)
 		}
 		defer func() { _ = gz.Close() }()
 		tarReader = tar.NewReader(gz)
@@ -3927,7 +3928,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 		if err != nil {
 			// #2366: with the chunk's key. A chunk that doesn't decode said
 			// only "tar read: window size exceeded", naming no chunk.
-			return restored, totalBytes, fmt.Errorf("tar read of chunk %s: %w", s3Key, err)
+			return restored, totalBytes, fmt.Errorf("tar read of chunk %q: %w", s3Key, err)
 		}
 		entry, ok := want[hdr.Name]
 		dupCandidate := len(dups) > 0 && dupSizes[hdr.Size] && hdr.Typeflag == tar.TypeReg
@@ -4096,7 +4097,7 @@ func (se *SelectiveExtractor) prepareRestore(root *os.Root, destDir string, entr
 func (se *SelectiveExtractor) streamMember(tr io.Reader, s3Key string, hdr *tar.Header, entry *FileEntry, root *os.Root, rel string,
 	hold bool) (int64, []byte, *atomicFile, error) {
 	if se.verify {
-		if err := checkMemberSize(hdr, entry); err != nil {
+		if err := checkMemberSize(hdr, entry, s3Key); err != nil {
 			return 0, nil, nil, err
 		}
 	}
@@ -4122,17 +4123,17 @@ func (se *SelectiveExtractor) streamMember(tr io.Reader, s3Key string, hdr *tar.
 		// this path is left untouched (#907).
 		f.abort()
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			return 0, nil, nil, fmt.Errorf("truncated archive: %s declares %d bytes but the stored chunk %s ended after %d",
+			return 0, nil, nil, fmt.Errorf("truncated archive: %s declares %d bytes but the stored chunk %q ended after %d",
 				entry.Path, hdr.Size, s3Key, written)
 		}
-		return 0, nil, nil, fmt.Errorf("read %s from chunk %s: %w", entry.Path, s3Key, err) // #2366
+		return 0, nil, nil, fmt.Errorf("read %s from chunk %q: %w", entry.Path, s3Key, err) // #2366
 	}
 	sum := h.Sum(nil)
 	// No algorithm pre-gate: digestMismatch fails closed on an algorithm it
 	// cannot recompute (CSH-SEC-005) rather than writing unchecked bytes.
 	if se.digestMismatch(entry, sum) {
 		f.abort()
-		return 0, nil, nil, fmt.Errorf("checksum mismatch for %s: stored data does not match manifest", entry.Path)
+		return 0, nil, nil, fmt.Errorf("checksum mismatch for %s in chunk %q: stored data does not match manifest", entry.Path, s3Key)
 	}
 	if hold {
 		if err := f.finish(); err != nil {
@@ -4216,7 +4217,7 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key strin
 		// The content hash just matched, so this only fails for a duplicate whose
 		// recorded checksum disagrees with its own content hash.
 		if se.digestMismatch(d, sum) {
-			return restored, written, kept, fmt.Errorf("checksum mismatch for %s: stored data does not match manifest", d.Path)
+			return restored, written, kept, fmt.Errorf("checksum mismatch for %s in chunk %q: stored data does not match manifest", d.Path, s3Key)
 		}
 		rel, err := se.prepareRestore(root, destDir, d)
 		if err != nil {
@@ -4266,7 +4267,7 @@ func spoolMember(tr io.Reader, s3Key string, hdr *tar.Header, root *os.Root) (*a
 	h := sha256.New()
 	if _, err := io.CopyN(io.MultiWriter(a, h), tr, hdr.Size); err != nil {
 		a.abort()
-		return nil, nil, fmt.Errorf("read %s from chunk %s: %w", hdr.Name, s3Key, err)
+		return nil, nil, fmt.Errorf("read %s from chunk %q: %w", hdr.Name, s3Key, err)
 	}
 	return a, h.Sum(nil), nil
 }
@@ -4326,9 +4327,9 @@ func openRestored(root *os.Root, src string) (*os.File, error) {
 // A mismatch is also how a file that changed while it was being uploaded shows
 // up in an archive written before #910; the frame path refuses those the same
 // way. --no-verify restores the archived bytes as they are, without buffering.
-func checkMemberSize(hdr *tar.Header, entry *FileEntry) error {
+func checkMemberSize(hdr *tar.Header, entry *FileEntry, s3Key string) error {
 	if detail := memberSizeMismatch(hdr.Size, entry); detail != "" {
-		return fmt.Errorf("%s: %s", entry.Path, detail)
+		return fmt.Errorf("%s in chunk %q: %s", entry.Path, s3Key, detail)
 	}
 	return nil
 }
@@ -4369,6 +4370,6 @@ func missingEntriesError(want map[string]*FileEntry, s3Key string) error {
 		more = fmt.Sprintf(" and %d more", len(names)-show)
 		names = names[:show]
 	}
-	return fmt.Errorf("%d requested file(s) missing from chunk %s: %s%s",
+	return fmt.Errorf("%d requested file(s) missing from chunk %q: %s%s",
 		len(want), s3Key, strings.Join(names, ", "), more)
 }

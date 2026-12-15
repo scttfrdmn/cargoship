@@ -62,6 +62,10 @@ func TestShellCatHead_AChainOfTwoSourceRootsNeedsTheFlag(t *testing.T) {
 			assert.Contains(t, said, m2.SourcePath, "naming the root v2 records")
 			assert.Contains(t, said, m1.SourcePath, "and the file outside it")
 			assert.NotContains(t, said, v1, "a refused %s shows nothing of it", verb)
+			// The #2411 review: it says what it refuses to do, and not
+			// where the file would be placed, as get's refusal does.
+			assert.Contains(t, said, verb+": refusing to read upload ")
+			assert.NotContains(t, said, "placed under its whole path", "%s writes nothing", verb)
 
 			assert.Contains(t, run(path.Dir(bY), verb+" y.txt"), v2, "a file under v2's root is read")
 			assert.Contains(t, run(path.Dir(aY), verb+" --allow-mixed-roots y.txt"), v1, "--allow-mixed-roots reads it")

@@ -24,9 +24,9 @@ func TestRestore_AChunkThatDoesntDecodeIsNamed(t *testing.T) {
 		body      []byte
 		want      string
 	}{
-		{"a zstd frame declaring a huge window", key + ".tar.zst", crafted2303, "tar read of chunk " + key + ".tar.zst: "},
-		{"a plain tar that isn't one", key + ".tar", bytes.Repeat([]byte{0xff}, 1024), "tar read of chunk " + key + ".tar: "},
-		{"a gzip chunk that isn't one", key + ".tar.gz", []byte("cargoship-test 2366: not gzip"), "gzip reader for chunk " + key + ".tar.gz: "},
+		{"a zstd frame declaring a huge window", key + ".tar.zst", crafted2303, `tar read of chunk "` + key + `.tar.zst": `},
+		{"a plain tar that isn't one", key + ".tar", bytes.Repeat([]byte{0xff}, 1024), `tar read of chunk "` + key + `.tar": `},
+		{"a gzip chunk that isn't one", key + ".tar.gz", []byte("cargoship-test 2366: not gzip"), `gzip reader for chunk "` + key + `.tar.gz": `},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
@@ -52,9 +52,76 @@ func TestRestore_AChunkThatDoesntDecodeIsNamed(t *testing.T) {
 		stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), []string{filePath}, dest)
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), stats.Failed)
-		assert.Contains(t, strings.Join(stats.Errors, "\n"), "but the stored chunk ")
-		assert.Contains(t, strings.Join(stats.Errors, "\n"), "chunk-0.tar.zst ended after 20000")
+		assert.Contains(t, strings.Join(stats.Errors, "\n"), `but the stored chunk "`)
+		assert.Contains(t, strings.Join(stats.Errors, "\n"), `chunk-0.tar.zst" ended after 20000`)
 		_, rerr := os.ReadFile(filepath.Join(dest, filePath))
 		assert.Error(t, rerr, "nothing short is left")
+	})
+}
+
+// TestRestore_AChunkThatDoesntCheckOutIsNamed pins the #2411 review's items
+// 3 and 4: a frame that failed to decode, and a file whose stored bytes or
+// size didn't match the manifest, named only the file, not the chunk they
+// were read from. Each names the chunk's key now, quoted, as its GET does.
+func TestRestore_AChunkThatDoesntCheckOutIsNamed(t *testing.T) {
+	const key = "backups/uploads/20260909-frame/shard-0/chunk-0.tar.zst"
+	a := framedFile{"data/a.txt", bytes.Repeat([]byte("cargoship-test 2411 a|"), 400)}
+	framed := func(t *testing.T, edit func(m *Manifest)) (*Manifest, *rangeDownloader) {
+		t.Helper()
+		obj, frames, offsets := buildStdlibFramedChunk(t, []framedFile{a}, 64*1024)
+		m := framedManifest(key, []framedFile{a}, frames, offsets)
+		m.ChecksumAlgorithm = ChecksumAlgorithmSHA256
+		m.Chunks[0].CompressedSize = int64(len(obj))
+		m.Files[0].Checksum = sha256hex(a.content)
+		edit(m)
+		return m, &rangeDownloader{object: obj, honorRange: true}
+	}
+	whole := func(t *testing.T, edit func(m *Manifest)) (*Manifest, *rangeDownloader) {
+		t.Helper()
+		obj := plainTarZst(t, []framedFile{a})
+		m := framedManifest(key, []framedFile{a}, nil, nil)
+		m.ChecksumAlgorithm = ChecksumAlgorithmSHA256
+		m.Files[0].Checksum = sha256hex(a.content)
+		edit(m)
+		return m, &rangeDownloader{object: obj, honorRange: true}
+	}
+	wrongSum := sha256hex([]byte("cargoship-test 2411 another file"))
+	for _, tc := range []struct {
+		name  string
+		build func(t *testing.T, edit func(m *Manifest)) (*Manifest, *rangeDownloader)
+		edit  func(m *Manifest)
+		want  string
+	}{
+		{"a frame that decodes to another size", framed, func(m *Manifest) { m.Chunks[0].Frames[0].UncompressedSize++ },
+			`data/a.txt: frame of chunk "` + key + `": decode zstd frame: `},
+		{"a frame whose checksum differs", framed, func(m *Manifest) { m.Chunks[0].Frames[0].Checksum = wrongSum },
+			`data/a.txt: frame checksum mismatch in "` + key + `"`},
+		{"a framed file whose checksum differs", framed, func(m *Manifest) { m.Files[0].Checksum = wrongSum },
+			`checksum mismatch for data/a.txt in chunk "` + key + `": `},
+		{"a member whose checksum differs", whole, func(m *Manifest) { m.Files[0].Checksum = wrongSum },
+			`checksum mismatch for data/a.txt in chunk "` + key + `": `},
+		{"a member of another size", whole, func(m *Manifest) { m.Files[0].Size-- },
+			`data/a.txt in chunk "` + key + `": the archive holds`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, dl := tc.build(t, tc.edit)
+			stats, err := NewSelectiveExtractor(m, dl, 0).SetVerify(true).BatchRestore(restoreCtx(t), []string{a.name}, t.TempDir())
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), stats.Failed, "%v", stats.Errors)
+			assert.Contains(t, strings.Join(stats.Errors, "\n"), tc.want)
+		})
+	}
+
+	t.Run("a duplicate whose checksum differs", func(t *testing.T) {
+		fx := newDedupFixture(t, false)
+		for i := range fx.m.Files {
+			if fx.m.Files[i].Path == dedupDup {
+				fx.m.Files[i].Checksum = wrongSum
+			}
+		}
+		stats, err := NewSelectiveExtractor(fx.m, &rangeDownloader{object: fx.object, honorRange: true}, 0).SetVerify(true).
+			BatchRestore(restoreCtx(t), []string{dedupOrig, dedupDup}, t.TempDir())
+		require.NoError(t, err)
+		assert.Contains(t, strings.Join(stats.Errors, "\n"), `checksum mismatch for `+dedupDup+` in chunk "chunk-0.tar.zst": `)
 	})
 }
