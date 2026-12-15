@@ -572,7 +572,11 @@ resumes those. When the saved states can't be read at all, as from a state
 directory (`~/.cargoship/state`) the user can't read, `--resume` can't tell
 whether there is an upload to resume, so it exits `1` and uploads nothing
 (since v0.54.0, [#2385](https://github.com/scttfrdmn/cargoship/issues/2385)).
-Before, it warned and started a new upload of every file.
+Before, it warned and started a new upload of every file. So too when no
+readable state of the upload is found while a state file can't be read, as a
+corrupt one, which may be the upload's: the message names each file, to fix,
+move aside, or remove with `cargoship resume clean <upload-id>`. A readable
+state of the upload is resumed whatever is skipped beside it, with a warning.
 
 ::: warning States saved before v0.51.0
 A state saved before v0.51.0 recorded 0 files and 0 bytes in total, so it always

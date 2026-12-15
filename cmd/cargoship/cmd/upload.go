@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"math"
 	"os"
@@ -509,8 +510,9 @@ Examples:
 			}
 			if !forceRestart {
 				// #1906: the state files it skips were warned of at the first
-				// look (interruptedUploadOf).
-				detectedState, _, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
+				// look (interruptedUploadOf). #2390 review: --resume is refused
+				// on them below when no state of the upload is found.
+				detectedState, skippedStates, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
 				// #1786 review round 3: the upload's final manifest, to compare
 				// the source with when a resume finds the upload completed.
 				completedStore := syncManifestStore{s3: s3Client, kms: newKMSClient(awsCfg, s3Client, bucket), bucket: bucket, prefix: prefix}
@@ -547,6 +549,10 @@ Examples:
 					return resumeDetectError(absPath, bucket, prefix, derr)
 				} else if derr != nil {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
+				} else if resumeFlag && detectedState == nil && len(skippedStates) > 0 {
+					// #2390 review: and so when no state of the upload was
+					// found while a state file was skipped, which may be its.
+					return resumeSkippedError(absPath, bucket, prefix, skippedStates)
 				} else if resumeFlag && detectedState != nil && detectedState.IsComplete() {
 					// #1786 review round 2: the upload --resume would resume, by
 					// a state marked completed, as a resume that found its
@@ -3983,16 +3989,47 @@ func interruptedUploadOf(source, bucket, prefix string) (bool, []resume.SkippedS
 // state directory it can't read (#2385). The run warned and started a new
 // upload: every file sent again under a new ID, and the stopped upload's
 // objects left in S3, named by no manifest. It exits 1, before anything is
-// stored.
+// stored. #2390 review: its advice is by the cause, which err carries too.
 func resumeDetectError(source, bucket, prefix string, err error) error {
+	var fix string
 	dir, derr := resume.GetStateDir()
-	if derr != nil {
-		dir = filepath.Join("~", ".cargoship", "state")
+	switch fi, serr := os.Stat(dir); {
+	case derr != nil:
+		fix = "Set HOME (USERPROFILE on Windows), which the resume state directory is under,"
+	case serr == nil && !fi.IsDir():
+		fix = fmt.Sprintf("%s is a file, not a directory: move it aside", dir)
+	case errors.Is(err, fs.ErrPermission):
+		fix = fmt.Sprintf("Make the resume state directory %s readable", dir)
+	default:
+		fix = fmt.Sprintf("Fix the resume state directory %s", dir)
 	}
 	return fmt.Errorf("--resume: can't look for an interrupted upload of %s to s3://%s/%s: %w. Nothing was uploaded. "+
-		"Make the resume state directory %s readable and run it again; then `cargoship resume list` lists the saved "+
-		"uploads, `cargoship resume <upload-id>` resumes one, and `cargoship resume clean` removes their states. "+
-		"Without --resume the run starts a new upload", source, bucket, prefix, err, dir)
+		"%s and run it again; then `cargoship resume list` lists the saved uploads, `cargoship resume <upload-id>` "+
+		"resumes one, and `cargoship resume clean` removes their states. Without --resume the run starts a new upload",
+		source, bucket, prefix, err, fix)
+}
+
+// resumeSkippedError is upload --resume's refusal when its look for an
+// interrupted upload of source to bucket and prefix found none, and skipped
+// state files it couldn't read, which may be the upload's (#2390 review, of
+// #2385's kind). The run said it was starting a new upload, and exited 0. It
+// exits 1, before anything is stored, naming each file; the warnings before
+// it say why each was skipped. A readable state of the upload is resumed
+// whatever is skipped beside it, so a broken file of another upload blocks
+// only a --resume that has nothing to resume, until it is moved aside.
+func resumeSkippedError(source, bucket, prefix string, skipped []resume.SkippedState) error {
+	dir, err := resume.GetStateDir()
+	if err != nil {
+		dir = filepath.Join("~", ".cargoship", "state") // unreachable: the look found the directory
+	}
+	files := make([]string, 0, len(skipped))
+	for _, s := range skipped {
+		files = append(files, filepath.Join(dir, s.UploadID+resume.StateFileExtension))
+	}
+	return fmt.Errorf("--resume: no readable resume state of an upload of %s to s3://%s/%s was found, and these "+
+		"resume states can't be read, so any of them may be it: %s. Nothing was uploaded. Fix each, move it aside, "+
+		"or remove it with `cargoship resume clean <upload-id>`, and run it again; without --resume the run starts "+
+		"a new upload", source, bucket, prefix, strings.Join(files, ", "))
 }
 
 // resumeEncryption returns the KMS key and manifest encryption a resuming

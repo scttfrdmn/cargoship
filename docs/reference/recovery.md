@@ -50,7 +50,12 @@ one of those refusals.
   can't be read, it exits `1` and uploads nothing (since v0.54.0,
   [#2385](https://github.com/scttfrdmn/cargoship/issues/2385)). Before, it
   warned "Failed to check for interrupted uploads" and started a new upload,
-  sending every file again. Make the directory readable and run it again.
+  sending every file again. Fix the directory as the message says, and run it
+  again. So too when it finds no readable state of the upload while a state
+  file can't be read, as a corrupt one, which may be the upload's: the message
+  names each file. Fix it, move it aside, or remove it with
+  `cargoship resume clean <upload-id>`. A readable state of the upload is
+  resumed whatever is skipped beside it, with a warning for each skipped file.
 - **`--force-restart`** ignores the saved state and starts a new upload.
 :::
 

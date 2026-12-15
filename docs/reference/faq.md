@@ -94,7 +94,9 @@ Yes, with two things to know:
   starts a new one when there is nothing to resume. If the upload it would
   resume already completed, it does nothing while the source is unchanged since
   that upload, and starts a new upload once the source changes. If it can't
-  read its resume states, it exits `1` and uploads nothing (since v0.54.0). See
+  read the resume state directory, or finds no readable state of the upload
+  while a state file can't be read, which may be the upload's, it exits `1`
+  and uploads nothing (since v0.54.0). See
   [Recovery](/reference/recovery#already-completed-nothing-to-resume).
 
 The AWS SDK retries individual failed requests. CargoShip doesn't retry a chunk
