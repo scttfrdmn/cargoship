@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,6 +117,10 @@ Supported channels:
 - webhook:  Custom HTTP webhook
 - cloudwatch: AWS CloudWatch integration
 
+Each channel takes only its own flags: --smtp-* and --recipients are email's,
+--webhook-url slack's and webhook's, --channel and --username slack's, and
+--namespace cloudwatch's. Another channel's flag exits 2.
+
 Secrets aren't saved. --smtp-password and --webhook-url are used only by this
 command; every process that sends alerts reads them from its environment:
 CARGOSHIP_SMTP_PASSWORD (email), CARGOSHIP_SLACK_WEBHOOK_URL (slack) and
@@ -142,6 +147,9 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			channel := args[0]
 			if err := validateAlertChannel(channel); err != nil {
+				return err
+			}
+			if err := refuseOtherChannelsFlags(cmd, channel); err != nil { // #2316
 				return err
 			}
 			// #1651: 0 and 70000 were saved, and every email alert then failed.
@@ -654,6 +662,35 @@ func parseSeverity(severity string) (cost.BudgetAlertSeverity, error) {
 		return cost.SeverityInfo, nil
 	}
 	return "", fmt.Errorf("%w: invalid --severity %q (must be info, warning or critical)", ErrUsage, severity)
+}
+
+// channelFlags are `alerts configure`'s flags, by the channels they configure.
+var channelFlags = []struct {
+	channels []string
+	flags    []string
+}{
+	{[]string{"email"}, []string{"smtp-host", "smtp-port", "smtp-username", "smtp-password", "smtp-from", "smtp-use-tls", "recipients"}},
+	{[]string{"slack", "webhook"}, []string{"webhook-url"}},
+	{[]string{"slack"}, []string{"channel", "username"}},
+	{[]string{"cloudwatch"}, []string{"namespace"}},
+}
+
+// refuseOtherChannelsFlags refuses, as a usage error, the flags given to
+// `alerts configure channel` that configure only other channels (#2316).
+// The command takes every channel's flags and reads only channel's, so the
+// rest were dropped without a word: `alerts configure cloudwatch
+// --smtp-host …` exited 0, and with --webhook-url said it isn't persisted.
+func refuseOtherChannelsFlags(cmd *cobra.Command, channel string) error {
+	channel = strings.ToLower(channel)
+	for _, g := range channelFlags {
+		if slices.Contains(g.channels, channel) {
+			continue
+		}
+		if err := flagsApplyOnly(cmd, "to alerts configure "+strings.Join(g.channels, " or "), g.flags...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // validateAlertChannel refuses a channel the alerts commands don't have

@@ -30,6 +30,29 @@ names. Before, the rewrite replaced it, and named the chunks the balance had
 deleted. A store that gives no ETag for the manifest leaves nothing to check
 against, so the rewrite is a plain one, and the upload warns that it can't check.
 
+`--dvc-stage <name>` records one stage's command, deps, outs and params from
+`dvc.yaml` and `dvc.lock` in the manifest. `--git-metadata` records the commit,
+branch, tag and remote of the git repository the source is in. If either can't
+record what it was asked for, the upload is refused before anything is
+stored ([#2317](https://github.com/scttfrdmn/cargoship/issues/2317)):
+
+- Exit `2` when the flag can't apply to the source. That is a `--dvc-stage`
+  that `dvc.yaml` doesn't have, or no `dvc.yaml` at all (since v0.51.0), or a
+  `--git-metadata` source that isn't in a git repository, or whose repository
+  has no commit yet (since v0.54.0).
+- Exit `1` when the metadata can't be read: a `dvc.yaml` or `dvc.lock` that
+  can't be read or parsed, git not installed, or any other git failure. The
+  error repeats git's message, such as its "detected dubious ownership" refusal
+  of a repository another user owns (common when running as root on a NAS
+  share; `git config --global --add safe.directory <path>` allows it), or says
+  git ran past 15 seconds.
+
+Before v0.54.0 these cases only warned, and the upload exited `0` with no
+DVC or git metadata in its manifest, and `"error": null` under `--json`. Fix
+the cause, or run without the flag to upload without that metadata. A
+`dvc.lock` that's missing, or that has no entry for the stage yet, isn't an
+error: the stage is recorded from `dvc.yaml` alone.
+
 ## Inspecting stages
 
 ### `dvc stages` — list pipeline stages
@@ -92,7 +115,15 @@ Downloads the manifest and writes one `.dvc` sidecar per file, at the file's
 path relative to the upload's source. Each records the file's MD5 (the hash DVC
 compares), its size, and the CargoShip object that holds it. The output
 directory can be given as the second argument or with `--output-dir` (default
-`dvc-files`). `cargoship upload --generate-dvc-files` writes the same sidecars
+`dvc-files`). An existing `.dvc` file is kept, and counted as kept, unless you
+pass `--force`, which replaces it. Only a regular file there counts. A
+symlink, a directory or another non-regular file at a sidecar's path stops
+the export with an error (exit 1), with `--force` too, and is left as it was.
+The error says how far the export got, such as `wrote 2 of the 5 .dvc files
+before it, and kept 1 existing one`. Before v0.54.0, without `--force`, a directory or a FIFO there was counted as
+a kept sidecar, so the file had none, and `--force` replaced a FIFO
+([#2366](https://github.com/scttfrdmn/cargoship/issues/2366)).
+`cargoship upload --generate-dvc-files` writes the same sidecars
 straight after an upload, into `--dvc-output-dir` (default: the source
 directory). Since v0.53.0, `--dvc-output-dir` without `--generate-dvc-files`
 is a usage error (exit 2), and a `--generate-dvc-files` or `--dvc-auto` step
@@ -127,6 +158,32 @@ too, at its whole path. `--allow-mixed-roots` writes them anyway. `dvc stages`
 and `dvc status` read such a version and warn on stderr, so their `--json`
 output is unchanged ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713),
 [restoring](/guides/restoring)).
+
+Since v0.54.0, an export is also refused, before it writes anything, if two
+files' sidecars would be one file in the output directory
+([#2413](https://github.com/scttfrdmn/cargoship/issues/2413)). On a directory
+that ignores case, such as macOS's default APFS volume, `Data.csv.dvc` and
+`data.csv.dvc` are one file. The same holds for two names that differ only in
+Unicode normalization (NFC or NFD), on a volume that ignores it. The names are
+compared as `restore` compares the paths it writes. The error names both
+files of each pair and the sidecar paths that are one file. It spells out two
+names that print alike (`"caf\u00e9.txt"` and `"cafe\u0301.txt"`), and marks a
+pair from two versions of a chain `(older)` and `(newer)`. Before, the export wrote
+`Data.csv.dvc`, then found it at `data.csv.dvc` and counted it as an existing
+sidecar it kept, so `data.csv` had none and the export exited 0. With `--force`,
+`data.csv`'s sidecar replaced `Data.csv`'s. `upload --generate-dvc-files` then
+writes no sidecar either: its step fails, and the upload, which is kept, exits 1.
+To get the sidecars, do either of these:
+
+- Export to a directory on a volume that tells the names apart, as most Linux
+  file systems do. A case-sensitive APFS volume tells case apart, but no APFS
+  volume tells NFC from NFD.
+- Export a version without such a pair. Rename one file of each pair at the
+  source if both are still there. Then upload a full version: a plain `upload`
+  (a new dataset), or `sync --force`. A pair from two versions of a chain
+  persists in every later incremental version, since a sync without
+  `--track-deletes` keeps the older version's name. So renaming at the source
+  and running a plain `sync` is not enough.
 
 ## Restoring by stage
 

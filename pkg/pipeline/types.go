@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
@@ -274,6 +275,9 @@ type Pipeline struct {
 
 	// Configuration
 	config *PipelineConfig
+	// names is what other uploads' manifests name, read once for a resume
+	// (#2381 review): its checks before it stores anything, and its sweep.
+	names otherNames
 
 	// Stages
 	scanner        *ScannerStage
@@ -289,6 +293,10 @@ type Pipeline struct {
 	// archiveReadHook, when set, is the archiver's readHook for the run: a
 	// hook for tests to change a file while it is read (#2200, #1766).
 	archiveReadHook func(path string, r io.Reader) io.Reader
+	// recheckReadHook, when set, wraps the reader a resume's re-read reads a
+	// stored file's bytes through (recheckStored): a hook for tests to change
+	// the file, or stop the run, once the re-read has opened it (#2369).
+	recheckReadHook func(path string, r io.Reader) io.Reader
 	// skipped is the files the run left out (#1766), for its final manifest
 	// to drop: Result.SkippedFiles, set before the manifest is written.
 	skipped []SkippedFile
@@ -373,6 +381,12 @@ type Pipeline struct {
 	saversStop     chan struct{}
 	saversStopOnce sync.Once
 	saversWG       sync.WaitGroup
+	// partialStored is set once the upload's partial manifest is in S3: a
+	// save of this run's stored it, or a resume read the one an earlier run
+	// stored (#2392 review). An interrupted run reports it
+	// (Result.PartialManifestStored): create upload --resume continues from
+	// it with no local state.
+	partialStored atomic.Bool
 	// saveBound is how long a resume-state save may run once the run is
 	// cancelled; zero is interruptSaveTimeout. Tests shorten it (#1779 review
 	// round 2).
@@ -403,6 +417,7 @@ type Pipeline struct {
 	// dates from then on. Set and read on Run's goroutine.
 	runStarted time.Time
 	swept      SweepTotal
+	legacyKept LegacyKept // #2312: Result.LegacyKept
 
 	// #1497: the classes of the objects a resume skips, listed once.
 	resumed resumedClasses
@@ -446,6 +461,10 @@ type PipelineConfig struct {
 	KMSKeyID        string      // KMS key ID or ARN for data chunk encryption
 	EncryptManifest bool        // Enable KMS envelope encryption for manifest
 	KMSClient       interface{} // *kms.Client for manifest encryption (type: *github.com/aws/aws-sdk-go-v2/service/kms.Client)
+	// ReadKMSClient reads the other uploads' manifests a resume checks
+	// (#2381 review), encrypted or not, whatever this upload's encryption.
+	// nil reads with KMSClient.
+	ReadKMSClient *kms.Client
 
 	// Advanced transporter configuration (v0.6.2)
 	// If set, uses advanced S3 transporters (staging, adaptive, optimized) instead of basic SDK transfer manager
@@ -517,6 +536,12 @@ type PipelineConfig struct {
 	// Recorded in the manifest as source_link; empty for a directory.
 	SourceLink string
 
+	// ProbeSourceCase, when set, answers in place of
+	// manifest.ProbeSourceFoldsCase whether the source ignores case (#2297
+	// review): a hook for tests, which force an answer the filesystem they
+	// run on can't give. A run leaves it nil.
+	ProbeSourceCase func(dir string) *bool
+
 	// #271: FileChecksums captures a per-file content SHA-256 during archiving
 	// so `verify --deep` can confirm end-to-end source->restore identity.
 	// On by default; the upload command exposes --no-file-checksums to disable
@@ -569,7 +594,8 @@ type PipelineConfig struct {
 	// ResumeMode enables resume capability. A resumed run skips a chunk, or a
 	// direct-mode file, the interrupted run stored only once a listing of the
 	// upload finds its object still in S3 at its recorded size (#904, #2201,
-	// #2270).
+	// #2270), and, where the partial manifest records per-file checksums,
+	// once a re-read of its files finds their bytes unchanged (#2369).
 	ResumeMode     bool
 	ResumeUploadID string // Upload ID to resume (empty = auto-detect)
 	// transferModeKept is set by KeepTransferMode: the resume state or the
@@ -726,6 +752,12 @@ type Result struct {
 	// the CLI). The stored chunks are kept, with the partial manifest and the
 	// local state that record them, for --resume (#1244).
 	Interrupted bool
+	// PartialManifestStored is set, on an interrupted run, when the upload's
+	// partial manifest is in S3 (#2392 review): this run saved it, at the
+	// interrupt or before, or it resumed the one an earlier run saved. A
+	// `create upload --resume` continues from it even where the local
+	// resume state wasn't saved.
+	PartialManifestStored bool
 	// DirectUpload is set when the run stored each file as its own object
 	// (direct mode) rather than packing files into chunks (#1294).
 	DirectUpload bool
@@ -755,6 +787,11 @@ type Result struct {
 	// objects a stopped run stored under it that no manifest names, and the
 	// multipart uploads it left open.
 	Swept SweepTotal
+	// LegacyKept is what the sweep of a resumed upload found and kept at keys
+	// a direct upload before v0.44.0 stored its files at, which no manifest
+	// names (#2312). The resume deletes none of them, and the budget doesn't
+	// count them.
+	LegacyKept LegacyKept
 	// ReplacedDeleted is what a resume left out of its final manifest and
 	// deleted (#2049), by the class each object was in, counted as
 	// Undeleted counts what it couldn't, with what S3 stores of it (#2110

@@ -106,7 +106,7 @@ Examples:
 					if inner := errors.Unwrap(err); inner != nil {
 						err = inner
 					}
-					return fmt.Errorf("failed to download manifest from S3: %w", err)
+					return manifestReadError(err) // #2392: once
 				}
 				return err
 			}
@@ -289,6 +289,18 @@ Examples:
 	addTrustManifestKeyFlag(cmd, &trustKeys)
 
 	return cmd
+}
+
+// manifestReadError is err, a failed read of an upload's manifest, as a
+// command's error: "failed to download manifest from S3" around it, once
+// (#2392). The manifest package's error for a manifest that isn't stored
+// already starts so, and info --json, verify and cost upload said it twice,
+// and balance's "failed to download manifest" said it again in other words.
+func manifestReadError(err error) error {
+	if strings.HasPrefix(err.Error(), "failed to download manifest") {
+		return err
+	}
+	return fmt.Errorf("failed to download manifest from S3: %w", err)
 }
 
 // printDirectInfo prints the rest of info's report for a direct upload, after

@@ -162,6 +162,11 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 		} else {
 			_, _ = fmt.Fprintln(w, "No files found to archive")
 		}
+		if estimateFormat == "json" {
+			// #2320: a document of zeros. stdout was empty, which a JSON
+			// reader fails on.
+			return outputJSON(emptyEstimate(resolveRegion(ctx, estimateRegion), storageClass), nil, nil, nil)
+		}
 		return nil
 	}
 
@@ -532,6 +537,19 @@ func (r *comparisonResult) mode() string {
 		return "direct"
 	}
 	return "chunked"
+}
+
+// emptyEstimate is the estimate of a tree with no files to store (#2320):
+// every cost and count 0, in region and class, and no recommendations. It
+// prices nothing, so it asks no price list for a price.
+func emptyEstimate(region string, class config.StorageClass) *costs.CostEstimate {
+	return &costs.CostEstimate{
+		StorageClass:        class,
+		Recommendations:     []costs.Recommendation{},
+		Region:              region,
+		CalculatedAt:        time.Now(),
+		StorageCostsListNet: map[string]pricingpkg.Amount{},
+	}
 }
 
 func outputJSON(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimization, uploadOpt *s3.UploadRecommendations, comparison *comparisonResult) error {

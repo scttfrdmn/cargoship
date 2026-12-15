@@ -71,6 +71,9 @@ Each state file contains upload progress, configuration, and file hashes.
 			// #2217: a budget in the config file refuses the resume (#1694)
 			// before it says anything. The refusal came at the gate, after
 			// the upload's state was printed. The gate keeps its own check.
+			if err := refuseFilePolicies(userSettings(), "resume"); err != nil { // #2318: --ignore-budget too
+				return err
+			}
 			if !ignoreBudget {
 				if err := refuseFileBudgets(userSettings(), "resume"); err != nil {
 					return err
@@ -94,6 +97,12 @@ Each state file contains upload progress, configuration, and file hashes.
 			// #2132: a state whose prefix is a pipeline.StrayPrefix, before
 			// any write.
 			if err := refuseRootedPrefix(state); err != nil {
+				return err
+			}
+			// #2318 review round 3: the class the upload started in, which
+			// the resume stores the rest in. refuseFilePolicies, above, comes
+			// before the state that records it is loaded.
+			if err := refuseOldDefaultClass(userSettings(), "resume", state.StorageClass); err != nil {
 				return err
 			}
 			if err := keepResumedState(cmd.ErrOrStderr(), state); err != nil {
@@ -191,6 +200,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			// refused before it stores anything doesn't say how it frames.
 			var frameWarn bytes.Buffer
 			cfg := newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient, &frameWarn)
+			cfg.ReadKMSClient = readKMS // #2381 review: the other uploads' manifests, encrypted ones too
 			if err := replanResume(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, cfg, state.SourceDir,
 				incrementalWay{resumed: state.UploadID, by: resumeByCommand}, judged); err != nil {
 				return err
@@ -261,6 +271,8 @@ Each state file contains upload progress, configuration, and file hashes.
 				location: cost.UploadLocation(state.Bucket, state.Prefix), resumed: resumedRunOf(state, result),
 			}, result)
 			fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
+			// #2312: the copies a direct upload before v0.44.0 left, which it kept.
+			printLegacyKept(cmd.OutOrStdout(), result.LegacyKept)
 			return leftOutError(cmd.ErrOrStderr(), result) // #1766: the files it left out exit 1
 		},
 	}
@@ -843,7 +855,7 @@ func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client,
 	id, role := state.Settings.PreviousUploadID, way.chain()
 	store := syncManifestStore{s3: client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix,
 		parent: parentCheck{trust: given.trust, notes: warn, trustKeys: given.trustKeys,
-			writerKeys: writerKeysOf(state.KMSKeyID)}} // #2363
+			writerKeys: writerKeysOf(state.KMSKeyID), seals: state.EncryptManifest}} // #2363
 	prev := given.m
 	var read manifest.ManifestSource // #2363 review: judged as read, not read again
 	if prev == nil || prev.UploadID != id {

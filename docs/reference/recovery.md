@@ -45,7 +45,19 @@ one of those refusals.
   a new upload, so it is safe in a retry loop. If the upload it would resume
   already completed, it says so and exits `0`, uploading nothing, while the
   source is unchanged since that upload. Once the source changes, it starts a
-  new upload ([below](#already-completed-nothing-to-resume)).
+  new upload ([below](#already-completed-nothing-to-resume)). If it can't look
+  for an interrupted upload, as when the state directory `~/.cargoship/state`
+  can't be read, it exits `1` and uploads nothing (since v0.54.0,
+  [#2385](https://github.com/scttfrdmn/cargoship/issues/2385)). Before, it
+  warned "Failed to check for interrupted uploads" and started a new upload,
+  sending every file again. Fix the directory as the message says, and run it
+  again. So too when a state file can't be read, as a corrupt one, and it may
+  be the upload's: when no readable state of the upload is found, when the
+  one found completed, or when the skipped file was saved after the one found
+  was last saved, so it may be a later run of the same upload. The message
+  names each file. Fix it, move it aside, or remove it with
+  `cargoship resume clean <upload-id>`. An interrupted state of the upload is
+  resumed beside a skipped file saved before it, with a warning for the file.
 - **`--force-restart`** ignores the saved state and starts a new upload.
 :::
 
@@ -682,7 +694,9 @@ it through AWS KMS.
 `ghostship` cycle build only on encrypted versions sealed under the writer's own
 `--kms-key-id` or a key `--trust-manifest-key` names. An alias is resolved to the
 key it points at now. They refuse any other chain (exit `1`, or the cycle's
-`last_error`) ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). The
+`last_error`) ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). One
+whose alias can't be resolved refuses every encrypted version, and says why the
+alias failed first: give the key's ARN. The
 refusal names the key, the key it was judged against, and the version above:
 
 - **`… is sealed under KMS key OLD, and this writer would seal the version it writes
@@ -698,6 +712,15 @@ refusal names the key, the key it was judged against, and the version above:
   know OLD, someone else sealed that version: treat it as an incident, as above.
   Data stored under OLD shows nothing, as anyone who may seal under a key may
   store data under it too.
+- **`the data of upload V, OBJECT, a plaintext version, is stored under KMS key
+  OLD, and …`.** A version sealed over a plaintext one is judged, as a read judges
+  it, by the key of the first data under a KMS key at or below the plaintext
+  version. After `sync --kms-key-id NEW --encrypt-manifest` over a plaintext
+  dataset under OLD, pass `--trust-manifest-key OLD` on each run while the
+  plaintext versions are in the chain, or write a full version under NEW. If you
+  don't know OLD, someone else stored that version, maybe under the account's
+  `aws/s3` key, which anyone who may write to the bucket can use: treat it as an
+  incident, as above.
 - **`… was read from its encrypted manifest …, but what it holds records no
   manifest encryption`.** CargoShip never seals such a manifest, and no flag gets
   past it. Treat it as an incident, as above.
@@ -1083,7 +1106,16 @@ remounting the source directory looks like a first sync, and uploads everything.
 new upload at its size, and the archive held nothing the new format can't store
 ([#911](https://github.com/scttfrdmn/cargoship/issues/911)). Otherwise it keeps
 the original, prints the reason, and exits `1`. Your data is in both places.
-Check the reason before you delete the original by hand.
+Check the reason before you delete the original by hand. It is on stderr, under
+"Errors:" with `original archive kept:`; before v0.54.0
+([#2320](https://github.com/scttfrdmn/cargoship/issues/2320)) it was on stdout,
+under "Warnings:".
+
+If the delete itself fails, as without `s3:DeleteObject` on the original,
+`migrate` says `migration stored … as upload … under …, but the original
+archive wasn't deleted: …` and exits `1`. The new upload is stored and
+complete. Check it with `cargoship verify --deep`, then delete the original
+yourself. Before v0.54.0 this exited `0`, with the original still there.
 
 ### An upload is refused by a budget or quota
 

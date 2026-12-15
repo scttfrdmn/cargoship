@@ -73,7 +73,22 @@ A version whose chain's versions were uploaded from different source
 directories, or a compacted chain of them, lists the older directories' files
 under their whole path, with a file a newer version replaced among them. get
 refuses such a file, as download does, unless it is given
---allow-mixed-roots: get --allow-mixed-roots <file> [dst].`,
+--allow-mixed-roots: get --allow-mixed-roots <file> [dst]. So do cat and head
+(cat --allow-mixed-roots <file>).
+
+A command line, in the archive shell and the generic REPL, is split into
+words as a POSIX shell splits it: quote a path that holds a space
+("my file.txt" or 'my file.txt'), or put a backslash before the space
+(my\ file.txt). A name that begins or ends with a space is named quoted too
+(" lead.txt"). Inside double quotes, \" and \\ stand for " and \; inside
+single quotes, nothing is special. Nothing is expanded: no variables, ~ or
+globs (find matches its pattern itself). Any Unicode space separates words.
+
+On Windows a backslash is a path separator, kept as written outside quotes
+and in them (get a.txt C:\dest, upload \\nas\share\data ...), so put a
+path with a space in quotes. It escapes only a double quote, as Windows
+programs read their arguments: \" is a quote in the word, so a quoted path
+that ends with a backslash is written with two, "C:\my dir\\".`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// #1651, and the #1767 review: checked with or without a URL, so
@@ -292,8 +307,10 @@ func (sh *archiveShell) run(ctx context.Context) error {
 			sh.writeln("") // newline after Ctrl+D
 			return nil
 		}
-		line := strings.TrimSpace(sh.in.Text())
-		if line == "" {
+		// #2366: repl.SplitLine drops the white space around a line itself.
+		// Trimming it first took an escaped space from its end (`trail.txt\ `).
+		line := sh.in.Text()
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		if done := sh.dispatch(ctx, line); done {
@@ -303,7 +320,15 @@ func (sh *archiveShell) run(ctx context.Context) error {
 }
 
 func (sh *archiveShell) dispatch(ctx context.Context, line string) (exit bool) {
-	fields := strings.Fields(line)
+	// #2366: split as a shell splits words, so a path can hold a space.
+	fields, err := repl.SplitLine(line)
+	if err != nil {
+		sh.writef("%v\n", err)
+		return false
+	}
+	if len(fields) == 0 {
+		return false
+	}
 	verb := fields[0]
 	args := fields[1:]
 
@@ -349,6 +374,7 @@ func (sh *archiveShell) cmdHelp() {
   pwd               Print current directory
   cat <file>        Stream file content to stdout
   head <file> [n]   Print first n lines of a file (default: 10)
+                    (cat and head take --allow-mixed-roots, as get does)
   stat <file>       Show file metadata
   find <pattern>    Find files by glob (e.g. *.csv, data/*.parquet)
   stage list        List all DVC pipeline stages
@@ -356,7 +382,10 @@ func (sh *archiveShell) cmdHelp() {
   get [-f] <file> [dst]  Extract file to local path (default: .; -f replaces an existing file)
                     (--allow-mixed-roots: get a file outside the version's source root)
   help              Show this help
-  exit / quit       Exit the shell`)
+  exit / quit       Exit the shell
+
+Quote a path with a space: cat "my file.txt", cat 'my file.txt' or cat my\ file.txt
+(on Windows a backslash is kept as written: get a.txt C:\dest).`)
 }
 
 func (sh *archiveShell) cmdPwd() {
@@ -447,13 +476,17 @@ func (sh *archiveShell) cmdStat(args []string) {
 }
 
 func (sh *archiveShell) cmdCat(ctx context.Context, args []string) {
+	allowMixed, args := mixedRootsArg(args)
 	if len(args) == 0 {
-		sh.writeln("usage: cat <file>")
+		sh.writeln("usage: cat [--allow-mixed-roots] <file>")
 		return
 	}
 	p := sh.vfs.Resolve(sh.cwd, args[0])
 	if sh.vfs.Stat(p) == nil {
 		sh.writef("cat: %s: no such file\n", args[0])
+		return
+	}
+	if sh.refuseOutsideRoot("cat", "read", p, allowMixed) {
 		return
 	}
 	sh.streamFile(ctx, "cat", p, func(f *os.File) {
@@ -462,8 +495,9 @@ func (sh *archiveShell) cmdCat(ctx context.Context, args []string) {
 }
 
 func (sh *archiveShell) cmdHead(ctx context.Context, args []string) {
+	allowMixed, args := mixedRootsArg(args)
 	if len(args) == 0 {
-		sh.writeln("usage: head <file> [n]")
+		sh.writeln("usage: head [--allow-mixed-roots] <file> [n]")
 		return
 	}
 	n := 10
@@ -475,6 +509,9 @@ func (sh *archiveShell) cmdHead(ctx context.Context, args []string) {
 	p := sh.vfs.Resolve(sh.cwd, args[0])
 	if sh.vfs.Stat(p) == nil {
 		sh.writef("head: %s: no such file\n", args[0])
+		return
+	}
+	if sh.refuseOutsideRoot("head", "read", p, allowMixed) {
 		return
 	}
 	sh.streamFile(ctx, "head", p, func(f *os.File) {
@@ -564,16 +601,8 @@ func (sh *archiveShell) cmdGet(ctx context.Context, args []string) {
 		dest = args[1]
 	}
 	target := sh.manifestPath(p)
-	// #2302: as download refuses it (#1713 review), a file outside the
-	// version's source root, a copy a newer version may have replaced.
-	if sh.eff != nil && !allowMixed {
-		if err := outsideRootRefusal(sh.se, sh.eff, sh.mixed, sh.uploadID, []string{target}, "the files asked for",
-			func(root string) string {
-				return "run get --allow-mixed-roots to get it anyway, or get only files under " + root
-			}); err != nil {
-			sh.writef("get: %v\n", err)
-			return
-		}
+	if sh.refuseOutsideRoot("get", "get", p, allowMixed) {
+		return
 	}
 	stats, err := sh.se.BatchRestore(ctx, []string{target}, dest)
 	if err != nil {
@@ -591,6 +620,47 @@ func (sh *archiveShell) cmdGet(ctx context.Context, args []string) {
 		sh.writef("✅ Restored → %s\n", local)
 	}
 	sh.reportStorage(stats.Failed > 0)
+}
+
+// refuseOutsideRoot reports, after saying why, that cmdName refuses the shell
+// path p: a file outside the version's source root, a copy a newer version
+// may have replaced, which download refuses (#1713 review), unless
+// allowMixed. get refuses it since #2302; cat and head, which write nothing
+// but show the copy as the file, since #2366. verb is what the hint says the
+// command does with it.
+func (sh *archiveShell) refuseOutsideRoot(cmdName, verb, p string, allowMixed bool) bool {
+	if sh.eff == nil || allowMixed {
+		return false
+	}
+	// #2411 review: get restores the file, and cat and head only read it, so
+	// their refusal says "read", and not where the file would be placed.
+	refused, writes := "read", cmdName == "get"
+	if writes {
+		refused = "restore"
+	}
+	err := outsideRootRefusal(sh.se, sh.eff, sh.mixed, sh.uploadID, []string{sh.manifestPath(p)}, refused, "the files asked for", writes,
+		func(root string) string {
+			return fmt.Sprintf("run %s --allow-mixed-roots to %s it anyway, or %s only files under %s", cmdName, verb, verb, root)
+		})
+	if err == nil {
+		return false
+	}
+	sh.writef("%s: %v\n", cmdName, err)
+	return true
+}
+
+// mixedRootsArg takes --allow-mixed-roots out of cat's or head's args.
+func mixedRootsArg(args []string) (bool, []string) {
+	allow := false
+	rest := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "--allow-mixed-roots" {
+			allow = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	return allow, rest
 }
 
 // failureReasons joins a restore's recorded failure reasons for one line.

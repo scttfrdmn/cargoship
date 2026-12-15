@@ -90,7 +90,7 @@ func TestNotifyContext_ASecondSignalEndsTheProcess(t *testing.T) {
 // to cancel notifyContext's context, prints its cause, then hangs as a
 // cycle's save would, and exits 0 if nothing ends it first.
 func notifyChild() {
-	ctx, stop := notifyContext(context.Background())
+	ctx, _, stop := notifyContext(context.Background())
 	defer stop()
 	fmt.Println("ready")
 	<-ctx.Done()

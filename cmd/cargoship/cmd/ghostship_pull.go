@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -70,7 +68,7 @@ func (a *adoptedConfig) reference() *configReference {
 // against a rollback, a return to an unbound signature and a scope widening.
 type configReference struct {
 	cfg    *launch.GhostShipConfig // the version and the scope
-	digest string                  // configDigest of the exact config bytes
+	digest string                  // fleet.ConfigDigest of the exact config bytes
 	bound  bool                    // signed in a format bound to the writer
 	// rootLinks are the pins recorded with it (#1359), which a config that
 	// replaces it carries over (carryRootLinks).
@@ -81,7 +79,7 @@ func newConfigReference(cfg *launch.GhostShipConfig, raw []byte, sig fleet.Confi
 	// Any format but the old one counts as bound, so a format this agent
 	// doesn't know never lets an unbound config back in.
 	bound := sig.Format != 0 && sig.Format != fleet.ConfigSigFormatBytes
-	return &configReference{cfg: cfg, digest: configDigest(raw), bound: bound}
+	return &configReference{cfg: cfg, digest: fleet.ConfigDigest(raw), bound: bound}
 }
 
 // The rules below are the agent's (refusePulledConfig) and validate-config
@@ -106,15 +104,8 @@ func (r *configReference) rollsBack(next *launch.GhostShipConfig) bool {
 // a bump, or a replay of a config signed with that number before. The same
 // bytes, re-signed, are no change.
 func (r *configReference) reusesVersion(next *launch.GhostShipConfig, raw []byte) (digest string, reused bool) {
-	digest = configDigest(raw)
+	digest = fleet.ConfigDigest(raw)
 	return digest, next.Version == r.cfg.Version && digest != r.digest
-}
-
-// configDigest names config bytes in a refusal: the hex SHA-256, as
-// `shasum -a 256` prints it.
-func configDigest(raw []byte) string {
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
 }
 
 func (p *configPuller) control() string { return fleet.ControlLocation(p.bucket, p.controlPrefix) }
@@ -199,7 +190,7 @@ func (p *configPuller) pull(ctx context.Context, prev *configReference) (*adopte
 	}
 	// #1359: keep the pins of the config it replaces.
 	if prev != nil {
-		next.rootLinks = carryRootLinks(prev.rootLinks, configDigest(next.raw) != prev.digest, next.cfg)
+		next.rootLinks = carryRootLinks(prev.rootLinks, fleet.ConfigDigest(next.raw) != prev.digest, next.cfg)
 	}
 	return next, nil
 }
@@ -285,9 +276,18 @@ func (p *configPuller) unsavedRefusal(version int, ref *configReference, err err
 		instead = fmt.Sprintf("the last one saved is version %d", ref.cfg.Version)
 	}
 	fix := fmt.Sprintf("Make %s writable by the agent's user", p.store.Dir())
-	if errors.Is(err, fleet.ErrBaselineSuperseded) { // #1614
+	switch {
+	case errors.Is(err, fleet.ErrBaselineSuperseded): // #1614
 		instead = "the saved one is newer"
 		fix = "The next cycle reloads it first, and checks the pulled config against it"
+	case errors.Is(err, fleet.ErrBaselineVersionTaken): // #2408
+		instead = fmt.Sprintf("the saved one is another config of version %d", version)
+		fix = fmt.Sprintf("The next cycle reloads it first, and checks the pulled config against it; "+
+			"publish the change with a version above %d", version)
+	case errors.Is(err, fleet.ErrBaselineBound): // #2408
+		instead = "the saved one is signed bound to this writer, and this one isn't"
+		fix = "The next cycle reloads it first, and checks the pulled config against it; re-sign the config with " +
+			"`cargoship ghostship sign-config --config-url`"
 	}
 	return fmt.Errorf("refusing config version %d: could not save it as this writer's baseline (%w). A writer adopts "+
 		"only a config it can save, because every later start checks the pulled config against the saved one for a "+
@@ -295,16 +295,60 @@ func (p *configPuller) unsavedRefusal(version int, ref *configReference, err err
 		version, err, instead, fix)
 }
 
+// adopt saves next, the config the writer adopts in place of prev, as its
+// baseline. Startup and every refresh adopt through it. A config that can't be
+// saved isn't adopted (#1419): err says why (unsavedRefusal, against ref, the
+// last one saved), and reload reports whether another process for this
+// writer saved a baseline this one hasn't checked against (baselineTaken),
+// which the next cycle reloads first (#1614, #2408).
+func (p *configPuller) adopt(next, prev *adoptedConfig, ref *configReference) (reload bool, err error) {
+	sErr := p.save(next, prev)
+	if sErr == nil {
+		return false, nil
+	}
+	return baselineTaken(sErr), p.unsavedRefusal(next.cfg.Version, ref, sErr)
+}
+
+// savePin saves running's pins once a cycle has pinned watch path src to the
+// directory dir (#1359). A pin that isn't saved is lost on restart, which then
+// pins the link afresh wherever it points, so when the pins can't be saved,
+// err refuses to back the path up (#1419), and reload reports whether another
+// process for this writer saved a baseline this one hasn't checked against
+// (baselineTaken), which the next cycle reloads first (#1614, #2408).
+func (p *configPuller) savePin(running *adoptedConfig, src, dir string) (reload bool, err error) {
+	sErr := p.savePins(running)
+	if sErr == nil {
+		return false, nil
+	}
+	fix := fmt.Sprintf("Make %s writable by the agent's user", p.store.Dir())
+	if reload = baselineTaken(sErr); reload {
+		fix = "The next cycle reloads the saved baseline first"
+	}
+	return reload, fmt.Errorf("could not save the pin of watch path %s to %s in this writer's baseline (%w), "+
+		"so it refuses to back it up: after a restart the link would be pinned afresh, wherever it "+
+		"then points (#1359, #1419). %s", src, dir, sErr, fix)
+}
+
 // savePins persists a as the writer's baseline, with its pins (#1359): the
-// cycle that pins a followed link saves them at once. An error wrapping
-// fleet.ErrBaselineSuperseded means the saved baseline is of a higher version
-// than a, adopted by another process for this writer (#1614): the caller
-// reloads it before it saves again.
+// cycle that pins a followed link saves them at once. An error for which
+// baselineTaken holds means another process for this writer adopted a config
+// this one hasn't checked against. The caller reloads it before it saves
+// again.
 func (p *configPuller) savePins(a *adoptedConfig) error {
 	return p.store.Save(fleet.Baseline{
 		Control: p.control(), WriterID: p.writerID, Version: a.cfg.Version,
 		Config: a.raw, Signature: a.signature, AdoptedAt: a.adoptedAt, RootLinks: a.rootLinks,
 	}, p.pub)
+}
+
+// baselineTaken reports whether err, from saving a baseline, means another
+// process for this writer saved one this process hasn't checked against: a
+// newer one (#1614), another config of the same version, or a bound one where
+// this one is unbound (#2408). The next refresh reloads it, and checks the
+// pulled config against it.
+func baselineTaken(err error) bool {
+	return errors.Is(err, fleet.ErrBaselineSuperseded) || errors.Is(err, fleet.ErrBaselineVersionTaken) ||
+		errors.Is(err, fleet.ErrBaselineBound)
 }
 
 // refusePulledConfig returns why a writer must not adopt next in place of prev,

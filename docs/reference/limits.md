@@ -73,7 +73,7 @@ above, which choose it outright. See
 |---------|--------|---------|
 | `upload` | `--shard-count` 0 (automatic) or 1–32 | automatic, 4–32; falls back to 8 if the choice fails |
 | `sync`, `ghostship run` | `--shard-count` 1–100 | 10 |
-| `create upload` | `--shards` | 8 |
+| `create upload` | `--shards` 1–32 | 8 |
 
 Each shard has two upload workers, and each chunk sends four parts at once, so an
 upload has up to **shards × 2 workers × 4 parts** in flight. S3's per-prefix

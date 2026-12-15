@@ -336,6 +336,64 @@ it was. `verify` now also fails a version that holds a file and other files
 under it, as one a `dataset prune` compacted from such a chain may. Run `sync
 --force` to upload the source as a full version.
 
+On a source that ignores case, as macOS's APFS and NTFS do by default, the
+directory `Dir/` that became the file `dir` is one path, and since v0.54.0 it is
+replaced too ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)),
+unless the version records that its source keeps case (below). Each
+version records whether its source ignores case (`source_folds_case` in the
+[manifest](/reference/format/manifest)). Before, the dataset kept `Dir/x.dat`
+beside `dir`: a restore of the latest version refused with an output path
+collision, `verify --deep` passed, and the next sync found no changes. On a
+source that keeps case, as Linux's filesystems do, `Dir/x.dat` and `dir` are two
+paths, and the dataset keeps both. Only ASCII letters are compared without case.
+A name that differs only in the case of another letter, such as `Ä/` and `ä`, is
+compared as recorded, so a restore to a destination that ignores case refuses
+the pair as before, and names both.
+
+A source can ignore case at its root and keep it in a directory below: a Samba
+share of a Linux filesystem, a directory WSL made case sensitive, or a
+case-sensitive volume mounted inside it. Such a directory can hold both `dir`
+and `Dir/`. When the scan finds a directory that holds two names equal but for
+case, the version records that its source keeps case, so the dataset keeps
+both, and no file is hidden. The scan compares names as `verify` does, by
+Unicode case and normalization, so the same goes for `straße` beside `strasse`
+and for a name in NFD beside its NFC form, which NTFS keeps apart.
+
+One such pair, in any directory, makes the whole version record that its source
+keeps case, and so does each version after it while the pair stays. Those
+versions compare every name with its case, as before v0.54.0: a directory
+`Dir/` that becomes the file `dir` anywhere in the source isn't replaced, the
+dataset keeps `Dir/x.dat` beside `dir`, and a restore to a destination that
+ignores case refuses the pair and names both. Run `sync --force` to upload the
+source as a full version, which holds only the files the source does.
+
+The scan compares each name a directory holds with the names beside it,
+including the name of an excluded directory and of one it can't read. It reads
+no name inside such a directory, so a pair there isn't found. When `verify`
+checks a dataset, it compares the names without case only when the latest
+version records that its source ignores case and no version the dataset holds
+files of records that its source keeps case. So when a later sync excludes a
+directory in which an earlier version found a pair, the earlier version's files
+are still compared exactly, and `verify` passes them. This is only how `verify`
+compares the dataset's names: when a sync merges the versions, each newer
+version's files still hide the older entries by how its own source compares
+names.
+
+A version written before v0.54.0 records nothing about its source, so it leaves
+the comparison to the latest version. Such a release's sync of `Dir/` becoming
+`dir` kept `Dir/x.dat` beside `dir`, and `verify` of the upgraded dataset fails
+that pair and names `sync --force`, as a restore to a destination that ignores
+case refuses it. The cost is one rarer false failure. A version written before
+v0.54.0 can also hold such a pair legitimately, in a directory that keeps case.
+If a later sync excludes that directory, `verify` fails the pair too. Run
+`sync --force` to upload the source as a full version.
+
+A `dataset prune` that compacts a version writes the dataset's merged view as
+the new base. When that view holds files of a version that records that its
+source keeps case, the base records that too. Later versions are then compared
+exactly while the dataset holds any of the base's files, even after the pair is
+gone from the source, until `sync --force` uploads a full version.
+
 A file the previous version holds that is now a symbolic link or a special file
 (a FIFO, a socket, a device) isn't recorded deleted. Sync stores regular files
 only and never follows a link, so the new version records nothing at that path,
@@ -1014,16 +1072,27 @@ or was stopped between its write of the manifest and the check. When a version a
 balance may have emptied is gone beside one that was deleted, the heartbeat names
 the deleted one.
 
-The record costs a writer that can't read its manifests one listing per cycle for
-each version the dataset reads files from that isn't recorded yet, other than the
-version the entry names. That listing is of the version's `uploads/<id>/`, with a
-`/` delimiter, so its chunks aren't listed. A version with no manifest there, as one
-a prune removed or one a release before v0.44.0 stored, gets a second listing, of
-the `PREFIX//uploads/<id>/` such a release used. That is every cycle, in any
-dataset, as nothing a cycle already lists shows that a prune with `--keep-last 2`
-or more removed a manifest under a version it didn't compact. So a dataset that
-reads files from many versions costs as many listings each cycle. A version
-recorded isn't listed again. A prune and then a balance with no cycle
+The record costs a writer that can't read its manifests a listing of the
+`uploads/` tree each cycle, for the versions the dataset reads files from that
+aren't recorded yet, other than the version the entry names. The listing starts
+at the first such version's manifests, so it passes over that version's files.
+When a page ends inside a version whose manifest it found, inside one past the
+manifests' names, as at its chunks, or before a version it hasn't found a
+manifest of, the next page starts at the manifests of the next version it
+hasn't ([#2378](https://github.com/scttfrdmn/cargoship/issues/2378)). So a chain
+whose versions' objects fit in a page of 1,000 costs one LIST, however many
+versions it has. A chain of large versions, or of versions a prune left without
+a manifest, costs at most a LIST a version, as a listing of each version's root
+does. Before, each version got its own listing: 37 LISTs a cycle that
+changes nothing on a chain of 30 versions, against 9 on one of 2. A version
+with no manifest there, as one a prune removed or one a release before v0.44.0
+stored, is looked for in the `PREFIX//uploads/` tree such a release used. A
+version neither listing finds a manifest or any object of, as a direct upload
+whose manifest a prune removed, gets the listings of its own two roots, with a
+`/` delimiter. So does every version, when S3 denies the listing of a tree.
+That is every cycle, in any dataset, as nothing a cycle already lists shows
+that a prune with `--keep-last 2` or more removed a manifest under a version it
+didn't compact. A version recorded isn't listed again. A prune and then a balance with no cycle
 between them still read as a delete, and the cycle after uploads a full version, a
 cost, not a loss. So does an entry a build before v0.52.0 saved, when a balance
 empties a root before a cycle of this build records it.
@@ -1253,13 +1322,18 @@ cargoship sync ./my-data s3://my-bucket/backups/ --json
 
 - `files` and `bytes` are this version's new and changed files, not the whole
   dataset.
-- With nothing to upload, `upload_id` is empty, `"unchanged": true` is set, and
-  `dataset_id` and `version` name the current version.
-- `--dry-run` sets `"dry_run": true`, with `files` and `bytes` the changes it
-  would upload.
+- With nothing to upload, `upload_id` is empty, `"unchanged": true` is set,
+  `dataset_id` and `version` name the current version, and `direct` is how the
+  dataset stores its files.
+- `--dry-run` sets `"dry_run": true`, with changes or without, with `files` and
+  `bytes` the changes it would upload, and `direct` whether it would store them
+  one object a file. Before v0.54.0 a dry run with no changes omitted
+  `dry_run`, and every dry run said `"direct": false`.
 - `--track-deletes` adds `deleted`, the deletions this version records.
 - A failure prints `{"error": …, "exit_code": …}` instead, with the same exit code
-  as without `--json`.
+  as without `--json`, and since v0.54.0 so does an error raised before the sync
+  starts, such as a wrong number of arguments. A command line that can't be
+  parsed, as one with an unknown flag, prints its error on stderr only.
 - A sync that left out files that vanished, were replaced or changed while it
   read them (since v0.53.0) recorded its version without them: it prints the
   result with `skipped_files`, `error` and `"exit_code": 1`, and exits 1
