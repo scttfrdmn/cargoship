@@ -4,8 +4,8 @@
 # (pkg/aws/config.AWSConfig; the tool builds from source, cmd/cargoship-cost,
 # and isn't in the release archives). It is NOT a CLI config: don't copy it to
 # ~/.cargoship.yaml. The cargoship CLI reads only a few keys from its own config
-# file, and most of this file's cost_control (auto_optimize, reporting, ...)
-# aren't among them, so each run would name them as unread. Worse, the CLI
+# file, and most of this file's cost_control (require_approval_over,
+# reporting, ...) aren't among them, so each run would name them as unread. Worse, the CLI
 # doesn't read budgets from its config file: since v0.52.0 a ~/.cargoship.yaml
 # that sets cost_control.max_monthly_budget or alert_threshold stops upload,
 # sync and the other budget-checked commands with exit 2 (#1694). CLI budgets
@@ -16,24 +16,28 @@
 # keys the CLI reads: the budget store, require_live_pricing and contract
 # pricing, egress waiver included. See docs/reference/configuration.md.
 
-# AWS Profile and Region
+# AWS Profile and Region. The region is what -command estimate and -command
+# pricing price in: --region, else this, else AWS_REGION, AWS_DEFAULT_REGION
+# or the profile's region, else us-east-1 (#2400). --aws-profile beats the
+# profile here.
 profile: "production"
 region: "us-east-1"
 
-# S3 Configuration
+# S3 Configuration. cargoship-cost doesn't upload, so it reads only two s3
+# keys. storage_class is the class -command estimate prices when
+# --storage-class isn't given (else STANDARD). use_transfer_acceleration: true
+# is refused (#1493). It names any other s3 key a --config sets (bucket,
+# multipart_threshold, multipart_chunk_size, concurrency, kms_key_id,
+# http_transport) on stderr, as one it doesn't read (#2400).
 s3:
-  bucket: "my-company-archive"
   storage_class: "INTELLIGENT_TIERING"
-  multipart_threshold: 104857600  # 100MB
-  multipart_chunk_size: 10485760  # 10MB
-  concurrency: 8
   use_transfer_acceleration: false
 
-# Cost Control Configuration
+# Cost Control Configuration. (auto_optimize is read nowhere, and named on
+# stderr as unread, #2400.)
 cost_control:
   max_monthly_budget: 5000.0      # USD
   alert_threshold: 0.85           # Alert at 85% of budget
-  auto_optimize: true
   require_approval_over: 1000.0   # Require approval for operations > $1000
 
   # Pricing Configuration
