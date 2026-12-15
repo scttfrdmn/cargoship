@@ -758,8 +758,8 @@ type Result struct {
 	Swept SweepTotal
 	// LegacyKept is what the sweep of a resumed upload found and kept at keys
 	// a direct upload before v0.44.0 stored its files at, which no manifest
-	// names (#2312), outside shard-<n>/ and files/. The resume deletes none
-	// of them, and the budget doesn't count them.
+	// names (#2312). The resume deletes none of them, and the budget doesn't
+	// count them.
 	LegacyKept LegacyKept
 	// ReplacedDeleted is what a resume left out of its final manifest and
 	// deleted (#2049), by the class each object was in, counted as

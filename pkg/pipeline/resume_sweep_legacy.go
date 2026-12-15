@@ -2,16 +2,21 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
@@ -21,16 +26,18 @@ import (
 
 // LegacyKept is what a resume found under its upload, and kept, at keys a
 // direct upload from v0.31.0 to v0.43.x stored its files at,
-// uploads/<id>/<path> with no files/ segment, outside shard-<n>/ and files/,
-// that no manifest names (#2312). Such an upload saved no partial manifest,
-// so its resume stores every file again, and those objects are most likely a
-// stopped run's copies. The resume deletes none of them: nothing ties them
-// to this resume's source, or tells them from the objects of a run of that
-// release still storing the upload, whose manifest would name them. They
-// stay billed until removed by hand, and the budget doesn't count them. A
-// copy such a run stored under shard-<n>/ or files/, of a source file whose
-// path starts with one, isn't here: nothing tells it from a stopped run's
-// data object, so the sweep deletes it as one (docs/guides/resuming.md).
+// uploads/<id>/<path> with no files/ segment, that no manifest names
+// (#2312). Such an upload saved no partial manifest, so its resume stores
+// every file again, and those objects are most likely a stopped run's
+// copies. The resume deletes none of them: nothing ties them to this
+// resume's source, or tells them from the objects of a run of that release
+// still storing the upload, whose manifest would name them. They stay
+// billed until removed by hand, and the budget doesn't count them. A copy
+// such a run stored under shard-<n>/ or files/, of a source file whose path
+// starts with one, is among them when a HEAD shows the metadata that
+// release's uploader gave it (keepLegacyData, review round 4), as is one
+// under the prefix cleaned, where such a run to a prefix like x//y stored
+// the files.
 type LegacyKept struct {
 	Objects int64 // objects kept
 	Bytes   int64 // their bytes, as S3 lists them
@@ -62,7 +69,9 @@ func legacyKeysDir() (string, error) {
 
 // keptLegacy says on stderr what legacy holds, the objects unnamedObjects
 // found under roots, the upload's own, at keys a direct upload from v0.31.0
-// to v0.43.x stored its files at that no manifest names, and counts them in
+// to v0.43.x stored its files at that no manifest names, with those
+// keepLegacyData found such an upload stored under files/ or shard-, or
+// under the prefix cleaned (review round 4), and counts them in
 // p.legacyKept (Result.LegacyKept), not in Result.Undeleted: the budget
 // doesn't count them (#2312). It deletes none. One in an upload root below
 // the upload's own that holds a manifest is another upload's, and left out
@@ -122,6 +131,17 @@ func (p *Pipeline) keptLegacy(ctx context.Context, client s3.ListObjectsV2APICli
 		listed += fmt.Sprintf(", but for %d that %s a line break", left, plural(left, "holds", "hold"))
 	}
 	b := p.config.S3Bucket
+	var under []string
+	for _, o := range kept {
+		root := roots[0]
+		if !strings.HasPrefix(o.key, root) {
+			// keepLegacyData's, under the prefix cleaned.
+			root = strings.TrimSuffix(manifest.CleanedFilesRoot(p.config.S3Prefix, p.config.UploadID), DirectFilesSegment+"/")
+		}
+		if u := "s3://" + b + "/" + root; !slices.Contains(under, u) {
+			under = append(under, u)
+		}
+	}
 	var keys []string
 	for i, o := range kept {
 		if i < unnamedShown {
@@ -131,12 +151,12 @@ func (p *Pipeline) keptLegacy(ctx context.Context, client s3.ListObjectsV2APICli
 	if more := n - unnamedShown; more > 0 {
 		keys = append(keys, fmt.Sprintf("and %d more", more))
 	}
-	fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) under s3://%s/%s at keys a direct upload before v0.44.0 stored its "+
+	fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) under %s at keys a direct upload before v0.44.0 stored its "+
 		"files at, which no manifest names (#2312). %s %s most likely %s a stopped run of that release stored: such a "+
 		"run recorded nothing of what it stored, so this resume stored every file again. %s billed until you remove "+
 		"%s, and the budget doesn't count %s. %s. Copy out any you want, then remove the rest by hand once no run of "+
 		"that release is still storing this upload, as the Resuming guide describes: %s\n", n,
-		plural(n, "object", "objects"), legacyBytes(k), b, roots[0], they, are, copies, stay, them, them, listed,
+		plural(n, "object", "objects"), legacyBytes(k), strings.Join(under, " and "), they, are, copies, stay, them, them, listed,
 		strings.Join(keys, ", "))
 	if len(apart) == 0 {
 		return
@@ -241,4 +261,303 @@ func writeLegacyKeys(id string, free, apart []sweptObject) (file string, left in
 		return "", 0, fmt.Errorf("write %s: %w", file, err)
 	}
 	return file, left, nil
+}
+
+// legacyPathMeta is the metadata key the direct uploader of v0.31.0 to v0.43.x
+// gave each object it stored, the file's local path (v0.43.1
+// pkg/pipeline/direct_uploader.go:299). #1037 removed it in v0.44.0, the
+// release #1020 moved direct objects under files/ in, and no other writer
+// ever set it, so an object that carries it is a copy such a release stored
+// (#2312 review round 4).
+const legacyPathMeta = "cargoship-file-path"
+
+// legacyHeadWorkers is how many HEADs headLegacy sends at once.
+const legacyHeadWorkers = 16
+
+// legacyHeads is what headLegacy found of a set of objects.
+type legacyHeads struct {
+	plain  []sweptObject // stored, without legacyPathMeta
+	legacy []sweptObject // stored, with it
+	gone   []sweptObject // a HEAD found no object
+	failed []sweptObject // a HEAD failed otherwise
+	err    error         // the first such failure
+}
+
+// headLegacy HEADs each of objs, for whether it carries legacyPathMeta,
+// legacyHeadWorkers at a time.
+func headLegacy(ctx context.Context, client headObjectAPI, bucket string, objs []sweptObject) legacyHeads {
+	type answer struct {
+		legacy bool
+		err    error
+	}
+	answers := make([]answer, len(objs))
+	sem := make(chan struct{}, legacyHeadWorkers)
+	var wg sync.WaitGroup
+	for i, o := range objs {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			out, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(o.key)})
+			if err != nil {
+				answers[i] = answer{err: err}
+				return
+			}
+			_, has := out.Metadata[legacyPathMeta]
+			answers[i] = answer{legacy: has}
+		}()
+	}
+	wg.Wait()
+	var h legacyHeads
+	for i, a := range answers {
+		switch {
+		case a.err != nil && manifest.IsNotFound(a.err):
+			h.gone = append(h.gone, objs[i])
+		case a.err != nil:
+			h.failed = append(h.failed, objs[i])
+			if h.err == nil {
+				h.err = a.err
+			}
+		case a.legacy:
+			h.legacy = append(h.legacy, objs[i])
+		default:
+			h.plain = append(h.plain, objs[i])
+		}
+	}
+	return h
+}
+
+// legacyDataRoots are the roots under which an object the sweep takes for a
+// stopped run's data object (under shard-<n>/ or files/) may be a copy a
+// direct upload from v0.31.0 to v0.43.x stored, of a source file whose path
+// starts with files/ or shard-: the upload's own root, when such an upload
+// stored this upload's files there (preFilesRoot), and the files/ root under
+// the prefix as path.Join cleaned it (manifest.CleanedFilesRoot), where such
+// an upload to x//y stored those of files/.
+func (p *Pipeline) legacyDataRoots(roots []string) []string {
+	var in []string
+	if p.preFilesRoot(roots[0]) {
+		in = append(in, roots[0])
+	}
+	if c := manifest.CleanedFilesRoot(p.config.S3Prefix, p.config.UploadID); c != "" {
+		in = append(in, c)
+	}
+	return in
+}
+
+// keepLegacyData returns those of left, the objects sweepObjects would
+// delete, that aren't a copy a direct upload from v0.31.0 to v0.43.x stored
+// (#2312 review round 4), and those that are, for keptLegacy to say and
+// count with the others. Such an upload stored a source file whose path
+// starts with files/ or shard- at uploads/<id>/files/… or
+// uploads/<id>/shard-…, where a run since v0.44.0 stores its files and
+// chunks, so nothing in its key tells it from a stopped run's, and the sweep
+// deleted it, though it may be the only copy of the file: the resume's
+// source may not be that upload's (a wrong --upload-id), or a run of that
+// release may still be storing it. Each one under legacyDataRoots is HEADed:
+// one that carries legacyPathMeta is such a copy. One a HEAD finds gone is
+// dropped. One a HEAD fails for otherwise is kept, said, and counted in
+// Result.Undeleted, as an object the resume couldn't delete is.
+func (p *Pipeline) keepLegacyData(ctx context.Context, client headObjectAPI, roots []string, left []sweptObject) (rest,
+	legacy []sweptObject) {
+	in := p.legacyDataRoots(roots)
+	var asked []sweptObject
+	for _, o := range left {
+		if slices.ContainsFunc(in, func(r string) bool { return strings.HasPrefix(o.key, r) }) {
+			asked = append(asked, o)
+			continue
+		}
+		rest = append(rest, o)
+	}
+	if len(asked) == 0 {
+		return rest, nil
+	}
+	h := headLegacy(ctx, client, p.config.S3Bucket, asked)
+	if len(h.failed) > 0 {
+		bytes, keys := p.keptCounted(h.failed)
+		they, stays, them := "they are", "They stay", "them"
+		if len(h.failed) == 1 {
+			they, stays, them = "it is", "It stays", "it"
+		}
+		fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) a stopped run may have left under upload %s, which no manifest "+
+			"names: the HEAD that tells whether %s a copy a direct upload before v0.44.0 stored, which may be the only "+
+			"copy of a file, failed (%v) (#2312). %s billed; the budget counts %s, as it counts an object the resume "+
+			"couldn't delete: %s\n", len(h.failed), plural(len(h.failed), "object", "objects"), sweptBytes(bytes),
+			p.config.UploadID, they, h.err, stays, them, keys)
+	}
+	plain := make(map[string]bool, len(h.plain))
+	for _, o := range h.plain {
+		plain[o.key] = true
+	}
+	rest = rest[:0]
+	for _, o := range left { // in the order sweepObjects deletes them
+		if plain[o.key] || !slices.ContainsFunc(in, func(r string) bool { return strings.HasPrefix(o.key, r) }) {
+			rest = append(rest, o)
+		}
+	}
+	return rest, h.legacy
+}
+
+// refuseOverLegacy refuses a resume, before it stores anything, that would
+// store a file, or in a chunked run (direct false) a chunk, at a key that
+// holds a copy a direct upload from v0.31.0 to v0.43.x stored (#2312 review
+// round 4), as S3 would replace the copy, which may be the only one of its
+// file. Such an upload stored a source file whose path starts with files/ or
+// shard- at uploads/<id>/files/… or uploads/<id>/shard-…, where a run since
+// v0.44.0 stores its files and chunks: its copy of files/a.txt is at the key
+// this run stores a.txt at. Only a resume to the upload's own root
+// (preFilesRoot) is checked, as only there did such an upload store at those
+// keys, and not a ghostship cycle, whose writer can't HEAD what it stored
+// (#2270). The client must be an *s3.Client, as the sweep's is.
+func (p *Pipeline) refuseOverLegacy(ctx context.Context, rootPath string, direct bool) error {
+	if p.config.ResumeUploadID == "" || !p.config.UseRealS3 || p.config.SyncCycle == resume.CycleGhostship {
+		return nil
+	}
+	client, ok := p.config.S3Client.(*s3.Client)
+	if !ok || client == nil {
+		return nil
+	}
+	return p.refuseOverLegacyWith(ctx, client, rootPath, direct)
+}
+
+// refuseOverLegacyWith is refuseOverLegacy's check, made with client. It
+// lists the upload's root, as the skip check does (resumeIndex.listed, which
+// it shares), and HEADs each object there that no partial manifest names at
+// a key this run may store at: files/<path> where the source holds <path>
+// and isn't a directory there, in a direct run, and a chunk's key
+// (chunkShaped) in a chunked one. One that carries legacyPathMeta, or whose
+// HEAD fails but with a 404, refuses the resume, by key and the file it
+// would store there. A listing that fails is a warning, and the run goes on.
+func (p *Pipeline) refuseOverLegacyWith(ctx context.Context, client storedObjectsAPI, rootPath string, direct bool) error {
+	root := manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, "")
+	if !p.preFilesRoot(root) {
+		return nil
+	}
+	b := p.config.S3Bucket
+	var sizes map[string]int64
+	var err error
+	if p.resumeIdx != nil {
+		sizes, err = p.resumeIdx.listed.all(ctx, client, b, root)
+	} else {
+		sizes, err = listStoredSizes(ctx, client, b, root)
+	}
+	switch {
+	case err != nil && endedBy(ctx, err):
+		return err
+	case err != nil:
+		fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s to check that this resume stores nothing over a copy "+
+			"a direct upload before v0.44.0 stored there of a file whose path starts with files/ or shard- (%v) "+
+			"(#2312). Such a copy, at a key this resume stores a file or chunk at, is replaced\n", b, root, err)
+		return nil
+	}
+	named := p.resumeIdx.namedKeys(p.config.S3Prefix)
+	var asked []sweptObject
+	stores := map[string]string{} // a key asked, by the source path this run stores there
+	for k := range sizes {
+		rel, ok := strings.CutPrefix(k, root)
+		if !ok || named[k] {
+			continue
+		}
+		if src, isFile := strings.CutPrefix(rel, DirectFilesSegment+"/"); direct && isFile {
+			if !plainSegments(src) {
+				continue
+			}
+			fi, err := os.Lstat(filepath.Join(rootPath, filepath.FromSlash(src)))
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || err == nil && fi.IsDir() {
+				continue // this run stores no file there
+			}
+			stores[k] = src
+			asked = append(asked, sweptObject{key: k})
+			continue
+		}
+		if !direct && chunkShaped(rel) {
+			asked = append(asked, sweptObject{key: k})
+		}
+	}
+	if len(asked) == 0 {
+		return nil
+	}
+	h := headLegacy(ctx, client, b, asked)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	over := slices.SortedFunc(slices.Values(append(slices.Clip(h.legacy), h.failed...)),
+		func(a, c sweptObject) int { return strings.Compare(a.key, c.key) })
+	if len(over) == 0 {
+		return nil
+	}
+	var keys []string
+	for i, o := range over {
+		if i == unnamedShown {
+			keys = append(keys, fmt.Sprintf("and %d more", len(over)-unnamedShown))
+			break
+		}
+		k := shownKey("s3://" + b + "/" + o.key)
+		if src, ok := stores[o.key]; ok {
+			k += " (where it would store " + shownKey(src) + ")"
+		}
+		keys = append(keys, k)
+	}
+	var why []string
+	if n := len(h.legacy); n > 0 {
+		why = append(why, fmt.Sprintf("%d %s a copy a direct upload before v0.44.0 stored of a file, which may be "+
+			"the only copy of that file", n, plural(n, "object is", "objects are each")))
+	}
+	if n := len(h.failed); n > 0 {
+		why = append(why, fmt.Sprintf("the HEAD that tells whether %d %s such a copy failed (%v)", n,
+			plural(n, "object is", "objects are"), h.err))
+	}
+	what, them := "a chunk", "them"
+	if direct {
+		what = "a file"
+	}
+	if len(over) == 1 {
+		them = "it"
+	}
+	return fmt.Errorf("refusing to resume upload %s (#2312): %s, at a key this resume would store %s at, which "+
+		"would replace it. Copy out any you want to keep, delete %s, then resume again, as the Resuming guide "+
+		"describes: %s", p.config.UploadID, strings.Join(why, ", and "), what, them, strings.Join(keys, ", "))
+}
+
+// chunkShaped reports whether rel, a key below an upload's root, is one the
+// archiver gives a chunk: shard-<n>/chunk-<n>.tar, or .tar.zst.
+func chunkShaped(rel string) bool {
+	shard, name, ok := strings.Cut(rel, "/")
+	n, isShard := strings.CutPrefix(shard, "shard-")
+	if !ok || !isShard || !decimal(n) {
+		return false
+	}
+	id, isChunk := strings.CutPrefix(name, "chunk-")
+	if !isChunk {
+		return false
+	}
+	if s, ok := strings.CutSuffix(id, ".tar.zst"); ok {
+		return decimal(s)
+	}
+	s, ok := strings.CutSuffix(id, ".tar")
+	return ok && decimal(s)
+}
+
+// decimal reports whether s is one or more ASCII digits.
+func decimal(s string) bool {
+	return s != "" && !strings.ContainsFunc(s, func(r rune) bool { return r < '0' || r > '9' })
+}
+
+// namedKeys is the full key of each object ix's partial manifest records,
+// direct files' as recorded and chunks' under prefix (objectKeyFor), with
+// each as recorded too; nil for a run that resumes nothing.
+func (ix *resumeIndex) namedKeys(prefix string) map[string]bool {
+	if ix == nil {
+		return nil
+	}
+	named := make(map[string]bool, len(ix.entries)+2*len(ix.chunks))
+	for _, e := range ix.entries {
+		named[e.S3Key] = true
+	}
+	for k := range ix.chunks {
+		named[k] = true
+		named[objectKeyFor(prefix, k)] = true
+	}
+	return named
 }

@@ -827,6 +827,10 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 		p.setScanTotals(choice.fileCount, choice.totalSize)
 	}
 	useDirectUpload := choice.direct
+	// #2312 review round 4: before the run stores anything.
+	if err := p.refuseOverLegacy(ctx, rootPath, useDirectUpload); err != nil {
+		return err
+	}
 	if useDirectUpload {
 		avgSizeMB := float64(choice.totalSize) / float64(choice.fileCount) / (1024 * 1024)
 		p.infof("📦 Using direct upload mode (fast path): %d files, %.2f MB total, %.2f MB avg\n",

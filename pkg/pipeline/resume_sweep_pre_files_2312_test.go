@@ -5,11 +5,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -332,5 +337,302 @@ func TestPreFilesShaped(t *testing.T) {
 		"a/../b":                           false,
 	} {
 		assert.Equal(t, want, preFilesShaped(rel), "%q", rel)
+	}
+}
+
+// legacySweep is prefixSweep whose HEAD answers as S3 does for an object a
+// direct upload from v0.31.0 to v0.43.x stored, with the metadata that
+// release's uploader gave it, for each key in legacy, and fails with
+// headErr's error for each key there. It records the keys it is asked of.
+type legacySweep struct {
+	*prefixSweep
+	legacy  map[string]bool
+	headErr map[string]error
+
+	mu    sync.Mutex
+	heads []string
+}
+
+func (f *legacySweep) HeadObject(ctx context.Context, in *s3.HeadObjectInput, opts ...func(*s3.Options)) (
+	*s3.HeadObjectOutput, error) {
+	k := aws.ToString(in.Key)
+	f.mu.Lock()
+	f.heads = append(f.heads, k)
+	f.mu.Unlock()
+	if err := f.headErr[k]; err != nil {
+		return nil, err
+	}
+	out, err := f.prefixSweep.HeadObject(ctx, in, opts...)
+	if err == nil && f.legacy[k] {
+		// v0.43.1 pkg/pipeline/direct_uploader.go:297-300, as the SDK gives
+		// it: the keys lowercased.
+		out.Metadata = map[string]string{"cargoship-mode": "direct", "cargoship-file-path": "/src/" + k,
+			"cargoship-file-size": "1"}
+	}
+	return out, err
+}
+
+// asked is the keys f was asked of, sorted.
+func (f *legacySweep) asked() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Sorted(slices.Values(f.heads))
+}
+
+// TestSweepWith_KeepsACopyADirectRunBefore1020StoredUnderFilesOrShard pins
+// #2312 review round 4. A direct upload from v0.31.0 to v0.43.x stored a
+// source file whose path starts with files/ or shard- at
+// uploads/<id>/files/… or uploads/<id>/shard-…, where a run since v0.44.0
+// stores its files and chunks, so the sweep took the copy for a stopped
+// run's data object and deleted it, though it may be the only copy of the
+// file; under a prefix path.Join changes, at <prefix cleaned>/uploads/<id>/
+// files/…, where a run before #2052 stored its files. The sweep HEADs each
+// such object it would delete: one that carries cargoship-file-path, which
+// only those releases' uploader set, is kept and reported with the others,
+// in the keys file and Result.LegacyKept. One whose HEAD fails, but with a
+// 404, is kept, said and counted in Result.Undeleted; one a HEAD finds gone
+// is neither deleted nor counted. The rest are deleted, as before.
+func TestSweepWith_KeepsACopyADirectRunBefore1020StoredUnderFilesOrShard(t *testing.T) {
+	started := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	before := started.Add(-time.Hour)
+
+	// The reviewer's reproduction: the source holds a.txt, files/x.txt and
+	// shard-notes.txt, which the resume stored under files/.
+	t.Run("a copy under files/ or shard- is kept", func(t *testing.T) {
+		m := &manifest.Manifest{Files: []manifest.FileEntry{
+			{Path: "/src/a.txt", S3Key: "p/uploads/u/files/a.txt"},
+			{Path: "/src/files/x.txt", S3Key: "p/uploads/u/files/files/x.txt"},
+			{Path: "/src/shard-notes.txt", S3Key: "p/uploads/u/files/shard-notes.txt"},
+		}}
+		f := &legacySweep{prefixSweep: &prefixSweep{fakeSweep: &fakeSweep{objects: []types.Object{
+			object("p/uploads/u/files/a.txt", 1, before),                  // the manifest's
+			object("p/uploads/u/files/files/x.txt", 1, before),            // the manifest's
+			object("p/uploads/u/files/shard-notes.txt", 1, before),        // the manifest's
+			object("p/uploads/u/a.txt", 10, before),                       // the stopped run's copy of a.txt
+			object("p/uploads/u/files/x.txt", 20, before),                 // and of files/x.txt
+			object("p/uploads/u/shard-notes.txt", 30, before),             // and of shard-notes.txt
+			object("p/uploads/u/files/b.txt", 4, before),                  // a stopped run's file since v0.44.0
+			object("p/uploads/u/shard-0/chunk-9.tar.zst", 5, before),      // a stopped run's chunk
+			object("p/uploads/u/files/gone.txt", 6, before),               // one deleted meanwhile
+			object("p/uploads/u/"+manifest.ManifestFileNameGZ, 1, before), // the manifest
+		}}},
+			legacy:  map[string]bool{"p/uploads/u/a.txt": true, "p/uploads/u/files/x.txt": true, "p/uploads/u/shard-notes.txt": true},
+			headErr: map[string]error{"p/uploads/u/files/gone.txt": &smithy.GenericAPIError{Code: "NotFound"}},
+		}
+		p := sweepPipeline(started)
+		p.directUploader = &DirectUploaderStage{}
+		p.config.Quiet = false
+		var stdout string
+		stderr := captureStderr(t, func() {
+			stdout = captureStdout2004(t, func() { p.sweepWith(context.Background(), f, m) })
+		})
+		assert.Equal(t, []string{"p/uploads/u/files/b.txt", "p/uploads/u/shard-0/chunk-9.tar.zst"}, f.deleted,
+			"the copies are kept")
+		assert.Equal(t, []string{"p/uploads/u/files/b.txt", "p/uploads/u/files/gone.txt", "p/uploads/u/files/x.txt",
+			"p/uploads/u/shard-0/chunk-9.tar.zst", "p/uploads/u/shard-notes.txt"}, f.asked(),
+			"each object it would delete is HEADed first, and no other")
+		assert.Equal(t, "🧹 Removed 2 objects (9 B) that a stopped run left under upload u, which no manifest "+
+			"names\n", stdout)
+		got := p.legacyKept
+		require.NotEmpty(t, got.KeysFile)
+		data, err := os.ReadFile(got.KeysFile)
+		require.NoError(t, err)
+		assert.Equal(t, "p/uploads/u/a.txt\np/uploads/u/files/x.txt\np/uploads/u/shard-notes.txt\n", string(data),
+			"the keys file lists them with the others")
+		got.KeysFile = ""
+		assert.Equal(t, LegacyKept{Objects: 3, Bytes: 60, ByClass: map[types.StorageClass]ClassTotal{
+			types.StorageClassStandard: {Objects: 3, Bytes: 60, Stored: 60}}}, got)
+		assert.Contains(t, stderr, "⚠️  Kept 3 objects (60 B in STANDARD) under s3://b/p/uploads/u/ at keys a direct "+
+			"upload before v0.44.0 stored its files at, which no manifest names (#2312).")
+		for _, k := range []string{"a.txt", "files/x.txt", "shard-notes.txt"} {
+			assert.Contains(t, stderr, "s3://b/p/uploads/u/"+k)
+		}
+		assert.Empty(t, p.undeleted, "the budget counts none of them")
+	})
+
+	// Under x//y such an upload stored files/x.txt at x/y/uploads/u/files/
+	// x.txt, the key a run before #2052 gave x.txt, in the root cleanedLeft
+	// sweeps.
+	t.Run("a prefix path.Join changes", func(t *testing.T) {
+		m := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: "x//y/uploads/u/files/a.txt"}}}
+		f := &legacySweep{prefixSweep: &prefixSweep{fakeSweep: &fakeSweep{objects: []types.Object{
+			object("x//y/uploads/u/files/a.txt", 1, before),             // the manifest's
+			object("x/y/uploads/u/files/x.txt", 20, before),             // the stopped run's copy of files/x.txt
+			object("x/y/uploads/u/files/b.txt", 4, before),              // a stopped run's before #2052
+			object("x//y/uploads/u/shard-0/chunk-9.tar.zst", 5, before), // a stopped run's chunk
+		}}},
+			legacy: map[string]bool{"x/y/uploads/u/files/x.txt": true},
+		}
+		p := sweepPipeline(started)
+		p.config.S3Prefix = "x//y"
+		p.directUploader = &DirectUploaderStage{}
+		stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
+		assert.ElementsMatch(t, []string{"x/y/uploads/u/files/b.txt", "x//y/uploads/u/shard-0/chunk-9.tar.zst"},
+			f.deleted)
+		assert.Equal(t, []string{"x/y/uploads/u/files/b.txt", "x/y/uploads/u/files/x.txt"}, f.asked(),
+			"only those in the root such an upload stored at are HEADed")
+		got := p.legacyKept
+		got.KeysFile = ""
+		assert.Equal(t, LegacyKept{Objects: 1, Bytes: 20, ByClass: map[types.StorageClass]ClassTotal{
+			types.StorageClassStandard: {Objects: 1, Bytes: 20, Stored: 20}}}, got)
+		assert.Contains(t, stderr, "⚠️  Kept 1 object (20 B in STANDARD) under s3://b/x/y/uploads/u/ at keys a direct "+
+			"upload before v0.44.0 stored its files at")
+		assert.Contains(t, stderr, "s3://b/x/y/uploads/u/files/x.txt\n")
+		assert.Empty(t, p.undeleted)
+	})
+
+	t.Run("a HEAD that fails keeps the object", func(t *testing.T) {
+		f := &legacySweep{prefixSweep: &prefixSweep{fakeSweep: &fakeSweep{objects: []types.Object{
+			object("p/uploads/u/files/x.txt", 20, before),
+			object("p/uploads/u/shard-0/chunk-9.tar.zst", 5, before),
+		}}},
+			headErr: map[string]error{"p/uploads/u/files/x.txt": &smithy.GenericAPIError{Code: "InternalError",
+				Message: "We encountered an internal error"}},
+		}
+		p := sweepPipeline(started)
+		p.directUploader = &DirectUploaderStage{}
+		stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, &manifest.Manifest{}) })
+		assert.Equal(t, []string{"p/uploads/u/shard-0/chunk-9.tar.zst"}, f.deleted)
+		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 20, Stored: 20}},
+			p.undeleted, "the budget counts it, as one the resume couldn't delete")
+		assert.Zero(t, p.legacyKept.Objects)
+		assert.Contains(t, stderr, "⚠️  Kept 1 object (20 B) a stopped run may have left under upload u, which no "+
+			"manifest names: the HEAD that tells whether it is a copy a direct upload before v0.44.0 stored, which may "+
+			"be the only copy of a file, failed (api error InternalError: We encountered an internal error) (#2312). "+
+			"It stays billed; the budget counts it, as it counts an object the resume couldn't delete: "+
+			"s3://b/p/uploads/u/files/x.txt\n")
+	})
+}
+
+// TestRefuseOverLegacy pins the other half of #2312 review round 4: a resume
+// refuses, before it stores anything, to store a file or chunk at a key
+// that holds a copy a direct upload from v0.31.0 to v0.43.x stored, as S3
+// would replace it. Such an upload stored files/a.txt at the key a run since
+// v0.44.0 stores a.txt at. Only an object no partial manifest names, at a
+// key this run may store at, is HEADed: files/<path> where the source holds
+// <path>, in a direct run, and a chunk's key in a chunked one. One whose
+// HEAD fails, but with a 404, refuses too; a listing that fails warns.
+func TestRefuseOverLegacy(t *testing.T) {
+	src := t.TempDir()
+	for _, rel := range []string{"a.txt", "files/a.txt", "files/x.txt", "d/e.txt", "shard-notes.txt"} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(src, rel)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(src, rel), []byte(rel), 0o600))
+	}
+	objects := []types.Object{
+		object("p/uploads/u/a.txt", 1, time.Time{}),                   // a root copy: not at a key this run stores at
+		object("p/uploads/u/files/a.txt", 2, time.Time{}),             // the copy of files/a.txt, where a.txt goes
+		object("p/uploads/u/files/x.txt", 3, time.Time{}),             // the copy of files/x.txt: the source has no x.txt
+		object("p/uploads/u/files/d", 4, time.Time{}),                 // where the source has a directory
+		object("p/uploads/u/shard-notes.txt", 5, time.Time{}),         // no chunk's key
+		object("p/uploads/u/shard-0/chunk-0.tar.zst", 6, time.Time{}), // a copy of shard-0/chunk-0.tar.zst
+		object("p/uploads/u/files/d/e.txt", 7, time.Time{}),           // a stopped run's copy of d/e.txt, since v0.44.0
+		object("p/uploads/u/shard-1/chunk-12.tar", 8, time.Time{}),    // a stopped run's chunk, since v0.44.0
+		object("p/uploads/u/"+manifest.ManifestFileNameGZ, 9, time.Time{}),
+	}
+	legacy := map[string]bool{"p/uploads/u/a.txt": true, "p/uploads/u/files/a.txt": true,
+		"p/uploads/u/files/x.txt": true, "p/uploads/u/files/d": true, "p/uploads/u/shard-notes.txt": true,
+		"p/uploads/u/shard-0/chunk-0.tar.zst": true}
+	newFake := func() *legacySweep {
+		return &legacySweep{prefixSweep: &prefixSweep{fakeSweep: &fakeSweep{objects: objects}}, legacy: legacy}
+	}
+
+	t.Run("a direct run", func(t *testing.T) {
+		f := newFake()
+		p := sweepPipeline(time.Time{})
+		err := p.refuseOverLegacyWith(context.Background(), f, src, true)
+		require.Error(t, err)
+		assert.Equal(t, "refusing to resume upload u (#2312): 1 object is a copy a direct upload before v0.44.0 "+
+			"stored of a file, which may be the only copy of that file, at a key this resume would store a file at, "+
+			"which would replace it. Copy out any you want to keep, delete it, then resume again, as the Resuming "+
+			"guide describes: s3://b/p/uploads/u/files/a.txt (where it would store a.txt)", err.Error())
+		assert.Equal(t, []string{"p/uploads/u/files/a.txt", "p/uploads/u/files/d/e.txt"}, f.asked())
+	})
+
+	t.Run("a chunked run", func(t *testing.T) {
+		f := newFake()
+		p := sweepPipeline(time.Time{})
+		err := p.refuseOverLegacyWith(context.Background(), f, src, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "refusing to resume upload u (#2312): 1 object is a copy a direct upload "+
+			"before v0.44.0 stored of a file, which may be the only copy of that file, at a key this resume would "+
+			"store a chunk at")
+		assert.True(t, strings.HasSuffix(err.Error(), "describes: s3://b/p/uploads/u/shard-0/chunk-0.tar.zst"), err)
+		assert.Equal(t, []string{"p/uploads/u/shard-0/chunk-0.tar.zst", "p/uploads/u/shard-1/chunk-12.tar"}, f.asked())
+	})
+
+	t.Run("a key the partial manifest names asks nothing", func(t *testing.T) {
+		f := newFake()
+		p := sweepPipeline(time.Time{})
+		p.resumeIdx = newResumeIndex(&manifest.Manifest{Prefix: "p", Files: []manifest.FileEntry{
+			{Path: filepath.Join(src, "a.txt"), S3Key: "p/uploads/u/files/a.txt"},
+			{Path: filepath.Join(src, "d/e.txt"), S3Key: "p/uploads/u/files/d/e.txt"},
+		}})
+		require.NoError(t, p.refuseOverLegacyWith(context.Background(), f, src, true))
+		assert.Empty(t, f.asked())
+	})
+
+	t.Run("a HEAD that fails refuses", func(t *testing.T) {
+		f := newFake()
+		f.legacy = nil
+		f.headErr = map[string]error{"p/uploads/u/files/d/e.txt": &smithy.GenericAPIError{Code: "AccessDenied",
+			Message: "Access Denied"}, "p/uploads/u/files/a.txt": &smithy.GenericAPIError{Code: "NotFound"}}
+		p := sweepPipeline(time.Time{})
+		err := p.refuseOverLegacyWith(context.Background(), f, src, true)
+		require.Error(t, err)
+		assert.Equal(t, "refusing to resume upload u (#2312): the HEAD that tells whether 1 object is such a copy "+
+			"failed (api error AccessDenied: Access Denied), at a key this resume would store a file at, which would "+
+			"replace it. Copy out any you want to keep, delete it, then resume again, as the Resuming guide "+
+			"describes: s3://b/p/uploads/u/files/d/e.txt (where it would store d/e.txt)", err.Error())
+	})
+
+	t.Run("no copy refuses nothing", func(t *testing.T) {
+		f := newFake()
+		f.legacy = nil
+		p := sweepPipeline(time.Time{})
+		require.NoError(t, p.refuseOverLegacyWith(context.Background(), f, src, true))
+		require.NoError(t, p.refuseOverLegacyWith(context.Background(), f, src, false))
+	})
+
+	t.Run("a prefix path.Join changes asks nothing", func(t *testing.T) {
+		f := newFake()
+		p := sweepPipeline(time.Time{})
+		p.config.S3Prefix = "x//y"
+		require.NoError(t, p.refuseOverLegacyWith(context.Background(), f, src, true))
+		assert.Empty(t, f.calls)
+	})
+
+	t.Run("a listing that fails warns", func(t *testing.T) {
+		f := newFake()
+		f.listErr = map[string]error{"p/uploads/u/": errors.New("SlowDown")}
+		p := sweepPipeline(time.Time{})
+		var err error
+		stderr := captureStderr(t, func() { err = p.refuseOverLegacyWith(context.Background(), f, src, true) })
+		require.NoError(t, err)
+		assert.Contains(t, stderr, "⚠️  Could not list s3://b/p/uploads/u/ to check that this resume stores nothing "+
+			"over a copy a direct upload before v0.44.0 stored there of a file whose path starts with files/ or "+
+			"shard- (")
+		assert.Contains(t, stderr, "SlowDown")
+		assert.Empty(t, f.asked())
+	})
+
+	t.Run("a cycle, or a run that resumes nothing, isn't checked", func(t *testing.T) {
+		p := sweepPipeline(time.Time{})
+		p.config.SyncCycle = resume.CycleGhostship
+		require.NoError(t, p.refuseOverLegacy(context.Background(), src, true))
+		p = sweepPipeline(time.Time{})
+		p.config.ResumeUploadID = ""
+		require.NoError(t, p.refuseOverLegacy(context.Background(), src, true))
+	})
+}
+
+// TestChunkShaped pins the keys refuseOverLegacy takes for a chunk's.
+func TestChunkShaped(t *testing.T) {
+	for rel, want := range map[string]bool{
+		"shard-0/chunk-0.tar.zst": true, "shard-12/chunk-345.tar": true,
+		"shard-notes.txt": false, "shard-/chunk-0.tar": false, "shard-0/chunk-.tar": false,
+		"shard-0/chunk-0.tar.gz": false, "shard-0/chunk-0.tar.zst.x": false, "shard-0/x/chunk-0.tar": false,
+		"shard-a/chunk-0.tar": false, "files/shard-0/chunk-0.tar": false, "shard-0/chunk-rebalance-1.tar": false,
+	} {
+		assert.Equal(t, want, chunkShaped(rel), "%q", rel)
 	}
 }

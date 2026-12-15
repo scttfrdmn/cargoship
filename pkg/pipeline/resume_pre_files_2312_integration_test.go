@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path"
@@ -199,5 +200,181 @@ func resumeAfterADirectRunBefore1020(t *testing.T, mode string, class types.Stor
 		want, err := os.ReadFile(filepath.Join(src, rel))
 		require.NoError(t, err)
 		assert.True(t, bytes.Equal(want, got), "%s restores as it is", name)
+	}
+}
+
+// putCopyBefore1020 stores body at key, as a direct upload from v0.31.0 to
+// v0.43.x stored its copy of the file at abs: in class, with the metadata
+// that release's uploader gave it (v0.43.1 pkg/pipeline/direct_uploader.go).
+func putCopyBefore1020(t *testing.T, f *modeFixture, key, abs, body string, class types.StorageClass) {
+	t.Helper()
+	_, err := f.plain.PutObject(f.ctx, &s3.PutObjectInput{Bucket: aws.String(f.bucket), Key: aws.String(key),
+		Body: strings.NewReader(body), ContentType: aws.String("application/octet-stream"), StorageClass: class,
+		Metadata: map[string]string{"cargoship-mode": "direct", "cargoship-file-path": abs,
+			"cargoship-file-size": strconv.Itoa(len(body))}})
+	require.NoError(t, err)
+}
+
+// resumeBefore1020 writes the resume state a direct upload from v0.31.0 to
+// v0.43.x saved of uploadID, of src to prefix, stopped after it stored
+// stored files (pkg/resume.UploadState at v0.43.1), and returns the
+// pipeline that resumes it in mode.
+func resumeBefore1020(t *testing.T, f *modeFixture, mode, prefix, uploadID, src string, stored int) *Pipeline {
+	t.Helper()
+	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	stateDir, err := resume.GetStateDir()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(stateDir, 0o700))
+	started := time.Now().Add(-time.Minute).UTC()
+	const shards = 4
+	shardStates := make([]map[string]any, shards)
+	for i := range shardStates {
+		shardStates[i] = map[string]any{"shard_id": i, "completed_files": 0, "completed_bytes": 0}
+	}
+	state, err := json.Marshal(map[string]any{
+		"upload_id": uploadID, "start_time": started, "last_save_time": started.Add(30 * time.Second),
+		"source_dir": src, "bucket": f.bucket, "prefix": prefix, "region": f.region,
+		"storage_class": string(types.StorageClassStandard), "encrypt_manifest": false, "shard_count": shards,
+		"shards": shardStates, "total_files": stored + 1, "total_bytes": 1024, "completed_files": stored,
+		"completed_bytes": 512,
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(stateDir, uploadID+resume.StateFileExtension), state, 0o600))
+	base := PipelineConfig{
+		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
+		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region, S3StorageClass: string(types.StorageClassStandard),
+		UseRealS3: true, S3PartSize: 5 * 1024 * 1024, UploadID: uploadID,
+		EnableManifest: true, EnablePartialManifest: true, CleanupOnFailure: true,
+		PartialManifestSaveInterval: time.Hour, LocalStateSaveInterval: time.Hour,
+		SourcePath: src, DirectUploadWorkers: 2,
+		EnableMultiPrefix: true, ShardCount: shards, WorkersPerPrefix: 1,
+	}
+	cfg := resumeConfig(t, base, uploadID)
+	if mode == resume.TransferModeDirect {
+		cfg.ForceDirectUpload = true
+	} else {
+		RequireChunkedUpload(cfg)
+	}
+	cfg.S3Client = f.client(http.DefaultTransport)
+	p, err := NewPipeline(cfg)
+	require.NoError(t, err)
+	return p
+}
+
+// writeSource2312 writes each of files under src, its path its content.
+func writeSource2312(t *testing.T, src string, files ...string) {
+	t.Helper()
+	for _, rel := range files {
+		abs := filepath.Join(src, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(abs), 0o700))
+		require.NoError(t, os.WriteFile(abs, []byte(rel+", now"), 0o600))
+	}
+}
+
+// TestResume_KeepsTheCopiesADirectRunBefore1020StoredUnderFilesOrShard is
+// #2312 review round 4's end to end check of the sweep. A direct upload
+// from v0.31.0 to v0.43.x stored a source file whose path starts with files/
+// or shard- at uploads/<id>/files/… or uploads/<id>/shard-…, where a run
+// since v0.44.0 stores its files and chunks, and the resume's sweep deleted
+// such a copy as a stopped run's data object, though it may be the only copy
+// of its file. It keeps and reports it with the others now, whether the
+// resume stores the files or packs them into chunks.
+func TestResume_KeepsTheCopiesADirectRunBefore1020StoredUnderFilesOrShard(t *testing.T) {
+	for _, mode := range []string{resume.TransferModeDirect, resume.TransferModeChunked} {
+		t.Run(mode, func(t *testing.T) {
+			f := newModeFixture(t)
+			src := t.TempDir()
+			writeSource2312(t, src, "a.txt", "files/x.txt", "shard-notes.txt")
+			prefix := fmt.Sprintf("resume-pre-files-2312-data-%s-%d", mode, time.Now().UnixNano())
+			uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
+			root := manifest.UploadKey(prefix, uploadID, "")
+			copies := []string{root + "a.txt", root + "files/x.txt", root + "shard-notes.txt"}
+			for _, k := range copies {
+				rel := strings.TrimPrefix(k, root)
+				putCopyBefore1020(t, f, k, filepath.Join(src, filepath.FromSlash(rel)), rel+", as it was",
+					types.StorageClassStandard)
+			}
+			// The sweep takes no object S3 dates from the second the resume
+			// started on, so it starts three seconds after the copies, by
+			// S3's clock, as #2052's check does.
+			wait := time.Until(time.Now().Truncate(time.Second).Add(1100 * time.Millisecond))
+			at := f.lastModified(t, root, "/shard-notes.txt")
+			if s3Wait := time.Until(at.Truncate(time.Second).Add(3100 * time.Millisecond)); s3Wait > wait {
+				wait = s3Wait
+			}
+			time.Sleep(wait)
+			p := resumeBefore1020(t, f, mode, prefix, uploadID, src, len(copies))
+			var r *Result
+			var err error
+			stderr := captureStderr(t, func() { r, err = p.Run(f.ctx, src) })
+			require.NoError(t, err)
+			require.True(t, r.Success, "errors: %v", r.Errors)
+
+			assert.Equal(t, int64(len(copies)), r.LegacyKept.Objects, "each copy is kept and counted")
+			require.NotEmpty(t, r.LegacyKept.KeysFile)
+			data, err := os.ReadFile(r.LegacyKept.KeysFile)
+			require.NoError(t, err)
+			assert.Equal(t, strings.Join(copies, "\n")+"\n", string(data), "their keys, one per line")
+			assert.Contains(t, stderr, fmt.Sprintf("⚠️  Kept 3 objects (%s in STANDARD) under s3://%s/%s at keys a "+
+				"direct upload before v0.44.0 stored its files at", sweptBytes(r.LegacyKept.Bytes), f.bucket, root))
+			assert.Zero(t, r.Swept.Objects, "the sweep deletes none of them")
+			for _, k := range copies {
+				out, err := f.plain.GetObject(f.ctx, &s3.GetObjectInput{Bucket: aws.String(f.bucket), Key: aws.String(k)})
+				require.NoError(t, err, "%s is kept", k)
+				body, err := io.ReadAll(out.Body)
+				_ = out.Body.Close()
+				require.NoError(t, err)
+				assert.Equal(t, strings.TrimPrefix(k, root)+", as it was", string(body), "%s is as it was", k)
+			}
+		})
+	}
+}
+
+// TestResume_RefusesToStoreOverACopyADirectRunBefore1020Stored is #2312
+// review round 4's end to end check of the refusal. Such an upload stored
+// files/a.txt at uploads/<id>/files/a.txt, the key a run since v0.44.0
+// stores a.txt at, and a chunk-shaped file at a chunk's key. The resume
+// stored over the copy, which may be the only one of that file's bytes as
+// they were. It refuses now, before it stores anything, naming the key and
+// the file, and leaves the copy and the resume state as they were.
+func TestResume_RefusesToStoreOverACopyADirectRunBefore1020Stored(t *testing.T) {
+	for _, tc := range []struct {
+		mode, at, what, store string
+	}{
+		{resume.TransferModeDirect, "files/a.txt", "a file", " (where it would store a.txt)"},
+		{resume.TransferModeChunked, "shard-0/chunk-0.tar.zst", "a chunk", ""},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			f := newModeFixture(t)
+			src := t.TempDir()
+			writeSource2312(t, src, "a.txt", tc.at)
+			prefix := fmt.Sprintf("resume-pre-files-2312-over-%s-%d", tc.mode, time.Now().UnixNano())
+			uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
+			root := manifest.UploadKey(prefix, uploadID, "")
+			copies := []string{root + "a.txt", root + tc.at}
+			for _, k := range copies {
+				rel := strings.TrimPrefix(k, root)
+				putCopyBefore1020(t, f, k, filepath.Join(src, filepath.FromSlash(rel)), rel+", as it was",
+					types.StorageClassStandard)
+			}
+			p := resumeBefore1020(t, f, tc.mode, prefix, uploadID, src, len(copies))
+			_, err := p.Run(f.ctx, src)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "refusing to resume upload "+uploadID+" (#2312): 1 object is a copy a "+
+				"direct upload before v0.44.0 stored of a file, which may be the only copy of that file, at a key "+
+				"this resume would store "+tc.what+" at")
+			assert.True(t, strings.HasSuffix(err.Error(), "s3://"+f.bucket+"/"+root+tc.at+tc.store), err)
+
+			assert.ElementsMatch(t, copies, f.allKeys(t, root), "the resume stored nothing")
+			out, err := f.plain.GetObject(f.ctx, &s3.GetObjectInput{Bucket: aws.String(f.bucket),
+				Key: aws.String(root + tc.at)})
+			require.NoError(t, err)
+			body, err := io.ReadAll(out.Body)
+			_ = out.Body.Close()
+			require.NoError(t, err)
+			assert.Equal(t, tc.at+", as it was", string(body), "the copy is as it was")
+			_, err = resume.LoadState(uploadID)
+			assert.NoError(t, err, "the resume state is kept, to resume again")
+		})
 	}
 }

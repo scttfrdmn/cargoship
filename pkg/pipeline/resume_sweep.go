@@ -90,11 +90,11 @@ type sweepAPI interface {
 //   - A data object (under shard-<n>/ or files/) is deleted when m doesn't
 //     name it, this run didn't send it, deleteReplaced didn't handle it, and
 //     S3 dates it before this run started. #2312: an object at a key a
-//     direct upload from v0.31.0 to v0.43.x stored a file at, outside
-//     shard-<n>/ and files/, is never deleted; keptLegacy says and counts
-//     those m doesn't name. One such an upload stored under shard-<n>/ or
-//     files/, of a source file whose path starts with one, can't be told
-//     from a stopped run's data object, and is deleted as one.
+//     direct upload from v0.31.0 to v0.43.x stored a file at is never
+//     deleted; keptLegacy says and counts those m doesn't name. One such an
+//     upload stored under shard-<n>/ or files/, of a source file whose path
+//     starts with one, is told from a stopped run's data object by a HEAD
+//     (keepLegacyData, review round 4), and one whose HEAD fails is kept.
 //   - A multipart upload initiated before this run started is aborted once it
 //     has received no part for sweepQuietPeriod. One that received a part
 //     since is left and named: a run may still be storing it.
@@ -156,13 +156,14 @@ func (p *Pipeline) sweepWith(ctx context.Context, client sweepAPI, m *manifest.M
 	roots := p.sweepRoots()
 	keep, stored := p.sweepKeeps(m, roots[0])
 	listed := p.unnamedObjects(ctx, client, roots, keep)
-	p.keptLegacy(ctx, client, roots, listed.legacy) // #2312
 	cutoff := p.sweepCutoff(listed.clock)
 	if p.config.SyncCycle == resume.CycleGhostship {
+		p.keptLegacy(ctx, client, roots, listed.legacy) // #2312
 		p.reportUnnamed(ctx, client, roots, cutoff, listed, keep, stored)
 		return
 	}
-	p.sweepObjects(ctx, client, roots, cutoff, listed, keep, stored)
+	data := p.sweepObjects(ctx, client, roots, cutoff, listed, keep, stored)
+	p.keptLegacy(ctx, client, roots, append(listed.legacy, data...)) // #2312
 	p.sweepUploads(ctx, client, roots, cutoff)
 	s := p.swept
 	var what []string
@@ -419,8 +420,8 @@ type sweepListing struct {
 // and stores every file again; the stopped run's copies stayed, billed,
 // named by no manifest, and said nowhere. A copy it stored under shard-<n>/
 // or files/, of a source file whose path starts with one, is data here, as
-// nothing in its key tells it from a stopped run's (docs/guides/resuming.md
-// names this exception).
+// nothing in its key tells it from a stopped run's: sweepObjects HEADs it
+// before it deletes it (keepLegacyData).
 func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2APIClient, roots []string,
 	keep map[string]bool) sweepListing {
 	l := sweepListing{seen: map[string]bool{}}
@@ -831,9 +832,10 @@ func (p *Pipeline) ownWhere(roots []string, who string) string {
 // doesn't hold and S3 dates before cutoff, in no root below them that holds
 // an upload's manifest (ownUnheld), and what cleanedLeft takes; stored is
 // keep's keys as stored (sweepKeeps). #2203: those it keeps for their date
-// are said and counted (keptRecent).
+// are said and counted (keptRecent). #2312: it returns, undeleted, those a
+// direct upload before v0.44.0 stored under files/ or shard- (keepLegacyData).
 func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, roots []string, cutoff time.Time,
-	listed sweepListing, keep, stored map[string]bool) {
+	listed sweepListing, keep, stored map[string]bool) (legacy []sweptObject) {
 	if listed.err != nil {
 		fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s to remove what a stopped run left there: %v. Any "+
 			"object such a run stored there that no manifest names stays billed, and the budget doesn't count it\n",
@@ -844,6 +846,9 @@ func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, roots []st
 	p.keptRecent(recent, cutoff, p.ownWhere(roots, "run"))
 	kept, shared := cleanedKeeps(keep, stored, listed.seen)
 	left = append(left, p.cleanedLeft(ctx, client, cutoff, kept, shared, "run", "remove")...) // #2111
+	// #2312 review round 4: a copy a direct upload before v0.44.0 stored of a
+	// source file under files/ or shard-, which no key tells from these.
+	left, legacy = p.keepLegacyData(ctx, client, roots, left)
 	// #2061: an object is booked deleted only when the answer lists it so, or
 	// a HEAD finds it gone (manifest.DeleteConfirmed, #2035). A Quiet delete's
 	// answer lists only the keys S3 couldn't delete, so an empty 200 from a
@@ -878,6 +883,7 @@ func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, roots []st
 			p.noteUndeletedIn(o.class, ClassTotal{Bytes: o.bytes, Stored: o.bytes, Objects: 1})
 		}
 	}
+	return legacy
 }
 
 // unnamedShown is how many of a stopped cycle's objects reportUnnamed names.
