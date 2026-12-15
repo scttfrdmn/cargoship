@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"os"
+	"path"
 	"path/filepath"
 	"testing"
 
@@ -57,37 +59,79 @@ func TestKeyNamingRecordedBucket(t *testing.T) {
 	}
 }
 
+// TestRefuseQualifiedCompaction (the #2437 review, N1): prune refuses only a
+// compaction that merges a version whose keys name the bucket it was copied
+// from. A plan that compacts nothing, as one with nothing to prune doesn't,
+// a version that builds on none, which isn't compacted, and a chain read in
+// the bucket its keys name aren't refused.
+func TestRefuseQualifiedCompaction(t *testing.T) {
+	ctx := context.Background()
+	v1 := &manifest.Manifest{UploadID: "v1", Bucket: "src", Prefix: "archives",
+		Chunks: []manifest.ChunkEntry{{S3Key: "src/archives/uploads/v1/shard-0/chunk-0.tar.zst"}}}
+	v2 := &manifest.Manifest{UploadID: "v2", Bucket: "src", Prefix: "archives", PreviousManifestID: "v1",
+		Chunks: []manifest.ChunkEntry{{S3Key: "uploads/v2/shard-0/chunk-0.tar.zst"}}}
+	fetch := inMemoryFetch([]*manifest.Manifest{v1, v2})
+	assert.NoError(t, refuseQualifiedCompaction(ctx, nil, fetch, "dst"), "nothing compacted")
+	assert.NoError(t, refuseQualifiedCompaction(ctx, []string{"v1"}, fetch, "dst"), "v1 builds on none")
+	assert.NoError(t, refuseQualifiedCompaction(ctx, []string{"v2"}, fetch, "src"), "read in the bucket its keys name")
+	err := refuseQualifiedCompaction(ctx, []string{"v2"}, fetch, "dst")
+	require.Error(t, err)
+	for _, s := range []string{"compacting version v2 merges version v1", `"src/archives/uploads/v1/shard-0/chunk-0.tar.zst"`,
+		`read from bucket "dst"`, "nothing was changed", `if its versions are the ones stored in bucket "src", prune it there`} {
+		assert.Contains(t, err.Error(), s)
+	}
+}
+
 // TestKeyNamingRecordedBucket_TheReleasedFixtures: of what the released
 // binaries stored (tests/e2e/testdata/archives, #322), only the chunked
 // uploads of v0.14.0 and v0.15.0 record keys that name their bucket, so only
 // a copy of one of them into another bucket is refused; every other
 // fixture, chunked or direct, is pruned in the bucket it is copied to, as
 // #2090 lets it (TestPrune_CompactsAnOldRootChainRestorably prunes v0.16.1's
-// there).
+// there). Each manifest a fixture stores is checked, every version of a
+// chain's too, and each records a bucket, so the check of its keys is one
+// (the #2437 review, N3). An encrypted fixture's manifest is sealed, so it
+// reads as one that records no bucket, and prune refuses an encrypted
+// dataset before it asks (encryptedPruneRefusal).
 func TestKeyNamingRecordedBucket_TheReleasedFixtures(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "tests", "e2e", "testdata", "archives")
 	fixtures, err := filepath.Glob(filepath.Join(root, "v*", "*", "fixture.json"))
 	require.NoError(t, err)
 	require.NotEmpty(t, fixtures)
-	for _, path := range fixtures {
-		dir := filepath.Dir(path)
+	for _, fixture := range fixtures {
+		dir := filepath.Dir(fixture)
 		version, layout := filepath.Base(filepath.Dir(dir)), filepath.Base(dir)
 		t.Run(version+"/"+layout, func(t *testing.T) {
-			data, err := os.ReadFile(path)
+			data, err := os.ReadFile(fixture)
 			require.NoError(t, err)
 			var f struct {
 				ManifestKey string `json:"manifest_key"`
 			}
 			require.NoError(t, json.Unmarshal(data, &f))
-			m, err := manifest.LoadManifestFromFile(filepath.Join(dir, "objects", filepath.FromSlash(f.ManifestKey)))
-			require.NoError(t, err)
-			names := (version == "v0.14.0" || version == "v0.15.0") && layout == "chunked"
-			if names {
-				require.NotEmpty(t, m.Bucket)
+			if path.Base(f.ManifestKey) == manifest.EncryptedManifestFileNameGZ {
+				m, err := manifest.LoadManifestFromFile(filepath.Join(dir, "objects", filepath.FromSlash(f.ManifestKey)))
+				require.NoError(t, err)
+				assert.Empty(t, m.Bucket, "sealed: no bucket to check")
+				assert.Empty(t, keyNamingRecordedBucket(m, "another-bucket"))
+				return
 			}
-			key := keyNamingRecordedBucket(m, "another-bucket")
-			assert.Equal(t, names, key != "", "the key %q", key)
-			assert.Empty(t, keyNamingRecordedBucket(m, m.Bucket), "in the bucket it records")
+			var paths []string
+			require.NoError(t, filepath.WalkDir(filepath.Join(dir, "objects"), func(p string, d os.DirEntry, err error) error {
+				if err == nil && !d.IsDir() && (d.Name() == manifest.ManifestFileNameGZ || d.Name() == "manifest.json") {
+					paths = append(paths, p)
+				}
+				return err
+			}))
+			require.NotEmpty(t, paths)
+			names := (version == "v0.14.0" || version == "v0.15.0") && layout == "chunked"
+			for _, p := range paths {
+				m, err := manifest.LoadManifestFromFile(p)
+				require.NoError(t, err)
+				require.NotEmpty(t, m.Bucket, "%s records the bucket it was stored in, or the check of its keys tests nothing", p)
+				key := keyNamingRecordedBucket(m, "another-bucket")
+				assert.Equal(t, names, key != "", "%s: the key %q", p, key)
+				assert.Empty(t, keyNamingRecordedBucket(m, m.Bucket), "%s, in the bucket it records", p)
+			}
 		})
 	}
 }

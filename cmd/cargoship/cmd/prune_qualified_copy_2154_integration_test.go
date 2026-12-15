@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -86,17 +87,23 @@ func (f fixture2154) store(t *testing.T, e *uploadEmulator, bucket string) {
 // v0.16.0 records them, is still pruned in the bucket it is copied to
 // (TestPrune_PrunesADatasetCopiedFromAnotherBucketThere,
 // TestPrune_CompactsAnOldRootChainRestorably), and so is this chain in the
-// bucket its keys name.
+// bucket its keys name. A prune of the copy that compacts nothing, as one
+// keeping both versions doesn't, isn't refused (the #2437 review, N1): it
+// has nothing to prune, as before.
 func TestPrune_RefusesACopyWhoseChunkKeysNameAnotherBucket(t *testing.T) {
 	for _, tc := range []struct {
 		version string
 		copied  bool // stored in another bucket than the one its keys name
+		keep    int  // --keep-last, of the two versions
 	}{
-		{"v0.14.0", true}, {"v0.15.0", true}, {"v0.15.0", false},
+		{"v0.14.0", true, 1}, {"v0.15.0", true, 1}, {"v0.15.0", false, 1}, {"v0.15.0", true, 2},
 	} {
 		name := tc.version + ", in another bucket"
 		if !tc.copied {
 			name = tc.version + ", in the bucket its keys name"
+		}
+		if tc.keep > 1 {
+			name += ", keeping both"
 		}
 		t.Run(name, func(t *testing.T) {
 			f := loadFixture2154(t, tc.version)
@@ -117,7 +124,13 @@ func TestPrune_RefusesACopyWhoseChunkKeysNameAnotherBucket(t *testing.T) {
 			before := objectsUnder2090(t, e.s3, e.bucket, f.Prefix)
 
 			out, err = runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+f.Prefix, "--dataset-id", f.UploadID,
-				"--keep-last", "1", "--force", "--allow-mixed-roots", "--region", testRegion)
+				"--keep-last", strconv.Itoa(tc.keep), "--force", "--allow-mixed-roots", "--region", testRegion)
+			if tc.keep > 1 {
+				require.NoError(t, err, "a prune that compacts nothing isn't refused:\n%s", out)
+				assert.Contains(t, out, "Nothing to prune")
+				assert.Equal(t, before, objectsUnder2090(t, e.s3, e.bucket, f.Prefix), "nothing written or deleted")
+				return
+			}
 			if !tc.copied {
 				require.NoError(t, err, "pruned where its keys point:\n%s", out)
 				assert.Empty(t, e.manifest2151(t, f.Prefix, v2).PreviousManifestID, "V2 is compacted")
@@ -125,6 +138,8 @@ func TestPrune_RefusesACopyWhoseChunkKeysNameAnotherBucket(t *testing.T) {
 			}
 			require.Error(t, err, "a copy whose chunk keys name another bucket isn't pruned:\n%s", out)
 			assert.Contains(t, err.Error(), "prune does not yet support a copy whose keys name the bucket it was copied from")
+			assert.Contains(t, err.Error(), "compacting version "+v2+" merges version "+f.UploadID)
+			assert.Contains(t, err.Error(), "keep the dataset unpruned here")
 			for _, s := range []string{f.UploadID, `"` + f.bucket(t) + `"`, `"` + e.bucket + `"`} {
 				assert.Contains(t, err.Error(), s)
 			}

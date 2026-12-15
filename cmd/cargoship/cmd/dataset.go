@@ -248,17 +248,6 @@ records neither, so it only warns.`,
 					return fmt.Errorf("prune does not yet support a copied or moved dataset: version %s records prefix %q but was read from %q "+
 						"(restore and verify read it from here; delete --allow-relocated removes it one upload at a time)", m.UploadID, m.Prefix, prefix)
 				}
-				// #2154: a version copied here from another bucket is pruned
-				// here, and its compaction records this bucket (#2090). A
-				// key that names the bucket it was copied from, as an
-				// uploader before v0.16.0 recorded each chunk's, then
-				// resolves to an object that isn't stored, so prune would
-				// write a compaction it can't keep. Before it writes anything.
-				if key := keyNamingRecordedBucket(m, bucket); key != "" {
-					return fmt.Errorf("prune does not yet support a copy whose keys name the bucket it was copied from: version %s records bucket %q, "+
-						"and its key %q names it, but it was read from bucket %q, so a compaction here would name objects that aren't stored "+
-						"(restore and verify read it from here; prune it in bucket %q, which its keys name)", m.UploadID, m.Bucket, key, bucket, m.Bucket)
-				}
 				members = append(members, m)
 			}
 			if len(encrypted) > 0 {
@@ -291,6 +280,12 @@ records neither, so it only warns.`,
 				if plan, err = manifest.PlanKeepLast(ctx, members, keepLast, fetch, ids...); err != nil {
 					return err
 				}
+			}
+			// #2154: and none of its compactions merges a version whose keys
+			// name the bucket it was copied from, before it writes anything,
+			// in a dry run too.
+			if err := refuseQualifiedCompaction(ctx, plan.CompactIDs, fetch, bucket); err != nil {
+				return err
 			}
 			out := cmd.OutOrStdout()
 			// #1858 review round 4: on stderr, and prune exits 1 once it is
@@ -2483,6 +2478,42 @@ func warnDatasetKeys(ctx context.Context, w io.Writer, all []*manifest.Manifest,
 	}
 	notes, err := manifest.CheckListedManifestKeys(members, sources, trusted)
 	warnManifestKeys(w, notes, err)
+}
+
+// refuseQualifiedCompaction is the refusal of a prune whose compactions,
+// compactIDs, merge a version whose keys name the bucket it was copied from
+// (keyNamingRecordedBucket), read through fetch from bucket, or nil when
+// none does (#2154). A version copied here from another bucket is pruned
+// here, and its compaction records this bucket (#2090), so such a key, as an
+// uploader before v0.16.0 recorded each chunk's, would resolve to an object
+// that isn't stored: prune wrote the compaction, and the check before its
+// deletes then refused, saying another command had deleted those objects. A
+// prune that compacts no such version, such as one with nothing to prune,
+// isn't refused (the #2437 review, N1).
+func refuseQualifiedCompaction(ctx context.Context, compactIDs []string, fetch manifest.ChainFetcher, bucket string) error {
+	for _, id := range compactIDs {
+		target, err := fetch(ctx, id)
+		if err != nil {
+			return fmt.Errorf("load compaction target %s: %w", id, err)
+		}
+		if target.PreviousManifestID == "" {
+			continue // it isn't compacted (compactVersion)
+		}
+		chain, err := manifest.ResolveChain(ctx, target, fetch)
+		if err != nil {
+			return fmt.Errorf("resolve chain of %s: %w", id, err)
+		}
+		for _, m := range chain {
+			if key := keyNamingRecordedBucket(m, bucket); key != "" {
+				return fmt.Errorf("prune does not yet support a copy whose keys name the bucket it was copied from: compacting version %s "+
+					"merges version %s, which records bucket %q, and its key %q names it, but the dataset was read from bucket %q, where "+
+					"the compaction would name objects that aren't stored, so nothing was changed (restore and verify read it from here; "+
+					"keep the dataset unpruned here or, if its versions are the ones stored in bucket %q, prune it there)",
+					id, m.UploadID, m.Bucket, key, bucket, m.Bucket)
+			}
+		}
+	}
+	return nil
 }
 
 // keyNamingRecordedBucket is a key of m, read from bucket, that names the
