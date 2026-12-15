@@ -186,7 +186,7 @@ Exit Codes:
 				m, src, err := readUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID,
 					manifest.DownloadOptions{AllowRelocated: allowRelocated, RootedLocation: true})
 				if err != nil {
-					return fmt.Errorf("failed to download manifest from S3: %w", err)
+					return manifestReadError(err) // #2392: once
 				}
 
 				fmt.Printf("✅ Manifest downloaded successfully\n")

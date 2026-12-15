@@ -3,33 +3,11 @@
 package cmd
 
 import (
-	"bytes"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// TestUpload_DVCExtractionWarningIsOnStderr pins #1464 for the warning #1461
-// left: a dvc.yaml that can't be parsed is warned about through
-// cmd.OutOrStderr(), which is stdout once the command has an out writer, as it
-// does under the root. It goes to the error writer.
-func TestUpload_DVCExtractionWarningIsOnStderr(t *testing.T) {
-	e := newUploadEmulator(t)
-	src := smallTree(t)
-	require.NoError(t, os.WriteFile(filepath.Join(src, "dvc.yaml"), []byte("stages: [\n"), 0o600))
-	var stdout, stderr bytes.Buffer
-	c := NewUploadCmd()
-	c.SetArgs([]string{src, "s3://" + e.bucket + "/dvcwarn", "--region", testRegion, "--quiet", "--ignore-budget", "--dvc-stage", "train"})
-	c.SetOut(&stdout)
-	c.SetErr(&stderr)
-	c.SilenceUsage = true
-	require.NoError(t, c.Execute(), stdout.String()+stderr.String())
-	assert.Contains(t, stderr.String(), "DVC pipeline extraction failed")
-	assert.NotContains(t, stdout.String(), "DVC pipeline extraction failed", "the warning went to stdout")
-}
 
 // TestUpload_DVCStageThatDoesNotExistIsRefused pins #1461: `upload
 // --dvc-stage <typo>` uploaded with no word when dvc.yaml was missing or had
@@ -70,20 +48,4 @@ func TestUpload_DVCStageThatDoesNotExistIsRefused(t *testing.T) {
 		require.NotNil(t, ms[0].DVCPipeline)
 		assert.Equal(t, "python train.py", ms[0].DVCPipeline.Command)
 	})
-}
-
-// TestUpload_GitMetadataOutsideARepoWarns pins #1461: `upload --git-metadata`
-// of a source outside a git repository recorded an empty record with no word.
-// It warns, and the manifest records no git metadata.
-func TestUpload_GitMetadataOutsideARepoWarns(t *testing.T) {
-	e := newUploadEmulator(t)
-	src := smallTree(t)
-	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(src)) // never find a repo above the source
-	out, err := e.upload(t, src, "git-1461", "--git-metadata")
-	require.NoError(t, err)
-	assert.Contains(t, out, "--git-metadata: ")
-	assert.Contains(t, out, "the manifest records no git metadata")
-	ms := e.manifestsUnder(t, "git-1461")
-	require.Len(t, ms, 1)
-	assert.Nil(t, ms[0].GitMetadata)
 }

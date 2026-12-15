@@ -268,6 +268,9 @@ version instead.
 			// with nothing to upload, or only deletions to record, wasn't
 			// refused at all. A dry run writes nothing, and isn't. The gate
 			// keeps its own check.
+			if err := refuseFilePolicies(settings, "sync", storageClass); err != nil && !dryRun { // #2318: --ignore-budget too, not a dry run
+				return err
+			}
 			if !ignoreBudget && !dryRun {
 				if err := refuseFileBudgets(settings, "sync"); err != nil {
 					return err
@@ -574,6 +577,10 @@ version instead.
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n", mixedChainNote(previousManifest, mixed))
 				}
 				jsonRes.Unchanged = true
+				// #2320: a dry run with no changes is a dry run too, and
+				// direct is how the dataset stores its files.
+				jsonRes.DryRun = dryRun
+				jsonRes.Direct = parentTransferMode(previousManifest) == resume.TransferModeDirect
 				if jsonOut && previousManifest != nil {
 					// #1279: the current version, which this sync leaves as it is.
 					id, next := manifest.NextVersion(ctx, previousManifest, store.fetcherFor(previousManifest))
@@ -611,6 +618,9 @@ version instead.
 				// #1279: files and bytes are what the sync would upload.
 				jsonRes.DryRun = true
 				jsonRes.Files, jsonRes.Bytes, jsonRes.Deleted = int64(len(changedFiles)), totalSize, len(delta.Deleted)
+				if jsonOut { // #2320: as the sync would store them
+					jsonRes.Direct = syncDryRunDirect(ctx, absPath, changedFiles, excludes, previousManifest, chunkFlags, encryptManifest)
+				}
 				return nil
 			}
 			// #1888: a version that gives its dataset an encrypted manifest says
@@ -634,6 +644,7 @@ version instead.
 					bucket: bucket, prefix: prefix, region: cargoconfig.ClientBucketRegion(s3Client, bucket), sourcePath: absPath, sourceLink: root.Link(), writerID: resolvedWriterID,
 					previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
 					datasetID: datasetID, versionOrdinal: versionOrdinal, enc: enc,
+					foldsCase: previousManifest.SourceFoldsCase, // #2297 review
 				})
 				if err != nil {
 					// It stores nothing but its manifest, so nothing is left to delete.
@@ -909,7 +920,8 @@ version instead.
 	// #725: parity with `upload`. Previously sync had no such flag AND no checksums,
 	// so fleet users got the no-checksum trade silently, with no way to decline it.
 	cmd.Flags().BoolVar(&noFileChecksums, "no-file-checksums", false,
-		"Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity)")
+		"Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity, "+
+			"and a resume takes a stored file as unchanged on its size and modification time alone)")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Quiet mode (minimal output)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, uploadJSONFlagHelp) // #1279
 	// Issue #520: writer isolation (fleet).
@@ -1072,6 +1084,12 @@ func passOr(remedy string) func(pass, keep string) string {
 	}
 }
 
+// syncSourceCaseProbe, when set, is the pipeline's ProbeSourceCase for each
+// sync and ghostship cycle: a hook for tests, which make a source on a
+// filesystem that keeps case read as one that ignores it (#2297 review). A
+// run leaves it nil, and the pipeline probes the source.
+var syncSourceCaseProbe func(dir string) *bool
+
 // newSyncPipelineConfig builds the pipeline config for `cargoship sync`.
 //
 // #425: this MUST set UseRealS3 + S3Client. Without them NewPipeline defaults
@@ -1097,6 +1115,8 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	cfg.ShardCount = p.shardCount
 	cfg.SourcePath = p.sourcePath
 	cfg.SourceLink = p.sourceLink // #1359
+	// #2297 review: nil but in tests.
+	cfg.ProbeSourceCase = syncSourceCaseProbe
 
 	// Real S3 upload — see the #425 note above.
 	cfg.S3Client = p.s3Client

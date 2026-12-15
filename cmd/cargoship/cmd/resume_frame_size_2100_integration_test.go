@@ -77,23 +77,23 @@ const frameWarning2100 = "records a frame size of 16 bytes, below the 64 KiB min
 // that names the upload and both sizes, and the upload holds chunks of both
 // frame sizes, which every reader reads: restore, verify --deep and the
 // ranged GET of a single file's frame.
-// `upload --resume` takes --frame-size, never the recorded size, so it framed
-// at the default before #2100 too, and doesn't warn.
+// `upload --resume` took --frame-size, never the recorded size, so it framed
+// at the default before #2100 too, and didn't warn. Since #2386 it keeps the
+// recorded size, as the others do, so it warns as they do.
 func TestResumes_FrameARecordedSizeBelowTheMinimumAtTheDefault(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		resume func(t *testing.T, e *uploadEmulator, src, prefix, id string) (string, error)
-		warns  bool
 	}{
 		{"cargoship resume", func(t *testing.T, _ *uploadEmulator, _, _, id string) (string, error) {
 			return runResumeCmd(t, id)
-		}, true},
+		}},
 		{"create upload --resume", func(t *testing.T, e *uploadEmulator, src, prefix, id string) (string, error) {
 			return runCreateUploadDirs(t, e, src, "--prefix", prefix, "--resume", "--upload-id", id)
-		}, true},
+		}},
 		{"upload --resume", func(t *testing.T, e *uploadEmulator, src, prefix, _ string) (string, error) {
 			return e.upload(t, src, prefix, "--resume")
-		}, false},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -102,12 +102,8 @@ func TestResumes_FrameARecordedSizeBelowTheMinimumAtTheDefault(t *testing.T) {
 
 			out, err := tc.resume(t, e, src, prefix, id)
 			require.NoError(t, err, out)
-			if tc.warns {
-				assert.Equal(t, 1, strings.Count(out, "upload "+id+"'s state "+frameWarning2100),
-					"one warning names the upload and both sizes:\n%s", out)
-			} else {
-				assert.NotContains(t, out, frameWarning2100)
-			}
+			assert.Equal(t, 1, strings.Count(out, "upload "+id+"'s state "+frameWarning2100),
+				"one warning names the upload and both sizes:\n%s", out)
 
 			ms := e.manifestsUnder(t, prefix)
 			require.Len(t, ms, 1)

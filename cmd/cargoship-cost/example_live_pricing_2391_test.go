@@ -10,12 +10,13 @@ import (
 
 // TestLoadConfig_TheExampleKeepsLivePricing pins #2391: the cargoship CLI
 // doesn't read use_aws_pricing_api, but this tool, whose --config
-// examples/cost-config.yaml is, does. A config it loads starts from zero,
-// so an example without the key would price every estimate from the dated
-// offline fallback, with no live Price List API call. The example sets it.
+// examples/cost-config.yaml is, does, so the example keeps the key rather
+// than dropping it as unread. It prices live, from the Price List API, not
+// the dated offline fallback. (Since #2395 a --config without the key keeps
+// the default, also live: TestLoadConfig_WithoutTheKeyStillPricesLive.)
 func TestLoadConfig_TheExampleKeepsLivePricing(t *testing.T) {
 	cfg, err := loadConfig(filepath.Join("..", "..", "examples", "cost-config.yaml"))
 	require.NoError(t, err)
 	assert.True(t, cfg.CostControl.Pricing.UseAWSPricingAPI,
-		"examples/cost-config.yaml doesn't set use_aws_pricing_api: true, so cargoship-cost prices it offline")
+		"cargoship-cost prices examples/cost-config.yaml offline")
 }

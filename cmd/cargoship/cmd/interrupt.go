@@ -67,11 +67,48 @@ func warnRunSignal(w io.Writer, sig os.Signal, id string, result *pipeline.Resul
 type InterruptedError struct {
 	Signal   os.Signal
 	UploadID string
+	// Unsaved is set when the run saved no local resume state (#2392), as
+	// when the signal landed before its first write, as it checked that its
+	// upload ID is unused; Started when the run reached its stages, and so
+	// may have stored something. An upload error that leaves Unsaved unset
+	// says to --resume.
+	Unsaved, Started bool
+	// Partial is set, with Unsaved, when the upload's partial manifest is
+	// stored (pipeline.Result.PartialManifestStored), which `create upload
+	// --resume` continues from with no local state (#2392 review). Dir is
+	// the SOURCE_DIR of a create upload's run, "" for upload's.
+	Partial bool
+	Dir     string
 }
 
+// Error names the signal, what is kept, and how the upload continues. #2392:
+// one that saved no resume state isn't called resumable, as #2314's review
+// had sync's not be: --resume found no state to continue. Its review: one
+// whose partial manifest is stored is, by `create upload --resume`, so the
+// error names that, not only `cargoship delete`.
 func (e *InterruptedError) Error() string {
+	name := signalName(e.Signal)
+	switch {
+	case e.Unsaved && !e.Started:
+		return fmt.Sprintf("upload %s interrupted by %s before it stored anything: nothing is kept and no resume "+
+			"state was saved, so running the same command again is all it takes", e.UploadID, name)
+	case e.Unsaved && e.Partial && e.Dir != "":
+		return fmt.Sprintf("upload %s interrupted by %s: the chunks stored so far and its partial manifest are kept, "+
+			"but its local resume state isn't; run `cargoship create upload --resume %s` with the same --bucket and "+
+			"--prefix to continue it, which finds the upload by its partial manifest", e.UploadID, name, e.Dir)
+	case e.Unsaved && e.Partial:
+		return fmt.Sprintf("upload %s interrupted by %s: what it stored so far and its partial manifest are kept, but "+
+			"no local resume state was saved, so upload --resume can't continue it. `cargoship create upload --resume` "+
+			"of the same source and destination can finish it from its partial manifest. Running the same command "+
+			"again instead uploads it as a new upload, and `cargoship delete` upload %s removes what this one stored",
+			e.UploadID, name, e.UploadID)
+	case e.Unsaved:
+		return fmt.Sprintf("upload %s interrupted by %s: what it stored so far is kept, but no resume state was "+
+			"saved, so --resume can't continue it. Running the same command again uploads it as a new upload, and "+
+			"`cargoship delete` upload %s removes what this one stored", e.UploadID, name, e.UploadID)
+	}
 	return fmt.Sprintf("upload %s interrupted by %s: the chunks stored so far and the resume state are kept; "+
-		"run the same command with --resume to continue it", e.UploadID, signalName(e.Signal))
+		"run the same command with --resume to continue it", e.UploadID, name)
 }
 
 // ExitCode is 128 plus the signal number, the shell's convention for a
@@ -124,13 +161,43 @@ func cancelOnSignal(parent context.Context) (ctx context.Context, caught func() 
 // cycle's save hangs. NotifyContext kept both signals registered until stop,
 // which RunE deferred, so every signal after the first was swallowed (#2314
 // review). context.Cause(ctx) is still the signal's "… signal received".
-func notifyContext(parent context.Context) (ctx context.Context, stop context.CancelFunc) {
-	ctx, stop = signal.NotifyContext(parent, syscall.SIGINT, syscall.SIGTERM)
+// #2392: caught reports the signal (nil if none), so a `--once` run it
+// stopped exits 130 or 143. A signal still undelivered as stop releases them
+// isn't reported: stop is for when the agent is done.
+func notifyContext(parent context.Context) (ctx context.Context, caught func() os.Signal, stop func()) {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
+	ctx, cancel := context.WithCancelCause(parent)
+	var mu sync.Mutex
+	var got os.Signal
+	exited := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		stop()
+		defer close(exited)
+		select {
+		case sig := <-ch:
+			signal.Stop(ch)
+			mu.Lock()
+			got = sig
+			mu.Unlock()
+			// signal.NotifyContext's cause reads so.
+			cancel(fmt.Errorf("%v signal received", sig))
+		case <-ctx.Done():
+			signal.Stop(ch)
+		}
 	}()
-	return ctx, stop
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			cancel(nil)
+			<-exited
+		})
+	}
+	caught = func() os.Signal {
+		mu.Lock()
+		defer mu.Unlock()
+		return got
+	}
+	return ctx, caught, stop
 }
 
 // cancelOnSignals is cancelOnSignal for the signals delivered to ch, which
