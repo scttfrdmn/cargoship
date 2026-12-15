@@ -102,7 +102,9 @@ func (e *uploadEmulator) sealContentUnder(t *testing.T, m *manifest.Manifest, ke
 // and put a plaintext decoy beside it. The check judged the decoy, and with
 // --trust-plaintext-manifest the sync built v3 on the content sealed under
 // the other key. The object read is judged now, and content that disagrees
-// with the form it was read in is refused, whatever is trusted.
+// with the form it was read in is refused, whatever is trusted. Round 2:
+// that refusal comes first, as sync's own: the key refusal of the same
+// version said to trust its key, which got only to this one.
 func TestSync_JudgesTheManifestObjectItBuildsOn(t *testing.T) {
 	e := newUploadEmulator(t)
 	key, other := e.newKey(t), e.newKey(t)
@@ -144,29 +146,27 @@ func TestSync_JudgesTheManifestObjectItBuildsOn(t *testing.T) {
 		assert.Len(t, encryptedVersions(t, e, prefix), 2, "no version is built on it")
 		return err
 	}
-	for _, args := range [][]string{nil, {"--trust-plaintext-manifest"}} {
+	for _, args := range [][]string{nil, {"--trust-plaintext-manifest"}, {"--trust-manifest-key", other}} {
 		t.Run(fmt.Sprintf("with %v", args), func(t *testing.T) {
 			err := sync(t, args...)
-			require.Error(t, err, "the object read, sealed under another key, is judged")
-			assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
-			assert.Contains(t, err.Error(), other)
+			require.Error(t, err, "what it holds records no manifest encryption: no CargoShip writer seals that")
+			assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
+			assert.NotErrorIs(t, err, manifest.ErrManifestKeyNotTrusted, "no key trusted gets past it")
+			assert.ErrorContains(t, err, "records no manifest encryption")
+			assert.ErrorContains(t, err, "sync refused: ", "#2363 review 2, nit 6: said as sync's own refusal")
+			assert.ErrorContains(t, err, other)
+			assert.NotContains(t, err.Error(), "--trust-manifest-key", "no flag gets past it")
 		})
 	}
-	t.Run("its key trusted", func(t *testing.T) {
-		err := sync(t, "--trust-manifest-key", other)
-		require.Error(t, err, "what it holds records no manifest encryption: no CargoShip writer seals that")
-		assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
-		assert.ErrorContains(t, err, "records no manifest encryption")
-	})
 }
 
 // TestSync_BuildsOnItsAliasAcrossARepoint pins the #2363 review's third
 // finding. `sync --kms-key-id alias/backups` (sync's own help example) never
-// matched the key KMS reports for a version, an ARN. After the alias was
-// re-pointed to a new key, AWS's manual rotation, every sync from the second
-// one on was refused: the HEAD, sealed under the new key, builds on a
-// version sealed under the old one. The alias is resolved to the key it
-// points at now, once a run, as the run seals under it.
+// matched the key KMS reports for a version, an ARN. The alias is resolved to
+// the key it points at now, as the run seals under it. Round 2: after the
+// alias is re-pointed to a new key, AWS's manual rotation, the versions
+// sealed under the old key are built on with that key trusted, on each run,
+// as after any move to a new key, until a full version under the new one.
 func TestSync_BuildsOnItsAliasAcrossARepoint(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -182,25 +182,39 @@ func TestSync_BuildsOnItsAliasAcrossARepoint(t *testing.T) {
 	target := aws.ToString(k1.KeyMetadata.Arn)
 	restored := map[string]bool{}
 	n := 0
-	sync := func(t *testing.T) {
+	sync := func(t *testing.T, args ...string) (string, error) {
 		t.Helper()
 		n++
 		touchFile(t, src, fmt.Sprintf("f%d.txt", n), "cargoship-test 2363 alias\n", time.Now().Add(-time.Hour))
-		out, err := runOut(t, NewSyncCmd(), src, "s3://"+e.bucket+"/"+prefix, "--region", testRegion,
-			"--kms-key-id", alias, "--encrypt-manifest")
+		out, err := runOut(t, NewSyncCmd(), append([]string{src, "s3://" + e.bucket + "/" + prefix, "--region", testRegion,
+			"--kms-key-id", alias, "--encrypt-manifest"}, args...)...)
+		t.Log(out)
+		e.storeUnderARN(t, prefix, alias, target, restored)
+		return out, err
+	}
+	for range 2 {
+		out, err := sync(t)
 		require.NoError(t, err, "sync %d:\n%s", n, out)
 		assert.NotContains(t, out, "trusted on request")
-		e.storeUnderARN(t, prefix, alias, target, restored)
 	}
-	sync(t)
-	sync(t)
 	_, err = e.kms.UpdateAlias(ctx, &kms.UpdateAliasInput{AliasName: aws.String(alias), TargetKeyId: k2.KeyMetadata.KeyId})
 	require.NoError(t, err)
+	old := target
 	target = aws.ToString(k2.KeyMetadata.Arn)
-	sync(t) // the first under k2, on versions sealed under k1
-	sync(t) // on one sealed under k2, which the alias names now
-	sync(t)
-	assert.Len(t, encryptedVersions(t, e, prefix), 5)
+	_, err = sync(t) // the first under k2, on versions sealed under k1
+	assertRefusedUntrustedKey(t, err, encryptedVersions(t, e, prefix)[1].UploadID, old, target)
+	for range 2 { // on one sealed under k2, which the alias names now, over those under k1
+		out, err := sync(t, "--trust-manifest-key", old)
+		require.NoError(t, err, "sync %d:\n%s", n, out)
+		assert.Contains(t, out, "trusted on request (--trust-manifest-key "+old+")")
+		assert.Contains(t, out, "not this writer's own key "+target, "the alias resolved")
+	}
+	out, err := sync(t, "--force")
+	require.NoError(t, err, out)
+	out, err = sync(t)
+	require.NoError(t, err, "after a full version under k2:\n%s", out)
+	assert.NotContains(t, out, "trusted on request")
+	assert.Len(t, encryptedVersions(t, e, prefix), 6)
 }
 
 // storeUnderARN stores each object under prefix that isn't in done and is

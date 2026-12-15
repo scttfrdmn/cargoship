@@ -424,6 +424,15 @@ type ManifestKeyError struct {
 	// Err is why how the data it reads is stored couldn't be read, when it
 	// couldn't; Want is then "".
 	Err error
+	// Writer is set for a writer's refusal (CheckChain, #2363 review 2): the
+	// key the writer seals what it writes under. Key is then neither it nor
+	// a key TrustKeys names. Over is the version above, which builds on it,
+	// sealed under Want ("" for one whose manifest is plaintext, or whose key
+	// the read didn't learn); "" when Want is Writer, for the version the
+	// writer would write over it. More counts the older versions of the chain
+	// sealed under Key too.
+	Writer, Over string
+	More         int
 }
 
 // sealedWhy is why a manifest sealed under another key than its dataset's is
@@ -443,14 +452,42 @@ func (e *ManifestKeyError) Error() string {
 	}
 	head := fmt.Sprintf("upload %s's encrypted manifest %s is sealed under KMS key %s", e.UploadID, e.Location, e.Key)
 	switch {
-	case errors.Is(e.Err, errNoKeyShown): // #2363 review
-		return fmt.Sprintf("%s, but %v. Nothing else shows that key is the dataset's, so it is not trusted; %s", head,
-			e.Err, e.way())
+	case e.Writer != "":
+		return e.writerError(head)
 	case e.Err != nil:
 		return fmt.Sprintf("%s, and couldn't be checked against how the data it reads is stored: %v. Nothing else shows "+
 			"that key is the dataset's, so it is not trusted; %s", head, e.Err, e.way())
 	}
 	return fmt.Sprintf("%s, but %s. %s; %s", head, e.judged(), sealedWhy, e.way())
+}
+
+// writerError is Error for a writer's refusal, whose head names the version
+// refused and its key (#2363 review 2). It names the key it was judged
+// against, and says how past it: trusting the key refused, which only its
+// owner can tell is the dataset's.
+func (e *ManifestKeyError) writerError(head string) string {
+	var b strings.Builder
+	b.WriteString(head)
+	if e.More > 0 {
+		fmt.Fprintf(&b, " (and so are %d older versions of the chain)", e.More)
+	}
+	switch {
+	case e.Over == "":
+		fmt.Fprintf(&b, ", and this writer would seal the version it writes over it under %s", e.Want)
+	case e.Want == "":
+		fmt.Fprintf(&b, ", and upload %s, which builds on it, isn't sealed under a key this writer knows", e.Over)
+	default:
+		fmt.Fprintf(&b, ", and upload %s, which builds on it, is sealed under %s", e.Over, e.Want)
+	}
+	before := e.Want
+	if before == "" {
+		before = e.Writer
+	}
+	fmt.Fprintf(&b, ". A writer builds only on versions sealed under its own key (%s) or a key --trust-manifest-key "+
+		"names. %s. If %s isn't a key you know, someone else sealed this version, and the dataset was tampered with; if "+
+		"it is a key of this dataset (its key before a move to %s), pass --trust-manifest-key %s on each run while a "+
+		"version sealed under it is in the chain", e.Writer, sealedWhy, e.Key, before, e.Key)
+	return b.String()
 }
 
 // judged says what the key was judged against.
@@ -508,7 +545,7 @@ func (e *ManifestKeyError) Unwrap() []error {
 // ErrManifestUnchecked means how the data a plaintext manifest decides is
 // stored couldn't be read, so the manifest couldn't be judged (CheckChain,
 // #1629): a HEAD failed for a reason other than the object not being there.
-var ErrManifestUnchecked = errors.New("couldn't check a manifest against how its data is stored")
+var ErrManifestUnchecked = errors.New("couldn't check a plaintext manifest against how its data is stored")
 
 // ReadChain is what a ManifestStorageGuard knows of the chain of versions a
 // read resolved (#1615), newest first: the manifest object each version was
@@ -917,14 +954,12 @@ func (g *ManifestStorageGuard) TrustKeys(keys []string) *ManifestStorageGuard {
 }
 
 // WriterKeys tells CheckChain the KMS keys the writer stores the dataset
-// under, its --kms-key-id (#2363): an encrypted version sealed under one is
-// accepted without a request, as only someone who may use that key can seal
-// one, and the operator names it as the dataset's. A sync after a key
-// rotation builds on the version it sealed under the new key, which a read
-// refuses without --trust-manifest-key. An alias names no key here (see
-// encryption.SameKey), so a caller resolves one to the key it names first
-// (encryption.ResolveKey). A version sealed under one of keys doesn't vouch
-// for the version it builds on (checkSealedVersion). A read doesn't take it:
+// under, its --kms-key-id (#2363): with them, each encrypted version the
+// writer builds on must be sealed under one of keys or a key of TrustKeys
+// (checkSealedKeys), for no request. Only someone who may use such a key can
+// seal a version under it, and the operator names it as the dataset's. An
+// alias names no key here (see encryption.SameKey), so a caller resolves one
+// to the key it names first (encryption.ResolveKey). A read doesn't take it:
 // see TrustKeys.
 func (g *ManifestStorageGuard) WriterKeys(keys []string) *ManifestStorageGuard {
 	g.writerKeys = append([]string(nil), keys...)
@@ -1069,29 +1104,29 @@ func (g *ManifestStorageGuard) Missing() []string {
 // under a KMS key, so one stored under none is refused. That can't tell one
 // KMS key from another, as the data's own storage can.
 //
-// #2363: each encrypted version is judged by the key it is sealed under, as a
-// read judges it before serving any data (checkSealedVersion): a writer
-// skipped them, so it built each new version on one planted under another
-// key it may decrypt with, and each inherited the planted version's
-// deletions until a read refused the dataset.
+// #2363: each encrypted version is judged by the key it is sealed under: a
+// writer skipped them, so it built each new version on one planted under
+// another key it may decrypt with, and each inherited the planted version's
+// deletions until a read refused the dataset. With WriterKeys, it must be
+// sealed under one of them or a key of TrustKeys (checkSealedKeys). Without,
+// for a writer given no key, each is judged by the version it builds on, as
+// a read judges that link (ReadChain.sealedLink): such a writer's caller
+// refuses it an encrypted version to build on (no weaker encryption).
 //
 // It returns the refusals, which wrap ErrManifestDowngrade, joined with a
 // failure to read how an object is stored, which wraps ErrManifestUnchecked;
 // nil when there is neither. Notes has what it couldn't prove. A HEAD request
-// or two per plaintext version, and up to as many of its data for an
-// encrypted one that builds on no encrypted version and isn't sealed under a
-// key of WriterKeys.
+// or two per plaintext version, and none for an encrypted one.
 func (g *ManifestStorageGuard) CheckChain(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.chain == nil {
 		return fmt.Errorf("%w: the guard was given no version chain", ErrManifestUnchecked)
 	}
-	var errs []error
+	errs := g.checkSealedKeys(ctx)
 	for i, v := range g.chain.versions {
-		if sm := g.manifestOf(ctx, v.id); sm.encrypted {
-			errs = append(errs, g.checkSealedVersion(ctx, i, sm))
-			continue
+		if g.manifestOf(ctx, v.id).encrypted {
+			continue // checkSealedKeys judged it
 		}
 		w := g.judgeVersion(ctx, i)
 		if w.lookup == nil && w.verdict == nil && v.foreign != "" && !g.vouches(ctx, v.id) {
@@ -1120,52 +1155,96 @@ func (g *ManifestStorageGuard) CheckChain(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// checkSealedVersion is CheckChain's judgement of chain version i, whose
-// manifest sm is encrypted (#2363): as a read judges it (judgeSealed), by the
-// encrypted version it builds on, or else by its own data and the first
-// evidence below it. A version sealed under a key of WriterKeys is accepted
-// first, for no request. A HEAD that fails otherwise than as missing or
-// refused leaves it unchecked, as it does a plaintext one.
+// checkSealedKeys is CheckChain's judgement of the encrypted versions of the
+// chain, for no request (#2363 review 2). It returns the refusals, nil for
+// none, and adds a note of each key TrustKeys names that one is sealed
+// under.
 //
-// #2363 review: it is accepted only when something besides its envelope
-// shows its key (walk.keyed). A version that names no data, or whose only
-// evidence is data outside KMS or data noted for its age, was accepted: a
-// read accepts it too, but the writer then sealed the next version under its
-// own key over it, which every read refuses, and every later run built on
-// that. Nor does a version under a key of WriterKeys vouch for the one it
-// builds on: a version below it under another key is judged by its own
-// evidence (a key rotation leaves the versions under the old key their links
-// and data), so a bottom version resealed under another key, naming no data,
-// under the writer's HEAD is refused, as a read refuses the chain. When none
-// of the data it is judged by could be seen (it is gone, or S3 won't show it
-// to this writer), it is refused with why.
-func (g *ManifestStorageGuard) checkSealedVersion(ctx context.Context, i int, sm *storedManifest) error {
-	if sm.src.KeyID != "" && slices.ContainsFunc(g.writerKeys, func(k string) bool { return encryption.SameKey(k, sm.src.KeyID) }) {
-		return nil
-	}
-	w := g.judgeSealed(ctx, i)
-	switch {
-	case w.verdict != nil:
-		return w.verdict
-	case w.lookup != nil:
-		return fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, sm.uploadID, w.lookup)
-	case w.keyed:
-		return nil
-	}
-	why := errNoKeyShown
-	if len(w.unseen) > 0 {
-		o := g.own[w.unseen[0]]
-		if why = o.denied; why == nil {
-			why = fmt.Errorf("HEAD s3://%s/%s: %w", g.bucket, o.key, ErrDataObjectMissing)
+// With WriterKeys, a writer builds only on versions sealed under one of them
+// or a key of TrustKeys. A version sealed under any other key is refused,
+// whatever its data: anyone who may seal a manifest under a key may store
+// data under it too, so data under a version's key showed only what its
+// envelope does, and a writer built on a planted version that named data it
+// had stored under its own key, or on the writer's own versions above one.
+// A read refuses the link from a version sealed under the writer's key to
+// one sealed under another key, and the writer would create that link over
+// a HEAD sealed under another key. So after a move to a new key, a writer
+// under it needs the old key trusted while a version sealed under the old
+// one is in the chain it builds on, as each read of the dataset does; a full
+// version under the new key builds on none. One refusal is made for each key
+// refused, of the newest version sealed under it, and one note for each key
+// trusted.
+//
+// Without WriterKeys, each version is judged against the version it builds
+// on, as a read judges that link (ReadChain.sealedLink). Either way a version
+// read without learning the key it is sealed under is refused, whatever is
+// trusted.
+func (g *ManifestStorageGuard) checkSealedKeys(ctx context.Context) []error {
+	var errs []error
+	if len(g.writerKeys) == 0 {
+		for i := range g.chain.versions {
+			if v := g.chain.versions[i]; v.src.Encrypted && g.manifestOf(ctx, v.id).encrypted {
+				if err := g.sealedLinkVerdict(ctx, i); err != nil {
+					errs = append(errs, err)
+				}
+			}
 		}
+		return errs
 	}
-	return g.refuseKey(&ManifestKeyError{UploadID: sm.uploadID, Location: sm.location, Key: sm.src.KeyID, Err: why})
+	type sealed struct {
+		key     string
+		ids     []string
+		refusal *ManifestKeyError
+	}
+	var keys []*sealed
+	over, overKey := "", g.writerKeys[0]
+	for i, v := range g.chain.versions {
+		if !v.src.Encrypted {
+			over, overKey = v.id, ""
+			continue
+		}
+		key := v.src.KeyID
+		if key == "" {
+			if refusal := g.chain.sealedLink(i); refusal != nil {
+				g.refused = append(g.refused, refusal) // no key to trust
+				errs = append(errs, refusal)
+			}
+			over, overKey = v.id, ""
+			continue
+		}
+		if !slices.ContainsFunc(g.writerKeys, func(k string) bool { return encryption.SameKey(k, key) }) {
+			at := slices.IndexFunc(keys, func(s *sealed) bool { return encryption.SameKey(s.key, key) })
+			if at < 0 {
+				s := &sealed{key: key}
+				if !g.trusts(key) {
+					s.refusal = &ManifestKeyError{UploadID: v.id, Location: "s3://" + v.src.Bucket + "/" + v.src.Key, Key: key,
+						Want: overKey, Writer: g.writerKeys[0], Over: over}
+				}
+				keys, at = append(keys, s), len(keys)
+			} else if keys[at].refusal != nil {
+				keys[at].refusal.More++
+			}
+			keys[at].ids = append(keys[at].ids, v.id)
+		}
+		over, overKey = v.id, key
+	}
+	for _, s := range keys {
+		if s.refusal != nil {
+			g.refused = append(g.refused, s.refusal)
+			errs = append(errs, s.refusal)
+			continue
+		}
+		flag := g.trustKeys[slices.IndexFunc(g.trustKeys, func(k string) bool { return encryption.SameKey(k, s.key) })]
+		which := fmt.Sprintf("upload %s's encrypted manifest is", s.ids[0])
+		if len(s.ids) > 1 {
+			which = fmt.Sprintf("the encrypted manifests of %d versions this writer builds on, the newest upload %s, are",
+				len(s.ids), s.ids[0])
+		}
+		g.notes = append(g.notes, fmt.Sprintf("trusted on request (--trust-manifest-key %s): %s sealed under KMS key %s, "+
+			"not this writer's own key %s", flag, which, s.key, g.writerKeys[0]))
+	}
+	return errs
 }
-
-// errNoKeyShown is why checkSealedVersion refuses an encrypted version when
-// all of the data it is judged by was seen and none shows its key.
-var errNoKeyShown = errors.New("no data it names is stored under that key, and no version below it is sealed under " +
-	"it or has data stored under it (data outside KMS shows no key)")
 
 // trusts reports whether key is one TrustKeys names.
 func (g *ManifestStorageGuard) trusts(key string) bool {
@@ -1493,14 +1572,6 @@ type walk struct {
 	// a KMS key.
 	found  bool
 	unseen []int
-	// keyed is, for a version whose manifest is encrypted, whether something
-	// besides its envelope shows the key it is sealed under (sealedWalk,
-	// #2363 review): the encrypted version it builds on is sealed under it,
-	// its own data is stored under it, or so is the first data under a KMS key
-	// at or below the version it builds on, or that key is trusted
-	// (TrustKeys). Data outside KMS, data noted for its age, and no data show
-	// no key. Only a writer's check (checkSealedVersion) reads it.
-	keyed bool
 }
 
 // judgeVersion judges chain version i against the data it decides: the first
@@ -1850,15 +1921,12 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 	inChain = inChain && v.parent != ""
 	if inChain {
 		if pm := g.manifestOf(ctx, v.parent); pm.encrypted && pm.src.KeyID != "" {
-			verdict := g.sealedLinkVerdict(ctx, i)
-			return walk{verdict: verdict, keyed: verdict == nil}
+			return walk{verdict: g.sealedLinkVerdict(ctx, i)}
 		}
 	}
 	// Otherwise its own data, which its writer stored under the key it
 	// sealed it with: under another, or outside KMS (#2300 review), it is
 	// refused, unless it was stored before v0.44.0 (refuseSealedData).
-	// A refusal TrustKeys turned into a note shows the key too, so it isn't
-	// noted again as one nothing shows (checkSealedVersion).
 	var w walk
 	switch o := g.ownOf(ctx, i); {
 	case o.err != nil:
@@ -1868,7 +1936,6 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 			return walk{verdict: verdict}
 		}
 		w.found = true // #2300 review: as judgeVersion has it, for CheckHead
-		w.keyed = (o.enc.KMS() && encryption.SameKey(o.enc.KMSKeyID, key)) || g.trusts(key)
 	case o.key != "":
 		w.unseen = append(w.unseen, i)
 	}
@@ -1887,25 +1954,24 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 		pm := g.manifestOf(ctx, below)
 		if pm.encrypted && pm.src.KeyID != "" {
 			if encryption.SameKey(pm.src.KeyID, key) {
-				return walk{keyed: true}
+				return walk{}
 			}
 			refusal.Want, refusal.Below, refusal.Sealed = pm.src.KeyID, below, true
-			verdict := g.refuseKey(&refusal)
-			return walk{verdict: verdict, keyed: verdict == nil}
+			return walk{verdict: g.refuseKey(&refusal)}
 		}
 		switch o := g.ownOf(ctx, k); {
 		case o.err != nil:
 			return walk{lookup: o.err}
 		case o.found && o.enc.KMS():
 			if encryption.SameKey(o.enc.KMSKeyID, key) {
-				return walk{keyed: true}
+				return walk{}
 			}
 			r := refusal
 			r.Want, r.Below, r.DataKey = o.enc.KMSKeyID, below, o.key
 			if verdict := g.refuseSealedData(ctx, pm, &r, o.stored); verdict != nil {
 				return walk{verdict: verdict}
 			}
-			w.found, w.keyed = true, w.keyed || g.trusts(key)
+			w.found = true
 		case o.found:
 			w.found = true
 		case o.key != "":

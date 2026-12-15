@@ -51,8 +51,13 @@ import (
 //     it keeps its state.
 //
 // root is the source root the run scans, way how past a refusal.
+//
+// #2363 review 2: judged is the version resumeGuards judged, which the plan
+// and the deletions are worked out on: read again, the version planned on
+// was one no guard judged. It is read here only when the role couldn't read
+// it there, which resumeGuards warned of.
 func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
-	state *resume.UploadState, cfg *pipeline.PipelineConfig, root string, way incrementalWay) error {
+	state *resume.UploadState, cfg *pipeline.PipelineConfig, root string, way incrementalWay, judged judgedVersion) error {
 	s := state.Settings
 	if s == nil {
 		return nil
@@ -64,11 +69,14 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	id := s.PreviousUploadID
 	store := syncManifestStore{s3: client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix,
 		parent: parentCheck{notes: warn, writerKeys: writerKeysOf(state.KMSKeyID)}} // #2363
-	prev, _, err := store.readVersion(ctx, id, state.EncryptManifest)
-	if err != nil {
-		return fmt.Errorf("resume refused: upload %s is a version of upload %s, and a resume works out again what it "+
-			"stores, against that version's files, but upload %s's manifest can't be read: %w. Nothing was stored; "+
-			"fix that and run %s again", state.UploadID, id, id, err, way.by)
+	prev, read := judged.m, judged.src
+	if prev == nil || prev.UploadID != id {
+		var err error
+		if prev, read, err = store.readVersion(ctx, id, state.EncryptManifest); err != nil {
+			return fmt.Errorf("resume refused: upload %s is a version of upload %s, and a resume works out again what "+
+				"it stores, against that version's files, but upload %s's manifest can't be read: %w. Nothing was "+
+				"stored; fix that and run %s again", state.UploadID, id, id, err, way.by)
+		}
 	}
 	fetch := store.fetcherFor(prev)
 	plan, err := planIncrementalExcluding(ctx, warn, prev, root, s.ExcludePatterns, fetch,
@@ -79,7 +87,11 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 		return fmt.Errorf("resume refused: %w", err)
 	}
 	if plan, err = trustChainPlan(ctx, warn, plan, root, fetch, func(cctx context.Context, p *incrementalPlan) error {
-		if _, err := store.guardedChain(cctx, p.prev, way.chain()); err != nil {
+		src := manifest.ManifestSource{}
+		if p.prev == prev {
+			src = read // judged as read, not read again
+		}
+		if _, err := store.guardedChainRead(cctx, p.prev, src, way.chain()); err != nil {
 			if errors.As(err, new(*rootedChainError)) { // #2139 review H1
 				return fmt.Errorf("%w. To back up this source, %s", err, way.full())
 			}

@@ -704,7 +704,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		}
 		if resumed != nil {
 			role = parentRole{resumed: id, cycle: cycleOf(resumed), again: "run the same command again"}
-			parent, numbered, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS,
+			parent, numbered, judged, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS,
 				resumed, role, incrementalWay{resumed: id, by: resumeByCreate}, prevFile{})
 			var done *pipeline.CompletedUploadError
 			switch {
@@ -741,7 +741,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				// #1959 review round 1 (F1): what the source holds now, as
 				// `cargoship resume` stores it.
 				if err := replanResume(ctx, cmd.ErrOrStderr(), s3Client, readKMS, resumed, pipelineConfig, sourceDirs[0],
-					incrementalWay{resumed: id, by: resumeByCreate}); err != nil {
+					incrementalWay{resumed: id, by: resumeByCreate}, judged); err != nil {
 					return err
 				}
 			}

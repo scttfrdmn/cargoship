@@ -181,11 +181,6 @@ func TestManifestStorageGuard_CheckOfAPlaintextVersionOverAnEncryptedOne(t *test
 				f, chain := buildChain(tc.chain)
 				f.headErr = tc.headErr
 				g := NewManifestStorageGuard(f, "b", "p", tc.chain[0].id).Chain(chain)
-				if tc.headErr != nil {
-					// #2363: a write-only writer can't HEAD v1's data either, so
-					// v1 is judged by the key the writer stores the dataset under.
-					g.WriterKeys([]string{k1.KMSKeyID})
-				}
 				err := check(g)
 				if tc.wantRefus == "" {
 					require.NoError(t, err, name)

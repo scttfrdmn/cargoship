@@ -49,12 +49,10 @@ func TestManifestStorageGuard_CheckChain(t *testing.T) {
 			chain: []chainVersion{{id: "v2", manifest: at(k1, recent), data: data(k1)},
 				{id: "v1", manifest: at(k1, recent), data: data(k1)}},
 			wantHeads: 4},
-		// #2363: judged by its key, as a read judges it: v2 by v1's, for
-		// no request, and v1 by its own data.
-		{name: "an encrypted chain takes a HEAD of its first version's data",
+		{name: "an encrypted chain takes no request",
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1, recent), data: data(k1)},
 				{id: "v1", encrypted: true, manifest: at(k1, recent), data: data(k1)}},
-			wantHeads: 1},
+			wantHeads: 0},
 		{name: "a plaintext manifest put back without the key",
 			chain:     []chainVersion{{id: "v1", manifest: at(sses3, recent), data: data(k1)}},
 			wantRefus: "v1", wantHeads: 2},

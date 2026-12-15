@@ -241,7 +241,9 @@ func TestReaders_RefuseAManifestPlantedOverDataOutsideKMS(t *testing.T) {
 // it, naming K2, until --trust-manifest-key K2 says K2 is the dataset's key;
 // the versions after it, under K2 too, need nothing more. A rotation by a
 // full version (sync --force) builds on no version under K1, and reads as it
-// is.
+// is. Since #2363 the writer refuses the same link, from its key K2 to K1,
+// until --trust-manifest-key K1 says K1 is the dataset's, on each run while
+// a version under K1 is in the chain.
 func TestReaders_AKeyRotationOfAnEncryptedDatasetIsTrustedOnRequest(t *testing.T) {
 	e := newUploadEmulator(t)
 	k1, k2 := e.newKey(t), e.newKey(t)
@@ -252,7 +254,11 @@ func TestReaders_AKeyRotationOfAnEncryptedDatasetIsTrustedOnRequest(t *testing.T
 	})
 	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k1, "--encrypt-manifest"))
 	require.NoError(t, os.Remove(filepath.Join(src, "b.txt")))
-	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k2, "--encrypt-manifest", "--track-deletes"))
+	err := e.sync(t, src, prefix, "--kms-key-id", k2, "--encrypt-manifest", "--track-deletes")
+	require.Error(t, err, "a writer under K2 doesn't build on a version under K1 it wasn't told to trust")
+	assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
+	assert.Contains(t, err.Error(), "--trust-manifest-key "+k1)
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k2, "--encrypt-manifest", "--track-deletes", "--trust-manifest-key", k1))
 	vs := encryptedVersions(t, e, prefix)
 	require.Len(t, vs, 2)
 	head := vs[1]
@@ -297,7 +303,7 @@ func TestReaders_AKeyRotationOfAnEncryptedDatasetIsTrustedOnRequest(t *testing.T
 
 	// The next sync, with data, builds on it under K2.
 	touchFile(t, src, "c.txt", "cargoship-test 2300 rotation c\n", time.Now().Add(-time.Hour))
-	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k2, "--encrypt-manifest", "--track-deletes"))
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k2, "--encrypt-manifest", "--track-deletes", "--trust-manifest-key", k1))
 	vs = encryptedVersions(t, e, prefix)
 	require.Len(t, vs, 3)
 	require.Equal(t, head.UploadID, vs[2].PreviousManifestID)

@@ -968,7 +968,7 @@ Examples:
 			var numbered *numberCheck
 			if resumed != nil {
 				given := prevFile{m: prevLoaded, trust: trustPlaintext, trustKeys: trustKeys, allowMixed: allowMixedRoots}
-				if parent, numbered, err = resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, resumed, role,
+				if parent, numbered, _, err = resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, resumed, role,
 					incrementalWay{resumed: resumeUploadID}, given); err != nil {
 					// #1786 review round 4: the upload completed after the check
 					// above, which resumeGuards makes again first, as another run
@@ -3634,9 +3634,11 @@ func (w incrementalWay) trust() string {
 // trustKey is the way past the chain judgment's refusal of an encrypted
 // manifest sealed under key, for a resume that takes no --trust-manifest-key
 // (#2363 review): the refusal names the flag, which only upload takes, with
-// --incremental. "" for upload, whose refusal names it as it is.
+// --incremental. "" for upload, whose refusal names it as it is, and for a
+// manifest whose key KMS didn't report, which the flag can't name (#2363
+// review 2).
 func (w incrementalWay) trustKey(key string) string {
-	if w.by == "" {
+	if w.by == "" || key == "" {
 		return ""
 	}
 	return fmt.Sprintf("%s takes no --trust-manifest-key: if %s is a key of this dataset, resume upload %s with "+
@@ -3743,7 +3745,7 @@ func judgeIncrementalParentRead(ctx context.Context, store syncManifestStore, pr
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) {
 		return nil, fmt.Errorf("upload refused: %w; %s, or %s", err, way.trust(), way.full())
 	}
-	if ke := (*manifest.ManifestKeyError)(nil); errors.As(err, &ke) && way.by != "" { // #2363 review
+	if ke := (*manifest.ManifestKeyError)(nil); errors.As(err, &ke) && way.trustKey(ke.Key) != "" { // #2363 review
 		return nil, fmt.Errorf("upload refused: %w. %s, or %s", err, way.trustKey(ke.Key), way.full())
 	}
 	if errors.Is(err, manifest.ErrManifestDowngrade) {

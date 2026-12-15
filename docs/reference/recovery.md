@@ -679,17 +679,21 @@ went through a KMS endpoint that doesn't report it. AWS KMS always does, so read
 it through AWS KMS.
 
 `sync`, `upload --incremental`, a resume of an incremental upload and a
-`ghostship` cycle judge the encrypted versions of the chain they build on the
-same way, and refuse to build on one (exit `1`, or the cycle's `last_error`)
-([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). A version sealed
-under the writer's own `--kms-key-id` is built on; an alias is resolved to the key
-it points at now. A writer also refuses two things a read doesn't:
+`ghostship` cycle build only on encrypted versions sealed under the writer's own
+`--kms-key-id` or a key `--trust-manifest-key` names. An alias is resolved to the
+key it points at now. They refuse any other chain (exit `1`, or the cycle's
+`last_error`) ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). The
+refusal names the key, the key it was judged against, and the version above:
 
-- **`… is sealed under KMS key K, but no data it names is stored under that key,
-  and no version below it is sealed under it or has data stored under it`.** The
-  version shows its key nowhere but its envelope, and the version the writer would
-  seal over it is one every read refuses. If K is the dataset's key, as after a
-  move to it from an unencrypted dataset, pass `--trust-manifest-key K`.
+- **`… is sealed under KMS key OLD, and this writer would seal the version it writes
+  over it under NEW`**, or **`…, and upload V, which builds on it, is sealed under
+  NEW`.** After a move to NEW, as a sync with a new `--kms-key-id` or an alias
+  re-pointed, OLD is the dataset's old key. Pass `--trust-manifest-key OLD` on each
+  run while a version sealed under it is in the chain, or write a full version under
+  NEW, after which no run needs it. Trusting NEW gets nothing past it. If you don't
+  know OLD, someone else sealed that version: treat it as an incident, as above.
+  Data stored under OLD shows nothing, as anyone who may seal under a key may
+  store data under it too.
 - **`… was read from its encrypted manifest …, but what it holds records no
   manifest encryption`.** CargoShip never seals such a manifest, and no flag gets
   past it. Treat it as an incident, as above.

@@ -4430,10 +4430,12 @@ type parentCheck struct {
 	// sealed under one is a note (#2363), as a read has it.
 	trustKeys []string
 	// writerKeys is the key the writer stores the version it writes under
-	// (--kms-key-id): an encrypted version sealed under it is built on, as
-	// after a key rotation (manifest.ManifestStorageGuard.WriterKeys, #2363).
-	// An alias is resolved to the key it names when the chain has an
-	// encrypted version (resolveWriterKeys, #2363 review).
+	// (--kms-key-id). It builds only on encrypted versions sealed under it or
+	// a key of trustKeys (manifest.ManifestStorageGuard.WriterKeys, #2363
+	// review 2), so after a move to a new key the old one is trusted while a
+	// version sealed under it is in the chain. An alias is resolved to the key
+	// it names when the chain has an encrypted version (resolveWriterKeys,
+	// #2363 review), each time a chain is judged.
 	writerKeys []string
 }
 
@@ -4589,9 +4591,11 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 // of the manifest shows: one whose read the caller didn't make is read
 // again, a GET and a KMS Decrypt. An encrypted read is itself the object
 // judged, for no request (#2363 review), and a version read encrypted that
-// records no manifest encryption is refused (refuseUnclaimedSeal). The
-// writer's keys are parent.writerKeys, an alias resolved to the key it
-// names (resolveWriterKeys).
+// records no manifest encryption is refused first (refuseUnclaimedSeal).
+// Round 2: the writer builds only on encrypted versions sealed under its
+// keys, parent.writerKeys with an alias resolved to the key it names
+// (resolveWriterKeys), or under a key of parent.trustKeys
+// (manifest.ManifestStorageGuard.WriterKeys).
 func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifest.Manifest, read manifest.ManifestSource,
 	role chainRole) ([]*manifest.Manifest, error) {
 	notes := s.parent.notes
@@ -4664,6 +4668,15 @@ func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifes
 		}
 	}
 	srcs[latest.UploadID] = src
+	// #2363 review: what a version read encrypted holds must say so.
+	// CargoShip seals only a manifest that records its encryption, and sync
+	// judges the encryption of what it writes against what the version it
+	// builds on records (refuseEncryptionDowngrade). Round 2: before the
+	// guard, which takes no request for it either, since no key trusted gets
+	// past this: the guard's refusal of the same version said to trust its key.
+	if err := refuseUnclaimedSeal(chain, srcs, role); err != nil {
+		return nil, err
+	}
 	writerKeys, unresolved := s.resolveWriterKeys(ctx, notes, latest, srcs)
 	guard := manifest.NewManifestStorageGuard(s.s3, s.bucket, s.prefix, latest.UploadID).
 		Chain(manifest.NewReadChain(s.prefix, chain, srcs)).Trust(s.parent.trust).
@@ -4676,13 +4689,6 @@ func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifes
 	}
 	for _, n := range guard.Notes() {
 		_, _ = fmt.Fprintf(notes, "⚠️  %s\n", n)
-	}
-	// #2363 review: and what a version read encrypted holds must say so.
-	// CargoShip seals only a manifest that records its encryption, and sync
-	// judges the encryption of what it writes against what the version it
-	// builds on records (refuseEncryptionDowngrade).
-	if err := refuseUnclaimedSeal(chain, srcs, role); err != nil {
-		return nil, err
 	}
 	return chain, nil
 }
@@ -4749,15 +4755,17 @@ func (e *unclaimedSealError) Unwrap() error { return manifest.ErrManifestDowngra
 // which a writer that seals under the alias is allowed), when a version of
 // the chain read (srcs) has an encrypted manifest (#2363 review): KMS
 // reports the key ARN a manifest is sealed under, which an alias never
-// matched, so after the alias was re-pointed (AWS's manual rotation) every
-// sync from the second on was refused. A key ARN or key ID takes no request.
+// matched, so every version sealed under the alias was refused. A key ARN or
+// key ID takes no request. It is resolved each time a chain is judged: up to
+// twice a run, for `upload --incremental` and `cargoship resume`.
 //
 // The alias's earlier targets aren't writer keys. Nothing a version records
 // ties it to the alias but its sealed content's manifest_kms_key_id, which
-// anyone who seals one under another key may write too; so the versions
-// under an earlier target are judged by their links and data, as an ARN
-// writer's after a rotation. An alias that can't be resolved stays as it is,
-// matching no key, said on notes; unresolved says so for a refusal.
+// anyone who seals one under another key may write too; so after the alias
+// is re-pointed, the versions under an earlier target need that key trusted
+// (--trust-manifest-key), as an ARN writer's do after a move to a new key
+// (#2363 review 2). An alias that can't be resolved stays as it is, matching
+// no key, said on notes; unresolved says so for a refusal.
 func (s syncManifestStore) resolveWriterKeys(ctx context.Context, notes io.Writer, latest *manifest.Manifest,
 	srcs map[string]manifest.ManifestSource) (keys []string, unresolved string) {
 	keys = s.parent.writerKeys

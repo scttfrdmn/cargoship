@@ -1377,7 +1377,10 @@ The first says what the cycle's check of the chain it builds on accepted without
 it: a version sealed under a key you passed to `ghostship run --trust-manifest-key`
 ("trusted on request"), or a manifest too old to show whether it was replaced
 ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). The agent logs it at info
-too. The second is about the manifest cache. Every manifest cache entry written before
+too. A version sealed under any other key than the fleet's `kms_key_id` isn't a note: the
+cycle refuses to build on it and fails, with the refusal as its `last_error`. After the
+fleet moves to a new key, that is each cycle while a version sealed under the old key is
+in the chain, until the agent runs with `--trust-manifest-key OLD_KEY_ARN`. The second is about the manifest cache. Every manifest cache entry written before
 v0.52.0 records no chain of the versions its dataset runs through. A writer that can read its manifests reads the chain
 once, on its first cycle after the upgrade, and records it. A writer that can't, such as
 one with the write-only role, notes on every cycle that a version the chain runs through

@@ -496,13 +496,22 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeys(t *testing.T) {
 // after a key rotation builds on the version sealed under the new key, as its
 // writer can (#2300): since #2363 sync's check of the chain judges encrypted
 // versions' keys, and the key it stores the dataset under (WriterKeys) is the
-// dataset's, for no request. v1, below, is judged by its own data.
+// dataset's, for no request. Since the #2363 review round 2, v1, below it
+// under the old key, is built on with the old key trusted: a read refuses
+// the link without it.
 func TestManifestStorageGuard_CheckChainBuildsOnTheWritersKey(t *testing.T) {
-	f, chain := buildChain([]chainVersion{{id: "v2", encrypted: true, manifest: sealedAt(sealedK2)},
-		{id: "v1", encrypted: true, manifest: sealedAt(sealedK1), data: sealedData(sealedK1)}})
+	versions := []chainVersion{{id: "v2", encrypted: true, manifest: sealedAt(sealedK2)},
+		{id: "v1", encrypted: true, manifest: sealedAt(sealedK1), data: sealedData(sealedK1)}}
+	f, chain := buildChain(versions)
+	err := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).WriterKeys([]string{sealedK2.KMSKeyID}).
+		CheckChain(context.Background())
+	var ke *ManifestKeyError
+	require.ErrorAs(t, err, &ke)
+	assert.Equal(t, "v1", ke.UploadID)
+	f, chain = buildChain(versions)
 	require.NoError(t, NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).WriterKeys([]string{sealedK2.KMSKeyID}).
-		CheckChain(context.Background()))
-	assert.Equal(t, 1, f.heads, "one HEAD, of v1's data")
+		TrustKeys([]string{sealedK1.KMSKeyID}).CheckChain(context.Background()))
+	assert.Zero(t, f.heads)
 }
 
 // TestManifestStorageGuard_ASealedVersionsFailedHEADIsARefusal pins that a

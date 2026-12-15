@@ -83,6 +83,9 @@ func TestIncrementalWay_NamesTheResumingCommand(t *testing.T) {
 			} else {
 				assert.Contains(t, tc.way.trustKey(key), tc.trustKey)
 			}
+			// #2363 review 2: none for a manifest whose key KMS didn't
+			// report, which the flag can't name ("if  is a key …").
+			assert.Empty(t, tc.way.trustKey(""))
 			if tc.way.by != "" {
 				assert.NotContains(t, tc.way.chain().name, "--prev-manifest")
 				assert.NotContains(t, tc.way.full(), "use --force-restart")
