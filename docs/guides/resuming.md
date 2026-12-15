@@ -146,6 +146,25 @@ Resuming reads the partial manifest, skips those chunks, and uploads the rest.
 After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload
 completes, the partial manifest and the local state are removed.
 
+**A resume trusts the size and modification time of what it skips.** It
+treats a chunk, or in direct mode a file, as already stored when each file in
+it has the size and modification time the partial manifest records, and it
+doesn't read the file again. That holds with per-file checksums, the default,
+as it does with `--no-file-checksums`: the checksum the manifest records is
+the one the interrupted run computed of the bytes it stored, and a resume
+doesn't compute it again. So a file rewritten between the stopped run and the
+resume that keeps its size and its modification time, as `touch -r`,
+`rsync --times` or a tool that restores times leaves it, can keep the bytes
+the interrupted run stored: it does whenever the resume skips the chunk, or
+the file, that holds them
+([#2369](https://github.com/scttfrdmn/cargoship/issues/2369)). The resume then
+exits `0`, `verify --deep` passes the file, since the stored bytes match the
+checksum recorded for them, and a restore returns the old content. This is
+the same on every OS, Windows included. If a source may have been rewritten
+that way while the upload was stopped, start a new upload instead of
+resuming, and `cargoship delete` the stopped one; for a sync, run
+`sync --force`, which uploads every file again.
+
 Before it skips a chunk, or in direct mode a file, the resume checks that S3
 still holds its object, at the size the partial manifest records. One that is
 gone, or holds another size, is uploaded again. Since v0.53.0 every resume
