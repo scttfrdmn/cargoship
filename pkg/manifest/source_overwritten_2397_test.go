@@ -8,6 +8,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -70,6 +71,9 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 		// that, and sync's check refuses it.
 		refused    string
 		storedOver bool
+		// overNamed is what the stored-over refusal names: by default v1's
+		// first chunk, and its two other samples.
+		overNamed string
 		// keyRefused: the refusal is of the HEAD's key, which
 		// --trust-plaintext-manifest doesn't get past (#2404 review 2).
 		keyRefused bool
@@ -94,6 +98,26 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 		{name: "every chunk found stored over, under an encrypted HEAD",
 			chain:   []chainVersion{plantedSealed, v1(at(sses3, later), at(sses3, later), at(k1, written))},
 			refused: "v2", storedOver: true},
+		// #2404 review 3, item 1: a #1527-shaped v1, its first chunk outside
+		// KMS and stored before its manifest, as a resume before v0.51.0 that
+		// added --kms-key-id stored it, and junk over its other samples. The
+		// search went on past the first chunk, found the others stored over,
+		// and took the first as found: nothing showed v1's key, so a planted
+		// HEAD was accepted, and a restore of v1's other files exited 0.
+		{name: "junk over the chunks after one outside KMS stored before its manifest, under an encrypted HEAD",
+			chain: []chainVersion{plantedSealed, func() chainVersion {
+				v := v1(at(sses3, written.Add(-time.Hour)), at(sses3, later), at(k1, written))
+				v.claim = k1.KMSKeyID
+				return v
+			}()},
+			refused: "v2", storedOver: true, overNamed: c1 + " (and 1 more of its data objects)"},
+		{name: "the same, under a plaintext HEAD",
+			chain: []chainVersion{plantedPlain, func() chainVersion {
+				v := v1(at(sses3, written.Add(-time.Hour)), at(sses3, later), at(k1, written))
+				v.claim = k1.KMSKeyID
+				return v
+			}()},
+			refused: "v2", storedOver: true, overNamed: c1 + " (and 1 more of its data objects)"},
 		{name: "every chunk found stored over, of a version that records its key",
 			chain: []chainVersion{plantedPlain, func() chainVersion {
 				v := v1(at(sses3, later), at(sses3, later), at(sses3, written))
@@ -187,6 +211,19 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 			chain: []chainVersion{{id: "v2", manifest: at(k1, later)},
 				v1(at(sses3, written.Add(-time.Hour)), at(k1, written), at(k1, written))},
 			wantHeads: 1},
+		// #2404 review 3, nit 3: under an encrypted HEAD sealed under another
+		// key, it is refused for that key: v1's next chunk, under K1, is
+		// looked at. Before #2404's round 3 the first, outside KMS, hid it.
+		{name: "a chunk outside KMS stored before its manifest, under an encrypted HEAD under another key",
+			chain:   []chainVersion{plantedSealed, v1(at(sses3, written.Add(-time.Hour)), at(k1, written), at(k1, written))},
+			refused: "v2", keyRefused: true},
+		// Under its own key, it reads: v1's first two chunks are HEADed, the
+		// second under K1, one more than the search took when it stopped at
+		// the first.
+		{name: "a chunk outside KMS stored before its manifest, under an encrypted HEAD under its key",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1, later)},
+				v1(at(sses3, written.Add(-time.Hour)), at(k1, written), at(k1, written))},
+			wantHeads: 2},
 		{name: "a compacted version's chunk outside KMS",
 			chain: []chainVersion{{id: "v2", manifest: at(k1, later)},
 				v1(at(sses3, written), at(k1, written), at(k1, later))},
@@ -199,6 +236,15 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 			chain: []chainVersion{{id: "v2", manifest: at(sses3, written)},
 				v1(at(sses3, later), at(sses3, later), at(sses3, written))},
 			wantHeads: 4},
+		// #2404 review 3, nit 4: with the search past data outside KMS on, the
+		// cost is pinned. A dataset moved into KMS, an encrypted version over
+		// one wholly outside it, HEADs each of v1's three samples for one
+		// under KMS: two more than the search took when it stopped at the
+		// first.
+		{name: "an encrypted version over one wholly outside KMS",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1, later)},
+				v1(at(sses3, written.Add(-time.Hour)), at(sses3, written.Add(-time.Hour)), at(sses3, written))},
+			wantHeads: 3},
 		// A dataset outside KMS takes no more requests: the read dated each
 		// manifest it read.
 		{name: "a chain outside KMS",
@@ -226,7 +272,11 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 			switch {
 			case tc.storedOver:
 				require.Error(t, err)
-				assert.Contains(t, err.Error(), "s3://b/"+chunkOf("v1")+" (and 2 more of its data objects)")
+				named := tc.overNamed
+				if named == "" {
+					named = chunkOf("v1") + " (and 2 more of its data objects)"
+				}
+				assert.Contains(t, err.Error(), "s3://b/"+named)
 				// #2404 review item 7: a refusal, which plain verify reports
 				// as "not trusted", not a check that couldn't run. A refusal
 				// doesn't unwrap to its reason, so ErrDataStoredOver is in
@@ -361,4 +411,76 @@ func TestManifestStorageGuard_ARefusalReachedFromSeveralWalksIsListedOnce(t *tes
 	g := NewManifestStorageGuard(f, "b", "p", "v3").Chain(chain).Trust(true)
 	require.NoError(t, g.CheckChain(context.Background()))
 	assert.Equal(t, 1, strings.Count(strings.Join(g.Notes(), "\n"), refusal), "noted once: %q", g.Notes())
+}
+
+// TestManifestStorageGuard_AFurtherSampleThatCantBeReadEndsTheSearch pins
+// #2404 review 3, nit 2. Past v1's first chunk, found outside KMS, a HEAD of
+// another sample that failed left the first as found. So junk over v1's
+// first chunk, an object under SSE-C over its second, whose HEAD S3 refuses
+// without its key, and v1's manifest stored again after the junk, under the
+// AWS managed key or without the key it records, hid v1's third chunk, under
+// K1, from plain verify and the writers: two objects, not every one sampled.
+// The failure now ends the search, as a first chunk's does. verify reports
+// that it couldn't check the version, sync's check that it couldn't build on
+// it, and a read refuses it, which the trust flags get past.
+func TestManifestStorageGuard_AFurtherSampleThatCantBeReadEndsTheSearch(t *testing.T) {
+	k1 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/one"}
+	k2 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/two"}
+	sses3 := ObjectEncryption{Algorithm: "AES256"}
+	awsS3 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/aws-s3-managed"}
+	written := kmsManifestsSince.Add(time.Hour)
+	later := written.Add(24 * time.Hour)
+	at := func(e ObjectEncryption, when time.Time) storedObject { return storedObject{e, when} }
+	c1 := UploadKey("p", "v1", "shard-0/chunk-1.tar.zst")
+	c2 := UploadKey("p", "v1", "shard-0/chunk-2.tar.zst")
+	c3 := UploadKey("p", "v1", "shard-0/chunk-3.tar.zst")
+	sseC := &smithy.GenericAPIError{Code: "BadRequest", Message: "Bad Request"}
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name     string
+		manifest storedObject // v1's, stored again after the junk
+		claim    string
+	}{
+		{name: "v1's manifest stored again under the AWS managed key", manifest: at(awsS3, later.Add(time.Hour)),
+			claim: k1.KMSKeyID},
+		{name: "v1's manifest stored again without the key it records", manifest: at(sses3, later.Add(time.Hour))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			build := func() (*storageFakeS3, *ReadChain) {
+				f, chain := buildChain([]chainVersion{{id: "v2", encrypted: true, manifest: at(k2, later)},
+					{id: "v1", manifest: tc.manifest, data: &storedObject{sses3, later}, claim: tc.claim,
+						foreign: []string{c1, c2, c3},
+						extra:   map[string]storedObject{c1: at(sses3, later), c2: at(k1, written), c3: at(k1, written)}}})
+				f.headErr = map[string]error{c1: sseC}
+				return f, chain
+			}
+
+			f, chain := build()
+			err := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).CheckHead(ctx)
+			require.Error(t, err, "verify must not take the version as checked")
+			assert.ErrorIs(t, err, sseC, "the HEAD that failed")
+			assert.Contains(t, err.Error(), c1)
+			assert.Equal(t, 2, f.heads, "v1's first chunk and its second: the search ends at the failure")
+
+			f, chain = build()
+			err = NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).CheckChain(ctx)
+			require.Error(t, err, "sync must not build on the version")
+			assert.ErrorIs(t, err, ErrManifestUnchecked)
+			assert.ErrorIs(t, err, sseC)
+
+			f, chain = build()
+			g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).FailReads()
+			_, err = g.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(c3)})
+			require.Error(t, err, "a restore must not read through the version")
+			assert.ErrorIs(t, err, ErrManifestDowngrade)
+
+			f, chain = build()
+			g = NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).FailReads().Trust(true).TrustKeys([]string{k2.KMSKeyID})
+			_, err = g.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(c3)})
+			require.NoError(t, err, "the trust flags get past it")
+			require.NoError(t, g.Err())
+			assert.NotEmpty(t, g.Notes())
+		})
+	}
 }

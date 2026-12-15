@@ -634,8 +634,10 @@ Since v0.54.0 ([#2397](https://github.com/scttfrdmn/cargoship/issues/2397)).
 Genuine data is stored before its manifest, so data outside KMS that S3 dates
 after its version's manifest was stored there since. It shows nothing of the key
 the version records, or that its manifest is stored under. When every data object
-of the version that was looked at is like that, nothing shows how its data was
-stored. The version, and every version that builds on it, isn't trusted: plain
+of the version that was looked at is like that, or some are and the rest are
+outside KMS too, as the first objects of a version a resume before v0.51.0
+stored outside KMS ([#1527](https://github.com/scttfrdmn/cargoship/issues/1527)),
+nothing shows how its data was stored. The version, and every version that builds on it, isn't trusted: plain
 `verify` warns, a read of data under a KMS key through it is refused, and `sync`,
 `upload --incremental` and a `ghostship` cycle refuse to build on it. Find out
 which it is:

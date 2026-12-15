@@ -1673,9 +1673,18 @@ func (g *ManifestStorageGuard) overVerdict(ctx context.Context, sm *storedManife
 // the version's other objects, under its key, were never looked at. So when
 // a KMS key may be in play (keySampled), the search goes on through the
 // other samples for one under KMS, and takes the first found outside KMS
-// only when none is. A HEAD of a further sample that fails leaves what was
-// found as it would have been without it. A chain outside KMS takes no more
-// requests.
+// only when none is. A chain outside KMS takes no more requests.
+//
+// #2404 review 3: it took the first found outside KMS also when others were
+// found stored over, so junk over the rest of a version whose first object
+// is genuinely outside KMS (#1527: a resume before v0.51.0 that added
+// --kms-key-id stored what it uploaded first so) hid its key. When some were
+// stored over and a key is the version's, it is now stored over, as when
+// every one found was. And a HEAD of a further sample that failed left the
+// first as found, so junk over one object and an object S3 won't HEAD at
+// the next, as one under SSE-C, which anyone who may write to the bucket can
+// store, did the same. That failure now ends the search, as a first
+// sample's does.
 func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 	if o, ok := g.own[i]; ok {
 		return o
@@ -1689,10 +1698,13 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 	defer func() {
 		switch {
 		case o.found:
-		case outside != nil:
-			// What the search found before a further sample's HEAD failed,
-			// or found nothing more.
-			o.key, o.found, o.stored, o.enc, o.denied, o.err = outside.key, true, outside.stored, outside.enc, nil, nil
+		case outside != nil && len(over) > 0 && g.keyInPlay(ctx, i):
+			// #2404 review 3, item 1: none found is under KMS, and some
+			// were stored over, which shows nothing of the key, though
+			// another, outside KMS, predates the manifest.
+			o.err = g.storedOverError(ctx, i, over)
+		case outside != nil && o.err == nil && o.denied == nil:
+			o.key, o.found, o.stored, o.enc = outside.key, true, outside.stored, outside.enc
 		case o.err != nil || o.denied != nil || len(over) == 0:
 		case g.keyInPlay(ctx, i):
 			o.err = g.storedOverError(ctx, i, over)
