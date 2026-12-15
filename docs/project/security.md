@@ -74,22 +74,40 @@ manifests automatically, given the right KMS permissions.
 less. With the encrypted partial manifest deleted, nothing it reads records the
 upload's key, so it can't tell an `--encrypt-manifest` upload from a plain one; the
 same is so of a run killed after its first chunk and before its first
-partial-manifest save. So since v0.54.0, when the upload has no partial manifest
-there, or one that records no key, it reads how the first object the upload stored
-is encrypted, and refuses (exit `2`) to store the rest without that object's KMS
-key. A run without a key passes in a bucket whose default encryption is that key.
-Objects that can't be listed or read refuse the resume (exit `1`), unless
-`--kms-key-id` names the key the rest is stored under (`""` for none).
+partial-manifest save. And a plaintext partial manifest, which anyone who may write
+to the bucket can store, records whatever key it says. So since v0.54.0, without
+the local state, it reads how the objects the upload stored are encrypted: up to 8
+of them, its oldest chunks, then its oldest direct objects, at least 4 of each
+where it stored as many. It refuses (exit `2`) to store the rest when any of them is under a KMS key
+the run won't store the rest under: the key it takes, also one a partial manifest
+records, or, with no key, the bucket's default encryption. That refusal holds
+whatever `--kms-key-id` says. An alias is matched through `kms:DescribeKey`, or a
+data key generated under it.
 
-- **What it can't detect.** It knows only what that object shows. Given the
-  upload's key (`--kms-key-id`, `storage.kms_key_id`, or a bucket default of that
-  key), it resumes such an upload, and writes its manifest in plaintext, since
-  `create upload` writes none encrypted. A `--kms-key-id` passed where the objects
-  can't be read is taken as given. It reads one object, so an upload whose
-  first object was replaced by one outside KMS, or none of whose objects is left,
-  passes. A plaintext partial manifest in place of the encrypted one that records the
-  upload's key is read as the upload's. `cargoship resume` on the host that started
-  the upload, which reads its local state, has none of these gaps.
+When some can't be checked, and none shows another key, the resume is refused with
+exit `1`, unless `--kms-key-id` names the key the rest is stored under (`""` for
+none): it then goes on, and warns that they weren't checked. That is so when the
+role may not list the upload (`s3:ListBucket`), HEAD an object (`s3:GetObject`),
+read the bucket's default encryption (`s3:GetEncryptionConfiguration`, when the run
+stores without a key) or resolve an alias (`kms:DescribeKey`, as for the AWS
+managed key `aws/s3`), and for an object stored under SSE-C, whose HEAD S3 refuses
+without its key. One object that can't be read doesn't stop the others being read.
+
+- **What it can't detect.** It knows only what the objects it reads show. Given the
+  upload's key (`--kms-key-id`, `storage.kms_key_id`, a bucket default of that key,
+  or a planted partial manifest that records it), it resumes such an upload, and
+  writes its manifest in plaintext, since `create upload` writes none encrypted. A
+  `--kms-key-id` passed where the objects can't be checked is taken as given. It
+  reads at most 8 objects, the oldest of each kind. An object stored since, or
+  stored again, is newer than the upload's own, so it is read after those of its
+  kind and can't hide them; one planted under another key behind as many older
+  ones isn't read, which doesn't change how the rest is stored. An upload all of whose objects were stored again outside
+  KMS, or none of whose objects is left, passes. It lists the upload's root as
+  typed, so a direct run's objects under the cleaned prefix
+  ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)) aren't read;
+  `--encrypt-manifest` uploads, the ones this guards, are chunked. `cargoship
+  resume` on the host that started the upload, which reads
+  its local state, has none of these gaps.
 
 ## Encrypted manifests and the key they are sealed under
 

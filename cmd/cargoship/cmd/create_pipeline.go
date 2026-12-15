@@ -20,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -684,8 +685,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			// #2403 review round 2, item 1: with no local state here, a
 			// partial manifest that records no key may be one stored in place
 			// of an --encrypt-manifest upload's encrypted one. Only the objects
-			// the upload stored show its key then.
-			if found.local == nil && started.KMSKeyID == "" {
+			// the upload stored show its key then. Round 3: so may one that
+			// records a key, which the run took, and stored the rest under.
+			if found.local == nil {
 				if err := found.refuseKeyOnlyTheObjectsShow(ctx, listing, readKMS, bucket, prefix, kmsKeyID, keySet,
 					cmd.ErrOrStderr()); err != nil {
 					return err
@@ -1434,7 +1436,9 @@ func findCreateResume(ctx context.Context, warn io.Writer, client *s3.Client, bu
 		// #2403 review round 2, item 2: unless the local state records that
 		// it wasn't; the two then disagree, and the refusal says so.
 		if sealed != "" && local != nil && !local.EncryptManifest {
-			return nil, fmt.Errorf("%w: %w", ErrUsage, pipeline.StrayEncryptedPartial(id, bucket, sealed))
+			// Round 3: it isn't a usage error, as the pipeline's isn't: it
+			// was exit 2 here, 1 there.
+			return nil, pipeline.StrayEncryptedPartial(id, bucket, sealed)
 		}
 		if sealed != "" {
 			return nil, besideEncryptedPartial(id, bucket, sealed, local == nil)
@@ -1970,78 +1974,243 @@ type storedKeyAPI interface {
 		opts ...func(*s3.Options)) (*s3.GetBucketEncryptionOutput, error)
 }
 
-// describeKeyAPI is the KMS request sameStoredKey resolves an alias with.
-type describeKeyAPI interface {
+// keyResolverAPI is the KMS requests refuseKeyOnlyTheObjectsShow resolves an
+// alias with: DescribeKey, and, for a role that may store under a key but
+// not describe it, a data key generated under the alias, as
+// encryption.ResolveKey generates one.
+type keyResolverAPI interface {
 	DescribeKey(ctx context.Context, in *kms.DescribeKeyInput, opts ...func(*kms.Options)) (*kms.DescribeKeyOutput, error)
+	encryption.KMSClient
 }
 
 // awsManagedS3Key is the alias of the AWS managed key S3 stores an object
 // under for SSE-KMS that names no key.
 const awsManagedS3Key = "alias/aws/s3"
 
+// keyCheckSample is how many of the data objects an upload stored
+// refuseKeyOnlyTheObjectsShow reads, at most (#2403 review round 3).
+const keyCheckSample = 8
+
+// storedObject is a data object an upload stored, as
+// refuseKeyOnlyTheObjectsShow read it: the KMS key it is stored under, ""
+// for none, or err, when it couldn't be read.
+type storedObject struct {
+	key, kmsKey string
+	err         error
+}
+
 // refuseKeyOnlyTheObjectsShow refuses, with ErrUsage, to resume upload f.id
 // storing the rest of it under runKey ("" for none, the bucket's default
-// encryption) when the objects it stored are under a KMS key runKey isn't
-// (#2403 review round 2, item 1). It is called when nothing else records the
-// key the upload was started with: its local resume state isn't on this
-// host, and it has no partial manifest, or one that records no key. That is
-// so for an --encrypt-manifest upload whose encrypted partial manifest was
-// deleted, with a plaintext one stored in its place or with nothing, and for
-// a run killed after its first chunk and before its first partial-manifest
-// save. Either resumed without the key: the run took "no saved progress",
-// started afresh under the ID, stored the chunks stored under the key again
-// without it, and wrote a plaintext manifest naming every file. Only the
-// objects show the key then, as only they show the transfer mode (#1856) and
-// the storage class (#1896), so one is read: the first chunk (shard-N/) or
-// direct object (files/) a listing of the upload finds.
+// encryption) when an object it stored is under a KMS key runKey isn't
+// (#2403 review round 2, item 1). It is called when this host holds no
+// local resume state of the upload, so nothing but its partial manifest, if
+// it has one, records the key it was started with, and anyone who may write
+// to the bucket can store that. So for an --encrypt-manifest upload whose
+// encrypted partial manifest was deleted, with a plaintext one stored in its
+// place or with nothing, and for a run killed after its first chunk and
+// before its first partial-manifest save. Either resumed without the key:
+// the run took "no saved progress", or the key the plaintext one records,
+// stored the rest without the upload's key, and wrote a plaintext manifest
+// naming every file. Only the objects show the key then, as only they show
+// the transfer mode (#1856) and the storage class (#1896).
 //
-// An object that can't be listed or read refuses the resume (exit 1), as a
-// listing for the class does (#1896), unless keySet: --kms-key-id names the
-// key the rest is stored under, "" for none, and the resume goes on, warned
-// on warn that the objects weren't checked. Nobody but whoever controls the
-// bucket's policy can make the reads fail, and they can do worse.
-func (f *createResumeFound) refuseKeyOnlyTheObjectsShow(ctx context.Context, client storedKeyAPI, keys describeKeyAPI,
+// #2403 review round 3: they are judged against the key the run takes,
+// also one a partial manifest records, which was taken as the upload's.
+// Up to keyCheckSample of them are read (storedDataKeys), the oldest chunks
+// first, not the first one a listing finds, which an object stored since,
+// outside KMS, where its key sorts first, stood in for. An object under a
+// key the run won't use refuses the resume, whatever --kms-key-id says.
+//
+// When some can't be checked, and none shows another key, the resume is
+// refused (exit 1), as a listing for the class is (#1896), unless keySet:
+// --kms-key-id names the key the rest is stored under, "" for none, and the
+// resume goes on, warned on warn that they weren't checked. The checks fail
+// for a role that may not list the upload (s3:ListBucket), HEAD an object
+// (s3:GetObject), read the bucket's default encryption
+// (s3:GetEncryptionConfiguration) or resolve an alias (kms:DescribeKey), as
+// the AWS managed key's, and for an object stored under SSE-C, whose HEAD S3
+// refuses without its key, which anyone who may write to the bucket can
+// store. Round 3: a default or an alias that couldn't be read was taken as
+// another key, exit 2, which nothing got past, so a keyless upload in an
+// SSE-KMS-default bucket couldn't be resumed by a role without them.
+func (f *createResumeFound) refuseKeyOnlyTheObjectsShow(ctx context.Context, client storedKeyAPI, keys keyResolverAPI,
 	bucket, prefix, runKey string, keySet bool, warn io.Writer) error {
-	stored, object, err := storedDataKey(ctx, client, bucket, prefix, f.id)
-	if err != nil && keySet {
-		_, _ = fmt.Fprintf(warn, "⚠️  Upload %s has no local resume state here, and the encryption of the objects it "+
-			"stored couldn't be checked (%v): the rest is stored as --kms-key-id says\n", f.id, err)
-		return nil
-	}
-	if err != nil {
-		pass := `--kms-key-id "" if it was started without a key`
-		if f.partial == nil {
-			pass = `--kms-key-id naming the key it was started with, or --kms-key-id "" if it was started without one`
+	objects, unchecked := storedDataKeys(ctx, client, bucket, prefix, f.id)
+	run := &runStore{client: client, keys: keys, bucket: bucket, key: runKey, id: f.id}
+	for _, o := range objects {
+		if o.err == nil && o.kmsKey != "" {
+			under, err := run.stores(ctx, o.kmsKey)
+			if err == nil && under != "" {
+				return f.keyShownRefusal(bucket, o, under)
+			}
+			o.err = err
 		}
-		return fmt.Errorf("refusing to resume upload %s: nothing on this host or in its partial manifest records the "+
-			"KMS key it was started with, and the encryption of the objects it stored, which shows it, can't be read: "+
-			"%w. Resume it with `cargoship resume %s` on the host that started it, or fix the reads and run the same "+
-			"command again, or with %s", f.id, err, f.id, pass)
+		if unchecked == nil {
+			unchecked = o.err
+		}
 	}
-	if stored == "" {
+	switch {
+	case unchecked == nil:
+		return nil
+	case keySet:
+		_, _ = fmt.Fprintf(warn, "⚠️  Upload %s has no local resume state here, and the encryption of the objects it "+
+			"stored couldn't be checked (%v): the rest is stored as --kms-key-id says\n", f.id, unchecked)
 		return nil
 	}
-	named, under := runKey, "under KMS key "+runKey
-	if runKey == "" {
-		var def string
-		named, def = bucketDefaultKey(ctx, client, bucket)
-		under = "with no KMS key, under the bucket's default encryption, " + def
+	return f.keyUnchecked(unchecked)
+}
+
+// partialKey is the KMS key upload f's partial manifest records, "" for
+// none or no partial manifest.
+func (f *createResumeFound) partialKey() string {
+	if f.partial == nil || f.partial.Encryption == nil {
+		return ""
 	}
-	if sameStoredKey(ctx, keys, stored, named) {
-		return nil
+	return f.partial.Encryption.DataKMSKeyID
+}
+
+// recordedKey is how refuseKeyOnlyTheObjectsShow's refusals say what upload
+// f's partial manifest records of its key.
+func (f *createResumeFound) recordedKey() string {
+	switch k := f.partialKey(); {
+	case f.partial == nil:
+		return "it has no partial manifest"
+	case k == "":
+		return "its partial manifest records no key, and anyone who may write to the bucket can store one that doesn't"
+	default:
+		return "its partial manifest, which anyone who may write to the bucket can store, records KMS key " + k
 	}
-	recorded, here := "it has no partial manifest", ""
-	if f.partial != nil {
-		recorded = "its partial manifest records no key, and anyone who may write to the bucket can store one that doesn't"
-	} else {
-		here = fmt.Sprintf(", or, if it was started without --encrypt-manifest, here with --kms-key-id %s", stored)
+}
+
+// keyShownRefusal is refuseKeyOnlyTheObjectsShow's refusal of upload f,
+// which stored o in bucket under a KMS key the run, storing the rest of it
+// under, won't use.
+func (f *createResumeFound) keyShownRefusal(bucket string, o storedObject, under string) error {
+	here := ""
+	if f.partial == nil {
+		here = fmt.Sprintf(", or, if it was started without --encrypt-manifest, here with --kms-key-id %s", o.kmsKey)
 	}
 	return fmt.Errorf("%w: upload %s stored s3://%s/%s under KMS key %s, and nothing else records the key it was "+
 		"started with: its local resume state isn't on this host, and %s. This run would store the rest of it %s, and "+
 		"its manifest, which names every file, in plaintext. It may have been started with --encrypt-manifest and its "+
 		"encrypted partial manifest deleted, or interrupted before its first partial-manifest save. Resume it with "+
 		"`cargoship resume %s` on the host that started it, which holds its resume state%s; or run the same command "+
-		"without --resume to start a new upload", ErrUsage, f.id, bucket, object, stored, recorded, under, f.id, here)
+		"without --resume to start a new upload", ErrUsage, f.id, bucket, o.key, o.kmsKey, f.recordedKey(), under,
+		f.id, here)
+}
+
+// keyUnchecked is refuseKeyOnlyTheObjectsShow's refusal of upload f, the
+// encryption of whose objects can't be checked, for cause. It isn't a usage
+// error: the reads that failed, or --kms-key-id, get past it.
+func (f *createResumeFound) keyUnchecked(cause error) error {
+	pass := `--kms-key-id naming the key it was started with, or --kms-key-id "" if it was started without one`
+	switch k := f.partialKey(); {
+	case f.partial == nil:
+	case k == "":
+		pass = `--kms-key-id "", as its partial manifest records no key`
+	default:
+		pass = "--kms-key-id " + k + ", the key its partial manifest records"
+	}
+	return fmt.Errorf("refusing to resume upload %s: nothing else records the key it was started with: its local "+
+		"resume state isn't on this host, and %s; and the encryption of the objects it stored, which shows the key, "+
+		"can't be checked: %w. Resume it with `cargoship resume %s` on the host that started it, or grant what the "+
+		"check takes and run the same command again, or run it with %s, which stores the rest unchecked",
+		f.id, f.recordedKey(), cause, f.id, pass)
+}
+
+// runStore is how a resume stores the rest of upload id in bucket: under
+// KMS key key, or, for "", under the bucket's default encryption, which is
+// read once, when an object under a KMS key is judged against it.
+type runStore struct {
+	client          storedKeyAPI
+	keys            keyResolverAPI
+	bucket, key, id string
+
+	read            bool
+	defKey, defDesc string
+	defErr          error
+	resolved        map[string]resolution
+}
+
+// resolution is what runStore.resolve resolved a key name to.
+type resolution struct {
+	arn string
+	err error
+}
+
+// stores returns "" when the run stores the rest under stored, the KMS key
+// S3 reports an object stored under, and otherwise how it stores the rest.
+// err is set when that can't be told.
+func (r *runStore) stores(ctx context.Context, stored string) (under string, err error) {
+	named, under := r.key, "under KMS key "+r.key
+	if r.key == "" {
+		if !r.read {
+			r.read = true
+			r.defKey, r.defDesc, r.defErr = bucketDefaultKey(ctx, r.client, r.bucket)
+		}
+		if r.defErr != nil {
+			return "", r.defErr
+		}
+		named, under = r.defKey, "with no KMS key, under the bucket's default encryption, "+r.defDesc
+	}
+	switch {
+	case encryption.SameKey(stored, named):
+		return "", nil
+	case named == "":
+		return under, nil
+	}
+	a, err := r.resolve(ctx, stored)
+	if err != nil {
+		return "", err
+	}
+	b, err := r.resolve(ctx, named)
+	if err != nil {
+		return "", err
+	}
+	if encryption.SameKey(a, b) {
+		return "", nil
+	}
+	return under, nil
+}
+
+// resolve returns the key name names: itself when it names one key
+// (encryption.NamesOneKey), and for an alias the ARN of the key it points
+// at now, resolved once (resolveKeyName).
+func (r *runStore) resolve(ctx context.Context, name string) (string, error) {
+	if encryption.NamesOneKey(name) {
+		return name, nil
+	}
+	if res, ok := r.resolved[name]; ok {
+		return res.arn, res.err
+	}
+	arn, err := resolveKeyName(ctx, r.keys, name, r.id)
+	if r.resolved == nil {
+		r.resolved = map[string]resolution{}
+	}
+	r.resolved[name] = resolution{arn: arn, err: err}
+	return arn, err
+}
+
+// resolveKeyName returns the ARN of the key alias name points at now, as
+// KMS DescribeKey reports it, or, for a role that may not describe the key,
+// as KMS reports it for a data key generated under the alias for upload id
+// (encryption.ResolveKey). The AWS managed key takes no data key but S3's,
+// so it resolves by DescribeKey alone.
+func resolveKeyName(ctx context.Context, keys keyResolverAPI, name, id string) (string, error) {
+	if keys == nil {
+		return "", fmt.Errorf("resolve KMS key %s, which takes kms:DescribeKey on it: no KMS client", name)
+	}
+	out, err := keys.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(name)})
+	if err == nil {
+		if out.KeyMetadata != nil && encryption.NamesOneKey(aws.ToString(out.KeyMetadata.Arn)) {
+			return aws.ToString(out.KeyMetadata.Arn), nil
+		}
+		err = errors.New("KMS reported no key ARN")
+	}
+	if arn, gerr := encryption.ResolveKey(ctx, keys, name, encryption.ManifestIdentity{UploadID: id}); gerr == nil {
+		return arn, nil
+	}
+	return "", fmt.Errorf("resolve KMS key %s, which takes kms:DescribeKey on it: %w", name, err)
 }
 
 // listedOnce is the S3 client `create upload --resume` lists an upload's
@@ -2081,48 +2250,90 @@ func (l *listedOnce) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Inpu
 	return out, nil
 }
 
-// storedDataKey returns the KMS key the first data object of upload id
-// under bucket/prefix that a listing finds, a chunk (shard-N/) or a direct
-// object (files/), is stored under, and that object's key. The KMS key is
-// "" when the upload stored no data object, or the object isn't under
-// SSE-KMS; awsManagedS3Key when S3 reports SSE-KMS under no key.
-func storedDataKey(ctx context.Context, client storedKeyAPI, bucket, prefix, id string) (kmsKey, object string, err error) {
+// storedDataKeys reads the encryption of up to keyCheckSample of the data
+// objects upload id under bucket/prefix stored: its oldest chunks
+// (shard-N/), then its oldest direct objects (files/), each oldest first,
+// and at least half the sample of each kind where it stored as many. An
+// object stored since the upload's own, as one planted beside them, is read
+// after its kind's, wherever its key sorts, and not at all behind as many
+// older ones, so newer objects of one kind can't keep the other's from
+// being read (#2403 review round 3). err is set when the upload can't be
+// listed; an object that can't be read has its own.
+func storedDataKeys(ctx context.Context, client storedKeyAPI, bucket, prefix, id string) ([]storedObject, error) {
 	base := manifest.UploadKey(prefix, id, "")
+	var chunks, files []types.Object
 	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(base)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			return "", "", fmt.Errorf("list s3://%s/%s: %w", bucket, base, err)
+			return nil, fmt.Errorf("list s3://%s/%s, which takes s3:ListBucket: %w", bucket, base, err)
 		}
 		for _, o := range page.Contents {
-			key := aws.ToString(o.Key)
-			rel := strings.TrimPrefix(key, base)
-			if !strings.HasPrefix(rel, "shard-") && !strings.HasPrefix(rel, "files/") {
-				continue // its manifests
+			switch rel := strings.TrimPrefix(aws.ToString(o.Key), base); {
+			case strings.HasPrefix(rel, "shard-"):
+				chunks = keepOldest(chunks, o)
+			case strings.HasPrefix(rel, "files/"):
+				files = keepOldest(files, o)
 			}
-			h, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
-			if err != nil {
-				return "", "", fmt.Errorf("read the encryption of s3://%s/%s: %w", bucket, key, err)
-			}
-			if !isKMSEncryption(h.ServerSideEncryption) {
-				return "", key, nil
-			}
-			if k := aws.ToString(h.SSEKMSKeyId); k != "" {
-				return k, key, nil
-			}
-			return awsManagedS3Key, key, nil
 		}
 	}
-	return "", "", nil
+	nc := min(len(chunks), keyCheckSample-min(len(files), keyCheckSample/2))
+	sample := slices.Concat(chunks[:nc], files[:min(len(files), keyCheckSample-nc)])
+	objects := make([]storedObject, 0, len(sample))
+	for _, o := range sample {
+		key := aws.ToString(o.Key)
+		h, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+		switch {
+		case err != nil:
+			err = fmt.Errorf("read the encryption of s3://%s/%s with a HEAD, which takes s3:GetObject: %w", bucket, key, err)
+			objects = append(objects, storedObject{key: key, err: err})
+		case !isKMSEncryption(h.ServerSideEncryption):
+			objects = append(objects, storedObject{key: key})
+		case aws.ToString(h.SSEKMSKeyId) == "":
+			objects = append(objects, storedObject{key: key, kmsKey: awsManagedS3Key})
+		default:
+			objects = append(objects, storedObject{key: key, kmsKey: aws.ToString(h.SSEKMSKeyId)})
+		}
+	}
+	return objects, nil
+}
+
+// keepOldest adds o to oldest, the keyCheckSample oldest objects found so
+// far, oldest first, if it is older than one of them.
+func keepOldest(oldest []types.Object, o types.Object) []types.Object {
+	i := sort.Search(len(oldest), func(i int) bool { return olderObject(o, oldest[i]) })
+	if i == keyCheckSample {
+		return oldest
+	}
+	oldest = slices.Insert(oldest, i, o)
+	return oldest[:min(len(oldest), keyCheckSample)]
+}
+
+// olderObject reports whether S3 lists a as stored before b, or, stored
+// in the same second, a's key as sorting first.
+func olderObject(a, b types.Object) bool {
+	ta, tb := aws.ToTime(a.LastModified), aws.ToTime(b.LastModified)
+	if !ta.Equal(tb) {
+		return ta.Before(tb)
+	}
+	return aws.ToString(a.Key) < aws.ToString(b.Key)
 }
 
 // bucketDefaultKey returns the KMS key an object stored in bucket naming no
 // encryption is stored under, its default encryption's, "" for none, and a
-// description of that encryption. A default that can't be read is none.
-func bucketDefaultKey(ctx context.Context, client storedKeyAPI, bucket string) (kmsKey, desc string) {
+// description of that encryption. err is set when the default can't be
+// read; a store that reports none, ServerSideEncryptionConfigurationNotFound
+// or NotImplemented, has none (#2403 review round 3).
+func bucketDefaultKey(ctx context.Context, client storedKeyAPI, bucket string) (kmsKey, desc string, err error) {
 	out, err := client.GetBucketEncryption(ctx, &s3.GetBucketEncryptionInput{Bucket: aws.String(bucket)})
 	if err != nil {
-		return "", fmt.Sprintf("which can't be read (%v)", err)
+		var ae smithy.APIError
+		if errors.As(err, &ae) && (ae.ErrorCode() == "ServerSideEncryptionConfigurationNotFoundError" ||
+			ae.ErrorCode() == "NotImplemented") {
+			return "", "none", nil
+		}
+		return "", "", fmt.Errorf("read the default encryption of bucket %s, which takes "+
+			"s3:GetEncryptionConfiguration: %w", bucket, err)
 	}
 	if c := out.ServerSideEncryptionConfiguration; c != nil {
 		for _, r := range c.Rules {
@@ -2131,14 +2342,14 @@ func bucketDefaultKey(ctx context.Context, client storedKeyAPI, bucket string) (
 			case d == nil:
 				continue
 			case !isKMSEncryption(d.SSEAlgorithm):
-				return "", sseName(d.SSEAlgorithm)
+				return "", sseName(d.SSEAlgorithm), nil
 			case aws.ToString(d.KMSMasterKeyID) == "":
-				return awsManagedS3Key, "SSE-KMS under the AWS managed key " + awsManagedS3Key
+				return awsManagedS3Key, "SSE-KMS under the AWS managed key " + awsManagedS3Key, nil
 			}
-			return aws.ToString(d.KMSMasterKeyID), "SSE-KMS under " + aws.ToString(d.KMSMasterKeyID)
+			return aws.ToString(d.KMSMasterKeyID), "SSE-KMS under " + aws.ToString(d.KMSMasterKeyID), nil
 		}
 	}
-	return "", "SSE-S3"
+	return "", "SSE-S3", nil
 }
 
 // sseName is how a refusal names S3 encryption algorithm a.
@@ -2152,24 +2363,6 @@ func sseName(a types.ServerSideEncryption) string {
 // isKMSEncryption reports whether S3 encryption algorithm a is SSE-KMS.
 func isKMSEncryption(a types.ServerSideEncryption) bool {
 	return a == types.ServerSideEncryptionAwsKms || a == types.ServerSideEncryptionAwsKmsDsse
-}
-
-// sameStoredKey reports whether named, a key ID, key ARN or alias, names
-// stored, the key S3 reports an object stored under: as encryption.SameKey
-// compares them, or, for an alias, as the key keys (KMS DescribeKey) says it
-// points at now. An alias it can't resolve names another key.
-func sameStoredKey(ctx context.Context, keys describeKeyAPI, stored, named string) bool {
-	if encryption.SameKey(stored, named) {
-		return true
-	}
-	if named == "" || encryption.NamesOneKey(named) || keys == nil {
-		return false
-	}
-	out, err := keys.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(named)})
-	if err != nil || out.KeyMetadata == nil {
-		return false
-	}
-	return encryption.SameKey(stored, aws.ToString(out.KeyMetadata.Arn))
 }
 
 // partialReader reads the plaintext partial manifest of upload uploadID.
