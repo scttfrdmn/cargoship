@@ -970,9 +970,9 @@ state, and ran as a new upload under its ID:
   the prefix as `path.Join` cleans it too (the bucket root for `x/..`), or,
   for a prefix it leaves as it is, under the prefix with one `//` or `/./`
   between two of its segments. It
-  refuses an upload with a manifest there: `refusing to resume upload
-  <upload-id> under s3://<bucket>/x/y: it is complete under
-  s3://<bucket>/x//y, another spelling of this prefix …`, or, for one with
+  refuses an upload with a manifest there:
+  `refusing to resume upload <upload-id> under s3://<bucket>/x/y: it is complete
+  under s3://<bucket>/x//y, another spelling of this prefix …`, or, for one with
   only a partial manifest there, `… it was started under s3://<bucket>/x//y,
   …; resume it under s3://<bucket>/x//y, the prefix it was started with`. A
   spelling with more than one such segment, or with a `..` segment, isn't
