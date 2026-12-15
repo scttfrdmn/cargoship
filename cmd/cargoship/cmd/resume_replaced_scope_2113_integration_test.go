@@ -120,8 +120,11 @@ func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 			t.Log(stderr)
 			if tc.deny {
 				require.NoError(t, err, out)
-				assert.Contains(t, stderr, "⚠️  Could not check whether upload "+id+" is stored under s3://"+e.bucket+"/"+
-					tc.refused+"/uploads/, another spelling of this prefix")
+				// #2381 review round 3: the spellings denied are said in one line.
+				assert.Equal(t, 1, strings.Count(stderr, "⚠️  Could not check whether upload "+id+" is stored under "),
+					"one line")
+				assert.Contains(t, stderr, "s3://"+e.bucket+"/"+tc.refused+"/uploads/ or ")
+				assert.Contains(t, stderr, ", other spellings of this prefix")
 				assert.True(t, e.holds(t, beside), "%s stays", beside)
 				assert.True(t, e.holds(t, key), "the resume keeps %s, in the root of an upload stored there", key)
 				assert.Contains(t, stderr, "⚠️  Kept s3://"+e.bucket+"/"+key+", the stored copy of ")

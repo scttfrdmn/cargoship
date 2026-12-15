@@ -249,8 +249,8 @@ func TestResume_AutoTierKeepsFirstScanAccessTimes(t *testing.T) {
 		name    string
 		touch   func(t *testing.T, src string, start time.Time)
 		written bool // every file is then tiered by its own stat: now
-		// keepsStored: each file keeps its size and modification time, so the
-		// resume skips the chunk the first run stored as unchanged
+		// keepsStored: each file keeps its size, modification time and bytes,
+		// so the resume skips the chunk the first run stored as unchanged
 		// (resumeIndex.storedChunkFor), and its files stay in the class that
 		// run stored them in. Only a file the resume uploads is tiered again.
 		keepsStored bool
@@ -259,7 +259,11 @@ func TestResume_AutoTierKeepsFirstScanAccessTimes(t *testing.T) {
 		{"written between the runs", rewriteFiles, true, false},
 		{"replaced by another version between the runs", replaceFiles, true, false},
 		{"moved over between the runs", moveOverFiles, true, false},
-		{"replaced with the same size and modification time between the runs", renameOverSameStat, true, true},
+		// #2369: the replacement keeps the size and modification time, but
+		// not the bytes. The resume re-reads the stored file, finds it
+		// changed against its checksum, and uploads it again, tiered by its
+		// own stat. It skipped the chunk, and kept the replaced bytes.
+		{"replaced with the same size and modification time between the runs", renameOverSameStat, true, false},
 		{"edited and touched back between the runs", touchBackFiles, true, false},
 		{"edited during the first run under a clock behind", editBehindClock, true, false},
 	}

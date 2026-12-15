@@ -107,7 +107,7 @@ func (p *Pipeline) resumedObject(ctx context.Context, key string) (listedObject,
 		for _, root := range roots {
 			byKey, err := listStoredClasses(ctx, client, p.config.S3Bucket, root)
 			if err != nil {
-				fmt.Printf("Warning: could not list the storage classes of the objects upload %s already stored (%v); "+
+				fmt.Fprintf(os.Stderr, "Warning: could not list the storage classes of the objects upload %s already stored (%v); "+
 					"the budget records them in the class --auto-tier picks for them now\n", p.config.UploadID, err)
 			}
 			maps.Copy(p.resumed.byKey, byKey)

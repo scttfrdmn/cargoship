@@ -286,6 +286,20 @@ To protect history against tampering, use S3 Versioning and Object Lock.
   encryption.
 - **Edits that keep size and modification time.** `sync` compares only size and
   modification time, so it misses such an edit. `--force` re-uploads everything.
+  Since v0.54.0 a resume re-reads what the interrupted run stored, compares
+  each file with its recorded checksum, and stores again one edited while the
+  upload was stopped. An edit during the resume is caught by the file's
+  identity and status change time, except on Windows, where CargoShip reads
+  no status change time: NTFS keeps one, but Go's `os.Stat` doesn't expose it
+  ([#2418](https://github.com/scttfrdmn/cargoship/issues/2418)). There an
+  in-place edit made after the re-read reached the file, which keeps its size
+  and sets its last write time back, keeps the old bytes. On any system, an
+  edit finer than the file system's time granularity can go unseen, and so
+  can one an NFS or SMB client's attribute cache hides. An upload made with
+  `--no-file-checksums` has no checksums to compare: its resume goes by size
+  and modification time, and a file rewritten that way while the upload was
+  stopped keeps the bytes stored before
+  ([resuming](/guides/resuming), [#2369](https://github.com/scttfrdmn/cargoship/issues/2369)).
 - **Fleet writers can overwrite their own history.** A ghostship agent's identity
   can't delete or read other writers' data, but it can overwrite objects in its
   own prefix. Turn on S3 Versioning and Object Lock if that history must be

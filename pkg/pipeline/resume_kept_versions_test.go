@@ -3,12 +3,16 @@ package pipeline
 import (
 	"context"
 	"errors"
-	"strings"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+	"github.com/aws/smithy-go/middleware"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -219,13 +223,21 @@ func TestRefuseOtherSpelling(t *testing.T) {
 		var err error
 		stderr := captureStderr(t, func() { err = refuseOtherSpelling(context.Background(), cfg("x/y", f)) })
 		require.NoError(t, err)
-		assert.Equal(t, 4, strings.Count(stderr, "\n"), stderr)
-		assert.Contains(t, stderr, "⚠️  Could not check whether upload u is stored under s3://b/x//y/uploads/, another "+
-			"spelling of this prefix (api error AccessDenied: list). If it is, resuming it here can store this run's "+
-			"files over its files\n")
-		for _, sp := range []string{"./x/y", "x/y/.", "x/./y"} {
-			assert.Contains(t, stderr, "s3://b/"+sp+"/uploads/")
-		}
+		// Review round 3: in one line, not one a spelling.
+		assert.Equal(t, "⚠️  Could not check whether upload u is stored under s3://b/./x/y/uploads/ or "+
+			"s3://b/x/y/./uploads/ or s3://b/x//y/uploads/ or s3://b/x/./y/uploads/, other spellings of this prefix "+
+			"(api error AccessDenied: list). If it is, resuming it here can store this run's files over its files\n",
+			stderr)
+	})
+
+	t.Run("a listing S3 denies of one spelling is said as one", func(t *testing.T) {
+		f := &fakeSweep{listErr: &smithy.GenericAPIError{Code: "AccessDenied", Message: "list"}}
+		var err error
+		stderr := captureStderr(t, func() { err = refuseOtherSpelling(context.Background(), cfg("", f)) })
+		require.NoError(t, err)
+		assert.Equal(t, "⚠️  Could not check whether upload u is stored under s3://b/./uploads/, another spelling of "+
+			"this prefix (api error AccessDenied: list). If it is, resuming it here can store this run's files over "+
+			"its files\n", stderr)
 	})
 
 	// Review: a throttle or a 5xx says nothing of the upload, so it refuses.
@@ -459,4 +471,118 @@ func TestDeleteReplaced_KeepsWhatAnotherManifestMayName(t *testing.T) {
 			r.ReplacedDeleted[types.StorageClassStandard])
 		assert.Empty(t, stderr)
 	})
+
+	// Review round 3: the read again on a bound of its own, the sweep's. On
+	// the save's 30 s, a read of a large dataset outran it: it failed, so
+	// every object was kept and counted. TestFinishManifestWrite_
+	// BoundsEachDelete pins the deletes' bound after it.
+	t.Run("the read has the sweep's bound", func(t *testing.T) {
+		store := &replacedStore{held: held()}
+		p := replacedPipeline(t, store, "p", "STANDARD", chunks)
+		var bound time.Duration
+		p.names = func(ctx context.Context) (map[string][]string, error) {
+			dl, _ := ctx.Deadline()
+			bound = time.Until(dl)
+			return map[string][]string{}, nil
+		}
+		_ = captureStdout2004(t, func() { _ = captureStderr(t, func() { p.deleteReplaced(context.Background()) }) })
+		assert.Greater(t, bound, interruptSaveTimeout, "the read has the sweep's bound")
+		assert.Empty(t, store.held, "both are deleted")
+	})
+}
+
+// TestFinishManifestWrite_ASignalEndsTheReadAgain pins the #2417 review. The
+// read again of the other manifests (keptReplaced) ignored a signal for up
+// to its 2 min bound, and the deletes after it ran 30 s more, so a SIGTERM
+// with a grace period, docker stop's 10 s or Kubernetes' 30 s, killed the
+// process mid-read or mid-delete, and what it kept never reached the
+// budget. A signal ends the read now: every object is kept and counted, as
+// for a read that fails, which is safe.
+func TestFinishManifestWrite_ASignalEndsTheReadAgain(t *testing.T) {
+	store := &replacedStore{held: map[string]types.ObjectStorageClass{"p/" + replacedChunk3: types.ObjectStorageClassStandard,
+		"p/" + replacedChunk4: types.ObjectStorageClassStandard}}
+	p := replacedPipeline(t, store, "p", "STANDARD", map[string]int64{replacedChunk3: 4096, replacedChunk4: 512})
+	p.config.ResumeUploadID = ""
+	p.names = func(ctx context.Context) (map[string][]string, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(3 * time.Second):
+			return nil, errors.New("the signal didn't end the read")
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(100*time.Millisecond, cancel) // the signal
+	start := time.Now()
+	var stderr string
+	_ = captureStdout2004(t, func() { stderr = captureStderr(t, func() { p.finishManifestWrite(ctx) }) })
+	assert.Less(t, time.Since(start), 2*time.Second, "the signal ends the read")
+	assert.Zero(t, store.deletes, "nothing is deleted")
+	r := &Result{}
+	p.addUndeleted(r)
+	assert.Equal(t, ClassTotal{Bytes: 4608, Stored: 4608, Objects: 2, Estimated: true}, r.Undeleted,
+		"each is kept and counted")
+	assert.Contains(t, stderr, "⚠️  Kept 2 stored objects (4.5 KiB) this resume left out of the manifest: the "+
+		"manifests of the uploads under s3://b/p/uploads/ couldn't all be read to check that none names them "+
+		"(context canceled)")
+}
+
+// withDeadlines is c, which calls record with the input of each request it
+// sends and the time left until its context's deadline.
+func withDeadlines(c *s3.Client, record func(in any, left time.Duration)) *s3.Client {
+	opts := c.Options()
+	opts.APIOptions = append(slices.Clone(opts.APIOptions), func(stack *middleware.Stack) error {
+		return stack.Initialize.Add(middleware.InitializeMiddlewareFunc("deadline", func(ctx context.Context,
+			in middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput,
+			middleware.Metadata, error) {
+			if dl, ok := ctx.Deadline(); ok {
+				record(in.Parameters, time.Until(dl))
+			}
+			return next.HandleInitialize(ctx, in)
+		}), middleware.Before)
+	})
+	return s3.New(opts)
+}
+
+// TestFinishManifestWrite_BoundsEachDelete pins #2381 review round 3. The
+// deletes after the final manifest's write shared the save's 30 s bound,
+// and deleteReplaced can read the other manifests under the prefix again
+// first (keptReplaced), a LIST and a GET of each, which in a dataset of a
+// thousand outran it: deleteSkippedObjects then ran on a dead context, and
+// left, said and counted each object it would have deleted. Each delete has
+// a bound of its own now, deleteReplaced's after its read.
+func TestFinishManifestWrite_BoundsEachDelete(t *testing.T) {
+	const skippedKey = "p/uploads/u/files/a.txt"
+	store := &replacedStore{held: map[string]types.ObjectStorageClass{"p/" + replacedChunk3: types.ObjectStorageClassStandard,
+		skippedKey: types.ObjectStorageClassStandard}}
+	p := replacedPipeline(t, store, "p", "STANDARD", map[string]int64{replacedChunk3: 4096})
+	var mu sync.Mutex
+	left := map[string]time.Duration{}
+	p.config.S3Client = withDeadlines(p.config.S3Client.(*s3.Client), func(in any, d time.Duration) {
+		if del, ok := in.(*s3.DeleteObjectsInput); ok {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, o := range del.Delete.Objects {
+				left[aws.ToString(o.Key)] = d
+			}
+		}
+	})
+	p.config.ResumeUploadID, p.config.CleanupOnFailure = "", true
+	p.skipped = []SkippedFile{{Path: "a.txt", Reason: SkipChanged, object: &skippedObject{key: skippedKey,
+		class: types.StorageClassStandard, size: 3}}}
+	p.names = func(context.Context) (map[string][]string, error) {
+		time.Sleep(time.Second) // a read of a large dataset
+		return map[string][]string{}, nil
+	}
+	_ = captureStdout2004(t, func() { _ = captureStderr(t, func() { p.finishManifestWrite(context.Background()) }) })
+	assert.Empty(t, store.held, "both are deleted")
+	mu.Lock()
+	defer mu.Unlock()
+	require.Contains(t, left, skippedKey)
+	assert.Greater(t, left[skippedKey], interruptSaveTimeout-500*time.Millisecond,
+		"deleteSkippedObjects has a bound of its own")
+	require.Contains(t, left, "p/"+replacedChunk3)
+	assert.Greater(t, left["p/"+replacedChunk3], interruptSaveTimeout-500*time.Millisecond,
+		"so have deleteReplaced's deletes, after its read")
 }

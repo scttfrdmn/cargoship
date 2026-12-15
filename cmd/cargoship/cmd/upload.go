@@ -1798,8 +1798,9 @@ Examples:
 					fmt.Printf("   Shards Created:    %d\n", shardCount)
 				}
 				fmt.Printf("   Duration:          %v\n", result.TotalTime)
-				fmt.Printf("   Average Throughput: %.2f MB/s\n\n", float64(result.TotalBytes)/(1024*1024)/result.TotalTime.Seconds())
-				fmt.Printf("📍 Location:\n")
+				fmt.Printf("   Average Throughput: %.2f MB/s\n", float64(result.TotalBytes)/(1024*1024)/result.TotalTime.Seconds())
+				printLegacyKept(os.Stdout, result.LegacyKept) // #2312
+				fmt.Printf("\n📍 Location:\n")
 				fmt.Printf("   S3 URL:            s3://%s/%s\n", bucket, prefix)
 				// #1300: name the manifest this upload wrote (the encrypted one under --encrypt-manifest).
 				fmt.Printf("   Manifest:          s3://%s/%s\n\n", bucket, finalManifestKey(prefix, result.UploadID, encryptManifest))
@@ -1901,7 +1902,8 @@ Examples:
 
 	// Issue #108: Deduplication flag
 	cmd.Flags().Bool("enable-dedup", false, "Enable cross-shard file deduplication: a file whose content another file in the upload has is stored once")
-	cmd.Flags().Bool("no-file-checksums", false, "Disable per-file content checksums (faster uploads, but 'verify --deep' can't confirm per-file integrity)")
+	cmd.Flags().Bool("no-file-checksums", false, "Disable per-file content checksums (faster uploads, but 'verify --deep' can't confirm per-file integrity, "+
+		"and a resume takes a stored file as unchanged on its size and modification time alone)")
 
 	// Issue #119: Resume configuration
 	cmd.Flags().BoolVar(&forceRestart, "force-restart", false, "Ignore saved state and start fresh upload (bypasses resume detection)")

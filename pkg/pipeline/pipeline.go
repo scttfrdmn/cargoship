@@ -538,7 +538,10 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	// Start all stages. #1732 review round 6: the run's record of its SMB
 	// mounts, which the scan and the reads judge identities on, is this run's
 	// alone: a later run (the next ghostship cycle) looks them up again.
-	if err := p.startStages(ctx, rootPath, newSMBMounts()); err != nil {
+	mounts := newSMBMounts()
+	// #2369: a resume re-reads what it would skip, where checksums were recorded.
+	p.recheckStored(ctx, mounts)
+	if err := p.startStages(ctx, rootPath, mounts); err != nil {
 		if uploadSpan != nil && p.tracer != nil {
 			tracer := p.tracer.(*tracing.PipelineTracer)
 			tracer.RecordError(uploadSpan, err)
@@ -905,12 +908,16 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 	}
 	if choice.walkErr != nil {
 		// Log warning but continue with standard path
-		fmt.Printf("Warning: Failed to estimate workload, using standard upload path: %v\n", choice.walkErr)
+		fmt.Fprintf(os.Stderr, "Warning: Failed to estimate workload, using standard upload path: %v\n", choice.walkErr)
 	} else if choice.fileCount > 0 {
 		// #1438: the resume state's totals until the scan has its exact count.
 		p.setScanTotals(choice.fileCount, choice.totalSize)
 	}
 	useDirectUpload := choice.direct
+	// #2312 review round 4: before the run stores anything.
+	if err := p.refuseOverLegacy(ctx, rootPath, useDirectUpload); err != nil {
+		return err
+	}
 	if useDirectUpload {
 		avgSizeMB := float64(choice.totalSize) / float64(choice.fileCount) / (1024 * 1024)
 		p.infof("📦 Using direct upload mode (fast path): %d files, %.2f MB total, %.2f MB avg\n",
@@ -1423,6 +1430,7 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		}
 		p.addUndeleted(result)                     // #1959
 		result.Swept = p.swept                     // #2004
+		result.LegacyKept = p.legacyKept           // #2312
 		result.ReplacedDeleted = p.replacedDeleted // #2049
 	}
 
@@ -1563,19 +1571,31 @@ func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject
 // finishManifestWrite removes the resume state of an upload whose final
 // manifest is stored: the partial manifest (#157) and the local state (#119).
 // #1439: on a bounded context of its own, so a signal that lands after the
-// write can't leave the partial manifest behind.
+// write can't leave the partial manifest behind. #2381 review round 3: and
+// each delete after it on one of its own (afterSave), as deleteReplaced can
+// read the other manifests under the prefix again first (keptReplaced),
+// which in a dataset of a thousand outran the 30 s: it kept every object it
+// left out, and deleteSkippedObjects ran on a dead context after it.
+// deleteReplaced takes ctx, and bounds its steps itself: its read, unlike
+// its lookups and deletes, a signal ends (#2417 review).
 func (p *Pipeline) finishManifestWrite(ctx context.Context) {
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
-	defer cancel()
-	p.deletePartialManifest(cctx)
+	afterSave(ctx, p.deletePartialManifest)
 	p.deleteLocalState()
-	p.deleteReplaced(cctx)
-	p.deleteSkippedObjects(cctx) // #1766
+	p.deleteReplaced(ctx)
+	afterSave(ctx, p.deleteSkippedObjects) // #1766
 	// #2004: then what a stopped run left that no manifest names. On a bound
 	// of its own, which a signal cuts short: the manifest is stored.
 	sctx, scancel := context.WithTimeout(ctx, sweepTimeout)
 	defer scancel()
 	p.sweepResumed(sctx, p.GetManifest())
+}
+
+// afterSave runs f on a context of its own, bounded by interruptSaveTimeout,
+// which a signal on ctx doesn't end (#1439).
+func afterSave(ctx context.Context, f func(context.Context)) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	defer cancel()
+	f(c)
 }
 
 // storedChunkKeys returns the keys of the chunks the interrupted upload had
@@ -1630,10 +1650,17 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	if !ok || client == nil {
 		return
 	}
+	// #1439: its lookups and its deletes each on a bound of its own, which a
+	// signal on ctx doesn't end. #2417 review: keptReplaced's read between
+	// them is on ctx, which a signal does end: one cut short keeps and
+	// counts every object, which is safe, and a SIGTERM's grace period
+	// (docker stop's 10 s) is shorter than the read's bound.
+	hctx, hcancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	defer hcancel()
 	all := p.replacedObjects()
-	left, unchecked := p.ownReplaced(ctx, client, all)
+	left, unchecked := p.ownReplaced(hctx, client, all)
 	keys := slices.Sorted(maps.Keys(left))
-	classes, sizes, gone := p.replacedClasses(ctx, client, append(slices.Clone(keys), slices.Sorted(maps.Keys(unchecked))...))
+	classes, sizes, gone := p.replacedClasses(hctx, client, append(slices.Clone(keys), slices.Sorted(maps.Keys(unchecked))...))
 	// #2115 review: what S3 stores of each is what its HEAD read, exactly;
 	// the size its entry records, or an estimate, only where it read none.
 	for key, n := range sizes {
@@ -1646,6 +1673,10 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	}
 	p.noteUnchecked(all, unchecked, gone, func(key string, o replacedObject) { p.noteUndeletedIn(classes[key], o.total()) })
 	keys = p.keptReplaced(ctx, keys, left, classes, gone) // #2381 review round 2
+	// #2381 review round 3: the deletes on a bound of their own, after
+	// keptReplaced's read, which has one too.
+	dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	defer dcancel()
 	deleted := 0
 	warn := func(key, why string) {
 		o, ok := left[key]
@@ -1667,7 +1698,7 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	// doesn't stop the others.
 	for i := 0; i < len(keys); i += manifest.DeleteBatch {
 		batch := keys[i:min(i+manifest.DeleteBatch, len(keys))]
-		done, failed, err := manifest.DeleteConfirmed(ctx, client, p.config.S3Bucket, batch, nil)
+		done, failed, err := manifest.DeleteConfirmed(dctx, client, p.config.S3Bucket, batch, nil)
 		confirmed := make(map[string]bool, len(done))
 		for _, k := range done {
 			confirmed[k] = true
@@ -1920,11 +1951,11 @@ func (p *Pipeline) keepResumeState(ctx context.Context, allStored bool) {
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.interruptSaveBound())
 	defer cancel()
 	if err := p.savePartialManifest(saveCtx); err != nil {
-		fmt.Printf("Warning: failed to save the partial manifest for resume: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Warning: failed to save the partial manifest for resume: %v\n", err)
 	}
 	if p.config.EnableLocalState && p.uploadState != nil {
 		if err := p.saveLocalState(); err != nil {
-			fmt.Printf("Warning: failed to save the local resume state: %v\n", err)
+			fmt.Fprintf(os.Stderr, "⚠️  Warning: failed to save the local resume state: %v\n", err) // #1440: not on stdout
 		}
 	}
 }
@@ -2008,14 +2039,14 @@ func (p *Pipeline) saveInterruptedState(ctx context.Context) {
 	partial, local := false, false
 	if p.config.EnablePartialManifest && p.manifestBuilder != nil && p.config.UseRealS3 {
 		if err := p.savePartialManifest(saveCtx); err != nil {
-			fmt.Printf("Warning: failed to save the partial manifest for resume: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Warning: failed to save the partial manifest for resume: %v\n", err)
 		} else {
 			partial = true
 		}
 	}
 	if p.config.EnableLocalState && p.uploadState != nil {
 		if err := p.saveLocalState(); err != nil {
-			fmt.Printf("Warning: failed to save the local resume state: %v\n", err)
+			fmt.Fprintf(os.Stderr, "⚠️  Warning: failed to save the local resume state: %v\n", err) // #1440: not on stdout
 		} else {
 			local = true
 		}
@@ -2121,12 +2152,12 @@ func (p *Pipeline) periodicSave(ctx context.Context) {
 	switch {
 	case err == nil:
 	case errors.Is(context.Cause(saveCtx), errSaveAbandoned):
-		fmt.Printf("Warning: the partial-manifest save in flight at the interrupt was abandoned after %s: S3 may still "+
+		fmt.Fprintf(os.Stderr, "Warning: the partial-manifest save in flight at the interrupt was abandoned after %s: S3 may still "+
 			"store it after the interrupt's own save, so the partial manifest may record fewer files than were stored, "+
 			"and a resume may upload those again\n", bound)
 	default:
 		// Log warning but don't fail the upload
-		fmt.Printf("Warning: Failed to save partial manifest: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Warning: Failed to save partial manifest: %v\n", err)
 	}
 }
 
@@ -2263,8 +2294,8 @@ func (p *Pipeline) saveLocalStatePeriodically(ctx context.Context) {
 			return
 		}
 		if err := p.saveLocalState(); err != nil {
-			// Log warning but don't fail the upload
-			fmt.Printf("Warning: Failed to save local state: %v\n", err)
+			// Log warning but don't fail the upload. #1440: on stderr, not stdout.
+			fmt.Fprintf(os.Stderr, "⚠️  Warning: failed to save the local resume state: %v\n", err)
 		}
 	}
 }
@@ -2457,9 +2488,9 @@ func (p *Pipeline) deleteLocalState() {
 		// Log but don't fail - state cleanup is not critical. #1438: mark it
 		// completed, so nothing offers to resume it and `resume clean
 		// --completed` removes it.
-		fmt.Printf("Warning: Failed to delete local state for %s: %v\n", uploadID, err)
+		fmt.Fprintf(os.Stderr, "Warning: Failed to delete local state for %s: %v\n", uploadID, err)
 		if merr := resume.MarkCompleted(uploadID); merr != nil {
-			fmt.Printf("Warning: Failed to mark local state for %s completed: %v\n", uploadID, merr)
+			fmt.Fprintf(os.Stderr, "Warning: Failed to mark local state for %s completed: %v\n", uploadID, merr)
 		}
 	}
 }
@@ -2491,7 +2522,7 @@ func (p *Pipeline) deletePartialManifest(ctx context.Context) {
 		})
 		if err != nil {
 			// Log warning but don't fail - partial manifest cleanup is non-critical
-			fmt.Printf("Warning: Failed to delete partial manifest: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Warning: Failed to delete partial manifest: %v\n", err)
 		}
 	}
 }
@@ -2885,7 +2916,7 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		if err != nil {
 			// Best effort: the other batches are still tried.
 			err = manifest.DeleteCause(err)
-			fmt.Printf("⚠️  Could not delete %d objects: %v. They may still be stored and billed, with no "+
+			fmt.Fprintf(os.Stderr, "⚠️  Could not delete %d objects: %v. They may still be stored and billed, with no "+
 				"manifest to find them by\n", len(batch), err)
 			code := "RequestFailed"
 			var apiErr smithy.APIError
@@ -2910,7 +2941,7 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		// gone.
 		for _, e := range manifest.Unconfirmed(batch, done, failed) {
 			f := CleanupFailure{Key: aws.ToString(e.Key), Code: aws.ToString(e.Code), Message: aws.ToString(e.Message)}
-			fmt.Printf("⚠️  Could not delete s3://%s/%s: %s: %s. It may still be stored and billed, with no manifest "+
+			fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s: %s: %s. It may still be stored and billed, with no manifest "+
 				"to find it by\n", p.config.S3Bucket, f.Key, f.Code, f.Message)
 			incomplete.Failed = append(incomplete.Failed, f)
 			if !held(f.Key) {
@@ -2924,7 +2955,7 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		fmt.Printf("✅ Cleanup complete: %d objects deleted\n", incomplete.Deleted)
 		return nil
 	}
-	fmt.Printf("⚠️  Cleanup incomplete: %s\n", incomplete.summary())
+	fmt.Fprintf(os.Stderr, "⚠️  Cleanup incomplete: %s\n", incomplete.summary())
 	return incomplete
 }
 

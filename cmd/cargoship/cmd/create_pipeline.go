@@ -92,7 +92,7 @@ is set, worker counts are sized from the first directory. --resume and
 			"json (stdout is one JSON result line per directory; everything else goes to stderr)")
 
 	// Performance tuning flags
-	cmd.Flags().Int("shards", 8, "Number of S3 prefix shards for parallel uploads")
+	cmd.Flags().Int("shards", 8, fmt.Sprintf("Number of S3 prefix shards for parallel uploads (1-%d)", maxCreateShards))
 	cmd.Flags().Int("workers", 4, "Workers per stage (scanner, archiver, uploader). Unset, each stage's count is "+
 		"chosen from the source's file count and size, or is 4 when the source can't be measured")
 	// #2320: the help said "(default 4)", which is only the fallback.
@@ -145,6 +145,10 @@ const (
 	maxChunkSizeMB = 5120
 )
 
+// maxCreateShards is the largest --shards (#1440), as for upload's
+// --shard-count.
+const maxCreateShards = 32
+
 func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 	// #1017: each directory is its own upload, and --resume / --upload-id name
 	// one upload, so they can't apply to several directories. #1834: set to a
@@ -172,6 +176,13 @@ func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 	// #1461: a negative count panicked in make(chan) once the upload began.
 	if w, _ := cmd.Flags().GetInt("workers"); cmd.Flags().Changed("workers") && w < 1 {
 		return fmt.Errorf("%w: --workers must be at least 1 (got %d)", ErrUsage, w)
+	}
+	// #1464: a negative count panicked (makeslice) once the upload began, and
+	// 0 ran with 8. #1440: every count from 1 up was taken, though the
+	// pipeline makes a channel and two upload workers for each shard;
+	// upload's --shard-count stops at 32 too.
+	if n, _ := cmd.Flags().GetInt("shards"); n < 1 || n > maxCreateShards {
+		return fmt.Errorf("%w: --shards must be 1-%d (got %d)", ErrUsage, maxCreateShards, n)
 	}
 
 	// Validate source directories exist
@@ -290,12 +301,6 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// Handle --no-cleanup flag (overrides --cleanup-on-failure)
 	if noCleanup {
 		cleanupOnFailure = false
-	}
-
-	// #1464: a negative count panicked (makeslice) once the upload began, and
-	// 0 ran with 8.
-	if shardCount < 1 {
-		return fmt.Errorf("%w: --shards must be at least 1 (got %d)", ErrUsage, shardCount)
 	}
 
 	// #1459: the config file's storage.kms_key_id is the --kms-key-id default,
@@ -1068,6 +1073,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Duration:   %v\n", result.TotalTime)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Throughput: %.2f MB/s\n", float64(result.TotalBytes)/(1024*1024)/result.TotalTime.Seconds())
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   S3 Location: s3://%s/%s\n", bucket, prefix)
+			printLegacyKept(cmd.OutOrStdout(), result.LegacyKept) // #2312
 		}
 
 		// JSON output mode: one line per directory, naming its upload (#1017).
@@ -1077,6 +1083,8 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				Files: result.TotalFiles, Bytes: result.TotalBytes,
 				DurationSeconds: math.Round(result.TotalTime.Seconds()*100) / 100,
 				SkippedFiles:    result.SkippedFiles, // #1766
+				// #2312: the copies a direct upload before v0.44.0 left.
+				LegacyKept: legacyKeptOf(result.LegacyKept),
 			}); err != nil {
 				return err
 			}
@@ -1265,6 +1273,9 @@ type createUploadJSON struct {
 	// they vanished, were replaced, or changed while they were read (#1766):
 	// its manifest records the rest, and the command exits 1.
 	SkippedFiles []pipeline.SkippedFile `json:"skipped_files,omitempty"`
+	// LegacyKept is what a resume kept at keys a direct upload before
+	// v0.44.0 stored its files at, which no manifest names (#2312).
+	LegacyKept *legacyKeptJSON `json:"legacy_kept,omitempty"`
 }
 
 // createUploadProgress returns the TUI progress callback for one directory's

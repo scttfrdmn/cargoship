@@ -46,9 +46,15 @@ type fakeSweep struct {
 
 	deleted, aborted []string
 	calls            []string // each call's name, in order
+
+	// headMu guards calls in HeadObject, which the sweep calls from several
+	// goroutines at once (#2312: headLegacy).
+	headMu sync.Mutex
 }
 
 func (f *fakeSweep) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+	f.headMu.Lock()
+	defer f.headMu.Unlock()
 	f.calls = append(f.calls, "HeadObject")
 	k := aws.ToString(in.Key)
 	stored := slices.ContainsFunc(f.objects, func(o types.Object) bool { return aws.ToString(o.Key) == k })
@@ -701,7 +707,9 @@ func TestSweepWith_ALegacyRoot(t *testing.T) {
 			p.sweepWith(context.Background(), f, m)
 			assert.Equal(t, tc.wantDeleted, f.deleted)
 			assert.Equal(t, tc.wantAborted, f.aborted)
-			assert.Equal(t, tc.lists, slices.Index(f.calls, "DeleteObjects"), "%v", f.calls)
+			lists := slices.DeleteFunc(slices.Clone(f.calls[:slices.Index(f.calls, "DeleteObjects")]),
+				func(c string) bool { return c != "ListObjectsV2" }) // #2312: and a HEAD of each chunk
+			assert.Len(t, lists, tc.lists, "%v", f.calls)
 		})
 	}
 }
