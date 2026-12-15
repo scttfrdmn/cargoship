@@ -147,9 +147,10 @@ func TestPipelineWarnings_OnStderr(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	// The state directory's parent is a file, so no state can be deleted or
-	// saved.
-	require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship"), nil, 0o600))
+	// A directory, not empty, where the upload's state file goes, so its state
+	// can't be deleted, read or saved. (A file in the state directory's place
+	// isn't enough: on Windows a removal under it finds nothing to remove.)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".cargoship", "state", "20261215-u2420.json", "x"), 0o700))
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
