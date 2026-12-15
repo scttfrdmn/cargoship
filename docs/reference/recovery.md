@@ -317,8 +317,11 @@ source. See [Files that change during the upload](/intro/data-safety#files-that-
 ```
 
 A file uploaded as its own object (direct mode) that changed during each of
-its uploads leaves the object of its last upload under the run's
-`uploads/<upload-id>/`. The run deletes it once its manifest is stored. A
+its uploads leaves an object under the run's `uploads/<upload-id>/` when any
+of those uploads stored one, or may have. The run deletes it once its
+manifest is stored. Before v0.54.0 only the last upload was looked at, so an
+object an earlier one stored was neither deleted, named nor counted
+([#2311](https://github.com/scttfrdmn/cargoship/issues/2311)). A
 fleet writer's role can't delete, so a ghostship cycle leaves it and names
 it, as does a run whose delete S3 refused (`which it couldn't delete: …`).
 A fleet writer's object is under `s3://BUCKET/writers/<id>/uploads/<upload-id>/`
