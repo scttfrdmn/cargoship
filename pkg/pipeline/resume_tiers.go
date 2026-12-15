@@ -49,7 +49,7 @@ func (s *ScannerStage) storedTier(ctx context.Context, path string, size int64, 
 	}
 	// Part 0: the whole file, or a split file's first part.
 	e, ok := p.resumeIdx.entries[chunkFileKey(path, 0)]
-	if !ok || !e.ModTime.Equal(mtime) || (e.TotalParts <= 1 && e.Size != size) {
+	if !ok || !e.ModTime.Equal(mtime) || (e.TotalParts <= 1 && e.Size != size) || !p.resumeIdx.unchanged(e) { // #2369
 		return "", false
 	}
 	class := p.resumedClass(ctx, objectKeyFor(p.config.S3Prefix, e.S3Key), "")

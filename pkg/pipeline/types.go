@@ -569,7 +569,8 @@ type PipelineConfig struct {
 	// ResumeMode enables resume capability. A resumed run skips a chunk, or a
 	// direct-mode file, the interrupted run stored only once a listing of the
 	// upload finds its object still in S3 at its recorded size (#904, #2201,
-	// #2270).
+	// #2270), and, where the partial manifest records per-file checksums,
+	// once a re-read of its files finds their bytes unchanged (#2369).
 	ResumeMode     bool
 	ResumeUploadID string // Upload ID to resume (empty = auto-detect)
 	// transferModeKept is set by KeepTransferMode: the resume state or the

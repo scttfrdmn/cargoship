@@ -505,7 +505,10 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	// Start all stages. #1732 review round 6: the run's record of its SMB
 	// mounts, which the scan and the reads judge identities on, is this run's
 	// alone: a later run (the next ghostship cycle) looks them up again.
-	if err := p.startStages(ctx, rootPath, newSMBMounts()); err != nil {
+	mounts := newSMBMounts()
+	// #2369: a resume re-reads what it would skip, where checksums were recorded.
+	p.recheckStored(ctx, mounts)
+	if err := p.startStages(ctx, rootPath, mounts); err != nil {
 		if uploadSpan != nil && p.tracer != nil {
 			tracer := p.tracer.(*tracing.PipelineTracer)
 			tracer.RecordError(uploadSpan, err)

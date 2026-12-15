@@ -65,6 +65,19 @@ type resumeIndex struct {
 	// listed is what the skip check listed of the objects S3 holds under
 	// the upload (#2270).
 	listed storedListings
+	// matched holds the entries, by path#part, whose files recheckStored
+	// re-read and found still at their recorded checksums (#2369). It is
+	// written before the stages start, and only read after.
+	matched map[string]bool
+}
+
+// unchanged reports whether the resume may take e's file as the one the
+// interrupted run stored, once its size and modification time match (#2369):
+// e records no checksum to judge its bytes by, as with --no-file-checksums,
+// or recheckStored re-read the file and found its bytes still have it. A
+// file recheckStored didn't read, or found changed, is stored again.
+func (ix *resumeIndex) unchanged(e manifest.FileEntry) bool {
+	return e.Checksum == "" || ix.matched[chunkFileKey(e.Path, e.PartIndex)]
 }
 
 func chunkFileKey(path string, part int) string { return path + "#" + strconv.Itoa(part) }
@@ -123,7 +136,9 @@ func (ix *resumeIndex) storedPaths() []string {
 	return out
 }
 
-// storedChunkFor returns the stored chunk holding exactly files, unchanged.
+// storedChunkFor returns the stored chunk holding exactly files, unchanged:
+// each at its recorded size and modification time, and, where its entry
+// records a checksum, with the bytes it has (#2369: unchanged).
 func (ix *resumeIndex) storedChunkFor(files []chunking.File) (manifest.ChunkEntry, bool) {
 	if ix == nil || len(files) == 0 {
 		return manifest.ChunkEntry{}, false
@@ -141,7 +156,7 @@ func (ix *resumeIndex) storedChunkFor(files []chunking.File) (manifest.ChunkEntr
 		key := chunkFileKey(f.Path, f.PartIndex)
 		e, ok := ix.entries[key]
 		if !ok || seen[key] || e.S3Key != chunk.S3Key || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) ||
-			e.Offset != f.Offset || e.Length != f.Length {
+			e.Offset != f.Offset || e.Length != f.Length || !ix.unchanged(e) {
 			return manifest.ChunkEntry{}, false
 		}
 		seen[key] = true
@@ -467,12 +482,16 @@ func chunkFiles(files []chunking.File) []manifest.ChunkFile {
 // Sent again, it would be stored at key, and the object at the recorded key
 // left, under no root anything lists. #2107 review: but not under a prefix
 // that cleans to the bucket root (storedAtKey).
+//
+// #2369: and, where the entry records a checksum, with the bytes it has
+// (unchanged).
 func (ix *resumeIndex) storedDirectFile(f chunking.File, key string) (manifest.FileEntry, bool) {
 	if ix == nil {
 		return manifest.FileEntry{}, false
 	}
 	e, ok := ix.entries[chunkFileKey(f.Path, f.PartIndex)]
-	if !ok || !storedAtKey(ix.prefix, e.S3Key, key) || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) || e.Mode == nil {
+	if !ok || !storedAtKey(ix.prefix, e.S3Key, key) || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) || e.Mode == nil ||
+		!ix.unchanged(e) {
 		return manifest.FileEntry{}, false
 	}
 	return e, true

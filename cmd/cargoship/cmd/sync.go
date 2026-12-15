@@ -900,7 +900,8 @@ version instead.
 	// #725: parity with `upload`. Previously sync had no such flag AND no checksums,
 	// so fleet users got the no-checksum trade silently, with no way to decline it.
 	cmd.Flags().BoolVar(&noFileChecksums, "no-file-checksums", false,
-		"Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity)")
+		"Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity, "+
+			"and a resume takes a stored file as unchanged on its size and modification time alone)")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Quiet mode (minimal output)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, uploadJSONFlagHelp) // #1279
 	// Issue #520: writer isolation (fleet).
