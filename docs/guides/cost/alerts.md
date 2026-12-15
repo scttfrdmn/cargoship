@@ -43,6 +43,17 @@ immediately**; `alerts disable` turns it off again. Test a channel
 [Security best practices](#security) below.
 :::
 
+Each channel takes only its own flags:
+- `--smtp-*` and `--recipients` for `email`
+- `--webhook-url` for `slack` and `webhook`
+- `--channel` and `--username` for `slack`
+- `--namespace` for `cloudwatch`
+
+Since v0.54.0, another channel's flag is a usage error (exit `2`), and nothing
+is saved. Before, it was accepted and dropped: `alerts configure cloudwatch
+--smtp-host …` exited `0`
+([#2316](https://github.com/scttfrdmn/cargoship/issues/2316)).
+
 ::: danger Secrets aren't saved: set them in the environment
 `--smtp-password` and `--webhook-url` are used only by the command you type them
 into; they are never written to disk. Every process that sends alerts (the

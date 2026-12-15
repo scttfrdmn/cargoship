@@ -66,6 +66,9 @@ func NewRootCmdWithVersion(lo io.Writer, versionInfo string) *cobra.Command {
 			if _, err := newContextManager(cmd); err != nil {
 				return err
 			}
+			if err := refuseIdleObservabilityFlags(cmd); err != nil { // #2316
+				return err
+			}
 			globalPersistentPreRun(cmd, args)
 			return nil
 		},
@@ -334,6 +337,29 @@ func refuseUnreadableConfig(cmd *cobra.Command) error {
 			"or move it aside", ErrUsage, err)
 	}
 	return nil
+}
+
+// refuseIdleObservabilityFlags refuses, as usage errors, the root's
+// observability flags that would do nothing on cmd (#2316): --pprof-addr is
+// read only with --pprof, and --allow-public-observability only with --pprof
+// or, on upload, a --prometheus-addr, so each was accepted and dropped without
+// a word. --allow-public-observability=false asks for nothing, so it is let
+// through.
+func refuseIdleObservabilityFlags(cmd *cobra.Command) error {
+	if runtimeProfile {
+		return nil
+	}
+	if err := flagsApplyOnly(cmd, "with --pprof", "pprof-addr"); err != nil {
+		return err
+	}
+	where := "with --pprof"
+	if f := cmd.Flags().Lookup("prometheus-addr"); f != nil {
+		if f.Value.String() != "" {
+			return nil
+		}
+		where = "with --pprof or --prometheus-addr"
+	}
+	return flagsApplyOnly(cmd, where, askingFlags(cmd, "allow-public-observability")...)
 }
 
 func globalPersistentPreRun(cmd *cobra.Command, _ []string) {

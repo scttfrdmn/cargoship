@@ -183,6 +183,21 @@ restore again later. See
   logoff or shutdown usually ends the process without a signal, unless it
   runs as a service.
 
+::: warning Changed in v0.54.0
+`upload --git-metadata` and `upload --dvc-stage` are refused, before anything
+is stored, when they can't record what they ask for. They used to warn and
+exit `0`, with no git or DVC metadata in the manifest
+([#2317](https://github.com/scttfrdmn/cargoship/issues/2317)):
+
+- Exit `2` for a `--git-metadata` source that isn't in a git repository with
+  a commit.
+- Exit `1` for a `dvc.yaml` or `dvc.lock` that can't be read or parsed, and
+  for `--git-metadata` with no git installed or any other git failure, with
+  git's message: its "detected dubious ownership" refusal of a repository
+  another user owns, as when running as root on a NAS share, or git running
+  past 15 seconds.
+:::
+
 ::: warning Changed in v0.53.0
 **New exit `1`s.** Each of these exited `0` before:
 
