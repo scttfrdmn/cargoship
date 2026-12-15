@@ -16,7 +16,7 @@ func TestStagingBufferManager_WithAdaptiveCompression(t *testing.T) {
 	config.MaxBufferSizeMB = 64
 	config.TargetChunkSizeMB = 16
 
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 	require.NotNil(t, manager.compressionSelector)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -29,7 +29,7 @@ func TestStagingBufferManager_WithAdaptiveCompression(t *testing.T) {
 
 func TestStagingBufferManager_AdaptiveCompressionForText(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -93,7 +93,7 @@ The quick brown fox jumps over the lazy dog. This sentence is repeated to create
 
 func TestStagingBufferManager_AdaptiveCompressionForImages(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -155,7 +155,7 @@ func TestStagingBufferManager_AdaptiveCompressionForImages(t *testing.T) {
 
 func TestStagingBufferManager_AdaptiveCompressionLearning(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -199,7 +199,7 @@ func TestStagingBufferManager_AdaptiveCompressionLearning(t *testing.T) {
 
 func TestStagingBufferManager_CompressionProfileManagement(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	// Test getting compression profiles
 	textProfile := manager.GetCompressionProfile("text")
@@ -219,7 +219,7 @@ func TestStagingBufferManager_CompressionProfileManagement(t *testing.T) {
 
 func TestStagingBufferManager_CompressionRuleManagement(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -278,7 +278,7 @@ func TestStagingBufferManager_CompressionRuleManagement(t *testing.T) {
 
 func TestStagingBufferManager_CompressionWithDeduplication(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -368,7 +368,7 @@ func TestStagingBufferManager_CompressionWithDeduplication(t *testing.T) {
 
 func TestStagingBufferManager_CompressionHistoryManagement(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	// Add some performance data
 	result1 := &CompressionResult{
@@ -418,7 +418,7 @@ func TestStagingBufferManager_CompressionHistoryManagement(t *testing.T) {
 
 func TestStagingBufferManager_ContextualCompressionOptimization(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -471,7 +471,7 @@ func TestStagingBufferManager_ContextualCompressionOptimization(t *testing.T) {
 
 func TestStagingBufferManager_NetworkConditionAdaptation(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -571,7 +571,7 @@ func TestStagingBufferManager_NetworkConditionAdaptation(t *testing.T) {
 
 func BenchmarkStagingBufferManager_AdaptiveCompressionSelection(b *testing.B) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(b, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

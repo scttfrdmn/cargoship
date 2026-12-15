@@ -22,7 +22,7 @@ func TestStart_AfterTheEndStartsNothing(t *testing.T) {
 		current := goleak.IgnoreCurrent()
 		config := DefaultStagingConfig()
 		config.MaxConcurrentStaging = 64
-		sbm := NewStagingBufferManager(config)
+		sbm := newTestBufferManager(t, config)
 		sbm.Start(context.Background())
 		if err := sbm.Shutdown(); err != nil {
 			t.Fatalf("Shutdown: %v", err)
@@ -49,7 +49,7 @@ func TestStart_AfterTheEndStartsNothing(t *testing.T) {
 	t.Run("while Shutdown runs", func(t *testing.T) {
 		current := goleak.IgnoreCurrent()
 		for round := 0; round < 200; round++ {
-			sbm := NewStagingBufferManager(DefaultStagingConfig())
+			sbm := newTestBufferManager(t, DefaultStagingConfig())
 			var wg sync.WaitGroup
 			start := make(chan struct{})
 			wg.Add(2)
@@ -86,7 +86,7 @@ func TestStart_AfterTheEndStartsNothing(t *testing.T) {
 func TestShutdown_WaitsForAWorkersCallback(t *testing.T) {
 	config := DefaultStagingConfig()
 	config.MaxConcurrentStaging = 1
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 	sbm.Start(context.Background())
 
 	entered, release := make(chan struct{}), make(chan struct{})
