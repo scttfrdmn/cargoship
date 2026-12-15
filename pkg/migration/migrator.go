@@ -2,6 +2,7 @@ package migration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -163,6 +164,16 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 		}
 	}()
 
+	// #2314 review: a failure from here on, an interruption included, names
+	// the directory KeepTemp kept. Nothing named it, and the error of a
+	// signal before the upload stored anything said it was removed.
+	kept := func(err error) error {
+		if req.KeepTemp {
+			return &KeptFilesError{Dir: tempDir, Err: err}
+		}
+		return err
+	}
+
 	// #1249: the caller's pre-write check (the budget gate), now that the
 	// size to store is known and before any of it is written.
 	if m.config != nil && m.config.BeforeUpload != nil {
@@ -170,7 +181,7 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 		// file, and migrate no longer uploads direct.
 		members := extractedMembers(tempDir, extractStats.FilesExtracted, m.pipelineConfig(req, dest, tempDir).FrameSize)
 		if err := m.config.BeforeUpload(ctx, extractStats.BytesExtracted, 0, members); err != nil {
-			return nil, fmt.Errorf("refused before upload: %w", err)
+			return nil, kept(fmt.Errorf("refused before upload: %w", err))
 		}
 	}
 
@@ -183,7 +194,7 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 	uploadStart := time.Now()
 	uploadResult, err := m.uploadCargoHold(ctx, req, dest, tempDir)
 	if err != nil {
-		return nil, fmt.Errorf("upload failed: %w", err)
+		return nil, kept(fmt.Errorf("upload failed: %w", err))
 	}
 	uploadDuration := time.Since(uploadStart)
 
@@ -437,11 +448,23 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 	}
 
 	result, err := pipe.Run(ctx, sourcePath)
+	if stopped := interruptedUpload(ctx, result, err); stopped != nil {
+		return nil, stopped // #2314
+	}
 	if err != nil {
 		return nil, fmt.Errorf("pipeline run failed: %w", err)
 	}
 
 	if !result.Success {
+		// #2314 review: the final manifest may be stored (#1622). Nothing was
+		// deleted, and the failure was "pipeline completed with errors: 1
+		// errors", which named neither, so a re-run stored a second upload.
+		for _, rerr := range result.Errors {
+			var u *pipeline.ManifestUnconfirmedError
+			if errors.As(rerr, &u) {
+				return nil, &UnconfirmedUploadError{UploadID: result.UploadID, Err: u}
+			}
+		}
 		// #1359: and what the cleanup left in S3.
 		if cerr := result.CleanupError(); cerr != nil {
 			return nil, fmt.Errorf("pipeline completed with errors: %d errors; %w", len(result.Errors), cerr)
@@ -480,6 +503,77 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 
 	return stats, nil
 }
+
+// InterruptedUploadError is a migration whose upload a cancel of its context
+// stopped, as the CLI's SIGINT or SIGTERM handler cancels it (#2314). The
+// upload keeps what it stored, its partial manifest and its local resume
+// state, as an interrupted `cargoship upload` does; the extracted files are
+// removed unless KeepTemp. It unwraps to the context's cause, so
+// errors.Is(err, context.Canceled) holds for a plain cancel.
+//
+// The upload's failure was "pipeline completed with errors: N errors", which
+// wrapped neither the cancel nor the upload ID, so a caller could tell an
+// interruption from a failure of its own only by its signal handler, and
+// couldn't name the upload left in S3.
+type InterruptedUploadError struct {
+	UploadID string
+	Cause    error
+}
+
+// Error names the upload and the cause.
+func (e *InterruptedUploadError) Error() string {
+	return fmt.Sprintf("upload %s interrupted: %v", e.UploadID, e.Cause)
+}
+
+// Unwrap returns the context's cause.
+func (e *InterruptedUploadError) Unwrap() error { return e.Cause }
+
+// interruptedUpload returns the *InterruptedUploadError of a pipeline run
+// that returned result and runErr when a cancel of ctx stopped it, and nil
+// for a run that succeeded or failed on its own. A run stopped for the
+// cancel finds ctx done and is marked interrupted (pipeline.Result
+// Interrupted); one that failed otherwise as the cancel came returns its own
+// error.
+func interruptedUpload(ctx context.Context, result *pipeline.Result, runErr error) error {
+	if result == nil || !result.Interrupted || ctx.Err() == nil || (runErr != nil && !errors.Is(runErr, context.Canceled)) {
+		return nil
+	}
+	return &InterruptedUploadError{UploadID: result.UploadID, Cause: context.Cause(ctx)}
+}
+
+// UnconfirmedUploadError is a migration whose upload's final manifest may or
+// may not be stored (#1622): its write failed, and reading it back failed
+// too. Nothing was deleted, and the original archive is kept. UploadID names
+// the upload, so the caller can say how to check whether it is stored before
+// a re-run stores the archive again as a second upload (#2314 review).
+type UnconfirmedUploadError struct {
+	UploadID string
+	Err      *pipeline.ManifestUnconfirmedError
+}
+
+// Error names the upload and says its manifest is unconfirmed.
+func (e *UnconfirmedUploadError) Error() string {
+	return fmt.Sprintf("upload %s: %v", e.UploadID, e.Err)
+}
+
+// Unwrap returns the pipeline's *pipeline.ManifestUnconfirmedError.
+func (e *UnconfirmedUploadError) Unwrap() error { return e.Err }
+
+// KeptFilesError is the failure, or the interruption, of a migration with
+// KeepTemp after it extracted the archive: Dir holds the extracted files,
+// which are kept (#2314 review).
+type KeptFilesError struct {
+	Dir string
+	Err error
+}
+
+// Error is the failure's, and where the extracted files are kept.
+func (e *KeptFilesError) Error() string {
+	return fmt.Sprintf("%v; the extracted files are kept in %s", e.Err, e.Dir)
+}
+
+// Unwrap returns the failure.
+func (e *KeptFilesError) Unwrap() error { return e.Err }
 
 // chunkShards returns the shards m's chunks are in, ascending, each once.
 func chunkShards(m *manifest.Manifest) []int {

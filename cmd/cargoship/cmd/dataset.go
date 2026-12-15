@@ -851,8 +851,11 @@ func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
 // v0.52.0, every expiry, every 30 days). Or the dataset forked with no full
 // version (#1019): two agents under one writer id, or two syncs that
 // overlapped, each built a version on one, and the prune keeps one fork
-// (#1826 review round 2). A file a version recorded deleted while the syncs
-// tracked deletes isn't refused (#1757 review).
+// (#1826 review round 2). Or a path changed between a directory and a file
+// in the source, and a kept version's file stands where the dropped file
+// can't be beside it (#2195); the refusal names that cause for those
+// (unrecordedDropsError, #2299). A file a version recorded deleted while the
+// syncs tracked deletes isn't refused (#1757 review).
 func droppedFiles(ctx context.Context, out io.Writer, plan *manifest.PrunePlan, fetch manifest.ChainFetcher, allow bool) error {
 	dropped, err := plan.DroppedPaths(ctx, fetch)
 	if err != nil {
@@ -863,25 +866,82 @@ func droppedFiles(ctx context.Context, out io.Writer, plan *manifest.PrunePlan, 
 	}
 	if plan.KeepsDeletedFiles() && !allow {
 		if kept := plan.UnrecordedDrops(dropped); len(kept) > 0 {
-			return fmt.Errorf("refusing to prune: the kept versions record that this dataset's syncs don't track deletes "+
-				"(sync, or ghostship run, without --track-deletes), so a file deleted from the source stays in the "+
-				"backup. This prune would remove the last versions that hold %d file(s) that no kept version does and "+
-				"no version recorded deleted: %s. A full version leaves out the files deleted locally. sync --force "+
-				"uploads one. So do a sync or ghostship cycle in place of a chain of two source roots, or of a version "+
-				"compacted from one, or of a chain with legacy chunks; a ghostship cycle on a version that records a "+
-				"relative root; and a ghostship cycle whose cached version was deleted, or whose manifest cache entry "+
-				"expired: before v0.52.0 at every expiry, every 30 days, and since then when the entry can't be "+
-				"re-validated, because a data object or a manifest it needs is gone, the entry records no chain and the "+
-				"writer can't read its manifests, or listing the writer's uploads/ was denied. A dataset that forked "+
-				"drops such files with no full version: two agents under one writer id, or two syncs that overlapped, "+
-				"each built a version on the same one, and the prune keeps only one of them. Restore them from a version "+
-				"this prune removes if they matter, or keep more versions; pass --allow-dropping-files to prune them anyway",
-				len(kept), namedList(kept))
+			return unrecordedDropsError(kept, plan.TypeChanges(kept))
 		}
 	}
 	_, _ = fmt.Fprintf(out, "  ⚠️  Drop: %d file(s) no kept version holds leave the backup with the pruned versions: %s.\n",
-		len(dropped), namedList(dropped))
+		len(dropped), printableList(dropped))
 	return nil
+}
+
+// printableList is namedList of paths, each made printable (printable,
+// #2299 review): a manifest's paths are whatever its writer recorded, and
+// a fleet writer's credentials can record one that holds a terminal escape
+// or a newline.
+func printableList(paths []string) string {
+	named := make([]string, 0, min(len(paths), manifest.MaxNamedSkipped))
+	for _, p := range paths[:cap(named)] {
+		named = append(named, printable(p))
+	}
+	return namedListOf(named, len(paths))
+}
+
+// unrecordedDropsError is droppedFiles' refusal of a prune that drops kept,
+// files no kept version holds and no version recorded deleted. changed are
+// those of them whose path changed between a directory and a file in the
+// source (manifest.TypeChanges): the refusal names that cause, and the kept
+// file at each one's place, and names the causes of a full version or a fork
+// only for the others (#2299). It named only those, so a refusal after a type
+// change (#2195) sent the user to look for a sync --force or a fork.
+func unrecordedDropsError(kept []string, changed []manifest.TypeChange) error {
+	var b strings.Builder
+	_, _ = fmt.Fprintf(&b, "refusing to prune: the kept versions record that this dataset's syncs don't track deletes "+
+		"(sync, or ghostship run, without --track-deletes), so a file deleted from the source stays in the "+
+		"backup. This prune would remove the last versions that hold %d file(s) that no kept version does and "+
+		"no version recorded deleted: %s. ", len(kept), printableList(kept))
+	if len(changed) > 0 {
+		subject, them := "They", "them"
+		switch {
+		case len(changed) == len(kept) && len(kept) == 1:
+			subject, them = "It", "it"
+		case len(changed) < len(kept):
+			subject = fmt.Sprintf("%d of them", len(changed))
+			if len(changed) == 1 {
+				them = "it"
+			}
+		}
+		// #2299 review: both by their place under the root, made printable.
+		named := make([]string, 0, min(len(changed), manifest.MaxNamedSkipped))
+		for _, c := range changed[:cap(named)] {
+			if c.Under {
+				named = append(named, fmt.Sprintf("%s (under %s, a file in a kept version)", printable(c.At), printable(c.File)))
+			} else {
+				named = append(named, fmt.Sprintf("%s (a directory holding %s in a kept version)", printable(c.At),
+					printable(c.File)))
+			}
+		}
+		_, _ = fmt.Fprintf(&b, "%s left the kept versions when a path changed between a directory and a file in "+
+			"the source (#2195): a kept version holds a file that can't be beside %s: %s. ",
+			subject, them, namedListOf(named, len(changed)))
+	}
+	if len(changed) < len(kept) {
+		full := "A full version"
+		if len(changed) > 0 {
+			full = "For the others: a full version"
+		}
+		b.WriteString(full + " leaves out the files deleted locally. sync --force " +
+			"uploads one. So do a sync or ghostship cycle in place of a chain of two source roots, or of a version " +
+			"compacted from one, or of a chain with legacy chunks; a ghostship cycle on a version that records a " +
+			"relative root; and a ghostship cycle whose cached version was deleted, or whose manifest cache entry " +
+			"expired: before v0.52.0 at every expiry, every 30 days, and since then when the entry can't be " +
+			"re-validated, because a data object or a manifest it needs is gone, the entry records no chain and the " +
+			"writer can't read its manifests, or listing the writer's uploads/ was denied. A dataset that forked " +
+			"drops such files with no full version: two agents under one writer id, or two syncs that overlapped, " +
+			"each built a version on the same one, and the prune keeps only one of them. ")
+	}
+	b.WriteString("Restore them from a version this prune removes if they matter, or keep more versions; " +
+		"pass --allow-dropping-files to prune them anyway")
+	return errors.New(b.String())
 }
 
 // mixedCompactions refuses a prune of plan whose compaction would merge a
@@ -2137,6 +2197,7 @@ func selectOrdinal(members []*manifest.Manifest, datasetID string, n int) (*mani
 func newDatasetDiffCmd() *cobra.Command {
 	var region, datasetID, fromSel, toSel string
 	var asJSON bool
+	var trustKeys manifestKeys // #2300
 	cmd := &cobra.Command{
 		Use:   "diff S3_URL --dataset-id ID --from V --to V",
 		Short: "Compare two versions of a dataset (added/removed/modified files)",
@@ -2153,16 +2214,22 @@ func newDatasetDiffCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err) // #1309
 			}
+			for _, f := range [][2]string{{"--from", fromSel}, {"--to", toSel}} { // #2319: before the listing
+				if err := checkSelector(f[1]); err != nil {
+					return fmt.Errorf("%s: %w", f[0], err)
+				}
+			}
 			s3Client, kmsClient, err := datasetClients(ctx, region, bucket)
 			if err != nil {
 				return err
 			}
 			// #1428: a manifest that can't be read could be the version a
 			// selector means (checkUnreadableSelection).
-			all, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
+			all, unreadable, sources, err := listUploadManifestSources(ctx, s3Client, kmsClient, bucket, prefix)
 			if err != nil {
 				return err
 			}
+			warnDatasetKeys(ctx, cmd.ErrOrStderr(), all, sources, datasetID, trustKeys) // #2300
 			fetch := inMemoryFetch(all)
 			resolve := func(sel string) (*manifest.Manifest, error) {
 				m, err := resolveSelector(ctx, all, fetch, datasetID, sel, time.Local)
@@ -2217,6 +2284,7 @@ func newDatasetDiffCmd() *cobra.Command {
 	cmd.Flags().StringVar(&fromSel, "from", "", "Baseline version: a number (v2 → 2), a date (YYYY-MM-DD, local time: the last version made by the end of that day), or an upload ID")
 	cmd.Flags().StringVar(&toSel, "to", "", "Target version: a number, a date (local time) or an upload ID; default HEAD (latest)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 	return cmd
 }
 
@@ -2224,6 +2292,9 @@ func newDatasetDiffCmd() *cobra.Command {
 // or "v2", a date "YYYY-MM-DD" (the end of that day in loc), or an upload ID of
 // the dataset — and resolves it to a manifest via selectDatasetVersion.
 func resolveSelector(ctx context.Context, all []*manifest.Manifest, fetch manifest.ChainFetcher, datasetID, sel string, loc *time.Location) (*manifest.Manifest, error) {
+	if err := checkSelector(sel); err != nil {
+		return nil, err
+	}
 	sel = strings.TrimSpace(sel)
 	if sel == "" || strings.EqualFold(sel, "head") {
 		return selectDatasetVersion(ctx, all, fetch, datasetID, 0, time.Time{})
@@ -2256,7 +2327,55 @@ func resolveSelector(ctx context.Context, all []*manifest.Manifest, fetch manife
 		}
 		return m, nil
 	}
-	return nil, fmt.Errorf("invalid version selector %q (use a number like 2, v2, a date YYYY-MM-DD, or an upload ID of the dataset)", sel)
+	// #2319: a usage error, exit 2, as one checkSelector refuses is.
+	return nil, fmt.Errorf("%w: invalid version selector %q (use a number like 2, v2, a date YYYY-MM-DD, or an upload ID of the dataset)",
+		ErrUsage, sel)
+}
+
+// checkSelector refuses, as a usage error, a version selector that can't name
+// a version whatever the listing holds (#2319): a version number below 1, a
+// date that isn't one (2026-13-45, 2026-1-5), or a string with a path in it,
+// which no upload ID holds. Each was taken for an upload ID, so dataset diff
+// listed every manifest under the prefix, found none by that ID, and exited 1.
+// A number below 1 (-1, and since the #2319 review 0, v0 and -0) was taken
+// for HEAD.
+func checkSelector(sel string) error {
+	sel = strings.TrimSpace(sel)
+	if sel == "" || strings.EqualFold(sel, "head") {
+		return nil
+	}
+	if n, err := strconv.Atoi(strings.TrimPrefix(sel, "v")); err == nil {
+		if n < 1 {
+			return fmt.Errorf("%w: version %q: a version number is 1 or more (or head, the newest)", ErrUsage, sel)
+		}
+		return nil
+	}
+	if dateShaped(sel) {
+		if _, err := time.Parse("2006-01-02", sel); err != nil {
+			return fmt.Errorf("%w: %q is not a date: use YYYY-MM-DD (%w)", ErrUsage, sel, err)
+		}
+		return nil
+	}
+	if strings.ContainsAny(sel, `/\`) || strings.Contains(sel, "..") {
+		return fmt.Errorf("%w: invalid version selector %q: an upload ID holds no path (use a number like 2, v2, "+
+			"a date YYYY-MM-DD, or an upload ID of the dataset)", ErrUsage, sel)
+	}
+	return nil
+}
+
+// dateShaped reports whether s is digits in the shape of a date, YYYY-M-D to
+// YYYY-MM-DD, which no upload ID is.
+func dateShaped(s string) bool {
+	parts := strings.Split(s, "-")
+	if len(parts) != 3 || len(parts[0]) != 4 {
+		return false
+	}
+	for i, p := range parts {
+		if p == "" || (i > 0 && len(p) > 2) || strings.Trim(p, "0123456789") != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // selectorOrdinal returns the version ordinal a selector names, as
@@ -2295,6 +2414,33 @@ func inMemoryFetch(all []*manifest.Manifest) manifest.ChainFetcher {
 	}
 }
 
+// warnDatasetKeys warns on w of the versions in all, of dataset datasetID or
+// of every dataset when it is "", whose encrypted manifests aren't sealed
+// under the key of the version they build on (#2300), as list warns of one
+// upload's chain. sources holds the manifest object each was read from, and
+// trusted is --trust-manifest-key's keys. The dataset commands read no data,
+// so they judge no more than that (manifest.CheckListedManifestKeys); a
+// restore of a version selected by --dataset-id judges its chain as it reads.
+func warnDatasetKeys(ctx context.Context, w io.Writer, all []*manifest.Manifest, sources map[string]manifest.ManifestSource,
+	datasetID string, trusted []string) {
+	members := all
+	if datasetID != "" {
+		members = nil
+		fetch := inMemoryFetch(all)
+		for _, m := range all {
+			id, err := manifest.DatasetIDOf(ctx, m, fetch)
+			if err != nil {
+				id = m.UploadID
+			}
+			if id == datasetID {
+				members = append(members, m)
+			}
+		}
+	}
+	notes, err := manifest.CheckListedManifestKeys(members, sources, trusted)
+	warnManifestKeys(w, notes, err)
+}
+
 // encryptedPruneRefusal is prune's refusal of datasetID, under bucket and
 // prefix, for the versions with an encrypted manifest, encrypted: it names
 // the first, counts the rest, and names the `dataset versions` that marks
@@ -2326,6 +2472,7 @@ type datasetSummary struct {
 func newDatasetListCmd() *cobra.Command {
 	var region string
 	var asJSON bool
+	var trustKeys manifestKeys // #2300
 	cmd := &cobra.Command{
 		Use:   "list S3_URL",
 		Short: "List datasets under an S3 prefix",
@@ -2344,10 +2491,11 @@ the newest version's changes ('dataset versions' lists those).`,
 			if err != nil {
 				return err
 			}
-			all, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
+			all, unreadable, sources, err := listUploadManifestSources(ctx, s3Client, kmsClient, bucket, prefix)
 			if err != nil {
 				return err
 			}
+			warnDatasetKeys(ctx, cmd.ErrOrStderr(), all, sources, "", trustKeys) // #2300
 			// #1428: each row is a dataset's newest version, and a manifest
 			// that can't be read could be any dataset's newest, or a dataset
 			// of its own.
@@ -2407,6 +2555,7 @@ the newest version's changes ('dataset versions' lists those).`,
 	}
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 	return cmd
 }
 
@@ -2502,6 +2651,7 @@ func (v datasetVersion) manifestForm() string {
 func newDatasetVersionsCmd() *cobra.Command {
 	var region, datasetID string
 	var asJSON bool
+	var trustKeys manifestKeys // #2300
 	cmd := &cobra.Command{
 		Use:   "versions S3_URL --dataset-id ID",
 		Short: "List the versions of one dataset, newest first",
@@ -2534,10 +2684,11 @@ unreadable manifests names it with its error.`,
 			if err != nil {
 				return err
 			}
-			all, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
+			all, unreadable, sources, err := listUploadManifestSources(ctx, s3Client, kmsClient, bucket, prefix)
 			if err != nil {
 				return err
 			}
+			warnDatasetKeys(ctx, cmd.ErrOrStderr(), all, sources, datasetID, trustKeys) // #2300
 			versions, encrypted, unreadable := datasetVersionsOf(ctx, datasetID, all, unreadable)
 			// #1428: a manifest that can't be read could be a version of this
 			// dataset, missing from the list. Say so, on stderr.
@@ -2595,5 +2746,6 @@ unreadable manifests names it with its error.`,
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&datasetID, "dataset-id", "", "Dataset ID to list versions of (from 'cargoship dataset list')")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 	return cmd
 }

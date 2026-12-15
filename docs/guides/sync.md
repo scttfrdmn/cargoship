@@ -279,8 +279,8 @@ cargoship sync ./my-data s3://my-bucket/backups/ --dry-run
 
 ## Excluding paths
 
-Since v0.52.0, `--exclude PATTERN` leaves out the paths a pattern matches, in the
-scan and in the upload, so an excluded file is never uploaded and never counts as
+Since v0.52.0, `--exclude PATTERN` keeps the paths a pattern matches out of the
+scan and the upload, so an excluded file is never uploaded and never counts as
 a change ([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Repeat it for more patterns. The rules
 are those of a `ghostship` watch path's
 [`exclude_patterns`](/enterprise/ghost-ship#exclude-patterns). Each path relative to
@@ -290,7 +290,7 @@ which cross a `/`). A pattern matches a path when it matches:
 1. the whole relative path; or
 2. for a pattern with a `/` inside it, such as `build/cache`, that path or anything
    under it; or
-3. otherwise, any single path segment, so `#recycle` leaves out a directory of
+3. otherwise, any single path segment, so `#recycle` excludes a directory of
    that name, and all under it, at any depth.
 
 A trailing `/` is ignored: `scratch/` is the same as `scratch`, so it matches a
@@ -302,7 +302,7 @@ cargoship sync ./my-data s3://my-bucket/backups/ --exclude '#recycle' --exclude 
 ```
 
 Pass the same patterns on every sync of a source. A sync without one of them
-uploads the files it left out as new. A sync that adds a pattern stops uploading
+uploads the files it excluded as new. A sync that adds a pattern stops uploading
 those files, and with `--track-deletes` records them deleted.
 
 ## Tracking deletions
@@ -397,6 +397,16 @@ deleted with `delete --allow-dependents`. A full version written before
 v0.52.0 records none, and continues the versions below it only when they form
 one line, with no fork. In each case a copy whose branch isn't known is taken
 for unrecorded, and the prune is refused.
+
+A path that changed between a file and a directory, as above, drops files
+the same way: a kept version holds the file `d`, so the older
+version's `d/x` is in no kept version, and a prune of that version removes its
+last copy. Since v0.54.0 the refusal names that cause and the kept file in the
+way, both by their paths under the source root, as `d/x (under d, a file in a
+kept version)`, and names the full-version and fork causes only for the other
+files ([#2299](https://github.com/scttfrdmn/cargoship/issues/2299)). Under a
+chain of two source roots, a file of the older root isn't named so: the root
+changed, which is one of the other causes.
 
 `cargoship delete` of one version judges it the same way
 ([#1891](https://github.com/scttfrdmn/cargoship/issues/1891)): the version is
@@ -692,6 +702,20 @@ after itself, and a [`ghostship`](/enterprise/ghost-ship) writer's role can't
 delete, so their objects stay. `cargoship delete` removes them by the upload's
 URL (see
 [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload)).
+
+Since v0.54.0, Ctrl-C or `SIGTERM` (a cron timeout, a systemd stop, a
+shutdown) stops a sync as it stops an upload
+([#2314](https://github.com/scttfrdmn/cargoship/issues/2314)): it keeps what
+it stored, saves its partial manifest and its local resume state, aborts its
+open multipart uploads, and exits `130` or `143` naming
+`cargoship resume <upload-id>`. A signal before its first write stores and
+saves nothing, and says to run the sync again. Before, the signal killed it: nothing was
+saved, a chunk's open multipart upload kept billing its parts, and the resume
+uploaded everything again. A sync now saves its partial manifest beside its
+chunks while it runs, as an upload does, and deletes it once the version is
+recorded, which needs `s3:DeleteObject`, as a failed sync's cleanup does. A
+sync with `--writer-id` saves none, since a fleet writer's role can't delete
+it, so the resume of one uploads its changes again.
 
 An interrupted sync can also be resumed, with `cargoship resume <upload-id>`
 ([Resuming](/guides/resuming)). A file it stored that is deleted from the
@@ -1047,7 +1071,8 @@ cargoship sync --force …` command, with the watch path's `exclude_patterns` as
 `--exclude`, its encryption and storage class, and the chunk-shaping flags the
 agent runs with. Run it once, from the directory that holds `compose.yaml`
 ([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Before, the error
-named a bare `sync --force`, which backed up what the excludes leave out.
+named a bare `sync --force`, which, without `--exclude`, backed up the excluded
+paths too.
 
 A sync also refuses to build on a version whose own data objects are all stored
 but whose dataset reads files from a version before it whose data objects are
@@ -1304,8 +1329,8 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
   container once, with the watch path's `exclude_patterns` as `--exclude` and its
   encryption. A writer on its manifest cache gets the `rm` of its cache entry: its
   next cycle uploads a full version of a new dataset. Before, the refusal named a bare
-  `cargoship sync --force`, which backed up what the excludes leave out, and after
-  which a writer on its cache was refused again.
+  `cargoship sync --force`, which, without `--exclude`, backed up the excluded paths
+  too, and after which a writer on its cache was refused again.
 
 ## sync vs. upload --incremental
 

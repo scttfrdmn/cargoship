@@ -263,6 +263,14 @@ Examples:
 			}
 			// #1463: the observability flags are checked before any AWS call;
 			// they were checked once the bucket had been reached, and exited 1.
+			// #2316: the tracing ones are read only with --tracing, so without
+			// it they were taken and dropped without a word.
+			if !enableTracing {
+				if err := flagsApplyOnly(cmd, "with --tracing", "tracing-exporter", "tracing-endpoint",
+					"tracing-sample-rate"); err != nil {
+					return err
+				}
+			}
 			if err := validateTracingFlags(enableTracing, tracingExporter, tracingEndpoint); err != nil {
 				return err
 			}
@@ -486,6 +494,13 @@ Examples:
 			// #1254, keeps content-aware per-chunk selection.
 			effectiveCompressionLevel := compressionLevel
 
+			// #2313: how the upload stores its files, which a resume keeps.
+			var store storeSettings
+			store.tagChunks, _ = cmd.Flags().GetBool("tag-chunks")
+			store.dedup, _ = cmd.Flags().GetBool("enable-dedup")
+			noFileChecksums, _ := cmd.Flags().GetBool("no-file-checksums")
+			store.fileChecksums = !noFileChecksums
+
 			// Issue #119: detect an interrupted upload of this source→destination
 			// and, if the user resumes, carry its UploadID so the pipeline skips
 			// chunks already uploaded (resume fields applied to the config below).
@@ -538,7 +553,7 @@ Examples:
 					changed:      cmd.Flags().Changed,
 					directUpload: directUpload, forceDirectUpload: forceDirectUpload, noDirectUpload: noDirectUpload,
 					chunkFlags: chunkFlags, shardCount: shardCount, project: dvcProject, tags: uploadTagMap,
-					incremental: incrementalMode, prev: prevLoaded,
+					incremental: incrementalMode, prev: prevLoaded, store: store,
 				}
 				if derr != nil {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
@@ -648,6 +663,7 @@ Examples:
 						resumeMode, shardCount, dvcProject = kept.mode, kept.shardCount, kept.project
 						uploadTagMap = kept.tags // #1957 review round 3
 						resumeChunkSizeMB = kept.chunkSizeMB
+						store = kept.store // #2313
 						if !autoTier {
 							jsonRes.StorageClass = storageClass
 						}
@@ -888,8 +904,11 @@ Examples:
 				extracted, pipeErr := manifest.ExtractDVCPipeline(absPath, dvcStage)
 				switch {
 				case pipeErr != nil:
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-						"⚠️  DVC pipeline extraction failed: %v\n", pipeErr)
+					// #2317: a dvc.yaml or dvc.lock that can't be read or parsed
+					// was warned of, and the upload stored the tree with no DVC
+					// metadata, though it was asked for, and exited 0.
+					return fmt.Errorf("--dvc-stage %q: the DVC pipeline in %s can't be read: %w; fix it, or run "+
+						"without --dvc-stage. Nothing was uploaded", dvcStage, absPath, pipeErr)
 				case extracted.Command == "":
 					// #1461: no dvc.yaml, or no such stage in it, was passed over
 					// and the manifest recorded the stage name with no data. A
@@ -913,14 +932,19 @@ Examples:
 			if includeGitMetadata {
 				extracted, gitErr := manifest.ExtractGitMetadata(absPath)
 				switch {
+				case errors.Is(gitErr, manifest.ErrNotGitWorkTree), errors.Is(gitErr, manifest.ErrNoGitCommit):
+					// #1461: this was silent, and an empty record was kept. #2317:
+					// then it warned, and the upload stored the tree with no git
+					// metadata, though it was asked for, and exited 0. The source
+					// is in no work tree with a commit: the flag can't apply to
+					// it, as --dvc-stage can't to a stage that isn't there.
+					return fmt.Errorf("%w: --git-metadata: %s is not in a git repository with a commit (%v), so there is "+
+						"no git metadata to record; run it without --git-metadata. Nothing was uploaded", ErrUsage, absPath, gitErr)
 				case gitErr != nil:
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-						"⚠️  Git metadata extraction failed: %v\n", gitErr)
-				case extracted.Commit == "":
-					// #1461: this was silent, and an empty record was kept.
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-						"⚠️  --git-metadata: %s is not in a git repository with a commit (or git isn't installed); "+
-							"the manifest records no git metadata\n", absPath)
+					// #2317 review: any other failure, as git's refusal of a
+					// repository another user owns, or its timeout, is one to fix.
+					return fmt.Errorf("--git-metadata: the git metadata of %s can't be read: %w; fix it, or run without "+
+						"--git-metadata to upload it without. Nothing was uploaded", absPath, gitErr)
 				default:
 					gitMetadataData = extracted
 					if !quiet && gitMetadataData.Commit != "" {
@@ -1185,8 +1209,9 @@ Examples:
 			pipelineConfig.EncryptManifest = encryptManifest
 			pipelineConfig.KMSClient = kmsClient
 
-			// Issue #108: Deduplication configuration
-			pipelineConfig.EnableDeduplication = func() bool { v, _ := cmd.Flags().GetBool("enable-dedup"); return v }()
+			// Issue #108: Deduplication configuration. #2313: a resume's is its
+			// upload's.
+			pipelineConfig.EnableDeduplication = store.dedup
 
 			// Issue #179: Incremental sync configuration
 			pipelineConfig.IncludeOnlyFiles = includeOnlyFiles
@@ -1251,8 +1276,9 @@ Examples:
 			pipelineConfig.SourcePath = absPath
 			pipelineConfig.SourceLink = root.Link() // #1359
 
-			// #271: per-file content checksums (on by default; --no-file-checksums opts out)
-			pipelineConfig.FileChecksums = func() bool { v, _ := cmd.Flags().GetBool("no-file-checksums"); return !v }()
+			// #271: per-file content checksums (on by default; --no-file-checksums
+			// opts out). #2313: a resume's are its upload's.
+			pipelineConfig.FileChecksums = store.fileChecksums
 
 			// Cleanup on failure
 			pipelineConfig.CleanupOnFailure = true
@@ -1405,8 +1431,9 @@ Examples:
 			}
 
 			// #1077: the lifecycle tag on data objects is opt-in, so a default
-			// upload never needs s3:PutObjectTagging.
-			pipelineConfig.TagChunks, _ = cmd.Flags().GetBool("tag-chunks")
+			// upload never needs s3:PutObjectTagging. #2313: a resume tags as its
+			// upload did.
+			pipelineConfig.TagChunks = store.tagChunks
 
 			// #119: resume the detected interrupted upload — reuse its UploadID so
 			// the pipeline loads that upload's S3 partial manifest and skips the
@@ -1804,9 +1831,10 @@ Examples:
 
 	// Issue #155: Observability flags
 	cmd.Flags().BoolVar(&enableTracing, "tracing", false, "Enable distributed tracing")
-	cmd.Flags().StringVar(&tracingExporter, "tracing-exporter", "stdout", "Tracing exporter: stdout, otlp, none")
-	cmd.Flags().StringVar(&tracingEndpoint, "tracing-endpoint", "", "Tracing endpoint URL (required for the otlp exporter)")
-	cmd.Flags().Float64Var(&tracingSampleRate, "tracing-sample-rate", 1.0, "Trace sampling rate (0.0-1.0, default: 1.0 = 100%)")
+	// #2316: the --tracing-* flags apply only with --tracing.
+	cmd.Flags().StringVar(&tracingExporter, "tracing-exporter", "stdout", "Tracing exporter, with --tracing: stdout, otlp, none")
+	cmd.Flags().StringVar(&tracingEndpoint, "tracing-endpoint", "", "Tracing endpoint URL, with --tracing (required for the otlp exporter)")
+	cmd.Flags().Float64Var(&tracingSampleRate, "tracing-sample-rate", 1.0, "Trace sampling rate, with --tracing (0.0-1.0; 1.0 = 100%)")
 	cmd.Flags().StringVar(&prometheusAddr, "prometheus-addr", "", "Prometheus metrics HTTP address (e.g., localhost:9090); a non-loopback address needs --allow-public-observability")
 
 	// Issue #163: Encryption flags
@@ -1860,8 +1888,11 @@ Examples:
 	cmd.Flags().StringArrayVar(&uploadTags, "tag", nil, "Cost-record tag in key=value format, repeatable; has no effect without --project (e.g. --tag dvc_cache=true --tag env=prod)")
 
 	// Issue #185: DVC pipeline metadata extraction
-	cmd.Flags().StringVar(&dvcStage, "dvc-stage", "", "DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock)")
-	cmd.Flags().BoolVar(&includeGitMetadata, "git-metadata", false, "Embed Git repository metadata (commit, branch, tag, remote) in the manifest")
+	cmd.Flags().StringVar(&dvcStage, "dvc-stage", "", "DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock); "+
+		"before anything is uploaded, a stage dvc.yaml doesn't have exits 2, and a dvc.yaml or dvc.lock that can't be read exits 1")
+	cmd.Flags().BoolVar(&includeGitMetadata, "git-metadata", false, "Embed Git repository metadata (commit, branch, tag, remote) in the manifest; "+
+		"before anything is uploaded, a source in no git repository with a commit exits 2, and one whose metadata can't be read, "+
+		"or with no git installed, exits 1")
 
 	// v0.13.0: DVC stage auto-discovery
 	cmd.Flags().BoolVar(&dvcAuto, "dvc-auto", false, "Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name; if storing them fails, the upload is kept and it exits 1")
@@ -2015,6 +2046,18 @@ type resumeAsked struct {
 	// by its partial manifest alone, whose state records no chunk size (#1968).
 	chunkSizeMB  int
 	noLocalState bool
+
+	// store is upload's --tag-chunks, --enable-dedup and --no-file-checksums
+	// (#2313). create upload takes none of them, and resumes with the state's
+	// (pipeline.ApplyUploadSettings).
+	store storeSettings
+}
+
+// storeSettings are the settings of how an upload stores its files that a
+// resume keeps (#2313): --tag-chunks, --enable-dedup, and per-file checksums,
+// which --no-file-checksums turns off.
+type storeSettings struct {
+	tagChunks, dedup, fileChecksums bool
 }
 
 // resumeKept is what a resume keeps from the upload it continues.
@@ -2028,6 +2071,7 @@ type resumeKept struct {
 	project         string            // the project its cost is recorded under
 	tags            map[string]string // the --tag values recorded with it
 	chunkSizeMB     int               // the fixed chunk size, 0 for adaptive (#1968)
+	store           storeSettings     // how it stores its files (#2313)
 }
 
 // restart is how the command of a resume asked of starts a new upload instead,
@@ -2094,14 +2138,70 @@ func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, err
 		return resumeKept{}, err
 	}
 	// #1623: and as the version it started as. create upload resumes it so
-	// from the state's settings (#1740), and takes no --incremental.
+	// from the state's settings (#1740), and takes no --incremental. #2313:
+	// nor --tag-chunks, --enable-dedup or --no-file-checksums, and resumes
+	// with the state's.
 	if asked.by == resumeByCreate {
 		return k, nil
+	}
+	if k.store, err = resumeStoreSettings(state, asked.store, asked.changed, restart); err != nil {
+		return resumeKept{}, err
 	}
 	if err := resumeIncremental(state, asked.incremental, asked.prev); err != nil {
 		return resumeKept{}, err
 	}
 	return k, nil
+}
+
+// resumeStoreSettings returns the --tag-chunks, --enable-dedup and per-file
+// checksum settings an `upload --resume` of state stores the rest of its
+// upload with (#2313): the ones the upload started with, which its state
+// records, as `cargoship resume` and `create upload --resume` take them
+// (pipeline.ApplyUploadSettings). It took its flags', so a resume without
+// --tag-chunks of a --tag-chunks upload stored the rest of its chunks
+// untagged, and a lifecycle rule never moved them, without a word. asked are
+// the flags' values, and changed reports whether a flag was passed. A passed
+// flag that asks for another value exits 2, --tag-chunks=false and the like
+// too, as --encrypt-manifest=false does: the rest of the upload would be
+// stored unlike what is stored. A state saved before the settings were
+// recorded (#1011) says nothing of them, so the flags' are taken.
+func resumeStoreSettings(state *resume.UploadState, asked storeSettings, changed func(flag string) bool,
+	restart string) (storeSettings, error) {
+	s := state.Settings
+	if s == nil {
+		return asked, nil
+	}
+	started := storeSettings{tagChunks: s.TagChunks, dedup: s.EnableDeduplication, fileChecksums: s.FileChecksums}
+	for _, f := range []struct {
+		flag    string
+		was, is bool // the flag's value: --no-file-checksums is per-file checksums off
+		// on and off say why the other value is refused, for an upload started
+		// with the flag and without it; then is a way on from off's refusal.
+		on, off, then string
+	}{
+		{"tag-chunks", started.tagChunks, asked.tagChunks,
+			"would store the rest of it without the lifecycle tag, which a lifecycle rule moves its chunks by",
+			"so the chunks it stored carry no lifecycle tag, and --tag-chunks would tag only the rest",
+			". Once it completes, `cargoship lifecycle tag-existing` tags all of it"},
+		{"enable-dedup", started.dedup, asked.dedup,
+			"would store the rest of it without deduplication",
+			"so the files it stored weren't deduplicated, and --enable-dedup would deduplicate only the rest", ""},
+		{"no-file-checksums", !started.fileChecksums, !asked.fileChecksums,
+			"would record per-file checksums for only the rest of its files",
+			"so the files it stored have per-file checksums, and --no-file-checksums would record none for the " +
+				"rest, which `verify --deep` then can't confirm", ""},
+	} {
+		if !changed(f.flag) || f.was == f.is {
+			continue
+		}
+		if f.was {
+			return storeSettings{}, fmt.Errorf("%w: upload %s was started with --%s, and --%s=false %s; "+
+				"resume it without --%s=false, %s", ErrUsage, state.UploadID, f.flag, f.flag, f.on, f.flag, restart)
+		}
+		return storeSettings{}, fmt.Errorf("%w: upload %s was started without --%s, %s; resume it without --%s, %s%s",
+			ErrUsage, state.UploadID, f.flag, f.off, f.flag, restart, f.then)
+	}
+	return started, nil
 }
 
 // resumeProject returns the project a resume of state records the upload's

@@ -125,8 +125,11 @@ func TestDownloadFromS3WithSource(t *testing.T) {
 	m, src, err = DownloadFromS3WithSource(ctx, client, k, "b", "p", "u2")
 	require.NoError(t, err)
 	assert.Equal(t, "u2", m.UploadID)
-	assert.Equal(t, ManifestSource{Bucket: "b", Key: encKey, Encrypted: true}, src)
-	assert.Equal(t, "encrypted (KMS envelope, authenticated), s3://b/"+encKey, src.String())
+	// #2300: the key it is sealed under is the one KMS reports, not the
+	// envelope's "mk".
+	assert.Equal(t, ManifestSource{Bucket: "b", Key: encKey, Encrypted: true, KeyID: "arn:aws:kms:us-east-1:111122223333:key/k"}, src)
+	assert.Equal(t, "encrypted (KMS envelope, authenticated as sealed under arn:aws:kms:us-east-1:111122223333:key/k), s3://b/"+encKey,
+		src.String())
 
 	// Its decrypted content planted in plaintext is a downgrade.
 	client = newObjectStore(t, objectStore{"p/uploads/u2/" + ManifestFileNameGZ: gzipManifest(t, m)})

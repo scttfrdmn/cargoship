@@ -641,6 +641,7 @@ func newRestoreJobsDownloadCmd() *cobra.Command {
 	var outputOverride string
 	var existing existingFileFlags // #915
 	var trustPlaintext bool        // #1560
+	var trustKeys manifestKeys     // #2300
 	var allowRelocated bool        // #1619
 	var allowMixed bool            // #1713 review
 
@@ -783,7 +784,8 @@ again once the destination can be written, or to another destination with
 			// under the data's KMS key, or whose chain has one (#1615), unless
 			// the restore's --trust-plaintext-manifest, saved with the job
 			// (#2214), or this run's says to read it.
-			storage := es.readGuard(s3Client, bucket, actualPrefix, uploadID, job.TrustPlaintext || trustPlaintext)
+			storage := es.readGuard(s3Client, bucket, actualPrefix, uploadID, job.TrustPlaintext || trustPlaintext,
+				append(append([]string(nil), job.TrustManifestKeys...), trustKeys...))
 			se := oneCallExtractor(m, storage).SetBucket(bucket).SetPrefix(actualPrefix).
 				SetVerify(!job.NoVerify).
 				SetFlatten(job.Flatten).
@@ -812,10 +814,11 @@ again once the destination can be written, or to another destination with
 			printCopies(cmd.ErrOrStderr(), stats)
 			if serr := storage.Err(); serr != nil {
 				// Nothing was written from the refused manifest: the job stays
-				// ready, for a run with --trust-plaintext-manifest.
+				// ready, for a run with --trust-plaintext-manifest or
+				// --trust-manifest-key.
 				job.Status = restore.JobStatusReady
 				_ = store.Save(job)
-				return fmt.Errorf("restore refused: %w; %s", serr, trustPlaintextHint)
+				return fmt.Errorf("restore refused: %w; %s", serr, manifestTrustHint(serr))
 			}
 
 			now := time.Now()
@@ -857,6 +860,7 @@ again once the destination can be written, or to another destination with
 	cmd.Flags().StringVar(&outputOverride, "output", "", "Restore into this directory instead of the one saved with the job")
 	existing.add(cmd)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)  // #1560
+	addTrustManifestKeyFlag(cmd, &trustKeys)             // #2300
 	addAllowRelocatedFlag(cmd, &allowRelocated)          // #1619
 	addAllowMixedRootsFlag(cmd, &allowMixed, "Download") // #1713 review: for a job saved without it
 	return cmd
