@@ -92,7 +92,7 @@ func TestShellGet_AChainOfTwoSourceRootsNeedsTheFlag(t *testing.T) {
 	var sh *archiveShell
 	var err error
 	loaded := captureStdout(t, func() {
-		sh, err = openArchiveShell(context.Background(), url, testRegion, 0, false, false)
+		sh, err = openArchiveShell(context.Background(), url, testRegion, 0, shellTrust{}, false)
 	})
 	require.NoError(t, err, loaded)
 	var out bytes.Buffer

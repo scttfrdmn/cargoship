@@ -29,8 +29,9 @@ func NewShellCmd() *cobra.Command {
 	var (
 		region         string
 		cacheGB        int64
-		trustPlaintext bool // #1581
-		allowRelocated bool // #1715
+		trustPlaintext bool         // #1581
+		trustKeys      manifestKeys // #2300
+		allowRelocated bool         // #1715
 	)
 
 	cmd := &cobra.Command{
@@ -81,7 +82,7 @@ refuses such a file, as download does, unless it is given
 				return err
 			}
 			if len(args) == 1 {
-				return runArchiveShell(cmd.Context(), args[0], region, cacheGB, trustPlaintext, allowRelocated)
+				return runArchiveShell(cmd.Context(), args[0], region, cacheGB, shellTrust{trustPlaintext, trustKeys}, allowRelocated)
 			}
 			// No S3 URL provided — fall back to the generic CargoShip REPL.
 			logger := slog.Default()
@@ -94,6 +95,7 @@ refuses such a file, as download does, unless it is given
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, cacheGBUsage)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	return cmd
 }
@@ -115,14 +117,21 @@ func shellExtractor(m *manifest.Manifest, storage manifest.S3Downloader, gb int6
 	return manifest.NewSelectiveExtractor(m, storage, shellCacheBytes(gb))
 }
 
+// shellTrust is what the shell's reads trust: --trust-plaintext-manifest
+// (#1581) and --trust-manifest-key (#2300).
+type shellTrust struct {
+	plaintext bool
+	keys      []string
+}
+
 // runArchiveShell loads the manifest from s3URL and starts the filesystem REPL.
-// trustPlaintext is --trust-plaintext-manifest, and allowRelocated is
-// --allow-relocated (#1715; shell passed false, so it couldn't open a copy).
-func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, trustPlaintext, allowRelocated bool) error {
+// trust is what its reads trust, and allowRelocated is --allow-relocated
+// (#1715; shell passed false, so it couldn't open a copy).
+func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, trust shellTrust, allowRelocated bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	sh, err := openArchiveShell(ctx, s3URL, region, cacheGB, trustPlaintext, allowRelocated)
+	sh, err := openArchiveShell(ctx, s3URL, region, cacheGB, trust, allowRelocated)
 	if err != nil {
 		return err
 	}
@@ -132,7 +141,9 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, t
 
 // openArchiveShell loads the manifest from s3URL and returns the filesystem
 // REPL over it, reading stdin and writing stdout, as runArchiveShell runs it.
-func openArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, trustPlaintext, allowRelocated bool) (*archiveShell, error) {
+// trust is what its reads trust.
+func openArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, trust shellTrust,
+	allowRelocated bool) (*archiveShell, error) {
 	// #1238: the upload's URL, parsed as info parses it.
 	bucket, actualPrefix, uploadID, err := parseUploadURL(s3URL)
 	if err != nil {
@@ -158,7 +169,7 @@ func openArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, 
 	// #1581: as restore (#1560), a read of data whose plaintext manifest
 	// isn't stored under the data's KMS key fails; #1615: and so does one
 	// through a plaintext manifest of its chain.
-	storage := es.readGuard(s3Client, bucket, actualPrefix, uploadID, trustPlaintext)
+	storage := es.readGuard(s3Client, bucket, actualPrefix, uploadID, trust.plaintext, trust.keys)
 	se := shellExtractor(m, storage, cacheGB).SetBucket(bucket).SetPrefix(actualPrefix)
 	view, paths := shellView(m)
 
@@ -244,7 +255,7 @@ func (sh *archiveShell) reportStorage(failed bool) {
 	}
 	sh.notesShown = len(notes)
 	if failed && sh.storage.Err() != nil {
-		sh.writef("   💡 %s\n", trustPlaintextHint)
+		sh.writef("   💡 %s\n", manifestTrustHint(sh.storage.Err()))
 	}
 }
 

@@ -23,7 +23,8 @@ func NewListCmd() *cobra.Command {
 		region   string
 		asJSON   bool
 
-		allowRelocated bool // #1426
+		allowRelocated bool         // #1426
+		trustKeys      manifestKeys // #2300
 	)
 
 	cmd := &cobra.Command{
@@ -118,6 +119,11 @@ JSON output (--json):
 			_, _ = fmt.Fprint(progress, relocatedNote(uploadID, es.relocatedFrom))
 			_, _ = fmt.Fprint(progress, rootedNote(uploadID, es.form))   // #2132
 			_, _ = fmt.Fprint(progress, es.mixedRoots.warning(uploadID)) // #1713
+			// #2300: list reads no data, so it judges the keys its encrypted
+			// manifests are sealed under only as far as that takes no request,
+			// and warns.
+			notes, kerr := manifest.CheckManifestKeys(es.chain, trustKeys)
+			warnManifestKeys(cmd.ErrOrStderr(), notes, kerr)
 			// #2017 review round 2: a file under two spellings of the root,
 			// and what a restore does with it, said before a restore refuses.
 			copies := manifest.CopiesUnderRootSpellings(m)
@@ -215,6 +221,7 @@ JSON output (--json):
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
 	addAllowRelocatedFlag(cmd, &allowRelocated)
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 
 	return cmd
 }

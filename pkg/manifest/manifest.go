@@ -1929,7 +1929,7 @@ func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsCli
 				}
 				return nil, ManifestSource{}, err
 			}
-			m, err := openEncryptedManifest(ctx, kmsClient, data, strings.HasSuffix(name, ".gz"), expected)
+			m, keyID, err := openEncryptedManifest(ctx, kmsClient, data, strings.HasSuffix(name, ".gz"), expected)
 			if err != nil {
 				err = fmt.Errorf("encrypted manifest s3://%s/%s exists but could not be read (the archive is not "+
 					"missing; check the KMS key and your access to it): %w", bucket, key, err)
@@ -1943,7 +1943,7 @@ func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsCli
 				}
 				return nil, ManifestSource{}, err
 			}
-			return m, ManifestSource{Bucket: bucket, Key: key, Encrypted: true, ETag: etag}, nil
+			return m, ManifestSource{Bucket: bucket, Key: key, Encrypted: true, KeyID: keyID, ETag: etag}, nil
 		}
 	}
 
@@ -1960,30 +1960,38 @@ func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsCli
 	return m, ManifestSource{Bucket: bucket, Key: key, ETag: etag}, nil
 }
 
-// openEncryptedManifest decodes and decrypts an encrypted manifest object.
-func openEncryptedManifest(ctx context.Context, kmsClient encryption.KMSClient, data []byte, gzipped bool, expected encryption.ManifestIdentity) (*Manifest, error) {
+// openEncryptedManifest decodes and decrypts an encrypted manifest object,
+// and returns the KMS key that unwrapped its data key, as KMS reported it
+// (encryption.DecryptManifestWithKey, #2300): the key its envelope
+// authenticates it under, never the one the envelope names.
+func openEncryptedManifest(ctx context.Context, kmsClient encryption.KMSClient, data []byte, gzipped bool,
+	expected encryption.ManifestIdentity) (*Manifest, string, error) {
 	if kmsClient == nil {
-		return nil, fmt.Errorf("a KMS client is required to decrypt it")
+		return nil, "", fmt.Errorf("a KMS client is required to decrypt it")
 	}
 	if gzipped {
 		zr, err := gzip.NewReader(bytes.NewReader(data))
 		if err != nil {
-			return nil, fmt.Errorf("decompress: %w", err)
+			return nil, "", fmt.Errorf("decompress: %w", err)
 		}
 		defer func() { _ = zr.Close() }()
 		if data, err = readAllLimited(zr, MaxManifestJSONBytes, "decompressed encrypted manifest"); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
 	var sealed encryption.EncryptedManifest
 	if err := json.Unmarshal(data, &sealed); err != nil {
-		return nil, fmt.Errorf("parse: %w", err)
+		return nil, "", fmt.Errorf("parse: %w", err)
 	}
-	plain, err := encryption.DecryptManifestBytes(ctx, kmsClient, &sealed, expected)
+	plain, keyID, err := encryption.DecryptManifestBytesWithKey(ctx, kmsClient, &sealed, expected)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return parseManifestJSON(plain)
+	m, err := parseManifestJSON(plain)
+	if err != nil {
+		return nil, "", err
+	}
+	return m, keyID, nil
 }
 
 // DownloadPartialManifestFromS3 downloads a partial manifest from S3 (Issue #157: Resume capability)

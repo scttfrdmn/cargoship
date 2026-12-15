@@ -152,7 +152,11 @@ cargoship upload ./ml-project s3://ml-datasets/project-x/ \
 - `--dvc-auto` reads that `dvc.yaml` and annotates each file under a stage's
   `outs` (paths relative to the uploaded directory) with the stage's name.
 - `--git-metadata` embeds the commit/branch/tag/remote in the manifest, so the
-  archive records exactly which code revision produced the data.
+  archive records exactly which code revision produced the data. The directory
+  has to be in a git repository with a commit. If it isn't, the upload exits `2`
+  before it stores anything. Before v0.54.0 it only warned, and stored the data
+  with no git metadata
+  ([#2317](https://github.com/scttfrdmn/cargoship/issues/2317)).
 
 To pull provenance from one specific stage's `dvc.yaml` + `dvc.lock` instead,
 use `--dvc-stage <name>`. To emit `.dvc` sidecar files after upload, add

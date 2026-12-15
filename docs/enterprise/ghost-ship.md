@@ -1357,9 +1357,11 @@ red), and the warning names the files, which the next cycle stores as they are t
 (`files left out`), and `--once` exits `1`. A cycle that leaves out more than
 `max_delete_percent` (50% by default) of the watch path's files fails, as one whose share
 was unmounted while it read it would otherwise record that as a backup. A file that changed
-during each upload of it may leave the object of its last upload under the cycle's upload,
-which no manifest names; the writer's role can't delete it, so the agent names it on
-stderr and the budget counts it. See
+during each upload of it may leave the object one of those uploads stored under the cycle's
+upload, which no manifest names (before v0.54.0 only the last upload's was found,
+[#2311](https://github.com/scttfrdmn/cargoship/issues/2311)); the writer's role can't delete it, so the agent names it on
+stderr and the budget counts it until you remove it from an operator role, as
+[The object of a file left out](/reference/recovery#the-object-of-a-file-left-out) says. See
 [What is and isn't backed up](/intro/data-safety#files-that-change-during-the-upload). The
 `warning` is the latest cycle's. Since v0.52.0 a failed cycle clears the one a cycle before it left, and leaves only
 the transfer-mode warning of a version it may have stored

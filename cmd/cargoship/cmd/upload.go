@@ -264,6 +264,14 @@ Examples:
 			}
 			// #1463: the observability flags are checked before any AWS call;
 			// they were checked once the bucket had been reached, and exited 1.
+			// #2316: the tracing ones are read only with --tracing, so without
+			// it they were taken and dropped without a word.
+			if !enableTracing {
+				if err := flagsApplyOnly(cmd, "with --tracing", "tracing-exporter", "tracing-endpoint",
+					"tracing-sample-rate"); err != nil {
+					return err
+				}
+			}
 			if err := validateTracingFlags(enableTracing, tracingExporter, tracingEndpoint); err != nil {
 				return err
 			}
@@ -903,8 +911,11 @@ Examples:
 				extracted, pipeErr := manifest.ExtractDVCPipeline(absPath, dvcStage)
 				switch {
 				case pipeErr != nil:
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-						"⚠️  DVC pipeline extraction failed: %v\n", pipeErr)
+					// #2317: a dvc.yaml or dvc.lock that can't be read or parsed
+					// was warned of, and the upload stored the tree with no DVC
+					// metadata, though it was asked for, and exited 0.
+					return fmt.Errorf("--dvc-stage %q: the DVC pipeline in %s can't be read: %w; fix it, or run "+
+						"without --dvc-stage. Nothing was uploaded", dvcStage, absPath, pipeErr)
 				case extracted.Command == "":
 					// #1461: no dvc.yaml, or no such stage in it, was passed over
 					// and the manifest recorded the stage name with no data. A
@@ -928,14 +939,19 @@ Examples:
 			if includeGitMetadata {
 				extracted, gitErr := manifest.ExtractGitMetadata(absPath)
 				switch {
+				case errors.Is(gitErr, manifest.ErrNotGitWorkTree), errors.Is(gitErr, manifest.ErrNoGitCommit):
+					// #1461: this was silent, and an empty record was kept. #2317:
+					// then it warned, and the upload stored the tree with no git
+					// metadata, though it was asked for, and exited 0. The source
+					// is in no work tree with a commit: the flag can't apply to
+					// it, as --dvc-stage can't to a stage that isn't there.
+					return fmt.Errorf("%w: --git-metadata: %s is not in a git repository with a commit (%v), so there is "+
+						"no git metadata to record; run it without --git-metadata. Nothing was uploaded", ErrUsage, absPath, gitErr)
 				case gitErr != nil:
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-						"⚠️  Git metadata extraction failed: %v\n", gitErr)
-				case extracted.Commit == "":
-					// #1461: this was silent, and an empty record was kept.
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-						"⚠️  --git-metadata: %s is not in a git repository with a commit (or git isn't installed); "+
-							"the manifest records no git metadata\n", absPath)
+					// #2317 review: any other failure, as git's refusal of a
+					// repository another user owns, or its timeout, is one to fix.
+					return fmt.Errorf("--git-metadata: the git metadata of %s can't be read: %w; fix it, or run without "+
+						"--git-metadata to upload it without. Nothing was uploaded", absPath, gitErr)
 				default:
 					gitMetadataData = extracted
 					if !quiet && gitMetadataData.Commit != "" {
@@ -1828,9 +1844,10 @@ Examples:
 
 	// Issue #155: Observability flags
 	cmd.Flags().BoolVar(&enableTracing, "tracing", false, "Enable distributed tracing")
-	cmd.Flags().StringVar(&tracingExporter, "tracing-exporter", "stdout", "Tracing exporter: stdout, otlp, none")
-	cmd.Flags().StringVar(&tracingEndpoint, "tracing-endpoint", "", "Tracing endpoint URL (required for the otlp exporter)")
-	cmd.Flags().Float64Var(&tracingSampleRate, "tracing-sample-rate", 1.0, "Trace sampling rate (0.0-1.0, default: 1.0 = 100%)")
+	// #2316: the --tracing-* flags apply only with --tracing.
+	cmd.Flags().StringVar(&tracingExporter, "tracing-exporter", "stdout", "Tracing exporter, with --tracing: stdout, otlp, none")
+	cmd.Flags().StringVar(&tracingEndpoint, "tracing-endpoint", "", "Tracing endpoint URL, with --tracing (required for the otlp exporter)")
+	cmd.Flags().Float64Var(&tracingSampleRate, "tracing-sample-rate", 1.0, "Trace sampling rate, with --tracing (0.0-1.0; 1.0 = 100%)")
 	cmd.Flags().StringVar(&prometheusAddr, "prometheus-addr", "", "Prometheus metrics HTTP address (e.g., localhost:9090); a non-loopback address needs --allow-public-observability")
 
 	// Issue #163: Encryption flags
@@ -1884,8 +1901,11 @@ Examples:
 	cmd.Flags().StringArrayVar(&uploadTags, "tag", nil, "Cost-record tag in key=value format, repeatable; has no effect without --project (e.g. --tag dvc_cache=true --tag env=prod)")
 
 	// Issue #185: DVC pipeline metadata extraction
-	cmd.Flags().StringVar(&dvcStage, "dvc-stage", "", "DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock)")
-	cmd.Flags().BoolVar(&includeGitMetadata, "git-metadata", false, "Embed Git repository metadata (commit, branch, tag, remote) in the manifest")
+	cmd.Flags().StringVar(&dvcStage, "dvc-stage", "", "DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock); "+
+		"before anything is uploaded, a stage dvc.yaml doesn't have exits 2, and a dvc.yaml or dvc.lock that can't be read exits 1")
+	cmd.Flags().BoolVar(&includeGitMetadata, "git-metadata", false, "Embed Git repository metadata (commit, branch, tag, remote) in the manifest; "+
+		"before anything is uploaded, a source in no git repository with a commit exits 2, and one whose metadata can't be read, "+
+		"or with no git installed, exits 1")
 
 	// v0.13.0: DVC stage auto-discovery
 	cmd.Flags().BoolVar(&dvcAuto, "dvc-auto", false, "Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name; if storing them fails, the upload is kept and it exits 1")

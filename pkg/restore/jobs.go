@@ -82,6 +82,12 @@ type Job struct {
 	// manifest, and leaves the job ready, unless that download passes the
 	// flag.
 	TrustPlaintext bool `json:"trust_plaintext_manifest,omitempty"`
+	// TrustManifestKeys repeats the restore's --trust-manifest-key (#2300):
+	// an encrypted manifest sealed under one of these KMS keys is read though
+	// the version it builds on, or its data, is under another. A job saved
+	// without it refuses such a manifest, and stays ready, unless its
+	// download passes the flag.
+	TrustManifestKeys []string `json:"trust_manifest_keys,omitempty"`
 	// Overwrite and SkipExisting repeat the restore's --overwrite and
 	// --skip-existing (#2128): what its download does with a file already
 	// at the destination. A download that passes either flag replaces them.

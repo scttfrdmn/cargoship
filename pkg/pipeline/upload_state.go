@@ -176,10 +176,10 @@ func ResumeFrameSize(id string, recorded int64, warn io.Writer) int64 {
 
 // KeepRecordedProvenance gives config, the pipeline of `upload --resume`, the
 // --git-metadata and --dvc-stage provenance state's upload recorded (#2202),
-// where this run extracted none: the flags weren't given again, or the
-// extraction failed. The pipeline embeds it only as it finalizes the
-// manifest, so the partial manifest has none, and the resume wrote a manifest
-// with neither. A run given the flags again keeps what it extracted now, as
+// where this run extracted none because the flags weren't given again. An
+// extraction that fails refuses the run before it gets here (#2317). The
+// pipeline embeds it only as it finalizes the manifest, so the partial
+// manifest has none, and the resume wrote a manifest with neither. A run given the flags again keeps what it extracted now, as
 // `upload --resume` takes its settings from its flags. state may be nil, and
 // a state saved before v0.53.0 records neither.
 func KeepRecordedProvenance(config *PipelineConfig, state *resume.UploadState) {
