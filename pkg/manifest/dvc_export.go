@@ -76,6 +76,12 @@ type DVCGenerateOptions struct {
 
 	// OnSkip, if set, is called with the path of each existing .dvc file kept.
 	OnSkip func(path string)
+
+	// caseProbe and normProbe, when set, are a test's answers to whether the
+	// output directory ignores case (caseInsensitive) and Unicode
+	// normalization (normalizationInsensitive), as a restore's are
+	// (SelectiveExtractor.caseProbe, #2413).
+	caseProbe, normProbe func(*os.Root) (bool, error)
 }
 
 // GenerateDVCFiles emits one DVC sidecar .dvc file per FileEntry in the
@@ -90,6 +96,10 @@ type DVCGenerateOptions struct {
 // Only FileEntry values with a non-empty ContentHash are written; entries
 // without a hash are silently skipped because dvc status requires the md5
 // field to function.
+//
+// An export in which two files' .dvc files would be one file in outputDir,
+// as Data.csv.dvc and data.csv.dvc are on a directory that ignores case, is
+// refused before anything is written, naming both files (#2413).
 //
 // The function returns the number of .dvc files written. It does not modify m.
 // It used to set m.DVCCompatibility (files generated, the DVC cache directory),
@@ -113,6 +123,11 @@ func (m *Manifest) GenerateDVCFiles(outputDir string, opts *DVCGenerateOptions) 
 		return 0, fmt.Errorf("open %s: %w", outputDir, err)
 	}
 	defer func() { _ = root.Close() }()
+	// #2413: two files whose .dvc files are one file there are refused
+	// before anything is written.
+	if err := m.refuseSharedSidecars(root, outputDir, opts); err != nil {
+		return 0, err
+	}
 
 	// #2411 review: an error stops the export midway, so it says how far it
 	// got, of the .dvc files it would write.
