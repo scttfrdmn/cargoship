@@ -1276,24 +1276,31 @@ type createResumeFound struct {
 // partial manifest names stored, as the gate prices them (gateState): the
 // run booked only what the resume swept, so the storage S3 billed for the
 // rest between the first run and the resume was never booked.
+//
+// #2365: it is gateState's, so the record books what the gate priced, from
+// when. A state that records no StartTime took the partial manifest's start
+// here, without the state, so a direct upload booked none of the files the
+// state records stored, while the gate, given the state as it was, priced
+// none of them as stored, and a chunked upload's record booked what the
+// resume found stored from a start the gate didn't price it from.
 func (f *createResumeFound) resumedRun(state *resume.UploadState, result *pipeline.Result) *resumedRun {
-	if run := resumedRunOf(state, result); run != nil || f == nil || f.partial == nil || f.partial.CreatedAt.IsZero() {
-		return run
-	}
-	run := &resumedRun{since: f.partial.CreatedAt, result: result}
-	if state == nil {
-		run.state = f.gateState(nil)
-	}
-	return run
+	return resumedRunOf(f.gateState(state), result)
 }
 
 // gateState is the state the gate prices a create upload --resume by
 // (resumedLoad, #2199): its local state, state, or, with none on this host,
 // what its partial manifest records: when the upload started, and the files
-// it names stored. nil for a run that resumes nothing.
+// it names stored. nil for a run that resumes nothing. #2365: a state that
+// records no StartTime starts when the partial manifest says, with the
+// state's own counts; the state itself isn't changed.
 func (f *createResumeFound) gateState(state *resume.UploadState) *resume.UploadState {
-	if state != nil || f == nil || f.partial == nil || f.partial.CreatedAt.IsZero() {
+	if f == nil || f.partial == nil || f.partial.CreatedAt.IsZero() || (state != nil && !state.StartTime.IsZero()) {
 		return state
+	}
+	if state != nil {
+		st := *state
+		st.StartTime = f.partial.CreatedAt
+		return &st
 	}
 	st := &resume.UploadState{StartTime: f.partial.CreatedAt}
 	for _, e := range f.partial.Files {
