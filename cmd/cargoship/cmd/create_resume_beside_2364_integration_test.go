@@ -107,7 +107,9 @@ func TestCreateUpload_ResumeRefusesAKeyOnlyItsObjectsShow(t *testing.T) {
 	src := interruptedSource(t)
 	abs, err := filepath.Abs(src)
 	require.NoError(t, err)
-	sealed := func(cfg *pipeline.PipelineConfig) { cfg.KMSKeyID, cfg.EncryptManifest, cfg.KMSClient = key, true, e.kms }
+	sealed := func(cfg *pipeline.PipelineConfig) {
+		cfg.KMSKeyID, cfg.EncryptManifest, cfg.KMSClient = key, true, e.kms
+	}
 	keyed := func(cfg *pipeline.PipelineConfig) { cfg.KMSKeyID = key }
 
 	for _, tc := range []struct {
@@ -204,6 +206,37 @@ func TestCreateUpload_ResumeTakesABucketDefaultUnderTheKeyItsObjectsShow(t *test
 	}
 }
 
+// TestCreateUpload_ResumeRefusesWhenItsObjectsCantBeRead is
+// TestCreateUpload_ResumeRefusesAKeyOnlyItsObjectsShow where the objects
+// can't be listed: nothing then shows the key, so the resume is refused
+// (exit 1), unless --kms-key-id names the key the rest is stored under. It
+// then goes on, and warns that the objects weren't checked.
+func TestCreateUpload_ResumeRefusesWhenItsObjectsCantBeRead(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	key := e.newKey(t)
+	src := interruptedSource(t)
+	prefix := fmt.Sprintf("create-resume-unread-2364-%d", time.Now().UnixNano())
+	id := e.partialOnlyUpload(t, src, prefix, func(cfg *pipeline.PipelineConfig) { cfg.KMSKeyID = key })
+	e.deleteKeys(t, manifest.UploadKey(prefix, id, manifest.PartialManifestFileNameGZ))
+	useEndpoint(t, denyingListOf(t, manifest.UploadKey(prefix, id, "")))
+	before := e.chunkEncryption(t, prefix, id)
+
+	out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
+	require.Error(t, err, "a resume whose objects can't be read to show its key must refuse: %s", out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "the encryption of the objects it stored, which shows it, can't be read")
+	assert.ErrorContains(t, err, "AccessDenied")
+	assert.ErrorContains(t, err, "--kms-key-id naming the key it was started with")
+	assert.Equal(t, before, e.chunkEncryption(t, prefix, id), "no chunk is stored again")
+
+	out, err = e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--kms-key-id", key)
+	require.NoError(t, err, "--kms-key-id names the key: %s", out)
+	assert.Contains(t, out, "the rest is stored as --kms-key-id says")
+	for k, enc := range e.chunkEncryption(t, prefix, id) {
+		assert.Equal(t, key, enc.KMSKeyID, "%s is stored under the upload's key", k)
+	}
+}
+
 // TestCreateUpload_ResumeSaysTheStateAndS3Disagree pins the #2403 review's
 // round-2 item 2. An encrypted partial manifest stored beside a plaintext
 // upload's partial, by anyone who may write to the bucket, refused every
@@ -225,6 +258,15 @@ func TestCreateUpload_ResumeSaysTheStateAndS3Disagree(t *testing.T) {
 	out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
 	require.Error(t, err, "a resume beside an encrypted partial manifest is refused: %s", out)
 	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "disagree")
+	assert.ErrorContains(t, err, "s3://"+e.bucket+"/"+stray, "the refusal names the stray object")
+	assert.NotContains(t, err.Error(), "was started with --encrypt-manifest", "the local state records it wasn't")
+
+	// `cargoship resume`, which the refusal named, refuses through the
+	// pipeline's check, and says the same.
+	out, err = runResumeCmd(t, id)
+	require.Error(t, err, "a resume beside an encrypted partial manifest is refused: %s", out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 	assert.ErrorContains(t, err, "disagree")
 	assert.ErrorContains(t, err, "s3://"+e.bucket+"/"+stray, "the refusal names the stray object")
 	assert.NotContains(t, err.Error(), "was started with --encrypt-manifest", "the local state records it wasn't")

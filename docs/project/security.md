@@ -53,12 +53,13 @@ interrupted upload is encrypted too (#913). That partial manifest says what the
 interrupted run stored, which its resume skips and names in the final manifest. So
 since [#2364](https://github.com/scttfrdmn/cargoship/issues/2364) a resume trusts it
 only when it is sealed under the upload's own key. For an alias, that is the key the
-alias points at now. A resume also refuses a plaintext partial manifest in its place
-stored since the v0.43.0 release, or one S3 gives no date for. A plaintext one beside
-the encrypted one isn't read: `create upload --resume`, which takes no
-`--encrypt-manifest`, and a resume without the KMS settings refuse the upload as an
-`--encrypt-manifest` one. If you re-point the alias while an upload is
-interrupted, point it back while the upload resumes, or start the upload again.
+alias points at now. A resume with the KMS settings also refuses a plaintext partial
+manifest in place of the encrypted one, stored since the v0.43.0 release, or one S3
+gives no date for. A plaintext one beside the encrypted one isn't read:
+`create upload --resume`, which takes no `--encrypt-manifest`, and a resume without
+the KMS settings refuse the upload as an `--encrypt-manifest` one. If you re-point
+the alias while an upload is interrupted, point it back while the upload resumes, or
+start the upload again.
 
 ```bash
 cargoship upload ./data s3://bucket/prefix \
@@ -68,6 +69,27 @@ cargoship upload ./data s3://bucket/prefix \
 
 Downloads and inspection (`download`, `list`, `info`) detect and decrypt encrypted
 manifests automatically, given the right KMS permissions.
+
+`create upload --resume` on a host without the upload's local resume state reads
+less. With the encrypted partial manifest deleted, nothing it reads records the
+upload's key, so it can't tell an `--encrypt-manifest` upload from a plain one; the
+same is so of a run killed after its first chunk and before its first
+partial-manifest save. So since v0.54.0, when the upload has no partial manifest
+there, or one that records no key, it reads how the first object the upload stored
+is encrypted, and refuses (exit `2`) to store the rest without that object's KMS
+key. A run without a key passes in a bucket whose default encryption is that key.
+Objects that can't be listed or read refuse the resume (exit `1`), unless
+`--kms-key-id` names the key the rest is stored under (`""` for none).
+
+- **What it can't detect.** It knows only what that object shows. Given the
+  upload's key (`--kms-key-id`, `storage.kms_key_id`, or a bucket default of that
+  key), it resumes such an upload, and writes its manifest in plaintext, since
+  `create upload` writes none encrypted. A `--kms-key-id` passed where the objects
+  can't be read is taken as given. It reads one object, so an upload whose
+  first object was replaced by one outside KMS, or none of whose objects is left,
+  passes. A plaintext partial manifest in place of the encrypted one that records the
+  upload's key is read as the upload's. `cargoship resume` on the host that started
+  the upload, which reads its local state, has none of these gaps.
 
 ## Encrypted manifests and the key they are sealed under
 

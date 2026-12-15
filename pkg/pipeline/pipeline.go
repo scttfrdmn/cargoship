@@ -231,6 +231,13 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				if downloadErr == nil || isNoSuchKeyErr(downloadErr) {
 					if sealed := encryptedPartialKey(ctx, config.S3Client.(*s3.Client), config.S3Bucket, config.S3Prefix,
 						config.ResumeUploadID); sealed != "" {
+						// #2403 review round 2, item 2: the local state can
+						// say the upload wasn't started so, and then the two
+						// disagree. Resuming with the KMS settings, as this
+						// said to, was refused too.
+						if stateRecordsPlaintext(config) {
+							return nil, StrayEncryptedPartial(config.ResumeUploadID, config.S3Bucket, sealed)
+						}
 						beside := ""
 						if downloadErr == nil {
 							beside = fmt.Sprintf(". Its partial manifest is encrypted, s3://%s/%s; the plaintext one "+
@@ -793,6 +800,31 @@ func encryptedPartialKey(ctx context.Context, client headObjectAPI, bucket, pref
 		}
 	}
 	return ""
+}
+
+// StrayEncryptedPartial is the refusal to resume upload uploadID, whose local
+// resume state records that it was started without --encrypt-manifest, while
+// an encrypted partial manifest is stored for it at key in bucket (#2403
+// review round 2, item 2). Anyone who may write to the bucket can store one,
+// and its resume then said the upload was started with --encrypt-manifest,
+// and to resume it so, which was refused too. The resume is still refused,
+// since which of the two is wrong can't be told from here.
+func StrayEncryptedPartial(uploadID, bucket, key string) error {
+	return fmt.Errorf("refusing to resume upload %s: its local resume state records that it was started without "+
+		"--encrypt-manifest, and an encrypted partial manifest is stored for it, s3://%s/%s, so the two disagree. "+
+		"Anyone who may write to the bucket can store that object: if the upload was started without "+
+		"--encrypt-manifest, delete that object, and resume the upload again", uploadID, bucket, key)
+}
+
+// stateRecordsPlaintext reports whether this host's local resume state of the
+// upload config resumes, of its source to its destination (as
+// localUploadState takes it), records that it was started without
+// --encrypt-manifest. Every state has recorded that since #119, before any
+// partial manifest was encrypted (#913).
+func stateRecordsPlaintext(config *PipelineConfig) bool {
+	st, err := resume.LoadState(config.ResumeUploadID)
+	return err == nil && st.Bucket == config.S3Bucket && st.Prefix == config.S3Prefix &&
+		sameSourcePath(st.SourceDir, config.SourcePath) && !st.EncryptManifest
 }
 
 // buildScannerConfig derives the scanner stage config from the pipeline config.

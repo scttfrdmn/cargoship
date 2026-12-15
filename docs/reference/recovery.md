@@ -176,6 +176,21 @@ what to run.
      (a resume without the KMS settings): resume it with
      `cargoship resume <upload-id>`, on the host that started it, which reads
      the encrypted one.
+   - `… stored s3://… under KMS key …, and nothing else records the key it was started with …`
+     (`create upload --resume`, exit `2`): this host has no local resume
+     state of the upload, and it has no partial manifest, or one that records
+     no key, so only the objects it stored show its key, and this run would
+     store the rest without it. Resume it with `cargoship resume <upload-id>`
+     on the host that started it. With no partial manifest, an upload started
+     without `--encrypt-manifest` also resumes here with `--kms-key-id` set
+     to the key the message names. If it says instead that the encryption of
+     the objects `can't be read` (exit `1`), fix what it names and run the
+     command again, or pass the key you know it was started with
+     (`--kms-key-id ""` for none).
+   - `refusing to resume upload …: its local resume state records that it was started without --encrypt-manifest, and an encrypted partial manifest is stored for it, …, so the two disagree …`:
+     anyone who may write to the bucket can store that object. If the upload
+     was started without `--encrypt-manifest`, delete the object the message
+     names, and run the resume again.
 
    To start again, first delete what the interrupted run stored
    (`cargoship delete s3://BUCKET/PREFIX/uploads/<upload-id> --dry-run`, then

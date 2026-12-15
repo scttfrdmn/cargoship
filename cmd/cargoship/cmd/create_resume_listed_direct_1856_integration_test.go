@@ -100,7 +100,9 @@ func TestCreateUploadResume_AFailedListingRefusesChunkFlags(t *testing.T) {
 		{"denied, --shards", []string{"--shards", "4"}, -1, http.StatusForbidden, "AccessDenied", true},
 		{"denied, --chunk-size-mb", []string{"--chunk-size-mb", "5"}, -1, http.StatusForbidden, "AccessDenied", true},
 		{"a 503 burst, --shards", []string{"--shards", "4"}, 3, http.StatusServiceUnavailable, "SlowDown", true},
-		{"denied, no chunk flags", nil, -1, http.StatusForbidden, "AccessDenied", false},
+		// #2403 review round 2: nothing records the upload's key either, so
+		// a listing that fails refuses it unless --kms-key-id says the key.
+		{`denied, no chunk flags, --kms-key-id ""`, []string{"--kms-key-id", ""}, -1, http.StatusForbidden, "AccessDenied", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prefix := "create-resume-unlisted-1856-" + string(rune('a'+i))
@@ -114,7 +116,10 @@ func TestCreateUploadResume_AFailedListingRefusesChunkFlags(t *testing.T) {
 			out, err := e.createUploadLoud(t, append([]string{src, "--prefix", prefix, "--resume", "--upload-id", id}, tc.args...)...)
 			if !tc.refuse {
 				require.NoError(t, err, out)
-				assert.Equal(t, int64(1), listed.Load(), "the pipeline lists it, as before, and warns")
+				// #2403 review round 2: the key check lists it, then the
+				// pipeline, as before, and both warn.
+				assert.Equal(t, int64(2), listed.Load(), "the pipeline lists it, as before, and warns")
+				assert.Contains(t, out, "the rest is stored as --kms-key-id says")
 				assert.Len(t, e.manifestsUnder(t, prefix), 1, "the upload completes")
 				return
 			}
