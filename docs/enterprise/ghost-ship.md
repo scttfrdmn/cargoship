@@ -74,8 +74,10 @@ applies from the cycle that adopts it, without a restart
 ([#1612](https://github.com/scttfrdmn/cargoship/issues/1612)). `ghostship run --interval`
 overrides it, and says so: a warning in the agent's log and in the heartbeat's
 `config_warning`, which `fleet status --json` shows and `fleet monitor` logs. Without
-either, the agent cycles hourly. `--interval` must be positive, except with `--once`,
-which runs one cycle; one under `1m` runs every minute, with a warning.
+either, the agent cycles hourly. `--interval` must be positive; one under `1m` runs
+every minute, with a warning. Since v0.54.0, `--once`, which runs one cycle, refuses
+`--interval`, exit 2, and so does `fleet monitor --once`
+([#2316](https://github.com/scttfrdmn/cargoship/issues/2316)).
 `validate-config` and `sign-config` refuse a `scan_interval` below zero or under `1m`.
 An agent already running such a config keeps backing up, with the same warning: below
 zero, it cycles on `--interval`; under `1m`, every minute. Fix the config, bump its
@@ -1430,6 +1432,16 @@ stale whatever their age, and the reason says the agent may be crash-looping
 ([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). A writer that has never written anything
 has no `writers/<id>/` prefix, so the control side can't see it at all.
 
+A writer's id is the one its key names. A key under `writers/` whose id no agent can have
+(one outside the [writer id rules](#how-it-works), such as one with a newline or a
+terminal escape) was written by a principal that can write outside its own writer prefix,
+not by an agent. Since v0.54.0 such an id is listed as `HEALTHY NO`, with the id made
+printable and why it isn't valid, and its heartbeat isn't used. In `--json` it has
+`"heartbeat": "invalid_writer_id"` and `invalid_writer_id`, the reason. `fleet monitor`
+counts it as stale and alerts on it. Before, the id was shown and alerted on as it was, so
+a newline in it split the `fleet status` row and added a header to the alert email's
+`Subject:` ([#2305](https://github.com/scttfrdmn/cargoship/issues/2305)).
+
 A writer that checks in on time can still be failing, so `fleet monitor` checks a fresh
 heartbeat too. It alerts on the writer as **unhealthy** when it reports a `config_error`
 (its last config pull was refused, so it runs the last config it adopted), when a source
@@ -1454,7 +1466,8 @@ there when it reads it, so the monitor must read one agent's heartbeat, then the
 then the first's again. Two agents that write at nearly the same time, or a monitor that
 checks much less often than they cycle, can go unnoticed for a long time: an alert means
 two agents, but no alert doesn't mean one. `fleet monitor --interval` is `1m` or more; a
-shorter one is raised to `1m`, with a warning.
+shorter one is raised to `1m`, with a warning. A `--once` pass doesn't repeat, so it
+refuses `--interval`, exit 2 ([#2316](https://github.com/scttfrdmn/cargoship/issues/2316)).
 
 A pass that finds **no writer at all** fails and alerts too: the URL is usually wrong.
 Given a prefix below the bucket root, it prints the bucket-root URL, where signed-config

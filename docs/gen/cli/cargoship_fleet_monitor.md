@@ -13,8 +13,8 @@ and budget alerts go out through the same configured channels (see 'cargoship al
 S3_URL is as for 'fleet status': s3://BUCKET for agents run with --config-url.
 
 A writer with objects under writers/&lt;id&gt;/ but no usable heartbeat (none, or one
-that doesn't parse) can't report its freshness, so it is stale too, with one
-exception. An agent writes its first heartbeat when its first backup ends, so a
+that doesn't parse, or an id no agent can have, #2305) can't report its
+freshness, so it is stale too, with one exception. An agent writes its first heartbeat when its first backup ends, so a
 new writer is in its first backup, not stale, while it has no heartbeat, no
 completed backup, and has written an object within the threshold. Once its
 uploads stop for longer than the threshold, it is stale. A first backup can't
@@ -67,7 +67,8 @@ cycle, can go unnoticed for a long time: an alert means two agents, but no
 alert doesn't mean one.
 
 --interval is how often the monitor checks the fleet, 1m or more: a shorter
-one is raised to 1m, with a warning.
+one is raised to 1m, with a warning. A --once run makes one pass, so it
+refuses --interval, exit 2 (#2316).
 
 A pass that finds no writer at all fails and alerts too (#1421): the URL is
 usually wrong. For a prefix below the bucket root it prints the bucket-root
