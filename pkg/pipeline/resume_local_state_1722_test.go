@@ -133,19 +133,23 @@ func TestLocalUploadState(t *testing.T) {
 
 // TestInterruptedMessage pins #1722: the interrupt message said "the resume
 // state is saved" when only the partial manifest was, as on every resumed
-// run, which saved no local state.
+// run, which saved no local state. #2314 (#1742 item 2): and it names no way
+// to continue the run. It said "run the same command with --resume" for
+// every run, though sync, migrate, `cargoship resume` and a ghostship cycle
+// take no --resume; each command's error names its own way on.
 func TestInterruptedMessage(t *testing.T) {
 	for _, tc := range []struct {
 		partial, local bool
 		want           string
 	}{
-		{true, true, "kept and the resume state is saved; run the same command with --resume"},
-		{false, true, "kept and the resume state is saved; run the same command with --resume"},
-		{true, false, "its partial manifest is saved in S3, but its local resume state isn't; run the same command with --resume"},
+		{true, true, "kept and the resume state is saved\n"},
+		{false, true, "kept and the resume state is saved\n"},
+		{true, false, "its partial manifest is saved in S3, but its local resume state isn't\n"},
 	} {
 		msg := interruptedMessage("u", tc.partial, tc.local)
 		assert.Contains(t, msg, "Upload u interrupted: the chunks stored so far are kept")
 		assert.Contains(t, msg, tc.want, "partial %v, local %v", tc.partial, tc.local)
+		assert.NotContains(t, msg, "--resume", "the command's error names the way on, not the pipeline")
 	}
 	assert.Empty(t, interruptedMessage("u", false, false), "nothing saved, nothing said")
 }

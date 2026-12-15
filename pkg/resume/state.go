@@ -530,7 +530,9 @@ func MarkFoundCompleted(uploadID string) (string, error) {
 // and writes a warning line on warn for each state file it skipped, couldn't
 // load or couldn't remove, and for parent snapshots it couldn't remove
 // (#1906: they were printed on os.Stderr). Each starts "⚠️  Warning: ", as
-// the CLI's own warnings do (#1936 review round 3).
+// the CLI's own warnings do (#1936 review round 3). When it couldn't remove
+// one, it returns the number it removed and an error that matches
+// ErrNotRemoved (#2319).
 func CleanupOldStates(maxAge time.Duration, warn io.Writer) (int, error) {
 	states, skipped, err := ListStates()
 	if err != nil {
@@ -541,13 +543,14 @@ func CleanupOldStates(maxAge time.Duration, warn io.Writer) (int, error) {
 	}
 
 	cutoffTime := time.Now().Add(-maxAge)
-	deletedCount := 0
+	deletedCount, failed := 0, 0
 
 	for _, state := range states {
 		// Delete if older than cutoff OR already complete
 		if state.StartTime.Before(cutoffTime) || state.IsComplete() {
 			if err := DeleteState(state.UploadID); err != nil {
 				_, _ = fmt.Fprintf(warn, "⚠️  Warning: failed to delete old state %s: %v\n", state.UploadID, err)
+				failed++
 				continue
 			}
 			deletedCount++
@@ -563,9 +566,26 @@ func CleanupOldStates(maxAge time.Duration, warn io.Writer) (int, error) {
 		for _, e := range errs {
 			_, _ = fmt.Fprintf(warn, "⚠️  Warning: %v\n", e)
 		}
+		failed += len(errs)
 	}
 
-	return deletedCount, nil
+	return deletedCount, NotRemovedError(failed)
+}
+
+// ErrNotRemoved marks a cleanup that removed what it could, but not every
+// state or parent snapshot it meant to (#2319). Each one it couldn't remove
+// was warned of. Such a cleanup reported success, and resume clean exited 0.
+var ErrNotRemoved = errors.New("not everything could be removed")
+
+// NotRemovedError is the error of a cleanup that couldn't remove n of the
+// states and parent snapshots it meant to: nil when n is 0, else one that
+// matches ErrNotRemoved.
+func NotRemovedError(n int) error {
+	if n == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %d state file(s) or parent snapshot(s) are still in the state directory; "+
+		"the warnings above name each, and why", ErrNotRemoved, n)
 }
 
 // CleanupOrphanedParentSnapshots removes the parent snapshots that no state

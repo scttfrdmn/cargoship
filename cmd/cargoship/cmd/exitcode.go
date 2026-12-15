@@ -61,20 +61,21 @@ func IsSilent(err error) bool {
 	return errors.Is(err, ErrSilent)
 }
 
-// usagePatterns are cobra's own wordings for the malformed-invocation errors
-// that no hook can intercept.
+// usagePatterns are cobra's own wordings for the malformed-invocation errors,
+// for the few that no hook marks as ErrUsage where cobra raises them.
 //
-// Matching on message text is normally a mistake, and it is confined to this one
-// place for that reason. Cobra builds these with fmt.Errorf and exports no
-// sentinel or type to test against, and it raises them inside Command.execute:
-// argument-count validation at the ValidateArgs call and required-flag
-// validation at ValidateRequiredFlags, neither of which is routed through
-// SetFlagErrorFunc or any other extension point. The flag-group checks
-// (MarkFlagsMutuallyExclusive and its siblings) are the same: cobra runs
-// ValidateFlagGroups after the flags parse, outside SetFlagErrorFunc (#1463).
-// The alternative —
-// reimplementing cobra's argument handling in order to classify it — would be a
-// second copy of that logic, drifting silently against the first.
+// markCobraUsageErrors marks the rest at the source (#2319): every command's
+// Args validator, and the required-flag and flag-group checks, which it runs
+// itself, in cobra's order, as it would just after the PreRunE. What it can't
+// reach: the root's unknown command, which cobra raises in Find, before any
+// hook; the help and completion commands, which cobra adds as it executes;
+// and a command run outside the root's tree, as a test does. Cobra builds
+// these with fmt.Errorf and exports no sentinel or type to test against.
+//
+// Each pattern is matched only at the start of the message, where cobra puts
+// it. #2319: matched anywhere, a runtime error that quoted a path holding
+// "accepts " or "unknown command " exited 2, telling a script to check its
+// command line.
 //
 // Flag-parse errors are deliberately absent: attachUsageClassifier tags those at
 // the source via SetFlagErrorFunc, which is exact rather than textual. Listing
@@ -121,23 +122,76 @@ func ExitCode(err error) int {
 	}
 	msg := err.Error()
 	for _, p := range usagePatterns {
-		if strings.Contains(msg, p) {
+		if strings.HasPrefix(msg, p) { // #2319: cobra's message, not a path in one
 			return ExitUsage
 		}
 	}
 	return ExitError
 }
 
+// usageError marks err as a usage error (ErrUsage) and keeps its message, so
+// cobra's wording is what the user still reads.
+type usageError struct{ err error }
+
+func (e usageError) Error() string   { return e.err.Error() }
+func (e usageError) Unwrap() []error { return []error{ErrUsage, e.err} }
+
+// asUsage returns err marked as a usage error; nil, pflag.ErrHelp and an
+// error already marked are returned as they are.
+func asUsage(err error) error {
+	if err == nil || errors.Is(err, ErrUsage) || errors.Is(err, pflag.ErrHelp) {
+		return err
+	}
+	return usageError{err}
+}
+
+// markCobraUsageErrors marks the usage errors cobra raises in c and each
+// command below it as ErrUsage where they are raised (#2319), rather than by
+// their text: an Args validator's (ExactArgs, MinimumNArgs, NoArgs and the
+// commands' own), and those of the required-flag and flag-group checks. Cobra
+// runs those two after the PreRunE, with no hook of its own, so each runnable
+// command's PreRunE runs them, after what it ran before, in cobra's order;
+// cobra's own run of them then passes.
+func markCobraUsageErrors(c *cobra.Command) {
+	for _, sub := range c.Commands() {
+		markCobraUsageErrors(sub)
+	}
+	if args := c.Args; args != nil {
+		c.Args = func(cmd *cobra.Command, a []string) error { return asUsage(args(cmd, a)) }
+	}
+	if !c.Runnable() {
+		return
+	}
+	preE, pre := c.PreRunE, c.PreRun
+	c.PreRun = nil
+	c.PreRunE = func(cmd *cobra.Command, a []string) error {
+		switch {
+		case preE != nil:
+			if err := preE(cmd, a); err != nil {
+				return err
+			}
+		case pre != nil:
+			pre(cmd, a)
+		}
+		if err := cmd.ValidateRequiredFlags(); err != nil {
+			return asUsage(err)
+		}
+		return asUsage(cmd.ValidateFlagGroups())
+	}
+}
+
 // attachUsageClassifier marks flag-parse failures as usage errors. Cobra's
 // FlagErrorFunc walks up to the parent when a command has none of its own, so
 // setting it on the root covers the whole tree.
 //
-// This makes the classification explicit for the errors that can be hooked;
+// This makes the classification explicit for the errors that can be hooked,
+// as markCobraUsageErrors does for the argument and required-flag checks;
 // usagePatterns covers the ones cobra raises where no hook can see them.
 func attachUsageClassifier(root *cobra.Command) {
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return fmt.Errorf("%w: %w", ErrUsage, err)
 	})
+	markCobraUsageErrors(root) // #2319
 }
 
 // rejectUnknownSubcommands makes each group command below c, one with
