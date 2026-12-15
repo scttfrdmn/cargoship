@@ -51,7 +51,8 @@ func TestCleanupOrphanedParentSnapshots_ReturnsTheOnesItCantRemove(t *testing.T)
 // N3: the snapshots that couldn't be removed are one error, joined, and
 // CleanupOldStates wrote it with one "Warning:" before its first line only.
 // Each is its own warning line now, with the "⚠️  Warning: " the CLI's
-// warnings have (round 3, N2).
+// warnings have (round 3, N2). #2319: and it returns an error, which
+// matches ErrNotRemoved, since it didn't remove them.
 func TestCleanupOldStates_WarnsOfEachSnapshotItCantRemove(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root removes a file from a read-only directory")
@@ -72,7 +73,7 @@ func TestCleanupOldStates_WarnsOfEachSnapshotItCantRemove(t *testing.T) {
 
 	var warn bytes.Buffer
 	_, err = CleanupOldStates(24*time.Hour, &warn)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrNotRemoved)
 	lines := strings.Split(strings.TrimSpace(warn.String()), "\n")
 	require.Len(t, lines, len(ids), "a line for each:\n%s", warn.String())
 	for i, id := range ids {

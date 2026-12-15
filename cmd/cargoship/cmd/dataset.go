@@ -2214,6 +2214,11 @@ func newDatasetDiffCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err) // #1309
 			}
+			for _, f := range [][2]string{{"--from", fromSel}, {"--to", toSel}} { // #2319: before the listing
+				if err := checkSelector(f[1]); err != nil {
+					return fmt.Errorf("%s: %w", f[0], err)
+				}
+			}
 			s3Client, kmsClient, err := datasetClients(ctx, region, bucket)
 			if err != nil {
 				return err
@@ -2287,6 +2292,9 @@ func newDatasetDiffCmd() *cobra.Command {
 // or "v2", a date "YYYY-MM-DD" (the end of that day in loc), or an upload ID of
 // the dataset — and resolves it to a manifest via selectDatasetVersion.
 func resolveSelector(ctx context.Context, all []*manifest.Manifest, fetch manifest.ChainFetcher, datasetID, sel string, loc *time.Location) (*manifest.Manifest, error) {
+	if err := checkSelector(sel); err != nil {
+		return nil, err
+	}
 	sel = strings.TrimSpace(sel)
 	if sel == "" || strings.EqualFold(sel, "head") {
 		return selectDatasetVersion(ctx, all, fetch, datasetID, 0, time.Time{})
@@ -2319,7 +2327,55 @@ func resolveSelector(ctx context.Context, all []*manifest.Manifest, fetch manife
 		}
 		return m, nil
 	}
-	return nil, fmt.Errorf("invalid version selector %q (use a number like 2, v2, a date YYYY-MM-DD, or an upload ID of the dataset)", sel)
+	// #2319: a usage error, exit 2, as one checkSelector refuses is.
+	return nil, fmt.Errorf("%w: invalid version selector %q (use a number like 2, v2, a date YYYY-MM-DD, or an upload ID of the dataset)",
+		ErrUsage, sel)
+}
+
+// checkSelector refuses, as a usage error, a version selector that can't name
+// a version whatever the listing holds (#2319): a version number below 1, a
+// date that isn't one (2026-13-45, 2026-1-5), or a string with a path in it,
+// which no upload ID holds. Each was taken for an upload ID, so dataset diff
+// listed every manifest under the prefix, found none by that ID, and exited 1.
+// A number below 1 (-1, and since the #2319 review 0, v0 and -0) was taken
+// for HEAD.
+func checkSelector(sel string) error {
+	sel = strings.TrimSpace(sel)
+	if sel == "" || strings.EqualFold(sel, "head") {
+		return nil
+	}
+	if n, err := strconv.Atoi(strings.TrimPrefix(sel, "v")); err == nil {
+		if n < 1 {
+			return fmt.Errorf("%w: version %q: a version number is 1 or more (or head, the newest)", ErrUsage, sel)
+		}
+		return nil
+	}
+	if dateShaped(sel) {
+		if _, err := time.Parse("2006-01-02", sel); err != nil {
+			return fmt.Errorf("%w: %q is not a date: use YYYY-MM-DD (%w)", ErrUsage, sel, err)
+		}
+		return nil
+	}
+	if strings.ContainsAny(sel, `/\`) || strings.Contains(sel, "..") {
+		return fmt.Errorf("%w: invalid version selector %q: an upload ID holds no path (use a number like 2, v2, "+
+			"a date YYYY-MM-DD, or an upload ID of the dataset)", ErrUsage, sel)
+	}
+	return nil
+}
+
+// dateShaped reports whether s is digits in the shape of a date, YYYY-M-D to
+// YYYY-MM-DD, which no upload ID is.
+func dateShaped(s string) bool {
+	parts := strings.Split(s, "-")
+	if len(parts) != 3 || len(parts[0]) != 4 {
+		return false
+	}
+	for i, p := range parts {
+		if p == "" || (i > 0 && len(p) > 2) || strings.Trim(p, "0123456789") != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // selectorOrdinal returns the version ordinal a selector names, as
