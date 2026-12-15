@@ -1514,10 +1514,12 @@ func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject
 // read the other manifests under the prefix again first (keptReplaced),
 // which in a dataset of a thousand outran the 30 s: it kept every object it
 // left out, and deleteSkippedObjects ran on a dead context after it.
+// deleteReplaced takes ctx, and bounds its steps itself: its read, unlike
+// its lookups and deletes, a signal ends (#2417 review).
 func (p *Pipeline) finishManifestWrite(ctx context.Context) {
 	afterSave(ctx, p.deletePartialManifest)
 	p.deleteLocalState()
-	afterSave(ctx, p.deleteReplaced)
+	p.deleteReplaced(ctx)
 	afterSave(ctx, p.deleteSkippedObjects) // #1766
 	// #2004: then what a stopped run left that no manifest names. On a bound
 	// of its own, which a signal cuts short: the manifest is stored.
@@ -1586,10 +1588,17 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	if !ok || client == nil {
 		return
 	}
+	// #1439: its lookups and its deletes each on a bound of its own, which a
+	// signal on ctx doesn't end. #2417 review: keptReplaced's read between
+	// them is on ctx, which a signal does end: one cut short keeps and
+	// counts every object, which is safe, and a SIGTERM's grace period
+	// (docker stop's 10 s) is shorter than the read's bound.
+	hctx, hcancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	defer hcancel()
 	all := p.replacedObjects()
-	left, unchecked := p.ownReplaced(ctx, client, all)
+	left, unchecked := p.ownReplaced(hctx, client, all)
 	keys := slices.Sorted(maps.Keys(left))
-	classes, sizes, gone := p.replacedClasses(ctx, client, append(slices.Clone(keys), slices.Sorted(maps.Keys(unchecked))...))
+	classes, sizes, gone := p.replacedClasses(hctx, client, append(slices.Clone(keys), slices.Sorted(maps.Keys(unchecked))...))
 	// #2115 review: what S3 stores of each is what its HEAD read, exactly;
 	// the size its entry records, or an estimate, only where it read none.
 	for key, n := range sizes {

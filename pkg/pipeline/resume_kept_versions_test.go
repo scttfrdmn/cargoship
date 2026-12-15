@@ -472,26 +472,60 @@ func TestDeleteReplaced_KeepsWhatAnotherManifestMayName(t *testing.T) {
 		assert.Empty(t, stderr)
 	})
 
-	// Review round 3: the read again, and the deletes after it, each on a
-	// bound of its own. On the save's that deleteReplaced runs on, a read of
-	// a large dataset outran it: it failed, so every object was kept and
-	// counted, and the deletes ran on a dead context.
-	t.Run("a read that outruns the bound it runs on", func(t *testing.T) {
+	// Review round 3: the read again on a bound of its own, the sweep's. On
+	// the save's 30 s, a read of a large dataset outran it: it failed, so
+	// every object was kept and counted. TestFinishManifestWrite_
+	// BoundsEachDelete pins the deletes' bound after it.
+	t.Run("the read has the sweep's bound", func(t *testing.T) {
 		store := &replacedStore{held: held()}
 		p := replacedPipeline(t, store, "p", "STANDARD", chunks)
 		var bound time.Duration
 		p.names = func(ctx context.Context) (map[string][]string, error) {
 			dl, _ := ctx.Deadline()
 			bound = time.Until(dl)
-			time.Sleep(300 * time.Millisecond)
-			return map[string][]string{}, ctx.Err()
+			return map[string][]string{}, nil
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		defer cancel()
-		_ = captureStdout2004(t, func() { _ = captureStderr(t, func() { p.deleteReplaced(ctx) }) })
+		_ = captureStdout2004(t, func() { _ = captureStderr(t, func() { p.deleteReplaced(context.Background()) }) })
 		assert.Greater(t, bound, interruptSaveTimeout, "the read has the sweep's bound")
 		assert.Empty(t, store.held, "both are deleted")
 	})
+}
+
+// TestFinishManifestWrite_ASignalEndsTheReadAgain pins the #2417 review. The
+// read again of the other manifests (keptReplaced) ignored a signal for up
+// to its 2 min bound, and the deletes after it ran 30 s more, so a SIGTERM
+// with a grace period, docker stop's 10 s or Kubernetes' 30 s, killed the
+// process mid-read or mid-delete, and what it kept never reached the
+// budget. A signal ends the read now: every object is kept and counted, as
+// for a read that fails, which is safe.
+func TestFinishManifestWrite_ASignalEndsTheReadAgain(t *testing.T) {
+	store := &replacedStore{held: map[string]types.ObjectStorageClass{"p/" + replacedChunk3: types.ObjectStorageClassStandard,
+		"p/" + replacedChunk4: types.ObjectStorageClassStandard}}
+	p := replacedPipeline(t, store, "p", "STANDARD", map[string]int64{replacedChunk3: 4096, replacedChunk4: 512})
+	p.config.ResumeUploadID = ""
+	p.names = func(ctx context.Context) (map[string][]string, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(3 * time.Second):
+			return nil, errors.New("the signal didn't end the read")
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(100*time.Millisecond, cancel) // the signal
+	start := time.Now()
+	var stderr string
+	_ = captureStdout2004(t, func() { stderr = captureStderr(t, func() { p.finishManifestWrite(ctx) }) })
+	assert.Less(t, time.Since(start), 2*time.Second, "the signal ends the read")
+	assert.Zero(t, store.deletes, "nothing is deleted")
+	r := &Result{}
+	p.addUndeleted(r)
+	assert.Equal(t, ClassTotal{Bytes: 4608, Stored: 4608, Objects: 2, Estimated: true}, r.Undeleted,
+		"each is kept and counted")
+	assert.Contains(t, stderr, "⚠️  Kept 2 stored objects (4.5 KiB) this resume left out of the manifest: the "+
+		"manifests of the uploads under s3://b/p/uploads/ couldn't all be read to check that none names them "+
+		"(context canceled)")
 }
 
 // withDeadlines is c, which calls record with the input of each request it

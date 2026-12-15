@@ -1065,9 +1065,11 @@ state, and ran as a new upload under its ID:
   objects under the prefix's `uploads/` once, one LIST request per 1,000
   objects, and reads each other upload's manifest once, in the form it is
   stored in. If that read failed, it reads them again once its own manifest
-  is stored, before it deletes what it left out of its manifest, and if that
-  read fails too, once more in its sweep: up to twice more, each on a bound
-  of its own. A ghostship cycle's resume is checked the same way, but a
+  is stored, up to twice more: before it deletes what it left out of its
+  manifest, if it left any out, and in its sweep, unless that read
+  succeeded. The first read has a bound of its own, and the second shares
+  the sweep's. A signal cuts either short, and the resume then keeps every
+  such object, and the budget counts it. A ghostship cycle's resume is checked the same way, but a
   manifest it can't read only warns, since its writer's role may not read the
   others, by design.
 - **Another spelling of the prefix.** S3 keys `x//y` and `x/y` apart, and

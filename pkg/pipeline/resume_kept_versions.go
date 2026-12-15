@@ -564,15 +564,18 @@ func (p *Pipeline) keptNamed(ctx context.Context, objs []sweptObject, names othe
 // object the resume couldn't delete is. A resume that couldn't read them as
 // it started is only warned (refuseNamedResume), and deleted them all. One
 // S3 doesn't hold (gone) is returned, as deleteReplaced books it as neither.
+// A read again, made only when that one failed (datasetNames), is on ctx,
+// which a signal ends, bounded by sweepTimeout.
 func (p *Pipeline) keptReplaced(ctx context.Context, keys []string, left map[string]replacedObject,
 	classes map[string]types.StorageClass, gone map[string]bool) []string {
 	if len(keys) == 0 || p.names == nil {
 		return keys
 	}
 	// #2381 review round 3: on a bound of its own, the sweep's
-	// (sweepTimeout), not the save's that deleteReplaced runs on: a read
-	// again is a LIST and a GET of each manifest.
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sweepTimeout)
+	// (sweepTimeout), not the save's that deleteReplaced's lookups run on: a
+	// read again is a LIST and a GET of each manifest. #2417 review: on ctx,
+	// which a signal ends, as a read cut short keeps and counts every one.
+	rctx, cancel := context.WithTimeout(ctx, sweepTimeout)
 	named, err := p.names(rctx)
 	cancel()
 	var free, kept, by []string
