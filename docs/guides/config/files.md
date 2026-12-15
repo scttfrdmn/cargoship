@@ -70,6 +70,9 @@ v0.42.0 (and `config --show` before v0.41.1) is CargoShip's default, not a
 policy, so it is only warned about, and can be removed. It doesn't list
 `GLACIER_IR`, so while it is in the file a write to `GLACIER_IR` is refused,
 exit `2`, wherever the class comes from; remove the list and the write proceeds.
+`ghostship run --config-url` refuses a pulled config that stores in
+`GLACIER_IR` and runs the last config the writer adopted, with the refusal in
+its heartbeat; it exits `2` only with no config to fall back to.
 See [Configuration](/reference/configuration#security).
 
 ::: warning Changed in v0.52.0

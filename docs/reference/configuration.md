@@ -201,9 +201,13 @@ older setup wrote it, that nothing enforces it, and that it can be removed, and
 refused. The list doesn't name `GLACIER_IR`, which came after it, so while it is
 in the file, a write to `GLACIER_IR` is refused, exit `2`: from `--storage-class`,
 `storage.default_storage_class`, a ghostship config's `s3_config.storage_class` or
-a watch path's `storage_class` (at start; a config pulled on refresh is refused,
-and `ghostship run` keeps running the one it had), or the class a resumed upload
-started in. Remove the
+a watch path's `storage_class`, or the class a resumed upload started in. A
+resume is checked on the class it keeps, so one started in `STANDARD` isn't
+refused for a `GLACIER_IR` default. `ghostship run --config-url` refuses a pulled
+config that stores in `GLACIER_IR` before it saves it as the writer's baseline,
+at start and on refresh, and runs the last config the writer adopted, with the
+refusal in its heartbeat's `config_error`; a `--once` run then exits `1`. Only a
+writer with no config to fall back to exits `2`. Remove the
 list and the write proceeds. The warning says so, and `config --validate` reports
 a `storage.default_storage_class` of `GLACIER_IR` beside the list as an error,
 exit `2`. `upload --auto-tier` never picks `GLACIER_IR`, so it isn't refused.

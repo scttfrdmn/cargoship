@@ -399,6 +399,17 @@ Examples:
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", note)
 				}
 				next, pErr := puller.pull(cmd.Context(), ref)
+				// #2318 review round 4: a class the config file's old setup
+				// list doesn't name is refused before the config is saved, as
+				// on refresh. It was checked after: the refused config became
+				// the baseline, and the start exited 2 with nothing to fall
+				// back to, so every start after it did too.
+				var classErr error
+				if pErr == nil {
+					if classErr = oldDefaultClassRefusal(settings, "run", sourceClasses(next.sources)...); classErr != nil {
+						next, pErr = nil, classErr
+					}
+				}
 				if pErr == nil {
 					// #1419: adopt only a config the writer can save, or the
 					// next start checks against an older one, or none at all.
@@ -407,22 +418,37 @@ Examples:
 						reloadBaseline = errors.Is(sErr, fleet.ErrBaselineSuperseded)
 					}
 				}
+				// The last-good config is checked too: it is what the run
+				// falls back to.
+				var lastGoodErr error
+				if pErr != nil && lastGood != nil {
+					lastGoodErr = oldDefaultClassRefusal(settings, "run", sourceClasses(lastGood.sources)...)
+				}
 				switch {
 				case pErr == nil:
 					running = next
 					if ref != nil {
 						startupWidenings = launch.WatchScopeWidenings(ref.cfg, next.cfg)
 					}
-				case lastGood != nil:
+				case lastGood != nil && lastGoodErr == nil:
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; running the last config this writer adopted (version %d)\n",
 						pErr, lastGood.cfg.Version)
 					configError, startupRefusal = pErr.Error(), pErr
 					running = lastGood
-				case ref != nil:
-					return fmt.Errorf("%w; the last config this writer adopted can't run either (see the warning above), "+
-						"so there is none to fall back to", pErr)
 				default:
-					return pErr
+					err := pErr
+					switch {
+					case lastGoodErr != nil:
+						err = fmt.Errorf("%w; the last config this writer adopted (version %d) can't run either: %w",
+							pErr, lastGood.cfg.Version, lastGoodErr)
+					case ref != nil:
+						err = fmt.Errorf("%w; the last config this writer adopted can't run either (see the warning above), "+
+							"so there is none to fall back to", pErr)
+					}
+					if classErr != nil || lastGoodErr != nil { // with nothing to fall back to, the config file's list refuses the run
+						err = fmt.Errorf("%w: %w", ErrUsage, err)
+					}
+					return err
 				}
 				if !running.bound() {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", unboundSignatureWarning)
@@ -609,8 +635,9 @@ Examples:
 					if rErr == nil {
 						// #2318 review round 3: a class the config file's old
 						// setup list doesn't name is refused, as at startup,
-						// before the config is saved.
-						rErr = refuseOldDefaultClass(settings, "run", sourceClasses(next.sources)...)
+						// before the config is saved. Not a usage error: it
+						// is the writer's config error.
+						rErr = oldDefaultClassRefusal(settings, "run", sourceClasses(next.sources)...)
 					}
 					if rErr == nil {
 						// #1419: as at startup, a config that can't be saved isn't adopted.
@@ -621,9 +648,18 @@ Examples:
 					}
 					refusal := ""
 					if rErr != nil {
+						// A reloaded baseline another process saved is checked
+						// too, and why it can't run is said with why the pulled
+						// config can't (#2318 review round 4).
+						var fallbackErr error
+						if fallback != running {
+							if fallbackErr = oldDefaultClassRefusal(settings, "run", sourceClasses(fallback.sources)...); fallbackErr != nil {
+								rErr = fmt.Errorf("%w; the reloaded baseline (version %d) can't run either: %w",
+									rErr, fallback.cfg.Version, fallbackErr)
+							}
+						}
 						refusal = rErr.Error()
-						// A reloaded baseline another process saved is checked too.
-						if fallback == running || refuseOldDefaultClass(settings, "run", sourceClasses(fallback.sources)...) != nil {
+						if fallback == running || fallbackErr != nil {
 							configError = refusal
 							logger.Warn("config refresh refused; keeping last-good", "err", rErr, "running_version", configVersion)
 							return

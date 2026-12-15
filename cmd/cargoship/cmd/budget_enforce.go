@@ -140,6 +140,18 @@ func oldDefaultStorageClassesNote(path string) string {
 // ahead as though the list allowed it. A class of "" is one the run doesn't
 // choose, as under --auto-tier, which never picks GLACIER_IR.
 func refuseOldDefaultClass(s *config.FileSettings, action string, classes ...string) error {
+	if err := oldDefaultClassRefusal(s, action, classes...); err != nil {
+		return fmt.Errorf("%w: %w", ErrUsage, err)
+	}
+	return nil
+}
+
+// oldDefaultClassRefusal is refuseOldDefaultClass's refusal, not marked a
+// usage error. ghostship run refuses a pulled config with it and runs the
+// last config it adopted, so there it is the writer's config error, and a
+// --once run that fails for it exits 1, as for any other refused config
+// (#2318 review round 4).
+func oldDefaultClassRefusal(s *config.FileSettings, action string, classes ...string) error {
 	if s == nil || !s.OldDefaultStorageClasses {
 		return nil
 	}
@@ -148,11 +160,11 @@ func refuseOldDefaultClass(s *config.FileSettings, action string, classes ...str
 			continue
 		}
 		class := cargoconfig.NormalizeStorageClass(c)
-		return fmt.Errorf("%w: refusing to %s: it stores in %s, and %s sets %s to the six-class default that cargoship setup before "+
+		return fmt.Errorf("refusing to %s: it stores in %s, and %s sets %s to the six-class default that cargoship setup before "+
 			"v0.42.0 (or config --show before v0.41.1) wrote into the file, which doesn't list %s. Nothing enforces "+
 			"that list, so the write would go ahead as though it allowed %s. Remove %s from the file, and the write "+
 			"proceeds; 'cargoship config --validate' checks the file",
-			ErrUsage, action, class, s.Path, oldSetupPolicyKey, class, class, oldSetupPolicyKey)
+			action, class, s.Path, oldSetupPolicyKey, class, class, oldSetupPolicyKey)
 	}
 	return nil
 }

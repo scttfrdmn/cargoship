@@ -5,12 +5,17 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/fleet"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // TestSecurityPolicyKeys_WritersRefuseAndReadersRun pins #2318 on the
@@ -103,4 +108,171 @@ func TestOldSetupDefaultStorageClasses_RefreshRefusesGlacierIR(t *testing.T) {
 	stop()
 	assert.NotContains(t, log.String(), "adopted new config", "v2 isn't adopted")
 	assert.Equal(t, saved, f.savedBaseline(t, "w1"), "nor saved as the baseline")
+}
+
+// TestOldSetupDefaultStorageClasses_StartupFallsBackToLastGood pins the
+// #2318 review's round 4. With the six-class default an older setup wrote in
+// the config file, a --config-url start saved the pulled config as the
+// writer's baseline before it checked its class, then exited 2. So after a
+// refused v2 that stores in GLACIER_IR, every start exited 2, the baseline
+// v2, with nothing to fall back to: the writer was wedged until someone
+// acted. A start checks the class before it saves, as a refresh does, and
+// runs the last-good config, with the refusal in its heartbeat; a --once
+// run fails for it with exit 1. Only a writer with no baseline exits 2.
+func TestOldSetupDefaultStorageClasses_StartupFallsBackToLastGood(t *testing.T) {
+	path := unparseableConfigHome(t, "")
+	f := newFleetPull(t)
+	require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses...)), 0o600))
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test startup 2318\n"})
+
+	f.publish(t, "w1", "w1", f.config("w1", 1, "", src))
+	out, err := f.runOnce(t, "w1")
+	require.NoError(t, err, "run 1, on v1: %s", out)
+	saved := f.savedBaseline(t, "w1")
+
+	f.publish(t, "w1", "w1", strings.Replace(f.config("w1", 2, "", src), "s3_config:\n",
+		"s3_config:\n  storage_class: GLACIER_IR\n", 1))
+	for run := 2; run <= 3; run++ {
+		out, err = f.runOnce(t, "w1")
+		require.Error(t, err, "run %d: --once fails while the published config is refused: %s", run, out)
+		assert.Equal(t, 1, ExitCode(err), "run %d ran the last-good config, so it isn't a usage error: %v\n%s", run, err, out)
+		assert.Contains(t, err.Error(), "it stores in GLACIER_IR", "run %d", run)
+		assert.Contains(t, err.Error(), "this cycle ran the last config this writer adopted (version 1)", "run %d", run)
+		assert.Equal(t, saved, f.savedBaseline(t, "w1"), "run %d: v2 isn't saved as the baseline", run)
+		st := f.status(t, "w1")
+		assert.Equal(t, 1, st.ConfigVersion, "run %d", run)
+		assert.Contains(t, st.ConfigError, "it stores in GLACIER_IR", "run %d", run)
+	}
+
+	// A writer with no baseline has nothing to fall back to: exit 2.
+	f.baselineDir = t.TempDir()
+	out, err = f.runOnce(t, "w1")
+	require.Error(t, err, out)
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+	assert.Contains(t, err.Error(), "it stores in GLACIER_IR")
+}
+
+// TestOldSetupDefaultStorageClasses_ResumeChecksTheClassItKeeps pins the
+// #2318 review's round 4, items 2 and 3. A resume stores the rest of an
+// upload in the class it started in. upload --resume and create upload
+// --resume of an upload started in GLACIER_IR are refused beside the
+// six-class default an older setup wrote, and store nothing. One started in
+// STANDARD resumes, though the file's default is GLACIER_IR: it was refused
+// for the class it wouldn't use.
+func TestOldSetupDefaultStorageClasses_ResumeChecksTheClassItKeeps(t *testing.T) {
+	path := unparseableConfigHome(t, "")
+	e := newUploadEmulator(t)
+	src := smallTree(t)
+	for i, tc := range []struct {
+		name, started, fileDefault string
+		refused                    bool
+	}{
+		{"started in GLACIER_IR", "GLACIER_IR", "", true},
+		{"started in STANDARD, the file's default GLACIER_IR", "STANDARD", "GLACIER_IR", false},
+		// Nothing to resume: --resume starts a new upload, in the run's class.
+		{"nothing to resume, the file's default GLACIER_IR", "", "GLACIER_IR", true},
+	} {
+		for _, create := range []bool{false, true} {
+			cmdName := "upload --resume"
+			if create {
+				cmdName = "create upload --resume"
+			}
+			t.Run(cmdName+", "+tc.name, func(t *testing.T) {
+				text := oldSetupFile(oldSetupClasses...)
+				if tc.fileDefault != "" {
+					text += "storage:\n    default_storage_class: " + tc.fileDefault + "\n"
+				}
+				require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+				prefix := fmt.Sprintf("kept-class-2318-%d-%t-%d", i, create, time.Now().UnixNano())
+				id := fmt.Sprintf("20261214-kept%d%t", i, create)
+				abs, err := filepath.Abs(src)
+				require.NoError(t, err)
+				if tc.started != "" {
+					require.NoError(t, resume.SaveState(&resume.UploadState{
+						UploadID: id, StartTime: time.Now(), LastSave: time.Now(),
+						SourceDir: abs, Bucket: e.bucket, Prefix: manifest.NormalizePrefix(prefix), Region: testRegion,
+						StorageClass: tc.started, TotalFiles: 3, CompletedFiles: 1,
+						Settings: &resume.UploadSettings{FileChecksums: true, TransferMode: resume.TransferModeChunked},
+					}))
+					t.Cleanup(func() { _ = resume.DeleteState(id) })
+				}
+
+				var out string
+				if create {
+					out, err = e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--ignore-budget")
+				} else {
+					out, err = e.upload(t, src, prefix, "--resume")
+				}
+				if tc.refused {
+					require.Error(t, err, "a resume that stores in GLACIER_IR must be refused: %s", out)
+					assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+					assert.Contains(t, err.Error(), "it stores in GLACIER_IR")
+					assert.Empty(t, e.keys(t, prefix), "nothing may be stored")
+					return
+				}
+				require.NoError(t, err, "a resume that keeps STANDARD isn't refused for the file's default: %s", out)
+				ms := e.manifestsUnder(t, prefix)
+				require.Len(t, ms, 1, out)
+				assert.Equal(t, id, ms[0].UploadID, "the upload is resumed, not started again")
+			})
+		}
+	}
+}
+
+// TestOldSetupDefaultStorageClasses_RefreshChecksAReloadedBaseline pins the
+// #2318 review's round 4, items 3 and 4, for a baseline another process
+// saved (#1614). With the six-class default an older setup wrote in the
+// config file, a reloaded baseline that stores in GLACIER_IR isn't run when
+// the pulled config is refused: the agent keeps the config it runs, and its
+// heartbeat says why each of the two can't run. The baseline's reason was
+// dropped, so the heartbeat named only the pulled config's.
+func TestOldSetupDefaultStorageClasses_RefreshChecksAReloadedBaseline(t *testing.T) {
+	path := unparseableConfigHome(t, "")
+	f := newFleetPull(t)
+	require.NoError(t, os.WriteFile(path, []byte(oldSetupFile(oldSetupClasses...)), 0o600))
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test reload 2318\n"})
+	f.publish(t, "w1", "w1", f.config("w1", 1, "", src))
+
+	allowShortIntervals(t)
+	log, stop := f.startAgent(t, "w1", "--interval", "200ms", "--min-interval", "100ms")
+	f.waitForStatus(t, log, "w1")
+
+	// Another process saves version 3, which stores in GLACIER_IR.
+	privPEM, err := os.ReadFile(f.priv)
+	require.NoError(t, err)
+	priv, err := fleet.LoadConfigPrivateKey(privPEM)
+	require.NoError(t, err)
+	pubPEM, err := os.ReadFile(f.pub)
+	require.NoError(t, err)
+	pub, err := fleet.LoadConfigPublicKey(pubPEM)
+	require.NoError(t, err)
+	control := fleet.ControlLocation(f.e.bucket, fleet.ControlPrefix(f.base, "w1"))
+	v3 := []byte(strings.Replace(f.config("w1", 3, "", src), "s3_config:\n", "s3_config:\n  storage_class: GLACIER_IR\n", 1))
+	require.Contains(t, string(v3), "storage_class: GLACIER_IR")
+	store, err := fleet.NewBaselineStore(f.baselineDir)
+	require.NoError(t, err)
+	require.NoError(t, store.Save(fleet.Baseline{Control: control, WriterID: "w1", Version: 3, Config: v3,
+		Signature: fleet.SignBoundConfig(priv, v3, "w1", control)}, pub))
+
+	// The control prefix holds version 2: its save finds the newer baseline,
+	// and the next refresh reloads it and refuses version 2 as a rollback.
+	f.publish(t, "w1", "w1", f.config("w1", 2, "", src))
+	deadline := time.Now().Add(30 * time.Second)
+	var hb map[string]any
+	for {
+		hb, err = f.readRawStatus("w1")
+		if e, _ := hb["config_error"].(string); err == nil && strings.Contains(e, "the reloaded baseline (version 3) can't run either") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no heartbeat that says why the reloaded baseline can't run (last: %v, %v):\n%s", hb, err, log.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	stop()
+
+	assert.NotContains(t, log.String(), "running the config in this writer's reloaded baseline", "version 3 isn't run")
+	assert.EqualValues(t, 1, hb["config_version"], "the agent keeps the config it runs")
+	assert.Contains(t, hb["config_error"], "rollback", "the pulled config's reason")
+	assert.Contains(t, hb["config_error"], "it stores in GLACIER_IR", "and the baseline's")
 }
