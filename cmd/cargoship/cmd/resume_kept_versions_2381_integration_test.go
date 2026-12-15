@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -235,6 +236,67 @@ func TestResume_AnEncryptedManifestUnderThePrefixIsReadWithKMS(t *testing.T) {
 		}
 		assert.Equal(t, snapshotTree(t, src), restoredTree(t, e, prefix, id))
 	})
+
+	// Review round 2: `upload --resume` gives the pipeline the read client
+	// too.
+	t.Run("upload --resume, with its partial manifest", func(t *testing.T) {
+		src := writeSourceTree(t, files2052)
+		id := fmt.Sprintf("20261214-%016x", time.Now().UnixNano())
+		e.interruptedWithKeys(t, src, prefix, id, map[string]string{"a.txt": manifest.UploadKey(prefix, id, "files/a.txt"),
+			"b.txt": manifest.UploadKey(prefix, id, "files/b.txt")}, true)
+		var out string
+		var err error
+		stderr := captureStderr(t, func() { out, err = e.upload(t, src, prefix, "--resume") })
+		require.NoError(t, err, out+stderr)
+		for _, u := range unread {
+			assert.NotContains(t, out+stderr, u)
+		}
+		assert.Equal(t, snapshotTree(t, src), restoredTree(t, e, prefix, id))
+	})
+}
+
+// TestResume_ReadsTheOtherManifestsOnce pins #2381 review round 2: a resume
+// reads the manifests of the other uploads under its prefix once, as it
+// starts, for its check and for its sweep (Pipeline.names), one GET each,
+// though its sweep has an object to take.
+func TestResume_ReadsTheOtherManifestsOnce(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix := fmt.Sprintf("resume-read-once-2381-%d", time.Now().UnixNano())
+	other := writeSourceTree(t, map[string]string{"o.txt": "cargoship-test 2381 another tree\n"})
+	require.NoError(t, e.sync(t, other, prefix))
+	var named string
+	for _, k := range e.keys(t, prefix) {
+		if strings.HasSuffix(k, "/"+manifest.ManifestFileNameGZ) {
+			named = k
+		}
+	}
+	require.NotEmpty(t, named, "the other upload's manifest")
+
+	src := writeSourceTree(t, files2052)
+	id := fmt.Sprintf("20261214-%016x", time.Now().UnixNano())
+	e.interruptedWithKeys(t, src, prefix, id, map[string]string{"a.txt": manifest.UploadKey(prefix, id, "files/a.txt"),
+		"b.txt": manifest.UploadKey(prefix, id, "files/b.txt")}, true)
+	left := manifest.UploadKey(prefix, id, "files/stopped.txt") // a stopped run's, after its last save
+	e.putKey(t, left, "cargoship-test 2381 a stopped run's file")
+	var mu sync.Mutex
+	gets := 0
+	sweepEndpointDenying(t, "2026-01-01T00:00:00.000Z", func(r *http.Request) bool {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/"+named) {
+			mu.Lock()
+			gets++
+			mu.Unlock()
+		}
+		return false
+	})
+	var out string
+	var err error
+	stderr := captureStderr(t, func() { out, err = runResumeCmd(t, id) })
+	endpointDirect2381(t)
+	require.NoError(t, err, out+stderr)
+	assert.False(t, e.holds(t, left), "the sweep takes the stopped run's file:\n%s", stderr)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, 1, gets, "the other upload's manifest is read once")
 }
 
 // TestCreateUploadResume_AnotherSpellingOfThePrefixLeavesTheCompletedUpload
@@ -250,6 +312,11 @@ func TestResume_AnEncryptedManifestUnderThePrefixIsReadWithKMS(t *testing.T) {
 //     and its manifest under x//y, which a store that maps keys onto a
 //     filesystem, as Substrate does, holds as the completed upload's: its
 //     manifest no longer read.
+//   - review round 2: an upload to top/y/., resumed to top/y, and one to
+//     top/., resumed to top, a prefix of one segment. Neither was checked,
+//     as no spelling had a "/." after it: the resume deleted a file the
+//     completed manifest names and stored over another, and that manifest no
+//     longer read.
 //
 // Each is refused now, before it stores anything.
 func TestCreateUploadResume_AnotherSpellingOfThePrefixLeavesTheCompletedUpload(t *testing.T) {
@@ -260,6 +327,8 @@ func TestCreateUploadResume_AnotherSpellingOfThePrefixLeavesTheCompletedUpload(t
 	}{
 		{name: "forward", stored: "//y", resume: "/y", before2052: true},
 		{name: "reverse", stored: "/y", resume: "//y"},
+		{name: "a trailing dot", stored: "/y/.", resume: "/y"},
+		{name: "a trailing dot after one segment", stored: "/.", resume: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)

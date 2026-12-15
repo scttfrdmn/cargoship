@@ -206,7 +206,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			if err := refuseOtherSpelling(ctx, config); err != nil { // #2381
 				return nil, err
 			}
-			p.names = resumeNames(config) // #2381 review: read once, for the check below and the sweep
+			p.names = resumeNames(config) // #2381 review: read once, for the check below, deleteReplaced and the sweep
 			// Download partial manifest from S3. #913: an --encrypt-manifest
 			// upload's partial is encrypted, so read it with the KMS client.
 			var partialManifest *manifest.Manifest
@@ -1572,6 +1572,7 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 		}
 	}
 	p.noteUnchecked(all, unchecked, gone, func(key string, o replacedObject) { p.noteUndeletedIn(classes[key], o.total()) })
+	keys = p.keptReplaced(ctx, keys, left, classes, gone) // #2381 review round 2
 	deleted := 0
 	warn := func(key, why string) {
 		o, ok := left[key]

@@ -113,25 +113,30 @@ func TestSweepNamed_KeepsWhatAnotherUploadsManifestNames(t *testing.T) {
 }
 
 // TestOtherSpellings pins the spellings of a prefix a resume looks under for
-// its upload's manifest (#2381): the prefix as path.Join cleans it, and that
-// path with one "//" or "/./" between two segments, but for the one typed
-// (review: only the cleaned one, for a prefix typed unclean).
+// its upload's manifest (#2381): the prefix as path.Join cleans it, that path
+// with a "./" before it or a "/." after it, and that path with one "//" or
+// "/./" between two segments, but for the one typed (review: only the
+// cleaned one, for a prefix typed unclean; round 2: none before or after it,
+// so a prefix of one segment, and the bucket root, had none).
 func TestOtherSpellings(t *testing.T) {
 	for _, tc := range []struct {
 		prefix string
 		want   []string
 	}{
-		{"", nil},
-		{"y", nil},
-		{"x/y", []string{"x//y", "x/./y"}},
-		{"/x/y/", []string{"x//y", "x/./y"}},
-		{"a/b/c", []string{"a//b/c", "a/./b/c", "a/b//c", "a/b/./c"}},
-		{"x//y", []string{"x/y", "x/./y"}},
-		{"x/./y", []string{"x/y", "x//y"}},
-		{"top//y/", []string{"top/y", "top/./y"}},
-		{"a//b/c", []string{"a/b/c", "a/./b/c", "a/b//c", "a/b/./c"}},
-		{"a//b//c", []string{"a/b/c", "a//b/c", "a/./b/c", "a/b//c", "a/b/./c"}},
-		{"x/..", []string{""}}, // the bucket root, which a state saved before #2107 can resume to
+		{"", []string{"."}},
+		{".", []string{""}},
+		{"y", []string{"./y", "y/."}},
+		{"y/.", []string{"y", "./y"}},
+		{"./y", []string{"y", "y/."}},
+		{"x/y", []string{"./x/y", "x/y/.", "x//y", "x/./y"}},
+		{"/x/y/", []string{"./x/y", "x/y/.", "x//y", "x/./y"}},
+		{"a/b/c", []string{"./a/b/c", "a/b/c/.", "a//b/c", "a/./b/c", "a/b//c", "a/b/./c"}},
+		{"x//y", []string{"x/y", "./x/y", "x/y/.", "x/./y"}},
+		{"x/./y", []string{"x/y", "./x/y", "x/y/.", "x//y"}},
+		{"x/y/.", []string{"x/y", "./x/y", "x//y", "x/./y"}},
+		{"top//y/", []string{"top/y", "./top/y", "top/y/.", "top/./y"}},
+		{"a//b//c", []string{"a/b/c", "./a/b/c", "a/b/c/.", "a//b/c", "a/./b/c", "a/b//c", "a/b/./c"}},
+		{"x/..", []string{"", "."}}, // the bucket root, which a state saved before #2107 can resume to
 		{"x/../..", nil},
 	} {
 		assert.Equal(t, tc.want, otherSpellings(tc.prefix), tc.prefix)
@@ -176,6 +181,18 @@ func TestRefuseOtherSpelling(t *testing.T) {
 			"x//y/uploads/other/" + manifest.ManifestFileNameGZ, "x//y/uploads/u/files/manifest.json.gz",
 			"x//y/uploads/u/manifest.txt"}},
 		{name: "a one-segment prefix", prefix: "y", objects: []string{"y//uploads/u/" + manifest.ManifestFileNameGZ}},
+		// Review round 2: a prefix of one segment, and the bucket root, had
+		// no other spelling, and none had a "./" before it or a "/." after it.
+		{name: "complete under y/., resumed as y", prefix: "y", objects: []string{"y/./uploads/u/" + manifest.ManifestFileNameGZ},
+			want: []string{"refusing to resume upload u under s3://b/y: it is complete under s3://b/y/., another spelling"}},
+		{name: "complete under ./y, resumed as y", prefix: "y", objects: []string{"./y/uploads/u/" + manifest.ManifestFileNameGZ},
+			want: []string{"refusing to resume upload u under s3://b/y: it is complete under s3://b/./y, another spelling"}},
+		{name: "complete under top/y/., resumed as top/y", prefix: "top/y",
+			objects: []string{"top/y/./uploads/u/" + manifest.ManifestFileNameGZ},
+			want:    []string{"refusing to resume upload u under s3://b/top/y: it is complete under s3://b/top/y/., another"}},
+		{name: "complete under ., resumed at the bucket root", prefix: "",
+			objects: []string{"./uploads/u/" + manifest.ManifestFileNameGZ},
+			want:    []string{"refusing to resume upload u under s3://b/: it is complete under s3://b/., another spelling"}},
 		{name: "complete at the bucket root, resumed as x/..", prefix: "x/..",
 			objects: []string{"uploads/u/" + manifest.ManifestFileNameGZ},
 			want:    []string{"refusing to resume upload u under s3://b/x/..: it is complete under s3://b/, another spelling"}},
@@ -202,11 +219,13 @@ func TestRefuseOtherSpelling(t *testing.T) {
 		var err error
 		stderr := captureStderr(t, func() { err = refuseOtherSpelling(context.Background(), cfg("x/y", f)) })
 		require.NoError(t, err)
-		assert.Equal(t, 2, strings.Count(stderr, "\n"), stderr)
+		assert.Equal(t, 4, strings.Count(stderr, "\n"), stderr)
 		assert.Contains(t, stderr, "⚠️  Could not check whether upload u is stored under s3://b/x//y/uploads/, another "+
 			"spelling of this prefix (api error AccessDenied: list). If it is, resuming it here can store this run's "+
 			"files over its files\n")
-		assert.Contains(t, stderr, "s3://b/x/./y/uploads/")
+		for _, sp := range []string{"./x/y", "x/y/.", "x/./y"} {
+			assert.Contains(t, stderr, "s3://b/"+sp+"/uploads/")
+		}
 	})
 
 	// Review: a throttle or a 5xx says nothing of the upload, so it refuses.
@@ -217,7 +236,7 @@ func TestRefuseOtherSpelling(t *testing.T) {
 		require.Error(t, err)
 		assert.Empty(t, stderr)
 		assert.Contains(t, err.Error(), "refusing to resume upload u under s3://b/x/y: couldn't check whether it is "+
-			"stored under s3://b/x//y/uploads/, another spelling of this prefix that path.Join cleans to the same path "+
+			"stored under s3://b/./x/y/uploads/, another spelling of this prefix that path.Join cleans to the same path "+
 			"(api error SlowDown: reduce your request rate).")
 		assert.Contains(t, err.Error(), "Nothing was stored; retry")
 	})
@@ -261,14 +280,21 @@ func TestRefuseNamedResume(t *testing.T) {
 			"s3://b/p/uploads/u/files/a.txt among them. Most likely it completed, and `cargoship dataset prune` " +
 			"removed its manifest and kept what a later version reads. A run under its ID stores its files at those " +
 			"keys and then removes what its own manifest doesn't name, so that version would no longer restore. " +
-			"Nothing was stored; start a new upload instead, without --resume and --upload-id"}},
+			"Nothing was stored; start a new upload instead, without --resume and --upload-id, and remove any local " +
+			"resume state of this upload with `cargoship resume clean u`"}},
 		{name: "a partial manifest", names: names(named, nil), partial: true, want: []string{"refusing to resume upload " +
 			"u: its partial manifest is stored under s3://b/p/uploads/, but upload B names 2 objects stored under its " +
 			"ID, s3://b/p/uploads/u/files/a.txt among them. Most likely it completed, and `cargoship dataset prune` " +
 			"removed its final manifest, kept what a later version reads, and left its partial manifest, as a prune " +
 			"before v0.52.0 did."}},
+		// Review round 2: `cargoship resume <id>` of a cycle passed neither
+		// --resume nor --upload-id.
 		{name: "a cycle", cycle: resume.CycleGhostship, names: names(named, nil), partial: true,
-			want: []string{"refusing to resume upload u: its partial manifest is stored under"}},
+			want: []string{"refusing to resume upload u: its partial manifest is stored under", "Nothing was stored; " +
+				"remove its local resume state with `cargoship resume clean u`, and the agent's next cycle starts afresh"}},
+		{name: "a sync", cycle: resume.CycleSync, names: names(named, nil), want: []string{"refusing to resume upload " +
+			"u: none of its manifests is stored under", "Nothing was stored; remove its local resume state with " +
+			"`cargoship resume clean u`, and the next `cargoship sync` stores a new version"}},
 		{name: "none named", names: names(map[string][]string{"p/uploads/other/x": {"B"}}, nil), partial: true},
 		{name: "no client", partial: true},
 		{name: "unreadable, no partial manifest", names: names(nil, unreadable), want: []string{"refusing to resume " +
@@ -279,7 +305,18 @@ func TestRefuseNamedResume(t *testing.T) {
 			warned: "⚠️  Could not read the manifests stored under s3://b/p/uploads/ to check that none names an object " +
 				"stored under upload u (read the manifest of upload B: AccessDenied). A version `cargoship dataset " +
 				"prune` compacted names the objects of the versions it removed; if one names this upload's, this resume " +
-				"can store its files over them\n"},
+				"can store its files over them, but it removes none of them: once its manifest is stored it reads those " +
+				"manifests again, and keeps each object it would remove that one names, or, if they still can't all be " +
+				"read, each one, which the budget counts\n"},
+		// Review round 2: a sync saves no partial manifest, however much it
+		// stored.
+		{name: "unreadable, a sync", cycle: resume.CycleSync, names: names(nil, unreadable),
+			warned: "⚠️  Could not read the manifests stored under s3://b/p/uploads/ to check that none names an object " +
+				"stored under upload u (read the manifest of upload B: AccessDenied). A version `cargoship dataset " +
+				"prune` compacted names the objects of the versions it removed; if one names this upload's, this resume " +
+				"can store its files over them, but it removes none of them: once its manifest is stored it reads those " +
+				"manifests again, and keeps each object it would remove that one names, or, if they still can't all be " +
+				"read, each one, which the budget counts\n"},
 		{name: "unreadable, a cycle", cycle: resume.CycleGhostship, names: names(nil, unreadable), partial: true,
 			warned: "⚠️  Could not read the manifests stored under s3://b/p/uploads/ to check that none names an object " +
 				"stored under upload u (read the manifest of upload B: AccessDenied). A version `cargoship dataset " +
@@ -350,4 +387,76 @@ func TestResumeRoots(t *testing.T) {
 	assert.Equal(t, []string{"p/uploads/u/"}, resumeRoots("p", "u"))
 	assert.Equal(t, []string{"p/uploads/u/", "p//uploads/u/"}, resumeRoots("p/", "u"))
 	assert.Equal(t, []string{"x//y/uploads/u/", "x/y/uploads/u/files/"}, resumeRoots("x//y", "u"))
+}
+
+// TestDeleteReplaced_KeepsWhatAnotherManifestMayName pins #2381 review round
+// 2. A resume with a partial manifest that couldn't read the manifests under
+// its prefix, as it started, only warns (refuseNamedResume), and its
+// deleteReplaced deleted what it left out of its manifest, which a version
+// `cargoship dataset prune` compacted may name. It keeps those now, as the
+// sweep does (keptNamed): every one, said and counted in Result.Undeleted,
+// when the manifests still can't all be read once its manifest is stored,
+// and those one names, said and not counted, when they can. The rest are
+// deleted, as before.
+func TestDeleteReplaced_KeepsWhatAnotherManifestMayName(t *testing.T) {
+	chunks := map[string]int64{replacedChunk3: 4096, replacedChunk4: 512}
+	held := func() map[string]types.ObjectStorageClass {
+		return map[string]types.ObjectStorageClass{"p/" + replacedChunk3: types.ObjectStorageClassStandard,
+			"p/" + replacedChunk4: types.ObjectStorageClassStandard}
+	}
+	run := func(t *testing.T, names otherNames) (*replacedStore, *Result, string) {
+		t.Helper()
+		store := &replacedStore{held: held()}
+		p := replacedPipeline(t, store, "p", "STANDARD", chunks)
+		p.names = names
+		var stderr string
+		_ = captureStdout2004(t, func() { stderr = captureStderr(t, func() { p.deleteReplaced(context.Background()) }) })
+		r := &Result{}
+		p.addUndeleted(r)
+		r.ReplacedDeleted = p.replacedDeleted
+		return store, r, stderr
+	}
+
+	t.Run("manifests it can't read keep them all", func(t *testing.T) {
+		reads := 0
+		store, r, stderr := run(t, func(context.Context) (map[string][]string, error) {
+			reads++
+			return nil, errors.New("read the manifest of upload B: AccessDenied")
+		})
+		assert.Equal(t, 1, reads)
+		assert.Zero(t, store.deletes, "nothing is deleted")
+		assert.Len(t, store.held, 2)
+		assert.Empty(t, r.ReplacedDeleted)
+		assert.Equal(t, ClassTotal{Bytes: 4608, Stored: 4608, Objects: 2, Estimated: true}, r.Undeleted,
+			"the budget counts them, as objects the resume couldn't delete")
+		assert.Equal(t, "⚠️  Kept 2 stored objects (4.5 KiB) this resume left out of the manifest: the manifests of the "+
+			"uploads under s3://b/p/uploads/ couldn't all be read to check that none names them (read the manifest of "+
+			"upload B: AccessDenied), and a version `cargoship dataset prune` compacted names the objects of the "+
+			"versions it removed. They stay billed; the budget counts them, as it counts an object the resume couldn't "+
+			"delete: s3://b/p/"+replacedChunk3+", s3://b/p/"+replacedChunk4+"\n", stderr)
+	})
+
+	t.Run("one another manifest names is kept", func(t *testing.T) {
+		store, r, stderr := run(t, func(context.Context) (map[string][]string, error) {
+			return map[string][]string{"p/" + replacedChunk4: {"B"}}, nil
+		})
+		assert.Equal(t, 1, store.deletes)
+		assert.Equal(t, map[string]types.ObjectStorageClass{"p/" + replacedChunk4: types.ObjectStorageClassStandard},
+			store.held, "the one B names is kept")
+		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Bytes: 4096, Stored: 4096,
+			Objects: 1, Estimated: true}}, r.ReplacedDeleted)
+		assert.Zero(t, r.Undeleted, "the budget doesn't count B's object")
+		assert.Equal(t, "⚠️  Kept 1 stored object (512 B) this resume left out of the manifest: upload B names it, so "+
+			"it is its data (#2381). An upload whose manifest `cargoship dataset prune` removed keeps the objects a "+
+			"later version reads, and a resume under its ID finds them in its root. Leave it: s3://b/p/"+replacedChunk4+
+			"\n", stderr)
+	})
+
+	t.Run("none named deletes them all", func(t *testing.T) {
+		store, r, stderr := run(t, func(context.Context) (map[string][]string, error) { return map[string][]string{}, nil })
+		assert.Empty(t, store.held)
+		assert.Equal(t, ClassTotal{Bytes: 4608, Stored: 4608, Objects: 2, Estimated: true},
+			r.ReplacedDeleted[types.StorageClassStandard])
+		assert.Empty(t, stderr)
+	})
 }

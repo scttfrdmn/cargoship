@@ -129,7 +129,8 @@ func (p *Pipeline) sweepResumed(ctx context.Context, m *manifest.Manifest) {
 			"the upload\n", p.config.UploadID)
 	default:
 		// #2381: an object another upload's manifest names is that upload's,
-		// as the resume read them before it stored anything (p.names).
+		// as the resume read them before it stored anything (p.names), and
+		// reads them again only if that failed (review round 2).
 		names := p.names
 		if names == nil {
 			names = datasetNames(client, readKMS(p.config), p.config.S3Bucket, p.config.S3Prefix, p.config.UploadID)

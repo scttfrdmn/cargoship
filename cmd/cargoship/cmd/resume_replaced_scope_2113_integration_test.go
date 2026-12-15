@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,7 +39,8 @@ import (
 // manifest of this upload's ID in that root is its manifest under another
 // spelling of the prefix, so the resume is refused before it stores or
 // deletes anything. The keep of a file in such a root is reached now only
-// when S3 denies the listing of that spelling (refuseOtherSpelling).
+// when S3 denies the listing of that spelling (refuseOtherSpelling), which
+// #2381 review round 2 drives (deny).
 func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 	const other = "20261201-0000000000002113"
 	for _, tc := range []struct {
@@ -56,6 +59,9 @@ func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 		// beside is this upload ID's manifest, which refuses the resume
 		// (#2381).
 		refused string
+		// deny is whether S3 denies the listings of the other spellings'
+		// manifests, so the resume isn't refused, and keeps a.txt's copy.
+		deny bool
 	}{
 		{name: "the upload's own key", prefix: "p", stored: true,
 			key: func(prefix, id string) string { return manifest.UploadKey(prefix, id, "files/a.txt") }},
@@ -78,6 +84,12 @@ func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 			beside: func(prefix, id string) string {
 				return path.Join(prefix, "uploads", id, manifest.ManifestFileNameGZ)
 			}, refused: ""},
+		{name: "under the prefix cleaned, in the root of an upload stored there, its spelling unlisted", prefix: "x//y",
+			stored: true, kept: true, deny: true,
+			key: func(prefix, id string) string { return path.Join(prefix, "uploads", id, "files", "a.txt") },
+			beside: func(prefix, id string) string {
+				return path.Join(prefix, "uploads", id, manifest.ManifestFileNameGZ)
+			}, refused: "x/y"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -92,11 +104,31 @@ func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 				e.putKey(t, beside, "cargoship-test 2113: the manifest of an upload stored there")
 			}
 			require.NoError(t, os.Remove(filepath.Join(src, "a.txt")))
+			if tc.deny {
+				typed := manifest.UploadsPrefixes(tc.prefix)
+				sweepEndpointDenying(t, "2026-01-01T00:00:00.000Z", func(r *http.Request) bool {
+					q := r.URL.Query()
+					listed := q.Get("prefix")
+					return q.Has("list-type") && !q.Has("max-keys") && strings.HasSuffix(listed, "/"+id+"/manifest.") &&
+						!strings.HasPrefix(listed, typed[0]) && !strings.HasPrefix(listed, typed[1])
+				})
+			}
 
 			var out string
 			var err error
 			stderr := captureStderr(t, func() { out, err = runResumeCmd(t, id) })
 			t.Log(stderr)
+			if tc.deny {
+				require.NoError(t, err, out)
+				assert.Contains(t, stderr, "⚠️  Could not check whether upload "+id+" is stored under s3://"+e.bucket+"/"+
+					tc.refused+"/uploads/, another spelling of this prefix")
+				assert.True(t, e.holds(t, beside), "%s stays", beside)
+				assert.True(t, e.holds(t, key), "the resume keeps %s, in the root of an upload stored there", key)
+				assert.Contains(t, stderr, "⚠️  Kept s3://"+e.bucket+"/"+key+", the stored copy of ")
+				assert.Contains(t, stderr, ": an upload's manifest is stored in s3://"+e.bucket+"/"+
+					path.Join(tc.refused, "uploads", id)+"/, the root it is in, so it may be that upload's.")
+				return
+			}
 			if beside != "" {
 				// #2381: beside is this upload ID's manifest, under the prefix
 				// as path.Join cleans it, so the resume is refused before it

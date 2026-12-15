@@ -5,6 +5,7 @@ package pipeline
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -135,4 +136,58 @@ func TestReadDatasetNames(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "read the partial manifest of upload "+moved+": ")
 	})
+}
+
+// failFirstGet2381 answers the first GetObject of key with AccessDenied,
+// and passes on every other request, counting the GETs of key.
+type failFirstGet2381 struct {
+	next http.RoundTripper
+	key  string
+	mu   sync.Mutex
+	gets int
+}
+
+func (f *failFirstGet2381) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/"+f.key) {
+		return f.next.RoundTrip(r)
+	}
+	f.mu.Lock()
+	f.gets++
+	first := f.gets == 1
+	f.mu.Unlock()
+	if !first {
+		return f.next.RoundTrip(r)
+	}
+	body := `<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>denied once</Message></Error>`
+	return &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden", Request: r,
+		Header:        http.Header{"Content-Type": []string{"application/xml"}},
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body))}, nil
+}
+
+// TestDatasetNames_KeepsOnlyWhatAReadFound pins #2381 review round 2: what
+// other uploads' manifests name is read once and kept, and a read that
+// fails isn't kept. The read was made once (sync.Once), failure and all, so
+// one that failed as the resume started, which it only warns of, left its
+// sweep, hours later, keeping everything it would take, unasked again.
+func TestDatasetNames_KeepsOnlyWhatAReadFound(t *testing.T) {
+	f := newModeFixture(t)
+	prefix := fmt.Sprintf("dataset-names-once-2381-%d", time.Now().UnixNano())
+	a, b := "20261214-00000000000000aa", "20261214-00000000000000bb"
+	aFile := manifest.UploadKey(prefix, a, "files/a.txt")
+	require.NoError(t, directManifest2381(t, f, prefix, b, aFile).Finalize().UploadToS3(f.ctx, f.plain, true))
+	rt := &failFirstGet2381{next: http.DefaultTransport, key: manifest.UploadKey(prefix, b, manifest.ManifestFileNameGZ)}
+	names := datasetNames(f.client(rt), nil, f.bucket, prefix, a)
+
+	_, err := names(f.ctx)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "AccessDenied")
+	for range 2 {
+		named, err := names(f.ctx)
+		require.NoError(t, err, "a read that failed is made again")
+		assert.Equal(t, []string{b}, named[aFile])
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	assert.Equal(t, 2, rt.gets, "one that succeeded is kept")
 }

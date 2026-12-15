@@ -960,18 +960,27 @@ state, and ran as a new upload under its ID:
   `refusing to resume upload <upload-id>: none of its manifests is stored
   under s3://<bucket>/<prefix>/uploads/, but upload <id> names <n> objects
   stored under its ID, …`, or `… its partial manifest is stored under …`.
-  Start a new upload instead, without `--resume` and `--upload-id`. A
-  manifest it can't read refuses a resume with no partial manifest too,
-  since that manifest may name such an object, and such a run stored little
-  or nothing: `… and the manifests stored there couldn't all be read …`. Fix
-  the access and retry. A resume with a partial manifest only warns then,
-  `⚠️  Could not read the manifests stored under …`, as for the other checks
-  of an interrupted upload, and its sweep keeps what it would take for a
-  stopped run's (above). It reads an encrypted manifest with KMS,
+  Start a new upload instead, without `--resume` and `--upload-id`, and
+  remove any local resume state of the upload with
+  `cargoship resume clean <upload-id>`. For a ghostship cycle or a `cargoship sync`, which
+  `cargoship resume` resumes, remove the state: the agent's next cycle, or
+  the next sync, starts afresh. A manifest it can't read refuses a resume
+  with no partial manifest too, since that manifest may name such an object,
+  and such a run stored little or nothing: `… and the manifests stored there
+  couldn't all be read …`. Fix the access and retry. A resume with a partial
+  manifest only warns then, `⚠️  Could not read the manifests stored under
+  …`, as for the other checks of an interrupted upload, and so does a sync's,
+  which saves no partial manifest however much it stored. Once its manifest
+  is stored, such a resume reads those manifests again. It keeps each object
+  that one of them names, of those its sweep would take for a stopped run's
+  (above) and those it would delete as left out of its manifest. If they
+  still can't all be read, it keeps every such object, says it, and the
+  budget counts it. It reads an encrypted manifest with KMS,
   whatever the upload's own encryption. To check, the resume lists the
   objects under the prefix's `uploads/` once, one LIST request per 1,000
   objects, and reads each other upload's manifest once, in the form it is
-  stored in. A ghostship cycle's resume is checked the same way, but a
+  stored in, and again once its own manifest is stored only if that read
+  failed. A ghostship cycle's resume is checked the same way, but a
   manifest it can't read only warns, since its writer's role may not read the
   others, by design.
 - **Another spelling of the prefix.** S3 keys `x//y` and `x/y` apart, and
@@ -983,8 +992,10 @@ state, and ran as a new upload under its ID:
   under the other spelling stored its files where the upload's are, and its
   sweep deleted those its own manifest doesn't name. The resume looks under
   the prefix as `path.Join` cleans it too (the bucket root for `x/..`), and
-  under that path with one `//` or `/./` between two of its segments, but for
-  the spelling typed: `x/y` and `x/./y` for `x//y`. It refuses an upload with
+  under that path with a `./` before it, a `/.` after it, or one `//` or `/./`
+  between two of its segments, but for the spelling typed: `x/y`, `./x/y`,
+  `x/y/.` and `x/./y` for `x//y`, and `./top` and `top/.` for `top`. For the
+  bucket root it looks under `.`. It refuses an upload with
   a manifest there:
   `refusing to resume upload <upload-id> under s3://<bucket>/x/y: it is complete
   under s3://<bucket>/x//y, another spelling of this prefix …`, or, for one with
