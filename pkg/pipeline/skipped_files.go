@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/changetime"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -441,7 +442,7 @@ func statSource(root, path string) (os.FileInfo, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	return f.Stat() // TEMPORARY (#2424 review): the next commit restores changetime.Stat
+	return changetime.Stat(f)
 }
 
 // copiesOfSkipped is skippedCopies' copies of the files in left.
