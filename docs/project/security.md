@@ -444,10 +444,14 @@ unattended agents:
   scan, just after it and just before its upload, and stores nothing if a link
   appeared on the path or the directory was replaced in between
   ([#2206](https://github.com/scttfrdmn/cargoship/issues/2206)). Since v0.54.0
-  it reads the directory through one handle, opened as it starts and checked
-  against the pin, so a swap put in place and taken away again between two of
-  those checks changes nothing it reads
-  ([#2273](https://github.com/scttfrdmn/cargoship/issues/2273)). See
+  it opens the directory once, just after its link check, and records the
+  directory that handle is open on. Its scans, its case probe and every read
+  of a file's bytes go through that handle, following no link below it, so a
+  swap put in place and taken away again between two of those checks changes
+  nothing it stores
+  ([#2273](https://github.com/scttfrdmn/cargoship/issues/2273)). Magika, when
+  on, and the estimates that size the upload still read by path; none of them
+  decides what bytes are stored. See
   [A watch path that is a symbolic link](/enterprise/ghost-ship#a-watch-path-that-is-a-symbolic-link).
 - **Break-glass restore is separate.** Recovery uses a distinct role with bucket read +
   `kms:Decrypt`, never the write-only agent identity — so decryption capability isn't sitting

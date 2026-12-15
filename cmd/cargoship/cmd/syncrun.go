@@ -104,11 +104,11 @@ type syncRunParams struct {
 	// cycle's check of its watch path found (#2206, rootPin.check), just
 	// before the scan, after it, and before the upload. nil checks nothing.
 	rootCheck func(stage string) error
-	// rootHeld checks that root, sourcePath opened for the cycle's reads
-	// (#2273), is the directory the ghostship cycle's check of its watch
-	// path found (rootPin.holds), just after it is opened. nil checks
-	// nothing.
-	rootHeld func(root *sourcefs.Root) error
+	// root is sourcePath, opened for the cycle's reads as the ghostship
+	// cycle's check of its watch path pinned it (#2273, holdingRoot), for
+	// the caller to close; nil, for a cycle with no rootCheck, opens it as
+	// the cycle starts.
+	root *sourcefs.Root
 }
 
 // syncRunResult reports what one sync cycle did, for the caller to log.
@@ -192,16 +192,23 @@ type syncRunResult struct {
 // also treats a non-Success pipeline result as an error, so a daemon cycle that
 // fails is surfaced rather than silently logged as done.
 func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr error) {
-	// #2273: the cycle reads sourcePath through one handle on it, opened
-	// here and checked against what the cycle's check of its watch path
-	// found: the delta scan and the pipeline both read below it. A
-	// directory on its path, or the path itself, swapped for a link after
-	// that changes nothing either reads. The checks at each stage (#2206)
-	// stay, so a cycle that finds a swap still stops and says so.
-	root := sourcefs.Open(p.sourcePath)
-	defer func() { _ = root.Close() }()
-	if err := p.holdsRoot(root); err != nil {
-		return nil, err
+	// #2273: the cycle reads sourcePath through one handle on it: the
+	// delta scan and the pipeline both read below it. A directory on its
+	// path, or the path itself, swapped for a link after it was opened
+	// changes nothing either reads. A ghostship cycle's was opened as its
+	// check of its watch path pinned it, to that handle's identity
+	// (holdingRoot), and the checks at each stage (#2206) compare the path
+	// with it, so a cycle that finds a swap still stops and says so. #2273
+	// review: a cycle with a check reads through no other handle, so one
+	// given none is refused, rather than open the path again.
+	root := p.root
+	if root == nil {
+		if p.rootCheck != nil {
+			return nil, fmt.Errorf("refusing to run the cycle of %s: it checks the directory against the one its "+
+				"check of the watch path found, but holds none open to read it through (#2273)", p.sourcePath)
+		}
+		root = sourcefs.Open(p.sourcePath)
+		defer func() { _ = root.Close() }()
 	}
 	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix}
 	// chain is the version chain read from S3, newest first, for the source

@@ -801,11 +801,10 @@ Examples:
 				}
 				// #2206: the cycle checks again, before and after its scan and
 				// before its upload, that it reads the directory checked here.
-				// #2273: and that the handle it reads through is of it.
-				rp := pinRoot(watch, dir)
-				p.rootCheck = rp.check
-				p.rootHeld = rp.holds
-				return p, nil
+				// #2273: it reads through one handle on it, opened here, to
+				// whose identity it is pinned (holdingRoot); the loop closes
+				// it once the cycle is done.
+				return p.holdingRoot(watch), nil
 			}
 
 			cycle := func(ctx context.Context) error {
@@ -849,6 +848,7 @@ Examples:
 							srcLog = srcLog.With("directory", run.sourcePath)
 						}
 						res, rerr = runOneSync(ctx, run)
+						_ = run.root.Close() // #2273: held from the check (holdingRoot)
 						runs = append(runs, cycleRun{p: run, completed: rerr == nil})
 					}
 					if rerr != nil {

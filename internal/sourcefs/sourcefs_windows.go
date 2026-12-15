@@ -17,6 +17,15 @@ type Handle = windows.Handle
 // invalidHandle is the Handle of no directory.
 const invalidHandle = windows.InvalidHandle
 
+// pathMax is the longest path, less one, Windows reads through a path:
+// 32,767 UTF-16 code units, which package os reaches with the \\?\ prefix.
+// It counts bytes, so a path of characters outside ASCII is cut short
+// first.
+const pathMax = 32767
+
+// errNameTooLong is a walk's error for a path pathMax long or longer.
+var errNameTooLong error = windows.ERROR_FILENAME_EXCED_RANGE
+
 // shareAll shares every access, as the scan's handles do: a held root
 // doesn't stop another process renaming or removing what it is open on.
 const shareAll = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
@@ -143,3 +152,8 @@ func ntOpen(dir windows.Handle, name string, access, options uint32) (windows.Ha
 	}
 	return h, nil
 }
+
+// SameFile reports whether a and b, each an lstat of this package's (a
+// walk's, Dir.Lstat) or of package os, are of one file: os.SameFile, as
+// each is a stat of a handle.
+func SameFile(a, b fs.FileInfo) bool { return os.SameFile(a, b) }

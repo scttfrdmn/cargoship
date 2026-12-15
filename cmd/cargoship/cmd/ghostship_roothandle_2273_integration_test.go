@@ -30,16 +30,15 @@ func TestRunOneSync_TheUploadReadsTheRootItOpened(t *testing.T) {
 			base, docs := handleTree2273(t)
 			sw := newLinkSwap2273(t, base, tc.rel, tc.other)
 			t.Cleanup(sw.undo)
-			pin := pinRoot(docs, docs)
 			p := fleetCycleParams(t, e, docs, e.s3)
 			p.force = true
-			p.rootCheck = func(stage string) error {
-				err := pin.check(stage)
+			p = heldCycle(t, p, docs, func(stage string, check func(string) error) error {
+				err := check(stage)
 				if err == nil && stage == rootBeforeUpload {
 					sw.swap() // just after the last check
 				}
 				return err
-			}
+			})
 			res, err := runOneSync(ctx, p)
 			require.NoError(t, err)
 			require.NotNil(t, res.Result)

@@ -17,10 +17,12 @@ package sourcefs
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 // Root is the root of a source tree, opened once (Open). It is safe for
@@ -77,9 +79,9 @@ func (r *Root) Stat() (fs.FileInfo, error) {
 	return r.dir.Stat()
 }
 
-// Close closes the handle on the root.
+// Close closes the handle on the root. A nil Root has none.
 func (r *Root) Close() error {
-	if r.dir == nil {
+	if r == nil || r.dir == nil {
 		return nil
 	}
 	return r.dir.Close()
@@ -111,6 +113,18 @@ func (r *Root) Reopen() (Handle, error) {
 // FILE_OPEN_REPARSE_POINT on Windows). A directory that is no longer one by
 // the time the walk opens it, as a link swapped in since its lstat, is given
 // to fn as what it is then; filepath.Walk listed the link's target.
+//
+// A path as long as the platform's PATH_MAX, or longer, is given to fn with
+// ENAMETOOLONG and not walked into, as filepath.Walk's lstat of it fails
+// (#2273 review): the relative opens would go on to any depth, holding a
+// handle and a path a level, so a tree built deep inside the source would
+// use up the agent's descriptors or its memory. Each directory is listed
+// through a handle of its own, closed once listed, so a level holds one
+// handle while the walk is below it.
+//
+// On Unix the FileInfo of a name below the root is an fstatat's, whose Sys
+// is a *unix.Stat_t, not the *syscall.Stat_t os.Lstat gives: os.SameFile
+// takes it for no file, and SameFile compares either.
 func (r *Root) Walk(fn filepath.WalkFunc) error {
 	var err error
 	switch {
@@ -136,7 +150,7 @@ func (r *Root) Walk(fn filepath.WalkFunc) error {
 // on d, which it closes.
 func walkDir(d *os.File, path string, info fs.FileInfo, fn filepath.WalkFunc) error {
 	defer func() { _ = d.Close() }()
-	names, err := d.Readdirnames(-1)
+	names, err := listDir(d)
 	if err != nil {
 		names = nil // as filepath.Walk, which walks none of a directory it can't list
 	}
@@ -147,6 +161,15 @@ func walkDir(d *os.File, path string, info fs.FileInfo, fn filepath.WalkFunc) er
 	}
 	for _, name := range names {
 		filename := filepath.Join(path, name)
+		if len(filename) >= pathMax {
+			// As filepath.Walk's lstat of it fails, so the walk goes no
+			// deeper than a walk by path could (#2273 review).
+			err := &os.PathError{Op: "lstat", Path: filename, Err: errNameTooLong}
+			if err := fn(filename, nil, err); err != nil && err != filepath.SkipDir {
+				return err
+			}
+			continue
+		}
 		fi, err := lstatAt(d, name, filename)
 		if err != nil {
 			if err := fn(filename, fi, err); err != nil && err != filepath.SkipDir {
@@ -160,6 +183,19 @@ func walkDir(d *os.File, path string, info fs.FileInfo, fn filepath.WalkFunc) er
 		}
 	}
 	return nil
+}
+
+// listDir is the names in the directory d is open on, read through a handle
+// opened again on it and closed once they are read, so d keeps no listing's
+// state while the walk is below it: darwin keeps a DIR* of its own for a
+// handle listed until it is closed, and Linux a buffer (#2273 review).
+func listDir(d *os.File) ([]string, error) {
+	l, err := reopenDir(d)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = l.Close() }()
+	return l.Readdirnames(-1)
 }
 
 // walkEntry walks name, at filename, in the directory open on parent, as
@@ -179,4 +215,82 @@ func walkEntry(parent *os.File, name, filename string, fi fs.FileInfo, fn filepa
 		return fi, fn(filename, fi, err) // as filepath.Walk, for a directory it can't list
 	}
 	return fi, walkDir(child, filename, fi, fn)
+}
+
+// Dir is a directory of a root's tree, open for reading its names and the
+// lstat of a name in it: the root's own directory (Root.OpenDir), or one
+// below it opened relative to the directory above, following no link
+// (Dir.OpenDir). Nothing is read through it by path.
+type Dir struct{ f *os.File }
+
+// OpenDir opens the directory the root holds again, relative to its handle,
+// for the caller to close: the directory itself, whatever its path names by
+// now.
+func (r *Root) OpenDir() (*Dir, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	if r.dir == nil {
+		return nil, &os.PathError{Op: "open", Path: r.path, Err: errNotDir}
+	}
+	f, err := reopenDir(r.dir)
+	if err != nil {
+		return nil, err
+	}
+	return &Dir{f: f}, nil
+}
+
+// OpenDir opens the directory at path, following a link at path, as os.Open
+// does, for the caller to close; nothing below it is followed (Dir.OpenDir).
+func OpenDir(path string) (*Dir, error) {
+	f, err := openRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	return &Dir{f: f}, nil
+}
+
+// Path is the directory's path: the root's, joined with the names below it.
+func (d *Dir) Path() string { return d.f.Name() }
+
+// Readdirnames is up to n more of the directory's names, as
+// os.File.Readdirnames gives them.
+func (d *Dir) Readdirnames(n int) ([]string, error) { return d.f.Readdirnames(n) }
+
+// Lstat is the lstat of name in the directory, relative to its handle,
+// following no link. name is one name, with no separator in it.
+func (d *Dir) Lstat(name string) (fs.FileInfo, error) {
+	path := filepath.Join(d.f.Name(), name)
+	if err := oneName(name); err != nil {
+		return nil, &os.PathError{Op: "lstat", Path: path, Err: err}
+	}
+	return lstatAt(d.f, name, path)
+}
+
+// OpenDir opens directory name in the directory, relative to its handle and
+// following no link, for the caller to close. name is one name, with no
+// separator in it.
+func (d *Dir) OpenDir(name string) (*Dir, error) {
+	path := filepath.Join(d.f.Name(), name)
+	if err := oneName(name); err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	f, err := openDirAt(d.f, name, path)
+	if err != nil {
+		return nil, err
+	}
+	return &Dir{f: f}, nil
+}
+
+// Close closes the directory's handle.
+func (d *Dir) Close() error { return d.f.Close() }
+
+// oneName refuses a name that isn't one name in a directory: empty, "." or
+// "..", or holding a separator, any of which would read outside it.
+func oneName(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') ||
+		strings.ContainsRune(name, filepath.Separator) {
+		return fmt.Errorf("%q is not a name in the directory", name)
+	}
+	return nil
 }

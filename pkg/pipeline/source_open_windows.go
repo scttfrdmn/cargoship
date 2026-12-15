@@ -25,6 +25,9 @@ const shareAll = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FI
 // scanDir is a directory the scan holds open: a handle.
 type scanDir = windows.Handle
 
+// invalidScanDir is no directory: an open's result when it fails.
+const invalidScanDir scanDir = windows.InvalidHandle
+
 // openScanRoot opens the scan's root directory, by its path: a link there is
 // followed, as openBelowRoot follows one (it is the source the user named).
 func openScanRoot(path string) (scanDir, error) {
@@ -187,11 +190,12 @@ func handleIdentity(h windows.Handle) (string, error) {
 // Linux's lease wait (openLeasedRetry) has no counterpart here, so ctx and
 // wait go unused.
 //
-// #2273: the root is the run's, held open, when sourceDir is its path (m's
-// heldRoot): a handle opened again on the directory the run opened, so a
-// link swapped in on sourceDir's path since then isn't followed. That handle
-// shares delete access: it is of the directory itself, which a rename of its
-// path doesn't change. Otherwise sourceDir is opened by its path.
+// #2273: the root is the run's, held open (m's heldRoot): a handle opened
+// again on the directory the run opened, so a link swapped in on
+// sourceDir's path since then isn't followed. That handle shares delete
+// access: it is of the directory itself, which a rename of its path doesn't
+// change. sourceDir is opened by its path only in a run that holds no root;
+// one that holds its root refuses another sourceDir (#2273 review).
 func openBelowRoot(_ context.Context, sourceDir, rel, fullPath string, _ bool, m *smbMounts) (*os.File, error) {
 	var held []windows.Handle
 	defer func() {
@@ -200,9 +204,12 @@ func openBelowRoot(_ context.Context, sourceDir, rel, fullPath string, _ bool, m
 		}
 	}()
 
+	r, err := m.heldRoot(sourceDir)
+	if err != nil {
+		return nil, err
+	}
 	var root windows.Handle
-	var err error
-	if r := m.heldRoot(sourceDir); r != nil {
+	if r != nil {
 		root, err = r.Reopen()
 	} else if root, err = openHandle(sourceDir, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES,
 		windows.FILE_FLAG_BACKUP_SEMANTICS); err != nil {

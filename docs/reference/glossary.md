@@ -318,8 +318,8 @@ each cycle also checks the watch directory again before its scan, after it and
 before its upload, and stores nothing if a link appeared on the path or the
 directory was replaced in between
 ([#2206](https://github.com/scttfrdmn/cargoship/issues/2206)). Since v0.54.0
-it reads the directory through one handle, opened as it starts and checked
-against the pin ([#2273](https://github.com/scttfrdmn/cargoship/issues/2273)). See
+the directory it records is the one it holds open, and what it stores is read
+through that handle ([#2273](https://github.com/scttfrdmn/cargoship/issues/2273)). See
 [A watch path that is a symbolic link](/enterprise/ghost-ship#a-watch-path-that-is-a-symbolic-link).
 
 <a id="plaintext-manifest"></a>**Plaintext manifest (trusted, untrusted)** — A

@@ -540,7 +540,9 @@ type PipelineConfig struct {
 	// opened by the caller at the path Run is given, which it must be, and
 	// closed by the caller after Run. A ghostship cycle opens its watch path
 	// once, and its delta scan and the pipeline read the same directory
-	// whatever happens to its path. nil has the run open the root itself.
+	// whatever happens to its path. NewPipeline probes whether the source
+	// ignores case through it too (#2273 review). nil has the run open the
+	// root itself.
 	SourceRoot *sourcefs.Root
 
 	// ProbeSourceCase, when set, answers in place of

@@ -182,6 +182,9 @@ func openedIdentity(f *os.File, m *smbMounts) (string, error) {
 // scanDir is a directory the scan holds open: a descriptor.
 type scanDir = int
 
+// invalidScanDir is no directory: an open's result when it fails.
+const invalidScanDir scanDir = -1
+
 // openScanRoot opens the scan's root directory, by its path: a link there is
 // followed, as openBelowRoot follows one (it is the source the user named).
 // A run's scan opens the root it holds instead (openRunRoot).

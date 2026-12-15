@@ -124,22 +124,21 @@ func TestRunOneSync_TheScanReadsTheRootItOpened(t *testing.T) {
 			base, docs := handleTree2273(t)
 			sw := newLinkSwap2273(t, base, tc.rel, tc.other)
 			t.Cleanup(sw.undo)
-			pin := pinRoot(docs, docs)
-			check := func(stage string) error {
+			var sent atomic.Int32
+			client := s3.New(s3.Options{Region: "us-east-1", Credentials: aws.AnonymousCredentials{},
+				HTTPClient: refusingHTTP{sent: &sent}, RetryMaxAttempts: 1})
+			p := heldCycle(t, syncRunParams{s3Client: client, bucket: "b", prefix: "p", sourcePath: docs, force: true,
+				dryRun: true}, docs, func(stage string, check func(string) error) error {
 				if stage == rootAfterScan {
 					sw.undo() // gone again before the next check
 				}
-				err := pin.check(stage)
+				err := check(stage)
 				if err == nil && stage == rootBeforeScan {
 					sw.swap() // just after the check before the scan
 				}
 				return err
-			}
-			var sent atomic.Int32
-			client := s3.New(s3.Options{Region: "us-east-1", Credentials: aws.AnonymousCredentials{},
-				HTTPClient: refusingHTTP{sent: &sent}, RetryMaxAttempts: 1})
-			res, err := runOneSync(context.Background(), syncRunParams{s3Client: client, bucket: "b", prefix: "p",
-				sourcePath: docs, force: true, dryRun: true, rootCheck: check})
+			})
+			res, err := runOneSync(context.Background(), p)
 			require.NoError(t, err, "the swap was undone before the next check, which passes")
 			require.NotNil(t, res.Delta)
 			got := map[string]int64{}

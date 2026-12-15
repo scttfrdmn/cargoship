@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -16,6 +17,9 @@ type Handle = int
 
 // invalidHandle is the Handle of no directory.
 const invalidHandle Handle = -1
+
+// errNameTooLong is a walk's error for a path PATH_MAX or longer (pathMax).
+var errNameTooLong error = unix.ENAMETOOLONG
 
 // openRoot opens the directory at path, following a link at path.
 func openRoot(path string) (*os.File, error) {
@@ -103,7 +107,7 @@ func openatRetry(dir int, name string, flags int) (int, error) {
 }
 
 // fileInfo is an fstatat's stat, as os.Lstat gives one. Sys is the
-// *unix.Stat_t.
+// *unix.Stat_t, not the *syscall.Stat_t os.Lstat gives (SameFile).
 type fileInfo struct {
 	name string
 	st   unix.Stat_t
@@ -143,4 +147,27 @@ func fileMode(m uint32) fs.FileMode {
 		mode |= fs.ModeSticky
 	}
 	return mode
+}
+
+// SameFile reports whether a and b, each an lstat of this package's (a
+// walk's, Dir.Lstat) or of package os, are of one file: the same device and
+// inode. os.SameFile takes only package os's.
+func SameFile(a, b fs.FileInfo) bool {
+	da, ia, ok := devIno(a)
+	db, ib, ok2 := devIno(b)
+	return ok && ok2 && da == db && ia == ib
+}
+
+// devIno is the device and inode fi's Sys gives, and whether it gives them.
+func devIno(fi fs.FileInfo) (dev, ino uint64, ok bool) {
+	if fi == nil {
+		return 0, 0, false
+	}
+	switch st := fi.Sys().(type) {
+	case *unix.Stat_t:
+		return uint64(st.Dev), uint64(st.Ino), true //nolint:gosec,unconvert // G115: a device number, as stat gives it; its type is the OS's
+	case *syscall.Stat_t:
+		return uint64(st.Dev), uint64(st.Ino), true //nolint:gosec,unconvert // G115: as above
+	}
+	return 0, 0, false
 }

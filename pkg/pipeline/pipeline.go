@@ -374,11 +374,9 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			builder.SetSourceLink(filepath.ToSlash(config.SourceLink))
 			// #2297: how the source compares names, so a merge of the
 			// chain finds a type change whose names differ only in case.
-			probe := manifest.ProbeSourceFoldsCase
-			if config.ProbeSourceCase != nil {
-				probe = config.ProbeSourceCase
-			}
-			builder.SetSourceFoldsCase(probe(config.SourcePath))
+			// #2273 review: through the root the caller holds, when it
+			// holds one, as the run reads the source through it.
+			builder.SetSourceFoldsCase(probeSourceCase(config))
 		}
 
 		p.manifestBuilder = builder
@@ -877,6 +875,21 @@ func buildScannerConfig(cfg *PipelineConfig, rootPath string) *ScannerConfig {
 		TierChunkingStrategy:       cfg.TierChunkingStrategy,          // Issue #164: Tier chunking strategy
 		MagikaConfig:               cfg.MagikaConfig,                  // Issue #30: AI file-type detection
 	}
+}
+
+// probeSourceCase is how the source compares names (#2297,
+// manifest.ProbeSourceFoldsCase): through the root the caller holds
+// (PipelineConfig.SourceRoot), when it holds one (#2273 review), as a
+// ghostship cycle reads its watch path through one handle, opened before
+// its checks of the path; by the source's path otherwise.
+func probeSourceCase(config *PipelineConfig) *bool {
+	switch {
+	case config.ProbeSourceCase != nil:
+		return config.ProbeSourceCase(config.SourcePath)
+	case config.SourceRoot != nil:
+		return manifest.ProbeSourceFoldsCaseAt(config.SourceRoot)
+	}
+	return manifest.ProbeSourceFoldsCase(config.SourcePath)
 }
 
 // holdSourceRoot is the root the run reads rootPath through (#2273), and
