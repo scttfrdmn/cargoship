@@ -166,12 +166,28 @@ So a rewrite made during the resume, after the re-read reached the file, is
 stored again too: a file replaced by a rename over it (as `rsync` and an
 editor's save do) has another identity, and one rewritten in place has
 another status change time, which, unlike the modification time, can't be
-set back. Two cases are still missed. Windows records no status change time,
-so there a file rewritten in place during the resume, at the same size and
-with its last write time set back, keeps the old bytes. And on any system, a
-change finer than the file system's time granularity can go unseen. A change
-made after the resume has skipped the file is like a change made after an
-upload completes: the next upload or sync takes it.
+set back. A rewrite during the resume can still be missed in these cases:
+
+- **In place, on Windows.** NTFS keeps a change time, but Go's `os.Stat`
+  doesn't expose it, so CargoShip reads no status change time on Windows
+  ([#2418](https://github.com/scttfrdmn/cargoship/issues/2418)). There a
+  file rewritten in place during the resume, at the same size and with its
+  last write time set back, keeps the old bytes.
+- **A rename, on a Linux SMB mount without `serverino`.** With `noserverino`
+  the client makes inode numbers up, so a file's identity there is its
+  device alone, and only its status change time shows a rename over it.
+- **On NFS and SMB, through the attribute cache.** The client caches a
+  file's attributes (`acregmax`, `actimeo`), so for a change made on another
+  machine it can give the old size, modification time and status change
+  time until the cache expires.
+- **Within the time granularity.** On any system, a change finer than the
+  file system's time granularity can go unseen.
+
+A change made after the resume has skipped the file is like one made after
+an upload completes: the resumed upload doesn't hold it. The next full
+upload stores it, and so does `upload --incremental`, which compares a
+same-size file's MD5. A `sync` compares only size and modification time, so
+it misses an edit that kept both; `sync --force` uploads every file again.
 
 The re-read costs one read of everything the interrupted run stored, in path
 order, with as many readers as the upload has archive workers. A file whose

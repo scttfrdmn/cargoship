@@ -289,6 +289,10 @@ type Pipeline struct {
 	// archiveReadHook, when set, is the archiver's readHook for the run: a
 	// hook for tests to change a file while it is read (#2200, #1766).
 	archiveReadHook func(path string, r io.Reader) io.Reader
+	// recheckReadHook, when set, wraps the reader a resume's re-read reads a
+	// stored file's bytes through (recheckStored): a hook for tests to change
+	// the file, or stop the run, once the re-read has opened it (#2369).
+	recheckReadHook func(path string, r io.Reader) io.Reader
 	// skipped is the files the run left out (#1766), for its final manifest
 	// to drop: Result.SkippedFiles, set before the manifest is written.
 	skipped []SkippedFile

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,16 +41,19 @@ import (
 // scan, compared the size and mtime alone, so a rewrite during the resume,
 // which can take minutes on a NAS, kept the old bytes. A rename over the
 // file gives it another identity, and an in-place rewrite another status
-// change time; but Windows records none, so there an in-place rewrite at
-// the same size that sets the last write time back, made after the re-read
-// reached the file, still goes unseen, as does a change finer than the file
-// system's time granularity (checkUnchanged).
+// change time; but CargoShip reads none on Windows (statusChangeTime: NTFS
+// keeps one, which Go's stat doesn't give, #2418), so there an in-place
+// rewrite at the same size that sets the last write time back, made after
+// the re-read reached the file, still goes unseen, as does a change finer
+// than the file system's time granularity (checkUnchanged).
 //
 // An entry with no checksum (an upload made with --no-file-checksums) is
 // judged by its size and modification time alone, as before. A file whose
 // size or mtime isn't its entry's is not read: the resume stores it again
-// anyway. One that can't be opened or read is stored again too, and the
-// run warns, naming the first few.
+// anyway. Nor is one that is gone, or is now a link, a directory or another
+// file that isn't regular, which the scan skips (#2369 review round 2: the
+// run warned it stored such a file again). One that can't be opened or read
+// is stored again, and the run warns, naming the first few.
 //
 // The files are read in path order, by ArchiverWorkers readers, each
 // streaming its file through the hash with a buffer of its own, so no file
@@ -95,6 +99,7 @@ func (p *Pipeline) recheckStored(ctx context.Context, mounts *smbMounts) {
 		failed     int
 		failedKeys []string
 		firstErr   error
+		firstKey   string
 		wg         sync.WaitGroup
 	)
 	work := make(chan string)
@@ -121,7 +126,7 @@ func (p *Pipeline) recheckStored(ctx context.Context, mounts *smbMounts) {
 						failedKeys = append(failedKeys, k)
 					}
 					if firstErr == nil {
-						firstErr = r.err
+						firstErr, firstKey = r.err, k
 					}
 				}
 				mu.Unlock()
@@ -144,7 +149,7 @@ feed:
 		return // stopped: the run reports the interruption, and skips nothing it didn't check
 	}
 	if failed > 0 {
-		warnRecheckFailures(ix, failed, failedKeys, firstErr)
+		warnRecheckFailures(ix, failed, failedKeys, firstErr, firstKey)
 	}
 	if read == 0 {
 		return
@@ -171,10 +176,11 @@ const recheckNamedFailures = 3
 
 // warnRecheckFailures says, on stderr, that n of the files the interrupted
 // run stored couldn't be re-read, naming those of keys, and quoting first's
-// reason, and that the run stores them again rather than trusting them. A
-// file that can't be read at all then fails the archive's read too, which
-// fails the run where the resume used to skip it.
-func warnRecheckFailures(ix *resumeIndex, n int, keys []string, first error) {
+// reason, the error of the entry at firstKey, and that the run stores them
+// again rather than trusting them. A file that can't be read at all then
+// fails the archive's read too, which fails the run where the resume used
+// to skip it.
+func warnRecheckFailures(ix *resumeIndex, n int, keys []string, first error, firstKey string) {
 	names := make([]string, 0, len(keys))
 	for _, k := range keys {
 		names = append(names, fmt.Sprintf("%q", ix.entries[k].Path))
@@ -187,17 +193,21 @@ func warnRecheckFailures(ix *resumeIndex, n int, keys []string, first error) {
 	fmt.Fprintf(os.Stderr, "⚠️  Could not re-read %d %s the interrupted run stored, to check %s against %s (%s%s: %s), "+
 		"so this run stores %s again instead of trusting %s\n", n, plural(n, "file", "files"),
 		plural(n, "it", "them"), plural(n, "its checksum", "their checksums"), strings.Join(names, ", "), more,
-		recheckReason(first), plural(n, "it", "them"), plural(n, "it", "them"))
+		recheckReason(first, filepath.FromSlash(ix.entries[firstKey].Path)), plural(n, "it", "them"), plural(n, "it", "them"))
 }
 
-// recheckReason is err's reason, without the path a path error names, which
-// the warning quotes itself.
-func recheckReason(err error) string {
+// recheckReason is err, the re-read's error for the file at fullPath, as
+// the warning gives it: without the file's path, which the warning names
+// itself (#2369 review round 2: it named it twice). A path error for the
+// file is its reason; any other error is quoted, as it can carry a path,
+// without the "refusing to read <path>: " an open's refusal starts with. A
+// path error for another path, as the source root's, keeps that path.
+func recheckReason(err error, fullPath string) string {
 	var pe *fs.PathError
-	if errors.As(err, &pe) {
+	if errors.As(err, &pe) && samePath(pe.Path, fullPath) {
 		return pe.Err.Error()
 	}
-	return fmt.Sprintf("%q", err.Error())
+	return fmt.Sprintf("%q", strings.TrimPrefix(err.Error(), "refusing to read "+strconv.Quote(fullPath)+": "))
 }
 
 // recheckStat is what the re-read saw of a file whose bytes had its
@@ -234,7 +244,8 @@ func changeNanos(info os.FileInfo) int64 {
 type recheckOutcome int
 
 const (
-	// recheckNotRead: not read, as it is gone, or its size or modification
+	// recheckNotRead: not read, as it is gone or no longer a regular file
+	// (notAFileError), which the scan skips, or its size or modification
 	// time isn't its entry's, so the resume stores it again anyway, or the
 	// run was stopped first.
 	recheckNotRead recheckOutcome = iota
@@ -269,8 +280,12 @@ func (p *Pipeline) recheckEntry(ctx context.Context, mounts *smbMounts, e manife
 	}
 	f, err := openContainedSourceFile(ctx, p.config.SourcePath, filepath.FromSlash(e.Path), "", mounts)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || ctx.Err() != nil {
-			return recheckResult{outcome: recheckNotRead} // gone: the scan won't find it either
+		// Gone, or no longer a regular file the scan would find there (a
+		// link, a directory, a FIFO: #2369 review round 2): the scan won't
+		// find it either, so nothing stores it again.
+		var notFile *notAFileError
+		if errors.Is(err, fs.ErrNotExist) || errors.As(err, &notFile) || ctx.Err() != nil {
+			return recheckResult{outcome: recheckNotRead}
 		}
 		return recheckResult{outcome: recheckFailed, err: err}
 	}
@@ -286,6 +301,9 @@ func (p *Pipeline) recheckEntry(ctx context.Context, mounts *smbMounts, e manife
 	id, err := openedIdentity(f, mounts)
 	if err != nil {
 		return recheckResult{outcome: recheckFailed, err: err}
+	}
+	if p.recheckReadHook != nil {
+		r = p.recheckReadHook(e.Path, r)
 	}
 	h := sha256.New()
 	n, err := io.CopyBuffer(h, ctxReader{ctx: ctx, r: r}, buf)
@@ -333,8 +351,9 @@ func entryBytes(f *os.File, info os.FileInfo, e manifest.FileEntry) (io.Reader, 
 // at its entry's size and modification time, and with the status change
 // time the re-read saw. storedChunkFor and storedDirectFile have checked
 // that the scan's identity is the re-read's. A file rewritten in place
-// since the re-read has another status change time, but on Windows, and is
-// stored again. A file it can't check is stored again too.
+// since the re-read has another status change time, but on Windows, where
+// CargoShip reads none (statusChangeTime), and is stored again. A file it
+// can't check is stored again too.
 func (p *Pipeline) stillAsReread(ctx context.Context, files []chunking.File) bool {
 	ix := p.resumeIdx
 	for _, file := range files {
