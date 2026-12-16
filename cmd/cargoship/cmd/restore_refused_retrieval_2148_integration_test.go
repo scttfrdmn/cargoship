@@ -303,7 +303,9 @@ func TestRestore_ARefusedChunkAtAnotherKeyIsntRetrieved(t *testing.T) {
 // #2148 for an encrypted manifest the guard refuses by the key it is sealed
 // under (#2300), as checkSealed judges it (#2454 review, N3c): v2 resealed
 // under another key than the dataset's. Its archived chunks aren't
-// retrieved, until --trust-manifest-key names that key.
+// retrieved, until --trust-manifest-key names that key and the dataset's:
+// since #2415 a change of key is trusted only when both keys are, so
+// trusting the one it is sealed under alone retrieves nothing either.
 func TestRestore_DoesntRetrieveTheChunksOfAManifestSealedUnderAnotherKey(t *testing.T) {
 	e := newUploadEmulator(t)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
@@ -333,6 +335,13 @@ func TestRestore_DoesntRetrieveTheChunksOfAManifestSealedUnderAnotherKey(t *test
 	assert.Contains(t, out, "archived object(s) aren't retrieved, as a read of each would be refused")
 
 	out, err = runOut(t, NewRestoreCmd(), url, t.TempDir(), "--region", testRegion, "--all", "--trust-manifest-key", other)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err), "a change of key takes both keys (#2415): %v\n%s", err, out)
+	assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
+	assert.Zero(t, proxy.restores.Load(), "RestoreObject requests sent with one key of the change trusted")
+
+	out, err = runOut(t, NewRestoreCmd(), url, t.TempDir(), "--region", testRegion, "--all", "--trust-manifest-key", other,
+		"--trust-manifest-key", key)
 	require.Error(t, err, out)
 	assert.Equal(t, ExitPending, ExitCode(err), "%v\n%s", err, out)
 	assert.EqualValues(t, len(data), proxy.restores.Load(), "trusted, each is retrieved as before")

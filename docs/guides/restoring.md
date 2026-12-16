@@ -808,8 +808,9 @@ chunk is stored shows nothing about the manifest.
 A `--dry-run` says which chunks it `wouldn't` retrieve. With `--json`, it
 lists each under `refused_chunks`, with its `key` and `reason`, and leaves them
 out of `chunks`, `bytes` and the cost. The list is `[]` when there are none.
-With `--trust-plaintext-manifest` or `--trust-manifest-key` the chunk is
-trusted, so it is retrieved and read as before.
+With `--trust-plaintext-manifest`, or `--trust-manifest-key` with each key the
+refusal names (both keys, for a change of key), the chunk is trusted, so it is
+retrieved and read as before.
 
 A restore that saves a job records the refused chunks in the job, and its
 `--json` status gives `chunks_refused`. The job's download checks them again,
