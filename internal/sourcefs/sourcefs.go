@@ -161,7 +161,7 @@ func walkDir(d *os.File, path string, info fs.FileInfo, fn filepath.WalkFunc) er
 	}
 	for _, name := range names {
 		filename := filepath.Join(path, name)
-		if len(filename) >= pathMax {
+		if pathLen(filename) >= pathMax {
 			// As filepath.Walk's lstat of it fails, so the walk goes no
 			// deeper than a walk by path could (#2273 review).
 			err := &os.PathError{Op: "lstat", Path: filename, Err: errNameTooLong}

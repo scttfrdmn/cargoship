@@ -21,6 +21,10 @@ const invalidHandle Handle = -1
 // errNameTooLong is a walk's error for a path PATH_MAX or longer (pathMax).
 var errNameTooLong error = unix.ENAMETOOLONG
 
+// pathLen is the length of path that pathMax bounds: its bytes, as the
+// kernel counts them.
+func pathLen(path string) int { return len(path) }
+
 // openRoot opens the directory at path, following a link at path.
 func openRoot(path string) (*os.File, error) {
 	fd, err := openatRetry(unix.AT_FDCWD, path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC)

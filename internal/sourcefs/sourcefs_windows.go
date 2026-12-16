@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -19,9 +20,18 @@ const invalidHandle = windows.InvalidHandle
 
 // pathMax is the longest path, less one, Windows reads through a path:
 // 32,767 UTF-16 code units, which package os reaches with the \\?\ prefix.
-// It counts bytes, so a path of characters outside ASCII is cut short
-// first.
 const pathMax = 32767
+
+// pathLen is the length of path that pathMax bounds: its UTF-16 code units,
+// as Windows counts them (#2273 review, round 2). The bytes of its UTF-8
+// cut a path of characters outside ASCII short at about a third of that.
+func pathLen(path string) int {
+	n := 0
+	for _, r := range path {
+		n += max(utf16.RuneLen(r), 1)
+	}
+	return n
+}
 
 // errNameTooLong is a walk's error for a path pathMax long or longer.
 var errNameTooLong error = windows.ERROR_FILENAME_EXCED_RANGE

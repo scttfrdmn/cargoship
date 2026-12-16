@@ -344,7 +344,8 @@ cycle opened it …`). A watch
 directory the agent can see but not list is reported as unreadable
 (`cannot read source directory … permission denied`), not as replaced. A walk
 goes no deeper than a walk by path could: a path as long as `PATH_MAX` (4096
-bytes on Linux, 1024 on macOS and the BSDs) is reported and not walked into, so a
+bytes on Linux, 1024 on macOS and the BSDs, 32,767 UTF-16 code units on Windows) is
+reported and not walked into, so a
 tree built deep inside the watch path can't use up the agent's file descriptors or
 memory.
 
