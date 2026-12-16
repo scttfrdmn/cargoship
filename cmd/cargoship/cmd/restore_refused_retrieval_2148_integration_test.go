@@ -119,7 +119,7 @@ func TestRestore_DoesntRetrieveAChunkWhoseReadIsRefused(t *testing.T) {
 		assert.Zero(t, proxy.restores.Load(), "RestoreObject requests sent (each is a billed retrieval)")
 		assert.ErrorContains(t, err, "restore refused: ")
 		assert.ErrorContains(t, err, "--trust-plaintext-manifest", "and the way past")
-		assert.Contains(t, out, "1 archived object(s) aren't retrieved, as a read of each would be refused", "it says why")
+		assert.Contains(t, out, "1 object(s) aren't retrieved or read, as a read of each would be refused", "it says why")
 		assert.Contains(t, out, d.objects["a.txt"], "and names the object")
 		assert.NoFileExists(t, filepath.Join(dest, "a.txt"))
 		store, err := restore.NewDefaultStore()
@@ -216,7 +216,7 @@ func TestRestore_AMixedRestoreRetrievesWhatItCanRead(t *testing.T) {
 
 	// #2454 review, N2: the way past it names is the restore, run again with
 	// the flag, not the download, which can't read what wasn't retrieved.
-	assert.ErrorContains(t, err, "pass --trust-plaintext-manifest to `cargoship restore`, run again as before")
+	assert.ErrorContains(t, err, "pass --trust-plaintext-manifest to `cargoship restore`, and run it again as before")
 	out, err = runOut(t, NewRestoreCmd(), d.url, dest, "--region", testRegion, "--all", "--skip-existing",
 		"--trust-plaintext-manifest")
 	require.Error(t, err, out)
@@ -301,9 +301,13 @@ func TestRestore_ARefusedChunkAtAnotherKeyIsntRetrieved(t *testing.T) {
 
 // TestRestore_DoesntRetrieveTheChunksOfAManifestSealedUnderAnotherKey pins
 // #2148 for an encrypted manifest the guard refuses by the key it is sealed
-// under (#2300), as checkSealed judges it (#2454 review, N3c): v2 resealed
-// under another key than the dataset's. Its archived chunks aren't
-// retrieved, until --trust-manifest-key names that key.
+// under (#2300), as a read judges it (#2454 review, N3c): v2 resealed under
+// another key than the dataset's. Its archived chunks aren't retrieved, until
+// --trust-manifest-key names that key. The chunks are under the KMS key, so
+// the guard judges them with check, by the sealed manifest's key
+// (sealedVerdict), not with checkSealed, which judges data outside KMS
+// (#2454 re-review, R1); a read of data outside KMS is pinned by
+// TestManifestStorageGuard_JudgesEncryptedVersionsByTheirKey.
 func TestRestore_DoesntRetrieveTheChunksOfAManifestSealedUnderAnotherKey(t *testing.T) {
 	e := newUploadEmulator(t)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
@@ -330,7 +334,7 @@ func TestRestore_DoesntRetrieveTheChunksOfAManifestSealedUnderAnotherKey(t *test
 	assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
 	assert.ErrorContains(t, err, "--trust-manifest-key")
 	assert.Zero(t, proxy.restores.Load(), "RestoreObject requests sent (each is a billed retrieval)")
-	assert.Contains(t, out, "archived object(s) aren't retrieved, as a read of each would be refused")
+	assert.Contains(t, out, "object(s) aren't retrieved or read, as a read of each would be refused")
 
 	out, err = runOut(t, NewRestoreCmd(), url, t.TempDir(), "--region", testRegion, "--all", "--trust-manifest-key", other)
 	require.Error(t, err, out)

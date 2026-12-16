@@ -735,12 +735,15 @@ as a plaintext manifest over KMS-encrypted data (see
 Deep Archive or INTELLIGENT_TIERING's archive tiers, a restore or `browse`
 makes that check for each archived chunk before it requests anything. It uses
 how the chunk's HEAD says S3 stored it, and the same check the read makes
-([#2148](https://github.com/scttfrdmn/cargoship/issues/2148)). A chunk whose
-read would be refused isn't retrieved, waited for, priced, or counted against
-`--max-restore-cost`. The restore names it:
+([#2148](https://github.com/scttfrdmn/cargoship/issues/2148)). It makes the
+same check for each chunk in GLACIER_IR, STANDARD_IA or ONEZONE_IA, which S3
+bills for each GB read, before it reads anything
+([#2458](https://github.com/scttfrdmn/cargoship/issues/2458)). A chunk whose
+read would be refused isn't retrieved, waited for, read, priced, or counted
+against `--max-restore-cost`. The restore names it:
 
 ```
-⚠️  1 archived object(s) aren't retrieved, as a read of each would be refused, so nothing is paid or waited for them and their files fail (#2148):
+⚠️  1 object(s) aren't retrieved or read, as a read of each would be refused, so nothing is paid or waited for them and their files fail (#2148):
      archives/uploads/20261203-9f3a6c2e1b0d4f57/shard-0/chunk-0.tar.zst
    upload 20261203-9f3a6c2e1b0d4f57's data is stored with SSE-KMS under … it is not trusted
    💡 if you know the manifest is genuine (…), pass --trust-plaintext-manifest
@@ -748,7 +751,9 @@ read would be refused isn't retrieved, waited for, priced, or counted against
 
 Before, the restore requested the retrieval of such a chunk, paid for it
 (INTELLIGENT_TIERING bills none), and waited hours or saved a job. Then it
-refused every file in the chunk.
+refused every file in the chunk. A chunk in GLACIER_IR or an IA class was
+priced, counted against the cap and read, so S3 billed the read, and then the
+restore refused its files.
 
 The restore still restores the files it can read, and fails the files of the
 refused chunks with the refusal. It exits `1` with `restore refused: …`, and
@@ -770,11 +775,15 @@ A restore that saves a job records the refused chunks in the job, and its
 `--json` status gives `chunks_refused`. The job's download checks them again,
 so their files fail with the same refusal, not as objects S3 can't serve yet.
 Its refusal says to pass the flag to `cargoship restore`, run again, and
-not to the download. A download given one of the flags still can't read them,
-since they weren't retrieved: it says so, fails their files as archived, and
-marks the job failed. The restore run again with the flag requests their
-retrieval and saves a job, whose download then restores them. A job saved
-before v0.54.0 records none, since its restore retrieved them.
+not to the download. A download given one of the flags still can't read the
+archived ones, since they weren't retrieved: it says so, fails their files as
+archived, and marks the job failed. One in GLACIER_IR or an IA class is
+readable, so a download given the flag reads it, and says the restore didn't
+price that read. The restore run again with the flag prices them, requests
+the retrieval of the archived ones, and saves a new job, whose download then
+restores them. The first job stays `ready` beside it, so download the new
+one. A job saved before v0.54.0 records none, since its restore retrieved
+them.
 
 ## Deferred restore jobs
 

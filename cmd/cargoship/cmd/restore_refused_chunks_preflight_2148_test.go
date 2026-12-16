@@ -3,7 +3,9 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -56,11 +58,11 @@ func TestGlacierPreflight_LeavesOutAChunkWhoseReadIsRefused(t *testing.T) {
 			assert.Equal(t, []string{"c0.tar.zst", "c2.tar.zst"}, plan.keys, "the refused chunk isn't the restore's")
 			assert.Equal(t, []string{"c1.tar.zst"}, plan.report.RefusedKeys())
 			assert.InDelta(t, whole.EstimatedCostUSD, plan.report.EstimatedCostUSD, 1e-12, "nor priced")
-			verb := "aren't retrieved"
+			verb := "aren't retrieved or read"
 			if dryRun {
-				verb = "wouldn't be retrieved"
+				verb = "wouldn't be retrieved or read"
 			}
-			assert.Contains(t, out.String(), "1 archived object(s) "+verb+", as a read of each would be refused")
+			assert.Contains(t, out.String(), "1 object(s) "+verb+", as a read of each would be refused")
 			assert.Contains(t, out.String(), "     c1.tar.zst\n")
 			assert.Contains(t, out.String(), refusal.Error(), "and why")
 			assert.Contains(t, out.String(), "--trust-plaintext-manifest", "and the way past")
@@ -82,21 +84,32 @@ func TestGlacierPreflight_LeavesOutAChunkWhoseReadIsRefused(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, plan.keys, 3)
 		assert.Empty(t, plan.report.Refused)
-		assert.NotContains(t, out.String(), "archived object(s)")
+		assert.NotContains(t, out.String(), "as a read of each would be refused")
 	})
 }
 
 // TestJobTrustHint pins #2454 review, N2: a download of a job whose restore
 // left out objects whose reads it refused names the restore, run again with
 // the flag, as the way past, since the download can't read what wasn't
-// retrieved. Otherwise it is manifestTrustHint's.
+// retrieved, nor was priced (#2458). Otherwise it is manifestTrustHint's.
+//
+// #2454 review, R2: a refusal of both kinds named the restore only after the
+// second flag. Each flag is now followed by the command it is passed to.
 func TestJobTrustHint(t *testing.T) {
 	refusal := &manifest.UnauthenticatedManifestError{}
 	assert.Equal(t, manifestTrustHint(refusal), jobTrustHint(refusal, &restore.Job{}), "none left out")
 	hint := jobTrustHint(refusal, &restore.Job{RefusedChunkKeys: []string{"p/a", "p/b"}})
-	assert.Contains(t, hint, "pass --trust-plaintext-manifest to `cargoship restore`, run again as before: this job's "+
-		"restore didn't retrieve 2 archived object(s)")
-	assert.Contains(t, hint, "the restore given the flag requests their retrieval")
+	assert.Contains(t, hint, "pass --trust-plaintext-manifest to `cargoship restore`, and run it again as before: this job's "+
+		"restore left out 2 object(s), as their reads would be refused, and neither retrieved nor priced them")
+	assert.Contains(t, hint, "the restore given the flag prices them, requests the retrieval of those archived")
 	keyed := jobTrustHint(fmt.Errorf("sealed: %w", manifest.ErrManifestKeyNotTrusted), &restore.Job{RefusedChunkKeys: []string{"p/a"}})
-	assert.Contains(t, keyed, "pass --trust-manifest-key with that key's ARN to `cargoship restore`")
+	assert.Contains(t, keyed, "pass --trust-manifest-key with that key's ARN to `cargoship restore`, and run it again")
+
+	both := errors.Join(refusal, fmt.Errorf("sealed: %w", manifest.ErrManifestKeyNotTrusted))
+	require.Equal(t, trustPlaintextHint+"; "+trustKeyHint, manifestTrustHint(both), "a refusal of both kinds")
+	hint = jobTrustHint(both, &restore.Job{RefusedChunkKeys: []string{"p/a"}})
+	assert.Contains(t, hint, "pass --trust-plaintext-manifest to `cargoship restore`; if the key", "the first flag names the restore")
+	assert.Contains(t, hint, "pass --trust-manifest-key with that key's ARN to `cargoship restore`, and run it again",
+		"and so does the second")
+	assert.Equal(t, 2, strings.Count(hint, "to `cargoship restore`"), "once for each: %s", hint)
 }

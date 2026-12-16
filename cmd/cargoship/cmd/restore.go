@@ -924,7 +924,9 @@ func downloadedLine(m *manifest.Manifest, n int64) string {
 // #2148: it judges each archived chunk through guard, the guard se reads
 // through, by what the chunk's HEAD found, and leaves out of the retrieval
 // and its estimate each one whose read the guard refuses. A later read of
-// one fails with that refusal, as guard fails reads (readGuard).
+// one fails with that refusal, as guard fails reads (readGuard), and sends
+// no request. #2458: and each chunk in GLACIER_IR or an IA class, whose read
+// S3 bills, which was priced, counted against the cap and read before.
 func chunkRestorer(c s3pkg.GlacierS3Client, days int32, se *manifest.SelectiveExtractor,
 	guard *manifest.ManifestStorageGuard) *s3pkg.GlacierRestorer {
 	gr := s3pkg.NewGlacierRestorer(c, days)
@@ -1129,8 +1131,9 @@ func (p *preflight) addTo(out map[string]any) {
 		list = append(list, wouldFail{Path: r.Path, Reason: r.Err.Error()})
 	}
 	out["would_fail"] = list
-	// #2148: and each archived chunk it wouldn't retrieve, as a read of it
-	// would be refused, which is left out of the chunks and the cost.
+	// #2148: and each chunk it wouldn't retrieve or read, as a read of it
+	// would be refused, archived or with its read billed (#2458), which is
+	// left out of the chunks and the cost.
 	chunks := []refusedChunk{}
 	if p.report != nil {
 		for _, r := range p.report.Refused {
@@ -1140,27 +1143,28 @@ func (p *preflight) addTo(out map[string]any) {
 	out["refused_chunks"] = chunks
 }
 
-// refusedChunk is an entry of a --json dry run's refused_chunks (#2148): an
-// archived chunk the restore wouldn't retrieve, as its read would be refused,
-// by its key, and why.
+// refusedChunk is an entry of a --json dry run's refused_chunks (#2148): a
+// chunk the restore wouldn't retrieve or read, archived or with its read
+// billed (#2458), as its read would be refused, by its key, and why.
 type refusedChunk struct {
 	Key    string `json:"key"`
 	Reason string `json:"reason"`
 }
 
-// printRefusedChunks says on w which archived chunks the pre-flight left out
-// of the retrieval, as their reads would be refused, or with dryRun would
-// leave out (#2148): the first maxListedCopies of them, and why the first was
-// refused, with the way past.
+// printRefusedChunks says on w which chunks the pre-flight left out of the
+// retrieval, as their reads would be refused, or with dryRun would leave out
+// (#2148): archived ones, and ones whose reads S3 bills (#2458). It lists
+// the first maxListedCopies of them, and why the first was refused, with the
+// way past.
 func printRefusedChunks(w io.Writer, refused []s3pkg.RefusedObject, dryRun bool) {
 	if len(refused) == 0 {
 		return
 	}
-	verb, fail := "aren't retrieved", "fail"
+	verb, fail := "aren't retrieved or read", "fail"
 	if dryRun {
-		verb, fail = "wouldn't be retrieved", "would fail"
+		verb, fail = "wouldn't be retrieved or read", "would fail"
 	}
-	_, _ = fmt.Fprintf(w, "⚠️  %d archived object(s) %s, as a read of each would be refused, so nothing is paid or waited "+
+	_, _ = fmt.Fprintf(w, "⚠️  %d object(s) %s, as a read of each would be refused, so nothing is paid or waited "+
 		"for them and their files %s (#2148):\n", len(refused), verb, fail)
 	for i, r := range refused {
 		if i == maxListedCopies {
@@ -1264,6 +1268,10 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 // as a whole, as a read judges it: when a version of it is refused, so is
 // each chunk under a KMS key, whichever version it is of, and the chunks
 // outside KMS are read.
+//
+// #2458: so are the chunks in GLACIER_IR or an IA class, readable at once
+// but billed for each GB read, whose reads the guard would refuse. They were
+// priced and counted against the cap, and read, then refused.
 func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, bucket string, run restoreRun,
 	tier s3pkg.RestoreTier, maxCost float64) (*preflight, error) {
 	refused := run.se.UnwritableTargets(run.targets, run.destDir)

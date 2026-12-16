@@ -494,6 +494,11 @@ func jobTargets(se *manifest.SelectiveExtractor, m *manifest.Manifest, job *rest
 // is still archived wasn't retrieved, so its files fail: w says so, and how
 // to retrieve it. A check that fails is said on w, and the reads fail as they
 // may.
+//
+// #2458: one in GLACIER_IR or an IA class, whose read S3 bills, the restore
+// left out as it does an archived one, and didn't price. One this download
+// doesn't refuse is readable, so it is read: w says that S3 bills the read,
+// which the restore's estimate and any --max-restore-cost didn't count.
 func judgeUnretrieved(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, bucket string, keys []string) {
 	if len(keys) == 0 {
 		return
@@ -509,22 +514,35 @@ func judgeUnretrieved(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestore
 			"so their files fail: %s. This download doesn't refuse them; to restore their files, run the restore again, "+
 			"with the same flag if you gave one, which requests their retrieval\n", len(archived), strings.Join(archived, ", "))
 	}
+	var billed []string
+	for i := range report.Objects {
+		if report.Objects[i].ReadBilled() {
+			billed = append(billed, report.Objects[i].Key)
+		}
+	}
+	if len(billed) > 0 {
+		_, _ = fmt.Fprintf(w, "⚠️  The restore didn't price %d object(s) S3 bills each GB read of, as their reads would be refused: %s. "+
+			"This download doesn't refuse them, so it reads them, and S3 bills that, which the restore's estimate and any "+
+			"--max-restore-cost didn't count\n", len(billed), strings.Join(billed, ", "))
+	}
 }
 
 // jobTrustHint is the way past err, the refusal of a download of job
 // (manifestTrustHint). When the job's restore left out objects whose reads
-// it refused (RefusedChunkKeys, #2148), they weren't retrieved: a download
-// given the flag fails their files as archived, and marks the job failed
-// (#2454 review, N2). The restore, run again with the flag, requests their
-// retrieval, and saves a job that downloads them.
+// it refused (RefusedChunkKeys, #2148), it neither retrieved nor priced
+// them: a download given the flag fails the files of the archived ones, and
+// marks the job failed (#2454 review, N2), and reads the others unpriced
+// (#2458). The restore, run again with the flag, prices them, requests the
+// retrieval of the archived ones, and saves a job that downloads them. Each
+// flag the hint names is to be passed to the restore (#2454 review, R2).
 func jobTrustHint(err error, job *restore.Job) string {
-	hint := manifestTrustHint(err)
 	if len(job.RefusedChunkKeys) == 0 {
-		return hint
+		return manifestTrustHint(err)
 	}
-	return fmt.Sprintf("%s to `cargoship restore`, run again as before: this job's restore didn't retrieve %d archived "+
-		"object(s), as their reads would be refused, so no download of the job can read them, and the restore given "+
-		"the flag requests their retrieval and saves a job that downloads them", hint, len(job.RefusedChunkKeys))
+	return fmt.Sprintf("%s, and run it again as before: this job's restore left out %d object(s), as their reads would "+
+		"be refused, and neither retrieved nor priced them; the restore given the flag prices them, requests the "+
+		"retrieval of those archived, and saves a job that downloads them", trustHintTo(err, " to `cargoship restore`"),
+		len(job.RefusedChunkKeys))
 }
 
 // jobRefusal is how `restore jobs check` asks, before it requests a job's

@@ -105,11 +105,12 @@ type Job struct {
 	RestoreDays int32 `json:"restore_days"`
 	// ChunkKeys are the S3 object keys that needed Glacier restoration.
 	ChunkKeys []string `json:"chunk_keys"`
-	// RefusedChunkKeys are the archived objects the restore didn't retrieve,
-	// as a read of each would be refused (#1560, #2148). The download judges
-	// them again, so their files fail with the refusal, not as objects S3
-	// can't serve yet. A job saved before v0.54.0 doesn't record them: its
-	// restore retrieved them.
+	// RefusedChunkKeys are the objects the restore didn't retrieve or price,
+	// as a read of each would be refused (#1560, #2148): archived ones, and
+	// ones in GLACIER_IR or an IA class, whose reads S3 bills (#2458). The
+	// download judges them again, so their files fail with the refusal, not
+	// as objects S3 can't serve yet, and no request is sent for them. A job
+	// saved before v0.54.0 doesn't record them: its restore retrieved them.
 	RefusedChunkKeys []string `json:"refused_chunk_keys,omitempty"`
 	// Bucket is the S3 bucket (parsed from S3URL for convenience).
 	Bucket string `json:"bucket"`

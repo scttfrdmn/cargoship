@@ -673,9 +673,13 @@ refuse, so you aren't billed for them and the restore doesn't wait on them. It
 names them, and restores the rest
 ([#2148](https://github.com/scttfrdmn/cargoship/issues/2148); see
 [Chunks whose reads would be refused](/guides/restoring#refused-chunks)).
+It doesn't read such a chunk in GLACIER_IR or an IA class either, since S3
+bills each GB read
+([#2458](https://github.com/scttfrdmn/cargoship/issues/2458)).
 A restore with the flag then requests their retrieval. For a saved job, pass
 the flag to the restore, run again, not to `restore jobs download`: the job's
-download can't read the chunks its restore didn't retrieve.
+download can't read the chunks its restore didn't retrieve. The first job
+stays `ready`, so download the new one the restore saves.
 
 If the manifest is genuine, pass `--trust-plaintext-manifest` to the command (the
 DVC remote can't pass it; see

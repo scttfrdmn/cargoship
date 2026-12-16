@@ -160,6 +160,16 @@ func (o *GlacierObjectInfo) intelligentTiering() bool {
 	return o.StorageClass == string(s3types.StorageClassIntelligentTiering)
 }
 
+// ReadBilled reports whether o is readable now but billed for each GB read:
+// in GLACIER_IR, STANDARD_IA or ONEZONE_IA (#1442). A restored copy of an
+// archive object isn't, nor is an object in STANDARD or INTELLIGENT_TIERING.
+// Their retrieval fee is the same at every tier.
+func (o *GlacierObjectInfo) ReadBilled() bool {
+	class := config.StorageClass(o.StorageClass)
+	return o.Status == GlacierObjectAccessible && !pricingfallback.NeedsRestore(class) &&
+		pricingfallback.RetrievalPricePerGB(class, string(DefaultRestoreTier)) > 0
+}
+
 // restoreClass is the archive class o is retrieved like: an INTELLIGENT_TIERING
 // object in its Deep Archive Access tier like DEEP_ARCHIVE, and in its Archive
 // Access tier like GLACIER (the same retrieval tiers and times). Any other
@@ -191,9 +201,10 @@ type AccessibilityReport struct {
 	// JustRequested contains the Frozen keys RequestRestore issued RestoreObject
 	// for. Check alone leaves it empty.
 	JustRequested []string
-	// Refused holds each archived object GlacierRestorer.Refuse refused, with
-	// why, in the order checked. They are in no other list, nor in Objects or
-	// the estimate: nothing is requested or waited for them (#2148).
+	// Refused holds each object GlacierRestorer.Refuse refused, with why, in
+	// the order checked: an archived one (#2148), or one whose read is billed
+	// (#2458). They are in no other list, nor in Objects or the estimate:
+	// nothing is requested, waited for or priced for them.
 	Refused []RefusedObject
 	// EstimatedCostUSD is the approximate cost of retrieving the objects
 	// (USD), net of the GlacierRestorer's contract pricing (#1391): the
@@ -245,9 +256,10 @@ func (r *AccessibilityReport) AllAccessible() bool {
 	return len(r.Frozen) == 0 && len(r.InProgress) == 0
 }
 
-// RefusedObject is an archived object a GlacierRestorer's Refuse refused:
-// its key, where it was found; Asked, the key Check was given for it, which
-// differs when it was found at another location (AltKeys); and why.
+// RefusedObject is an object a GlacierRestorer's Refuse refused, archived or
+// with its read billed: its key, where it was found; Asked, the key Check was
+// given for it, which differs when it was found at another location
+// (AltKeys); and why.
 type RefusedObject struct {
 	Key, Asked string
 	Err        error
@@ -272,12 +284,13 @@ type GlacierRestorer struct {
 	// Check prices the retrieval fee net of it. nil is none.
 	Contract *pricing.Contract
 	// Refuse, when set, is asked by Check of each object it finds archived,
-	// frozen or with its retrieval in progress, with what its HEAD found. One
-	// it returns an error for is left out of the report but for Refused, so
-	// it is neither priced, requested nor waited for. A restore asks the
-	// guard it reads through, which would refuse the object's read (#2148):
-	// it had paid to retrieve, and waited for, objects whose files it then
-	// refused to write.
+	// frozen or with its retrieval in progress, and of each readable one
+	// whose read S3 bills, in GLACIER_IR, STANDARD_IA or ONEZONE_IA (#2458),
+	// with what its HEAD found. One it returns an error for is left out of
+	// the report but for Refused, so it is neither priced, requested nor
+	// waited for. A restore asks the guard it reads through, which would
+	// refuse the object's read (#2148): it had paid to retrieve, and waited
+	// for, objects whose files it then refused to write.
 	Refuse func(ctx context.Context, o GlacierObjectInfo) error
 }
 
@@ -326,7 +339,12 @@ func (gr *GlacierRestorer) Check(ctx context.Context, bucket string, keys []stri
 			return nil, err
 		}
 		key := info.Key
-		if info.Status != GlacierObjectAccessible && gr.Refuse != nil {
+		class := config.StorageClass(info.StorageClass)
+		billedRead := info.ReadBilled()
+		// #2458: an object whose read is billed is asked too, as an
+		// archived one is (#2148): it was priced, counted against the cap
+		// and read, and refused only then.
+		if (info.Status != GlacierObjectAccessible || billedRead) && gr.Refuse != nil {
 			if rerr := gr.Refuse(ctx, *info); rerr != nil {
 				report.Refused = append(report.Refused, RefusedObject{Key: key, Asked: asked, Err: rerr})
 				continue
@@ -335,13 +353,10 @@ func (gr *GlacierRestorer) Check(ctx context.Context, bucket string, keys []stri
 		report.Objects = append(report.Objects, *info)
 		report.TotalSizeGB += float64(info.SizeBytes) / (1024 * 1024 * 1024)
 
-		class := config.StorageClass(info.StorageClass)
 		switch info.Status {
 		case GlacierObjectAccessible:
 			report.Accessible = append(report.Accessible, key)
-			// #1442: readable now, but GLACIER_IR and the IA classes bill
-			// each GB read. A restored copy of an archive object doesn't.
-			if !pricingfallback.NeedsRestore(class) && pricingfallback.RetrievalPricePerGB(class, string(tier)) > 0 {
+			if billedRead {
 				bill(class, 0, info.SizeBytes)
 			}
 

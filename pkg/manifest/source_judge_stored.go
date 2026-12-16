@@ -8,8 +8,10 @@ import (
 // JudgeStored judges data object key, stored as enc on date stored, as a read
 // of it judges it (GetObject), without reading it (#2148). A restore's
 // pre-flight judges this way each archived object it would pay to retrieve,
-// with what the object's HEAD found: it had requested, paid for and waited
-// on the retrieval of objects whose reads the guard then refused.
+// and each in GLACIER_IR or an IA class, whose read S3 bills (#2458), with
+// what the object's HEAD found: it had requested, paid for and waited on the
+// retrieval of objects whose reads the guard then refused, and priced and
+// read the others.
 //
 // It records the refusal, or the note, the read would, and returns the
 // refusal, nil when there is none. With FailReads, a later read of key fails
