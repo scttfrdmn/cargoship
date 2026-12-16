@@ -25,10 +25,20 @@ func TestRootedListingTrigger(t *testing.T) {
 	onTarget := &manifest.Manifest{UploadID: "dep", Version: "2.2", Prefix: "p", PreviousManifestID: "u"}
 	onDep := &manifest.Manifest{UploadID: "dep2", Version: "2.2", Prefix: "p", PreviousManifestID: "dep"}
 	newOnTarget := &manifest.Manifest{UploadID: "dep", Version: manifest.ManifestVersion, Prefix: "p", PreviousManifestID: "u"}
+	// #2472 r2, nit 3: a compacted version builds on nothing, and names the
+	// target's objects by key (manifest.ReferencingUploads, #1022).
+	const ownKey = "p/uploads/u/files/base"
+	compacted := &manifest.Manifest{UploadID: "cmp", Version: "2.2", Prefix: "p", Files: []manifest.FileEntry{
+		{Path: "base", S3Key: ownKey}, {Path: "a", S3Key: "p/uploads/cmp/files/a"}}}
+	unrelated := &manifest.Manifest{UploadID: "cmp", Version: "2.2", Prefix: "p", Files: []manifest.FileEntry{
+		{Path: "a", S3Key: "p/uploads/cmp/files/a"}}}
+	newCompacted := &manifest.Manifest{UploadID: "cmp", Version: manifest.ManifestVersion, Prefix: "p",
+		Files: compacted.Files}
 	for _, tc := range []struct {
 		name   string
 		prefix string
 		target *manifest.Manifest
+		keys   []string
 		all    []*manifest.Manifest
 		want   string
 	}{
@@ -49,11 +59,18 @@ func TestRootedListingTrigger(t *testing.T) {
 			all: []*manifest.Manifest{newOnTarget, onDep}, want: "upload dep2 records manifest format 2.2"},
 		{name: "an older version under p it doesn't build on", prefix: "p", target: current,
 			all: []*manifest.Manifest{old, current}},
+		{name: "a version under p that names its objects is format 2.2", prefix: "p", target: current,
+			keys: []string{ownKey}, all: []*manifest.Manifest{current, compacted},
+			want: "upload cmp records manifest format 2.2"},
+		{name: "a version under p that names none of its objects is format 2.2", prefix: "p", target: current,
+			keys: []string{ownKey}, all: []*manifest.Manifest{current, unrelated}},
+		{name: "a version under p that names its objects is this build's", prefix: "p", target: current,
+			keys: []string{ownKey}, all: []*manifest.Manifest{current, newCompacted}},
 		{name: "no final manifest, an older version under p", prefix: "p", all: []*manifest.Manifest{old}},
 		{name: "at a bucket root", prefix: "", target: &manifest.Manifest{Version: "2.2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := rootedListingTrigger(tc.prefix, "u", tc.target, nil, tc.all)
+			got := rootedListingTrigger(tc.prefix, "u", tc.target, tc.keys, tc.all)
 			if tc.want == "" {
 				assert.Empty(t, got)
 				return
@@ -105,6 +122,14 @@ func TestRootedOrphanProbe(t *testing.T) {
 	var w bytes.Buffer
 	require.NoError(t, probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
 	assert.Contains(t, w.String(), "S3 refused the listing of s3://b//p/uploads/u/")
+	assert.Contains(t, w.String(), "No version under s3://b/p was written")
+	// #2472 r2, nit 1: the versions it means are under p/, however p is spelled.
+	for _, p := range []string{"/p", "p/"} {
+		w.Reset()
+		require.NoError(t, probe.judge(&w, "b", p, "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
+		assert.Contains(t, w.String(), "No version under s3://b/p was written", p)
+		assert.Contains(t, w.String(), "stored an upload to s3://b//p (", p)
+	}
 	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: "2.2"}})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "upload a records manifest format 2.2")

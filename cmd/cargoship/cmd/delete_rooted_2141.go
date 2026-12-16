@@ -559,10 +559,11 @@ func (p *rootedOrphanProbe) judge(w io.Writer, bucket, prefix, uploadID string, 
 		return fmt.Errorf("%s (%w). Nothing was deleted. Fix the listing (permissions, throttling), and run delete again",
 			head, p.err)
 	}
+	p0 := manifest.NormalizePrefix(prefix)
 	_, _ = fmt.Fprintf(w, "⚠️  Upload %s has no manifest, and S3 refused the listing of s3://%s/%s, where a release before "+
 		"v0.44.0 stored an upload to s3://%s//%s (%v). No version under s3://%s/%s was written by such a release, so "+
 		"nothing of it is likely there; anything that is isn't deleted. To look, allow s3:ListBucket on the prefix %s\n",
-		uploadID, bucket, p.root, bucket, manifest.NormalizePrefix(prefix), p.err, bucket, prefix, p.root)
+		uploadID, bucket, p.root, bucket, p0, p.err, bucket, p0, p.root)
 	return nil
 }
 
