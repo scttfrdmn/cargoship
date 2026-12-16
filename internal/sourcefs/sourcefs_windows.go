@@ -34,7 +34,9 @@ const shareAll = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FI
 // attributes.
 const dirAccess = windows.FILE_LIST_DIRECTORY | windows.FILE_READ_ATTRIBUTES
 
-// openRoot opens the directory at path, following a link at path.
+// openRoot opens the directory at path, following a link at path. Anything
+// else is refused, as O_DIRECTORY refuses it on Unix (#2273 review):
+// FILE_FLAG_BACKUP_SEMANTICS opens a file too.
 func openRoot(path string) (*os.File, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -44,7 +46,15 @@ func openRoot(path string) (*os.File, error) {
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	return os.NewFile(uintptr(h), path), nil
+	f := os.NewFile(uintptr(h), path)
+	if fi, err := f.Stat(); err != nil || !fi.IsDir() {
+		_ = f.Close()
+		if err == nil {
+			err = errNotDir
+		}
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return f, nil
 }
 
 // reopen opens the directory dir is open on again, relative to its handle
