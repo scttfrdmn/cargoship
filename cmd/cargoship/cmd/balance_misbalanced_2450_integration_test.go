@@ -98,6 +98,23 @@ func TestBalance_AnOrderUnknownFileNeedsAcceptUnresolved(t *testing.T) {
 	assert.ErrorContains(t, err, "run the balance again with --accept-unresolved")
 	assert.Equal(t, before, objectsUnder2090(t, e.s3, e.bucket, prefix), "nothing written or deleted")
 
+	// The review of #2466: a dry run shows its plan and says the run would
+	// be refused, exit 1; with --accept-unresolved it warns, as the run
+	// would, and exits 0. Neither writes anything.
+	out, err = runOut(t, NewBalanceCmd(), url, "--dry-run", "--region", testRegion)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.Contains(t, out, "f000.dat ORDER UNKNOWN")
+	assert.Contains(t, out, "Dry Run Results", "the dry run shows its plan")
+	assert.Contains(t, out, "⛔ This balance --execute would be REFUSED: refusing to balance: version "+kept+
+		" holds 1 file(s) that such a balance moved")
+	out, err = runOut(t, NewBalanceCmd(), url, "--dry-run", "--accept-unresolved", "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "--accept-unresolved accepts the 1 file(s) of version "+kept+" whose order can't be told")
+	assert.Contains(t, out, "Dry Run Results")
+	assert.NotContains(t, out, "would be REFUSED")
+	assert.Equal(t, before, objectsUnder2090(t, e.s3, e.bucket, prefix), "a dry run writes and deletes nothing")
+
 	out, err = runOut(t, NewBalanceCmd(), url, "--execute", "--yes", "--accept-unresolved", "--region", testRegion)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "--accept-unresolved accepts the 1 file(s) of version "+kept+" whose order can't be told")

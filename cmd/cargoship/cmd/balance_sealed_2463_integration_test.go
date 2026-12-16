@@ -47,9 +47,13 @@ func TestBalance_RefusesAManifestReadSealedThatSaysItIsnt(t *testing.T) {
 		require.Error(t, err, "%v:\n%s", args, out)
 		assert.ErrorIs(t, err, manifest.ErrManifestDowngrade, "%v", args)
 		assert.Equal(t, ExitError, ExitCode(err), "%v", args)
-		assert.ErrorContains(t, err, "refusing to balance "+id+", so nothing was changed", "%v", args)
-		assert.ErrorContains(t, err, "upload "+id+", of the chain of the upload this balance reads, was read from its "+
-			"encrypted manifest", "%v", args)
+		// The review of #2466: said of the one upload balance reads, not of
+		// an upload "of the chain of" it.
+		assert.ErrorContains(t, err, "refusing to balance "+id+", so nothing was changed: refusing a possible downgrade "+
+			"to a plaintext manifest: its manifest was read from its encrypted object s3://"+e.bucket+"/", "%v", args)
+		assert.ErrorContains(t, err, ", but what it holds records no manifest encryption. CargoShip seals only a "+
+			"manifest that records it", "%v", args)
+		assert.NotContains(t, err.Error(), "of the chain of", "%v", args)
 		assert.Equal(t, before, objectsUnder2090(t, e.s3, e.bucket, prefix), "%v: nothing written or deleted", args)
 	}
 

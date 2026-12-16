@@ -111,7 +111,8 @@ chunks it vacates, which can hold such a file's own bytes, the ones its
 repair reads. One with a file whose order can't be told (ORDER UNKNOWN) is
 refused until --accept-unresolved, and then rebalanced with the file still
 reported by verify --deep. A dry run shows its plan, and says the balance
-would be refused, exit 1.
+would be refused, exit 1, as it does of a copied or moved upload, which
+--execute refuses.
 
 --execute, --dry-run and --repair refuse, exit 1, an upload read from its
 encrypted manifest whose content records no manifest encryption: CargoShip
