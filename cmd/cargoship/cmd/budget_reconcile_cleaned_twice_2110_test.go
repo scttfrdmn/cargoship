@@ -177,12 +177,16 @@ func TestLeaveCleanedCounted(t *testing.T) {
 	std := string(s3types.ObjectStorageClassStandard)
 	ia := string(s3types.ObjectStorageClassStandardIa)
 	counted := cleanedCounts{"V": {Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}}}}
+	// kib127 is a small object's size, just under the 128 KiB S3 bills it at.
+	const kib127 = 127 * 1024
 	for _, tc := range []struct {
 		name string
 		at   cost.ListedUpload // V's listing under x/y
 		// cleanedAt is the location the listing of V is at.
 		cleanedAt string
-		want      *cost.ListedUpload // nil is left out
+		// counts is what the listing of x//y counted of V, counted when nil.
+		counts cleanedCounts
+		want   *cost.ListedUpload // nil is left out
 	}{
 		{name: "all of it counted", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}}}},
 		{name: "more of its class", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 35, Objects: 3}}},
@@ -197,13 +201,29 @@ func TestLeaveCleanedCounted(t *testing.T) {
 			Data:  map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}},
 			Small: map[string]cost.ListedSmall{std: {Objects: 2, Bytes: 30, Small: pricingfallback.SmallObjectsOf(10, 20)}}, Other: 1},
 			want: &cost.ListedUpload{Other: 1}},
+		// The #2442 review's round 3, Nit 1: the two files changed between
+		// the listings, counted at 1 B each under x//y and listed at 127 KiB
+		// each under x/y, beside one object of 5 B. Data's rest is one
+		// object of 254 KiB, but what Small then says is left, one small
+		// object of 254 KiB, can't be (Validate), so the class keeps no
+		// Small, and is priced on its average object size.
+		{name: "files that changed between the listings, their sizes listed",
+			counts: cleanedCounts{"V": {Data: map[string]cost.ListedClass{std: {Bytes: 2, Objects: 2}},
+				Small: map[string]cost.ListedSmall{std: {Objects: 2, Bytes: 2, Small: pricingfallback.SmallObjectsOf(1, 1)}}}},
+			at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 2*kib127 + 5, Objects: 3}},
+				Small: map[string]cost.ListedSmall{std: {Objects: 3, Bytes: 2*kib127 + 5, Small: pricingfallback.SmallObjectsOf(kib127, kib127, 5)}}},
+			want: &cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 2*kib127 + 3, Objects: 1}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listings := []cost.ReconcileListing{
 				{Location: "s3://b/x//y", Uploads: map[string]cost.ListedUpload{"V": {Manifest: true}}},
 				{Location: "s3://b/x/y", Uploads: map[string]cost.ListedUpload{"V": tc.at}},
 			}
-			leaveCleanedCounted(listings, []cleanedCounts{counted, nil})
+			counts := counted
+			if tc.counts != nil {
+				counts = tc.counts
+			}
+			leaveCleanedCounted(listings, []cleanedCounts{counts, nil}, nil)
 			got, held := listings[1].Uploads["V"]
 			if tc.want == nil {
 				assert.False(t, held, "V is left out of x/y's listing: %+v", got)
@@ -244,7 +264,7 @@ func TestLeaveCleanedCounted(t *testing.T) {
 				{Location: "s3://b/x//y", Uploads: map[string]cost.ListedUpload{"V": {Manifest: true}}},
 				{Location: tc.location, Uploads: map[string]cost.ListedUpload{"V": tc.at}},
 			}
-			leaveCleanedCounted(listings, []cleanedCounts{counted, nil})
+			leaveCleanedCounted(listings, []cleanedCounts{counted, nil}, nil)
 			assert.Equal(t, tc.at, listings[1].Uploads["V"])
 		})
 	}
@@ -268,13 +288,22 @@ func TestLeaveCleanedCounted_KeepsSmallPerClass(t *testing.T) {
 		name  string
 		extra []object                    // more of V's root under x/y
 		want  map[string]cost.ListedClass // what is left of V's data there, by class
+		// small is, by class, the objects under 128 KB of what is left
+		// (Small[class].Small), which the 128 KB minimum bills: the #2442
+		// review's round 3, Nit 2, as withoutSmall checks only Objects and
+		// Bytes, and a rest whose small objects were zeroed passed.
+		small map[string]pricingfallback.SmallObjects
 	}{
 		{name: "an object beside its files, in their class", extra: []object{{"x/y/uploads/V/other.bin", 5, std}},
-			want: map[string]cost.ListedClass{string(std): {Bytes: 5, Objects: 1}}},
+			want:  map[string]cost.ListedClass{string(std): {Bytes: 5, Objects: 1}},
+			small: map[string]pricingfallback.SmallObjects{string(std): pricingfallback.SmallObjectsOf(5)}},
 		{name: "an object in another class", extra: []object{{"x/y/uploads/V/other.bin", 5, ia}},
-			want: map[string]cost.ListedClass{string(ia): {Bytes: 5, Objects: 1}}},
+			want:  map[string]cost.ListedClass{string(ia): {Bytes: 5, Objects: 1}},
+			small: map[string]pricingfallback.SmallObjects{string(ia): pricingfallback.SmallObjectsOf(5)}},
 		{name: "one in their class and one in another", extra: []object{{"x/y/uploads/V/other.bin", 5, std}, {"x/y/uploads/V/more.bin", 9, ia}},
-			want: map[string]cost.ListedClass{string(std): {Bytes: 5, Objects: 1}, string(ia): {Bytes: 9, Objects: 1}}},
+			want: map[string]cost.ListedClass{string(std): {Bytes: 5, Objects: 1}, string(ia): {Bytes: 9, Objects: 1}},
+			small: map[string]pricingfallback.SmallObjects{string(std): pricingfallback.SmallObjectsOf(5),
+				string(ia): pricingfallback.SmallObjectsOf(9)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeBuckets{pageSize: 1000}
@@ -294,7 +323,7 @@ func TestLeaveCleanedCounted_KeepsSmallPerClass(t *testing.T) {
 				counted = append(counted, counts)
 			}
 			require.NotEmpty(t, counted[0], "the listing of x//y counts V's files under x/y, or the test tests nothing")
-			leaveCleanedCounted(listings, counted)
+			leaveCleanedCounted(listings, counted, nil)
 			left, held := withoutSmall(t, listings[1].Uploads)["V"]
 			require.True(t, held, "V's other objects there are left")
 			got := map[string]cost.ListedClass{}
@@ -302,6 +331,11 @@ func TestLeaveCleanedCounted_KeepsSmallPerClass(t *testing.T) {
 				got[class] = cost.ListedClass{Bytes: d.Bytes, Objects: d.Objects}
 			}
 			assert.Equal(t, tc.want, got, "what is left of V's data under x/y")
+			small := map[string]pricingfallback.SmallObjects{}
+			for class, s := range listings[1].Uploads["V"].Small {
+				small[class] = s.Small
+			}
+			assert.Equal(t, tc.small, small, "the small objects of what is left of V's data under x/y")
 		})
 	}
 }

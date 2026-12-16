@@ -1390,7 +1390,11 @@ files at `s3://b/x//y`, which counted them twice, erring high. Since
 v0.54.0 a run that lists both places such an entry at `s3://b/x//y`, and
 opens no second entry beside one placed at `s3://b/x/y` before, so the
 files are counted once
-([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)). What
+([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)). An entry
+placed at `s3://b/x/y` keeps counting them there, as its upload's own
+entry: the run counts the files under `s3://b/x/y`, and its listing of
+`s3://b/x//y` holds the upload's manifest alone
+([#2457](https://github.com/scttfrdmn/cargoship/issues/2457)). What
 else is stored in the upload's root there is still reported.
 Under a prefix that cleans to the bucket root (`s3://b/x/..`, `s3://b/.`),
 such files aren't counted, and the upload's entry is left as booked
