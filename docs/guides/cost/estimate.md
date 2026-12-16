@@ -15,7 +15,10 @@ costs. It prices the **uncompressed** size of your files. It doesn't model
 [compression](/guides/features/compression), so the stored size, and the bill, is
 usually lower than the estimate. Nor does it model retrieval, data transfer out,
 KMS requests, per-object minimum sizes, or Intelligent-Tiering monitoring fees;
-see [what you pay for](/intro/costs-and-safety#what-you-pay-for). The
+see [what you pay for](/intro/costs-and-safety#what-you-pay-for).
+Intelligent-Tiering is priced at its Frequent Access tier, STANDARD's price,
+which is the most it costs: objects S3 moves to its colder tiers cost less, and
+its archive tiers aren't modelled. The output says so under the class table. The
 [comparison](#compare-naive-upload-vs-cargoship) below and the
 [budget gate](/guides/cost/budgets) do apply the per-object rules, so for many
 small files in an IA or Glacier class the gate can count more than this headline.
@@ -68,7 +71,13 @@ object at 128 KB or more. GLACIER and DEEP_ARCHIVE add 40 KB to every object,
 8 KB of it at STANDARD's price and 32 KB at the class's, and the comparison
 counts it for the files and the chunks alike. In
 INTELLIGENT_TIERING, objects of 128 KB or more pay a monitoring fee of $0.0025
-per 1,000 objects a month.
+per 1,000 objects a month. Since v0.54.0 the comparison counts those files and
+chunks from the scan's sizes
+([#2444](https://github.com/scttfrdmn/cargoship/issues/2444)). Before, it
+charged the fee on all of a side's objects or none, by their average size:
+1,000 files of 4 KB beside 10 of 10 MB average about 103 KB, so the naive side
+paid no fee, where S3 charges it on the 10. KB, MB and GB here are binary
+units, as AWS bills them: 1,024 bytes, 2^20 bytes and 2^30 bytes.
 
 ::: tip Why request count matters
 S3 bills per 1,000 PUT/GET requests. Ten thousand tiny files uploaded
@@ -95,7 +104,7 @@ A class CargoShip doesn't model, such as `REDUCED_REDUNDANCY`, is a usage error
 | Class | Best for | Relative storage cost |
 |-------|----------|-----------------------|
 | `STANDARD` | Frequent access | Baseline |
-| `INTELLIGENT_TIERING` | Unknown / mixed access | Auto-tiers |
+| `INTELLIGENT_TIERING` | Unknown / mixed access | Auto-tiers; priced at its Frequent Access tier, the most it costs |
 | `STANDARD_IA` | Monthly access | Lower |
 | `ONEZONE_IA` | Re-creatable data, monthly access, one AZ | Lower |
 | `GLACIER_IR` | Archive, occasional instant retrieval | Much lower |

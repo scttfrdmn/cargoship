@@ -32,9 +32,10 @@ The savings figures are fixed numbers from each template's definition, as
 `--list-templates` prints them, not measurements; what you save depends on how
 long the data stays and how often it is read. For a figure computed for your data
 size, use `--estimate-size` (below). The two can differ widely: for 100 GB,
-`intelligent-tiering`'s computed saving is 0%, against its stated ~25%, because
-the estimate prices Intelligent-Tiering at its frequent-access tier, which costs
-what Standard does.
+`intelligent-tiering`'s computed saving is about 0% (slightly below, by its
+monitoring fee), against its stated ~25%, because the estimate prices
+Intelligent-Tiering at its frequent-access tier, which costs what Standard does.
+That is the most it costs: objects S3 moves to its colder tiers cost less.
 
 - **archive-optimization**: aggressive cost reduction for long-term archival
   data you rarely read.
@@ -227,8 +228,34 @@ table, which says so on stderr. They are net of your
 [contract pricing](/guides/cost/pricing): with `cost_control.pricing` set, each
 monthly cost shows its list price and savings beside it, and a `Discounts
 applied` line names them. The estimate leaves out retrieval, transition requests
-and minimum storage durations. For `intelligent-tiering`, it also leaves out the
-per-object monitoring fee, and prices the whole size at the Frequent Access tier.
+and minimum storage durations. For `intelligent-tiering`, it prices the whole
+size at the Frequent Access tier, the most the class costs, since objects S3
+moves to its colder tiers cost less and its archive tiers aren't modelled.
+
+Since v0.54.0 it counts that template's monitoring fee too, $0.0025 per 1,000
+objects of 128 KB or more a month
+([#2444](https://github.com/scttfrdmn/cargoship/issues/2444)). It is charged on
+the objects `--estimate-objects N` says the size is stored as, else on one per
+100 MiB, as the [budget gate](/guides/cost/budgets) assumes for a chunked
+upload, and on no more objects than the size holds at 128 KB each. The output
+gives it on its own line, `Of that, the INTELLIGENT_TIERING monitoring fee: …`.
+Before, it was left out, so the estimate was low by the fee. `--estimate-objects`
+needs `--estimate-size`, a template whose last transition is to
+INTELLIGENT_TIERING, and a count of 0 or more; otherwise it is a usage error
+(exit code 2).
+
+One object per 100 MiB is low for a prefix of smaller objects. A
+[direct upload](/intro/how-it-works#small-uploads-direct-mode) stores each file
+as an object, and a small incremental version packs chunks well under 100 MiB.
+For 100 GB of 1 MiB objects, the fee is 100 times the assumed one. So when it
+assumes the count, the estimate also gives the most the fee can be, with every
+object at 128 KB: $2.05 a month for 100 GB. For the real fee, pass
+`--estimate-objects` the prefix's object count, from S3's listing or Storage
+Lens, or the `Objects` line of [`cargoship estimate`](/guides/cost/estimate) on
+the source.
+
+KB, MiB and GB here are binary units, as AWS bills them: 1,024 bytes, 2^20
+bytes and 2^30 bytes.
 
 ## Exporting, importing & removing
 

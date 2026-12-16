@@ -7,39 +7,62 @@ import (
 	"testing"
 	"time"
 
-	"github.com/scttfrdmn/cargoship/pkg/testutils"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
+// TestGlobalCongestionControllerStart pins that Start returns at once and
+// that every loop it starts returns once its context is canceled, the
+// cross-prefix coordination loop too (#2462). The test waits on the loops
+// themselves, not on a duration. The goroutine-count check it made before
+// ignored every goroutine whose stack holds "congestion", which is all of
+// Start's, so it couldn't see one that leaked. It counted only the
+// goroutines other tests leave running (about 200 in this package), so
+// under heavy load it could fail on a count that this test doesn't set.
+//
+// A loop that doesn't return on cancel hangs Wait until go test's -timeout,
+// which fails the run and prints that loop's stack.
 func TestGlobalCongestionControllerStart(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Skipping congestion controller test in short mode")
+	for _, tc := range []struct {
+		name         string
+		communicator bool
+	}{
+		{"without a communicator", false},
+		{"with a communicator, which adds the coordination loop", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gcc := NewGlobalCongestionController(DefaultCoordinationConfig())
+			if tc.communicator {
+				// Only the coordinator's pointer to it is kept; the loop
+				// would first use it at its first tick, 5 s on.
+				gcc.SetCommunicator(nil)
+				require.NotNil(t, gcc.coordinator)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			gcc.Start(ctx)
+			cancel()
+			gcc.loops.Wait()
+		})
 	}
+}
 
-	detector := testutils.NewLeakDetector(t).
-		WithIgnored("congestion", "coordination", "optimization").
-		Start()
-	defer detector.Check()
-
-	config := DefaultCoordinationConfig()
-	gcc := NewGlobalCongestionController(config)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel() // Ensure goroutines are cancelled
-
-	// Start congestion controller (should not block)
-	gcc.Start(ctx)
-
-	// Give it a moment to start background loops
-	time.Sleep(time.Millisecond * 100)
-
-	// Cancel context to stop goroutines before test ends
-	cancel()
-
-	// Give goroutines time to stop
-	time.Sleep(time.Millisecond * 10)
-
-	// Should not panic or error
+// TestPipelineCoordinatorStart_StartsTheControllerBeforeItReturns pins the
+// #2471 review's nit 2. PipelineCoordinator.Start started the controller in
+// a goroutine, so when it returned the controller's loops could be not yet
+// counted (GlobalCongestionController.loops), and a wait on them could begin
+// first and return at once. It starts it in place now: once Start returns,
+// the controller runs with the coordinator's context, and its loops end on
+// Stop.
+func TestPipelineCoordinatorStart_StartsTheControllerBeforeItReturns(t *testing.T) {
+	gcc := NewGlobalCongestionController(DefaultCoordinationConfig())
+	pc := NewPipelineCoordinator(context.Background(), nil, gcc)
+	require.NoError(t, pc.Start())
+	gcc.mu.RLock()
+	started := gcc.ctx
+	gcc.mu.RUnlock()
+	assert.True(t, started == pc.ctx, "the controller isn't started with the coordinator's context when Start returns")
+	require.NoError(t, pc.Stop())
+	gcc.loops.Wait()
 }
 
 func TestGlobalCongestionControllerRegisterPrefix(t *testing.T) {

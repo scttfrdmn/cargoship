@@ -236,6 +236,8 @@ var numericFlags = map[string]numericFlag{
 	"ghostship run --shard-count":  {args: []string{"ghostship", "run", "SRC", "s3://b/p", "--shard-count", "-1"}, want: "--shard-count must be 1-100"},
 	"lifecycle --estimate-size": {args: []string{"lifecycle", "--template", "archive-optimization", "--estimate-size", "-1"},
 		want: "--estimate-size must be a size in GB above 0"},
+	"lifecycle --estimate-objects": {args: []string{"lifecycle", "--template", "intelligent-tiering", "--estimate-size", "1",
+		"--estimate-objects", "-1"}, want: "--estimate-objects -1: give a count of 0 or more"}, // #2444
 	"migrate --compression-level": {args: []string{"migrate", "s3://a/b", "s3://b/p", "--compression-level", "99"},
 		want: "--compression-level must be 0 (content-aware) or 1-22"},
 	"migrate --shard-count":               {args: []string{"migrate", "s3://a/b", "s3://b/p", "--shard-count", "0"}, want: "--shard-count must be 1-100"},
