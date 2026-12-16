@@ -77,9 +77,11 @@ chunk by its size, from the scan
 ([#2444](https://github.com/scttfrdmn/cargoship/issues/2444),
 [#2469](https://github.com/scttfrdmn/cargoship/issues/2469)). Before, it billed
 the minimum and charged the fee on all of a side's objects or none, by their
-average size: 1,000 files of 4 KB beside 10 of 10 MB average about 105 KB, so
-all 1,010 were billed at 128 KB and none paid the fee, where S3 bills the 1,000
-at 128 KB and charges the fee on the 10.
+average size. Take 1,000 files of 4 KB beside 10 of 10 MB, which average about
+105 KB. In STANDARD_IA, ONEZONE_IA or GLACIER_IR, all 1,010 were billed at
+128 KB, where S3 bills only the 1,000 at 128 KB and the 10 at their size. In
+INTELLIGENT_TIERING, none paid the monitoring fee, where S3 charges it on the
+10.
 
 ::: tip Why request count matters
 S3 bills per 1,000 PUT/GET requests. Ten thousand tiny files uploaded

@@ -797,8 +797,9 @@ type ComparisonSizes struct {
 // (#2444, #2469): the 128 KB minimum of STANDARD_IA, ONEZONE_IA and
 // GLACIER_IR on each small one, and INTELLIGENT_TIERING's monitoring fee on
 // each of the others. 1,000 files of 4 KB beside 10 of 10 MB average about
-// 105 KB, so by their average all 1,010 were billed at 128 KB and none paid
-// the fee; S3 bills the 1,000 at 128 KB and charges the fee on the 10.
+// 105 KB, so by their average all 1,010 were billed at 128 KB in STANDARD_IA,
+// ONEZONE_IA or GLACIER_IR, where S3 bills the 1,000 so, and none paid the fee
+// in INTELLIGENT_TIERING, where S3 charges it on the 10.
 func (c *Calculator) EstimateWithComparisonOfSizes(
 	ctx context.Context,
 	fileCount, chunkCount int,
