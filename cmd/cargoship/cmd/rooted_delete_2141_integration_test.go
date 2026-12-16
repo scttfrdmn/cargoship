@@ -116,6 +116,7 @@ func TestDelete_ARootedUploadIsDeletedWhole(t *testing.T) {
 		{name: "resume layout, chunked", args: []string{"--direct-upload=false"}},
 		{name: "resume layout, direct", args: []string{"--direct-upload=true"}},
 		{name: "resume layout, some chunks under /x/", layout: "split", args: []string{"--direct-upload=false", "--shard-count", "4"}},
+		{name: "resume layout, chunked, by s3://b//x", url: "//x", args: []string{"--direct-upload=false"}},
 		{name: "v0.43.1 layout, chunked", layout: "v0.43.1", args: []string{"--direct-upload=false"}},
 		{name: "v0.43.1 layout, direct", layout: "v0.43.1", args: []string{"--direct-upload=true"}},
 		{name: "v0.43.1 layout, chunked, by s3://b//x", layout: "v0.43.1", url: "//x", args: []string{"--direct-upload=false"}},
@@ -154,7 +155,8 @@ func TestDelete_ARootedUploadIsDeletedWhole(t *testing.T) {
 			out, err = runOut(t, NewDeleteCmd(), u, "--region", testRegion, "--yes")
 			require.NoError(t, err, "delete:\n%s", out)
 			assert.Contains(t, out, "Deletion complete!")
-			assert.Contains(t, out, "Not in manifest:  2 object(s)", "it says what it found there that the manifest doesn't name")
+			assert.Contains(t, out, "Not in manifest:  2 object(s) under s3://"+e.bucket+"//x/uploads/"+id+"/",
+				"it says what it found there that the manifest doesn't name, and where (#2472 review, N5)")
 			assert.NotContains(t, out, "Already gone", "each object the manifest names is where a read finds it")
 			assert.Empty(t, e.keys(t, "/x/uploads/"+id), "every object under /x/uploads/%s/ is deleted, %q among them", id, strays)
 			assert.Empty(t, e.keys(t, "x/uploads/"+id), "and every one under x/uploads/%s/", id)
@@ -298,11 +300,13 @@ func TestDelete_ARootedUploadStoredTwiceIsRefused(t *testing.T) {
 // permission, and deletes nothing. It never goes on without the listing.
 func TestDelete_RefusesWhenItCantListTheRootedPrefix(t *testing.T) {
 	for _, tc := range []struct {
-		name, layout, listed string
+		name, layout, listed, why string
 	}{
 		{name: "an upload that records /x, moved", layout: "moved", listed: "/x/uploads/<id>/"},
-		{name: "a version built on one that records /x", layout: "child", listed: "/x/uploads/"},
-		{name: "an upload written before v0.51.0", layout: "old", listed: "/x/uploads/"},
+		{name: "a version built on one that records /x", layout: "child", listed: "/x/uploads/",
+			why: `records the prefix "/x"`},
+		{name: "an upload written before v0.51.0", layout: "old", listed: "/x/uploads/",
+			why: "upload <id> records manifest format 2.2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)
@@ -335,6 +339,10 @@ func TestDelete_RefusesWhenItCantListTheRootedPrefix(t *testing.T) {
 			assert.Contains(t, err.Error(), listed, "it names the prefix")
 			assert.Contains(t, err.Error(), "s3:ListBucket", "and the permission")
 			assert.Contains(t, err.Error(), "AccessDenied", "and the listing that failed")
+			if tc.why != "" {
+				// #2472 review, N5: and the version and why.
+				assert.Contains(t, err.Error(), strings.ReplaceAll(tc.why, "<id>", id))
+			}
 			assert.Contains(t, err.Error(), "Nothing was deleted")
 			assert.Positive(t, denied.Load())
 			assert.Equal(t, before, e.bucketState(t, "x"), "nothing was deleted")

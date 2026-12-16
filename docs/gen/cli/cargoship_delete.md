@@ -119,18 +119,24 @@ and such a release stored its manifest there too. Delete reads it there, and
 deletes it whole: what it holds under /PREFIX/uploads/&lt;id&gt;/, the objects
 there its manifest doesn't name among them, and, when PREFIX has a // or a
 . or .. segment, the direct files such a release stored under that prefix
-with them collapsed (/X/Y/uploads/&lt;id&gt;/ for /X//Y). It refuses, in a dry run
-too, and deletes nothing, when the listing of /PREFIX/uploads/&lt;id&gt;/ fails,
-when a final manifest of the upload is stored both there and under
-PREFIX/uploads/&lt;id&gt;/, as a copy of one is, and for a PREFIX such as /X/..,
-whose files are under /uploads/&lt;id&gt;/, where nothing tells them from a
-bucket-root upload's
+with them collapsed (/X/Y/uploads/&lt;id&gt;/ for /X//Y). The objects there the
+manifest doesn't name are named and kept, as that root is also where an
+upload to /X/Y was stored. It refuses, in a dry run too, and deletes
+nothing, when the listing of /PREFIX/uploads/&lt;id&gt;/ fails, when a final
+manifest of the upload is stored both there and under PREFIX/uploads/&lt;id&gt;/,
+as a copy of one is, and for a PREFIX such as /X/.., whose files are under
+/uploads/&lt;id&gt;/, where nothing tells them from a bucket-root upload's
 (https://github.com/scttfrdmn/cargoship/issues/2141). Its check of the
 uploads that depend on the one it deletes lists /PREFIX/uploads/ too, for
-those such a release stored there, when that upload, or one under
-PREFIX/uploads/, records such a prefix or a manifest format before 2.3,
+those such a release stored there: when that upload, or one under
+PREFIX/uploads/, records such a prefix, and when that upload, or one under
+PREFIX/uploads/ that depends on it, records a manifest format before 2.3,
 which every release before v0.51.0 wrote. A listing there that fails
-refuses the delete: allow s3:ListBucket on /PREFIX/uploads/.
+refuses the delete: allow s3:ListBucket on /PREFIX/uploads/. An upload with
+no manifest that has objects under /PREFIX/uploads/&lt;id&gt;/, however PREFIX is
+spelled, is refused; if that listing fails, the delete is refused when a
+version under PREFIX/uploads/ records such a prefix or format, and warns
+otherwise.
 
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none

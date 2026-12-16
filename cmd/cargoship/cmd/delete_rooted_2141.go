@@ -3,6 +3,8 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -66,6 +68,89 @@ func (r *rootedDelete) manifestKeys() []string {
 	return r.manifests
 }
 
+// cleanedRoots returns the roots of r but its own, nil for a nil r: the root
+// a release before v0.44.0 stored a direct upload's files in when path.Join
+// changed its prefix (#2143), in the uploads/ tree of the prefix it cleaned
+// to, where only the objects the manifest names are deleted.
+func (r *rootedDelete) cleanedRoots() []string {
+	if r == nil || len(r.roots) < 2 {
+		return nil
+	}
+	return r.roots[1:]
+}
+
+// unlistedWhere says where unlisted, the objects of upload uploadID under its
+// roots that its manifest, read under prefix in bucket, doesn't name, are:
+// under its own uploads/<id>/, and, for an upload held rooted, under
+// /p/uploads/<id>/, named in full, as that is no root under the prefix
+// (#2472 review, N5).
+func (r *rootedDelete) unlistedWhere(bucket, prefix, uploadID string, unlisted []string) string {
+	own := "uploads/" + uploadID + "/"
+	if r == nil {
+		return own
+	}
+	var under, rooted bool
+	for _, k := range unlisted {
+		if strings.HasPrefix(k, r.own) {
+			rooted = true
+		} else {
+			under = true
+		}
+	}
+	switch {
+	case under && rooted:
+		return fmt.Sprintf("%s and s3://%s/%s", own, bucket, r.own)
+	case rooted:
+		return "s3://" + bucket + "/" + r.own
+	}
+	return own
+}
+
+// printKeptUnderCleanedRoot names on w kept, the objects under a cleaned root of an
+// upload held rooted (cleanedRoots) that its manifest doesn't name. delete
+// keeps them, as that root is also where an upload to the prefix path.Join
+// cleaned to was stored, but it kept them without a word (the #2472 review,
+// N2).
+func printKeptUnderCleanedRoot(w io.Writer, bucket string, kept []string, uploadID string) {
+	if len(kept) == 0 {
+		return
+	}
+	root := kept[0][:strings.Index(kept[0], "/uploads/"+uploadID+"/")]
+	_, _ = fmt.Fprintf(w, "   Not deleted:      %d object(s) under s3://%s/%s/uploads/%s/ the manifest doesn't name. A release "+
+		"before v0.44.0 stored this upload's files there, and the uploads to s3://%s/%s too, so they may be another's; "+
+		"if they are this one's, remove them by hand (%s):\n", len(kept), bucket, root, uploadID, bucket, root,
+		pipeline.StrayPrefixRemovalGuide)
+	for i, k := range kept {
+		if i == 10 {
+			_, _ = fmt.Fprintf(w, "     ... and %d more\n", len(kept)-10)
+			break
+		}
+		_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, k)
+	}
+}
+
+// notStoredError is delete's error for upload uploadID when nothing of it is
+// stored under prefix in bucket (#2331): notFound is the manifest read's.
+// It looks under the upload's rooted roots (rootedOrphanRoots) first, where
+// a run of a release before v0.44.0 for s3://b//p stored it, as it said
+// "nothing else is stored" of an upload stored only there (the #2472 review,
+// I1): an object there is rootedOrphanError, and a listing that fails is
+// named.
+func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID string, notFound error) error {
+	root, err := rootHoldingObjects(ctx, c, bucket, rootedOrphanRoots(prefix, uploadID))
+	switch {
+	case err == nil && root != "":
+		return rootedOrphanError(bucket, prefix, uploadID, root)
+	case err != nil:
+		return fmt.Errorf("no manifest is stored for upload %s under s3://%s/%s, and nothing else is stored under its "+
+			"uploads/%s/; whether anything is stored under s3://%s/%s, where a release before v0.44.0 stored an upload to "+
+			"s3://%s//%s, can't be told (%v); check the upload ID and the prefix (%w)", uploadID, bucket, prefix, uploadID,
+			bucket, root, bucket, manifest.NormalizePrefix(prefix), err, notFound)
+	}
+	return fmt.Errorf("no manifest is stored for upload %s under s3://%s/%s, and nothing else is stored under its uploads/%s/; "+
+		"check the upload ID and the prefix (%w)", uploadID, bucket, prefix, uploadID, notFound)
+}
+
 // planRootedDelete returns what a delete of upload m, read under prefix in
 // bucket, adds when m is held rooted (rootedDelete), and nil when it isn't:
 // one that records another prefix, or "/p" with nothing under its rooted
@@ -84,13 +169,24 @@ func (r *rootedDelete) manifestKeys() []string {
 //     review): each records "/p", so the keys of either name the objects
 //     under /p/uploads/<id>/, and deleting the one read would delete the
 //     other's data. A copy of a v0.43.1 layout to p/uploads/<id>/, which
-//     made it readable before v0.53.0, is one.
+//     made it readable before v0.53.0, is one. An object at a manifest's key
+//     that m names as one of its files is that file (ownFileKeys).
 func planRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *manifest.Manifest, bucket, prefix string) (*rootedDelete, error) {
 	root, err := manifest.HeldRootedAt(ctx, c, bucket, prefix, m)
 	if root == "" {
 		return nil, nil
 	}
-	rd := &rootedDelete{roots: manifest.RootedUploadRoots(m), manifests: manifest.RootedManifestObjectKeys(prefix, m.UploadID)}
+	// #2472 review, I2: a release before v0.44.0 stored a direct upload's
+	// files at /p/uploads/<id>/<path>, so a source file named manifest.json
+	// at the top of the tree is at a key a final manifest has. It is the
+	// upload's file, named as such, not a manifest.
+	files := ownFileKeys(m, prefix)
+	rd := &rootedDelete{roots: manifest.RootedUploadRoots(m)}
+	for _, k := range manifest.RootedManifestObjectKeys(prefix, m.UploadID) {
+		if !files[k] {
+			rd.manifests = append(rd.manifests, k)
+		}
+	}
 	rd.own = rd.roots[0]
 	if err == nil && manifest.RootedCleanedAtBucketRoot(m.Prefix) && root == rd.own {
 		// The root its files are in is listed after the one it was found
@@ -110,11 +206,11 @@ func planRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *manif
 			m.UploadID, heldRootedClauseAt(bucket, m.Bucket, m.Prefix, m.UploadID, root, nil), bucket, root,
 			pipeline.StrayPrefixRemovalGuide)
 	}
-	at, err := finalManifestRoot(ctx, c, bucket, uploadRoots(prefix, m.UploadID))
+	at, err := finalManifestRoot(ctx, c, bucket, uploadRoots(prefix, m.UploadID), files)
 	if err != nil {
 		return nil, fmt.Errorf("unable to list the roots of upload %s, so nothing was deleted: %w", m.UploadID, err)
 	}
-	rootedAt, err := finalManifestRoot(ctx, c, bucket, rd.roots)
+	rootedAt, err := finalManifestRoot(ctx, c, bucket, rd.roots, files)
 	if err != nil {
 		return nil, fmt.Errorf("unable to list the roots of upload %s, so nothing was deleted: %w", m.UploadID, err)
 	}
@@ -145,10 +241,36 @@ func rootHoldingObjects(ctx context.Context, c s3.ListObjectsV2APIClient, bucket
 	return "", nil
 }
 
+// ownFileKeys is the set of keys upload m, read under prefix, names its files
+// at: the key each is read from, the other spelling of it, held rooted, and
+// the keys an earlier release stored it at (manifest.ObjectKeys). It is how
+// dropDataFilesAtManifestKeys tells a file from a manifest (#1021).
+func ownFileKeys(m *manifest.Manifest, prefix string) map[string]bool {
+	at := manifest.NewObjectKeys(m, prefix)
+	keys := make(map[string]bool)
+	for _, f := range m.Files {
+		if f.S3Key == "" {
+			continue
+		}
+		k := at.Key(f.S3Key)
+		keys[f.S3Key], keys[k] = true, true
+		if twin, ok := at.RootedTwin(k); ok {
+			keys[twin] = true
+		}
+		for _, alt := range at.Alternates(k) {
+			keys[alt] = true
+		}
+	}
+	return keys
+}
+
 // finalManifestRoot returns the first of roots, upload roots each ending in
-// "/", that holds a final manifest object directly in it, "" when none does.
-// A listing that fails is an error.
-func finalManifestRoot(ctx context.Context, c s3.ListObjectsV2APIClient, bucket string, roots []string) (string, error) {
+// "/", that holds a final manifest object directly in it, "" when none does:
+// an object at one of files, which the upload names as one of its files
+// (ownFileKeys), is not one (#2472 review, I2). A listing that fails is an
+// error.
+func finalManifestRoot(ctx context.Context, c s3.ListObjectsV2APIClient, bucket string, roots []string,
+	files map[string]bool) (string, error) {
 	for _, root := range roots {
 		pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
 			Prefix: aws.String(root + "manifest")})
@@ -158,7 +280,8 @@ func finalManifestRoot(ctx context.Context, c s3.ListObjectsV2APIClient, bucket 
 				return "", fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
 			}
 			for _, o := range page.Contents {
-				if name := strings.TrimPrefix(aws.ToString(o.Key), root); isFinalManifestName(name) {
+				key := aws.ToString(o.Key)
+				if name := strings.TrimPrefix(key, root); isFinalManifestName(name) && !files[key] {
 					return root, nil
 				}
 			}
@@ -167,37 +290,94 @@ func finalManifestRoot(ctx context.Context, c s3.ListObjectsV2APIClient, bucket 
 	return "", nil
 }
 
-// needsRootedListing reports whether a delete's guard (checkDeleteGuard)
-// lists RootedUploadsPrefix(prefix) too, for the versions a release before
-// v0.44.0 stored for s3://b//p that may build on the upload it deletes
-// (#2141): when the upload, target, or a version the listing under p found,
-// in all, records the prefix "/p", or may have been written by such a
-// release (manifest.MayPredateV044). Such a version is built on one such a
-// release wrote, so a dataset every version of which a release since
-// v0.51.0 wrote lists nothing under /p/, and a role whose policy covers only
-// p/* deletes it as before. target is nil for an upload with no final
+// rootedListingTrigger returns why a delete's guard (checkDeleteGuard) lists
+// RootedUploadsPrefix(prefix) too, for the versions a release before v0.44.0
+// stored for s3://b//p that may build on upload uploadID, which it deletes
+// (#2141), and "" when it doesn't. It does when target, the upload's final
+// manifest, or a version the listing under p found, in all, records the
+// prefix "/p"; or when target, or a version in all that depends on it
+// (manifest.DependentUploads, transitively) or names its objects (keys,
+// manifest.ReferencingUploads), may have been written by such a release
+// (manifest.MayPredateV044). target is nil for an upload with no final
 // manifest, which no version builds on.
-func needsRootedListing(prefix string, target *manifest.Manifest, all []*manifest.Manifest) bool {
+//
+// A version such a release stored under /p/uploads/ that builds on the
+// upload, directly or through others, has one such a release, or a release
+// before v0.51.0, wrote between them and the upload, or is built on the
+// upload itself, which one wrote. So the format is judged only on the upload
+// and those that depend on it (the #2472 review): a dataset whose newest
+// version a release since v0.51.0 wrote is deleted from the newest down, by
+// a role whose policy covers only p/*, as before, whatever its older
+// versions' formats. The residual is a version a release before v0.44.0
+// stored under /p/uploads/ on one a release since v0.51.0 wrote: a binary of
+// such a release run on the dataset after v0.51.0. Its delete lists nothing
+// under /p/, and strands it.
+func rootedListingTrigger(prefix, uploadID string, target *manifest.Manifest, keys []string, all []*manifest.Manifest) string {
 	if manifest.RootedUploadsPrefix(prefix) == "" {
-		return false
+		return ""
 	}
 	for _, m := range append([]*manifest.Manifest{target}, all...) {
-		if m != nil && (manifest.IsRootedPrefix(m.Prefix) || manifest.MayPredateV044(m)) {
-			return true
+		if m != nil && manifest.IsRootedPrefix(m.Prefix) {
+			return fmt.Sprintf("upload %s records the prefix %q", recordedOrRead(m, target, uploadID), m.Prefix)
 		}
 	}
-	return false
+	if manifest.MayPredateV044(target) {
+		return formatClause(uploadID, target)
+	}
+	deps := unionIDs(manifest.DependentUploads(uploadID, all), manifest.ReferencingUploads(keys, all, prefix, uploadID))
+	for _, m := range all {
+		if m.UploadID != uploadID && slices.Contains(deps, m.UploadID) && manifest.MayPredateV044(m) {
+			return formatClause(m.UploadID, m)
+		}
+	}
+	return ""
+}
+
+// recordedOrRead is the upload ID a reason names for m: uploadID, the ID the
+// upload deleted is stored as, for target, which may record another (#1426).
+func recordedOrRead(m, target *manifest.Manifest, uploadID string) string {
+	if m == target {
+		return uploadID
+	}
+	return m.UploadID
+}
+
+// formatClause says why upload id, of manifest m, may have been written by
+// a release before v0.44.0 (manifest.MayPredateV044).
+func formatClause(id string, m *manifest.Manifest) string {
+	if m.Version == "" {
+		return fmt.Sprintf("upload %s records no manifest format, as a release before v0.51.0 may have written it", id)
+	}
+	return fmt.Sprintf("upload %s records manifest format %s, which every release before v0.51.0 wrote", id, m.Version)
+}
+
+// olderVersionClause returns why one of all, the versions under a prefix,
+// may have been written by a release before v0.44.0, or records the prefix
+// "/p" such a release saved, and "" when none does.
+func olderVersionClause(all []*manifest.Manifest) string {
+	for _, m := range all {
+		if manifest.IsRootedPrefix(m.Prefix) {
+			return fmt.Sprintf("upload %s records the prefix %q", m.UploadID, m.Prefix)
+		}
+	}
+	for _, m := range all {
+		if manifest.MayPredateV044(m) {
+			return formatClause(m.UploadID, m)
+		}
+	}
+	return ""
 }
 
 // rootedListingError is the guard's refusal when the listing of base, the
 // RootedUploadsPrefix of the prefix, fails (#2141): whether a version stored
 // there builds on upload uploadID can't be told, and no flag overrides that,
-// as none overrides a failed listing under the prefix (#1026).
-func rootedListingError(bucket, base, uploadID string, err error) error {
+// as none overrides a failed listing under the prefix (#1026). why is the
+// rootedListingTrigger that made the guard list there (#2472 review, N5).
+func rootedListingError(bucket, base, uploadID, why string, err error) error {
 	return fmt.Errorf("refusing to delete upload %s: a version stored under s3://%s/%s, where a release before v0.44.0 "+
-		"stored an upload to s3://%s/%s, may build on it, and the listing there failed (%w). Nothing was deleted. Allow "+
-		"s3:ListBucket on the prefix %s, and run delete again",
-		uploadID, bucket, base, bucket, strings.TrimSuffix(base, "/uploads/"), err, base)
+		"stored an upload to s3://%s/%s, may build on it, as %s, and the listing there failed (%w). Nothing was "+
+		"deleted. Allow s3:ListBucket on the prefix %s, and run delete again",
+		uploadID, bucket, base, bucket, strings.TrimSuffix(base, "/uploads/"), why, err, base)
 }
 
 // listRootedUploadIDs is listUploadIDs under RootedUploadsPrefix(prefix): the
@@ -242,12 +422,13 @@ func listRootedUploadIDs(ctx context.Context, c s3.ListObjectsV2APIClient, bucke
 // RootedLocation), and the partial manifest of each that has none (#1625). One
 // that can't be read is unreadable, as one under prefix is (#919), and so is
 // a partial one that records another upload ID (readPartialManifests). A
-// listing that fails is rootedListingError.
-func readRootedManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string,
+// listing that fails is rootedListingError, naming why, the
+// rootedListingTrigger.
+func readRootedManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID, why string,
 	known []string) (finals, partials []*manifest.Manifest, unreadable []unreadableManifest, err error) {
 	final, interrupted, err := listRootedUploadIDs(ctx, s3Client, bucket, prefix)
 	if err != nil {
-		return nil, nil, nil, rootedListingError(bucket, manifest.RootedUploadsPrefix(prefix), uploadID, err)
+		return nil, nil, nil, rootedListingError(bucket, manifest.RootedUploadsPrefix(prefix), uploadID, why, err)
 	}
 	skip := map[string]bool{uploadID: true}
 	for _, id := range known {
@@ -303,7 +484,7 @@ func isOwnObject(readPrefix string, m *manifest.Manifest, key string) bool {
 }
 
 // guardTarget is the manifest of the upload a delete removes that its guard
-// judges (needsRootedListing): m for one with a final manifest, nil for an
+// judges (rootedListingTrigger): m for one with a final manifest, nil for an
 // interrupted one, or one with no manifest, which no version builds on.
 func guardTarget(m *manifest.Manifest, interrupted *uploadManifestState, orphan *orphanState) *manifest.Manifest {
 	if interrupted != nil || orphan != nil {
@@ -312,15 +493,89 @@ func guardTarget(m *manifest.Manifest, interrupted *uploadManifestState, orphan 
 	return m
 }
 
+// rootedOrphanRoots returns the roots a release before v0.44.0 stored the
+// objects of upload uploadID in for s3://b//p, p being prefix however it was
+// spelled: /p/uploads/<id>/, then, when path.Join changes p, the root such a
+// release stored a direct upload's files in (manifest.RootedUploadRoots). It
+// is nil at a bucket root.
+func rootedOrphanRoots(prefix, uploadID string) []string {
+	p := manifest.NormalizePrefix(prefix)
+	if p == "" {
+		return nil
+	}
+	return manifest.RootedUploadRoots(&manifest.Manifest{UploadID: uploadID, Prefix: "/" + p})
+}
+
+// rootedOrphanProbe is a failed listing of a rooted root of an upload with no
+// manifest (probeRootedOrphan): judged once the guard has read the versions
+// under the prefix (judge).
+type rootedOrphanProbe struct {
+	root string // the root whose listing failed
+	err  error
+}
+
+// probeRootedOrphan lists the rooted roots (rootedOrphanRoots) of upload
+// uploadID, which has no manifest of any kind under prefix and has objects
+// there (#1563), for those a run of a release before v0.44.0 for s3://b//p
+// stored (#2141). delete looked there only when prefix was spelled "/p", and
+// the parser reads s3://b//p as p, so by either URL, or by --prefix p, it
+// deleted what was under p/uploads/<id>/, said "Deletion complete!", and left
+// what was under /p/uploads/<id>/ billed, that run's plaintext partial
+// manifest among it (the #2472 review, I1). An object there is
+// rootedOrphanError. A listing that fails is returned, to be judged.
+func probeRootedOrphan(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID string) (*rootedOrphanProbe,
+	error) {
+	root, err := rootHoldingObjects(ctx, c, bucket, rootedOrphanRoots(prefix, uploadID))
+	switch {
+	case err != nil:
+		return &rootedOrphanProbe{root: root, err: err}, nil
+	case root != "":
+		return nil, rootedOrphanError(bucket, prefix, uploadID, root)
+	}
+	return nil, nil
+}
+
+// judge refuses the delete of upload uploadID, which has no manifest under
+// prefix, when its probe failed (probeRootedOrphan) and a version under the
+// prefix, of all, records the prefix "/p" or may have been written by a
+// release before v0.44.0 (olderVersionClause), as the guard refuses when it
+// can't list /p/uploads/: what such a release stored of the upload there
+// can't be told. It refuses on any failure but S3's refusal too. Otherwise
+// it warns on w, naming the root, and the delete goes on: a dataset every
+// version of which a release since v0.51.0 wrote is deleted by a role whose
+// policy covers only p/*, as before. A nil p judges nothing.
+func (p *rootedOrphanProbe) judge(w io.Writer, bucket, prefix, uploadID string, all []*manifest.Manifest) error {
+	if p == nil {
+		return nil
+	}
+	head := fmt.Sprintf("refusing to delete upload %s: it has no manifest, and whether objects of it are under s3://%s/%s "+
+		"too, where a release before v0.44.0 stored an upload to s3://%s//%s, can't be told: the listing there failed",
+		uploadID, bucket, p.root, bucket, manifest.NormalizePrefix(prefix))
+	switch why := olderVersionClause(all); {
+	case why != "":
+		return fmt.Errorf("%s (%w), and such a release may have stored some, as %s. Nothing was deleted. Allow "+
+			"s3:ListBucket on the prefix %s, and run delete again", head, p.err, why, p.root)
+	case !isAccessDenied(p.err):
+		return fmt.Errorf("%s (%w). Nothing was deleted. Fix the listing (permissions, throttling), and run delete again",
+			head, p.err)
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  Upload %s has no manifest, and S3 refused the listing of s3://%s/%s, where a release before "+
+		"v0.44.0 stored an upload to s3://%s//%s (%v). No version under s3://%s/%s was written by such a release, so "+
+		"nothing of it is likely there; anything that is isn't deleted. To look, allow s3:ListBucket on the prefix %s\n",
+		uploadID, bucket, p.root, bucket, manifest.NormalizePrefix(prefix), p.err, bucket, prefix, p.root)
+	return nil
+}
+
 // rootedOrphanError refuses the delete of upload uploadID, which has no
-// manifest under prefix, when objects are under its rooted roots too,
-// rooted's (#2141): a run of a release before v0.44.0 for s3://b//p stored
-// them, and nothing says whether it is still storing them, as an orphan's
-// listing says of its roots under prefix (#1563). The guide says how to
-// remove them by hand.
-func rootedOrphanError(bucket, prefix, uploadID string, rooted *rootedDelete) error {
-	return fmt.Errorf("refusing to delete upload %s: it has no manifest under s3://%s/%s, and objects are under "+
-		"s3://%s/%s too, where a release before v0.44.0 stored an upload to s3://%s//%s. Nothing was deleted. To "+
-		"remove them by hand, key by key, see %s", uploadID, bucket, manifest.UploadsPrefix(prefix)+uploadID+"/", bucket,
-		rooted.own, bucket, manifest.NormalizePrefix(prefix), pipeline.StrayPrefixRemovalGuide)
+// manifest under prefix, when objects of it are under root, one of its
+// rooted roots (rootedOrphanRoots, #2141): a run of a release before v0.44.0
+// for s3://b//p stored them, or the partial manifest of one, and delete
+// doesn't remove them, as nothing says what they are, or whether that run is
+// still storing them, as an orphan's listing says of its roots under prefix
+// (#1563). The guide says how to remove them by hand.
+func rootedOrphanError(bucket, prefix, uploadID, root string) error {
+	return fmt.Errorf("refusing to delete upload %s: it has no manifest, and objects of it are under s3://%s/%s, where a "+
+		"release before v0.44.0 stored an upload to s3://%s//%s. Delete doesn't remove an upload stored there with no "+
+		"manifest. Nothing was deleted. To remove them by hand, key by key, see %s",
+		uploadID, bucket, root, bucket, manifest.NormalizePrefix(prefix), pipeline.StrayPrefixRemovalGuide)
 }

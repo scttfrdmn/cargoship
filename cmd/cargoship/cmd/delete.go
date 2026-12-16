@@ -165,18 +165,24 @@ and such a release stored its manifest there too. Delete reads it there, and
 deletes it whole: what it holds under /PREFIX/uploads/<id>/, the objects
 there its manifest doesn't name among them, and, when PREFIX has a // or a
 . or .. segment, the direct files such a release stored under that prefix
-with them collapsed (/X/Y/uploads/<id>/ for /X//Y). It refuses, in a dry run
-too, and deletes nothing, when the listing of /PREFIX/uploads/<id>/ fails,
-when a final manifest of the upload is stored both there and under
-PREFIX/uploads/<id>/, as a copy of one is, and for a PREFIX such as /X/..,
-whose files are under /uploads/<id>/, where nothing tells them from a
-bucket-root upload's
+with them collapsed (/X/Y/uploads/<id>/ for /X//Y). The objects there the
+manifest doesn't name are named and kept, as that root is also where an
+upload to /X/Y was stored. It refuses, in a dry run too, and deletes
+nothing, when the listing of /PREFIX/uploads/<id>/ fails, when a final
+manifest of the upload is stored both there and under PREFIX/uploads/<id>/,
+as a copy of one is, and for a PREFIX such as /X/.., whose files are under
+/uploads/<id>/, where nothing tells them from a bucket-root upload's
 (https://github.com/scttfrdmn/cargoship/issues/2141). Its check of the
 uploads that depend on the one it deletes lists /PREFIX/uploads/ too, for
-those such a release stored there, when that upload, or one under
-PREFIX/uploads/, records such a prefix or a manifest format before 2.3,
+those such a release stored there: when that upload, or one under
+PREFIX/uploads/, records such a prefix, and when that upload, or one under
+PREFIX/uploads/ that depends on it, records a manifest format before 2.3,
 which every release before v0.51.0 wrote. A listing there that fails
-refuses the delete: allow s3:ListBucket on /PREFIX/uploads/.
+refuses the delete: allow s3:ListBucket on /PREFIX/uploads/. An upload with
+no manifest that has objects under /PREFIX/uploads/<id>/, however PREFIX is
+spelled, is refused; if that listing fails, the delete is refused when a
+version under PREFIX/uploads/ records such a prefix or format, and warns
+otherwise.
 
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
@@ -264,8 +270,7 @@ Examples:
 			// wrapping the read's once. It said "failed to download manifest
 			// from S3: failed to download manifest from S3: … NoSuchKey".
 			if manifest.IsNotFound(err) {
-				return fmt.Errorf("no manifest is stored for upload %s under s3://%s/%s, and nothing else is stored under its uploads/%s/; "+
-					"check the upload ID and the prefix (%w)", uploadID, bucket, prefix, uploadID, err)
+				return notStoredError(ctx, s3Client, bucket, prefix, uploadID, err)
 			}
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
@@ -276,12 +281,18 @@ Examples:
 			// lists and deletes too. Review of 7f3f385a, M1: one moved to the
 			// current layout is deleted as before, so this runs before any
 			// of its keys are built.
-			rooted, err := planRootedDelete(ctx, s3Client, m, bucket, prefix)
+			// #2472 review, I1: an upload with no manifest records no
+			// prefix, so its rooted roots are looked at from the prefix
+			// given, however it is spelled.
+			var rooted *rootedDelete
+			var orphanProbe *rootedOrphanProbe
+			if orphan != nil {
+				orphanProbe, err = probeRootedOrphan(ctx, s3Client, bucket, prefix, uploadID)
+			} else {
+				rooted, err = planRootedDelete(ctx, s3Client, m, bucket, prefix)
+			}
 			if err != nil {
 				return err
-			}
-			if rooted != nil && orphan != nil {
-				return rootedOrphanError(bucket, prefix, uploadID, rooted)
 			}
 			// #1616: a run that stopped while storing a chunk left its
 			// multipart upload open under uploads/<id>/, and S3 bills its
@@ -329,6 +340,9 @@ Examples:
 			guard, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, uploadID, guardTarget(m, interrupted, orphan),
 				keysToDelete)
 			if err != nil {
+				return err
+			}
+			if err := orphanProbe.judge(cmd.ErrOrStderr(), bucket, prefix, uploadID, guard.all); err != nil {
 				return err
 			}
 			guard.report(uploadID, overrides)
@@ -416,6 +430,10 @@ Examples:
 			// #2141: and under /p/uploads/<id>/, for an upload held rooted.
 			unlisted, kept, keptBy := splitNamedByOthers(unlistedObjectsIn(listed, rooted.sweepRoots(prefix, uploadID), keysToDelete),
 				guard.all, prefix, uploadID)
+			// #2472 review, N2: and the objects under the root path.Join
+			// cleaned the prefix to that the manifest doesn't name, which
+			// are kept, are named.
+			keptCleaned := unlistedObjectsIn(listed, rooted.cleanedRoots(), keysToDelete)
 			for _, k := range unlisted {
 				present[k] = listed[k]
 			}
@@ -489,9 +507,11 @@ Examples:
 				fmt.Printf("   Already gone:     %d data object(s) the manifest names are not in S3\n", gone)
 			}
 			if len(unlisted) > 0 && orphan == nil && !unreadablePartial {
-				fmt.Printf("   Not in manifest:  %d object(s) under uploads/%s/ the manifest doesn't name "+
-					"(a partial manifest, chunks of an interrupted run); deleted with it\n", len(unlisted), uploadID)
+				fmt.Printf("   Not in manifest:  %d object(s) under %s the manifest doesn't name "+
+					"(a partial manifest, chunks of an interrupted run); deleted with it\n", len(unlisted),
+					rooted.unlistedWhere(bucket, prefix, uploadID, unlisted)) // #2472 review, N5
 			}
+			printKeptUnderCleanedRoot(os.Stdout, bucket, keptCleaned, uploadID)
 			if n := len(open.stale); n > 0 {
 				fmt.Printf("   Incomplete:       %d multipart upload(s) under uploads/%s/ that received no part for over %s; "+
 					"aborted with it (S3 bills their parts until they are)\n", n, uploadID, orphanQuietPeriod)
@@ -1640,8 +1660,9 @@ type guardOverrides struct {
 //
 // #2141: and every manifest under /p/uploads/, where a release before v0.44.0
 // stored an upload to s3://b//p, when target, the upload's final manifest,
-// or a version the listing under p found records "/p" or may have been
-// written by such a release (needsRootedListing). Such a release built a
+// or a version the listing under p found records "/p", or when target, or a
+// version under p that depends on it, may have been written by such a release
+// (rootedListingTrigger). Such a release built a
 // version there on one under it or under p/uploads/, so a guard that listed
 // only p/uploads/ didn't see it, and the delete stranded it (the #2139
 // review, M1). A listing there that fails is an error, as one under p is.
@@ -1657,9 +1678,9 @@ func checkDeleteGuard(ctx context.Context, s3Client *s3.Client, kmsClient *kms.C
 	// names its objects as a final one does, and resume finishes the upload
 	// on them, so it is a dependent too.
 	partials, unreadablePartials := readPartialManifests(ctx, s3Client, kmsClient, bucket, prefix, interruptedIDs)
-	if needsRootedListing(prefix, target, append(slices.Clip(all), partials...)) {
+	if why := rootedListingTrigger(prefix, uploadID, target, keys, append(slices.Clip(all), partials...)); why != "" {
 		rootedAll, rootedPartials, rootedUnreadable, err := readRootedManifests(ctx, s3Client, kmsClient, bucket, prefix,
-			uploadID, slices.Concat(ids, interruptedIDs))
+			uploadID, why, slices.Concat(ids, interruptedIDs))
 		if err != nil {
 			return nil, err
 		}
