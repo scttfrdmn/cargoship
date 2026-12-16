@@ -693,7 +693,7 @@ command its refusal names.
 #### An encrypted manifest sealed under another key
 
 ```
-restore refused: upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz is sealed under KMS key arn:aws:kms:…:key/NEW, but upload 20261203-…, the version it builds on, is sealed under arn:aws:kms:…:key/OLD. … it is not trusted; if arn:aws:kms:…:key/NEW is a key of this dataset (a sync with --kms-key-id arn:aws:kms:…:key/NEW after arn:aws:kms:…:key/OLD), pass --trust-manifest-key arn:aws:kms:…:key/NEW
+restore refused: upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz is sealed under KMS key arn:aws:kms:…:key/NEW, but upload 20261203-…, the version it builds on, is sealed under arn:aws:kms:…:key/OLD. … it is not trusted; a change of key is trusted only when both keys are. If arn:aws:kms:…:key/OLD and arn:aws:kms:…:key/NEW are both keys of this dataset (a move from …/OLD to …/NEW, as a sync with --kms-key-id …/NEW after one with …/OLD makes), pass --trust-manifest-key arn:aws:kms:…:key/OLD --trust-manifest-key arn:aws:kms:…:key/NEW. If either isn't a key you know, someone else sealed or stored that version, and the dataset was tampered with
 ```
 
 Since v0.54.0 a reader judges the KMS key an encrypted manifest is sealed under
@@ -703,7 +703,31 @@ version it builds on, and the key its data is stored under. Anyone who may write
 to the bucket and use some KMS key you may decrypt with can seal a manifest that
 opens. A genuine key rotation looks the same: a `sync --kms-key-id NEW
 --encrypt-manifest` over versions sealed under the old key, or a sync whose alias
-now points at a new key. Find out which it is:
+now points at a new key. Either key can be the one someone else used: a version
+planted under their key, or an older version stored in place under their key
+below yours ([#2415](https://github.com/scttfrdmn/cargoship/issues/2415)). The
+refusal can also name a plaintext version above the one refused: `upload V1's
+encrypted manifest … is sealed under KMS key OLD, but upload V2, which builds on
+it, has a plaintext manifest stored with SSE-KMS under NEW`. A release before
+v0.52.0 stored such a version for an `upload --incremental --kms-key-id NEW`
+without `--encrypt-manifest` after a move from OLD, and before v0.54.0's release
+a read only warned about it. It is a change of key like any other. If the
+refusal adds that the plaintext version `records no KMS key for its data: it was
+stored without --kms-key-id, under the bucket's default key`, a release before
+v0.52.0 stored it for an `upload --incremental` without `--kms-key-id`, under the
+bucket's default encryption. If that is the dataset's history, trust both keys
+for the read. When the second key is the account's `aws/s3` key, trusting it
+accepts any plaintext version stored under it over the encrypted one, which
+anyone who may write to the bucket can store: trust it only for that read,
+knowing that. A full version (`sync --force --kms-key-id KEY --encrypt-manifest`,
+with the encrypted version's key) builds on neither, and stays encrypted, so the
+versions after it need neither key. If the refusal says the plaintext version
+`has a plaintext manifest written before v0.44.0 that records its data under
+NEW`, a release before v0.44.0 stored it for an `upload --incremental
+--kms-key-id NEW` without `--encrypt-manifest`, and its manifest under the
+bucket's default encryption. It is judged by the key it records, so trust OLD
+and NEW, not the bucket's default key. Find out which it is, for each key the
+refusal names:
 
 1. **Did you change the key?** Compare the new key with your own record: your sync
    commands, config, or the alias's history (CloudTrail `UpdateAlias`). AWS KMS
@@ -712,13 +736,19 @@ now points at a new key. Find out which it is:
    key, and KMS events record the `GenerateDataKey` on the new key. A write by your
    own sync role points to a rotation, and one by another identity doesn't.
 
-If the key is the dataset's, pass `--trust-manifest-key NEW_KEY_ARN` to each read
-(`restore`, `restore jobs download`, `download`, `browse`, `shell`, `verify`, the
-`dvc` commands, and `list`, `info`, `dataset list`, `dataset versions` and
-`dataset diff`, which only warn). The flag takes a key ARN or key ID, not an
-alias, and can be repeated or given a comma list. To stop needing it, write a full
-version under the new key: `sync --force --kms-key-id NEW --encrypt-manifest`. If the key
-isn't the dataset's, treat it as an incident, as above, and give readers
+If both keys are the dataset's, pass `--trust-manifest-key OLD_KEY_ARN
+--trust-manifest-key NEW_KEY_ARN` to each read (`restore`, `restore jobs download`,
+`download`, `browse`, `shell`, `verify`, the `dvc` commands, and `list`, `info`,
+`dataset list`, `dataset versions` and `dataset diff`, which only warn). A change
+of key is trusted only with both keys: trusting one of them, even your own,
+accepts nothing. A key that only data or a plaintext manifest is stored under,
+not an envelope, can be the account's AWS managed key, `aws/s3`, whose ARN looks
+like any other's. Check that it isn't before you trust it (`aws kms describe-key
+--key-id alias/aws/s3` shows that key's ARN), since S3 lets anyone who may write
+to the bucket store objects under it. The flag takes a key ARN or
+key ID, not an alias, and can be repeated or given a comma list. To stop needing it, write a full
+version under the new key: `sync --force --kms-key-id NEW --encrypt-manifest`. If
+either key isn't the dataset's, treat it as an incident, as above, and give readers
 `kms:Decrypt` on the dataset's keys only.
 
 If the refusal says the manifest names data stored with SSE-S3, or with no
@@ -773,12 +803,20 @@ refusal names the key, the key it was judged against, and the version above:
   dataset under OLD, pass `--trust-manifest-key OLD` on each run while the
   plaintext versions are in the chain, or write a full version under NEW. A fleet
   agent lists OLD in the signed config's `trust_manifest_keys`. Reads of the
-  result need `--trust-manifest-key NEW`, the key it is sealed under, not OLD.
+  result need both keys, `--trust-manifest-key OLD --trust-manifest-key NEW`, as
+  for any change of key.
   If OLD is the account's `aws/s3` key, don't trust it on each run: write the full
-  version instead (`sync --force`). If you
+  version instead (`sync --force`, or an `upload` without `--incremental`). If you
   don't know OLD, someone else stored that version, maybe under the account's
   `aws/s3` key, which anyone who may write to the bucket can use: treat it as an
   incident, as above.
+- **`the data of upload V, OBJECT, a plaintext version, is stored with SSE-KMS
+  under a key S3 doesn't name, …`.** S3 reported no key ID for that data, as an
+  S3-compatible store may for the AWS managed key. A read refuses such data
+  too, and no `--trust-manifest-key` names it. If you know the data, store it
+  again under the writer's key (`aws s3 cp s3://BUCKET/KEY s3://BUCKET/KEY --sse
+  aws:kms --sse-kms-key-id KEY_ARN`), or write a full version. Otherwise treat it
+  as an incident, as above.
 - **`… was read from its encrypted manifest …, but what it holds records no
   manifest encryption`.** CargoShip never seals such a manifest, and no flag gets
   past it. Treat it as an incident, as above.
