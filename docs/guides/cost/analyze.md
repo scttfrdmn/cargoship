@@ -24,43 +24,70 @@ cargoship analyze s3://my-bucket/data
 
 CargoShip walks the bucket, tallies object counts, sizes, and storage-class
 distribution, computes the current monthly cost, and projects the cost after
-re-archiving. An abridged run over a us-east-1 bucket of 6.7 million objects
-(2 million STANDARD, 1 million small STANDARD_IA, 3 million INTELLIGENT_TIERING,
-500,000 GLACIER_IR and 200,000 DEEP_ARCHIVE):
+re-archiving. The run below is abridged. It was computed on 2026-12-16 from
+the inputs in this table, for a us-east-1 bucket of 6.7 million objects, each
+class's objects all the same size. Prices are the us-east-1 AWS Price List as
+recorded on 2026-12-03 (CargoShip's `pkg/aws/pricing/testdata`). As on any
+run, the INTELLIGENT_TIERING monitoring fee and DEEP_ARCHIVE GETs come from
+the built-in table.
+
+| Class | Objects | Size of each |
+|-------|--------:|-------------:|
+| STANDARD | 2,000,000 | 1 MiB |
+| STANDARD_IA | 1,000,000 | 32 KiB |
+| INTELLIGENT_TIERING | 3,000,000 | 1 MiB |
+| GLACIER_IR | 500,000 | 64 KiB |
+| DEEP_ARCHIVE | 200,000 | 4 MiB |
 
 ```
 📦 Bucket Statistics:
    Total Objects:        6,700,000
-   Total Size:           6.3 TB
-   Average Object Size:  941 kB
+   Total Size:           6.1 TB
+   Average Object Size:  918 kB
 
 💰 CURRENT MONTHLY COSTS
 ═══════════════════════════════════════════════════════════
 
-   Storage Cost:         $80.81
+   Storage Cost:         $114.89
    Monitoring Fees:      $7.50  (INTELLIGENT_TIERING)
    Request Costs:        $1.14  (estimated)
 
-   Total Monthly Cost:  $89.45
-   Annual Cost: $1073.43
-   Prices: live, from the AWS Price List, and 2 from CargoShip's built-in table (verified 2026-12-03, 0 days old)
+   Total Monthly Cost:  $123.53
+   Annual Cost: $1482.39
+   Prices: live, from the AWS Price List, and 2 from CargoShip's built-in table (verified 2026-12-03, 13 days old)
 
 🎯 CARGOSHIP SAVINGS POTENTIAL
 ═══════════════════════════════════════════════════════════
 
 📦 After migrating to CargoShip (estimated):
-├─ Chunks:                601,088 (from 6,700,000 objects)
-├─ Total Size:            6.3 TB (same)
-└─ Projected Monthly Cost: $80.69
-   ├─ Storage:            $79.91 (same)
-   ├─ Monitoring fees:    $0.79  (89.5% reduction!)
+├─ Chunks:                586,250 (from 6,700,000 objects)
+├─ Total Size:            6.1 TB (same)
+└─ Projected Monthly Cost: $114.35
+   ├─ Storage:            $113.60
+   ├─ Monitoring fees:    $0.75  (90.0% reduction!)
    └─ Request costs:      FREE (amortized)
    At most: the chunks' sizes are modelled, so each is billed the most S3 can bill it (the 128 KB minimum, the monitoring fee).
 
-🎯 Monthly Savings:  at least $8.76 (9.8% reduction)
-💰 One-time Migration Cost:  $21.32
-⏱️  Payback Period: 2.4 months
+🎯 Monthly Savings:  at least $9.18 (7.4% reduction)
+📅 Annual Savings:   at least $110.13
+
+📊 Savings Breakdown:
+   Monitoring fees:      $6.75/month
+   Minimum size penalty: $1.28/month
+   Request costs:        $1.14/month
+
+💰 One-time Migration Cost:  $14.67
+⏱️  Payback Period: 1.6 months
 ```
+
+Total Size and Average Object Size are in decimal units (1 TB is 10^12 bytes,
+1 kB is 1,000 bytes), as the output prints them. The projected storage is
+$1.28 a month less than the current, the `Minimum size penalty` line; the two
+storage figures are each rounded. The bucket's 1,000,000 STANDARD_IA objects of
+32 KiB and 500,000 GLACIER_IR objects of 64 KiB are each billed at 128 KiB, and
+its DEEP_ARCHIVE objects pay 40 KB of overhead each, which the far fewer chunks
+mostly escape. `(same)` appears beside the projected storage only when the two
+are equal.
 
 The full output also shows the size and storage-class distribution, the
 estimated migration time, and recommendations.
@@ -112,20 +139,20 @@ and net of your [contract pricing](/guides/cost/pricing#contract-pricing). See
 With `cost_control.pricing` set in your [config
 file](/reference/configuration#cost-control-pricing), each AWS cost is the net
 cost, with the list price and the savings beside it, as in `estimate`. With an
-8% EDP on the bucket above:
+8% EDP on the bucket above, computed the same way:
 
 ```
-   Storage Cost:         $74.34 net (list $80.81, savings $6.46)
+   Storage Cost:         $105.70 net (list $114.89, savings $9.19)
    Monitoring Fees:      $6.90 net (list $7.50, savings $0.60)  (INTELLIGENT_TIERING)
    Request Costs:        $1.05 net (list $1.14, savings $0.09)  (estimated)
 
-   Total Monthly Cost:  $82.30 net (list $89.45, savings $7.16)
-   Annual Cost: $987.55 net (list $1073.43, savings $85.87)
+   Total Monthly Cost:  $113.65 net (list $123.53, savings $9.88)
+   Annual Cost: $1363.80 net (list $1482.39, savings $118.59)
    Discounts applied: EDP
    Net is after your cost_control.pricing.
 …
-🎯 Monthly Savings:  at least $8.06 net ($8.76 at list prices) (9.8% reduction)
-💰 One-time Migration Cost:  $19.61 net (list $21.32, savings $1.71)
+🎯 Monthly Savings:  at least $8.44 net ($9.18 at list prices) (7.4% reduction)
+💰 One-time Migration Cost:  $13.50 net (list $14.67, savings $1.17)
 ```
 
 The CargoShip saving is the net current cost less the net projected one, and the

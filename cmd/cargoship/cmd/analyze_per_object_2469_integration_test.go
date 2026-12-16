@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -81,4 +82,27 @@ func TestAnalyze_BillsEachObjectsMinimumAndFee(t *testing.T) {
 		"each small STANDARD_IA object at 128 KiB, each large one at its size")
 	assert.InDelta(t, 2*pricingfallback.IntelligentTieringMonitoringFee/1000, mix.Current.Monitoring, 1e-15,
 		"the fee on the 2 INTELLIGENT_TIERING objects of 128 KiB or more")
+}
+
+// TestAnalyze_ProjectedStorageSaysSameOnlyWhenItIs pins #2469's review on a
+// real scan. The bucket's 64 KB STANDARD_IA objects are billed at 128 KB
+// each, and the chunks they pack into aren't, so the projected storage
+// differs, where it said "(same)". In STANDARD, with no minimum, it is the
+// same.
+func TestAnalyze_ProjectedStorageSaysSameOnlyWhenItIs(t *testing.T) {
+	bucket, _ := analyzeHome(t) // 64 KB objects in STANDARD and STANDARD_IA
+	storageLine := func(prefix string) string {
+		t.Helper()
+		out, stderr, err := runAnalyzeCmd(t, "s3://"+bucket+"/"+prefix, "--region", testRegion, "--progress=false")
+		require.NoError(t, err, stderr)
+		for _, line := range strings.Split(out, "\n") {
+			if strings.Contains(line, "├─ Storage:") {
+				return line
+			}
+		}
+		t.Fatalf("no projected storage line:\n%s", out)
+		return ""
+	}
+	assert.NotContains(t, storageLine("data/STANDARD_IA/"), "(same)", "the chunks escape the 128 KB minimum")
+	assert.Contains(t, storageLine("data/STANDARD/"), "(same)")
 }
