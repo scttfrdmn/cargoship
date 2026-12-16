@@ -85,15 +85,35 @@ func (e *ConditionalRefusal) Unwrap() error { return e.Err }
 // probed: the restore makes it empty, so it holds no file already there.
 // One the restore can't make, or that is there and isn't a directory,
 // refuses the restore first, as RestoreRefusal refuses it (destDirRefusal).
-// One that can't be opened for another reason refuses it too, as it does
-// BatchRestore, perhaps for a reason worded otherwise.
+// One it may not be able to make, in a directory access(2) finds can't be
+// written to, is a *ConditionalRefusal, unless the restore is refused
+// whatever, when it is refused for that. One that can't be opened for
+// another reason refuses it too, as it does BatchRestore, perhaps for a
+// reason worded otherwise.
 func (se *SelectiveExtractor) DryRunRefusal(targets []string, destDir string) error {
 	if len(targets) == 0 {
 		return nil
 	}
-	if err := destDirRefusal(destDir); err != nil {
+	var mayDest *ConditionalRefusal
+	if err := destDirRefusal(destDir); err != nil && !errors.As(err, &mayDest) {
 		return err
 	}
+	err := se.answersRefusal(targets, destDir)
+	var may *ConditionalRefusal
+	switch {
+	case mayDest == nil:
+		return err
+	case err != nil && !errors.As(err, &may):
+		// Refused whatever: for destDir, as RestoreRefusal refuses it where
+		// access(2) is right, and else for the rest.
+		return mayDest.Err
+	}
+	return mayDest // the restore makes destDir first
+}
+
+// answersRefusal is DryRunRefusal's decision for each answer the probes of
+// destDir can give, past destDir's own refusal (destDirRefusal).
+func (se *SelectiveExtractor) answersRefusal(targets []string, destDir string) error {
 	root, err := os.OpenRoot(destDir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -272,6 +292,10 @@ func makeDestDirs(dir string) ([]madeDir, error) {
 	return made, nil
 }
 
+// unmakeableIf is what a ConditionalRefusal of a destination access(2)
+// finds can't be made is made for (destDirRefusal).
+const unmakeableIf = "no ACL or privilege lets the restore create the destination there"
+
 // destDirRefusal is RestoreRefusal's refusal of destDir itself, which it
 // makes before it decides anything else, found without making anything
 // (#2146 review, I1 and N3); or nil, for a directory there or one the
@@ -280,46 +304,64 @@ func makeDestDirs(dir string) ([]madeDir, error) {
 // So this refuses, with their wording:
 //   - a destDir that isn't there, when the directory makeDestDirs would
 //     make it in can't be written to (canMakeIn), as its first os.Mkdir
-//     fails;
+//     fails. Where access(2) says only that it can't be written to
+//     (EACCES), that is a *ConditionalRefusal: it asks for the right to
+//     add a file there too, which mkdir doesn't, so an ACL that grants
+//     only adding a subdirectory, as macOS's can, or a privilege it
+//     doesn't count makes it stricter (the #2448 review, round 2, R1);
+//   - a destDir that is, or is under, a symlink to nothing, which os.Stat
+//     takes for one that isn't there: makeDestDirs takes os.Mkdir's EEXIST
+//     for a directory another process made, and the next os.Mkdir, or
+//     os.MkdirAll, fails (R2);
 //   - a destDir, or a parent of it, that is there and isn't a directory,
-//     as os.MkdirAll does.
+//     or in a directory that can't be searched, as os.MkdirAll does
+//     (mkdirAllRefusal, R3).
 //
 // A destDir that can't be looked at for another reason is left to the
 // caller's os.OpenRoot.
 func destDirRefusal(destDir string) error {
-	var top string // the first directory makeDestDirs makes, if any
+	var top, below string // the first directory makeDestDirs makes, if any, and the next
 	for d := filepath.Clean(destDir); ; d = filepath.Dir(d) {
 		if _, err := os.Stat(d); !errors.Is(err, fs.ErrNotExist) {
 			break
 		}
-		top = d
+		below, top = top, d
 		if filepath.Dir(d) == d {
 			return nil
 		}
 	}
-	if top == "" {
-		if err := notADirectory(destDir); err != nil {
+	refused := func(path string, err error) error {
+		return fmt.Errorf("create destination directory: %w", &fs.PathError{Op: "mkdir", Path: path, Err: err})
+	}
+	switch _, err := os.Lstat(top); {
+	case top == "":
+		if err := mkdirAllRefusal(destDir); err != nil {
 			return fmt.Errorf("create destination directory: %w", err)
 		}
 		return nil
+	case err == nil && below == "": // destDir is a symlink to nothing: os.MkdirAll's os.Mkdir of it
+		return refused(destDir, syscall.EEXIST)
+	case err == nil: // top is: makeDestDirs's next os.Mkdir, through it
+		return refused(below, syscall.ENOENT)
 	}
 	in := filepath.Dir(top)
-	var err error
-	if info, statErr := os.Stat(in); statErr == nil && !info.IsDir() {
-		err = syscall.ENOTDIR // only on Windows, where a path under a file is one that isn't there
-	} else {
-		err = canMakeIn(in)
+	if info, err := os.Stat(in); err == nil && !info.IsDir() {
+		return refused(top, syscall.ENOTDIR) // only on Windows, where a path under a file is one that isn't there
 	}
-	if err != nil {
-		return fmt.Errorf("create destination directory: %w", &fs.PathError{Op: "mkdir", Path: top, Err: err})
+	switch err := canMakeIn(in); {
+	case errors.Is(err, syscall.EACCES):
+		return &ConditionalRefusal{If: unmakeableIf, Err: refused(top, err)}
+	case err != nil:
+		return refused(top, err)
 	}
 	return nil
 }
 
-// notADirectory is the error os.MkdirAll(path) gives when path, or a
-// parent of it, is there and isn't a directory, found as it finds it,
-// through path's own parents; or nil.
-func notADirectory(path string) error {
+// mkdirAllRefusal is the error os.MkdirAll(path) gives when path, or a
+// parent of it, is there and isn't a directory, or is in a directory that
+// can't be searched, found as it finds it, through path's own parents,
+// without making anything; or nil.
+func mkdirAllRefusal(path string) error {
 	info, err := os.Stat(path)
 	if err == nil {
 		if info.IsDir() {
@@ -335,7 +377,14 @@ func notADirectory(path string) error {
 		i--
 	}
 	if parent := path[:max(i, 0)]; len(parent) > len(filepath.VolumeName(path)) {
-		return notADirectory(parent)
+		if err := mkdirAllRefusal(parent); err != nil {
+			return err
+		}
+	}
+	if errors.Is(err, syscall.EACCES) {
+		// Its parent is a directory, which os.MkdirAll then makes it in,
+		// and can't search, as os.Stat found.
+		return &fs.PathError{Op: "mkdir", Path: path, Err: syscall.EACCES}
 	}
 	return nil
 }

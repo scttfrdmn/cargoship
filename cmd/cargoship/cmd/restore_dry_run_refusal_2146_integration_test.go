@@ -25,9 +25,11 @@ import (
 // answer, on stderr as "Would refuse" and in --json as would_refuse; and
 // one made for some answers, on stderr as "May refuse", with the answers,
 // and in --json as may_refuse (#2146 review, N1). A destination the
-// restore can't create is refused as the restore refuses it (I1): the dry
-// run said nothing, and the restore was refused. It still requests no
-// retrieval, and writes nothing.
+// restore can't create is refused for the restore's reason (I1): the dry
+// run said nothing, and the restore was refused. One in a directory that
+// can't be written to is one it may refuse, as access(2), which the dry
+// run reads it with, can be stricter than mkdir (the #2448 review, round
+// 2, R1). It still requests no retrieval, and writes nothing.
 func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 	const there = "a file already there"
 	for _, tc := range []struct {
@@ -53,7 +55,8 @@ func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 		{name: "names that differ only in case", files: []string{"/src/x.txt", "/src/X.txt"},
 			may: "if the destination ignores case: 1 output path collision(s), so a file would be silently lost"},
 		{name: "a destination that can't be created", files: []string{"/src/x.txt"}, missing: true, locked: true,
-			would: "create destination directory: mkdir {dest}: permission denied"},
+			may: "if no ACL or privilege lets the restore create the destination there: " +
+				"create destination directory: mkdir {dest}: permission denied"},
 		{name: "nothing to refuse", files: []string{"/src/x.txt", "/src/d/y.txt"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -73,7 +76,7 @@ func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 				t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 				dest = filepath.Join(locked, "out")
 			}
-			would := strings.ReplaceAll(tc.would, "{dest}", dest)
+			would, may := strings.ReplaceAll(tc.would, "{dest}", dest), strings.ReplaceAll(tc.may, "{dest}", dest)
 			if !tc.missing {
 				require.NoError(t, os.Mkdir(dest, 0o700))
 			}
@@ -91,8 +94,8 @@ func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 			} else {
 				assert.NotContains(t, out, "Would refuse")
 			}
-			if tc.may != "" {
-				assert.Contains(t, out, "⚠️  May refuse, "+tc.may)
+			if may != "" {
+				assert.Contains(t, out, "⚠️  May refuse, "+may)
 			} else {
 				assert.NotContains(t, out, "May refuse")
 			}
@@ -105,8 +108,8 @@ func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 			} else {
 				assert.NotContains(t, got, "would_refuse", "one it may refuse isn't one it would: %s", out)
 			}
-			if tc.may != "" {
-				cond, reason, _ := strings.Cut(strings.TrimPrefix(tc.may, "if "), ": ")
+			if may != "" {
+				cond, reason, _ := strings.Cut(strings.TrimPrefix(may, "if "), ": ")
 				may, _ := got["may_refuse"].(map[string]any)
 				assert.Equal(t, cond, may["if"], out)
 				assert.Contains(t, may["reason"], reason, out)

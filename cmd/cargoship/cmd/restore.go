@@ -1071,7 +1071,7 @@ func deprecateCacheGB(cmd *cobra.Command) {
 // leaves out whether a destination that isn't there can be created, which
 // the restore finds as it creates it (manifest.DryRunRefusal, #2146 review,
 // I1).
-const dryRunUnchecked = "   Not checked:       whether the destination ignores case or Unicode normalization, or on Windows makes " +
+const dryRunUnchecked = "   Not checked:       whether the destination ignores case or Unicode normalization, or, on Windows, makes " +
 	"8.3 short names\n" +
 	"                      or can be created when it isn't there;\n" +
 	"                      the restore probes it with files before it requests a retrieval or writes anything\n"

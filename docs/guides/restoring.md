@@ -586,7 +586,7 @@ For a small upload whose one chunk is in DEEP_ARCHIVE, the dry run prints:
    Retrieval cost:    $0.0007 USD (Standard tier)
    Data transfer out: $0.0027 USD
                       if the data leaves AWS for the internet; to EC2 in us-east-1 it transfers nothing billable
-   Not checked:       whether the destination ignores case or Unicode normalization, or on Windows makes 8.3 short names
+   Not checked:       whether the destination ignores case or Unicode normalization, or, on Windows, makes 8.3 short names
                       or can be created when it isn't there;
                       the restore probes it with files before it requests a retrieval or writes anything
 ```
@@ -684,13 +684,18 @@ reads what is at the destination
   `reason`, and leaves it out of `would_refuse`.
 
 A destination that isn't there yet is neither made nor probed: the restore
-creates it empty, so no file is already there. One the restore can't create,
-in a directory you can't write to or on a read-only volume, is a refusal made
-whatever the probes answer. Its reason is the restore's,
-`create destination directory: mkdir …: permission denied` or
-`… read-only file system`. So is a destination that is a file, or is under
-one. On Windows the dry run doesn't check whether a destination can be
-created, and `Not checked` says so. The reason given for a refusal made
+creates it empty, so no file is already there. One the restore can't create
+is a refusal made whatever the probes answer, with the restore's reason,
+`create destination directory: mkdir …`. That covers a destination on a
+read-only volume, in a directory that can't be searched, that is a file or a
+symlink to nothing, or that is under either. One in a directory you can't
+write to is
+`⚠️  May refuse, if no ACL or privilege lets the restore create the destination there: …`.
+The dry run reads the directory's permissions with `access(2)` rather than
+creating anything, and that can be stricter than the restore: on macOS an ACL
+can allow adding a subdirectory but not a file, and the restore then creates
+the destination. On Windows the dry run doesn't check whether a destination
+can be created, and `Not checked` says so. The reason given for a refusal made
 whatever the probes answer is the one the restore gives on a destination that
 ignores neither case nor normalization. Elsewhere the restore may name
 another reason first. The summary still ends with `Not checked`, for what the
