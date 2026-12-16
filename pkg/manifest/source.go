@@ -832,6 +832,8 @@ type ManifestStorageGuard struct {
 	deferred map[int][]int
 	refused  []error
 	notes    []string
+	// prejudged holds what JudgeStored refused, by key (#2148).
+	prejudged map[string]error
 }
 
 // storedManifest is what the guard found for one version's manifest.
@@ -939,6 +941,9 @@ func (g *ManifestStorageGuard) Chain(c *ReadChain) *ManifestStorageGuard {
 // it when the object is under a KMS key, or when one of them is encrypted
 // (checkSealed).
 func (g *ManifestStorageGuard) GetObject(ctx context.Context, in *s3.GetObjectInput, opts ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	if rerr := g.prejudgedRefusal(aws.ToString(in.Key)); rerr != nil {
+		return nil, rerr // #2148: judged by its HEAD, and not retrieved
+	}
 	out, err := g.c.GetObject(ctx, in, opts...)
 	if err != nil {
 		return out, err

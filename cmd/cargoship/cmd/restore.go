@@ -279,7 +279,7 @@ Examples:
 			// #973: check and cost-cap first, request retrieval only after the
 			// dry-run return below. #2104: its chunks leave out those only
 			// files the destination can't create need (#2072).
-			gr := chunkRestorer(s3Client, restoreDays, se)
+			gr := chunkRestorer(s3Client, restoreDays, se, storage)
 			plan, err := glacierPreflight(ctx, progress, gr, bucket, restoreRun{se: se, targets: targetPaths,
 				destDir: outputDir, dryRun: dryRun, wait: wait}, restoreTier, maxRestoreCost)
 			if err != nil {
@@ -383,6 +383,7 @@ Examples:
 							job.AllowMixedRoots = allowMixed             // #1713 review
 							job.TrustPlaintext = trustPlaintext          // #2214
 							job.TrustManifestKeys = trustKeys            // #2300
+							job.RefusedChunkKeys = report.RefusedKeys()  // #2148
 							// #2128: the policy the pre-flight passed this restore under.
 							job.Overwrite, job.SkipExisting = existing.overwrite, existing.skip
 							jobErr = jobStore.Save(job)
@@ -404,6 +405,7 @@ Examples:
 						JobID:            jobID,
 						ChunksPending:    len(report.Frozen) + len(report.InProgress),
 						ChunksRequested:  len(report.JustRequested),
+						ChunksRefused:    len(report.Refused),
 						Tier:             string(restoreTier),
 						RetrievalCostUSD: report.EstimatedCostUSD,
 					}, storeErr)
@@ -918,12 +920,22 @@ func downloadedLine(m *manifest.Manifest, n int64) string {
 // also looks for a chunk at its other locations, as se's downloads do, so an
 // archive synced to a slashed prefix (#1105), or one with chunks where an
 // earlier release's resolution named them (#1637), passes the pre-flight.
-func chunkRestorer(c s3pkg.GlacierS3Client, days int32, se *manifest.SelectiveExtractor) *s3pkg.GlacierRestorer {
+//
+// #2148: it judges each archived chunk through guard, the guard se reads
+// through, by what the chunk's HEAD found, and leaves out of the retrieval
+// and its estimate each one whose read the guard refuses. A later read of
+// one fails with that refusal, as guard fails reads (readGuard).
+func chunkRestorer(c s3pkg.GlacierS3Client, days int32, se *manifest.SelectiveExtractor,
+	guard *manifest.ManifestStorageGuard) *s3pkg.GlacierRestorer {
 	gr := s3pkg.NewGlacierRestorer(c, days)
 	gr.AltKeys = se.AlternateObjectKeys
 	// #1391: the retrieval estimate, and the --max-restore-cost cap, are net
 	// of the config file's contract pricing.
 	gr.Contract = userContract()
+	gr.Refuse = func(ctx context.Context, o s3pkg.GlacierObjectInfo) error {
+		return guard.JudgeStored(ctx, o.Key, manifest.ObjectEncryption{Algorithm: o.ServerSideEncryption, KMSKeyID: o.SSEKMSKeyID},
+			o.LastModified)
+	}
 	return gr
 }
 
@@ -1090,7 +1102,8 @@ type restoreRun struct {
 }
 
 // preflight is what a restore's pre-flight found (glacierPreflight): keys,
-// the chunks the restore needs, with report, their accessibility and the
+// the chunks the restore needs, but for those it refused to retrieve
+// (report.Refused, #2148), with report, their accessibility and the
 // retrieval estimate, and refused, the targets it fails before it fetches
 // anything for them.
 type preflight struct {
@@ -1116,6 +1129,47 @@ func (p *preflight) addTo(out map[string]any) {
 		list = append(list, wouldFail{Path: r.Path, Reason: r.Err.Error()})
 	}
 	out["would_fail"] = list
+	// #2148: and each archived chunk it wouldn't retrieve, as a read of it
+	// would be refused, which is left out of the chunks and the cost.
+	chunks := []refusedChunk{}
+	if p.report != nil {
+		for _, r := range p.report.Refused {
+			chunks = append(chunks, refusedChunk{Key: r.Key, Reason: r.Err.Error()})
+		}
+	}
+	out["refused_chunks"] = chunks
+}
+
+// refusedChunk is an entry of a --json dry run's refused_chunks (#2148): an
+// archived chunk the restore wouldn't retrieve, as its read would be refused,
+// by its key, and why.
+type refusedChunk struct {
+	Key    string `json:"key"`
+	Reason string `json:"reason"`
+}
+
+// printRefusedChunks says on w which archived chunks the pre-flight left out
+// of the retrieval, as their reads would be refused, or with dryRun would
+// leave out (#2148): the first maxListedCopies of them, and why the first was
+// refused, with the way past.
+func printRefusedChunks(w io.Writer, refused []s3pkg.RefusedObject, dryRun bool) {
+	if len(refused) == 0 {
+		return
+	}
+	verb, fail := "aren't retrieved", "fail"
+	if dryRun {
+		verb, fail = "wouldn't be retrieved", "would fail"
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  %d archived object(s) %s, as a read of each would be refused, so nothing is paid or waited "+
+		"for them and their files %s (#2148):\n", len(refused), verb, fail)
+	for i, r := range refused {
+		if i == maxListedCopies {
+			_, _ = fmt.Fprintf(w, "     and %d more\n", len(refused)-i)
+			break
+		}
+		_, _ = fmt.Fprintf(w, "     %s\n", r.Key)
+	}
+	_, _ = fmt.Fprintf(w, "   %v\n   💡 %s\n", refused[0].Err, manifestTrustHint(refused[0].Err))
 }
 
 // keysPast is the chunk keys targets need, through se, but for those only
@@ -1199,6 +1253,17 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 // dry run. Those checks probe the destination with files, and a dry run
 // writes nothing. A restore whose chunks are all readable runs BatchRestore
 // at once, which refuses it the same way.
+//
+// #2148: nor are the archived chunks whose reads the guard the restore reads
+// through would refuse (#1560): gr judges each by its HEAD (chunkRestorer)
+// and leaves it out of the report, but for its Refused list, and of keys. A
+// restore had paid to retrieve such a chunk, and waited hours for it or saved
+// a job, then refused to write any file from it. They are named on w, and a
+// read of one fails with the guard's refusal, so the restore fails their
+// files, and is refused, as before, and restores the rest. A chain is judged
+// as a whole, as a read judges it: when a version of it is refused, so is
+// each chunk under a KMS key, whichever version it is of, and the chunks
+// outside KMS are read.
 func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, bucket string, run restoreRun,
 	tier s3pkg.RestoreTier, maxCost float64) (*preflight, error) {
 	refused := run.se.UnwritableTargets(run.targets, run.destDir)
@@ -1233,7 +1298,28 @@ func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestore
 	if run.dryRun || !report.AllAccessible() && !run.wait || len(refused) > outcomeReasons {
 		printRefused(w, refused, run.dryRun)
 	}
-	return &preflight{report: report, keys: keys, refused: refused}, nil
+	printRefusedChunks(w, report.Refused, run.dryRun)
+	return &preflight{report: report, keys: keysBut(keys, report.Refused), refused: refused}, nil
+}
+
+// keysBut is keys without those of refused, which the restore doesn't
+// retrieve (#2148): they aren't counted in a dry run's chunks and bytes, nor
+// in the egress of what was downloaded.
+func keysBut(keys []string, refused []s3pkg.RefusedObject) []string {
+	if len(refused) == 0 {
+		return keys
+	}
+	gone := make(map[string]bool, len(refused))
+	for _, r := range refused {
+		gone[r.Asked] = true
+	}
+	var rest []string
+	for _, k := range keys {
+		if !gone[k] {
+			rest = append(rest, k)
+		}
+	}
+	return rest
 }
 
 // warnRetrievalPricing says on stderr that report's retrieval estimate is
@@ -1268,6 +1354,7 @@ type pendingStatus struct {
 	JobID            string  `json:"job_id,omitempty"`
 	ChunksPending    int     `json:"chunks_pending"`
 	ChunksRequested  int     `json:"chunks_requested"`
+	ChunksRefused    int     `json:"chunks_refused,omitempty"` // #2148: left out, as their reads would be refused
 	Tier             string  `json:"tier"`
 	RetrievalCostUSD float64 `json:"retrieval_cost_usd"`
 	Error            string  `json:"error,omitempty"`

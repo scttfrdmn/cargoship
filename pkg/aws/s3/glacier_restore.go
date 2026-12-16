@@ -147,6 +147,12 @@ type GlacierObjectInfo struct {
 	ExpiresAt *time.Time
 	// SizeBytes is the content length from HeadObject.
 	SizeBytes int64
+	// ServerSideEncryption, SSEKMSKeyID and LastModified are how and when S3
+	// stored the object, as HeadObject reports them: what a reader that
+	// judges a manifest by its data's storage reads (#1560, #2148).
+	ServerSideEncryption string
+	SSEKMSKeyID          string
+	LastModified         time.Time
 }
 
 // intelligentTiering reports whether o is in INTELLIGENT_TIERING.
@@ -185,6 +191,10 @@ type AccessibilityReport struct {
 	// JustRequested contains the Frozen keys RequestRestore issued RestoreObject
 	// for. Check alone leaves it empty.
 	JustRequested []string
+	// Refused holds each archived object GlacierRestorer.Refuse refused, with
+	// why, in the order checked. They are in no other list, nor in Objects or
+	// the estimate: nothing is requested or waited for them (#2148).
+	Refused []RefusedObject
 	// EstimatedCostUSD is the approximate cost of retrieving the objects
 	// (USD), net of the GlacierRestorer's contract pricing (#1391): the
 	// restore requests and per-GB retrieval fees of the frozen objects, and
@@ -212,6 +222,7 @@ type AccessibilityReport struct {
 
 // Keys returns the key of every object checked, in order: where each was
 // found, which can differ from the key asked for (GlacierRestorer.AltKeys).
+// It leaves out the Refused ones (RefusedKeys).
 func (r *AccessibilityReport) Keys() []string {
 	keys := make([]string, len(r.Objects))
 	for i := range r.Objects {
@@ -220,9 +231,26 @@ func (r *AccessibilityReport) Keys() []string {
 	return keys
 }
 
+// RefusedKeys returns the key of each Refused object, in order.
+func (r *AccessibilityReport) RefusedKeys() []string {
+	keys := make([]string, len(r.Refused))
+	for i := range r.Refused {
+		keys[i] = r.Refused[i].Key
+	}
+	return keys
+}
+
 // AllAccessible returns true when every key is immediately downloadable.
 func (r *AccessibilityReport) AllAccessible() bool {
 	return len(r.Frozen) == 0 && len(r.InProgress) == 0
+}
+
+// RefusedObject is an archived object a GlacierRestorer's Refuse refused:
+// its key, where it was found; Asked, the key Check was given for it, which
+// differs when it was found at another location (AltKeys); and why.
+type RefusedObject struct {
+	Key, Asked string
+	Err        error
 }
 
 // GlacierRestorer checks S3 object accessibility and orchestrates
@@ -243,6 +271,14 @@ type GlacierRestorer struct {
 	// Contract is the user's contract pricing (cost_control.pricing, #1391):
 	// Check prices the retrieval fee net of it. nil is none.
 	Contract *pricing.Contract
+	// Refuse, when set, is asked by Check of each object it finds archived,
+	// frozen or with its retrieval in progress, with what its HEAD found. One
+	// it returns an error for is left out of the report but for Refused, so
+	// it is neither priced, requested nor waited for. A restore asks the
+	// guard it reads through, which would refuse the object's read (#2148):
+	// it had paid to retrieve, and waited for, objects whose files it then
+	// refused to write.
+	Refuse func(ctx context.Context, o GlacierObjectInfo) error
 }
 
 // NewGlacierRestorer creates a GlacierRestorer using the provided S3 client.
@@ -284,12 +320,18 @@ func (gr *GlacierRestorer) Check(ctx context.Context, bucket string, keys []stri
 		b.bytes += bytes
 	}
 
-	for _, key := range keys {
-		info, err := gr.locate(ctx, bucket, key)
+	for _, asked := range keys {
+		info, err := gr.locate(ctx, bucket, asked)
 		if err != nil {
 			return nil, err
 		}
-		key = info.Key
+		key := info.Key
+		if info.Status != GlacierObjectAccessible && gr.Refuse != nil {
+			if rerr := gr.Refuse(ctx, *info); rerr != nil {
+				report.Refused = append(report.Refused, RefusedObject{Key: key, Asked: asked, Err: rerr})
+				continue
+			}
+		}
 		report.Objects = append(report.Objects, *info)
 		report.TotalSizeGB += float64(info.SizeBytes) / (1024 * 1024 * 1024)
 
@@ -512,10 +554,13 @@ func (gr *GlacierRestorer) headObject(ctx context.Context, bucket, key string) (
 	sc := string(out.StorageClass)
 
 	info := &GlacierObjectInfo{
-		Key:           key,
-		StorageClass:  sc,
-		ArchiveStatus: string(out.ArchiveStatus),
-		Status:        GlacierObjectAccessible,
+		Key:                  key,
+		StorageClass:         sc,
+		ArchiveStatus:        string(out.ArchiveStatus),
+		Status:               GlacierObjectAccessible,
+		ServerSideEncryption: string(out.ServerSideEncryption),
+		SSEKMSKeyID:          aws.ToString(out.SSEKMSKeyId),
+		LastModified:         aws.ToTime(out.LastModified),
 	}
 	if out.ContentLength != nil {
 		info.SizeBytes = *out.ContentLength

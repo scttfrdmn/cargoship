@@ -727,6 +727,53 @@ isn't thrown away. Some probes fail on a destination however often they are
 made, such as the short-name probe on some network shares, so another
 destination is the way on.
 
+### Chunks whose reads would be refused {#refused-chunks}
+
+A restore refuses to read data that a manifest it doesn't trust decides, such
+as a plaintext manifest over KMS-encrypted data (see
+[Integrity](#integrity-verified-as-it-restores)). Since v0.54.0, from Glacier,
+Deep Archive or INTELLIGENT_TIERING's archive tiers, a restore or `browse`
+makes that check for each archived chunk before it requests anything. It uses
+how the chunk's HEAD says S3 stored it, and the same check the read makes
+([#2148](https://github.com/scttfrdmn/cargoship/issues/2148)). A chunk whose
+read would be refused isn't retrieved, waited for, priced, or counted against
+`--max-restore-cost`. The restore names it:
+
+```
+⚠️  1 archived object(s) aren't retrieved, as a read of each would be refused, so nothing is paid or waited for them and their files fail (#2148):
+     archives/uploads/20261203-9f3a6c2e1b0d4f57/shard-0/chunk-0.tar.zst
+   upload 20261203-9f3a6c2e1b0d4f57's data is stored with SSE-KMS under … it is not trusted
+   💡 if you know the manifest is genuine (…), pass --trust-plaintext-manifest
+```
+
+Before, the restore requested the retrieval of such a chunk, paid for it
+(INTELLIGENT_TIERING bills none), and waited hours or saved a job. Then it
+refused every file in the chunk.
+
+The restore still restores the files it can read, and fails the files of the
+refused chunks with the refusal. It exits `1` with `restore refused: …`, and
+the error says how many files of trusted versions it restored. When nothing
+else is left to retrieve, that happens at once.
+
+A chain of versions is judged as a whole, as a read judges it. When one
+version of the chain is refused, so is every chunk under a KMS key, whichever
+version it belongs to. Only the chunks outside KMS are read, since how such a
+chunk is stored shows nothing about the manifest.
+
+A `--dry-run` says which chunks it `wouldn't` retrieve. With `--json`, it
+lists each under `refused_chunks`, with its `key` and `reason`, and leaves them
+out of `chunks`, `bytes` and the cost. The list is `[]` when there are none.
+With `--trust-plaintext-manifest` or `--trust-manifest-key` the chunk is
+trusted, so it is retrieved and read as before.
+
+A restore that saves a job records the refused chunks in the job, and its
+`--json` status gives `chunks_refused`. The job's download checks them again,
+so their files fail with the same refusal, not as objects S3 can't serve yet.
+A download that trusts them (passing one of the flags) still can't read them,
+since they weren't retrieved. It says so: run the restore again with the flag,
+which requests their retrieval. A job saved before v0.54.0 records none, since
+its restore retrieved them.
+
 ## Deferred restore jobs
 
 Without `--wait`, a Glacier restore doesn't block for hours. Instead it requests

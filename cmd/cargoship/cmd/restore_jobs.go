@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -485,6 +486,30 @@ func jobTargets(se *manifest.SelectiveExtractor, m *manifest.Manifest, job *rest
 	return nil, fmt.Errorf("no selection criteria in job %s", job.ID)
 }
 
+// judgeUnretrieved judges again, through gr's guard (chunkRestorer), the
+// objects keys a job's restore didn't retrieve, as a read of each would be
+// refused (#2148), so a read of one it still refuses fails with the refusal.
+// One this download trusts (--trust-plaintext-manifest, --trust-manifest-key)
+// that is still archived wasn't retrieved, so its files fail: w says so, and
+// how to retrieve it. A check that fails is said on w, and the reads fail as
+// they may.
+func judgeUnretrieved(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, bucket string, keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	report, err := gr.Check(ctx, bucket, keys, "")
+	if err != nil {
+		_, _ = fmt.Fprintf(w, "⚠️  Couldn't check the %d object(s) the restore didn't retrieve, as their reads would be refused: %v\n",
+			len(keys), err)
+		return
+	}
+	if archived := append(slices.Clone(report.Frozen), report.InProgress...); len(archived) > 0 {
+		_, _ = fmt.Fprintf(w, "⚠️  The restore didn't retrieve %d object(s), as their reads would be refused, and they are still archived, "+
+			"so their files fail: %s. This download trusts them; to restore their files, run the restore again with the "+
+			"same flag, which requests their retrieval\n", len(archived), strings.Join(archived, ", "))
+	}
+}
+
 // jobRefusal is how `restore jobs check` asks, before it requests a job's
 // retrieval again, whether the job's download would be refused as a whole
 // (#2128 review): refusal is that download's error, with the settings saved
@@ -797,6 +822,11 @@ again once the destination can be written, or to another destination with
 				fmt.Print(savedPolicyLine(job, policy, job.OutputDir))
 			}
 			fmt.Printf("🚀 Restoring files to %s…\n", job.OutputDir)
+
+			// #2148: the objects the restore didn't retrieve, as their reads
+			// would be refused, are judged again, so their files fail with
+			// the refusal, not as objects S3 can't serve yet.
+			judgeUnretrieved(ctx, os.Stdout, chunkRestorer(s3Client, job.RestoreDays, se, storage), bucket, job.RefusedChunkKeys)
 
 			var stats *manifest.RestoreStats
 			targets, err := jobTargets(se, m, job) // the files `restore jobs check` asks about (#2128 review)

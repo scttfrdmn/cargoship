@@ -667,6 +667,14 @@ came from:
    if an `upload --incremental` without `--encrypt-manifest`, by a CargoShip
    older than v0.52.0, wrote it after the key changed.
 
+From Glacier or Deep Archive, since v0.54.0, the restore finds this before it
+requests any retrieval. It doesn't retrieve the chunks whose reads it would
+refuse, so you aren't billed for them and the restore doesn't wait on them. It
+names them, and restores the rest
+([#2148](https://github.com/scttfrdmn/cargoship/issues/2148); see
+[Chunks whose reads would be refused](/guides/restoring#refused-chunks)).
+A restore with the flag then requests their retrieval.
+
 If the manifest is genuine, pass `--trust-plaintext-manifest` to the command (the
 DVC remote can't pass it; see
 [the DVC plugin](/guides/dvc/plugin#a-plaintext-manifest-is-refused)). To stop
