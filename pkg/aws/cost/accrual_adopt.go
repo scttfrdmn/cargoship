@@ -534,8 +534,20 @@ func raise(s scale, e *AccrualEntry, prem premiums, k float64) scale {
 	return s
 }
 
-// floor raises e's first month (firstMonth) to recorded, what its record
-// cost at list prices, when that is more. The rest is booked once, at the
+// floor raises what e books in its first month to at least recorded, what
+// its record cost at list prices, when that is more: both a flat month
+// (firstMonth) and its first calendar span (firstSpan), from its start to a
+// calendar month on. It books the rest of recorded over the lesser of the
+// two. Storage accrues by calendar day, as S3 bills it, so the span holds
+// less than a month of storage from a month shorter than the next, and more
+// from one longer: about 5% from mid-month (02-15, 01-15), and up to about
+// 10% toward the month's end (02-28, 01-28 to 01-31). Floored against the flat
+// month alone, the span booked less than the record from 02-15 (#2455);
+// against the span alone, an entry from a long month booked less over its
+// life than v0.53.0 booked for it (the #2456 review), and a budget must not
+// count less for a long month. So the span books exactly the record's cost
+// from a short month, and a little more from a long one, as it did, and no
+// entry books less over its life than before. The rest is booked once, at the
 // upload, as requests (OneTime), so no later month books it again: under the
 // contract's request discounts, or at list where the PUT price is overridden
 // (the user's price is for the requests adoption counts, and nothing tells
@@ -543,7 +555,7 @@ func raise(s scale, e *AccrualEntry, prem premiums, k float64) scale {
 // override (pricelist's overrideKey has none for them), so the PUT's rate is
 // the rest's.
 func (p accrualPricer) floor(e *AccrualEntry, recorded float64) {
-	rest := recorded - e.firstMonth()
+	rest := recorded - min(e.firstMonth(), e.firstSpan())
 	if !(rest > 0) {
 		return
 	}
@@ -703,18 +715,23 @@ func (p accrualPricer) carriedRecap(e *AccrualEntry, now time.Time) (AccrualRepr
 // alike, and nothing booked once beyond its requests (scaledTo, #2278). It
 // is the trigger's marker, so a later lowering of the table's STANDARD
 // price or of its ceiling (regionalPremiums) doesn't re-price an entry
-// v0.53.0 and later priced (the #2427 review, N1). Those book the rest of
-// the carried cost once (floor), so an entry of theirs past the ceiling
-// has a one-time cost more than k times the table's requests, where k is
-// its storage price over the table's. One within the ceiling is priced by
-// one k as v0.52.x's is, and isn't above the ceiling the trigger checks
-// unless the ceiling is lowered under it, when capping it there is what
-// the cap means. The table's prices are v0.52.x's (its STANDARD storage,
-// PUT and part prices, and RequestsToUpload), which
-// TestPricedUncapped_TheTableIsV052xs pins: if one changed, an entry
-// v0.52.x stored would stop matching, and accrue above its ceiling for good
-// with nothing said, so a change to one prices this marker at v0.52.x's
-// (the #2427 review, N-b).
+// v0.53.0 and later priced (the #2427 review, N1). Those price the
+// storage of an entry whose carried k is past the ceiling at the ceiling,
+// and its requests at k, which is more, so no one k prices both; and floor
+// books the rest of the carried cost once, beyond its requests: at least k
+// less the ceiling times a month of the table's storage, as it takes the
+// lesser of a flat month and the first calendar span (#2455; the #2456
+// review: against the span alone, an entry from a long month whose k was
+// within about 5% of the ceiling, or up to 10% toward the end of January,
+// booked nothing once). One within the ceiling is priced by one k as v0.52.x's
+// is, and isn't above the ceiling the trigger checks unless the ceiling is
+// lowered under it, when capping it there is what the cap means. The
+// table's prices are v0.52.x's (its STANDARD storage, PUT and part prices,
+// and RequestsToUpload), which TestPricedUncapped_TheTableIsV052xs pins: if
+// one changed, an entry v0.52.x stored would stop matching, and accrue
+// above its ceiling for good with nothing said, so a change to any of them
+// fails that test before it can stop this marker matching v0.52.x's
+// entries (the #2427 review, N-b).
 func (p accrualPricer) pricedUncapped(e *AccrualEntry, now time.Time) bool {
 	table := *e
 	p.price(&table, even(1), now)
