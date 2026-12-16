@@ -252,13 +252,15 @@ func newRebalanceChecker(c RebalanceCheckClient, m *Manifest, bucket, readPrefix
 }
 
 // backupInfo is what the compaction backups beside an upload's manifest
-// show: whether one is stored, at either key the manifest may have, and the
-// manifests they hold. A version a release before v0.44.0 stored at
-// "<prefix>//uploads/" (#1012) has its manifest there, and a prune before
-// v0.52.0 left its backup beside it; a later prune stores one at
-// "<prefix>/uploads/" (#2032 review round 2).
+// show: whether one is stored, at each key the manifest may have
+// (backupKeys), and the manifests they hold. A version a release before
+// v0.44.0 stored at "<prefix>//uploads/" (#1012) has its manifest there, and
+// a prune before v0.52.0 left its backup beside it; a later prune stores one
+// at "<prefix>/uploads/" (#2032 review round 2). One such a release stored
+// under s3://b//p has its manifest under "/p/uploads/" (#2132), and a prune
+// of it up to v0.43.1 its backup beside it (#2144).
 type backupInfo struct {
-	keys       []string    // the backups stored, by UploadsPrefixes
+	keys       []string    // the backups stored, by backupKeys
 	ms         []*Manifest // the manifests they hold
 	unreadable bool        // one is gone at its GET, archived, or isn't a manifest
 	archived   []string    // of each one archived, what it is and to restore it
@@ -415,7 +417,7 @@ func uploadOfKey(prefix, bucket, key string) string {
 }
 
 // backup HEADs, once, the compaction backups beside upload id's manifest, at
-// each key it may have (backupInfo), and reads each one stored. A HEAD or a
+// each key it may have (backupKeys), and reads each one stored. A HEAD or a
 // GET that fails but as a missing object's does is an error: a backup that
 // may be stored isn't taken as gone. One a HEAD finds and a GET then doesn't,
 // or that isn't a manifest, is unreadable.
@@ -425,7 +427,7 @@ func (ck *rebalanceChecker) backup(ctx context.Context, id string) (*backupInfo,
 	}
 	b := &backupInfo{}
 	class := map[string]string{} // by key: the storage class its HEAD gave
-	for _, key := range uploadKeyCandidates(ck.readPrefix, id, ManifestFileNameGZ+CompactionBackupSuffix) {
+	for _, key := range ck.backupKeys(id) {
 		head, err := ck.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(key)})
 		switch {
 		case err == nil:
@@ -452,6 +454,26 @@ func (ck *rebalanceChecker) backup(ctx context.Context, id string) (*backupInfo,
 	}
 	ck.backups[id] = b
 	return b, nil
+}
+
+// backupKeys are the keys a compaction backup of upload id may have, beside
+// its manifest: under each of UploadsPrefixes(readPrefix), then, for m
+// recording the prefix "/p" (IsRootedPrefix) and read from p, under
+// "/p/uploads/" (rootedUploadsPrefix). A release before v0.44.0 stored an
+// upload to s3://b//p there, and a prune of it, up to v0.43.1, left its
+// backup beside it. Missing it, the check took a version a balance from
+// v0.42.0 to v0.43.1 then left naming only its own chunks for one never
+// compacted, and its files for clean (#2144). It is HEADed whether or not a
+// listing found m under it (HeldRooted): a member prune merged into m may
+// be there, and the HEAD only costs a request. m read from another prefix
+// is a copy, whose objects are under that one, as ObjectKeys reads them.
+func (ck *rebalanceChecker) backupKeys(id string) []string {
+	name := ManifestFileNameGZ + CompactionBackupSuffix
+	keys := uploadKeyCandidates(ck.readPrefix, id, name)
+	if IsRootedPrefix(ck.m.Prefix) && NormalizePrefix(ck.readPrefix) == NormalizePrefix(ck.m.Prefix) {
+		keys = append(keys, rootedUploadsPrefix(ck.m.Prefix)+id+"/"+name)
+	}
+	return keys
 }
 
 // readBackup reads the compaction backup at key, of the storage class its
