@@ -20,7 +20,7 @@ func TestNewStagingBufferManager(t *testing.T) {
 		GCTriggerThreshold:      0.9,
 	}
 
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 
 	assert.NotNil(t, sbm)
 	assert.NotNil(t, sbm.bufferPool)
@@ -42,7 +42,7 @@ func TestStagingBufferManager_Start(t *testing.T) {
 		GCTriggerThreshold:      0.9,
 	}
 
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -67,7 +67,7 @@ func TestStagingBufferManager_StageChunk(t *testing.T) {
 		GCTriggerThreshold:      0.9,
 	}
 
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -113,7 +113,7 @@ func TestStagingBufferManager_StageChunk_QueueFull(t *testing.T) {
 		GCTriggerThreshold:      0.9,
 	}
 
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 
 	// Fill the queue
 	for i := 0; i < 2; i++ {
@@ -155,7 +155,7 @@ func TestStagingBufferManager_GetStagedChunk(t *testing.T) {
 		GCTriggerThreshold:      0.9,
 	}
 
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 
 	// Add a staged chunk manually
 	testData := []byte("test staged data")
@@ -188,7 +188,7 @@ func TestStagingBufferManager_GetStagedChunk_NotFound(t *testing.T) {
 		GCTriggerThreshold:      0.9,
 	}
 
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 
 	// Try to get non-existent chunk
 	chunk, err := sbm.GetStagedChunk("non-existent")
@@ -207,7 +207,7 @@ func TestStagingBufferManager_ReleaseStagedChunk(t *testing.T) {
 		GCTriggerThreshold:      0.9,
 	}
 
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 
 	// Add a staged chunk
 	testData := []byte("test staged data")
@@ -240,7 +240,7 @@ func TestStagingBufferManager_ReleaseStagedChunk_NotExists(t *testing.T) {
 		GCTriggerThreshold:      0.9,
 	}
 
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 
 	// Try to release non-existent chunk - should not panic
 	sbm.ReleaseStagedChunk("non-existent")
@@ -257,7 +257,7 @@ func TestStagingBufferManager_GetActiveCount(t *testing.T) {
 		GCTriggerThreshold:      0.9,
 	}
 
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 
 	// Initially should be 0
 	assert.Equal(t, 0, sbm.GetActiveCount())
@@ -284,7 +284,7 @@ func TestStagingBufferManager_GetUtilization(t *testing.T) {
 		GCTriggerThreshold:      0.9,
 	}
 
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 
 	// Initially should be 0
 	assert.Equal(t, 0.0, sbm.GetUtilization())
@@ -311,7 +311,7 @@ func TestStagingBufferManager_CleanupExpired(t *testing.T) {
 		GCTriggerThreshold:      0.9,
 	}
 
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 
 	// Add an expired chunk
 	expiredChunk := &StagedChunk{
@@ -346,7 +346,7 @@ func TestNewBufferPool(t *testing.T) {
 		TargetChunkSizeMB: 16,
 	}
 
-	bp := NewBufferPool(config)
+	bp := newTestBufferPool(t, config)
 
 	assert.NotNil(t, bp)
 	assert.Equal(t, 0, len(bp.buffers))
@@ -360,7 +360,7 @@ func TestBufferPool_GetBuffer(t *testing.T) {
 		TargetChunkSizeMB: 16,
 	}
 
-	bp := NewBufferPool(config)
+	bp := newTestBufferPool(t, config)
 
 	// Get a buffer
 	buffer := bp.GetBuffer(1024)
@@ -375,7 +375,7 @@ func TestBufferPool_GetBuffer_ReuseExisting(t *testing.T) {
 		TargetChunkSizeMB: 16,
 	}
 
-	bp := NewBufferPool(config)
+	bp := newTestBufferPool(t, config)
 
 	// Add a buffer to the pool
 	existingBuffer := make([]byte, 16*1024*1024)
@@ -394,7 +394,7 @@ func TestBufferPool_ReturnBuffer(t *testing.T) {
 		TargetChunkSizeMB: 16,
 	}
 
-	bp := NewBufferPool(config)
+	bp := newTestBufferPool(t, config)
 
 	// Create a buffer of appropriate size
 	buffer := make([]byte, 16*1024*1024)
@@ -412,7 +412,7 @@ func TestBufferPool_ReturnBuffer_TooSmall(t *testing.T) {
 		TargetChunkSizeMB: 16,
 	}
 
-	bp := NewBufferPool(config)
+	bp := newTestBufferPool(t, config)
 
 	// Create a buffer that's too small
 	buffer := make([]byte, 1024)
@@ -430,7 +430,7 @@ func TestBufferPool_ReduceSize(t *testing.T) {
 		TargetChunkSizeMB: 16,
 	}
 
-	bp := NewBufferPool(config)
+	bp := newTestBufferPool(t, config)
 
 	// Add 4 buffers
 	for i := 0; i < 4; i++ {
@@ -451,7 +451,7 @@ func TestBufferPool_IncreaseSize(t *testing.T) {
 		TargetChunkSizeMB: 16,
 	}
 
-	bp := NewBufferPool(config)
+	bp := newTestBufferPool(t, config)
 
 	// Should start with 0 buffers
 	assert.Equal(t, 0, len(bp.buffers))
@@ -542,7 +542,7 @@ func TestStagingBufferManager_ProcessStagingRequest(t *testing.T) {
 		GCTriggerThreshold:      0.9,
 	}
 
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 
 	// Test successful processing
 	testData := "test data for processing"
@@ -589,7 +589,7 @@ func TestStagingBufferManager_ProcessStagingRequest_ReadError(t *testing.T) {
 		GCTriggerThreshold:      0.9,
 	}
 
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 
 	// Test with failing reader
 	completed := make(chan bool, 1)
@@ -632,7 +632,7 @@ func TestStagingBufferManager_EstimateCompressionRatio(t *testing.T) {
 		GCTriggerThreshold:      0.9,
 	}
 
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 
 	// Test different content types
 	testCases := []struct {

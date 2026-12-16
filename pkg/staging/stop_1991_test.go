@@ -20,7 +20,7 @@ func TestStop_EndsTheStagersGoroutines(t *testing.T) {
 		{
 			name: "stager's Stop",
 			run: func(t *testing.T) {
-				ps := NewPredictiveStager(context.Background(), DefaultStagingConfig())
+				ps := newTestStager(t, context.Background(), DefaultStagingConfig())
 				if err := ps.Start(); err != nil {
 					t.Fatalf("Start: %v", err)
 				}
@@ -33,7 +33,7 @@ func TestStop_EndsTheStagersGoroutines(t *testing.T) {
 			name: "buffer manager's context",
 			run: func(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
-				NewStagingBufferManager(DefaultStagingConfig()).Start(ctx)
+				newTestBufferManager(t, DefaultStagingConfig()).Start(ctx)
 				cancel()
 			},
 		},
@@ -65,7 +65,7 @@ func TestStop_EndsTheStagersGoroutines(t *testing.T) {
 // and the check for one is gone.
 func TestShutdown_StillEndsAfterItsContextDoes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	sbm := NewStagingBufferManager(DefaultStagingConfig())
+	sbm := newTestBufferManager(t, DefaultStagingConfig())
 	pp := NewPerformancePredictor(DefaultStagingConfig())
 	sbm.Start(ctx)
 	pp.Start(ctx)

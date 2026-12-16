@@ -87,14 +87,18 @@ per-file checksum, or its copy in the chunk it came from. A file whose bytes
 aren't its own is MISBALANCED, and one at risk that nothing vouches for is
 UNRESOLVED: either fails --deep. balance --repair points each MISBALANCED
 file whose original chunk still holds its own bytes back at that chunk, and
-marks the version checked; until then, don't prune, delete or otherwise
-balance such a version, which can remove those chunks. For a file it can't
-repair, if the source still holds it, sync --force stores a full version with
-its own bytes; if the bucket has S3 Versioning, the manifest's noncurrent
-version from before the balance names the original chunks. One whose order
-can't be told (the backup is gone, archived, or can't be read) and that
-nothing vouches for is a warning; an archived backup is named, to restore
-with S3 RestoreObject. An incremental version that names only its own chunks
+marks the version checked. Until then, dataset prune and delete refuse such
+a version (since v0.54.0; older releases don't). Don't otherwise balance it
+either: that can remove those chunks. For a file it can't repair, if the
+source still holds it, sync --force stores a full version with its own
+bytes; if the bucket has S3 Versioning, the manifest's noncurrent version
+from before the balance names the original chunks. One whose order can't be
+told (the backup is gone, archived, or can't be read) and that nothing
+vouches for is a warning, and prune and delete refuse its version without
+--accept-unresolved; an archived backup is named, to restore with S3
+RestoreObject. The files a version's mark records as accepted unresolved,
+by balance --repair --accept-unresolved or a prune's compaction, are a
+warning too. An incremental version that names only its own chunks
 costs no request. Else this costs two HEADs, and a GET of each one stored, of
 the backup of each upload such a file's chunk is under: one at
 <prefix>/uploads/, one at <prefix>//uploads/ (/uploads/ at a bucket root),
@@ -950,7 +954,7 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 	}
 	moved := 0
 	for _, r := range results {
-		moved += r.Unrecorded
+		moved += r.Unrecorded + len(r.Accepted)
 	}
 	if moved == 0 {
 		return failed
@@ -958,6 +962,13 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 	fmt.Printf("\n🔎 Files a balance before v0.52.0 moved (#1940): %d\n", moved)
 	var unknown, repair, accept []string
 	for _, r := range results {
+		// #2432: the files a version's mark accepted as unresolved, by
+		// balance --repair --accept-unresolved or a prune's compaction, as
+		// verify --deep found them before the mark.
+		if len(r.Accepted) > 0 {
+			fmt.Printf("   %s: marked checked by %s; accepted as unresolved, as they are: %s\n", r.UploadID,
+				r.CheckedBy, strings.Join(r.Accepted, ", "))
+		}
 		if r.Unrecorded == 0 {
 			continue
 		}
@@ -993,8 +1004,9 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 			"store another version's bytes under a file's name (#1930), and these files hold them, or can't be " +
 			"vouched for. Restoring a MISBALANCED file restores those bytes. `cargoship balance --repair`, a dry run " +
 			"until --execute, points each MISBALANCED file whose original chunk still holds its own bytes back at " +
-			"that chunk; until then, don't prune, delete or otherwise balance the version, which can remove those " +
-			"chunks (#1940). For a file it can't repair, if the source still holds it, `cargoship sync --force` " +
+			"that chunk. Until then, dataset prune and delete refuse the version (older releases don't). Don't " +
+			"otherwise balance it either: that can remove those chunks (#1940). For a file it can't repair, if the " +
+			"source still holds it, `cargoship sync --force` " +
 			"stores a full version with its own bytes. If the bucket has S3 Versioning, the manifest's noncurrent " +
 			"version from before the balance names the original chunks.\n")
 		for _, url := range repair {
@@ -1002,6 +1014,16 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 		}
 	} else {
 		fmt.Printf("✅ Balanced files PASS\n")
+	}
+	var accepted []string
+	for _, r := range results {
+		accepted = append(accepted, r.Accepted...)
+	}
+	if len(accepted) > 0 {
+		fmt.Printf("⚠️  accepted as unresolved: %d moved files: %s. No check could vouch for or repair them, and "+
+			"they were accepted as they are, so their bytes may be another version's (#1930). If the source still "+
+			"holds them, `cargoship sync --force` stores a full version with their own bytes (#2432).\n",
+			len(accepted), strings.Join(accepted, ", "))
 	}
 	if len(unknown) > 0 {
 		fmt.Printf("⚠️  order unknown: %d moved files: %s. When the balance ran against the version's compaction can't "+
