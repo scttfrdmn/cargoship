@@ -155,7 +155,7 @@ func monitoredIn(t *testing.T, en AccrualEntry, from time.Time, objects, bytes i
 	return (got - billed.ClassGB*r.List) / r.MonitoringList * 1000
 }
 
-// TestPlanReconcile_ChargesTheMonitoringFeeHighAfterACorrection pins #2275
+// TestPlanReconcile_ChargesTheMonitoringFeeHighAfterAPartialClose pins #2275
 // for INTELLIGENT_TIERING. An entry reconcile opens of a class's whole data
 // with its listed small objects charges the monitoring fee on exactly the
 // objects of 128 KB or more, 10 of 990 of 4 KiB and 10 of 1 MiB, where on
@@ -172,7 +172,7 @@ func monitoredIn(t *testing.T, en AccrualEntry, from time.Time, objects, bytes i
 // direct upload before v0.44.0 left, say, were charged as 10 where S3
 // charges 14. What a close in raw bytes leaves is part of what was open,
 // and is charged as that was.
-func TestPlanReconcile_ChargesTheMonitoringFeeHighAfterACorrection(t *testing.T) {
+func TestPlanReconcile_ChargesTheMonitoringFeeHighAfterAPartialClose(t *testing.T) {
 	const it = "INTELLIGENT_TIERING"
 	u := listedOf(it, 990, 4<<10, 10, 1<<20)
 	out, rep := planOf(t, ReconcileRequest{Project: "p", Adopt: true,
