@@ -75,6 +75,18 @@ func TestMisbalancedGuard(t *testing.T) {
 		assert.Contains(t, out.String(), "🔎 Version u2 holds files")
 		assert.Empty(t, errOut.String())
 	})
+	// #2046: the repair it names is quoted for the shell, as a prefix may
+	// hold a space or a quote.
+	t.Run("a prefix the shell would split", func(t *testing.T) {
+		g := &misbalancedGuard{bucket: "b", prefix: "it's mine", failed: []*guardCheck{
+			check(manifest.RebalanceCheckResult{UploadID: "u1", Unresolved: []manifest.MovedFile{moved("a")}}),
+		}}
+		err := g.refusal("prune", why)
+		require.Error(t, err)
+		url := onPlatform(`'s3://b/it'\''s mine/uploads/u1'`, `'s3://b/it''s mine/uploads/u1'`)
+		assert.Contains(t, err.Error(), "`cargoship balance "+url+" --repair`, then the same with --execute")
+		assert.Contains(t, err.Error(), "`cargoship balance "+url+" --repair --execute --accept-unresolved`")
+	})
 	t.Run("an archived chunk", func(t *testing.T) {
 		g := &misbalancedGuard{bucket: "b", prefix: "p", failed: []*guardCheck{
 			check(manifest.RebalanceCheckResult{UploadID: "u1", Unresolved: []manifest.MovedFile{moved("a", "p/x.tar")}}),

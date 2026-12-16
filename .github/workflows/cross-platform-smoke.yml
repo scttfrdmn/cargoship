@@ -8,6 +8,8 @@ name: Cross-Platform Smoke
 # binary, checks it runs, and runs the credential-free unit tests (`-short`) on
 # macOS and Windows — enough to catch platform regressions in path containment,
 # manifest round-trips, and CLI parsing without needing AWS or the emulator.
+# It also runs the held-chunks heap test, which skips under -short, on Linux,
+# macOS and Windows (#2440).
 #
 # Both lanes required. #563 greened Windows: it fixed two real cross-platform bugs
 # (symlink absolute-target rejection missed Unix-absolute paths on Windows; restore
@@ -36,9 +38,11 @@ jobs:
   smoke:
     name: Smoke (${{ matrix.os }})
     strategy:
-      fail-fast: false # report macOS and Windows independently
+      fail-fast: false # report each OS independently
       matrix:
-        os: [macos-latest, windows-latest]
+        # #2440: ubuntu-latest is here only for the held-chunks heap test
+        # below. Linux's -short tests run in test.yml, so they skip here.
+        os: [macos-latest, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -53,4 +57,11 @@ jobs:
       - name: CLI runs and reports its version
         run: go run ./cmd/cargoship --version
       - name: Unit tests (short, credential-free)
+        if: runner.os != 'Linux'
         run: go test -short ./...
+      # #2440: this test restores 256 MiB and skips under -short, and every
+      # other PR lane runs -short, so without this step it would first run on
+      # the tag-time real-AWS lane. It checks what a restore holds against
+      # what it reserved, and logs its reading, reservation and margin on each OS.
+      - name: Held-chunks heap test (restore stays within what it reserves)
+        run: go test -run '^TestBatchRestore_HeldChunksStayUnderTheBufferCap$' -count=1 -v ./pkg/manifest/

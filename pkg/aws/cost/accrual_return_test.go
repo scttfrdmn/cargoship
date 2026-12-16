@@ -244,6 +244,13 @@ func TestAdoptLegacy_KeepsTheRecurringRate(t *testing.T) {
 				// a record by the wall clock (recordArchivalCosts), and the
 				// first month this checks is a month only where the two
 				// calendar months it spans are as long.
+				// Nothing else of a fresh entry is dated, to shift with it: a
+				// field that is would skew its first month, so it fails here
+				// first (the #2453 review).
+				require.Empty(t, own.Closes, "a fresh entry has no closes")
+				require.Empty(t, own.Repricings, "nor re-pricings")
+				require.Nil(t, own.Resumed, "nor a resume")
+				require.Nil(t, own.Provisional, "nor is it provisional")
 				by := recordedAt2446.Sub(records[0].Timestamp)
 				records[0].Timestamp = recordedAt2446
 				own.Start, own.AccrueFrom, own.Rate.PricedAt = own.Start.Add(by), own.AccrueFrom.Add(by), own.Rate.PricedAt.Add(by)

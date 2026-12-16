@@ -79,7 +79,10 @@ func TestAdoptLegacy_RepricesAProvisionalAdoptionFromItsStart(t *testing.T) {
 			} {
 				assert.InDelta(t, want.TotalCost(w[0], w[1]).Total().NetCost, got.TotalCost(w[0], w[1]).Total().NetCost, 1e-12, "%s to %s", w[0], w[1])
 			}
-			assert.InDelta(t, recordedList(r), e.firstMonth(), 1e-12, "its first month, the record's")
+			// Its first calendar span, from 02-07, which holds less than a
+			// flat month of storage (#2455); settled, so Cost no longer
+			// shows it.
+			assert.InDelta(t, recordedList(r), e.firstSpan(), 1e-12, "its first month, the record's")
 
 			again := adopt(got, tt.legacy, dearer)
 			assert.Equal(t, got.Entries, again.Entries, "re-priced once: a later price leaves it")

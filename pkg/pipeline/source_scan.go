@@ -49,12 +49,13 @@ func newScanTrail(root string, mounts *smbMounts) *scanTrail {
 }
 
 // enter opens directory path, which the walk has just listed: the root by
-// its path, and any other relative to the directory above it on the trail.
+// its path, or, in a run, the directory the run holds (#2273, openRunRoot),
+// and any other relative to the directory above it on the trail.
 func (t *scanTrail) enter(path string) error {
 	path = filepath.Clean(path)
 	if path == t.root {
 		t.close()
-		d, err := openScanRoot(path)
+		d, err := openRunRoot(path, t.mounts)
 		if err != nil {
 			return err
 		}

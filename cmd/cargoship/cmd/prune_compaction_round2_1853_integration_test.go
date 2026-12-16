@@ -436,8 +436,10 @@ func TestPrune_ABalanceAndAnotherPruneDuringTheCompaction(t *testing.T) {
 // TestPrune_DeletesNothingWhileAKeptVersionNamesAMissingObject pins the guard
 // I2's fix adds, outside any race: a kept version that names an object that
 // isn't stored (here v3's own chunk, removed by hand, as an interrupted
-// delete leaves it) stops the prune before it deletes anything, with the
-// version and the object named. Prune deleted v1 and said it had pruned.
+// delete leaves it) stops the prune, with the version and the object named.
+// Prune deleted v1 and said it had pruned. Since #2438 it stops before it
+// changes anything: it compacted v2 first, and then blamed another command
+// for the missing chunk.
 func TestPrune_DeletesNothingWhileAKeptVersionNamesAMissingObject(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "prune-missing-object"
@@ -456,16 +458,12 @@ func TestPrune_DeletesNothingWhileAKeptVersionNamesAMissingObject(t *testing.T) 
 	out, err := e.pruneKeeping(t, prefix, dataset, 2)
 	require.Error(t, err, out)
 	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-	assert.Contains(t, err.Error(), "refusing to delete anything")
+	assert.Contains(t, err.Error(), "refusing to prune")
 	assert.Contains(t, err.Error(), "version "+ids[2]+" names 1 data object(s) that aren't stored")
 	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+missing)
-	after := e.keys(t, prefix)
-	for _, k := range before {
-		if strings.Contains(k, "/uploads/"+ids[1]+"/manifest") {
-			continue // v2 is compacted, which rewrites its manifest
-		}
-		assert.Contains(t, after, k, "nothing is deleted")
-	}
+	assert.Contains(t, err.Error(), "were missing before prune changed anything")
+	assert.Equal(t, before, e.keys(t, prefix), "nothing is written or deleted")
+	assert.Equal(t, ids[0], e.manifestOf(t, prefix, ids[1]).PreviousManifestID, "v2 isn't compacted")
 }
 
 // beforeUndoWrite is a transport in front of the emulator that calls rewrite

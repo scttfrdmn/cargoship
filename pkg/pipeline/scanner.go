@@ -577,7 +577,10 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 		var rootTarget string // #1359: where the root points, when it is a link
 		trail := newScanTrail(rootPath, s.config.mounts)
 		defer trail.close()
-		err := filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
+		// #2273: in a run, through the root the run holds, so a link swapped
+		// in on the root's path doesn't redirect the walk's listings and
+		// lstats either.
+		err := walkSource(s.config.mounts, rootPath, func(path string, info os.FileInfo, err error) error {
 			// #2297 review: every name the walk lists, excluded or not, before
 			// anything is skipped. Round 2: on every callback. Walk calls back
 			// once for a directory whose names it couldn't read, with its

@@ -24,7 +24,7 @@ package cmd
 //     the upload under its location.
 //
 // Data objects are counted as `budget reconcile` counts them
-// (listReconcileLocation): every object under the upload's roots but its
+// (listReconcileLocationCounting): every object under the upload's roots but its
 // final manifests and control objects, and the files a direct upload before
 // #2052 stored under the prefix as path.Join cleaned it, all of an upload's
 // or none (cleanedFilesOf, #2110). It is recorded only when a budget

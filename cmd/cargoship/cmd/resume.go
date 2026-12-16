@@ -172,7 +172,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			// #1740: and the version chain it builds on is judged, as upload
 			// --resume judges its --prev-manifest's (#1652).
 			role := parentRole{resumed: state.UploadID, cycle: cycleOf(state),
-				again: fmt.Sprintf("run `cargoship resume %s` again", state.UploadID)}
+				again: fmt.Sprintf("run `cargoship resume %s` again", shellArg(state.UploadID))}
 			parent, numbered, judged, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, role,
 				incrementalWay{resumed: state.UploadID, by: resumeByCommand}, prevFile{})
 			if err != nil {
@@ -250,7 +250,7 @@ Each state file contains upload progress, configuration, and file hashes.
 				// error, so this one isn't hidden behind the line below.
 				if u := unconfirmedManifest(result); u != nil {
 					return fmt.Errorf("%w. Run cargoship resume %s again: it writes the manifest if it isn't stored, "+
-						"and if it is, says the upload already completed, which it then is", u, uploadID)
+						"and if it is, says the upload already completed, which it then is", u, shellArg(uploadID))
 				}
 				return resumeFailure(cmd.ErrOrStderr(), uploadID, result) // #1628
 			}
@@ -477,7 +477,8 @@ func resumeFailure(warn io.Writer, uploadID string, result *pipeline.Result) err
 		_, _ = fmt.Fprintf(warn, "   • %v\n", err)
 	}
 	return fmt.Errorf("resume of upload %s failed with %d error(s), the first: %w. What it stored and its state are kept: "+
-		"fix the cause and run `cargoship resume %s` again", uploadID, len(result.Errors), result.Errors[0], uploadID)
+		"fix the cause and run `cargoship resume %s` again", uploadID, len(result.Errors), result.Errors[0],
+		shellArg(uploadID))
 }
 
 // resumeInterruptedError is a `cargoship resume` that SIGINT or SIGTERM
@@ -488,7 +489,7 @@ type resumeInterruptedError struct{ *InterruptedError }
 // Error names the signal, and the command that continues the resume.
 func (e *resumeInterruptedError) Error() string {
 	return fmt.Sprintf("resume of upload %s interrupted by %s: the chunks stored so far and the resume state are kept; "+
-		"run `cargoship resume %s` to continue it", e.UploadID, signalName(e.Signal), e.UploadID)
+		"run `cargoship resume %s` to continue it", e.UploadID, signalName(e.Signal), shellArg(e.UploadID))
 }
 
 // Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and
@@ -611,9 +612,9 @@ func (e *refusedStateError) Error() string {
 // writes something. then, if not "", is what to run once what the upload
 // stored is deleted (#1761 review round 3).
 func keptResume(err error, state *resume.UploadState, then string) error {
-	del := fmt.Sprintf("delete what it stored with `cargoship delete s3://%s/%s%s`",
-		state.Bucket, manifest.UploadsPrefix(state.Prefix), state.UploadID)
-	clean := "its local resume state with `cargoship resume clean " + state.UploadID + "`"
+	del := fmt.Sprintf("delete what it stored with `cargoship delete %s`",
+		shellArg("s3://"+state.Bucket+"/"+manifest.UploadsPrefix(state.Prefix)+state.UploadID))
+	clean := "its local resume state with `cargoship resume clean " + shellArg(state.UploadID) + "`"
 	if then == "" {
 		return fmt.Errorf("%w. Upload %s can't be resumed. Nothing was written, and its local resume state is kept; "+
 			"%s, and %s", err, state.UploadID, del, clean)
@@ -629,8 +630,8 @@ func keptResume(err error, state *resume.UploadState, then string) error {
 // refusal once the resume has written something removes the state (#1795
 // review round 2); one before then keeps it (keptResume).
 func abandonResume(err error, state *resume.UploadState) error {
-	del := fmt.Sprintf("delete what it stored with `cargoship delete s3://%s/%s%s`",
-		state.Bucket, manifest.UploadsPrefix(state.Prefix), state.UploadID)
+	del := fmt.Sprintf("delete what it stored with `cargoship delete %s`",
+		shellArg("s3://"+state.Bucket+"/"+manifest.UploadsPrefix(state.Prefix)+state.UploadID))
 	if derr := resume.DeleteState(state.UploadID); derr != nil {
 		return fmt.Errorf("%w. Upload %s can't be resumed, and its local resume state couldn't be removed (%w); %s",
 			err, state.UploadID, derr, del)
