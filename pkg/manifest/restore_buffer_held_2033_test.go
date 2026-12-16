@@ -331,18 +331,31 @@ func TestWholeChunks_AHoldsBytesAreGivenBackAfterItsLastGroup(t *testing.T) {
 
 // liveHeapPeak runs restore while it collects the heap's garbage, one cycle
 // after another, and reads the heap after each. It returns the most the heap
-// held after a collection, above what it held before, and how many
-// collections it read after. That is what was reachable when a cycle's
-// marking began, and what restore allocated during the cycle, which survives
-// it (#2440 review). It leaves out the garbage heapPeak also counts, whose
-// amount depends on how far a collector short of CPU falls behind (#2436).
-// The cycles run back to back, so nearly all that restore allocates falls in
-// one, and a cycle made long by load still reads higher.
+// held when a cycle began, above what it held before restore, and how many
+// collections it read.
+//
+// The heap after a cycle is what was reachable when its marking began, and
+// all that was allocated since: an object allocated while a cycle marks is
+// marked with it, and survives it (gcmarknewobject), so /gc/heap/live:bytes
+// counts it too. A cycle made long by load let that grow past the test's
+// limit (#2440 merge-test: 128.2 MiB, of a restore that reserved 56). So what
+// the heap gained during each cycle, /gc/heap/allocs:bytes from before the
+// cycle to after it, is taken off its reading. What is left is what restore
+// held when the cycle began, or a little less, as something allocated just
+// before the cycle may be garbage by its mark: never more, whatever the
+// load. The garbage heapPeak also counts isn't in it (#2436).
+//
+// It sees only what is held as a cycle begins. A cycle made long by load
+// sees less of what is held briefly, so it is checked against a limit near
+// what restore reserves, not twice the cap.
 func liveHeapPeak(restore func()) (peak uint64, collections int) {
-	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
-	read := func() uint64 { metrics.Read(sample); return sample[0].Value.Uint64() }
+	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/gc/heap/allocs:bytes"}}
+	read := func() (objects, allocs uint64) {
+		metrics.Read(sample)
+		return sample[0].Value.Uint64(), sample[1].Value.Uint64()
+	}
 	runtime.GC()
-	base := read()
+	base, _ := read()
 	var most uint64
 	done := make(chan struct{})
 	var wg sync.WaitGroup
@@ -350,8 +363,10 @@ func liveHeapPeak(restore func()) (peak uint64, collections int) {
 	go func() {
 		defer wg.Done()
 		for {
+			_, before := read()
 			runtime.GC()
-			most = max(most, read())
+			objects, after := read()
+			most = max(most, objects-min(objects, after-before))
 			collections++
 			select {
 			case <-done:
@@ -374,25 +389,25 @@ func liveHeapPeak(restore func()) (peak uint64, collections int) {
 // answers each chunk whole, and #2028 holds it while its groups are in
 // flight, up to one more chunk than there are groups in flight, which
 // nothing counted: 8 chunks of four 8 MiB frames, 16 groups in flight, held
-// 5 chunks at once, 160 MiB, under a 64 MiB cap. Held and counted, they stay
-// under twice the cap, as #2024's heap tests allow. It restores 256 MiB, so
+// 5 chunks at once, 160 MiB, under a 64 MiB cap. Held and counted, what the
+// restore holds stays within what it reserves. It restores 256 MiB, so
 // -short skips it.
 //
-// #2436: the heap is read after each of a run of collections. heapPeak's
-// reading also counted garbage the collector hadn't swept yet, beside a
-// fixture of 276 MiB, so a restore that reserved 56 MiB read as 88 to 160
-// MiB and failed under load, even run alone. Read after collections, the
-// same restore read 64 to 120 MiB in 180 runs under load, 72 most often. The
-// readings move in 8 MiB frames, so the highest was one frame under the
-// limit. As the reading still counts what restore allocates during each
-// cycle, its tail moves with load, and these runs don't show it never
-// reaches the limit. With its holds left uncounted, it read 160 to 288 MiB
-// in 40, every one over.
+// #2436, #2440: the heap is read as each of a run of collections begins
+// (liveHeapPeak), which neither the garbage heapPeak counted nor what restore
+// allocates during a cycle inflates. Read after each collection instead,
+// load let the reading reach 176.2 MiB, over twice the cap, in 7 of 157 runs
+// under load. Read as a cycle begins, the same restore reads 56.0 or 56.1
+// MiB in every run, the 56.0 it reserves, so the limit is the cap and one
+// 8 MiB frame. With its holds left uncounted (a hold gives back the
+// reservation it takes), it read 88.1 to 200.2 MiB in 60 runs under load,
+// every one over the limit; under twice the cap's, 11 of the 60 passed.
 func TestBatchRestore_HeldChunksStayUnderTheBufferCap(t *testing.T) {
 	if testing.Short() {
 		t.Skip("restores 256 MiB")
 	}
-	m, store, targets := framedChunks2033(t, 8, 4, 8<<20, false)
+	const frame = 8 << 20
+	m, store, targets := framedChunks2033(t, 8, 4, frame, false)
 	se := NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket")
 	se.bufferCap = 64 << 20
 	var stats *RestoreStats
@@ -402,9 +417,9 @@ func TestBatchRestore_HeldChunksStayUnderTheBufferCap(t *testing.T) {
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	assert.Equal(t, int64(len(targets)), stats.Restored)
 	assert.Equal(t, int64(len(m.Chunks)), stats.ChunksDownloaded, "each chunk sent once")
-	limit := uint64(2 * se.bufferCap)
-	t.Logf("peak heap above the start after a collection: %.1f MiB, over %d collections, reserved at most %.1f MiB (limit %d MiB)",
-		float64(peak)/(1<<20), collections, float64(se.bufferedPeak.Load())/(1<<20), limit>>20)
+	limit := uint64(se.bufferCap + frame)
+	t.Logf("peak heap above the start as a collection began: %.1f MiB, over %d collections, reserved at most %.1f MiB "+
+		"(limit %d MiB)", float64(peak)/(1<<20), collections, float64(se.bufferedPeak.Load())/(1<<20), limit>>20)
 	assert.Less(t, peak, limit, "the restore held %.1f MiB at once", float64(peak)/(1<<20))
 	assert.LessOrEqual(t, se.bufferedPeak.Load(), se.bufferCap)
 	assert.Zero(t, se.buffered.Load())
