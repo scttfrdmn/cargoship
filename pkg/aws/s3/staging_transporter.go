@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -71,6 +72,11 @@ func NewStagingTransporter(ctx context.Context, client *s3.Client, s3Config awsc
 
 	// Initialize staging system if enabled
 	if stagingConfig.EnableStaging {
+		// #2025: the stager's chunk size is the part size in whole MiB, and
+		// a part size under 1 MiB, 0 included, divided by zero.
+		if s3Config.MultipartChunkSize < minStagedPartSize {
+			return nil, fmt.Errorf("staging: a part size of %d bytes is under S3's 5 MiB minimum part size", s3Config.MultipartChunkSize)
+		}
 		stagingSystemConfig := &staging.StagingConfig{
 			MaxBufferSizeMB:         stagingConfig.MaxStagingMemoryMB,
 			TargetChunkSizeMB:       int(s3Config.MultipartChunkSize / (1024 * 1024)),
@@ -169,9 +175,16 @@ func (st *StagingTransporter) UploadWithStaging(ctx context.Context, archive Arc
 	return result, nil
 }
 
+// minStagedPartSize is the smallest part size a staging transporter with
+// staging on is made with: S3's minimum for every part but the last (#2025).
+const minStagedPartSize = staging.MinTargetChunkSizeMB << 20
+
 // initializeStagingSystem initializes the predictive staging system.
 func (st *StagingTransporter) initializeStagingSystem(ctx context.Context, config *staging.StagingConfig) (*staging.PredictiveStager, error) {
-	stager := staging.NewPredictiveStager(ctx, config)
+	stager, err := staging.NewPredictiveStager(ctx, config)
+	if err != nil {
+		return nil, err
+	}
 
 	if err := stager.Start(); err != nil {
 		return nil, fmt.Errorf("failed to start staging system: %w", err)
@@ -300,9 +313,9 @@ func (st *StagingTransporter) uploadPartsWithStaging(ctx context.Context, upload
 		//
 		// A part size of 0 fills nothing, so the loop ends at once and the
 		// size check below fails the upload; it doesn't upload empty parts
-		// for ever, as io.ReadFull's (0, nil) did. Today a transporter with
-		// one isn't made: NewStagingTransporter panics on any part size
-		// under 1 MiB (#2025).
+		// for ever, as io.ReadFull's (0, nil) did. A transporter with one
+		// isn't made: NewStagingTransporter refuses a part size under 5 MiB
+		// (#2025).
 		buffer := make([]byte, partSize)
 		n, ended, err := fillPart(uploadCtx.Archive.Reader, buffer)
 		if err != nil {
@@ -316,19 +329,22 @@ func (st *StagingTransporter) uploadPartsWithStaging(ctx context.Context, upload
 		chunkData := buffer[:n]
 
 		// Stage and upload chunk
+		streamID := fmt.Sprintf("%s-part-%d", uploadCtx.Archive.Key, partNumber)
+		part := newStagedPart(func() { st.stagingSystem.ReleaseStagedChunk(streamID) })
 		stagingReq := &staging.StagingRequest{
-			StreamID:         fmt.Sprintf("%s-part-%d", uploadCtx.Archive.Key, partNumber),
+			StreamID:         streamID,
 			Reader:           &ChunkReader{data: chunkData},
 			ExpectedSize:     int64(n),
 			ContentType:      st.classifyContentType(uploadCtx.Archive.CompressionType),
 			NetworkCondition: st.getCurrentNetworkCondition(),
 			Priority:         int(partNumber), // Earlier parts have higher priority
+			Callback:         func(*staging.StagedChunk, error) { part.done() },
 		}
 
 		// Stage chunk predictively
 		if err := st.stagingSystem.StageChunks(stagingReq); err != nil {
 			st.logger.Warn("staging failed, uploading directly", "part", partNumber, "error", err)
-			// Fall back to direct upload
+			part.done() // not queued, so its callback is never called
 		}
 
 		// Upload chunk
@@ -339,6 +355,7 @@ func (st *StagingTransporter) uploadPartsWithStaging(ctx context.Context, upload
 			PartNumber: aws.Int32(partNumber),
 			Body:       &ChunkReader{data: chunkData},
 		})
+		part.done() // the part is consumed, whether S3 took it or not
 		if err != nil {
 			return nil, fmt.Errorf("failed to upload part %d: %w", partNumber, err)
 		}
@@ -372,6 +389,35 @@ func (st *StagingTransporter) uploadPartsWithStaging(ctx context.Context, upload
 		return nil, fmt.Errorf("read %d bytes of the archive, but its size is %d", uploadCtx.UploadedSize, size)
 	}
 	return completedParts, nil
+}
+
+// stagedPart releases a part's staged chunk once both its staging and its
+// upload have ended, whichever ends last (#2025). A staging worker stages
+// the part after StageChunks returns, so a release when the upload ended
+// could come before the chunk was staged, which the stager then held until
+// its ten-minute expiry; and a release when it was staged would free it
+// while its part uploads.
+type stagedPart struct {
+	mu      sync.Mutex
+	pending int // of the staging and the upload, how many haven't ended
+	release func()
+}
+
+// newStagedPart is a stagedPart that calls release once both have ended.
+func newStagedPart(release func()) *stagedPart {
+	return &stagedPart{pending: 2, release: release}
+}
+
+// done records that the staging or the upload has ended, and releases the
+// staged chunk once both have. Each calls it once.
+func (p *stagedPart) done() {
+	p.mu.Lock()
+	p.pending--
+	last := p.pending == 0
+	p.mu.Unlock()
+	if last {
+		p.release()
+	}
 }
 
 // maxEmptyReads is how many reads in a row that return no bytes and no

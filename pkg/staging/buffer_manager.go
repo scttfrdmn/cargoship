@@ -8,13 +8,27 @@ import (
 	"time"
 )
 
-// NewStagingBufferManager creates a new staging buffer manager.
-func NewStagingBufferManager(config *StagingConfig) *StagingBufferManager {
+// MinTargetChunkSizeMB is the smallest TargetChunkSizeMB a buffer pool, and
+// so a staging buffer manager or a predictive stager, is made with: S3's
+// minimum part size, 5 MiB, for every part but an upload's last (#2025).
+const MinTargetChunkSizeMB = 5
+
+// NewStagingBufferManager creates a new staging buffer manager. It refuses
+// a config its buffer pool refuses (NewBufferPool), or with a negative
+// StagingQueueDepth.
+func NewStagingBufferManager(config *StagingConfig) (*StagingBufferManager, error) {
+	pool, err := NewBufferPool(config)
+	if err != nil {
+		return nil, err
+	}
+	if config.StagingQueueDepth < 0 {
+		return nil, fmt.Errorf("staging: a staging queue depth of %d is negative", config.StagingQueueDepth)
+	}
 	dedupeConfig := DefaultDeduplicationConfig()
 	compressionConfig := DefaultAdaptiveCompressionConfig()
 	ctx, cancel := context.WithCancel(context.Background())
 	return &StagingBufferManager{
-		bufferPool:          NewBufferPool(config),
+		bufferPool:          pool,
 		activeBuffers:       make(map[string]*StagedChunk),
 		stagingQueue:        make(chan *StagingRequest, config.StagingQueueDepth),
 		memoryMonitor:       NewMemoryMonitor(config),
@@ -24,7 +38,7 @@ func NewStagingBufferManager(config *StagingConfig) *StagingBufferManager {
 		config:              config,
 		ctx:                 ctx,
 		cancel:              cancel,
-	}
+	}, nil
 }
 
 // Start begins the staging buffer manager operations. They end when ctx
@@ -126,7 +140,13 @@ func (sbm *StagingBufferManager) StageChunk(req *StagingRequest, boundary ChunkB
 	}
 }
 
-// GetStagedChunk retrieves a staged chunk for upload.
+// GetStagedChunk retrieves a staged chunk for upload: the one last stored
+// for a request of streamID (StagingRequest.StreamID), until it is released
+// (#2025). With more than one worker (MaxConcurrentStaging), two requests
+// of one stream are stored in the order their workers finish, not the order
+// they were queued. A chunk the stream is staged again over is the
+// manager's no longer, but its Data is left as it is for a caller that
+// fetched it: only ReleaseStagedChunk recycles a chunk's buffer.
 func (sbm *StagingBufferManager) GetStagedChunk(streamID string) (*StagedChunk, error) {
 	sbm.mu.RLock()
 	defer sbm.mu.RUnlock()
@@ -145,25 +165,45 @@ func (sbm *StagingBufferManager) GetStagedChunk(streamID string) (*StagedChunk, 
 	return chunk, nil
 }
 
-// ReleaseStagedChunk releases a staged chunk after upload.
+// ReleaseStagedChunk releases the chunk staged for streamID after upload,
+// once it is consumed: the manager holds it no longer, and its buffer goes
+// back to the pool (#2025). A stream with no chunk staged releases nothing.
 func (sbm *StagingBufferManager) ReleaseStagedChunk(streamID string) {
 	sbm.mu.Lock()
 	defer sbm.mu.Unlock()
+	sbm.releaseLocked(streamID, true)
+}
 
-	if chunk, exists := sbm.activeBuffers[streamID]; exists {
-		// Return buffer to pool if chunk has data
-		if chunk.Data != nil {
-			sbm.bufferPool.ReturnBuffer(chunk.Data)
-		}
-
-		// Clean up duplicate references
-		if chunk.Hash != "" {
-			sbm.removeDuplicateReference(chunk.Hash, chunk.ID)
-		}
-
-		// Remove from active buffers
-		delete(sbm.activeBuffers, streamID)
+// releaseLocked drops the chunk staged for streamID, if there is one, and
+// its duplicate reference, and with recycle returns its buffer to the pool.
+// Only a release the caller asks for recycles it: a chunk a re-stage of its
+// stream replaces may still be read by a caller that fetched it, and a
+// buffer the pool hands out again is written with another request's bytes
+// (the #2429 review, I1). The caller holds sbm.mu.
+func (sbm *StagingBufferManager) releaseLocked(streamID string, recycle bool) {
+	chunk, exists := sbm.activeBuffers[streamID]
+	if !exists {
+		return
 	}
+	if recycle && chunk.Data != nil {
+		sbm.bufferPool.ReturnBuffer(chunk.Data)
+	}
+	if chunk.Hash != "" {
+		sbm.removeDuplicateReference(chunk.Hash, chunk.ID)
+	}
+	delete(sbm.activeBuffers, streamID)
+}
+
+// holdsLocked reports whether a staged chunk holds the bytes of hash, as a
+// duplicate of them needs one to (the #2429 review, I1). The caller holds
+// sbm.mu.
+func (sbm *StagingBufferManager) holdsLocked(hash string) bool {
+	for _, c := range sbm.activeBuffers {
+		if c.Data != nil && c.Hash == hash {
+			return true
+		}
+	}
+	return false
 }
 
 // GetActiveCount returns the number of actively staged chunks.
@@ -184,8 +224,11 @@ func (sbm *StagingBufferManager) GetUtilization() float64 {
 	activeCount := len(sbm.activeBuffers)
 	sbm.mu.RUnlock()
 
+	if sbm.config.TargetChunkSizeMB <= 0 { // #2025: no constructor makes one
+		return 0
+	}
 	maxBuffers := sbm.config.MaxBufferSizeMB / sbm.config.TargetChunkSizeMB
-	if maxBuffers == 0 {
+	if maxBuffers <= 0 {
 		return 0
 	}
 
@@ -202,18 +245,7 @@ func (sbm *StagingBufferManager) CleanupExpired() {
 
 	for streamID, chunk := range sbm.activeBuffers {
 		if now.Sub(chunk.StagedAt) > expiration {
-			// Return buffer to pool if chunk has data
-			if chunk.Data != nil {
-				sbm.bufferPool.ReturnBuffer(chunk.Data)
-			}
-
-			// Clean up duplicate references
-			if chunk.Hash != "" {
-				sbm.removeDuplicateReference(chunk.Hash, chunk.ID)
-			}
-
-			// Remove from active buffers
-			delete(sbm.activeBuffers, streamID)
+			sbm.releaseLocked(streamID, true)
 		}
 	}
 }
@@ -283,6 +315,7 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 	// Create staged chunk
 	chunk := &StagedChunk{
 		ID:                  fmt.Sprintf("%s-%d-%d", req.StreamID, workerID, time.Now().UnixNano()),
+		StreamID:            req.StreamID,
 		CompressedSize:      bytesRead,
 		UncompressedSize:    bytesRead, // Will be updated by compression analysis
 		StagedAt:            time.Now(),
@@ -303,15 +336,26 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 		chunk.Hash = sbm.deduplicator.computeStrongHash(actualData)
 
 	case ActionDuplicate:
-		// Don't store data, just reference existing chunk
-		sbm.bufferPool.ReturnBuffer(buffer) // Return unused buffer
-		chunk.Data = nil
 		chunk.Hash = dedupeResult.ExistingHash
-
-		// Track reference
+		// Reference the chunk that holds these bytes, while one does. The
+		// deduplicator remembers bytes a released chunk held, so a stream
+		// released and staged again with them, or one whose chunk holding
+		// them expired, has no other: it holds them itself (the #2429
+		// review, I1).
 		sbm.mu.Lock()
-		sbm.duplicateRefs[dedupeResult.ExistingHash] = append(sbm.duplicateRefs[dedupeResult.ExistingHash], chunk.ID)
+		held := sbm.holdsLocked(chunk.Hash)
+		if held {
+			sbm.duplicateRefs[chunk.Hash] = append(sbm.duplicateRefs[chunk.Hash], chunk.ID)
+		}
 		sbm.mu.Unlock()
+		if held {
+			sbm.bufferPool.ReturnBuffer(buffer) // Return unused buffer
+			chunk.Data = nil
+		} else {
+			chunk.Data = actualData
+			chunk.IsDuplicate, chunk.DuplicateHash, chunk.BytesSaved = false, "", 0
+			chunk.DeduplicationAction = ActionStore
+		}
 
 	case ActionDeltaCompress:
 		// Store delta-compressed data (simplified implementation)
@@ -338,9 +382,23 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 	// Always select compression algorithm (even for duplicates for compatibility)
 	sbm.selectOptimalCompression(chunk, req)
 
-	// Store in active buffers
+	// #2025: under its request's StreamID, which GetStagedChunk and
+	// ReleaseStagedChunk name it by; its own ID no caller knows before it is
+	// staged. A chunk staged for the stream before is dropped, not left
+	// behind until it expires, but its buffer isn't recycled: a caller that
+	// fetched it may still read it. The same bytes staged again for the
+	// stream keep its chunk, which holds them, rather than replace it with a
+	// reference to itself, which would hold nothing once it was dropped (the
+	// #2429 review, I1).
 	sbm.mu.Lock()
-	sbm.activeBuffers[chunk.ID] = chunk
+	if old := sbm.activeBuffers[req.StreamID]; old != nil && chunk.Data == nil && chunk.IsDuplicate &&
+		old.Data != nil && old.Hash == chunk.Hash {
+		sbm.removeDuplicateReference(chunk.Hash, chunk.ID)
+		chunk = old
+	} else {
+		sbm.releaseLocked(req.StreamID, false)
+		sbm.activeBuffers[req.StreamID] = chunk
+	}
 	sbm.mu.Unlock()
 
 	// Notify completion
@@ -518,8 +576,18 @@ type BufferPool struct {
 	mu         sync.Mutex
 }
 
-// NewBufferPool creates a new buffer pool.
-func NewBufferPool(config *StagingConfig) *BufferPool {
+// NewBufferPool creates a new buffer pool of buffers of
+// config.TargetChunkSizeMB, as many as config.MaxBufferSizeMB holds. It
+// refuses a chunk size under MinTargetChunkSizeMB, S3's minimum part size,
+// and a negative MaxBufferSizeMB: a chunk size under 1 MiB, 0 included,
+// divided by zero, and a negative pool size panicked (#2025).
+func NewBufferPool(config *StagingConfig) (*BufferPool, error) {
+	if config.TargetChunkSizeMB < MinTargetChunkSizeMB {
+		return nil, fmt.Errorf("staging: a target chunk size of %d MiB is under S3's 5 MiB minimum part size", config.TargetChunkSizeMB)
+	}
+	if config.MaxBufferSizeMB < 0 {
+		return nil, fmt.Errorf("staging: a buffer size of %d MiB is negative", config.MaxBufferSizeMB)
+	}
 	bufferSize := config.TargetChunkSizeMB * 1024 * 1024
 	maxBuffers := config.MaxBufferSizeMB / config.TargetChunkSizeMB
 
@@ -527,7 +595,7 @@ func NewBufferPool(config *StagingConfig) *BufferPool {
 		buffers:    make([][]byte, 0, maxBuffers),
 		maxBuffers: maxBuffers,
 		bufferSize: bufferSize,
-	}
+	}, nil
 }
 
 // GetBuffer gets a buffer from the pool or allocates a new one.
