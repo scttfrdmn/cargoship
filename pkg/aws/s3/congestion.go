@@ -14,20 +14,26 @@ import (
 	"time"
 )
 
-// Start begins the global congestion controller operation.
+// Start begins the global congestion controller operation. It returns at
+// once; the loops it starts run until ctx is canceled.
+//
+// Start each loop with gcc.loops.Go, never a plain go statement: the
+// WaitGroup is how a caller, and TestGlobalCongestionControllerStart,
+// knows every loop has returned, and a loop started outside it that
+// ignored cancel would go unseen (#2462).
 func (gcc *GlobalCongestionController) Start(ctx context.Context) {
 	gcc.mu.Lock()
 	gcc.ctx = ctx
 	coordinator := gcc.coordinator // Get coordinator if it exists
 	gcc.mu.Unlock()
 
-	go gcc.congestionControlLoop(ctx)
-	go gcc.bandwidthProbingLoop(ctx)
-	go gcc.adaptiveRecoveryLoop(ctx)
+	gcc.loops.Go(func() { gcc.congestionControlLoop(ctx) })
+	gcc.loops.Go(func() { gcc.bandwidthProbingLoop(ctx) })
+	gcc.loops.Go(func() { gcc.adaptiveRecoveryLoop(ctx) })
 
 	// Start cross-prefix coordination if coordinator is available
 	if coordinator != nil {
-		go gcc.runCrossPrefixCoordination(ctx, coordinator)
+		gcc.loops.Go(func() { gcc.runCrossPrefixCoordination(ctx, coordinator) })
 	}
 }
 
