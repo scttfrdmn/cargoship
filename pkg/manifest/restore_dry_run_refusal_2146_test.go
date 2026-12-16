@@ -138,7 +138,10 @@ func TestDryRunRefusal_SaysTheAnswersItIsMadeFor(t *testing.T) {
 // restore does, and probes it; a dry run doesn't. The restore creates it
 // empty, so no file is already there, and the refusals the files alone
 // make, as --flatten's, are found as RestoreRefusal finds them. A
-// destination that can't be a directory refuses the restore.
+// destination that is a file refuses the restore, as RestoreRefusal
+// refuses it (#2146 review, N3: the dry run said "open destination
+// directory: openat …", and the restore "create destination directory:
+// mkdir …").
 func TestDryRunRefusal_MakesNoDestination(t *testing.T) {
 	collide, none := refusalCases[0], refusalCases[len(refusalCases)-1]
 	top := t.TempDir()
@@ -160,8 +163,8 @@ func TestDryRunRefusal_MakesNoDestination(t *testing.T) {
 	se, targets = none.extractor()
 	got = se.DryRunRefusal(targets, file)
 	require.Error(t, got, "the restore can't make a directory there")
-	assert.ErrorContains(t, got, "destination directory")
+	assert.ErrorContains(t, got, "create destination directory: mkdir ")
 	se, targets = none.extractor()
-	assert.Error(t, se.RestoreRefusal(t.Context(), targets, file), "nor does RestoreRefusal")
+	assert.EqualError(t, got, se.RestoreRefusal(t.Context(), targets, file).Error(), "as RestoreRefusal refuses it")
 	assert.Equal(t, []string{"file"}, names(t, top))
 }

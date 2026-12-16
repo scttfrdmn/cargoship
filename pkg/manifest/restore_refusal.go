@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // RestoreRefusal is the error BatchRestore would refuse a restore of
@@ -81,12 +82,17 @@ func (e *ConditionalRefusal) Unwrap() error { return e.Err }
 // It looks at destDir as it is, and only reads: files already there
 // (#915), and what else the existing-file policy decides by, are found as
 // the restore finds them. A destDir that isn't there is neither made nor
-// probed: the restore makes it empty, so it holds no file already there. One
-// that can't be opened for another reason refuses the restore, as it does
-// BatchRestore.
+// probed: the restore makes it empty, so it holds no file already there.
+// One the restore can't make, or that is there and isn't a directory,
+// refuses the restore first, as RestoreRefusal refuses it (destDirRefusal).
+// One that can't be opened for another reason refuses it too, as it does
+// BatchRestore, perhaps for a reason worded otherwise.
 func (se *SelectiveExtractor) DryRunRefusal(targets []string, destDir string) error {
 	if len(targets) == 0 {
 		return nil
+	}
+	if err := destDirRefusal(destDir); err != nil {
+		return err
 	}
 	root, err := os.OpenRoot(destDir)
 	switch {
@@ -264,6 +270,74 @@ func makeDestDirs(dir string) ([]madeDir, error) {
 		made = append(made, madeDir{missing[i], info})
 	}
 	return made, nil
+}
+
+// destDirRefusal is RestoreRefusal's refusal of destDir itself, which it
+// makes before it decides anything else, found without making anything
+// (#2146 review, I1 and N3); or nil, for a directory there or one the
+// restore can make. RestoreRefusal makes destDir, and each missing parent
+// (makeDestDirs), and then destRoot's os.MkdirAll finds it a directory.
+// So this refuses, with their wording:
+//   - a destDir that isn't there, when the directory makeDestDirs would
+//     make it in can't be written to (canMakeIn), as its first os.Mkdir
+//     fails;
+//   - a destDir, or a parent of it, that is there and isn't a directory,
+//     as os.MkdirAll does.
+//
+// A destDir that can't be looked at for another reason is left to the
+// caller's os.OpenRoot.
+func destDirRefusal(destDir string) error {
+	var top string // the first directory makeDestDirs makes, if any
+	for d := filepath.Clean(destDir); ; d = filepath.Dir(d) {
+		if _, err := os.Stat(d); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		top = d
+		if filepath.Dir(d) == d {
+			return nil
+		}
+	}
+	if top == "" {
+		if err := notADirectory(destDir); err != nil {
+			return fmt.Errorf("create destination directory: %w", err)
+		}
+		return nil
+	}
+	in := filepath.Dir(top)
+	var err error
+	if info, statErr := os.Stat(in); statErr == nil && !info.IsDir() {
+		err = syscall.ENOTDIR // only on Windows, where a path under a file is one that isn't there
+	} else {
+		err = canMakeIn(in)
+	}
+	if err != nil {
+		return fmt.Errorf("create destination directory: %w", &fs.PathError{Op: "mkdir", Path: top, Err: err})
+	}
+	return nil
+}
+
+// notADirectory is the error os.MkdirAll(path) gives when path, or a
+// parent of it, is there and isn't a directory, found as it finds it,
+// through path's own parents; or nil.
+func notADirectory(path string) error {
+	info, err := os.Stat(path)
+	if err == nil {
+		if info.IsDir() {
+			return nil
+		}
+		return &fs.PathError{Op: "mkdir", Path: path, Err: syscall.ENOTDIR}
+	}
+	i := len(path) - 1
+	for i >= 0 && os.IsPathSeparator(path[i]) {
+		i--
+	}
+	for i >= 0 && !os.IsPathSeparator(path[i]) {
+		i--
+	}
+	if parent := path[:max(i, 0)]; len(parent) > len(filepath.VolumeName(path)) {
+		return notADirectory(parent)
+	}
+	return nil
 }
 
 // removeMadeDirs removes the directories makeDestDirs made, the deepest

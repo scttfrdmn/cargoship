@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -22,8 +23,11 @@ import (
 // costs, and the restore was refused. It now says what it can decide
 // without writing there: a refusal made whatever the destination's probes
 // answer, on stderr as "Would refuse" and in --json as would_refuse; and
-// one made for some answers, on stderr as "May refuse", with the answers.
-// It still requests no retrieval, and writes nothing.
+// one made for some answers, on stderr as "May refuse", with the answers,
+// and in --json as may_refuse (#2146 review, N1). A destination the
+// restore can't create is refused as the restore refuses it (I1): the dry
+// run said nothing, and the restore was refused. It still requests no
+// retrieval, and writes nothing.
 func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 	const there = "a file already there"
 	for _, tc := range []struct {
@@ -31,8 +35,9 @@ func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 		files      []string
 		there      bool // /src/x.txt's file is at the destination
 		missing    bool // the destination isn't there
+		locked     bool // nor can it be created: its parent can't be written to
 		flags      []string
-		would, may string
+		would, may string // {dest} is the destination
 	}{
 		{name: "a file already there, under the default policy", files: []string{"/src/x.txt"}, there: true,
 			would: "1 file(s) already exist at the destination and would be replaced (x.txt); re-run with --overwrite " +
@@ -47,9 +52,14 @@ func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 				"or without --flatten): /src/a/x.txt and /src/b/x.txt both restore to x.txt"},
 		{name: "names that differ only in case", files: []string{"/src/x.txt", "/src/X.txt"},
 			may: "if the destination ignores case: 1 output path collision(s), so a file would be silently lost"},
+		{name: "a destination that can't be created", files: []string{"/src/x.txt"}, missing: true, locked: true,
+			would: "create destination directory: mkdir {dest}: permission denied"},
 		{name: "nothing to refuse", files: []string{"/src/x.txt", "/src/d/y.txt"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.locked && (runtime.GOOS == "windows" || os.Geteuid() == 0) {
+				t.Skip("a directory's mode keeps neither root nor Windows from creating one in it")
+			}
 			s3URL := seedFrozenFilesIn(t, s3types.StorageClassGlacier, tc.files...)
 			proxy := newGlacierProxy(t)
 			t.Setenv("AWS_ENDPOINT_URL", proxy.url)
@@ -57,6 +67,13 @@ func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 			t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
 			top := t.TempDir()
 			dest := filepath.Join(top, "out")
+			if tc.locked {
+				locked := filepath.Join(top, "locked")
+				require.NoError(t, os.Mkdir(locked, 0o500))
+				t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+				dest = filepath.Join(locked, "out")
+			}
+			would := strings.ReplaceAll(tc.would, "{dest}", dest)
 			if !tc.missing {
 				require.NoError(t, os.Mkdir(dest, 0o700))
 			}
@@ -70,7 +87,7 @@ func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 			require.NoError(t, err, out)
 			assert.Contains(t, out, dryRunUnchecked, "what it didn't check")
 			if tc.would != "" {
-				assert.Contains(t, out, "⚠️  Would refuse: "+tc.would+"\n")
+				assert.Contains(t, out, "⚠️  Would refuse: "+would+"\n")
 			} else {
 				assert.NotContains(t, out, "Would refuse")
 			}
@@ -84,9 +101,17 @@ func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 			require.NoError(t, err, out)
 			got := dryRunJSON2146(t, out)
 			if tc.would != "" {
-				assert.Equal(t, tc.would, got["would_refuse"], out)
+				assert.Equal(t, would, got["would_refuse"], out)
 			} else {
 				assert.NotContains(t, got, "would_refuse", "one it may refuse isn't one it would: %s", out)
+			}
+			if tc.may != "" {
+				cond, reason, _ := strings.Cut(strings.TrimPrefix(tc.may, "if "), ": ")
+				may, _ := got["may_refuse"].(map[string]any)
+				assert.Equal(t, cond, may["if"], out)
+				assert.Contains(t, may["reason"], reason, out)
+			} else {
+				assert.NotContains(t, got, "may_refuse", out)
 			}
 
 			assert.Zero(t, proxy.restores.Load(), "a dry run requests no retrieval")

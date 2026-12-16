@@ -586,7 +586,8 @@ For a small upload whose one chunk is in DEEP_ARCHIVE, the dry run prints:
    Retrieval cost:    $0.0007 USD (Standard tier)
    Data transfer out: $0.0027 USD
                       if the data leaves AWS for the internet; to EC2 in us-east-1 it transfers nothing billable
-   Not checked:       whether the destination ignores case or Unicode normalization, or on Windows makes 8.3 short names;
+   Not checked:       whether the destination ignores case or Unicode normalization, or on Windows makes 8.3 short names
+                      or can be created when it isn't there;
                       the restore probes it with files before it requests a retrieval or writes anything
 ```
 
@@ -678,13 +679,20 @@ reads what is at the destination
   basenames that are the same;
 - a refusal made for some answers only is said on stderr as
   `⚠️  May refuse, if the destination ignores case: …`, or whichever answers
-  it is made for. Two names that differ only in case are one. `--json` leaves
-  it out of `would_refuse`.
+  it is made for. Two names that differ only in case are one. `--json` gives
+  it as `may_refuse`, an object with the answers as `if` and the reason as
+  `reason`, and leaves it out of `would_refuse`.
 
 A destination that isn't there yet is neither made nor probed: the restore
-creates it empty, so no file is already there. The reason given for a refusal
-made whatever the probes answer is the one the restore gives on a destination
-that ignores neither case nor normalization. Elsewhere the restore may name
+creates it empty, so no file is already there. One the restore can't create,
+in a directory you can't write to or on a read-only volume, is a refusal made
+whatever the probes answer. Its reason is the restore's,
+`create destination directory: mkdir …: permission denied` or
+`… read-only file system`. So is a destination that is a file, or is under
+one. On Windows the dry run doesn't check whether a destination can be
+created, and `Not checked` says so. The reason given for a refusal made
+whatever the probes answer is the one the restore gives on a destination that
+ignores neither case nor normalization. Elsewhere the restore may name
 another reason first. The summary still ends with `Not checked`, for what the
 probes would find out, and the restore makes all these checks itself before it
 requests anything. Before v0.54.0 the dry run made none of them, and

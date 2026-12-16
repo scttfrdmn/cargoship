@@ -1067,9 +1067,13 @@ func deprecateCacheGB(cmd *cobra.Command) {
 // default policy, files already there (#915). Some of these are decided by
 // probes of the destination with files, which a dry run doesn't write, so
 // it says it didn't make them, and that the restore makes them first. #2146:
-// the rest it decides (planRefusal), and says on stderr.
+// the rest it decides (planRefusal), and says on stderr. On Windows that
+// leaves out whether a destination that isn't there can be created, which
+// the restore finds as it creates it (manifest.DryRunRefusal, #2146 review,
+// I1).
 const dryRunUnchecked = "   Not checked:       whether the destination ignores case or Unicode normalization, or on Windows makes " +
-	"8.3 short names;\n" +
+	"8.3 short names\n" +
+	"                      or can be created when it isn't there;\n" +
 	"                      the restore probes it with files before it requests a retrieval or writes anything\n"
 
 // dryRunRefusal is what a dry run says of a restore's refusal as a whole,
@@ -1109,11 +1113,15 @@ func (r dryRunRefusal) print(w io.Writer) {
 
 // addTo sets a --json dry run's would_refuse in out to the reason the
 // restore would refuse, whatever its probes answer. One it may refuse, for
-// some answers, is left out, as are the answers, which the dry run didn't
-// check (dryRunUnchecked).
+// some answers, is may_refuse instead, with the answers it is made for
+// ("if") and its reason (#2146 review, N1), so that would_refuse stays a
+// refusal the restore makes.
 func (r dryRunRefusal) addTo(out map[string]any) {
-	if r.refused != nil {
+	switch {
+	case r.refused != nil:
 		out["would_refuse"] = refusalReason(r.refused)
+	case r.may != nil:
+		out["may_refuse"] = map[string]string{"if": r.may.If, "reason": refusalReason(r.may.Err)}
 	}
 }
 
