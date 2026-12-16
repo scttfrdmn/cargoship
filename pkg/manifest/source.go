@@ -1369,6 +1369,12 @@ func (g *ManifestStorageGuard) Notes() []string {
 // manifest was found at all, is why the first object looked for wasn't: S3's
 // refusal, or an error that wraps ErrDataObjectMissing when it isn't there.
 // Missing names each object found missing, whatever CheckHead returns.
+//
+// #2464: a plaintext manifest over a version whose manifest is encrypted is
+// judged by the key that version's envelope is sealed under (keyOver) even
+// when data it decides went unseen, missing or its HEAD refused, which takes
+// a HEAD of the manifest. A read judges it as it reads that data; verify
+// reported only what was missing, nothing of the key.
 func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1376,6 +1382,12 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 		return errors.New("the guard was given no version chain to check")
 	}
 	w := g.judgeVersion(ctx, 0)
+	if w.verdict == nil && w.lookup == nil && len(w.unseen) > 0 {
+		// #2464: the walk left data unseen, for a read to judge the HEAD's
+		// key as it reads it (keyOverWalk), and CheckHead reads none. So
+		// judge it now, as a read would, beside what is missing.
+		w.verdict = g.keyOverVerdict(ctx, 0)
+	}
 	// #2300: and every older encrypted version against the encrypted
 	// version it builds on, which takes no request; #2421 review: and every
 	// older plaintext version that builds on an encrypted one against that
