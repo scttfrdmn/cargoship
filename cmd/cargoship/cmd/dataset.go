@@ -608,8 +608,8 @@ records neither, so it only warns.`,
 	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
 		"Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be "+
 			"told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, "+
-			"and verify --deep keeps reporting them. It doesn't accept MISBALANCED or UNRESOLVED files, which balance "+
-			"--repair does, but of a copy, which balance --repair refuses")
+			"and verify --deep keeps reporting them. It accepts MISBALANCED and UNRESOLVED files only in a copy, which "+
+			"balance --repair refuses; balance --repair repairs or accepts them in any other version")
 	return cmd
 }
 

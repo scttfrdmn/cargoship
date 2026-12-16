@@ -230,34 +230,13 @@ func TestPrune_RefusesACopysFilesUntilAccepted(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "prune-copy-2432"
 	_, v2, v3, dataset := misbalancedMidChain(t, e, prefix, false)
-	to := e.bucket + "-copy"
-	_, err := e.s3.CreateBucket(context.Background(), &s3.CreateBucketInput{Bucket: aws.String(to)})
-	require.NoError(t, err)
-	dropBucketAtCleanup(t, e.s3, to)
-	for _, k := range e.keys(t, prefix) {
-		_, err := e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{Bucket: aws.String(to),
-			CopySource: aws.String(e.bucket + "/" + k), Key: aws.String(k)})
-		require.NoError(t, err)
-	}
-	copyKeys := func() []string {
-		var keys []string
-		p := s3.NewListObjectsV2Paginator(e.s3, &s3.ListObjectsV2Input{Bucket: aws.String(to), Prefix: aws.String(prefix + "/")})
-		for p.HasMorePages() {
-			page, err := p.NextPage(context.Background())
-			require.NoError(t, err)
-			for _, o := range page.Contents {
-				keys = append(keys, aws.ToString(o.Key))
-			}
-		}
-		return keys
-	}
+	to, copyKeys := e.copyToBucket(t, prefix)
 	original := e.originalChunkOf(t, prefix, v2, "f000.dat")
 	originals := e.keys(t, prefix)
 	keys := copyKeys()
 	require.Contains(t, keys, original, "the copy holds v2's original chunk")
 	prune := func(args ...string) (string, error) {
-		return runOut(t, NewDatasetCmd(), append([]string{"prune", "s3://" + to + "/" + prefix, "--dataset-id", dataset,
-			"--keep-last", "1", "--region", testRegion}, args...)...)
+		return e.pruneIn(t, to, prefix, dataset, args...)
 	}
 
 	for _, args := range [][]string{{"--dry-run"}, {"--force"}} {
@@ -282,6 +261,115 @@ func TestPrune_RefusesACopysFilesUntilAccepted(t *testing.T) {
 	require.Len(t, m.RebalanceCheck.Unresolved, 1, "and records the file it accepted")
 	assert.True(t, strings.HasSuffix(m.RebalanceCheck.Unresolved[0], "/f000.dat"), m.RebalanceCheck.Unresolved)
 	assert.Equal(t, originals, e.keys(t, prefix), "the original bucket is untouched")
+}
+
+// copyToBucket copies every object under prefix to a new bucket, which it
+// returns, with a listing of that bucket's keys under prefix.
+func (e *uploadEmulator) copyToBucket(t *testing.T, prefix string) (string, func() []string) {
+	t.Helper()
+	to := e.bucket + "-copy"
+	_, err := e.s3.CreateBucket(context.Background(), &s3.CreateBucketInput{Bucket: aws.String(to)})
+	require.NoError(t, err)
+	dropBucketAtCleanup(t, e.s3, to)
+	for _, k := range e.keys(t, prefix) {
+		_, err := e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{Bucket: aws.String(to),
+			CopySource: aws.String(e.bucket + "/" + k), Key: aws.String(k)})
+		require.NoError(t, err)
+	}
+	return to, func() []string {
+		var keys []string
+		p := s3.NewListObjectsV2Paginator(e.s3, &s3.ListObjectsV2Input{Bucket: aws.String(to), Prefix: aws.String(prefix + "/")})
+		for p.HasMorePages() {
+			page, err := p.NextPage(context.Background())
+			require.NoError(t, err)
+			for _, o := range page.Contents {
+				keys = append(keys, aws.ToString(o.Key))
+			}
+		}
+		return keys
+	}
+}
+
+// pruneIn runs dataset prune --keep-last 1 of dataset under bucket and
+// prefix, with args.
+func (e *uploadEmulator) pruneIn(t *testing.T, bucket, prefix, dataset string, args ...string) (string, error) {
+	t.Helper()
+	return runOut(t, NewDatasetCmd(), append([]string{"prune", "s3://" + bucket + "/" + prefix, "--dataset-id", dataset,
+		"--keep-last", "1", "--region", testRegion}, args...)...)
+}
+
+// TestPrune_ACopyWhoseCheckCantRunRefuses pins #2432 round-3 review, N1: a
+// prune of a copy whose check can't run, here as S3 refuses the HEAD of
+// v2's compaction backup, refuses, --accept-unresolved or not, as of any
+// version: whether the copy holds such a file can't be told, and the prune
+// would merge it and delete its original chunk in the copy's bucket. Only
+// delete, which deletes none of a copy's originals but the version's own,
+// warns of a copy's check that can't run.
+func TestPrune_ACopyWhoseCheckCantRunRefuses(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "prune-copy-check-fails-2432"
+	_, v2, v3, dataset := misbalancedMidChain(t, e, prefix, false)
+	to, copyKeys := e.copyToBucket(t, prefix)
+	original := e.originalChunkOf(t, prefix, v2, "f000.dat")
+	keys := copyKeys()
+	require.Contains(t, keys, original, "the copy holds v2's original chunk")
+	bak := manifest.UploadKey(prefix, v2, manifest.ManifestFileNameGZ) + manifest.CompactionBackupSuffix
+	proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodHead || r.URL.Path != "/"+to+"/"+bak {
+			return false
+		}
+		w.WriteHeader(http.StatusForbidden)
+		return true
+	})
+	cargoconfig.ClearGlobalCache()
+	t.Cleanup(cargoconfig.ClearGlobalCache)
+
+	for _, args := range [][]string{{"--force"}, {"--force", "--accept-unresolved"}} {
+		out, err := e.pruneIn(t, to, prefix, dataset, args...)
+		require.Error(t, err, "%v: a copy whose check can't run isn't merged, and its original deleted\n%s", args, out)
+		assert.Equal(t, 1, ExitCode(err), "%v", args)
+		assert.Contains(t, err.Error(), "unable to check the files a balance of a release before v0.52.0 moved in "+
+			"version "+v2+" (#1940), so nothing was changed", "%v", args)
+		assert.NotContains(t, out, "Compacted upload "+v3, "%v", args)
+		assert.Equal(t, keys, copyKeys(), "%v: nothing is stored or deleted", args)
+	}
+}
+
+// TestCompactVersion_RefusesWhatItCantRecord pins #2432 re-review, item 4,
+// in compactVersion (round-3 review, N2). The guard accepted v2's f000.dat,
+// whose order can't be told, but v2 now holds a second entry naming the
+// same rebalance chunk, which no check cleared: the merge can't be marked,
+// and would read the accepted file as clean. The compaction refuses before
+// it stores anything, and v3 still builds on v2.
+func TestCompactVersion_RefusesWhatItCantRecord(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "compact-accept-unrecorded-2432"
+	ctx := context.Background()
+	_, v2, v3, dataset := misbalancedMidChain(t, e, prefix, true)
+	_, err := e.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey(prefix, v2, manifest.ManifestFileNameGZ) + manifest.CompactionBackupSuffix)})
+	require.NoError(t, err)
+	m2 := e.manifestOf(t, prefix, v2)
+	r, err := manifest.CheckRebalancedFiles(ctx, e.s3, m2, e.bucket, prefix)
+	require.NoError(t, err)
+	require.Len(t, r.OrderUnknown, 1)
+	guarded := map[string]*manifest.MemberRebalanceCheck{v2: r.MemberCheck(true, false)}
+
+	i := slices.IndexFunc(m2.Files, func(f manifest.FileEntry) bool { return strings.HasSuffix(f.Path, "/f000.dat") })
+	require.GreaterOrEqual(t, i, 0)
+	dup := m2.Files[i]
+	dup.Path = strings.TrimSuffix(dup.Path, "f000.dat") + "f000-dup.dat"
+	m2.Files = append(m2.Files, dup)
+	require.NoError(t, m2.UploadToS3(ctx, e.s3, true))
+	keys := e.keys(t, prefix)
+
+	compacted, err := compactVersion(ctx, io.Discard, e.s3, e.bucket, prefix, v3, dataset, guarded)
+	require.Error(t, err)
+	assert.False(t, compacted)
+	assert.Contains(t, err.Error(), "compaction of "+v3+": --accept-unresolved accepted 1 file(s), such as ")
+	assert.Contains(t, err.Error(), "/f000.dat, to be recorded as unresolved in the compaction")
+	assert.Equal(t, keys, e.keys(t, prefix), "nothing is stored: no backup, no compaction")
+	assert.Equal(t, v2, e.manifestOf(t, prefix, v3).PreviousManifestID, "v3 still builds on v2")
 }
 
 // TestRefuseUnrecordedAccepted pins #2432 re-review, item 4: the prune says
