@@ -15,6 +15,21 @@ cargoship config --validate-detailed   # config + AWS connectivity + bucket acce
 cargoship config --show                # view the loaded configuration
 ```
 
+**A command an error or warning names** is quoted for the shell of the platform
+CargoShip runs on, so you can paste it as it is: a POSIX shell (sh, bash, zsh) on
+Linux and macOS, and PowerShell on Windows, where a file's removal is
+`Remove-Item -LiteralPath`. Since v0.54.0 Windows gets PowerShell's quoting; before, it
+got POSIX quoting, which PowerShell misreads for a value with an apostrophe
+([#2046](https://github.com/scttfrdmn/cargoship/issues/2046)). cmd.exe isn't covered:
+its only quotes are double quotes, inside which `%NAME%` is still expanded. A command
+whose values are only letters, digits and `_ . / : \ = + -` (an upload ID, a bucket, a
+path without spaces) is printed unquoted, and reads the same in cmd.exe. Windows
+PowerShell 5.1 drops an empty argument and mangles one holding a double quote; no
+command CargoShip names has an empty value, and a Windows path can't hold a double
+quote, but for an S3 prefix or a project ID that holds one, use PowerShell 7. A command an agent in a Linux container names (`docker compose exec ghostship …`)
+is quoted for a POSIX shell; on a Windows host, run it from WSL or Git Bash if a value
+in it holds an apostrophe.
+
 ## Configuration
 
 **Config file not found.** CargoShip searches `~/.cargoship.yaml`,

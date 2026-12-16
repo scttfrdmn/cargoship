@@ -1010,7 +1010,7 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 			"stores a full version with its own bytes. If the bucket has S3 Versioning, the manifest's noncurrent " +
 			"version from before the balance names the original chunks.\n")
 		for _, url := range repair {
-			fmt.Printf("   cargoship balance %s --repair\n", url)
+			fmt.Printf("   cargoship balance %s --repair\n", shellArg(url))
 		}
 	} else {
 		fmt.Printf("✅ Balanced files PASS\n")
@@ -1035,7 +1035,7 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 			"so they aren't checked again.\n",
 			len(unknown), strings.Join(unknown, ", "))
 		for _, url := range accept {
-			fmt.Printf("   cargoship balance %s --repair --execute --accept-unresolved\n", url)
+			fmt.Printf("   cargoship balance %s --repair --execute --accept-unresolved\n", shellArg(url))
 		}
 	}
 	return failed

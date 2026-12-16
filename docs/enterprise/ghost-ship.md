@@ -707,7 +707,8 @@ docker compose exec ghostship rm '/home/cargoship/.cargoship/manifest-cache/<has
 ```
 
 For an agent run without compose, `rm` the path the error names on the host that runs it.
-The next cycle uploads the full version and records the count it finds. Or raise the watch
+An agent on Windows names `Remove-Item -LiteralPath`, quoted for PowerShell, in place of
+both ([#2046](https://github.com/scttfrdmn/cargoship/issues/2046)). The next cycle uploads the full version and records the count it finds. Or raise the watch
 path's `max_delete_percent` (`100` turns the check off) and re-sign the config.
 
 A record that can't be read, which the heartbeat warns about, isn't taken as no count. Until a

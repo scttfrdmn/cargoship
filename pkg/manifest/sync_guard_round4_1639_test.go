@@ -44,6 +44,5 @@ func TestDeletionCapError_LastScanResetIsAbsolute(t *testing.T) {
 	require.NoError(t, err)
 	e := DeletionGuard{}.ScanDrop("/src", 1, 4, time.Now(), filepath.Join("state", "abc.lastscan"))
 	abs := filepath.Join(wd, "state", "abc.lastscan")
-	assert.Contains(t, e.LastScanReset(), "`docker compose exec ghostship rm '"+abs+"'`")
-	assert.Contains(t, e.LastScanReset(), "`rm '"+abs+"'` on a host")
+	assert.Contains(t, e.LastScanReset(), removalOf(abs))
 }

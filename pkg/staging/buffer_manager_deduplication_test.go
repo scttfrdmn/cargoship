@@ -111,9 +111,11 @@ func TestStagingBufferManager_DeduplicateIdenticalChunks(t *testing.T) {
 	require.NotNil(t, chunk2)
 	assert.True(t, chunk2.IsDuplicate)
 	assert.Equal(t, ActionDuplicate, chunk2.DeduplicationAction)
-	assert.Nil(t, chunk2.Data) // Duplicate should not store data
 	mu1.Lock()
 	assert.Equal(t, chunk1.Hash, chunk2.Hash)
+	// #2449: a duplicate stores no bytes of its own; it shares chunk1's.
+	require.NotEmpty(t, chunk2.Data)
+	assert.Same(t, &chunk1.Data[0], &chunk2.Data[0], "the duplicate shares chunk1's buffer")
 	mu1.Unlock()
 	assert.Equal(t, int64(len(testData)), chunk2.BytesSaved)
 	mu2.Unlock()

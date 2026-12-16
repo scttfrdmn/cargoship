@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 )
 
@@ -236,7 +237,7 @@ func DownloadPartialManifestSealedUnder(ctx context.Context, s3Client *s3.Client
 			"may write to the bucket can store one, steering which files the resume skips and what its manifest names, so "+
 			"it is not trusted. If a release before v0.43.0 ran the interrupted upload, start the upload again as a new one "+
 			"(without --resume), and remove its resume state with `cargoship resume clean %s`",
-			ErrManifestDowngrade, uploadID, bucket, key, when, uploadID)
+			ErrManifestDowngrade, uploadID, bucket, key, when, shellarg.Quote(uploadID))
 	}
 	m, err := FromJSONCompressed(data)
 	if err != nil {

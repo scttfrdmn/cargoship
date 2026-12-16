@@ -26,7 +26,7 @@ func TestRemoveCacheEntryFor_WithNoCacheNamesSyncForce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var got string
 			require.NotPanics(t, func() { got = way() })
-			assert.Contains(t, got, composeExec+" "+fleetForceSyncCommand(p))
+			assert.Contains(t, got, forceSyncCommand(p))
 			assert.NotContains(t, got, "manifest cache entry", "there is no entry to remove")
 		})
 	}

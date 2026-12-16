@@ -2528,12 +2528,12 @@ func unreadablePartialsRefusal(bucket, prefix string, unreadable []unreadableMan
 		if errors.As(u.Err, &mismatch) {
 			_, _ = fmt.Fprintf(&b, "\n  - %s: its partial manifest records upload %s, so it was copied or moved here. "+
 				"Delete the copy: `cargoship delete %s --allow-relocated` removes only the objects under its own uploads/%s/.",
-				u.UploadID, mismatch.Recorded, url, u.UploadID)
+				u.UploadID, mismatch.Recorded, shellArg(url), u.UploadID)
 			continue
 		}
 		_, _ = fmt.Fprintf(&b, "\n  - %s: %v. Fix the access (s3:GetObject, or kms:Decrypt on its key) and run prune "+
 			"again, or, if the upload is abandoned, delete it: `cargoship delete %s --allow-unreadable` removes every "+
-			"object under its uploads/%s/.", u.UploadID, u.Err, url, u.UploadID)
+			"object under its uploads/%s/.", u.UploadID, u.Err, shellArg(url), u.UploadID)
 	}
 	return fmt.Errorf("refusing to prune: %d interrupted upload(s)' partial manifest(s) could not be read, so whether one "+
 		"builds on a version this prune removes can't be ruled out:%s", len(unreadable), b.String())

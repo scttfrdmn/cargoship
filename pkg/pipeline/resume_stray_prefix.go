@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"path"
 	"slices"
-	"strings"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -59,7 +59,7 @@ func (e *StrayPrefixError) Error() string {
 	}
 	source := "SOURCE"
 	if e.Source != "" {
-		source = shellWord(e.Source)
+		source = shellarg.Quote(e.Source)
 	}
 	manifestAt := manifest.UploadsPrefix(e.Prefix) + e.UploadID + "/"
 	why := "which starts with \"/\" or ends in \"//\", so the upload's objects are keyed where no reader looks for " +
@@ -82,12 +82,12 @@ func (e *StrayPrefixError) Error() string {
 		"objects are %[5]s, and, if a release since v0.44.0 saved its progress, its partial manifest is at %[6]s, or "+
 		"%[7]s with --encrypt-manifest. %[8]s Nothing was written, and any local resume state of it is kept. Start "+
 		"the upload again with `cargoship upload %[9]s %[10]s`, then remove its local resume state with "+
-		"`cargoship resume clean %[1]s`. The stopped run's objects stay billed until you remove them, by exactly "+
+		"`cargoship resume clean %[12]s`. The stopped run's objects stay billed until you remove them, by exactly "+
 		"those keys: see %[11]s",
 		e.UploadID, e.Record, e.Prefix, why, where,
 		manifest.UploadKey(e.Prefix, e.UploadID, manifest.PartialManifestFileNameGZ),
 		manifest.UploadKey(e.Prefix, e.UploadID, manifest.PartialEncryptedManifestFileNameGZ),
-		resumed, source, dest, StrayPrefixRemovalGuide)
+		resumed, source, shellarg.Quote(dest), StrayPrefixRemovalGuide, shellarg.Quote(e.UploadID))
 }
 
 // RefuseStrayPrefix returns the StrayPrefixError of a resume, to bucket, of
@@ -101,9 +101,4 @@ func RefuseStrayPrefix(m *manifest.Manifest, bucket, record string) error {
 		return nil
 	}
 	return &StrayPrefixError{UploadID: m.UploadID, Bucket: bucket, Prefix: m.Prefix, Record: record, Source: m.SourcePath}
-}
-
-// shellWord is s as one single-quoted POSIX shell word.
-func shellWord(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

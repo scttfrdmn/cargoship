@@ -55,7 +55,7 @@ func TestUnreadableManifestRefusals_NameNoFullVersion(t *testing.T) {
 			msg := got.err.Error()
 			synced := previousManifestReadError("fleet-bucket", "writers/w1", c.err).Error()
 			if c.fullWay {
-				assert.Contains(t, msg, "Fix the cause, or run `docker compose exec ghostship cargoship sync --force ")
+				assert.Contains(t, msg, "Fix the cause, or run "+forceSyncCommand(p))
 				assert.Contains(t, synced, "rerun with --force")
 				return
 			}
