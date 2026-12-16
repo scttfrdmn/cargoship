@@ -752,11 +752,14 @@ dataset was written; the alias may have been re-pointed between the two versions
    refusal gives, when the plaintext version's manifest was stored. Anyone who may
    write to the bucket can store an object again under another key, dated then.
    So a later `LastModified` shows nothing, and an object stored again under the
-   very key the refusal names is a sign of tampering, not evidence for that key.
+   very key the refusal names is a sign of tampering, not evidence for that key,
+   unless you copied it in place yourself, as the #946 and #1000 steps
+   [below](#data-uploaded-before-v0-43-0-or-v0-44-0-isn-t-stored-as-you-asked) do.
    If the object shows no `SSEKMSKeyId`, or the bucket's default key (`aws s3api
-   get-bucket-encryption --bucket BUCKET --region REGION` shows it), a release
-   before v0.43.0 may have stored it under that in place of the alias's key, and it
-   shows nothing of the alias: use the alias's history. The encrypted version's own
+   get-bucket-encryption --bucket BUCKET --region REGION` shows today's), or a key
+   that was the bucket's default then, a release before v0.43.0 may have stored
+   it under that in place of the alias's key, and it shows nothing of the alias:
+   use the alias's history. The encrypted version's own
    data objects, under its upload's folder, show the same of when it was written,
    and the same date bounds them, as that version is older: one dated later was
    stored since.

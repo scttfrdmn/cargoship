@@ -423,9 +423,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   stored it: its `LastModified`, which can't be set back, must be no later than
   the date the refusal gives, when that version's manifest was stored. One dated
   later was stored again since and shows nothing, and one stored again under the
-  key the refusal names is a sign of tampering), or by the alias's history (`aws kms describe-key --key-id alias/… --region REGION`, and
-  CloudTrail's `UpdateAlias`, `DeleteAlias` and `CreateAlias` events, which its
-  Event history keeps for 90 days). Then pass it to `--trust-manifest-key`. If it
+  key the refusal names is a sign of tampering, unless you copied it in place
+  yourself, as the [recovery](/reference/recovery#data-uploaded-before-v0-43-0-or-v0-44-0-isn-t-stored-as-you-asked)
+  steps for #946 and #1000 do), or by the alias's history (`aws kms describe-key
+  --key-id alias/… --region REGION`, and CloudTrail's `UpdateAlias`,
+  `DeleteAlias` and `CreateAlias` events, which its Event history keeps for 90
+  days). Then pass it to `--trust-manifest-key`. If it
   is no key the alias named, someone else stored the encrypted version again
   ([recovery](/reference/recovery#an-encrypted-manifest-sealed-under-another-key)).
 - **What it can't detect.** Anyone allowed `kms:GenerateDataKey` on the key, which

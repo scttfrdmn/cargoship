@@ -41,7 +41,9 @@ import (
 // date its LastModified must be no later than, v2's manifest's, which bounds
 // v1's objects too, and says what a later one, or one stored again under the
 // key refused, shows; and how to tell an object a release before v0.43.0
-// stored under the bucket's default key.
+// stored under the bucket's default key. Review 7: one the user copied in
+// place, as the recovery guide's #946 and #1000 steps do, is no sign of
+// tampering, and get-bucket-encryption shows only today's default.
 func TestManifestStorageGuard_APre044VersionThatRecordsAnAliasIsRefusedUntilTheKeyBelowIsTrusted(t *testing.T) {
 	for _, alias := range []string{"alias/mine", "arn:aws:kms:us-west-2:111122223333:alias/mine"} {
 		t.Run(alias, func(t *testing.T) { checkRecordedAlias(t, alias) })
@@ -106,9 +108,11 @@ func checkRecordedAlias(t *testing.T, alias string) {
 							pre44.UTC().Format(time.RFC3339) + ", when upload v2's manifest was stored",
 						"A later LastModified means the object was stored again since, and shows nothing",
 						"one stored again under " + tc.key + ", the key this refusal names, is a sign of tampering, " +
-							"not evidence for that key",
+							"not evidence for that key, unless you copied it in place yourself, as the recovery guide's " +
+							"steps for data uploaded before v0.43.0 or v0.44.0 (#946, #1000) do",
 						"no SSEKMSKeyId, or the bucket's default key (aws s3api get-bucket-encryption --bucket b " +
-							"--region REGION shows it)", "use the alias's history",
+							"--region REGION shows today's), or a key that was the bucket's default then",
+						"use the alias's history",
 						"s3://b/p/uploads/v1/", "and the same date bounds them", "aws kms describe-key --key-id " + alias + " --region REGION",
 						"UpdateAlias, DeleteAlias and CreateAlias", "Event history keeps 90 days", "CloudTrail Lake",
 						"--trust-manifest-key " + tc.key, "sync --force --kms-key-id " + tc.key + " --encrypt-manifest",
