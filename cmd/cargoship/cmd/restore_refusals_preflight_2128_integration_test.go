@@ -60,7 +60,9 @@ func TestRestoreCmd_RefusesBeforeAnyRetrieval(t *testing.T) {
 // nothing of that, so a restore the default policy refuses, for a file
 // already there, looked as if it would go through. It says now that it
 // didn't check, and that the restore does before it requests a retrieval.
-// It still requests none, and writes nothing.
+// It still requests none, and writes nothing. #2146: and it says the restore
+// would be refused for the file, which it finds without writing there
+// (TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse).
 func TestRestoreCmd_DryRunSaysWhatItDidntCheck(t *testing.T) {
 	s3URL, filePath := seedFrozenArchive(t)
 	proxy := newGlacierProxy(t)
@@ -73,6 +75,7 @@ func TestRestoreCmd_DryRunSaysWhatItDidntCheck(t *testing.T) {
 	out, err := runOut(t, NewRestoreCmd(), s3URL, dest, "--region", testRegion, "--file", filePath, "--dry-run")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, dryRunUnchecked)
+	assert.Contains(t, out, "Would refuse: 1 file(s) already exist at the destination and would be replaced")
 	assert.Zero(t, proxy.restores.Load(), "a dry run requests no retrieval")
 	entries, rerr := os.ReadDir(dest)
 	require.NoError(t, rerr)
