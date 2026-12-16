@@ -1044,6 +1044,10 @@ Examples:
 	cmd.Flags().BoolVar(&encryptMan, "encrypt-manifest", false,
 		"Encrypt manifests with KMS envelope encryption (needs a KMS key); a config's encrypt_manifest: true also turns it on")
 	addTrustManifestKeyFlag(cmd, &trustKeys) // #2363: the chain each cycle builds on
+	// #2430 review 2, R4: refused with --config or --config-url (I1).
+	if f := cmd.Flags().Lookup("trust-manifest-key"); f != nil {
+		f.Usage = "With SOURCE_DIR S3_URL: " + f.Usage + ". A config lists trust_manifest_keys instead"
+	}
 	cmd.Flags().BoolVar(&dropEncryption, "drop-encryption", false,
 		"With SOURCE_DIR S3_URL: back up with weaker encryption than the dataset has (no --kms-key-id, or no --encrypt-manifest) by starting a new dataset with a full version; refused without it. A config sets drop_encryption on a watch path instead")
 	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp+"; a config's tag_chunks: true also turns it on") // #1077

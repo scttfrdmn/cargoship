@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -126,4 +128,18 @@ func TestGhostshipRun_TrustManifestKeyFlagNeedsASingleSource(t *testing.T) {
 			assert.Contains(t, err.Error(), "trust_manifest_keys")
 		})
 	}
+}
+
+// TestGhostshipRun_TrustManifestKeyHelpSaysItIsForASingleSource is the #2430
+// review 2's R4: ghostship run refuses --trust-manifest-key with --config or
+// --config-url, but its help, shared with the readers, didn't say so, as
+// --allow-empty-source's does.
+func TestGhostshipRun_TrustManifestKeyHelpSaysItIsForASingleSource(t *testing.T) {
+	f := newGhostshipRunCmd().Flags().Lookup("trust-manifest-key")
+	require.NotNil(t, f)
+	assert.True(t, strings.HasPrefix(f.Usage, "With SOURCE_DIR S3_URL: "), f.Usage)
+	assert.Contains(t, f.Usage, "trust_manifest_keys")
+	reader := &cobra.Command{}
+	addTrustManifestKeyFlag(reader, new(manifestKeys))
+	assert.NotContains(t, reader.Flags().Lookup("trust-manifest-key").Usage, "SOURCE_DIR", "the readers' help is unchanged")
 }

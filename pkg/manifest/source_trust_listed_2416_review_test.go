@@ -58,3 +58,39 @@ func TestManifestStorageGuard_TrustListedInNamesWhereAWritersKeysAreListed(t *te
 		})
 	}
 }
+
+// TestManifestStorageGuard_TrustListedInNamesItForAKeylessWriter is the #2430
+// review 2's R1. A writer given no key, as a config agent whose config drops
+// kms_key_id with drop_encryption, judges each link of the chain as a read
+// does. Those refusals and notes still named --trust-manifest-key, which
+// the agent refuses, and not the config's trust_manifest_keys. They name the
+// list now, for a change of key's two keys too (#2421).
+func TestManifestStorageGuard_TrustListedInNamesItForAKeylessWriter(t *testing.T) {
+	k1, k2 := sealedK1, sealedK2
+	at, data := sealedAt, sealedData
+	const where = "the config's trust_manifest_keys"
+	rotated := []chainVersion{{id: "v2", encrypted: true, manifest: at(k2), data: data(k2)},
+		{id: "v1", encrypted: true, manifest: at(k1), data: data(k1)}}
+	ctx := context.Background()
+
+	f, c := buildChain(rotated)
+	err := NewManifestStorageGuard(f, "b", "p", "v2").Chain(c).TrustKeys([]string{k1.KMSKeyID}).TrustListedIn(where).
+		CheckChain(ctx)
+	require.ErrorIs(t, err, ErrManifestKeyNotTrusted)
+	assert.Contains(t, err.Error(), "list "+k1.KMSKeyID+" and "+k2.KMSKeyID+" in "+where)
+	assert.NotContains(t, err.Error(), "--trust-manifest-key", "the agent refuses the flag")
+
+	f, c = buildChain(rotated)
+	g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(c).TrustKeys([]string{k1.KMSKeyID, k2.KMSKeyID}).
+		TrustListedIn(where)
+	require.NoError(t, g.CheckChain(ctx))
+	require.Len(t, g.Notes(), 1)
+	assert.Contains(t, g.Notes()[0], "trusted on request ("+where+" lists "+k1.KMSKeyID+" and "+k2.KMSKeyID+")")
+	assert.NotContains(t, g.Notes()[0], "--trust-manifest-key")
+
+	// A reader names the flag, as before.
+	f, c = buildChain(rotated)
+	err = NewManifestStorageGuard(f, "b", "p", "v2").Chain(c).TrustKeys([]string{k1.KMSKeyID}).CheckChain(ctx)
+	require.ErrorIs(t, err, ErrManifestKeyNotTrusted)
+	assert.Contains(t, err.Error(), "pass --trust-manifest-key "+k1.KMSKeyID+" --trust-manifest-key "+k2.KMSKeyID)
+}
