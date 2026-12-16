@@ -538,7 +538,8 @@ type PipelineConfig struct {
 	SourceLink string
 	// SourceRoot, when set, is the source root the run reads through (#2273):
 	// opened by the caller at the path Run is given, which it must be, and
-	// closed by the caller after Run. A ghostship cycle opens its watch path
+	// closed by the caller after Run. Run refuses one that isn't a directory
+	// held open (sourcefs.Root.Held). A ghostship cycle opens its watch path
 	// once, and its delta scan and the pipeline read the same directory
 	// whatever happens to its path. NewPipeline probes whether the source
 	// ignores case through it too (#2273 review). nil has the run open the

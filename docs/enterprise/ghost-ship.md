@@ -338,7 +338,9 @@ Some reads still go by path, and none of them decides what bytes are stored:
   budget gate's object count read the sizes of the files by path.
 
 A watch path that was itself a link as the cycle opened it, just after its check,
-is refused (`… was a symbolic link when this cycle opened it …`). A watch
+is refused (`… was a symbolic link when this cycle opened it …`), and so is one
+that was a file, or on Windows a junction, then (`… was no directory when this
+cycle opened it …`). A watch
 directory the agent can see but not list is reported as unreadable
 (`cannot read source directory … permission denied`), not as replaced. A walk
 goes no deeper than a walk by path could: a path as long as `PATH_MAX` (4096

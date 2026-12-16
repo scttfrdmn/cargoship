@@ -240,3 +240,38 @@ func TestRecheckOriginals_StatsBelowTheRootItHolds(t *testing.T) {
 	p.recheckOriginals(b, idx)
 	assert.Empty(t, b.UnheldDuplicates(idx), "the original the run holds is as it was hashed")
 }
+
+// TestHoldSourceRoot_RefusesARootItDoesntHold pins #2273's review, round 2,
+// nit 4: a caller's root that isn't a directory held open (Root.Held) was
+// taken, and the run, holding none, read its source by its path. No cycle
+// passes one, since its checks refuse it first; the refusal is the run's
+// own now, so the guarantee doesn't rest on the order of the caller's steps.
+func TestHoldSourceRoot_RefusesARootItDoesntHold(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "f")
+	require.NoError(t, os.WriteFile(file, []byte("cargoship-test 2273\n"), 0o600))
+	for name, path := range map[string]string{
+		"a file":                  file,
+		"a path that isn't there": filepath.Join(dir, "gone"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := sourcefs.Open(path)
+			require.False(t, root.Held())
+			p := &Pipeline{config: &PipelineConfig{SourcePath: path, SourceRoot: root}}
+			got, _, err := p.holdSourceRoot(path)
+			require.Error(t, err, "the run would read %s by its path", path)
+			assert.Nil(t, got)
+			assert.Contains(t, err.Error(), "isn't a directory held open")
+		})
+	}
+	t.Run("a directory held open", func(t *testing.T) {
+		root := sourcefs.Open(dir)
+		t.Cleanup(func() { assert.NoError(t, root.Close()) })
+		p := &Pipeline{config: &PipelineConfig{SourcePath: dir, SourceRoot: root}}
+		got, release, err := p.holdSourceRoot(dir)
+		require.NoError(t, err)
+		release()
+		assert.Same(t, root, got)
+		assert.True(t, root.Held(), "the caller's root, which the run doesn't close")
+	})
+}

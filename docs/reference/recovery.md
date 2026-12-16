@@ -1311,7 +1311,8 @@ stops if a link appeared on the path or the directory was replaced
 ([#2206](https://github.com/scttfrdmn/cargoship/issues/2206)). Since v0.54.0
 the directory it records is the one it opens for its reads, just after its
 link check, and it stops with `… was a symbolic link when this cycle opened
-it, …` when the watch path was a link by then
+it, …` when the watch path was a link by then, or `… was no directory when
+this cycle opened it, …` when it was a file, or on Windows a junction
 ([#2273](https://github.com/scttfrdmn/cargoship/issues/2273)). The cycle
 stored nothing for that watch path. `fleet status` shows the writer
 `HEALTHY NO`, with the message as its last error, and the next cycle checks

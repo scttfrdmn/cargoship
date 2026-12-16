@@ -895,12 +895,22 @@ func probeSourceCase(config *PipelineConfig) *bool {
 // holdSourceRoot is the root the run reads rootPath through (#2273), and
 // what releases it when the run is done: the caller's
 // PipelineConfig.SourceRoot, which must be of rootPath and which the caller
-// closes, or one opened here, which release closes.
+// closes, or one opened here, which release closes. A caller's root must be
+// a directory held open (sourcefs.Root.Held), or the run would read its
+// source by its path (#2273 review, round 2).
 func (p *Pipeline) holdSourceRoot(rootPath string) (root *sourcefs.Root, release func(), err error) {
 	if r := p.config.SourceRoot; r != nil {
 		if r.Path() != rootPath {
 			return nil, nil, fmt.Errorf("refusing to run: the source root held open is %s, not %s, the root "+
 				"the run was given", r.Path(), rootPath)
+		}
+		if !r.Held() {
+			why := "it was no directory when it was opened"
+			if err := r.Err(); err != nil {
+				why = fmt.Sprintf("it couldn't be opened: %v", err)
+			}
+			return nil, nil, fmt.Errorf("refusing to run: the source root %s the run was given to read through "+
+				"isn't a directory held open (%s), so the run would read its source by its path (#2273)", r.Path(), why)
 		}
 		return r, func() {}, nil
 	}
