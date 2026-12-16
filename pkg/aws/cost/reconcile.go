@@ -98,12 +98,37 @@ type ListedUpload struct {
 	// the open entry whose range holds it, and the rest in its upload's own
 	// entry (cohort.go).
 	Rebalance []ListedChunk `json:"rebalance,omitempty"`
+	// Small is, of each class of Data, what the listing counted there, and
+	// of it the objects under 128 KB (#2275): a listing gives each object's
+	// size. It is kept apart from Data, whose classes reconcile divides
+	// (splitListed) and sums (claimed) in place, and an entry reconcile opens
+	// takes it only when it opens one for a class's whole data, as listed
+	// (listedSmall). nil, or a class it doesn't hold, is a listing that
+	// didn't count them, whose entries are billed on the objects' average
+	// size.
+	Small map[string]ListedSmall `json:"small,omitempty"`
 	// Unmeasured, when it isn't "", is why the listing counts none of its
 	// data, as the lister says: it found some, but can't count it whole, so
 	// a count would book the rest deleted. Its entries are skipped as
 	// ReconcileManifestOnly, with it as the reason (#2106 review round 2),
 	// and so are those recorded where none of it is stored (heldUnmeasured).
 	Unmeasured string `json:"unmeasured,omitempty"`
+}
+
+// ListedSmall is, of one class of an upload's data a listing found
+// (ListedUpload.Small, #2275), the objects it counted, their bytes, and of
+// them those under 128 KB, which S3 bills at the class's minimum.
+type ListedSmall struct {
+	Objects int64                        `json:"objects"`
+	Bytes   int64                        `json:"bytes"`
+	Small   pricingfallback.SmallObjects `json:"small"`
+}
+
+// Add counts an object of size in s.
+func (s *ListedSmall) Add(size int64) {
+	s.Objects++
+	s.Bytes += size
+	s.Small.Add(size)
 }
 
 // Held reports whether the listing found u stored: data it counts, or data
@@ -1609,6 +1634,7 @@ func (p *reconcilePlan) openFrom(start time.Time, project, upload, location, reg
 		StoredBytes: m.Bytes, Objects: m.Objects,
 		MinDays: pricingfallback.MinStorageDays(c),
 		Start:   start, AccrueFrom: start, Origin: AccrualReconciled, Chunks: chunks,
+		Small: p.listedSmall(location, upload, class, m, chunks), // #2275
 	}
 	p.open(&e)
 	if err := e.Validate(); err != nil {
@@ -1622,6 +1648,33 @@ func (p *reconcilePlan) openFrom(start time.Time, project, upload, location, reg
 	}
 	p.change(&e, code, &ch, detail)
 	return nil
+}
+
+// listedSmall is the small objects of the entry reconcile opens of m,
+// upload's data in class under location, chunks the cohort it stands for
+// (#2275): those the listing of location counted in that class
+// (ListedUpload.Small), when m is the whole of that data, as listed, in
+// objects and bytes. Then each of its objects is billed at the class's
+// minimum, and INTELLIGENT_TIERING's fee charged on each of 128 KB or more,
+// as S3 bills them. nil, and the entry billed on its objects' average size
+// as before, for part of it: a cohort's chunks, or the rest of the class
+// once they are taken out (splitListed), whose small objects the listing
+// doesn't count apart, and which a wrong share would bill low. An entry
+// opened so keeps them; a later correction of it (resize) closes part of
+// it, and bills what is left, or closed, as if as many of them as can be
+// are among it (pricingfallback.SmallObjects.Bound), erring high, and never
+// re-prices its past.
+func (p *reconcilePlan) listedSmall(location, upload, class string, m ListedClass, chunks *ChunkRange) *pricingfallback.SmallObjects {
+	li, ok := p.byKey[location]
+	if chunks != nil || !ok {
+		return nil
+	}
+	s, ok := p.req.Listings[li].Uploads[upload].Small[class]
+	if !ok || s.Objects != m.Objects || s.Bytes != m.Bytes || s.Small.Validate(m.Objects, m.Bytes) != nil {
+		return nil
+	}
+	small := s.Small
+	return &small
 }
 
 // change reports a change to e; ch holds its figures (nil for none).
@@ -3437,7 +3490,8 @@ func (p *reconcilePlan) uncounted(key, region, upload, class string, m ListedCla
 		c = parsed
 	}
 	e := AccrualEntry{UploadID: upload, Location: key, Class: c, Region: region, StoredBytes: m.Bytes, Objects: m.Objects,
-		MinDays: pricingfallback.MinStorageDays(c), Start: p.at, AccrueFrom: p.at, Origin: AccrualReconciled}
+		MinDays: pricingfallback.MinStorageDays(c), Start: p.at, AccrueFrom: p.at, Origin: AccrualReconciled,
+		Small: p.listedSmall(key, upload, class, m, nil)} // #2275: as an entry opened of it is billed
 	p.open(&e)
 	rate, month := e.Rate, e.monthly(m.Bytes, m.Objects)
 	first := p.sight(key, upload, class)

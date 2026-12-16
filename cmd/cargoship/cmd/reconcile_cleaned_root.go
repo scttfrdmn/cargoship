@@ -67,7 +67,7 @@ func holdCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, 
 			continue
 		}
 		u := uploads[id]
-		u.Data, u.Rebalance = nil, nil
+		u.Data, u.Rebalance, u.Small = nil, nil, nil // #2275: Small counts Data's classes
 		u.Unmeasured = fmt.Sprintf("no manifest of it is stored under %q to name its files, and %s: reconcile counts none of its data, "+
 			"since a count without them would book them as deleted", location, why)
 		uploads[id] = u

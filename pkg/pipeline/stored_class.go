@@ -118,6 +118,28 @@ func (r *Result) SmallObjects() *pricingfallback.SmallObjects {
 	return &sum
 }
 
+// DeletedSmallIn is, of what the run deleted in class that a stopped run
+// stored, the sweep's (Swept.ByClass) and deleteReplaced's
+// (ReplacedDeleted), the objects under 128 KB, their count and what S3
+// stored of them (#2275): what the budget bills each at the class's
+// minimum by, and its early deletion. nil where the run doesn't know each
+// one's size, as for an object deleteReplaced deleted whose size is an
+// estimate, which the budget then bills on the objects' average size, and
+// where it deleted none.
+func (r *Result) DeletedSmallIn(class types.StorageClass) *pricingfallback.SmallObjects {
+	if r == nil {
+		return nil
+	}
+	swept, replaced := r.Swept.ByClass[class], r.ReplacedDeleted[class]
+	objects := swept.Objects + replaced.Objects
+	sized := r.Swept.SmallByClass[class].plus(r.ReplacedSmallByClass[class])
+	if objects <= 0 || sized.Sized != objects {
+		return nil
+	}
+	small := sized.Small
+	return &small
+}
+
 // addSmallByClass adds, of what j stored in each class, the objects whose
 // sizes it knows, and those under 128 KB, to r.SmallByClass (#2198).
 func (r *Result) addSmallByClass(j *Job) {

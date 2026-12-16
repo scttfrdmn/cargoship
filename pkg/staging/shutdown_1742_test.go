@@ -48,7 +48,7 @@ func TestShutdown_FailsWhatNoWorkerTook(t *testing.T) {
 		t.Run(end, func(t *testing.T) {
 			config := DefaultStagingConfig()
 			config.MaxConcurrentStaging = 0
-			sbm := NewStagingBufferManager(config)
+			sbm := newTestBufferManager(t, config)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			sbm.Start(ctx)
@@ -112,7 +112,7 @@ func TestShutdown_WhileStaging(t *testing.T) {
 	for round := 0; round < rounds; round++ {
 		config := DefaultStagingConfig()
 		config.MaxConcurrentStaging = 4
-		sbm := NewStagingBufferManager(config)
+		sbm := newTestBufferManager(t, config)
 		sbm.Start(context.Background())
 
 		var calls, accepted atomic.Int32

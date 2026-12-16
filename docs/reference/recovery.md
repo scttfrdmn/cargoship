@@ -667,6 +667,16 @@ came from:
    if an `upload --incremental` without `--encrypt-manifest`, by a CargoShip
    older than v0.52.0, wrote it after the key changed.
 
+From Glacier or Deep Archive, since v0.54.0, the restore finds this before it
+requests any retrieval. It doesn't retrieve the chunks whose reads it would
+refuse, so you aren't billed for them and the restore doesn't wait on them. It
+names them, and restores the rest
+([#2148](https://github.com/scttfrdmn/cargoship/issues/2148); see
+[Chunks whose reads would be refused](/guides/restoring#refused-chunks)).
+A restore with the flag then requests their retrieval. For a saved job, pass
+the flag to the restore, run again, not to `restore jobs download`: the job's
+download can't read the chunks its restore didn't retrieve.
+
 If the manifest is genuine, pass `--trust-plaintext-manifest` to the command (the
 DVC remote can't pass it; see
 [the DVC plugin](/guides/dvc/plugin#a-plaintext-manifest-is-refused)). To stop
@@ -744,6 +754,44 @@ If it says KMS didn't report which key unwrapped the manifest's data key, the re
 went through a KMS endpoint that doesn't report it. AWS KMS always does, so read
 it through AWS KMS.
 
+`sync`, `upload --incremental`, a resume of an incremental upload and a
+`ghostship` cycle build only on encrypted versions sealed under the writer's own
+`--kms-key-id` or a key `--trust-manifest-key` names. An alias is resolved to the
+key it points at now. They refuse any other chain (exit `1`, or the cycle's
+`last_error`) ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). One
+whose alias can't be resolved refuses every encrypted version, and says why the
+alias failed first: give the key's ARN. The
+refusal names the key, the key it was judged against, and the version above:
+
+- **`… is sealed under KMS key OLD, and this writer would seal the version it writes
+  over it under NEW`**, or **`…, and upload V, which builds on it, is sealed under
+  NEW`.** After a move to NEW, as a sync with a new `--kms-key-id` or an alias
+  re-pointed, OLD is the dataset's old key. Pass `--trust-manifest-key OLD` on each
+  run while a version sealed under it is in the chain, or write a full version under
+  NEW, after which no run needs it. Trusting NEW gets nothing past it. If you don't
+  know OLD, someone else sealed that version: treat it as an incident, as above.
+  Data stored under OLD shows nothing, as anyone who may seal under a key may
+  store data under it too.
+- **`the data of upload V, OBJECT, a plaintext version, is stored under KMS key
+  OLD, and …`.** A version sealed over a plaintext one is judged, as a read judges
+  it, by the key of the first data under a KMS key at or below the plaintext
+  version. After `sync --kms-key-id NEW --encrypt-manifest` over a plaintext
+  dataset under OLD, pass `--trust-manifest-key OLD` on each run while the
+  plaintext versions are in the chain, or write a full version under NEW. Reads of
+  the result need `--trust-manifest-key NEW`, the key it is sealed under, not OLD.
+  If OLD is the account's `aws/s3` key, don't trust it on each run: write the full
+  version instead (`sync --force`). If you don't know OLD, someone else stored that version, maybe under the account's
+  `aws/s3` key, which anyone who may write to the bucket can use: treat it as an
+  incident, as above.
+- **`… was read from its encrypted manifest …, but what it holds records no
+  manifest encryption`.** CargoShip never seals such a manifest, and no flag gets
+  past it. Treat it as an incident, as above.
+
+Either way, `sync --force` (or an `upload` without `--incremental`) stores a full
+version that doesn't build on it. `cargoship resume` and `create upload --resume`
+take no `--trust-manifest-key`: their refusal names the `cargoship upload --resume
+--incremental` that does.
+
 ### A chunk fails verification / looks damaged
 
 ```bash
@@ -773,7 +821,18 @@ version's bytes under those files' names
 ([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)).
 
 1. **Change nothing yet.** Don't prune, delete or balance the version: each can
-   remove the chunks the repair points back at.
+   remove the chunks the repair points back at. Since v0.54.0, `dataset prune`
+   and `delete` refuse such a version, their dry runs too
+   (`refusing to prune: version … holds N file(s) …`, exit `1`), until it is
+   repaired or `--accept-unresolved` marks it checked. They refuse a version
+   with an ORDER UNKNOWN file too, until their own `--accept-unresolved`
+   ([#2432](https://github.com/scttfrdmn/cargoship/issues/2432)). Of a copy,
+   which `balance --repair` refuses, `delete` only warns, and `dataset prune`
+   refuses until its `--accept-unresolved`: repair the original and copy it
+   again instead, where you can. A release
+   before v0.54.0 doesn't, so stop any scheduled prune or delete that one runs.
+   If a refusal names an archived chunk, restore it first: it may be the only
+   copy of the file's own bytes.
 2. **See the repair:** `cargoship balance s3://BUCKET/PREFIX/uploads/UPLOAD_ID --repair`,
    the command the output names, is a dry run. It shows each MISBALANCED file it
    would point back at its original chunk, which still holds its own bytes, and
