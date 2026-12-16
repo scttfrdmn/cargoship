@@ -76,18 +76,28 @@ STANDARD with a month in the template's last class, priced for the bucket's
 region live from the AWS Price List where the credentials allow, else from
 CargoShip's built-in table (said on stderr), and net of the config file's
 contract pricing. Run the same command without --estimate-size to apply the
-template. For a template that moves chunks to INTELLIGENT_TIERING, it counts
-the class's monitoring fee, $0.0025 per 1,000 objects of 128 KB or more a
-month, on the --estimate-objects objects the size is stored as, else on one
-per 100 MiB, as the budget gate assumes for a chunked upload. That is low for
+template. The size is stored as the --estimate-objects objects, else one per
+100 MiB, as the budget gate assumes for a chunked upload. That is low for
 smaller objects, such as a direct upload's files or a small incremental
-version's chunks, so the estimate then also says the most the fee can be,
-with every object at 128 KB. For the count, pass --estimate-objects the
-prefix's object count, or the Objects line of "cargoship estimate" on the
-source. It prices the class at its Frequent Access tier, STANDARD's price,
-which is the most it costs: objects S3 moves to its colder tiers cost less.
-KB, MiB and GB are binary units, as AWS bills them: 1,024 bytes, 2^20 bytes
-and 2^30 bytes.
+version's chunks. For the count, pass --estimate-objects the prefix's object
+count from S3's listing or Storage Lens, which counts every version's
+chunks; the Objects line of "cargoship estimate" on the source counts one
+full upload.
+
+The objects' sizes aren't known, so the last class's month is the most S3
+can bill them there, and the savings the least. Each object moved to GLACIER
+or DEEP_ARCHIVE pays 40 KB of overhead, and each moved to STANDARD_IA or
+ONEZONE_IA at least 128 KB. One under 128 KB stays in STANDARD under the
+bucket's all_storage_classes_128K transition minimum, S3's default, and moves
+to GLACIER or DEEP_ARCHIVE under varies_by_storage_class; the estimate holds
+under either. For a template that moves chunks to INTELLIGENT_TIERING, it
+counts the class's monitoring fee, $0.0025 per 1,000 objects of 128 KB or
+more a month, on no more of the objects than the size holds at 128 KB each,
+and with the count assumed it also says the most the fee can be, with every
+object at 128 KB. It prices the class at its Frequent Access tier,
+STANDARD's price, which is the most it costs: objects S3 moves to its colder
+tiers cost less. KB, MiB and GB are binary units, as AWS bills them: 1,024
+bytes, 2^20 bytes and 2^30 bytes.
 
 Examples:
   # List available policy templates
@@ -120,7 +130,7 @@ Examples:
 	cmd.Flags().StringVar(&lifecycleImport, "import", "", "Import rules from a file (an --export, or a template); rules with other IDs are kept")
 	cmd.Flags().StringVar(&lifecycleRegion, "region", "", regionFlagUsage)
 	cmd.Flags().Float64Var(&lifecycleEstimateSize, "estimate-size", 0, "Estimate --template's monthly savings on this many GB, without applying it (writes nothing)")
-	cmd.Flags().Int64Var(&lifecycleEstimateObjects, "estimate-objects", 0, "With --estimate-size of a template that moves chunks to INTELLIGENT_TIERING, the objects the size is stored as, which its monitoring fee is charged on (0: assume one per 100 MiB, which is low for smaller objects, such as a direct upload's files; the estimate then says the most the fee can be)")
+	cmd.Flags().Int64Var(&lifecycleEstimateObjects, "estimate-objects", 0, "With --estimate-size, the objects the size is stored as, which the last class bills each of (0: assume one per 100 MiB, which is low for smaller objects, such as a direct upload's files)")
 
 	cmd.AddCommand(newLifecycleTagExistingCmd())
 
@@ -178,13 +188,6 @@ func runLifecycle(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		selected = &tmpl
-		// #2444: the count prices only INTELLIGENT_TIERING's monitoring fee,
-		// so with another template it would be taken and ignored.
-		if final := templateFinalClass(tmpl); cmd.Flags().Changed("estimate-objects") &&
-			final != string(config.StorageClassIntelligentTiering) {
-			return fmt.Errorf("%w: --estimate-objects counts the objects INTELLIGENT_TIERING's monitoring fee is charged on, "+
-				"and %s moves chunks to %s, which has no such fee; drop --estimate-objects", ErrUsage, tmpl.ID, final)
-		}
 	}
 
 	// Create AWS S3 client
@@ -310,8 +313,8 @@ func checkLifecycleEstimate() error {
 // net of the config file's contract pricing (#1443).
 func estimateLifecycleTemplate(ctx context.Context, cmd *cobra.Command, manager *lifecycle.Manager, region string, tmpl lifecycle.PolicyTemplate) error {
 	calc := commandCalculator(ctx, cmd.ErrOrStderr(), region)
-	// #2444: the objects INTELLIGENT_TIERING's monitoring fee is charged on,
-	// which the estimate left out.
+	// #2444, #2469: the objects the last class bills each of, which the
+	// estimate left out.
 	objects, assumed := lifecycleEstimateObjects, lifecycleEstimateObjects == 0
 	if assumed {
 		objects = cost.AssumedObjects(lifecycleEstimateSize)
@@ -328,11 +331,36 @@ func estimateLifecycleTemplate(ctx context.Context, cmd *cobra.Command, manager 
 	p("   Region: %s\n", region)
 	p("   Prices: %s\n", priceSourceSummary(calc.PriceSources()))
 	p("   Now, in %s: %s/month%s\n", config.StorageClassStandard, v.usd(est.CurrentMonthlyCost), v.note(est.CurrentMonthly))
-	if est.FinalStorageClass != "" {
-		p("   After the last transition, in %s: %s/month%s\n",
-			est.FinalStorageClass, v.usd(est.OptimizedMonthlyCost), v.note(est.OptimizedMonthly))
+	intelligentTiering := est.FinalStorageClass == string(config.StorageClassIntelligentTiering)
+	atMost, atLeast := "", ""
+	if est.OptimizedAtMost { // #2469
+		atMost, atLeast = "at most ", "at least "
 	}
-	if est.FinalStorageClass == string(config.StorageClassIntelligentTiering) {
+	if est.FinalStorageClass != "" {
+		on := ""
+		if est.OptimizedAtMost { // the most on that many objects
+			on = fmt.Sprintf(", on %d objects", objects)
+			if assumed {
+				on += ", assumed one per 100 MiB"
+			}
+		}
+		p("   After the last transition, in %s: %s%s/month%s%s\n",
+			est.FinalStorageClass, atMost, v.usd(est.OptimizedMonthlyCost), v.note(est.OptimizedMonthly), on)
+	}
+	if est.OptimizedAtMost && !intelligentTiering {
+		// #2469: what each object costs there depends on its size, and on
+		// the bucket's transition minimum for one under 128 KB.
+		p("   At most, as the objects' sizes aren't known: each pays %s's minimum or overhead, and one under 128 KB "+
+			"stays in STANDARD under the bucket's transition minimum all_storage_classes_128K (S3's default) or moves "+
+			"to GLACIER or DEEP_ARCHIVE under varies_by_storage_class; it holds under either.\n",
+			est.FinalStorageClass)
+		if assumed {
+			p("   One per 100 MiB is low for smaller objects, as a direct upload's files or a small incremental version's "+
+				"chunks are, and more objects can cost more in %s.\n", est.FinalStorageClass)
+			p("%s", lifecycleCountHint)
+		}
+	}
+	if intelligentTiering {
 		// #2444: the monitoring fee, which the estimate left out.
 		on := fmt.Sprintf("%d objects", est.MonitoredObjects)
 		if est.MonitoredObjects < objects {
@@ -355,14 +383,13 @@ func estimateLifecycleTemplate(ctx context.Context, cmd *cobra.Command, manager 
 			bv := newListNetView(contractConfigured(), 4, bound)
 			p("   One per 100 MiB is low for smaller objects, as a direct upload's files or a small incremental version's "+
 				"chunks are: the fee is at most %s/month%s, with every object at 128 KB.\n", bv.usd(bound.NetCost), bv.note(bound))
-			p("   For the count, pass --estimate-objects the prefix's object count, from S3's listing or Storage Lens, " +
-				"or the Objects line of `cargoship estimate` on the source.\n")
+			p("%s", lifecycleCountHint)
 		}
 	}
-	p("   Monthly savings: %s (%.1f%%)\n", v.usd(est.MonthlySavings), est.SavingsPercent)
-	p("   Annual savings: %s\n", v.usd(est.AnnualSavings))
+	p("   Monthly savings: %s%s (%.1f%%)\n", atLeast, v.usd(est.MonthlySavings), est.SavingsPercent)
+	p("   Annual savings: %s%s\n", atLeast, v.usd(est.AnnualSavings))
 	p("%s", discountsLine("   ", calc.DiscountsApplied()))
-	if est.FinalStorageClass == string(config.StorageClassIntelligentTiering) {
+	if intelligentTiering {
 		p("   %s is priced at its Frequent Access tier, STANDARD's price, the most it costs; objects S3 moves to its colder tiers cost less.\n",
 			config.StorageClassIntelligentTiering)
 	}
@@ -371,17 +398,11 @@ func estimateLifecycleTemplate(ctx context.Context, cmd *cobra.Command, manager 
 	return nil
 }
 
-// templateFinalClass is the class tmpl's last transition moves chunks to, as
-// EstimateSavingsOf prices it: "" when it has none.
-func templateFinalClass(tmpl lifecycle.PolicyTemplate) string {
-	final := ""
-	for _, r := range tmpl.Rules {
-		if n := len(r.Transitions); n > 0 {
-			final = r.Transitions[n-1].StorageClass
-		}
-	}
-	return final
-}
+// lifecycleCountHint says where to find the count --estimate-objects takes.
+// S3's listing counts a prefix's every version's chunks, and an estimate of
+// the source one full upload's (the review of #2467).
+const lifecycleCountHint = "   For the count, pass --estimate-objects the prefix's object count from S3's listing or Storage Lens, " +
+	"which counts every version's chunks; the Objects line of `cargoship estimate` on the source counts one full upload.\n"
 
 // lifecycleScope is what --bucket and --prefix select: "s3://BUCKET/PREFIX/",
 // or "the whole bucket".

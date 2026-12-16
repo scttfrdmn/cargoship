@@ -67,6 +67,10 @@ func TestCalculateGetRequestCost_PerClass(t *testing.T) {
 
 // TestEstimateWithComparison_MonitoringOnlyFor128KBObjects: S3 charges the
 // INTELLIGENT_TIERING monitoring fee only for objects of at least 128 KB.
+// #2469: given totals alone, the files are charged it on as few of them as
+// can be 128 KB or more, so the comparison never claims more savings than S3
+// would give: 10,000 files of 1 MiB in all can be one of 10,000 MiB less the
+// rest, each under 128 KB. They were charged as 10,000.
 func TestEstimateWithComparison_MonitoringOnlyFor128KBObjects(t *testing.T) {
 	calc := NewCalculator("us-east-1")
 	const files = 10000
@@ -74,7 +78,7 @@ func TestEstimateWithComparison_MonitoringOnlyFor128KBObjects(t *testing.T) {
 		avgKB          float64
 		wantMonitoring float64
 	}{
-		{1024, files / 1000 * 0.0025},
+		{1024, 1.0 / 1000 * 0.0025},
 		{64, 0},
 	} {
 		totalGB := files * tc.avgKB / (1024 * 1024)
@@ -108,6 +112,30 @@ func TestEstimateWithComparison_ListAtStandardRate(t *testing.T) {
 		if got := cmp.SavingsBreakdown.ListRequestCostSaved; !near(got, want) {
 			t.Errorf("%s: %d fewer LISTs save $%v, want $%v at STANDARD's PUT-tier rate", class, saved, got, want)
 		}
+	}
+}
+
+// TestEstimateWithComparisonForChunks_BillsTheChunksMinimumAtItsMost pins
+// #2469 for the 128 KB minimum. Given totals alone, the chunks were billed
+// it by their average size: 2 chunks of 62.5 MiB in all average far over
+// 128 KB, so they were billed at their size. Either can be all but empty,
+// and billed at 128 KB, so CargoShip's side is billed the most S3 can bill
+// it, its size and 128 KB more, and the files' side the least, the minimum
+// on their average: 1,000 files of 64 KB at 128 KB each.
+func TestEstimateWithComparisonForChunks_BillsTheChunksMinimumAtItsMost(t *testing.T) {
+	calc := NewOfflineCalculator("us-east-1")
+	const files, chunks = 1000, 2
+	totalGB := files * 64.0 / (1024 * 1024)
+	cmp, err := calc.EstimateWithComparisonForChunks(context.Background(), files, chunks, totalGB, config.StorageClassStandardIA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	price := pricingfallback.StoragePrice(config.StorageClassStandardIA)
+	if got, want := cmp.NaiveUploadCost.TotalMonthlyCost, files*128.0/(1024*1024)*price; !near(got, want) {
+		t.Errorf("the files: $%v a month, want $%v, at the least S3 bills them", got, want)
+	}
+	if got, want := cmp.ChunkedUploadCost.TotalMonthlyCost, (totalGB+128.0/(1024*1024))*price; !near(got, want) {
+		t.Errorf("the chunks: $%v a month, want $%v, at the most S3 bills them", got, want)
 	}
 }
 

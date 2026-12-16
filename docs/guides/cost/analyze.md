@@ -55,8 +55,9 @@ re-archiving. An abridged run over a us-east-1 bucket of 6.7 million objects
    ├─ Storage:            $79.91 (same)
    ├─ Monitoring fees:    $0.79  (89.5% reduction!)
    └─ Request costs:      FREE (amortized)
+   At most: the chunks' sizes are modelled, so each is billed the most S3 can bill it (the 128 KB minimum, the monitoring fee).
 
-🎯 Monthly Savings:  $8.76 (9.8% reduction)
+🎯 Monthly Savings:  at least $8.76 (9.8% reduction)
 💰 One-time Migration Cost:  $21.32
 ⏱️  Payback Period: 2.4 months
 ```
@@ -90,6 +91,14 @@ and net of your [contract pricing](/guides/cost/pricing#contract-pricing). See
 - **Monitoring:** the INTELLIGENT_TIERING fee, $0.0025 per 1,000 objects a month,
   for objects of 128 KB or more. AWS doesn't monitor smaller ones, so a bucket of
   small INTELLIGENT_TIERING objects pays no fee and shows no saving on it.
+- **Each object by its size.** Since v0.54.0 the bucket's minimum and fee are
+  billed on each object by its size, which the scan counts, not on all of a
+  class's objects or none by their average size
+  ([#2469](https://github.com/scttfrdmn/cargoship/issues/2469)). The projected
+  chunks' sizes are modelled, so in those classes each chunk is billed the most
+  S3 can bill it, and the output says `At most`. The saving is then the least it
+  can be, `at least`, never more than S3 would give. KB here is 1,024 bytes, as
+  AWS bills it.
 - **A month's requests** are modelled as a GET of 10% of the objects, at each
   class's GET rate, and LISTs numbering 1% of the objects. S3 bills a LIST at
   STANDARD's PUT-tier rate, whatever the class of the objects it lists.
@@ -115,7 +124,7 @@ cost, with the list price and the savings beside it, as in `estimate`. With an
    Discounts applied: EDP
    Net is after your cost_control.pricing.
 …
-🎯 Monthly Savings:  $8.06 net ($8.76 at list prices) (9.8% reduction)
+🎯 Monthly Savings:  at least $8.06 net ($8.76 at list prices) (9.8% reduction)
 💰 One-time Migration Cost:  $19.61 net (list $21.32, savings $1.71)
 ```
 
@@ -207,7 +216,10 @@ that changed a price, `price_sources` gives each AWS price's source
 (`aws_pricing_api`, `fallback_pricing`, or `custom_pricing` for a price
 override), and `fallback_table_verified_on` the built-in table's date when any
 price came from it. For another provider, `provider_rates` says how it was
-priced instead.
+priced instead. `projected_costs.per_object_at_most` is `true` when the chunks
+are billed the most S3 can bill them, and `current_costs.per_object_at_least`
+when the bucket's objects are billed the least, their sizes not counted
+(#2469).
 
 Other flags: `--region` (auto-detected from the bucket if omitted) and
 `--profile` to select an AWS credentials profile.

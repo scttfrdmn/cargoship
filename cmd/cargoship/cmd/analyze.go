@@ -358,6 +358,9 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 	p("   %s: %s%s\n",
 		headerStyle.Render("Annual Cost"),
 		valueStyle.Render(fmt.Sprintf("$%.2f", cur.TotalAnnualCost)), v.note(listNetOr(cur.TotalAnnualCostListNet, cur.TotalAnnualCost)))
+	if cur.PerObjectAtLeast { // #2469
+		ln("   At least: the objects' sizes weren't counted, so each is billed the least S3 can bill it (the 128 KB minimum, the monitoring fee).")
+	}
 	if v.always {
 		_, _ = fmt.Fprint(w, discountsLine("   ", result.DiscountsApplied))
 		ln("   Net is after your cost_control.pricing.")
@@ -395,6 +398,9 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 		} else {
 			p("   └─ Request costs:      %s\n", cost(proj.RequestCostsListNet, proj.RequestCosts))
 		}
+		if proj.PerObjectAtMost { // #2469
+			ln("   At most: the chunks' sizes are modelled, so each is billed the most S3 can bill it (the 128 KB minimum, the monitoring fee).")
+		}
 		ln()
 
 		// Savings summary (Issue #170 Phase 2: More compact format). #1397:
@@ -405,12 +411,17 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 			}
 			return fmt.Sprintf(" net ($%.2f at list prices)", a.ListCost)
 		}
-		p("🎯 %s:  %s%s %s\n",
-			savingsStyle.Render("Monthly Savings"),
+		// #2469: the least the savings can be, when a side is a bound.
+		atLeast := ""
+		if cur.PerObjectAtLeast || proj.PerObjectAtMost {
+			atLeast = "at least "
+		}
+		p("🎯 %s:  %s%s%s %s\n",
+			savingsStyle.Render("Monthly Savings"), atLeast,
 			savingsStyle.Render(fmt.Sprintf("$%.2f", result.Savings.MonthlySavings)), atList(result.Savings.MonthlySavingsListNet),
 			savingsStyle.Render(fmt.Sprintf("(%.1f%% reduction)", result.Savings.SavingsPercentage)))
-		p("📅 %s:   %s%s\n",
-			savingsStyle.Render("Annual Savings"),
+		p("📅 %s:   %s%s%s\n",
+			savingsStyle.Render("Annual Savings"), atLeast,
 			savingsStyle.Render(fmt.Sprintf("$%.2f", result.Savings.AnnualSavings)), atList(result.Savings.AnnualSavingsListNet))
 		ln()
 
