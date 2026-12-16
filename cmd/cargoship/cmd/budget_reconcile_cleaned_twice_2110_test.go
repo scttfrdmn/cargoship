@@ -121,6 +121,54 @@ func TestBudgetReconcile_ReportsWhatTheCleanedPrefixHoldsOnceInText(t *testing.T
 	assert.Contains(t, out, `"s3://b/x/y": 0 uploads`, out)
 }
 
+// TestBudgetReconcile_AnEntryLocatedAtTheCleanedPrefixIsCountedOnce pins
+// #2110, item 2, in the ledger (the #2442 review, round 2). An entry recorded
+// before v0.52.0 records no location (#1867 shipped with #2052), and a
+// reconcile gives it the one listed location that holds its upload: a run
+// that listed s3://b/x/y but not s3://b/x//y, by --location or because
+// another entry is recorded there, put V's entry at x/y, where its files
+// are. A later run with both listed and --adopt then found V again under
+// x//y, with its final manifest and its files counted from x/y, and opened
+// a second entry of V there, which counted them twice. Now the listing of
+// x/y leaves them out, so that run adopts nothing, and V keeps one entry. A
+// first run that lists both places it at x//y, the one listing that holds V
+// once x/y's leaves its files out.
+func TestBudgetReconcile_AnEntryLocatedAtTheCleanedPrefixIsCountedOnce(t *testing.T) {
+	both := []string{"s3://b/x//y", "s3://b/x/y"}
+	for _, tc := range []struct {
+		name   string
+		first  []string // what the run that places V's entry lists
+		placed string
+	}{
+		{name: "placed by a run that lists x/y alone", first: []string{"s3://b/x/y"}, placed: "s3://b/x/y"},
+		{name: "placed by a run that lists both", first: both, placed: "s3://b/x//y"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			written := time.Now().Add(-time.Hour)
+			f := &fakeBuckets{pageSize: 1000}
+			f.put("b", fileA2136, 10, s3types.ObjectStorageClassStandard, written)
+			f.put("b", fileB2136, 20, s3types.ObjectStorageClassStandard, written)
+			storeManifest2095(t, f, ownV2136, manifestV2136())
+			recordV2136(t, "") // recorded before v0.52.0, with no location
+
+			out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: tc.first, apply: true})
+			require.NoError(t, err, out)
+			require.Equal(t, tc.placed, entryV2136(t).Location, "where the run places V's entry: %s", out)
+
+			for range 2 {
+				out, err = reconcileRun(t, f, reconcileOptions{project: "p", locations: both, apply: true, adopt: true})
+				require.NoError(t, err, out)
+			}
+			es := accrualEntryOf(t, "V")
+			require.Len(t, es, 1, "no run opens a second entry of V's files: %s", out)
+			assert.Equal(t, tc.placed, es[0].Location)
+			assert.Empty(t, es[0].Closes, "V's entry counts its files as recorded: %s", out)
+			assert.Equal(t, int64(30), es[0].StoredBytes)
+		})
+	}
+}
+
 // TestLeaveCleanedCounted pins #2110, item 2's rule: what the listing of
 // s3://b/x//y counted of V under x/y is taken out of the listing of
 // s3://b/x/y, and only that.

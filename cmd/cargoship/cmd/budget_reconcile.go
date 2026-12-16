@@ -704,10 +704,15 @@ type cleanedCounts map[string]map[string]cost.ListedClass
 // upload before #2052 to x//y stored under x/y were found by the listing of
 // x/y too, when the run lists it, as data of an upload with no final manifest
 // there, and reported untracked (no_final_manifest), "an upload still
-// running, or interrupted", while the upload's entry counts them. --adopt
-// adopts no data without a final manifest, so the upload's entry, which the
-// upload records at x//y, was the only one that counted them, but the report
-// and --json's untracked counted them twice. The rest of the upload
+// running, or interrupted", while the upload's entry counts them, and the
+// report and --json's untracked counted them twice. --adopt adopts no data
+// without a final manifest, so it didn't adopt them there. But an entry
+// recorded before v0.52.0 records no location (#1867), and a run that listed
+// x/y alone placed it there, where they are; a run with both listed then
+// adopted them again under x//y, where the final manifest is, and the ledger
+// counted them twice too (the #2442 review, round 2). Left out of x/y's
+// listing, they are adopted there no more, and an entry not yet placed is
+// placed at x//y, the one listing that holds the upload. The rest of the upload
 // there, which nothing counted, is left, with the dates of all of it, which
 // bound its own; the upload, when nothing is left, but its manifests,
 // partial manifests and backups. A listing there with a final manifest of the

@@ -1358,9 +1358,16 @@ When the run lists the prefix cleaned too (`s3://b/x/y`), because
 what the listing of `s3://b/x//y` counted there. Before v0.54.0 it reported
 those files again, as untracked data of an upload with no final manifest
 there (`no_final_manifest`), in the report and in `--json`'s `untracked`,
-while the upload's entry counted them. `--adopt` never adopted them, as it
-adopts no data without a final manifest, so the upload's entry, which the
-upload records at `s3://b/x//y`, is the only one that counts them
+while the upload's entry counted them. `--adopt` didn't adopt them there,
+as it adopts no data without a final manifest. But an entry recorded
+before v0.52.0 records no location, and a reconcile places it at the one
+listed location that holds its upload: a run that listed `s3://b/x/y` and
+not `s3://b/x//y` placed it at `s3://b/x/y`, where the files are. A later
+run with both listed and `--adopt` then opened a second entry for the same
+files at `s3://b/x//y`, which counted them twice, erring high. Since
+v0.54.0 a run that lists both places such an entry at `s3://b/x//y`, and
+opens no second entry beside one placed at `s3://b/x/y` before, so the
+files are counted once
 ([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)). What
 else is stored in the upload's root there is still reported.
 Under a prefix that cleans to the bucket root (`s3://b/x/..`, `s3://b/.`),
