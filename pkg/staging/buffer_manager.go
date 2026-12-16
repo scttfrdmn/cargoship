@@ -85,8 +85,12 @@ func (sbm *StagingBufferManager) Start(ctx context.Context) {
 }
 
 // StageChunk stages a chunk with the given boundary. It never waits: a full
-// queue is an error. Once the manager has ended, by Shutdown or by the end
-// of Start's context, it refuses the request with a shut_down StagingError.
+// queue is an error. So is a request its buffer can't hold, a buffer_full
+// StagingError: the bytes of the chunks it holds and of the requests it has
+// taken but not stored, with this request's ExpectedSize, are over
+// MaxBufferSizeMB (#2477). Once the manager has ended, by Shutdown or by the
+// end of Start's context, it refuses the request with a shut_down
+// StagingError.
 // A request it queues has its Callback called once: by a worker, or, if no
 // worker took it before the end, by the end, with a shut_down StagingError
 // (#1742).
@@ -104,14 +108,31 @@ func (sbm *StagingBufferManager) StageChunk(req *StagingRequest, boundary ChunkB
 		}
 	}
 
-	// Check memory pressure
-	if sbm.memoryMonitor.IsUnderPressure() {
+	// #2477: a negative size panicked a worker's make, and would have
+	// counted as bytes given back.
+	if req.ExpectedSize < 0 {
 		return &StagingError{
-			Type:    "memory_pressure",
-			Message: "insufficient memory for staging",
+			Type:    "invalid_request",
+			Message: fmt.Sprintf("a staging request's expected size of %d bytes is negative", req.ExpectedSize),
+		}
+	}
+
+	// #2477: the request is refused for the bytes the manager holds, the
+	// cap its config sets, not for the memory monitor's Alloc/Sys. That
+	// ratio isn't memory pressure: a heap of large live buffers, staged
+	// parts' own included, reads over the 0.8 threshold however much the
+	// machine has free, so staging refused itself, sampled every 5 s.
+	limit := int64(sbm.config.MaxBufferSizeMB) << 20
+	if held := sbm.heldLocked(); held+sbm.taken+req.ExpectedSize > limit {
+		return &StagingError{
+			Type: "buffer_full",
+			Message: fmt.Sprintf("the staging buffer holds at most %d MiB (MaxBufferSizeMB): %d bytes are staged or being staged, and this request's %d would take it over",
+				sbm.config.MaxBufferSizeMB, held+sbm.taken, req.ExpectedSize),
 			Details: map[string]interface{}{
-				"memory_usage": sbm.memoryMonitor.GetUsage(),
-				"threshold":    sbm.config.MemoryPressureThreshold,
+				"held_bytes":    held,
+				"taken_bytes":   sbm.taken,
+				"request_bytes": req.ExpectedSize,
+				"limit_bytes":   limit,
 			},
 		}
 	}
@@ -131,6 +152,7 @@ func (sbm *StagingBufferManager) StageChunk(req *StagingRequest, boundary ChunkB
 	// Queue the staging request
 	select {
 	case sbm.stagingQueue <- req:
+		sbm.taken += req.ExpectedSize
 		return nil
 	default:
 		return &StagingError{
@@ -200,6 +222,35 @@ func (sbm *StagingBufferManager) releaseLocked(streamID string, recycle bool) {
 	if shared && sbm.holderLocked(chunk.Hash) == nil {
 		delete(sbm.sharedHashes, chunk.Hash)
 	}
+}
+
+// heldLocked is the bytes the staged chunks hold, each buffer counted once:
+// a duplicate shares the buffer of the chunk with its bytes (#2449, #2477).
+// The caller holds sbm.mu.
+func (sbm *StagingBufferManager) heldLocked() int64 {
+	seen := make(map[*byte]struct{}, len(sbm.activeBuffers))
+	var n int64
+	for _, c := range sbm.activeBuffers {
+		if len(c.Data) == 0 {
+			continue
+		}
+		if _, dup := seen[&c.Data[0]]; dup {
+			continue
+		}
+		seen[&c.Data[0]] = struct{}{}
+		n += int64(len(c.Data))
+	}
+	return n
+}
+
+// untake gives back the bytes of a request StageChunk took that ended
+// without a chunk stored (#2477). A stored one's bytes are given back as it
+// is stored (storeChunk), under the lock that stores it, so no request is
+// refused for bytes counted twice.
+func (sbm *StagingBufferManager) untake(size int64) {
+	sbm.mu.Lock()
+	defer sbm.mu.Unlock()
+	sbm.taken -= size
 }
 
 // holderLocked is a staged chunk that holds the bytes of hash, which a
@@ -295,6 +346,7 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 	buffer := sbm.bufferPool.GetBuffer(req.ExpectedSize)
 	if buffer == nil {
 		// Failed to get buffer
+		sbm.untake(req.ExpectedSize)
 		if req.Callback != nil {
 			req.Callback(nil, &StagingError{
 				Type:    "buffer_allocation_failed",
@@ -308,6 +360,7 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 	bytesRead, err := req.Reader.Read(buffer)
 	if err != nil {
 		sbm.bufferPool.ReturnBuffer(buffer)
+		sbm.untake(req.ExpectedSize)
 		if req.Callback != nil {
 			req.Callback(nil, err)
 		}
@@ -384,7 +437,7 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 			sbm.beforeStore()
 		}
 		own := chunk.Data != nil // the chunk holds its request's buffer
-		stored, ok := sbm.storeChunk(req.StreamID, chunk)
+		stored, ok := sbm.storeChunk(req.StreamID, chunk, req.ExpectedSize)
 		if ok {
 			// #2449: the buffer goes back to the pool only once the chunk
 			// that doesn't hold it is stored: until then, it is the bytes
@@ -425,7 +478,10 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 // hold nothing once it was dropped (the #2429 review, I1). The stream has a
 // copy of it, staged as of now, so CleanupExpired counts its expiry from the
 // re-stage (#2449); the chunk a caller fetched is left as it is.
-func (sbm *StagingBufferManager) storeChunk(streamID string, chunk *StagedChunk) (*StagedChunk, bool) {
+//
+// A chunk stored gives back taken, the bytes StageChunk took for its
+// request (#2477): the bytes the chunk holds count from now on instead.
+func (sbm *StagingBufferManager) storeChunk(streamID string, chunk *StagedChunk, taken int64) (*StagedChunk, bool) {
 	sbm.mu.Lock()
 	defer sbm.mu.Unlock()
 	if chunk.Data == nil {
@@ -433,6 +489,7 @@ func (sbm *StagingBufferManager) storeChunk(streamID string, chunk *StagedChunk)
 			kept := *old
 			kept.StagedAt = chunk.StagedAt
 			sbm.activeBuffers[streamID] = &kept
+			sbm.taken -= taken
 			return &kept, true
 		}
 		holder := sbm.holderLocked(chunk.Hash)
@@ -450,6 +507,7 @@ func (sbm *StagingBufferManager) storeChunk(streamID string, chunk *StagedChunk)
 	}
 	sbm.releaseLocked(streamID, false)
 	sbm.activeBuffers[streamID] = chunk
+	sbm.taken -= taken
 	return chunk, true
 }
 
@@ -787,7 +845,10 @@ func (mm *MemoryMonitor) GetUsage() float64 {
 	return mm.currentUsage
 }
 
-// IsUnderPressure returns true if the system is under memory pressure.
+// IsUnderPressure says whether the last sample read the heap over
+// MemoryPressureThreshold. That ratio, Alloc/Sys, isn't memory pressure, and
+// StageChunk doesn't refuse a request on it (#2477): it is a hint for the
+// size of the buffer pool (AdjustBufferSizes).
 func (mm *MemoryMonitor) IsUnderPressure() bool {
 	mm.mu.RLock()
 	defer mm.mu.RUnlock()
@@ -917,6 +978,7 @@ func (sbm *StagingBufferManager) stop() {
 		for {
 			select {
 			case req := <-sbm.stagingQueue:
+				sbm.untake(req.ExpectedSize)
 				if req.Callback != nil {
 					req.Callback(nil, &StagingError{
 						Type:    "shut_down",
