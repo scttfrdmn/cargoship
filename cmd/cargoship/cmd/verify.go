@@ -757,18 +757,36 @@ func aliasRefusalsOnly(err error) bool {
 	return alias && !other
 }
 
+// retryCheckHint is the way past a read's check that couldn't run, for a
+// failure S3 or the network may not repeat (manifest.ManifestUncheckedError,
+// #2404 review round 4, nit a): a 5xx or a throttle the SDK's retries didn't
+// outlast. A trust flag got past it, as the refusal it was, which advised
+// trusting a key for a failure a retry clears.
+const retryCheckHint = "where a check couldn't run for a failure S3 or the network may not repeat, run the command again"
+
 // manifestTrustHint names the opt-out for err, a guard's refusals
 // (#1560, #2300): trustPlaintextHint for a plaintext manifest's,
-// keyTrustHint's for an encrypted one's, both for both.
+// keyTrustHint's for an encrypted one's, both for both. A check that couldn't
+// run, for a failure S3 or the network may not repeat, is run again
+// (retryCheckHint): alone, it names no trust flag.
 func manifestTrustHint(err error) string {
+	var unchecked *manifest.ManifestUncheckedError
+	retry := errors.As(err, &unchecked)
+	if retry && !errors.Is(err, manifest.ErrManifestDowngrade) {
+		return retryCheckHint
+	}
 	var plain *manifest.UnauthenticatedManifestError
+	hint := trustPlaintextHint
 	switch key := errors.Is(err, manifest.ErrManifestKeyNotTrusted); {
 	case key && errors.As(err, &plain):
-		return trustPlaintextHint + "; " + keyTrustHint(err)
+		hint = trustPlaintextHint + "; " + keyTrustHint(err)
 	case key:
-		return keyTrustHint(err)
+		hint = keyTrustHint(err)
 	}
-	return trustPlaintextHint
+	if retry {
+		hint += "; " + retryCheckHint
+	}
+	return hint
 }
 
 // reportManifestStorage prints what storage found about the upload's
@@ -785,7 +803,11 @@ func reportManifestStorage(storage manifestStorageVerdict) error {
 	if err == nil {
 		return nil
 	}
-	fmt.Printf("\n❌ Deep verification FAIL — the manifest is not trusted:\n   %v\n   💡 %s\n", err, manifestTrustHint(err))
+	what := "is not trusted"
+	if !errors.Is(err, manifest.ErrManifestDowngrade) {
+		what = "couldn't be checked" // manifest.ManifestUncheckedError alone
+	}
+	fmt.Printf("\n❌ Deep verification FAIL — the manifest %s:\n   %v\n   💡 %s\n", what, err, manifestTrustHint(err))
 	return fmt.Errorf("deep verification failed: %w; %s", err, manifestTrustHint(err))
 }
 

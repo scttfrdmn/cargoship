@@ -80,4 +80,10 @@ func TestManifestTrustHint(t *testing.T) {
 	assert.Equal(t, trustPlaintextHint, manifestTrustHint(plain))
 	assert.Equal(t, trustKeyHint, manifestTrustHint(sealed))
 	assert.Equal(t, trustPlaintextHint+"; "+trustKeyHint, manifestTrustHint(errors.Join(plain, sealed)))
+
+	// #2404 review round 4, nit a: a check that couldn't run, for a failure
+	// S3 or the network may not repeat, is run again, not trusted past.
+	unchecked := &manifest.ManifestUncheckedError{UploadID: "v1", Err: errors.New("api error SlowDown")}
+	assert.Equal(t, retryCheckHint, manifestTrustHint(unchecked))
+	assert.Equal(t, trustKeyHint+"; "+retryCheckHint, manifestTrustHint(errors.Join(sealed, unchecked)))
 }

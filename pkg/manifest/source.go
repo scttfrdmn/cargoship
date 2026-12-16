@@ -805,7 +805,36 @@ func (e *ManifestKeyError) Unwrap() []error {
 // ErrManifestUnchecked means how the data a plaintext manifest decides is
 // stored couldn't be read, so the manifest couldn't be judged (CheckChain,
 // #1629): a HEAD failed for a reason other than the object not being there.
+// A read wraps it in a ManifestUncheckedError, of a plaintext manifest or an
+// encrypted one, for a failure S3 or the network may not repeat.
 var ErrManifestUnchecked = errors.New("couldn't check a plaintext manifest against how its data is stored")
+
+// ManifestUncheckedError is a read's ErrManifestUnchecked (#2404 review round
+// 4, nit a): how the data a version's manifest decides is stored couldn't be
+// read, for a failure S3 or the network may not repeat (passingFailure), a
+// 5xx or a throttle the SDK's retries didn't outlast, so the version wasn't
+// judged. A read refused it as not trusted, and said to pass
+// --trust-manifest-key: advice to trust a key, for a failure a retry
+// clears. It isn't ErrManifestDowngrade: nothing showed the manifest isn't
+// trusted. Its data isn't read until it is judged, as before, and the trust
+// flags get past it, as they got past the refusal.
+type ManifestUncheckedError struct {
+	// UploadID is the version that wasn't judged, Location its manifest
+	// object, and Err the HEAD that failed.
+	UploadID, Location string
+	Err                error
+}
+
+// Error says which manifest wasn't checked, why, and to run the command
+// again.
+func (e *ManifestUncheckedError) Error() string {
+	return fmt.Sprintf("upload %s's manifest %s couldn't be checked against how the data it reads is stored: %v. "+
+		"That is a failure S3 or the network may not repeat, and no data is read through the manifest until it is "+
+		"checked: run the command again", e.UploadID, e.Location, e.Err)
+}
+
+// Unwrap returns ErrManifestUnchecked and Err.
+func (e *ManifestUncheckedError) Unwrap() []error { return []error{ErrManifestUnchecked, e.Err} }
 
 // ReadChain is what a ManifestStorageGuard knows of the chain of versions a
 // read resolved (#1615), newest first: the manifest object each version was
@@ -2243,9 +2272,11 @@ func (g *ManifestStorageGuard) vouchesAt(ctx context.Context, i int) bool {
 
 // judgeChain judges each plaintext version of the chain against the data it
 // decides, once (#1615), and returns what it refused. A HEAD of that data that
-// fails is a refusal: nothing shows the manifest may be trusted. A version
-// below which no data under a KMS key was found is left to be judged against
-// each object read under the root of a version whose data wasn't seen.
+// fails is a refusal: nothing shows the manifest may be trusted. One that
+// fails as S3 or the network may not fail again leaves the version unchecked
+// instead (unchecked, #2404 review round 4, nit a). A version below which no
+// data under a KMS key was found is left to be judged against each object
+// read under the root of a version whose data wasn't seen.
 func (g *ManifestStorageGuard) judgeChain(ctx context.Context) error {
 	if g.judged || g.chain == nil {
 		return g.chainErr
@@ -2255,6 +2286,8 @@ func (g *ManifestStorageGuard) judgeChain(ctx context.Context) error {
 	for i, v := range g.chain.versions {
 		w := g.judgeVersion(ctx, i)
 		switch {
+		case w.lookup != nil && passingFailure(w.lookup):
+			w.verdict = g.unchecked(ctx, v.id, w.lookup)
 		case w.lookup != nil && g.manifestOf(ctx, v.id).encrypted:
 			sm := g.manifestOf(ctx, v.id)
 			w.verdict = g.refuseKey(&ManifestKeyError{UploadID: v.id, Location: sm.location, Key: sm.src.KeyID, Err: w.lookup})
@@ -2756,6 +2789,28 @@ func (g *ManifestStorageGuard) refuse(refusal *UnauthenticatedManifestError) err
 	}
 	g.refused = append(g.refused, refusal)
 	return refusal
+}
+
+// unchecked records that chain version id wasn't judged, for lookup, a HEAD
+// of the data it decides that failed as S3 or the network may not fail again
+// (passingFailure), and returns it. The flag that gets past a refusal of its
+// manifest gets past it too, with a note, as it got past the refusal it was:
+// --trust-manifest-key naming the key an encrypted one is sealed under,
+// --trust-plaintext-manifest for a plaintext one.
+func (g *ManifestStorageGuard) unchecked(ctx context.Context, id string, lookup error) error {
+	sm := g.manifestOf(ctx, id)
+	e := &ManifestUncheckedError{UploadID: id, Location: sm.location, Err: lookup}
+	trusted := g.trust && !sm.encrypted
+	if sm.encrypted {
+		trusted = slices.ContainsFunc(g.trustKeys, func(k string) bool { return encryption.SameKey(k, sm.src.KeyID) })
+	}
+	if trusted {
+		g.notes = append(g.notes, fmt.Sprintf("trusted on request: upload %s's manifest %s couldn't be checked against "+
+			"how the data it reads is stored: %v", id, sm.location, lookup))
+		return nil
+	}
+	g.refused = append(g.refused, e)
+	return e
 }
 
 // refuseKey records refusal, of an encrypted manifest (#2300), or notes it

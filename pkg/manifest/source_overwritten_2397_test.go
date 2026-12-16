@@ -2,13 +2,19 @@ package manifest
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -487,6 +493,200 @@ func TestManifestStorageGuard_AFurtherSampleThatCantBeReadEndsTheSearch(t *testi
 			require.NoError(t, err, "the trust flags get past it")
 			require.NoError(t, g.Err())
 			assert.NotEmpty(t, g.Notes())
+		})
+	}
+}
+
+// TestManifestStorageGuard_ASampleThatFailsIsJudgedByHowItFailed pins the
+// #2404 review's round 4, nits a and c, at the first sample of v1's data and
+// at the further ones the search goes on to past one outside KMS.
+//
+//   - A HEAD that S3 or the network may not fail again (a 5xx, a throttle)
+//     leaves the version unchecked. A read fails with ErrManifestUnchecked and
+//     the error, and says to run the command again. It was refused as not
+//     trusted, with the advice to pass --trust-manifest-key: advice to trust
+//     a key, for a failure a retry clears. The trust flags still get past
+//     it, as they got past the refusal.
+//   - One S3 repeats, as its 400 to a HEAD of an object under SSE-C, is still
+//     a refusal.
+//   - A 403 ends the search with the version unseen, as at a first sample:
+//     the object may be missing, which S3 answers 403 for to a caller without
+//     s3:ListBucket. verify says it couldn't check the version, and a read
+//     judges each object it reads. Taken as found, the object outside KMS
+//     before it refused the version at verify, under a manifest stored again
+//     under the AWS managed key.
+func TestManifestStorageGuard_ASampleThatFailsIsJudgedByHowItFailed(t *testing.T) {
+	k1 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/one"}
+	sses3 := ObjectEncryption{Algorithm: "AES256"}
+	awsS3 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/aws-s3-managed"}
+	written := kmsManifestsSince.Add(time.Hour)
+	later := written.Add(24 * time.Hour)
+	at := func(e ObjectEncryption, when time.Time) storedObject { return storedObject{e, when} }
+	c1 := UploadKey("p", "v1", "shard-0/chunk-1.tar.zst")
+	c2 := UploadKey("p", "v1", "shard-0/chunk-2.tar.zst")
+	c3 := UploadKey("p", "v1", "shard-0/chunk-3.tar.zst")
+	// unavailable is the SDK's error for a HEAD S3 answers 503, with no body.
+	unavailable := &smithy.OperationError{ServiceID: "S3", OperationName: "HeadObject", Err: &awshttp.ResponseError{
+		ResponseError: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusServiceUnavailable}},
+			Err:      &smithy.GenericAPIError{Code: "ServiceUnavailable", Message: "Service Unavailable"},
+		},
+	}}
+	slowDown := &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate"}
+	internal := &smithy.GenericAPIError{Code: "InternalError", Message: "We encountered an internal error. Please try again."}
+	sseC := &smithy.GenericAPIError{Code: "BadRequest", Message: "Bad Request"}
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	ctx := context.Background()
+
+	// genuine is a #1527-shaped v1: its first chunks outside KMS, stored
+	// before its manifest, which is stored under K1, the key it records, as
+	// are its later chunks. v2, encrypted under K1, builds on it. Nothing a
+	// HEAD that succeeds finds refuses either.
+	genuine := []chainVersion{{id: "v2", encrypted: true, manifest: at(k1, later)},
+		{id: "v1", manifest: at(k1, later), data: &storedObject{sses3, written}, claim: k1.KMSKeyID,
+			foreign: []string{c1, c2, c3},
+			extra:   map[string]storedObject{c1: at(sses3, written), c2: at(k1, written), c3: at(k1, written)}}}
+	// planted is v1 with junk SSE-S3 over its first chunks, and its manifest
+	// stored again after it under the AWS managed key.
+	planted := []chainVersion{{id: "v2", encrypted: true, manifest: at(k1, later)},
+		{id: "v1", manifest: at(awsS3, later.Add(time.Hour)), data: &storedObject{sses3, later}, claim: k1.KMSKeyID,
+			foreign: []string{c1, c2, c3},
+			extra:   map[string]storedObject{c1: at(sses3, later), c2: at(sses3, later), c3: at(k1, written)}}}
+	genuineThird := slices.Clone(genuine)
+	genuineThird[1].extra = map[string]storedObject{c1: at(sses3, written), c2: at(sses3, written), c3: at(k1, written)}
+
+	type outcome int
+	const (
+		unchecked outcome = iota // a read fails with ErrManifestUnchecked, and says to retry
+		refused                  // a read refuses the version for the failure
+		unseen                   // the search ends with the version unseen
+	)
+	for _, tc := range []struct {
+		name   string
+		chain  []chainVersion
+		sample int // which of v1's data objects fails: 0 its first, then c1 and c2
+		err    error
+		want   outcome
+	}{
+		{name: "a 503 at the first sample", chain: genuine, sample: 0, err: unavailable, want: unchecked},
+		{name: "a 503 at the second sample", chain: genuine, sample: 1, err: unavailable, want: unchecked},
+		{name: "a 503 at the third sample", chain: genuineThird, sample: 2, err: unavailable, want: unchecked},
+		{name: "SlowDown at the second sample", chain: genuine, sample: 1, err: slowDown, want: unchecked},
+		{name: "SlowDown at the third sample", chain: genuineThird, sample: 2, err: slowDown, want: unchecked},
+		{name: "InternalError at the second sample", chain: genuine, sample: 1, err: internal, want: unchecked},
+		{name: "SSE-C's 400 at the second sample", chain: genuine, sample: 1, err: sseC, want: refused},
+		{name: "SSE-C's 400 at the third sample", chain: genuineThird, sample: 2, err: sseC, want: refused},
+		{name: "a 403 at the second sample, under a planted manifest", chain: planted, sample: 1, err: denied, want: unseen},
+		{name: "a 403 at the third sample, under a planted manifest", chain: planted, sample: 2, err: denied, want: unseen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			build := func() (*storageFakeS3, *ReadChain) {
+				f, chain := buildChain(tc.chain)
+				f.headErr = map[string]error{[]string{chunkOf("v1"), c1, c2}[tc.sample]: tc.err}
+				return f, chain
+			}
+
+			f, chain := build()
+			err := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).CheckHead(ctx)
+			require.Error(t, err, "verify must not take the version as checked")
+			assert.ErrorIs(t, err, tc.err, "verify reports the HEAD that failed")
+			assert.NotErrorIs(t, err, ErrManifestDowngrade, "as not checked, not as a refusal")
+			heads := tc.sample + 1
+			if tc.want == unseen {
+				heads++ // and the object's other key, as of one that may be missing (#2133)
+			}
+			assert.Equal(t, heads, f.heads, "the search ends at the failure")
+
+			f, chain = build()
+			err = NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).CheckChain(ctx)
+			if tc.want == unseen {
+				// Judged by the key it records, as at a first sample's 403
+				// (judgeClaim): stored under a KMS key, it passes, as that
+				// can't tell one KMS key from another.
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err, "sync must not build on the version")
+				assert.ErrorIs(t, err, ErrManifestUnchecked)
+				assert.ErrorIs(t, err, tc.err)
+			}
+
+			f, chain = build()
+			g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).FailReads()
+			_, err = g.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(c3)})
+			require.Error(t, err, "a restore must not read through the version")
+			switch tc.want {
+			case unchecked:
+				assert.ErrorIs(t, err, ErrManifestUnchecked)
+				assert.ErrorIs(t, err, tc.err)
+				assert.NotErrorIs(t, err, ErrManifestDowngrade, "nothing showed the manifest isn't trusted")
+				assert.Contains(t, err.Error(), "run the command again")
+				assert.NotContains(t, err.Error(), "--trust-manifest-key", "no advice to trust a key for it")
+				assert.NotContains(t, err.Error(), "--trust-plaintext-manifest")
+				assert.ErrorIs(t, g.Err(), ErrManifestUnchecked, "verify --deep fails on it")
+			case refused:
+				assert.ErrorIs(t, err, ErrManifestDowngrade)
+				assert.Contains(t, err.Error(), tc.err.Error())
+				assert.NotErrorIs(t, err, ErrManifestUnchecked)
+			case unseen:
+				// Judged by the object read: c3, under K1, beside v1's
+				// manifest stored under the AWS managed key.
+				assert.ErrorIs(t, err, ErrManifestDowngrade)
+				assert.NotErrorIs(t, err, tc.err, "the 403 decides nothing")
+			}
+
+			f, chain = build()
+			g = NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).FailReads().Trust(true).TrustKeys([]string{k1.KMSKeyID})
+			_, err = g.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(c3)})
+			require.NoError(t, err, "the trust flags get past it")
+			require.NoError(t, g.Err())
+			assert.NotEmpty(t, g.Notes())
+		})
+	}
+}
+
+// timeoutErr is a net.Error a request that got no answer fails with.
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string   { return "i/o timeout" }
+func (timeoutErr) Timeout() bool   { return true }
+func (timeoutErr) Temporary() bool { return true }
+
+// TestPassingFailure pins what the #2404 review's round 4, nit a, leaves a
+// version unchecked for: a failure S3 or the network may not repeat. S3's
+// answer to the request itself, which a retry gets again, isn't one.
+func TestPassingFailure(t *testing.T) {
+	status := func(code int, apiCode string) error {
+		return &smithy.OperationError{ServiceID: "S3", OperationName: "HeadObject", Err: &awshttp.ResponseError{
+			ResponseError: &smithyhttp.ResponseError{
+				Response: &smithyhttp.Response{Response: &http.Response{StatusCode: code}},
+				Err:      &smithy.GenericAPIError{Code: apiCode},
+			},
+		}}
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "503", err: status(http.StatusServiceUnavailable, "ServiceUnavailable"), want: true},
+		{name: "503 SlowDown", err: status(http.StatusServiceUnavailable, "SlowDown"), want: true},
+		{name: "500", err: status(http.StatusInternalServerError, "InternalError"), want: true},
+		{name: "429", err: status(http.StatusTooManyRequests, "TooManyRequests"), want: true},
+		{name: "SlowDown, no status", err: &smithy.GenericAPIError{Code: "SlowDown"}, want: true},
+		{name: "InternalError, no status", err: &smithy.GenericAPIError{Code: "InternalError"}, want: true},
+		{name: "a timeout", err: fmt.Errorf("HEAD s3://b/k: %w", timeoutErr{}), want: true},
+		{name: "a deadline", err: fmt.Errorf("HEAD s3://b/k: %w", context.DeadlineExceeded), want: true},
+		{name: "400 for SSE-C", err: status(http.StatusBadRequest, "BadRequest")},
+		{name: "BadRequest, no status", err: &smithy.GenericAPIError{Code: "BadRequest"}},
+		{name: "403", err: status(http.StatusForbidden, "Forbidden")},
+		{name: "AccessDenied", err: &smithy.GenericAPIError{Code: "AccessDenied"}},
+		{name: "a 500 code under a 400 status", err: status(http.StatusBadRequest, "InternalError")},
+		{name: "cancelled", err: fmt.Errorf("HEAD s3://b/k: %w", context.Canceled)},
+		{name: "none", err: nil},
+		{name: "another failure", err: errors.New("HEAD s3://b/k: something else")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, passingFailure(tc.err))
 		})
 	}
 }

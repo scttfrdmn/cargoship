@@ -481,11 +481,22 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   a request, so a chain outside KMS takes no more; otherwise a version whose
   first object found is outside KMS takes up to two more `HEAD`s of its data.
   A `HEAD` of one of those that fails ends the search with that failure, as
-  one of the first object does: a read refuses the version, and plain `verify`
-  reports that it couldn't check it. S3 fails one of an object stored under
-  SSE-C, which anyone who may write to the bucket can store. Junk over every
-  object sampled (three, or all of a version's when it has fewer) still shows
-  no key. Then a manifest that records the dataset's key
+  one of the first object does. Plain `verify` reports that it couldn't check
+  the version, and how the `HEAD` failed decides the rest:
+  - **S3 refused it (403).** The version is unseen, as when the first object's
+    `HEAD` is refused: S3 answers 403 for a missing object to a caller without
+    `s3:ListBucket`. `sync` judges it by the key its manifest records, and a
+    read judges each object it reads.
+  - **S3 or the network may not fail so again.** That is a 5xx, or a throttle
+    the SDK's retries didn't outlast. The version is unchecked: `sync` doesn't
+    build on it, and a read fails (exit `1`) and says to run the command
+    again, without suggesting a trust flag. The trust flags still get past it.
+  - **Any other failure.** A read refuses the version, and the trust flags get
+    past that. S3 fails a `HEAD` this way (a 400) for an object stored under
+    SSE-C, which anyone who may write to the bucket can store.
+
+  Junk over every object sampled (three, or all of a version's when it has
+  fewer) still shows no key. Then a manifest that records the dataset's key
   but is stored outside KMS since v0.44.0 is judged by how it is stored, as for
   a writer that can't see the data, and refused. Under an encrypted version,
   nothing then shows that version's key either, so once

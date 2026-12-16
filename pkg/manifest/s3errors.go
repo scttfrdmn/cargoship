@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
@@ -109,6 +110,36 @@ func isAccessDenied(err error) bool {
 	}
 	var respErr *awshttp.ResponseError
 	return errors.As(err, &respErr) && respErr.HTTPStatusCode() == http.StatusForbidden
+}
+
+// passingFailure reports whether err, a failed request's, is one S3 or the
+// network may not repeat (#2404 review round 4, nit a): S3 answering 5xx or
+// 429, or with an error code it gives a request it throttles or couldn't
+// serve (SlowDown, InternalError, ServiceUnavailable, ...), or no answer at
+// all, a timeout or a reset connection. The SDK has retried it already. Any
+// other answer of S3 is its answer to the request, which a retry gets again:
+// its 400 to a HEAD without its key of an object under SSE-C, its 403. A
+// cancelled request isn't one either.
+func passingFailure(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var respErr *awshttp.ResponseError
+	if errors.As(err, &respErr) && respErr.HTTPStatusCode() != 0 {
+		code := respErr.HTTPStatusCode()
+		return code >= http.StatusInternalServerError || code == http.StatusTooManyRequests
+	}
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "SlowDown", "Throttling", "ThrottlingException", "RequestLimitExceeded", "TooManyRequestsException",
+			"RequestThrottled", "InternalError", "ServiceUnavailable", "RequestTimeout":
+			return true
+		}
+		return false
+	}
+	var netErr net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr)
 }
 
 // isKMSAccessDenied reports whether err is KMS refusing a request for want of
