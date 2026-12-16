@@ -7,8 +7,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/scttfrdmn/cargoship/pkg/compression"
 	"github.com/scttfrdmn/cargoship/pkg/config"
@@ -374,53 +375,63 @@ func TestGetMappingStats(t *testing.T) {
 	assert.Equal(t, stats["total"], categorySum, "Total should equal sum of categories")
 }
 
-// TestMagikaDetector_ConcurrentAccess tests thread-safe cache access
+// TestMagikaDetector_ConcurrentAccess tests the detector's cache under
+// concurrent detections.
+//
+// It runs the fake magika (fakeMagika), not the real one, and waits for every
+// detection to return rather than for a duration (#2462). The real magika is
+// a Python process that took 3.5 s alone and 26 s for ten at once on a loaded
+// machine (load average 30 on 14 CPUs), so the 10 s limit this test used to
+// set failed there, and its goroutines outlived the test. What it checks is
+// the cache, which the race detector checks too, and the fake lets it run
+// under -short and in CI, which has no magika.
 func TestMagikaDetector_ConcurrentAccess(t *testing.T) {
-	requireMagika(t)
+	bin, log := fakeMagika(t)
+	testFile := filepath.Join(t.TempDir(), "test.txt")
+	require.NoError(t, os.WriteFile(testFile, []byte("Concurrent test"), 0o600))
 
-	tmpDir := t.TempDir()
-	testFile := filepath.Join(tmpDir, "test.txt")
-	err := os.WriteFile(testFile, []byte("Concurrent test"), 0644)
-	require.NoError(t, err)
-
-	cfg := config.MagikaConfig{
+	detector, err := NewMagikaDetector(config.MagikaConfig{
 		Enabled:     true,
+		BinaryPath:  bin,
 		BatchSize:   100,
 		Timeout:     "30s",
 		EnableCache: true,
-	}
-
-	detector, err := NewMagikaDetector(cfg)
+	})
 	require.NoError(t, err)
 
-	ctx := context.Background()
-
-	// Run concurrent detections
 	const numGoroutines = 10
-	done := make(chan bool, numGoroutines)
-
-	for i := 0; i < numGoroutines; i++ {
-		go func() {
-			_, err := detector.DetectBatch(ctx, []string{testFile})
-			assert.NoError(t, err)
-			done <- true
-		}()
-	}
-
-	// Wait for all goroutines with timeout
-	timeout := time.After(10 * time.Second)
-	for i := 0; i < numGoroutines; i++ {
-		select {
-		case <-done:
-			// Success
-		case <-timeout:
-			t.Fatal("Timeout waiting for concurrent detections")
+	detectAll := func() {
+		t.Helper()
+		var wg sync.WaitGroup
+		for range numGoroutines {
+			wg.Go(func() {
+				results, err := detector.DetectBatch(context.Background(), []string{testFile})
+				if assert.NoError(t, err) && assert.Contains(t, results, testFile) {
+					assert.Equal(t, "python", results[testFile].Result.Value.Output.CTLabel)
+				}
+			})
 		}
+		wg.Wait()
+	}
+	runs := func() int {
+		t.Helper()
+		data, err := os.ReadFile(log) //nolint:gosec // test-owned temp path
+		require.NoError(t, err)
+		return strings.Count(string(data), "\n")
 	}
 
-	// Cache should have exactly one entry
-	stats := detector.GetCacheStats()
-	assert.Equal(t, 1, stats["cached_files"].(int))
+	// Every goroutine can miss the cache at first, so magika runs once to
+	// ten times; what is cached is the one file.
+	detectAll()
+	first := runs()
+	assert.GreaterOrEqual(t, first, 1)
+	assert.LessOrEqual(t, first, numGoroutines)
+	assert.Equal(t, 1, detector.GetCacheStats()["cached_files"])
+
+	// Once it is cached, concurrent detections read the cache only.
+	detectAll()
+	assert.Equal(t, first, runs(), "a cached file runs magika again")
+	assert.Equal(t, 1, detector.GetCacheStats()["cached_files"])
 }
 
 // TestVerifyBinary tests binary verification

@@ -27,6 +27,12 @@ import (
 func TestUploadWithStaging_StagesEachPartWhole(t *testing.T) {
 	for _, partSize := range []int64{5 << 20, 16 << 20} {
 		t.Run(fmt.Sprintf("%d MiB parts", partSize>>20), func(t *testing.T) {
+			// The review of #2478, N2: the data is made before the
+			// transporter starts, as the #2449 test's is (#2477), so its
+			// making isn't in the middle of the stager's work.
+			const key = "archives/whole.tar.zst"
+			data := archiveBytes2020(int(partSize) + 3<<20 + 7)
+
 			base := createSubstrateS3Client(t)
 			bucket := fmt.Sprintf("cargoship-test-2439-%d", partSize>>20)
 			createSubstrateTestBucket(t, base, bucket)
@@ -65,8 +71,6 @@ func TestUploadWithStaging_StagesEachPartWhole(t *testing.T) {
 			t.Cleanup(func() { _ = st.Stop() })
 			t.Cleanup(release)
 
-			const key = "archives/whole.tar.zst"
-			data := archiveBytes2020(int(partSize) + 3<<20 + 7)
 			errs := make(chan error, 1)
 			go func() {
 				_, err := st.UploadWithStaging(ctx, Archive{Key: key, Reader: bytes.NewReader(data), Size: int64(len(data))})
@@ -79,11 +83,13 @@ func TestUploadWithStaging_StagesEachPartWhole(t *testing.T) {
 				t.Fatal("the upload didn't reach its first part")
 			}
 
+			// The worker reads and analyzes each byte of the part: under
+			// -race a 16 MiB part took about 17 s.
 			stream := uploadID + "/" + key + "-part-1"
 			assert.Eventually(t, func() bool {
 				_, err := st.stagingSystem.GetStagedChunk(stream)
 				return err == nil
-			}, 10*time.Second, 20*time.Millisecond, "the first part is staged")
+			}, time.Minute, 20*time.Millisecond, "the first part is staged")
 			if chunk, err := st.stagingSystem.GetStagedChunk(stream); assert.NoError(t, err) {
 				want := data[:partSize]
 				assert.Equal(t, len(want), len(chunk.Data), "the staged chunk holds each byte of the part")

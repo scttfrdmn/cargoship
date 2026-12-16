@@ -31,6 +31,14 @@ type PredictiveStager struct {
 // StagingConfig configures predictive chunk staging behavior.
 type StagingConfig struct {
 	// Buffer management
+	//
+	// MaxBufferSizeMB is the most MiB of bytes a staging buffer manager
+	// holds at once: the chunks it has staged, the bytes a duplicate shares
+	// counted once, and the requests it has taken and not yet stored.
+	// StageChunk refuses a request that would take it over (#2477). It
+	// also sizes the pool of idle buffers kept for reuse, up to
+	// MaxBufferSizeMB / TargetChunkSizeMB of them, which is on top of it: the
+	// cap counts the bytes staged, not the idle buffers kept for them.
 	MaxBufferSizeMB      int `yaml:"max_buffer_size_mb" json:"max_buffer_size_mb"`
 	TargetChunkSizeMB    int `yaml:"target_chunk_size_mb" json:"target_chunk_size_mb"`
 	MaxConcurrentStaging int `yaml:"max_concurrent_staging" json:"max_concurrent_staging"`
@@ -47,6 +55,13 @@ type StagingConfig struct {
 	EnableNetworkPrediction bool `yaml:"enable_network_prediction" json:"enable_network_prediction"`
 
 	// Memory management
+	//
+	// MemoryPressureThreshold is a hint for the size of the pool of idle
+	// buffers: while the memory monitor reads the heap over it, the pool
+	// keeps fewer (AdjustBufferSizes). No request is refused on it (#2477):
+	// what the monitor reads, Alloc/Sys, is how much of the memory the Go
+	// runtime holds is live, and a heap of large live buffers, as staged
+	// parts are, reads high however much memory the machine has free.
 	MemoryPressureThreshold float64 `yaml:"memory_pressure_threshold" json:"memory_pressure_threshold"`
 	GCTriggerThreshold      float64 `yaml:"gc_trigger_threshold" json:"gc_trigger_threshold"`
 }
@@ -137,6 +152,12 @@ type StagingBufferManager struct {
 	// under mu, which StageChunk holds as it queues. stopOnce ends it once.
 	stopped  bool
 	stopOnce sync.Once
+
+	// taken is the bytes of the requests StageChunk has taken, queued or on
+	// a worker, and not yet stored or failed (#2477). StageChunk counts
+	// them, with the bytes the staged chunks hold, against MaxBufferSizeMB.
+	// It is under mu.
+	taken int64
 
 	// beforeStore, when set, runs in a worker once its request's chunk is
 	// decided and before it is stored, so a test can release a chunk in
@@ -344,6 +365,14 @@ func (ps *PredictiveStager) Stop() error {
 	return nil
 }
 
+// analysisBufferSize is the bytes the content analysis reads of a request of
+// expected bytes, at most, with windows of windowKiB: all of them, or the
+// window that takes it over maxContentAnalysisBytes and those before it
+// (AnalyzeContent).
+func analysisBufferSize(expected int64, windowKiB int) int {
+	return int(min(max(expected, 0), maxContentAnalysisBytes+int64(windowKiB)<<10))
+}
+
 // StageChunks stages chunks predictively based on current content and network conditions.
 func (ps *PredictiveStager) StageChunks(req *StagingRequest) error {
 	ps.mu.RLock()
@@ -357,12 +386,21 @@ func (ps *PredictiveStager) StageChunks(req *StagingRequest) error {
 		}
 	}
 
+	// The review of #2439, N4: a request the buffer would refuse is refused
+	// before its content is read and kept for the analysis.
+	if err := ps.stagingBuffer.admits(req); err != nil {
+		return err
+	}
+
 	// Analyze content for optimal boundaries. #2439: the analysis reads the
-	// request's reader, up to its first 10 MiB or so (AnalyzeContent), and
-	// the chunk is staged from the bytes it read and then the rest. It was
-	// staged from the rest only, so it lost those bytes, and a part of
-	// 10 MiB or less wasn't staged.
+	// request's reader, up to its first maxContentAnalysisBytes and a window
+	// more (AnalyzeContent), and the chunk is staged from the bytes it read
+	// and then the rest. It was staged from the rest only, so it lost those
+	// bytes, and a part of 10 MiB or less wasn't staged. The buffer is sized
+	// for them (the review of #2439, N1): grown from empty, it doubled to
+	// 16 MiB for a large part, allocating about 32 MiB on the way.
 	var analyzed bytes.Buffer
+	analyzed.Grow(analysisBufferSize(req.ExpectedSize, ps.config.ContentAnalysisWindow))
 	boundaries, err := ps.chunkPredictor.PredictBoundaries(io.TeeReader(req.Reader, &analyzed), req.ContentType,
 		req.ExpectedSize)
 	if err != nil {

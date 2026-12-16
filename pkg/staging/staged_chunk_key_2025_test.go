@@ -204,10 +204,12 @@ func TestPredictiveStager_FetchesAStagedChunkByItsStream(t *testing.T) {
 		ContentType:  "binary",
 		Callback:     func(_ *StagedChunk, err error) { done <- err },
 	}))
+	// The worker reads and analyzes each of its bytes now: under -race,
+	// about 1 s a MiB.
 	select {
 	case err := <-done:
 		require.NoError(t, err)
-	case <-time.After(30 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the part wasn't staged")
 	}
 	_, err := ps.GetStagedChunk(stream)

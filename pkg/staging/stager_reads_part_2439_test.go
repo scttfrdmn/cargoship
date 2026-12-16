@@ -63,49 +63,120 @@ func TestReadPart(t *testing.T) {
 // network body does, staged only its first read. A staged chunk holds every
 // byte of its part.
 func TestPredictiveStager_StagesEachByteOfThePart(t *testing.T) {
-	// A part of 10 MiB or less, and one over the analysis's 10 MiB.
-	for _, size := range []int{64 << 10, 10<<20 + 64<<10 + 7} {
-		data := make([]byte, size)
+	whole := func(b []byte) io.Reader { return bytes.NewReader(b) }
+	short := func(b []byte) io.Reader { return iotest.HalfReader(bytes.NewReader(b)) }
+	// A part of 10 MiB or less, and one over the analysis's 10 MiB, read in
+	// short reads: the worker's reads then go on past the bytes the analysis
+	// kept. One large case only (the review of #2478, N3): each takes about
+	// 19 s under -race.
+	for _, tc := range []struct {
+		name string
+		size int
+		of   func([]byte) io.Reader
+	}{
+		{"whole reads", 64 << 10, whole},
+		{"short reads", 64 << 10, short},
+		{"short reads", 10<<20 + 64<<10 + 7, short},
+	} {
+		data := make([]byte, tc.size)
 		for i := range data {
 			data[i] = byte(1 + (i>>12)%251)
 		}
-		for _, r := range []struct {
-			name string
-			of   func([]byte) io.Reader
-		}{
-			{"whole reads", func(b []byte) io.Reader { return bytes.NewReader(b) }},
-			{"short reads", func(b []byte) io.Reader { return iotest.HalfReader(bytes.NewReader(b)) }},
-		} {
-			t.Run(fmt.Sprintf("%d bytes, %s", size, r.name), func(t *testing.T) {
-				config := DefaultStagingConfig()
-				// The memory monitor refuses a request once the heap passes
-				// 0.8 of what the runtime holds, which these parts' copies
-				// can reach under -race; that isn't what this tests.
-				config.MemoryPressureThreshold = 1
-				ps := newTestStager(t, context.Background(), config)
-				require.NoError(t, ps.Start())
-				t.Cleanup(func() { _ = ps.Stop() })
+		t.Run(fmt.Sprintf("%d bytes, %s", tc.size, tc.name), func(t *testing.T) {
+			ps := newTestStager(t, context.Background(), DefaultStagingConfig())
+			require.NoError(t, ps.Start())
+			t.Cleanup(func() { _ = ps.Stop() })
 
-				const stream = "archives/c.tar.zst-part-1"
-				done := make(chan error, 1)
-				require.NoError(t, ps.StageChunks(&StagingRequest{
-					StreamID:     stream,
-					Reader:       r.of(data),
-					ExpectedSize: int64(len(data)),
-					ContentType:  "binary",
-					Callback:     func(_ *StagedChunk, err error) { done <- err },
-				}))
-				select {
-				case err := <-done:
-					require.NoError(t, err, "the part is staged")
-				case <-time.After(30 * time.Second):
-					t.Fatal("the part wasn't staged")
-				}
-				got, err := ps.GetStagedChunk(stream)
-				require.NoError(t, err)
-				assert.Equal(t, len(data), len(got.Data), "the staged chunk holds each byte of the part")
-				assert.True(t, bytes.Equal(data, got.Data), "and they are the part's")
-			})
-		}
+			const stream = "archives/c.tar.zst-part-1"
+			done := make(chan error, 1)
+			require.NoError(t, ps.StageChunks(&StagingRequest{
+				StreamID:     stream,
+				Reader:       tc.of(data),
+				ExpectedSize: int64(len(data)),
+				ContentType:  "binary",
+				Callback:     func(_ *StagedChunk, err error) { done <- err },
+			}))
+			// The worker reads and analyzes each byte of the part: under
+			// -race the large one took about 19 s.
+			select {
+			case err := <-done:
+				require.NoError(t, err, "the part is staged")
+			case <-time.After(time.Minute):
+				t.Fatal("the part wasn't staged")
+			}
+			got, err := ps.GetStagedChunk(stream)
+			require.NoError(t, err)
+			assert.Equal(t, len(data), len(got.Data), "the staged chunk holds each byte of the part")
+			assert.True(t, bytes.Equal(data, got.Data), "and they are the part's")
+		})
+	}
+}
+
+// countingReader counts the bytes read of r.
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+// TestPredictiveStager_RefusesBeforeItReads pins the review of #2478, N4:
+// StageChunks analyzed a request's content, reading and keeping its first
+// 10 MiB or so, before the buffer manager's admission refused it. A request
+// the buffer refuses is refused before its reader is read.
+func TestPredictiveStager_RefusesBeforeItReads(t *testing.T) {
+	data := make([]byte, 2<<20)
+	for _, tc := range []struct {
+		name     string
+		capMiB   int
+		size     int64
+		stop     bool
+		wantType string
+	}{
+		{"over the cap", 1, int64(len(data)), false, "buffer_full"},
+		{"a negative size", 8, -1, false, "invalid_request"},
+		{"the manager ended", 8, int64(len(data)), true, "shut_down"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := DefaultStagingConfig()
+			config.MaxBufferSizeMB = tc.capMiB
+			ps := newTestStager(t, context.Background(), config)
+			require.NoError(t, ps.Start())
+			t.Cleanup(func() { _ = ps.Stop() })
+			if tc.stop {
+				require.NoError(t, ps.stagingBuffer.Shutdown())
+			}
+			r := &countingReader{r: bytes.NewReader(data)}
+			err := ps.StageChunks(&StagingRequest{StreamID: "archives/c.tar.zst-part-1", Reader: r,
+				ExpectedSize: tc.size, ContentType: "binary", Callback: func(*StagedChunk, error) {}})
+			var se *StagingError
+			require.ErrorAs(t, err, &se)
+			assert.Equal(t, tc.wantType, se.Type)
+			assert.Zero(t, r.n, "a request refused isn't read")
+		})
+	}
+}
+
+// TestAnalysisBufferSize: the stager sizes the buffer it keeps the analyzed
+// bytes in for what the analysis reads, at most its 10 MiB and a window more
+// (the review of #2478, N1). Grown from empty it doubled to 16 MiB.
+func TestAnalysisBufferSize(t *testing.T) {
+	for _, tc := range []struct {
+		expected int64
+		want     int
+	}{
+		{-1, 0},
+		{0, 0},
+		{64 << 10, 64 << 10},
+		{10 << 20, 10 << 20},
+		{10<<20 + 16<<10, 10<<20 + 16<<10},
+		{16 << 20, 10<<20 + 16<<10},
+		{5 << 40, 10<<20 + 16<<10},
+	} {
+		assert.Equal(t, tc.want, analysisBufferSize(tc.expected, 16), "%d bytes expected", tc.expected)
 	}
 }

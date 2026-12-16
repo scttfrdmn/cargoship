@@ -31,7 +31,10 @@ anything else outside CargoShip aren't counted. See
 [What spend means](/guides/cost/pricing#what-spend-means), and
 [How an upload is priced](/guides/cost/pricing#how-an-upload-is-priced) for the
 per-object charges: the minimum sizes, the archive classes' 40 KB, the requests
-and the monitoring fee.
+and the monitoring fee. INTELLIGENT_TIERING is priced at its Frequent Access
+tier, STANDARD's price, which is the most it costs: objects S3 moves to its
+colder tiers cost less, and its archive tiers aren't modelled, so spend in it
+is an upper bound ([#2444](https://github.com/scttfrdmn/cargoship/issues/2444)).
 
 This is the canonical budget page. For the analytics behind budgets (forecasts,
 burn rate, exhaustion prediction) see [Cost management](/guides/cost/management);
@@ -1390,8 +1393,20 @@ files at `s3://b/x//y`, which counted them twice, erring high. Since
 v0.54.0 a run that lists both places such an entry at `s3://b/x//y`, and
 opens no second entry beside one placed at `s3://b/x/y` before, so the
 files are counted once
-([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)). What
-else is stored in the upload's root there is still reported.
+([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)). For an
+entry at `s3://b/x//y`, what else is stored in the upload's root at
+`s3://b/x/y` is still reported. An entry
+placed at `s3://b/x/y` keeps counting them there, as its upload's own
+entry, while no entry of the upload is recorded at `s3://b/x//y`: the
+run counts the files under `s3://b/x/y`, and its listing of
+`s3://b/x//y` holds the upload's manifest and whatever else it counted
+there ([#2457](https://github.com/scttfrdmn/cargoship/issues/2457)).
+The upload's entries there stand for what else is stored in its root at
+`s3://b/x/y` too: a class none of them is in gets one (`class_opened`),
+so none of it is reported as untracked. Once an entry of the upload is
+recorded at `s3://b/x//y` too, the files are counted there, and the
+entry at `s3://b/x/y` is closed, or cut to what else is stored there
+([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)).
 Under a prefix that cleans to the bucket root (`s3://b/x/..`, `s3://b/.`),
 such files aren't counted, and the upload's entry is left as booked
 (`manifest_only`). A direct upload before v0.52.0 stored them at the bucket

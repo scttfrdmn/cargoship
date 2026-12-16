@@ -137,7 +137,7 @@ func TestRestoreAndMonitoring_NetOfTheContract(t *testing.T) {
 	}
 
 	// 1,000 objects of 1 MB in INTELLIGENT_TIERING: monitored at $0.001 per 1,000.
-	if got := c.monitoringCost(config.StorageClassIntelligentTiering, 1000, 1000.0/1024); !near(got, 0.001) {
+	if got := c.monitoringCost(config.StorageClassIntelligentTiering, 1000, 1000.0/1024, nil); !near(got, 0.001) {
 		t.Errorf("monitoring %v, want the override's $0.001", got)
 	}
 	if got := c.PriceSources()[pricingfallback.ComponentMonitoring]["INTELLIGENT_TIERING"]; got != pricingfallback.SourceCustom {

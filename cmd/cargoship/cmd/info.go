@@ -115,7 +115,7 @@ Examples:
 			m, src, chainErr := es.own, es.form, err
 			// #2300: as list warns, on stderr, of a chain whose encrypted
 			// manifests aren't sealed under one key.
-			notes, kerr := manifest.CheckManifestKeys(es.chain, trustKeys)
+			notes, kerr := manifest.CheckManifestKeys(ctx, s3Client, es.chain, trustKeys)
 			warnManifestKeys(cmd.ErrOrStderr(), notes, kerr)
 			// #1426: on stderr with --json, whose stdout is the manifest alone.
 			if note := relocatedNote(uploadID, src.RelocatedFrom) + rootedNote(uploadID, src); json {
