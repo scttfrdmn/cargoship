@@ -428,10 +428,14 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   is judged by how its manifest is stored. One of that age that records its data
   key as an alias (`--kms-key-id alias/…`) names no one key to compare with the
   envelope's, so the encrypted version below it is refused until its own key is
-  trusted: check that key's ARN against the key the alias named then (`aws kms
-  describe-key --key-id alias/…` shows the key it names now, and CloudTrail's
-  `UpdateAlias` events any change since), and pass it to `--trust-manifest-key`.
-  If it isn't that key, someone else stored the encrypted version again
+  trusted. Check that key's ARN is one the alias named while the dataset was
+  written: first by S3's dates (`aws s3api head-object` on one of the plaintext
+  version's own data objects shows, as `SSEKMSKeyId`, the key the alias named
+  when it was stored, under a `LastModified` that can't be set back), or by the
+  alias's history (`aws kms describe-key --key-id alias/… --region REGION`, and
+  CloudTrail's `UpdateAlias`, `DeleteAlias` and `CreateAlias` events, which its
+  Event history keeps for 90 days). Then pass it to `--trust-manifest-key`. If it
+  is no key the alias named, someone else stored the encrypted version again
   ([recovery](/reference/recovery#an-encrypted-manifest-sealed-under-another-key)).
 - **What it can't detect.** Anyone allowed `kms:GenerateDataKey` on the key, which
   storing an object under it takes, can write a plaintext manifest the check

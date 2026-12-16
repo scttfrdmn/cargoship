@@ -218,14 +218,23 @@ func TestPreflight_AddTo(t *testing.T) {
 		Err: errors.New(`refusing to restore "/src/CON": the reason`)}}}).addTo(out)
 	got, err := json.Marshal(out)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"would_fail":[{"path":"/src/CON","reason":"refusing to restore \"/src/CON\": the reason"}]}`,
+	assert.JSONEq(t, `{"would_fail":[{"path":"/src/CON","reason":"refusing to restore \"/src/CON\": the reason"}],"refused_chunks":[]}`,
 		string(got))
 
 	out = map[string]any{}
 	(&preflight{}).addTo(out)
 	got, err = json.Marshal(out)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"would_fail":[]}`, string(got))
+	assert.JSONEq(t, `{"would_fail":[],"refused_chunks":[]}`, string(got))
+
+	// #2148: and the archived chunks it wouldn't retrieve, as their reads
+	// would be refused.
+	out = map[string]any{}
+	(&preflight{report: &s3pkg.AccessibilityReport{Refused: []s3pkg.RefusedObject{{Key: "p/uploads/u/c0.tar.zst",
+		Asked: "p/uploads/u/c0.tar.zst", Err: errors.New("not trusted")}}}}).addTo(out)
+	got, err = json.Marshal(out)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"would_fail":[],"refused_chunks":[{"key":"p/uploads/u/c0.tar.zst","reason":"not trusted"}]}`, string(got))
 }
 
 // TestGlacierPreflight_WhatThisDestinationCantCreate pins #2104 end to end

@@ -667,6 +667,16 @@ came from:
    if an `upload --incremental` without `--encrypt-manifest`, by a CargoShip
    older than v0.52.0, wrote it after the key changed.
 
+From Glacier or Deep Archive, since v0.54.0, the restore finds this before it
+requests any retrieval. It doesn't retrieve the chunks whose reads it would
+refuse, so you aren't billed for them and the restore doesn't wait on them. It
+names them, and restores the rest
+([#2148](https://github.com/scttfrdmn/cargoship/issues/2148); see
+[Chunks whose reads would be refused](/guides/restoring#refused-chunks)).
+A restore with the flag then requests their retrieval. For a saved job, pass
+the flag to the restore, run again, not to `restore jobs download`: the job's
+download can't read the chunks its restore didn't retrieve.
+
 If the manifest is genuine, pass `--trust-plaintext-manifest` to the command (the
 DVC remote can't pass it; see
 [the DVC plugin](/guides/dvc/plugin#a-plaintext-manifest-is-refused)). To stop
@@ -730,17 +740,35 @@ and NEW, not the bucket's default key. If it says the plaintext version `records
 its data under alias/…, an alias, which names no one key`, it was written the
 same way with `--kms-key-id alias/…`, and the alias is no key to compare. This is
 no change of key: the one key to judge is the key the encrypted version is sealed
-under, which the refusal names. Check it against the key the alias named when the
-plaintext version was written: `aws kms describe-key --key-id alias/…` shows the
-key the alias names now, and CloudTrail's `UpdateAlias` events for it show any
-change since. If it is that key, pass `--trust-manifest-key` with its ARN, or write
-a full version under it (`sync --force --kms-key-id KEY --encrypt-manifest`),
-after which no read needs the flag. If it isn't, someone else stored the encrypted
-version again: treat it as an incident, as above. Otherwise, find out which it
-is, for each key the refusal names:
+under, which the refusal names. Ask whether it is a key the alias named while the
+dataset was written; the alias may have been re-pointed between the two versions.
+
+1. **S3's dates, with no CloudTrail.** `aws s3api head-object --bucket BUCKET
+   --key KEY --region REGION`, on one of the plaintext version's own data objects
+   (the refusal names one, or the folder they are in), shows as `SSEKMSKeyId` the
+   key the alias named when that object was stored, and a `LastModified` that
+   can't be set back. A release before v0.43.0 may have stored that data under the
+   bucket's default key instead, which shows nothing of the alias. The encrypted
+   version's own data objects, under its upload's folder, show the same of when it
+   was written.
+2. **The alias's history.** `aws kms describe-key --key-id alias/… --region
+   REGION` shows the key the alias names now. An alias is per region, so give the
+   bucket's region. CloudTrail shows each change since: an `UpdateAlias`, or a
+   `DeleteAlias` then a `CreateAlias`. Its Event history keeps 90 days; anything
+   older needs a trail or CloudTrail Lake.
+
+If it is such a key, pass `--trust-manifest-key` with its ARN, or write a full
+version under it (`sync --force --kms-key-id KEY --encrypt-manifest`). Reads of
+that version, and of the versions after it, needn't trust the key, but a restore
+that selects the plaintext version, or a version that builds on it, still reads
+both, and needs it. If it is no key the alias named while the dataset was
+written, someone else stored the encrypted version again: treat it as an
+incident, as above. Otherwise, find out which it is, for each key the refusal
+names:
 
 1. **Did you change the key?** Compare the new key with your own record: your sync
-   commands, config, or the alias's history (CloudTrail `UpdateAlias`). AWS KMS
+   commands, config, or the alias's history (CloudTrail `UpdateAlias`, or
+   `DeleteAlias` then `CreateAlias`). AWS KMS
    automatic rotation keeps the key's ARN, so it never causes this refusal.
 2. **Who wrote it?** CloudTrail data events record each `PutObject` on the manifest
    key, and KMS events record the `GenerateDataKey` on the new key. A write by your
@@ -865,7 +893,18 @@ version's bytes under those files' names
 ([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)).
 
 1. **Change nothing yet.** Don't prune, delete or balance the version: each can
-   remove the chunks the repair points back at.
+   remove the chunks the repair points back at. Since v0.54.0, `dataset prune`
+   and `delete` refuse such a version, their dry runs too
+   (`refusing to prune: version … holds N file(s) …`, exit `1`), until it is
+   repaired or `--accept-unresolved` marks it checked. They refuse a version
+   with an ORDER UNKNOWN file too, until their own `--accept-unresolved`
+   ([#2432](https://github.com/scttfrdmn/cargoship/issues/2432)). Of a copy,
+   which `balance --repair` refuses, `delete` only warns, and `dataset prune`
+   refuses until its `--accept-unresolved`: repair the original and copy it
+   again instead, where you can. A release
+   before v0.54.0 doesn't, so stop any scheduled prune or delete that one runs.
+   If a refusal names an archived chunk, restore it first: it may be the only
+   copy of the file's own bytes.
 2. **See the repair:** `cargoship balance s3://BUCKET/PREFIX/uploads/UPLOAD_ID --repair`,
    the command the output names, is a dry run. It shows each MISBALANCED file it
    would point back at its original chunk, which still holds its own bytes, and

@@ -137,7 +137,11 @@ checked again. Once each moved file is cleared or repaired, the version is
 marked checked, and a second run changes nothing. A file it can neither vouch
 for nor repair (an UNRESOLVED or ORDER UNKNOWN file, or a MISBALANCED one it
 can't repair) leaves the version unmarked; --accept-unresolved marks it
-checked with those recorded as unresolved.
+checked with those recorded as unresolved. A version marked checked isn't
+checked again, so the mark also lets dataset prune and delete, which refuse
+a version with such files since v0.54.0 (#1940), remove it and the chunks
+those files' repair would need; verify --deep reports the files the mark
+records.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
@@ -183,7 +187,7 @@ Examples:
 	cmd.Flags().BoolVar(&balanceTagChunks, "tag-chunks", false, tagChunksFlagHelp) // #1077
 	cmd.Flags().BoolVar(&balanceYes, "yes", false, "With --execute, don't ask before deleting chunks younger than their storage class's minimum storage duration, which S3 bills as an early deletion")
 	cmd.Flags().BoolVar(&balanceRepair, "repair", false, "Repair the files a balance before v0.52.0 moved that hold another version's bytes, pointing each back at its original chunk (#1940); a dry run unless --execute")
-	cmd.Flags().BoolVar(&balanceAccept, "accept-unresolved", false, "With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved")
+	cmd.Flags().BoolVar(&balanceAccept, "accept-unresolved", false, "With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved; the mark also lets dataset prune and delete remove the version")
 
 	// Mark execute and dry-run as mutually exclusive
 	cmd.MarkFlagsMutuallyExclusive("execute", "dry-run")
@@ -336,21 +340,45 @@ func readBalanceManifest(ctx context.Context, s3Client *s3.Client, kmsClient *km
 // repair, it refuses --repair --execute, which would store the copy's repair
 // as the original's manifest (#2063 review round 1, L1).
 func refuseRelocatedRebalance(m *manifest.Manifest, bucket, prefix string, repair bool) error {
-	recordedBucket := m.Bucket
-	if recordedBucket == "" {
-		recordedBucket = bucket
-	}
-	samePrefix := strings.Trim(m.Prefix, "/") == strings.Trim(prefix, "/")
-	if recordedBucket == bucket && samePrefix {
+	why := copiedUpload(m, "", bucket, prefix)
+	if why == "" {
 		return nil
 	}
 	verb, doing := "rebalance", "rebalancing"
 	if repair {
 		verb, doing = "repair", "repairing"
 	}
-	return fmt.Errorf("refusing to %s %s: its manifest records s3://%s/%s but was read from s3://%s/%s "+
-		"(a copied or moved upload), and %s would modify the upload at s3://%s/%s",
-		verb, m.UploadID, recordedBucket, m.Prefix, bucket, prefix, doing, recordedBucket, m.Prefix)
+	return fmt.Errorf("refusing to %s %s: %s (a copied or moved upload), and %s would modify the upload at s3://%s/%s",
+		verb, m.UploadID, why, doing, recordedBucketOf(m, bucket), m.Prefix)
+}
+
+// recordedBucketOf is the bucket m records, or bucket, where it was read,
+// when it records none.
+func recordedBucketOf(m *manifest.Manifest, bucket string) string {
+	if m.Bucket == "" {
+		return bucket
+	}
+	return m.Bucket
+}
+
+// copiedUpload says how upload m's manifest, read from bucket and prefix,
+// isn't the upload it records: a copy or a move of one, to another bucket
+// (#1209) or prefix (#1023), or under another upload ID (#1426), whose
+// manifest records that ID, relocatedFrom (ManifestSource.RelocatedFrom).
+// It is "" when the manifest is where it says. balance --repair refuses
+// each: refuseRelocatedRebalance, and readBalanceManifest an upload ID. So
+// delete's guard of the files a balance before v0.52.0 moved warns of one,
+// rather than refuse what nothing can repair (#2432), and prune's refuses
+// it until --accept-unresolved, which accepts its files (#2432 re-review).
+func copiedUpload(m *manifest.Manifest, relocatedFrom, bucket, prefix string) string {
+	recorded := recordedBucketOf(m, bucket)
+	switch {
+	case relocatedFrom != "":
+		return fmt.Sprintf("its manifest records upload ID %s", relocatedFrom)
+	case recorded != bucket || strings.Trim(m.Prefix, "/") != strings.Trim(prefix, "/"):
+		return fmt.Sprintf("its manifest records s3://%s/%s but was read from s3://%s/%s", recorded, m.Prefix, bucket, prefix)
+	}
+	return ""
 }
 
 // runRebalancing performs the rebalancing operation. It reports on cmd's
