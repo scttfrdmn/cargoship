@@ -591,14 +591,14 @@ func TestPrune_AFailedListInTheGuardDeletesNothing(t *testing.T) {
 	}
 }
 
-// TestPrune_TheGuardListsEachKeptUploadOnce pins the cost the help states
+// TestPrune_TheGuardListsEachKeptUploadOncePerCheck pins the cost the help states
 // for each check of the kept versions' objects: one LIST per 1,000 objects
 // under each upload they are in. It also listed each upload's legacy root
 // ("<prefix>//uploads/<id>/", #1012), which only a release before v0.44.0
 // given the prefix with a trailing slash stored objects in. There are two
 // checks, the one before prune writes anything (#2438) and the one before
 // it deletes, so the kept upload is listed twice, once for each.
-func TestPrune_TheGuardListsEachKeptUploadOnce(t *testing.T) {
+func TestPrune_TheGuardListsEachKeptUploadOncePerCheck(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "guard-lists-once"
 	_, ids, dataset := compactionRaceChain(t, e, prefix, 2)

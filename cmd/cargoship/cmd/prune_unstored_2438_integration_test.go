@@ -131,3 +131,71 @@ func TestPrune_WritesNothingForACompactionThatCantNameItsObjects(t *testing.T) {
 	assert.Equal(t, before, objectsUnder2090(t, e.s3, e.bucket, f.Prefix), "nothing written or deleted")
 	assert.Equal(t, f.UploadID, e.manifest2151(t, f.Prefix, v2).PreviousManifestID, "v2 still builds on v1")
 }
+
+// TestPrune_WritesNothingForAnInPlaceCompactionThatCantNameItsObjects pins
+// #2438's other cause where the dataset was written (the #2443 review, N3),
+// which #2154's refusal of a copy doesn't reach. At the root of a bucket
+// called uploads, an uploader before v0.16.0 recorded each chunk's key
+// qualified by the bucket, "uploads/uploads/<id>/shard-0/chunk-0.tar.zst",
+// in a manifest of format 2.0, and stored the chunk at
+// "uploads/<id>/shard-0/chunk-0.tar.zst": the version is read there, at the
+// key the resolution before #1637 named. The compaction of a version built
+// on it is of the current format, so it names the recorded key only, which
+// isn't stored: prune wrote it and its backup, and only then refused the
+// deletes, blaming another command. It refuses before it writes anything, in
+// a dry run too, and the dataset stays restorable.
+func TestPrune_WritesNothingForAnInPlaceCompactionThatCantNameItsObjects(t *testing.T) {
+	e := emulatorFor(t, "uploads")
+	files := map[string]string{"old.txt": "cargoship-test 2438 old\n"}
+	src := writeSourceTree(t, files)
+	out, err := e.upload(t, src, "", "--direct-upload=false")
+	require.NoError(t, err, out)
+	keys := finalManifestKeys(t, e)
+	require.Len(t, keys, 1)
+	v1 := uploadIDOfManifestKey(keys[0])
+	m1 := e.manifestOf(t, "", v1)
+	require.NotEmpty(t, m1.Chunks, "v1 is chunked")
+	stored := m1.Chunks[0].S3Key
+	require.Contains(t, allBucketKeys(t, e), stored, "a chunk at the bucket root is stored at the key recorded")
+	e.qualifiedChunkKeys2151(t, m1, func(rel string) string { return e.bucket + "/" + rel })
+	recorded := e.bucket + "/" + stored
+	require.NotContains(t, allBucketKeys(t, e), recorded, "the key v1 now records isn't stored")
+
+	files["new.txt"] = "cargoship-test 2438 new\n"
+	require.NoError(t, os.WriteFile(filepath.Join(src, "new.txt"), []byte(files["new.txt"]), 0o600))
+	out, err = e.upload(t, src, "", "--incremental", "--prev-manifest", e.prevManifestFile(t, "", v1), "--direct-upload=false")
+	require.NoError(t, err, out)
+	v2 := ""
+	for _, k := range finalManifestKeys(t, e) {
+		if id := uploadIDOfManifestKey(k); id != v1 {
+			v2 = id
+		}
+	}
+	require.NotEmpty(t, v2)
+	require.Equal(t, v1, e.manifestOf(t, "", v2).PreviousManifestID, "v2 builds on v1")
+	url := "s3://" + e.bucket + "/uploads/" + v2
+	restoresAll(t, url, files)
+	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+	require.NoError(t, err, "v2 reads every object it names:\n%s", out)
+	// At a bucket root everything prune writes, a compaction or its backup,
+	// is under uploads/.
+	before := objectsUnder2090(t, e.s3, e.bucket, "uploads")
+
+	for _, dry := range []bool{false, true} {
+		args := []string{"prune", "s3://" + e.bucket, "--dataset-id", v1, "--keep-last", "1", "--force", "--region", testRegion}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, err := runOut(t, NewDatasetCmd(), args...)
+		require.Error(t, err, "dry run %v:\n%s", dry, out)
+		assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+		assert.Contains(t, err.Error(), "refusing to prune: compacting 1 kept version(s) would name data objects at keys that aren't stored, so nothing was changed")
+		assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+recorded)
+		assert.Contains(t, err.Error(), "one a release before format 2.1 recorded at a bucket root")
+		assert.NotContains(t, strings.ToLower(err.Error()), "another command deleted them", "not blamed on a command beside it")
+		assert.Equal(t, before, objectsUnder2090(t, e.s3, e.bucket, "uploads"), "dry run %v: nothing written or deleted", dry)
+		assert.Empty(t, e.backups(t, "uploads"), "no compaction, so no backup")
+		assert.Equal(t, v1, e.manifestOf(t, "", v2).PreviousManifestID, "v2 still builds on v1")
+	}
+	restoresAll(t, url, files)
+}

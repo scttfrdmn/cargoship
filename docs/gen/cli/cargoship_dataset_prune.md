@@ -65,8 +65,9 @@ Before it changes anything, in a dry run too, prune checks that every object
 the kept versions name, as each will be once compacted, is stored. When one
 isn't, it changes nothing, exits 1, and names the version and the objects,
 and whether they were missing already (a delete by hand, a lifecycle rule,
-or a delete or balance that didn't finish) or are keys a compaction would
-name that the versions don't read. Before it deletes anything, prune lists
+or a delete or balance that didn't finish or is still running) or are keys a
+compaction would name that the versions don't read. A dry run that can't
+list them warns on stderr instead. Before it deletes anything, prune lists
 the versions again, and deletes nothing and exits 1 when a kept version
 builds on one it removes, through its manifest as stored then or through
 such a backup. It also checks again that every object the kept versions name

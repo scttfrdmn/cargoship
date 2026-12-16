@@ -117,8 +117,9 @@ Before it changes anything, in a dry run too, prune checks that every object
 the kept versions name, as each will be once compacted, is stored. When one
 isn't, it changes nothing, exits 1, and names the version and the objects,
 and whether they were missing already (a delete by hand, a lifecycle rule,
-or a delete or balance that didn't finish) or are keys a compaction would
-name that the versions don't read. Before it deletes anything, prune lists
+or a delete or balance that didn't finish or is still running) or are keys a
+compaction would name that the versions don't read. A dry run that can't
+list them warns on stderr instead. Before it deletes anything, prune lists
 the versions again, and deletes nothing and exits 1 when a kept version
 builds on one it removes, through its manifest as stored then or through
 such a backup. It also checks again that every object the kept versions name
@@ -1784,7 +1785,10 @@ func refuseMissingKeptObjects(ctx context.Context, client s3ListObjectsAPI, buck
 func refuseUnstoredKeptObjects(ctx context.Context, warn io.Writer, client s3ListObjectsAPI, bucket, prefix, datasetID string,
 	keep []*manifest.Manifest, compactIDs []string, all []*manifest.Manifest, known *objectListing) error {
 	cantTell := func(err error) error {
-		if warn != nil {
+		// The #2443 review, N6: a LIST only. Any other error fails a dry
+		// run too.
+		var failed *listingError
+		if warn != nil && errors.As(err, &failed) {
 			_, _ = fmt.Fprintf(warn, "Warning: couldn't tell whether every object the kept versions name is stored, "+
 				"which prune checks before it changes anything, and refuses to prune while it can't: %v\n", err)
 			return nil
@@ -1812,28 +1816,77 @@ func refuseUnstoredKeptObjects(ctx context.Context, warn io.Writer, client s3Lis
 	if err != nil {
 		return cantTell(err)
 	}
+	compacted := func(ms []keptMissing) string {
+		var b strings.Builder
+		for _, m := range ms {
+			_, _ = fmt.Fprintf(&b, "\n  - compacted, %s.", m.String(bucket))
+		}
+		return b.String()
+	}
 	if len(now) > 0 {
 		var b strings.Builder
 		for _, m := range now {
 			_, _ = fmt.Fprintf(&b, "\n  - %s.", m.String(bucket))
 		}
+		// The #2443 review, N2: and the compaction's cause, when it
+		// applies too, which the next run would refuse with once these are
+		// stored.
+		also := ""
+		if more := missingBeyond(missing, now); len(more) > 0 {
+			also = fmt.Sprintf("\nOnce they are stored, compacting %d kept version(s) would still name data objects at "+
+				"keys that aren't stored:%s\n%s", len(more), compacted(more), unnamableCompaction)
+		}
+		// The #2443 review, N1: prune had removed nothing, but a command
+		// beside it may have, after prune listed the versions.
 		return fmt.Errorf("refusing to prune: %d kept version(s) name data objects that aren't stored, so nothing was "+
-			"changed:%s\nThey were missing before prune changed anything, so no command running beside it removed "+
-			"them: a delete by hand, a lifecycle rule, or a delete or balance that didn't finish may have. While one "+
-			"stays missing, a restore of that version can't bring those files back (`cargoship verify --deep` of it "+
-			"names them), and prune changes nothing", len(now), b.String())
-	}
-	var b strings.Builder
-	for _, m := range missing {
-		_, _ = fmt.Fprintf(&b, "\n  - compacted, %s.", m.String(bucket))
+			"changed:%s\nThey were missing before prune changed anything: a delete by hand, a lifecycle rule, a "+
+			"delete or balance that didn't finish, or one still running beside prune may have removed them. If a "+
+			"command such as a balance is still running, run prune again once it is done. While one stays missing, a "+
+			"restore of that version can't bring those files back (`cargoship verify --deep` of it names them), and "+
+			"prune changes nothing%s", len(now), b.String(), also)
 	}
 	return fmt.Errorf("refusing to prune: compacting %d kept version(s) would name data objects at keys that aren't "+
-		"stored, so nothing was changed:%s\nThe versions read every object they name as they are now. A compacted "+
-		"manifest records one bucket and prefix for all of its entries, and these entries' keys name other objects "+
-		"under them than under the version that recorded each, as a key that names the bucket a version was copied "+
-		"from does. Keep these versions: prune can't compact them (https://github.com/scttfrdmn/cargoship/issues/2438)",
-		len(missing), b.String())
+		"stored, so nothing was changed:%s\nThe versions read every object they name as they are now. %s",
+		len(missing), compacted(missing), unnamableCompaction)
 }
+
+// unnamableCompaction is why a compaction names objects at keys that aren't
+// stored when the versions it merges read them (refuseUnstoredKeptObjects).
+const unnamableCompaction = "A compacted manifest records one bucket, prefix and format for all of its entries, and " +
+	"these entries' keys name other objects under them than under the version that recorded each, as a key that names " +
+	"the bucket a version was copied from does, or one a release before format 2.1 recorded at a bucket root. Keep " +
+	"these versions: prune can't compact them (https://github.com/scttfrdmn/cargoship/issues/2438)"
+
+// missingBeyond is would, the objects the kept versions would name once
+// compacted that aren't stored, less those of now, what they name as they
+// are now that aren't: the objects only the compactions name.
+func missingBeyond(would, now []keptMissing) []keptMissing {
+	known := map[string]bool{}
+	for _, m := range now {
+		for _, k := range m.keys {
+			known[k] = true
+		}
+	}
+	var out []keptMissing
+	for _, m := range would {
+		keys := slices.DeleteFunc(slices.Clone(m.keys), func(k string) bool { return known[k] })
+		if len(keys) > 0 {
+			out = append(out, keptMissing{id: m.id, keys: keys})
+		}
+	}
+	return out
+}
+
+// listingError is a LIST keptObjectsMissingIn made that failed, which a dry
+// run's check before prune writes anything warns of rather than fails on
+// (the #2443 review, N6).
+type listingError struct{ err error }
+
+// Error is the LIST's error.
+func (e *listingError) Error() string { return e.err.Error() }
+
+// Unwrap is the LIST's error.
+func (e *listingError) Unwrap() error { return e.err }
 
 // plannedCompactions is all, the versions prune listed, with each of
 // compactIDs that builds on another version replaced by its compaction as
@@ -2049,7 +2102,7 @@ func keptObjectsMissingIn(ctx context.Context, client s3ListObjectsAPI, bucket, 
 	}
 	found, err := l.find(ctx, client, bucket, prefix, keys, priors)
 	if err != nil {
-		return nil, err
+		return nil, &listingError{err: err}
 	}
 	stored := func(o named) bool {
 		for _, k := range append([]string{o.key, o.legacy}, o.alts...) {

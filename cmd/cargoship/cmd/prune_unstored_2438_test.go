@@ -148,4 +148,37 @@ func TestRefuseUnstoredKeptObjects_AChunkAtItsPriorKey(t *testing.T) {
 	assert.Contains(t, err.Error(), "refusing to prune: compacting 1 kept version(s) would name data objects at keys that aren't stored, so nothing was changed")
 	assert.Contains(t, err.Error(), "compacted, version "+id2)
 	assert.NotContains(t, err.Error(), "s3://"+bucket+"/"+stored, "it is stored")
+	assert.Contains(t, err.Error(), "one a release before format 2.1 recorded at a bucket root")
+
+	// The #2443 review, N2: with v2's own chunk missing too, both causes are
+	// named, so the run after it is stored again isn't a second surprise.
+	own := "uploads/" + id2 + "/shard-0/chunk-0.tar.zst"
+	v2.Chunks = []manifest.ChunkEntry{{S3Key: own, FileCount: 1, FilePaths: []string{"b.txt"}, CompressedSize: 1}}
+	v2.Files = []manifest.FileEntry{{Path: "b.txt", Size: 1, ChunkID: 0, S3Key: own}}
+	err = refuseUnstoredKeptObjects(ctx, nil, f, bucket, "", id1, []*manifest.Manifest{v2}, []string{id2}, all, nil)
+	require.Error(t, err)
+	for _, want := range []string{
+		"refusing to prune: 1 kept version(s) name data objects that aren't stored, so nothing was changed",
+		"version " + id2 + " names 1 data object(s) that aren't stored: s3://" + bucket + "/" + own + ".",
+		"were missing before prune changed anything",
+		"Once they are stored, compacting 1 kept version(s) would still name data objects at keys that aren't stored",
+		"compacted, version " + id2 + " names 1 data object(s) that aren't stored: s3://" + bucket + "/" + recorded + ".",
+	} {
+		assert.Contains(t, err.Error(), want)
+	}
+}
+
+// TestRefuseUnstoredKeptObjects_ADryRunWarnsOfAFailedListOnly (the #2443
+// review, N6): a dry run warns, rather than fails, only when a LIST the
+// check makes fails. Any other error, here a kept version prune didn't
+// list, fails it.
+func TestRefuseUnstoredKeptObjects_ADryRunWarnsOfAFailedListOnly(t *testing.T) {
+	ctx := context.Background()
+	v1 := &manifest.Manifest{UploadID: "20261215-00000000000b2438", Bucket: "b", Prefix: "p", Version: manifest.ManifestVersion}
+	f := &fakeBuckets{objects: map[string][]s3types.Object{"b": nil}, pageSize: 1000}
+	var warned strings.Builder
+	err := refuseUnstoredKeptObjects(ctx, &warned, f, "b", "p", v1.UploadID, []*manifest.Manifest{v1}, nil, nil, nil)
+	require.Error(t, err, "a kept version it can't read fails a dry run")
+	assert.Contains(t, err.Error(), "read kept version "+v1.UploadID)
+	assert.Empty(t, warned.String())
 }
