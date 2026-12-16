@@ -140,6 +140,9 @@ encrypted is marked `encrypted`, and prune refuses it, even when its content
 doesn't record manifest encryption
 ([#2452](https://github.com/scttfrdmn/cargoship/issues/2452)): CargoShip
 records that in every manifest it encrypts, so another writer stored that one.
+Prune refuses such a version as possible tampering, not as an encrypted
+dataset: find out who wrote it before you act on the dataset
+([#2463](https://github.com/scttfrdmn/cargoship/issues/2463)).
 Only its own manifest names a version's
 dataset, so without `kms:Decrypt` on the key of an encrypted one, the command
 can't tell which dataset it belongs to. It lists such a version, as
