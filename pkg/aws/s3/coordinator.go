@@ -150,6 +150,9 @@ type GlobalCongestionController struct {
 	// Context for goroutine lifecycle management
 	ctx         context.Context
 	coordinator *CrossPrefixCongestionCoordinator
+	// loops counts the goroutines Start began that haven't returned; each
+	// returns once Start's context is canceled (#2462).
+	loops sync.WaitGroup
 
 	mu sync.RWMutex
 }
