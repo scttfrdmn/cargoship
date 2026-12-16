@@ -26,6 +26,16 @@ import (
 // released the second's. Each part is now named by its multipart upload too.
 func TestUploadWithStaging_TwoUploadsOfOneKeyStageTheirOwnParts(t *testing.T) {
 	const partSize = 16 << 20 // over the content analysis's 10 MiB, so each part is staged
+	// #2477: the data is made before the transporter starts. Under the race
+	// detector its loop is slow, and its stager's 5 s memory sample, which
+	// staging was refused on then, came in the middle of the uploads.
+	const key = "archives/twice.tar.zst"
+	first := archiveBytes2020(partSize + 4<<20)
+	second := bytes.Clone(first)
+	for i := range second {
+		second[i] ^= 0x5a // bytes of its own, so its part is no duplicate of the first's
+	}
+
 	base := createSubstrateS3Client(t)
 	bucket := "cargoship-test-2449-streams"
 	createSubstrateTestBucket(t, base, bucket)
@@ -64,12 +74,6 @@ func TestUploadWithStaging_TwoUploadsOfOneKeyStageTheirOwnParts(t *testing.T) {
 	t.Cleanup(func() { _ = st.Stop() })
 	t.Cleanup(release)
 
-	const key = "archives/twice.tar.zst"
-	first := archiveBytes2020(partSize + 4<<20)
-	second := bytes.Clone(first)
-	for i := range second {
-		second[i] ^= 0x5a // bytes of its own, so its part is no duplicate of the first's
-	}
 	errs := make(chan error, 2)
 	for _, data := range [][]byte{first, second} {
 		go func() {
