@@ -492,6 +492,21 @@ func MonitoredAtMost(objects, bytes int64) int64 {
 	return min(max(objects, 0), max(bytes, 0)/IntelligentTieringMonitoredBytes)
 }
 
+// MonitoredObjectsOf is how many objects of sizes INTELLIGENT_TIERING
+// monitors and charges the monitoring fee for: those of
+// IntelligentTieringMonitoredBytes or more (#2444). It is exact where each
+// object's size is known, as MonitoringCost, which charges all of them or
+// none by their average size, isn't.
+func MonitoredObjectsOf(sizes ...int64) int64 {
+	var n int64
+	for _, size := range sizes {
+		if size >= IntelligentTieringMonitoredBytes {
+			n++
+		}
+	}
+	return n
+}
+
 // MonitoringCostOf is the monthly INTELLIGENT_TIERING monitoring fee for
 // monitored objects in a storage class: 0 in any other class.
 func MonitoringCostOf(storageClass config.StorageClass, monitored int64) float64 {

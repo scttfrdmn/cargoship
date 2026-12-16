@@ -35,7 +35,12 @@ STANDARD with a month in the template's last class, priced for the bucket's
 region live from the AWS Price List where the credentials allow, else from
 CargoShip's built-in table (said on stderr), and net of the config file's
 contract pricing. Run the same command without --estimate-size to apply the
-template.
+template. For a template that moves chunks to INTELLIGENT_TIERING, it counts
+the class's monitoring fee, $0.0025 per 1,000 objects of 128 KB or more a
+month, on the --estimate-objects objects the size is stored as, else on one
+per 100 MiB, as the budget gate assumes for a chunked upload; it prices the
+class at its Frequent Access tier, STANDARD's price, which is the most it
+costs: objects S3 moves to its colder tiers cost less.
 
 Examples:
   # List available policy templates
@@ -64,16 +69,17 @@ cargoship lifecycle [flags]
 ### Options
 
 ```
-      --bucket string         S3 bucket name (required unless listing templates)
-      --estimate-size float   Estimate --template's monthly savings on this many GB, without applying it (writes nothing)
-      --export string         Export the bucket's lifecycle rules to a file, as S3 returns them
-  -h, --help                  help for lifecycle
-      --import string         Import rules from a file (an --export, or a template); rules with other IDs are kept
-      --list-templates        List available policy templates (reads no bucket)
-      --prefix string         Upload prefix the template applies to (s3://bucket/PREFIX); required with --template, "" for the whole bucket, and only with it
-      --region string         AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --remove                Remove every CargoShip lifecycle rule in the bucket, whatever its prefix (rules with other IDs are kept)
-      --template string       Lifecycle policy template to apply
+      --bucket string          S3 bucket name (required unless listing templates)
+      --estimate-objects int   With --estimate-size of a template that moves chunks to INTELLIGENT_TIERING, the objects the size is stored as, which its monitoring fee is charged on (0: assume one per 100 MiB)
+      --estimate-size float    Estimate --template's monthly savings on this many GB, without applying it (writes nothing)
+      --export string          Export the bucket's lifecycle rules to a file, as S3 returns them
+  -h, --help                   help for lifecycle
+      --import string          Import rules from a file (an --export, or a template); rules with other IDs are kept
+      --list-templates         List available policy templates (reads no bucket)
+      --prefix string          Upload prefix the template applies to (s3://bucket/PREFIX); required with --template, "" for the whole bucket, and only with it
+      --region string          AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --remove                 Remove every CargoShip lifecycle rule in the bucket, whatever its prefix (rules with other IDs are kept)
+      --template string        Lifecycle policy template to apply
 ```
 
 ### Options inherited from parent commands

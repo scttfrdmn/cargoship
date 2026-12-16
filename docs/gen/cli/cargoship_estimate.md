@@ -23,6 +23,12 @@ stores direct, the files, one PUT each.
 GLACIER_IR, GLACIER or DEEP_ARCHIVE, in any case, with "-" for "_"
 (deep-archive). Any other class is a usage error.
 
+INTELLIGENT_TIERING is priced at its Frequent Access tier, STANDARD's price,
+the most it costs: objects S3 moves to its colder tiers cost less. Its
+monitoring fee, $0.0025 per 1,000 objects of 128 KB or more a month, is in
+--show-comparison only, charged on each file and chunk of that size, from the
+scan's sizes.
+
 Prices come from the AWS Price List API (pricing:GetProducts) by default, as
 the budget gate's do. --offline-pricing uses the built-in price table instead,
 for a run without AWS credentials or network. A price the API doesn't give
