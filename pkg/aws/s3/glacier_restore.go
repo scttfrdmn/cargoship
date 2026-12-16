@@ -172,8 +172,20 @@ func (o *GlacierObjectInfo) ReadBilled() bool {
 // ONEZONE_IA (#1442), whose fee is the same at every tier. An archive class
 // bills the restore, not the read of the restored copy.
 func ReadBilledClass(storageClass string) bool {
+	return ReadPricePerGB(storageClass) > 0
+}
+
+// ReadPricePerGB is the list price S3 bills for each GB read of a readable
+// object in storageClass (#1442): GLACIER_IR's and the IA classes', and 0
+// for any other class, an archive class's restored copy among them. A job's
+// download compares it with the price of the class its restore priced the
+// read at (#2465 review, round 2's N3).
+func ReadPricePerGB(storageClass string) float64 {
 	class := config.StorageClass(storageClass)
-	return !pricingfallback.NeedsRestore(class) && pricingfallback.RetrievalPricePerGB(class, string(DefaultRestoreTier)) > 0
+	if pricingfallback.NeedsRestore(class) {
+		return 0
+	}
+	return pricingfallback.RetrievalPricePerGB(class, string(DefaultRestoreTier))
 }
 
 // restoreClass is the archive class o is retrieved like: an INTELLIGENT_TIERING

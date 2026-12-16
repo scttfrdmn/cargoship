@@ -385,6 +385,7 @@ Examples:
 							job.TrustManifestKeys = trustKeys            // #2300
 							job.RefusedChunkKeys = report.RefusedKeys()  // #2148
 							job.ReadClasses = report.Classes()           // #2465 review, N3
+							job.MaxRestoreCost = maxRestoreCost          // round 2's N1: 0 is no cap
 							// #2128: the policy the pre-flight passed this restore under.
 							job.Overwrite, job.SkipExisting = existing.overwrite, existing.skip
 							jobErr = jobStore.Save(job)

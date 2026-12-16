@@ -679,9 +679,10 @@ bills each GB read
 A restore with the flag then prices them, and requests the retrieval of the
 archived ones. For a saved job, pass the flag to the restore, run again, not
 to `restore jobs download`: the job's download doesn't read the chunks its
-restore didn't retrieve or price. When some of them are archived, the restore
-saves a new job: download that one, as the first stays `ready`. When none is,
-it restores them at once.
+restore didn't retrieve or price. When none of them is archived, and the
+first job's restored copies are still readable, the restore restores them at
+once. Otherwise it saves a new job: download that one, as the first stays
+`ready`.
 
 If the manifest is genuine, pass `--trust-plaintext-manifest` to the command (the
 DVC remote can't pass it; see

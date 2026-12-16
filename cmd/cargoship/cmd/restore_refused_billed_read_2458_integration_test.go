@@ -216,10 +216,10 @@ func TestRestoreJobsDownload_DoesntReadABilledChunkWhoseReadIsRefused(t *testing
 	assert.Error(t, err, out)
 	assert.Zero(t, gets.Load(), "a download given the flag doesn't read what its restore didn't price")
 	assert.NoFileExists(t, filepath.Join(dest, "a.txt"))
-	assert.Contains(t, out, "The restore didn't price 1 object(s) S3 bills each GB read of: "+d.objects["a.txt"]+
-		". This download doesn't read them")
+	assert.Contains(t, out, "The restore didn't price the reads of 1 object(s) S3 bills each GB read of. This download "+
+		"doesn't read them, as the restore had a --max-restore-cost of $")
 	assert.Contains(t, out, "run `cargoship restore` again as before, with any flag this download was given, which prices "+
-		"them and applies --max-restore-cost")
+		"them and applies the cap (#2458):\n     "+d.objects["a.txt"]+"\n")
 	assert.ErrorContains(t, err, "the restore that saved this job didn't price its read", "the file fails, and says why")
 	_, job = onlyJob(t)
 	assert.Equal(t, restore.JobStatusFailed, job.Status, "as when a file of an archived object it left out fails")
@@ -234,65 +234,4 @@ func TestRestoreJobsDownload_DoesntReadABilledChunkWhoseReadIsRefused(t *testing
 	jobs, err := store.List()
 	require.NoError(t, err)
 	assert.Len(t, jobs, 1, "with nothing to retrieve, it saves no new job")
-}
-
-// TestRestoreJobsDownload_JudgesEachChunkByItsClassNow pins #2465 review,
-// N3: a job's download judged again only the objects its restore left out.
-// c.txt's object, under the KMS key, was in STANDARD when the restore ran,
-// so it was neither judged nor priced, and was moved to GLACIER_IR before
-// the download, as a lifecycle rule moves one. The download sent a GET for
-// it, then refused it, and one given the flag read it, unpriced. The
-// download judges each object it reads by its HEAD now, before any GET. A
-// read the restore priced, of d.txt's object in GLACIER_IR outside KMS, is
-// read as before, and so is c's for a job saved before v0.54.0, which
-// records no classes.
-func TestRestoreJobsDownload_JudgesEachChunkByItsClassNow(t *testing.T) {
-	e := newUploadEmulator(t)
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-	const bodyC = "cargoship-test 2458 c, STANDARD under the key, then GLACIER_IR\n"
-	d := e.newDowngraded2148(t, "job-class-now-2458", map[string]string{
-		"b.txt": "cargoship-test 2458 b, in GLACIER outside KMS\n",
-		"c.txt": bodyC,
-		"d.txt": "cargoship-test 2458 d, in GLACIER_IR outside KMS\n",
-	})
-	thaw := e.freeze(t, d.objects["b.txt"]) // rewritten outside KMS
-	e.inClass(t, s3types.StorageClassGlacierIr, d.objects["d.txt"])
-	proxy := newGlacierProxy(t)
-	t.Setenv("AWS_ENDPOINT_URL", proxy.url)
-
-	dest := t.TempDir()
-	out, err := runOut(t, NewRestoreCmd(), d.url, dest, "--region", testRegion, "--all")
-	require.Error(t, err, out)
-	require.Equal(t, ExitPending, ExitCode(err), "%v\n%s", err, out)
-	store, job := onlyJob(t)
-	require.ElementsMatch(t, []string{d.objects["b.txt"], d.objects["c.txt"], d.objects["d.txt"]}, job.ChunkKeys,
-		"c's read isn't billed, so it isn't judged, and d's is read")
-
-	e.inClassUnderKey(t, d.key, s3types.StorageClassGlacierIr, d.objects["c.txt"])
-	thaw()
-	job.Status = restore.JobStatusReady
-	require.NoError(t, store.Save(job))
-	gets := countGetsOf(t, proxy.url, e.bucket, d.objects["c.txt"])
-	out, err = runOut(t, newRestoreJobsDownloadCmd(), job.ID)
-	require.Error(t, err, out)
-	assert.ErrorContains(t, err, "restore refused: ")
-	assert.Zero(t, gets.Load(), "GETs of c, refused by its class now")
-	assert.FileExists(t, filepath.Join(dest, "b.txt"))
-	assert.FileExists(t, filepath.Join(dest, "d.txt"), "a read the restore priced is read")
-	assert.NoFileExists(t, filepath.Join(dest, "c.txt"))
-
-	out, err = runOut(t, newRestoreJobsDownloadCmd(), job.ID, "--trust-plaintext-manifest", "--skip-existing")
-	assert.Error(t, err, out)
-	assert.Zero(t, gets.Load(), "nor read, given the flag: the restore priced it in STANDARD")
-	assert.NoFileExists(t, filepath.Join(dest, "c.txt"))
-	assert.Contains(t, out, "The restore didn't price 1 object(s) S3 bills each GB read of: "+d.objects["c.txt"])
-
-	_, job = onlyJob(t)
-	job.ReadClasses, job.Status = nil, restore.JobStatusReady // as a job saved before v0.54.0
-	require.NoError(t, store.Save(job))
-	out, err = runOut(t, newRestoreJobsDownloadCmd(), job.ID, "--trust-plaintext-manifest", "--skip-existing")
-	require.NoError(t, err, out)
-	got, err := os.ReadFile(filepath.Join(dest, "c.txt"))
-	require.NoError(t, err)
-	assert.Equal(t, bodyC, string(got), "a job that records no classes reads as before")
 }

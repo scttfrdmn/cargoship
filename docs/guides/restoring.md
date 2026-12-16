@@ -773,30 +773,45 @@ trusted, so it is retrieved and read as before.
 
 A restore that saves a job records the refused chunks in the job, and its
 `--json` status gives `chunks_refused`. It also records the storage class of
-each chunk it priced. The job's download checks each chunk it reads by its
-HEAD before any GET, so the files of a refused chunk fail with the same
-refusal, not as objects S3 can't serve yet. A chunk moved into GLACIER_IR or an IA class
-since the restore, as by a lifecycle rule, is judged by its class now.
+each chunk it priced, and its `--max-restore-cost`. The job's download checks
+each chunk it reads by its HEAD before any GET, so the files of a refused
+chunk fail with the same refusal, not as objects S3 can't serve yet. A chunk
+moved into GLACIER_IR or an IA class since the restore, as by a lifecycle
+rule, is judged by its class now.
 
-The download reads no chunk that S3 bills each GB read of and the restore
-didn't price: one it left out, or one in another class when it ran. Such a
-read would spend past the restore's `--max-restore-cost`. Their files fail,
-and the download names them
+A chunk that S3 bills each GB read of, whose read the restore didn't price,
+is one it left out, or one whose class S3 billed less to read, or nothing,
+when it ran, such as STANDARD_IA then and GLACIER_IR now. When the restore
+had a `--max-restore-cost`, the download doesn't read such a chunk, as the
+read would spend past the cap. Its files fail, and the download names it.
+When the restore had no cap, the download reads it, and says what S3 bills
+for the reads
 ([#2458](https://github.com/scttfrdmn/cargoship/issues/2458)).
+
+When the download can't HEAD a chunk, it doesn't read it, so nothing is
+read that wasn't checked. It names the chunk, and says which of them the
+restore left out as refused. The job stays `ready`: run the download again
+to retry.
 
 The download's refusal says to pass the flag to `cargoship restore`, run
 again, and not to the download. A download given one of the flags still
-doesn't read the chunks the restore left out: an archived one wasn't
-retrieved, and a GLACIER_IR or IA one wasn't priced. It says so, fails their
-files, and marks the job failed. The restore run again with the flag prices
-them and applies `--max-restore-cost`. When none of them is archived, it
-restores them at once and saves no job, so the first job stays `ready`, with
-nothing left to download. When some are archived, it requests their
-retrieval and saves a new job, whose download then restores them; download
-that one, as the first stays `ready` beside it.
+doesn't read an archived chunk the restore left out, since it wasn't
+retrieved. Under a cap, it doesn't read a GLACIER_IR or IA one either, since
+it wasn't priced. It says so, fails their files, and marks the job failed.
 
-A job saved before v0.54.0 records neither, since its restore retrieved
-every chunk, and its download reads them as before.
+The restore run again with the flag prices them and applies
+`--max-restore-cost`. If nothing it needs is archived, it restores them at
+once and saves no job, and the first job stays `ready`, with nothing left to
+download. That holds only while the copies the first job's retrievals made
+are still readable. Otherwise, or when the chunks it left out are archived,
+it requests their retrieval and saves a new job, whose download then restores
+them. Download that one, since the first stays `ready` beside it.
+
+A job saved before v0.54.0 records none of this, since its restore retrieved
+and priced every chunk. Its download reads them as before. Don't let a
+cargoship older than v0.54.0 touch a job a v0.54.0 restore saved. It drops
+the refused chunks and classes when it saves the job, and a download given
+a flag then reads the refused chunks unpriced.
 
 ## Deferred restore jobs
 

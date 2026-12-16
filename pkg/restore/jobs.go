@@ -120,6 +120,11 @@ type Job struct {
 	// saved before v0.54.0 doesn't record it, so its download reads as
 	// before.
 	ReadClasses map[string]string `json:"read_classes,omitempty"`
+	// MaxRestoreCost is the restore's --max-restore-cost in USD, 0 when it
+	// was given none (#2465 review, round 2's N1). With ReadClasses, the
+	// download withholds the reads the restore didn't price only when the
+	// restore had a cap; without one, it makes them, and says what S3 bills.
+	MaxRestoreCost float64 `json:"max_restore_cost,omitempty"`
 	// Bucket is the S3 bucket (parsed from S3URL for convenience).
 	Bucket string `json:"bucket"`
 	// EstimatedCostUSD is the approximate retrieval fee.
