@@ -917,10 +917,16 @@ stored, and they are priced in the first of these ways that applies:
   Nor further than the record's own cost over the table's, so a record that
   cost what the table prices it keeps the table's prices.
 
-In every case the entry's first calendar month costs at least what the
-record cost, at list prices: what the monthly prices and the requests don't
-reach is booked once, at the upload, as requests, so no later month books it
-again.
+In every case the entry's first calendar month, from its start to the same
+time a month on, costs at least what the record cost, at list prices: what
+the monthly prices and the requests don't reach is booked once, at the
+upload, as requests, so no later month books it again. Storage in that
+month accrues by calendar day, as S3 bills it, so it isn't a flat month of
+storage unless the two calendar months it runs over are as long. Before
+v0.54.0 the floor compared the record with a flat month, so a record from
+mid-February booked about 5% of a month's storage less than it cost in its
+first month, and one from mid-January about 5% more
+([#2455](https://github.com/scttfrdmn/cargoship/issues/2455)).
 
 When the save can't get an answer from the Price List, what happens depends
 on why. Either way the entry is stored, so the ledger counts the record even

@@ -534,8 +534,12 @@ func raise(s scale, e *AccrualEntry, prem premiums, k float64) scale {
 	return s
 }
 
-// floor raises e's first month (firstMonth) to recorded, what its record
-// cost at list prices, when that is more. The rest is booked once, at the
+// floor raises what e books in its first calendar span (firstSpan), from its
+// start to a calendar month on, to recorded, what its record cost at list
+// prices, when that is more. That span books exactly the record's cost then,
+// as storage accrues by calendar day; against a flat month (firstMonth), it
+// booked about 5% of a month's storage less from 02-15, and more from 01-15
+// (#2455). The rest is booked once, at the
 // upload, as requests (OneTime), so no later month books it again: under the
 // contract's request discounts, or at list where the PUT price is overridden
 // (the user's price is for the requests adoption counts, and nothing tells
@@ -543,7 +547,7 @@ func raise(s scale, e *AccrualEntry, prem premiums, k float64) scale {
 // override (pricelist's overrideKey has none for them), so the PUT's rate is
 // the rest's.
 func (p accrualPricer) floor(e *AccrualEntry, recorded float64) {
-	rest := recorded - e.firstMonth()
+	rest := recorded - e.firstSpan()
 	if !(rest > 0) {
 		return
 	}

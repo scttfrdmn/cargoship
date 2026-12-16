@@ -1029,10 +1029,24 @@ func (e *AccrualEntry) monthlyAt(r *AccrualRate, bytes, objects int64) pricelist
 	return m
 }
 
-// firstMonth is what e books at list prices in its first calendar month,
-// with nothing closed: a month of its storage, and its requests.
+// firstMonth is a flat month of e at list prices, with nothing closed: a
+// month of its storage, and its requests, as a record prices an upload's
+// month. Adoption takes how much dearer a record was than it (dearer), a
+// ratio of prices. What e books in its first calendar month is firstSpan.
 func (e *AccrualEntry) firstMonth() float64 {
 	return e.monthly(e.PricedBytes(), e.Objects).ListCost + e.OneTime.ListCost
+}
+
+// firstSpan is what e books at list prices from its start to a calendar
+// month on, [Start, Start.AddDate(0, 1, 0)), with nothing closed: its
+// storage over that span by the time in each calendar month over the
+// month's length, as S3 bills it (storageMonths), and its requests. It is
+// firstMonth only where the two calendar months the span runs over are as
+// long: from 02-15 it holds about 0.95 of a month's storage, and from 01-15
+// about 1.05 (#2455).
+func (e *AccrualEntry) firstSpan() float64 {
+	start := e.Start.UTC()
+	return e.monthly(e.PricedBytes(), e.Objects).ListCost*storageMonths(start, start.AddDate(0, 1, 0)) + e.OneTime.ListCost
 }
 
 // ClosedAt returns when e was fully closed, and false while any of it is
