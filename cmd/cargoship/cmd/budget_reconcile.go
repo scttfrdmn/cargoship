@@ -607,8 +607,8 @@ func setOf(ss []string) map[string]bool {
 	return out
 }
 
-// listReconcileLocation lists every object under prefix's uploads roots
-// (manifest.UploadsPrefixes) in bucket, paginated, and sums each upload's
+// listReconcileLocationCounting lists every object under prefix's uploads
+// roots (manifest.UploadsPrefixes) in bucket, paginated, and sums each upload's
 // data objects by storage class. Every object under uploads/<id>/ is data
 // except CargoShip's control objects there (isUploadControlObject): a
 // chunked upload's shard-N/ chunks, a direct upload's files/ (v0.44.0 on,
@@ -626,20 +626,16 @@ func setOf(ss []string) map[string]bool {
 // no reader takes them for its own (#2095). Reconcile keeps to that rule:
 // it finds the upload's manifest alone, and leaves its entry as booked
 // (cost.ReconcileManifestOnly), which counts the files as the upload booked
-// them, and the reason says where they are.
+// them, and the reason says where they are. A run that lists the bucket
+// root finds them there, with no final manifest, and its reason names the
+// upload's manifest at the prefix, not an upload still running, or
+// interrupted (#2442 review).
 //
-// missing is S3 answering that the bucket doesn't
-// exist; any other failure is an error, and so is a listing cut short
-// (listEveryObject).
-func listReconcileLocation(ctx context.Context, c reconcileClient, bucket, prefix string, warn io.Writer) (map[string]cost.ListedUpload, bool, error) {
-	uploads, _, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, warn)
-	return uploads, missing, err
-}
-
-// listReconcileLocationCounting is listReconcileLocation, and counts, by
-// upload, what it counted of each under the prefix cleaned
-// (addCleanedFiles), which leaveCleanedCounted takes out of a listing of
-// that prefix (#2110, item 2).
+// It returns too, by upload, what it counted of each under the prefix
+// cleaned (addCleanedFiles), which leaveCleanedCounted takes out of a
+// listing of that prefix (#2110, item 2). missing is S3 answering that the
+// bucket doesn't exist; any other failure is an error, and so is a listing
+// cut short (listEveryObject).
 func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucket, prefix string, warn io.Writer) (
 	map[string]cost.ListedUpload, cleanedCounts, bool, error) {
 	uploads, counts := map[string]cost.ListedUpload{}, cleanedCounts{}
@@ -709,8 +705,9 @@ type cleanedCounts map[string]map[string]cost.ListedClass
 // x/y too, when the run lists it, as data of an upload with no final manifest
 // there, and reported untracked (no_final_manifest), "an upload still
 // running, or interrupted", while the upload's entry counts them. --adopt
-// adopts no data without a final manifest, so the ledger never counted them
-// twice, but the report and --json's untracked did. The rest of the upload
+// adopts no data without a final manifest, so the upload's entry, which the
+// upload records at x//y, was the only one that counted them, but the report
+// and --json's untracked counted them twice. The rest of the upload
 // there, which nothing counted, is left, with the dates of all of it, which
 // bound its own; the upload, when nothing is left, but its manifests,
 // partial manifests and backups. A listing there with a final manifest of the

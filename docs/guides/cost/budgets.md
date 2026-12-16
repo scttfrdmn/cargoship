@@ -1359,8 +1359,9 @@ what the listing of `s3://b/x//y` counted there. Before v0.54.0 it reported
 those files again, as untracked data of an upload with no final manifest
 there (`no_final_manifest`), in the report and in `--json`'s `untracked`,
 while the upload's entry counted them. `--adopt` never adopted them, as it
-adopts no data without a final manifest, so the ledger didn't count them
-twice ([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)). What
+adopts no data without a final manifest, so the upload's entry, which the
+upload records at `s3://b/x//y`, is the only one that counts them
+([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)). What
 else is stored in the upload's root there is still reported.
 Under a prefix that cleans to the bucket root (`s3://b/x/..`, `s3://b/.`),
 such files aren't counted, and the upload's entry is left as booked
@@ -1368,7 +1369,11 @@ such files aren't counted, and the upload's entry is left as booked
 root's `uploads/<id>/files/`, the keys a bucket-root upload's files have,
 and nothing tells the two apart, so no command takes them for the upload's:
 restore, `verify`, `delete` and a resume look for its files under the prefix
-as typed (#2095), and reconcile keeps to the same rule. The entry counts the
+as typed (#2095), and reconcile keeps to the same rule. A run that lists the
+bucket root too finds them there, as untracked data with no final manifest
+(`no_final_manifest`). Since v0.54.0 its reason names the upload's manifest
+at the prefix, and says they may be the upload's only copies; before, it
+said they were an upload's still running, or interrupted. The entry counts the
 files as the upload booked them, which is right while they are stored. Once
 you remove them, as [Resuming](/guides/resuming#copies-at-the-bucket-root-from-before-v0-52-0)
 describes, it errs high until `cargoship delete` of the upload closes it. An

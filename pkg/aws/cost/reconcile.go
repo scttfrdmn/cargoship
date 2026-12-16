@@ -81,6 +81,33 @@ func manifestOnlyAt(key, upload string) string {
 		"at <prefix>/<path>, outside it, so reconcile can't tell whether its data is gone", root)
 }
 
+// rootDetour is why upload's data under listing li, a bucket root, has no
+// final manifest there, when another listing of the run, under a prefix of
+// that bucket that cleans to the bucket root, holds the upload's final
+// manifest (manifestOnlyAt, #2110 item 4), or "". Those are the files a
+// direct upload before v0.52.0 to that prefix stored at the bucket root,
+// perhaps their only copies, and not those of an upload still running, or
+// interrupted, as unready says of data with no final manifest (#2442
+// review, Important 1). They are counted no more than before: reconcile
+// counts none of them, and adopts none.
+func (p *reconcilePlan) rootDetour(li int, upload string) string {
+	bucket, prefix, err := ParseLocation(p.keys[li])
+	if err != nil || prefix != "" {
+		return ""
+	}
+	for lj, key := range p.keys {
+		b, pre, err := ParseLocation(key)
+		if lj == li || err != nil || b != bucket || pre == "" || path.Clean(pre) != "." || !p.req.Listings[lj].Uploads[upload].Manifest {
+			continue
+		}
+		root := "uploads/" + upload + "/"
+		return fmt.Sprintf("it has no final manifest here, but its upload's is stored under %q: a direct upload before v0.52.0 "+
+			"to a prefix that cleans to the bucket root, as %q does, stored its files here, under %q; these may be its only "+
+			"copies, and reconcile neither counts nor adopts them", key+"/"+root, pre, "s3://"+bucket+"/"+root)
+	}
+	return ""
+}
+
 // DefaultReconcileMinAge is how long before the snapshot an upload must have
 // been recorded, and its entries closed, for reconcile to judge it: another
 // writer's clock can be behind the store's, and an upload recorded since the
@@ -3659,6 +3686,9 @@ func (p *reconcilePlan) untrackedData(li int, upload string, u ListedUpload, s [
 		}
 		p.closeAdopted(key, covered)
 		return nil
+	}
+	if x.Code == ReconcileNoFinalManifest {
+		x.Reason = cmp.Or(p.rootDetour(li, upload), x.Reason)
 	}
 	p.rep.Untracked = append(p.rep.Untracked, x)
 	return nil

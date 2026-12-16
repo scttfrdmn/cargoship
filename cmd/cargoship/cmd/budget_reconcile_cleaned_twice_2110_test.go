@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"testing"
 	"time"
 
@@ -12,6 +14,14 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
+
+// listReconcileLocation is listReconcileLocationCounting without the counts,
+// for the tests of a listing, which judge what it found; the run takes the
+// counts too (#2442 review, Nit 4).
+func listReconcileLocation(ctx context.Context, c reconcileClient, bucket, prefix string, warn io.Writer) (map[string]cost.ListedUpload, bool, error) {
+	uploads, _, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, warn)
+	return uploads, missing, err
+}
 
 // TestBudgetReconcile_TheCleanedPrefixLeavesOutWhatAnUploadThereCounts pins
 // #2110, item 2. V, a direct upload before #2052 to s3://b/x//y, stored its
@@ -168,6 +178,11 @@ func TestLeaveCleanedCounted(t *testing.T) {
 			location: "s3://c/x/y"},
 		{name: "another prefix", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}}},
 			location: "s3://b/x/y/z"},
+		// A balance's chunk among it (#1473): a class's counts don't tell
+		// which of its objects were counted, so what is left could hold none
+		// of the chunks Rebalance names (#2442 review, Nit 2).
+		{name: "a balance's chunk among it", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 35, Objects: 3}},
+			Rebalance: []cost.ListedChunk{{ID: 1, Class: std, Bytes: 5}}}, location: "s3://b/x/y"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listings := []cost.ReconcileListing{
@@ -204,8 +219,12 @@ func TestBudgetReconcile_SaysWhyAnUploadAtAPrefixThatCleansToTheRootIsUnmeasured
 			location := "s3://b/" + prefix
 			recordV2136(t, location)
 
-			for range 2 {
-				out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b"}, apply: true, adopt: true})
+			root := reconcileOptions{project: "p", locations: []string{"s3://b"}}
+			adopt, apply := root, root
+			adopt.adopt = true
+			apply.apply, apply.adopt = true, true
+			for _, o := range []reconcileOptions{root, adopt, apply, apply} {
+				out, err := reconcileRun(t, f, o)
 				require.NoError(t, err, out)
 				assert.Contains(t, out, `manifest_only "V"`, out)
 				assert.Contains(t, out, `its manifest is stored but nothing else is under "uploads/V/": a direct upload before `+
@@ -213,6 +232,15 @@ func TestBudgetReconcile_SaysWhyAnUploadAtAPrefixThatCleansToTheRootIsUnmeasured
 					`under "s3://b/uploads/V/", where nothing tells them from a bucket-root upload's, so reconcile counts none `+
 					`of them, and leaves the entry as booked`, out)
 				assert.NotContains(t, out, "before v0.31.0", out)
+				// The bucket root's listing finds V's files, with no final
+				// manifest there: its reason names V's manifest, at the prefix,
+				// and not an upload still running, or interrupted, whose
+				// leftovers a cleanup would delete (#2442 review, Important 1).
+				assert.Contains(t, out, `no_final_manifest "V" under "s3://b": 30 B in 2 objects: it has no final manifest here, `+
+					`but its upload's is stored under "`+location+`/uploads/V/": a direct upload before v0.52.0 to a prefix that `+
+					`cleans to the bucket root, as "`+prefix+`" does, stored its files here, under "s3://b/uploads/V/"; these may `+
+					`be its only copies, and reconcile neither counts nor adopts them`, out)
+				assert.NotContains(t, out, "still running, or interrupted", out)
 			}
 			es := accrualEntryOf(t, "V")
 			require.Len(t, es, 1, "no run opens a second entry of V's files")

@@ -24,7 +24,7 @@ import (
 
 // holdCleanedRoots judges, of open, the uploads of the entries recorded open
 // at prefix in bucket, each whose final manifest uploads, the listing there
-// (listReconcileLocation), doesn't hold, when prefix is one path.Join
+// (listReconcileLocationCounting), doesn't hold, when prefix is one path.Join
 // changes. It lists the upload's root under the prefix cleaned, as
 // addCleanedFiles does an upload's it reads the manifest of (#2137)
 // (whyHeldAtCleanedRoot). When that root holds objects but no final manifest
