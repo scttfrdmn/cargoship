@@ -126,7 +126,12 @@ unresolved, and verify --deep keeps reporting it (#2432). A version the prune
 keeps is checked too, of the files a balance of a version it removes moved,
 whose original chunks it deletes. A copy, a version read from a bucket or a
 prefix other than the one it records, which balance --repair refuses, is
-checked, but warns only. A check that can't run refuses the prune. A check
+checked, and refused for any such file, unless --accept-unresolved, which
+accepts them, MISBALANCED and UNRESOLVED ones too: merging one deletes its
+original chunk in the copy's bucket, which holds its own bytes, the only
+copy of them once the dataset was moved there. A compaction that can't
+record the files accepted as unresolved isn't done, and the prune deletes
+nothing. A check that can't run refuses the prune. A check
 costs requests only for a version with such files, as in verify --deep: the
 HEADs and GETs of the backups above, a HEAD of each such file's chunk for its
 mark, and GETs of chunk data only for the files the order and the mark don't
@@ -603,7 +608,8 @@ records neither, so it only warns.`,
 	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
 		"Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be "+
 			"told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, "+
-			"and verify --deep keeps reporting them. It doesn't accept MISBALANCED or UNRESOLVED files; balance --repair does")
+			"and verify --deep keeps reporting them. It doesn't accept MISBALANCED or UNRESOLVED files, which balance "+
+			"--repair does, but of a copy, which balance --repair refuses")
 	return cmd
 }
 
@@ -1058,6 +1064,29 @@ func rebalanceChecksOf(ctx context.Context, warn io.Writer, s3Client *s3.Client,
 	return checks
 }
 
+// refuseUnrecordedAccepted is the error that stops a compaction of merged,
+// the merge of chain, when the prune's guard, whose checks guarded holds by
+// upload ID, accepted files of the chain that merged's mark doesn't record
+// as unresolved; nil otherwise (#2432 re-review, item 4). The mark isn't
+// given when another entry is left that no check cleared, as one of a
+// version the guard didn't check can be, and the merge would then read the
+// accepted files as clean: the guard said the compaction records them.
+func refuseUnrecordedAccepted(merged *manifest.Manifest, chain []*manifest.Manifest,
+	guarded map[string]*manifest.MemberRebalanceCheck) error {
+	checks := make([]*manifest.MemberRebalanceCheck, len(chain))
+	for i, m := range chain {
+		checks[i] = guarded[m.UploadID]
+	}
+	paths := manifest.UnrecordedAccepted(merged, checks)
+	if len(paths) == 0 {
+		return nil
+	}
+	return fmt.Errorf("--accept-unresolved accepted %d file(s), such as %s, to be recorded as unresolved in the "+
+		"compaction (rebalance_check), but another file of the chain is left that no check cleared, so the compaction "+
+		"can't be marked, and would read them as clean: it isn't compacted; run verify --deep on the versions it "+
+		"merges, and the prune again", len(paths), paths[0])
+}
+
 // preCompactBackupSuffix names the copy compactVersion keeps of a manifest
 // it rewrites, beside it. A writer that can't read its manifests takes one
 // for a compaction when it re-validates its expired cache entry (#1757
@@ -1159,6 +1188,9 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	merged.Bucket, merged.Prefix, merged.UploadID = bucket, prefix, uploadID
 	merged.DatasetID = datasetID
 	merged.RebalanceCheck = manifest.CompactionRebalanceCheck(merged, checks, time.Now(), versionpkg.Version)
+	if err := refuseUnrecordedAccepted(merged, chain, guarded); err != nil {
+		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
+	}
 	src := reads[uploadID]
 	// #1852: a store that gave no ETag leaves nothing to check against: the
 	// write is a plain one, and the ancestor isn't checked again.

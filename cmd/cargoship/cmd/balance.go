@@ -367,8 +367,9 @@ func recordedBucketOf(m *manifest.Manifest, bucket string) string {
 // manifest records that ID, relocatedFrom (ManifestSource.RelocatedFrom).
 // It is "" when the manifest is where it says. balance --repair refuses
 // each: refuseRelocatedRebalance, and readBalanceManifest an upload ID. So
-// prune's and delete's guard of the files a balance before v0.52.0 moved
-// warns of one, rather than refuse what nothing can repair (#2432).
+// delete's guard of the files a balance before v0.52.0 moved warns of one,
+// rather than refuse what nothing can repair (#2432), and prune's refuses
+// it until --accept-unresolved, which accepts its files (#2432 re-review).
 func copiedUpload(m *manifest.Manifest, relocatedFrom, bucket, prefix string) string {
 	recorded := recordedBucketOf(m, bucket)
 	switch {

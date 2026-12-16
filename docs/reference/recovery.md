@@ -778,7 +778,10 @@ version's bytes under those files' names
    (`refusing to prune: version … holds N file(s) …`, exit `1`), until it is
    repaired or `--accept-unresolved` marks it checked. They refuse a version
    with an ORDER UNKNOWN file too, until their own `--accept-unresolved`
-   ([#2432](https://github.com/scttfrdmn/cargoship/issues/2432)). A release
+   ([#2432](https://github.com/scttfrdmn/cargoship/issues/2432)). Of a copy,
+   which `balance --repair` refuses, `delete` only warns, and `dataset prune`
+   refuses until its `--accept-unresolved`: repair the original and copy it
+   again instead, where you can. A release
    before v0.54.0 doesn't, so stop any scheduled prune or delete that one runs.
    If a refusal names an archived chunk, restore it first: it may be the only
    copy of the file's own bytes.

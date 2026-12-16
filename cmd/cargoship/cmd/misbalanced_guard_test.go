@@ -53,6 +53,16 @@ func TestMisbalancedGuard(t *testing.T) {
 		assert.Contains(t, msg, ", which accepts them as they are and lets prune and delete remove what is left")
 		assert.NotContains(t, msg, "Restore", "nothing is archived")
 		assert.True(t, strings.HasSuffix(msg, "Then run delete again"), msg)
+		// #2432 re-review, item 6: and u1's file whose order can't be told,
+		// which would refuse the delete again once u1 is repaired.
+		assert.Contains(t, msg, "; and version u1 holds 1 file(s) that such a balance moved, whose balance can't be "+
+			"ordered against its version's compaction", msg)
+		assert.Contains(t, msg, "run the delete again with --accept-unresolved", msg)
+		g.accept = true
+		accepted := g.refusal("delete", why)
+		require.Error(t, accepted, "--accept-unresolved accepts no failing file")
+		assert.NotContains(t, accepted.Error(), "ORDER UNKNOWN")
+		g.accept = false
 
 		var out, errOut strings.Builder
 		g.report(&out, &errOut, "delete")
@@ -100,12 +110,18 @@ func TestMisbalancedGuard(t *testing.T) {
 			says             string
 		}{
 			{"merged", "prune", "u3", nil, "The prune records them as unresolved in the compaction of version u3 " +
-				"(rebalance_check), where verify --deep reports them (#2432)."},
+				"(rebalance_check), where verify --deep reports them, or refuses that compaction when it can't mark " +
+				"it (#2432)."},
 			{"removed", "delete", "", nil, "The delete deletes them with their version (#2432)."},
-			{"kept", "delete", "", []string{"u0"}, "The version is kept, and they stay as they are; verify --deep " +
+			{"kept", "prune", "", []string{"u0"}, "The version is kept, and they stay as they are; verify --deep " +
 				"still reports them (#2432)."},
+			// #2432 re-review, item 3: a delete removes u0's backup, and with
+			// --allow-dependents its chunks, which u1's files name.
+			{"kept", "delete", "", []string{"u0"}, "The version is kept, but the delete removes u0's compaction " +
+				"backup, which their check reads, and with --allow-dependents its chunks, which the version names: " +
+				"verify --deep then reports those chunks missing (#2432)."},
 		} {
-			t.Run("accepted, "+tc.name, func(t *testing.T) {
+			t.Run("accepted, "+tc.name+", "+tc.verb, func(t *testing.T) {
 				g := &misbalancedGuard{bucket: "b", prefix: "p", accept: true, unknown: unknown(tc.into, tc.by)}
 				assert.NoError(t, g.refusal(tc.verb, why))
 				var out, errOut strings.Builder
@@ -126,6 +142,37 @@ func TestMisbalancedGuard(t *testing.T) {
 		assert.Contains(t, errOut.String(), "⚠️  Version u1 is a copy (its manifest records upload ID u0), and balance "+
 			"--repair refuses a copy, so the delete doesn't refuse it")
 		assert.Contains(t, errOut.String(), "   ✗ a MISBALANCED: w a (k/a)\n")
+	})
+	// #2432 re-review, item 1: a prune of a copy merges such a file and
+	// deletes its original in the copy's bucket, so it refuses until
+	// --accept-unresolved, which accepts the failing files too.
+	t.Run("a copy, held by prune", func(t *testing.T) {
+		g := &misbalancedGuard{bucket: "b", prefix: "p", held: []*guardCheck{{RebalanceCheckResult: &manifest.RebalanceCheckResult{
+			UploadID: "u1", Misbalanced: []manifest.MovedFile{moved("a")}, OrderUnknown: []manifest.MovedFile{moved("b", "p/x.tar")}},
+			copied: "it is in bucket b2", into: "u3"}}}
+		err := g.refusal("prune", why)
+		require.Error(t, err)
+		msg := err.Error()
+		assert.True(t, strings.HasPrefix(msg, "refusing to prune: version u1, a copy (it is in bucket b2), holds 2 "+
+			"file(s) that a balance of a release from v0.31.0 to v0.51.1 moved and verify --deep can't clear. "), msg)
+		assert.Contains(t, msg, "Restore the archived objects the check needs first: p/x.tar")
+		assert.Contains(t, msg, "balance --repair refuses a copy: repair the original and copy it again, or restore "+
+			"the files from it; to accept them as they are, run the prune again with --accept-unresolved")
+		assert.NotContains(t, msg, "cargoship balance", "a copy isn't repaired")
+		var out, errOut strings.Builder
+		g.report(&out, &errOut, "prune")
+		assert.Contains(t, out.String(), "🔎 Version u1 holds files")
+		assert.Contains(t, out.String(), "   It is a copy (it is in bucket b2), which balance --repair refuses to repair")
+		assert.Contains(t, out.String(), "   ✗ a MISBALANCED: w a (k/a)\n")
+		assert.Empty(t, errOut.String(), "not accepted")
+
+		g.accept = true
+		assert.NoError(t, g.refusal("prune", why))
+		out.Reset()
+		g.report(&out, &errOut, "prune")
+		assert.Contains(t, errOut.String(), "⚠️  --accept-unresolved accepts the 2 file(s) of version u1, a copy (it is "+
+			"in bucket b2) that balance --repair refuses to repair: a, b. The prune records them as unresolved in the "+
+			"compaction of version u3")
 	})
 }
 

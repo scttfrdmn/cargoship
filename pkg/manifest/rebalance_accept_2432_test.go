@@ -69,9 +69,25 @@ func TestRebalanceCheckResult_MemberCheck(t *testing.T) {
 		r, err := CheckRebalancedFiles(context.Background(), s, v2, "b", "p")
 		require.NoError(t, err)
 		require.Len(t, r.OrderUnknown, 1)
-		assert.Nil(t, merge(t, v2, r.MemberCheck(false)), "not accepted: no mark")
+		assert.Nil(t, merge(t, v2, r.MemberCheck(false, false)), "not accepted: no mark")
 		assert.Equal(t, &RebalanceCheck{CheckedAt: at, CargoshipVersion: "0.54.0", Unresolved: []string{"a.txt"}},
-			merge(t, v2, r.MemberCheck(true)), "accepted: recorded as unresolved")
+			merge(t, v2, r.MemberCheck(true, false)), "accepted: recorded as unresolved")
+	})
+
+	// #2432 re-review, item 1: prune accepts a copy's failing file too, as
+	// balance --repair refuses to repair a copy.
+	t.Run("misbalanced, in a copy", func(t *testing.T) {
+		s := newCheckStore()
+		storeChunks(t, s, v2Rebal, aV1)
+		storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+		v2 := compacted(v2Rebal, compactedAt.Add(time.Hour))
+		r, err := CheckRebalancedFiles(context.Background(), s, v2, "b", "p")
+		require.NoError(t, err)
+		require.Len(t, r.Misbalanced, 1)
+		assert.Nil(t, merge(t, v2, r.MemberCheck(true, false)), "--accept-unresolved alone doesn't accept a failing file")
+		assert.Nil(t, merge(t, v2, r.MemberCheck(false, true)), "nor does a copy without it")
+		assert.Equal(t, &RebalanceCheck{CheckedAt: at, CargoshipVersion: "0.54.0", Unresolved: []string{"a.txt"}},
+			merge(t, v2, r.MemberCheck(true, true)), "accepted in a copy: recorded as unresolved")
 	})
 
 	t.Run("vouched for by its content", func(t *testing.T) {
@@ -87,7 +103,7 @@ func TestRebalanceCheckResult_MemberCheck(t *testing.T) {
 		mc, err := CheckMemberRebalanced(context.Background(), s, v2, "b", "p")
 		require.NoError(t, err)
 		assert.Nil(t, merge(t, v2, mc), "§6's own check reads no chunk")
-		assert.Equal(t, &RebalanceCheck{CheckedAt: at, CargoshipVersion: "0.54.0"}, merge(t, v2, r.MemberCheck(false)))
+		assert.Equal(t, &RebalanceCheck{CheckedAt: at, CargoshipVersion: "0.54.0"}, merge(t, v2, r.MemberCheck(false, false)))
 	})
 
 	t.Run("marked checked", func(t *testing.T) {
@@ -100,8 +116,36 @@ func TestRebalanceCheckResult_MemberCheck(t *testing.T) {
 		assert.Equal(t, []string{"a.txt"}, r.Accepted, "the paths the mark accepted")
 		assert.Empty(t, s.gets)
 		assert.Equal(t, &RebalanceCheck{CheckedAt: at, CargoshipVersion: "0.54.0", Unresolved: []string{"a.txt"}},
-			merge(t, v2, r.MemberCheck(false)))
+			merge(t, v2, r.MemberCheck(false, false)))
 	})
+}
+
+// TestUnrecordedAccepted pins #2432 re-review, item 4: the files a
+// compaction's checks accepted that its merge's mark doesn't record are
+// found, so the compaction can refuse a merge that would read them as clean.
+func TestUnrecordedAccepted(t *testing.T) {
+	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	s := newCheckStore()
+	storeChunks(t, s, v2Rebal, aV2)
+	delete(s.objects, "p/"+v2Chunk)
+	v2 := compacted(v2Rebal, compactedAt.Add(time.Hour))
+	r, err := CheckRebalancedFiles(context.Background(), s, v2, "b", "p")
+	require.NoError(t, err)
+	require.Len(t, r.OrderUnknown, 1)
+	accepted := []*MemberRebalanceCheck{nil, r.MemberCheck(true, false)}
+
+	merged := MergeChain([]*Manifest{v3Of(false), v2})
+	assert.Equal(t, []string{"a.txt"}, UnrecordedAccepted(merged, accepted), "no mark records them")
+	merged.RebalanceCheck = CompactionRebalanceCheck(merged, accepted, at, "0.54.0")
+	require.NotNil(t, merged.RebalanceCheck)
+	assert.Empty(t, UnrecordedAccepted(merged, accepted), "the mark records them")
+	merged.RebalanceCheck = &RebalanceCheck{CheckedAt: at, CargoshipVersion: "0.54.0"}
+	assert.Equal(t, []string{"a.txt"}, UnrecordedAccepted(merged, accepted), "a mark that doesn't")
+
+	merged = MergeChain([]*Manifest{v3Of(false), v2})
+	assert.Empty(t, UnrecordedAccepted(merged, []*MemberRebalanceCheck{nil, r.MemberCheck(false, false)}), "none accepted")
+	assert.Empty(t, UnrecordedAccepted(merged, nil), "no checks")
+	assert.Empty(t, UnrecordedAccepted(merged, []*MemberRebalanceCheck{nil, nil}), "nor by a version not checked")
 }
 
 // TestCheckRebalancedFilesUnder pins #2432 review finding 3's check of a

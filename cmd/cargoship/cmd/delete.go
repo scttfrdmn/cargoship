@@ -339,7 +339,7 @@ Examples:
 					}
 				}
 				if misbalanced, err = checkMisbalanced(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, versions,
-					acceptUnresolved); err != nil {
+					acceptUnresolved, true); err != nil {
 					return err
 				}
 				misbalanced.report(os.Stdout, cmd.ErrOrStderr(), "delete")

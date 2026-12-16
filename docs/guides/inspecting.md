@@ -627,7 +627,17 @@ Two more cases:
   of a version the command removes moved. A compaction an earlier prune left
   standing can name such a file without listing its original chunk.
 - **A copy.** One read from a bucket, prefix or upload ID other than the one it
-  records is checked, but only warns, as `--repair` refuses a copy.
+  records is checked. `--repair` refuses a copy, so `delete` only warns: it
+  deletes the copy's chunks only with the version. `dataset prune` refuses
+  the copy's files, MISBALANCED and UNRESOLVED ones too, until its
+  `--accept-unresolved`, which accepts them all. A prune merges such a file
+  and deletes its original chunk in the copy's bucket, which holds the file's
+  own bytes, and once the dataset was moved there, the only copy of them.
+  Repair the original upload and copy it again, or restore the files first.
+
+A compaction that can't record the files `--accept-unresolved` accepted, as
+it can't mark a merge that keeps another file no check cleared, isn't done,
+and the prune deletes nothing.
 
 A release before v0.54.0 doesn't check, so don't run its prune or delete on
 such a dataset.

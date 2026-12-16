@@ -74,7 +74,12 @@ unresolved, and verify --deep keeps reporting it (#2432). A version the prune
 keeps is checked too, of the files a balance of a version it removes moved,
 whose original chunks it deletes. A copy, a version read from a bucket or a
 prefix other than the one it records, which balance --repair refuses, is
-checked, but warns only. A check that can't run refuses the prune. A check
+checked, and refused for any such file, unless --accept-unresolved, which
+accepts them, MISBALANCED and UNRESOLVED ones too: merging one deletes its
+original chunk in the copy's bucket, which holds its own bytes, the only
+copy of them once the dataset was moved there. A compaction that can't
+record the files accepted as unresolved isn't done, and the prune deletes
+nothing. A check that can't run refuses the prune. A check
 costs requests only for a version with such files, as in verify --deep: the
 HEADs and GETs of the backups above, a HEAD of each such file's chunk for its
 mark, and GETs of chunk data only for the files the order and the mark don't
@@ -173,7 +178,7 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
 ### Options
 
 ```
-      --accept-unresolved      Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, and verify --deep keeps reporting them. It doesn't accept MISBALANCED or UNRESOLVED files; balance --repair does
+      --accept-unresolved      Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, and verify --deep keeps reporting them. It doesn't accept MISBALANCED or UNRESOLVED files, which balance --repair does, but of a copy, which balance --repair refuses
       --allow-dropping-files   Prune a dataset whose kept versions don't track deletes even though files that only the pruned versions hold leave the backup
       --allow-mixed-roots      Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
       --dataset-id string      Dataset ID to prune (from 'cargoship dataset list')

@@ -28,7 +28,11 @@ import (
 // the compaction's mark, where verify --deep reports them. And a version the
 // command keeps is checked, of the files a balance of a version it removes
 // moved, whose original chunks it deletes. A copy of an upload, which
-// balance --repair refuses, is checked, but warns only.
+// balance --repair refuses, is checked. Delete warns only of a copy's files,
+// as it deletes none of a copy's originals but the version's own. Prune
+// refuses them, until --accept-unresolved, failing ones too (#2432
+// re-review): it merges such a file into a compaction and deletes its
+// original in the copy's bucket, its own bytes if the dataset was moved.
 type misbalancedGuard struct {
 	bucket, prefix string
 	accept         bool // --accept-unresolved
@@ -37,8 +41,9 @@ type misbalancedGuard struct {
 	// unknown are those that found only files whose order can't be told and
 	// that nothing vouches for (§5.1).
 	unknown []*guardCheck
-	// copies are the checks of copies, which only warn.
-	copies []*guardCheck
+	// copies are the checks of copies, which only warn (delete), and held
+	// those of copies that refuse until --accept-unresolved (prune).
+	copies, held []*guardCheck
 	// members are the removed versions' checks, as a compaction takes them
 	// (CompactionRebalanceCheck), by upload ID: what the prune's
 	// compactions record.
@@ -77,10 +82,11 @@ type guardVersion struct {
 // a kept one. It reads only for a version with files such a balance moved
 // that the order of the balance and the compaction, or the chunk's mark,
 // doesn't clear, as verify --deep does. A check that can't run is an error:
-// whether the version holds such a file can't be told then. Of a copy it is
-// a warning, as nothing refuses one.
+// whether the version holds such a file can't be told then. With
+// warnCopies, as delete has it, a copy only warns, its check that can't run
+// too.
 func checkMisbalanced(ctx context.Context, warn io.Writer, c manifest.RebalanceCheckClient, bucket, prefix string,
-	versions []guardVersion, accept bool) (*misbalancedGuard, error) {
+	versions []guardVersion, accept, warnCopies bool) (*misbalancedGuard, error) {
 	g := &misbalancedGuard{bucket: bucket, prefix: prefix, accept: accept,
 		members: map[string]*manifest.MemberRebalanceCheck{}}
 	for _, v := range versions {
@@ -92,7 +98,7 @@ func checkMisbalanced(ctx context.Context, warn io.Writer, c manifest.RebalanceC
 			r, err = manifest.CheckRebalancedFiles(ctx, c, v.m, bucket, prefix)
 		}
 		switch {
-		case err != nil && v.copied != "":
+		case err != nil && v.copied != "" && warnCopies:
 			_, _ = fmt.Fprintf(warn, "⚠️  Couldn't check the files a balance of a release before v0.52.0 moved in "+
 				"version %s, a copy (%s), which nothing refuses for them (#1940): %v\n", v.m.UploadID, v.copied, err)
 			continue
@@ -101,13 +107,15 @@ func checkMisbalanced(ctx context.Context, warn io.Writer, c manifest.RebalanceC
 				"(#1940), so nothing was changed; fix the read and retry: %w", v.m.UploadID, err)
 		}
 		if v.by == nil {
-			g.members[v.m.UploadID] = r.MemberCheck(accept)
+			g.members[v.m.UploadID] = r.MemberCheck(accept, v.copied != "" && !warnCopies)
 		}
 		gc := &guardCheck{RebalanceCheckResult: r, by: v.by, into: v.into, copied: v.copied}
 		switch {
 		case !r.Failed() && len(r.OrderUnknown) == 0:
-		case v.copied != "":
+		case v.copied != "" && warnCopies:
 			g.copies = append(g.copies, gc)
+		case v.copied != "":
+			g.held = append(g.held, gc)
 		case r.Failed():
 			g.failed = append(g.failed, gc)
 		default:
@@ -124,7 +132,7 @@ func (g *misbalancedGuard) report(w, errOut io.Writer, verb string) {
 	if g == nil {
 		return
 	}
-	for _, c := range append(slices.Clone(g.failed), g.unknown...) {
+	for _, c := range slices.Concat(g.failed, g.unknown, g.held) {
 		switch {
 		case c.kept():
 			_, _ = fmt.Fprintf(w, "\n🔎 Version %s, which the %s keeps, holds files a balance of version %s, which it "+
@@ -134,13 +142,22 @@ func (g *misbalancedGuard) report(w, errOut io.Writer, verb string) {
 			_, _ = fmt.Fprintf(w, "\n🔎 Version %s holds files a balance of a release before v0.52.0 moved that verify "+
 				"--deep can't clear (#1940):\n", c.UploadID)
 		}
+		if c.copied != "" {
+			_, _ = fmt.Fprintf(w, "   It is a copy (%s), which balance --repair refuses to repair (#2432).\n", c.copied)
+		}
 		printGuardFiles(w, c.RebalanceCheckResult)
 	}
-	if g.accept && len(g.unknown) > 0 {
+	if g.accept {
 		for _, c := range g.unknown {
 			_, _ = fmt.Fprintf(errOut, "⚠️  --accept-unresolved accepts the %d file(s) of version %s whose order can't "+
 				"be told: %s. %s (#2432).\n", len(c.OrderUnknown), c.UploadID, strings.Join(movedPaths(c.OrderUnknown), ", "),
 				acceptedFate(verb, c))
+		}
+		for _, c := range g.held {
+			files := slices.Concat(c.Misbalanced, c.Unresolved, c.OrderUnknown)
+			_, _ = fmt.Fprintf(errOut, "⚠️  --accept-unresolved accepts the %d file(s) of version %s, a copy (%s) that "+
+				"balance --repair refuses to repair: %s. %s (#2432).\n", len(files), c.UploadID, c.copied,
+				strings.Join(movedPaths(files), ", "), acceptedFate(verb, c))
 		}
 	}
 	for _, c := range g.copies {
@@ -156,11 +173,20 @@ func (g *misbalancedGuard) report(w, errOut io.Writer, verb string) {
 // removes or merges.
 func acceptedFate(verb string, c *guardCheck) string {
 	switch {
+	case c.kept() && verb == "delete":
+		// #2432 re-review, item 3: the delete removes the backup the check
+		// reads, and with --allow-dependents the chunks of the version it
+		// deletes, which the kept version names.
+		return "The version is kept, but the delete removes " + strings.Join(c.by, ", ") + "'s compaction backup, " +
+			"which their check reads, and with --allow-dependents its chunks, which the version names: verify --deep " +
+			"then reports those chunks missing"
 	case c.kept():
 		return "The version is kept, and they stay as they are; verify --deep still reports them"
 	case c.into != "":
+		// #2432 re-review, item 4: compactVersion refuses a merge it
+		// can't mark, which would read them as clean.
 		return "The " + verb + " records them as unresolved in the compaction of version " + c.into +
-			" (rebalance_check), where verify --deep reports them"
+			" (rebalance_check), where verify --deep reports them, or refuses that compaction when it can't mark it"
 	}
 	return "The " + verb + " deletes them with their version"
 }
@@ -214,18 +240,25 @@ func archivedOf(cs []*guardCheck) (objects []string, backups bool) {
 
 // refusal is the error that stops verb, "prune" or "delete", when a version
 // g checked holds a MISBALANCED or an UNRESOLVED file, or, without
-// --accept-unresolved, a file whose order can't be told; nil otherwise. why
-// is a sentence saying what verb would do to the chunks a repair or a check
-// of those files reads.
+// --accept-unresolved, a file whose order can't be told, or a copy prune
+// holds any of them; nil otherwise. why is a sentence saying what verb would
+// do to the chunks a repair or a check of those files reads.
 func (g *misbalancedGuard) refusal(verb, why string) error {
 	if g == nil {
 		return nil
 	}
-	unknown := g.unknown
-	if g.accept {
-		unknown = nil
+	var unknown, held []*guardCheck
+	if !g.accept {
+		// #2432 re-review, item 6: a failing version's files whose order
+		// can't be told need --accept-unresolved too, once it is repaired.
+		for _, c := range slices.Concat(g.unknown, g.failed) {
+			if len(c.OrderUnknown) > 0 {
+				unknown = append(unknown, c)
+			}
+		}
+		held = g.held
 	}
-	if len(g.failed) == 0 && len(unknown) == 0 {
+	if len(g.failed) == 0 && len(unknown) == 0 && len(held) == 0 {
 		return nil
 	}
 	holds := func(cs []*guardCheck, n int) string {
@@ -239,7 +272,7 @@ func (g *misbalancedGuard) refusal(verb, why string) error {
 		return fmt.Sprintf("versions %s hold %d file(s)", strings.Join(ids, ", "), n)
 	}
 	var found, remedies []string
-	if objects, backups := archivedOf(append(slices.Clone(g.failed), unknown...)); len(objects) > 0 || backups {
+	if objects, backups := archivedOf(slices.Concat(g.failed, unknown, held)); len(objects) > 0 || backups {
 		restore := "Restore the archived objects the check needs first"
 		if len(objects) > 0 {
 			restore += ": " + strings.Join(objects, ", ")
@@ -276,6 +309,19 @@ func (g *misbalancedGuard) refusal(verb, why string) error {
 			accept += "; a compaction that merges them records them as unresolved, and verify --deep keeps reporting them"
 		}
 		remedies = append(remedies, accept)
+	}
+	// #2432 re-review, item 1: a prune of a copy merges such a file into a
+	// compaction and deletes its original in the copy's bucket, which is
+	// its own bytes if the dataset was moved there.
+	for _, c := range held {
+		n := len(c.Misbalanced) + len(c.Unresolved) + len(c.OrderUnknown)
+		found = append(found, fmt.Sprintf("version %s, a copy (%s), holds %d file(s) that a balance of a release "+
+			"from v0.31.0 to v0.51.1 moved and verify --deep can't clear", c.UploadID, c.copied, n))
+	}
+	if len(held) > 0 {
+		remedies = append(remedies, "balance --repair refuses a copy: repair the original and copy it again, or "+
+			"restore the files from it; to accept them as they are, run the "+verb+" again with --accept-unresolved, "+
+			"and a compaction that merges them records them as unresolved, where verify --deep keeps reporting them")
 	}
 	return fmt.Errorf("refusing to %s: %s. %s. Nothing was changed. %s. Then run %s again", verb,
 		strings.Join(found, "; and "), why, strings.Join(remedies, ". "), verb)
@@ -328,7 +374,7 @@ func refuseMisbalancedPrune(ctx context.Context, out, errOut io.Writer, c manife
 			}
 		}
 	}
-	g, err := checkMisbalanced(ctx, errOut, c, bucket, prefix, versions, accept)
+	g, err := checkMisbalanced(ctx, errOut, c, bucket, prefix, versions, accept, false)
 	if err != nil {
 		return nil, err
 	}

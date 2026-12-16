@@ -88,8 +88,9 @@ type RebalanceCheckResult struct {
 	Accepted []string `json:"accepted,omitempty"`
 
 	// cleared are the entries the order, the mark or the content cleared,
-	// and unknown those of OrderUnknown, for MemberCheck.
-	cleared, unknown map[entryKey]bool
+	// unknown those of OrderUnknown, and failed those of Misbalanced and
+	// Unresolved, for MemberCheck.
+	cleared, unknown, failed map[entryKey]bool
 }
 
 // MemberCheck is r as a compaction that merges r's manifest takes it
@@ -97,9 +98,11 @@ type RebalanceCheckResult struct {
 // the order, the mark or their content, are cleared. With accept, r's
 // OrderUnknown entries are accepted, as prune --accept-unresolved accepts
 // them (#2432): the merge records their paths as unresolved, so verify
-// --deep keeps reporting them. Of a manifest marked checked, it is that
-// mark's.
-func (r *RebalanceCheckResult) MemberCheck(accept bool) *MemberRebalanceCheck {
+// --deep keeps reporting them. With failed too, so are its Misbalanced and
+// Unresolved entries, as prune accepts them in a copy, which balance
+// --repair refuses to repair (#2432 re-review). Of a manifest marked
+// checked, it is that mark's.
+func (r *RebalanceCheckResult) MemberCheck(accept, failed bool) *MemberRebalanceCheck {
 	if r.CheckedBy != "" {
 		mc := &MemberRebalanceCheck{marked: true, unresolved: make(map[string]bool, len(r.Accepted))}
 		for _, p := range r.Accepted {
@@ -113,6 +116,12 @@ func (r *RebalanceCheckResult) MemberCheck(accept bool) *MemberRebalanceCheck {
 	}
 	if accept {
 		mc.accepted = maps.Clone(r.unknown)
+		if mc.accepted == nil {
+			mc.accepted = map[entryKey]bool{}
+		}
+		if failed {
+			maps.Copy(mc.accepted, r.failed)
+		}
 	}
 	return mc
 }
@@ -195,7 +204,7 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 		r.Accepted = slices.Clone(m.RebalanceCheck.Unresolved)
 		return r, nil, nil
 	}
-	r.cleared, r.unknown = map[entryKey]bool{}, map[entryKey]bool{}
+	r.cleared, r.unknown, r.failed = map[entryKey]bool{}, map[entryKey]bool{}, map[entryKey]bool{}
 	var entries []*FileEntry
 	for i := range m.Files {
 		f := &m.Files[i]
@@ -273,8 +282,10 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 			r.cleared[entryKeyOf(p.f)] = true
 		case p.found.misbalanced:
 			r.Misbalanced = append(r.Misbalanced, p.found.MovedFile)
+			r.failed[entryKeyOf(p.f)] = true
 		case p.verdict == orderAtRisk:
 			r.Unresolved = append(r.Unresolved, p.found.MovedFile)
+			r.failed[entryKeyOf(p.f)] = true
 		default:
 			// #2032 review round 3, L1: a backup a lifecycle rule archived
 			// is restored to be read, as an archived chunk is.

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -214,4 +215,108 @@ func TestDelete_ACopyWarnsOnly(t *testing.T) {
 			assert.Equal(t, originals, e.keys(t, prefix), "the original is untouched")
 		})
 	}
+}
+
+// TestPrune_RefusesACopysFilesUntilAccepted pins #2432's re-review, item 1
+// (probe E). A prune of a copy in another bucket only warned of its
+// MISBALANCED file, merged it into v3's compaction, and deleted v2's
+// original chunk in the copy's bucket. verify --deep then reported the file
+// UNRESOLVED, which nothing could repair: balance --repair refuses a copy,
+// and if the dataset was moved, not copied, its own bytes were gone. Prune
+// now refuses a copy's failing or order-unknown files, exit 1 with nothing
+// changed, until --accept-unresolved, which records them in the
+// compaction's mark. Delete only warns of a copy's (TestDelete_ACopyWarnsOnly).
+func TestPrune_RefusesACopysFilesUntilAccepted(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "prune-copy-2432"
+	_, v2, v3, dataset := misbalancedMidChain(t, e, prefix, false)
+	to := e.bucket + "-copy"
+	_, err := e.s3.CreateBucket(context.Background(), &s3.CreateBucketInput{Bucket: aws.String(to)})
+	require.NoError(t, err)
+	dropBucketAtCleanup(t, e.s3, to)
+	for _, k := range e.keys(t, prefix) {
+		_, err := e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{Bucket: aws.String(to),
+			CopySource: aws.String(e.bucket + "/" + k), Key: aws.String(k)})
+		require.NoError(t, err)
+	}
+	copyKeys := func() []string {
+		var keys []string
+		p := s3.NewListObjectsV2Paginator(e.s3, &s3.ListObjectsV2Input{Bucket: aws.String(to), Prefix: aws.String(prefix + "/")})
+		for p.HasMorePages() {
+			page, err := p.NextPage(context.Background())
+			require.NoError(t, err)
+			for _, o := range page.Contents {
+				keys = append(keys, aws.ToString(o.Key))
+			}
+		}
+		return keys
+	}
+	original := e.originalChunkOf(t, prefix, v2, "f000.dat")
+	originals := e.keys(t, prefix)
+	keys := copyKeys()
+	require.Contains(t, keys, original, "the copy holds v2's original chunk")
+	prune := func(args ...string) (string, error) {
+		return runOut(t, NewDatasetCmd(), append([]string{"prune", "s3://" + to + "/" + prefix, "--dataset-id", dataset,
+			"--keep-last", "1", "--region", testRegion}, args...)...)
+	}
+
+	for _, args := range [][]string{{"--dry-run"}, {"--force"}} {
+		out, err := prune(args...)
+		require.Error(t, err, "%v: a copy's file isn't merged, and its original deleted, unasked\n%s", args, out)
+		assert.Equal(t, 1, ExitCode(err), "%v", args)
+		assert.Contains(t, out, "f000.dat MISBALANCED", "%v", args)
+		assert.Contains(t, err.Error(), "refusing to prune: version "+v2+", a copy (", "%v", args)
+		assert.Contains(t, err.Error(), "balance --repair refuses a copy", "%v", args)
+		assert.Contains(t, err.Error(), "run the prune again with --accept-unresolved", "%v", args)
+		assert.NotContains(t, out, "Compacted upload", "%v", args)
+		assert.Equal(t, keys, copyKeys(), "%v: nothing is stored or deleted", args)
+	}
+
+	out, err := prune("--force", "--accept-unresolved")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "⚠️  --accept-unresolved accepts the 1 file(s) of version "+v2+", a copy (")
+	assert.Contains(t, out, "Compacted upload "+v3)
+	m, err := manifest.DownloadFromS3(context.Background(), e.s3, to, prefix, v3)
+	require.NoError(t, err)
+	require.NotNil(t, m.RebalanceCheck, "the compaction is marked")
+	require.Len(t, m.RebalanceCheck.Unresolved, 1, "and records the file it accepted")
+	assert.True(t, strings.HasSuffix(m.RebalanceCheck.Unresolved[0], "/f000.dat"), m.RebalanceCheck.Unresolved)
+	assert.Equal(t, originals, e.keys(t, prefix), "the original bucket is untouched")
+}
+
+// TestRefuseUnrecordedAccepted pins #2432 re-review, item 4: the prune says
+// a compaction records the files --accept-unresolved accepted as
+// unresolved, which holds only when the compaction is marked. Unmarked, as
+// when another file of the chain is left that no check cleared, the merge
+// reads them as clean, so the compaction refuses.
+func TestRefuseUnrecordedAccepted(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "prune-accept-unrecorded-2432"
+	_, v2, v3, _ := misbalancedMidChain(t, e, prefix, true)
+	_, err := e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey(prefix, v2, manifest.ManifestFileNameGZ) + manifest.CompactionBackupSuffix)})
+	require.NoError(t, err)
+	m2, m3 := e.manifestOf(t, prefix, v2), e.manifestOf(t, prefix, v3)
+	r, err := manifest.CheckRebalancedFiles(context.Background(), e.s3, m2, e.bucket, prefix)
+	require.NoError(t, err)
+	require.Len(t, r.OrderUnknown, 1)
+	chain := []*manifest.Manifest{m3, m2}
+	accepted := map[string]*manifest.MemberRebalanceCheck{v2: r.MemberCheck(true, false)}
+
+	merged := manifest.MergeChain(chain)
+	err = refuseUnrecordedAccepted(merged, chain, accepted)
+	require.Error(t, err, "unmarked, the merge would read the accepted file as clean")
+	assert.Contains(t, err.Error(), "--accept-unresolved accepted 1 file(s), such as ")
+	assert.Contains(t, err.Error(), "f000.dat, to be recorded as unresolved in the compaction")
+	assert.Contains(t, err.Error(), "it isn't compacted")
+	assert.NoError(t, refuseUnrecordedAccepted(merged, chain, map[string]*manifest.MemberRebalanceCheck{
+		v2: r.MemberCheck(false, false)}), "nothing accepted")
+	assert.NoError(t, refuseUnrecordedAccepted(merged, chain, nil), "no guard")
+
+	c3, err := manifest.CheckMemberRebalanced(context.Background(), e.s3, m3, e.bucket, prefix)
+	require.NoError(t, err)
+	merged.RebalanceCheck = manifest.CompactionRebalanceCheck(merged, []*manifest.MemberRebalanceCheck{c3, accepted[v2]},
+		time.Now(), "0.54.0")
+	require.NotNil(t, merged.RebalanceCheck)
+	assert.NoError(t, refuseUnrecordedAccepted(merged, chain, accepted), "the mark records it")
 }
