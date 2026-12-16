@@ -99,8 +99,24 @@ can't repair) leaves the version unmarked; --accept-unresolved marks it
 checked with those recorded as unresolved. A version marked checked isn't
 checked again, so the mark also lets dataset prune and delete, which refuse
 a version with such files since v0.54.0 (#1940), remove it and the chunks
-those files' repair would need; verify --deep reports the files the mark
-records.
+those files' repair would need, and a balance without --repair rebalance it;
+verify --deep reports the files the mark records.
+
+Since v0.54.0, --execute and --dry-run check the upload for such files
+first, as dataset prune and delete do (#2450), unless --threshold calls it
+balanced, when nothing is moved. An upload with a file verify --deep fails
+(MISBALANCED or UNRESOLVED) is refused, before anything is written, until
+--repair --execute repairs it or marks it checked: a balance deletes the
+chunks it vacates, which can hold such a file's own bytes, the ones its
+repair reads. One with a file whose order can't be told (ORDER UNKNOWN) is
+refused until --accept-unresolved, and then rebalanced with the file still
+reported by verify --deep. A dry run shows its plan, and says the balance
+would be refused, exit 1, as it does of a copied or moved upload, which
+--execute refuses.
+
+--execute, --dry-run and --repair refuse, exit 1, an upload read from its
+encrypted manifest whose content records no manifest encryption: CargoShip
+seals only a manifest that records it, so another writer stored it (#2463).
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
@@ -140,7 +156,7 @@ cargoship balance <s3://bucket/prefix/uploads/upload-id> [flags]
 ### Options
 
 ```
-      --accept-unresolved   With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved; the mark also lets dataset prune and delete remove the version
+      --accept-unresolved   With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved; the mark also lets dataset prune and delete remove the version, and balance rebalance it. With --execute or --dry-run, rebalance an upload with moved files whose order can't be told (ORDER UNKNOWN)
       --dry-run             Show rebalancing plan without executing
       --execute             Execute rebalancing (modifies data)
   -f, --format string       Output format (table, json); json reports the analysis, or --repair's report, not --dry-run or --execute (default "table")
