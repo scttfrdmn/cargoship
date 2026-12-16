@@ -179,10 +179,13 @@ func TestCreateUploadResume_FromThePartialManifestKeepsTheClass(t *testing.T) {
 		assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
 
 		// --storage-class names it, so the resume goes on, and says the class
-		// wasn't checked.
-		out, err = e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--storage-class", "GLACIER")
+		// wasn't checked. #2403 review round 2: and --kms-key-id "" the key,
+		// which only the objects show.
+		out, err = e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--storage-class", "GLACIER",
+			"--kms-key-id", "")
 		require.NoError(t, err, out)
-		assert.Contains(t, out, "couldn't be checked")
+		assert.Contains(t, out, "its storage class couldn't be checked")
+		assert.Contains(t, out, "the rest is stored as --kms-key-id says")
 		assert.Equal(t, []cargoconfig.StorageClass{cargoconfig.StorageClassGlacier}, keysOf(e.storedByClass(t, prefix)))
 	})
 }

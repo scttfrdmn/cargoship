@@ -811,7 +811,7 @@ its own. A command that only reads the store, such as `budget status` or
 
 Each of the ledger's files (and each of an S3 store's objects) names its
 format ([#2306](https://github.com/scttfrdmn/cargoship/issues/2306)).
-Since v0.54.0, a file is format 2 when it holds either of these entries:
+Since v0.54.0, a file is format 2 when it holds any of these entries:
 
 - a resumed upload's, which books what its interrupted runs stored (above,
   [#2199](https://github.com/scttfrdmn/cargoship/issues/2199));
@@ -823,7 +823,10 @@ Since v0.54.0, a file is format 2 when it holds either of these entries:
   upload recorded from its manifest record them too, and so does an entry
   `budget reconcile` opens for an upload's whole data in such a class, with
   `--adopt` or for a class none of its entries is in
-  ([#2275](https://github.com/scttfrdmn/cargoship/issues/2275)).
+  ([#2275](https://github.com/scttfrdmn/cargoship/issues/2275));
+- a carried-forward entry re-priced to its ceiling (below,
+  [#2280](https://github.com/scttfrdmn/cargoship/issues/2280)). An older
+  build would refuse that re-pricing and take the file for a damaged one.
 
 Any other file is format 1, which every release since v0.52.0 reads. A
 build that doesn't know these fields drops them when it saves. Without them
@@ -838,10 +841,11 @@ ledger, and refuse an upload that a cost budget applies to. (A release
 before v0.52.0 doesn't read the ledger at all.) The ledger turns to format 2
 with the first such entry a v0.54.0 machine writes to it. Upgrade every
 machine that shares a budget store to v0.54.0 before any of them makes a
-resumed upload, or one to those three classes, or runs `budget reconcile
---apply` on a store with such data: an entry it opens there is format 2
-too, and the v0.53.0 machines then refuse their budgeted uploads until they
-are upgraded.
+resumed upload, or one to those three classes, runs `budget reconcile
+--apply` on a store with such data (an entry it opens there is format 2
+too), or saves a store that holds a carried-forward entry v0.52.x priced
+above its ceiling (below). The v0.53.0 machines then refuse their budgeted
+uploads until they are upgraded.
 
 Before v0.54.0 both fields were written in format 1. A v0.52.x save
 rewrote any file that held them, and dropped them for good. An entry they
@@ -970,6 +974,34 @@ in its first month
 ([#2278](https://github.com/scttfrdmn/cargoship/issues/2278)). Most of a
 difference that large is requests for more objects than the totals count,
 which no later month books again.
+
+v0.52.0 to v0.52.2 raised a carried-forward entry's monthly price by the
+whole difference, with no ceiling, and nothing re-priced it afterwards.
+v0.53.0 caps a new entry, but leaves one v0.52.x stored as it was, so a store
+any v0.52.x save adopted carried totals into may hold one. From v0.54.0, the
+first save of the ledger (with an upload, or another recorded operation)
+caps such an entry at `STANDARD`'s ceiling from that save on. Its net price
+is scaled as its list price is, so the contract pricing it was stored under
+is kept, whatever the saving machine's is, and never rises; an entry a
+price override priced keeps the override's price. What it accrued before
+the save stays as it was, including the days already settled into the
+project's digest. The save logs one note per entry it re-prices to stderr,
+naming the project and the old and new price per GB-month, list and net.
+Each entry is re-priced once; later saves leave it alone
+([#2280](https://github.com/scttfrdmn/cargoship/issues/2280)).
+
+The re-priced entry is written in ledger [format 2](#the-accrual-ledger), so
+from that save on v0.53.0 and earlier refuse the ledger, as they do any
+format-2 ledger, and with it every upload a cost budget applies to, until
+they are upgraded (or run with `--ignore-budget`). Any save does it, so in a
+fleet the first upgraded agent's first cycle does. To tell whether a store
+holds such an entry, install v0.54.0 on one machine and run a command that
+only reads the store, such as `cargoship budget status <project>`: it writes
+nothing, and warns once, on stderr, of each entry the next save re-prices
+("… is capped at … by this release's next save of the store …"). If it
+warns, upgrade every machine that shares the store together, rather than
+the agents first. If it doesn't, this re-pricing doesn't change the store's
+format (the other format-2 entries above still do).
 
 A record that leaves the store keeps its entry. One folded into a
 carried-forward total isn't counted a second time, and one that a release
