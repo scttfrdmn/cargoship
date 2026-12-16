@@ -69,9 +69,10 @@ func POSIX(s string) string {
 // out every character PowerShell acts on in an argument: space, quotes,
 // $ ` & | ; , ( ) { } < > @ # and %, as well as any character that isn't
 // ASCII, since PowerShell takes the typographic quotes and dashes for its
-// own. It leaves out a leading "-" too: Windows PowerShell splits an
-// unquoted -a.b into two arguments for a program it runs.
-var plainPowerShell = regexp.MustCompile(`^[A-Za-z0-9_./:\\=+][A-Za-z0-9_./:\\=+-]*$`)
+// own. A leading "-" is left as it is only before letters, digits and
+// dashes, as in a flag: Windows PowerShell splits an unquoted -a.b into two
+// arguments for a program it runs.
+var plainPowerShell = regexp.MustCompile(`^(?:[A-Za-z0-9_./:\\=+][A-Za-z0-9_./:\\=+-]*|-[A-Za-z0-9-]*)$`)
 
 // PowerShell is s quoted for PowerShell when it needs it: as it is when
 // PowerShell takes it so, else in single quotes, inside which nothing is

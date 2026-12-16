@@ -176,12 +176,12 @@ func TestRunOneSync_LastScanResetNamesTheComposeCommand(t *testing.T) {
 	record := p.manifestCache.LastScanPath(cacheKeyFor(p))
 	w := heartbeatWarning(res)
 	assert.Contains(t, w, removalCommand(record))
-	assert.Contains(t, w, "`rm '"+record+"'` on a host")
+	assert.Contains(t, w, hostRemoval(record))
 
 	expireToAFullVersion(t, e, p)
 	_, err = runOneSync(ctx, p)
 	require.Error(t, err)
 	t.Log(err)
 	assert.Contains(t, err.Error(), removalCommand(record))
-	assert.Contains(t, err.Error(), "`rm '"+record+"'` on a host")
+	assert.Contains(t, err.Error(), hostRemoval(record))
 }

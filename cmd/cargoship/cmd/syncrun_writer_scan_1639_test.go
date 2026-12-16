@@ -83,7 +83,7 @@ func TestWriterScan_IsAnchored(t *testing.T) {
 	assert.Contains(t, res.ScanWarning, "raise the cap with max_delete_percent on this watch path in the config")
 	record := p.manifestCache.LastScanPath(cacheKeyFor(p))
 	assert.Contains(t, res.ScanWarning, removalCommand(record))
-	assert.Contains(t, res.ScanWarning, "`rm '"+record+"'` on a host")
+	assert.Contains(t, res.ScanWarning, hostRemoval(record))
 	assert.Contains(t, cycle(45, false).ScanWarning, "55 fewer than the 100", "it warns on every cycle")
 	assert.Contains(t, cycle(1, false).ScanWarning, "found 1 file, 99 fewer")
 	assert.Equal(t, 100, refusedAgainst(45), "the full version is checked against the anchor")

@@ -191,8 +191,11 @@ func IsPowerShell(shell string) bool {
 }
 
 // IsWindowsPowerShell reports whether shell, a name or a path, is Windows
-// PowerShell 5.1's powershell, not pwsh.
-func IsWindowsPowerShell(shell string) bool { return shellName(shell) == "powershell" }
+// PowerShell 5.1's powershell, not pwsh. Off Windows a powershell is pwsh
+// under another name, as on the macOS runners.
+func IsWindowsPowerShell(shell string) bool {
+	return runtime.GOOS == "windows" && shellName(shell) == "powershell"
+}
 
 // Shells is the shells a command CargoShip prints on this platform is
 // pasted into, those of them on PATH, each a path: sh, bash and zsh on
@@ -213,8 +216,12 @@ func Shells(t *testing.T) []string {
 }
 
 // PowerShells is the PowerShells on PATH, on any platform, each a path:
-// pwsh, which runs on Unix too, and powershell.
+// pwsh, which runs on Unix too, and on Windows powershell. Off Windows a
+// powershell is pwsh under another name, so it is left out.
 func PowerShells() []string {
+	if runtime.GOOS != "windows" {
+		return onPath([]string{"pwsh"})
+	}
 	return onPath([]string{"pwsh", "powershell"})
 }
 

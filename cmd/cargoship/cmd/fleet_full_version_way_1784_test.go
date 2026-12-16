@@ -37,6 +37,29 @@ func removalCommand(path string) string {
 	return "`" + composeExec + " " + shellarg.RemoveCommand(path) + "`"
 }
 
+// hostRemoval is how a refusal names the removal of the file at path on a
+// host that runs the agent without compose, on the platform the test runs
+// on (#2046): rm, quoted for a POSIX shell, after the compose command, or
+// on Windows, where the agent runs without compose, Remove-Item in
+// PowerShell.
+func hostRemoval(path string) string {
+	if runtime.GOOS == "windows" {
+		return "`" + shellarg.RemoveCommand(path) + "` in PowerShell"
+	}
+	return "`" + shellarg.RemoveCommand(path) + "` on a host"
+}
+
+// forceSyncCommand is how a refusal names the `cargoship sync --force` of
+// p's source on the platform the test runs on (#2046): through compose, or
+// on Windows, where the agent runs without compose, as it is, in
+// PowerShell.
+func forceSyncCommand(p syncRunParams) string {
+	if runtime.GOOS == "windows" {
+		return "`" + fleetForceSyncCommand(p) + "` once, in PowerShell"
+	}
+	return "`" + composeExec + " " + fleetForceSyncCommand(p) + "`"
+}
+
 // onPlatform is posix, or on Windows pwsh: a command's text as CargoShip
 // quotes it for the platform's shell (#2046, shellarg.Quote).
 func onPlatform(posix, pwsh string) string {
@@ -153,7 +176,7 @@ func TestFleetForceSyncCommand(t *testing.T) {
 			p.sourcePath, p.excludePatterns, p.projectID = "/share/100% ^&", []string{"$HOME", "-x"}, "café"
 		}, onPlatform(`cargoship sync --force '/share/100% ^&' s3://b --writer-id w1 --exclude '$HOME' --exclude -x `+
 			`--project 'café'`, `cargoship sync --force '/share/100% ^&' s3://b --writer-id w1 --exclude '$HOME' `+
-			`--exclude '-x' --project 'café'`)},
+			`--exclude -x --project 'café'`)},
 		{"a followed watch path link", func(p *syncRunParams) { p.sourcePath, p.sourceLink = "/share/run-43", "/share/latest" },
 			"cargoship sync --force /share/latest s3://b --writer-id w1"},
 		{"the cycle's other settings", func(p *syncRunParams) {

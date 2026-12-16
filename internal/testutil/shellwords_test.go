@@ -3,6 +3,7 @@ package testutil
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -108,6 +109,34 @@ func TestIsPowerShell(t *testing.T) {
 	for _, tt := range tests {
 		if got := IsPowerShell(tt.shell); got != tt.want {
 			t.Errorf("IsPowerShell(%q) = %v, want %v", tt.shell, got, tt.want)
+		}
+	}
+}
+
+// TestIsWindowsPowerShell: only Windows's powershell is Windows PowerShell
+// 5.1. Off Windows a powershell is pwsh under another name, as on the macOS
+// runners, which pass an argument as pwsh does (#2046 review).
+func TestIsWindowsPowerShell(t *testing.T) {
+	onWindows := runtime.GOOS == "windows"
+	tests := []struct {
+		shell string
+		want  bool
+	}{
+		{"powershell", onWindows},
+		{`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, onWindows},
+		{"/usr/local/bin/powershell", onWindows},
+		{"pwsh", false},
+		{"pwsh.exe", false},
+		{"sh", false},
+	}
+	for _, tt := range tests {
+		if got := IsWindowsPowerShell(tt.shell); got != tt.want {
+			t.Errorf("IsWindowsPowerShell(%q) = %v, want %v", tt.shell, got, tt.want)
+		}
+	}
+	for _, sh := range PowerShells() {
+		if !onWindows && IsWindowsPowerShell(sh) {
+			t.Errorf("PowerShells() has %s, taken for Windows PowerShell off Windows", sh)
 		}
 	}
 }

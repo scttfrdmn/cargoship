@@ -128,7 +128,7 @@ func TestRunOneSync_ParentWithLostDataIsRefused(t *testing.T) {
 			assert.Contains(t, err.Error(), "missing 1 of the 2 data objects")
 			assert.NotContains(t, err.Error(), lostDataBareForce,
 				"the refusal names a bare sync --force, which ignores the watch path's excludes")
-			assert.Contains(t, err.Error(), "--exclude '*.tmp' --exclude 'scratch/'")
+			assert.Contains(t, err.Error(), "--exclude '*.tmp' --exclude scratch/")
 			assert.Contains(t, err.Error(), "`"+composeExec+" "+fleetForceSyncCommand(p)+"`",
 				"it names the sync that keeps the watch path's settings")
 			assert.Contains(t, err.Error(), "the next cycle builds on the version before it")

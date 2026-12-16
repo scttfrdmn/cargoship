@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -397,9 +396,9 @@ func TestRunOneSync_TheNotesWayToAFullVersionRestores(t *testing.T) {
 	res, err := runOneSync(ctx, p)
 	require.NoError(t, err)
 	require.True(t, res.NoChanges, "this writer can't see the delete")
-	rm := regexp.MustCompile("or with `rm '([^']+)'` on a host").FindStringSubmatch(res.ParentNote)
-	require.Len(t, rm, 2, "the note names the entry to remove:\n%s", res.ParentNote)
-	require.NoError(t, os.Remove(rm[1]))
+	entry := p.manifestCache.EntryPath(cacheKeyFor(p))
+	require.Contains(t, res.ParentNote, hostRemoval(entry), "the note names the entry to remove")
+	require.NoError(t, os.Remove(entry))
 
 	res, err = runOneSync(ctx, p)
 	require.NoError(t, err)

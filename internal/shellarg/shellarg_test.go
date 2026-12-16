@@ -42,10 +42,15 @@ func TestQuoteFor(t *testing.T) {
 		// the path of the command it names.
 		{"leading equals", "=ls", "'=ls'", "=ls"},
 		// A command that names a value that may start with "-" puts "--"
-		// before it. PowerShell gets it quoted, since Windows PowerShell
-		// splits an unquoted -a.b into two arguments for a program it runs.
-		{"leading dash", "-x", "-x", "'-x'"},
+		// before it. PowerShell gets one with more than letters, digits and
+		// dashes after its "-" quoted, since Windows PowerShell splits an
+		// unquoted -a.b into two arguments for a program it runs. A flag,
+		// which the budget's retry quotes with its values, stays as it is
+		// (#2046 review).
+		{"leading dash", "-x", "-x", "-x"},
+		{"flag", "--cost-alert", "--cost-alert", "--cost-alert"},
 		{"leading dash with dot", "-a.b", "-a.b", "'-a.b'"},
+		{"leading dash with colon", "-a:b", "-a:b", "'-a:b'"},
 		{"windows path", `C:\Users\me\data`, `'C:\Users\me\data'`, `C:\Users\me\data`},
 		{"windows path with space", `C:\Program Files\x`, `'C:\Program Files\x'`, `'C:\Program Files\x'`},
 		{"en dash", "–x", "'–x'", "'–x'"},

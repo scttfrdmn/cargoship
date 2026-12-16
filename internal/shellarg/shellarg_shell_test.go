@@ -20,7 +20,7 @@ func init() { testutil.ServeShellWords() }
 var trickyArgs = []string{
 	"genomics-2026", "s3://bucket/my prefix/", "two words", "it's", "it’s", "‘a’ ‚b‛", "100%", "%PATH%",
 	"a^b", "a&b", "café/日本", "$HOME", "$(touch injected)", "`touch injected`", "a;touch injected", "a|b", "<x>",
-	"a,b", "@x", "#x", "(x)", "x[1]", "{x}", "~", "~/x", "*", "?", "!x", "=ls", "-x", "-a.b", "–x",
+	"a,b", "@x", "#x", "(x)", "x[1]", "{x}", "~", "~/x", "*", "?", "!x", "=ls", "-x", "--cost-alert", "-a.b", "-a:b", "–x",
 	`C:\Users\me\data`, `C:\Program Files\x`, `C:\Users\O'Brien\cache [1]\ab12.lastscan`, `D:\`, `C:\x\`,
 }
 
