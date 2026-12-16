@@ -729,8 +729,9 @@ func (p accrualPricer) carriedRecap(e *AccrualEntry, now time.Time) (AccrualRepr
 // table's prices are v0.52.x's (its STANDARD storage, PUT and part prices,
 // and RequestsToUpload), which TestPricedUncapped_TheTableIsV052xs pins: if
 // one changed, an entry v0.52.x stored would stop matching, and accrue
-// above its ceiling for good with nothing said, so a change to one prices
-// this marker at v0.52.x's (the #2427 review, N-b).
+// above its ceiling for good with nothing said, so a change to any of them
+// fails that test before it can stop this marker matching v0.52.x's
+// entries (the #2427 review, N-b).
 func (p accrualPricer) pricedUncapped(e *AccrualEntry, now time.Time) bool {
 	table := *e
 	p.price(&table, even(1), now)
