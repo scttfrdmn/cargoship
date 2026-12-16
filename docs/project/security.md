@@ -260,7 +260,9 @@ says how to trust them: a change of key is trusted only when both keys are
   (`stages`, `status`, `export`). The `dvc` commands read the manifests but no
   data. They judge an encrypted version over an encrypted one, and, with a `HEAD`
   of its manifest, a plaintext version over an encrypted one against the key that
-  one is sealed under. **Which
+  one is sealed under. A `HEAD` that fails is refused, and no
+  `--trust-manifest-key` clears it: retry, or run with credentials that may read
+  the manifest. **Which
   warn:** plain `verify`, `list`, `info`, `dataset list`, `dataset versions` and
   `dataset diff`. Their exit code doesn't change. Each takes `--trust-manifest-key`.
 - **Writers** ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)): `sync`,
@@ -302,10 +304,13 @@ says how to trust them: a change of key is trusted only when both keys are
     counts as trusted. When K1 is the account's `aws/s3` key, as under a
     bucket default of `aws:kms` with no key named, don't trust it on each run, since
     that accepts a plaintext version anyone who may write to the bucket stores under
-    it. Write a full version under K2 instead (`sync --force`). Under the same key,
+    it. Write a full version under K2 instead (`sync --force`, or an `upload`
+    without `--incremental`). Under the same key,
     turning on `--encrypt-manifest` needs nothing, an alias included. Data outside
     KMS shows no key, and neither does data stored under another key, with its
-    version, before v0.44.0.
+    version, before v0.44.0. Data that S3 reports stored with SSE-KMS under no
+    key ID, as a store that omits the key ID reports the AWS managed key's, is
+    refused, as a read refuses it, and no key trusted gets past it.
   - A writer doesn't judge an encrypted version's own data over a plaintext
     version, as a read's first sample of it does. Someone who may write to the
     bucket can store one of its chunks again under the account's `aws/s3` key.
@@ -401,6 +406,14 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   KMS key. The refusal says so, and what trusting the bucket's default means when
   it is the account's `aws/s3` key
   ([recovery](/reference/recovery#an-encrypted-manifest-sealed-under-another-key)).
+  One written before v0.44.0 that records its data key is judged by that key, not
+  by how its manifest is stored: those releases stored its manifest under the
+  bucket's default encryption, a KMS key or SSE-S3, whatever its data's key. So a
+  dataset under one key throughout passes, with the v0.44.0 warning, and a move
+  from K to K2 then needs K and K2 trusted. An encrypted version below it stored
+  again under another key is refused, in a bucket whose default is SSE-S3 too. S3
+  dates the manifest, and its date can't be set back, so a version stored since
+  is judged by how its manifest is stored.
 - **What it can't detect.** Anyone allowed `kms:GenerateDataKey` on the key, which
   storing an object under it takes, can write a plaintext manifest the check
   accepts. Each fleet writer is allowed that for its own prefix, so a compromised
@@ -428,14 +441,21 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     encrypted one, which was accepted above: stored under the key that one is
     sealed under, or with both keys of the change trusted. Above that version the
     dataset is judged as one without `--encrypt-manifest`;
-  - a plaintext version stored outside KMS over an encrypted one stored again,
-    under another key, naming no data. A release before v0.52.0 stored such a
-    plaintext version for an `upload --incremental` without `--kms-key-id`, in a
-    bucket whose default is SSE-S3. Neither it nor the version below shows a key
-    to compare with the envelope's, so reads and writers accept it with no flag,
-    and a restore leaves out the files only the replaced version held. Under an
+  - a plaintext version stored outside KMS, that records no data key, over an
+    encrypted one stored again, under another key, naming no data. A release
+    before v0.52.0 stored such a plaintext version for an `upload --incremental`
+    without `--kms-key-id`, in a bucket whose default is SSE-S3. Neither it nor
+    the version below shows a key to compare with the envelope's, so reads, and a
+    writer without `--kms-key-id`, accept it with no flag, and a restore leaves
+    out the files only the replaced version held. A writer with `--kms-key-id`
+    refuses it, as it judges each encrypted version by its own key. Under an
     encrypted version, a read and a writer refuse it, by the key of the first data
-    under a KMS key below.
+    under a KMS key below;
+  - an encrypted version stored again under another key, below a plaintext
+    version written before v0.44.0 that records its data key as an alias
+    (`--kms-key-id alias/…`). An alias names no one key to compare with the
+    envelope's, and `--trust-manifest-key` takes none, so reads accept it with a
+    warning that names the alias.
 
   Neither plain `verify` nor `sync`'s check of the chain it builds on refuses a
   planted version that names an encrypted version's objects, as a compacted

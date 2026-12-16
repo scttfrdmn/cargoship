@@ -719,8 +719,15 @@ bucket's default encryption. If that is the dataset's history, trust both keys
 for the read. When the second key is the account's `aws/s3` key, trusting it
 accepts any plaintext version stored under it over the encrypted one, which
 anyone who may write to the bucket can store: trust it only for that read,
-knowing that. A full version (`sync --force`) builds on neither, so the versions
-after it need neither key. Find out which it is, for each key the refusal names:
+knowing that. A full version (`sync --force --kms-key-id KEY --encrypt-manifest`,
+with the encrypted version's key) builds on neither, and stays encrypted, so the
+versions after it need neither key. If the refusal says the plaintext version
+`has a plaintext manifest written before v0.44.0 that records its data under
+NEW`, a release before v0.44.0 stored it for an `upload --incremental
+--kms-key-id NEW` without `--encrypt-manifest`, and its manifest under the
+bucket's default encryption. It is judged by the key it records, so trust OLD
+and NEW, not the bucket's default key. Find out which it is, for each key the
+refusal names:
 
 1. **Did you change the key?** Compare the new key with your own record: your sync
    commands, config, or the alias's history (CloudTrail `UpdateAlias`). AWS KMS
@@ -794,9 +801,16 @@ refusal names the key, the key it was judged against, and the version above:
   the result need both keys, `--trust-manifest-key OLD --trust-manifest-key NEW`,
   as for any change of key.
   If OLD is the account's `aws/s3` key, don't trust it on each run: write the full
-  version instead (`sync --force`). If you don't know OLD, someone else stored that version, maybe under the account's
+  version instead (`sync --force`, or an `upload` without `--incremental`). If you don't know OLD, someone else stored that version, maybe under the account's
   `aws/s3` key, which anyone who may write to the bucket can use: treat it as an
   incident, as above.
+- **`the data of upload V, OBJECT, a plaintext version, is stored with SSE-KMS
+  under a key S3 doesn't name, …`.** S3 reported no key ID for that data, as an
+  S3-compatible store may for the AWS managed key. A read refuses such data
+  too, and no `--trust-manifest-key` names it. If you know the data, store it
+  again under the writer's key (`aws s3 cp s3://BUCKET/KEY s3://BUCKET/KEY --sse
+  aws:kms --sse-kms-key-id KEY_ARN`), or write a full version. Otherwise treat it
+  as an incident, as above.
 - **`… was read from its encrypted manifest …, but what it holds records no
   manifest encryption`.** CargoShip never seals such a manifest, and no flag gets
   past it. Treat it as an incident, as above.

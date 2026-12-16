@@ -792,13 +792,18 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 // manifests a command read are sealed under, and returns err, the refusals,
 // with the opt-out; nil when there are none (#2300). It is for a command that
 // reads an upload's manifests but none of its data, so it judges only what
-// reads none (manifest.CheckManifestKeys), as the dvc commands do.
+// reads none (manifest.CheckManifestKeys), as the dvc commands do. The
+// opt-out is named only for a key refused: no key trusted clears a HEAD that
+// failed (manifest.ErrManifestUnchecked, #2421 review 3).
 func keysRefusal(w io.Writer, verb string, notes []string, err error) error {
 	for _, n := range notes {
 		_, _ = fmt.Fprintf(w, "⚠️  %s\n", n)
 	}
-	if err == nil {
+	switch {
+	case err == nil:
 		return nil
+	case !errors.Is(err, manifest.ErrManifestKeyNotTrusted):
+		return fmt.Errorf("%s refused: %w", verb, err)
 	}
 	return fmt.Errorf("%s refused: %w; %s", verb, err, trustKeyHint)
 }
@@ -810,7 +815,11 @@ func warnManifestKeys(w io.Writer, notes []string, err error) {
 	for _, n := range notes {
 		_, _ = fmt.Fprintf(w, "⚠️  %s\n", n)
 	}
-	if err == nil {
+	switch {
+	case err == nil:
+		return
+	case !errors.Is(err, manifest.ErrManifestKeyNotTrusted):
+		_, _ = fmt.Fprintf(w, "⚠️  WARNING: a manifest shown couldn't be checked: %v\n", err) // #2421 review 3
 		return
 	}
 	_, _ = fmt.Fprintf(w, "⚠️  WARNING: a manifest shown is not trusted: %v\n"+
