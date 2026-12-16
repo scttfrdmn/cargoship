@@ -281,6 +281,12 @@ records neither, so it only warns.`,
 					return err
 				}
 			}
+			// #2154: and none of its compactions merges a version whose keys
+			// name the bucket it was copied from, before it writes anything,
+			// in a dry run too.
+			if err := refuseQualifiedCompaction(ctx, plan.CompactIDs, fetch, bucket); err != nil {
+				return err
+			}
 			out := cmd.OutOrStdout()
 			// #1858 review round 4: on stderr, and prune exits 1 once it is
 			// done, so a scheduled prune doesn't pass over a backup that
@@ -2472,6 +2478,77 @@ func warnDatasetKeys(ctx context.Context, w io.Writer, all []*manifest.Manifest,
 	}
 	notes, err := manifest.CheckListedManifestKeys(members, sources, trusted)
 	warnManifestKeys(w, notes, err)
+}
+
+// refuseQualifiedCompaction is the refusal of a prune whose compactions,
+// compactIDs, merge a version whose keys name the bucket it was copied from
+// (keyNamingRecordedBucket), read through fetch from bucket, or nil when
+// none does (#2154). A version copied here from another bucket is pruned
+// here, and its compaction records this bucket (#2090), so such a key, as an
+// uploader before v0.16.0 recorded each chunk's, would resolve to an object
+// that isn't stored: prune wrote the compaction, and the check before its
+// deletes then refused, saying another command had deleted those objects. A
+// prune that compacts no such version, such as one with nothing to prune,
+// isn't refused (the #2437 review, N1).
+func refuseQualifiedCompaction(ctx context.Context, compactIDs []string, fetch manifest.ChainFetcher, bucket string) error {
+	for _, id := range compactIDs {
+		target, err := fetch(ctx, id)
+		if err != nil {
+			return fmt.Errorf("load compaction target %s: %w", id, err)
+		}
+		if target.PreviousManifestID == "" {
+			continue // it isn't compacted (compactVersion)
+		}
+		chain, err := manifest.ResolveChain(ctx, target, fetch)
+		if err != nil {
+			return fmt.Errorf("resolve chain of %s: %w", id, err)
+		}
+		for _, m := range chain {
+			if key := keyNamingRecordedBucket(m, bucket); key != "" {
+				return fmt.Errorf("prune does not yet support a copy whose keys name the bucket it was copied from: compacting version %s "+
+					"merges version %s, which records bucket %q, and its key %q names it, but the dataset was read from bucket %q, where "+
+					"the compaction would name objects that aren't stored, so nothing was changed (restore and verify read it from here; "+
+					"keep the dataset unpruned here or, if its versions are the ones stored in bucket %q, prune it there)",
+					id, m.UploadID, m.Bucket, key, bucket, m.Bucket)
+			}
+		}
+	}
+	return nil
+}
+
+// keyNamingRecordedBucket is a key of m, read from bucket, that names the
+// bucket m records instead, or "" when there is none (#2154): a key that
+// resolves to another object under bucket than under m's own
+// (manifest.ResolveObjectKey), such as the bucket-qualified path or
+// path-style URL an uploader before v0.16.0 recorded each chunk's key as. A
+// manifest that records bucket, or no bucket, names none, and so does one
+// whose keys are relative to its prefix, as every release since v0.16.0
+// records them: those resolve to one object under either bucket.
+func keyNamingRecordedBucket(m *manifest.Manifest, bucket string) string {
+	if m.Bucket == "" || m.Bucket == bucket {
+		return ""
+	}
+	names := func(key string) bool {
+		return key != "" && manifest.ResolveObjectKey(m.Prefix, m.Bucket, key) != manifest.ResolveObjectKey(m.Prefix, bucket, key)
+	}
+	for _, c := range m.Chunks {
+		if names(c.S3Key) {
+			return c.S3Key
+		}
+	}
+	for _, f := range m.Files {
+		if names(f.S3Key) {
+			return f.S3Key
+		}
+	}
+	for _, s := range m.Shards {
+		for _, key := range s.ChunkKeys {
+			if names(key) {
+				return key
+			}
+		}
+	}
+	return ""
 }
 
 // encryptedPruneRefusal is prune's refusal of datasetID, under bucket and
