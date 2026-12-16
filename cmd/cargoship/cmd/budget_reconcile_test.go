@@ -168,6 +168,25 @@ func accrualEntryOf(t *testing.T, uploadID string) []cost.AccrualEntry {
 	return out
 }
 
+// withoutSmall is listed with each upload's Small (#2275) left out, for a
+// test of the rest of what a listing counts, once it has checked that
+// Small counted each class's data as Data does. The #2275 tests pin what
+// it counts of small objects.
+func withoutSmall(t *testing.T, listed map[string]cost.ListedUpload) map[string]cost.ListedUpload {
+	t.Helper()
+	out := make(map[string]cost.ListedUpload, len(listed))
+	for id, u := range listed {
+		for class, m := range u.Data {
+			s := u.Small[class]
+			assert.Equal(t, []int64{m.Objects, m.Bytes}, []int64{s.Objects, s.Bytes}, "upload %q's %s: Small counts its data", id, class)
+		}
+		assert.Len(t, u.Small, len(u.Data), "upload %q: Small counts no other class", id)
+		u.Small = nil
+		out[id] = u
+	}
+	return out
+}
+
 // fileBytes is the file at path, or nil when there is none.
 func fileBytes(t *testing.T, path string) []byte {
 	t.Helper()
@@ -660,7 +679,7 @@ func TestListReconcileLocation(t *testing.T) {
 		"u2": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 5, Objects: 1, Oldest: at, Newest: at}}, Other: 1, Newest: at},
 		"u4": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 1021, Objects: 6, Oldest: at, Newest: at}}, Manifest: true, Other: 2,
 			Newest: at.Add(2 * time.Hour)},
-	}, got, "each class dated by its own data; a control object is one only at the upload's root, and dates only Newest")
+	}, withoutSmall(t, got), "each class dated by its own data; a control object is one only at the upload's root, and dates only Newest")
 
 	f.missing = map[string]bool{"b": true}
 	got, missing, err = listReconcileLocation(context.Background(), f, "b", "p", nil)

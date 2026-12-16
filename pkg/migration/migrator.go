@@ -206,6 +206,7 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 	result.ShardIDs = uploadResult.ShardIDs
 	result.ChunksCreated = uploadResult.ChunksCreated
 	result.ObjectsStored = uploadResult.ObjectsStored
+	result.SmallObjects = uploadResult.SmallObjects // #2275
 	result.CompressionRatio = uploadResult.CompressionRatio
 	result.ManifestLocation = uploadResult.ManifestLocation
 
@@ -487,6 +488,7 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 		ShardIDs:         shardIDs,
 		ChunksCreated:    result.TotalChunks,
 		ObjectsStored:    result.StoredObjects(),
+		SmallObjects:     result.SmallObjects(),
 		CompressionRatio: 0.0, // Not directly available from Result
 		ManifestLocation: fmt.Sprintf("s3://%s/%s", dest.Bucket,
 			manifest.UploadKey(dest.Key, result.UploadID, manifest.ManifestFileNameGZ)),
@@ -776,4 +778,6 @@ type uploadStats struct {
 	// vanished, were replaced, or changed while they were read (#1766): the
 	// manifest records the rest, so the migration isn't a success.
 	LeftOut *pipeline.SkippedFilesError
+	// SmallObjects is pipeline.Result.SmallObjects (#2275).
+	SmallObjects *pricingfallback.SmallObjects
 }
