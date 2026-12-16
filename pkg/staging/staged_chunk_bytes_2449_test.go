@@ -67,31 +67,40 @@ func TestStagingBufferManager_ASimilarChunkHoldsItsOwnBytes(t *testing.T) {
 // the chunk, in another critical section. A release of that chunk in between
 // left the stream a duplicate, with no Data, of bytes nothing held: the
 // #2429 review's I1(b) again. The store decides it again, and the buffer is
-// returned only once it is stored.
+// returned only once it is stored. The chunk holding the bytes may be the
+// stream's own, staged again, or another stream's (#2461's review).
 func TestStagingBufferManager_AReleaseBeforeTheStoreLeavesADuplicateItsBytes(t *testing.T) {
-	sbm := startedTestManager(t)
-	parts := testParts2429(t, 2, 64<<10)
-	x, y := parts[0], parts[1]
-	stage2025(t, sbm, "s", x)
-	released := false
-	sbm.beforeStore = func() {
-		if !released {
-			released = true
-			sbm.ReleaseStagedChunk("s") // as CleanupExpired, or the caller done with it, may
-		}
-	}
-	stage2025(t, sbm, "s", x)
-	require.True(t, released)
-	stage2025(t, sbm, "u", y) // which a buffer returned to the pool would be read into
+	for _, holder := range []string{"s", "h"} {
+		t.Run("holder "+holder, func(t *testing.T) {
+			sbm := startedTestManager(t)
+			parts := testParts2429(t, 2, 64<<10)
+			x, y := parts[0], parts[1]
+			stage2025(t, sbm, holder, x)
+			released := false
+			sbm.beforeStore = func() {
+				if !released {
+					released = true
+					sbm.ReleaseStagedChunk(holder) // as CleanupExpired, or the caller done with it, may
+				}
+			}
+			stage2025(t, sbm, "s", x)
+			require.True(t, released)
+			stage2025(t, sbm, "u", y) // which a buffer returned to the pool would be read into
 
-	got, err := sbm.GetStagedChunk("s")
-	require.NoError(t, err)
-	assert.True(t, bytes.Equal(x, got.Data), "s holds its bytes, which no other chunk does")
-	assert.False(t, got.IsDuplicate)
-	assert.Zero(t, sbm.GetDuplicateReferenceCount(got.Hash), "it references no chunk")
-	u, err := sbm.GetStagedChunk("u")
-	require.NoError(t, err)
-	assert.True(t, bytes.Equal(y, u.Data))
+			got, err := sbm.GetStagedChunk("s")
+			require.NoError(t, err)
+			assert.True(t, bytes.Equal(x, got.Data), "s holds its bytes, which no other chunk does")
+			assert.False(t, got.IsDuplicate)
+			assert.Zero(t, sbm.GetDuplicateReferenceCount(got.Hash), "it references no chunk")
+			u, err := sbm.GetStagedChunk("u")
+			require.NoError(t, err)
+			assert.True(t, bytes.Equal(y, u.Data))
+			if holder != "s" {
+				_, err := sbm.GetStagedChunk(holder)
+				assert.Error(t, err, "%s is released", holder)
+			}
+		})
+	}
 }
 
 // TestStagingBufferManager_AKeptChunkIsStagedAgainNow pins #2449's fifth
