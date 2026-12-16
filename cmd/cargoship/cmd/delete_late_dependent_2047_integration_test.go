@@ -38,9 +38,11 @@ func TestDelete_ADependentWrittenDuringItsLastListingsIsRefused(t *testing.T) {
 	isUploadsListing := func(r *http.Request) bool {
 		return r.Method == http.MethodGet && r.URL.Query().Has("uploads")
 	}
+	// StoredUploads' look for a manifest object in a root, which since #2169
+	// lists the root's manifest.… names with a "/" delimiter, not one key.
 	isPriorKeyLook := func(r *http.Request) bool {
 		q := r.URL.Query()
-		return r.Method == http.MethodGet && q.Get("list-type") == "2" && q.Get("max-keys") == "1" &&
+		return r.Method == http.MethodGet && q.Get("list-type") == "2" && q.Get("delimiter") == "/" &&
 			strings.HasSuffix(q.Get("prefix"), "/manifest.")
 	}
 	for _, c := range []struct {

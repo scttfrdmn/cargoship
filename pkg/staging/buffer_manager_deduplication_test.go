@@ -16,7 +16,7 @@ func TestStagingBufferManager_WithDeduplication(t *testing.T) {
 	config.MaxBufferSizeMB = 64
 	config.TargetChunkSizeMB = 16
 
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 	require.NotNil(t, manager.deduplicator)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -29,7 +29,7 @@ func TestStagingBufferManager_WithDeduplication(t *testing.T) {
 
 func TestStagingBufferManager_DeduplicateIdenticalChunks(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -125,7 +125,7 @@ func TestStagingBufferManager_DeduplicateIdenticalChunks(t *testing.T) {
 
 func TestStagingBufferManager_SimilarityDetection(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -212,7 +212,7 @@ func TestStagingBufferManager_SimilarityDetection(t *testing.T) {
 
 func TestStagingBufferManager_SmallChunksSkipDeduplication(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -256,7 +256,7 @@ func TestStagingBufferManager_SmallChunksSkipDeduplication(t *testing.T) {
 
 func TestStagingBufferManager_DeduplicationStats(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -312,7 +312,7 @@ func TestStagingBufferManager_DeduplicationStats(t *testing.T) {
 
 func TestStagingBufferManager_ReleaseChunkWithDeduplication(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -398,11 +398,12 @@ func TestStagingBufferManager_ReleaseChunkWithDeduplication(t *testing.T) {
 	refCount := manager.GetDuplicateReferenceCount(hash)
 	assert.Equal(t, 1, refCount)
 
-	// Release duplicate chunk
+	// Release duplicate chunk, by its stream (#2025)
 	mu2.Lock()
-	chunkID2 := chunk2.ID
+	stream2 := chunk2.StreamID
 	mu2.Unlock()
-	manager.ReleaseStagedChunk(chunkID2)
+	assert.Equal(t, "release2", stream2)
+	manager.ReleaseStagedChunk(stream2)
 
 	// Verify reference was cleaned up
 	refCount = manager.GetDuplicateReferenceCount(hash)
@@ -412,14 +413,14 @@ func TestStagingBufferManager_ReleaseChunkWithDeduplication(t *testing.T) {
 	mu1.Lock()
 	chunkID1 := chunk1.ID
 	mu1.Unlock()
-	retrieved, err := manager.GetStagedChunk(chunkID1)
+	retrieved, err := manager.GetStagedChunk("release1")
 	require.NoError(t, err)
 	assert.Equal(t, chunkID1, retrieved.ID)
 }
 
 func TestStagingBufferManager_CleanupExpiredWithDeduplication(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -476,7 +477,7 @@ func TestStagingBufferManager_CleanupExpiredWithDeduplication(t *testing.T) {
 
 func TestStagingBufferManager_ClearDeduplicationCache(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -512,7 +513,7 @@ func TestStagingBufferManager_ClearDeduplicationCache(t *testing.T) {
 
 func TestStagingBufferManager_ContentTypeAwareness(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -600,7 +601,7 @@ func TestStagingBufferManager_ContentTypeAwareness(t *testing.T) {
 
 func BenchmarkStagingBufferManager_DeduplicationProcessing(b *testing.B) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(b, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -645,7 +646,7 @@ func createStagingCallback(resultChan chan<- *StagedChunk, errorChan chan<- erro
 
 func TestStagingRequest_CallbackExecution(t *testing.T) {
 	config := DefaultStagingConfig()
-	manager := NewStagingBufferManager(config)
+	manager := newTestBufferManager(t, config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

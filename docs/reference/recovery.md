@@ -164,6 +164,60 @@ what to run.
    - **The cap can't be raised for a resume.** It is the `--max-delete-percent`
      the sync ran with, or the watch path's `max_delete_percent` for a fleet
      cycle; for an upload it is 50%.
+6. **When its partial manifest isn't trusted** (an `--encrypt-manifest`
+   upload, since v0.54.0,
+   [#2364](https://github.com/scttfrdmn/cargoship/issues/2364)). The partial
+   manifest records which files the interrupted run stored, which the resume
+   skips, so a resume reads only one sealed under the upload's own KMS key.
+   Nothing was stored, and the state is kept.
+   - `… is sealed under KMS key …, not under the upload's key, …`: if the
+     message says `(now key …)`, the upload's `--kms-key-id` alias was
+     re-pointed while it was interrupted. Point the alias back at the key it
+     named when the upload started, and run the resume again. Otherwise
+     someone stored a partial under another key: start the upload again as
+     a new one.
+   - `refusing a possible downgrade to a plaintext manifest: … is a plaintext one, …, stored …`
+     (or `… which S3 gave no date for …`): the encrypted partial manifest
+     isn't there, and a plaintext one is. Only a release before v0.43.0
+     stored an `--encrypt-manifest` upload's partial in plaintext. Start the
+     upload again as a new one (without `--resume`) and remove the state
+     with `cargoship resume clean <upload-id>`.
+   - `… its partial manifest is encrypted, …. The plaintext partial manifest beside it (manifest.partial.json.gz) is not read …`
+     (`create upload --resume`, exit `2`), or
+     `… Its partial manifest is encrypted, …; the plaintext one beside it (manifest.partial.json.gz) is not read …`
+     (a resume without the KMS settings): resume it with
+     `cargoship resume <upload-id>`, on the host that started it, which reads
+     the encrypted one.
+   - `… stored s3://… under KMS key …, and nothing else records the key it was started with …`
+     (`create upload --resume`, exit `2`): this host has no local resume
+     state of the upload, so only its partial manifest, if it has one,
+     records its key, and anyone who may write to the bucket can store that.
+     An object it stored is under a KMS key this run wouldn't store the rest
+     under. Resume it with `cargoship resume <upload-id>` on the host that
+     started it. With no partial manifest, an upload started without
+     `--encrypt-manifest` also resumes here with `--kms-key-id` set to the key
+     the message names. If it names an alias with the key it points at now,
+     or the bucket's default encryption, and that changed while the upload was
+     interrupted, an upload started without `--encrypt-manifest` may point the
+     alias or set the default back and resume here. If
+     it says instead that the encryption of the objects `can't be checked`
+     (exit `1`), grant what it names (`s3:ListBucket`, `s3:GetObject`,
+     `s3:GetEncryptionConfiguration` or `kms:DescribeKey`) and run the command
+     again, or pass the key you know it was started with (`--kms-key-id ""` for
+     none, which is right only if the key the message names is the bucket's
+     default). Pass it only for an upload started without `--encrypt-manifest`:
+     `create upload` writes the manifest in plaintext, and with the encrypted
+     partial manifest gone nothing here tells whether it was. Resume one that
+     was with `cargoship resume <upload-id>` on the host that started it.
+   - `refusing to resume upload …: its local resume state records that it was started without --encrypt-manifest, and an encrypted partial manifest is stored for it, …, so the two disagree …`
+     (exit `1`):
+     anyone who may write to the bucket can store that object. If the upload
+     was started without `--encrypt-manifest`, delete the object the message
+     names, and run the resume again.
+
+   To start again, first delete what the interrupted run stored
+   (`cargoship delete s3://BUCKET/PREFIX/uploads/<upload-id> --dry-run`, then
+   without `--dry-run`), or it stays billed.
 
 See [What a resume keeps](/guides/resuming#what-a-resume-keeps) for each
 check, and [Troubleshooting](/reference/troubleshooting#uploads) for the

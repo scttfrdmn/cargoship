@@ -129,8 +129,12 @@ func TestCleanupPartialUpload_CountsNothingAnEmptyAnswerDoesntConfirm(t *testing
 		uploadedKeys: []string{"uploads/u/shard-0/chunk-1.tar.zst", "uploads/u/shard-1/chunk-2.tar.zst",
 			"uploads/u/shard-2/chunk-3.tar.zst"}} // chunk-3's PUT never landed
 	var err error
-	out := captureStdout2004(t, func() { err = p.cleanupPartialUpload(context.Background()) })
-	t.Log(out)
+	var out string
+	// #2420: the cleanup's warnings are on stderr, its progress on stdout.
+	warn := captureStderr(t, func() {
+		out = captureStdout2004(t, func() { err = p.cleanupPartialUpload(context.Background()) })
+	})
+	t.Log(out, warn)
 	var ci *CleanupIncompleteError
 	require.ErrorAs(t, err, &ci)
 	assert.Equal(t, 2, ci.Total, "the objects S3 held")
@@ -144,9 +148,10 @@ func TestCleanupPartialUpload_CountsNothingAnEmptyAnswerDoesntConfirm(t *testing
 		"what S3 still holds is left; chunk-3 and the partial manifest, which it never held, are gone")
 	assert.NotContains(t, out, "Cleanup complete")
 	for _, k := range held {
-		assert.Contains(t, out, "⚠️  Could not delete s3://b/"+k+": "+notConfirmed+". It may still be stored and billed")
+		assert.Contains(t, warn, "⚠️  Could not delete s3://b/"+k+": "+notConfirmed+". It may still be stored and billed")
 	}
-	assert.Contains(t, out, "⚠️  Cleanup incomplete: deleted 0 of 2 objects")
+	assert.Contains(t, warn, "⚠️  Cleanup incomplete: deleted 0 of 2 objects")
+	assert.NotContains(t, out, "⚠️", "a warning on stdout")
 }
 
 // misreadStore is an S3 endpoint that holds held, lists it, and answers each
@@ -253,9 +258,13 @@ func TestCleanupPartialUpload_CountsEachKeySentOnce(t *testing.T) {
 				UploadID: "u", UseRealS3: true, CleanupOnFailure: true},
 				directUploader: &DirectUploaderStage{sent: tc.sent}}
 			var err error
-			out := captureStdout2004(t, func() { err = p.cleanupPartialUpload(context.Background()) })
-			t.Log(out)
-			assert.NotContains(t, out, "AccessDenied", "no line names the misread refusal")
+			var out string
+			// #2420: the cleanup's warnings are on stderr.
+			warn := captureStderr(t, func() {
+				out = captureStdout2004(t, func() { err = p.cleanupPartialUpload(context.Background()) })
+			})
+			t.Log(out, warn)
+			assert.NotContains(t, out+warn, "AccessDenied", "no line names the misread refusal")
 			if tc.wantFailed == nil {
 				require.NoError(t, err)
 				assert.Contains(t, out, fmt.Sprintf("✅ Cleanup complete: %d objects deleted", tc.wantTotal))

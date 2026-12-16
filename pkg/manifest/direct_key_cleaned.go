@@ -146,7 +146,9 @@ func cleanedFileKey(m *Manifest, f *FileEntry) bool {
 // v0.31.0 to v0.43.x stored a file at, "<c>/uploads/<id>/<path>", with no
 // files/ segment, and <path> is a chunk's, under a shard-… directory, as the
 // chunked uploaders store them, or a manifest's, a name in the root that
-// starts with "manifest.", which StoredUploads.Holding looks for. A file of
+// starts with "manifest.", as every manifest object's does: a wider rule
+// than the one StoredUploads.Holding takes one by (IsManifestObjectName,
+// #2169), so as to keep more, not less. A file of
 // that form can be at any key of the root, so an entry can name such an
 // object by a path it claims. One of an upload stored at c that hasn't saved
 // its first manifest yet (#1691) is in a root Holding finds nothing in.
