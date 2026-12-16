@@ -304,7 +304,7 @@ Examples:
 					printSlashed(cmd.ErrOrStderr(), "Would restore", se.SlashedTargets(filePaths, outputDir))
 				}
 				copies.print(cmd.ErrOrStderr())
-				refusal := planRefusal(se, copies, targetPaths, outputDir)
+				refusal := planRefusal(se, copies, targetPaths, outputDir, !report.AllAccessible())
 				refusal.print(cmd.ErrOrStderr())
 				// #1119: chunkKeys are resolved keys; StoredBytes resolves the
 				// manifest's own keys to match, and counts direct objects too.
@@ -1082,10 +1082,11 @@ func deprecateCacheGB(cmd *cobra.Command) {
 // the rest it decides (planRefusal), and says on stderr. On Windows that
 // leaves out whether a destination that isn't there can be created, which
 // the restore finds as it creates it (manifest.DryRunRefusal, #2146 review,
-// I1).
+// I1), and whether one that is can be written in, which a restore that
+// requests a retrieval finds as it writes there (#2459).
 const dryRunUnchecked = "   Not checked:       whether the destination ignores case or Unicode normalization, or, on Windows, makes " +
 	"8.3 short names\n" +
-	"                      or can be created when it isn't there;\n" +
+	"                      or can be created when it isn't there, or written in;\n" +
 	"                      the restore probes it with files before it requests a retrieval or writes anything\n"
 
 // dryRunRefusal is what a dry run says of a restore's refusal as a whole,
@@ -1100,12 +1101,19 @@ type dryRunRefusal struct {
 // planRefusal is the dryRunRefusal of a restore of targets through se to
 // destDir, decided without writing there (manifest.DryRunRefusal). One
 // whose copies refuse it is refused for them first, as copies says, so it
-// says nothing more.
-func planRefusal(se *manifest.SelectiveExtractor, copies copiesPlan, targets []string, destDir string) dryRunRefusal {
+// says nothing more. #2459: one that retrieves, which requests a Glacier
+// retrieval first, is refused for a directory it can't write files in
+// too, before it requests one (manifest.DryRunRetrievalRefusal).
+func planRefusal(se *manifest.SelectiveExtractor, copies copiesPlan, targets []string, destDir string,
+	retrieves bool) dryRunRefusal {
 	if copies.refusal != nil {
 		return dryRunRefusal{}
 	}
-	err := se.DryRunRefusal(targets, destDir)
+	refusal := se.DryRunRefusal
+	if retrieves {
+		refusal = se.DryRunRetrievalRefusal
+	}
+	err := refusal(targets, destDir)
 	var may *manifest.ConditionalRefusal
 	if errors.As(err, &may) {
 		return dryRunRefusal{may: may}

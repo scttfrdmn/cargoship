@@ -587,7 +587,7 @@ For a small upload whose one chunk is in DEEP_ARCHIVE, the dry run prints:
    Data transfer out: $0.0027 USD
                       if the data leaves AWS for the internet; to EC2 in us-east-1 it transfers nothing billable
    Not checked:       whether the destination ignores case or Unicode normalization, or, on Windows, makes 8.3 short names
-                      or can be created when it isn't there;
+                      or can be created when it isn't there, or written in;
                       the restore probes it with files before it requests a retrieval or writes anything
 ```
 
@@ -669,6 +669,24 @@ could share an 8.3 short name, whether it makes short names (see
 they created only while it is still that directory, and empty. A restore whose
 chunks can all be read now makes the same checks when it starts.
 
+Since v0.54.0 such a restore, and `restore jobs check` before it requests a
+retrieval again, also checks that it can write its files at the destination
+([#2459](https://github.com/scttfrdmn/cargoship/issues/2459)). It tries each
+directory it writes files in the way the restore writes them: it creates and
+removes a file there named like a restore's temporary file. Where it would
+make a directory first, it makes that directory and removes it. So a
+directory's ACL is honoured, on Windows too, not only its mode bits. A
+destination that is there but read-only is refused with
+`write in destination directory …: permission denied`, and a directory it
+can't make there with `create destination directory: mkdir …`, each saying
+that no retrieval was requested. Before, the retrieval was requested and paid
+for, a job saved, and its download failed every file. Files written only
+in a directory under the destination that can be written to aren't refused,
+nor are those `--skip-existing` keeps. A directory the check made and couldn't
+remove, as under an ACL that allows making a directory but not removing one,
+is named in the refusal. A restore whose chunks can all be read makes no such
+check: it pays for nothing first, and fails each file it can't write.
+
 `--dry-run` writes nothing at the destination, so it doesn't probe it. Since
 v0.54.0 it makes these checks for each answer the probes could give, and only
 reads what is at the destination
@@ -707,8 +725,16 @@ When the restore may create it, what it does next is said too:
   `⚠️  Otherwise, may refuse, if the destination ignores case: …`, and
   `may_refuse` lists both.
 
+For a restore that requests a retrieval, the dry run asks the same check of
+each directory there that the restore writes files in, or makes one in. On
+Linux with `faccessat2`, one you can't write to is `⚠️  Would refuse: write in
+destination directory …: permission denied`. Elsewhere it is
+`⚠️  May refuse, if no ACL or privilege lets the restore write files there: …`,
+or `… create directories there: …`. That refusal comes after any other the dry
+run finds, as the restore checks it last.
+
 On Windows the dry run doesn't check whether a destination can be created,
-and `Not checked` says so. The reason given for a refusal made whatever the
+or written in, and `Not checked` says so. The reason given for a refusal made whatever the
 probes answer is the one the restore gives on a destination that ignores
 neither case nor normalization. Elsewhere the restore may name another
 reason first. The summary still ends with `Not checked`, for what the
