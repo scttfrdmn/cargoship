@@ -41,17 +41,6 @@ func entriesByID(t *testing.T, l AccrualLedger) map[string]AccrualEntry {
 
 var adoptNow = day(2027, 6, 10)
 
-// recordedAt2446 is when a test that checks a record's first month
-// (firstMonthList) dates the record (#2446). Adoption floors an entry's
-// first month at what its record cost (firstMonth), and firstMonthList
-// measures what the entry accrues from its start to a calendar month on,
-// which is that month only where the two calendar months it spans are as
-// long: here December's 31 days, then January's. Dated by the wall clock, a
-// record made in January or later, or in the hour before December, accrued
-// more or less in that span than the month it was floored at, and the
-// tests failed.
-var recordedAt2446 = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-
 // TestAdoptLegacy_EachRecordOnce: every legacy record with no entry is
 // adopted, once, at the table's rate for its class, erring high for a class
 // the table doesn't price; a record with an entry, or one its digest
