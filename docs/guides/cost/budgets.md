@@ -1374,9 +1374,41 @@ there, and `--adopt` books no move it can't size. That isn't so where an
 open entry of the upload in the same project is recorded at the location
 that holds it: the data is known to be there, so the other entry's is gone,
 and it closes as it would for a copy counted there. An
-upload resumed by v0.52.0 can have files under both roots. Under a prefix
-whose cleaned form is the bucket root (`x/..`), such files still aren't
-counted.
+upload resumed by v0.52.0 can have files under both roots.
+When the run lists the prefix cleaned too (`s3://b/x/y`), because
+`--location` names it or an entry is recorded there, its listing leaves out
+what the listing of `s3://b/x//y` counted there. Before v0.54.0 it reported
+those files again, as untracked data of an upload with no final manifest
+there (`no_final_manifest`), in the report and in `--json`'s `untracked`,
+while the upload's entry counted them. `--adopt` didn't adopt them there,
+as it adopts no data without a final manifest. But an entry recorded
+before v0.52.0 records no location, and a reconcile places it at the one
+listed location that holds its upload: a run that listed `s3://b/x/y` and
+not `s3://b/x//y` placed it at `s3://b/x/y`, where the files are. A later
+run with both listed and `--adopt` then opened a second entry for the same
+files at `s3://b/x//y`, which counted them twice, erring high. Since
+v0.54.0 a run that lists both places such an entry at `s3://b/x//y`, and
+opens no second entry beside one placed at `s3://b/x/y` before, so the
+files are counted once
+([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)). What
+else is stored in the upload's root there is still reported.
+Under a prefix that cleans to the bucket root (`s3://b/x/..`, `s3://b/.`),
+such files aren't counted, and the upload's entry is left as booked
+(`manifest_only`). A direct upload before v0.52.0 stored them at the bucket
+root's `uploads/<id>/files/`, the keys a bucket-root upload's files have,
+and nothing tells the two apart, so no command takes them for the upload's:
+restore, `verify`, `delete` and a resume look for its files under the prefix
+as typed (#2095), and reconcile keeps to the same rule. A run that lists the
+bucket root too finds them there, as untracked data with no final manifest
+(`no_final_manifest`). Since v0.54.0 its reason names the upload's manifest
+at the prefix, and says they may be the upload's only copies; before, it
+said they were an upload's still running, or interrupted. The entry counts the
+files as the upload booked them, which is right while they are stored. Once
+you remove them, as [Resuming](/guides/resuming#copies-at-the-bucket-root-from-before-v0-52-0)
+describes, it errs high until `cargoship delete` of the upload closes it. An
+upload resumed by v0.52.0 stored its files again under the prefix as typed,
+and is measured by them. The copies at the bucket root count in none of its
+entries ([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)).
 What it
 finds is written as closes, re-pricings and new entries dated at the snapshot,
 the store's time when the listing began. Nothing already in the ledger is
@@ -1433,7 +1465,9 @@ with its code and the reason:
 - `manifest_only`: its manifest is stored, but nothing else is under
   `uploads/<id>/`. A direct upload before v0.31.0 stored its files at
   `<prefix>/<path>`, outside it, so reconcile can't tell whether they are
-  still there. Or, under a prefix with an interior `//`, or a `.` or `..`
+  still there. So did a direct upload before v0.52.0 to a prefix that cleans
+  to the bucket root, at the bucket root's `uploads/<id>/files/`, which
+  reconcile doesn't count (above), and the reason says so since v0.54.0. Or, under a prefix with an interior `//`, or a `.` or `..`
   segment, reconcile can't count all of a direct upload's files, so it
   counts none of them. That includes one whose root under the prefix
   cleaned holds an object that is neither a file the manifest records nor
