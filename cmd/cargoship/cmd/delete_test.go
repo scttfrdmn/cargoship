@@ -190,6 +190,33 @@ func TestDeletablePriors(t *testing.T) {
 	assert.ErrorContains(t, err, "AccessDenied", "a root that can't be listed deletes nothing")
 }
 
+// TestDeletablePriors_AFileNamedLikeAManifest pins #2169 at delete and prune.
+// A direct upload before v0.52.0 under x//y stored its files under the
+// prefix cleaned, at x/y/uploads/V/files/…, keys with no other (#2088 review
+// H1), so each is kept only when an upload root it is in holds a manifest.
+// One of its files, src/vendor/uploads/v1/manifest.txt, made the root
+// …/files/src/vendor/uploads/v1/ hold one, so delete kept it and the files
+// beside it, billed and named by nothing once the manifest was deleted.
+// Only a manifest object makes a root another upload's now, so they are
+// deleted with the upload. Those in a root that holds a manifest are still
+// kept.
+func TestDeletablePriors_AFileNamedLikeAManifest(t *testing.T) {
+	const named, held = "x/y/uploads/V/files/src/vendor/uploads/v1/", "x/y/uploads/V/files/lib/uploads/v2/"
+	f := &fakeLister{pageSize: 1, objects: map[string]int64{
+		named + "manifest.txt": 1, named + "lib.go": 1,
+		held + "manifest.txt": 1, held + "lib.go": 1, held + manifest.ManifestFileNameGZ: 1, // another upload's
+	}}
+	keys := []string{named + "lib.go", named + "manifest.txt", held + "lib.go", held + "manifest.txt"}
+	priors := map[string][]string{}
+	for _, k := range keys {
+		priors[k] = nil // a file's key under the prefix cleaned has no other
+	}
+	deletable, kept, err := deletablePriors(context.Background(), manifest.NewStoredUploads(f, "b"), keys, priors, nil, existingSet{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{named + "lib.go", named + "manifest.txt"}, deletable, "a file named manifest.txt is no manifest")
+	assert.Equal(t, []string{held + "lib.go", held + "manifest.txt"}, kept, "a root that holds a manifest is another upload's")
+}
+
 // TestDeletablePriors_LegacyTwin: a chunk of an archive a sync before #1012
 // wrote under "uploads/" is at its pre-#1012 twin, "uploads//uploads/<id>/…",
 // and not at its key. The object at its prior key is then another one, and is

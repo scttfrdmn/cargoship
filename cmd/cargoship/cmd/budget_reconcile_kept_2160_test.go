@@ -48,12 +48,16 @@ func (f slowDownAt2160) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2I
 // names the first such object, counts the rest, and says how to remove them,
 // as one is held when S3 denies reconcile the check. Any other failure of the
 // check stops the run. An upload with nothing kept there is counted as
-// before.
+// before. #2169: a file named "manifest.…" that no manifest object is named,
+// such as the source's src/vendor/uploads/v1/manifest.txt, made the root it
+// is in hold a manifest, so neither it nor any object beside it was counted,
+// while the resume kept them. It holds none now.
 func TestListReconcileLocation_CountsWhatAResumeKeptUnderThePrefixCleaned(t *testing.T) {
 	standard := func(bytes, objects int64) map[string]cost.ListedClass {
 		return map[string]cost.ListedClass{"STANDARD": {Bytes: bytes, Objects: objects, Oldest: cleanedAt, Newest: cleanedAt}}
 	}
 	const nested, nestedHeld = "files/wp/uploads/2024/old.jpg", "files/d/uploads/B/x.txt"
+	const named2169 = "files/src/vendor/uploads/v1/manifest.txt" // a file of the source (#2169)
 	for _, tc := range []struct {
 		name string
 		// stored is what x/y/uploads/V/ holds, by key below it; the upload's
@@ -72,6 +76,14 @@ func TestListReconcileLocation_CountsWhatAResumeKeptUnderThePrefixCleaned(t *tes
 		{name: "that, and the copy of a file", stored: map[string]int64{"files/a.txt": 10, nested: 7}, want: standard(47, 4)},
 		{name: "an object in an upload root below the upload's own that holds a manifest",
 			stored: map[string]int64{nestedHeld: 5, "files/d/uploads/B/manifest.json.gz": 1}, want: standard(30, 2)},
+		// #2169: a file named manifest.… makes no root another upload's; a
+		// manifest object does, found past names that sort before it.
+		{name: "a file named manifest.txt in an upload root below the upload's own",
+			stored: map[string]int64{named2169: 6}, want: standard(36, 3)},
+		{name: "that, and a file beside it", stored: map[string]int64{named2169: 6, "files/src/vendor/uploads/v1/lib.go": 4},
+			want: standard(40, 4)},
+		{name: "that, beside a manifest", stored: map[string]int64{named2169: 6, "files/src/vendor/uploads/v1/manifest.a.txt": 2,
+			"files/src/vendor/uploads/v1/manifest.json.gz": 1}, want: standard(30, 2)},
 		{name: "an object with an empty segment there", stored: map[string]int64{"files/d//e.txt": 3}, want: standard(30, 2)},
 		{name: "an object with a . segment there", stored: map[string]int64{"files/./f.txt": 3}, want: standard(30, 2)},
 		{name: "an object beside files/", stored: map[string]int64{"g.txt": 3}, want: standard(30, 2)},
