@@ -190,14 +190,17 @@ resume skips the file, it checks the file is still that one, unchanged since.
 So a rewrite made during the resume, after the re-read reached the file, is
 stored again too: a file replaced by a rename over it (as `rsync` and an
 editor's save do) has another identity, and one rewritten in place has
-another status change time, which, unlike the modification time, can't be
-set back. A rewrite during the resume can still be missed in these cases:
+another status change time, which the calls that set a file's times
+(`utimes`, and `SetFileTime` on Windows) don't set. A rewrite during the
+resume can still be missed in these cases:
 
-- **In place, on Windows.** NTFS keeps a change time, but Go's `os.Stat`
-  doesn't expose it, so CargoShip reads no status change time on Windows
-  ([#2418](https://github.com/scttfrdmn/cargoship/issues/2418)). There a
-  file rewritten in place during the resume, at the same size and with its
-  last write time set back, keeps the old bytes.
+- **In place, on a volume that keeps no change time.** On Windows the
+  status change time is NTFS's and ReFS's ChangeTime, which CargoShip reads
+  from the open file, since Go's `os.Stat` doesn't expose it
+  ([#2418](https://github.com/scttfrdmn/cargoship/issues/2418)). FAT and
+  exFAT keep none, nor do some network file systems. There a file rewritten
+  in place during the resume, at the same size and with its last write time
+  set back, keeps the old bytes.
 - **A rename, on a Linux SMB mount without `serverino`.** With `noserverino`
   the client makes inode numbers up, so a file's identity there is its
   device alone, and only its status change time shows a rename over it.
@@ -207,6 +210,10 @@ set back. A rewrite during the resume can still be missed in these cases:
   time until the cache expires.
 - **Within the time granularity.** On any system, a change finer than the
   file system's time granularity can go unseen.
+- **By a writer that keeps the change time.** One that sets the system clock
+  back, or on Windows sets ChangeTime itself through
+  `SetFileInformationByHandle` or stops its handle updating it, keeps the
+  change time its rewrite would have given.
 
 A change made after the resume has skipped the file is like one made after
 an upload completes: the resumed upload doesn't hold it. The next full
@@ -302,9 +309,15 @@ whole upload:
   read, the sweep deletes none of the objects it would take for a stopped
   run's, names each on stderr (`⚠️  Kept <n> objects (<size>) a stopped run
   may have left under …: the manifests of the uploads under … couldn't all be
-  read …`), and the budget counts them. The resume reads the manifests once,
-  before it stores anything (see the refusals below), and the sweep uses that
-  read. It reads an encrypted one with KMS, whatever the upload's own
+  read …`), and the budget counts them. The same check runs first on two
+  sets whose warnings say you can delete them: the objects the sweep keeps
+  in an upload root below its own, and the second copies under a prefix
+  `path.Join` cleans (both below). One that another upload's manifest names
+  is kept as that upload's. When the manifests can't all be read, each is
+  kept and counted, and none is said to be deletable
+  ([#2422](https://github.com/scttfrdmn/cargoship/issues/2422)). The resume
+  reads the manifests once, before it stores anything (see the refusals
+  below), and the sweep uses that read. It reads an encrypted one with KMS, whatever the upload's own
   encryption. Before v0.54.0 it deleted such an object, and the version that
   names it no longer restored.
 - If such a root can't be listed:
@@ -855,7 +868,22 @@ may have stored`.
   state records, and one whose encryption the local state contradicts is
   refused (exit `1`). An upload started with `--encrypt-manifest` is refused
   (exit `2`), naming `cargoship resume <upload-id>`, on the host that started it
-  when only its encrypted partial manifest is there. A local resume state that
+  when only its encrypted partial manifest is there. Without the local state,
+  only the partial manifest, if there is one, records the key, and anyone who
+  may write to the bucket can store that, so the objects the upload stored show
+  it: since v0.54.0 `create upload --resume` reads how up to 8 of them are
+  encrypted, the oldest chunks first, and exits `2` when one is under a KMS key
+  the run wouldn't store the rest under (the key it takes, or, with no key, the
+  bucket's default encryption), naming that key
+  ([#2364](https://github.com/scttfrdmn/cargoship/issues/2364)). When they
+  can't be checked, it exits `1`, naming what the check takes (`s3:ListBucket`,
+  `s3:GetObject`, `s3:GetEncryptionConfiguration` or `kms:DescribeKey`) and any
+  object it read under a KMS key, unless `--kms-key-id` names the key (`""` for
+  none, which is right only if that key is the bucket's default). Pass it only
+  for an upload started without `--encrypt-manifest`: `create upload` writes its
+  manifest in plaintext, and nothing here tells whether it was. Before, it
+  started the upload afresh under its ID and stored its chunks again without
+  the key. A local resume state that
   can't be read (a corrupt file), or a HEAD of the encrypted partial manifest
   that S3 refuses, fails the resume (exit `1`) rather than counting as none:
   for the state, remove it with `cargoship resume clean <upload-id>` (since

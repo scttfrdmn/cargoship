@@ -703,9 +703,15 @@ func TestSweepNamed_KeepsTheCopiesAKeptVersionNames(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "p/uploads/u/b.txt\n", string(data), "only the copy none names is listed")
 		assert.Equal(t, int64(1), got.Objects)
-		assert.Contains(t, stderr, "⚠️  Kept 2 objects (50 B) under s3://b/p/uploads/u/ that this upload's manifest "+
-			"doesn't name: upload V names them, so they are its data")
-		assert.Contains(t, stderr, "s3://b/p/uploads/u/a.txt, s3://b/"+nested+"\n")
+		assert.Contains(t, stderr, "⚠️  Kept 1 object (10 B) under s3://b/p/uploads/u/ that this upload's manifest "+
+			"doesn't name: upload V names it, so it is its data")
+		assert.Contains(t, stderr, "Leave it: s3://b/p/uploads/u/a.txt\n")
+		// #2422: the one in a root below is kept as V's before keptNested,
+		// or a HEAD, sees it, on a line of its own.
+		assert.Contains(t, stderr, "⚠️  Kept 1 object (40 B) under s3://b/p/uploads/u/ that this upload's manifest "+
+			"doesn't name: upload V names it, so it is its data")
+		assert.Contains(t, stderr, "Leave it: s3://b/"+nested+"\n")
+		assert.NotContains(t, f.asked(), nested)
 		assert.Empty(t, p.undeleted, "the budget counts none")
 	})
 

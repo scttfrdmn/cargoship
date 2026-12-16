@@ -153,8 +153,9 @@ func TestKeepResumeState_SavesOnACancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	stdout := stdoutOf(t, func() { p.keepResumeState(ctx, true) })
-	assert.NotContains(t, stdout, "failed to save the partial manifest")
+	var stdout string
+	stderr := captureStderr(t, func() { stdout = stdoutOf(t, func() { p.keepResumeState(ctx, true) }) })
+	assert.NotContains(t, stdout+stderr, "failed to save the partial manifest") // #2420: a warning is on stderr
 	partial, err := manifest.DownloadPartialManifestFromS3(f.ctx, f.plain, f.bucket, p.config.S3Prefix, p.config.UploadID)
 	require.NoError(t, err, "the partial manifest is saved")
 	require.Len(t, partial.Files, 1)
