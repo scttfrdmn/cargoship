@@ -85,12 +85,7 @@ func TestManifestStorageGuard_APlaintextVersionBeforeV044IsJudgedByTheKeyItRecor
 				chain: []chainVersion{sealed("v3", k, data(k, now)), plain(def, pre44, k, k.KMSKeyID),
 					sealed("v1", other, nil)},
 				read: chunkOf("v2"), trust: []string{k.KMSKeyID}, refused: "v1", from: other.KMSKeyID, to: k.KMSKeyID},
-			// A recorded alias names no one key to compare, and
-			// --trust-manifest-key takes none: a note, as a key recorded as
-			// an alias before v0.52.0 gets one against the data.
-			{name: "a recorded alias",
-				chain: []chainVersion{plain(def, pre44, k, "alias/mine"), sealed("v1", k, data(k, now))},
-				read:  chunkOf("v1"), note: "records its data under alias/mine, an alias, which names no one key"},
+			// A recorded alias: TestManifestStorageGuard_APre044VersionThatRecordsAnAliasIsRefusedUntilTheKeyBelowIsTrusted.
 		} {
 			t.Run(def.KMSKeyID+"/"+tc.name, func(t *testing.T) {
 				checkPre044(t, tc.chain, tc.read, tc.trust, tc.refused, tc.from, tc.to, def.KMSKeyID, tc.note)
@@ -142,15 +137,12 @@ func TestManifestStorageGuard_APlaintextVersionBeforeV044IsJudgedByTheKeyItRecor
 	}
 }
 
-// checkPre044 runs chain through each judge of it, CheckHead, a restore's
-// read of read, and the metadata readers' CheckManifestKeys and
-// CheckListedManifestKeys, with trust: each refuses encrypted upload refused
-// as a change of key from from to to, naming neither the bucket's default
-// key def; or, with refused "", each passes, a read with note among its
-// notes, as the metadata readers have one about an alias.
+// checkPre044 runs chain through each judge of it (runPre044Judges), with
+// trust: each refuses encrypted upload refused as a change of key from from
+// to to, naming neither the bucket's default key def; or, with refused "",
+// each passes, a read with note among its notes.
 func checkPre044(t *testing.T, chain []chainVersion, read string, trust []string, refused, from, to, def, note string) {
 	t.Helper()
-	ctx := context.Background()
 	check := func(t *testing.T, what string, err error, notes []string, wantNote string) {
 		t.Helper()
 		joined := strings.Join(notes, "\n")
@@ -180,28 +172,52 @@ func checkPre044(t *testing.T, chain []chainVersion, read string, trust []string
 		}
 	}
 
+	for _, r := range runPre044Judges(t, chain, read, trust) {
+		check(t, r.what, r.err, r.notes, r.note(note))
+	}
+}
+
+// pre044Judged is one judge's verdict on a chain: its error and notes.
+type pre044Judged struct {
+	what  string
+	err   error
+	notes []string
+	// meta says it is a command that reads only manifests: it notes what a
+	// read notes of the key a version records, not of its data.
+	meta bool
+}
+
+// note is the note r is expected to have, of a read's note.
+func (r pre044Judged) note(note string) string {
+	if r.meta {
+		return ""
+	}
+	return note
+}
+
+// runPre044Judges runs chain through each judge of it, with trust: CheckHead,
+// a restore's read of read (the guard's error, when the read is refused), and
+// the metadata readers' CheckManifestKeys and CheckListedManifestKeys.
+func runPre044Judges(t *testing.T, chain []chainVersion, read string, trust []string) []pre044Judged {
+	t.Helper()
+	ctx := context.Background()
+	var runs []pre044Judged
+
 	f, c := buildChain(chain)
 	g := NewManifestStorageGuard(f, "b", "p", chain[0].id).Chain(c).TrustKeys(trust)
-	check(t, "verify", g.CheckHead(ctx), g.Notes(), note)
+	runs = append(runs, pre044Judged{what: "verify", err: g.CheckHead(ctx), notes: g.Notes()})
 
 	f, c = buildChain(chain)
 	g = NewManifestStorageGuard(f, "b", "p", chain[0].id).Chain(c).TrustKeys(trust).FailReads()
 	_, err := g.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(read)})
-	if refused != "" {
-		require.Error(t, err, "a restore must not read through the chain")
+	if err != nil && g.Err() != nil {
 		err = g.Err()
 	}
-	check(t, "restore", err, g.Notes(), note)
+	runs = append(runs, pre044Judged{what: "restore", err: err, notes: g.Notes()})
 
-	// The commands that read only manifests note what a read notes of the
-	// key it records, not of its data.
-	meta := ""
-	if strings.Contains(note, "alias") {
-		meta = note
-	}
 	f, c = buildChain(chain)
 	notes, err := CheckManifestKeys(ctx, f, c, trust)
-	check(t, "dvc export", err, notes, meta)
+	runs = append(runs, pre044Judged{what: "dvc export", err: err, notes: notes, meta: true})
 
 	// The dataset commands judge what each listed manifest records.
 	f, c = buildChain(chain)
@@ -219,7 +235,7 @@ func checkPre044(t *testing.T, chain []chainVersion, read string, trust []string
 		srcs[v.id] = c.versions[c.index[v.id]].src
 	}
 	notes, err = CheckListedManifestKeys(ctx, f, manifests, srcs, trust)
-	check(t, "dataset list", err, notes, meta)
+	return append(runs, pre044Judged{what: "dataset list", err: err, notes: notes, meta: true})
 }
 
 // TestCheckManifestKeys_AHEADThatFailsIsNoKeyToTrust pins #2421's review 3,

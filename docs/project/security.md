@@ -425,7 +425,14 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   from K to K2 then needs K and K2 trusted. An encrypted version below it stored
   again under another key is refused, in a bucket whose default is SSE-S3 too. S3
   dates the manifest, and its date can't be set back, so a version stored since
-  is judged by how its manifest is stored.
+  is judged by how its manifest is stored. One of that age that records its data
+  key as an alias (`--kms-key-id alias/…`) names no one key to compare with the
+  envelope's, so the encrypted version below it is refused until its own key is
+  trusted: check that key's ARN against the key the alias named then (`aws kms
+  describe-key --key-id alias/…` shows the key it names now, and CloudTrail's
+  `UpdateAlias` events any change since), and pass it to `--trust-manifest-key`.
+  If it isn't that key, someone else stored the encrypted version again
+  ([recovery](/reference/recovery#an-encrypted-manifest-sealed-under-another-key)).
 - **What it can't detect.** Anyone allowed `kms:GenerateDataKey` on the key, which
   storing an object under it takes, can write a plaintext manifest the check
   accepts. Each fleet writer is allowed that for its own prefix, so a compromised
@@ -462,12 +469,7 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     out the files only the replaced version held. A writer with `--kms-key-id`
     refuses it, as it judges each encrypted version by its own key. Under an
     encrypted version, a read and a writer refuse it, by the key of the first data
-    under a KMS key below;
-  - an encrypted version stored again under another key, below a plaintext
-    version written before v0.44.0 that records its data key as an alias
-    (`--kms-key-id alias/…`). An alias names no one key to compare with the
-    envelope's, and `--trust-manifest-key` takes none, so reads accept it with a
-    warning that names the alias.
+    under a KMS key below.
 
   Neither plain `verify` nor `sync`'s check of the chain it builds on refuses a
   planted version that names an encrypted version's objects, as a compacted

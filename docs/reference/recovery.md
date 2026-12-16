@@ -726,8 +726,18 @@ versions after it need neither key. If the refusal says the plaintext version
 NEW`, a release before v0.44.0 stored it for an `upload --incremental
 --kms-key-id NEW` without `--encrypt-manifest`, and its manifest under the
 bucket's default encryption. It is judged by the key it records, so trust OLD
-and NEW, not the bucket's default key. Find out which it is, for each key the
-refusal names:
+and NEW, not the bucket's default key. If it says the plaintext version `records
+its data under alias/…, an alias, which names no one key`, it was written the
+same way with `--kms-key-id alias/…`, and the alias is no key to compare. This is
+no change of key: the one key to judge is the key the encrypted version is sealed
+under, which the refusal names. Check it against the key the alias named when the
+plaintext version was written: `aws kms describe-key --key-id alias/…` shows the
+key the alias names now, and CloudTrail's `UpdateAlias` events for it show any
+change since. If it is that key, pass `--trust-manifest-key` with its ARN, or write
+a full version under it (`sync --force --kms-key-id KEY --encrypt-manifest`),
+after which no read needs the flag. If it isn't, someone else stored the encrypted
+version again: treat it as an incident, as above. Otherwise, find out which it
+is, for each key the refusal names:
 
 1. **Did you change the key?** Compare the new key with your own record: your sync
    commands, config, or the alias's history (CloudTrail `UpdateAlias`). AWS KMS
