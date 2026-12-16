@@ -79,8 +79,9 @@ func NewUploadCmd() *cobra.Command {
 		// Issue #179: Incremental sync
 		incrementalMode bool
 		prevManifest    string
-		trustPlaintext  bool // #1652: --trust-plaintext-manifest, for the chain --incremental builds on
-		allowMixedRoots bool // #1713: --allow-mixed-roots, a version of another root than --prev-manifest's
+		trustPlaintext  bool         // #1652: --trust-plaintext-manifest, for the chain --incremental builds on
+		trustKeys       manifestKeys // #2363: --trust-manifest-key, for an encrypted version of it
+		allowMixedRoots bool         // #1713: --allow-mixed-roots, a version of another root than --prev-manifest's
 
 		// Issue #180: DVC .dvc file generation
 		generateDVCFiles bool
@@ -298,7 +299,8 @@ Examples:
 				return fmt.Errorf("%w: --prev-manifest is only used with --incremental", ErrUsage)
 			}
 			if !incrementalMode {
-				if err := flagsApplyOnly(cmd, "with --incremental", "trust-plaintext-manifest", "allow-mixed-roots"); err != nil { // #1652, #1713
+				if err := flagsApplyOnly(cmd, "with --incremental", "trust-plaintext-manifest", "trust-manifest-key", // #1652, #2363
+					"allow-mixed-roots"); err != nil { // #1713
 					return err
 				}
 			}
@@ -1028,8 +1030,8 @@ Examples:
 			// be read, as --incremental's does.
 			var numbered *numberCheck
 			if resumed != nil {
-				given := prevFile{m: prevLoaded, trust: trustPlaintext, allowMixed: allowMixedRoots}
-				if parent, numbered, err = resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, resumed, role,
+				given := prevFile{m: prevLoaded, trust: trustPlaintext, trustKeys: trustKeys, allowMixed: allowMixedRoots}
+				if parent, numbered, _, err = resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, resumed, role,
 					incrementalWay{resumed: resumeUploadID}, given); err != nil {
 					// #1786 review round 4: the upload completed after the check
 					// above, which resumeGuards makes again first, as another run
@@ -1049,8 +1051,10 @@ Examples:
 			if incrementalMode {
 				// #1652: the version it builds on is judged as sync judges its
 				// parent: no weaker encryption than it, and a chain a read trusts.
+				// #2363: and its encrypted versions by their key.
 				guarded := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix,
-					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr()}}
+					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr(), trustKeys: trustKeys,
+						writerKeys: writerKeysOf(kmsKeyID), seals: encryptManifest}}
 				located := prevManifestLocated(s3Client, bucket, prefix)
 				// #2139 review of 7f3f385a, M1: a --prev-manifest that records
 				// "/p" and was moved to the current layout is planned on as
@@ -1926,6 +1930,7 @@ Examples:
 	cmd.Flags().BoolVar(&incrementalMode, "incremental", false, "Enable incremental sync: only upload new or changed files")
 	cmd.Flags().StringVar(&prevManifest, "prev-manifest", "", "Path to previous manifest JSON (or .json.gz) for incremental sync")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1652: for the version chain --incremental builds on
+	addTrustManifestKeyFlag(cmd, &trustKeys)            // #2363: and an encrypted version of it
 	cmd.Flags().BoolVar(&allowMixedRoots, "allow-mixed-roots", false,
 		"With --incremental, record a version of another directory than --prev-manifest's upload, or one on a chain that "+
 			"already has two source roots (#1827): the chain then has two source roots, which restore refuses without "+
@@ -3869,6 +3874,21 @@ func (w incrementalWay) trust() string {
 		"--prev-manifest", w.resumed)
 }
 
+// trustKey is the way past the chain judgment's refusal of an encrypted
+// manifest sealed under key, for a resume that takes no --trust-manifest-key
+// (#2363 review): the refusal names the flag, which only upload takes, with
+// --incremental. "" for upload, whose refusal names it as it is, and for a
+// manifest whose key KMS didn't report, which the flag can't name (#2363
+// review 2).
+func (w incrementalWay) trustKey(key string) string {
+	if w.by == "" || key == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s takes no --trust-manifest-key: if %s is a key of this dataset, resume upload %s with "+
+		"`cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-manifest-key %s`, its source and "+
+		"destination, and the manifest of the version it builds on as --prev-manifest", w.by, key, w.resumed, key)
+}
+
 // encryption is refuseWeakerEncryption's way past: pass, the flag that keeps
 // keep, or a full version without it.
 func (w incrementalWay) encryption(pass, keep string) string {
@@ -3949,7 +3969,16 @@ func (w incrementalWay) full() string {
 // nil when it can't read prev's own manifest object.
 func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *manifest.Manifest,
 	way incrementalWay) ([]*manifest.Manifest, error) {
-	chain, err := store.guardedChain(ctx, prev, way.chain())
+	return judgeIncrementalParentRead(ctx, store, prev, manifest.ManifestSource{}, way)
+}
+
+// judgeIncrementalParentRead is judgeIncrementalParent for prev read from
+// read, the manifest object the caller read it from, which is then judged
+// as it is, for no request (guardedChainRead, #2363 review): a resume that
+// reads the version it builds on read an encrypted one again.
+func judgeIncrementalParentRead(ctx context.Context, store syncManifestStore, prev *manifest.Manifest,
+	read manifest.ManifestSource, way incrementalWay) ([]*manifest.Manifest, error) {
+	chain, err := store.guardedChainRead(ctx, prev, read, way.chain())
 	if err == nil {
 		return chain, nil
 	}
@@ -3958,6 +3987,9 @@ func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *
 	}
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) {
 		return nil, fmt.Errorf("upload refused: %w; %s, or %s", err, way.trust(), way.full())
+	}
+	if ke := (*manifest.ManifestKeyError)(nil); errors.As(err, &ke) && way.trustKey(ke.Key) != "" { // #2363 review
+		return nil, fmt.Errorf("upload refused: %w. %s, or %s", err, way.trustKey(ke.Key), way.full())
 	}
 	if errors.Is(err, manifest.ErrManifestDowngrade) {
 		return nil, fmt.Errorf("upload refused: %w. A version built on it wouldn't restore: %s", err, way.full())
