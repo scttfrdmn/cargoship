@@ -131,7 +131,7 @@ func TestListReconcileLocation_CountsTheCopiesAResumeKept(t *testing.T) {
 			if tc.warns != "" {
 				unmeasured = unmeasuredXY
 			}
-			assert.Equal(t, map[string]cost.ListedUpload{"V": {Manifest: true, Data: tc.want, Newest: cleanedAt, Unmeasured: unmeasured}}, got)
+			assert.Equal(t, map[string]cost.ListedUpload{"V": {Manifest: true, Data: tc.want, Newest: cleanedAt, Unmeasured: unmeasured}}, withoutSmall(t, got))
 		})
 	}
 }

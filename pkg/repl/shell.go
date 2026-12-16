@@ -4,6 +4,7 @@ package repl
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -61,8 +62,17 @@ func (s *Shell) Start() error {
 	// Display welcome message
 	s.showWelcome()
 
-	// Main REPL loop
-	scanner := bufio.NewScanner(os.Stdin)
+	if err := s.readLoop(os.Stdin); err != nil {
+		return err
+	}
+
+	s.showGoodbye()
+	return nil
+}
+
+// readLoop runs the commands read from in, a line each, until EOF or exit.
+func (s *Shell) readLoop(in io.Reader) error {
+	scanner := bufio.NewScanner(in)
 
 	for s.running {
 		// Show prompt
@@ -73,10 +83,12 @@ func (s *Shell) Start() error {
 			break // EOF or error
 		}
 
-		input := strings.TrimSpace(scanner.Text())
+		// #2411 review: SplitLine drops the white space around a line, and
+		// trimming it first took an escaped space from its end.
+		input := scanner.Text()
 
 		// Skip empty lines
-		if input == "" {
+		if strings.TrimSpace(input) == "" {
 			continue
 		}
 
@@ -95,8 +107,6 @@ func (s *Shell) Start() error {
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("scanner error: %w", err)
 	}
-
-	s.showGoodbye()
 	return nil
 }
 
@@ -153,8 +163,9 @@ func (s *Shell) showGoodbye() {
 
 // handleSpecialCommands processes special REPL commands
 func (s *Shell) handleSpecialCommands(input string) bool {
-	parts := strings.Fields(input)
-	if len(parts) == 0 {
+	// A line SplitLine refuses is executeCommand's to report.
+	parts, err := SplitLine(input)
+	if err != nil || len(parts) == 0 {
 		return false
 	}
 
@@ -198,8 +209,13 @@ func (s *Shell) handleSpecialCommands(input string) bool {
 
 // executeCommand runs a CargoShip command
 func (s *Shell) executeCommand(input string) {
-	// Parse command and arguments
-	args := strings.Fields(input)
+	// Parse command and arguments. #2411 review: as the archive shell
+	// splits them (#2366), so an argument can hold a space.
+	args, err := SplitLine(input)
+	if err != nil {
+		fmt.Printf("Error: %v\n", err)
+		return
+	}
 	if len(args) == 0 {
 		return
 	}

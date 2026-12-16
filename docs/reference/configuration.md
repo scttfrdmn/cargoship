@@ -58,13 +58,13 @@ Only these keys change what a command does; a command-line flag wins over each:
 |-----|--------------|
 | `aws.region` | The region when `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION` and the profile's region give none (the environment beats the file). See [how the region is chosen](/start/aws-setup#region). |
 | `aws.profile` | The AWS profile when `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none, and, on the few commands with an AWS `--profile NAME` flag (such as `analyze` and `balance`), when that isn't given. The global `--profile` flag is CPU profiling, not an AWS profile. |
-| `storage.default_storage_class` | The default `--storage-class` of `upload`, `sync`, `create upload`, `migrate` and `ghostship run` (for `ghostship run`, a ghostship config's `s3_config.storage_class` or a watch path's `storage_class` wins over it). A class S3 doesn't have stops each of them with exit `2`, and the error names the key and the file. Before v0.51.0, `create upload`, `migrate` and `ghostship run` ignored it. |
+| `storage.default_storage_class` | The default `--storage-class` of `upload`, `sync`, `create upload`, `migrate` and `ghostship run` (for `ghostship run`, a ghostship config's `s3_config.storage_class` or a watch path's `storage_class` wins over it). A class S3 doesn't have stops each of them with exit `2`, and the error names the key and the file. So does `GLACIER_IR` beside the six-class `security.allowed_storage_classes` an older setup wrote (see [`security`](#security)). Before v0.51.0, `create upload`, `migrate` and `ghostship run` ignored it. |
 | `storage.kms_key_id` | The default `--kms-key-id` of `upload`, `sync`, `create upload`, `migrate` and `ghostship run` (for `ghostship run`, its `--kms-key-id` or a ghostship config's `s3_config.kms_key_id` wins over it). Before v0.51.0, `create upload`, `migrate` and `ghostship run` ignored it. |
 | `security.require_encryption` | When `true`, `upload`, `sync`, `create upload`, `migrate` and `ghostship run` refuse to run without a KMS key (exit `2`), and `resume` refuses an upload that was started without one. The key can come from `--kms-key-id` or `storage.kms_key_id`, and for `ghostship run` also from its config's `s3_config.kms_key_id`. Before v0.51.0, `create upload`, `migrate`, `resume` and `ghostship run` ignored it. `true` or `false`, unquoted: any other value (a quoted `"true"`, `1`, an empty value) stops every other command with exit `2`, and `config --validate` reports it with exit `1`. |
-| `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. `true` or `false`, unquoted; any other value stops every other command with exit `2`, and `config --validate` reports it with exit `1`. |
+| `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses (exit `2`), and `config --validate` reports the pair as an error, exit `2`. `true` or `false`, unquoted; any other value stops every other command with exit `2`, and `config --validate` reports it with exit `1`. |
 | `magika.*` | [Magika file-type detection](/guides/features/magika) (see [`magika`](#magika)): `enabled`, `binary_path`, `batch_size`, `timeout`, `enable_cache`, `use_mime_type` and `include_scores`, in any case (`Magika:` / `Enabled:` is read; before v0.52.0 it was applied but listed as unread). Any other key under `magika:` is unread. A value of the wrong type stops every command with exit `2`. |
 | `cost_control.upload_history_location` | Turns on the per-upload outcome history (`cargoship cost history`) and says where it's kept, when `CARGOSHIP_UPLOAD_HISTORY` is unset: `true` for the default file, or an absolute or `~/` path. A relative path is a usage error (exit `2`). Before v0.51.0 it was documented but not read. |
-| `cost_control.budget_store_location` | The budget store that `upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run` enforce budgets from, and that `budget` (without `--store`), `alerts`, the `cost` reports, `dashboard` and `fleet monitor` use. `CARGOSHIP_BUDGET_STORE` overrides it. An absolute path, `~/path`, or `s3://bucket/prefix`; anything else is a usage error. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
+| `cost_control.budget_store_location` | The budget store that `upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run` enforce budgets from, and that `budget` (without `--store`), `alerts`, the `cost` reports, `dashboard` and `fleet monitor` use. `CARGOSHIP_BUDGET_STORE` overrides it. An absolute path, `~/path`, or `s3://bucket/prefix`; anything else is a usage error (exit `2`), and `config --validate` reports it as an error, exit `2`, or as a warning when `CARGOSHIP_BUDGET_STORE` is set. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
 | `cost_control.pricing.discounts` | Contract discounts, such as an EDP or a PPA: a list of `{name, percent, storage_classes, components}` taken off list prices one after another. Every cost estimate, cost record and budget check is net of them, with the list and savings beside. See [`cost_control.pricing`](#cost-control-pricing). |
 | `cost_control.pricing.price_overrides` | Fixed negotiated rates per storage class, which replace the list price and take no discount on top. See [`cost_control.pricing`](#cost-control-pricing). |
 | `cost_control.pricing.egress_waiver` | `{program: gdew, percent: 100}`: AWS's Global Data Egress Waiver, applied at your payer account. The restore and browse estimate of data transfer out is then net of it. See [`cost_control.pricing`](#cost-control-pricing). |
@@ -72,7 +72,9 @@ Only these keys change what a command does; a command-line flag wins over each:
 
 Every other key below is accepted and validated but has **no effect**. Each run
 names a file's unread keys on stderr, and `cargoship config --validate` lists them
-and counts each as a warning (it still exits 0). The rest of `cost_control` isn't read: budgets live in the
+and counts each as a warning (it still exits 0), except the keys the commands
+refuse, which it reports as errors, exit `2`: a budget, and the
+[`security` policy keys](#security) nothing enforces. The rest of `cost_control` isn't read: budgets live in the
 budget store (`cargoship budget set`). A file that sets a budget there
 (`cost_control.project_budgets`, `global_budget`, `budget_periods`,
 `max_monthly_budget` or `alert_threshold`) is refused by every budget-checked
@@ -167,10 +169,57 @@ The file has nine top-level sections. Defaults below are the values
 | Key | Read | Type | Default | Notes |
 |-----|------|------|---------|-------|
 | `require_encryption` | **Yes** | bool | `false` | `upload`, `sync`, `create upload`, `migrate` and `ghostship run` refuse to run without a KMS key; `resume` refuses an upload started without one. |
-| `allowed_regions` | No | list | — | Not enforced. |
-| `allowed_storage_classes` | No | list | six of the classes below (all but `GLACIER_IR`) | Not enforced. |
-| `max_file_size` | No | size | — | Not enforced. |
-| `blocked_extensions` | No | list | — | Not enforced. |
+| `allowed_regions` | No | list | — | Not enforced, so refused: see below. |
+| `allowed_storage_classes` | No | list | six of the classes below (all but `GLACIER_IR`) | Not enforced, so refused, except the six-class list an older `setup` wrote, which is warned about: see below. |
+| `max_file_size` | No | size | — | Not enforced, so refused: see below. |
+| `blocked_extensions` | No | list | — | Not enforced, so refused: see below. |
+
+These four read as policy, but no command enforces them: no file is left out for
+its extension or size, and no region or storage class is refused. So a file that
+sets any of them is refused, exit `2`, by six commands: `upload`, `sync`,
+`create upload`, `resume`, `migrate` and `ghostship run`, with
+`--ignore-budget` too, since they aren't budgets. The error names the keys:
+remove them from the file. `require_encryption` is enforced and can stay. A
+key set to a value that restricts nothing (no value, an empty list, or a
+`max_file_size` of `0`) isn't refused: every command warns that nothing
+enforces it and that it can be removed.
+
+Before v0.46.0, `config --edit` wrote an example configuration into a new file,
+and `config --generate` printed it with the advice to save it as
+`~/.cargoship.yaml`. The example set `allowed_regions: [us-west-2, us-east-1]`,
+`max_file_size: 10GB` and `blocked_extensions: [.exe, .bat, .sh]`. In a file
+that came from it, those are refused like any other value, and the error says
+where they may have come from: remove them.
+
+`cargoship setup` before v0.42.0, and `config --show` before v0.41.1, saved the
+whole configuration over the file, `allowed_storage_classes` with its six default
+classes (`STANDARD`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`,
+`GLACIER`, `DEEP_ARCHIVE`) included. That list, in any order, is CargoShip's
+own default and not a policy, so it isn't refused: every command warns that an
+older setup wrote it, that nothing enforces it, and that it can be removed, and
+`config --validate` counts it as a warning. A list with a class more or less is
+refused. The list doesn't name `GLACIER_IR`, which came after it, so while it is
+in the file, a write to `GLACIER_IR` is refused, exit `2`: from `--storage-class`,
+`storage.default_storage_class`, a ghostship config's `s3_config.storage_class` or
+a watch path's `storage_class`, or the class a resumed upload started in. A
+resume is checked on the class it keeps, so one started in `STANDARD` isn't
+refused for a `GLACIER_IR` default. `ghostship run --config-url` refuses a pulled
+config that stores in `GLACIER_IR` before it saves it as the writer's baseline,
+at start and on refresh, and runs the last config the writer adopted, with the
+refusal in its heartbeat's `config_error`; a `--once` run then exits `1`. Only a
+writer with no config to fall back to exits `2`. Remove the
+list and the write proceeds. The warning says so, and `config --validate` reports
+a `storage.default_storage_class` of `GLACIER_IR` beside the list as an error,
+exit `2`. `upload --auto-tier` never picks `GLACIER_IR`, so it isn't refused.
+
+Every other command only warns about the refused keys: those that write nothing
+(`list`, `verify`, `restore`, a `sync --dry-run` or `migrate --dry-run`), and
+`balance --execute` and `dataset prune`, which repack or rewrite what is already
+stored. `config --validate` reports each refused key as an error, exit `2`, and
+each warned one as a warning. Before v0.54.0 they only drew the warning of keys nothing
+reads, and the run went ahead
+([#2318](https://github.com/scttfrdmn/cargoship/issues/2318)). To choose the
+storage class, use `--storage-class` or `storage.default_storage_class`.
 
 Valid storage classes: `STANDARD`, `STANDARD_IA`, `ONEZONE_IA`,
 `INTELLIGENT_TIERING`, `GLACIER_IR`, `GLACIER`, `DEEP_ARCHIVE`.

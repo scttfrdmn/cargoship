@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+	"github.com/scttfrdmn/cargoship/internal/changetime"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/compression"
 	"github.com/scttfrdmn/cargoship/pkg/ioutils"
@@ -595,7 +596,7 @@ func (s *ArchiverStage) readContainedFile(ctx context.Context, path, scanned str
 		return nil, nil, err
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
+	info, err := changetime.Stat(f) // #2418: with its change time on Windows too
 	if err != nil {
 		return nil, nil, err
 	}
@@ -667,15 +668,16 @@ func describeStat(info os.FileInfo) string {
 
 // checkUnchanged stats f, a source file just read, and returns a
 // *changedWhileReadError when it differs from before, its stat from before the
-// read, in size, modification time or (but on Windows) status change time
-// (#2200). A file rewritten in place while it was read, as a database or a VM
+// read, in size, modification time or status change time (#2200; on Windows
+// since #2418, but on a volume that keeps none). Both stats are
+// changetime.Stat's, which carries it on Windows. A file rewritten in place while it was read, as a database or a VM
 // image is, otherwise had its torn bytes stored, recorded with the old
 // modification time and, with per-file checksums, the torn bytes' checksum, so
 // `verify --deep` passed it. Direct mode checks its PUTs the same way (#1015),
 // and GNU tar its reads ("file changed as we read it"). A change finer than
 // the file system's time granularity can go unseen.
 func checkUnchanged(path string, f *os.File, before os.FileInfo) error {
-	after, err := f.Stat()
+	after, err := changetime.Stat(f)
 	if err != nil {
 		return fmt.Errorf("stat %s after reading it: %w", path, err)
 	}
@@ -1162,7 +1164,7 @@ func (s *ArchiverStage) addFilesWithParallelIO(ctx context.Context, tw *tar.Writ
 					}
 
 					if usedMmap {
-						info, err := mapped.Stat()
+						info, err := changetime.Stat(mapped)
 						if err != nil {
 							fd.Err = fmt.Errorf("failed to stat file: %w", err)
 							s.releaseMmapReader(fd.Path)
@@ -1357,8 +1359,9 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *ta
 		}
 	}
 
-	// Get file info for tar header
-	info, err := f.Stat()
+	// Get file info for tar header, and checkUnchanged (#2418: its change
+	// time on Windows too)
+	info, err := changetime.Stat(f)
 	if err != nil {
 		return 0, fmt.Errorf("failed to stat file: %w", err)
 	}

@@ -41,7 +41,9 @@ func NewDeleteCmd() *cobra.Command {
 		allowDependents bool
 		allowUnreadable bool
 		allowRelocated  bool
-		allowDropping   bool // #1891
+		// acceptUnresolved is --accept-unresolved (#2432).
+		acceptUnresolved bool
+		allowDropping    bool // #1891
 	)
 
 	cmd := &cobra.Command{
@@ -109,6 +111,23 @@ its partial manifest, since resume would finish it on those objects; resume
 it, or delete it, first. It checks again just before
 deleting, after the confirmation prompt. If the uploads under the prefix
 can't be listed at all, it refuses outright.
+
+It also refuses, its dry run too (exit 1), a version holding a file that a
+balance of a release from v0.31.0 to v0.51.1 moved and that verify --deep
+fails, as MISBALANCED or UNRESOLVED (#1940): deleting it deletes the chunks
+a repair or a check of the file reads. It checks those files as verify
+--deep does, and so costs requests only for a version that has them: GETs
+of chunk data, in a dry run too, can cost retrieval fees (STANDARD_IA,
+GLACIER_IR). Restore any archived chunk the check names first. Then repair
+the version with balance --repair, or accept its files with balance
+--repair --execute --accept-unresolved. It refuses a version holding a file
+whose order can't be told (ORDER UNKNOWN) too, unless --accept-unresolved
+(#2432). A version that depends on it, as --allow-dependents leaves one, is
+checked as well, of the files a balance of it moved. A copy, which balance
+--repair refuses (another bucket, prefix or upload ID), is checked, but
+warns only; an interrupted upload, or one that saved no manifest, isn't
+checked. A check that can't run refuses the delete. A release before
+v0.54.0 doesn't check.
 
 A version that is the last of its dataset to hold some files takes them out
 of the backup: files no other version of the dataset holds, and no version
@@ -299,6 +318,34 @@ Examples:
 			if w := liveWriterWarning(ctx, s3Client, bucket, prefix, uploadID, time.Now()); w != "" {
 				fmt.Print(w)
 			}
+			// #1940 design, PR 5: nor does the version hold a file a balance
+			// before v0.52.0 moved that verify --deep fails: the delete
+			// removes the chunk that holds its own bytes, which balance
+			// --repair points it back at. #2432: nor, without
+			// --accept-unresolved, one whose order can't be told; nor does a
+			// version that depends on it hold such a file a balance of it
+			// moved, as --allow-dependents leaves one. A copy is checked, and
+			// warns only (misbalancedTarget).
+			var misbalanced *misbalancedGuard
+			if check, copied := misbalancedTarget(m, src, interrupted != nil, orphan != nil, bucket, prefix); check {
+				versions := []guardVersion{{m: m, copied: copied}}
+				if copied == "" {
+					deps := guard.dependents()
+					for _, d := range guard.finals {
+						if d.UploadID != uploadID && slices.Contains(deps, d.UploadID) {
+							versions = append(versions, guardVersion{m: d, by: []string{uploadID},
+								copied: copiedUpload(d, "", bucket, prefix)})
+						}
+					}
+				}
+				if misbalanced, err = checkMisbalanced(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, versions,
+					acceptUnresolved, true); err != nil {
+					return err
+				}
+				misbalanced.report(os.Stdout, cmd.ErrOrStderr(), "delete")
+			}
+			const misbalancedWhy = "Deleting the version deletes the chunks a repair or a check of such a file reads " +
+				"(#1940)"
 
 			// #1310: count, list and delete the objects that exist. Most of the
 			// keys above are names the upload may have used (the manifest's
@@ -480,6 +527,10 @@ Examples:
 					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 					refused = true
 				}
+				if err := misbalanced.refusal("delete", misbalancedWhy); err != nil { // #1940
+					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
+					refused = true
+				}
 				if refused {
 					return ErrSilent
 				}
@@ -506,6 +557,9 @@ Examples:
 				return err
 			}
 			if err := drops.refusal(prefixURL(bucket, prefix), allowDropping); err != nil { // #1891
+				return err
+			}
+			if err := misbalanced.refusal("delete", misbalancedWhy); err != nil { // #1940
 				return err
 			}
 
@@ -730,6 +784,9 @@ Examples:
 	cmd.Flags().BoolVar(&allowDropping, "allow-dropping-files", false,
 		"Delete the last version of its dataset that holds some files though the dataset's syncs don't track deletes, "+
 			"so the files leave the backup with it")
+	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
+		"Delete though the version holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), "+
+			"accepting them as they are. It doesn't accept MISBALANCED or UNRESOLVED files; balance --repair does")
 
 	if err := cmd.Flags().MarkDeprecated("force", "use --yes. --force now only skips the confirmation prompt; "+
 		"--allow-dependents and --allow-unreadable override the safety checks it used to skip"); err != nil {
@@ -2372,12 +2429,12 @@ func unreadablePartialsRefusal(bucket, prefix string, unreadable []unreadableMan
 		if errors.As(u.Err, &mismatch) {
 			_, _ = fmt.Fprintf(&b, "\n  - %s: its partial manifest records upload %s, so it was copied or moved here. "+
 				"Delete the copy: `cargoship delete %s --allow-relocated` removes only the objects under its own uploads/%s/.",
-				u.UploadID, mismatch.Recorded, url, u.UploadID)
+				u.UploadID, mismatch.Recorded, shellArg(url), u.UploadID)
 			continue
 		}
 		_, _ = fmt.Fprintf(&b, "\n  - %s: %v. Fix the access (s3:GetObject, or kms:Decrypt on its key) and run prune "+
 			"again, or, if the upload is abandoned, delete it: `cargoship delete %s --allow-unreadable` removes every "+
-			"object under its uploads/%s/.", u.UploadID, u.Err, url, u.UploadID)
+			"object under its uploads/%s/.", u.UploadID, u.Err, shellArg(url), u.UploadID)
 	}
 	return fmt.Errorf("refusing to prune: %d interrupted upload(s)' partial manifest(s) could not be read, so whether one "+
 		"builds on a version this prune removes can't be ruled out:%s", len(unreadable), b.String())
@@ -2416,4 +2473,18 @@ func dropDataFilesAtManifestKeys(bucket, prefix string, manifests []*manifest.Ma
 		kept = append(kept, u)
 	}
 	return kept
+}
+
+// misbalancedTarget says whether delete's guard of the files a balance before
+// v0.52.0 moved checks m, the manifest of the upload it deletes, read from
+// bucket and prefix as src, and, when it is a copy, how (copiedUpload): a
+// copy's check warns only, as balance --repair refuses a copy, and no flag
+// would get a refusal past (#2432). An interrupted upload, and one that saved
+// no manifest, were balanced by no release, so neither is checked.
+func misbalancedTarget(m *manifest.Manifest, src manifest.ManifestSource, interrupted, orphan bool,
+	bucket, prefix string) (check bool, copied string) {
+	if interrupted || orphan {
+		return false, ""
+	}
+	return true, copiedUpload(m, src.RelocatedFrom, bucket, prefix)
 }

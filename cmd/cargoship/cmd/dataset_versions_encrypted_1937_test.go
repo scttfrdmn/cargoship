@@ -40,7 +40,7 @@ func TestDatasetVersionsOf(t *testing.T) {
 		{UploadID: "x9", Err: denied},                                       // no dataset it can tell
 		{UploadID: "p1", Err: errors.New("SlowDown (cargoship-test 1937)")}, // not encrypted
 	}
-	versions, encrypted, other := datasetVersionsOf(context.Background(), "d1", all, unreadable)
+	versions, encrypted, other := datasetVersionsOf(context.Background(), "d1", all, nil, unreadable)
 
 	got := make(map[string]string)
 	for _, v := range versions {

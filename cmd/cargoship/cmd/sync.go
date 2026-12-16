@@ -50,10 +50,11 @@ func NewSyncCmd() *cobra.Command {
 		quiet            bool
 		writerID         string
 		tagChunks        bool
-		kmsKeyID         string // #990
-		encryptManifest  bool   // #990
-		trustPlaintext   bool   // #1629: --trust-plaintext-manifest
-		jsonOut          bool   // #1279: print jsonRes on stdout at the end
+		kmsKeyID         string       // #990
+		encryptManifest  bool         // #990
+		trustPlaintext   bool         // #1629: --trust-plaintext-manifest
+		trustKeys        manifestKeys // #2363: --trust-manifest-key
+		jsonOut          bool         // #1279: print jsonRes on stdout at the end
 		jsonRes          uploadResult
 		excludes         []string // #1784: --exclude, a watch path's exclude_patterns
 	)
@@ -267,6 +268,9 @@ version instead.
 			// with nothing to upload, or only deletions to record, wasn't
 			// refused at all. A dry run writes nothing, and isn't. The gate
 			// keeps its own check.
+			if err := refuseFilePolicies(settings, "sync", storageClass); err != nil && !dryRun { // #2318: --ignore-budget too, not a dry run
+				return err
+			}
 			if !ignoreBudget && !dryRun {
 				if err := refuseFileBudgets(settings, "sync"); err != nil {
 					return err
@@ -293,8 +297,11 @@ version instead.
 			// encrypts this version's. Building it makes no request. In the bucket's
 			// region, with the S3 client (#986).
 			kmsClient := newKMSClient(cfg, s3Client, bucket)
+			// #2363: --trust-manifest-key, and the key this sync stores its
+			// version under, judge the encrypted versions it builds on.
 			store := syncManifestStore{s3: s3Client, kms: kmsClient, bucket: bucket, prefix: prefix,
-				parent: parentCheck{trust: trustPlaintext, notes: os.Stderr}}
+				parent: parentCheck{trust: trustPlaintext, notes: os.Stderr, trustKeys: trustKeys,
+					writerKeys: writerKeysOf(kmsKeyID), seals: encryptManifest}}
 
 			// Step 1: Try to download previous manifest (if exists and not forced)
 			var previousManifest *manifest.Manifest
@@ -328,7 +335,11 @@ version instead.
 				var versions manifest.RootVersions
 				versions, listed, reads, err = findSyncVersions(ctx, store, root)
 				if err == nil {
-					previousManifest, chain, err = resolveSyncChain(ctx, store, versions.Latest, absPath)
+					var read manifest.ManifestSource
+					if versions.Latest != nil {
+						read = reads[versions.Latest.UploadID]
+					}
+					previousManifest, chain, err = resolveSyncChain(ctx, store, versions.Latest, read, absPath)
 				}
 				// #1359: the path as given resolved elsewhere last time, as when a
 				// "latest" link moved from run-42 to run-43. Say which dataset this
@@ -566,6 +577,10 @@ version instead.
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n", mixedChainNote(previousManifest, mixed))
 				}
 				jsonRes.Unchanged = true
+				// #2320: a dry run with no changes is a dry run too, and
+				// direct is how the dataset stores its files.
+				jsonRes.DryRun = dryRun
+				jsonRes.Direct = parentTransferMode(previousManifest) == resume.TransferModeDirect
 				if jsonOut && previousManifest != nil {
 					// #1279: the current version, which this sync leaves as it is.
 					id, next := manifest.NextVersion(ctx, previousManifest, store.fetcherFor(previousManifest))
@@ -603,6 +618,9 @@ version instead.
 				// #1279: files and bytes are what the sync would upload.
 				jsonRes.DryRun = true
 				jsonRes.Files, jsonRes.Bytes, jsonRes.Deleted = int64(len(changedFiles)), totalSize, len(delta.Deleted)
+				if jsonOut { // #2320: as the sync would store them
+					jsonRes.Direct = syncDryRunDirect(ctx, absPath, changedFiles, excludes, previousManifest, chunkFlags, encryptManifest)
+				}
 				return nil
 			}
 			// #1888: a version that gives its dataset an encrypted manifest says
@@ -626,6 +644,7 @@ version instead.
 					bucket: bucket, prefix: prefix, region: cargoconfig.ClientBucketRegion(s3Client, bucket), sourcePath: absPath, sourceLink: root.Link(), writerID: resolvedWriterID,
 					previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
 					datasetID: datasetID, versionOrdinal: versionOrdinal, enc: enc,
+					foldsCase: previousManifest.SourceFoldsCase, // #2297 review
 				})
 				if err != nil {
 					// It stores nothing but its manifest, so nothing is left to delete.
@@ -889,6 +908,7 @@ version instead.
 		"NOT IMPLEMENTED (#678): rejected if set. Change detection is size+mtime; use --force for a full re-upload")
 	cmd.Flags().BoolVar(&trackDeletes, "track-deletes", false, "Track deleted files in manifest")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1629: the version it builds on
+	addTrustManifestKeyFlag(cmd, &trustKeys)            // #2363: and an encrypted one
 	cmd.Flags().BoolVar(&allowEmptySource, "allow-empty-source", false,
 		"Sync a source directory that holds no files (refused by default: an unmounted share looks empty)")
 	cmd.Flags().IntVar(&maxDeletePercent, "max-delete-percent", manifest.DefaultMaxDeletePercent,
@@ -900,7 +920,8 @@ version instead.
 	// #725: parity with `upload`. Previously sync had no such flag AND no checksums,
 	// so fleet users got the no-checksum trade silently, with no way to decline it.
 	cmd.Flags().BoolVar(&noFileChecksums, "no-file-checksums", false,
-		"Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity)")
+		"Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity, "+
+			"and a resume takes a stored file as unchanged on its size and modification time alone)")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Quiet mode (minimal output)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, uploadJSONFlagHelp) // #1279
 	// Issue #520: writer isolation (fleet).
@@ -1063,6 +1084,12 @@ func passOr(remedy string) func(pass, keep string) string {
 	}
 }
 
+// syncSourceCaseProbe, when set, is the pipeline's ProbeSourceCase for each
+// sync and ghostship cycle: a hook for tests, which make a source on a
+// filesystem that keeps case read as one that ignores it (#2297 review). A
+// run leaves it nil, and the pipeline probes the source.
+var syncSourceCaseProbe func(dir string) *bool
+
 // newSyncPipelineConfig builds the pipeline config for `cargoship sync`.
 //
 // #425: this MUST set UseRealS3 + S3Client. Without them NewPipeline defaults
@@ -1088,6 +1115,8 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	cfg.ShardCount = p.shardCount
 	cfg.SourcePath = p.sourcePath
 	cfg.SourceLink = p.sourceLink // #1359
+	// #2297 review: nil but in tests.
+	cfg.ProbeSourceCase = syncSourceCaseProbe
 
 	// Real S3 upload — see the #425 note above.
 	cfg.S3Client = p.s3Client
@@ -2483,7 +2512,7 @@ const lostDataCauses = "A `cargoship delete` interrupted before it removed the m
 // It is a clause; sentence starts a sentence with it.
 func (e *parentDataLostError) ifInterrupted() string {
 	return fmt.Sprintf("if a delete of upload %s was interrupted, finish it with `cargoship delete %s`", e.uploadID,
-		e.url())
+		shellArg(e.url()))
 }
 
 // sentence is s with its first letter upper-cased, to start a sentence. s is
@@ -3081,7 +3110,11 @@ func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath
 	if err != nil {
 		return syncPredecessor{}, err
 	}
-	dataset, chain, err := resolveSyncChain(ctx, s, v.Latest, sourcePath)
+	var read manifest.ManifestSource
+	if v.Latest != nil {
+		read = reads[v.Latest.UploadID]
+	}
+	dataset, chain, err := resolveSyncChain(ctx, s, v.Latest, read, sourcePath)
 	if errors.Is(err, errNoPreviousManifest) && v.Latest == nil {
 		return syncPredecessor{listed: listed}, err
 	}
@@ -3094,13 +3127,15 @@ func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath
 // resolveSyncChain resolves latest, the newest manifest of sourcePath, through
 // its version chain into the dataset a sync diffs against (#691). It also
 // returns the chain, newest first, which a sync judges for the source roots
-// its versions record (#1870). A nil latest is errNoPreviousManifest.
-func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest.Manifest,
+// its versions record (#1870). read is the manifest object the lister read
+// latest from (guardedChainRead, #2363). A nil latest is
+// errNoPreviousManifest.
+func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest.Manifest, read manifest.ManifestSource,
 	sourcePath string) (*manifest.Manifest, []*manifest.Manifest, error) {
 	if latest == nil {
 		return nil, nil, fmt.Errorf("%w: %s", errNoPreviousManifest, sourcePath)
 	}
-	chain, err := s.guardedChain(ctx, latest, syncBuildsOn) // #1629: judged as a read judges it
+	chain, err := s.guardedChainRead(ctx, latest, read, syncBuildsOn) // #1629: judged as a read judges it
 	if err != nil {
 		return nil, nil, err
 	}
@@ -3430,6 +3465,14 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 		return fmt.Errorf("sync refused: %w; %s, or rerun with --force to upload every file as a full version "+
 			"that doesn't build on it", err, trustPlaintextHint)
 	}
+	if errors.As(err, new(*manifest.ManifestKeyError)) { // #2363 review: its text names --trust-manifest-key
+		return fmt.Errorf("sync refused: %w, or rerun with --force to upload every file as a full version that doesn't "+
+			"build on it", err)
+	}
+	if errors.As(err, new(*unclaimedSealError)) { // #2363 review
+		return fmt.Errorf("sync refused: %w. Rerun with --force to upload every file as a full version that doesn't "+
+			"build on it", err)
+	}
 	way := "Fix the access or the damaged manifest, or rerun with --force to upload everything as a new full version"
 	if u := (*manifest.UnreadableManifestsError)(nil); errors.As(err, &u) { // #1849
 		way = unreadableManifestsWay(u, "sync to this prefix")
@@ -3526,7 +3569,16 @@ func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) 
 	fmt.Fprintf(&b, " Make %s readable: fix what refuses the read, as the error above says, or put back a readable "+
 		"copy of a damaged one, such as an earlier object version if the bucket keeps them. A manifest that can't be "+
 		"repaired can be removed by hand, which gives up its version", each)
-	del := fmt.Sprintf("`cargoship delete s3://%s/%s<upload-id>`", u.Bucket, u.ListPrefix)
+	// #2046: a template, with <upload-id> to replace, so it is quoted only
+	// when the prefix needs it, for the command to read as one word once
+	// the ID is in.
+	url := "s3://" + u.Bucket + "/" + u.ListPrefix
+	if shellArg(url) != url {
+		url = shellArg(url + "<upload-id>")
+	} else {
+		url += "<upload-id>"
+	}
+	del := "`cargoship delete " + url + "`"
 	if givesUp.n == 0 {
 		fmt.Fprintf(&b, "; %s then removes the rest of that upload's objects, found by listing them", del)
 	} else {
@@ -3678,7 +3730,7 @@ func (e *syncInterruptedError) Error() string {
 	}
 	return fmt.Sprintf("sync upload %s interrupted by %s: %s; run `cargoship resume %s` to %s. Running the sync "+
 		"again instead uploads the changes as a new upload, and leaves this one's objects stored until "+
-		"`cargoship delete` removes them", e.UploadID, name, kept, e.UploadID, resume)
+		"`cargoship delete` removes them", e.UploadID, name, kept, shellArg(e.UploadID), resume)
 }
 
 // Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and

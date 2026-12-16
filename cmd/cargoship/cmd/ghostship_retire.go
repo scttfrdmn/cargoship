@@ -76,8 +76,15 @@ type unfinishedUploads struct {
 	path string // empty when the list is kept in memory only
 	// writer is the writer whose list it is: recheck touches only its
 	// entries. "" for any writer's.
-	writer  string
-	Uploads []unfinishedUpload `json:"uploads"`
+	writer string
+	// warn takes save's warning that the list's directory can't be made
+	// private (#1440): the agent's logger's, or stderr's when nil. chmod is
+	// os.Chmod but in tests. warnedNotPrivate is set once save warned, so an
+	// agent warns once.
+	warn             func(msg string)
+	chmod            func(name string, mode os.FileMode) error
+	warnedNotPrivate bool
+	Uploads          []unfinishedUpload `json:"uploads"`
 }
 
 // unfinishedUploadsPath is where the agent keeps writerID's list: beside the
@@ -135,14 +142,24 @@ func loadUnfinishedUploadsAt(path string) (u *unfinishedUploads, note string, er
 	return u, "", nil
 }
 
-// save writes the list atomically.
+// save writes the list atomically. #1440: the list names each upload's
+// bucket, prefix and source, so its directory is the user's alone, as the
+// resume state's is: one an older version made 0755 is tightened. One whose
+// mode can't be set doesn't fail the save; once the list is saved, the agent
+// warns, once, that other users may read it.
 func (u *unfinishedUploads) save() error {
 	if u.path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(u.path), 0o700); err != nil {
+	dir := filepath.Dir(u.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("save the list of unfinished uploads: %w", err)
 	}
+	chmod := u.chmod
+	if chmod == nil {
+		chmod = os.Chmod
+	}
+	notPrivate := chmod(dir, 0o700)
 	data, err := json.MarshalIndent(u, "", "  ")
 	if err != nil {
 		return fmt.Errorf("save the list of unfinished uploads: %w", err)
@@ -165,6 +182,16 @@ func (u *unfinishedUploads) save() error {
 	if werr != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("save the list of unfinished uploads to %s: %w", u.path, werr)
+	}
+	if notPrivate != nil && !u.warnedNotPrivate {
+		u.warnedNotPrivate = true
+		msg := fmt.Sprintf("the list of unfinished uploads %s is saved, but other users of this machine may be able to "+
+			"read it, with each upload's bucket, prefix and source: %v. Make %s yours alone, mode 0700", u.path, notPrivate, dir)
+		if u.warn != nil {
+			u.warn(msg)
+		} else {
+			_, _ = fmt.Fprintf(os.Stderr, "⚠️  Warning: %s\n", msg)
+		}
 	}
 	return nil
 }

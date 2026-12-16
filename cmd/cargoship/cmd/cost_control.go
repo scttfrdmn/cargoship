@@ -99,9 +99,14 @@ func newListNetView(contract bool, digits int, amounts ...pricingpkg.Amount) lis
 	return v
 }
 
-// usd renders x as dollars.
+// usd renders x as dollars. A figure that rounds to 0 is $0, not $-0: an
+// INTELLIGENT_TIERING estimate's savings are less than its monitoring fee
+// (#2444), a fraction of a cent on most sizes.
 func (v listNetView) usd(x float64) string {
-	return fmt.Sprintf("$%.*f", v.digits, x)
+	if s := fmt.Sprintf("%.*f", v.digits, x); strings.Trim(s, "-0.") != "" {
+		return "$" + s
+	}
+	return fmt.Sprintf("$%.*f", v.digits, 0.0)
 }
 
 // note is the list and savings note put after a's net cost: "" when the view

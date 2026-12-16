@@ -38,7 +38,19 @@ manifest alone and confirms they still hold:
   file `d` beside `d/x.txt`. A restore can't write both. One version can hold
   such a pair when a `dataset prune` compacted it from a chain merged before
   [#2195](https://github.com/scttfrdmn/cargoship/issues/2195), and the error
-  names the file. Before, `verify --deep` passed it,
+  names the file. Before, `verify --deep` passed it. Since v0.54.0, when the
+  version records that its source ignores case, and no version the dataset
+  holds files of records that its source keeps case, a file `dir` beside
+  `Dir/x.txt` is such a pair too, and so is `ä` beside `Ä/x.txt`, as a restore
+  to a destination that ignores case refuses them
+  ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)). A source that
+  holds two such names in one directory, as NTFS can hold `straße` beside
+  `strasse/`, records that it keeps case, so its names, and those of a dataset
+  that holds its files, are compared exactly. A version written before v0.54.0
+  records nothing of its source. When it is the version checked, its names are
+  compared with case, as before. When it is an older version, the checked
+  version's answer stands, so `verify` still fails a `Dir/x.txt` that such a
+  release's sync kept beside `dir`,
 - which checksums the manifest records. It warns when it records none, because
   then `--deep` has nothing to check the data against,
 - for a plaintext manifest, that the few data objects it HEADs are there (see
@@ -220,14 +232,26 @@ command for each failing version:
 [`cargoship balance <version> --repair`](/guides/inspecting#repairing-what-an-older-balance-moved-repair-since-v0-52-0).
 `--repair` points each MISBALANCED file whose original chunk still holds its own
 bytes back at that chunk. It is a dry run until `--execute`. Until you run it,
-don't prune, delete or otherwise balance that version, which can remove those
-chunks. For a file it can't repair, if the source still holds the file,
+`dataset prune` and `delete` refuse that version, their dry runs too, exit `1`,
+with nothing changed (since v0.54.0: a release before it doesn't check, so stop
+any scheduled prune or delete that one runs). Since v0.54.0 `balance
+--execute` refuses it too, until it is repaired
+([#2450](https://github.com/scttfrdmn/cargoship/issues/2450)); don't balance it
+with a release before, which can remove those chunks. For a file it can't repair, if the source still holds the file,
 `sync --force` stores a full version with its own bytes. If the bucket has S3
 Versioning, the manifest's noncurrent version from before the balance names the
 original chunks, as a last resort.
 
 A file whose order can't be told, and that nothing vouches for, is a warning,
-`⚠️  order unknown: N moved files`, with exit `0`. Its order can't be told
+`⚠️  order unknown: N moved files`, with exit `0`. But since v0.54.0
+`dataset prune` and `delete` refuse its version, as they refuse a failing one,
+until you pass them `--accept-unresolved`
+([#2432](https://github.com/scttfrdmn/cargoship/issues/2432)), and so does
+`balance --execute`
+([#2450](https://github.com/scttfrdmn/cargoship/issues/2450)). A prune that
+merges such a file into a later version's compaction then records it in that
+compaction's `rebalance_check.unresolved`. Without that record, the merged
+entry would read as clean. Its order can't be told
 when the backup of a version that names other versions' chunks is gone, or
 when a backup is stored but can't be read: it is gone by the time it is read,
 it is archived, or it isn't a manifest. Such a backup clears nothing, though
@@ -238,7 +262,14 @@ storage class and can't be read until it is restored`: restore it (S3
 `RestoreObject`; `cargoship restore` doesn't restore it), then run `verify
 --deep` again. Once you accept such files as they are,
 `balance --repair --execute --accept-unresolved` marks the version checked,
-recording them as unresolved, so they aren't checked again.
+recording them as unresolved, so they aren't checked again. `verify --deep`
+still reports the files a version's mark records, as
+`accepted as unresolved, as they are: …` with a `⚠️  accepted as unresolved`
+warning, exit `0`.
+
+When the check of a file's content needs a chunk that is archived and not
+restored, `dataset prune` and `delete` name the chunk, and say to restore it
+first. Restored, the check reads it, and may clear the file or repair it.
 
 Two cases read as clean, with no per-file checksums and the backup gone:
 
@@ -259,7 +290,11 @@ and reads data only for those the order and the mark don't clear:
   file's chunk is under, one at `<prefix>/uploads/<id>/` and one at
   `<prefix>//uploads/<id>/` (at a bucket root, `uploads/<id>/` and
   `/uploads/<id>/`), and a GET of each one stored. So a full version that names
-  only its own chunks costs two HEADs.
+  only its own chunks costs two HEADs. One that a release before v0.44.0
+  stored under `s3://bucket//prefix`, and so records the prefix `/prefix`,
+  costs a third, at `/<prefix>/uploads/<id>/`, where a prune of such a
+  release left its backup
+  ([#2144](https://github.com/scttfrdmn/cargoship/issues/2144)).
 - For each moved file the order doesn't clear, a HEAD of its chunk, for the
   mark.
 - For each one the mark doesn't clear either, a GET of its chunk, and with no

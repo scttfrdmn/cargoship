@@ -83,7 +83,9 @@ The monitor can't check a writer it can't read, so it alerts on that too
   - a pass whose listing of the writers fails, such as with no s3:ListBucket.
     Such a pass still checks the budgets.
 An alert names the permission only when AWS refused the request (AccessDenied);
-for any other error it names the error.
+for any other error it names the error. It alerts as well on a pass whose
+budget check fails (#2352): the budget store can't be read, a budget can't be
+checked, or a budget alert failed to send, so no budget alert would go out.
 Each pass logs "fleet check complete" with how many writers it found, and how
 many were stale, unhealthy, unreadable and warned.
 

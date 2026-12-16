@@ -61,15 +61,52 @@ incremental version that names only its own chunks), and a HEAD of each such
 chunk the order doesn't clear. A check that can't run warns on stderr, and the
 rewrite isn't marked.
 
-Before it deletes anything, prune lists the versions again, and deletes
-nothing and exits 1 when a kept version builds on one it removes, through its
-manifest as stored then or through such a backup. It also checks that every
-object the kept versions name is stored, with one LIST request per 1,000
-objects under each upload they are in, and, for an upload with an object not
-found there, one more under its legacy location, where a release before
-v0.44.0 given the prefix with a trailing slash stored it. When one isn't
-(another command deleted it while prune ran, or an interrupted delete did),
-prune deletes nothing, exits 1, and names the version and the objects.
+Before that, in a dry run too, prune checks each version it removes or
+compacts as verify --deep does, and refuses (exit 1, nothing changed) when one
+holds such a file that verify --deep fails, as MISBALANCED or UNRESOLVED
+(#1940): merging it, or removing its version, deletes the chunks a repair or
+a check of it reads. Restore any archived chunk the check names first. Then
+repair the version with balance --repair, or accept its files with balance
+--repair --execute --accept-unresolved, and prune again. It also refuses a
+version holding a file whose order can't be told (ORDER UNKNOWN), unless
+--accept-unresolved: the compaction that merges it then records it as
+unresolved, and verify --deep keeps reporting it (#2432). A version the prune
+keeps is checked too, of the files a balance of a version it removes moved,
+whose original chunks it deletes. A copy, a version read from a bucket or a
+prefix other than the one it records, which balance --repair refuses, is
+checked, and refused for any such file, unless --accept-unresolved, which
+accepts them, MISBALANCED and UNRESOLVED ones too: merging one deletes its
+original chunk in the copy's bucket, which holds its own bytes, the only
+copy of them once the dataset was moved there. A compaction that can't
+record the files accepted as unresolved isn't done, and the prune deletes
+nothing. A check that can't run refuses the prune. A check
+costs requests only for a version with such files, as in verify --deep: the
+HEADs and GETs of the backups above, a HEAD of each such file's chunk for its
+mark, and GETs of chunk data only for the files the order and the mark don't
+clear, which in a dry run too can cost retrieval fees (STANDARD_IA,
+GLACIER_IR). A prune that keeps being refused, on a schedule, pays them each
+run. The compaction's own check reuses these reads. A release before v0.54.0
+doesn't check.
+
+Before it changes anything, in a dry run too, prune checks that every object
+the kept versions name, as each will be once compacted, is stored. When one
+isn't, it changes nothing, exits 1, and names the version and the objects,
+and whether they were missing already (a delete by hand, a lifecycle rule,
+or a delete or balance that didn't finish or is still running) or are keys a
+compaction would name that the versions don't read, or that one a prune
+before v0.54.0 stored names. A dry run that can't list them warns on stderr
+instead. Before it deletes anything, prune lists
+the versions again, and deletes nothing and exits 1 when a kept version
+builds on one it removes, through its manifest as stored then or through
+such a backup. It also checks again that every object the kept versions name
+is stored, and when one isn't (another command deleted it while prune ran)
+deletes nothing, exits 1, and names the version and the objects. Each check
+lists each upload the kept versions name objects in, one LIST request per
+1,000 objects, and, for an upload with an object not found there, one more
+under its legacy location, where a release before v0.44.0 given the prefix
+with a trailing slash stored it. The first check doesn't list again the
+uploads of the versions prune removes, which it listed for the plan; a dry
+run lists those too.
 
 Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those
@@ -151,6 +188,7 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
 ### Options
 
 ```
+      --accept-unresolved      Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, and verify --deep keeps reporting them. It accepts MISBALANCED and UNRESOLVED files only in a copy, which balance --repair refuses; balance --repair repairs or accepts them in any other version
       --allow-dropping-files   Prune a dataset whose kept versions don't track deletes even though files that only the pruned versions hold leave the backup
       --allow-mixed-roots      Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
       --dataset-id string      Dataset ID to prune (from 'cargoship dataset list')

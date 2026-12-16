@@ -87,14 +87,18 @@ per-file checksum, or its copy in the chunk it came from. A file whose bytes
 aren't its own is MISBALANCED, and one at risk that nothing vouches for is
 UNRESOLVED: either fails --deep. balance --repair points each MISBALANCED
 file whose original chunk still holds its own bytes back at that chunk, and
-marks the version checked; until then, don't prune, delete or otherwise
-balance such a version, which can remove those chunks. For a file it can't
-repair, if the source still holds it, sync --force stores a full version with
-its own bytes; if the bucket has S3 Versioning, the manifest's noncurrent
-version from before the balance names the original chunks. One whose order
-can't be told (the backup is gone, archived, or can't be read) and that
-nothing vouches for is a warning; an archived backup is named, to restore
-with S3 RestoreObject. An incremental version that names only its own chunks
+marks the version checked. Until then, dataset prune and delete refuse such
+a version (since v0.54.0; older releases don't). Don't otherwise balance it
+either: that can remove those chunks. For a file it can't repair, if the
+source still holds it, sync --force stores a full version with its own
+bytes; if the bucket has S3 Versioning, the manifest's noncurrent version
+from before the balance names the original chunks. One whose order can't be
+told (the backup is gone, archived, or can't be read) and that nothing
+vouches for is a warning, and prune and delete refuse its version without
+--accept-unresolved; an archived backup is named, to restore with S3
+RestoreObject. The files a version's mark records as accepted unresolved,
+by balance --repair --accept-unresolved or a prune's compaction, are a
+warning too. An incremental version that names only its own chunks
 costs no request. Else this costs two HEADs, and a GET of each one stored, of
 the backup of each upload such a file's chunk is under: one at
 <prefix>/uploads/, one at <prefix>//uploads/ (/uploads/ at a bucket root),
@@ -186,7 +190,7 @@ Exit Codes:
 				m, src, err := readUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID,
 					manifest.DownloadOptions{AllowRelocated: allowRelocated, RootedLocation: true})
 				if err != nil {
-					return fmt.Errorf("failed to download manifest from S3: %w", err)
+					return manifestReadError(err) // #2392: once
 				}
 
 				fmt.Printf("✅ Manifest downloaded successfully\n")
@@ -699,20 +703,70 @@ const trustPlaintextHint = "if you know the manifest is genuine (written by a Ca
 	"by hand), pass --trust-plaintext-manifest"
 
 // trustKeyHint names the opt-out in a refusal of an encrypted manifest sealed
-// under a key that isn't shown to be its dataset's (#2300).
-const trustKeyHint = "if the key a manifest is sealed under is one of this dataset's (a sync with a new --kms-key-id), " +
-	"pass --trust-manifest-key with that key's ARN"
+// under a key that isn't shown to be its dataset's (#2300). A change of key
+// takes both keys (#2415). It ends with the flag, as jobTrustHint names the
+// command to pass it to after it (#2454 review, N2).
+const trustKeyHint = "a change of key is trusted only with both keys: if each key the refusal names is one of this " +
+	"dataset's (a sync with a new --kms-key-id), pass --trust-manifest-key with each key's ARN"
+
+// aliasKeyHint is trustKeyHint for refusals that are each of a version below
+// a plaintext one written before v0.44.0 that records an alias (#2421 review
+// 5): one key, which the refusal says how to check, and no change of key,
+// which trustKeyHint would say it is, and the refusal says (review 6, nit
+// 3). It ends with the flag, as trustKeyHint does.
+const aliasKeyHint = "the refusal names one key, and says how to tell whether it is a key the alias named while this " +
+	"dataset was written: if it is, pass --trust-manifest-key with that key's ARN"
+
+// keyTrustHint is trustKeyHint for err, a guard's key refusals:
+// aliasKeyHint when each of them is a recorded alias's (aliasRefusalsOnly).
+func keyTrustHint(err error) string {
+	if aliasRefusalsOnly(err) {
+		return aliasKeyHint
+	}
+	return trustKeyHint
+}
+
+// aliasRefusalsOnly reports whether err holds a *manifest.ManifestKeyError
+// with Alias set, and no other refusal of a key: no ManifestKeyError
+// without it, nor ErrManifestKeyNotTrusted but through one.
+func aliasRefusalsOnly(err error) bool {
+	alias, other := false, false
+	var walk func(error)
+	walk = func(e error) {
+		if e == nil || other {
+			return
+		}
+		if ke, ok := e.(*manifest.ManifestKeyError); ok {
+			alias, other = alias || ke.Alias != "", other || ke.Alias == ""
+			return
+		}
+		if e == manifest.ErrManifestKeyNotTrusted {
+			other = true
+			return
+		}
+		switch u := e.(type) {
+		case interface{ Unwrap() []error }:
+			for _, x := range u.Unwrap() {
+				walk(x)
+			}
+		case interface{ Unwrap() error }:
+			walk(u.Unwrap())
+		}
+	}
+	walk(err)
+	return alias && !other
+}
 
 // manifestTrustHint names the opt-out for err, a guard's refusals
-// (#1560, #2300): trustPlaintextHint for a plaintext manifest's, trustKeyHint
-// for an encrypted one's, both for both.
+// (#1560, #2300): trustPlaintextHint for a plaintext manifest's,
+// keyTrustHint's for an encrypted one's, both for both.
 func manifestTrustHint(err error) string {
 	var plain *manifest.UnauthenticatedManifestError
 	switch key := errors.Is(err, manifest.ErrManifestKeyNotTrusted); {
 	case key && errors.As(err, &plain):
-		return trustPlaintextHint + "; " + trustKeyHint
+		return trustPlaintextHint + "; " + keyTrustHint(err)
 	case key:
-		return trustKeyHint
+		return keyTrustHint(err)
 	}
 	return trustPlaintextHint
 }
@@ -737,8 +791,8 @@ func reportManifestStorage(storage manifestStorageVerdict) error {
 
 // readRefusal prints to w what storage noted while verb read an upload's data,
 // and returns its refusal with the opt-out, nil when it refused nothing
-// (#1560, #1581). restored files, of versions whose manifests are trusted,
-// were written to dir.
+// (#1560, #1581). restored files, whose reads it didn't refuse, were
+// written to dir.
 func readRefusal(w io.Writer, storage manifestStorageVerdict, verb string, restored int64, dir string) error {
 	for _, n := range storage.Notes() {
 		_, _ = fmt.Fprintf(w, "⚠️  %s\n", n)
@@ -749,7 +803,7 @@ func readRefusal(w io.Writer, storage manifestStorageVerdict, verb string, resto
 	}
 	written := ""
 	if restored > 0 {
-		written = fmt.Sprintf(" (%d file(s) of versions whose manifests are trusted were written to %s)", restored, dir)
+		written = fmt.Sprintf(" (%d file(s) whose reads weren't refused were written to %s)", restored, dir)
 	}
 	return fmt.Errorf("%s refused: %w%s; %s", verb, err, written, manifestTrustHint(err))
 }
@@ -791,15 +845,20 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 // manifests a command read are sealed under, and returns err, the refusals,
 // with the opt-out; nil when there are none (#2300). It is for a command that
 // reads an upload's manifests but none of its data, so it judges only what
-// takes no request (manifest.CheckManifestKeys), as the dvc commands do.
+// reads none (manifest.CheckManifestKeys), as the dvc commands do. The
+// opt-out is named only for a key refused: no key trusted clears a HEAD that
+// failed (manifest.ErrManifestUnchecked, #2421 review 3).
 func keysRefusal(w io.Writer, verb string, notes []string, err error) error {
 	for _, n := range notes {
 		_, _ = fmt.Fprintf(w, "⚠️  %s\n", n)
 	}
-	if err == nil {
+	switch {
+	case err == nil:
 		return nil
+	case !errors.Is(err, manifest.ErrManifestKeyNotTrusted):
+		return fmt.Errorf("%s refused: %w", verb, err)
 	}
-	return fmt.Errorf("%s refused: %w; %s", verb, err, trustKeyHint)
+	return fmt.Errorf("%s refused: %w; %s", verb, err, keyTrustHint(err))
 }
 
 // warnManifestKeys is keysRefusal for a command that only shows the manifests
@@ -809,11 +868,15 @@ func warnManifestKeys(w io.Writer, notes []string, err error) {
 	for _, n := range notes {
 		_, _ = fmt.Fprintf(w, "⚠️  %s\n", n)
 	}
-	if err == nil {
+	switch {
+	case err == nil:
+		return
+	case !errors.Is(err, manifest.ErrManifestKeyNotTrusted):
+		_, _ = fmt.Fprintf(w, "⚠️  WARNING: a manifest shown couldn't be checked: %v\n", err) // #2421 review 3
 		return
 	}
 	_, _ = fmt.Fprintf(w, "⚠️  WARNING: a manifest shown is not trusted: %v\n"+
-		"   restore, download, browse, shell, dvc and verify --deep refuse it.\n   💡 %s\n", err, trustKeyHint)
+		"   restore, download, browse, shell, dvc and verify --deep refuse it.\n   💡 %s\n", err, keyTrustHint(err))
 }
 
 // checksumName names m's checksum algorithm for output: "sha256", or
@@ -950,7 +1013,7 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 	}
 	moved := 0
 	for _, r := range results {
-		moved += r.Unrecorded
+		moved += r.Unrecorded + len(r.Accepted)
 	}
 	if moved == 0 {
 		return failed
@@ -958,6 +1021,13 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 	fmt.Printf("\n🔎 Files a balance before v0.52.0 moved (#1940): %d\n", moved)
 	var unknown, repair, accept []string
 	for _, r := range results {
+		// #2432: the files a version's mark accepted as unresolved, by
+		// balance --repair --accept-unresolved or a prune's compaction, as
+		// verify --deep found them before the mark.
+		if len(r.Accepted) > 0 {
+			fmt.Printf("   %s: marked checked by %s; accepted as unresolved, as they are: %s\n", r.UploadID,
+				r.CheckedBy, strings.Join(r.Accepted, ", "))
+		}
 		if r.Unrecorded == 0 {
 			continue
 		}
@@ -993,15 +1063,26 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 			"store another version's bytes under a file's name (#1930), and these files hold them, or can't be " +
 			"vouched for. Restoring a MISBALANCED file restores those bytes. `cargoship balance --repair`, a dry run " +
 			"until --execute, points each MISBALANCED file whose original chunk still holds its own bytes back at " +
-			"that chunk; until then, don't prune, delete or otherwise balance the version, which can remove those " +
-			"chunks (#1940). For a file it can't repair, if the source still holds it, `cargoship sync --force` " +
+			"that chunk. Until then, dataset prune and delete refuse the version (older releases don't). Don't " +
+			"otherwise balance it either: that can remove those chunks (#1940). For a file it can't repair, if the " +
+			"source still holds it, `cargoship sync --force` " +
 			"stores a full version with its own bytes. If the bucket has S3 Versioning, the manifest's noncurrent " +
 			"version from before the balance names the original chunks.\n")
 		for _, url := range repair {
-			fmt.Printf("   cargoship balance %s --repair\n", url)
+			fmt.Printf("   cargoship balance %s --repair\n", shellArg(url))
 		}
 	} else {
 		fmt.Printf("✅ Balanced files PASS\n")
+	}
+	var accepted []string
+	for _, r := range results {
+		accepted = append(accepted, r.Accepted...)
+	}
+	if len(accepted) > 0 {
+		fmt.Printf("⚠️  accepted as unresolved: %d moved files: %s. No check could vouch for or repair them, and "+
+			"they were accepted as they are, so their bytes may be another version's (#1930). If the source still "+
+			"holds them, `cargoship sync --force` stores a full version with their own bytes (#2432).\n",
+			len(accepted), strings.Join(accepted, ", "))
 	}
 	if len(unknown) > 0 {
 		fmt.Printf("⚠️  order unknown: %d moved files: %s. When the balance ran against the version's compaction can't "+
@@ -1013,7 +1094,7 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 			"so they aren't checked again.\n",
 			len(unknown), strings.Join(unknown, ", "))
 		for _, url := range accept {
-			fmt.Printf("   cargoship balance %s --repair --execute --accept-unresolved\n", url)
+			fmt.Printf("   cargoship balance %s --repair --execute --accept-unresolved\n", shellArg(url))
 		}
 	}
 	return failed

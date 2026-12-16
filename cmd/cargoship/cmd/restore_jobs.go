@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -231,7 +232,7 @@ or its download would be refused.`,
 						fmt.Printf("  [%s] ⚠️  could not save status: %v\n", j.ID, saveErr)
 						failed++
 					} else {
-						fmt.Printf("  [%s] ✅ ready — run: cargoship restore jobs download %s\n", j.ID, j.ID)
+						fmt.Printf("  [%s] ✅ ready — run: cargoship restore jobs download %s\n", j.ID, shellArg(j.ID))
 					}
 				} else {
 					inProg := len(report.InProgress) + len(report.Frozen)
@@ -338,7 +339,7 @@ func recordCheckFlags(w io.Writer, store *restore.Store, job *restore.Job, run e
 func notPending(job *restore.Job, flags string) string {
 	switch job.Status {
 	case restore.JobStatusReady:
-		return fmt.Sprintf("job %s is ready, not pending: give %s to 'cargoship restore jobs download %s'", job.ID, flags, job.ID)
+		return fmt.Sprintf("job %s is ready, not pending: give %s to 'cargoship restore jobs download %s'", job.ID, flags, shellArg(job.ID))
 	case restore.JobStatusComplete:
 		return fmt.Sprintf("job %s is complete, not pending: it is downloaded; to restore its files again, "+
 			"run 'cargoship restore' with %s", job.ID, flags)
@@ -485,6 +486,47 @@ func jobTargets(se *manifest.SelectiveExtractor, m *manifest.Manifest, job *rest
 	return nil, fmt.Errorf("no selection criteria in job %s", job.ID)
 }
 
+// judgeUnretrieved judges again, through gr's guard (chunkRestorer), the
+// objects keys a job's restore didn't retrieve, as a read of each would be
+// refused (#2148), so a read of one it still refuses fails with the refusal.
+// One this download doesn't refuse, as it is given --trust-plaintext-manifest
+// or --trust-manifest-key, or as a lookup that failed then passes now, that
+// is still archived wasn't retrieved, so its files fail: w says so, and how
+// to retrieve it. A check that fails is said on w, and the reads fail as they
+// may.
+func judgeUnretrieved(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, bucket string, keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	report, err := gr.Check(ctx, bucket, keys, "")
+	if err != nil {
+		_, _ = fmt.Fprintf(w, "⚠️  Couldn't check the %d object(s) the restore didn't retrieve, as their reads would be refused: %v\n",
+			len(keys), err)
+		return
+	}
+	if archived := append(slices.Clone(report.Frozen), report.InProgress...); len(archived) > 0 {
+		_, _ = fmt.Fprintf(w, "⚠️  The restore didn't retrieve %d object(s), as their reads would be refused, and they are still archived, "+
+			"so their files fail: %s. This download doesn't refuse them; to restore their files, run the restore again, "+
+			"with the same flag if you gave one, which requests their retrieval\n", len(archived), strings.Join(archived, ", "))
+	}
+}
+
+// jobTrustHint is the way past err, the refusal of a download of job
+// (manifestTrustHint). When the job's restore left out objects whose reads
+// it refused (RefusedChunkKeys, #2148), they weren't retrieved: a download
+// given the flag fails their files as archived, and marks the job failed
+// (#2454 review, N2). The restore, run again with the flag, requests their
+// retrieval, and saves a job that downloads them.
+func jobTrustHint(err error, job *restore.Job) string {
+	hint := manifestTrustHint(err)
+	if len(job.RefusedChunkKeys) == 0 {
+		return hint
+	}
+	return fmt.Sprintf("%s to `cargoship restore`, run again as before: this job's restore didn't retrieve %d archived "+
+		"object(s), as their reads would be refused, so no download of the job can read them, and the restore given "+
+		"the flag requests their retrieval and saves a job that downloads them", hint, len(job.RefusedChunkKeys))
+}
+
 // jobRefusal is how `restore jobs check` asks, before it requests a job's
 // retrieval again, whether the job's download would be refused as a whole
 // (#2128 review): refusal is that download's error, with the settings saved
@@ -565,7 +607,7 @@ func (e *downloadRefusedError) Error() string {
 		"(no retrieval was requested): %v", e.frozen, e.refusal)
 	if flagLiftsRefusal(e.refusal) {
 		s += fmt.Sprintf("; to lift it, pass the flag it names to `cargoship restore jobs check %s`, which records it "+
-			"with the job, for its download too, and requests the retrieval again", e.job)
+			"with the job, for its download too, and requests the retrieval again", shellArg(e.job))
 	}
 	return s
 }
@@ -770,7 +812,7 @@ again once the destination can be written, or to another destination with
 			// is written, so the job stays ready for a run with the flag.
 			if es.mixedRoots.any() && !job.AllowMixedRoots && !allowMixed {
 				refusal := es.mixedRoots.refusal("download", uploadID, fmt.Sprintf("re-run `cargoship restore jobs "+
-					"download %s --allow-mixed-roots` to download it anyway", jobID))
+					"download %s --allow-mixed-roots` to download it anyway", shellArg(jobID)))
 				job.Status = restore.JobStatusReady
 				if sErr := store.Save(job); sErr != nil {
 					return fmt.Errorf("%w (and the job couldn't be set back to ready: %v)", refusal, sErr)
@@ -798,6 +840,11 @@ again once the destination can be written, or to another destination with
 			}
 			fmt.Printf("🚀 Restoring files to %s…\n", job.OutputDir)
 
+			// #2148: the objects the restore didn't retrieve, as their reads
+			// would be refused, are judged again, so their files fail with
+			// the refusal, not as objects S3 can't serve yet.
+			judgeUnretrieved(ctx, os.Stdout, chunkRestorer(s3Client, job.RestoreDays, se, storage), bucket, job.RefusedChunkKeys)
+
 			var stats *manifest.RestoreStats
 			targets, err := jobTargets(se, m, job) // the files `restore jobs check` asks about (#2128 review)
 			if err == nil {
@@ -818,7 +865,7 @@ again once the destination can be written, or to another destination with
 				// --trust-manifest-key.
 				job.Status = restore.JobStatusReady
 				_ = store.Save(job)
-				return fmt.Errorf("restore refused: %w; %s", serr, manifestTrustHint(serr))
+				return fmt.Errorf("restore refused: %w; %s", serr, jobTrustHint(serr, job))
 			}
 
 			now := time.Now()

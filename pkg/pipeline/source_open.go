@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 )
 
@@ -67,7 +68,7 @@ func probeContainedSourceFile(sourceDir, fullPath, scanned string, mounts *smbMo
 // openSource is openContainedSourceFile, waiting for a lease to be broken
 // only when wait is set.
 func openSource(ctx context.Context, sourceDir, fullPath, scanned string, wait bool, mounts *smbMounts) (*os.File, error) {
-	f, err := openContained(ctx, sourceDir, fullPath, wait)
+	f, err := openContained(ctx, sourceDir, fullPath, wait, mounts)
 	if err != nil || scanned == "" {
 		return f, err
 	}
@@ -98,11 +99,16 @@ func (e *identityChangedError) Error() string {
 }
 
 // openContained is openSource without the identity check.
-func openContained(ctx context.Context, sourceDir, fullPath string, wait bool) (*os.File, error) {
+func openContained(ctx context.Context, sourceDir, fullPath string, wait bool, mounts *smbMounts) (*os.File, error) {
+	if sourceDir == "" && mounts != nil && mounts.root != nil && mounts.root.Held() {
+		// #2273 review: a run given no SourcePath reads below the root it
+		// holds, as any other run does, and nothing by path.
+		sourceDir = mounts.root.Path()
+	}
 	if sourceDir == "" {
 		// #1711 review: no open by path. #1010: a non-regular file is still
 		// refused before it is opened (a FIFO's open blocks).
-		return openBelowRoot(ctx, filepath.Dir(fullPath), filepath.Base(fullPath), fullPath, wait)
+		return openBelowRoot(ctx, filepath.Dir(fullPath), filepath.Base(fullPath), fullPath, wait, mounts)
 	}
 
 	rel, err := filepath.Rel(sourceDir, fullPath)
@@ -115,8 +121,65 @@ func openContained(ctx context.Context, sourceDir, fullPath string, wait bool) (
 	// open had the excluded file read, and archived, under the scanned name.
 	// openBelowRoot follows no link below the root, in any component (the scan
 	// follows none: FollowSymlinks is never set). The root itself may be one:
-	// it is the source the user named.
-	return openBelowRoot(ctx, sourceDir, rel, fullPath, wait)
+	// it is the source the user named. #2273: a run reads it through the
+	// handle it opened on it (heldRoot), not by its path.
+	return openBelowRoot(ctx, sourceDir, rel, fullPath, wait, mounts)
+}
+
+// heldRoot is the run's source root, held open (#2273), when dir is its
+// path; nil for a run that holds no directory open (sourcefs.Root.Held),
+// and for mounts nil or of a stage built outside a run, which read by path.
+// A read below it opens the directory the run opened, so a directory on its
+// path, or the root itself, swapped for a link since then isn't followed.
+// #2273 review: a run that holds its root reads nothing of its source by
+// path, so another directory is refused, where it was read by its path.
+func (m *smbMounts) heldRoot(dir string) (*sourcefs.Root, error) {
+	if m == nil || m.root == nil || !m.root.Held() {
+		return nil, nil
+	}
+	if dir == "" || filepath.Clean(dir) != filepath.Clean(m.root.Path()) {
+		return nil, notHeldError(dir, m.root)
+	}
+	return m.root, nil
+}
+
+// notHeldError is the refusal of a read of dir by its path in a run that
+// holds its source root, r, open (#2273 review).
+func notHeldError(dir string, r *sourcefs.Root) error {
+	return fmt.Errorf("refusing to read %s by its path: the run reads its source through the directory it "+
+		"holds open, %s (#2273)", dir, r.Path())
+}
+
+// openRunRoot opens the source root path for a read of the tree below it:
+// the directory the run holds (heldRoot), opened again; by its path,
+// following a link there (openScanRoot), only in a run that holds none.
+func openRunRoot(path string, m *smbMounts) (scanDir, error) {
+	r, err := m.heldRoot(path)
+	if err != nil {
+		return invalidScanDir, err
+	}
+	if r != nil {
+		return r.Reopen()
+	}
+	return openScanRoot(path)
+}
+
+// walkSource is filepath.Walk(root, fn), read through the run's held root
+// (#2273, sourcefs.Root.Walk); by path only in a run that holds none. The
+// walk gives its paths as the root was opened, so root must be spelled as
+// it was: a root spelled otherwise is refused (#2273 review), where it was
+// walked by its path.
+func walkSource(m *smbMounts, root string, fn filepath.WalkFunc) error {
+	r, err := m.heldRoot(root)
+	switch {
+	case err != nil:
+		return err
+	case r == nil:
+		return filepath.Walk(root, fn)
+	case r.Path() != root:
+		return notHeldError(root, r)
+	}
+	return r.Walk(fn)
 }
 
 // linkOnPathError is openBelowRoot's refusal of a link in the path: component,
@@ -124,10 +187,33 @@ func openContained(ctx context.Context, sourceDir, fullPath string, wait bool) (
 // reparse point) where the scan found a directory or the file.
 func linkOnPathError(fullPath, component string) error {
 	if component == "" {
-		return fmt.Errorf("refusing to read %q: path is now a symlink (source-file TOCTOU)", fullPath)
+		return notAFile(nil, "refusing to read %q: path is now a symlink (source-file TOCTOU)", fullPath)
 	}
-	return fmt.Errorf("refusing to read %q: %s on its path is now a symlink, so the file read would be another "+
+	return notAFile(nil, "refusing to read %q: %s on its path is now a symlink, so the file read would be another "+
 		"one than the scan found (source-file TOCTOU)", fullPath, component)
+}
+
+// notAFileError is an open's refusal of a path the scan wouldn't find a
+// file at (#2369 review round 2): a symbolic link, at the path or on it, a
+// directory on it that is no longer one, or something other than a regular
+// file. The scan skips each of these, so a resume's re-read takes a stored
+// file that is now one as gone (recheckEntry), rather than warning that
+// the run stores it again: nothing stores it. err is the error it wraps, if
+// any.
+type notAFileError struct {
+	msg string
+	err error
+}
+
+// Error is the refusal's message.
+func (e *notAFileError) Error() string { return e.msg }
+
+// Unwrap is the error the refusal wraps, or nil.
+func (e *notAFileError) Unwrap() error { return e.err }
+
+// notAFile is a *notAFileError wrapping err, with format's message.
+func notAFile(err error, format string, args ...any) error {
+	return &notAFileError{msg: fmt.Sprintf(format, args...), err: err}
 }
 
 // ensureRegularFile closes f and errors unless it is a regular file.
@@ -146,7 +232,7 @@ func ensureRegularFile(f *os.File, name string) error {
 
 // notRegularFile is the error for a source path that isn't a regular file.
 func notRegularFile(name string, mode os.FileMode) error {
-	return fmt.Errorf("refusing to read %q: not a regular file (%s)", name, mode.Type())
+	return notAFile(nil, "refusing to read %q: not a regular file (%s)", name, mode.Type())
 }
 
 // troubleshootingURL is the troubleshooting guide, which explains the
@@ -207,7 +293,7 @@ func windowsPathDir(fullPath, component string, attrs, tag uint32) error {
 	case os.ModeDir:
 		return nil
 	}
-	return fmt.Errorf("refusing to read %q: %s on its path is no longer a directory", fullPath, component)
+	return notAFile(nil, "refusing to read %q: %s on its path is no longer a directory", fullPath, component)
 }
 
 // reparsePointError is openBelowRoot's refusal, on Windows, of the file

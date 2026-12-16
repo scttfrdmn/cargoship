@@ -195,7 +195,7 @@ Examples:
 				missing = notFound
 				slashed = extractor.SlashedTargets(files, outputDir)
 				for _, p := range missing {
-					fmt.Printf("⚠️  Warning: file not found in manifest: %s\n", p)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Warning: file not found in manifest: %s\n", p) // #2320: not a result
 				}
 				// #983: a selection that selects nothing is a failure, not an
 				// empty success a script can't tell from a real download.

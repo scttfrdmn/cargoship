@@ -82,8 +82,8 @@ func TestWriterScan_IsAnchored(t *testing.T) {
 	assert.Contains(t, res.ScanWarning, "55%, over the 50% cap")
 	assert.Contains(t, res.ScanWarning, "raise the cap with max_delete_percent on this watch path in the config")
 	record := p.manifestCache.LastScanPath(cacheKeyFor(p))
-	assert.Contains(t, res.ScanWarning, "`docker compose exec ghostship rm '"+record+"'`")
-	assert.Contains(t, res.ScanWarning, "`rm '"+record+"'` on a host")
+	assert.Contains(t, res.ScanWarning, removalCommand(record))
+	assert.Contains(t, res.ScanWarning, hostRemoval(record))
 	assert.Contains(t, cycle(45, false).ScanWarning, "55 fewer than the 100", "it warns on every cycle")
 	assert.Contains(t, cycle(1, false).ScanWarning, "found 1 file, 99 fewer")
 	assert.Equal(t, 100, refusedAgainst(45), "the full version is checked against the anchor")
@@ -138,7 +138,7 @@ func TestWriterScan_UnusableRecordIsNoRecord(t *testing.T) {
 		record := p.manifestCache.LastScanPath(key)
 		assert.Equal(t, record, capErr.UnusableRecord)
 		assert.ErrorContains(t, err, "delete the record of how many files this writer's cycles found, which can't be "+
-			"used, with `docker compose exec ghostship rm '"+record+"'`")
+			"used, with "+removalCommand(record))
 		assert.ErrorContains(t, err, "the next cycle uploads the full version and records the count it finds. Or raise "+
 			"the cap with max_delete_percent on this watch path in the config")
 		var empty *manifest.EmptySourceError

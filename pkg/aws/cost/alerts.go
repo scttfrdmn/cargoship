@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/smtp"
 	"net/url"
@@ -243,6 +244,9 @@ const (
 	conditionUnreadableWriter = "unreadable"  // #2304
 	conditionFleetListFailed  = "list_failed" // #2304
 	conditionWarnedWriter     = "warned"      // #2327
+	// conditionBudgetCheckFailed is fleet monitor's budget check that failed
+	// (#2352).
+	conditionBudgetCheckFailed = "budget_check_failed"
 )
 
 // alertScope is what an alert is about, for its cooldown (#1605): "fleet:"
@@ -880,7 +884,7 @@ func (n *BudgetAlertNotifier) buildSlackPayload(alert *BudgetAlert) map[string]i
 	if alert.ProjectID != "" {
 		fields = append(fields, map[string]interface{}{
 			"title": "Project",
-			"value": alert.ProjectID,
+			"value": oneLine(alert.ProjectID), // #2352: as the email's (#2305)
 			"short": true,
 		})
 	} else {
@@ -1279,16 +1283,23 @@ func (m *Manager) MonitorAllBudgets(ctx context.Context, notifier *BudgetAlertNo
 }
 
 // monitorLoaded is MonitorAllBudgets on the state already loaded.
+//
+// #2352: a budget it can't check, or whose alert fails to send, doesn't stop
+// it checking the rest, but it is returned with them. It was only logged, so
+// fleet monitor --once exited 0 with a budget alert lost, and nothing alerted.
 func (m *Manager) monitorLoaded(ctx context.Context, notifier *BudgetAlertNotifier) error {
+	var errs []error
 	// Check global budget
 	if err := m.CheckAndNotifyBudgetStatus(ctx, "", notifier); err != nil {
 		m.logger.Error("failed to check global budget", "error", err)
+		errs = append(errs, fmt.Errorf("global budget: %w", err))
 	}
 
-	// Check all project budgets
-	for projectID := range m.config.ProjectBudgets {
+	// Check all project budgets, in a stable order for the errors
+	for _, projectID := range slices.Sorted(maps.Keys(m.config.ProjectBudgets)) {
 		if err := m.CheckAndNotifyBudgetStatus(ctx, projectID, notifier); err != nil {
 			m.logger.Error("failed to check project budget", "project_id", projectID, "error", err)
+			errs = append(errs, fmt.Errorf("project %s: %w", projectID, err))
 		}
 
 		// Respect context cancellation
@@ -1299,7 +1310,7 @@ func (m *Manager) monitorLoaded(ctx context.Context, notifier *BudgetAlertNotifi
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // MonitorBudgets checks every budget and sends alerts through the Manager's own
@@ -1321,8 +1332,8 @@ func (m *Manager) MonitorBudgets(ctx context.Context) error {
 // and the notifier's cooldown is per writer and condition, apart from the
 // writer's budget project (#1605). Each fleet alert has its own condition, one
 // of the constants from conditionStaleWriter on: stale, silent, unhealthy,
-// unreadable and warned for a writer, and empty_fleet and list_failed for the
-// fleet.
+// unreadable and warned for a writer, and empty_fleet, list_failed and
+// budget_check_failed for the fleet.
 // A no-op (nil) when alerting is disabled or no channel is configured.
 func (m *Manager) NotifyStaleWriter(ctx context.Context, writerID string, age, threshold time.Duration) error {
 	alert := &BudgetAlert{

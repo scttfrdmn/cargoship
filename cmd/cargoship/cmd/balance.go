@@ -137,7 +137,27 @@ checked again. Once each moved file is cleared or repaired, the version is
 marked checked, and a second run changes nothing. A file it can neither vouch
 for nor repair (an UNRESOLVED or ORDER UNKNOWN file, or a MISBALANCED one it
 can't repair) leaves the version unmarked; --accept-unresolved marks it
-checked with those recorded as unresolved.
+checked with those recorded as unresolved. A version marked checked isn't
+checked again, so the mark also lets dataset prune and delete, which refuse
+a version with such files since v0.54.0 (#1940), remove it and the chunks
+those files' repair would need, and a balance without --repair rebalance it;
+verify --deep reports the files the mark records.
+
+Since v0.54.0, --execute and --dry-run check the upload for such files
+first, as dataset prune and delete do (#2450), unless --threshold calls it
+balanced, when nothing is moved. An upload with a file verify --deep fails
+(MISBALANCED or UNRESOLVED) is refused, before anything is written, until
+--repair --execute repairs it or marks it checked: a balance deletes the
+chunks it vacates, which can hold such a file's own bytes, the ones its
+repair reads. One with a file whose order can't be told (ORDER UNKNOWN) is
+refused until --accept-unresolved, and then rebalanced with the file still
+reported by verify --deep. A dry run shows its plan, and says the balance
+would be refused, exit 1, as it does of a copied or moved upload, which
+--execute refuses.
+
+--execute, --dry-run and --repair refuse, exit 1, an upload read from its
+encrypted manifest whose content records no manifest encryption: CargoShip
+seals only a manifest that records it, so another writer stored it (#2463).
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
@@ -183,7 +203,7 @@ Examples:
 	cmd.Flags().BoolVar(&balanceTagChunks, "tag-chunks", false, tagChunksFlagHelp) // #1077
 	cmd.Flags().BoolVar(&balanceYes, "yes", false, "With --execute, don't ask before deleting chunks younger than their storage class's minimum storage duration, which S3 bills as an early deletion")
 	cmd.Flags().BoolVar(&balanceRepair, "repair", false, "Repair the files a balance before v0.52.0 moved that hold another version's bytes, pointing each back at its original chunk (#1940); a dry run unless --execute")
-	cmd.Flags().BoolVar(&balanceAccept, "accept-unresolved", false, "With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved")
+	cmd.Flags().BoolVar(&balanceAccept, "accept-unresolved", false, "With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved; the mark also lets dataset prune and delete remove the version, and balance rebalance it. With --execute or --dry-run, rebalance an upload with moved files whose order can't be told (ORDER UNKNOWN)")
 
 	// Mark execute and dry-run as mutually exclusive
 	cmd.MarkFlagsMutuallyExclusive("execute", "dry-run")
@@ -274,9 +294,28 @@ func runBalance(cmd *cobra.Command, args []string) error {
 
 	_, _ = fmt.Fprintf(progress, "✓ Manifest loaded: %d files across %d shards\n\n", m.TotalFiles, m.ShardCount)
 
+	// #2463: a manifest read from its encrypted object whose content records
+	// no manifest encryption, which CargoShip never seals, is refused before
+	// anything is planned or written. Balance judged it by its content: a
+	// dry run planned it, and --execute and --repair --execute wrote their
+	// chunks and failed at the manifest's write.
+	if balanceExecute || balanceDryRun || balanceRepair {
+		if err := refuseUnclaimedSeal([]*manifest.Manifest{m}, map[string]manifest.ManifestSource{m.UploadID: src},
+			balanceReads); err != nil {
+			return balanceSealRefusal(m.UploadID, err)
+		}
+	}
+
+	// The review of #2466: a dry run of a copy says the run would be
+	// refused, as it does of a version the run refuses (#2450). It showed
+	// its plan and exited 0.
+	var relocated error
+	if balanceExecute || balanceDryRun {
+		relocated = refuseRelocatedRebalance(m, bucket, prefix, balanceRepair)
+	}
 	if balanceExecute {
-		if err := refuseRelocatedRebalance(m, bucket, prefix, balanceRepair); err != nil {
-			return err
+		if relocated != nil {
+			return relocated
 		}
 		// #2090: a manifest that records no bucket is this bucket's
 		// (refuseRelocatedRebalance), so it records this one before it is
@@ -293,7 +332,30 @@ func runBalance(cmd *cobra.Command, args []string) error {
 
 	// If execute or dry-run, perform rebalancing
 	if balanceExecute || balanceDryRun {
-		return runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun)
+		// #2450: checked as prune and delete check a version (#2432), before
+		// anything is written. --execute refuses; a dry run shows its plan,
+		// and says the run would be refused.
+		g, err := checkBalanceMisbalanced(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), s3Client, m, src, bucket, prefix,
+			balanceThreshold, balanceAccept)
+		if err != nil {
+			return err
+		}
+		refusal := g.refusal("balance", balanceMisbalancedWhy)
+		if balanceExecute && refusal != nil {
+			return refusal
+		}
+		if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun); err != nil {
+			return err
+		}
+		if relocated == nil && refusal == nil {
+			return nil
+		}
+		for _, why := range []error{relocated, refusal} {
+			if why != nil {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n⛔ This balance --execute would be REFUSED: %v\n", why)
+			}
+		}
+		return ErrSilent
 	}
 
 	// Otherwise, just analyze balance
@@ -314,6 +376,30 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	}
 }
 
+// balanceReads names the upload a balance reads in refuseUnclaimedSeal's
+// refusal (#2463), which balanceSealRefusal says of that upload.
+var balanceReads = chainRole{name: "the upload this balance reads"}
+
+// balanceSealRefusal is err, refuseUnclaimedSeal's refusal of upload id,
+// said of the one upload a balance reads (#2463). refuseUnclaimedSeal's own
+// words name an upload "of the chain of" the one a writer reads, and a
+// balance reads only that upload (the review of #2466). It wraps
+// manifest.ErrManifestDowngrade, as err does.
+func balanceSealRefusal(id string, err error) error {
+	var seal *unclaimedSealError
+	if !errors.As(err, &seal) {
+		return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", id, err)
+	}
+	sealed := ""
+	if seal.src.KeyID != "" {
+		sealed = ", sealed under KMS key " + seal.src.KeyID
+	}
+	return fmt.Errorf("refusing to balance %s, so nothing was changed: %w: its manifest was read from its encrypted "+
+		"object s3://%s/%s%s, but what it holds records no manifest encryption. CargoShip seals only a manifest that "+
+		"records it, so this one wasn't written by CargoShip, and what it records of the upload's encryption isn't "+
+		"trusted", id, manifest.ErrManifestDowngrade, seal.src.Bucket, seal.src.Key, sealed)
+}
+
 // readBalanceManifest reads the manifest of upload uploadID, decryption-aware,
 // with the ETag of the object read (#1791 review round 2), so --execute
 // stores its updated manifest only if no other run has changed it since
@@ -322,7 +408,7 @@ func readBalanceManifest(ctx context.Context, s3Client *s3.Client, kmsClient *km
 	m, src, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, uploadID,
 		manifest.DownloadOptions{ETag: true})
 	if err != nil {
-		return nil, src, fmt.Errorf("failed to download manifest: %w", err)
+		return nil, src, manifestReadError(err) // #2392: once
 	}
 	return m, src, nil
 }
@@ -336,21 +422,45 @@ func readBalanceManifest(ctx context.Context, s3Client *s3.Client, kmsClient *km
 // repair, it refuses --repair --execute, which would store the copy's repair
 // as the original's manifest (#2063 review round 1, L1).
 func refuseRelocatedRebalance(m *manifest.Manifest, bucket, prefix string, repair bool) error {
-	recordedBucket := m.Bucket
-	if recordedBucket == "" {
-		recordedBucket = bucket
-	}
-	samePrefix := strings.Trim(m.Prefix, "/") == strings.Trim(prefix, "/")
-	if recordedBucket == bucket && samePrefix {
+	why := copiedUpload(m, "", bucket, prefix)
+	if why == "" {
 		return nil
 	}
 	verb, doing := "rebalance", "rebalancing"
 	if repair {
 		verb, doing = "repair", "repairing"
 	}
-	return fmt.Errorf("refusing to %s %s: its manifest records s3://%s/%s but was read from s3://%s/%s "+
-		"(a copied or moved upload), and %s would modify the upload at s3://%s/%s",
-		verb, m.UploadID, recordedBucket, m.Prefix, bucket, prefix, doing, recordedBucket, m.Prefix)
+	return fmt.Errorf("refusing to %s %s: %s (a copied or moved upload), and %s would modify the upload at s3://%s/%s",
+		verb, m.UploadID, why, doing, recordedBucketOf(m, bucket), m.Prefix)
+}
+
+// recordedBucketOf is the bucket m records, or bucket, where it was read,
+// when it records none.
+func recordedBucketOf(m *manifest.Manifest, bucket string) string {
+	if m.Bucket == "" {
+		return bucket
+	}
+	return m.Bucket
+}
+
+// copiedUpload says how upload m's manifest, read from bucket and prefix,
+// isn't the upload it records: a copy or a move of one, to another bucket
+// (#1209) or prefix (#1023), or under another upload ID (#1426), whose
+// manifest records that ID, relocatedFrom (ManifestSource.RelocatedFrom).
+// It is "" when the manifest is where it says. balance --repair refuses
+// each: refuseRelocatedRebalance, and readBalanceManifest an upload ID. So
+// delete's guard of the files a balance before v0.52.0 moved warns of one,
+// rather than refuse what nothing can repair (#2432), and prune's refuses
+// it until --accept-unresolved, which accepts its files (#2432 re-review).
+func copiedUpload(m *manifest.Manifest, relocatedFrom, bucket, prefix string) string {
+	recorded := recordedBucketOf(m, bucket)
+	switch {
+	case relocatedFrom != "":
+		return fmt.Sprintf("its manifest records upload ID %s", relocatedFrom)
+	case recorded != bucket || strings.Trim(m.Prefix, "/") != strings.Trim(prefix, "/"):
+		return fmt.Sprintf("its manifest records s3://%s/%s but was read from s3://%s/%s", recorded, m.Prefix, bucket, prefix)
+	}
+	return ""
 }
 
 // runRebalancing performs the rebalancing operation. It reports on cmd's
@@ -694,8 +804,8 @@ func orphanedVacatedChunks(ctx context.Context, w io.Writer, s3Client *s3.Client
 	}
 	_, _ = fmt.Fprintf(w, "Warning: left the %d vacated chunk(s) in place. No manifest of this upload names them now "+
 		"that its pre-#1012 copy is removed, so they are billed until deleted. Once the upload's manifest is settled "+
-		"(`cargoship verify s3://%s/%s --deep` passes), delete these %d, which no other upload names either:\n",
-		len(keys), bucket, upload, len(deletable))
+		"(`cargoship verify %s --deep` passes), delete these %d, which no other upload names either:\n",
+		len(keys), shellArg("s3://"+bucket+"/"+upload), len(deletable))
 	for _, key := range deletable {
 		_, _ = fmt.Fprintf(w, "  s3://%s/%s\n", bucket, key)
 	}

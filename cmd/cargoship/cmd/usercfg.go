@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -57,9 +58,8 @@ func requireEncryption(s *config.FileSettings, kmsKeyID, command string) error {
 	if !s.RequireEncryption {
 		return nil
 	}
-	if s.SSEDisabled {
-		return fmt.Errorf("%w: %s sets security.require_encryption and also storage.sse_encryption: false; remove one of them",
-			ErrUsage, s.Path)
+	if msg := encryptionConflict(s); msg != "" {
+		return fmt.Errorf("%w: %s", ErrUsage, msg)
 	}
 	if kmsKeyID != "" {
 		return nil
@@ -69,6 +69,16 @@ func requireEncryption(s *config.FileSettings, kmsKeyID, command string) error {
 		ErrUsage, s.Path, command)
 }
 
+// encryptionConflict says why requireEncryption refuses a config file, s,
+// that sets security.require_encryption and also storage.sse_encryption:
+// false, or is "" (config --validate reports it too, #2318 review).
+func encryptionConflict(s *config.FileSettings) string {
+	if !s.RequireEncryption || !s.SSEDisabled {
+		return ""
+	}
+	return s.Path + " sets security.require_encryption and also storage.sse_encryption: false; remove one of them"
+}
+
 // maxKeysListed bounds the keys named in the once-per-run warning.
 const maxKeysListed = 8
 
@@ -76,9 +86,18 @@ const maxKeysListed = 8
 // reads (#989), and where budgets live instead of cost_control. It prints
 // nothing for a file whose every key is read.
 func warnUnreadConfigKeys(w io.Writer, s *config.FileSettings) {
-	if len(s.Unread) > 0 {
+	// #2318 review: a policy key that is warned about, not refused, is said
+	// once, as what it is.
+	if s.OldDefaultStorageClasses {
+		_, _ = fmt.Fprintf(w, "Warning: %s.\n", oldDefaultStorageClassesNote(s.Path))
+	}
+	if len(s.InertPolicyKeys) > 0 {
+		_, _ = fmt.Fprintf(w, "Warning: %s.\n", inertPolicyNote(s.Path, s.InertPolicyKeys))
+	}
+	unread := slices.DeleteFunc(slices.Clone(s.Unread), func(k string) bool { return warnedPolicyKey(s, k) })
+	if len(unread) > 0 {
 		_, _ = fmt.Fprintf(w, "Warning: %s sets %d key(s) CargoShip doesn't read, so they have no effect: %s. "+
-			"'cargoship config --validate' lists them.\n", s.Path, len(s.Unread), summarizeKeys(s.Unread))
+			"'cargoship config --validate' lists them.\n", s.Path, len(unread), summarizeKeys(unread))
 	}
 	if len(s.CostControl) > 0 {
 		_, _ = fmt.Fprintf(w, "Warning: %s: %s\n", s.Path, costControlNote)

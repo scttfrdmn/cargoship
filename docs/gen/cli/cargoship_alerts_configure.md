@@ -12,6 +12,10 @@ Supported channels:
 - webhook:  Custom HTTP webhook
 - cloudwatch: AWS CloudWatch integration
 
+Each channel takes only its own flags: --smtp-* and --recipients are email's,
+--webhook-url slack's and webhook's, --channel and --username slack's, and
+--namespace cloudwatch's. Another channel's flag exits 2.
+
 Secrets aren't saved. --smtp-password and --webhook-url are used only by this
 command; every process that sends alerts reads them from its environment:
 CARGOSHIP_SMTP_PASSWORD (email), CARGOSHIP_SLACK_WEBHOOK_URL (slack) and

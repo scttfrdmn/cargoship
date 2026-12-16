@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/scttfrdmn/cargoship/internal/noatime"
+	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 )
 
 // openBelowRoot opens rel, a cleaned path relative to sourceDir, for reading,
@@ -33,11 +34,16 @@ import (
 // one swapped in after the check doesn't block either, and ensureRegularFile
 // refuses it. A file another process holds a lease on is waited for, under
 // ctx, when wait is set (openLeasedRetry).
-func openBelowRoot(ctx context.Context, sourceDir, rel, fullPath string, wait bool) (*os.File, error) {
-	dir, err := openatRetry(unix.AT_FDCWD, sourceDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC)
+//
+// #2273: the root is the run's, held open, when sourceDir is its path (m's
+// heldRoot): openat relative to a descriptor opened again on the directory
+// the run opened, so a link swapped in on sourceDir's path since then isn't
+// followed. Otherwise sourceDir is opened by its path.
+func openBelowRoot(ctx context.Context, sourceDir, rel, fullPath string, wait bool, m *smbMounts) (*os.File, error) {
+	dir, err := openRunRoot(sourceDir, m)
 	if err != nil {
 		// Can't anchor a root (e.g. sourceDir vanished): fail closed.
-		return nil, fmt.Errorf("open source root %q: %w", sourceDir, &os.PathError{Op: "open", Path: sourceDir, Err: err})
+		return nil, fmt.Errorf("open source root %q: %w", sourceDir, err)
 	}
 	defer func() { _ = unix.Close(dir) }()
 
@@ -91,8 +97,8 @@ func componentError(dir int, name, fullPath, component string, err error) error 
 		return linkOnPathError(fullPath, component)
 	}
 	if component != "" && errors.Is(err, unix.ENOTDIR) {
-		return fmt.Errorf("refusing to read %q: %s on its path is no longer a directory: %w", fullPath, component,
-			&os.PathError{Op: "openat", Path: fullPath, Err: err})
+		pe := &os.PathError{Op: "openat", Path: fullPath, Err: err}
+		return notAFile(pe, "refusing to read %q: %s on its path is no longer a directory: %v", fullPath, component, pe)
 	}
 	return &os.PathError{Op: "openat", Path: fullPath, Err: err}
 }
@@ -176,8 +182,12 @@ func openedIdentity(f *os.File, m *smbMounts) (string, error) {
 // scanDir is a directory the scan holds open: a descriptor.
 type scanDir = int
 
+// invalidScanDir is no directory: an open's result when it fails.
+const invalidScanDir scanDir = -1
+
 // openScanRoot opens the scan's root directory, by its path: a link there is
 // followed, as openBelowRoot follows one (it is the source the user named).
+// A run's scan opens the root it holds instead (openRunRoot).
 func openScanRoot(path string) (scanDir, error) {
 	fd, err := openatRetry(unix.AT_FDCWD, path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC)
 	if err != nil {
@@ -308,7 +318,11 @@ const identityFields = "device and inode"
 // share; round 7: a stage built outside a run (`cargoship estimate`'s scan)
 // gets its own from its constructor. A nil *smbMounts, which no stage has,
 // looks a device up each time it is asked.
+//
+// #2273: it also holds the run's source root, open, since every read of the
+// run is given the run's smbMounts (heldRoot).
 type smbMounts struct {
+	root      *sourcefs.Root // the run's source root (Pipeline.Run); nil for a stage built outside a run
 	mu        sync.Mutex
 	serverino map[uint64]bool // by device, once looked up
 	// mountinfo opens /proc/self/mountinfo; tests replace it.

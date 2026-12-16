@@ -127,7 +127,7 @@ func TestRunOneSync_AnExpiredCacheWithAnUnusableRecordIsCapped(t *testing.T) {
 	assert.Equal(t, 10, capErr.PreviousFiles, "checked against the dataset")
 	assert.Equal(t, record, capErr.UnusableRecord)
 	assert.ErrorContains(t, err, "delete the record of how many files this writer's cycles found, which can't be used, "+
-		"with `docker compose exec ghostship rm '"+record+"'`")
+		"with "+removalCommand(record))
 	require.Len(t, deletionTestVersions(t, e, p.prefix), 1, "nothing is recorded")
 
 	// The files are really gone: the removal the refusal names.

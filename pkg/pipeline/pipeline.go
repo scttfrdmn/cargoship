@@ -24,6 +24,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithy "github.com/aws/smithy-go"
+	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	s3transport "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -203,8 +204,13 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				config.S3Prefix, config.ResumeUploadID); err != nil {
 				return nil, err
 			}
+			if err := refuseOtherSpelling(ctx, config); err != nil { // #2381
+				return nil, err
+			}
+			p.names = resumeNames(config) // #2381 review: read once, for the check below, deleteReplaced and the sweep
 			// Download partial manifest from S3. #913: an --encrypt-manifest
 			// upload's partial is encrypted, so read it with the KMS client.
+			// #2364: and only one sealed under the upload's key is trusted.
 			var partialManifest *manifest.Manifest
 			var downloadErr error
 			if config.EncryptManifest {
@@ -212,8 +218,8 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				if !ok || kmsClient == nil || config.KMSKeyID == "" {
 					return nil, fmt.Errorf("resuming an --encrypt-manifest upload needs its KMS key and client")
 				}
-				partialManifest, downloadErr = manifest.DownloadPartialManifestFromS3WithDecryption(
-					ctx, config.S3Client.(*s3.Client), kmsClient, config.S3Bucket, config.S3Prefix, config.ResumeUploadID)
+				partialManifest, downloadErr = manifest.DownloadPartialManifestSealedUnder(ctx, config.S3Client.(*s3.Client),
+					kmsClient, config.S3Bucket, config.S3Prefix, config.ResumeUploadID, config.KMSKeyID)
 			} else {
 				partialManifest, downloadErr = manifest.DownloadPartialManifestFromS3(
 					ctx,
@@ -222,16 +228,29 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 					config.S3Prefix,
 					config.ResumeUploadID,
 				)
-				if isNoSuchKeyErr(downloadErr) {
-					// Without the KMS settings an encrypted partial is invisible here,
-					// and the resume would restart the upload in plaintext under the
-					// same ID.
-					encKey := manifest.UploadKey(config.S3Prefix, config.ResumeUploadID, manifest.PartialEncryptedManifestFileNameGZ)
-					if _, herr := config.S3Client.(*s3.Client).HeadObject(ctx, &s3.HeadObjectInput{
-						Bucket: aws.String(config.S3Bucket), Key: aws.String(encKey),
-					}); herr == nil {
-						return nil, fmt.Errorf("upload %s was started with --encrypt-manifest; resume it with the same KMS settings "+
-							"(refusing to write its manifest in plaintext)", config.ResumeUploadID)
+				// Without the KMS settings an encrypted partial is invisible here,
+				// and the resume would restart the upload in plaintext under the
+				// same ID. #2403 review item 1: and it was looked for only when
+				// there was no plaintext partial, so one planted beside it,
+				// recording no encryption, resumed the upload in plaintext.
+				if downloadErr == nil || isNoSuchKeyErr(downloadErr) {
+					if sealed := encryptedPartialKey(ctx, config.S3Client.(*s3.Client), config.S3Bucket, config.S3Prefix,
+						config.ResumeUploadID); sealed != "" {
+						// #2403 review round 2, item 2: the local state can
+						// say the upload wasn't started so, and then the two
+						// disagree. Resuming with the KMS settings, as this
+						// said to, was refused too.
+						if stateRecordsPlaintext(config) {
+							return nil, StrayEncryptedPartial(config.ResumeUploadID, config.S3Bucket, sealed)
+						}
+						beside := ""
+						if downloadErr == nil {
+							beside = fmt.Sprintf(". Its partial manifest is encrypted, s3://%s/%s; the plaintext one "+
+								"beside it (%s) is not read: nothing authenticates it, and anyone who may write to the "+
+								"bucket can store one", config.S3Bucket, sealed, manifest.PartialManifestFileNameGZ)
+						}
+						return nil, fmt.Errorf("upload %s was started with --encrypt-manifest%s; resume it with the same "+
+							"KMS settings (refusing to write its manifest in plaintext)", config.ResumeUploadID, beside)
 					}
 				}
 			}
@@ -249,7 +268,12 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				if err := refuseOtherTarget(partialManifest, config); err != nil {
 					return nil, err
 				}
+				// #2381 review: a pruned upload whose partial manifest was left.
+				if err := refuseNamedResume(ctx, config, p.names, true); err != nil {
+					return nil, err
+				}
 				p.resumeSource = partialManifest.SourcePath
+				p.partialStored.Store(true) // #2392 review: an earlier run's
 				// Create builder from existing manifest
 				builder, err = manifest.NewBuilderFromExisting(partialManifest)
 				if err != nil {
@@ -274,6 +298,9 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				// #119: no saved progress in S3 — the run was interrupted before
 				// the first partial-manifest save, or already completed. Resume as
 				// a fresh upload under the resume ID rather than failing hard.
+				if err := refuseNamedResume(ctx, config, p.names, false); err != nil { // #2381
+					return nil, err
+				}
 				fmt.Printf("📦 No saved progress for %s in S3 — starting a fresh upload.\n", config.ResumeUploadID)
 				config.UploadID = config.ResumeUploadID
 				config.ResumeMode = false
@@ -345,6 +372,11 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			}
 			// #1359: the link the source was given as, when it was one.
 			builder.SetSourceLink(filepath.ToSlash(config.SourceLink))
+			// #2297: how the source compares names, so a merge of the
+			// chain finds a type change whose names differ only in case.
+			// #2273 review: through the root the caller holds, when it
+			// holds one, as the run reads the source through it.
+			builder.SetSourceFoldsCase(probeSourceCase(config))
 		}
 
 		p.manifestBuilder = builder
@@ -450,6 +482,15 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	if err := p.refuseNoStoredFiles(); err != nil {
 		return nil, err
 	}
+	// #2273: the run reads its source through one handle on its root, the
+	// caller's or one opened here, so a directory on the root's path, or
+	// the root itself, swapped for a link during the run changes nothing it
+	// reads: the scan's walk, and every open of a source file.
+	srcRoot, releaseRoot, err := p.holdSourceRoot(rootPath)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseRoot()
 
 	// #1436: before the first write, since S3 overwrites without asking.
 	if err := p.checkUploadIDUnused(ctx); err != nil {
@@ -505,7 +546,11 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	// Start all stages. #1732 review round 6: the run's record of its SMB
 	// mounts, which the scan and the reads judge identities on, is this run's
 	// alone: a later run (the next ghostship cycle) looks them up again.
-	if err := p.startStages(ctx, rootPath, newSMBMounts()); err != nil {
+	mounts := newSMBMounts()
+	mounts.root = srcRoot // #2273
+	// #2369: a resume re-reads what it would skip, where checksums were recorded.
+	p.recheckStored(ctx, mounts)
+	if err := p.startStages(ctx, rootPath, mounts); err != nil {
 		if uploadSpan != nil && p.tracer != nil {
 			tracer := p.tracer.(*tracing.PipelineTracer)
 			tracer.RecordError(uploadSpan, err)
@@ -774,6 +819,45 @@ func isNoSuchKeyErr(err error) bool {
 	return false
 }
 
+// encryptedPartialKey returns the key of upload uploadID's encrypted partial
+// manifest under bucket/prefix, at either key layout (#1012), as a HEAD finds
+// it; "" when no HEAD finds one. A resume without the KMS settings refuses
+// an upload that has one (#913, #2403 review item 1).
+func encryptedPartialKey(ctx context.Context, client headObjectAPI, bucket, prefix, uploadID string) string {
+	for _, base := range manifest.UploadsPrefixes(prefix) {
+		key := base + uploadID + "/" + manifest.PartialEncryptedManifestFileNameGZ
+		if _, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err == nil {
+			return key
+		}
+	}
+	return ""
+}
+
+// StrayEncryptedPartial is the refusal to resume upload uploadID, whose local
+// resume state records that it was started without --encrypt-manifest, while
+// an encrypted partial manifest is stored for it at key in bucket (#2403
+// review round 2, item 2). Anyone who may write to the bucket can store one,
+// and its resume then said the upload was started with --encrypt-manifest,
+// and to resume it so, which was refused too. The resume is still refused,
+// since which of the two is wrong can't be told from here.
+func StrayEncryptedPartial(uploadID, bucket, key string) error {
+	return fmt.Errorf("refusing to resume upload %s: its local resume state records that it was started without "+
+		"--encrypt-manifest, and an encrypted partial manifest is stored for it, s3://%s/%s, so the two disagree. "+
+		"Anyone who may write to the bucket can store that object: if the upload was started without "+
+		"--encrypt-manifest, delete that object, and resume the upload again", uploadID, bucket, key)
+}
+
+// stateRecordsPlaintext reports whether this host's local resume state of the
+// upload config resumes, of its source to its destination (as
+// localUploadState takes it), records that it was started without
+// --encrypt-manifest. Every state has recorded that since #119, before any
+// partial manifest was encrypted (#913).
+func stateRecordsPlaintext(config *PipelineConfig) bool {
+	st, err := resume.LoadState(config.ResumeUploadID)
+	return err == nil && st.Bucket == config.S3Bucket && st.Prefix == config.S3Prefix &&
+		sameSourcePath(st.SourceDir, config.SourcePath) && !st.EncryptManifest
+}
+
 // buildScannerConfig derives the scanner stage config from the pipeline config.
 // Extracted from startStages so the plumbing is unit-testable — in particular
 // MagikaConfig (#30), which the scanner needs to run AI file-type detection and
@@ -793,6 +877,47 @@ func buildScannerConfig(cfg *PipelineConfig, rootPath string) *ScannerConfig {
 	}
 }
 
+// probeSourceCase is how the source compares names (#2297,
+// manifest.ProbeSourceFoldsCase): through the root the caller holds
+// (PipelineConfig.SourceRoot), when it holds one (#2273 review), as a
+// ghostship cycle reads its watch path through one handle, opened before
+// its checks of the path; by the source's path otherwise.
+func probeSourceCase(config *PipelineConfig) *bool {
+	switch {
+	case config.ProbeSourceCase != nil:
+		return config.ProbeSourceCase(config.SourcePath)
+	case config.SourceRoot != nil:
+		return manifest.ProbeSourceFoldsCaseAt(config.SourceRoot)
+	}
+	return manifest.ProbeSourceFoldsCase(config.SourcePath)
+}
+
+// holdSourceRoot is the root the run reads rootPath through (#2273), and
+// what releases it when the run is done: the caller's
+// PipelineConfig.SourceRoot, which must be of rootPath and which the caller
+// closes, or one opened here, which release closes. A caller's root must be
+// a directory held open (sourcefs.Root.Held), or the run would read its
+// source by its path (#2273 review, round 2).
+func (p *Pipeline) holdSourceRoot(rootPath string) (root *sourcefs.Root, release func(), err error) {
+	if r := p.config.SourceRoot; r != nil {
+		if r.Path() != rootPath {
+			return nil, nil, fmt.Errorf("refusing to run: the source root held open is %s, not %s, the root "+
+				"the run was given", r.Path(), rootPath)
+		}
+		if !r.Held() {
+			why := "it was no directory when it was opened"
+			if err := r.Err(); err != nil {
+				why = fmt.Sprintf("it couldn't be opened: %v", err)
+			}
+			return nil, nil, fmt.Errorf("refusing to run: the source root %s the run was given to read through "+
+				"isn't a directory held open (%s), so the run would read its source by its path (#2273)", r.Path(), why)
+		}
+		return r, func() {}, nil
+	}
+	r := sourcefs.Open(rootPath)
+	return r, func() { _ = r.Close() }, nil
+}
+
 // startStages builds and starts the run's stages, which read source files'
 // identities on mounts, the run's record of its SMB mounts.
 func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smbMounts) error {
@@ -807,6 +932,18 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 		return fmt.Errorf("failed to create scanner: %w", err)
 	}
 	p.scanner.visited = p.scanVisited // #1741: nil but in tests
+	// #2297 review: the probe answers for the root, and a merge applies the
+	// answer to every path of the version. A directory below that holds two
+	// names equal but for case keeps case, and a merge that folded them took
+	// them for a type change, so the scan records that the source keeps case.
+	// Round 2: so does one that holds two names verify folds alike.
+	if mb, ok := p.manifestBuilder.(*manifest.Builder); ok && mb.SourceFoldsCase() {
+		p.scanner.casePairs = &manifest.CasePairs{}
+		p.scanner.keepsCase = func() {
+			keeps := false
+			mb.SetSourceFoldsCase(&keeps)
+		}
+	}
 	if p.resumeIdx != nil {
 		// #904: number this run's chunks above every stored one, so a re-uploaded
 		// chunk's key can't overwrite a stored chunk that other entries still use.
@@ -821,12 +958,16 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 	}
 	if choice.walkErr != nil {
 		// Log warning but continue with standard path
-		fmt.Printf("Warning: Failed to estimate workload, using standard upload path: %v\n", choice.walkErr)
+		fmt.Fprintf(os.Stderr, "Warning: Failed to estimate workload, using standard upload path: %v\n", choice.walkErr)
 	} else if choice.fileCount > 0 {
 		// #1438: the resume state's totals until the scan has its exact count.
 		p.setScanTotals(choice.fileCount, choice.totalSize)
 	}
 	useDirectUpload := choice.direct
+	// #2312 review round 4: before the run stores anything.
+	if err := p.refuseOverLegacy(ctx, rootPath, useDirectUpload); err != nil {
+		return err
+	}
 	if useDirectUpload {
 		avgSizeMB := float64(choice.totalSize) / float64(choice.fileCount) / (1024 * 1024)
 		p.infof("📦 Using direct upload mode (fast path): %d files, %.2f MB total, %.2f MB avg\n",
@@ -1337,9 +1478,11 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 			p.storedManifest = sent
 			p.manifestMu.Unlock()
 		}
-		p.addUndeleted(result)                     // #1959
-		result.Swept = p.swept                     // #2004
-		result.ReplacedDeleted = p.replacedDeleted // #2049
+		p.addUndeleted(result)                        // #1959
+		result.Swept = p.swept                        // #2004
+		result.LegacyKept = p.legacyKept              // #2312
+		result.ReplacedDeleted = p.replacedDeleted    // #2049
+		result.ReplacedSmallByClass = p.replacedSmall // #2275
 	}
 
 	return result
@@ -1479,19 +1622,31 @@ func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject
 // finishManifestWrite removes the resume state of an upload whose final
 // manifest is stored: the partial manifest (#157) and the local state (#119).
 // #1439: on a bounded context of its own, so a signal that lands after the
-// write can't leave the partial manifest behind.
+// write can't leave the partial manifest behind. #2381 review round 3: and
+// each delete after it on one of its own (afterSave), as deleteReplaced can
+// read the other manifests under the prefix again first (keptReplaced),
+// which in a dataset of a thousand outran the 30 s: it kept every object it
+// left out, and deleteSkippedObjects ran on a dead context after it.
+// deleteReplaced takes ctx, and bounds its steps itself: its read, unlike
+// its lookups and deletes, a signal ends (#2417 review).
 func (p *Pipeline) finishManifestWrite(ctx context.Context) {
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
-	defer cancel()
-	p.deletePartialManifest(cctx)
+	afterSave(ctx, p.deletePartialManifest)
 	p.deleteLocalState()
-	p.deleteReplaced(cctx)
-	p.deleteSkippedObjects(cctx) // #1766
+	p.deleteReplaced(ctx)
+	afterSave(ctx, p.deleteSkippedObjects) // #1766
 	// #2004: then what a stopped run left that no manifest names. On a bound
 	// of its own, which a signal cuts short: the manifest is stored.
 	sctx, scancel := context.WithTimeout(ctx, sweepTimeout)
 	defer scancel()
 	p.sweepResumed(sctx, p.GetManifest())
+}
+
+// afterSave runs f on a context of its own, bounded by interruptSaveTimeout,
+// which a signal on ctx doesn't end (#1439).
+func afterSave(ctx context.Context, f func(context.Context)) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	defer cancel()
+	f(c)
 }
 
 // storedChunkKeys returns the keys of the chunks the interrupted upload had
@@ -1546,10 +1701,17 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	if !ok || client == nil {
 		return
 	}
+	// #1439: its lookups and its deletes each on a bound of its own, which a
+	// signal on ctx doesn't end. #2417 review: keptReplaced's read between
+	// them is on ctx, which a signal does end: one cut short keeps and
+	// counts every object, which is safe, and a SIGTERM's grace period
+	// (docker stop's 10 s) is shorter than the read's bound.
+	hctx, hcancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	defer hcancel()
 	all := p.replacedObjects()
-	left, unchecked := p.ownReplaced(ctx, client, all)
+	left, unchecked := p.ownReplaced(hctx, client, all)
 	keys := slices.Sorted(maps.Keys(left))
-	classes, sizes, gone := p.replacedClasses(ctx, client, append(slices.Clone(keys), slices.Sorted(maps.Keys(unchecked))...))
+	classes, sizes, gone := p.replacedClasses(hctx, client, append(slices.Clone(keys), slices.Sorted(maps.Keys(unchecked))...))
 	// #2115 review: what S3 stores of each is what its HEAD read, exactly;
 	// the size its entry records, or an estimate, only where it read none.
 	for key, n := range sizes {
@@ -1561,6 +1723,11 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 		}
 	}
 	p.noteUnchecked(all, unchecked, gone, func(key string, o replacedObject) { p.noteUndeletedIn(classes[key], o.total()) })
+	keys = p.keptReplaced(ctx, keys, left, classes, gone) // #2381 review round 2
+	// #2381 review round 3: the deletes on a bound of their own, after
+	// keptReplaced's read, which has one too.
+	dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	defer dcancel()
 	deleted := 0
 	warn := func(key, why string) {
 		o, ok := left[key]
@@ -1582,7 +1749,7 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	// doesn't stop the others.
 	for i := 0; i < len(keys); i += manifest.DeleteBatch {
 		batch := keys[i:min(i+manifest.DeleteBatch, len(keys))]
-		done, failed, err := manifest.DeleteConfirmed(ctx, client, p.config.S3Bucket, batch, nil)
+		done, failed, err := manifest.DeleteConfirmed(dctx, client, p.config.S3Bucket, batch, nil)
 		confirmed := make(map[string]bool, len(done))
 		for _, k := range done {
 			confirmed[k] = true
@@ -1787,6 +1954,7 @@ func (p *Pipeline) markInterrupted(ctx context.Context, result *Result, err erro
 	result.Interrupted = true
 	result.Errors = append(result.Errors, err)
 	p.saveInterruptedState(ctx)
+	result.PartialManifestStored = p.partialStored.Load() // #2392 review
 }
 
 // keepResumeState runs instead of uploadManifest when a chunk or the scan failed
@@ -1834,11 +2002,11 @@ func (p *Pipeline) keepResumeState(ctx context.Context, allStored bool) {
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.interruptSaveBound())
 	defer cancel()
 	if err := p.savePartialManifest(saveCtx); err != nil {
-		fmt.Printf("Warning: failed to save the partial manifest for resume: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Warning: failed to save the partial manifest for resume: %v\n", err)
 	}
 	if p.config.EnableLocalState && p.uploadState != nil {
 		if err := p.saveLocalState(); err != nil {
-			fmt.Printf("Warning: failed to save the local resume state: %v\n", err)
+			fmt.Fprintf(os.Stderr, "⚠️  Warning: failed to save the local resume state: %v\n", err) // #1440: not on stdout
 		}
 	}
 }
@@ -1922,14 +2090,14 @@ func (p *Pipeline) saveInterruptedState(ctx context.Context) {
 	partial, local := false, false
 	if p.config.EnablePartialManifest && p.manifestBuilder != nil && p.config.UseRealS3 {
 		if err := p.savePartialManifest(saveCtx); err != nil {
-			fmt.Printf("Warning: failed to save the partial manifest for resume: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Warning: failed to save the partial manifest for resume: %v\n", err)
 		} else {
 			partial = true
 		}
 	}
 	if p.config.EnableLocalState && p.uploadState != nil {
 		if err := p.saveLocalState(); err != nil {
-			fmt.Printf("Warning: failed to save the local resume state: %v\n", err)
+			fmt.Fprintf(os.Stderr, "⚠️  Warning: failed to save the local resume state: %v\n", err) // #1440: not on stdout
 		} else {
 			local = true
 		}
@@ -2035,12 +2203,12 @@ func (p *Pipeline) periodicSave(ctx context.Context) {
 	switch {
 	case err == nil:
 	case errors.Is(context.Cause(saveCtx), errSaveAbandoned):
-		fmt.Printf("Warning: the partial-manifest save in flight at the interrupt was abandoned after %s: S3 may still "+
+		fmt.Fprintf(os.Stderr, "Warning: the partial-manifest save in flight at the interrupt was abandoned after %s: S3 may still "+
 			"store it after the interrupt's own save, so the partial manifest may record fewer files than were stored, "+
 			"and a resume may upload those again\n", bound)
 	default:
 		// Log warning but don't fail the upload
-		fmt.Printf("Warning: Failed to save partial manifest: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Warning: Failed to save partial manifest: %v\n", err)
 	}
 }
 
@@ -2140,6 +2308,7 @@ func (p *Pipeline) savePartialManifest(ctx context.Context) error {
 		return fmt.Errorf("failed to upload partial manifest to S3: %w", err)
 	}
 	saved = true
+	p.partialStored.Store(true) // #2392 review
 
 	return nil
 }
@@ -2176,8 +2345,8 @@ func (p *Pipeline) saveLocalStatePeriodically(ctx context.Context) {
 			return
 		}
 		if err := p.saveLocalState(); err != nil {
-			// Log warning but don't fail the upload
-			fmt.Printf("Warning: Failed to save local state: %v\n", err)
+			// Log warning but don't fail the upload. #1440: on stderr, not stdout.
+			fmt.Fprintf(os.Stderr, "⚠️  Warning: failed to save the local resume state: %v\n", err)
 		}
 	}
 }
@@ -2370,9 +2539,9 @@ func (p *Pipeline) deleteLocalState() {
 		// Log but don't fail - state cleanup is not critical. #1438: mark it
 		// completed, so nothing offers to resume it and `resume clean
 		// --completed` removes it.
-		fmt.Printf("Warning: Failed to delete local state for %s: %v\n", uploadID, err)
+		fmt.Fprintf(os.Stderr, "Warning: Failed to delete local state for %s: %v\n", uploadID, err)
 		if merr := resume.MarkCompleted(uploadID); merr != nil {
-			fmt.Printf("Warning: Failed to mark local state for %s completed: %v\n", uploadID, merr)
+			fmt.Fprintf(os.Stderr, "Warning: Failed to mark local state for %s completed: %v\n", uploadID, merr)
 		}
 	}
 }
@@ -2404,7 +2573,7 @@ func (p *Pipeline) deletePartialManifest(ctx context.Context) {
 		})
 		if err != nil {
 			// Log warning but don't fail - partial manifest cleanup is non-critical
-			fmt.Printf("Warning: Failed to delete partial manifest: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Warning: Failed to delete partial manifest: %v\n", err)
 		}
 	}
 }
@@ -2798,7 +2967,7 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		if err != nil {
 			// Best effort: the other batches are still tried.
 			err = manifest.DeleteCause(err)
-			fmt.Printf("⚠️  Could not delete %d objects: %v. They may still be stored and billed, with no "+
+			fmt.Fprintf(os.Stderr, "⚠️  Could not delete %d objects: %v. They may still be stored and billed, with no "+
 				"manifest to find them by\n", len(batch), err)
 			code := "RequestFailed"
 			var apiErr smithy.APIError
@@ -2823,7 +2992,7 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		// gone.
 		for _, e := range manifest.Unconfirmed(batch, done, failed) {
 			f := CleanupFailure{Key: aws.ToString(e.Key), Code: aws.ToString(e.Code), Message: aws.ToString(e.Message)}
-			fmt.Printf("⚠️  Could not delete s3://%s/%s: %s: %s. It may still be stored and billed, with no manifest "+
+			fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s: %s: %s. It may still be stored and billed, with no manifest "+
 				"to find it by\n", p.config.S3Bucket, f.Key, f.Code, f.Message)
 			incomplete.Failed = append(incomplete.Failed, f)
 			if !held(f.Key) {
@@ -2837,7 +3006,7 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		fmt.Printf("✅ Cleanup complete: %d objects deleted\n", incomplete.Deleted)
 		return nil
 	}
-	fmt.Printf("⚠️  Cleanup incomplete: %s\n", incomplete.summary())
+	fmt.Fprintf(os.Stderr, "⚠️  Cleanup incomplete: %s\n", incomplete.summary())
 	return incomplete
 }
 

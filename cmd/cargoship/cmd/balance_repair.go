@@ -37,21 +37,24 @@ type balanceRepairReport struct {
 	Stored bool `json:"stored"`
 }
 
-// refuseBalanceRepairFlags refuses flags balance --repair doesn't use, and
-// --accept-unresolved without it (#1940): it writes no chunk and deletes
-// none, and it doesn't rebalance, so they would be accepted and ignored.
-// Without --repair, it refuses --yes and --tag-chunks without --execute
-// (#2213), for the same reason.
+// refuseBalanceRepairFlags refuses flags balance --repair doesn't use (#1940):
+// it writes no chunk and deletes none, and it doesn't rebalance, so they
+// would be accepted and ignored. Without --repair, it refuses --yes and
+// --tag-chunks without --execute (#2213), for the same reason, and
+// --accept-unresolved without --execute or --dry-run, which check the
+// upload (#2450): the analysis checks nothing.
 func refuseBalanceRepairFlags(cmd *cobra.Command) error {
 	repair, _ := cmd.Flags().GetBool("repair")
 	if !repair {
-		if cmd.Flags().Changed("accept-unresolved") {
-			return fmt.Errorf("%w: --accept-unresolved goes with --repair", ErrUsage)
+		execute, _ := cmd.Flags().GetBool("execute")
+		dryRun, _ := cmd.Flags().GetBool("dry-run")
+		if cmd.Flags().Changed("accept-unresolved") && !execute && !dryRun {
+			return fmt.Errorf("%w: --accept-unresolved goes with --repair, --execute or --dry-run", ErrUsage)
 		}
 		// #2213: they are --execute's. The analysis and a dry run write no
 		// chunk and delete none, so `balance URL --yes --tag-chunks` did
 		// nothing with them and exited 0.
-		if execute, _ := cmd.Flags().GetBool("execute"); !execute {
+		if !execute {
 			return flagsApplyOnly(cmd, "with --execute", "yes", "tag-chunks")
 		}
 		return nil
@@ -339,7 +342,7 @@ func removeLegacyRepairCopies(ctx context.Context, w io.Writer, s3Client *s3.Cli
 		return fmt.Errorf("%sstoring the repaired manifest of %s again, once balance --repair removed its pre-#1012 "+
 			"copy, failed, so what is at s3://%s/%s now can't be told: %w. Check it with `cargoship verify %s --deep`, "+
 			"and run balance --repair --execute again if it is there", lead, m.UploadID, bucket, current, lerr,
-			uploadURL(bucket, m.Prefix, m.UploadID))
+			shellArg(uploadURL(bucket, m.Prefix, m.UploadID)))
 	default:
 		return fmt.Errorf("%sa pre-#1012 manifest of %s, which names the chunks the repair moved its files out of, could "+
 			"not be removed: %w. The repair is stored; run balance --repair --execute again to remove it",
@@ -359,7 +362,7 @@ func checkRepairedManifest(ctx context.Context, s3Client *s3.Client, kmsClient *
 		// repaired again, as they name no rebalance chunk now.
 		return fmt.Errorf("the repaired manifest of %s is stored, but reading it back to check it failed: %w. A rerun "+
 			"of balance --repair doesn't check the files it repaired again; check what the manifest names with "+
-			"`cargoship verify %s --deep`", m.UploadID, err, uploadURL(bucket, prefix, m.UploadID))
+			"`cargoship verify %s --deep`", m.UploadID, err, shellArg(uploadURL(bucket, prefix, m.UploadID)))
 	}
 	type ident struct {
 		path string

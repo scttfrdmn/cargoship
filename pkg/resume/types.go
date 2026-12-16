@@ -80,6 +80,11 @@ type UploadState struct {
 
 	// File-level hashing for change detection (optional, can be large)
 	FileHashes map[string]string `json:"file_hashes,omitempty"`
+
+	// notPrivateWarned is set once a save of this state warned that it
+	// couldn't make the state private (#1440), so a run, which saves its
+	// state every 30 s, warns once. It isn't saved.
+	notPrivateWarned bool
 }
 
 // UploadSettings records the upload options that decide what a resumed upload

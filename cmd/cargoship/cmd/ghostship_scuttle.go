@@ -176,7 +176,8 @@ Examples:
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 						"⚠️  %s object(s) remain under s3://%s/%s/ (written by agents running from a signed config). That path is shared "+
 							"by every fleet in this bucket with a writer named %q, so it was NOT deleted. After checking no other fleet "+
-							"uses it: cargoship scuttle --bucket %s --prefix %s\n", n, purgeBucket, shared, id, purgeBucket, shared)
+							"uses it: cargoship scuttle --bucket %s --prefix %s\n", n, purgeBucket, shared, id, shellArg(purgeBucket),
+						shellArg(shared))
 				}
 			}
 			return nil
@@ -243,7 +244,7 @@ func nestedFleetRefusal(bucket, prefix string, nested []string, done string) err
 		"would delete its data and configs: %s. Nothing was deleted, and %s. If they are this writer's own objects "+
 		"(a backed-up directory named writers or fleet), check them, delete them with `cargoship scuttle --bucket %s "+
 		"--prefix %s`, and re-run this purge for the writer's config",
-		bucket, prefix, count, names, done, bucket, prefix)
+		bucket, prefix, count, names, done, shellArg(bucket), shellArg(prefix))
 }
 
 // purgeS3Keys deletes those of keys that exist, each under bucket/<prefix>/,

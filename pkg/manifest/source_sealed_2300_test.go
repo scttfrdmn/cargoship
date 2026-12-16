@@ -85,16 +85,30 @@ func TestManifestStorageGuard_JudgesEncryptedVersionsByTheirKey(t *testing.T) {
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k2), data: data(k2)},
 				{id: "v1", encrypted: true, manifest: at(k1), data: data(k1)}},
 			read: []string{chunkOf("v2"), chunkOf("v1")}, wantRefus: "v2", wantWant: k1.KMSKeyID},
+		// #2415: a change of key is trusted only when both keys are. Trusting
+		// the new key alone accepted the old version under any key.
 		{name: "the rotation, its new key trusted",
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k2), data: data(k2)},
 				{id: "v1", encrypted: true, manifest: at(k1), data: data(k1)}},
-			read: []string{chunkOf("v2"), chunkOf("v1")}, trustKeys: []string{k2.KMSKeyID},
-			wantNote: "trusted on request (--trust-manifest-key " + k2.KMSKeyID + ")"},
+			read: []string{chunkOf("v2"), chunkOf("v1")}, trustKeys: []string{k2.KMSKeyID}, wantRefus: "v2",
+			wantWant: k1.KMSKeyID},
+		{name: "the rotation, both keys trusted",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k2), data: data(k2)},
+				{id: "v1", encrypted: true, manifest: at(k1), data: data(k1)}},
+			read: []string{chunkOf("v2"), chunkOf("v1")}, trustKeys: []string{k2.KMSKeyID, k1.KMSKeyID},
+			wantNote: "trusted on request (--trust-manifest-key " + k1.KMSKeyID + " and " + k2.KMSKeyID + ")"},
 		{name: "a deletion-only rotation (#2194's), its new key trusted",
 			chain: []chainVersion{{id: "v3", encrypted: true, manifest: at(k2), data: data(k2)},
 				{id: "v2", encrypted: true, manifest: at(k2)},
 				{id: "v1", encrypted: true, manifest: at(k1), data: data(k1)}},
-			read: []string{chunkOf("v3"), chunkOf("v1")}, trustKeys: []string{k2.KMSKeyID}, wantNote: "trusted on request"},
+			read: []string{chunkOf("v3"), chunkOf("v1")}, trustKeys: []string{k2.KMSKeyID}, wantRefus: "v2",
+			wantWant: k1.KMSKeyID},
+		{name: "a deletion-only rotation (#2194's), both keys trusted",
+			chain: []chainVersion{{id: "v3", encrypted: true, manifest: at(k2), data: data(k2)},
+				{id: "v2", encrypted: true, manifest: at(k2)},
+				{id: "v1", encrypted: true, manifest: at(k1), data: data(k1)}},
+			read: []string{chunkOf("v3"), chunkOf("v1")}, trustKeys: []string{k1.KMSKeyID, k2.KMSKeyID},
+			wantNote: "trusted on request"},
 		{name: "trusting another key",
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k2)},
 				{id: "v1", encrypted: true, manifest: at(k1), data: data(k1)}},
@@ -389,8 +403,10 @@ func TestManifestStorageGuard_ManifestKeyErrorSays(t *testing.T) {
 		{name: "against the encrypted version it builds on",
 			err: &ManifestKeyError{UploadID: "v2", Location: "s3://b/m", Key: "K2", Want: "K1", Parent: "v1", Sealed: true},
 			want: []string{"upload v2's encrypted manifest s3://b/m is sealed under KMS key K2, but upload v1, the version it " +
-				"builds on, is sealed under K1.", "it is not trusted; if K2 is a key of this dataset (a sync with --kms-key-id K2 " +
-				"after K1), pass --trust-manifest-key K2"}},
+				"builds on, is sealed under K1.", "it is not trusted; a change of key is trusted only when both keys are. If K1 " +
+				"and K2 are both keys of this dataset (a move from K1 to K2, as a sync with --kms-key-id K2 after one with K1 " +
+				"makes), pass --trust-manifest-key K1 --trust-manifest-key K2. If either isn't a key you know, someone else " +
+				"sealed or stored that version, and the dataset was tampered with"}},
 		{name: "against an encrypted version below a plaintext one",
 			err:  &ManifestKeyError{UploadID: "v3", Location: "s3://b/m", Key: "K2", Want: "K1", Parent: "v2", Below: "v1", Sealed: true},
 			want: []string{"but upload v1, below the version it builds on, v2, is sealed under K1."}},
@@ -492,15 +508,25 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeys(t *testing.T) {
 	}
 }
 
-// TestManifestStorageGuard_CheckChainLeavesEncryptedVersionsToReads pins that
-// sync's check of the chain it builds on still takes no request for an
-// encrypted version and doesn't judge its key (#2300): a sync after a key
-// rotation builds on the version sealed under the new key, as its writer
-// can, and the readers judge it.
-func TestManifestStorageGuard_CheckChainLeavesEncryptedVersionsToReads(t *testing.T) {
-	f, chain := buildChain([]chainVersion{{id: "v2", encrypted: true, manifest: sealedAt(sealedK2)},
-		{id: "v1", encrypted: true, manifest: sealedAt(sealedK1), data: sealedData(sealedK1)}})
-	require.NoError(t, NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).CheckChain(context.Background()))
+// TestManifestStorageGuard_CheckChainBuildsOnTheWritersKey pins that a sync
+// after a key rotation builds on the version sealed under the new key, as its
+// writer can (#2300): since #2363 sync's check of the chain judges encrypted
+// versions' keys, and the key it stores the dataset under (WriterKeys) is the
+// dataset's, for no request. Since the #2363 review round 2, v1, below it
+// under the old key, is built on with the old key trusted: a read refuses
+// the link without it.
+func TestManifestStorageGuard_CheckChainBuildsOnTheWritersKey(t *testing.T) {
+	versions := []chainVersion{{id: "v2", encrypted: true, manifest: sealedAt(sealedK2)},
+		{id: "v1", encrypted: true, manifest: sealedAt(sealedK1), data: sealedData(sealedK1)}}
+	f, chain := buildChain(versions)
+	err := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).WriterKeys([]string{sealedK2.KMSKeyID}).
+		CheckChain(context.Background())
+	var ke *ManifestKeyError
+	require.ErrorAs(t, err, &ke)
+	assert.Equal(t, "v1", ke.UploadID)
+	f, chain = buildChain(versions)
+	require.NoError(t, NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).WriterKeys([]string{sealedK2.KMSKeyID}).
+		TrustKeys([]string{sealedK1.KMSKeyID}).CheckChain(context.Background()))
 	assert.Zero(t, f.heads)
 }
 
@@ -526,7 +552,7 @@ func TestCheckManifestKeys(t *testing.T) {
 	_, rotated := buildChain([]chainVersion{{id: "v3", encrypted: true, manifest: sealedAt(sealedK2)},
 		{id: "v2", encrypted: true, manifest: sealedAt(sealedK2)},
 		{id: "v1", encrypted: true, manifest: sealedAt(sealedK1)}})
-	notes, err := CheckManifestKeys(rotated, nil)
+	notes, err := CheckManifestKeys(context.Background(), nil, rotated, nil)
 	assert.Empty(t, notes)
 	var ke *ManifestKeyError
 	require.ErrorAs(t, err, &ke)
@@ -534,24 +560,28 @@ func TestCheckManifestKeys(t *testing.T) {
 	assert.Equal(t, "s3://b/"+UploadKey("p", "v2", EncryptedManifestFileNameGZ), ke.Location)
 	assert.ErrorIs(t, err, ErrManifestDowngrade)
 
-	notes, err = CheckManifestKeys(rotated, []string{sealedK2.KMSKeyID})
+	// #2415: a change of key is trusted only when both keys are.
+	_, err = CheckManifestKeys(context.Background(), nil, rotated, []string{sealedK2.KMSKeyID})
+	require.ErrorAs(t, err, &ke)
+	assert.Equal(t, "v2", ke.UploadID)
+	notes, err = CheckManifestKeys(context.Background(), nil, rotated, []string{sealedK2.KMSKeyID, sealedK1.KMSKeyID})
 	require.NoError(t, err)
 	require.Len(t, notes, 1)
-	assert.Contains(t, notes[0], "trusted on request (--trust-manifest-key")
+	assert.Contains(t, notes[0], "trusted on request (--trust-manifest-key "+sealedK1.KMSKeyID+" and "+sealedK2.KMSKeyID+")")
 
 	_, same := buildChain([]chainVersion{{id: "v2", encrypted: true, manifest: sealedAt(sealedK1)},
 		{id: "v1", encrypted: true, manifest: sealedAt(sealedK1)}})
-	notes, err = CheckManifestKeys(same, nil)
+	notes, err = CheckManifestKeys(context.Background(), nil, same, nil)
 	assert.NoError(t, err)
 	assert.Empty(t, notes)
-	notes, err = CheckManifestKeys(nil, nil)
+	notes, err = CheckManifestKeys(context.Background(), nil, nil, nil)
 	assert.NoError(t, err)
 	assert.Empty(t, notes)
 
 	// #2300 review: one opened without learning its key is refused too.
 	_, unknown := buildChain([]chainVersion{{id: "v2", encrypted: true, manifest: sealedAt(sealedK1), unsealed: true},
 		{id: "v1", encrypted: true, manifest: sealedAt(sealedK1)}})
-	_, err = CheckManifestKeys(unknown, []string{sealedK1.KMSKeyID})
+	_, err = CheckManifestKeys(context.Background(), nil, unknown, []string{sealedK1.KMSKeyID})
 	require.ErrorAs(t, err, &ke)
 	assert.Equal(t, "v2", ke.UploadID)
 	assert.Empty(t, ke.Key)
@@ -570,7 +600,7 @@ func TestCheckListedManifestKeys(t *testing.T) {
 	}
 	srcs := map[string]ManifestSource{"a2": src("a2", k1), "a1": src("a1", k1),
 		"b2": src("b2", k2), "b1": src("b1", k1), "c1": src("c1", k2)}
-	notes, err := CheckListedManifestKeys(listed, srcs, nil)
+	notes, err := CheckListedManifestKeys(context.Background(), nil, listed, srcs, nil)
 	assert.Empty(t, notes)
 	var ke *ManifestKeyError
 	require.ErrorAs(t, err, &ke)
@@ -578,11 +608,13 @@ func TestCheckListedManifestKeys(t *testing.T) {
 	assert.Equal(t, "b1", ke.Parent)
 	assert.NotContains(t, err.Error(), "upload a2")
 
-	notes, err = CheckListedManifestKeys(listed, srcs, []string{k2})
+	_, err = CheckListedManifestKeys(context.Background(), nil, listed, srcs, []string{k2})
+	require.ErrorAs(t, err, &ke, "#2415: trusted only with both keys")
+	notes, err = CheckListedManifestKeys(context.Background(), nil, listed, srcs, []string{k2, k1})
 	require.NoError(t, err)
 	assert.Len(t, notes, 1)
 
-	notes, err = CheckListedManifestKeys(listed[:2], srcs, nil)
+	notes, err = CheckListedManifestKeys(context.Background(), nil, listed[:2], srcs, nil)
 	assert.NoError(t, err)
 	assert.Empty(t, notes)
 }

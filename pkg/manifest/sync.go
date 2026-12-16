@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -17,6 +18,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
+	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 )
 
@@ -386,11 +389,30 @@ func ScanLocalFilesExcluding(rootPath string, excludePatterns []string) ([]FileI
 // skipped: the symbolic links, which are never followed, and the FIFOs, sockets
 // and device nodes (#1239). A caller warns about them, and refuses a tree that
 // holds nothing else (LocalTree.NothingToUpload).
+//
+// It is ScanLocalTreeAt of rootPath's absolute path, opened for the scan.
 func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error) {
+	absRoot, err := filepath.Abs(rootPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get absolute path: %w", err)
+	}
+	root := sourcefs.Open(absRoot)
+	defer func() { _ = root.Close() }()
+	return ScanLocalTreeAt(root, excludePatterns)
+}
+
+// ScanLocalTreeAt is ScanLocalTree of root, read through its handle
+// (#2273): every name below it is read relative to the directory root holds,
+// following no link, so a directory on root's path, or root itself, swapped
+// for a link since root was opened changes nothing the scan reads. A
+// ghostship cycle opens its watch path once and scans it so. The paths the
+// tree and its errors name are below root's absolute path.
+func ScanLocalTreeAt(root *sourcefs.Root, excludePatterns []string) (*LocalTree, error) {
 	tree := &LocalTree{}
 
 	// Get absolute path for consistent comparisons
-	absRoot, err := filepath.Abs(rootPath)
+	walkRoot := root.Path()
+	absRoot, err := filepath.Abs(walkRoot)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get absolute path: %w", err)
 	}
@@ -408,7 +430,14 @@ func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error
 		return nil, &NonUTF8PathsError{Root: absRoot}
 	}
 
-	err = filepath.Walk(absRoot, func(path string, info os.FileInfo, err error) error {
+	err = root.Walk(func(walked string, info os.FileInfo, err error) error {
+		// Below absRoot, as a walk of it names it: root may have been
+		// opened at a relative path.
+		relPath, relErr := filepath.Rel(walkRoot, walked)
+		if relErr != nil {
+			return fmt.Errorf("failed to get relative path: %w", relErr)
+		}
+		path := filepath.Join(absRoot, relPath)
 		if err != nil {
 			// #705: this used to `return nil` under a comment claiming it logged. It did
 			// not log, and it did not stop: an unreadable SOURCE ROOT produced zero files,
@@ -418,7 +447,7 @@ func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error
 			// A root that cannot be walked is never a legitimate empty tree, so it fails
 			// immediately and separately: the message needs to say "could not read your
 			// source", not "N paths were skipped".
-			if path == absRoot {
+			if relPath == "." {
 				return fmt.Errorf("cannot read source directory %s: %w", absRoot, err)
 			}
 
@@ -436,8 +465,7 @@ func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error
 			// recommends ("exclude them deliberately") would not work. Checked here,
 			// before recording, because the exclusion test further down is never reached
 			// on the error path. Caught by the test for exactly that remedy.
-			if rel, relErr := filepath.Rel(absRoot, path); relErr == nil &&
-				MatchesExcludePattern(rel, excludePatterns) {
+			if MatchesExcludePattern(relPath, excludePatterns) {
 				return filepath.SkipDir
 			}
 
@@ -448,12 +476,6 @@ func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error
 				return filepath.SkipDir
 			}
 			return nil
-		}
-
-		// Get relative path from root
-		relPath, err := filepath.Rel(absRoot, path)
-		if err != nil {
-			return fmt.Errorf("failed to get relative path: %w", err)
 		}
 
 		// The root itself. #1336: filepath.Walk doesn't follow a root that is a
@@ -1381,10 +1403,16 @@ func recordRemoval(what, record string) string {
 			record = abs
 		}
 	}
-	q := shellQuote(record)
-	return fmt.Sprintf("delete %s, with `docker compose exec ghostship rm %s` from the directory "+
-		"that holds the compose.yaml `ghostship init` wrote, or with `rm %s` on a host that runs the agent without compose",
-		what, q, q)
+	// #2046: quoted for the agent's shell (shellarg.RemoveCommand): POSIX,
+	// as in the compose container, or PowerShell on Windows, where the
+	// agent runs without compose.
+	rm := shellarg.RemoveCommand(record)
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf("delete %s, with `%s` in PowerShell", what, rm)
+	}
+	return fmt.Sprintf("delete %s, with `docker compose exec ghostship %s` from the directory "+
+		"that holds the compose.yaml `ghostship init` wrote, or with `%s` on a host that runs the agent without compose",
+		what, rm, rm)
 }
 
 // Percent is Deleted as a percentage of PreviousFiles, rounded up, so a
@@ -1395,11 +1423,6 @@ func (e *DeletionCapError) Percent() int {
 		return 0
 	}
 	return (e.Deleted*100 + e.PreviousFiles - 1) / e.PreviousFiles
-}
-
-// shellQuote is s as one single-quoted POSIX shell word.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func (e *DeletionCapError) Error() string {

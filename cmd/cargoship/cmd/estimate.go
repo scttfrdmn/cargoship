@@ -64,6 +64,12 @@ stores direct, the files, one PUT each.
 GLACIER_IR, GLACIER or DEEP_ARCHIVE, in any case, with "-" for "_"
 (deep-archive). Any other class is a usage error.
 
+INTELLIGENT_TIERING is priced at its Frequent Access tier, STANDARD's price,
+the most it costs: objects S3 moves to its colder tiers cost less. Its
+monitoring fee, $0.0025 per 1,000 objects of 128 KB or more a month, is in
+--show-comparison only, charged on each file and chunk of that size, from the
+scan's sizes.
+
 Prices come from the AWS Price List API (pricing:GetProducts) by default, as
 the budget gate's do. --offline-pricing uses the built-in price table instead,
 for a run without AWS credentials or network. A price the API doesn't give
@@ -162,6 +168,11 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 		} else {
 			_, _ = fmt.Fprintln(w, "No files found to archive")
 		}
+		if estimateFormat == "json" {
+			// #2320: a document of zeros. stdout was empty, which a JSON
+			// reader fails on.
+			return outputJSON(emptyEstimate(resolveRegion(ctx, estimateRegion), storageClass), nil, nil, nil)
+		}
 		return nil
 	}
 
@@ -195,7 +206,11 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 		// Calculate comparison, with the chunks upload would pack the files
 		// into (#1529), not 100 files a chunk.
 		totalSizeGB := float64(plan.totalBytes) / (1024 * 1024 * 1024)
-		est, err := calculator.EstimateWithComparisonForChunks(ctx, fileCount, len(plan.chunks), totalSizeGB, storageClass)
+		// #2444: INTELLIGENT_TIERING's monitoring fee on each file and chunk
+		// of 128 KB or more, from the scan's sizes, not on all or none by
+		// their average size.
+		est, err := calculator.EstimateWithComparisonMonitored(ctx, fileCount, len(plan.chunks), totalSizeGB, storageClass,
+			plan.monitored())
 		if err != nil {
 			return fmt.Errorf("failed to calculate comparison: %w", err)
 		}
@@ -251,9 +266,23 @@ type uploadPlan struct {
 	direct     bool
 	fileCount  int
 	totalBytes int64
+	// monitoredFiles are the files of 128 KB or more, which
+	// INTELLIGENT_TIERING charges its monitoring fee for, stored one object
+	// each (#2444).
+	monitoredFiles int64
 	// nothing is set when the tree holds only entries upload skips (symbolic
 	// links, FIFOs, sockets, devices), so it would store nothing.
 	nothing *manifest.NothingToUploadError
+}
+
+// monitored is how many of p's files, and of its chunks, INTELLIGENT_TIERING
+// monitors: those of 128 KB or more, by their sizes (#2444).
+func (p *uploadPlan) monitored() costs.MonitoredObjects {
+	chunks := make([]int64, len(p.chunks))
+	for i, c := range p.chunks {
+		chunks[i] = c.Size
+	}
+	return costs.MonitoredObjects{Files: p.monitoredFiles, Chunks: pricingfallback.MonitoredObjectsOf(chunks...)}
 }
 
 // objects is what the upload stores: its files when direct, else its chunks.
@@ -293,6 +322,9 @@ func planUpload(ctx context.Context, sourcePath string, storageClass config.Stor
 		plan.chunks = append(plan.chunks, estimateArchive(key, chunk.TotalSize, storageClass, "zstd"))
 		plan.fileCount += len(chunk.Files)
 		plan.totalBytes += chunk.TotalSize
+		for _, f := range chunk.Files {
+			plan.monitoredFiles += pricingfallback.MonitoredObjectsOf(f.Size)
+		}
 		if direct {
 			for _, f := range chunk.Files {
 				plan.files = append(plan.files, estimateArchive(f.Path, f.Size, storageClass, ""))
@@ -534,6 +566,19 @@ func (r *comparisonResult) mode() string {
 	return "chunked"
 }
 
+// emptyEstimate is the estimate of a tree with no files to store (#2320):
+// every cost and count 0, in region and class, and no recommendations. It
+// prices nothing, so it asks no price list for a price.
+func emptyEstimate(region string, class config.StorageClass) *costs.CostEstimate {
+	return &costs.CostEstimate{
+		StorageClass:        class,
+		Recommendations:     []costs.Recommendation{},
+		Region:              region,
+		CalculatedAt:        time.Now(),
+		StorageCostsListNet: map[string]pricingpkg.Amount{},
+	}
+}
+
 func outputJSON(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimization, uploadOpt *s3.UploadRecommendations, comparison *comparisonResult) error {
 	output := map[string]interface{}{
 		"cost_estimate": estimate,
@@ -634,6 +679,11 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 			marker,
 		)
 	}
+
+	// #2444: what the INTELLIGENT_TIERING row is, an upper bound.
+	fmt.Printf("%s is priced at its Frequent Access tier, STANDARD's price, the most it costs: objects S3 moves\n"+
+		"to its colder tiers cost less. Its monitoring fee isn't in this table; --show-comparison counts it.\n",
+		config.StorageClassIntelligentTiering)
 
 	// Transfer + request costs. #451: S3 data transfer IN is free, so upload
 	// incurs no transfer charge — the one-time upload cost is the PUT requests.

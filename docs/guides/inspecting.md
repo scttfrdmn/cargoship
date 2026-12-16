@@ -135,7 +135,12 @@ Since v0.52.0, `dataset versions` has a `MANIFEST` column, and its `--json` the
 `manifest_encrypted` and `readable` fields
 ([#1937](https://github.com/scttfrdmn/cargoship/issues/1937)). They say which
 versions have an encrypted manifest (`--encrypt-manifest`), which
-`dataset prune` refuses a dataset for. Only its own manifest names a version's
+`dataset prune` refuses a dataset for. Since v0.54.0 a manifest stored
+encrypted is marked `encrypted`, and prune refuses it, even when its content
+doesn't record manifest encryption
+([#2452](https://github.com/scttfrdmn/cargoship/issues/2452)): CargoShip
+records that in every manifest it encrypts, so another writer stored that one.
+Only its own manifest names a version's
 dataset, so without `kms:Decrypt` on the key of an encrypted one, the command
 can't tell which dataset it belongs to. It lists such a version, as
 `encrypted, unreadable` (`"readable": false`), only when its dataset is known
@@ -402,7 +407,13 @@ imbalance it leaves), and run `verify --deep` afterwards. Before v0.51.0, the dr
 run's "Projected imbalance" repeated the current ratio, and its shard counts were
 each half the shards affected. It refuses an
 encrypted upload (the new chunks and manifest wouldn't carry its encryption) and a
-copied or moved one. `--tag-chunks` tags the chunks it writes for lifecycle
+copied or moved one. Since v0.54.0 `--execute`, `--dry-run` and `--repair` also
+refuse, before anything is written, an upload read from its encrypted manifest
+whose content records no manifest encryption: CargoShip seals only a manifest
+that records it, so another writer stored this one
+([#2463](https://github.com/scttfrdmn/cargoship/issues/2463)). Before, a dry run
+planned it, and `--execute` wrote its new chunks, failed at the manifest's
+write, and deleted them. `--tag-chunks` tags the chunks it writes for lifecycle
 templates. Since v0.52.0 a chunk it writes also carries the user metadata
 `cargoship-rebalance: by-key` when each file it moves into it records its
 origin, with no permission beyond `s3:PutObject`: see
@@ -487,6 +498,27 @@ replicated from another bucket stored the undo of a compaction there, over the
 original's manifest, and kept the compaction. prune now stores the undo in the
 bucket it runs against, as it does the compaction, and `balance` stores a
 manifest that records no bucket in the one it was read from (#2090).
+
+A release before v0.16.0 recorded each chunk's key with its bucket in it, as a
+bucket-qualified path or a path-style URL. A copy of such an upload in another
+bucket is read there, because restore and verify drop the key's bucket, but
+`dataset prune` refuses a prune there that would compact a version with one,
+before it writes or deletes anything, in a dry run too (#2154). The error says
+`prune does not yet support a copy whose keys name the bucket it was copied from`,
+and names the version it would compact, the version with the key, both
+buckets and the key. Before, prune wrote the compaction, whose keys then named
+objects that aren't stored in that bucket. The deletions were then refused,
+saying another command had deleted those objects, which left the version
+compacted without the objects it named, until
+`manifest.json.gz.pre-compact.bak` was put back. Such a copy can't be
+compacted in the bucket it was copied to, so keep the dataset unpruned there.
+If its versions are the ones stored in the bucket its keys name, as a
+replica's are, prune the dataset in that bucket instead. A version written on
+the copy is stored only in the copy's bucket, so a prune in the original
+bucket doesn't remove it; it prunes the original dataset. A prune of the copy
+that compacts nothing, such as one with nothing to prune, isn't refused. A
+copy whose keys don't name a bucket, as every release since v0.16.0 records
+them, is pruned in the bucket it was copied to.
 
 A chunk an earlier release stored at another key
 ([archive layout](/reference/format/archive-layout)) is read there. When that
@@ -607,6 +639,51 @@ these files, `sync --force` stores a full version with their own bytes.
 `--accept-unresolved` marks the version checked, recording those files in
 `rebalance_check.unresolved`. Use it once you accept them as they are.
 
+Since v0.54.0, `dataset prune` and `delete` refuse a version with a
+MISBALANCED or an UNRESOLVED file that isn't marked checked, their dry runs
+too, exit `1`, with nothing changed. Merging such a file into a compaction, or
+removing its version, deletes the chunks its repair or its check reads. Each
+refusal names the commands for the version, and any archived chunk to restore
+first. Once `--repair --execute` repairs the version, or `--accept-unresolved`
+marks it checked, they go ahead.
+
+So does `balance --execute` without `--repair`, before it writes anything
+([#2450](https://github.com/scttfrdmn/cargoship/issues/2450)): it deletes the
+chunks it vacates, which can be the chunk that holds such a file's own bytes,
+the one the repair points back at. `--dry-run` shows its plan, then
+`⛔ This balance --execute would be REFUSED: refusing to balance: …`, exit `1`.
+An upload `--threshold` calls balanced isn't checked, as nothing is moved.
+Before v0.54.0 only `--repair` checked: a plain `--execute` moved such a file
+and the files beside it, and could delete its own bytes.
+
+They also refuse a version with an order-unknown file
+([#2432](https://github.com/scttfrdmn/cargoship/issues/2432)). Their own
+`--accept-unresolved` gets past that, and accepts only those files. A prune
+records them in the merging compaction's `rebalance_check.unresolved`, so
+`verify --deep` keeps reporting them. A balance moves them with no origin
+recorded, so `verify --deep` keeps reporting them too.
+
+Two more cases:
+
+- **A version the command keeps.** It is checked too, for the files a balance
+  of a version the command removes moved. A compaction an earlier prune left
+  standing can name such a file without listing its original chunk.
+- **A copy.** One read from a bucket, prefix or upload ID other than the one it
+  records is checked. `--repair` refuses a copy, so `delete` only warns: it
+  deletes the copy's chunks only with the version. `dataset prune` refuses
+  the copy's files, MISBALANCED and UNRESOLVED ones too, until its
+  `--accept-unresolved`, which accepts them all. A prune merges such a file
+  and deletes its original chunk in the copy's bucket, which holds the file's
+  own bytes, and once the dataset was moved there, the only copy of them.
+  Repair the original upload and copy it again, or restore the files first.
+
+A compaction that can't record the files `--accept-unresolved` accepted, as
+it can't mark a merge that keeps another file no check cleared, isn't done,
+and the prune deletes nothing.
+
+A release before v0.54.0 doesn't check, so don't run its prune or delete on
+such a dataset.
+
 `--repair` records nothing in the budget store. It writes no data object and
 deletes none. The pre-#1012 manifest copy it removes is a manifest, and no
 accrual entry counts manifests: `delete` and `dataset prune` close entries only
@@ -615,7 +692,8 @@ for the data objects they delete.
 `--format json` reports what `--repair` found and did, whether it was a dry run
 or not. `--threshold`, `--tag-chunks` and `--yes` don't apply to `--repair`, so
 they are usage errors with it (exit `2`). `--accept-unresolved` is a usage error
-without it.
+without `--repair`, `--execute` or `--dry-run`: the analysis checks nothing.
+Before v0.54.0 it was one without `--repair`.
 
 ## A copied or moved upload
 

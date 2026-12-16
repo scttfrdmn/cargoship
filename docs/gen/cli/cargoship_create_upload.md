@@ -62,10 +62,10 @@ cargoship create upload SOURCE_DIR... [flags]
       --quiet                        Disable progress display
       --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --resume                       Resume a previous incomplete upload
-      --shards int                   Number of S3 prefix shards for parallel uploads (default 8)
+      --shards int                   Number of S3 prefix shards for parallel uploads (1-32) (default 8)
       --storage-class string         S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.); the config file's storage.default_storage_class, when set, replaces this default (default "STANDARD")
       --upload-id string             Upload ID to resume (default: the newest interrupted upload of SOURCE_DIR under --prefix; an upload of another source is refused)
-      --workers int                  Workers per stage (scanner, archiver, uploader) (default 4)
+      --workers int                  Workers per stage (scanner, archiver, uploader). Unset, each stage's count is chosen from the source's file count and size, or is 4 when the source can't be measured (default adaptive)
 ```
 
 ### Options inherited from parent commands

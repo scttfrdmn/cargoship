@@ -3,6 +3,8 @@ package manifest
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -10,19 +12,35 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // gitTimeout is the maximum wall-clock time allowed for all git commands
 // issued during a single ExtractGitMetadata call.
 const gitTimeout = 15 * time.Second
 
+// ErrNotGitWorkTree is ExtractGitMetadata's error for a path in no git work
+// tree: outside every repository, or in a bare one or a .git directory.
+var ErrNotGitWorkTree = errors.New("not in a git work tree")
+
+// ErrNoGitCommit is ExtractGitMetadata's error for a work tree whose HEAD
+// names no commit yet, as a new repository's.
+var ErrNoGitCommit = errors.New("the git repository has no commit")
+
+// maxGitMessage caps the bytes of git's own message an error repeats.
+const maxGitMessage = 400
+
 // ExtractGitMetadata returns Git repository state for the repository that
 // contains repoPath.
 //
-// The function returns a zero-value GitMetadata (and a nil error) when:
-//   - repoPath does not exist or cannot be resolved to an absolute path
-//   - repoPath is not inside a Git repository
-//   - the git binary is not on PATH
+// It returns an error, and no metadata, when the state can't be read
+// (#2317 review): ErrNotGitWorkTree for a path in no work tree,
+// ErrNoGitCommit for a repository with no commit, and any other failure with
+// git's message, as for a path that doesn't exist, no git on PATH, git's
+// "detected dubious ownership", or the gitTimeout. Before, each of these was
+// a zero-value GitMetadata and a nil error, which a caller couldn't tell
+// from "not a repository".
 //
 // Individual fields are left empty when the corresponding git command fails
 // for a legitimate reason:
@@ -38,32 +56,44 @@ func ExtractGitMetadata(repoPath string) (*GitMetadata, error) {
 	// Sanitize: normalise and resolve to an absolute path.
 	absPath, err := filepath.Abs(filepath.Clean(repoPath))
 	if err != nil {
-		return &GitMetadata{}, nil
+		return nil, fmt.Errorf("resolve %s: %w", repoPath, err)
 	}
 	if _, err := os.Stat(absPath); err != nil {
-		return &GitMetadata{}, nil
+		return nil, err
 	}
-
-	// Graceful fallback when git is not installed.
 	if _, err := exec.LookPath("git"); err != nil {
-		return &GitMetadata{}, nil
+		return nil, fmt.Errorf("git isn't installed: %w", err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
 
-	// Confirm we are inside a git repository; return zero-value (not an error)
-	// if we are not.
-	if _, err := gitRun(ctx, absPath, "rev-parse", "--git-dir"); err != nil {
-		return &GitMetadata{}, nil
+	// "false" inside a .git directory or a bare repository, and a failure
+	// that says so outside every repository. Any other failure, as git's
+	// refusal of a repository another user owns, is git's error.
+	inside, err := gitRun(ctx, absPath, "rev-parse", "--is-inside-work-tree")
+	switch {
+	case err != nil && strings.Contains(err.Error(), "not a git repository"):
+		return nil, fmt.Errorf("%w: %w", ErrNotGitWorkTree, err)
+	case err != nil:
+		return nil, gitTimedOut(ctx, err)
+	case inside != "true":
+		return nil, ErrNotGitWorkTree
 	}
 
 	meta := &GitMetadata{}
 
-	// HEAD commit SHA (full 40-character hex).
-	if commit, err := gitRun(ctx, absPath, "rev-parse", "HEAD"); err == nil {
-		meta.Commit = commit
+	// HEAD commit SHA (full 40-character hex). --verify --quiet exits 1, and
+	// says nothing, when HEAD names no commit.
+	commit, err := gitRun(ctx, absPath, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit) && exit.ExitCode() == 1 && ctx.Err() == nil:
+		return nil, ErrNoGitCommit
+	case err != nil:
+		return nil, gitTimedOut(ctx, err)
 	}
+	meta.Commit = commit
 
 	// Current branch name; fails (exit 128) in detached-HEAD state — leave empty.
 	if branch, err := gitRun(ctx, absPath, "symbolic-ref", "--short", "HEAD"); err == nil {
@@ -81,12 +111,30 @@ func ExtractGitMetadata(repoPath string) (*GitMetadata, error) {
 		meta.Remote = redactRemoteURL(remote)
 	}
 
-	// Dirty working tree: any output from git status --porcelain means changes.
-	if status, err := gitRun(ctx, absPath, "status", "--porcelain"); err == nil {
-		meta.Dirty = status != ""
+	// Dirty working tree: any output from git status --porcelain means
+	// changes. In a work tree it has no reason to fail, and a failure left a
+	// tree with changes recorded as clean.
+	status, err := gitRun(ctx, absPath, "status", "--porcelain")
+	if err != nil {
+		return nil, gitTimedOut(ctx, err)
 	}
+	meta.Dirty = status != ""
 
+	// A command the timeout ended reads as one that failed for a legitimate
+	// reason, as a branch-less HEAD: a field left empty that shouldn't be.
+	if ctx.Err() != nil {
+		return nil, gitTimedOut(ctx, ctx.Err())
+	}
 	return meta, nil
+}
+
+// gitTimedOut is err, said as git running past gitTimeout when ctx's deadline
+// passed.
+func gitTimedOut(ctx context.Context, err error) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("git didn't finish within %v: %w", gitTimeout, err)
+	}
+	return err
 }
 
 // redactRemoteURL removes credentials from a git remote URL before it is
@@ -130,22 +178,56 @@ func isSSHScheme(scheme string) bool {
 }
 
 // gitRun executes `git -C dir <args…>` with the given context and returns the
-// trimmed stdout.  Stderr is discarded; the caller inspects the error.
+// trimmed stdout. A failure's error is git's exit status with its message,
+// sanitized (gitMessage), wrapping the *exec.ExitError. git runs in the C
+// locale, so its messages aren't translated: ExtractGitMetadata matches one.
 func gitRun(ctx context.Context, dir string, args ...string) (string, error) {
 	cmdArgs := make([]string, 0, 2+len(args))
 	cmdArgs = append(cmdArgs, "-C", dir)
 	cmdArgs = append(cmdArgs, args...)
 
 	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
-	cmd.Env = gitCleanEnv()
-	var stdout bytes.Buffer
+	cmd.Env = append(gitCleanEnv(), "LC_ALL=C")
+	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
-	cmd.Stderr = nil // intentionally discard
+	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
-		return "", err
+		if msg := gitMessage(stderr.String()); msg != "" {
+			return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, msg)
+		}
+		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
 	return strings.TrimSpace(stdout.String()), nil
+}
+
+// gitMessage is git's stderr made fit to repeat in an error: each run of
+// space, newline or control character one space, and at most maxGitMessage
+// bytes. Git puts paths and remote names in its messages, but no credential
+// (a remote URL's is redacted before it is stored, redactRemoteURL).
+func gitMessage(stderr string) string {
+	var b strings.Builder
+	space := false
+	for _, r := range stderr {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			space = b.Len() > 0
+			continue
+		}
+		if space {
+			b.WriteByte(' ')
+			space = false
+		}
+		b.WriteRune(r)
+	}
+	msg := b.String()
+	if len(msg) > maxGitMessage {
+		cut := maxGitMessage
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+		msg = msg[:cut] + "…"
+	}
+	return msg
 }
 
 // gitEnvOverrides are the environment variables that make git ignore `-C dir`

@@ -1108,6 +1108,19 @@ func TestManager_AsksAgainOnceThePriceListAnswers(t *testing.T) {
 	assert.Equal(t, 1, c.askedIn("sa-east-1"), "its failure cached")
 }
 
+// recordedAt2446 is when a test that checks a record's first month
+// (firstMonthList) dates the record (#2446), here and in
+// TestAdoptLegacy_KeepsTheRecurringRate. firstMonthList is what an entry
+// accrues from its start to a calendar month on, and adoption floors it at
+// what the record cost against the lesser of it and a flat month (floor,
+// #2455), so it books exactly the record's cost only where that span holds
+// no more than a month of storage, and more where it holds more. Here the
+// span is December's 31 days, then January's: a month. Dated by the wall
+// clock, a record made in January or later, or in the hour before December,
+// accrued more or less in that span than the record cost, and the tests
+// failed.
+var recordedAt2446 = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
 // TestManager_RepricesAProvisionalAdoptionOnce: a record whose adoption
 // lookup the network cut short is stored all the same, as the table prices
 // it, and provisional (the #1768 review, round 6: left unadopted, it had no
@@ -1119,7 +1132,7 @@ func TestManager_AsksAgainOnceThePriceListAnswers(t *testing.T) {
 // Price List's price changed, leaves it, and asks nothing for it.
 func TestManager_RepricesAProvisionalAdoptionOnce(t *testing.T) {
 	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
-	old := legacyRecord("old", "p", "STANDARD", gib, time.Now().Add(-time.Hour))
+	old := legacyRecord("old", "p", "STANDARD", gib, recordedAt2446.Add(-time.Hour))
 	old.Region, old.Cost, old.OriginalCost = "sa-east-1", 0.5, 0.5
 	listed := regionalPricingClient{"sa-east-1": {"Standard": "0.0405"}}
 	reset := errors.New("read tcp 10.0.0.2:51234->54.239.0.1:443: read: connection reset by peer")
@@ -1128,7 +1141,10 @@ func TestManager_RepricesAProvisionalAdoptionOnce(t *testing.T) {
 			store, sibling := localTestStore(t)
 			writeLegacyStore(t, store, LedgerState{Records: []CostRecord{old}})
 			c := &countingPricingClient{listed: listed, failOnce: map[string]error{"sa-east-1": reset}}
+			// Each manager saves on a clock pinned at recordedAt2446, the
+			// record an hour old, as it was on the wall clock (#2446).
 			m := testManager(t, store, nil)
+			pinAccrualClock(t, m, recordedAt2446)
 			m.pricingMgr.config.UseAWSPricingAPI, m.pricingMgr.pricingAPI = true, c
 			require.NoError(t, m.RecordCompletedUploadByClass(context.Background(), "up1", twoClassUsage[:1], "us-east-1", "up1", "p", nil))
 			e, stored := storedEntries(t, sibling)[AccrualID(old)]
@@ -1139,6 +1155,7 @@ func TestManager_RepricesAProvisionalAdoptionOnce(t *testing.T) {
 
 			if next == "the next process" {
 				m = testManager(t, store, nil)
+				pinAccrualClock(t, m, recordedAt2446)
 				m.pricingMgr.config.UseAWSPricingAPI, m.pricingMgr.pricingAPI = true, c
 			} else {
 				sinceTheFailure(m.pricingMgr, pricelist.FailureRetryAfter)
@@ -1152,6 +1169,7 @@ func TestManager_RepricesAProvisionalAdoptionOnce(t *testing.T) {
 
 			dearer := &countingPricingClient{listed: regionalPricingClient{"sa-east-1": {"Standard": "0.05"}}}
 			m = testManager(t, store, nil)
+			pinAccrualClock(t, m, recordedAt2446)
 			m.pricingMgr.config.UseAWSPricingAPI, m.pricingMgr.pricingAPI = true, dearer
 			require.NoError(t, m.RecordCompletedUploadByClass(context.Background(), "up3", twoClassUsage[:1], "us-east-1", "up3", "p", nil))
 			again := storedEntries(t, sibling)[AccrualID(old)]

@@ -24,7 +24,7 @@ import (
 
 // holdCleanedRoots judges, of open, the uploads of the entries recorded open
 // at prefix in bucket, each whose final manifest uploads, the listing there
-// (listReconcileLocation), doesn't hold, when prefix is one path.Join
+// (listReconcileLocationCounting), doesn't hold, when prefix is one path.Join
 // changes. It lists the upload's root under the prefix cleaned, as
 // addCleanedFiles does an upload's it reads the manifest of (#2137)
 // (whyHeldAtCleanedRoot). When that root holds objects but no final manifest
@@ -67,7 +67,7 @@ func holdCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, 
 			continue
 		}
 		u := uploads[id]
-		u.Data, u.Rebalance = nil, nil
+		u.Data, u.Rebalance, u.Small = nil, nil, nil // #2275: Small counts Data's classes
 		u.Unmeasured = fmt.Sprintf("no manifest of it is stored under %q to name its files, and %s: reconcile counts none of its data, "+
 			"since a count without them would book them as deleted", location, why)
 		uploads[id] = u

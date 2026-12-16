@@ -98,6 +98,28 @@ type Manifest struct {
 	// manifest unmarked, as a manifest it may have changed must be.
 	RebalanceCheck *RebalanceCheck `json:"rebalance_check,omitempty"`
 
+	// SourceFoldsCase records whether the filesystem the files were read
+	// from opens a name under another case as the same file (#2297): true
+	// on a source that ignores case, as macOS's APFS and NTFS do by
+	// default, false on one that keeps it, as Linux's do. The upload looks
+	// up a name of the source under its other case (ProbeSourceFoldsCase),
+	// writing nothing, and records false when its scan finds a directory
+	// that holds two names equal but for case or Unicode normalization, as
+	// verify folds them (CasePairs, #2297 review): a filesystem can ignore
+	// case at the root and keep it below, and NTFS keeps apart names APFS
+	// folds together. A version whose only change is deletions records
+	// what the merged view of the chain it builds on does. A newer
+	// version's file hides an older version's entries at the places above
+	// and below it (MergeChain, #2195), and on a source that ignores case
+	// Dir/ and dir are one place, compared so by their ASCII letters. A
+	// merged view, which verify compares by, records the newest version's
+	// answer, but false when a version it holds a file of records false
+	// (rounds 3 and 4); one that records nothing defers. Nil when the source holds
+	// no name to look up, and on every manifest written before v0.54.0:
+	// places are compared with their case.
+	// Omitempty and inert; a reader that doesn't know it ignores it.
+	SourceFoldsCase *bool `json:"source_folds_case,omitempty"`
+
 	// S3 location
 	Bucket string `json:"bucket"` // S3 bucket name
 	Prefix string `json:"prefix"` // S3 prefix (key prefix)
@@ -417,9 +439,11 @@ type FileEntry struct {
 // listed again. MergeChain itself drops a version's mark, which vouches only
 // for the manifest it is in.
 //
-// The mark vouches for those entries as they are: a writer that adds or
-// changes an entry that names a rebalance chunk and records no
-// RebalancedFrom must drop it.
+// The mark vouches for those entries as they are: a writer that adds an
+// entry that names a rebalance chunk and records no RebalancedFrom, or
+// changes the bytes such an entry names, must drop it. A balance that moves
+// one by key into a chunk of its own copies the same bytes, and keeps it
+// (#2432 re-review).
 type RebalanceCheck struct {
 	// CheckedAt is when the check ran.
 	CheckedAt time.Time `json:"checked_at"`

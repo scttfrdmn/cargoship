@@ -304,7 +304,8 @@ type AccrualEntry struct {
 	// the entry stores accrues at its Rate, and Rate until the first. Each
 	// is priced from the AWS Price List, or a price override, never from the
 	// fallback table. The entry keeps its one Start, so its minimum storage
-	// duration counts from there whatever its rate.
+	// duration counts from there whatever its rate. A carried entry's only
+	// one caps it at its ceiling (#2280, recapCarried).
 	Repricings []AccrualRepricing `json:"repricings,omitempty"`
 	// Hand is the change by hand an entry of origin AccrualByHand was opened
 	// by (#2036), zero on every other entry.
@@ -739,6 +740,12 @@ type accrualSpan struct {
 	from, to       time.Time
 	bytes, objects int64
 	rate           *AccrualRate
+	// listed is what is open as a partial close's listing found it, or
+	// what is left of that (listedRemainder): a listing that may hold
+	// objects the entry's Small doesn't describe, so its
+	// INTELLIGENT_TIERING fee is charged on as many objects as its bytes can
+	// hold (#2275 review).
+	listed bool
 }
 
 // accrualCharge is an early-deletion charge, booked at at by the close
@@ -808,9 +815,29 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 		if leftBytes <= 0 && leftObjects <= 0 {
 			return spans, charges // fully closed at at
 		}
-		cur = accrualSpan{from: at, bytes: leftBytes, objects: leftObjects}
+		cur = accrualSpan{from: at, bytes: leftBytes, objects: leftObjects, listed: cur.listed || c.listedRemainder()}
 	}
 	return e.atRates(spans, cur), charges
+}
+
+// listedRemainder reports whether what c leaves open is what a listing
+// found (#2275 review): every partial close's but one in raw bytes (Raw),
+// which leaves the share of what was open it didn't delete. A reconcile's
+// resize lists the data as it is now, and a deletion (delete, prune,
+// scuttle, balance) lists what is left after it, every data object under
+// the upload's root. Either may hold objects the entry's set didn't: copies
+// a direct upload before v0.44.0 left, which the budget doesn't count,
+// objects a lifecycle rule moved into the class, or balance chunks no
+// cohort's range holds. So what is left isn't shown to be part of that set,
+// which SmallObjects.Bound's count of the objects INTELLIGENT_TIERING
+// monitors assumes: from 990 objects of 4 KiB and 10 of 1 MiB, the 14 of
+// 1 MiB a listing finds after the small ones were merged, or deleted beside
+// 4 of 200,000 B it holds too, counted 10. #2428 review, round 2: a deletion
+// was taken for part of the set, which billed that low. A change by hand
+// (CloseHand) gives what is left too. What a raw close leaves is part of
+// what was open, and listed when that was (timeline).
+func (c AccrualClose) listedRemainder() bool {
+	return !c.Whole && !c.Raw
 }
 
 // atRates is spans with s appended, split at each of e's re-pricings
@@ -963,11 +990,18 @@ func fraction(part, whole int64) float64 {
 //     object), and without it INTELLIGENT_TIERING's fee is charged on as
 //     many objects as the bytes can hold (MonitoredAtMost), never fewer
 //     than with it.
+//
+// A carried entry re-priced to its ceiling (#2280, recapCarried) is 2 too:
+// a build of format 1 refuses any re-pricing of a carried entry, so it would
+// find the document corrupt, where format 2 tells it a newer cargoship
+// wrote it. Format 2 is v0.54.0's, which no earlier release reads.
 func (e *AccrualEntry) format() int {
 	switch {
 	case e.Resumed != nil:
 		return 2
 	case e.Small != nil && pricingfallback.MinBillableObjectBytes(e.Class) == pricingfallback.SmallObjectBytes:
+		return 2
+	case e.Origin == AccrualCarried && len(e.Repricings) > 0:
 		return 2
 	}
 	return 1
@@ -1000,6 +1034,16 @@ func (e *AccrualEntry) monthly(bytes, objects int64) pricelist.Amount {
 
 // monthlyAt is monthly at rate r, one of e's (rateAt).
 func (e *AccrualEntry) monthlyAt(r *AccrualRate, bytes, objects int64) pricelist.Amount {
+	return e.monthlyOf(r, bytes, objects, false)
+}
+
+// monthlyOf is monthlyAt, of what a partial close's listing found when
+// listed (accrualSpan.listed): its INTELLIGENT_TIERING fee is then charged
+// on as many objects as its bytes can hold (MonitoredAtMost), which errs
+// high, as it is for an entry with no Small, since it may not be part of
+// the set Small describes (#2275 review). Its storage is billed as
+// monthlyAt bills it, never below the average's rule.
+func (e *AccrualEntry) monthlyOf(r *AccrualRate, bytes, objects int64, listed bool) pricelist.Amount {
 	if bytes <= 0 && objects <= 0 {
 		return pricelist.Amount{}
 	}
@@ -1010,6 +1054,9 @@ func (e *AccrualEntry) monthlyAt(r *AccrualRate, bytes, objects int64) pricelist
 	// #2198: each object at the class's minimum, and the fee on each of 128
 	// KB or more, where e knows its small objects.
 	billed, monitored := pricingfallback.BilledObjects(e.Class, objects, bytes, e.Small, e.Objects, e.PricedBytes())
+	if listed {
+		monitored = pricingfallback.MonitoredAtMost(objects, bytes)
+	}
 	m := pricelist.Rate{List: r.List, Net: r.Net}.Cost(billed.ClassGB)
 	if billed.StandardGB > 0 {
 		m = m.Plus(pricelist.Rate{List: r.StandardList, Net: r.StandardNet}.Cost(billed.StandardGB))
@@ -1021,10 +1068,26 @@ func (e *AccrualEntry) monthlyAt(r *AccrualRate, bytes, objects int64) pricelist
 	return m
 }
 
-// firstMonth is what e books at list prices in its first calendar month,
-// with nothing closed: a month of its storage, and its requests.
+// firstMonth is a flat month of e at list prices, with nothing closed: a
+// month of its storage, and its requests, as a record prices an upload's
+// month. Adoption takes how much dearer a record was than it (dearer), a
+// ratio of prices. What e books in its first calendar month is firstSpan.
 func (e *AccrualEntry) firstMonth() float64 {
 	return e.monthly(e.PricedBytes(), e.Objects).ListCost + e.OneTime.ListCost
+}
+
+// firstSpan is what e books at list prices from its start to a calendar
+// month on, [Start, Start.AddDate(0, 1, 0)), with nothing closed: its
+// storage over that span by the time in each calendar month over the
+// month's length, as S3 bills it (storageMonths), and its requests. It is
+// firstMonth only where the two calendar months the span runs over are as
+// long: from 02-15 it holds about 0.95 of a month's storage, from 02-28
+// about 0.905, from 01-15 about 1.05, and from 01-28 to 01-31 about 1.10 (a
+// month on from 01-29 to 01-31 is in March) (#2455). Adoption's floor takes
+// the lesser of the two.
+func (e *AccrualEntry) firstSpan() float64 {
+	start := e.Start.UTC()
+	return e.monthly(e.PricedBytes(), e.Objects).ListCost*storageMonths(start, start.AddDate(0, 1, 0)) + e.OneTime.ListCost
 }
 
 // ClosedAt returns when e was fully closed, and false while any of it is
@@ -1059,7 +1122,7 @@ func (e *AccrualEntry) Cost(from, to time.Time) AccrualCost {
 			b = s.to
 		}
 		if b.After(a) {
-			c.Storage = c.Storage.Plus(e.monthlyAt(s.rate, s.bytes, s.objects).Times(storageMonths(a, b)))
+			c.Storage = c.Storage.Plus(e.monthlyOf(s.rate, s.bytes, s.objects, s.listed).Times(storageMonths(a, b)))
 		}
 	}
 	if at := e.recordedAt(); within(at, from, to) && !at.Before(lo) { // #2199: a resume's at its record
@@ -1210,17 +1273,24 @@ func (e *AccrualEntry) validate() error {
 // one priced otherwise than from the AWS Price List or a price override
 // (reconcile never re-prices to the fallback table), or at a rate that
 // isn't a price (validateRate); and any on a provisional adoption, which a
-// save re-prices from its start, or a carried entry, which stands for no
-// upload's data.
+// save re-prices from its start. A carried entry stands for no upload's
+// data, so no reconcile re-prices it: it has at most one re-pricing, to its
+// ceiling (#2280, recapCarried), priced at the regional bound or a price
+// override (RateRegional or RateCustom), at no price above its rate's
+// (validateCarriedRepricing).
 func (e *AccrualEntry) validateRepricings() error {
 	if len(e.Repricings) == 0 {
 		return nil
 	}
+	sources, from := [2]string{RateLive, RateCustom}, "a re-pricing is priced from the AWS Price List or a price override"
 	switch {
 	case e.Provisional != nil:
 		return errors.New("it is a provisional adoption, which a save re-prices from its start, so it has no re-pricing")
 	case e.Origin == AccrualCarried:
-		return errors.New("it is a carried entry, which stands for no upload's data, so it has no re-pricing")
+		if err := e.validateCarriedRepricing(); err != nil {
+			return err
+		}
+		sources, from = [2]string{RateRegional, RateCustom}, "a carried entry, which stands for no upload's data, is re-priced only to its ceiling, at the regional bound or a price override"
 	}
 	seen := make(map[string]bool, len(e.Repricings))
 	for i, r := range e.Repricings {
@@ -1237,9 +1307,8 @@ func (e *AccrualEntry) validateRepricings() error {
 		case i > 0 && !r.At.After(e.Repricings[i-1].At):
 			return fmt.Errorf("re-pricing %q at %s isn't after the one before it (%s)", r.ID,
 				r.At.UTC().Format(time.RFC3339Nano), e.Repricings[i-1].At.UTC().Format(time.RFC3339Nano))
-		case r.Rate.Source != RateLive && r.Rate.Source != RateCustom:
-			return fmt.Errorf("re-pricing %q is priced from %q, but a re-pricing is priced from the AWS Price List or a price override (%q or %q)",
-				r.ID, r.Rate.Source, RateLive, RateCustom)
+		case r.Rate.Source != sources[0] && r.Rate.Source != sources[1]:
+			return fmt.Errorf("re-pricing %q is priced from %q, but %s (%q or %q)", r.ID, r.Rate.Source, from, sources[0], sources[1])
 		}
 		seen[r.ID] = true
 		if err := validateRate(e.Class, r.Rate); err != nil {
@@ -1250,6 +1319,31 @@ func (e *AccrualEntry) validateRepricings() error {
 		if last := e.Repricings[len(e.Repricings)-1]; !last.At.Before(end) {
 			return fmt.Errorf("re-pricing %q at %s is at or after the entry was closed (%s), so it prices nothing", last.ID,
 				last.At.UTC().Format(time.RFC3339Nano), end.UTC().Format(time.RFC3339Nano))
+		}
+	}
+	return nil
+}
+
+// validateCarriedRepricing refuses, of a carried entry, a second
+// re-pricing, and one at a price above its rate's, list or net, for its
+// storage, STANDARD's overhead or the monitoring fee: its one re-pricing
+// caps it, and never raises what it accrues (#2280; the #2427 review, N2).
+func (e *AccrualEntry) validateCarriedRepricing() error {
+	if len(e.Repricings) > 1 {
+		return fmt.Errorf("it is a carried entry, which has at most one re-pricing, to its ceiling, and it has %d", len(e.Repricings))
+	}
+	r, was := e.Repricings[0].Rate, e.Rate
+	for _, p := range []struct {
+		name      string
+		now, then float64
+	}{
+		{"list storage", r.List, was.List}, {"net storage", r.Net, was.Net},
+		{"list STANDARD overhead", r.StandardList, was.StandardList}, {"net STANDARD overhead", r.StandardNet, was.StandardNet},
+		{"list monitoring", r.MonitoringList, was.MonitoringList}, {"net monitoring", r.MonitoringNet, was.MonitoringNet},
+	} {
+		if p.now > p.then {
+			return fmt.Errorf("it is a carried entry, whose re-pricing %q caps its rate, but its %s price, %g, is above the entry's, %g",
+				e.Repricings[0].ID, p.name, p.now, p.then)
 		}
 	}
 	return nil

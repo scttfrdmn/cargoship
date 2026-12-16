@@ -45,6 +45,7 @@ package cost
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -74,6 +75,10 @@ type accrualPricer struct {
 	// own entry is priced from (liveLookup). nil prices from the table alone,
 	// as a load's adoption does: only a save's asks the Price List.
 	live func(class config.StorageClass, region string) (float64, liveAnswer)
+	// recapSalt salts the id of a carried entry's re-pricing to its ceiling
+	// (carriedRecap, #2280): a save's is its process's, so two writers'
+	// differ, and "" elsewhere, as for the view, which writes none.
+	recapSalt string
 }
 
 // liveAnswer is what the AWS Price List answered a save's adoption, for a
@@ -529,8 +534,20 @@ func raise(s scale, e *AccrualEntry, prem premiums, k float64) scale {
 	return s
 }
 
-// floor raises e's first month (firstMonth) to recorded, what its record
-// cost at list prices, when that is more. The rest is booked once, at the
+// floor raises what e books in its first month to at least recorded, what
+// its record cost at list prices, when that is more: both a flat month
+// (firstMonth) and its first calendar span (firstSpan), from its start to a
+// calendar month on. It books the rest of recorded over the lesser of the
+// two. Storage accrues by calendar day, as S3 bills it, so the span holds
+// less than a month of storage from a month shorter than the next, and more
+// from one longer: about 5% from mid-month (02-15, 01-15), and up to about
+// 10% toward the month's end (02-28, 01-28 to 01-31). Floored against the flat
+// month alone, the span booked less than the record from 02-15 (#2455);
+// against the span alone, an entry from a long month booked less over its
+// life than v0.53.0 booked for it (the #2456 review), and a budget must not
+// count less for a long month. So the span books exactly the record's cost
+// from a short month, and a little more from a long one, as it did, and no
+// entry books less over its life than before. The rest is booked once, at the
 // upload, as requests (OneTime), so no later month books it again: under the
 // contract's request discounts, or at list where the PUT price is overridden
 // (the user's price is for the requests adoption counts, and nothing tells
@@ -538,7 +555,7 @@ func raise(s scale, e *AccrualEntry, prem premiums, k float64) scale {
 // override (pricelist's overrideKey has none for them), so the PUT's rate is
 // the rest's.
 func (p accrualPricer) floor(e *AccrualEntry, recorded float64) {
-	rest := recorded - e.firstMonth()
+	rest := recorded - min(e.firstMonth(), e.firstSpan())
 	if !(rest > 0) {
 		return
 	}
@@ -648,6 +665,209 @@ func (p accrualPricer) carriedFloor(c CarriedTotals, now time.Time) float64 {
 	all := AccrualEntry{Class: config.StorageClassStandard, RawBytes: carriedBytes(c), Objects: int64(max(c.Records, 0))}
 	p.price(&all, even(1), now)
 	return dearer(&all, c.Cost+c.DiscountApplied)
+}
+
+// recapCarried is l with each carried entry v0.52.x stored above its
+// ceiling re-priced to it from now on (#2280). v0.52.0 to v0.52.2 scaled
+// every price of a carried entry by k, with no ceiling (#2278), and nothing
+// re-priced it: `budget reconcile` skips a carried entry, which stands for
+// no upload's data, and `budget entry` refuses one. carriedEntry prices a
+// new one at most at the ceiling, since v0.53.0; this caps a stored one so,
+// with a re-pricing at now (carriedRecap), which changes nothing before it
+// (atRates): what the entry accrued before now, settled into the digest or
+// not, is unchanged. Its rate and its one-time cost are kept. A carried
+// entry is re-priced once: one that has a re-pricing has been. l is changed
+// in place (adoptLegacy's clone).
+func (p accrualPricer) recapCarried(l AccrualLedger, now time.Time) AccrualLedger {
+	for i := range l.Entries {
+		if r, ok := p.carriedRecap(&l.Entries[i], now); ok {
+			l.Entries[i].Repricings = []AccrualRepricing{r} // it had none
+		}
+	}
+	return l
+}
+
+// carriedRecap is the re-pricing that caps carried entry e at its ceiling
+// from now on, and whether e takes one (recapCarried): a carried entry with
+// no re-pricing, open at now and started before it, priced as v0.52.x
+// priced one (pricedUncapped), above the ceiling. It is the stored rate at
+// the ceiling's list price (cappedRate). Its id is salted with the saving
+// process's (recapSalt), so two writers' re-pricings of one entry at one
+// time differ, and each process can tell its own (accrualBook.recapIDs).
+func (p accrualPricer) carriedRecap(e *AccrualEntry, now time.Time) (AccrualRepricing, bool) {
+	if e.Origin != AccrualCarried || e.Provisional != nil || len(e.Repricings) > 0 || !now.After(e.Start) {
+		return AccrualRepricing{}, false
+	}
+	if end, closed := e.ClosedAt(); closed && !now.Before(end) {
+		return AccrualRepricing{}, false
+	}
+	ceiling, _ := p.rate(e.Class, e.RecordedClass, now, regional(e, nil, math.Inf(1)))
+	if !(e.Rate.List > ceiling.List*(1+1e-9)) || !p.pricedUncapped(e, now) {
+		return AccrualRepricing{}, false
+	}
+	at := now.UTC()
+	sum := sha256.Sum256([]byte("carried-ceiling\x00" + e.ID + "\x00" + at.Format(time.RFC3339Nano) + "\x00" + p.recapSalt))
+	return AccrualRepricing{ID: hex.EncodeToString(sum[:16]), At: at, Rate: cappedRate(e.Rate, ceiling.List, now)}, true
+}
+
+// pricedUncapped reports whether carried entry e was priced as v0.52.x
+// priced one: every price the table's scaled by one k, storage and requests
+// alike, and nothing booked once beyond its requests (scaledTo, #2278). It
+// is the trigger's marker, so a later lowering of the table's STANDARD
+// price or of its ceiling (regionalPremiums) doesn't re-price an entry
+// v0.53.0 and later priced (the #2427 review, N1). Those price the
+// storage of an entry whose carried k is past the ceiling at the ceiling,
+// and its requests at k, which is more, so no one k prices both; and floor
+// books the rest of the carried cost once, beyond its requests: at least k
+// less the ceiling times a month of the table's storage, as it takes the
+// lesser of a flat month and the first calendar span (#2455; the #2456
+// review: against the span alone, an entry from a long month whose k was
+// within about 5% of the ceiling, or up to 10% toward the end of January,
+// booked nothing once). One within the ceiling is priced by one k as v0.52.x's
+// is, and isn't above the ceiling the trigger checks unless the ceiling is
+// lowered under it, when capping it there is what the cap means. The
+// table's prices are v0.52.x's (its STANDARD storage, PUT and part prices,
+// and RequestsToUpload), which TestPricedUncapped_TheTableIsV052xs pins: if
+// one changed, an entry v0.52.x stored would stop matching, and accrue
+// above its ceiling for good with nothing said, so a change to any of them
+// fails that test before it can stop this marker matching v0.52.x's
+// entries (the #2427 review, N-b).
+func (p accrualPricer) pricedUncapped(e *AccrualEntry, now time.Time) bool {
+	table := *e
+	p.price(&table, even(1), now)
+	if table.Rate.List <= 0 || table.OneTime.ListCost <= 0 {
+		return false
+	}
+	storage, requests := e.Rate.List/table.Rate.List, e.OneTime.ListCost/table.OneTime.ListCost
+	return math.Abs(storage-requests) <= 1e-6*storage
+}
+
+// cappedRate is stored, an uncapped carried entry's rate, at list price
+// list, the ceiling's, from now (#2280). Its other prices are scaled as its
+// storage list price is, so the contract it was priced under is kept (P11),
+// and no price rises: a host whose contract has a lesser discount, or no
+// override, prices nothing of it (the #2427 review, I1). An override's net
+// price wasn't scaled by k, so it is kept, and named so (RateCustom).
+func cappedRate(stored AccrualRate, list float64, now time.Time) AccrualRate {
+	ratio := list / stored.List
+	r := stored
+	r.Discounts = slices.Clone(stored.Discounts)
+	r.List, r.PricedAt, r.VerifiedOn = list, now.UTC(), pricingfallback.VerifiedOn
+	r.StandardList *= ratio
+	r.MonitoringList *= ratio
+	if stored.Source == RateCustom {
+		return r
+	}
+	r.Net = min(stored.Net, stored.Net*ratio)
+	r.StandardNet = min(stored.StandardNet, stored.StandardNet*ratio)
+	r.MonitoringNet = min(stored.MonitoringNet, stored.MonitoringNet*ratio)
+	r.Source = RateRegional
+	return r
+}
+
+// noteRecapsLocked notes, once, each carried entry of written, which a save
+// wrote, re-priced to its ceiling by a re-pricing this process made (in
+// b.recapIDs, which a save adds each to as it makes it): the project, and
+// the entry's storage price at list and net before and from the re-pricing
+// on. An id is taken from b.recapIDs once noted, so a later save of this
+// process, such as a ghostship agent's next cycle's, says nothing (the
+// #2427 review, T1). b.recapIDs is this process's, kept across a save's
+// attempts, so a re-pricing an attempt's write stored before a later
+// shard's conflict is noted by the attempt that succeeds (the #2427
+// review, I2). One a failed save left in the store is noted only if a
+// later save of this process writes it: a command that saves once, such as
+// an upload, exits saying nothing of it, and no read warns of it
+// (warnPendingRecapsLocked), as the store holds the re-pricing (N-d). The
+// caller holds b.mu.
+func (b *accrualBook) noteRecapsLocked(written AccrualLedger) {
+	if len(b.recapIDs) == 0 {
+		return
+	}
+	table, _ := pricingfallback.StoragePriceErringHigh(config.StorageClassStandard)
+	for _, e := range written.Entries {
+		if e.Origin != AccrualCarried || len(e.Repricings) == 0 || !b.recapIDs[e.Repricings[0].ID] {
+			continue
+		}
+		r := e.Repricings[0]
+		delete(b.recapIDs, r.ID)
+		if b.logger != nil {
+			b.logger.Info(fmt.Sprintf(noteAccrualRecap, e.Project, formatRate(e.Rate.List), formatRate(e.Rate.Net), e.Rate.List/table,
+				formatRate(r.Rate.List), formatRate(r.Rate.Net), r.Rate.List/table, r.At.UTC().Format(time.RFC3339)))
+		}
+	}
+}
+
+// warnPendingRecapsLocked warns, once a process, of each carried entry of
+// l, a read of the store, that view, its adoption (refreshLocked), re-prices
+// to its ceiling (recapCarried): the next save writes that re-pricing, and
+// with it the ledger in format 2, which v0.53.0 and earlier refuse. So a
+// command that only reads the store, such as `budget status`, tells an
+// operator whether it holds such an entry before any machine that shares
+// it is upgraded (the #2427 review, N4). With no store there is nothing to
+// save. The caller holds b.mu.
+func (b *accrualBook) warnPendingRecapsLocked(l, view AccrualLedger) {
+	if b.store == nil || b.logger == nil {
+		return
+	}
+	stored := make(map[string]bool, len(l.Entries))
+	for _, e := range l.Entries {
+		if e.Origin == AccrualCarried && len(e.Repricings) == 0 {
+			stored[e.ID] = true
+		}
+	}
+	table, _ := pricingfallback.StoragePriceErringHigh(config.StorageClassStandard)
+	for _, e := range view.Entries {
+		if e.Origin != AccrualCarried || len(e.Repricings) == 0 || !stored[e.ID] || b.recapsWarned[e.ID] {
+			continue
+		}
+		if b.recapsWarned == nil {
+			b.recapsWarned = make(map[string]bool)
+		}
+		b.recapsWarned[e.ID] = true
+		r := e.Repricings[0].Rate
+		b.logger.Warn(fmt.Sprintf(warnAccrualRecapPending, e.Project, formatRate(e.Rate.List), formatRate(e.Rate.Net), e.Rate.List/table,
+			formatRate(r.List), formatRate(r.Net), r.List/table))
+	}
+}
+
+// trackRecapsLocked adds to b.recapIDs the re-pricing of each carried entry
+// of after, an attempt's adoption of before, that before doesn't hold: the
+// ones this process made (recapCarried). The caller holds b.mu.
+func (b *accrualBook) trackRecapsLocked(before, after AccrualLedger) {
+	had := make(map[string]bool, len(before.Entries))
+	for _, e := range before.Entries {
+		if e.Origin == AccrualCarried && len(e.Repricings) > 0 {
+			had[e.ID] = true
+		}
+	}
+	for _, e := range after.Entries {
+		if e.Origin == AccrualCarried && len(e.Repricings) > 0 && !had[e.ID] {
+			if b.recapIDs == nil {
+				b.recapIDs = make(map[string]bool)
+			}
+			b.recapIDs[e.Repricings[0].ID] = true
+		}
+	}
+}
+
+// savePricerLocked is the pricer a save's adoption takes: b's, with live
+// prices under ctx and this process's salt for a carried entry's
+// re-pricing (recapSalt), made at its first save. The caller holds b.mu.
+func (b *accrualBook) savePricerLocked(ctx context.Context) accrualPricer {
+	if b.recapSalt == "" {
+		var salt [8]byte
+		_, _ = rand.Read(salt[:]) // crypto/rand.Read doesn't fail (Go 1.24)
+		b.recapSalt = hex.EncodeToString(salt[:])
+	}
+	pricer := b.pricer
+	pricer.live = b.lookup.at(ctx)
+	pricer.recapSalt = b.recapSalt
+	return pricer
+}
+
+// formatRate is a price per GB-month, in USD, as a note gives it.
+func formatRate(usd float64) string {
+	return "$" + strconv.FormatFloat(usd, 'g', 4, 64)
 }
 
 // recordedEntry is the entry for record r, which this build recorded,
@@ -791,7 +1011,7 @@ func adoptLegacy(l AccrualLedger, legacy LedgerState, p accrualPricer, now time.
 	for _, project := range slices.Sorted(maps.Keys(projects)) {
 		out = p.leftLedger(out, project, legacy.Carried[project], inLedger, now)
 	}
-	return out, skipped
+	return p.recapCarried(out, now), skipped
 }
 
 // leftLedger returns l with project's records that have left the legacy
@@ -1053,6 +1273,16 @@ type accrualBook struct {
 	// their records don't, which warnCorrectionsLocked last warned of, so it
 	// warns once of each (#2308).
 	correctionsWarned map[string]bool
+	// recapIDs is the ids of the re-pricings of carried entries to their
+	// ceiling this process's saves made and haven't yet noted
+	// (noteRecapsLocked, #2280), and recapSalt the salt of their ids
+	// (savePricerLocked).
+	recapIDs  map[string]bool
+	recapSalt string
+	// recapsWarned is the carried entries a read found the next save
+	// re-prices to their ceiling, which warnPendingRecapsLocked warned of,
+	// so it warns once of each.
+	recapsWarned map[string]bool
 }
 
 // maxPendingAccrual is how many unsaved entries a book keeps: as many as the
@@ -1122,6 +1352,7 @@ func (b *accrualBook) refreshLocked(now time.Time) {
 		l = b.stored.clone()
 	}
 	view, skipped := adoptLegacy(l, b.legacy, b.pricer, now)
+	b.warnPendingRecapsLocked(l, view)
 	if len(skipped) > 0 {
 		b.warn(fmt.Errorf("%d legacy records have no time or a negative size, so they aren't adopted into the accrual ledger (only a hand edit makes one): %v", len(skipped), skipped),
 			warnAccrualPartial)
@@ -1174,8 +1405,7 @@ func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error
 	if readErr != nil {
 		return b.failed(readErr)
 	}
-	pricer := b.pricer
-	pricer.live = b.lookup.at(ctx)
+	pricer := b.savePricerLocked(ctx)
 	var regionless int // the records the save adopts at their region's bound (#2266)
 	written, err := saveAccrualMerged(b.store, &first, func(r accrualRead, attempt int) (AccrualLedger, error) {
 		if r.mirror {
@@ -1202,6 +1432,7 @@ func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error
 		before := l
 		l, _ = adoptLegacy(l, legacy, pricer, cmp.Or(r.now, b.now()))
 		regionless = regionalAdoptions(before, l)
+		b.trackRecapsLocked(before, l)
 		if r.now.IsZero() {
 			return l, l.Validate()
 		}
@@ -1212,6 +1443,7 @@ func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error
 	}
 	b.stored, b.pending, b.problem, b.mirror = written, nil, nil, false
 	b.refreshLocked(b.now())
+	b.noteRecapsLocked(written)
 	if regionless > 0 {
 		b.warn(fmt.Errorf("%d legacy records adopted outside us-east-1, or with no region", regionless),
 			fmt.Sprintf(warnAccrualRegional, maxRegionalPremium(config.StorageClassDeepArchive), maxRegionalPremium(config.StorageClassStandard)))
@@ -1449,6 +1681,20 @@ const (
 		"so each accrues at its class's rate there, raised by the ledger's entries in its region or by its own cost, to no more than the dearest region charges for the class " +
 		"(×%.2f the table's for DEEP_ARCHIVE, ×%.2f for STANDARD), and the rest of its recorded cost is booked once, at its upload; " +
 		"for its region's rate, allow pricing:GetProducts and run `cargoship budget reconcile PROJECT --location s3://BUCKET/PREFIX --apply`"
+	// recapCeiling is why noteAccrualRecap's and warnAccrualRecapPending's
+	// entry is re-priced, true of one v0.52.x priced and of one a later
+	// release priced under a ceiling since lowered (the #2427 review, N-a).
+	recapCeiling = "above its ceiling, the most the dearest region charges for STANDARD (v0.52.x set no ceiling, and a later release can lower it), "
+	// noteAccrualRecap is a save's note of a carried entry it re-priced to
+	// its ceiling (#2280, noteRecapsLocked).
+	noteAccrualRecap = "budget store: project %q's carried-forward entry, priced at %s list / %s net per GB-month (×%.3g the built-in table's STANDARD list price), " +
+		recapCeiling + "accrues at %s list / %s net per GB-month (×%.3g) from %s on; what it accrued before is unchanged"
+	// warnAccrualRecapPending is a read's warning of a carried entry the
+	// next save re-prices to its ceiling (#2280, warnPendingRecapsLocked).
+	warnAccrualRecapPending = "budget store: project %q's carried-forward entry, priced at %s list / %s net per GB-month (×%.3g the built-in table's STANDARD list price), " +
+		recapCeiling + "is capped at %s list / %s net (×%.3g) by this release's next save of the store, this command's own if it saves one, from that save on; " +
+		"the save writes the accrual ledger in format 2, " +
+		"which v0.53.0 and earlier refuse, with every upload a cost budget applies to (--ignore-budget skips the check), so upgrade every machine that shares the store before any of them saves it"
 )
 
 // warn logs err, the reason the ledger can't be read or written, once per

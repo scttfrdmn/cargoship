@@ -383,10 +383,15 @@ func MergeChain(chain []*Manifest) *Manifest {
 	// versions' entries at the paths above and below it (typedPaths): when
 	// that version was written, the place was a file, so no file was under
 	// it, and the places above it were directories.
+	//
+	// #2297: as that version's source compared names. On a source that
+	// ignores case (SourceFoldsCase), the directory Dir/ that became the
+	// file dir was one place, and the dataset kept Dir/x beside dir.
 	key, folds := mergeKeys(chain)
 	fileByPath := make(map[string][]FileEntry)
 	decided := make(map[string]bool)
-	var newer typedPaths // the stored files of the versions newer than mm
+	var newer typedPaths              // the stored files of the versions newer than mm
+	holds := make([]bool, len(chain)) // #2297 review round 3: whether the view holds an entry of each
 	for depth, mm := range chain {
 		// #1982 review round 2: each path's key, once.
 		keys := make([]string, len(mm.Files))
@@ -444,12 +449,15 @@ func MergeChain(chain []*Manifest) *Manifest {
 			// drop.
 			f.recordedIn = f.recordedIn.recordedUnder(mm, newest)
 			fileByPath[k] = append(fileByPath[k], f)
+			holds[depth] = true
 		}
 		// #2195: after its own files, which can't hide each other: one scan
-		// can't find a file both at a path and under it.
+		// can't find a file both at a path and under it. #2297: as its
+		// source compares names.
+		ignoresCase := foldsCase(mm)
 		for i := range mm.Files {
 			if mm.Files[i].S3Key != "" {
-				newer.add(placeKey(win, keys[i]))
+				newer.add(placeKey(win, keys[i]), ignoresCase)
 			}
 		}
 	}
@@ -489,6 +497,25 @@ func MergeChain(chain []*Manifest) *Manifest {
 	// #1940: a check of balanced files vouches for the manifest it marks,
 	// and the merged one holds the older versions' entries too.
 	eff.RebalanceCheck = nil
+	// #2297 review round 3: so does the newest's record that its source
+	// ignores case. The view compares names without case only when no
+	// version it holds an entry of records that its source keeps case: a
+	// version that excluded cs/, a directory that keeps case below a root
+	// that ignores it, records true, while the view holds an older version's
+	// cs/dir beside cs/Dir/x, whose scan saw both and recorded false, and
+	// verify failed the pair from then on. Comparing exactly hides no file.
+	// Round 4: a version that records nothing, as each before v0.54.0,
+	// defers to the newest. Such a version's merge left Dir/x beside dir,
+	// which a restore to a destination that ignores case refuses, and verify
+	// passed it once it compared an upgraded dataset exactly.
+	if foldsCase(newest) {
+		for depth, mm := range chain {
+			if holds[depth] && recordsKeepingCase(mm) {
+				eff.SourceFoldsCase = new(bool)
+				break
+			}
+		}
+	}
 	eff.Files = make([]FileEntry, 0, len(fileByPath))
 	var totalBytes int64
 	for _, parts := range fileByPath {
@@ -540,38 +567,64 @@ type partOf struct {
 // typedPaths is what the versions of a chain MergeChain has merged so far,
 // the newer ones, say of the type of each place (#2195): the places they
 // store a file at, which were files then, and the directories above those,
-// which were directories. Places are compared by placeKey. The zero value
-// holds none.
+// which were directories. Places are compared by placeKey, as the source of
+// the version that stored the file compares them (#2297): a version whose
+// source ignores case says so of each spelling of the place, so its places
+// are kept folded (foldASCII), apart from the others'. The zero value holds
+// none.
 type typedPaths struct {
+	exact, folded placeTypes
+}
+
+// placeTypes is the places of typedPaths of one kind of source: those at
+// which a file is stored, and the directories above them.
+type placeTypes struct {
 	files, dirs map[string]bool
 }
 
-// add records a stored file at place k.
-func (t *typedPaths) add(k string) {
-	if t.files == nil {
-		t.files, t.dirs = map[string]bool{}, map[string]bool{}
+// add records a stored file at place k of a version whose source ignores
+// case when folds.
+func (t *typedPaths) add(k string, folds bool) {
+	if folds {
+		t.folded.add(foldASCII(k))
+		return
 	}
-	t.files[k] = true
-	for d := parentPlace(k); d != ""; d = parentPlace(d) {
-		if t.dirs[d] {
-			break // and every directory above it
-		}
-		t.dirs[d] = true
-	}
+	t.exact.add(k)
 }
 
 // hides reports whether an older version's file at place k is no longer in
 // the dataset: a newer version stores a file under k, so k was a directory
-// since, or at a place above k, so k's directory was a file.
+// since, or at a place above k, so k's directory was a file. A newer
+// version whose source ignores case says so of k however its ASCII letters
+// are cased.
 func (t *typedPaths) hides(k string) bool {
-	if t.files == nil {
+	return t.exact.hides(k) || t.folded.files != nil && t.folded.hides(foldASCII(k))
+}
+
+// add records a stored file at place k.
+func (p *placeTypes) add(k string) {
+	if p.files == nil {
+		p.files, p.dirs = map[string]bool{}, map[string]bool{}
+	}
+	p.files[k] = true
+	for d := parentPlace(k); d != ""; d = parentPlace(d) {
+		if p.dirs[d] {
+			break // and every directory above it
+		}
+		p.dirs[d] = true
+	}
+}
+
+// hides is typedPaths.hides of the places p holds, k as they are kept.
+func (p *placeTypes) hides(k string) bool {
+	if p.files == nil {
 		return false
 	}
-	if t.dirs[k] {
+	if p.dirs[k] {
 		return true
 	}
 	for d := parentPlace(k); d != ""; d = parentPlace(d) {
-		if t.files[d] {
+		if p.files[d] {
 			return true
 		}
 	}
@@ -612,15 +665,31 @@ type PathTypeCollision struct {
 // newer version stores a file above or below (MergeChain), so m holds such
 // a pair only when one version does, as a version a `dataset prune`
 // compacted from a chain merged before #2195 may. A split file is one file.
+//
+// #2297: places are compared as m's source compares names: of a source
+// that ignores case (SourceFoldsCase), dir beside Dir/x is such a pair,
+// which a restore to a destination that ignores case refuses. A merged
+// view records its newest version's answer, but when a version it holds a
+// file of records that its source keeps case, the view records that too,
+// and its names are compared exactly (MergeChain, #2297 review rounds 3
+// and 4). The merge itself hides by each newer version's own answer, and
+// folds only ASCII letters, since folding more than the source does would
+// hide a file. Here folding more only names a pair, so names fold as a
+// restore to a destination that ignores case and normalization folds them
+// (foldsFully, #2297 review): Ä/x beside ä is one too, as the restore
+// finds it.
 func PathTypeCollisions(m *Manifest) []PathTypeCollision {
 	if m == nil {
 		return nil
 	}
-	win := windowsVersion(m)
+	win, folds := windowsVersion(m), foldsCase(m)
 	paths := make(map[string]string, len(m.Files)) // place -> the path recorded
 	for i := range m.Files {
 		if f := &m.Files[i]; f.S3Key != "" {
 			k := placeKey(win, filepath.ToSlash(f.Path))
+			if folds {
+				k = foldedKey(k, foldsFully, true)
+			}
 			if _, seen := paths[k]; !seen {
 				paths[k] = f.Path
 			}
@@ -648,12 +717,17 @@ func PathTypeCollisions(m *Manifest) []PathTypeCollision {
 // failed.
 func CheckPathTypes(res *ValidationResult, m *Manifest) {
 	cs := PathTypeCollisions(m)
+	// #2297: of a source that ignores case, Dir/x is under dir.
+	var source, before string
+	if m != nil && foldsCase(m) {
+		source, before = " (its source ignores case)", ", or before #2297 when their names differ only in case"
+	}
 	for _, c := range cs {
 		res.AddError(fmt.Sprintf("file[%s].type", c.Path), "a file no other file is under", c.Under,
 			fmt.Sprintf("File %s is also the directory of %d other file(s) (%s among them), so a restore of them fails: "+
-				"no scan finds a file at a path and under it. A version a `cargoship dataset prune` compacted from a "+
-				"chain merged before #2195 can hold them so. `cargoship sync --force` of the source uploads it as a "+
-				"full version", c.Path, c.Files, c.Under))
+				"no scan finds a file at a path and under it%s. A version a `cargoship dataset prune` compacted from a "+
+				"chain merged before #2195 can hold them so%s. `cargoship sync --force` of the source uploads it as a "+
+				"full version", c.Path, c.Files, c.Under, source, before))
 	}
 	if res.Checks == nil {
 		res.Checks = map[string]bool{}

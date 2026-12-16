@@ -112,6 +112,7 @@ var notResumed = map[string]string{
 	"Tracer": "runtime", "EnableTracing": "runtime", "EnableProgress": "UI", "ProgressInterval": "UI",
 	"StageTimeout":      "runtime",
 	"S3SSEKMSKeyId":     "deprecated alias of KMSKeyID",
+	"ProbeSourceCase":   "a hook for tests, nil in a run (#2297 review)",
 	"EnableMultiPrefix": "resume always uses the multi-prefix uploader", "EnableArchiverSharding": "internal mode",
 	"EnableOptimization": "network tuning", "CongestionControl": "network tuning",
 	"EnableCompressedAwareChunking": "not exposed by the CLI", "EnableArchivePadding": "not exposed by the CLI",

@@ -52,7 +52,7 @@ read-only; 'prune' performs destructive, irreversible garbage collection.`,
 func newDatasetPruneCmd() *cobra.Command {
 	var region, datasetID string
 	var keepLast int
-	var dryRun, force, allowMixed, allowDropping bool
+	var dryRun, force, allowMixed, allowDropping, acceptUnresolved bool
 	cmd := &cobra.Command{
 		Use:   "prune S3_URL --dataset-id ID --keep-last N",
 		Short: "Delete old versions of a dataset, keeping the newest N (garbage collection)",
@@ -113,15 +113,52 @@ incremental version that names only its own chunks), and a HEAD of each such
 chunk the order doesn't clear. A check that can't run warns on stderr, and the
 rewrite isn't marked.
 
-Before it deletes anything, prune lists the versions again, and deletes
-nothing and exits 1 when a kept version builds on one it removes, through its
-manifest as stored then or through such a backup. It also checks that every
-object the kept versions name is stored, with one LIST request per 1,000
-objects under each upload they are in, and, for an upload with an object not
-found there, one more under its legacy location, where a release before
-v0.44.0 given the prefix with a trailing slash stored it. When one isn't
-(another command deleted it while prune ran, or an interrupted delete did),
-prune deletes nothing, exits 1, and names the version and the objects.
+Before that, in a dry run too, prune checks each version it removes or
+compacts as verify --deep does, and refuses (exit 1, nothing changed) when one
+holds such a file that verify --deep fails, as MISBALANCED or UNRESOLVED
+(#1940): merging it, or removing its version, deletes the chunks a repair or
+a check of it reads. Restore any archived chunk the check names first. Then
+repair the version with balance --repair, or accept its files with balance
+--repair --execute --accept-unresolved, and prune again. It also refuses a
+version holding a file whose order can't be told (ORDER UNKNOWN), unless
+--accept-unresolved: the compaction that merges it then records it as
+unresolved, and verify --deep keeps reporting it (#2432). A version the prune
+keeps is checked too, of the files a balance of a version it removes moved,
+whose original chunks it deletes. A copy, a version read from a bucket or a
+prefix other than the one it records, which balance --repair refuses, is
+checked, and refused for any such file, unless --accept-unresolved, which
+accepts them, MISBALANCED and UNRESOLVED ones too: merging one deletes its
+original chunk in the copy's bucket, which holds its own bytes, the only
+copy of them once the dataset was moved there. A compaction that can't
+record the files accepted as unresolved isn't done, and the prune deletes
+nothing. A check that can't run refuses the prune. A check
+costs requests only for a version with such files, as in verify --deep: the
+HEADs and GETs of the backups above, a HEAD of each such file's chunk for its
+mark, and GETs of chunk data only for the files the order and the mark don't
+clear, which in a dry run too can cost retrieval fees (STANDARD_IA,
+GLACIER_IR). A prune that keeps being refused, on a schedule, pays them each
+run. The compaction's own check reuses these reads. A release before v0.54.0
+doesn't check.
+
+Before it changes anything, in a dry run too, prune checks that every object
+the kept versions name, as each will be once compacted, is stored. When one
+isn't, it changes nothing, exits 1, and names the version and the objects,
+and whether they were missing already (a delete by hand, a lifecycle rule,
+or a delete or balance that didn't finish or is still running) or are keys a
+compaction would name that the versions don't read, or that one a prune
+before v0.54.0 stored names. A dry run that can't list them warns on stderr
+instead. Before it deletes anything, prune lists
+the versions again, and deletes nothing and exits 1 when a kept version
+builds on one it removes, through its manifest as stored then or through
+such a backup. It also checks again that every object the kept versions name
+is stored, and when one isn't (another command deleted it while prune ran)
+deletes nothing, exits 1, and names the version and the objects. Each check
+lists each upload the kept versions name objects in, one LIST request per
+1,000 objects, and, for an upload with an object not found there, one more
+under its legacy location, where a release before v0.44.0 given the prefix
+with a trailing slash stored it. The first check doesn't list again the
+uploads of the versions prune removes, which it listed for the plan; a dry
+run lists those too.
 
 Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those
@@ -235,8 +272,8 @@ records neither, so it only warns.`,
 					continue
 				}
 				// #1937: the refusal counts them, and names the listing
-				// that marks them.
-				if m.Encryption != nil && m.Encryption.ManifestEncrypted {
+				// that marks them. #2452: by what the read saw too.
+				if manifestSealed(m, sources) {
 					encrypted = append(encrypted, m.UploadID)
 					continue
 				}
@@ -280,6 +317,12 @@ records neither, so it only warns.`,
 				if plan, err = manifest.PlanKeepLast(ctx, members, keepLast, fetch, ids...); err != nil {
 					return err
 				}
+			}
+			// #2154: and none of its compactions merges a version whose keys
+			// name the bucket it was copied from, before it writes anything,
+			// in a dry run too.
+			if err := refuseQualifiedCompaction(ctx, plan.CompactIDs, fetch, bucket); err != nil {
+				return err
 			}
 			out := cmd.OutOrStdout()
 			// #1858 review round 4: on stderr, and prune exits 1 once it is
@@ -358,6 +401,16 @@ records neither, so it only warns.`,
 			if err := droppedFiles(ctx, out, plan, fetch, allowDropping); err != nil {
 				return err
 			}
+			// #1940 design, PR 5: and no version it removes or compacts
+			// holds a file a balance before v0.52.0 moved that verify --deep
+			// fails, in a dry run too: merging it, or removing its version,
+			// deletes the chunk that holds its own bytes, which balance
+			// --repair points it back at.
+			misbalanced, err := refuseMisbalancedPrune(ctx, out, cmd.ErrOrStderr(), s3Client, bucket, prefix, plan,
+				byUploadID(all), acceptUnresolved)
+			if err != nil {
+				return err
+			}
 			// #1637: an object a balance before #1637 wrote is at its prior
 			// key, and is deleted there; it is one of the data objects.
 			atPrior := ""
@@ -404,6 +457,13 @@ records neither, so it only warns.`,
 			}
 
 			if dryRun {
+				// #2438: and every object the kept versions would name once
+				// compacted is stored, in a dry run too. One it can't list
+				// is a warning here, as the pruned versions' roots are.
+				if err := refuseUnstoredKeptObjects(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, datasetID, plan.Keep,
+					plan.CompactIDs, all, nil); err != nil {
+					return err
+				}
 				_, _ = fmt.Fprintln(out, "\n🔍 Dry run — nothing deleted.")
 				return keptByBackup()
 			}
@@ -417,9 +477,19 @@ records neither, so it only warns.`,
 				_, c := copies[k]
 				return c
 			})
-			present, _, err := existingObjects(ctx, s3Client, bucket, prefix, rest, priors)
+			present, listed, err := existingObjects(ctx, s3Client, bucket, prefix, rest, priors)
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of the pruned versions, so nothing was changed: %w", err)
+			}
+			// #2438: and every object the kept versions would name once
+			// compacted is stored, before anything is written, so a version
+			// isn't compacted to name objects that aren't, and the check
+			// before the deletes blames another command only for what was
+			// deleted since. The pruned versions' roots, which a compaction
+			// names objects in, were just listed.
+			if err := refuseUnstoredKeptObjects(ctx, nil, s3Client, bucket, prefix, datasetID, plan.Keep, plan.CompactIDs,
+				all, listingOf(prefix, rest, listed)); err != nil {
+				return err
 			}
 			maps.Copy(present, copiesStored)
 			// #1637: an object at an earlier release's key is deleted only
@@ -458,7 +528,8 @@ records neither, so it only warns.`,
 			//    has one per branch (#1019).
 			own := map[string]bool{}
 			for _, id := range plan.CompactIDs {
-				compacted, err := compactVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, datasetID)
+				compacted, err := compactVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, datasetID,
+					misbalanced.members)
 				if err != nil {
 					return fmt.Errorf("compaction of %s failed — nothing deleted: %w", id, err)
 				}
@@ -567,6 +638,11 @@ records neither, so it only warns.`,
 	cmd.Flags().BoolVar(&allowMixed, "allow-mixed-roots", false,
 		"Compact a kept version whose chain's versions were uploaded from different source directories into one manifest "+
 			"(restore then refuses it, and readers warn, without the same flag)")
+	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
+		"Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be "+
+			"told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, "+
+			"and verify --deep keeps reporting them. It accepts MISBALANCED and UNRESOLVED files only in a copy, which "+
+			"balance --repair refuses; balance --repair repairs or accepts them in any other version")
 	return cmd
 }
 
@@ -998,10 +1074,18 @@ func mixedCompactions(ctx context.Context, out io.Writer, plan *manifest.PrunePl
 // compaction backups beside the uploads their chunks are under, a GET of
 // each one stored, and a HEAD of each chunk the order doesn't clear. One
 // that fails warns on warn, and leaves the merge unmarked, as before.
+//
+// #2432: a version prune's guard checked, by upload ID in guarded, takes
+// that check instead, which also read the chunks, and records the files
+// --accept-unresolved accepted; it costs no more requests.
 func rebalanceChecksOf(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, uploadID string,
-	chain []*manifest.Manifest) []*manifest.MemberRebalanceCheck {
+	chain []*manifest.Manifest, guarded map[string]*manifest.MemberRebalanceCheck) []*manifest.MemberRebalanceCheck {
 	checks := make([]*manifest.MemberRebalanceCheck, len(chain))
 	for i, m := range chain {
+		if c := guarded[m.UploadID]; c != nil {
+			checks[i] = c
+			continue
+		}
 		c, err := manifest.CheckMemberRebalanced(ctx, s3Client, m, bucket, prefix)
 		if err != nil {
 			_, _ = fmt.Fprintf(warn, "Warning: couldn't check the files a balance before v0.52.0 moved in upload %s, so the "+
@@ -1011,6 +1095,29 @@ func rebalanceChecksOf(ctx context.Context, warn io.Writer, s3Client *s3.Client,
 		checks[i] = c
 	}
 	return checks
+}
+
+// refuseUnrecordedAccepted is the error that stops a compaction of merged,
+// the merge of chain, when the prune's guard, whose checks guarded holds by
+// upload ID, accepted files of the chain that merged's mark doesn't record
+// as unresolved; nil otherwise (#2432 re-review, item 4). The mark isn't
+// given when another entry is left that no check cleared, as one of a
+// version the guard didn't check can be, and the merge would then read the
+// accepted files as clean: the guard said the compaction records them.
+func refuseUnrecordedAccepted(merged *manifest.Manifest, chain []*manifest.Manifest,
+	guarded map[string]*manifest.MemberRebalanceCheck) error {
+	checks := make([]*manifest.MemberRebalanceCheck, len(chain))
+	for i, m := range chain {
+		checks[i] = guarded[m.UploadID]
+	}
+	paths := manifest.UnrecordedAccepted(merged, checks)
+	if len(paths) == 0 {
+		return nil
+	}
+	return fmt.Errorf("--accept-unresolved accepted %d file(s), such as %s, to be recorded as unresolved in the "+
+		"compaction (rebalance_check), but another file of the chain is left that no check cleared, so the compaction "+
+		"can't be marked, and would read them as clean: it isn't compacted; run verify --deep on the versions it "+
+		"merges, and the prune again", len(paths), paths[0])
 }
 
 // preCompactBackupSuffix names the copy compactVersion keeps of a manifest
@@ -1059,7 +1166,8 @@ const preCompactBackupSuffix = manifest.CompactionBackupSuffix
 // legacy key, conditional on that key, while a balance of the version
 // stored its manifest at the normalized key and then removed the legacy
 // one, the compaction: neither write saw the other.
-func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, uploadID, datasetID string) (compacted bool, err error) {
+func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, uploadID, datasetID string,
+	guarded map[string]*manifest.MemberRebalanceCheck) (compacted bool, err error) {
 	reads := make(map[string]manifest.ManifestSource)
 	fetch := func(ctx context.Context, id string) (*manifest.Manifest, error) {
 		m, src, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, nil, bucket, prefix, id, manifest.DownloadOptions{ETag: true})
@@ -1088,31 +1196,19 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	}
 	// #1940 design, §6: each version's files a balance before v0.52.0 moved
 	// are judged as stored, before the merge, to mark the merge checked.
-	checks := rebalanceChecksOf(ctx, warn, s3Client, bucket, prefix, uploadID, chain)
+	checks := rebalanceChecksOf(ctx, warn, s3Client, bucket, prefix, uploadID, chain, guarded)
 	merged := manifest.MergeChain(chain)
-	// #1637: a direct upload before v0.31.0 recorded full keys, which only
-	// its own format reads as such; written into this one, some would name
-	// another object.
-	if paths := manifest.UnrecordableFullKeys(merged); len(paths) > 0 {
-		return false, fmt.Errorf("compaction of %s: %d file(s) a direct upload before v0.31.0 stored, such as %s, "+
-			"are at keys a compacted manifest can't name, so it isn't compacted", uploadID, len(paths), paths[0])
-	}
-	// #2052: nor can it name a file an older version stored, before v0.52.0,
-	// under the prefix with its "//" or "." or ".." collapsed: that key is read
-	// only for the version whose upload ID it holds (#2088 review, H1).
-	if paths := manifest.UnrecordableCleanedKeys(merged); len(paths) > 0 {
-		return false, fmt.Errorf("compaction of %s: %d file(s) an older version stored before v0.52.0 under the "+
-			"prefix with its // or . or .. collapsed, such as %s, are at keys a compacted manifest can't name, so it "+
-			"isn't compacted", uploadID, len(paths), paths[0])
+	if err := unrecordableCompaction(merged, uploadID); err != nil {
+		return false, err
 	}
 	if err := recordRealChunkSizes(ctx, s3Client, bucket, prefix, merged); err != nil {
 		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
 	}
-	merged.PreviousManifestID = ""
-	merged.SyncType = manifest.SyncTypeFull
-	merged.Bucket, merged.Prefix, merged.UploadID = bucket, prefix, uploadID
-	merged.DatasetID = datasetID
+	asCompaction(merged, bucket, prefix, uploadID, datasetID)
 	merged.RebalanceCheck = manifest.CompactionRebalanceCheck(merged, checks, time.Now(), versionpkg.Version)
+	if err := refuseUnrecordedAccepted(merged, chain, guarded); err != nil {
+		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
+	}
 	src := reads[uploadID]
 	// #1852: a store that gave no ETag leaves nothing to check against: the
 	// write is a plain one, and the ancestor isn't checked again.
@@ -1218,6 +1314,37 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 		return false, err
 	}
 	return true, nil
+}
+
+// unrecordableCompaction refuses merged, the merged view of upload
+// uploadID's chain, as a compaction of it when it holds a key a compacted
+// manifest can't name: a full key a direct upload before v0.31.0 recorded
+// (#1637), which only its own format reads as such, so written into this one
+// some would name another object; or a file an older version stored, before
+// v0.52.0, under the prefix with its "//" or "." or ".." collapsed (#2052),
+// whose key is read only for the version whose upload ID it holds (#2088
+// review, H1).
+func unrecordableCompaction(merged *manifest.Manifest, uploadID string) error {
+	if paths := manifest.UnrecordableFullKeys(merged); len(paths) > 0 {
+		return fmt.Errorf("compaction of %s: %d file(s) a direct upload before v0.31.0 stored, such as %s, "+
+			"are at keys a compacted manifest can't name, so it isn't compacted", uploadID, len(paths), paths[0])
+	}
+	if paths := manifest.UnrecordableCleanedKeys(merged); len(paths) > 0 {
+		return fmt.Errorf("compaction of %s: %d file(s) an older version stored before v0.52.0 under the "+
+			"prefix with its // or . or .. collapsed, such as %s, are at keys a compacted manifest can't name, so it "+
+			"isn't compacted", uploadID, len(paths), paths[0])
+	}
+	return nil
+}
+
+// asCompaction makes merged, the merged view of upload uploadID's chain, the
+// compaction prune stores of it in bucket under prefix: self-contained, a
+// full version, of dataset datasetID (#1022).
+func asCompaction(merged *manifest.Manifest, bucket, prefix, uploadID, datasetID string) {
+	merged.PreviousManifestID = ""
+	merged.SyncType = manifest.SyncTypeFull
+	merged.Bucket, merged.Prefix, merged.UploadID = bucket, prefix, uploadID
+	merged.DatasetID = datasetID
 }
 
 // compactionRunMetaKey is the metadata key by which a .pre-compact.bak
@@ -1612,14 +1739,14 @@ func compactionNotRestored(id, bucket, key, bakKey string, cause error) error {
 	}
 	return fmt.Errorf("upload %s is compacted, but %s. Don't store the backup s3://%s/%s over it: the command may have "+
 		"deleted objects the backup names. Whether a version the compaction merges changed meanwhile can't be told, so "+
-		"the backup is kept, and nothing is deleted. Check the version with `cargoship verify s3://%s/%s --deep`. If it "+
+		"the backup is kept, and nothing is deleted. Check the version with `cargoship verify %s --deep`. If it "+
 		"passes, copy the backup elsewhere and delete it, and run prune again: until then a prune keeps the versions the "+
 		"backup builds on, and none deletes anything while a kept version names an object that isn't stored. If it "+
 		"reports a file CORRUPTED or a chunk missing, keep the backup, and don't run `dataset prune` on the dataset or "+
 		"`delete` the version until it is repaired: a balance of a release before v0.52.0 of a compacted version may "+
 		"have stored another version's bytes as a file (https://github.com/scttfrdmn/cargoship/issues/1930); see "+
-		"https://github.com/scttfrdmn/cargoship/issues/1940: %w", id, state, bucket, bakKey, bucket,
-		strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ), cause)
+		"https://github.com/scttfrdmn/cargoship/issues/1940: %w", id, state, bucket, bakKey,
+		shellArg("s3://"+bucket+"/"+strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ)), cause)
 }
 
 // compactionUnchecked is the error of a compaction of upload id whose
@@ -1685,12 +1812,12 @@ func undoFailed(id, rewritten, bucket, bakKey string, sent *manifest.SentObject,
 	case other:
 		return fmt.Errorf("%s Another command, such as a balance of upload %s, has stored its manifest at s3://%s/%s "+
 			"since, so don't store the backup s3://%s/%s over it: that command may have deleted objects the backup "+
-			"names. Check the version with `cargoship verify s3://%s/%s --deep`. If it passes, copy the backup "+
+			"names. Check the version with `cargoship verify %s --deep`. If it passes, copy the backup "+
 			"elsewhere and delete it, and run prune again: until then a prune keeps the versions it builds on. If it "+
 			"reports a file CORRUPTED or a chunk missing, keep the backup, and don't run `dataset prune` on the "+
 			"dataset or `delete` the version until it is repaired; see "+
-			"https://github.com/scttfrdmn/cargoship/issues/1940: %w", failed, id, bucket, key, bucket, bakKey, bucket,
-			strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ), cause)
+			"https://github.com/scttfrdmn/cargoship/issues/1940: %w", failed, id, bucket, key, bucket, bakKey,
+			shellArg("s3://"+bucket+"/"+strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ)), cause)
 	}
 	return fmt.Errorf("%s First check that the manifest at s3://%s/%s is still this compaction: %s. Only then store "+
 		"the backup s3://%s/%s there again: another command, such as a balance of upload %s, may have stored its "+
@@ -1717,10 +1844,313 @@ func refuseMissingKeptObjects(ctx context.Context, client s3ListObjectsAPI, buck
 		_, _ = fmt.Fprintf(&b, "\n  - %s.", m.String(bucket))
 	}
 	return fmt.Errorf("refusing to delete anything: %d kept version(s) name data objects that aren't stored, so nothing "+
-		"was deleted:%s\nAnother command deleted them while prune ran, such as a "+
+		"was deleted:%s\nEach was stored when prune checked, before it compacted anything (#2438), so another "+
+		"command deleted them while prune ran, such as a "+
 		"balance of a version a compaction merged, or an interrupted delete. Run prune again once that command is done; "+
 		"while one stays missing, a restore of that version can't bring those files back, and prune deletes nothing",
 		len(missing), b.String())
+}
+
+// refuseUnstoredKeptObjects returns the refusal of a prune, before it writes
+// anything, whose kept versions, keep, would name a data object that isn't
+// stored once compacted (#2438), and nil when every one is stored. Each of
+// compactIDs is read as compactVersion stores its compaction and a restore
+// then reads it (plannedCompactions), and every other version as it is in
+// all, the versions prune listed. Prune wrote the compaction first, and its
+// check before the deletes (refuseMissingKeptObjects) then refused, saying
+// another command had deleted those objects while prune ran: a version
+// compacted to name objects that weren't stored was left, with the backup
+// beside it to put back by hand. The error names the cause: objects the
+// versions name as they are now, which were missing before prune changed
+// anything, or keys the compaction would name that its versions don't
+// read. known is what a LIST prune made already found, so a root it listed
+// isn't listed again; nil lists every one. With a dry run's warn, a LIST
+// that fails is a warning on it, not a refusal: the dry run says what it
+// can, as it does of a pruned version's root it can't list.
+func refuseUnstoredKeptObjects(ctx context.Context, warn io.Writer, client s3ListObjectsAPI, bucket, prefix, datasetID string,
+	keep []*manifest.Manifest, compactIDs []string, all []*manifest.Manifest, known *objectListing) error {
+	cantTell := func(err error) error {
+		// The #2443 review, N6: a LIST only. Any other error fails a dry
+		// run too.
+		var failed *listingError
+		if warn != nil && errors.As(err, &failed) {
+			_, _ = fmt.Fprintf(warn, "Warning: couldn't tell whether every object the kept versions name is stored, "+
+				"which prune checks before it changes anything, and refuses to prune while it can't: %v\n", err)
+			return nil
+		}
+		return fmt.Errorf("refusing to prune: whether every object the kept versions name is stored can't be told, so "+
+			"nothing was changed: %w", err)
+	}
+	would, err := plannedCompactions(ctx, all, compactIDs, bucket, prefix, datasetID)
+	if err != nil {
+		return err
+	}
+	if known == nil {
+		known = newObjectListing()
+	}
+	missing, err := keptObjectsMissingIn(ctx, client, bucket, prefix, keep, would, known)
+	if err != nil {
+		return cantTell(err)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	// The cause: what the versions name as they are now, which the listing
+	// above mostly holds.
+	now, err := keptObjectsMissingIn(ctx, client, bucket, prefix, keep, all, known)
+	if err != nil {
+		return cantTell(err)
+	}
+	compacted := func(ms []keptMissing) string {
+		var b strings.Builder
+		for _, m := range ms {
+			_, _ = fmt.Fprintf(&b, "\n  - compacted, %s.", m.String(bucket))
+		}
+		return b.String()
+	}
+	if len(now) > 0 {
+		listed := func(ms []keptMissing) string {
+			var b strings.Builder
+			for _, m := range ms {
+				_, _ = fmt.Fprintf(&b, "\n  - %s.", m.String(bucket))
+			}
+			return b.String()
+		}
+		// The #2443 review, N2: and the compaction's cause, when it
+		// applies too, which the next run would refuse with once these are
+		// stored. Round 3, N2: each cause with its own remedy, so the
+		// compaction's follows the missing objects', as "once they are
+		// stored", and stands on its own after an earlier compaction's.
+		more := missingBeyond(missing, now)
+		plannedToo := func(lead, still string) string {
+			if len(more) == 0 {
+				return ""
+			}
+			return fmt.Sprintf("\n%s %d kept version(s) would %s name data objects at keys that aren't stored:%s\n%s",
+				lead, len(more), still, compacted(more), unnamableCompaction)
+		}
+		// The #2443 review round 2, N2: a compaction an earlier release
+		// stored, of the kind this check now refuses to write.
+		earlier, gone, at := earlierCompacted(ctx, client, bucket, prefix, now, known)
+		if len(gone) == 0 {
+			return fmt.Errorf("refusing to prune: %d kept version(s) name data objects at keys that aren't stored, so "+
+				"nothing was changed:%s\n%s%s", len(earlier), listed(earlier),
+				earlierCompactionCause(bucket, at, len(earlier)), plannedToo("Compacting", "also"))
+		}
+		also := plannedToo("Once they are stored, compacting", "still")
+		if len(earlier) > 0 {
+			also += fmt.Sprintf("\nThese keys aren't stored either:%s\n%s", listed(earlier),
+				earlierCompactionCause(bucket, at, len(earlier)))
+		}
+		// The #2443 review, N1: prune had removed nothing, but a command
+		// beside it may have, after prune listed the versions.
+		return fmt.Errorf("refusing to prune: %d kept version(s) name data objects that aren't stored, so nothing was "+
+			"changed:%s\nThey were missing before prune changed anything: a delete by hand, a lifecycle rule, a "+
+			"delete or balance that didn't finish, or one still running beside prune may have removed them. If a "+
+			"command such as a balance is still running, run prune again once it is done. While one stays missing, a "+
+			"restore of that version can't bring those files back (`cargoship verify --deep` of it names them), and "+
+			"prune changes nothing%s", len(gone), listed(gone), also)
+	}
+	return fmt.Errorf("refusing to prune: compacting %d kept version(s) would name data objects at keys that aren't "+
+		"stored, so nothing was changed:%s\nThe versions read every object they name as they are now. %s",
+		len(missing), compacted(missing), unnamableCompaction)
+}
+
+// earlierCompacted splits now, the objects the kept versions name as they
+// are now that aren't stored, into those a compaction an earlier release
+// stored names at keys its versions didn't read, earlier, and the rest,
+// gone (the #2443 review round 2, N2). Such a compaction is stored, so
+// there is nothing to plan for it, and the check finds its version naming
+// objects that aren't stored, as one whose objects were deleted. Its key
+// names a bucket: "P/B/P/uploads/…" under the prefix P, or "B/uploads/…"
+// at a bucket root, as the compaction of a version copied from bucket B
+// does, or of one a release before format 2.1 recorded at the root of a
+// bucket named uploads, and the object is stored at the key without it,
+// "P/uploads/…". at is that key of the first of earlier. A LIST that
+// fails leaves every one in gone: the refusal stands, with the cause it
+// can name.
+func earlierCompacted(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, now []keptMissing,
+	l *objectListing) (earlier, gone []keptMissing, at string) {
+	without := map[string]string{}
+	var candidates []string
+	for _, m := range now {
+		for _, k := range m.keys {
+			if c, ok := keyWithoutBucket(prefix, k); ok {
+				without[k] = c
+				candidates = append(candidates, c)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, now, ""
+	}
+	if l == nil {
+		l = newObjectListing()
+	}
+	found, err := l.find(ctx, client, bucket, prefix, candidates, nil)
+	if err != nil {
+		return nil, now, ""
+	}
+	for _, m := range now {
+		e, g := keptMissing{id: m.id}, keptMissing{id: m.id}
+		for _, k := range m.keys {
+			if _, ok := found[without[k]]; ok && without[k] != "" {
+				e.keys = append(e.keys, k)
+				if at == "" {
+					at = without[k]
+				}
+				continue
+			}
+			g.keys = append(g.keys, k)
+		}
+		if len(e.keys) > 0 {
+			earlier = append(earlier, e)
+		}
+		if len(g.keys) > 0 {
+			gone = append(gone, g)
+		}
+	}
+	return earlier, gone, at
+}
+
+// keyWithoutBucket is key, under prefix, with the bucket it names taken
+// out: "P/uploads/…" for "P/B/P/uploads/…", or "uploads/…" for
+// "B/uploads/…" at a bucket root (earlierCompacted). ok is false for a key
+// of any other shape.
+func keyWithoutBucket(prefix, key string) (string, bool) {
+	p := strings.Trim(prefix, "/")
+	rest, root := key, "uploads/"
+	if p != "" {
+		var ok bool
+		if rest, ok = strings.CutPrefix(key, p+"/"); !ok {
+			return "", false
+		}
+		root = p + "/uploads/"
+	}
+	_, tail, ok := strings.Cut(rest, "/")
+	if !ok || !strings.HasPrefix(tail, root) {
+		return "", false
+	}
+	return tail, true
+}
+
+// earlierCompactionCause says that the kept versions' objects
+// earlierCompacted found are named by a compaction an earlier release
+// stored, the first of them stored at at in bucket, in n versions. The
+// backup it names may have been moved, as the upgrading notes for #1853
+// advise (the #2443 review round 3, N1).
+func earlierCompactionCause(bucket, at string, n int) string {
+	the, it, of, keep := "the version", "it", "copy it over manifest.json.gz, run `cargoship verify --deep` of the "+
+		"version, and move the backup elsewhere rather than delete it", "Keep the version: prune can't compact it"
+	if n > 1 {
+		the, it, of, keep = "each version", "each", "copy each over that version's manifest.json.gz, run `cargoship "+
+			"verify --deep` of each version, and move the backups elsewhere rather than delete them",
+			"Keep these versions: prune can't compact them"
+	}
+	return fmt.Sprintf("Each of these keys names a bucket, as a key of a version copied from another bucket does, or "+
+		"one a release before format 2.1 recorded at a bucket root, and the object is stored at the key without it "+
+		"(s3://%s/%s): a compaction a prune before v0.54.0 stored names them, where its versions read them without it "+
+		"(https://github.com/scttfrdmn/cargoship/issues/2438). While `cargoship dataset versions` lists every version "+
+		"%s builds on, the backup that prune left beside %s, manifest.json.gz.pre-compact.bak (or the copy of it you "+
+		"moved elsewhere), reads them: %s. %s", bucket, at, it, the, of, keep)
+}
+
+// unnamableCompaction is why a compaction names objects at keys that aren't
+// stored when the versions it merges read them (refuseUnstoredKeptObjects).
+const unnamableCompaction = "A compacted manifest records one bucket, prefix and format for all of its entries, and " +
+	"these entries' keys name other objects under them than under the version that recorded each, as a key that names " +
+	"the bucket a version was copied from does, or one a release before format 2.1 recorded at a bucket root. Keep " +
+	"these versions: prune can't compact them (https://github.com/scttfrdmn/cargoship/issues/2438)"
+
+// missingBeyond is would, the objects the kept versions would name once
+// compacted that aren't stored, less those of now, what they name as they
+// are now that aren't: the objects only the compactions name.
+func missingBeyond(would, now []keptMissing) []keptMissing {
+	known := map[string]bool{}
+	for _, m := range now {
+		for _, k := range m.keys {
+			known[k] = true
+		}
+	}
+	var out []keptMissing
+	for _, m := range would {
+		keys := slices.DeleteFunc(slices.Clone(m.keys), func(k string) bool { return known[k] })
+		if len(keys) > 0 {
+			out = append(out, keptMissing{id: m.id, keys: keys})
+		}
+	}
+	return out
+}
+
+// listingError is a LIST keptObjectsMissingIn made that failed, which a dry
+// run's check before prune writes anything warns of rather than fails on
+// (the #2443 review, N6).
+type listingError struct{ err error }
+
+// Error is the LIST's error.
+func (e *listingError) Error() string { return e.err.Error() }
+
+// Unwrap is the LIST's error.
+func (e *listingError) Unwrap() error { return e.err }
+
+// plannedCompactions is all, the versions prune listed, with each of
+// compactIDs that builds on another version replaced by its compaction as
+// compactVersion stores it, in bucket under prefix, and a restore then reads
+// it (#2438): the merged view of its chain made a compaction (asCompaction),
+// then encoded and decoded, which drops what only a merge knows of each
+// entry, such as the prefix and bucket of the version that recorded it
+// (#2151) or the release that wrote a chunk. One compactVersion refuses
+// (unrecordableCompaction) is refused here, before anything is written.
+func plannedCompactions(ctx context.Context, all []*manifest.Manifest, compactIDs []string, bucket, prefix,
+	datasetID string) ([]*manifest.Manifest, error) {
+	fetch := inMemoryFetch(all)
+	compacted := make(map[string]*manifest.Manifest, len(compactIDs))
+	for _, id := range compactIDs {
+		target, err := fetch(ctx, id)
+		if err == nil && target.PreviousManifestID == "" {
+			continue // it builds on no version, and isn't compacted
+		}
+		if err == nil {
+			compacted[id], err = plannedCompaction(ctx, fetch, target, bucket, prefix, datasetID)
+		}
+		if err != nil {
+			// As the compaction itself fails, before it writes anything.
+			return nil, fmt.Errorf("compaction of %s failed — nothing deleted: %w", id, err)
+		}
+	}
+	out := make([]*manifest.Manifest, 0, len(all))
+	for _, m := range all {
+		if c, ok := compacted[m.UploadID]; ok {
+			m = c
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// plannedCompaction is the compaction of target, a version that builds on
+// another, as plannedCompactions reads it, its chain read through fetch.
+func plannedCompaction(ctx context.Context, fetch manifest.ChainFetcher, target *manifest.Manifest, bucket, prefix,
+	datasetID string) (*manifest.Manifest, error) {
+	id := target.UploadID
+	chain, err := manifest.ResolveChain(ctx, target, fetch)
+	if err != nil {
+		return nil, fmt.Errorf("resolve chain of %s: %w", id, err)
+	}
+	merged := manifest.MergeChain(chain)
+	if err := unrecordableCompaction(merged, id); err != nil {
+		return nil, err
+	}
+	asCompaction(merged, bucket, prefix, id, datasetID)
+	data, err := merged.ToJSON()
+	if err != nil {
+		return nil, fmt.Errorf("encode the compaction of %s: %w", id, err)
+	}
+	c, err := manifest.FromJSON(data)
+	if err != nil {
+		return nil, fmt.Errorf("decode the compaction of %s: %w", id, err)
+	}
+	return c, nil
 }
 
 // maxMissingNamed is how many of a version's missing objects an error names.
@@ -1770,6 +2200,74 @@ func (m keptMissing) String(bucket string) string {
 // would chain the kept version to again: every file was lost. Nothing is
 // deleted while a kept version names an object that isn't stored.
 func keptObjectsMissing(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, keep, manifests []*manifest.Manifest) ([]keptMissing, error) {
+	return keptObjectsMissingIn(ctx, client, bucket, prefix, keep, manifests, newObjectListing())
+}
+
+// objectListing is what LISTs of upload roots found: each root listed in
+// full (existingObjects lists the root of a key in one, uploadRootOf), and
+// every object found under them.
+type objectListing struct {
+	roots   map[string]bool
+	objects existingSet
+}
+
+// newObjectListing is a listing of nothing.
+func newObjectListing() *objectListing {
+	return &objectListing{roots: map[string]bool{}, objects: existingSet{}}
+}
+
+// listingOf is what existingObjects listed for keys under prefix: the root of
+// each key that is in an upload root, which it listed in full, and listed,
+// every object it found there.
+func listingOf(prefix string, keys []string, listed existingSet) *objectListing {
+	l := newObjectListing()
+	for _, k := range keys {
+		if root, ok := uploadRootOf(prefix, k); ok {
+			l.roots[root] = true
+		}
+	}
+	maps.Copy(l.objects, listed)
+	return l
+}
+
+// find is which of keys exist in bucket, as existingObjects finds them: one
+// in an upload root l has listed is looked up in l, and the rest are listed,
+// and added to l (#2438: a prune's checks of its kept versions' objects
+// list a root once for both).
+func (l *objectListing) find(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, keys []string,
+	priors map[string][]string) (existingSet, error) {
+	found := existingSet{}
+	var rest []string
+	for _, k := range keys {
+		if root, ok := uploadRootOf(prefix, k); ok && l.roots[root] {
+			if size, ok := l.objects[k]; ok {
+				found[k] = size
+			}
+			continue
+		}
+		rest = append(rest, k)
+	}
+	if len(rest) == 0 {
+		return found, nil
+	}
+	got, listed, err := existingObjects(ctx, client, bucket, prefix, rest, priors)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(found, got)
+	maps.Copy(l.objects, listed)
+	for _, k := range rest {
+		if root, ok := uploadRootOf(prefix, k); ok {
+			l.roots[root] = true
+		}
+	}
+	return found, nil
+}
+
+// keptObjectsMissingIn is keptObjectsMissing with the objects found in the
+// upload roots l lists, which then holds the roots it listed too.
+func keptObjectsMissingIn(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, keep, manifests []*manifest.Manifest,
+	l *objectListing) ([]keptMissing, error) {
 	fetch := inMemoryFetch(manifests)
 	type named struct {
 		id, key string
@@ -1807,9 +2305,9 @@ func keptObjectsMissing(ctx context.Context, client s3ListObjectsAPI, bucket, pr
 			}
 		}
 	}
-	found, _, err := existingObjects(ctx, client, bucket, prefix, keys, priors)
+	found, err := l.find(ctx, client, bucket, prefix, keys, priors)
 	if err != nil {
-		return nil, err
+		return nil, &listingError{err: err}
 	}
 	stored := func(o named) bool {
 		for _, k := range append([]string{o.key, o.legacy}, o.alts...) {
@@ -1828,9 +2326,9 @@ func keptObjectsMissing(ctx context.Context, client s3ListObjectsAPI, bucket, pr
 		}
 	}
 	if len(legacy) > 0 {
-		atLegacy, _, err := existingObjects(ctx, client, bucket, prefix, legacy, legacyPriors)
+		atLegacy, err := l.find(ctx, client, bucket, prefix, legacy, legacyPriors)
 		if err != nil {
-			return nil, err
+			return nil, &listingError{err: err} // the #2443 review round 2, N1
 		}
 		maps.Copy(found, atLegacy)
 	}
@@ -1912,7 +2410,8 @@ func interruptedRefusal(ctx context.Context, s3Client *s3.Client, kmsClient *kms
 	var b strings.Builder
 	for _, s := range stranded {
 		_, _ = fmt.Fprintf(&b, "\n  - %s %s. Resume it on the machine that ran it (`cargoship resume %s`, or its upload "+
-			"command again with --resume), or delete it (`cargoship delete %s`).", s.id, s.why, s.id, uploadURL(bucket, prefix, s.id))
+			"command again with --resume), or delete it (`cargoship delete %s`).", s.id, s.why, shellArg(s.id),
+			shellArg(uploadURL(bucket, prefix, s.id)))
 	}
 	return fmt.Errorf("refusing to prune: %d interrupted upload(s), with a partial manifest only, need what this prune "+
 		"removes, and a resume would then record a version that can't be restored:%s\nResume or delete each one, then "+
@@ -2021,35 +2520,37 @@ func resolveDatasetVersion(ctx context.Context, w io.Writer, s3Client *s3.Client
 		return nil, err
 	}
 	sel, err := selectDatasetVersion(ctx, all, inMemoryFetch(all), datasetID, version, asOf)
-	return checkUnreadableSelection(w, unreadable, datasetID, version, sel, err)
+	return checkUnreadableSelection(w, unreadable, datasetID, version > 0, "with --version", sel, err)
 }
 
 // checkUnreadableSelection applies #1428's rule to sel (or selErr), a version
 // of dataset datasetID chosen from a listing with these unreadable manifests.
 // When a manifest can't be read, the newest version, and the newest by a date,
 // can't be known, so those selections are refused, naming the unreadable
-// manifests. A version named by its ordinal (version > 0) that could be read
-// is still that version: it goes ahead, with a warning on w. A named version
-// that wasn't found may be one of the unreadable manifests, and says so.
-func checkUnreadableSelection(w io.Writer, unreadable []unreadableManifest, datasetID string, version int,
+// manifests, and saying how to name a version instead (naming: "with
+// --version" for restore and browse). A version named (by its number, or in
+// dataset diff its upload ID) that could be read is still that version: it
+// goes ahead, with a warning on w. A named version that wasn't found may be
+// one of the unreadable manifests, and says so.
+func checkUnreadableSelection(w io.Writer, unreadable []unreadableManifest, datasetID string, named bool, naming string,
 	sel *manifest.Manifest, selErr error) (*manifest.Manifest, error) {
 	if len(unreadable) == 0 {
 		return sel, selErr
 	}
 	summary := unreadableSummary(unreadable)
 	switch {
-	case version > 0 && selErr == nil:
+	case named && selErr == nil:
 		_, _ = fmt.Fprintf(w, "⚠️  WARNING: %d upload manifest(s) under this prefix could not be read: %s\n"+
 			"   Using dataset %s's version %d (upload %s), as named. Any of them could be a newer version of it.\n",
-			len(unreadable), summary, datasetID, version, sel.UploadID)
+			len(unreadable), summary, datasetID, sel.VersionOrdinal, sel.UploadID)
 		return sel, nil
-	case version > 0:
+	case named:
 		return nil, fmt.Errorf("%w; %d upload manifest(s) under this prefix could not be read, and it may be one of them (%s)",
 			selErr, len(unreadable), summary)
 	}
 	return nil, fmt.Errorf("refusing to pick a version of dataset %s: %d upload manifest(s) under this prefix could not be read, "+
-		"and any of them could be its newest version (%s); fix access and retry, or name a version that can be read with --version",
-		datasetID, len(unreadable), summary)
+		"and any of them could be its newest version (%s); fix access and retry, or name a version that can be read %s",
+		datasetID, len(unreadable), summary, naming)
 }
 
 // selectDatasetVersion picks the manifest for a version selector within `all`
@@ -2229,11 +2730,26 @@ func newDatasetDiffCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			warnDatasetKeys(ctx, cmd.ErrOrStderr(), all, sources, datasetID, trustKeys) // #2300
+			warnDatasetKeys(ctx, s3Client, cmd.ErrOrStderr(), all, sources, datasetID, trustKeys) // #2300
 			fetch := inMemoryFetch(all)
 			resolve := func(sel string) (*manifest.Manifest, error) {
 				m, err := resolveSelector(ctx, all, fetch, datasetID, sel, time.Local)
-				return checkUnreadableSelection(cmd.ErrOrStderr(), unreadable, datasetID, selectorOrdinal(sel), m, err)
+				// #2392: an upload ID names one version, as a number does, so
+				// an unreadable manifest of another upload doesn't stop it.
+				id, byID := selectorUploadID(sel)
+				if byID && err != nil && len(unreadable) > 0 {
+					// #2392 review: an unreadable manifest's upload ID is
+					// its key's, so one that names none of them, and none
+					// that was read, is a mistyped selector still: exit 2.
+					i := slices.IndexFunc(unreadable, func(u unreadableManifest) bool { return u.UploadID == id })
+					if i < 0 {
+						return nil, err // read, and in another dataset; or no upload at all
+					}
+					return nil, fmt.Errorf("upload %s's manifest could not be read (%v); fix access and retry",
+						id, unreadable[i].Err)
+				}
+				return checkUnreadableSelection(cmd.ErrOrStderr(), unreadable, datasetID, byID || selectorOrdinal(sel) > 0,
+					"by its number or its upload ID", m, err)
 			}
 
 			fromM, err := resolve(fromSel)
@@ -2388,6 +2904,22 @@ func selectorOrdinal(sel string) int {
 	return n
 }
 
+// selectorUploadID returns the upload ID a selector names, as resolveSelector
+// reads it: one that is not HEAD, a number or a date.
+func selectorUploadID(sel string) (string, bool) {
+	sel = strings.TrimSpace(sel)
+	if sel == "" || strings.EqualFold(sel, "head") {
+		return "", false
+	}
+	if _, err := strconv.Atoi(strings.TrimPrefix(sel, "v")); err == nil {
+		return "", false
+	}
+	if _, err := time.Parse("2006-01-02", sel); err == nil {
+		return "", false
+	}
+	return sel, true
+}
+
 // datasetClients loads S3 + KMS clients for bucket, in the region the --region
 // flag, the SDK chain or the bucket gives (#986).
 func datasetClients(ctx context.Context, region, bucket string) (*s3.Client, *kms.Client, error) {
@@ -2419,10 +2951,12 @@ func inMemoryFetch(all []*manifest.Manifest) manifest.ChainFetcher {
 // under the key of the version they build on (#2300), as list warns of one
 // upload's chain. sources holds the manifest object each was read from, and
 // trusted is --trust-manifest-key's keys. The dataset commands read no data,
-// so they judge no more than that (manifest.CheckListedManifestKeys); a
-// restore of a version selected by --dataset-id judges its chain as it reads.
-func warnDatasetKeys(ctx context.Context, w io.Writer, all []*manifest.Manifest, sources map[string]manifest.ManifestSource,
-	datasetID string, trusted []string) {
+// so they judge no more than that, and each plaintext version over an
+// encrypted one against its key, through s3c (manifest.CheckListedManifestKeys,
+// #2421 review 2); a restore of a version selected by --dataset-id judges its
+// chain as it reads.
+func warnDatasetKeys(ctx context.Context, s3c manifest.S3ObjectReader, w io.Writer, all []*manifest.Manifest,
+	sources map[string]manifest.ManifestSource, datasetID string, trusted []string) {
 	members := all
 	if datasetID != "" {
 		members = nil
@@ -2437,8 +2971,88 @@ func warnDatasetKeys(ctx context.Context, w io.Writer, all []*manifest.Manifest,
 			}
 		}
 	}
-	notes, err := manifest.CheckListedManifestKeys(members, sources, trusted)
+	notes, err := manifest.CheckListedManifestKeys(ctx, s3c, members, sources, trusted)
 	warnManifestKeys(w, notes, err)
+}
+
+// refuseQualifiedCompaction is the refusal of a prune whose compactions,
+// compactIDs, merge a version whose keys name the bucket it was copied from
+// (keyNamingRecordedBucket), read through fetch from bucket, or nil when
+// none does (#2154). A version copied here from another bucket is pruned
+// here, and its compaction records this bucket (#2090), so such a key, as an
+// uploader before v0.16.0 recorded each chunk's, would resolve to an object
+// that isn't stored: prune wrote the compaction, and the check before its
+// deletes then refused, saying another command had deleted those objects. A
+// prune that compacts no such version, such as one with nothing to prune,
+// isn't refused (the #2437 review, N1).
+func refuseQualifiedCompaction(ctx context.Context, compactIDs []string, fetch manifest.ChainFetcher, bucket string) error {
+	for _, id := range compactIDs {
+		target, err := fetch(ctx, id)
+		if err != nil {
+			return fmt.Errorf("load compaction target %s: %w", id, err)
+		}
+		if target.PreviousManifestID == "" {
+			continue // it isn't compacted (compactVersion)
+		}
+		chain, err := manifest.ResolveChain(ctx, target, fetch)
+		if err != nil {
+			return fmt.Errorf("resolve chain of %s: %w", id, err)
+		}
+		for _, m := range chain {
+			if key := keyNamingRecordedBucket(m, bucket); key != "" {
+				return fmt.Errorf("prune does not yet support a copy whose keys name the bucket it was copied from: compacting version %s "+
+					"merges version %s, which records bucket %q, and its key %q names it, but the dataset was read from bucket %q, where "+
+					"the compaction would name objects that aren't stored, so nothing was changed (restore and verify read it from here; "+
+					"keep the dataset unpruned here or, if its versions are the ones stored in bucket %q, prune it there)",
+					id, m.UploadID, m.Bucket, key, bucket, m.Bucket)
+			}
+		}
+	}
+	return nil
+}
+
+// keyNamingRecordedBucket is a key of m, read from bucket, that names the
+// bucket m records instead, or "" when there is none (#2154): a key that
+// resolves to another object under bucket than under m's own
+// (manifest.ResolveObjectKey), such as the bucket-qualified path or
+// path-style URL an uploader before v0.16.0 recorded each chunk's key as. A
+// manifest that records bucket, or no bucket, names none, and so does one
+// whose keys are relative to its prefix, as every release since v0.16.0
+// records them: those resolve to one object under either bucket.
+func keyNamingRecordedBucket(m *manifest.Manifest, bucket string) string {
+	if m.Bucket == "" || m.Bucket == bucket {
+		return ""
+	}
+	names := func(key string) bool {
+		return key != "" && manifest.ResolveObjectKey(m.Prefix, m.Bucket, key) != manifest.ResolveObjectKey(m.Prefix, bucket, key)
+	}
+	for _, c := range m.Chunks {
+		if names(c.S3Key) {
+			return c.S3Key
+		}
+	}
+	for _, f := range m.Files {
+		if names(f.S3Key) {
+			return f.S3Key
+		}
+	}
+	for _, s := range m.Shards {
+		for _, key := range s.ChunkKeys {
+			if names(key) {
+				return key
+			}
+		}
+	}
+	return ""
+}
+
+// manifestSealed reports whether m is a version with an encrypted manifest:
+// its content records manifest encryption, or it was read from an encrypted
+// manifest object (sources, by upload ID). CargoShip seals only a manifest
+// whose content records it (#163), so one that doesn't was sealed by someone
+// else, and prune and `dataset versions` go by the read as well (#2452).
+func manifestSealed(m *manifest.Manifest, sources map[string]manifest.ManifestSource) bool {
+	return (m.Encryption != nil && m.Encryption.ManifestEncrypted) || sources[m.UploadID].Encrypted
 }
 
 // encryptedPruneRefusal is prune's refusal of datasetID, under bucket and
@@ -2451,8 +3065,8 @@ func encryptedPruneRefusal(bucket, prefix, datasetID string, encrypted []string)
 		first += fmt.Sprintf(", and %d more", n)
 	}
 	return fmt.Errorf("prune does not yet support encrypted-manifest datasets: %d version(s) of dataset %s have an "+
-		"encrypted manifest (%s), and `cargoship dataset versions s3://%s/%s --dataset-id %s` marks them",
-		len(encrypted), datasetID, first, bucket, prefix, datasetID)
+		"encrypted manifest (%s), and `cargoship dataset versions %s --dataset-id %s` marks them",
+		len(encrypted), datasetID, first, shellArg("s3://"+bucket+"/"+prefix), shellArg(datasetID))
 }
 
 type datasetSummary struct {
@@ -2495,7 +3109,7 @@ the newest version's changes ('dataset versions' lists those).`,
 			if err != nil {
 				return err
 			}
-			warnDatasetKeys(ctx, cmd.ErrOrStderr(), all, sources, "", trustKeys) // #2300
+			warnDatasetKeys(ctx, s3Client, cmd.ErrOrStderr(), all, sources, "", trustKeys) // #2300
 			// #1428: each row is a dataset's newest version, and a manifest
 			// that can't be read could be any dataset's newest, or a dataset
 			// of its own.
@@ -2589,8 +3203,13 @@ type datasetVersion struct {
 // kms:Decrypt (manifest.ErrEncryptedManifest): a manifest that couldn't be
 // read any other way, as one substituted from another upload, is in other,
 // for #1428's warning, which names its error (#1937 review).
+//
+// sources is, by upload ID, the object each of all was read from: a version
+// read from an encrypted manifest object is marked encrypted whatever its
+// content records (manifestSealed, #2452).
 func datasetVersionsOf(ctx context.Context, datasetID string, all []*manifest.Manifest,
-	unreadable []unreadableManifest) (versions []datasetVersion, encrypted, other []unreadableManifest) {
+	sources map[string]manifest.ManifestSource, unreadable []unreadableManifest) (versions []datasetVersion, encrypted,
+	other []unreadableManifest) {
 	fetch := inMemoryFetch(all)
 	parents := make(map[string]bool)
 	for _, m := range all {
@@ -2607,7 +3226,7 @@ func datasetVersionsOf(ctx context.Context, datasetID string, all []*manifest.Ma
 		versions = append(versions, datasetVersion{
 			Version: m.VersionOrdinal, UploadID: m.UploadID, SyncType: m.SyncType,
 			Files: m.TotalFiles, Bytes: m.TotalBytes, CreatedAt: m.CreatedAt,
-			ManifestEncrypted: m.Encryption != nil && m.Encryption.ManifestEncrypted, Readable: true,
+			ManifestEncrypted: manifestSealed(m, sources), Readable: true,
 		})
 	}
 	for _, u := range unreadable {
@@ -2659,16 +3278,19 @@ func newDatasetVersionsCmd() *cobra.Command {
 
 MANIFEST (manifest_encrypted and readable in --json) says whether each
 version's manifest is plain or encrypted (--encrypt-manifest), which 'dataset
-prune' refuses a dataset for. Only its own manifest names a version's dataset,
-so without kms:Decrypt on the key of an encrypted one this command can't tell
+prune' refuses a dataset for. A manifest stored encrypted is marked encrypted,
+and prune refuses it, even when its content doesn't record manifest
+encryption: CargoShip records that in every manifest it encrypts, so another
+writer stored that one. Only its own manifest names a version's dataset, so
+without kms:Decrypt on the key of an encrypted one this command can't tell
 which dataset it belongs to. It lists such a version, as "encrypted,
 unreadable", only when its dataset is known without it: the dataset's first
 version, whose upload ID is the dataset ID, or one a version it read builds
-on. Its version, type, files, size and time are then unknown, and a warning
-on stderr names it with its error. Another warning names each of the others
-under the prefix. An encrypted manifest that can't be read for any other
-reason (a throttle, a KMS error, or one that fails its binding to its upload,
-as a manifest copied from another upload does) isn't listed: the warning for
+on. Its version, type, files, size and time are then unknown, and a warning on
+stderr names it with its error. Another warning names each of the others under
+the prefix. An encrypted manifest that can't be read for any other reason (a
+throttle, a KMS error, or one that fails its binding to its upload, as a
+manifest copied from another upload does) isn't listed: the warning for
 unreadable manifests names it with its error.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -2688,8 +3310,8 @@ unreadable manifests names it with its error.`,
 			if err != nil {
 				return err
 			}
-			warnDatasetKeys(ctx, cmd.ErrOrStderr(), all, sources, datasetID, trustKeys) // #2300
-			versions, encrypted, unreadable := datasetVersionsOf(ctx, datasetID, all, unreadable)
+			warnDatasetKeys(ctx, s3Client, cmd.ErrOrStderr(), all, sources, datasetID, trustKeys) // #2300
+			versions, encrypted, unreadable := datasetVersionsOf(ctx, datasetID, all, sources, unreadable)
 			// #1428: a manifest that can't be read could be a version of this
 			// dataset, missing from the list. Say so, on stderr.
 			if len(unreadable) > 0 {

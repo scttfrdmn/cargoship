@@ -315,7 +315,7 @@ func TestStoredTier_UnderEachStrategy(t *testing.T) {
 			if tc.changed {
 				f.ModTime = f.ModTime.Add(time.Second)
 			}
-			class, ok := s.storedTier(ctx, f.Path, f.Size, f.ModTime, tc.recorded)
+			class, ok := s.storedTier(ctx, f.Path, f.Size, f.ModTime, scannedID(f), tc.recorded)
 			assert.Equal(t, tc.want, class)
 			assert.Equal(t, tc.want != "", ok)
 		})

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,15 +64,7 @@ var fileBudgetSections = []string{
 // command that doesn't check budgets, budget set among them, keeps just that
 // warning.
 func refuseFileBudgets(s *config.FileSettings, action string) error {
-	var keys []string
-	for _, k := range s.CostControl {
-		for _, sec := range fileBudgetSections {
-			if k == sec || strings.HasPrefix(k, sec+".") {
-				keys = append(keys, k)
-				break
-			}
-		}
-	}
+	keys := fileBudgetKeys(s)
 	if len(keys) == 0 {
 		return nil
 	}
@@ -81,6 +74,177 @@ func refuseFileBudgets(s *config.FileSettings, action string) error {
 		"then remove them from the file; or pass --ignore-budget to %s without the budget check",
 		ErrUsage, action, s.Path, summarizeKeys(keys), action)
 }
+
+// writerCommands are the commands that refuse a config file's budget
+// (refuseFileBudgets) and its security policies (refuseFilePolicies).
+const writerCommands = "upload, sync, create upload, resume, migrate and ghostship run"
+
+// fileBudgetKeys are the keys of s that set a budget (#1694): those under
+// fileBudgetSections.
+func fileBudgetKeys(s *config.FileSettings) []string {
+	return keysUnder(s.CostControl, fileBudgetSections)
+}
+
+// filePolicySections are the security keys that read as policy but that
+// nothing enforces (#2318). security.require_encryption, which is enforced,
+// isn't among them.
+var filePolicySections = config.SecurityPolicyKeys()
+
+// filePolicyKeys are the keys of s that set a security policy nothing
+// enforces (#2318). #2318 review: two kinds aren't one, and are warned about
+// (warnedPolicyKeys), not refused:
+//   - security.allowed_storage_classes set to the six-class default an older
+//     setup wrote (OldDefaultStorageClasses), which the user never chose.
+//     Refusing it refused every write, a fleet writer's cycles included, from
+//     every config file that setup saved before v0.42.0.
+//   - a key set to a value that restricts nothing (InertPolicyKeys): no
+//     value, an empty list, a max_file_size of 0.
+func filePolicyKeys(s *config.FileSettings) []string {
+	return slices.DeleteFunc(keysUnder(s.Unread, filePolicySections), func(k string) bool {
+		return warnedPolicyKey(s, k)
+	})
+}
+
+// warnedPolicyKey reports whether key, which s sets, is a policy key that is
+// warned about rather than refused: see filePolicyKeys.
+func warnedPolicyKey(s *config.FileSettings, key string) bool {
+	return (key == oldSetupPolicyKey && s.OldDefaultStorageClasses) || slices.Contains(s.InertPolicyKeys, key)
+}
+
+// inertPolicyNote is what every command says of a config file, path, that
+// sets keys, policy keys, to values that restrict nothing (#2318 review).
+func inertPolicyNote(path string, keys []string) string {
+	it, they, has := "it", "it", "has"
+	if len(keys) > 1 {
+		it, they, has = "them", "they", "have"
+	}
+	return fmt.Sprintf("%s sets %s to no value that restricts anything (no value, an empty list, or a size of 0). "+
+		"Nothing enforces %s, so %s %s no effect, and %s can be removed", path, summarizeKeys(keys), it, they, has, they)
+}
+
+// oldDefaultStorageClassesNote is what every command says of a config file,
+// path, whose security.allowed_storage_classes is the default an older setup
+// wrote (#2318 review).
+func oldDefaultStorageClassesNote(path string) string {
+	return fmt.Sprintf("%s sets %s to the six-class default that cargoship setup before v0.42.0 (or config --show "+
+		"before v0.41.1) wrote into the file. Nothing enforces it, so it has no effect, and it can be removed. "+
+		"It doesn't list GLACIER_IR, so until it is removed, a write to GLACIER_IR is refused",
+		path, oldSetupPolicyKey)
+}
+
+// refuseOldDefaultClass refuses a writer, action, that stores in one of
+// classes while its config file s sets security.allowed_storage_classes to
+// the six-class default an older setup wrote (#2318 review round 3). That
+// list is warned about, not refused, since nobody chose it; but it doesn't
+// list GLACIER_IR, which came after it, so a write to GLACIER_IR would go
+// ahead as though the list allowed it. A class of "" is one the run doesn't
+// choose, as under --auto-tier, which never picks GLACIER_IR.
+func refuseOldDefaultClass(s *config.FileSettings, action string, classes ...string) error {
+	if reason := oldDefaultClassReason(s, classes...); reason != "" {
+		return fmt.Errorf("%w: refusing to %s: %s", ErrUsage, action, reason)
+	}
+	return nil
+}
+
+// pulledConfigClassRefusal is refuseOldDefaultClass for a config ghostship
+// run pulls, version: it names the version, as the agent's other refusals of
+// a pulled config do, and it isn't a usage error. The agent runs the last
+// config it adopted instead, so there it is the writer's config error, and a
+// --once run that fails for it exits 1 (#2318 review rounds 4 and 5). It
+// said "refusing to run" while the run went ahead.
+func pulledConfigClassRefusal(s *config.FileSettings, version int, classes ...string) error {
+	if reason := oldDefaultClassReason(s, classes...); reason != "" {
+		return fmt.Errorf("refusing config version %d: %s", version, reason)
+	}
+	return nil
+}
+
+// oldDefaultClassReason says why a write to one of classes is refused while
+// the config file s sets the six-class default an older setup wrote, or is ""
+// when none is.
+func oldDefaultClassReason(s *config.FileSettings, classes ...string) string {
+	if s == nil || !s.OldDefaultStorageClasses {
+		return ""
+	}
+	for _, c := range classes {
+		if c == "" || config.OldSetupListsClass(c) {
+			continue
+		}
+		class := cargoconfig.NormalizeStorageClass(c)
+		return fmt.Sprintf("it stores in %s, and %s sets %s to the six-class default that cargoship setup before "+
+			"v0.42.0 (or config --show before v0.41.1) wrote into the file, which doesn't list %s. Nothing enforces "+
+			"that list, so the write would go ahead as though it allowed %s. Remove %s from the file, and the write "+
+			"proceeds; 'cargoship config --validate' checks the file",
+			class, s.Path, oldSetupPolicyKey, class, class, oldSetupPolicyKey)
+	}
+	return ""
+}
+
+// keysUnder returns the keys that are one of sections or under one.
+func keysUnder(keys, sections []string) []string {
+	var under []string
+	for _, k := range keys {
+		for _, sec := range sections {
+			if k == sec || strings.HasPrefix(k, sec+".") {
+				under = append(under, k)
+				break
+			}
+		}
+	}
+	return under
+}
+
+// refuseFilePolicies refuses a command, action, one of writerCommands, when
+// its config file s sets a security policy nothing enforces (#2318): no file
+// was left out for its extension or size, and no region or storage class
+// refused, and the warning of keys nothing reads was the only sign. Each
+// writer refuses, whether or not it checks budgets (--ignore-budget doesn't
+// skip this). Every other command keeps just that warning: those that write
+// nothing, and balance --execute and dataset prune, which repack or rewrite
+// what is already stored (#2318 review).
+//
+// classes are the storage classes the command stores in, once it has them:
+// with the six-class default an older setup wrote, a class it doesn't list
+// is refused too (refuseOldDefaultClass).
+func refuseFilePolicies(s *config.FileSettings, action string, classes ...string) error {
+	keys := filePolicyKeys(s)
+	if len(keys) == 0 {
+		return refuseOldDefaultClass(s, action, classes...)
+	}
+	them := "them"
+	if len(keys) == 1 {
+		them = "it"
+	}
+	var setup string
+	if slices.Contains(keys, oldSetupPolicyKey) {
+		setup = " (" + oldSetupPolicyKey + " isn't the six-class default an older cargoship setup wrote, which is only " +
+			"warned about, so it reads as a list someone chose)"
+	}
+	var example string
+	if slices.ContainsFunc(keys, func(k string) bool { return slices.Contains(exampleConfigPolicyKeys, k) }) {
+		example = exampleConfigPolicyNote
+	}
+	return fmt.Errorf("%w: refusing to %s: %s sets %s, but CargoShip doesn't enforce %s: no file is left out for its extension "+
+		"or size, and no region or storage class is refused. Remove %s from the file%s; security.require_encryption, "+
+		"which is enforced, can stay.%s 'cargoship config --validate' checks the file",
+		ErrUsage, action, s.Path, summarizeKeys(keys), them, them, setup, example)
+}
+
+// exampleConfigPolicyKeys are the policy keys the example config set before
+// v0.46.0 (#2318 review round 3): config --edit wrote it into a new file,
+// and config --generate printed it, saying to save it as the config file.
+var exampleConfigPolicyKeys = []string{"security.allowed_regions", "security.blocked_extensions", "security.max_file_size"}
+
+// exampleConfigPolicyNote is what refuseFilePolicies says when it refuses one
+// of exampleConfigPolicyKeys.
+const exampleConfigPolicyNote = " Before v0.46.0, config --edit wrote, and config --generate printed to be saved as " +
+	"the config file, an example that set allowed_regions [us-west-2, us-east-1], max_file_size 10GB and " +
+	"blocked_extensions [.exe, .bat, .sh]: in a file that came from either, those values are the example's, not a policy."
+
+// oldSetupPolicyKey is the policy key cargoship setup wrote, with its default
+// list, into every config file it saved before v0.42.0 (#909), and config
+// --show over the file before v0.41.1 (#891): each saved the whole Config.
+const oldSetupPolicyKey = "security.allowed_storage_classes"
 
 // enforceBudgetCaps is the pre-write cost/volume gate (#629): it refuses an upload or
 // sync cycle that would exceed a configured volume quota or cost budget for projectID,

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -45,6 +46,10 @@ type MovedFile struct {
 	Original string `json:"original,omitempty"`
 	// Why says what the check found.
 	Why string `json:"why"`
+	// Archived are the objects, as stored, of the chunks its content check
+	// needed that are archived and not restored (#2432): restoring them lets
+	// the check read them.
+	Archived []string `json:"archived,omitempty"`
 }
 
 // RebalanceCheckResult is what CheckRebalancedFiles found in one stored
@@ -77,6 +82,48 @@ type RebalanceCheckResult struct {
 	// ArchivedBackups say which compaction backups the order of an
 	// OrderUnknown file needs are archived, and to restore them.
 	ArchivedBackups []string `json:"archived_backups,omitempty"`
+	// Accepted are the paths the mark of a manifest marked checked
+	// (CheckedBy) records as unresolved, that an operator accepted as they are
+	// (RebalanceCheck.Unresolved). verify --deep reports them (#2432).
+	Accepted []string `json:"accepted,omitempty"`
+
+	// cleared are the entries the order, the mark or the content cleared,
+	// unknown those of OrderUnknown, and failed those of Misbalanced and
+	// Unresolved, for MemberCheck.
+	cleared, unknown, failed map[entryKey]bool
+}
+
+// MemberCheck is r as a compaction that merges r's manifest takes it
+// (CompactionRebalanceCheck, #1940 design §6): the entries r cleared, by
+// the order, the mark or their content, are cleared. With accept, r's
+// OrderUnknown entries are accepted, as prune --accept-unresolved accepts
+// them (#2432): the merge records their paths as unresolved, so verify
+// --deep keeps reporting them. With failed too, so are its Misbalanced and
+// Unresolved entries, as prune accepts them in a copy, which balance
+// --repair refuses to repair (#2432 re-review). Of a manifest marked
+// checked, it is that mark's.
+func (r *RebalanceCheckResult) MemberCheck(accept, failed bool) *MemberRebalanceCheck {
+	if r.CheckedBy != "" {
+		mc := &MemberRebalanceCheck{marked: true, unresolved: make(map[string]bool, len(r.Accepted))}
+		for _, p := range r.Accepted {
+			mc.unresolved[p] = true
+		}
+		return mc
+	}
+	mc := &MemberRebalanceCheck{cleared: maps.Clone(r.cleared)}
+	if mc.cleared == nil {
+		mc.cleared = map[entryKey]bool{}
+	}
+	if accept {
+		mc.accepted = maps.Clone(r.unknown)
+		if mc.accepted == nil {
+			mc.accepted = map[entryKey]bool{}
+		}
+		if failed {
+			maps.Copy(mc.accepted, r.failed)
+		}
+	}
+	return mc
 }
 
 // Failed reports whether the check found a misbalanced or an unresolved file.
@@ -125,6 +172,19 @@ func CheckRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manife
 	return r, err
 }
 
+// CheckRebalancedFilesUnder is CheckRebalancedFiles of only the entries of m
+// whose rebalance chunk is under the uploads/<id>/ of one of uploads: what
+// a balance of one of those versions moved (#2432). A prune or a delete
+// that removes those versions deletes the original chunks such an entry's
+// content is checked against, which m, a version it keeps, may not list.
+func CheckRebalancedFilesUnder(ctx context.Context, c RebalanceCheckClient, m *Manifest, bucket, readPrefix string,
+	uploads []string) (*RebalanceCheckResult, error) {
+	ck := newRebalanceChecker(c, m, bucket, readPrefix, false)
+	ck.only = uploads
+	r, _, err := ck.check(ctx)
+	return r, err
+}
+
 // contentChecked is an entry the order and the mark didn't clear, and what
 // its content showed.
 type contentChecked struct {
@@ -141,13 +201,20 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 	r := &RebalanceCheckResult{UploadID: m.UploadID}
 	if m.RebalanceCheck != nil {
 		r.CheckedBy = m.RebalanceCheck.CargoshipVersion
+		r.Accepted = slices.Clone(m.RebalanceCheck.Unresolved)
 		return r, nil, nil
 	}
+	r.cleared, r.unknown, r.failed = map[entryKey]bool{}, map[entryKey]bool{}, map[entryKey]bool{}
 	var entries []*FileEntry
 	for i := range m.Files {
-		if f := &m.Files[i]; f.RebalancedFrom == "" && IsRebalanceChunkKey(m.Prefix, m.Bucket, f.S3Key) {
-			entries = append(entries, f)
+		f := &m.Files[i]
+		if f.RebalancedFrom != "" || !IsRebalanceChunkKey(m.Prefix, m.Bucket, f.S3Key) {
+			continue
 		}
+		if ck.only != nil && !slices.Contains(ck.only, uploadOfKey(m.Prefix, m.Bucket, f.S3Key)) {
+			continue
+		}
+		entries = append(entries, f)
 	}
 	r.Unrecorded = len(entries)
 	if len(entries) == 0 {
@@ -162,6 +229,7 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 		}
 		if v == orderClean {
 			r.ByOrder++
+			r.cleared[entryKeyOf(f)] = true
 			continue
 		}
 		marked, err := ck.marked(ctx, f.S3Key)
@@ -170,6 +238,7 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 		}
 		if marked {
 			r.ByMark++
+			r.cleared[entryKeyOf(f)] = true
 			continue
 		}
 		left = append(left, contentChecked{f: f, verdict: v})
@@ -210,10 +279,13 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 		switch {
 		case p.vouched:
 			r.ByContent++
+			r.cleared[entryKeyOf(p.f)] = true
 		case p.found.misbalanced:
 			r.Misbalanced = append(r.Misbalanced, p.found.MovedFile)
+			r.failed[entryKeyOf(p.f)] = true
 		case p.verdict == orderAtRisk:
 			r.Unresolved = append(r.Unresolved, p.found.MovedFile)
+			r.failed[entryKeyOf(p.f)] = true
 		default:
 			// #2032 review round 3, L1: a backup a lifecycle rule archived
 			// is restored to be read, as an archived chunk is.
@@ -226,6 +298,7 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 				}
 			}
 			r.OrderUnknown = append(r.OrderUnknown, p.found.MovedFile)
+			r.unknown[entryKeyOf(p.f)] = true
 		}
 	}
 	return r, left, nil
@@ -239,6 +312,7 @@ type rebalanceChecker struct {
 	readPrefix string
 	keys       *ObjectKeys // where m's chunks are, as restore reads them
 	repair     bool        // for RepairRebalancedFiles
+	only       []string    // CheckRebalancedFilesUnder's uploads; nil checks every entry
 	e1         *bool
 	backups    map[string]*backupInfo // by upload ID
 	marks      map[string]bool        // by chunk key, as recorded
@@ -252,13 +326,15 @@ func newRebalanceChecker(c RebalanceCheckClient, m *Manifest, bucket, readPrefix
 }
 
 // backupInfo is what the compaction backups beside an upload's manifest
-// show: whether one is stored, at either key the manifest may have, and the
-// manifests they hold. A version a release before v0.44.0 stored at
-// "<prefix>//uploads/" (#1012) has its manifest there, and a prune before
-// v0.52.0 left its backup beside it; a later prune stores one at
-// "<prefix>/uploads/" (#2032 review round 2).
+// show: whether one is stored, at each key the manifest may have
+// (backupKeys), and the manifests they hold. A version a release before
+// v0.44.0 stored at "<prefix>//uploads/" (#1012) has its manifest there, and
+// a prune before v0.52.0 left its backup beside it; a later prune stores one
+// at "<prefix>/uploads/" (#2032 review round 2). One such a release stored
+// under s3://b//p has its manifest under "/p/uploads/" (#2132), and a prune
+// of it up to v0.43.1 its backup beside it (#2144).
 type backupInfo struct {
-	keys       []string    // the backups stored, by UploadsPrefixes
+	keys       []string    // the backups stored, by backupKeys
 	ms         []*Manifest // the manifests they hold
 	unreadable bool        // one is gone at its GET, archived, or isn't a manifest
 	archived   []string    // of each one archived, what it is and to restore it
@@ -415,7 +491,7 @@ func uploadOfKey(prefix, bucket, key string) string {
 }
 
 // backup HEADs, once, the compaction backups beside upload id's manifest, at
-// each key it may have (backupInfo), and reads each one stored. A HEAD or a
+// each key it may have (backupKeys), and reads each one stored. A HEAD or a
 // GET that fails but as a missing object's does is an error: a backup that
 // may be stored isn't taken as gone. One a HEAD finds and a GET then doesn't,
 // or that isn't a manifest, is unreadable.
@@ -425,7 +501,7 @@ func (ck *rebalanceChecker) backup(ctx context.Context, id string) (*backupInfo,
 	}
 	b := &backupInfo{}
 	class := map[string]string{} // by key: the storage class its HEAD gave
-	for _, key := range uploadKeyCandidates(ck.readPrefix, id, ManifestFileNameGZ+CompactionBackupSuffix) {
+	for _, key := range ck.backupKeys(id) {
 		head, err := ck.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(key)})
 		switch {
 		case err == nil:
@@ -452,6 +528,26 @@ func (ck *rebalanceChecker) backup(ctx context.Context, id string) (*backupInfo,
 	}
 	ck.backups[id] = b
 	return b, nil
+}
+
+// backupKeys are the keys a compaction backup of upload id may have, beside
+// its manifest: under each of UploadsPrefixes(readPrefix), then, for m
+// recording the prefix "/p" (IsRootedPrefix) and read from p, under
+// "/p/uploads/" (rootedUploadsPrefix). A release before v0.44.0 stored an
+// upload to s3://b//p there, and a prune of it, up to v0.43.1, left its
+// backup beside it. Missing it, the check took a version a balance from
+// v0.42.0 to v0.43.1 then left naming only its own chunks for one never
+// compacted, and its files for clean (#2144). It is HEADed whether or not a
+// listing found m under it (HeldRooted): a member prune merged into m may
+// be there, and the HEAD only costs a request. m read from another prefix
+// is a copy, whose objects are under that one, as ObjectKeys reads them.
+func (ck *rebalanceChecker) backupKeys(id string) []string {
+	name := ManifestFileNameGZ + CompactionBackupSuffix
+	keys := uploadKeyCandidates(ck.readPrefix, id, name)
+	if IsRootedPrefix(ck.m.Prefix) && NormalizePrefix(ck.readPrefix) == NormalizePrefix(ck.m.Prefix) {
+		keys = append(keys, rootedUploadsPrefix(ck.m.Prefix)+id+"/"+name)
+	}
+	return keys
 }
 
 // readBackup reads the compaction backup at key, of the storage class its
@@ -662,6 +758,7 @@ func (ck *rebalanceChecker) vouch(f *FileEntry, chunks map[string]*chunkRead) (v
 	res := vouchResult{MovedFile: MovedFile{Path: f.Path, Key: f.S3Key}}
 	if c := chunks[f.S3Key]; c.archived != "" {
 		res.Why = c.archived
+		res.Archived = []string{ck.objectKey(f.S3Key)}
 		return res, false
 	}
 	moved := chunks[f.S3Key].members[name]
@@ -687,6 +784,7 @@ func (ck *rebalanceChecker) vouch(f *FileEntry, chunks map[string]*chunkRead) (v
 	for _, o := range ck.candidates(f) {
 		if chunks[o].archived != "" {
 			archived = append(archived, o)
+			res.Archived = append(res.Archived, ck.objectKey(o))
 			continue
 		}
 		if c := chunks[o].members[name]; c != nil && c.read && sameSecond(c.hdr.ModTime, f.ModTime) {

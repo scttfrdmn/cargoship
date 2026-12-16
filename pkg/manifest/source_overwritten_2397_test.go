@@ -311,9 +311,15 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 					g := NewManifestStorageGuard(f, "b", "p", head).Chain(chain).Trust(true)
 					assert.ErrorIs(t, g.CheckHead(ctx), ErrManifestKeyNotTrusted,
 						"--trust-plaintext-manifest doesn't trust a key")
+					// #2421: v1's data under K1 is a change of key from K1 to
+					// v2's K2, trusted only when both keys are.
+					assert.Contains(t, err.Error(), "--trust-manifest-key "+k1.KMSKeyID+" --trust-manifest-key "+k2.KMSKeyID)
 					f, chain = build()
 					g = NewManifestStorageGuard(f, "b", "p", head).Chain(chain).TrustKeys([]string{k2.KMSKeyID})
-					require.NoError(t, g.CheckHead(ctx), "v1's data under K1 is v2's key's only doubt")
+					assert.ErrorIs(t, g.CheckHead(ctx), ErrManifestKeyNotTrusted, "v2's key alone doesn't trust the change")
+					f, chain = build()
+					g = NewManifestStorageGuard(f, "b", "p", head).Chain(chain).TrustKeys([]string{k1.KMSKeyID, k2.KMSKeyID})
+					require.NoError(t, g.CheckHead(ctx), "the change of key is v2's key's only doubt")
 				}
 				if tc.claimRefused {
 					assert.NotErrorIs(t, err, ErrManifestKeyNotTrusted)

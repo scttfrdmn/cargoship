@@ -66,6 +66,8 @@ func TestIgnoredFlags_2213AreUsageErrors(t *testing.T) {
 		{"balance --yes", []string{"balance", upload, "--yes"}, "--yes applies only with --execute"},
 		{"balance --tag-chunks", []string{"balance", upload, "--tag-chunks"}, "--tag-chunks applies only with --execute"},
 		{"balance --dry-run --yes --tag-chunks", []string{"balance", upload, "--dry-run", "--yes", "--tag-chunks"}, "--yes, --tag-chunks apply only with --execute"},
+		// #2450: --execute and --dry-run check the upload; the analysis doesn't.
+		{"balance --accept-unresolved", []string{"balance", upload, "--accept-unresolved"}, "--accept-unresolved goes with --repair, --execute or --dry-run"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			out, err := runRootAll(t, tt.args...)
@@ -90,6 +92,8 @@ func TestIgnoredFlags_2213StillAccepted(t *testing.T) {
 		{"cost pricing --region", []string{"cost", "pricing", "--region", "us-west-2"}},
 		{"cost budget reconcile --region", []string{"cost", "budget", "reconcile", "s3://b/p", "--region", "us-west-2"}},
 		{"balance --execute --yes --tag-chunks", []string{"balance", upload, "--execute", "--yes", "--tag-chunks"}},
+		{"balance --execute --accept-unresolved", []string{"balance", upload, "--execute", "--accept-unresolved"}}, // #2450
+		{"balance --dry-run --accept-unresolved", []string{"balance", upload, "--dry-run", "--accept-unresolved"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			out, err := runRootAll(t, tt.args...)

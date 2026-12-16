@@ -32,6 +32,11 @@ func isNotFound(err error) bool {
 // doesn't exist, as opposed to existing but being unreadable (#919).
 func IsNotFound(err error) bool { return isNotFound(err) }
 
+// IsAccessDenied reports whether err is S3 refusing a request for want of
+// permission (isAccessDenied), as a policy that scopes s3:ListBucket to a
+// prefix refuses a listing outside it.
+func IsAccessDenied(err error) bool { return isAccessDenied(err) }
+
 // archivedReadError is a restore's error for a GetObject of an archived object
 // that isn't restored (#2047): where the object is, and what to do. S3's raw
 // InvalidObjectState said neither, and download, which checks no chunk before

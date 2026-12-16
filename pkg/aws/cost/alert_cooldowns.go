@@ -155,6 +155,40 @@ func (c *alertCooldowns) delivered(k cooldownKey, period time.Duration) {
 	}
 }
 
+// shorten cuts the cooldowns of scope's alerts of kind and condition, on
+// every channel, to end at most limit after each was delivered (the #2352
+// review). fleet monitor shortens a condition on a pass that finds it clean:
+// its cooldown was time-only, so a new failure after a recovery was held back
+// for the rest of the cooldown period, 24h by default. Cut short rather than
+// ended, so a condition that fails on alternate passes alerts at most once
+// per limit, not on every failure. A send in progress keeps its reservation.
+// With a path, the file is rewritten with them, so a process that reads it
+// next (a cron `fleet monitor --once`) is held back only as long. One that
+// read them already keeps its copy, as a re-read keeps what a process holds.
+// A shorten that changes nothing writes nothing.
+func (c *alertCooldowns) shorten(scope string, kind BudgetAlertType, condition string, limit time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refresh()
+	changed := false
+	for k, e := range c.entries {
+		if k.scope != scope || k.kind != kind || k.condition != condition {
+			continue
+		}
+		if end := e.at.Add(limit); e.until.After(end) {
+			c.entries[k] = cooldownEntry{at: e.at, until: end}
+			changed = true
+		}
+	}
+	if !changed || c.path == "" {
+		return
+	}
+	c.prune(c.now())
+	if err := c.write(); err != nil {
+		c.warn("can't save the alert cooldowns; the next process may hold back an alert for longer", err)
+	}
+}
+
 // prune drops the entries that no longer hold anything back: past their own
 // expiry, the cooldown period of the process that delivered them, so a
 // process with a short period doesn't drop a long-running one's entries. A

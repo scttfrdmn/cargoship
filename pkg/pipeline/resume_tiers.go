@@ -37,7 +37,11 @@ import (
 // can't pick (INTELLIGENT_TIERING, GLACIER_IR, ONEZONE_IA, which CargoShip's
 // intelligent-tiering template moves chunks into at day 0) is ignored, and
 // the file is tiered by its access time now.
-func (s *ScannerStage) storedTier(ctx context.Context, path string, size int64, mtime time.Time,
+//
+// #2369: id is the identity the scan found the file with, which, where the
+// file's entry records a checksum, must be the file the resume's re-read
+// found at it (resumeIndex.unchanged), as the skip requires.
+func (s *ScannerStage) storedTier(ctx context.Context, path string, size int64, mtime time.Time, id string,
 	recorded bool) (types.StorageClass, bool) {
 	sel := s.config.TierSelector
 	p := s.pipeline
@@ -49,7 +53,7 @@ func (s *ScannerStage) storedTier(ctx context.Context, path string, size int64, 
 	}
 	// Part 0: the whole file, or a split file's first part.
 	e, ok := p.resumeIdx.entries[chunkFileKey(path, 0)]
-	if !ok || !e.ModTime.Equal(mtime) || (e.TotalParts <= 1 && e.Size != size) {
+	if !ok || !e.ModTime.Equal(mtime) || (e.TotalParts <= 1 && e.Size != size) || !p.resumeIdx.unchanged(e, id) { // #2369
 		return "", false
 	}
 	class := p.resumedClass(ctx, objectKeyFor(p.config.S3Prefix, e.S3Key), "")

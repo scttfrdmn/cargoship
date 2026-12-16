@@ -67,8 +67,8 @@ func TestMemberSizeMismatch(t *testing.T) {
 		"(the file changed while it was being uploaded, or the chunk is corrupt)", memberSizeMismatch(11, whole))
 	assert.Contains(t, memberSizeMismatch(100, part), "the archive holds 100 bytes but the manifest records 40")
 
-	require.NoError(t, checkMemberSize(&tar.Header{Size: 40}, part))
-	err := checkMemberSize(&tar.Header{Size: 9}, whole)
+	require.NoError(t, checkMemberSize(&tar.Header{Size: 40}, part, "chunk-0.tar.zst"))
+	err := checkMemberSize(&tar.Header{Size: 9}, whole, "chunk-0.tar.zst")
 	require.Error(t, err)
-	assert.Equal(t, "a: "+memberSizeMismatch(9, whole), err.Error())
+	assert.Equal(t, `a in chunk "chunk-0.tar.zst": `+memberSizeMismatch(9, whole), err.Error())
 }

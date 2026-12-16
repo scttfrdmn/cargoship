@@ -2,6 +2,8 @@ package migration
 
 import (
 	"time"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // MigrateRequest contains parameters for a migration operation
@@ -90,6 +92,12 @@ type MigrateResult struct {
 	// recorder prices each one.
 	ObjectsStored int64
 
+	// SmallObjects is, of ObjectsStored, the chunks under 128 KB, at what S3
+	// stores of each (pipeline.Result.SmallObjects, #2275): the budget
+	// recorder bills each at its class's minimum. nil when the upload
+	// doesn't know each chunk's size, which it then bills on their average.
+	SmallObjects *pricingfallback.SmallObjects
+
 	// CompressionRatio is the achieved compression ratio
 	CompressionRatio float64
 
@@ -115,6 +123,12 @@ type MigrateResult struct {
 	// upload doesn't hold everything the archive did, says why the original was
 	// kept (#911).
 	OriginalDeleteRefused string
+
+	// OriginalDeleteFailed, when --delete-original's DeleteObject of the
+	// original failed, is that error (#2320 review). The new upload is
+	// stored, and the original is still there, so the migration isn't a
+	// Success: it said it was, and `migrate --delete-original` exited 0.
+	OriginalDeleteFailed string
 
 	// Errors contains any non-fatal errors encountered
 	Errors []error

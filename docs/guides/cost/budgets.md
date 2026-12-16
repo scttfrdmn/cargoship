@@ -31,7 +31,10 @@ anything else outside CargoShip aren't counted. See
 [What spend means](/guides/cost/pricing#what-spend-means), and
 [How an upload is priced](/guides/cost/pricing#how-an-upload-is-priced) for the
 per-object charges: the minimum sizes, the archive classes' 40 KB, the requests
-and the monitoring fee.
+and the monitoring fee. INTELLIGENT_TIERING is priced at its Frequent Access
+tier, STANDARD's price, which is the most it costs: objects S3 moves to its
+colder tiers cost less, and its archive tiers aren't modelled, so spend in it
+is an upper bound ([#2444](https://github.com/scttfrdmn/cargoship/issues/2444)).
 
 This is the canonical budget page. For the analytics behind budgets (forecasts,
 burn rate, exhaustion prediction) see [Cost management](/guides/cost/management);
@@ -811,14 +814,22 @@ its own. A command that only reads the store, such as `budget status` or
 
 Each of the ledger's files (and each of an S3 store's objects) names its
 format ([#2306](https://github.com/scttfrdmn/cargoship/issues/2306)).
-Since v0.54.0, a file is format 2 when it holds either of these entries:
+Since v0.54.0, a file is format 2 when it holds any of these entries:
 
 - a resumed upload's, which books what its interrupted runs stored (above,
   [#2199](https://github.com/scttfrdmn/cargoship/issues/2199));
 - a `STANDARD_IA`, `ONEZONE_IA` or `GLACIER_IR` upload's that records its
   small objects ([#2198](https://github.com/scttfrdmn/cargoship/issues/2198)).
   An upload records them when it knows each object's size, as a `sync`
-  always does. These classes bill each object under 128 KB at 128 KB.
+  always does. These classes bill each object under 128 KB at 128 KB. Since
+  v0.54.0, `migrate`, a resume that deletes what a stopped run left, and an
+  upload recorded from its manifest record them too, and so does an entry
+  `budget reconcile` opens for an upload's whole data in such a class, with
+  `--adopt` or for a class none of its entries is in
+  ([#2275](https://github.com/scttfrdmn/cargoship/issues/2275));
+- a carried-forward entry re-priced to its ceiling (below,
+  [#2280](https://github.com/scttfrdmn/cargoship/issues/2280)). An older
+  build would refuse that re-pricing and take the file for a damaged one.
 
 Any other file is format 1, which every release since v0.52.0 reads. A
 build that doesn't know these fields drops them when it saves. Without them
@@ -833,7 +844,11 @@ ledger, and refuse an upload that a cost budget applies to. (A release
 before v0.52.0 doesn't read the ledger at all.) The ledger turns to format 2
 with the first such entry a v0.54.0 machine writes to it. Upgrade every
 machine that shares a budget store to v0.54.0 before any of them makes a
-resumed upload, or one to those three classes.
+resumed upload, or one to those three classes, runs `budget reconcile
+--apply` on a store with such data (an entry it opens there is format 2
+too), or saves a store that holds a carried-forward entry v0.52.x priced
+above its ceiling (below). The v0.53.0 machines then refuse their budgeted
+uploads until they are upgraded.
 
 Before v0.54.0 both fields were written in format 1. A v0.52.x save
 rewrote any file that held them, and dropped them for good. An entry they
@@ -913,10 +928,24 @@ stored, and they are priced in the first of these ways that applies:
   Nor further than the record's own cost over the table's, so a record that
   cost what the table prices it keeps the table's prices.
 
-In every case the entry's first calendar month costs at least what the
-record cost, at list prices: what the monthly prices and the requests don't
-reach is booked once, at the upload, as requests, so no later month books it
-again.
+In every case the entry's first calendar month, from its start to the same
+time a month on, costs at least what the record cost, at list prices: what
+the monthly prices and the requests don't reach is booked once, at the
+upload, as requests, so no later month books it again. Storage in that
+month accrues by calendar day, as S3 bills it, so it isn't a flat month of
+storage unless the two calendar months it runs over are as long. The rest
+is booked against the cheaper of the two, that month or a flat month. So
+where the entry's prices would book less than the record cost, its first
+calendar month costs exactly what the record cost from a short month, as
+from mid-February. From a long one, as from mid-January, it costs about 5%
+of a month's storage more, and up to about 10% more toward the end of
+January. Before v0.54.0 the floor compared the record with a flat month
+only, so a record from mid-February booked about 5% of a month's storage
+less than it cost in its first month, and up to about 10% less toward the
+end of February
+([#2455](https://github.com/scttfrdmn/cargoship/issues/2455)). An entry
+adopted since then from a short month costs that much more over its life,
+booked once; no entry costs less.
 
 When the save can't get an answer from the Price List, what happens depends
 on why. Either way the entry is stored, so the ledger counts the record even
@@ -962,6 +991,34 @@ in its first month
 ([#2278](https://github.com/scttfrdmn/cargoship/issues/2278)). Most of a
 difference that large is requests for more objects than the totals count,
 which no later month books again.
+
+v0.52.0 to v0.52.2 raised a carried-forward entry's monthly price by the
+whole difference, with no ceiling, and nothing re-priced it afterwards.
+v0.53.0 caps a new entry, but leaves one v0.52.x stored as it was, so a store
+any v0.52.x save adopted carried totals into may hold one. From v0.54.0, the
+first save of the ledger (with an upload, or another recorded operation)
+caps such an entry at `STANDARD`'s ceiling from that save on. Its net price
+is scaled as its list price is, so the contract pricing it was stored under
+is kept, whatever the saving machine's is, and never rises; an entry a
+price override priced keeps the override's price. What it accrued before
+the save stays as it was, including the days already settled into the
+project's digest. The save logs one note per entry it re-prices to stderr,
+naming the project and the old and new price per GB-month, list and net.
+Each entry is re-priced once; later saves leave it alone
+([#2280](https://github.com/scttfrdmn/cargoship/issues/2280)).
+
+The re-priced entry is written in ledger [format 2](#the-accrual-ledger), so
+from that save on v0.53.0 and earlier refuse the ledger, as they do any
+format-2 ledger, and with it every upload a cost budget applies to, until
+they are upgraded (or run with `--ignore-budget`). Any save does it, so in a
+fleet the first upgraded agent's first cycle does. To tell whether a store
+holds such an entry, install v0.54.0 on one machine and run a command that
+only reads the store, such as `cargoship budget status <project>`: it writes
+nothing, and warns once, on stderr, of each entry the next save re-prices
+("… is capped at … by this release's next save of the store …"). If it
+warns, upgrade every machine that shares the store together, rather than
+the agents first. If it doesn't, this re-pricing doesn't change the store's
+format (the other format-2 entries above still do).
 
 A record that leaves the store keeps its entry. One folded into a
 carried-forward total isn't counted a second time, and one that a release
@@ -1320,9 +1377,53 @@ there, and `--adopt` books no move it can't size. That isn't so where an
 open entry of the upload in the same project is recorded at the location
 that holds it: the data is known to be there, so the other entry's is gone,
 and it closes as it would for a copy counted there. An
-upload resumed by v0.52.0 can have files under both roots. Under a prefix
-whose cleaned form is the bucket root (`x/..`), such files still aren't
-counted.
+upload resumed by v0.52.0 can have files under both roots.
+When the run lists the prefix cleaned too (`s3://b/x/y`), because
+`--location` names it or an entry is recorded there, its listing leaves out
+what the listing of `s3://b/x//y` counted there. Before v0.54.0 it reported
+those files again, as untracked data of an upload with no final manifest
+there (`no_final_manifest`), in the report and in `--json`'s `untracked`,
+while the upload's entry counted them. `--adopt` didn't adopt them there,
+as it adopts no data without a final manifest. But an entry recorded
+before v0.52.0 records no location, and a reconcile places it at the one
+listed location that holds its upload: a run that listed `s3://b/x/y` and
+not `s3://b/x//y` placed it at `s3://b/x/y`, where the files are. A later
+run with both listed and `--adopt` then opened a second entry for the same
+files at `s3://b/x//y`, which counted them twice, erring high. Since
+v0.54.0 a run that lists both places such an entry at `s3://b/x//y`, and
+opens no second entry beside one placed at `s3://b/x/y` before, so the
+files are counted once
+([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)). For an
+entry at `s3://b/x//y`, what else is stored in the upload's root at
+`s3://b/x/y` is still reported. An entry
+placed at `s3://b/x/y` keeps counting them there, as its upload's own
+entry, while no entry of the upload is recorded at `s3://b/x//y`: the
+run counts the files under `s3://b/x/y`, and its listing of
+`s3://b/x//y` holds the upload's manifest and whatever else it counted
+there ([#2457](https://github.com/scttfrdmn/cargoship/issues/2457)).
+The upload's entries there stand for what else is stored in its root at
+`s3://b/x/y` too: a class none of them is in gets one (`class_opened`),
+so none of it is reported as untracked. Once an entry of the upload is
+recorded at `s3://b/x//y` too, the files are counted there, and the
+entry at `s3://b/x/y` is closed, or cut to what else is stored there
+([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)).
+Under a prefix that cleans to the bucket root (`s3://b/x/..`, `s3://b/.`),
+such files aren't counted, and the upload's entry is left as booked
+(`manifest_only`). A direct upload before v0.52.0 stored them at the bucket
+root's `uploads/<id>/files/`, the keys a bucket-root upload's files have,
+and nothing tells the two apart, so no command takes them for the upload's:
+restore, `verify`, `delete` and a resume look for its files under the prefix
+as typed (#2095), and reconcile keeps to the same rule. A run that lists the
+bucket root too finds them there, as untracked data with no final manifest
+(`no_final_manifest`). Since v0.54.0 its reason names the upload's manifest
+at the prefix, and says they may be the upload's only copies; before, it
+said they were an upload's still running, or interrupted. The entry counts the
+files as the upload booked them, which is right while they are stored. Once
+you remove them, as [Resuming](/guides/resuming#copies-at-the-bucket-root-from-before-v0-52-0)
+describes, it errs high until `cargoship delete` of the upload closes it. An
+upload resumed by v0.52.0 stored its files again under the prefix as typed,
+and is measured by them. The copies at the bucket root count in none of its
+entries ([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)).
 What it
 finds is written as closes, re-pricings and new entries dated at the snapshot,
 the store's time when the listing began. Nothing already in the ledger is
@@ -1379,7 +1480,9 @@ with its code and the reason:
 - `manifest_only`: its manifest is stored, but nothing else is under
   `uploads/<id>/`. A direct upload before v0.31.0 stored its files at
   `<prefix>/<path>`, outside it, so reconcile can't tell whether they are
-  still there. Or, under a prefix with an interior `//`, or a `.` or `..`
+  still there. So did a direct upload before v0.52.0 to a prefix that cleans
+  to the bucket root, at the bucket root's `uploads/<id>/files/`, which
+  reconcile doesn't count (above), and the reason says so since v0.54.0. Or, under a prefix with an interior `//`, or a `.` or `..`
   segment, reconcile can't count all of a direct upload's files, so it
   counts none of them. That includes one whose root under the prefix
   cleaned holds an object that is neither a file the manifest records nor

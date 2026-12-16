@@ -20,9 +20,11 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/dustin/go-humanize"
 
+	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
@@ -34,14 +36,17 @@ import (
 // (`cargoship ghostship run`) reuses it to drive the same real engine on an
 // interval. prefix is already writer-folded (see pipeline.WriterPrefix).
 type syncRunParams struct {
-	s3Client         *s3.Client
-	bucket           string
-	prefix           string
-	sourcePath       string
-	region           string
-	writerID         string
-	storageClass     string
-	tagChunks        bool // #1077: opt-in lifecycle tag (ghostship run --tag-chunks / tag_chunks)
+	s3Client     *s3.Client
+	bucket       string
+	prefix       string
+	sourcePath   string
+	region       string
+	writerID     string
+	storageClass string
+	tagChunks    bool // #1077: opt-in lifecycle tag (ghostship run --tag-chunks / tag_chunks)
+	// trustKeys is ghostship run's --trust-manifest-key (#2363): the check of
+	// the chain a cycle builds on notes an encrypted version sealed under one.
+	trustKeys        []string
 	shardCount       int
 	shardStrategy    string
 	compressionLevel int // 0 = content-aware per-chunk selection
@@ -103,6 +108,11 @@ type syncRunParams struct {
 	// cycle's check of its watch path found (#2206, rootPin.check), just
 	// before the scan, after it, and before the upload. nil checks nothing.
 	rootCheck func(stage string) error
+	// root is sourcePath, opened for the cycle's reads as the ghostship
+	// cycle's check of its watch path pinned it (#2273, holdingRoot), for
+	// the caller to close; nil, for a cycle with no rootCheck, opens it as
+	// the cycle starts.
+	root *sourcefs.Root
 }
 
 // syncRunResult reports what one sync cycle did, for the caller to log.
@@ -134,7 +144,10 @@ type syncRunResult struct {
 	// check of the version it built on that needs no action now: that its
 	// manifest cache entry, written before v0.52.0, records no chain, which
 	// this writer can't read to find, until the entry expires (#2016
-	// review). The heartbeat keeps it beside a warning. Empty otherwise.
+	// review). The heartbeat keeps it beside a warning. And what the check
+	// of the chain it built on noted (#2363 review): a version accepted on
+	// --trust-manifest-key, or one it couldn't prove genuine for its age.
+	// Empty otherwise.
 	ParentNote string
 	// ScanWarning says, for the heartbeat, that this cycle's scan found
 	// more than max_delete_percent fewer files than the writer's cycles last
@@ -186,7 +199,34 @@ type syncRunResult struct {
 // also treats a non-Success pipeline result as an error, so a daemon cycle that
 // fails is surfaced rather than silently logged as done.
 func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr error) {
-	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix}
+	// #2273: the cycle reads sourcePath through one handle on it: the
+	// delta scan and the pipeline both read below it. A directory on its
+	// path, or the path itself, swapped for a link after it was opened
+	// changes nothing either reads. A ghostship cycle's was opened as its
+	// check of its watch path pinned it, to that handle's identity
+	// (holdingRoot), and the checks at each stage (#2206) compare the path
+	// with it, so a cycle that finds a swap still stops and says so. #2273
+	// review: a cycle with a check reads through no other handle, so one
+	// given none is refused, rather than open the path again.
+	root := p.root
+	if root == nil {
+		if p.rootCheck != nil {
+			return nil, fmt.Errorf("refusing to run the cycle of %s: it checks the directory against the one its "+
+				"check of the watch path found, but holds none open to read it through (#2273)", p.sourcePath)
+		}
+		root = sourcefs.Open(p.sourcePath)
+		defer func() { _ = root.Close() }()
+	}
+	// #2363: the key it stores the version under is the dataset's, for the
+	// check of the versions it builds on.
+	// #2363 review: and what the check notes, as a version accepted on
+	// --trust-manifest-key, is the cycle's ParentNote, which the agent logs
+	// and the heartbeat carries. It had no notes writer, so the note went
+	// nowhere.
+	var chainNotes strings.Builder
+	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix,
+		parent: parentCheck{writerKeys: writerKeysOf(p.enc.kmsKeyID), seals: p.enc.encryptManifest, trustKeys: p.trustKeys,
+			notes: &chainNotes}}
 	// chain is the version chain read from S3, newest first, for the source
 	// roots it records (#1870), and listed every manifest stored under the
 	// prefix, which a full version is numbered among (#1870 review round 2).
@@ -323,6 +363,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			deltaSource = deltaSourceNone
 		}
 	}
+	parentNote = joinWarnings(parentNote, noteLines(chainNotes.String())) // #2363 review
 	// #1934: a version an earlier cycle stored, but lost the response to its
 	// manifest's write, so it recorded nothing. Under the rule of the cycle's
 	// own record, below. A failure is the cycle's CostNote, as that one's is.
@@ -343,14 +384,14 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		}()
 	}
 
-	// #2206: the watch path was checked before the S3 round trips above, and
-	// the scan reads it by its path, following any link on it.
+	// #2206: the watch path was checked before the S3 round trips above.
+	// #2273: the scan reads the directory root holds, not the path.
 	if err := p.recheckRoot(rootBeforeScan); err != nil {
 		return nil, err
 	}
 	// #716: the delta must see the same tree the uploader will, or excluded files are
 	// reported New forever and every cycle writes an empty manifest version.
-	tree, err := manifest.ScanLocalTree(p.sourcePath, p.excludePatterns)
+	tree, err := manifest.ScanLocalTreeAt(root, p.excludePatterns)
 	if err != nil {
 		return nil, fmt.Errorf("scan local files: %w", err)
 	}
@@ -578,6 +619,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			bucket: p.bucket, prefix: p.prefix, region: p.region, sourcePath: p.sourcePath, sourceLink: p.sourceLink, writerID: p.writerID,
 			previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
 			datasetID: datasetID, versionOrdinal: versionOrdinal, enc: p.enc,
+			foldsCase: previousManifest.SourceFoldsCase, // #2297 review
 		})
 		if err != nil {
 			if refused := refusedCycleVersion(ctx, p, "", []error{err}); refused != nil {
@@ -694,10 +736,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		builtOnNote = joinWarnings(builtOnNote, noteText(gateNote.String()))
 	}
 
-	// #2206: the pipeline scans sourcePath again, by its path.
+	// #2206: the pipeline scans sourcePath again. #2273: through root.
 	if err := p.recheckRoot(rootBeforeUpload); err != nil {
 		return nil, err
 	}
+	pc.SourceRoot = root
 	pipe, err := pipeline.NewPipeline(pc)
 	if err != nil {
 		return nil, fmt.Errorf("create pipeline: %w", err)
@@ -1928,7 +1971,7 @@ func markRefused(uploadID string, changed *parentChangedError, counted bool) str
 		completes = fmt.Sprintf("nothing showed that upload %s changed, so it would complete the upload", changed.uploadID)
 	}
 	return fmt.Sprintf(". Upload %s's local resume state couldn't be marked refused (%v), so `cargoship resume %s` "+
-		"isn't refused before it writes anything: %s%s", uploadID, err, uploadID, completes, twice)
+		"isn't refused before it writes anything: %s%s", uploadID, err, shellArg(uploadID), completes, twice)
 }
 
 // refusedCycleResume is refusedIncremental for a resume of a ghostship
@@ -1949,7 +1992,7 @@ func refusedCycleResume(ctx context.Context, client s3ListObjectsAPI, bucket, pr
 	changed *parentChangedError, refused error, record func([]rootObject) bool) error {
 	root := "s3://" + bucket + "/" + manifest.UploadKey(prefix, uploadID, "")
 	kept := fmt.Sprintf("Upload %s's local resume state is kept; once what it stored is deleted, "+
-		"`cargoship resume clean %s` removes it", uploadID, uploadID)
+		"`cargoship resume clean %s` removes it", uploadID, shellArg(uploadID))
 	left, err := uploadRootHeld(ctx, client, bucket, prefix, uploadID)
 	if err != nil {
 		return fmt.Errorf("%w. This writer's role can't delete, by design, what this upload stored under %s, and it "+
@@ -2049,7 +2092,7 @@ func rewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []string,
 			"verify --deep`, or restore one), then delete those you don't need, the furthest down the chain first "+
 			"(a delete refuses one another version builds on, and names it), and upload %[1]s last. Pass "+
 			"--allow-dependents only once you accept that it makes each upload its refusal names unrestorable",
-			r.UploadID, lost.url())
+			r.UploadID, shellArg(lost.url()))
 	}
 	return fmt.Sprintf("upload %s, a version this writer found rewritten since it cached it, and built on, at %s, is "+
 		"missing %d of the %d data objects it listed under its uploads/%s/ then (%s among them). %s So does a "+
@@ -4410,6 +4453,31 @@ func fleetEncryptionWay(m *manifest.Manifest) func(pass, keep string) string {
 type parentCheck struct {
 	trust bool      // --trust-plaintext-manifest: refusals become notes
 	notes io.Writer // gets what the check couldn't prove; nil drops it
+	// trustKeys is --trust-manifest-key: the refusal of an encrypted version
+	// sealed under one is a note (#2363), as a read has it.
+	trustKeys []string
+	// writerKeys is the key the writer stores the version it writes under
+	// (--kms-key-id). It builds only on encrypted versions sealed under it or
+	// a key of trustKeys (manifest.ManifestStorageGuard.WriterKeys, #2363
+	// review 2), so after a move to a new key the old one is trusted while a
+	// version sealed under it is in the chain. An alias is resolved to the key
+	// it names when the chain has an encrypted version, or the writer seals
+	// (resolveWriterKeys, #2363 review), each time a chain is judged.
+	writerKeys []string
+	// seals is set when the writer seals the version it writes under
+	// writerKeys (--encrypt-manifest): that version over a plaintext HEAD is
+	// judged as a read of it will judge it
+	// (manifest.ManifestStorageGuard.WriterSeals, #2363 review 3).
+	seals bool
+}
+
+// writerKeysOf is parentCheck.writerKeys for a writer given --kms-key-id
+// kmsKeyID; none without one.
+func writerKeysOf(kmsKeyID string) []string {
+	if kmsKeyID == "" {
+		return nil
+	}
+	return []string{kmsKeyID}
 }
 
 // sourcedFetcher reads the version chain of head, the newest version, as a
@@ -4545,6 +4613,23 @@ var syncBuildsOn = chainRole{name: "the version this sync builds on", fullOnLega
 // the role couldn't read wasn't refused, while the note said the versions
 // after that one are checked.
 func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Manifest, role chainRole) ([]*manifest.Manifest, error) {
+	return s.guardedChainRead(ctx, latest, manifest.ManifestSource{}, role)
+}
+
+// guardedChainRead is guardedChain for latest read from read, the manifest
+// object a lister read it from, with the key KMS reported for an encrypted
+// one (#2363); the zero ManifestSource when the caller didn't read it from
+// S3. The guard judges an encrypted version by that key, which only a read
+// of the manifest shows: one whose read the caller didn't make is read
+// again, a GET and a KMS Decrypt. An encrypted read is itself the object
+// judged, for no request (#2363 review), and a version read encrypted that
+// records no manifest encryption is refused first (refuseUnclaimedSeal).
+// Round 2: the writer builds only on encrypted versions sealed under its
+// keys, parent.writerKeys with an alias resolved to the key it names
+// (resolveWriterKeys), or under a key of parent.trustKeys
+// (manifest.ManifestStorageGuard.WriterKeys).
+func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifest.Manifest, read manifest.ManifestSource,
+	role chainRole) ([]*manifest.Manifest, error) {
 	notes := s.parent.notes
 	if notes == nil {
 		notes = io.Discard
@@ -4592,25 +4677,158 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 	if err := refuseRootedChain(ctx, s.s3, s.bucket, s.prefix, chain, latest, role); err != nil && builtOn {
 		return nil, err
 	}
-	src, err := s.locateManifest(ctx, latest, role)
-	if err != nil {
-		if unread(err) {
-			_, _ = fmt.Fprintf(notes, "⚠️  the manifest of upload %s, %s, can't be read (%v), so its version chain isn't "+
-				"checked as a restore would check it\n", latest.UploadID, role.name, err)
-			return nil, nil
+	// #2363 review: an encrypted manifest the caller read latest from is the
+	// object judged, as a read of the dataset reads it. locateManifest finds
+	// the object of the form latest's content records, which whoever sealed
+	// it chose: one sealed under another key that records no encryption,
+	// beside a plaintext decoy, had the decoy judged, and the content of the
+	// object read built on.
+	src := read
+	if !read.Encrypted || read.Key == "" {
+		var err error
+		src, err = s.locateManifest(ctx, latest, role)
+		if err == nil && src.Encrypted {
+			src, err = s.sealedSource(ctx, latest, src, role)
 		}
-		return nil, err
+		if err != nil {
+			if unread(err) {
+				_, _ = fmt.Fprintf(notes, "⚠️  the manifest of upload %s, %s, can't be read (%v), so its version chain isn't "+
+					"checked as a restore would check it\n", latest.UploadID, role.name, err)
+				return nil, nil
+			}
+			return nil, err
+		}
 	}
 	srcs[latest.UploadID] = src
+	// #2363 review: what a version read encrypted holds must say so.
+	// CargoShip seals only a manifest that records its encryption, and sync
+	// judges the encryption of what it writes against what the version it
+	// builds on records (refuseEncryptionDowngrade). Round 2: before the
+	// guard, which takes no request for it either, since no key trusted gets
+	// past this: the guard's refusal of the same version said to trust its key.
+	if err := refuseUnclaimedSeal(chain, srcs, role); err != nil {
+		return nil, err
+	}
+	writerKeys, unresolved := s.resolveWriterKeys(ctx, notes, latest, srcs)
 	guard := manifest.NewManifestStorageGuard(s.s3, s.bucket, s.prefix, latest.UploadID).
-		Chain(manifest.NewReadChain(s.prefix, chain, srcs)).Trust(s.parent.trust)
+		Chain(manifest.NewReadChain(s.prefix, chain, srcs)).Trust(s.parent.trust).
+		TrustKeys(s.parent.trustKeys).WriterKeys(writerKeys).WriterSeals(s.parent.seals) // #2363
 	if err := guard.CheckChain(ctx); err != nil {
+		if unresolved != "" && errors.Is(err, manifest.ErrManifestKeyNotTrusted) {
+			// #2363 review 3: the failure leads, as trusting a key isn't its
+			// remedy.
+			return nil, fmt.Errorf("upload %s, %s: %s. Without the key the alias names, this writer can't tell a "+
+				"version sealed under it from one sealed under another, so it refuses each: %w", latest.UploadID,
+				role.name, unresolved, err)
+		}
 		return nil, fmt.Errorf("upload %s, %s: %w", latest.UploadID, role.name, err)
 	}
 	for _, n := range guard.Notes() {
 		_, _ = fmt.Fprintf(notes, "⚠️  %s\n", n)
 	}
 	return chain, nil
+}
+
+// sealedSource returns latest's encrypted manifest object, which
+// locateManifest found as src, with the KMS key it is sealed under, from a
+// read of it now (#2363), for a caller that didn't read it: a GET and a KMS
+// Decrypt. A read that finds no encrypted manifest there is an error: it was
+// replaced since it was found.
+func (s syncManifestStore) sealedSource(ctx context.Context, latest *manifest.Manifest, src manifest.ManifestSource,
+	role chainRole) (manifest.ManifestSource, error) {
+	_, again, err := s.readVersion(ctx, latest.UploadID, true)
+	switch {
+	case err != nil:
+		return manifest.ManifestSource{}, fmt.Errorf("read the encrypted manifest of upload %s, %s: %w", latest.UploadID,
+			role.name, err)
+	case !again.Encrypted:
+		return manifest.ManifestSource{}, fmt.Errorf("upload %s, %s: its encrypted manifest s3://%s/%s was found, but a "+
+			"read of it found s3://%s/%s, a plaintext one: it was replaced since", latest.UploadID, role.name, src.Bucket,
+			src.Key, again.Bucket, again.Key)
+	}
+	return again, nil
+}
+
+// refuseUnclaimedSeal refuses a version of chain that was read from an
+// encrypted manifest object (srcs) but records no manifest encryption (#2363
+// review): CargoShip seals only a manifest that records it (#163), so
+// someone else sealed this one, and its content may record weaker
+// encryption than the dataset's, which a writer would then write under. No
+// key trusted gets past it.
+func refuseUnclaimedSeal(chain []*manifest.Manifest, srcs map[string]manifest.ManifestSource, role chainRole) error {
+	for _, m := range chain {
+		if src := srcs[m.UploadID]; src.Encrypted && (m.Encryption == nil || !m.Encryption.ManifestEncrypted) {
+			return &unclaimedSealError{uploadID: m.UploadID, role: role.name, src: src}
+		}
+	}
+	return nil
+}
+
+// unclaimedSealError is refuseUnclaimedSeal's refusal of upload uploadID, of
+// the chain of the version role names, read from its encrypted manifest
+// object src. It wraps manifest.ErrManifestDowngrade.
+type unclaimedSealError struct {
+	uploadID, role string
+	src            manifest.ManifestSource
+}
+
+func (e *unclaimedSealError) Error() string {
+	sealed := ""
+	if e.src.KeyID != "" {
+		sealed = ", sealed under KMS key " + e.src.KeyID
+	}
+	return fmt.Sprintf("%v: upload %s, of the chain of %s, was read from its encrypted manifest s3://%s/%s%s, but what it "+
+		"holds records no manifest encryption. CargoShip seals only a manifest that records it, so this one wasn't "+
+		"written by CargoShip, and what it records of the dataset's encryption isn't trusted",
+		manifest.ErrManifestDowngrade, e.uploadID, e.role, e.src.Bucket, e.src.Key, sealed)
+}
+
+// Unwrap returns manifest.ErrManifestDowngrade.
+func (e *unclaimedSealError) Unwrap() error { return manifest.ErrManifestDowngrade }
+
+// resolveWriterKeys returns parent.writerKeys with each alias resolved to the
+// key ARN it names now (encryption.ResolveKey: one KMS GenerateDataKey,
+// which a writer that seals under the alias is allowed), when a version of
+// the chain read (srcs) has an encrypted manifest (#2363 review): KMS
+// reports the key ARN a manifest is sealed under, which an alias never
+// matched, so every version sealed under the alias was refused. A writer
+// that seals (parent.seals) resolves it over a plaintext chain too (#2363
+// review 4): the version it would seal over a plaintext HEAD is judged by
+// the key of the data below it, which S3 reports as a key ARN, so an alias
+// writer that turned --encrypt-manifest on over its own plaintext dataset
+// was refused, its own key named as one that may mean tampering. A key ARN or
+// key ID takes no request. It is resolved each time a chain is judged: up to
+// twice a run, for `upload --incremental` and `cargoship resume`.
+//
+// The alias's earlier targets aren't writer keys. Nothing a version records
+// ties it to the alias but its sealed content's manifest_kms_key_id, which
+// anyone who seals one under another key may write too; so after the alias
+// is re-pointed, the versions under an earlier target need that key trusted
+// (--trust-manifest-key), as an ARN writer's do after a move to a new key
+// (#2363 review 2). An alias that can't be resolved stays as it is, matching
+// no key, said on notes; unresolved says so for a refusal.
+func (s syncManifestStore) resolveWriterKeys(ctx context.Context, notes io.Writer, latest *manifest.Manifest,
+	srcs map[string]manifest.ManifestSource) (keys []string, unresolved string) {
+	keys = s.parent.writerKeys
+	sealed := slices.ContainsFunc(slices.Collect(maps.Values(srcs)), func(src manifest.ManifestSource) bool { return src.Encrypted })
+	if !slices.ContainsFunc(keys, func(k string) bool { return !encryption.NamesOneKey(k) }) || (!sealed && !s.parent.seals) {
+		return keys, ""
+	}
+	keys = slices.Clone(keys)
+	for i, k := range keys {
+		if encryption.NamesOneKey(k) {
+			continue
+		}
+		resolved, err := encryption.ResolveKey(ctx, s.kmsClient(), k, encryption.ManifestIdentity{UploadID: latest.UploadID})
+		if err != nil {
+			unresolved = fmt.Sprintf("--kms-key-id %s is an alias, and it couldn't be resolved to the key it names: %v. "+
+				"Give the key's ARN, not an alias, so a version sealed under it is built on as this writer's", k, err)
+			_, _ = fmt.Fprintf(notes, "⚠️  %s\n", unresolved)
+			continue
+		}
+		keys[i] = resolved
+	}
+	return keys, unresolved
 }
 
 // locateManifest finds latest's own manifest object, of the form latest

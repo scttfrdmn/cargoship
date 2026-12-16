@@ -29,7 +29,9 @@ type BasicTransporter interface {
 // This is the main interface that components should depend on for basic congestion control
 // For more specialized needs, see congestion_interfaces.go for segregated interfaces
 type CongestionController interface {
-	// Start begins congestion control with the given context
+	// Start begins congestion control with the given context. It returns at
+	// once, and what it starts runs until ctx is canceled:
+	// PipelineCoordinator.Start calls it while it holds its lock (#2462).
 	Start(ctx context.Context)
 
 	// RegisterPrefix registers a new S3 prefix for congestion control

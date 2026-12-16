@@ -48,6 +48,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,6 +58,55 @@ import (
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
+
+// manifestOnlyAt is why an entry of upload, whose manifest is stored at key
+// with nothing else under its root there, is left as booked
+// (ReconcileManifestOnly). A direct upload before v0.31.0 stored its files at
+// <prefix>/<path>, outside the root. #2110, item 4: under a prefix that
+// cleans to the bucket root, as x/.. and . do, a direct upload before v0.52.0
+// stored them under the bucket root's uploads/<id>/, where nothing tells them
+// from a bucket-root upload's (manifest.CleanedPrefix names no root there),
+// so no reader takes them for its own, nor does reconcile, and it counts
+// none of them. The entry counts them as booked, which is right while they
+// are stored.
+func manifestOnlyAt(key, upload string) string {
+	root := "uploads/" + upload + "/"
+	if bucket, prefix, err := ParseLocation(key); err == nil && prefix != "" && path.Clean(prefix) == "." {
+		return fmt.Sprintf("its manifest is stored but nothing else is under %q: a direct upload before v0.52.0 to a prefix "+
+			"that cleans to the bucket root, as %q does, stored its files at the bucket root, under %q, where nothing tells "+
+			"them from a bucket-root upload's, so reconcile counts none of them, and leaves the entry as booked", root, prefix,
+			"s3://"+bucket+"/"+root)
+	}
+	return fmt.Sprintf("its manifest is stored but nothing else is under %q: a direct upload before v0.31.0 stored its files "+
+		"at <prefix>/<path>, outside it, so reconcile can't tell whether its data is gone", root)
+}
+
+// rootDetour is why upload's data under listing li, a bucket root, has no
+// final manifest there, when another listing of the run, under a prefix of
+// that bucket that cleans to the bucket root, holds the upload's final
+// manifest (manifestOnlyAt, #2110 item 4), or "". Those are the files a
+// direct upload before v0.52.0 to that prefix stored at the bucket root,
+// perhaps their only copies, and not those of an upload still running, or
+// interrupted, as unready says of data with no final manifest (#2442
+// review, Important 1). They are counted no more than before: reconcile
+// counts none of them, and adopts none.
+func (p *reconcilePlan) rootDetour(li int, upload string) string {
+	bucket, prefix, err := ParseLocation(p.keys[li])
+	if err != nil || prefix != "" {
+		return ""
+	}
+	for lj, key := range p.keys {
+		b, pre, err := ParseLocation(key)
+		if lj == li || err != nil || b != bucket || pre == "" || path.Clean(pre) != "." || !p.req.Listings[lj].Uploads[upload].Manifest {
+			continue
+		}
+		root := "uploads/" + upload + "/"
+		return fmt.Sprintf("it has no final manifest here, but its upload's is stored under %q: a direct upload before v0.52.0 "+
+			"to a prefix that cleans to the bucket root, as %q does, stored its files here, under %q; these may be its only "+
+			"copies, and reconcile neither counts nor adopts them", key+"/"+root, pre, "s3://"+bucket+"/"+root)
+	}
+	return ""
+}
 
 // DefaultReconcileMinAge is how long before the snapshot an upload must have
 // been recorded, and its entries closed, for reconcile to judge it: another
@@ -98,12 +148,37 @@ type ListedUpload struct {
 	// the open entry whose range holds it, and the rest in its upload's own
 	// entry (cohort.go).
 	Rebalance []ListedChunk `json:"rebalance,omitempty"`
+	// Small is, of each class of Data, what the listing counted there, and
+	// of it the objects under 128 KB (#2275): a listing gives each object's
+	// size. It is kept apart from Data, whose classes reconcile divides
+	// (splitListed) and sums (claimed) in place, and an entry reconcile opens
+	// takes it only when it opens one for a class's whole data, as listed
+	// (listedSmall). nil, or a class it doesn't hold, is a listing that
+	// didn't count them, whose entries are billed on the objects' average
+	// size.
+	Small map[string]ListedSmall `json:"small,omitempty"`
 	// Unmeasured, when it isn't "", is why the listing counts none of its
 	// data, as the lister says: it found some, but can't count it whole, so
 	// a count would book the rest deleted. Its entries are skipped as
 	// ReconcileManifestOnly, with it as the reason (#2106 review round 2),
 	// and so are those recorded where none of it is stored (heldUnmeasured).
 	Unmeasured string `json:"unmeasured,omitempty"`
+}
+
+// ListedSmall is, of one class of an upload's data a listing found
+// (ListedUpload.Small, #2275), the objects it counted, their bytes, and of
+// them those under 128 KB, which S3 bills at the class's minimum.
+type ListedSmall struct {
+	Objects int64                        `json:"objects"`
+	Bytes   int64                        `json:"bytes"`
+	Small   pricingfallback.SmallObjects `json:"small"`
+}
+
+// Add counts an object of size in s.
+func (s *ListedSmall) Add(size int64) {
+	s.Objects++
+	s.Bytes += size
+	s.Small.Add(size)
 }
 
 // Held reports whether the listing found u stored: data it counts, or data
@@ -1290,10 +1365,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 	switch {
 	case !listed || len(u.Data) == 0:
 		if listed && (u.Manifest || u.Other > 0 || u.Unmeasured != "") {
-			why := u.Unmeasured
-			if why == "" {
-				why = fmt.Sprintf("its manifest is stored but nothing else is under %q: a direct upload before v0.31.0 stored its files at <prefix>/<path>, outside it, so reconcile can't tell whether its data is gone", "uploads/"+g.upload+"/")
-			}
+			why := cmp.Or(u.Unmeasured, manifestOnlyAt(key, g.upload))
 			for _, i := range scoped {
 				p.skip(&p.out.Entries[i], key, ReconcileManifestOnly, why)
 			}
@@ -1609,6 +1681,7 @@ func (p *reconcilePlan) openFrom(start time.Time, project, upload, location, reg
 		StoredBytes: m.Bytes, Objects: m.Objects,
 		MinDays: pricingfallback.MinStorageDays(c),
 		Start:   start, AccrueFrom: start, Origin: AccrualReconciled, Chunks: chunks,
+		Small: p.listedSmall(location, upload, class, m, chunks), // #2275
 	}
 	p.open(&e)
 	if err := e.Validate(); err != nil {
@@ -1622,6 +1695,33 @@ func (p *reconcilePlan) openFrom(start time.Time, project, upload, location, reg
 	}
 	p.change(&e, code, &ch, detail)
 	return nil
+}
+
+// listedSmall is the small objects of the entry reconcile opens of m,
+// upload's data in class under location, chunks the cohort it stands for
+// (#2275): those the listing of location counted in that class
+// (ListedUpload.Small), when m is the whole of that data, as listed, in
+// objects and bytes. Then each of its objects is billed at the class's
+// minimum, and INTELLIGENT_TIERING's fee charged on each of 128 KB or more,
+// as S3 bills them. nil, and the entry billed on its objects' average size
+// as before, for part of it: a cohort's chunks, or the rest of the class
+// once they are taken out (splitListed), whose small objects the listing
+// doesn't count apart, and which a wrong share would bill low. An entry
+// opened so keeps them; a later correction of it (resize) closes part of
+// it, and bills what is left, or closed, as if as many of them as can be
+// are among it (pricingfallback.SmallObjects.Bound), erring high, and never
+// re-prices its past.
+func (p *reconcilePlan) listedSmall(location, upload, class string, m ListedClass, chunks *ChunkRange) *pricingfallback.SmallObjects {
+	li, ok := p.byKey[location]
+	if chunks != nil || !ok {
+		return nil
+	}
+	s, ok := p.req.Listings[li].Uploads[upload].Small[class]
+	if !ok || s.Objects != m.Objects || s.Bytes != m.Bytes || s.Small.Validate(m.Objects, m.Bytes) != nil {
+		return nil
+	}
+	small := s.Small
+	return &small
 }
 
 // change reports a change to e; ch holds its figures (nil for none).
@@ -3437,7 +3537,8 @@ func (p *reconcilePlan) uncounted(key, region, upload, class string, m ListedCla
 		c = parsed
 	}
 	e := AccrualEntry{UploadID: upload, Location: key, Class: c, Region: region, StoredBytes: m.Bytes, Objects: m.Objects,
-		MinDays: pricingfallback.MinStorageDays(c), Start: p.at, AccrueFrom: p.at, Origin: AccrualReconciled}
+		MinDays: pricingfallback.MinStorageDays(c), Start: p.at, AccrueFrom: p.at, Origin: AccrualReconciled,
+		Small: p.listedSmall(key, upload, class, m, nil)} // #2275: as an entry opened of it is billed
 	p.open(&e)
 	rate, month := e.Rate, e.monthly(m.Bytes, m.Objects)
 	first := p.sight(key, upload, class)
@@ -3640,6 +3741,9 @@ func (p *reconcilePlan) untrackedData(li int, upload string, u ListedUpload, s [
 		p.closeAdopted(key, covered)
 		return nil
 	}
+	if x.Code == ReconcileNoFinalManifest {
+		x.Reason = cmp.Or(p.rootDetour(li, upload), x.Reason)
+	}
 	p.rep.Untracked = append(p.rep.Untracked, x)
 	return nil
 }
@@ -3783,8 +3887,7 @@ func (b *accrualBook) savePlannedLocked(ctx context.Context, plan func(AccrualLe
 		b.refreshLocked(b.now())
 		return true, 0, nil
 	}
-	pricer := b.pricer
-	pricer.live = b.lookup.at(ctx)
+	pricer := b.savePricerLocked(ctx)
 	var adopted int
 	written, err := saveAccrualMerged(b.store, nil, func(r accrualRead, _ int) (AccrualLedger, error) {
 		if r.mirror || b.readLegacy == nil {
@@ -3802,6 +3905,7 @@ func (b *accrualBook) savePlannedLocked(ctx context.Context, plan func(AccrualLe
 		if err != nil {
 			return AccrualLedger{}, err
 		}
+		before := l
 		l, _ = adoptLegacy(l, legacy, pricer, cmp.Or(r.now, b.now()))
 		stored := make(map[string]bool, len(r.ledger.Entries))
 		for _, e := range r.ledger.Entries {
@@ -3814,6 +3918,9 @@ func (b *accrualBook) savePlannedLocked(ctx context.Context, plan func(AccrualLe
 			}
 		}
 		planned, changed, err := plan(l)
+		if err == nil && changed {
+			b.trackRecapsLocked(before, planned) // #2280
+		}
 		switch {
 		case err != nil:
 			return AccrualLedger{}, err
@@ -3836,6 +3943,7 @@ func (b *accrualBook) savePlannedLocked(ctx context.Context, plan func(AccrualLe
 	}
 	b.stored, b.pending, b.problem, b.mirror = written, nil, nil, false
 	b.refreshLocked(b.now())
+	b.noteRecapsLocked(written)
 	return true, adopted, nil
 }
 

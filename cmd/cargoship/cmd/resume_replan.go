@@ -51,8 +51,13 @@ import (
 //     it keeps its state.
 //
 // root is the source root the run scans, way how past a refusal.
+//
+// #2363 review 2: judged is the version resumeGuards judged, which the plan
+// and the deletions are worked out on: read again, the version planned on
+// was one no guard judged. It is read here only when the role couldn't read
+// it there, which resumeGuards warned of.
 func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
-	state *resume.UploadState, cfg *pipeline.PipelineConfig, root string, way incrementalWay) error {
+	state *resume.UploadState, cfg *pipeline.PipelineConfig, root string, way incrementalWay, judged judgedVersion) error {
 	s := state.Settings
 	if s == nil {
 		return nil
@@ -63,12 +68,15 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	}
 	id := s.PreviousUploadID
 	store := syncManifestStore{s3: client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix,
-		parent: parentCheck{notes: warn}}
-	prev, _, err := store.readVersion(ctx, id, state.EncryptManifest)
-	if err != nil {
-		return fmt.Errorf("resume refused: upload %s is a version of upload %s, and a resume works out again what it "+
-			"stores, against that version's files, but upload %s's manifest can't be read: %w. Nothing was stored; "+
-			"fix that and run %s again", state.UploadID, id, id, err, way.by)
+		parent: parentCheck{notes: warn, writerKeys: writerKeysOf(state.KMSKeyID), seals: state.EncryptManifest}} // #2363
+	prev, read := judged.m, judged.src
+	if prev == nil || prev.UploadID != id {
+		var err error
+		if prev, read, err = store.readVersion(ctx, id, state.EncryptManifest); err != nil {
+			return fmt.Errorf("resume refused: upload %s is a version of upload %s, and a resume works out again what "+
+				"it stores, against that version's files, but upload %s's manifest can't be read: %w. Nothing was "+
+				"stored; fix that and run %s again", state.UploadID, id, id, err, way.by)
+		}
 	}
 	fetch := store.fetcherFor(prev)
 	plan, err := planIncrementalExcluding(ctx, warn, prev, root, s.ExcludePatterns, fetch,
@@ -79,7 +87,11 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 		return fmt.Errorf("resume refused: %w", err)
 	}
 	if plan, err = trustChainPlan(ctx, warn, plan, root, fetch, func(cctx context.Context, p *incrementalPlan) error {
-		if _, err := store.guardedChain(cctx, p.prev, way.chain()); err != nil {
+		src := manifest.ManifestSource{}
+		if p.prev == prev {
+			src = read // judged as read, not read again
+		}
+		if _, err := store.guardedChainRead(cctx, p.prev, src, way.chain()); err != nil {
 			if errors.As(err, new(*rootedChainError)) { // #2139 review H1
 				return fmt.Errorf("%w. To back up this source, %s", err, way.full())
 			}
@@ -149,7 +161,8 @@ func resumeGuard(state *resume.UploadState) manifest.DeletionGuard {
 		empty = "--allow-empty-source (allow_empty_source in a watch path's config)"
 		most = "--max-delete-percent (max_delete_percent in a watch path's config)"
 	}
-	on := fmt.Sprintf(" on a new run, once `cargoship resume clean %s` removes this upload's resume state", state.UploadID)
+	on := fmt.Sprintf(" on a new run, once `cargoship resume clean %s` removes this upload's resume state",
+		shellArg(state.UploadID))
 	return manifest.DeletionGuard{AllowEmptySource: s.AllowEmptySource, MaxDeletePercent: s.MaxDeletePercent,
 		EmptySourceOptIn: empty + on, MaxDeleteOptIn: most + on}
 }
@@ -264,14 +277,15 @@ func (e *nothingLeftError) Error() string {
 			"%s, the version it builds on, %s gone from it. %s. If those files really are gone, remove the upload's "+
 			"resume state with `cargoship resume clean %s`, delete what it stored with `cargoship delete %s`, and run "+
 			"%s again, which records them deleted", e.planned, files, e.uploadID, e.root, e.gone,
-			plural(e.gone, "file", "files"), e.prevUploadID, plural(e.gone, "is", "are"), check, e.uploadID, e.upload,
+			plural(e.gone, "file", "files"), e.prevUploadID, plural(e.gone, "is", "are"), check, shellArg(e.uploadID),
+			shellArg(e.upload),
 			cycleName(e.cycle))
 	}
 	return fmt.Sprintf("resume refused: none of the %d %s upload %s was storing is in %s now, and nothing else in it has "+
 		"changed since upload %s, the version it builds on. %s. If the source really is as it should be, the upload "+
 		"has nothing left to store: remove its resume state with `cargoship resume clean %s`, and delete what it "+
-		"stored with `cargoship delete %s`", e.planned, files, e.uploadID, e.root, e.prevUploadID, check, e.uploadID,
-		e.upload)
+		"stored with `cargoship delete %s`", e.planned, files, e.uploadID, e.root, e.prevUploadID, check,
+		shellArg(e.uploadID), shellArg(e.upload))
 }
 
 // deletionsOverCapError refuses the resume of a sync's upload whose
@@ -313,7 +327,8 @@ func (e *deletionsOverCapError) Error() string {
 		"kept. If the deletions are real, remove the upload's resume state with `cargoship resume clean %s`, delete "+
 		"what it stored with `cargoship delete %s` once nothing under it has been written for 15 minutes (delete "+
 		"refuses sooner), and run %s again with a higher %s (100 turns the cap off), which records them deleted",
-		e.uploadID, c.Deleted, c.PreviousFiles, e.prevUploadID, c.Percent(), limit, e.again, e.uploadID, e.upload,
+		e.uploadID, c.Deleted, c.PreviousFiles, e.prevUploadID, c.Percent(), limit, e.again, shellArg(e.uploadID),
+		shellArg(e.upload),
 		cycleName(e.cycle), most)
 }
 
@@ -324,7 +339,7 @@ func (e *deletionsOverCapError) Unwrap() error { return e.err }
 func (w incrementalWay) again(id string) string {
 	switch w.by {
 	case resumeByCommand:
-		return "`cargoship resume " + id + "`"
+		return "`cargoship resume " + shellArg(id) + "`"
 	case resumeByCreate:
 		return "the same `cargoship create upload --resume` command"
 	}

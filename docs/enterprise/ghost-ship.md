@@ -316,8 +316,42 @@ watch path /volume1/share/docs is now reached through the link /volume1/share, w
 
 Before v0.53.0, anyone who could write to a directory above the watch path could
 swap it for a link in that window, and the cycle backed up the other tree under the
-watch path's name. A swap that is put in place and taken away again between two of
-these checks, during a scan, is still not seen.
+watch path's name. A swap put in place and taken away again between two of these
+checks still was: the scans read the directory by its path. Since v0.54.0 the cycle
+opens the directory once, just after its link check, and the directory it records
+is the one that handle is open on, so no link can come and go between the two
+([#2273](https://github.com/scttfrdmn/cargoship/issues/2273)). Each later check
+compares the path with that directory. What the cycle stores is read through the
+handle, following no link below it, whatever the path names by then:
+
+- the delta scan's listing of the tree, and its stat of each entry;
+- the probe of whether the source ignores case, which the version records;
+- the upload's scan, and each read of a file's bytes: the archive, the compression
+  probe, a direct upload, a resume's re-read, and the check after the upload that a
+  deduplicated original is still as it was hashed.
+
+Some reads still go by path, and none of them decides what bytes are stored:
+
+- [Magika](/guides/features/magika), when it is on, is given each file's path, and its
+  answer chooses only the compression level;
+- the estimates that pick the transfer mode, the worker and shard counts, and the
+  budget gate's object count read the sizes of the files by path.
+
+A watch path that was itself a link as the cycle opened it, just after its check,
+is refused (`… was a symbolic link when this cycle opened it …`), and so is one
+that was a file, or on Windows a junction, then (`… was no directory when this
+cycle opened it …`). A watch
+directory the agent can see but not list is reported as unreadable
+(`cannot read source directory … permission denied`), not as replaced. A walk
+goes no deeper than a walk by path could: a path as long as `PATH_MAX` (4096
+bytes on Linux, 1024 on macOS and the BSDs, 32,767 UTF-16 code units on Windows) is
+reported and not walked into, so a
+tree built deep inside the watch path can't use up the agent's file descriptors or
+memory.
+
+On Windows a directory above the watch path can't be renamed while a cycle
+holds that handle (`Access is denied`): for the whole cycle now, where before
+only during its scan and its reads.
 
 ### `exclude_patterns`
 
@@ -366,10 +400,10 @@ the `docker compose exec ghostship cargoship sync --force …` command to run, w
 of the watch path's patterns as an `--exclude`, and its encryption
 ([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Before, it named a bare `cargoship sync --force`,
 which backed up the excluded files. If you ran that bare sync, its full version holds
-the files the patterns keep out, and the command now named leaves them out. When they
+the files the patterns keep out, and the command now named excludes them. When they
 are most of the dataset, the deletion guard refuses that full version (`refusing to
 upload a full version of … without N of the M files … (upload …; P%, over the 50%
-cap)`), and names new excludes as a cause. Check that the files it leaves out are the
+cap)`), and names new excludes as a cause. Check that the files it would drop are the
 ones the patterns keep out, then add `--max-delete-percent` to the command, once, a
 little above the `P%` it reports: for 64%, `--max-delete-percent 70`. The guard still
 refuses a run whose source is missing more than that, which `--max-delete-percent 100`
@@ -673,7 +707,8 @@ docker compose exec ghostship rm '/home/cargoship/.cargoship/manifest-cache/<has
 ```
 
 For an agent run without compose, `rm` the path the error names on the host that runs it.
-The next cycle uploads the full version and records the count it finds. Or raise the watch
+An agent on Windows names `Remove-Item -LiteralPath`, quoted for PowerShell, in place of
+both ([#2046](https://github.com/scttfrdmn/cargoship/issues/2046)). The next cycle uploads the full version and records the count it finds. Or raise the watch
 path's `max_delete_percent` (`100` turns the check off) and re-sign the config.
 
 A record that can't be read, which the heartbeat warns about, isn't taken as no count. Until a
@@ -1108,11 +1143,25 @@ A daemon already runs every cycle, so drop the cron entry beside it. Also, an ag
 saves a config over a saved config of a higher version. If one appears (another agent the
 lock didn't stop), the save is refused, and the next cycle reloads the saved config and
 checks the pulled config against it, running the saved config's version if the pulled
-one is refused. That check reads the saved config and then replaces it, two steps, so it
-is the lock that keeps another agent's save out from between them; without the lock it only
-narrows the window. An agent that can't create the lock file, because it can't write the
-baseline directory, warns and runs without it: it can't save a config there either, so
-it adopts none (see above).
+one is refused. Since v0.54.0
+([#2408](https://github.com/scttfrdmn/cargoship/issues/2408)), it doesn't save another
+config over a saved one of the same version, or a config with an unbound signature over a
+saved one with a bound signature, either. A version names one config, and a writer that
+has adopted a bound config refuses an unbound one (both below). But the agent checks the
+pulled config only against the config it runs, which may be older. Those saves are refused the same way,
+and the same-version error names both SHA-256 digests. Before, such a config replaced the
+saved one and was adopted. That let a config edited without a version bump, or a replayed
+one, past the one-config-per-version check. An unbound one left the writer's saved config
+unbound, so every later start accepted unbound configs. These checks apply only over a
+saved config that verifies against the trusted key, so after a key rotation the config
+signed with the new key replaces it. The scope check is not among them. A pulled config of a
+higher version that widens scope is judged against the config the agent runs, not against
+a newer one that another agent saved and this one hasn't loaded. That is one more reason
+to run one agent per writer. Each of these checks reads the saved config and then replaces
+it, two steps, so it is the lock that keeps another agent's save out from between them;
+without the lock it only narrows the window. An agent that can't create the lock file,
+because it can't write the baseline directory, warns and runs without it: it can't save a
+config there either, so it adopts none (see above).
 
 ::: warning Keep the baseline directory on a local disk
 The lock is only as good as the file system's locking. On an NFS or SMB share, a lock
@@ -1372,9 +1421,16 @@ no action now. A note never makes a writer `HEALTHY NO`, and `fleet monitor` log
 info, never warning or alerting on it. The table shows a source's note as the last error
 (`note: …`) only when the writer has no error or warning; `--json` keeps a source's `note`
 beside its `warning`. A failed cycle clears it, as it clears the warning. An agent before
-v0.52.0 writes none, and its heartbeat reads as one with no note. Today one note is
-written. Every manifest cache entry written before v0.52.0 records no chain of the
-versions its dataset runs through. A writer that can read its manifests reads the chain
+v0.52.0 writes none, and its heartbeat reads as one with no note. Two kinds are written.
+The first says what the cycle's check of the chain it builds on accepted without proving
+it: a version sealed under a key you passed to `ghostship run --trust-manifest-key`
+("trusted on request"), or a manifest too old to show whether it was replaced
+([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). The agent logs it at info
+too. A version sealed under any other key than the fleet's `kms_key_id` isn't a note: the
+cycle refuses to build on it and fails, with the refusal as its `last_error`. After the
+fleet moves to a new key, that is each cycle while a version sealed under the old key is
+in the chain, until the agent runs with `--trust-manifest-key OLD_KEY_ARN`. The second is about the manifest cache. Every manifest cache entry written before
+v0.52.0 records no chain of the versions its dataset runs through. A writer that can read its manifests reads the chain
 once, on its first cycle after the upgrade, and records it. A writer that can't, such as
 one with the write-only role, notes on every cycle that a version the chain runs through
 but the dataset reads no file from, deleted with `cargoship delete --allow-dependents`,
@@ -1442,7 +1498,9 @@ printable and why it isn't valid, and its heartbeat isn't used. In `--json` it h
 `"heartbeat": "invalid_writer_id"` and `invalid_writer_id`, the reason. `fleet monitor`
 counts it as stale and alerts on it. Before, the id was shown and alerted on as it was, so
 a newline in it split the `fleet status` row and added a header to the alert email's
-`Subject:` ([#2305](https://github.com/scttfrdmn/cargoship/issues/2305)).
+`Subject:` ([#2305](https://github.com/scttfrdmn/cargoship/issues/2305)). The Slack
+alert's `Project` field is made printable the same way since v0.54.0
+([#2352](https://github.com/scttfrdmn/cargoship/issues/2352)).
 
 A writer that checks in on time can still be failing, so `fleet monitor` checks a fresh
 heartbeat too. It alerts on the writer as **unhealthy** when it reports a `config_error`
@@ -1478,7 +1536,10 @@ agents report. Pass `--allow-empty` for a fleet whose agents haven't reported ye
 ### What fleet monitor alerts on
 
 Each condition alerts at most once per cooldown window (24 hours) for each writer, or for
-the fleet:
+the fleet. A pass where the listing works cuts the window of "Listing failed" to 1 hour
+from its last alert, and a pass where the budget check works does the same for "Budget
+check failed". So a failure after a recovery alerts within the hour, and one that fails
+on alternate passes alerts at most hourly:
 
 | Condition | When |
 |---|---|
@@ -1488,6 +1549,7 @@ the fleet:
 | Unreadable | Its heartbeat exists, but the monitor can't read it: no `s3:GetObject`, or no `kms:Decrypt` on the fleet key, or another error, such as throttling. Since v0.54.0 ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)). |
 | Listing failed | The listing of `writers/` failed, for lack of `s3:ListBucket` or another error, so no writer can be checked. Since v0.54.0 ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)). |
 | Empty fleet | No writer was found, unless `--allow-empty` is passed. |
+| Budget check failed | The pass couldn't check the budgets: the budget store can't be read, a budget can't be checked, or a budget alert failed to send, so no budget alert would go out. It is sent through the alert channels the monitor last loaded, so a store that stops loading doesn't silence it. Before v0.54.0 the monitor only logged it, and with `--once` a budget alert that failed to send didn't fail the run ([#2352](https://github.com/scttfrdmn/cargoship/issues/2352)). |
 
 It logs, and doesn't alert on: a source that failed its last cycle but succeeded within
 `--threshold` (degraded), a writer's `config_warning`, and a source's `note`.
@@ -1657,7 +1719,12 @@ agent stopped in between loses neither. A state the agent can't remove, or whose
 can't record, is logged at WARN and kept.
 
 Each writer's list is kept in the `cargoship-state` volume, at
-`~/.cargoship/ghostship/<writer-id>/unfinished-uploads.json`, so a restart keeps it. To drop
+`~/.cargoship/ghostship/<writer-id>/unfinished-uploads.json`, so a restart keeps it. It
+names each upload's bucket, prefix and source, so its directory is `0700` and the file
+`0600`; since v0.54.0 a save tightens a directory an older version made `0755`, and one
+whose mode it can't set is logged at WARN once (`… is saved, but other users of this
+machine may be able to read it …`) rather than failing the save
+([#1440](https://github.com/scttfrdmn/cargoship/issues/1440)). To drop
 an entry by hand, as for an upload in a bucket the agent can no longer list, stop the
 agent, delete the entry with that `upload_id` from the file's `uploads` array, and start
 the agent again:

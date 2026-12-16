@@ -144,7 +144,9 @@ func TestInfoJSON_WarnsOfMixedSourceRoots(t *testing.T) {
 		require.Error(t, err)
 		_, _, derr := downloadUploadManifest(ctx, e.s3, e.kms, e.bucket, prefix, missing, false)
 		require.Error(t, derr)
-		assert.EqualError(t, err, "failed to download manifest from S3: "+derr.Error())
+		// #2392: wrapped once; the not-found error already says it.
+		assert.EqualError(t, err, manifestReadError(derr).Error())
+		assert.Equal(t, 1, strings.Count(err.Error(), "failed to download manifest"), "%v", err)
 	})
 }
 

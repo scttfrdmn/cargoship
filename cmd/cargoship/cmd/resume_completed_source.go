@@ -8,7 +8,9 @@ import (
 	"path"
 	"strings"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
@@ -177,7 +179,9 @@ func settleCompleted(ctx context.Context, out, warn io.Writer, store syncManifes
 // resumeProject), with the --tag values it records (resumeTags, #1957 review
 // round 3), or else c's. The upload's storage class is its state's,
 // and its size what its files hold, as a resume records it
-// (resumedUploadBytes), in the objects its manifest names (manifestObjects).
+// (resumedUploadBytes), in the objects its manifest names (manifestObjects),
+// each billed at its class's minimum where the manifest gives its size
+// (manifestSmall, #2275).
 // Its accrual entry books it from when the upload's first run started, as a
 // resume's record books what the interrupted runs stored (#2199).
 // The manifest doesn't record which class each object is in, so an
@@ -205,7 +209,7 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: upload %s is stored, and may be recorded nowhere, but its "+
 			"local resume state, which records the class and project it was stored with, can't be read: %v. If nothing "+
 			"recorded it, `cargoship budget reconcile %s --location %s --adopt --apply` records it\n",
-			id, err, reconcileProject(c.projectID), c.location)
+			id, err, shellArg(reconcileProject(c.projectID)), shellArg(c.location))
 		return
 	default:
 		return
@@ -237,7 +241,7 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 	if err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: nothing recorded the cost of upload %s, which is stored, and "+
 			"its final manifest can't be read to record it: %v. `cargoship budget reconcile %s --location %s --adopt "+
-			"--apply` records it\n", id, err, reconcileProject(c.projectID), c.location)
+			"--apply` records it\n", id, err, shellArg(reconcileProject(c.projectID)), shellArg(c.location))
 		return
 	}
 	c.uploadID, c.usage = id, nil
@@ -245,6 +249,11 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 		c.storageClass = state.StorageClass
 	}
 	c.bytes, c.stored, c.objects = resumedUploadBytes(m, state.TotalBytes), manifest.UploadStoredBytes(m), manifestObjects(m) // #1702
+	// #2275: and the objects under 128 KB, where m gives each one's size, so
+	// each is billed at its class's minimum, as S3 bills it. It was billed
+	// on their average size, which bills a mix of sizes low.
+	c.usage = []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(c.storageClass), SizeBytes: c.bytes,
+		StoredBytes: c.stored, Objects: c.objects, Small: manifestSmall(m)}}
 	// #2199: runs before this one stored all of it, from when the first
 	// started, which errs high by what the later ones stored. Booked from
 	// now, none of its storage until now was.
@@ -270,6 +279,47 @@ func manifestObjects(m *manifest.Manifest) int64 {
 		return int64(n)
 	}
 	return int64(max(m.TotalChunks, len(m.Chunks)))
+}
+
+// manifestSmall is, of the data objects m's upload stores (manifestObjects),
+// those under 128 KB, at what S3 stores of each (#2275): a direct upload's
+// files, one object a key at its file's size, as DirectObjects counts them,
+// and a chunked upload's chunks, each at its object's size where m proves it
+// (manifest.StoredChunkSize). nil where m doesn't give each one's size: a
+// chunk whose size it doesn't prove, or one it doesn't list (TotalChunks),
+// whose record is then billed on its objects' average size, as before, and
+// an upload of no objects.
+func manifestSmall(m *manifest.Manifest) *pricingfallback.SmallObjects {
+	var s pricingfallback.SmallObjects
+	var objects int
+	if m.IsDirectUpload() {
+		seen := make(map[string]bool, len(m.Files))
+		for i := range m.Files {
+			f := &m.Files[i]
+			if f.S3Key == "" || seen[f.S3Key] {
+				continue
+			}
+			seen[f.S3Key] = true
+			objects++
+			s.Add(f.Size)
+		}
+	} else {
+		if len(m.Chunks) < m.TotalChunks {
+			return nil
+		}
+		for i := range m.Chunks {
+			n := manifest.StoredChunkSize(&m.Chunks[i], m.Version)
+			if n <= 0 {
+				return nil
+			}
+			objects++
+			s.Add(n)
+		}
+	}
+	if objects == 0 {
+		return nil
+	}
+	return &s
 }
 
 // recordBuiltOn is recordFoundCompleted for version id under store, which a
@@ -303,15 +353,16 @@ func recordCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager, don
 // also checks the storage class and the --tier-* settings, --auto-tier
 // included (resumeStorageClass, resumeTierSettings, round 5), #1896, the
 // project (resumeProject), and #1957 review round 3, the --tag values
-// (resumeTags). Each refuses with exit 2, in the words a resume of an
-// unfinished upload gets.
+// (resumeTags), and #2313 review, the --tag-chunks, --enable-dedup and
+// --no-file-checksums it was stored with (resumeStoreSettings). Each refuses
+// with exit 2, in the words a resume of an unfinished upload gets.
 //
 // Round 3 checked none of them before it said there was nothing to upload. So
 // `--kms-key-id K` on a completed plaintext upload, or `--storage-class
 // GLACIER` on a STANDARD one, exited 0, and nothing said its data isn't under
 // K or in GLACIER. Before round 3 the resume was refused for each. The flags
 // that only shape how a run writes (the transfer mode, the shard count, the
-// chunk flags) aren't checked: there is nothing to write, and they don't
+// other chunk flags) aren't checked: there is nothing to write, and they don't
 // change what the completed upload holds for the user. answered is set when
 // the user answered "yes" at the prompt, as for settleResume.
 func completedKept(settings *config.FileSettings, state *resume.UploadState, asked resumeAsked, answered bool) error {
@@ -334,6 +385,13 @@ func completedKept(settings *config.FileSettings, state *resume.UploadState, ask
 		// #1957 review round 3: and the --tag values it was started with,
 		// which label that record.
 		_, err = resumeTags(state, asked.tags, asked.changed("tag"), asked.restart())
+	}
+	if err == nil {
+		// #2313 review: and how its data was stored: tagged for a lifecycle
+		// rule, deduplicated, with per-file checksums. A --tag-chunks on a
+		// completed untagged upload said there was nothing to upload, and
+		// none of its chunks is tagged.
+		_, err = resumeStoreSettings(state, asked.store, asked.changed, asked.restart())
 	}
 	if err != nil && answered {
 		return fmt.Errorf("%w. Answering no to the prompt starts a new upload instead", err)
@@ -471,10 +529,10 @@ func supersedeEncryption(was *resume.UploadState, f encryptionFlags, by, absPath
 		switch {
 		case was.EncryptManifest:
 			return fmt.Errorf("%w: %s, whose manifest, which lists every file's path, create upload would write in "+
-				"plaintext: it takes no --encrypt-manifest. Run `cargoship upload %s s3://%s/%s --kms-key-id %s "+
+				"plaintext: it takes no --encrypt-manifest. Run `cargoship upload %s %s --kms-key-id %s "+
 				"--encrypt-manifest` to store it encrypted as the completed upload is, or create upload without --resume "+
-				"to start a new upload with a plaintext manifest", ErrUsage, what, absPath, was.Bucket, was.Prefix,
-				keyOrPlaceholder(was.KMSKeyID))
+				"to start a new upload with a plaintext manifest", ErrUsage, what, shellArg(absPath),
+				shellArg("s3://"+was.Bucket+"/"+was.Prefix), shellArg(keyOrPlaceholder(was.KMSKeyID)))
 		case f.kmsKeyID != "":
 			return nil
 		}

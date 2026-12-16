@@ -1004,7 +1004,7 @@ func runCostUpload(ctx context.Context, stderr io.Writer, region, bucket, prefix
 	// Download manifest (decryption-aware: handles --encrypt-manifest uploads, #479).
 	m, err := manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
 	if err != nil {
-		return fmt.Errorf("failed to download manifest from S3: %w", err)
+		return manifestReadError(err) // #2392: once
 	}
 
 	// Calculate total stored size. Direct uploads (len(Chunks)==0) have no

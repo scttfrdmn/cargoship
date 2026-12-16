@@ -121,7 +121,11 @@ cargoship upload ./my-data s3://my-bucket/archives/ --no-file-checksums
 ```
 
 Only use `--no-file-checksums` when upload speed matters more than per-file
-verifiability; chunk-level checksums are still recorded either way. See the
+verifiability; chunk-level checksums are still recorded either way. Without
+per-file checksums a resume can't re-read what it skips: it takes a stored file
+as unchanged on its size and modification time alone
+([resuming](/guides/resuming#how-it-works),
+[#2369](https://github.com/scttfrdmn/cargoship/issues/2369)). See the
 [Integrity model](/project/integrity) for what the checksums guarantee.
 
 ## Incremental sync

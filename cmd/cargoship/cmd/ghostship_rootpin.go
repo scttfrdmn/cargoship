@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+
+	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 )
 
 // Where a ghostship cycle checks again that it reads the directory its check
@@ -28,26 +30,51 @@ const (
 // be the directory the check found, by device and inode (on Windows, volume
 // and file ID).
 //
-// That leaves a link put in place after one of those checks and taken away
-// before the next. The scans read the tree by its path, below a root opened
-// by its path; scanning relative to a handle opened at the check would close
-// that too.
+// That left a link put in place after one of those checks and taken away
+// before the next: the scans read the tree by its path. #2273: the cycle
+// opens the directory once, as its check pins it (holdRoot), and both scans
+// read below that one handle, following no link (sourcefs.Root). #2273
+// review: the pin's identity is the handle's, so there is no time between
+// the pin and the open for a link to come and go in, and each check
+// compares the path with the directory the cycle reads.
 type rootPin struct {
-	watch string      // the watch path as configured
-	dir   string      // the directory the cycle backs up, its sourcePath
-	id    os.FileInfo // dir's identity at the check; nil when it couldn't be read then
+	watch  string      // the watch path as configured
+	dir    string      // the directory the cycle backs up, its sourcePath
+	id     os.FileInfo // the identity of the directory the cycle holds open; nil when it couldn't be opened
+	notDir os.FileInfo // the lstat of dir as the cycle opened it, when it was no directory then
 }
 
-// pinRoot is the pin of dir, the directory a cycle backs up for watch path
-// watch, read just after the cycle's check of watch. A directory that can't be
-// read then has no identity: the scan names it (#705), and only a link on its
-// path is checked for.
-func pinRoot(watch, dir string) *rootPin {
-	id, err := rootIdentity(dir)
-	if err != nil {
-		id = nil
+// holdRoot opens dir, the directory a cycle backs up for watch path watch,
+// for the cycle's reads, just after the cycle's check of watch (#2273), and
+// pins the cycle to the directory it opened: the pin's identity is read from
+// the handle. The caller closes the root. A directory that can't be opened
+// has no identity: nothing is read through the root, the scan names why
+// (#705), and only a link on its path is checked for. #2273 review: one the
+// agent can stat but not list, as a share it may not read, was refused as
+// replaced, as the pin was a stat of its path and the open failed. One that
+// was no directory as it was opened, as a link swapped in for it since the
+// check, is refused at each check: the cycle holds nothing it could read.
+func holdRoot(watch, dir string) (*rootPin, *sourcefs.Root) {
+	root := sourcefs.Open(dir)
+	pin := &rootPin{watch: watch, dir: dir}
+	switch info, err := root.Stat(); {
+	case err != nil:
+	case root.Held():
+		pin.id = info
+	default:
+		pin.notDir = info
 	}
-	return &rootPin{watch: watch, dir: dir, id: id}
+	return pin, root
+}
+
+// holdingRoot is p, a cycle of watch path watch whose sourcePath is the
+// directory its check found, holding that directory open for its reads,
+// pinned to it (holdRoot): the cycle runs through p.root, which the caller
+// closes, and checks its path at each stage (rootPin.check).
+func (p syncRunParams) holdingRoot(watch string) syncRunParams {
+	pin, root := holdRoot(watch, p.sourcePath)
+	p.rootCheck, p.root = pin.check, root
+	return p
 }
 
 // rootIdentity is what os.SameFile compares of directory dir. Elsewhere than
@@ -67,19 +94,22 @@ func rootIdentity(dir string) (os.FileInfo, error) {
 }
 
 // check returns the refusal of the cycle at stage (rootBeforeScan and so on)
-// when the pinned directory isn't the one the check found any more: a link is
-// on its path now, it is another directory, or it can't be read. nil when it
-// is.
+// when the path of the pinned directory doesn't name the one the cycle holds
+// open any more: a link is on its path now, it is another directory, or it
+// can't be read. nil when it does.
 func (r *rootPin) check(stage string) error {
-	what := "watch path " + r.watch
-	if r.dir != r.watch {
-		what += " (the directory " + r.dir + ")"
-	}
-	tail := fmt.Sprintf("so the cycle stopped %s (#2206): it would back up another directory under this watch "+
-		"path's name. Check who can change the directories above it; the next cycle checks the path again", stage)
+	what, tail := r.refusal(stage)
 	if link := linkInPath(r.dir); link != "" {
 		return fmt.Errorf("%s is now reached through the link %s, which it wasn't when this cycle checked it, %s",
 			what, link, tail)
+	}
+	if r.notDir != nil {
+		was := "no directory"
+		if r.notDir.Mode()&os.ModeSymlink != 0 {
+			was = "a symbolic link"
+		}
+		return fmt.Errorf("%s was %s when this cycle opened it, just after its check found a directory there, %s",
+			what, was, tail)
 	}
 	if r.id == nil {
 		return nil
@@ -93,6 +123,18 @@ func (r *rootPin) check(stage string) error {
 			"was replaced, %s", what, tail)
 	}
 	return nil
+}
+
+// refusal is what a refusal of the cycle at stage says: what it refuses, and
+// why and what to do.
+func (r *rootPin) refusal(stage string) (what, tail string) {
+	what = "watch path " + r.watch
+	if r.dir != r.watch {
+		what += " (the directory " + r.dir + ")"
+	}
+	tail = fmt.Sprintf("so the cycle stopped %s (#2206): it would back up another directory under this watch "+
+		"path's name. Check who can change the directories above it; the next cycle checks the path again", stage)
+	return what, tail
 }
 
 // recheckRoot is p.rootCheck(stage), the check that sourcePath is still the
