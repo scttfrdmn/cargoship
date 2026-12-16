@@ -692,9 +692,9 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 }
 
 // cleanedCounts is, by upload, what the listing of a prefix path.Join
-// changes counted of each under the prefix cleaned, by class
-// (addCleanedFiles).
-type cleanedCounts map[string]map[string]cost.ListedClass
+// changes counted of each under the prefix cleaned (addCleanedFiles): its
+// data by class, and their small objects (Small, #2275).
+type cleanedCounts map[string]cost.ListedUpload
 
 // leaveCleanedCounted takes out of the listing of each location that is
 // another listed location's prefix as path.Join cleaned it, s3://b/x/y for
@@ -712,12 +712,15 @@ type cleanedCounts map[string]map[string]cost.ListedClass
 // adopted them again under x//y, where the final manifest is, and the ledger
 // counted them twice too (the #2442 review, round 2). Left out of x/y's
 // listing, they are adopted there no more, and an entry not yet placed is
-// placed at x//y, the one listing that holds the upload. The rest of the upload
-// there, which nothing counted, is left, with the dates of all of it, which
-// bound its own; the upload, when nothing is left, but its manifests,
-// partial manifests and backups. A listing there with a final manifest of the
-// upload, or that counts less of a class than was counted, as one does when
-// objects changed between the two listings, is left as it is.
+// placed at x//y, the one listing that holds the upload. The rest of the
+// upload there, which nothing counted, is left, with the dates of all of
+// it, which bound its own; the upload, when nothing is left, but its
+// manifests, partial manifests and backups. Small, the rest's small
+// objects by class, is what was listed less what was counted, class by
+// class (withoutCountedSmall), so it still counts exactly what Data does.
+// A listing there with a final manifest of the upload, or that counts less
+// of a class than was counted, as one does when objects changed between
+// the two listings, is left as it is.
 func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCounts) {
 	at := make(map[string]int, len(listings))
 	for i, l := range listings {
@@ -737,17 +740,51 @@ func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCount
 			if !ok || u.Manifest || u.Unmeasured != "" || len(u.Rebalance) > 0 {
 				continue
 			}
-			rest, ok := withoutCounted(u.Data, counted)
+			rest, ok := withoutCounted(u.Data, counted.Data)
 			switch {
 			case !ok:
 			case len(rest) == 0 && u.Other == 0:
 				delete(listings[j].Uploads, id)
 			default:
-				u.Data = rest
+				u.Data, u.Small = rest, withoutCountedSmall(u.Small, counted.Small, rest)
 				listings[j].Uploads[id] = u
 			}
 		}
 	}
+}
+
+// withoutCountedSmall is small, an upload's listed small objects by class
+// (#2275), less counted, what was counted of them elsewhere, for rest, what
+// is left of its data (withoutCounted): a class rest has none of is left
+// out, and a class counted in part has what was counted taken off. A class
+// whose rest it can't then count exactly, as Data does, which listings
+// that changed between them can make it, is left out too: a class with no
+// Small is priced on its average object size, and one Small counts wrong
+// would be priced wrong (#2442 review). A class nothing counted keeps its
+// Small, and nil is none left.
+func withoutCountedSmall(small, counted map[string]cost.ListedSmall, rest map[string]cost.ListedClass) map[string]cost.ListedSmall {
+	if len(rest) == 0 {
+		return nil
+	}
+	out := maps.Clone(small)
+	for class, c := range counted {
+		s, listed := out[class]
+		d, left := rest[class]
+		if !listed {
+			continue
+		}
+		s.Objects, s.Bytes = s.Objects-c.Objects, s.Bytes-c.Bytes
+		s.Small.Objects, s.Small.Bytes = s.Small.Objects-c.Small.Objects, s.Small.Bytes-c.Small.Bytes
+		if !left || s.Objects != d.Objects || s.Bytes != d.Bytes || s.Small.Validate(d.Objects, d.Bytes) != nil {
+			delete(out, class)
+			continue
+		}
+		out[class] = s
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // withoutCounted is data, an upload's listed data by class, less counted,
@@ -1027,7 +1064,7 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 		}
 		uploads[id] = u
 		if len(there.Data) > 0 {
-			counts[id] = there.Data
+			counts[id] = there
 		}
 	}
 	return false, nil

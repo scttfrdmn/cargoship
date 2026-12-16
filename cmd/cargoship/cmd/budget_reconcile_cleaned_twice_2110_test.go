@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -175,7 +176,7 @@ func TestBudgetReconcile_AnEntryLocatedAtTheCleanedPrefixIsCountedOnce(t *testin
 func TestLeaveCleanedCounted(t *testing.T) {
 	std := string(s3types.ObjectStorageClassStandard)
 	ia := string(s3types.ObjectStorageClassStandardIa)
-	counted := cleanedCounts{"V": {std: {Bytes: 30, Objects: 2}}}
+	counted := cleanedCounts{"V": {Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}}}}
 	for _, tc := range []struct {
 		name string
 		at   cost.ListedUpload // V's listing under x/y
@@ -189,6 +190,12 @@ func TestLeaveCleanedCounted(t *testing.T) {
 		{name: "another class", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}, ia: {Bytes: 9, Objects: 1}}},
 			want: &cost.ListedUpload{Data: map[string]cost.ListedClass{ia: {Bytes: 9, Objects: 1}}}},
 		{name: "a partial manifest beside it", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}}, Other: 1},
+			want: &cost.ListedUpload{Other: 1}},
+		// With its objects' sizes (#2275): no data left, so no Small (#2442
+		// review, Nit 1).
+		{name: "a partial manifest beside it, its sizes listed", at: cost.ListedUpload{
+			Data:  map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}},
+			Small: map[string]cost.ListedSmall{std: {Objects: 2, Bytes: 30, Small: pricingfallback.SmallObjectsOf(10, 20)}}, Other: 1},
 			want: &cost.ListedUpload{Other: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -239,6 +246,62 @@ func TestLeaveCleanedCounted(t *testing.T) {
 			}
 			leaveCleanedCounted(listings, []cleanedCounts{counted, nil})
 			assert.Equal(t, tc.at, listings[1].Uploads["V"])
+		})
+	}
+}
+
+// TestLeaveCleanedCounted_KeepsSmallPerClass pins the #2442 review's Nit 1:
+// with each object's size listed (Small, #2275), what is left of V under x/y
+// keeps Small for exactly its Data, class by class, as withoutSmall checks.
+// Taking the counted files out of Data alone left Small counting them: 35 B
+// in 3 objects of STANDARD beside 5 B in 1 object of Data, a class Data
+// lacks, or Small with no Data at all.
+func TestLeaveCleanedCounted_KeepsSmallPerClass(t *testing.T) {
+	written := time.Now().Add(-time.Hour)
+	std, ia := s3types.ObjectStorageClassStandard, s3types.ObjectStorageClassStandardIa
+	type object struct {
+		key   string
+		size  int64
+		class s3types.ObjectStorageClass
+	}
+	for _, tc := range []struct {
+		name  string
+		extra []object                    // more of V's root under x/y
+		want  map[string]cost.ListedClass // what is left of V's data there, by class
+	}{
+		{name: "an object beside its files, in their class", extra: []object{{"x/y/uploads/V/other.bin", 5, std}},
+			want: map[string]cost.ListedClass{string(std): {Bytes: 5, Objects: 1}}},
+		{name: "an object in another class", extra: []object{{"x/y/uploads/V/other.bin", 5, ia}},
+			want: map[string]cost.ListedClass{string(ia): {Bytes: 5, Objects: 1}}},
+		{name: "one in their class and one in another", extra: []object{{"x/y/uploads/V/other.bin", 5, std}, {"x/y/uploads/V/more.bin", 9, ia}},
+			want: map[string]cost.ListedClass{string(std): {Bytes: 5, Objects: 1}, string(ia): {Bytes: 9, Objects: 1}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeBuckets{pageSize: 1000}
+			f.put("b", fileA2136, 10, std, written)
+			f.put("b", fileB2136, 20, std, written)
+			for _, o := range tc.extra {
+				f.put("b", o.key, o.size, o.class, written)
+			}
+			storeManifest2095(t, f, ownV2136, manifestV2136())
+			var listings []cost.ReconcileListing
+			var counted []cleanedCounts
+			for _, prefix := range []string{"x//y", "x/y"} {
+				uploads, counts, missing, err := listReconcileLocationCounting(context.Background(), f, "b", prefix, nil)
+				require.NoError(t, err)
+				require.False(t, missing)
+				listings = append(listings, cost.ReconcileListing{Location: cost.UploadLocation("b", prefix), Uploads: uploads})
+				counted = append(counted, counts)
+			}
+			require.NotEmpty(t, counted[0], "the listing of x//y counts V's files under x/y, or the test tests nothing")
+			leaveCleanedCounted(listings, counted)
+			left, held := withoutSmall(t, listings[1].Uploads)["V"]
+			require.True(t, held, "V's other objects there are left")
+			got := map[string]cost.ListedClass{}
+			for class, d := range left.Data {
+				got[class] = cost.ListedClass{Bytes: d.Bytes, Objects: d.Objects}
+			}
+			assert.Equal(t, tc.want, got, "what is left of V's data under x/y")
 		})
 	}
 }
