@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,6 +101,35 @@ func TestRefuseUnstoredKeptObjects(t *testing.T) {
 		assert.Contains(t, warned.String(), "Warning: couldn't tell whether every object the kept versions name is stored")
 		assert.Contains(t, warned.String(), "the network went away")
 	})
+	// The #2443 review round 2, N2: the compaction of the copy an earlier
+	// release's prune stored, with V1 still listed, as that prune's refused
+	// deletes left it. Nothing is left to plan for it, and its key was
+	// named "missing before prune changed anything".
+	t.Run("a compaction an earlier release stored", func(t *testing.T) {
+		head := v2("copy")
+		compacted, err := plannedCompaction(ctx, inMemoryFetch([]*manifest.Manifest{v1, head}), head, "copy", prefix, v1.UploadID)
+		require.NoError(t, err)
+		require.Empty(t, compacted.PreviousManifestID)
+		for _, warn := range []*strings.Builder{nil, {}} {
+			var w io.Writer
+			if warn != nil {
+				w = warn // a dry run refuses too
+			}
+			err = refuseUnstoredKeptObjects(ctx, w, bucketOf("copy", stored), "copy", prefix, v1.UploadID,
+				[]*manifest.Manifest{compacted}, nil, []*manifest.Manifest{v1, compacted}, nil)
+			require.Error(t, err)
+			for _, want := range []string{
+				"refusing to prune: 1 kept version(s) name data objects at keys that aren't stored, so nothing was changed",
+				"s3://copy/archives/" + v1.Bucket + "/archives/uploads/" + chunk,
+				"the object is stored at the key without it (s3://copy/archives/uploads/" + chunk + ")",
+				"a compaction a prune before v0.54.0 stored names them",
+				"manifest.json.gz.pre-compact.bak",
+			} {
+				assert.Contains(t, err.Error(), want)
+			}
+			assert.NotContains(t, err.Error(), "missing before prune changed anything")
+		}
+	})
 	t.Run("a root listed already", func(t *testing.T) {
 		f := bucketOf(v1.Bucket, stored)
 		keys := []string{"archives/uploads/" + chunk}
@@ -166,6 +196,45 @@ func TestRefuseUnstoredKeptObjects_AChunkAtItsPriorKey(t *testing.T) {
 	} {
 		assert.Contains(t, err.Error(), want)
 	}
+
+	// The #2443 review round 2, N2: the same compaction stored by an
+	// earlier release, v1 still listed. Its own chunk is missing, and v1's
+	// is named where the compaction recorded it: each cause is named.
+	compacted, err := plannedCompaction(ctx, inMemoryFetch(all), v2, bucket, "", id1)
+	require.NoError(t, err)
+	err = refuseUnstoredKeptObjects(ctx, nil, f, bucket, "", id1, []*manifest.Manifest{compacted}, nil,
+		[]*manifest.Manifest{v1, compacted}, nil)
+	require.Error(t, err)
+	missingBefore, earlier, _ := strings.Cut(err.Error(), "These keys aren't stored either:")
+	assert.Contains(t, missingBefore, "refusing to prune: 1 kept version(s) name data objects that aren't stored, so nothing was changed")
+	assert.Contains(t, missingBefore, "s3://"+bucket+"/"+own+".")
+	assert.NotContains(t, missingBefore, recorded)
+	assert.Contains(t, missingBefore, "were missing before prune changed anything")
+	assert.Contains(t, earlier, "s3://"+bucket+"/"+recorded+".")
+	assert.Contains(t, earlier, "the object is stored at the key without it (s3://"+bucket+"/"+stored+")")
+}
+
+// TestKeyWithoutBucket pins the key shapes the #2443 review round 2's N2
+// names: a key with the bucket a version was copied from, under its
+// prefix, or with the uploads bucket at a bucket root, and none else.
+func TestKeyWithoutBucket(t *testing.T) {
+	for _, tc := range []struct {
+		prefix, key, want string
+	}{
+		{"archives", "archives/src/archives/uploads/u1/shard-0/chunk-0.tar.zst", "archives/uploads/u1/shard-0/chunk-0.tar.zst"},
+		{"a/b", "a/b/src/a/b/uploads/u1/shard-0/chunk-0.tar.zst", "a/b/uploads/u1/shard-0/chunk-0.tar.zst"},
+		{"/p/", "p/src/p/uploads/u1/files/a.txt", "p/uploads/u1/files/a.txt"},
+		{"", "uploads/uploads/u1/shard-0/chunk-0.tar.zst", "uploads/u1/shard-0/chunk-0.tar.zst"},
+		{"", "uploads/u1/shard-0/chunk-0.tar.zst", ""},
+		{"p", "p/uploads/u1/shard-0/chunk-0.tar.zst", ""},
+		{"p", "q/src/p/uploads/u1/shard-0/chunk-0.tar.zst", ""},
+		{"p", "p/src/q/uploads/u1/shard-0/chunk-0.tar.zst", ""},
+		{"p", "p/src", ""},
+	} {
+		got, ok := keyWithoutBucket(tc.prefix, tc.key)
+		assert.Equal(t, tc.want, got, "%q under %q", tc.key, tc.prefix)
+		assert.Equal(t, tc.want != "", ok, "%q under %q", tc.key, tc.prefix)
+	}
 }
 
 // TestRefuseUnstoredKeptObjects_ADryRunWarnsOfAFailedListOnly (the #2443
@@ -181,4 +250,20 @@ func TestRefuseUnstoredKeptObjects_ADryRunWarnsOfAFailedListOnly(t *testing.T) {
 	require.Error(t, err, "a kept version it can't read fails a dry run")
 	assert.Contains(t, err.Error(), "read kept version "+v1.UploadID)
 	assert.Empty(t, warned.String())
+
+	// The #2443 review round 2, N1: a LIST of the legacy root
+	// "<prefix>//uploads/<id>/", which the check makes for an object not
+	// found at its other keys, is a LIST too.
+	key := "uploads/" + v1.UploadID + "/shard-0/chunk-0.tar.zst"
+	v1.Chunks = []manifest.ChunkEntry{{S3Key: key, FileCount: 1, FilePaths: []string{"a.txt"}, CompressedSize: 1}}
+	v1.Files = []manifest.FileEntry{{Path: "a.txt", Size: 1, ChunkID: 0, S3Key: key}}
+	f.deniedPrefixes = map[string]bool{"b/p//uploads/" + v1.UploadID + "/": true}
+	err = refuseUnstoredKeptObjects(ctx, nil, f, "b", "p", v1.UploadID, []*manifest.Manifest{v1}, nil,
+		[]*manifest.Manifest{v1}, nil)
+	require.Error(t, err, "a real run refuses")
+	assert.Contains(t, err.Error(), "can't be told")
+	require.Contains(t, f.listed, "b/p//uploads/"+v1.UploadID+"/", "the legacy root is listed, or the test tests nothing")
+	require.NoError(t, refuseUnstoredKeptObjects(ctx, &warned, f, "b", "p", v1.UploadID, []*manifest.Manifest{v1}, nil,
+		[]*manifest.Manifest{v1}, nil), "a dry run warns")
+	assert.Contains(t, warned.String(), "Warning: couldn't tell whether every object the kept versions name is stored")
 }

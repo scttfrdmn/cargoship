@@ -118,8 +118,9 @@ the kept versions name, as each will be once compacted, is stored. When one
 isn't, it changes nothing, exits 1, and names the version and the objects,
 and whether they were missing already (a delete by hand, a lifecycle rule,
 or a delete or balance that didn't finish or is still running) or are keys a
-compaction would name that the versions don't read. A dry run that can't
-list them warns on stderr instead. Before it deletes anything, prune lists
+compaction would name that the versions don't read, or that one a prune
+before v0.54.0 stored names. A dry run that can't list them warns on stderr
+instead. Before it deletes anything, prune lists
 the versions again, and deletes nothing and exits 1 when a kept version
 builds on one it removes, through its manifest as stored then or through
 such a backup. It also checks again that every object the kept versions name
@@ -1830,9 +1831,12 @@ func refuseUnstoredKeptObjects(ctx context.Context, warn io.Writer, client s3Lis
 		return b.String()
 	}
 	if len(now) > 0 {
-		var b strings.Builder
-		for _, m := range now {
-			_, _ = fmt.Fprintf(&b, "\n  - %s.", m.String(bucket))
+		listed := func(ms []keptMissing) string {
+			var b strings.Builder
+			for _, m := range ms {
+				_, _ = fmt.Fprintf(&b, "\n  - %s.", m.String(bucket))
+			}
+			return b.String()
 		}
 		// The #2443 review, N2: and the compaction's cause, when it
 		// applies too, which the next run would refuse with once these are
@@ -1842,6 +1846,17 @@ func refuseUnstoredKeptObjects(ctx context.Context, warn io.Writer, client s3Lis
 			also = fmt.Sprintf("\nOnce they are stored, compacting %d kept version(s) would still name data objects at "+
 				"keys that aren't stored:%s\n%s", len(more), compacted(more), unnamableCompaction)
 		}
+		// The #2443 review round 2, N2: a compaction an earlier release
+		// stored, of the kind this check now refuses to write.
+		earlier, gone, at := earlierCompacted(ctx, client, bucket, prefix, now, known)
+		if len(gone) == 0 {
+			return fmt.Errorf("refusing to prune: %d kept version(s) name data objects at keys that aren't stored, so "+
+				"nothing was changed:%s\n%s%s", len(earlier), listed(earlier), earlierCompactionCause(bucket, at), also)
+		}
+		if len(earlier) > 0 {
+			also = fmt.Sprintf("\nThese keys aren't stored either:%s\n%s%s", listed(earlier), earlierCompactionCause(bucket, at),
+				also)
+		}
 		// The #2443 review, N1: prune had removed nothing, but a command
 		// beside it may have, after prune listed the versions.
 		return fmt.Errorf("refusing to prune: %d kept version(s) name data objects that aren't stored, so nothing was "+
@@ -1849,11 +1864,102 @@ func refuseUnstoredKeptObjects(ctx context.Context, warn io.Writer, client s3Lis
 			"delete or balance that didn't finish, or one still running beside prune may have removed them. If a "+
 			"command such as a balance is still running, run prune again once it is done. While one stays missing, a "+
 			"restore of that version can't bring those files back (`cargoship verify --deep` of it names them), and "+
-			"prune changes nothing%s", len(now), b.String(), also)
+			"prune changes nothing%s", len(gone), listed(gone), also)
 	}
 	return fmt.Errorf("refusing to prune: compacting %d kept version(s) would name data objects at keys that aren't "+
 		"stored, so nothing was changed:%s\nThe versions read every object they name as they are now. %s",
 		len(missing), compacted(missing), unnamableCompaction)
+}
+
+// earlierCompacted splits now, the objects the kept versions name as they
+// are now that aren't stored, into those a compaction an earlier release
+// stored names at keys its versions didn't read, earlier, and the rest,
+// gone (the #2443 review round 2, N2). Such a compaction is stored, so
+// there is nothing to plan for it, and the check finds its version naming
+// objects that aren't stored, as one whose objects were deleted. Its key
+// names a bucket: "P/B/P/uploads/…" under the prefix P, or "B/uploads/…"
+// at a bucket root, as the compaction of a version copied from bucket B
+// does, or of one a release before format 2.1 recorded at the root of a
+// bucket named uploads, and the object is stored at the key without it,
+// "P/uploads/…". at is that key of the first of earlier. A LIST that
+// fails leaves every one in gone: the refusal stands, with the cause it
+// can name.
+func earlierCompacted(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, now []keptMissing,
+	l *objectListing) (earlier, gone []keptMissing, at string) {
+	without := map[string]string{}
+	var candidates []string
+	for _, m := range now {
+		for _, k := range m.keys {
+			if c, ok := keyWithoutBucket(prefix, k); ok {
+				without[k] = c
+				candidates = append(candidates, c)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, now, ""
+	}
+	if l == nil {
+		l = newObjectListing()
+	}
+	found, err := l.find(ctx, client, bucket, prefix, candidates, nil)
+	if err != nil {
+		return nil, now, ""
+	}
+	for _, m := range now {
+		e, g := keptMissing{id: m.id}, keptMissing{id: m.id}
+		for _, k := range m.keys {
+			if _, ok := found[without[k]]; ok && without[k] != "" {
+				e.keys = append(e.keys, k)
+				if at == "" {
+					at = without[k]
+				}
+				continue
+			}
+			g.keys = append(g.keys, k)
+		}
+		if len(e.keys) > 0 {
+			earlier = append(earlier, e)
+		}
+		if len(g.keys) > 0 {
+			gone = append(gone, g)
+		}
+	}
+	return earlier, gone, at
+}
+
+// keyWithoutBucket is key, under prefix, with the bucket it names taken
+// out: "P/uploads/…" for "P/B/P/uploads/…", or "uploads/…" for
+// "B/uploads/…" at a bucket root (earlierCompacted). ok is false for a key
+// of any other shape.
+func keyWithoutBucket(prefix, key string) (string, bool) {
+	p := strings.Trim(prefix, "/")
+	rest, root := key, "uploads/"
+	if p != "" {
+		var ok bool
+		if rest, ok = strings.CutPrefix(key, p+"/"); !ok {
+			return "", false
+		}
+		root = p + "/uploads/"
+	}
+	_, tail, ok := strings.Cut(rest, "/")
+	if !ok || !strings.HasPrefix(tail, root) {
+		return "", false
+	}
+	return tail, true
+}
+
+// earlierCompactionCause says that the kept versions' objects
+// earlierCompacted found are named by a compaction an earlier release
+// stored, the first of them stored at at in bucket.
+func earlierCompactionCause(bucket, at string) string {
+	return fmt.Sprintf("Each of these keys names a bucket, as a key of a version copied from another bucket does, or "+
+		"one a release before format 2.1 recorded at a bucket root, and the object is stored at the key without it "+
+		"(s3://%s/%s): a compaction a prune before v0.54.0 stored names them, where its versions read them without it "+
+		"(https://github.com/scttfrdmn/cargoship/issues/2438). While `cargoship dataset versions` lists every version "+
+		"it builds on, the backup that prune left beside the version, manifest.json.gz.pre-compact.bak, reads them: "+
+		"copy it over manifest.json.gz, run `cargoship verify --deep` of the version, and move the backup elsewhere "+
+		"rather than delete it. Keep these versions: prune can't compact them", bucket, at)
 }
 
 // unnamableCompaction is why a compaction names objects at keys that aren't
@@ -2129,7 +2235,7 @@ func keptObjectsMissingIn(ctx context.Context, client s3ListObjectsAPI, bucket, 
 	if len(legacy) > 0 {
 		atLegacy, err := l.find(ctx, client, bucket, prefix, legacy, legacyPriors)
 		if err != nil {
-			return nil, err
+			return nil, &listingError{err: err} // the #2443 review round 2, N1
 		}
 		maps.Copy(found, atLegacy)
 	}
