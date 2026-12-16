@@ -31,7 +31,10 @@ anything else outside CargoShip aren't counted. See
 [What spend means](/guides/cost/pricing#what-spend-means), and
 [How an upload is priced](/guides/cost/pricing#how-an-upload-is-priced) for the
 per-object charges: the minimum sizes, the archive classes' 40 KB, the requests
-and the monitoring fee.
+and the monitoring fee. INTELLIGENT_TIERING is priced at its Frequent Access
+tier, STANDARD's price, which is the most it costs: objects S3 moves to its
+colder tiers cost less, and its archive tiers aren't modelled, so spend in it
+is an upper bound ([#2444](https://github.com/scttfrdmn/cargoship/issues/2444)).
 
 This is the canonical budget page. For the analytics behind budgets (forecasts,
 burn rate, exhaustion prediction) see [Cost management](/guides/cost/management);
