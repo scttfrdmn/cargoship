@@ -232,14 +232,22 @@ command for each failing version:
 [`cargoship balance <version> --repair`](/guides/inspecting#repairing-what-an-older-balance-moved-repair-since-v0-52-0).
 `--repair` points each MISBALANCED file whose original chunk still holds its own
 bytes back at that chunk. It is a dry run until `--execute`. Until you run it,
-don't prune, delete or otherwise balance that version, which can remove those
-chunks. For a file it can't repair, if the source still holds the file,
+`dataset prune` and `delete` refuse that version, their dry runs too, exit `1`,
+with nothing changed (since v0.54.0: a release before it doesn't check, so stop
+any scheduled prune or delete that one runs). Don't otherwise balance it, which
+can remove those chunks. For a file it can't repair, if the source still holds the file,
 `sync --force` stores a full version with its own bytes. If the bucket has S3
 Versioning, the manifest's noncurrent version from before the balance names the
 original chunks, as a last resort.
 
 A file whose order can't be told, and that nothing vouches for, is a warning,
-`⚠️  order unknown: N moved files`, with exit `0`. Its order can't be told
+`⚠️  order unknown: N moved files`, with exit `0`. But since v0.54.0
+`dataset prune` and `delete` refuse its version, as they refuse a failing one,
+until you pass them `--accept-unresolved`
+([#2432](https://github.com/scttfrdmn/cargoship/issues/2432)). A prune that
+merges such a file into a later version's compaction then records it in that
+compaction's `rebalance_check.unresolved`. Without that record, the merged
+entry would read as clean. Its order can't be told
 when the backup of a version that names other versions' chunks is gone, or
 when a backup is stored but can't be read: it is gone by the time it is read,
 it is archived, or it isn't a manifest. Such a backup clears nothing, though
@@ -250,7 +258,14 @@ storage class and can't be read until it is restored`: restore it (S3
 `RestoreObject`; `cargoship restore` doesn't restore it), then run `verify
 --deep` again. Once you accept such files as they are,
 `balance --repair --execute --accept-unresolved` marks the version checked,
-recording them as unresolved, so they aren't checked again.
+recording them as unresolved, so they aren't checked again. `verify --deep`
+still reports the files a version's mark records, as
+`accepted as unresolved, as they are: …` with a `⚠️  accepted as unresolved`
+warning, exit `0`.
+
+When the check of a file's content needs a chunk that is archived and not
+restored, `dataset prune` and `delete` name the chunk, and say to restore it
+first. Restored, the check reads it, and may clear the file or repair it.
 
 Two cases read as clean, with no per-file checksums and the backup gone:
 
