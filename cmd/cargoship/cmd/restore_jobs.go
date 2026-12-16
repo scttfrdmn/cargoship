@@ -687,13 +687,14 @@ func onlyUnchecked(stats *manifest.RestoreStats, n int64) bool {
 // some of: with --skip-existing when files it restores are already there,
 // written by it or kept by its --skip-existing, and the job doesn't record
 // the flag, as a download refuses a file already there by default (#2465
-// review, round 3's N3).
+// review, round 3's N3). The job's ID is quoted for the user's shell
+// (shellArg, #2046).
 func downloadRetry(job *restore.Job, stats *manifest.RestoreStats) string {
 	if there := stats.Restored + stats.Skipped; there > 0 && !job.SkipExisting {
 		return fmt.Sprintf("run `cargoship restore jobs download %s --skip-existing` to retry, which keeps the %d file(s) "+
-			"already there", job.ID, there)
+			"already there", shellArg(job.ID), there)
 	}
-	return fmt.Sprintf("run `cargoship restore jobs download %s` again to retry", job.ID)
+	return fmt.Sprintf("run `cargoship restore jobs download %s` again to retry", shellArg(job.ID))
 }
 
 // listKeys lists keys on w, one to a line: the first maxListedCopies of

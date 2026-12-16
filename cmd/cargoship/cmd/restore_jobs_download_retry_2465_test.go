@@ -41,7 +41,7 @@ func TestOnlyUnchecked(t *testing.T) {
 // TestDownloadRetry pins #2465 review, round 3's N3: a download refuses a
 // file already there by default, so a retry of one that restored files, or
 // kept them by its --skip-existing, is to be run with --skip-existing, unless
-// the job records it.
+// the job records it. The job's ID is quoted for the shell (#2046).
 func TestDownloadRetry(t *testing.T) {
 	const plain = "run `cargoship restore jobs download j1` again to retry"
 	tests := []struct {
@@ -58,6 +58,8 @@ func TestDownloadRetry(t *testing.T) {
 		{"recorded", restore.Job{ID: "j1", SkipExisting: true}, manifest.RestoreStats{Restored: 2, Failed: 1}, plain},
 		{"overwrite recorded", restore.Job{ID: "j1", Overwrite: true}, manifest.RestoreStats{Restored: 2, Failed: 1},
 			"run `cargoship restore jobs download j1 --skip-existing` to retry, which keeps the 2 file(s) already there"},
+		{"an ID to quote", restore.Job{ID: "j 1"}, manifest.RestoreStats{Failed: 1},
+			"run `cargoship restore jobs download 'j 1'` again to retry"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
