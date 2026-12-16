@@ -1,0 +1,67 @@
+package cmd
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/restore"
+)
+
+// TestOnlyUnchecked pins #2465 review, round 3's N2: a job's download stays
+// ready only when each file it failed is one of the files of objects it
+// couldn't check first, whose reads it withheld. A file failed for any other
+// reason, or more files failed than those, past the reasons the stats keep,
+// fails the job.
+func TestOnlyUnchecked(t *testing.T) {
+	unchecked := `S3 GetObject "k": ` + uncheckedRead + `: HeadObject "k": 403`
+	tests := []struct {
+		name  string
+		stats manifest.RestoreStats
+		n     int64
+		want  bool
+	}{
+		{"only unchecked", manifest.RestoreStats{Failed: 2, Errors: []string{unchecked, unchecked}}, 2, true},
+		{"fewer than read from them", manifest.RestoreStats{Failed: 1, Errors: []string{unchecked}}, 3, true},
+		{"one unpriced", manifest.RestoreStats{Failed: 2, Errors: []string{unchecked,
+			`S3 GetObject "e": e is in GLACIER_IR, which S3 bills each GB read of`}}, 2, false},
+		{"one missing", manifest.RestoreStats{Failed: 2, Errors: []string{unchecked,
+			`S3 GetObject "m": not sent, as the object is missing: NotFound; retrying won't help`}}, 2, false},
+		{"more than read from them, past the reasons kept", manifest.RestoreStats{Failed: 3, Errors: []string{unchecked}}, 2, false},
+		{"none read from them", manifest.RestoreStats{Failed: 1}, 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, onlyUnchecked(&tt.stats, tt.n))
+		})
+	}
+}
+
+// TestDownloadRetry pins #2465 review, round 3's N3: a download refuses a
+// file already there by default, so a retry of one that restored files, or
+// kept them by its --skip-existing, is to be run with --skip-existing, unless
+// the job records it.
+func TestDownloadRetry(t *testing.T) {
+	const plain = "run `cargoship restore jobs download j1` again to retry"
+	tests := []struct {
+		name  string
+		job   restore.Job
+		stats manifest.RestoreStats
+		want  string
+	}{
+		{"nothing there", restore.Job{ID: "j1"}, manifest.RestoreStats{Failed: 2}, plain},
+		{"restored", restore.Job{ID: "j1"}, manifest.RestoreStats{Restored: 2, Failed: 1},
+			"run `cargoship restore jobs download j1 --skip-existing` to retry, which keeps the 2 file(s) already there"},
+		{"kept", restore.Job{ID: "j1"}, manifest.RestoreStats{Restored: 1, Skipped: 2, Failed: 1},
+			"run `cargoship restore jobs download j1 --skip-existing` to retry, which keeps the 3 file(s) already there"},
+		{"recorded", restore.Job{ID: "j1", SkipExisting: true}, manifest.RestoreStats{Restored: 2, Failed: 1}, plain},
+		{"overwrite recorded", restore.Job{ID: "j1", Overwrite: true}, manifest.RestoreStats{Restored: 2, Failed: 1},
+			"run `cargoship restore jobs download j1 --skip-existing` to retry, which keeps the 2 file(s) already there"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, downloadRetry(&tt.job, &tt.stats))
+		})
+	}
+}

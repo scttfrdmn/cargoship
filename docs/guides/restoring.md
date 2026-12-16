@@ -790,8 +790,12 @@ for the reads
 
 When the download can't HEAD a chunk, it doesn't read it, so nothing is
 read that wasn't checked. It names the chunk, and says which of them the
-restore left out as refused. The job stays `ready`: run the download again
-to retry.
+restore left out as refused. When those chunks' files are the only ones
+that failed, the job stays `ready`, and the download says how to retry:
+with `--skip-existing` once files are already there. A chunk whose HEAD
+finds it missing, at its key and every other place it may be, is named as
+missing, since retrying won't restore its files. A missing chunk, or any
+other failure, marks the job failed.
 
 The download's refusal says to pass the flag to `cargoship restore`, run
 again, and not to the download. A download given one of the flags still

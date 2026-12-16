@@ -3,16 +3,20 @@
 package cmd
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -70,11 +74,19 @@ func (p *readsProxy2465) failHeads(keys ...string) {
 	}
 }
 
-// getsOf is how many GETs of key were sent.
+// getsOf is how many GETs of key were sent, or of any other place it may be
+// (AlternateObjectKeys), as its legacy-slashed key "p//uploads/…": each key
+// that ends in key's last element (#2465 review, round 3's N1).
 func (p *readsProxy2465) getsOf(key string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.gets[key]
+	n := 0
+	for k, gets := range p.gets {
+		if k == key || strings.HasSuffix(k, "/"+path.Base(key)) {
+			n += gets
+		}
+	}
+	return n
 }
 
 // TestRestoreJobsDownload_JudgesEachChunkByItsClassNow pins #2465 review,
@@ -178,6 +190,11 @@ func TestRestoreJobsDownload_JudgesEachChunkByItsClassNow(t *testing.T) {
 // ready now, the download says to run it again, names the HEAD, and keeps
 // what the restore refused. Run again once the HEADs pass, the download
 // refuses that object and reads the other.
+//
+// Round 3's N1: the withheld read's error wrapped the HEAD's 403, so the
+// extractor took it for a miss and sent a GET of each other place the
+// object may be. Nothing is sent for it now. N3: b.txt was written, so the
+// retry is to be run with --skip-existing, which the download says.
 func TestRestoreJobsDownload_AFailedHEADLeavesTheJobReady(t *testing.T) {
 	e := newUploadEmulator(t)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
@@ -214,7 +231,8 @@ func TestRestoreJobsDownload_AFailedHEADLeavesTheJobReady(t *testing.T) {
 	assert.Contains(t, out, "1 of them the restore left out, as a read of each would be refused", "keeping what the restore refused")
 	assert.Contains(t, out, "--trust-plaintext-manifest", "and the way past it")
 	assert.ErrorContains(t, err, "not sent, as this download couldn't check the object first: HeadObject", "naming the HEAD")
-	assert.ErrorContains(t, err, "run `cargoship restore jobs download "+job.ID+"` again to retry")
+	assert.ErrorContains(t, err, "so the job stays ready: run `cargoship restore jobs download "+job.ID+
+		" --skip-existing` to retry, which keeps the 1 file(s) already there")
 	_, job = onlyJob(t)
 	assert.Equal(t, restore.JobStatusReady, job.Status, "the job can be downloaded again")
 
@@ -225,4 +243,68 @@ func TestRestoreJobsDownload_AFailedHEADLeavesTheJobReady(t *testing.T) {
 	assert.Zero(t, p.getsOf(a))
 	assert.Positive(t, p.getsOf(c), "and the other read")
 	assert.FileExists(t, filepath.Join(dest, "c.txt"))
+}
+
+// TestRestoreJobsDownload_AFailureNotARetryFailsTheJob pins #2465 review,
+// round 3's N2: once an object's HEAD failed, a download that failed any
+// file left the job ready, its error cleared, and said to run it again. e.txt
+// was moved into GLACIER_IR after a restore given a cap priced its read in
+// STANDARD, so its file fails until the restore is run again, and m.txt's
+// object was deleted, so its HEAD's NotFound, at its key and at the other
+// places it may be, fails its file however often the download is run. The
+// job stays ready only when each file that failed is one of those whose
+// objects couldn't be checked, as c.txt's, whose HEAD is denied. A missing
+// object is named as missing, and isn't read.
+func TestRestoreJobsDownload_AFailureNotARetryFailsTheJob(t *testing.T) {
+	e := newUploadEmulator(t)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	d := e.newDowngraded2148(t, "job-not-a-retry-2465", map[string]string{
+		"b.txt": "cargoship-test 2465 b, in GLACIER outside KMS\n",
+		"c.txt": "cargoship-test 2465 c, in STANDARD outside KMS, its HEAD denied\n",
+		"e.txt": "cargoship-test 2465 e, in STANDARD outside KMS, then GLACIER_IR\n",
+		"m.txt": "cargoship-test 2465 m, in STANDARD outside KMS, then deleted\n",
+	})
+	b, c, ee, m := d.objects["b.txt"], d.objects["c.txt"], d.objects["e.txt"], d.objects["m.txt"]
+	e.inClass(t, s3types.StorageClassStandard, c, ee, m)
+	thaw := e.freeze(t, b) // rewritten outside KMS
+	glacier := newGlacierProxy(t)
+	p := newReadsProxy2465(t, glacier.url, e.bucket)
+
+	out, err := runOut(t, NewRestoreCmd(), d.url, t.TempDir(), "--region", testRegion, "--all", "--max-restore-cost", "100")
+	require.Error(t, err, out)
+	require.Equal(t, ExitPending, ExitCode(err), "%v\n%s", err, out)
+	store, job := onlyJob(t)
+	require.Empty(t, job.RefusedChunkKeys)
+
+	thaw()
+	e.inClass(t, s3types.StorageClassGlacierIr, ee)
+	job.Status = restore.JobStatusReady
+	require.NoError(t, store.Save(job))
+	p.failHeads(c)
+	out, err = runOut(t, newRestoreJobsDownloadCmd(), job.ID, "--output", t.TempDir())
+	require.Error(t, err, out)
+	assert.Zero(t, p.getsOf(c))
+	assert.Zero(t, p.getsOf(ee))
+	assert.NotContains(t, err.Error(), "stays ready", "e.txt fails until the restore is run again")
+	_, job = onlyJob(t)
+	assert.Equal(t, restore.JobStatusFailed, job.Status)
+	assert.Contains(t, job.Error, "didn't price its read", "the job keeps why")
+
+	e.inClass(t, s3types.StorageClassStandard, ee)
+	_, derr := e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(m)})
+	require.NoError(t, derr)
+	job.Status, job.Error = restore.JobStatusReady, ""
+	require.NoError(t, store.Save(job))
+	readM := p.getsOf(m) // by the first download
+	out, err = runOut(t, newRestoreJobsDownloadCmd(), job.ID, "--output", t.TempDir())
+	require.Error(t, err, out)
+	assert.Equal(t, readM, p.getsOf(m), "nor is a GET sent for one that is missing")
+	assert.Zero(t, p.getsOf(c))
+	assert.Contains(t, out, "1 of the 4 object(s) this download reads are missing", "it says so")
+	assert.Contains(t, out, "\n     "+m+"\n", "naming it")
+	assert.ErrorContains(t, err, "retrying won't help")
+	assert.NotContains(t, err.Error(), "stays ready", "m.txt fails however often the download is run")
+	_, job = onlyJob(t)
+	assert.Equal(t, restore.JobStatusFailed, job.Status)
+	assert.Contains(t, job.Error, "missing")
 }

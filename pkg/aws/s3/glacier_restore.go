@@ -188,6 +188,15 @@ func ReadPricePerGB(storageClass string) float64 {
 	return pricingfallback.RetrievalPricePerGB(class, string(DefaultRestoreTier))
 }
 
+// ReadPricedAt reports whether a read priced as one of an object in class
+// priced is priced for the object in class now: whether S3 bills each GB of
+// it at ReadPricePerGB(priced) or less. A read priced in GLACIER_IR is priced
+// in STANDARD_IA, which S3 bills less, and not the other way round (#2465
+// review, round 2's N3).
+func ReadPricedAt(priced, now string) bool {
+	return ReadPricePerGB(priced) >= ReadPricePerGB(now)
+}
+
 // restoreClass is the archive class o is retrieved like: an INTELLIGENT_TIERING
 // object in its Deep Archive Access tier like DEEP_ARCHIVE, and in its Archive
 // Access tier like GLACIER (the same retrieval tiers and times). Any other

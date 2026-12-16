@@ -486,10 +486,17 @@ func jobTargets(se *manifest.SelectiveExtractor, m *manifest.Manifest, job *rest
 	return nil, fmt.Errorf("no selection criteria in job %s", job.ID)
 }
 
+// uncheckedRead is what the error of a read judgeDownload withholds says, as
+// the object's HEAD failed other than as missing. A failed file whose
+// reason says it is one a retry may restore (onlyUnchecked).
+const uncheckedRead = "not sent, as this download couldn't check the object first"
+
 // downloadJudgement is what judgeDownload found that the download's outcome
-// depends on: unchecked, the objects whose HEAD failed, whose reads it
-// withheld. A download that fails a file only for one of them leaves the
-// job ready, to be run again (#2465 review, round 2's N2).
+// depends on: unchecked, the objects whose HEAD failed other than as
+// missing, whose reads it withheld. A download whose failed files are all
+// files of those objects leaves the job ready, to be run again (#2465
+// review, round 2's N2). One that failed any other file, a file of a missing
+// object among them, doesn't (round 3's N2).
 type downloadJudgement struct {
 	unchecked []string
 }
@@ -520,10 +527,15 @@ type downloadJudgement struct {
 // download reads them as before.
 //
 // Round 2's N2: when the job records classes, an object it can't HEAD is
-// withheld too, naming the HEAD, as nothing is read that wasn't judged. The
-// job stays ready for the download to be run again (downloadJudgement), and
+// withheld too, naming the HEAD, as nothing is read that wasn't judged, and
 // w says which of them the restore left out, as their reads would be
-// refused, with the way past.
+// refused, with the way past. Its error doesn't wrap the HEAD's, so the
+// extractor doesn't take a 403 or a NotFound for a miss, and send a GET of
+// each other place the object may be (round 3's N1). One whose HEAD found it
+// missing, at its key and every other place, is named as missing: a retry
+// won't restore its files (round 3's N2). The job of a download that fails
+// only files of the others stays ready for it to be run again
+// (downloadJudgement).
 func judgeDownload(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, guard *manifest.ManifestStorageGuard,
 	bucket string, job *restore.Job, keys []string) downloadJudgement {
 	left := make(map[string]bool, len(job.RefusedChunkKeys))
@@ -531,13 +543,22 @@ func judgeDownload(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, 
 		left[k] = true
 	}
 	capped := job.MaxRestoreCost > 0
-	var archived, unpriced, unchecked []string
+	var archived, unpriced, unchecked, missing []string
 	var leftUnchecked int
-	var firstErr error
+	var firstErr, firstMissing error
 	var cost float64
 	for _, k := range keys {
 		report, err := gr.Check(ctx, bucket, []string{k}, "")
-		if err != nil {
+		switch {
+		case err == nil:
+		case job.ReadClasses != nil && manifest.IsNotFound(err):
+			if firstMissing == nil {
+				firstMissing = err
+			}
+			missing = append(missing, k)
+			guard.Withhold(k, fmt.Errorf("not sent, as the object is missing: %v; retrying won't help", err))
+			continue
+		default:
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -550,8 +571,7 @@ func judgeDownload(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, 
 				leftUnchecked++
 				refused = "; its restore left it out, as its read would be refused"
 			}
-			guard.Withhold(k, fmt.Errorf("not sent, as this download couldn't check the object first: %w%s; the job stays "+
-				"ready: run `cargoship restore jobs download %s` again to retry", err, refused, job.ID))
+			guard.Withhold(k, fmt.Errorf("%s: %v%s", uncheckedRead, err, refused))
 			continue
 		}
 		for _, f := range append(slices.Clone(report.Frozen), report.InProgress...) {
@@ -565,7 +585,7 @@ func judgeDownload(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, 
 		for i := range report.Objects {
 			o := &report.Objects[i]
 			class, ok := job.ReadClasses[o.Key]
-			if !o.ReadBilled() || ok && s3pkg.ReadPricePerGB(class) >= s3pkg.ReadPricePerGB(o.StorageClass) {
+			if !o.ReadBilled() || ok && s3pkg.ReadPricedAt(class, o.StorageClass) {
 				continue
 			}
 			unpriced = append(unpriced, o.Key)
@@ -587,9 +607,13 @@ func judgeDownload(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, 
 				"is genuine, pass --trust-plaintext-manifest or --trust-manifest-key to `cargoship restore`, and run it again "+
 				"as before\n", leftUnchecked)
 		}
-		_, _ = fmt.Fprintf(w, "   The job stays ready: run `cargoship restore jobs download %s` again to retry\n", job.ID)
 	case len(unchecked) > 0:
 		_, _ = fmt.Fprintf(w, "⚠️  Couldn't check %d of the %d object(s) this download reads: %v\n", len(unchecked), len(keys), firstErr)
+	}
+	if len(missing) > 0 {
+		_, _ = fmt.Fprintf(w, "⚠️  %d of the %d object(s) this download reads are missing, at their keys and every other place "+
+			"they may be, so their files fail, and retrying won't help: %v\n", len(missing), len(keys), firstMissing)
+		listKeys(w, missing)
 	}
 	if len(archived) > 0 {
 		_, _ = fmt.Fprintf(w, "⚠️  The restore didn't retrieve %d object(s), as their reads would be refused, and they are still archived, "+
@@ -613,6 +637,63 @@ func judgeDownload(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, 
 		return downloadJudgement{}
 	}
 	return downloadJudgement{unchecked: unchecked}
+}
+
+// filesReading is how many of targets, but those in skipped, a download
+// reads from one of keys: their files fail when its reads of keys do. Each
+// file is in one object.
+func filesReading(se restoreTargets, targets, skipped, keys []string) int64 {
+	if len(keys) == 0 {
+		return 0
+	}
+	want := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		want[k] = true
+	}
+	gone := make(map[string]bool, len(skipped))
+	for _, t := range skipped {
+		gone[t] = true
+	}
+	var n int64
+	for _, t := range targets {
+		if gone[t] {
+			continue
+		}
+		if slices.ContainsFunc(se.ChunkKeysForPaths([]string{t}), func(k string) bool { return want[k] }) {
+			n++
+		}
+	}
+	return n
+}
+
+// onlyUnchecked reports whether each file stats failed is one of the n
+// files a download read from objects it couldn't check first, and withheld
+// the reads of (uncheckedRead): each reason stats records says so, and no
+// more files failed than n, past the reasons it keeps (#2465 review, round
+// 3's N2).
+func onlyUnchecked(stats *manifest.RestoreStats, n int64) bool {
+	if stats.Failed > n {
+		return false
+	}
+	for _, r := range stats.Errors {
+		if !strings.Contains(r, uncheckedRead) {
+			return false
+		}
+	}
+	return true
+}
+
+// downloadRetry is how to retry the download of job, which stats restored
+// some of: with --skip-existing when files it restores are already there,
+// written by it or kept by its --skip-existing, and the job doesn't record
+// the flag, as a download refuses a file already there by default (#2465
+// review, round 3's N3).
+func downloadRetry(job *restore.Job, stats *manifest.RestoreStats) string {
+	if there := stats.Restored + stats.Skipped; there > 0 && !job.SkipExisting {
+		return fmt.Sprintf("run `cargoship restore jobs download %s --skip-existing` to retry, which keeps the %d file(s) "+
+			"already there", job.ID, there)
+	}
+	return fmt.Sprintf("run `cargoship restore jobs download %s` again to retry", job.ID)
 }
 
 // listKeys lists keys on w, one to a line: the first maxListedCopies of
@@ -963,6 +1044,7 @@ again once the destination can be written, or to another destination with
 
 			var stats *manifest.RestoreStats
 			var judged downloadJudgement
+			var retryable int64
 			targets, err := jobTargets(se, m, job) // the files `restore jobs check` asks about (#2128 review)
 			if err == nil {
 				// #2148, #2465 review N1 and N3: each object the download
@@ -970,8 +1052,10 @@ again once the destination can be written, or to another destination with
 				// need, is judged by its HEAD first, so a read the guard
 				// refuses, or that S3 bills and the restore didn't price,
 				// sends no request.
+				skipped := se.SkippedTargets(targets, job.OutputDir)
 				judged = judgeDownload(ctx, os.Stdout, chunkRestorer(s3Client, job.RestoreDays, se, storage), storage, bucket,
-					job, keysPast(se, targets, nil, se.SkippedTargets(targets, job.OutputDir)))
+					job, keysPast(se, targets, nil, skipped))
+				retryable = filesReading(se, targets, skipped, judged.unchecked)
 				stats, err = se.BatchRestore(ctx, targets, job.OutputDir)
 			}
 
@@ -1007,11 +1091,12 @@ again once the destination can be written, or to another destination with
 			// couldn't be checked first, after the SDK's retries, fails for
 			// now: the job stays ready, for the download to be run again,
 			// rather than failed for good, which would take the restore run
-			// again.
-			if outcome != nil && len(judged.unchecked) > 0 {
+			// again. Round 3's N2: only when each file that failed is one,
+			// as a retry restores no other.
+			if outcome != nil && len(judged.unchecked) > 0 && onlyUnchecked(stats, retryable) {
 				job.Status, job.Error, job.CompletedAt = restore.JobStatusReady, "", nil
-				outcome = fmt.Errorf("%w; %d object(s) couldn't be checked, so the job stays ready: run `cargoship "+
-					"restore jobs download %s` again to retry", outcome, len(judged.unchecked), job.ID)
+				outcome = fmt.Errorf("%w; %d object(s) couldn't be checked, and only their files failed, so the job stays "+
+					"ready: %s", outcome, len(judged.unchecked), downloadRetry(job, stats))
 			}
 			if err := store.Save(job); err != nil {
 				fmt.Printf("⚠️  could not save final job status: %v\n", err)
