@@ -752,7 +752,7 @@ refused every file in the chunk.
 
 The restore still restores the files it can read, and fails the files of the
 refused chunks with the refusal. It exits `1` with `restore refused: …`, and
-the error says how many files of trusted versions it restored. When nothing
+the error says how many files whose reads weren't refused it restored. When nothing
 else is left to retrieve, that happens at once.
 
 A chain of versions is judged as a whole, as a read judges it. When one
@@ -769,10 +769,12 @@ trusted, so it is retrieved and read as before.
 A restore that saves a job records the refused chunks in the job, and its
 `--json` status gives `chunks_refused`. The job's download checks them again,
 so their files fail with the same refusal, not as objects S3 can't serve yet.
-A download that trusts them (passing one of the flags) still can't read them,
-since they weren't retrieved. It says so: run the restore again with the flag,
-which requests their retrieval. A job saved before v0.54.0 records none, since
-its restore retrieved them.
+Its refusal says to pass the flag to `cargoship restore`, run again, and
+not to the download. A download given one of the flags still can't read them,
+since they weren't retrieved: it says so, fails their files as archived, and
+marks the job failed. The restore run again with the flag requests their
+retrieval and saves a job, whose download then restores them. A job saved
+before v0.54.0 records none, since its restore retrieved them.
 
 ## Deferred restore jobs
 

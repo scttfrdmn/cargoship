@@ -949,11 +949,7 @@ func (g *ManifestStorageGuard) GetObject(ctx context.Context, in *s3.GetObjectIn
 		return out, err
 	}
 	enc := ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
-	check := g.check
-	if !enc.KMS() {
-		check = g.checkSealed
-	}
-	if rerr := check(ctx, aws.ToString(in.Key), enc, aws.ToTime(out.LastModified)); rerr != nil && g.failReads {
+	if rerr := g.readCheck(enc)(ctx, aws.ToString(in.Key), enc, aws.ToTime(out.LastModified)); rerr != nil && g.failReads {
 		if out.Body != nil {
 			_ = out.Body.Close()
 		}

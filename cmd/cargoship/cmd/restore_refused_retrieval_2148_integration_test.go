@@ -7,15 +7,23 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/restore"
 )
@@ -64,6 +72,27 @@ func (e *uploadEmulator) newDowngraded2148(t *testing.T, prefix string, files ma
 	}
 	require.Len(t, d.objects, len(files), "each file's object: %v", d.objects)
 	return d
+}
+
+// countGetsOf points the CLI at a proxy in front of next that counts the
+// GETs of key in bucket, and returns the count.
+func countGetsOf(t *testing.T, next, bucket, key string) *atomic.Int64 {
+	t.Helper()
+	target, err := url.Parse(next)
+	require.NoError(t, err)
+	rp := httputil.NewSingleHostReverseProxy(target)
+	var n atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/"+bucket+"/"+key) {
+			n.Add(1)
+		}
+		rp.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
+	cargoconfig.ClearGlobalCache()
+	t.Cleanup(cargoconfig.ClearGlobalCache)
+	return &n
 }
 
 // TestRestore_DoesntRetrieveAChunkWhoseReadIsRefused pins #2148: the read
@@ -150,7 +179,7 @@ func TestRestore_AMixedRestoreRetrievesWhatItCanRead(t *testing.T) {
 		"a.txt": "cargoship-test 2148 a, under the key\n",
 		"b.txt": "cargoship-test 2148 b, outside KMS\n",
 	})
-	e.freezeUnderKey(t, d.key, d.objects["a.txt"])
+	thawA := e.freezeUnderKey(t, d.key, d.objects["a.txt"])
 	thaw := e.freeze(t, d.objects["b.txt"]) // rewritten outside KMS
 	proxy := newGlacierProxy(t)
 	t.Setenv("AWS_ENDPOINT_URL", proxy.url)
@@ -172,12 +201,139 @@ func TestRestore_AMixedRestoreRetrievesWhatItCanRead(t *testing.T) {
 	thaw()
 	job.Status = restore.JobStatusReady
 	require.NoError(t, store.Save(job))
+	// #2454 review, N3b: the refused object isn't read: no GET is sent for
+	// it, and its file fails with the refusal.
+	gets := countGetsOf(t, proxy.url, e.bucket, d.objects["a.txt"])
 	out, err = runOut(t, newRestoreJobsDownloadCmd(), job.ID)
 	require.Error(t, err, out)
 	assert.ErrorContains(t, err, "restore refused: ", "the download refuses the file, as the restore would")
 	assert.NotContains(t, out+err.Error(), "archival storage class", "not as an object S3 can't read yet")
+	assert.Zero(t, gets.Load(), "GETs of the refused object, which isn't retrieved")
 	assert.FileExists(t, filepath.Join(dest, "b.txt"), "and restores the one it can read")
 	assert.NoFileExists(t, filepath.Join(dest, "a.txt"))
 	_, job = onlyJob(t)
-	assert.Equal(t, restore.JobStatusReady, job.Status, "the job stays ready, for a download that trusts the manifest")
+	assert.Equal(t, restore.JobStatusReady, job.Status, "the job stays ready")
+
+	// #2454 review, N2: the way past it names is the restore, run again with
+	// the flag, not the download, which can't read what wasn't retrieved.
+	assert.ErrorContains(t, err, "pass --trust-plaintext-manifest to `cargoship restore`, run again as before")
+	out, err = runOut(t, NewRestoreCmd(), d.url, dest, "--region", testRegion, "--all", "--skip-existing",
+		"--trust-plaintext-manifest")
+	require.Error(t, err, out)
+	require.Equal(t, ExitPending, ExitCode(err), "%v\n%s", err, out)
+	assert.EqualValues(t, 2, proxy.restores.Load(), "it requests the retrieval of the object the first restore left out")
+	jobs, err := store.List()
+	require.NoError(t, err)
+	require.Len(t, jobs, 2)
+	again := jobs[0]
+	if again.ID == job.ID {
+		again = jobs[1]
+	}
+	assert.Equal(t, []string{d.objects["a.txt"]}, again.ChunkKeys)
+	assert.Empty(t, again.RefusedChunkKeys)
+	thawA()
+	again.Status = restore.JobStatusReady
+	require.NoError(t, store.Save(again))
+	out, err = runOut(t, newRestoreJobsDownloadCmd(), again.ID)
+	require.NoError(t, err, out)
+	got, err := os.ReadFile(filepath.Join(dest, "a.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "cargoship-test 2148 a, under the key\n", string(got), "the file the first restore refused is restored")
+}
+
+// TestRestore_ARefusedChunkAtAnotherKeyIsntRetrieved pins #2148 for an
+// object found at another key than the one its manifest resolves to
+// (AltKeys), here "<p>//uploads/…", where a release before #1012 stored an
+// archive under a prefix typed with a trailing slash (#1105) (#2454 review,
+// N3a). The pre-flight leaves it out by the key it was asked for, so it is
+// neither priced nor counted, and the read, which finds it there too, fails
+// with the refusal and sends no GET for it.
+func TestRestore_ARefusedChunkAtAnotherKeyIsntRetrieved(t *testing.T) {
+	e := newUploadEmulator(t)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	ctx := context.Background()
+	const prefix = "alt-refused-2148"
+	d := e.newDowngraded2148(t, prefix, map[string]string{"a.txt": "cargoship-test 2148 a, at another key\n"})
+	primary := d.objects["a.txt"]
+	alt, ok := manifest.LegacySlashedKey(prefix, primary)
+	require.True(t, ok)
+	got, err := e.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(primary)})
+	require.NoError(t, err)
+	body, err := io.ReadAll(got.Body)
+	require.NoError(t, err)
+	require.NoError(t, got.Body.Close())
+	_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(alt),
+		Body: bytes.NewReader(body), StorageClass: s3types.StorageClassGlacier,
+		ServerSideEncryption: s3types.ServerSideEncryptionAwsKms, SSEKMSKeyId: aws.String(d.key)})
+	require.NoError(t, err)
+	_, err = e.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(primary)})
+	require.NoError(t, err)
+	proxy := newGlacierProxy(t)
+	gets := countGetsOf(t, proxy.url, e.bucket, alt)
+
+	c := NewRestoreCmd()
+	c.SetArgs([]string{d.url, t.TempDir(), "--region", testRegion, "--all", "--dry-run", "--json"})
+	c.SetOut(io.Discard)
+	c.SetErr(io.Discard)
+	c.SilenceUsage = true
+	stdout := captureStdout(t, func() { err = c.Execute() })
+	require.NoError(t, err, stdout)
+	var dry struct {
+		Chunks  int `json:"chunks"`
+		Refused []struct {
+			Key string `json:"key"`
+		} `json:"refused_chunks"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &dry), stdout)
+	require.Len(t, dry.Refused, 1, stdout)
+	assert.Equal(t, alt, dry.Refused[0].Key, "named where it was found")
+	assert.Zero(t, dry.Chunks, "and not counted by the key it was asked for")
+
+	dest := t.TempDir()
+	out, err := runOut(t, NewRestoreCmd(), d.url, dest, "--region", testRegion, "--all")
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err), "refused, not pending: %v\n%s", err, out)
+	assert.ErrorContains(t, err, "restore refused: ")
+	assert.Zero(t, proxy.restores.Load(), "RestoreObject requests sent")
+	assert.Zero(t, gets.Load(), "GETs of the refused object at the other key")
+	assert.NoFileExists(t, filepath.Join(dest, "a.txt"))
+}
+
+// TestRestore_DoesntRetrieveTheChunksOfAManifestSealedUnderAnotherKey pins
+// #2148 for an encrypted manifest the guard refuses by the key it is sealed
+// under (#2300), as checkSealed judges it (#2454 review, N3c): v2 resealed
+// under another key than the dataset's. Its archived chunks aren't
+// retrieved, until --trust-manifest-key names that key.
+func TestRestore_DoesntRetrieveTheChunksOfAManifestSealedUnderAnotherKey(t *testing.T) {
+	e := newUploadEmulator(t)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	key, other := e.newKey(t), e.newKey(t)
+	const prefix = "resealed-retrieval-2148"
+	_, v2 := encryptedDataset2300(t, e, prefix, key)
+	forged := *v2
+	e.sealUnder(t, &forged, other)
+	var data []string
+	for _, k := range e.keys(t, prefix) {
+		if strings.Contains(k, "/uploads/") && !strings.Contains(filepath.Base(k), "manifest") {
+			data = append(data, k)
+		}
+	}
+	require.NotEmpty(t, data)
+	e.freezeUnderKey(t, key, data...)
+	proxy := newGlacierProxy(t)
+	t.Setenv("AWS_ENDPOINT_URL", proxy.url)
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v2.UploadID
+
+	out, err := runOut(t, NewRestoreCmd(), url, t.TempDir(), "--region", testRegion, "--all")
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err), "refused, not pending: %v\n%s", err, out)
+	assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
+	assert.ErrorContains(t, err, "--trust-manifest-key")
+	assert.Zero(t, proxy.restores.Load(), "RestoreObject requests sent (each is a billed retrieval)")
+	assert.Contains(t, out, "archived object(s) aren't retrieved, as a read of each would be refused")
+
+	out, err = runOut(t, NewRestoreCmd(), url, t.TempDir(), "--region", testRegion, "--all", "--trust-manifest-key", other)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitPending, ExitCode(err), "%v\n%s", err, out)
+	assert.EqualValues(t, len(data), proxy.restores.Load(), "trusted, each is retrieved as before")
 }

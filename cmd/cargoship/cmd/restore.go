@@ -445,7 +445,7 @@ Examples:
 			if serr := storage.Err(); serr != nil {
 				written := ""
 				if stats.Restored > 0 {
-					written = fmt.Sprintf(" (%d file(s) of versions whose manifests are trusted were restored to %s)", stats.Restored, outputDir)
+					written = fmt.Sprintf(" (%d file(s) whose reads weren't refused were restored to %s)", stats.Restored, outputDir)
 				}
 				return fmt.Errorf("restore refused: %w%s; %s", serr, written, manifestTrustHint(serr))
 			}

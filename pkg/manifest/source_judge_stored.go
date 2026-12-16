@@ -17,11 +17,7 @@ import (
 // retrieved: the files it holds fail with the guard's reason, not with S3's
 // for an archived object.
 func (g *ManifestStorageGuard) JudgeStored(ctx context.Context, key string, enc ObjectEncryption, stored time.Time) error {
-	check := g.check
-	if !enc.KMS() {
-		check = g.checkSealed
-	}
-	err := check(ctx, key, enc, stored)
+	err := g.readCheck(enc)(ctx, key, enc, stored)
 	if err != nil {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -31,6 +27,17 @@ func (g *ManifestStorageGuard) JudgeStored(ctx context.Context, key string, enc 
 		g.prejudged[key] = err
 	}
 	return err
+}
+
+// readCheck is the check a read of a data object stored as enc takes:
+// check for data under a KMS key, checkSealed for data outside KMS. GetObject
+// and JudgeStored both take it, so the pre-flight judges an object as its
+// read would (#2454 review, N4).
+func (g *ManifestStorageGuard) readCheck(enc ObjectEncryption) func(context.Context, string, ObjectEncryption, time.Time) error {
+	if enc.KMS() {
+		return g.check
+	}
+	return g.checkSealed
 }
 
 // prejudgedRefusal is what JudgeStored refused for key, when the guard fails

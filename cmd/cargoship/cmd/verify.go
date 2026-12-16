@@ -737,8 +737,8 @@ func reportManifestStorage(storage manifestStorageVerdict) error {
 
 // readRefusal prints to w what storage noted while verb read an upload's data,
 // and returns its refusal with the opt-out, nil when it refused nothing
-// (#1560, #1581). restored files, of versions whose manifests are trusted,
-// were written to dir.
+// (#1560, #1581). restored files, whose reads it didn't refuse, were
+// written to dir.
 func readRefusal(w io.Writer, storage manifestStorageVerdict, verb string, restored int64, dir string) error {
 	for _, n := range storage.Notes() {
 		_, _ = fmt.Fprintf(w, "⚠️  %s\n", n)
@@ -749,7 +749,7 @@ func readRefusal(w io.Writer, storage manifestStorageVerdict, verb string, resto
 	}
 	written := ""
 	if restored > 0 {
-		written = fmt.Sprintf(" (%d file(s) of versions whose manifests are trusted were written to %s)", restored, dir)
+		written = fmt.Sprintf(" (%d file(s) whose reads weren't refused were written to %s)", restored, dir)
 	}
 	return fmt.Errorf("%s refused: %w%s; %s", verb, err, written, manifestTrustHint(err))
 }

@@ -11,6 +11,7 @@ import (
 
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/restore"
 )
 
 // TestGlacierPreflight_LeavesOutAChunkWhoseReadIsRefused pins #2148 in the
@@ -83,4 +84,19 @@ func TestGlacierPreflight_LeavesOutAChunkWhoseReadIsRefused(t *testing.T) {
 		assert.Empty(t, plan.report.Refused)
 		assert.NotContains(t, out.String(), "archived object(s)")
 	})
+}
+
+// TestJobTrustHint pins #2454 review, N2: a download of a job whose restore
+// left out objects whose reads it refused names the restore, run again with
+// the flag, as the way past, since the download can't read what wasn't
+// retrieved. Otherwise it is manifestTrustHint's.
+func TestJobTrustHint(t *testing.T) {
+	refusal := &manifest.UnauthenticatedManifestError{}
+	assert.Equal(t, manifestTrustHint(refusal), jobTrustHint(refusal, &restore.Job{}), "none left out")
+	hint := jobTrustHint(refusal, &restore.Job{RefusedChunkKeys: []string{"p/a", "p/b"}})
+	assert.Contains(t, hint, "pass --trust-plaintext-manifest to `cargoship restore`, run again as before: this job's "+
+		"restore didn't retrieve 2 archived object(s)")
+	assert.Contains(t, hint, "the restore given the flag requests their retrieval")
+	keyed := jobTrustHint(fmt.Errorf("sealed: %w", manifest.ErrManifestKeyNotTrusted), &restore.Job{RefusedChunkKeys: []string{"p/a"}})
+	assert.Contains(t, keyed, "pass --trust-manifest-key with that key's ARN to `cargoship restore`")
 }

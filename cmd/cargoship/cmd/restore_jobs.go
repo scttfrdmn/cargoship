@@ -489,10 +489,11 @@ func jobTargets(se *manifest.SelectiveExtractor, m *manifest.Manifest, job *rest
 // judgeUnretrieved judges again, through gr's guard (chunkRestorer), the
 // objects keys a job's restore didn't retrieve, as a read of each would be
 // refused (#2148), so a read of one it still refuses fails with the refusal.
-// One this download trusts (--trust-plaintext-manifest, --trust-manifest-key)
-// that is still archived wasn't retrieved, so its files fail: w says so, and
-// how to retrieve it. A check that fails is said on w, and the reads fail as
-// they may.
+// One this download doesn't refuse, as it is given --trust-plaintext-manifest
+// or --trust-manifest-key, or as a lookup that failed then passes now, that
+// is still archived wasn't retrieved, so its files fail: w says so, and how
+// to retrieve it. A check that fails is said on w, and the reads fail as they
+// may.
 func judgeUnretrieved(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, bucket string, keys []string) {
 	if len(keys) == 0 {
 		return
@@ -505,9 +506,25 @@ func judgeUnretrieved(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestore
 	}
 	if archived := append(slices.Clone(report.Frozen), report.InProgress...); len(archived) > 0 {
 		_, _ = fmt.Fprintf(w, "⚠️  The restore didn't retrieve %d object(s), as their reads would be refused, and they are still archived, "+
-			"so their files fail: %s. This download trusts them; to restore their files, run the restore again with the "+
-			"same flag, which requests their retrieval\n", len(archived), strings.Join(archived, ", "))
+			"so their files fail: %s. This download doesn't refuse them; to restore their files, run the restore again, "+
+			"with the same flag if you gave one, which requests their retrieval\n", len(archived), strings.Join(archived, ", "))
 	}
+}
+
+// jobTrustHint is the way past err, the refusal of a download of job
+// (manifestTrustHint). When the job's restore left out objects whose reads
+// it refused (RefusedChunkKeys, #2148), they weren't retrieved: a download
+// given the flag fails their files as archived, and marks the job failed
+// (#2454 review, N2). The restore, run again with the flag, requests their
+// retrieval, and saves a job that downloads them.
+func jobTrustHint(err error, job *restore.Job) string {
+	hint := manifestTrustHint(err)
+	if len(job.RefusedChunkKeys) == 0 {
+		return hint
+	}
+	return fmt.Sprintf("%s to `cargoship restore`, run again as before: this job's restore didn't retrieve %d archived "+
+		"object(s), as their reads would be refused, so no download of the job can read them, and the restore given "+
+		"the flag requests their retrieval and saves a job that downloads them", hint, len(job.RefusedChunkKeys))
 }
 
 // jobRefusal is how `restore jobs check` asks, before it requests a job's
@@ -848,7 +865,7 @@ again once the destination can be written, or to another destination with
 				// --trust-manifest-key.
 				job.Status = restore.JobStatusReady
 				_ = store.Save(job)
-				return fmt.Errorf("restore refused: %w; %s", serr, manifestTrustHint(serr))
+				return fmt.Errorf("restore refused: %w; %s", serr, jobTrustHint(serr, job))
 			}
 
 			now := time.Now()
