@@ -38,9 +38,15 @@ func QuoteFor(goos, s string) string {
 func RemoveCommand(path string) string { return RemoveCommandFor(runtime.GOOS, path) }
 
 // RemoveCommandFor is RemoveCommand for the platform goos. A path that
-// starts with "-" follows "--" for rm, so it isn't read as an option.
+// starts with "-" follows "--" for rm, so it isn't read as an option, and is
+// quoted for Remove-Item: a cmdlet reads a bare word that starts with "-" as
+// one of its parameters, as a program PowerShell runs doesn't, so
+// `Remove-Item -LiteralPath -r` failed (#2046 review, round 2).
 func RemoveCommandFor(goos, path string) string {
 	if goos == "windows" {
+		if strings.HasPrefix(path, "-") {
+			return "Remove-Item -LiteralPath " + quotePowerShell(path)
+		}
 		return "Remove-Item -LiteralPath " + PowerShell(path)
 	}
 	if strings.HasPrefix(path, "-") {
@@ -56,8 +62,11 @@ var plainPOSIX = regexp.MustCompile(`^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*
 // POSIX is s quoted for a POSIX shell, and zsh, when it needs it: as it is
 // when the shell takes it so, else in single quotes, with each single quote
 // in it closed, escaped and reopened. An empty s is a pair of single quotes.
-// An s that starts with "-" is left as it is: a command that names it puts
-// "--" before it, so it isn't read as a flag.
+// An s that starts with "-" is left as it is, since quotes can't keep a
+// program from reading it as a flag: only "--" before it can. budget set
+// puts "--" before a project ID; the other values CargoShip names where a
+// flag could be read are upload IDs it generates, s3:// URLs and absolute
+// paths, none of which starts with "-".
 func POSIX(s string) string {
 	if plainPOSIX.MatchString(s) {
 		return s
@@ -70,8 +79,10 @@ func POSIX(s string) string {
 // $ ` & | ; , ( ) { } < > @ # and %, as well as any character that isn't
 // ASCII, since PowerShell takes the typographic quotes and dashes for its
 // own. A leading "-" is left as it is only before letters, digits and
-// dashes, as in a flag: Windows PowerShell splits an unquoted -a.b into two
-// arguments for a program it runs.
+// dashes, as in a flag: PowerShell, 5.1 and 7 alike, splits an unquoted -a.b
+// into two arguments for a program it runs. A program gets a quoted -x as
+// it gets a bare one, so as for POSIX, only "--" keeps one from being read
+// as a flag; a cmdlet tells them apart (RemoveCommandFor).
 var plainPowerShell = regexp.MustCompile(`^(?:[A-Za-z0-9_./:\\=+][A-Za-z0-9_./:\\=+-]*|-[A-Za-z0-9-]*)$`)
 
 // PowerShell is s quoted for PowerShell when it needs it: as it is when
@@ -86,12 +97,20 @@ var plainPowerShell = regexp.MustCompile(`^(?:[A-Za-z0-9_./:\\=+][A-Za-z0-9_./:\
 // escapes it, so a share root such as \\host\my share\ (filepath.Clean
 // keeps a root's separator) reached the program run on with the rest of the
 // line. Such an s ending in backslashes gets each written twice, which 5.1
-// passes as s. PowerShell 7 passes it as it is written: a path with one
-// more separator at its end, the same directory.
+// passes as s, and so does PowerShell 7.0 to 7.2 on Windows, which passes
+// arguments as 5.1 does. PowerShell 7.3 and later ($PSNativeCommandArgumentPassing)
+// pass it as it is written: a path with one more separator at its end, the
+// same directory.
 func PowerShell(s string) string {
 	if plainPowerShell.MatchString(s) {
 		return s
 	}
+	return quotePowerShell(s)
+}
+
+// quotePowerShell is s in PowerShell's single quotes, as PowerShell writes
+// one that needs them.
+func quotePowerShell(s string) string {
 	var b strings.Builder
 	b.Grow(len(s) + 2)
 	b.WriteByte('\'')

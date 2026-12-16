@@ -1,6 +1,9 @@
 package shellarg
 
 import (
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -14,13 +17,15 @@ func init() { testutil.ServeShellWords() }
 // trickyArgs are the values a printed command quotes that a shell acts on:
 // spaces, quotes (typographic ones too), the characters cmd.exe acts on
 // (%, ^, &), those POSIX shells and PowerShell act on, non-ASCII, a
-// leading "=" (zsh) or "-", and Windows paths. A value a shell would run
+// leading "=" (zsh) or "-", words PowerShell could read as numbers
+// (1e3, 0x10, 1kb, .5, +5, -5), and Windows paths. A value a shell would run
 // as a command runs a harmless one, which ShellWords reports: it makes a
 // file in the shell's directory.
 var trickyArgs = []string{
 	"genomics-2026", "s3://bucket/my prefix/", "two words", "it's", "it’s", "‘a’ ‚b‛", "100%", "%PATH%",
 	"a^b", "a&b", "café/日本", "$HOME", "$(touch injected)", "`touch injected`", "a;touch injected", "a|b", "<x>",
 	"a,b", "@x", "#x", "(x)", "x[1]", "{x}", "~", "~/x", "*", "?", "!x", "=ls", "-x", "--cost-alert", "-a.b", "-a:b", "–x",
+	"1e3", "0x10", "1kb", ".5", "+5", "-5", "2026-01-01",
 	`C:\Users\me\data`, `C:\Program Files\x`, `C:\Users\O'Brien\cache [1]\ab12.lastscan`, `D:\`, `C:\x\`,
 }
 
@@ -112,6 +117,33 @@ func readsBack(t *testing.T, shell string, quote func(string) string, args []str
 	for i, a := range args {
 		if got[i] != a {
 			t.Errorf("%s read %s as %q, not %q", shell, quoted[i], got[i], a)
+		}
+	}
+}
+
+// TestRemoveCommandFor_RemovesADashedNameInPowerShell pins #2046's review,
+// round 2: a cmdlet reads a bare word that starts with "-" as one of its
+// parameters, so `Remove-Item -LiteralPath -r` failed with "Missing an
+// argument for parameter 'LiteralPath'", where a native program takes the
+// word as it is. Each PowerShell on PATH, on any platform, removes the file
+// the command names.
+func TestRemoveCommandFor_RemovesADashedNameInPowerShell(t *testing.T) {
+	shells := testutil.PowerShells()
+	if len(shells) == 0 {
+		t.Skip("no PowerShell on PATH")
+	}
+	for _, sh := range shells {
+		for _, name := range []string{"-r", "-Force", "-f", "-x"} {
+			dir := t.TempDir()
+			file := filepath.Join(dir, name)
+			if err := os.WriteFile(file, []byte("cargoship-test 2046\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rm := RemoveCommandFor("windows", name)
+			testutil.RunShell(t, sh, "Set-Location -LiteralPath $env:DIR\n"+rm, "DIR="+dir)
+			if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s ran `%s`, and %s is still there (%v)", filepath.Base(sh), rm, name, err)
+			}
 		}
 	}
 }

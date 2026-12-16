@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -15,7 +16,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
@@ -466,7 +466,12 @@ func TestCheckWindowBudgets_TheCommandsItNamesAreQuoted(t *testing.T) {
 	err = m.CheckWindowBudgets("it's mine", []NewUpload{gatedUpload(config.StorageClassStandard, 100*gib, 1)})
 	var over *BudgetExceededError
 	require.True(t, errors.As(err, &over), "got %v", err)
-	assert.Contains(t, err.Error(), "\n  cargoship budget set --period monthly -- "+shellarg.Quote("it's mine"))
+	// #2046: quoted for the platform's shell, POSIX or PowerShell.
+	itsMine, eqP := `'it'\''s mine'`, "'=p'"
+	if runtime.GOOS == "windows" {
+		itsMine, eqP = "'it''s mine'", "=p"
+	}
+	assert.Contains(t, err.Error(), "\n  cargoship budget set --period monthly -- "+itsMine)
 	assert.NotContains(t, err.Error(), "'cargoship", "not in prose quotes")
 
 	plain := &BudgetWindowEndedError{ProjectID: "genomics-2026", Window: ended.Window}
@@ -477,6 +482,6 @@ func TestCheckWindowBudgets_TheCommandsItNamesAreQuoted(t *testing.T) {
 	l := AccrualLedger{Entries: []AccrualEntry{minEntry("deep", "=p", config.StorageClassDeepArchive, 1024*gib, 1, day(2027, 1, 5))}}
 	err = g.check(l, projectedAt, nil)
 	require.True(t, errors.As(err, &over), "got %v", err)
-	assert.Contains(t, err.Error(), "or raise the budget:\n  cargoship budget set --cost USD -- "+shellarg.Quote("=p")+"\n",
+	assert.Contains(t, err.Error(), "or raise the budget:\n  cargoship budget set --cost USD -- "+eqP+"\n",
 		"a leading = is quoted for zsh, and taken as it is by PowerShell")
 }

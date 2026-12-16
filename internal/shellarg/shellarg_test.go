@@ -41,16 +41,25 @@ func TestQuoteFor(t *testing.T) {
 		// #1987 review, round 3: zsh expands a word that starts with = to
 		// the path of the command it names.
 		{"leading equals", "=ls", "'=ls'", "=ls"},
-		// A command that names a value that may start with "-" puts "--"
-		// before it. PowerShell gets one with more than letters, digits and
-		// dashes after its "-" quoted, since Windows PowerShell splits an
-		// unquoted -a.b into two arguments for a program it runs. A flag,
-		// which the budget's retry quotes with its values, stays as it is
-		// (#2046 review).
+		// Quotes can't keep a program from reading a value that starts
+		// with "-" as a flag; only "--" before it can, which budget set
+		// prints. PowerShell gets one with more than letters, digits and
+		// dashes after its "-" quoted, since PowerShell, 5.1 and 7 alike,
+		// splits an unquoted -a.b into two arguments for a program it runs.
+		// A flag, which the budget's retry quotes with its values, stays as
+		// it is (#2046 review).
 		{"leading dash", "-x", "-x", "-x"},
 		{"flag", "--cost-alert", "--cost-alert", "--cost-alert"},
 		{"leading dash with dot", "-a.b", "-a.b", "'-a.b'"},
 		{"leading dash with colon", "-a:b", "-a:b", "'-a:b'"},
+		// Words PowerShell could read as numbers in argument mode (#2046
+		// review, round 2): pwsh 7 passes each as it is, and the real-shell
+		// test settles Windows PowerShell 5.1 on the Windows smoke lane.
+		{"exponent", "1e3", "1e3", "1e3"},
+		{"hex", "0x10", "0x10", "0x10"},
+		{"size suffix", "1kb", "1kb", "1kb"},
+		{"leading dot", ".5", ".5", ".5"},
+		{"leading plus", "+5", "+5", "+5"},
 		{"windows path", `C:\Users\me\data`, `'C:\Users\me\data'`, `C:\Users\me\data`},
 		{"windows path with space", `C:\Program Files\x`, `'C:\Program Files\x'`, `'C:\Program Files\x'`},
 		{"en dash", "–x", "'–x'", "'–x'"},
@@ -102,6 +111,13 @@ func TestRemoveCommandFor(t *testing.T) {
 			`Remove-Item -LiteralPath 'C:\Users\O''Brien\cache [1]\ab12.lastscan'`},
 		{"windows percent and caret", "windows", `C:\data\100% ^done\x`,
 			`Remove-Item -LiteralPath 'C:\data\100% ^done\x'`},
+		// #2046 review, round 2: a cmdlet reads a bare word that starts
+		// with "-" as one of its parameters, as a native program doesn't,
+		// so such a path is quoted for Remove-Item, as it is for no
+		// cargoship command.
+		{"windows leading dash", "windows", "-r", "Remove-Item -LiteralPath '-r'"},
+		{"windows leading dash, a parameter's name", "windows", "-Force", "Remove-Item -LiteralPath '-Force'"},
+		{"windows leading dash, a parameter's prefix", "windows", "-f", "Remove-Item -LiteralPath '-f'"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
