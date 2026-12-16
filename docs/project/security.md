@@ -430,9 +430,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   envelope's, so the encrypted version below it is refused until its own key is
   trusted. Check that key's ARN is one the alias named while the dataset was
   written: first by S3's dates (`aws s3api head-object` on one of the plaintext
-  version's own data objects shows, as `SSEKMSKeyId`, the key the alias named
-  when it was stored, under a `LastModified` that can't be set back), or by the
-  alias's history (`aws kms describe-key --key-id alias/… --region REGION`, and
+  version's own data objects shows, as `SSEKMSKeyId`, the key the object is stored
+  under, which is the key the alias named then only if that version's upload
+  stored it: its `LastModified`, which can't be set back, must be no later than
+  the date the refusal gives, when that version's manifest was stored. One dated
+  later was stored again since and shows nothing, and one stored again under the
+  key the refusal names is a sign of tampering), or by the alias's history (`aws kms describe-key --key-id alias/… --region REGION`, and
   CloudTrail's `UpdateAlias`, `DeleteAlias` and `CreateAlias` events, which its
   Event history keeps for 90 days). Then pass it to `--trust-manifest-key`. If it
   is no key the alias named, someone else stored the encrypted version again
