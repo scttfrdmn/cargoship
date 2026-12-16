@@ -673,12 +673,20 @@ func listReconcileLocation(ctx context.Context, c reconcileClient, bucket, prefi
 }
 
 // addListedData counts o, one of u's data objects, in the class S3 lists it
-// in, and returns the class.
+// in, and returns the class. #2275: in its Small too, by the size S3 lists
+// it at, so an entry reconcile opens of the class bills each object at the
+// class's minimum.
 func addListedData(u *cost.ListedUpload, o s3types.Object) string {
 	class := listedClassOf(o)
 	if u.Data == nil {
 		u.Data = map[string]cost.ListedClass{}
 	}
+	if u.Small == nil {
+		u.Small = map[string]cost.ListedSmall{}
+	}
+	s := u.Small[class]
+	s.Add(aws.ToInt64(o.Size))
+	u.Small[class] = s
 	d := u.Data[class]
 	d.Bytes += aws.ToInt64(o.Size)
 	d.Objects++
@@ -813,7 +821,7 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 	stored := manifest.NewStoredUploads(c, bucket)
 	refuse := func(why, id string) {
 		u := uploads[id]
-		u.Data, u.Rebalance = nil, nil
+		u.Data, u.Rebalance, u.Small = nil, nil, nil
 		u.Unmeasured = fmt.Sprintf("a direct upload before v0.52.0 may have stored files of it under %q, which reconcile can't count "+
 			"(a warning says why), so it counts none of its data: a count without them would book them as deleted", cleaned)
 		uploads[id] = u

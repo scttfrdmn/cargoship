@@ -352,19 +352,54 @@ these cases:
   `ghostship run` cycle, of the chunks or direct files the run stored. It
   doesn't know them where what S3 stores of an object is an estimate, or where
   the record counts objects the run didn't size: chunks a resume found stored
-  without a size, objects a resume couldn't delete, or ones its sweep deleted.
+  without a size, or objects a resume couldn't delete.
+- Since v0.54.0, the objects a resume deleted that a stopped run stored: what
+  its sweep deleted, at the size S3 lists each at, and what it left out of its
+  manifest and deleted, where it knows each one's size. Their early deletion
+  is booked at the minimum too
+  ([#2275](https://github.com/scttfrdmn/cargoship/issues/2275)).
+- Since v0.54.0, the cost recorded after a `migrate`, of the chunks it stored.
+- Since v0.54.0, an upload recorded from its manifest, which a run found
+  stored and nothing recorded: the manifest gives each direct file's size,
+  and each chunk's where it proves it.
+- Since v0.54.0, an entry `budget reconcile` opens from a listing for the
+  whole of an upload's data in a class: the listing gives each object's size.
 - The budget gate, for a direct upload: the scan gives each file's size.
 - What a refused run left stored, which the listing sizes.
+
+An entry with these sizes keeps them when part of it is deleted, by a
+`delete`, a `dataset prune`, a `scuttle` or a `balance`, or when `budget
+reconcile` corrects it. What is left is billed as if as many of its small
+objects as can be are among it, which errs high. What is left is what a
+listing found, though, and a listing can hold objects the entry didn't
+record: copies a direct upload before v0.44.0 left, which the budget doesn't
+count, objects a lifecycle rule moved into the class, or balance chunks no
+entry holds. So since v0.54.0 the INTELLIGENT_TIERING monitoring fee on what
+is left is charged on as many objects as the bytes can hold, which errs high
+too. v0.53.0 took what was left to be part of what the entry recorded, which
+could bill the fee low: from 990 objects of 4 KiB and 10 of 1 MiB, a delete
+of the 990 that left 4 legacy copies of 200 KB beside the 10 was billed the
+fee on 10 objects, where S3 bills 14
+([#2275](https://github.com/scttfrdmn/cargoship/issues/2275)). This applies
+to the entries v0.53.0 recorded too: the days since such a close that the
+ledger hasn't yet settled into the project's history are re-priced up, and
+the months it has settled are unchanged, but where a re-pricing replays
+them, as a provisional entry's does. A v0.53.0 machine that shares the
+budget store bills those days the fee on fewer objects, so the two report
+different spend for them until every machine is upgraded.
 
 Elsewhere CargoShip knows only how many objects there are and their total:
 
 - the gate for a chunked upload, whose chunks aren't cut until it runs;
-- the stored and remaining parts of a resume, since its state doesn't say
-  which files were stored;
-- the cost recorded after a `migrate`, and of an upload recorded from its
-  manifest;
-- entries that `budget reconcile` opens from a listing;
-- entries recorded before v0.53.0;
+- the stored and remaining parts of a resume, at the gate of `cargoship
+  resume`, `upload --resume` and `create upload --resume`: the state counts
+  the files the stopped runs stored, but doesn't say which, so neither part's
+  sizes are known;
+- an entry `budget reconcile` opens for part of a class's data: a balance's
+  chunks, or the rest of the class once they are taken out, since the listing
+  doesn't count their small objects apart;
+- entries recorded before v0.53.0, and, before v0.54.0, those of the cases
+  above;
 - `cost estimate`.
 
 In those cases:

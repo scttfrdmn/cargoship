@@ -3,14 +3,17 @@
 package cmd
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -47,69 +50,141 @@ func TestPrune_MarksACompactionWhoseMovedFilesItsVersionsClear(t *testing.T) {
 	restoresAll(t, url, want)
 }
 
-// TestPrune_ACheckOfAVersionThatCouldntRunWarnsAndLeavesTheMergeUnmarked:
-// v2 was compacted, then a balance before v0.52.0 moved f001.dat, which v3
-// doesn't change. Prune's check of v2, as stored, judges the entry by v2's
-// compaction backup; when it can't read it (its HEAD is AccessDenied), the
-// compaction of v3 goes ahead as before, unmarked, so verify --deep checks
-// the entry, and prune says why.
-func TestPrune_ACheckOfAVersionThatCouldntRunWarnsAndLeavesTheMergeUnmarked(t *testing.T) {
-	e := newUploadEmulator(t)
-	const prefix = "prune-marks-1940-denied"
+// denyBackupHeads is a transport that answers each HEAD of a compaction
+// backup but spare's 403 AccessDenied, and sends the rest on.
+type denyBackupHeads struct {
+	spare string
+	mu    sync.Mutex
+	heads map[string]int // every backup HEAD it was sent, by key
+}
+
+// RoundTrip refuses a HEAD of a backup but spare's, and counts every backup
+// HEAD.
+func (d *denyBackupHeads) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, preCompactBackupSuffix) {
+		d.mu.Lock()
+		d.heads[r.URL.Path]++
+		d.mu.Unlock()
+		if !strings.Contains(r.URL.Path, "/uploads/"+d.spare+"/") {
+			return &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden", Header: http.Header{},
+				Body: http.NoBody, Request: r}, nil
+		}
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// compactionBalancedV2 is a dataset of three versions under prefix whose v2
+// a prune compacted, then a balance before v0.52.0 moved v2's f001.dat,
+// which v3 doesn't change, with its own bytes.
+func compactionBalancedV2(t *testing.T, e *uploadEmulator, prefix string) (want map[string]string, v2, v3, dataset string) {
+	t.Helper()
 	want, ids, dataset := compactionRaceChain(t, e, prefix, 3, "--no-file-checksums")
-	v2, v3 := ids[1], ids[2]
+	v2, v3 = ids[1], ids[2]
 	out, err := e.pruneKeeping(t, prefix, dataset, 2)
 	require.NoError(t, err, out)
 	require.Contains(t, out, "Compacted upload "+v2)
 	k, p, _ := e.fileChunk(t, e.manifestOf(t, prefix, v2), "f001.dat")
 	_, own := e.chunkMembers(t, k)
 	e.oldBalanceOf(t, prefix, v2, "f001.dat", own[p], false)
+	return want, v2, v3, dataset
+}
 
-	// A backup's HEADs are refused until the compaction stores it.
-	target, err := url.Parse(substrateURL)
-	require.NoError(t, err)
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	var mu sync.Mutex
-	stored := map[string]bool{}
-	var refused []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		key := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/"+e.bucket), "/")
-		if strings.HasSuffix(key, preCompactBackupSuffix) {
-			mu.Lock()
-			deny := r.Method == http.MethodHead && !stored[key]
-			if deny {
-				refused = append(refused, key)
-			}
-			if r.Method == http.MethodPut {
-				stored[key] = true
-			}
-			mu.Unlock()
-			if deny {
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-		}
-		proxy.ServeHTTP(w, r)
-	}))
+// TestPrune_TheCompactionTakesTheGuardsCheck pins #2432 review nit 5's cost:
+// the prune's guard and the compaction's own check (§6) each read the
+// backups of the versions merged. The compaction now takes the guard's
+// check: each backup is HEADed once in the prune. That check also read
+// f001.dat's chunks and vouched for it by its content, which §6's own
+// check, reading no chunk's data, can't, so the merge is marked.
+func TestPrune_TheCompactionTakesTheGuardsCheck(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "prune-marks-1940-reuse"
+	want, _, v3, dataset := compactionBalancedV2(t, e, prefix)
+	count := &denyBackupHeads{heads: map[string]int{}} // as a handler, it only counts
+	srv := httptest.NewServer(countingHandler(count, httputil.NewSingleHostReverseProxy(mustParse(t, substrateURL))))
 	t.Cleanup(srv.Close)
 	endpointFor1625(t, srv.URL)
 
-	out, err = e.pruneKeeping(t, prefix, dataset, 1)
+	out, err := e.pruneKeeping(t, prefix, dataset, 1)
 	require.NoError(t, err, out)
 	require.Contains(t, out, "Compacted upload "+v3)
-	mu.Lock()
-	require.NotEmpty(t, refused, "the check's HEAD was refused")
-	first := refused[0]
-	mu.Unlock()
-	assert.Contains(t, out, "Warning: couldn't check the files a balance before v0.52.0 moved in upload "+v2+
-		", so the compaction of "+v3+" isn't marked checked, and verify --deep checks them (#1940)")
-	assert.Contains(t, out, first, "the warning names the key it couldn't read")
-	assert.Nil(t, e.manifestOf(t, prefix, v3).RebalanceCheck, "the merge isn't marked")
+	count.mu.Lock()
+	for k, n := range count.heads {
+		if !strings.Contains(k, "/uploads/"+v3+"/") {
+			assert.Equal(t, 1, n, "%s is HEADed once, by the guard", k)
+		}
+	}
+	assert.NotEmpty(t, count.heads)
+	count.mu.Unlock()
+	m := e.manifestOf(t, prefix, v3)
+	require.NotNil(t, m.RebalanceCheck, "the merge is marked:\n%s", out)
+	assert.Empty(t, m.RebalanceCheck.Unresolved)
 
 	endpointFor1625(t, substrateURL)
 	u := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v3
-	out, err = runOut(t, NewVerifyCmd(), u, "--deep", "--region", testRegion)
+	restoresAll(t, u, want)
+}
+
+// TestCompactVersion_ACheckThatCouldntRunWarnsAndLeavesTheMergeUnmarked: a
+// compaction no guard checked checks each version as stored itself (§6),
+// and when it can't read the compaction backup the order of v2's moved
+// f001.dat needs (its HEAD is AccessDenied), the compaction of v3 goes ahead
+// as before, unmarked, so verify --deep checks the entry, and says why.
+// #2432 review nit 8: every backup HEAD but v3's own is refused, whichever
+// read comes first, rather than each after its first; a prune's compaction
+// takes its
+// guard's check (TestPrune_TheCompactionTakesTheGuardsCheck), whose own
+// failure refuses the prune (TestPruneAndDelete_ACheckThatCantRunRefuses).
+func TestCompactVersion_ACheckThatCouldntRunWarnsAndLeavesTheMergeUnmarked(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "prune-marks-1940-denied"
+	want, v2, v3, dataset := compactionBalancedV2(t, e, prefix)
+	deny := &denyBackupHeads{spare: v3, heads: map[string]int{}}
+	client := s3.New(e.s3.Options(), func(o *s3.Options) { o.HTTPClient = &http.Client{Transport: deny} })
+
+	var warn strings.Builder
+	compacted, err := compactVersion(context.Background(), &warn, client, e.bucket, prefix, v3, dataset, nil)
+	require.NoError(t, err, warn.String())
+	require.True(t, compacted)
+	deny.mu.Lock()
+	refused := 0
+	var keys []string
+	for k, n := range deny.heads {
+		if !strings.Contains(k, "/uploads/"+v3+"/") {
+			refused += n
+			keys = append(keys, strings.TrimPrefix(k, "/"+e.bucket+"/"))
+		}
+	}
+	deny.mu.Unlock()
+	require.NotZero(t, refused, "the check's HEAD was refused: %v\n%s", deny.heads, warn.String())
+	assert.Contains(t, warn.String(), "Warning: couldn't check the files a balance before v0.52.0 moved in upload "+v2+
+		", so the compaction of "+v3+" isn't marked checked, and verify --deep checks them (#1940)")
+	assert.True(t, slices.ContainsFunc(keys, func(k string) bool { return strings.Contains(warn.String(), k) }),
+		"the warning names a key it couldn't read, of %v:\n%s", keys, warn.String())
+	assert.Nil(t, e.manifestOf(t, prefix, v3).RebalanceCheck, "the merge isn't marked")
+
+	u := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v3
+	out, err := runOut(t, NewVerifyCmd(), u, "--deep", "--region", testRegion)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Files a balance before v0.52.0 moved (#1940): 1", "verify --deep checks the unmarked merge")
 	restoresAll(t, u, want)
+}
+
+// countingHandler counts, in d, each backup HEAD next is sent.
+func countingHandler(d *denyBackupHeads, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, preCompactBackupSuffix) {
+			d.mu.Lock()
+			d.heads[r.URL.Path]++
+			d.mu.Unlock()
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// mustParse is url.Parse of u, which must parse.
+func mustParse(t *testing.T, u string) *url.URL {
+	t.Helper()
+	p, err := url.Parse(u)
+	require.NoError(t, err)
+	return p
 }

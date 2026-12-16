@@ -96,7 +96,11 @@ checked again. Once each moved file is cleared or repaired, the version is
 marked checked, and a second run changes nothing. A file it can neither vouch
 for nor repair (an UNRESOLVED or ORDER UNKNOWN file, or a MISBALANCED one it
 can't repair) leaves the version unmarked; --accept-unresolved marks it
-checked with those recorded as unresolved.
+checked with those recorded as unresolved. A version marked checked isn't
+checked again, so the mark also lets dataset prune and delete, which refuse
+a version with such files since v0.54.0 (#1940), remove it and the chunks
+those files' repair would need; verify --deep reports the files the mark
+records.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
@@ -136,7 +140,7 @@ cargoship balance <s3://bucket/prefix/uploads/upload-id> [flags]
 ### Options
 
 ```
-      --accept-unresolved   With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved
+      --accept-unresolved   With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved; the mark also lets dataset prune and delete remove the version
       --dry-run             Show rebalancing plan without executing
       --execute             Execute rebalancing (modifies data)
   -f, --format string       Output format (table, json); json reports the analysis, or --repair's report, not --dry-run or --execute (default "table")
