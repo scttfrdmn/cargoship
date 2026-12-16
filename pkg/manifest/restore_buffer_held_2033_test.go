@@ -340,10 +340,21 @@ func TestWholeChunks_AHoldsBytesAreGivenBackAfterItsLastGroup(t *testing.T) {
 // counts it too. A cycle made long by load let that grow past the test's
 // limit (#2440 merge-test: 128.2 MiB, of a restore that reserved 56). So what
 // the heap gained during each cycle, /gc/heap/allocs:bytes from before the
-// cycle to after it, is taken off its reading. What is left is what restore
-// held when the cycle began, or a little less, as something allocated just
-// before the cycle may be garbage by its mark: never more, whatever the
-// load. The garbage heapPeak also counts isn't in it (#2436).
+// cycle to after it, is taken off its reading. What is left is what was
+// allocated before the cycle's first read and not freed by its sweep: what
+// restore held when the cycle began, never more, whatever the load. The
+// garbage heapPeak also counts isn't in it (#2436).
+//
+// It can read less than was held, three ways: what is allocated between
+// the first read and the cycle's start isn't counted, live or not, and load
+// that holds up this goroutine there makes that window longer; small
+// objects' allocations are counted a span at a time, so a few MiB of them
+// can lag (an 8 MiB frame is counted at once); and the min clamp reads a
+// cycle that gained more than the heap holds as nothing. None of them makes
+// a restore that holds too much at a cycle's start pass unseen for good:
+// what was allocated in the window and is still held is counted at the next
+// cycle's start. So a low reading can only make the check miss a hold
+// briefer than a cycle, never fail a restore that holds what it reserves.
 //
 // It sees only what is held as a cycle begins. A cycle made long by load
 // sees less of what is held briefly, so it is checked against a limit near
@@ -397,11 +408,13 @@ func liveHeapPeak(restore func()) (peak uint64, collections int) {
 // (liveHeapPeak), which neither the garbage heapPeak counted nor what restore
 // allocates during a cycle inflates. Read after each collection instead,
 // load let the reading reach 176.2 MiB, over twice the cap, in 7 of 157 runs
-// under load. Read as a cycle begins, the same restore reads 56.0 or 56.1
-// MiB in every run, the 56.0 it reserves, so the limit is the cap and one
-// 8 MiB frame. With its holds left uncounted (a hold gives back the
-// reservation it takes), it read 88.1 to 200.2 MiB in 60 runs under load,
-// every one over the limit; under twice the cap's, 11 of the 60 passed.
+// under load. Read as a cycle begins, the same restore reads the 56.0 MiB
+// it reserves and 0.1 more, in every run, so the limit is what it reserved
+// and half an 8 MiB frame. With its holds left uncounted (a hold gives back
+// the reservation it takes), it reads a whole frame or more over what it
+// reserves: as little as 72.1 MiB at a load average of 59 to 79, only 0.1
+// MiB over a limit of the cap and one frame, and under twice the cap's, 11
+// of 60 runs passed.
 func TestBatchRestore_HeldChunksStayUnderTheBufferCap(t *testing.T) {
 	if testing.Short() {
 		t.Skip("restores 256 MiB")
@@ -417,10 +430,12 @@ func TestBatchRestore_HeldChunksStayUnderTheBufferCap(t *testing.T) {
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	assert.Equal(t, int64(len(targets)), stats.Restored)
 	assert.Equal(t, int64(len(m.Chunks)), stats.ChunksDownloaded, "each chunk sent once")
-	limit := uint64(se.bufferCap + frame)
+	reserved := uint64(se.bufferedPeak.Load())
+	limit := reserved + frame/2
+	mib := func(n uint64) float64 { return float64(n) / (1 << 20) }
 	t.Logf("peak heap above the start as a collection began: %.1f MiB, over %d collections, reserved at most %.1f MiB "+
-		"(limit %d MiB)", float64(peak)/(1<<20), collections, float64(se.bufferedPeak.Load())/(1<<20), limit>>20)
-	assert.Less(t, peak, limit, "the restore held %.1f MiB at once", float64(peak)/(1<<20))
+		"(limit %.1f MiB, margin %.1f MiB)", mib(peak), collections, mib(reserved), mib(limit), mib(limit)-mib(peak))
+	assert.Less(t, peak, limit, "the restore held %.1f MiB at once, reserving %.1f", mib(peak), mib(reserved))
 	assert.LessOrEqual(t, se.bufferedPeak.Load(), se.bufferCap)
 	assert.Zero(t, se.buffered.Load())
 }
