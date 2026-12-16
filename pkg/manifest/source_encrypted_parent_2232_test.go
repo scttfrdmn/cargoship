@@ -48,6 +48,9 @@ func TestManifestStorageGuard_APlaintextVersionOverAnEncryptedOne(t *testing.T) 
 		read      []string
 		wantRefus string // the version refused, "" for none
 		wantNote  string
+		// keyChange: the refusal is of the encrypted version below
+		// wantRefus, a change of key (#2421 review).
+		keyChange bool
 	}{
 		{name: "a planted HEAD with data of its own under aws/s3",
 			chain: []chainVersion{{id: "v2", manifest: at(awsS3, fresh), data: data(awsS3), claim: awsS3.KMSKeyID},
@@ -75,9 +78,11 @@ func TestManifestStorageGuard_APlaintextVersionOverAnEncryptedOne(t *testing.T) 
 		{name: "a deletion-only version over an encrypted one, under the dataset's key",
 			chain: []chainVersion{{id: "v2", manifest: at(k1, fresh), claim: k1.KMSKeyID}, encryptedV1},
 			read:  []string{chunkOf("v1")}},
-		{name: "one under another key, written before v0.52.0, is noted",
+		// #2421 review: noted before, as written before v0.52.0, but its key
+		// isn't the key v1's envelope is sealed under: a change of key.
+		{name: "one under another key, written before v0.52.0, is a change of key",
 			chain: []chainVersion{{id: "v2", manifest: at(k2, before), data: data(k2), claim: k2.KMSKeyID}, encryptedV1},
-			read:  []string{chunkOf("v2"), chunkOf("v1")}, wantNote: "before v0.52.0"},
+			read:  []string{chunkOf("v2"), chunkOf("v1")}, wantRefus: "v2", keyChange: true},
 		{name: "one under another key, written since v0.52.0, is refused",
 			chain: []chainVersion{{id: "v2", manifest: at(k2, fresh), data: data(k2), claim: k2.KMSKeyID}, encryptedV1},
 			read:  []string{chunkOf("v2"), chunkOf("v1")}, wantRefus: "v2"},
@@ -109,6 +114,14 @@ func TestManifestStorageGuard_APlaintextVersionOverAnEncryptedOne(t *testing.T) 
 						require.Len(t, g.Notes(), 1)
 						assert.Contains(t, g.Notes()[0], tc.wantNote)
 					}
+					continue
+				}
+				if tc.keyChange {
+					var ke *ManifestKeyError
+					require.ErrorAs(t, g.Err(), &ke)
+					assert.Equal(t, "v1", ke.UploadID)
+					assert.Equal(t, tc.wantRefus, ke.Over)
+					assert.ErrorIs(t, g.Err(), ErrManifestKeyNotTrusted)
 					continue
 				}
 				var ue *UnauthenticatedManifestError
@@ -147,6 +160,7 @@ func TestManifestStorageGuard_CheckOfAPlaintextVersionOverAnEncryptedOne(t *test
 		wantRefus string
 		wantClaim bool
 		wantNote  string
+		keyChange bool // as in TestManifestStorageGuard_APlaintextVersionOverAnEncryptedOne
 	}{
 		{name: "a planted HEAD with data of its own under aws/s3",
 			chain:     []chainVersion{{id: "v2", manifest: at(awsS3, fresh), data: data(awsS3), claim: awsS3.KMSKeyID}, encryptedV1},
@@ -160,9 +174,11 @@ func TestManifestStorageGuard_CheckOfAPlaintextVersionOverAnEncryptedOne(t *test
 		{name: "write-only: a planted deletion-only HEAD under aws/s3",
 			chain:   []chainVersion{{id: "v2", manifest: at(awsS3, fresh), claim: awsS3.KMSKeyID}, encryptedV1},
 			headErr: writeOnly, wantRefus: "v2", wantClaim: true},
-		{name: "write-only: one written before v0.52.0 is noted",
+		// #2421 review: noted before; stored under another key than v1's
+		// envelope, it is a change of key.
+		{name: "write-only: one written before v0.52.0 is a change of key",
 			chain:   []chainVersion{{id: "v2", manifest: at(awsS3, before), claim: awsS3.KMSKeyID}, encryptedV1},
-			headErr: writeOnly, wantNote: "before v0.52.0"},
+			headErr: writeOnly, wantRefus: "v2", keyChange: true},
 		{name: "a plaintext version over an encrypted one, under the dataset's key",
 			chain: []chainVersion{{id: "v2", manifest: at(k1, fresh), data: data(k1), claim: k1.KMSKeyID}, encryptedV1}},
 		{name: "write-only: the same",
@@ -189,6 +205,17 @@ func TestManifestStorageGuard_CheckOfAPlaintextVersionOverAnEncryptedOne(t *test
 					} else {
 						require.Len(t, g.Notes(), 1, name)
 						assert.Contains(t, g.Notes()[0], tc.wantNote, name)
+					}
+					continue
+				}
+				if tc.keyChange {
+					var ke *ManifestKeyError
+					require.ErrorAs(t, err, &ke, name)
+					assert.Equal(t, "v1", ke.UploadID, name)
+					assert.Equal(t, tc.wantRefus, ke.Over, name)
+					for _, s := range []string{"--trust-manifest-key " + k1.KMSKeyID, "--trust-manifest-key " + awsS3.KMSKeyID,
+						"alias/aws/s3"} {
+						assert.Contains(t, err.Error(), s, name)
 					}
 					continue
 				}
