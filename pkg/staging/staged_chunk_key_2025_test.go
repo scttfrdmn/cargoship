@@ -150,7 +150,8 @@ func TestStagingBufferManager_TheSameBytesStagedAgainKeepTheirChunk(t *testing.T
 	x := testParts2429(t, 1, 64<<10)[0]
 	first := stage2025(t, sbm, "s", x)
 	second := stage2025(t, sbm, "s", x)
-	assert.Same(t, first, second, "the stream keeps the chunk that holds its bytes")
+	assert.Equal(t, first.ID, second.ID, "the stream keeps the chunk that holds its bytes")
+	assert.Same(t, &first.Data[0], &second.Data[0], "and its buffer") // staged again as of now (#2449)
 	got, err := sbm.GetStagedChunk("s")
 	require.NoError(t, err)
 	assert.True(t, bytes.Equal(x, got.Data), "and its bytes")

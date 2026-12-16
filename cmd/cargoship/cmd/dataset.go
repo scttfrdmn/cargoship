@@ -262,8 +262,8 @@ records neither, so it only warns.`,
 					continue
 				}
 				// #1937: the refusal counts them, and names the listing
-				// that marks them.
-				if m.Encryption != nil && m.Encryption.ManifestEncrypted {
+				// that marks them. #2452: by what the read saw too.
+				if manifestSealed(m, sources) {
 					encrypted = append(encrypted, m.UploadID)
 					continue
 				}
@@ -2629,6 +2629,15 @@ func keyNamingRecordedBucket(m *manifest.Manifest, bucket string) string {
 	return ""
 }
 
+// manifestSealed reports whether m is a version with an encrypted manifest:
+// its content records manifest encryption, or it was read from an encrypted
+// manifest object (sources, by upload ID). CargoShip seals only a manifest
+// whose content records it (#163), so one that doesn't was sealed by someone
+// else, and prune and `dataset versions` go by the read as well (#2452).
+func manifestSealed(m *manifest.Manifest, sources map[string]manifest.ManifestSource) bool {
+	return (m.Encryption != nil && m.Encryption.ManifestEncrypted) || sources[m.UploadID].Encrypted
+}
+
 // encryptedPruneRefusal is prune's refusal of datasetID, under bucket and
 // prefix, for the versions with an encrypted manifest, encrypted: it names
 // the first, counts the rest, and names the `dataset versions` that marks
@@ -2777,8 +2786,13 @@ type datasetVersion struct {
 // kms:Decrypt (manifest.ErrEncryptedManifest): a manifest that couldn't be
 // read any other way, as one substituted from another upload, is in other,
 // for #1428's warning, which names its error (#1937 review).
+//
+// sources is, by upload ID, the object each of all was read from: a version
+// read from an encrypted manifest object is marked encrypted whatever its
+// content records (manifestSealed, #2452).
 func datasetVersionsOf(ctx context.Context, datasetID string, all []*manifest.Manifest,
-	unreadable []unreadableManifest) (versions []datasetVersion, encrypted, other []unreadableManifest) {
+	sources map[string]manifest.ManifestSource, unreadable []unreadableManifest) (versions []datasetVersion, encrypted,
+	other []unreadableManifest) {
 	fetch := inMemoryFetch(all)
 	parents := make(map[string]bool)
 	for _, m := range all {
@@ -2795,7 +2809,7 @@ func datasetVersionsOf(ctx context.Context, datasetID string, all []*manifest.Ma
 		versions = append(versions, datasetVersion{
 			Version: m.VersionOrdinal, UploadID: m.UploadID, SyncType: m.SyncType,
 			Files: m.TotalFiles, Bytes: m.TotalBytes, CreatedAt: m.CreatedAt,
-			ManifestEncrypted: m.Encryption != nil && m.Encryption.ManifestEncrypted, Readable: true,
+			ManifestEncrypted: manifestSealed(m, sources), Readable: true,
 		})
 	}
 	for _, u := range unreadable {
@@ -2847,16 +2861,19 @@ func newDatasetVersionsCmd() *cobra.Command {
 
 MANIFEST (manifest_encrypted and readable in --json) says whether each
 version's manifest is plain or encrypted (--encrypt-manifest), which 'dataset
-prune' refuses a dataset for. Only its own manifest names a version's dataset,
-so without kms:Decrypt on the key of an encrypted one this command can't tell
+prune' refuses a dataset for. A manifest stored encrypted is marked encrypted,
+and prune refuses it, even when its content doesn't record manifest
+encryption: CargoShip records that in every manifest it encrypts, so another
+writer stored that one. Only its own manifest names a version's dataset, so
+without kms:Decrypt on the key of an encrypted one this command can't tell
 which dataset it belongs to. It lists such a version, as "encrypted,
 unreadable", only when its dataset is known without it: the dataset's first
 version, whose upload ID is the dataset ID, or one a version it read builds
-on. Its version, type, files, size and time are then unknown, and a warning
-on stderr names it with its error. Another warning names each of the others
-under the prefix. An encrypted manifest that can't be read for any other
-reason (a throttle, a KMS error, or one that fails its binding to its upload,
-as a manifest copied from another upload does) isn't listed: the warning for
+on. Its version, type, files, size and time are then unknown, and a warning on
+stderr names it with its error. Another warning names each of the others under
+the prefix. An encrypted manifest that can't be read for any other reason (a
+throttle, a KMS error, or one that fails its binding to its upload, as a
+manifest copied from another upload does) isn't listed: the warning for
 unreadable manifests names it with its error.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -2877,7 +2894,7 @@ unreadable manifests names it with its error.`,
 				return err
 			}
 			warnDatasetKeys(ctx, cmd.ErrOrStderr(), all, sources, datasetID, trustKeys) // #2300
-			versions, encrypted, unreadable := datasetVersionsOf(ctx, datasetID, all, unreadable)
+			versions, encrypted, unreadable := datasetVersionsOf(ctx, datasetID, all, sources, unreadable)
 			// #1428: a manifest that can't be read could be a version of this
 			// dataset, missing from the list. Say so, on stderr.
 			if len(unreadable) > 0 {

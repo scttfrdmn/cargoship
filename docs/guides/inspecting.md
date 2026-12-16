@@ -135,7 +135,12 @@ Since v0.52.0, `dataset versions` has a `MANIFEST` column, and its `--json` the
 `manifest_encrypted` and `readable` fields
 ([#1937](https://github.com/scttfrdmn/cargoship/issues/1937)). They say which
 versions have an encrypted manifest (`--encrypt-manifest`), which
-`dataset prune` refuses a dataset for. Only its own manifest names a version's
+`dataset prune` refuses a dataset for. Since v0.54.0 a manifest stored
+encrypted is marked `encrypted`, and prune refuses it, even when its content
+doesn't record manifest encryption
+([#2452](https://github.com/scttfrdmn/cargoship/issues/2452)): CargoShip
+records that in every manifest it encrypts, so another writer stored that one.
+Only its own manifest names a version's
 dataset, so without `kms:Decrypt` on the key of an encrypted one, the command
 can't tell which dataset it belongs to. It lists such a version, as
 `encrypted, unreadable` (`"readable": false`), only when its dataset is known
