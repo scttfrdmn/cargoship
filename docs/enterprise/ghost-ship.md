@@ -1387,9 +1387,16 @@ no action now. A note never makes a writer `HEALTHY NO`, and `fleet monitor` log
 info, never warning or alerting on it. The table shows a source's note as the last error
 (`note: …`) only when the writer has no error or warning; `--json` keeps a source's `note`
 beside its `warning`. A failed cycle clears it, as it clears the warning. An agent before
-v0.52.0 writes none, and its heartbeat reads as one with no note. Today one note is
-written. Every manifest cache entry written before v0.52.0 records no chain of the
-versions its dataset runs through. A writer that can read its manifests reads the chain
+v0.52.0 writes none, and its heartbeat reads as one with no note. Two kinds are written.
+The first says what the cycle's check of the chain it builds on accepted without proving
+it: a version sealed under a key you passed to `ghostship run --trust-manifest-key`
+("trusted on request"), or a manifest too old to show whether it was replaced
+([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). The agent logs it at info
+too. A version sealed under any other key than the fleet's `kms_key_id` isn't a note: the
+cycle refuses to build on it and fails, with the refusal as its `last_error`. After the
+fleet moves to a new key, that is each cycle while a version sealed under the old key is
+in the chain, until the agent runs with `--trust-manifest-key OLD_KEY_ARN`. The second is about the manifest cache. Every manifest cache entry written before
+v0.52.0 records no chain of the versions its dataset runs through. A writer that can read its manifests reads the chain
 once, on its first cycle after the upgrade, and records it. A writer that can't, such as
 one with the write-only role, notes on every cycle that a version the chain runs through
 but the dataset reads no file from, deleted with `cargoship delete --allow-dependents`,

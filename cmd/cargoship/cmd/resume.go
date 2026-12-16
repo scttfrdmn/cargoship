@@ -173,7 +173,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			// --resume judges its --prev-manifest's (#1652).
 			role := parentRole{resumed: state.UploadID, cycle: cycleOf(state),
 				again: fmt.Sprintf("run `cargoship resume %s` again", shellArg(state.UploadID))}
-			parent, numbered, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, role,
+			parent, numbered, judged, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, role,
 				incrementalWay{resumed: state.UploadID, by: resumeByCommand}, prevFile{})
 			if err != nil {
 				// #1786 review round 2: resumeGuards' first check found the
@@ -202,7 +202,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			cfg := newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient, &frameWarn)
 			cfg.ReadKMSClient = readKMS // #2381 review: the other uploads' manifests, encrypted ones too
 			if err := replanResume(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, cfg, state.SourceDir,
-				incrementalWay{resumed: state.UploadID, by: resumeByCommand}); err != nil {
+				incrementalWay{resumed: state.UploadID, by: resumeByCommand}, judged); err != nil {
 				return err
 			}
 			fmt.Printf("\n🔄 Resuming — already-uploaded chunks will be skipped.\n\n")
@@ -762,11 +762,13 @@ func beforeRefusal(err error, state *resume.UploadState) error {
 // prevFile is what `upload --resume` takes of the version the upload builds
 // on, and the other resumes take none of (#1795 review round 2): its
 // --prev-manifest file, m, --trust-plaintext-manifest, trust, and
-// --allow-mixed-roots, allowMixed (#1827). The zero value is theirs.
+// --allow-mixed-roots, allowMixed (#1827), and --trust-manifest-key,
+// trustKeys (#2363). The zero value is theirs.
 type prevFile struct {
 	m          *manifest.Manifest
 	trust      bool
 	allowMixed bool
+	trustKeys  []string
 }
 
 // resumeGuards runs the checks every resume of state's interrupted upload
@@ -799,23 +801,37 @@ type prevFile struct {
 // #2055: a state marked refused (resume.UploadState.RefusedParent) is
 // refused next, with no snapshot of the version it builds on too, and keeps
 // its local state (keptResume).
+//
+// #2363 review 2: it returns the version judgeResumedVersion judged too, for
+// the resume's plan (replanResume).
 func resumeGuards(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
-	state *resume.UploadState, role parentRole, way incrementalWay, given prevFile) (*syncParent, *numberCheck, error) {
+	state *resume.UploadState, role parentRole, way incrementalWay, given prevFile) (*syncParent, *numberCheck, judgedVersion,
+	error) {
 	if err := refuseCompletedResume(ctx, client, state); err != nil { // #1625 review round 3
-		return nil, nil, err
+		return nil, nil, judgedVersion{}, err
 	}
 	if state.RefusedParent != "" {
-		return nil, nil, keptResume(&refusedStateError{uploadID: state.UploadID, parent: state.RefusedParent,
-			what: state.RefusedWhat, checkErr: state.RefusedErr, role: role}, state, "")
+		return nil, nil, judgedVersion{}, keptResume(&refusedStateError{uploadID: state.UploadID,
+			parent: state.RefusedParent, what: state.RefusedWhat, checkErr: state.RefusedErr, role: role}, state, "")
 	}
 	parent, numbered, err := resumeChecks(ctx, warn, client, readKMS, state, role, given.m)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, judgedVersion{}, err
 	}
-	if err := judgeResumedVersion(ctx, warn, client, readKMS, state, way, given); err != nil {
-		return nil, nil, err
+	judged, err := judgeResumedVersion(ctx, warn, client, readKMS, state, way, given)
+	if err != nil {
+		return nil, nil, judgedVersion{}, err
 	}
-	return parent, numbered, nil
+	return parent, numbered, judged, nil
+}
+
+// judgedVersion is the version a resume builds on as judgeResumedVersion
+// judged it (#2363 review 2): m, read from src, its manifest object, or
+// given as upload's --prev-manifest (the zero src). Its zero value is none:
+// the upload builds on none, or the role can't read it.
+type judgedVersion struct {
+	m   *manifest.Manifest
+	src manifest.ManifestSource
 }
 
 // judgeResumedVersion judges the version state's interrupted incremental
@@ -830,57 +846,64 @@ func resumeGuards(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 // for a resume that takes none, the version read from the destination as a
 // restore reads it (#1740). A role that can't read that gets a warning and no
 // judgment, as upload's chain role does (incrementalRole). way says how past
-// a refusal.
+// a refusal. It returns the version it judged, as it read it (#2363 review
+// 2), which the resume plans on.
 func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
-	state *resume.UploadState, way incrementalWay, given prevFile) error {
+	state *resume.UploadState, way incrementalWay, given prevFile) (judgedVersion, error) {
 	if state.Settings == nil || state.Settings.PreviousUploadID == "" {
-		return nil
+		return judgedVersion{}, nil
 	}
 	id, role := state.Settings.PreviousUploadID, way.chain()
 	store := syncManifestStore{s3: client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix,
-		parent: parentCheck{trust: given.trust, notes: warn}}
+		parent: parentCheck{trust: given.trust, notes: warn, trustKeys: given.trustKeys,
+			writerKeys: writerKeysOf(state.KMSKeyID), seals: state.EncryptManifest}} // #2363
 	prev := given.m
+	var read manifest.ManifestSource // #2363 review: judged as read, not read again
 	if prev == nil || prev.UploadID != id {
 		var err error
-		prev, _, err = store.readVersion(ctx, id, state.EncryptManifest)
+		prev, read, err = store.readVersion(ctx, id, state.EncryptManifest)
 		switch {
 		case isAccessDenied(err):
 			_, _ = fmt.Fprintf(warn, "⚠️  the manifest of upload %s, %s, can't be read (%v), so its version chain isn't "+
 				"checked as a restore would check it, nor its encryption and the dataset's newer versions' against "+
 				"this upload's\n", id, role.name, err)
-			return nil
+			return judgedVersion{}, nil
 		case err != nil:
-			return fmt.Errorf("upload refused: read the manifest of upload %s, %s: %w. Until it can be read, a version "+
-				"built on it might not restore the files it doesn't change; fix it and retry, or %s", id, role.name, err, way.full())
+			return judgedVersion{}, fmt.Errorf("upload refused: read the manifest of upload %s, %s: %w. Until it can be "+
+				"read, a version built on it might not restore the files it doesn't change; fix it and retry, or %s", id,
+				role.name, err, way.full())
 		}
 	}
 	if err := refuseIncrementalDowngrade(prev, state.KMSKeyID, state.EncryptManifest, way); err != nil {
-		return err
+		return judgedVersion{}, err
 	}
-	chain, err := judgeIncrementalParent(ctx, store, prev, way)
+	chain, err := judgeIncrementalParentRead(ctx, store, prev, read, way)
 	if err != nil {
-		return err
+		return judgedVersion{}, err
 	}
 	// #1827: and its source roots, as `upload --incremental` checks them,
 	// under the --allow-mixed-roots the upload was run with, which its state
 	// records, or this run's.
 	rule := resumedMixedRootsRule(state, given.allowMixed)
 	if err := refuseMixedRoot(warn, prev, state.SourceDir, rule, way); err != nil {
-		return err
+		return judgedVersion{}, err
 	}
 	if err := refuseMixedChain(warn, prev, chain, rule, way); err != nil {
-		return err
+		return judgedVersion{}, err
 	}
 	// #2151: and the keys its readers would read its chain's objects at.
 	if err := refuseMisreadChain(state.Bucket, state.Prefix, chain, way.full()); err != nil {
-		return fmt.Errorf("upload refused: %w", err)
+		return judgedVersion{}, fmt.Errorf("upload refused: %w", err)
 	}
 	heads := resumedHeads(ctx, warn, store, prev, state)
 	if err := refuseHeadDowngrade(heads.versions, id, state.KMSKeyID, state.EncryptManifest, way); err != nil {
-		return err
+		return judgedVersion{}, err
 	}
-	return refuseUnreadHeadDowngrade(ctx, client, state.Bucket, state.Prefix, heads.unread, state.KMSKeyID,
-		state.EncryptManifest, way)
+	if err := refuseUnreadHeadDowngrade(ctx, client, state.Bucket, state.Prefix, heads.unread, state.KMSKeyID,
+		state.EncryptManifest, way); err != nil {
+		return judgedVersion{}, err
+	}
+	return judgedVersion{m: prev, src: read}, nil
 }
 
 // resumedHeads returns the versions of prev's dataset that state's upload, a
