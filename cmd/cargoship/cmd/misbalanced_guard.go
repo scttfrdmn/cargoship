@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // misbalancedGuard is what a check of the versions a prune or a delete would
@@ -33,6 +34,9 @@ import (
 // refuses them, until --accept-unresolved, failing ones too (#2432
 // re-review): it merges such a file into a compaction and deletes its
 // original in the copy's bucket, its own bytes if the dataset was moved.
+//
+// #2450: balance --execute, and its dry run, check the version they
+// rebalance too (checkBalanceMisbalanced): it deletes the chunks it vacates.
 type misbalancedGuard struct {
 	bucket, prefix string
 	accept         bool // --accept-unresolved
@@ -170,7 +174,7 @@ func (g *misbalancedGuard) report(w, errOut io.Writer, verb string) {
 }
 
 // acceptedFate says what becomes of a version's accepted files that verb
-// removes or merges.
+// removes, merges or, "balance", rebalances.
 func acceptedFate(verb string, c *guardCheck) string {
 	switch {
 	case c.kept() && verb == "delete":
@@ -182,6 +186,11 @@ func acceptedFate(verb string, c *guardCheck) string {
 			"then reports those chunks missing"
 	case c.kept():
 		return "The version is kept, and they stay as they are; verify --deep still reports them"
+	case verb == "balance":
+		// #2450: a balance moves such a file with no origin recorded, so
+		// verify --deep still checks it, and deletes the chunks it vacates.
+		return "The balance may move them, recording no origin, and delete chunks a check of them reads; " +
+			"verify --deep still reports them"
 	case c.into != "":
 		// #2432 re-review, item 4: compactVersion refuses a merge it
 		// can't mark, which would read them as clean.
@@ -238,11 +247,11 @@ func archivedOf(cs []*guardCheck) (objects []string, backups bool) {
 	return objects, backups
 }
 
-// refusal is the error that stops verb, "prune" or "delete", when a version
-// g checked holds a MISBALANCED or an UNRESOLVED file, or, without
-// --accept-unresolved, a file whose order can't be told, or a copy prune
-// holds any of them; nil otherwise. why is a sentence saying what verb would
-// do to the chunks a repair or a check of those files reads.
+// refusal is the error that stops verb, "prune", "delete" or "balance"
+// (#2450), when a version g checked holds a MISBALANCED or an UNRESOLVED
+// file, or, without --accept-unresolved, a file whose order can't be told,
+// or a copy prune holds any of them; nil otherwise. why is a sentence saying
+// what verb would do to the chunks a repair or a check of those files reads.
 func (g *misbalancedGuard) refusal(verb, why string) error {
 	if g == nil {
 		return nil
@@ -294,8 +303,11 @@ func (g *misbalancedGuard) refusal(verb, why string) error {
 		found = append(found, holds(g.failed, n)+" that a balance of a release from v0.31.0 to v0.51.1 moved and "+
 			"verify --deep fails, as MISBALANCED (another version's bytes, #1930) or UNRESOLVED (nothing vouches for "+
 			"them)")
-		remedies = append(remedies, "Run "+strings.Join(repairs, "; and ")+", which accepts them as they are and "+
-			"lets prune and delete remove what is left")
+		lets := "lets prune and delete remove what is left"
+		if verb == "balance" {
+			lets = "lets balance move them" // #2450
+		}
+		remedies = append(remedies, "Run "+strings.Join(repairs, "; and ")+", which accepts them as they are and "+lets)
 	}
 	if len(unknown) > 0 {
 		n := 0
@@ -305,8 +317,11 @@ func (g *misbalancedGuard) refusal(verb, why string) error {
 		found = append(found, holds(unknown, n)+" that such a balance moved, whose balance can't be ordered against "+
 			"its version's compaction and that nothing vouches for (ORDER UNKNOWN)")
 		accept := "To accept those as they are, run the " + verb + " again with --accept-unresolved"
-		if verb == "prune" {
+		switch verb {
+		case "prune":
 			accept += "; a compaction that merges them records them as unresolved, and verify --deep keeps reporting them"
+		case "balance": // #2450
+			accept += "; the balance moves them with no origin recorded, and verify --deep keeps reporting them"
 		}
 		remedies = append(remedies, accept)
 	}
@@ -325,6 +340,37 @@ func (g *misbalancedGuard) refusal(verb, why string) error {
 	}
 	return fmt.Errorf("refusing to %s: %s. %s. Nothing was changed. %s. Then run %s again", verb,
 		strings.Join(found, "; and "), why, strings.Join(remedies, ". "), verb)
+}
+
+// balanceMisbalancedWhy says what balance --execute would do to the chunks a
+// repair or a check of a file misbalancedGuard refuses reads (#2450).
+const balanceMisbalancedWhy = "Balancing deletes the chunks it vacates, which can be the chunk that holds such a " +
+	"file's own bytes, the one a repair or a check of it reads, and moves the file with no origin recorded (#2450)"
+
+// checkBalanceMisbalanced checks upload m, read from src at bucket and
+// prefix, before balance --execute or --dry-run rebalances it (#2450), as
+// prune and delete check a version they remove (misbalancedGuard), and
+// prints, on out, the files it refuses, and the warnings on errOut. Only
+// --repair checked it, so a plain balance moved a file that verify --deep
+// fails, and deleted the chunks it vacated, which can hold the file's own
+// bytes, the ones its repair reads. An upload threshold calls balanced isn't
+// checked: nothing is moved, and nothing deleted. A copy only warns, as
+// --execute refuses it (refuseRelocatedRebalance). The check reads the
+// manifest the balance read, whose write is conditional on it, so a
+// manifest another command changed meanwhile isn't stored.
+func checkBalanceMisbalanced(ctx context.Context, out, errOut io.Writer, c manifest.RebalanceCheckClient,
+	m *manifest.Manifest, src manifest.ManifestSource, bucket, prefix string, threshold float64,
+	accept bool) (*misbalancedGuard, error) {
+	if b, err := pipeline.AnalyzeShardBalance(m, threshold); err == nil && b.IsBalanced {
+		return nil, nil
+	}
+	g, err := checkMisbalanced(ctx, errOut, c, bucket, prefix,
+		[]guardVersion{{m: m, copied: copiedUpload(m, src.RelocatedFrom, bucket, prefix)}}, accept, true)
+	if err != nil {
+		return nil, err
+	}
+	g.report(out, errOut, "balance")
+	return g, nil
 }
 
 // refuseMisbalancedPrune checks the versions plan removes and those it

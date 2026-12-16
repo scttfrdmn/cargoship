@@ -51,6 +51,8 @@ func TestMisbalancedGuard(t *testing.T) {
 			assert.Contains(t, msg, "`cargoship balance "+url+" --repair --execute --accept-unresolved`")
 		}
 		assert.Contains(t, msg, ", which accepts them as they are and lets prune and delete remove what is left")
+		// #2450: balance --execute refuses them until the repair.
+		assert.Contains(t, g.refusal("balance", why).Error(), ", which accepts them as they are and lets balance move them")
 		assert.NotContains(t, msg, "Restore", "nothing is archived")
 		assert.True(t, strings.HasSuffix(msg, "Then run delete again"), msg)
 		// #2432 re-review, item 6: and u1's file whose order can't be told,
@@ -99,6 +101,12 @@ func TestMisbalancedGuard(t *testing.T) {
 		assert.Contains(t, msg, "run the prune again with --accept-unresolved; a compaction that merges them records "+
 			"them as unresolved, and verify --deep keeps reporting them")
 		assert.NotContains(t, msg, "cargoship balance", "nothing to repair")
+		// #2450: balance --execute refuses them too.
+		balance := g.refusal("balance", why)
+		require.Error(t, balance)
+		assert.Contains(t, balance.Error(), "run the balance again with --accept-unresolved; the balance moves them "+
+			"with no origin recorded, and verify --deep keeps reporting them")
+		assert.True(t, strings.HasSuffix(balance.Error(), "Then run balance again"), balance.Error())
 		var out, errOut strings.Builder
 		g.report(&out, &errOut, "prune")
 		assert.Contains(t, out.String(), "   ✗ a ORDER UNKNOWN: w a (k/a)\n")
@@ -120,6 +128,9 @@ func TestMisbalancedGuard(t *testing.T) {
 			{"kept", "delete", "", []string{"u0"}, "The version is kept, but the delete removes u0's compaction " +
 				"backup, which their check reads, and with --allow-dependents its chunks, which the version names: " +
 				"verify --deep then reports those chunks missing (#2432)."},
+			// #2450: balance --execute rebalances the version.
+			{"rebalanced", "balance", "", nil, "The balance may move them, recording no origin, and delete chunks a " +
+				"check of them reads; verify --deep still reports them (#2432)."},
 		} {
 			t.Run("accepted, "+tc.name+", "+tc.verb, func(t *testing.T) {
 				g := &misbalancedGuard{bucket: "b", prefix: "p", accept: true, unknown: unknown(tc.into, tc.by)}

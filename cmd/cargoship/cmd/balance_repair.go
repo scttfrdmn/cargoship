@@ -37,21 +37,24 @@ type balanceRepairReport struct {
 	Stored bool `json:"stored"`
 }
 
-// refuseBalanceRepairFlags refuses flags balance --repair doesn't use, and
-// --accept-unresolved without it (#1940): it writes no chunk and deletes
-// none, and it doesn't rebalance, so they would be accepted and ignored.
-// Without --repair, it refuses --yes and --tag-chunks without --execute
-// (#2213), for the same reason.
+// refuseBalanceRepairFlags refuses flags balance --repair doesn't use (#1940):
+// it writes no chunk and deletes none, and it doesn't rebalance, so they
+// would be accepted and ignored. Without --repair, it refuses --yes and
+// --tag-chunks without --execute (#2213), for the same reason, and
+// --accept-unresolved without --execute or --dry-run, which check the
+// upload (#2450): the analysis checks nothing.
 func refuseBalanceRepairFlags(cmd *cobra.Command) error {
 	repair, _ := cmd.Flags().GetBool("repair")
 	if !repair {
-		if cmd.Flags().Changed("accept-unresolved") {
-			return fmt.Errorf("%w: --accept-unresolved goes with --repair", ErrUsage)
+		execute, _ := cmd.Flags().GetBool("execute")
+		dryRun, _ := cmd.Flags().GetBool("dry-run")
+		if cmd.Flags().Changed("accept-unresolved") && !execute && !dryRun {
+			return fmt.Errorf("%w: --accept-unresolved goes with --repair, --execute or --dry-run", ErrUsage)
 		}
 		// #2213: they are --execute's. The analysis and a dry run write no
 		// chunk and delete none, so `balance URL --yes --tag-chunks` did
 		// nothing with them and exited 0.
-		if execute, _ := cmd.Flags().GetBool("execute"); !execute {
+		if !execute {
 			return flagsApplyOnly(cmd, "with --execute", "yes", "tag-chunks")
 		}
 		return nil
