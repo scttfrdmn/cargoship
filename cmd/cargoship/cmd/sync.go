@@ -50,10 +50,11 @@ func NewSyncCmd() *cobra.Command {
 		quiet            bool
 		writerID         string
 		tagChunks        bool
-		kmsKeyID         string // #990
-		encryptManifest  bool   // #990
-		trustPlaintext   bool   // #1629: --trust-plaintext-manifest
-		jsonOut          bool   // #1279: print jsonRes on stdout at the end
+		kmsKeyID         string       // #990
+		encryptManifest  bool         // #990
+		trustPlaintext   bool         // #1629: --trust-plaintext-manifest
+		trustKeys        manifestKeys // #2363: --trust-manifest-key
+		jsonOut          bool         // #1279: print jsonRes on stdout at the end
 		jsonRes          uploadResult
 		excludes         []string // #1784: --exclude, a watch path's exclude_patterns
 	)
@@ -296,8 +297,11 @@ version instead.
 			// encrypts this version's. Building it makes no request. In the bucket's
 			// region, with the S3 client (#986).
 			kmsClient := newKMSClient(cfg, s3Client, bucket)
+			// #2363: --trust-manifest-key, and the key this sync stores its
+			// version under, judge the encrypted versions it builds on.
 			store := syncManifestStore{s3: s3Client, kms: kmsClient, bucket: bucket, prefix: prefix,
-				parent: parentCheck{trust: trustPlaintext, notes: os.Stderr}}
+				parent: parentCheck{trust: trustPlaintext, notes: os.Stderr, trustKeys: trustKeys,
+					writerKeys: writerKeysOf(kmsKeyID), seals: encryptManifest}}
 
 			// Step 1: Try to download previous manifest (if exists and not forced)
 			var previousManifest *manifest.Manifest
@@ -331,7 +335,11 @@ version instead.
 				var versions manifest.RootVersions
 				versions, listed, reads, err = findSyncVersions(ctx, store, root)
 				if err == nil {
-					previousManifest, chain, err = resolveSyncChain(ctx, store, versions.Latest, absPath)
+					var read manifest.ManifestSource
+					if versions.Latest != nil {
+						read = reads[versions.Latest.UploadID]
+					}
+					previousManifest, chain, err = resolveSyncChain(ctx, store, versions.Latest, read, absPath)
 				}
 				// #1359: the path as given resolved elsewhere last time, as when a
 				// "latest" link moved from run-42 to run-43. Say which dataset this
@@ -900,6 +908,7 @@ version instead.
 		"NOT IMPLEMENTED (#678): rejected if set. Change detection is size+mtime; use --force for a full re-upload")
 	cmd.Flags().BoolVar(&trackDeletes, "track-deletes", false, "Track deleted files in manifest")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1629: the version it builds on
+	addTrustManifestKeyFlag(cmd, &trustKeys)            // #2363: and an encrypted one
 	cmd.Flags().BoolVar(&allowEmptySource, "allow-empty-source", false,
 		"Sync a source directory that holds no files (refused by default: an unmounted share looks empty)")
 	cmd.Flags().IntVar(&maxDeletePercent, "max-delete-percent", manifest.DefaultMaxDeletePercent,
@@ -3101,7 +3110,11 @@ func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath
 	if err != nil {
 		return syncPredecessor{}, err
 	}
-	dataset, chain, err := resolveSyncChain(ctx, s, v.Latest, sourcePath)
+	var read manifest.ManifestSource
+	if v.Latest != nil {
+		read = reads[v.Latest.UploadID]
+	}
+	dataset, chain, err := resolveSyncChain(ctx, s, v.Latest, read, sourcePath)
 	if errors.Is(err, errNoPreviousManifest) && v.Latest == nil {
 		return syncPredecessor{listed: listed}, err
 	}
@@ -3114,13 +3127,15 @@ func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath
 // resolveSyncChain resolves latest, the newest manifest of sourcePath, through
 // its version chain into the dataset a sync diffs against (#691). It also
 // returns the chain, newest first, which a sync judges for the source roots
-// its versions record (#1870). A nil latest is errNoPreviousManifest.
-func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest.Manifest,
+// its versions record (#1870). read is the manifest object the lister read
+// latest from (guardedChainRead, #2363). A nil latest is
+// errNoPreviousManifest.
+func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest.Manifest, read manifest.ManifestSource,
 	sourcePath string) (*manifest.Manifest, []*manifest.Manifest, error) {
 	if latest == nil {
 		return nil, nil, fmt.Errorf("%w: %s", errNoPreviousManifest, sourcePath)
 	}
-	chain, err := s.guardedChain(ctx, latest, syncBuildsOn) // #1629: judged as a read judges it
+	chain, err := s.guardedChainRead(ctx, latest, read, syncBuildsOn) // #1629: judged as a read judges it
 	if err != nil {
 		return nil, nil, err
 	}
@@ -3449,6 +3464,14 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) { // #1629
 		return fmt.Errorf("sync refused: %w; %s, or rerun with --force to upload every file as a full version "+
 			"that doesn't build on it", err, trustPlaintextHint)
+	}
+	if errors.As(err, new(*manifest.ManifestKeyError)) { // #2363 review: its text names --trust-manifest-key
+		return fmt.Errorf("sync refused: %w, or rerun with --force to upload every file as a full version that doesn't "+
+			"build on it", err)
+	}
+	if errors.As(err, new(*unclaimedSealError)) { // #2363 review
+		return fmt.Errorf("sync refused: %w. Rerun with --force to upload every file as a full version that doesn't "+
+			"build on it", err)
 	}
 	way := "Fix the access or the damaged manifest, or rerun with --force to upload everything as a new full version"
 	if u := (*manifest.UnreadableManifestsError)(nil); errors.As(err, &u) { // #1849

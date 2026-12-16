@@ -52,7 +52,7 @@ func TestStagingWorkers_StageConcurrently(t *testing.T) {
 	config := DefaultStagingConfig()
 	config.MaxConcurrentStaging = 4
 	config.StagingQueueDepth = requests
-	sbm := NewStagingBufferManager(config)
+	sbm := newTestBufferManager(t, config)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sbm.Start(ctx)

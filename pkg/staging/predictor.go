@@ -8,6 +8,7 @@ package staging
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -126,7 +127,10 @@ type StagingBufferManager struct {
 
 // StagedChunk represents a chunk that has been pre-processed and staged.
 type StagedChunk struct {
-	ID                  string
+	ID string
+	// StreamID is the StreamID of the request it was staged for, which the
+	// buffer manager keeps it under (#2025).
+	StreamID            string
 	Data                []byte
 	CompressedSize      int
 	UncompressedSize    int
@@ -239,17 +243,30 @@ type ChunkPerformanceRecord struct {
 	Timestamp        time.Time
 }
 
-// NewPredictiveStager creates a new predictive chunk stager.
-func NewPredictiveStager(ctx context.Context, config *StagingConfig) *PredictiveStager {
+// NewPredictiveStager creates a new predictive chunk stager, on
+// DefaultStagingConfig when config is nil. It refuses a config its staging
+// buffer manager refuses (NewStagingBufferManager), such as a
+// TargetChunkSizeMB under MinTargetChunkSizeMB (#2025).
+func NewPredictiveStager(ctx context.Context, config *StagingConfig) (*PredictiveStager, error) {
 	if config == nil {
 		config = DefaultStagingConfig()
+	}
+	// The #2429 review, N1: the content analyzer's window is made this size,
+	// which panics when negative, and its read of a request takes nothing
+	// for ever when it is 0.
+	if config.ContentAnalysisWindow <= 0 {
+		return nil, fmt.Errorf("staging: a content analysis window of %d KiB isn't positive", config.ContentAnalysisWindow)
+	}
+	stagingBuffer, err := NewStagingBufferManager(config)
+	if err != nil {
+		return nil, err
 	}
 
 	stagingCtx, cancel := context.WithCancel(ctx)
 
 	ps := &PredictiveStager{
 		chunkPredictor:    NewChunkBoundaryPredictor(config),
-		stagingBuffer:     NewStagingBufferManager(config),
+		stagingBuffer:     stagingBuffer,
 		networkMonitor:    NewNetworkConditionMonitor(config),
 		performanceEngine: NewPerformancePredictor(config),
 		config:            config,
@@ -258,7 +275,7 @@ func NewPredictiveStager(ctx context.Context, config *StagingConfig) *Predictive
 		cancel:            cancel,
 	}
 
-	return ps
+	return ps, nil
 }
 
 // Start begins the predictive staging system.
@@ -337,9 +354,16 @@ func (ps *PredictiveStager) StageChunks(req *StagingRequest) error {
 	return ps.stagingBuffer.StageChunk(req, optimalBoundary)
 }
 
-// GetStagedChunk retrieves a staged chunk for upload.
+// GetStagedChunk retrieves the chunk staged for streamID for upload
+// (StagingBufferManager.GetStagedChunk).
 func (ps *PredictiveStager) GetStagedChunk(streamID string) (*StagedChunk, error) {
 	return ps.stagingBuffer.GetStagedChunk(streamID)
+}
+
+// ReleaseStagedChunk releases the chunk staged for streamID once it is
+// consumed (StagingBufferManager.ReleaseStagedChunk, #2025).
+func (ps *PredictiveStager) ReleaseStagedChunk(streamID string) {
+	ps.stagingBuffer.ReleaseStagedChunk(streamID)
 }
 
 // UpdatePerformance updates the performance history with actual upload results.
