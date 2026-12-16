@@ -35,8 +35,8 @@ any version gives back the whole dataset as it was at that version. A single
   unless `--allow-mixed-roots`.
 - An upload **held rooted** records a prefix starting with `/` (from
   `s3://b//p` before v0.44.0): it restores, but `delete` and `dataset prune`
-  refuse it, and the commands that build versions refuse to build on it, or
-  store a full version instead.
+  refuse it, and since v0.54.0 the commands that build versions store a full
+  version instead of building on it.
 - **MISBALANCED** is what `verify --deep` reports for a file an older
   `balance --execute` stored with another version's bytes; `balance --repair`
   fixes it.

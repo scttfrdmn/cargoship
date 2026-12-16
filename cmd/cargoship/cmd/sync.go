@@ -3136,6 +3136,12 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 		return nil, nil, fmt.Errorf("%w: %s", errNoPreviousManifest, sourcePath)
 	}
 	chain, err := s.guardedChainRead(ctx, latest, read, syncBuildsOn) // #1629: judged as a read judges it
+	// #2141, option (c): a chain with a version held rooted is judged, and
+	// returned with why a sync doesn't build on it.
+	rooted := (*rootedChainError)(nil)
+	if errors.As(err, &rooted) && chain != nil {
+		err = nil
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -3149,6 +3155,15 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 			}
 			return nil, nil, legacy
 		}
+	}
+	if rooted != nil {
+		// #2141, option (c): a version built on the chain wouldn't restore
+		// the files of the version held rooted, so the sync stores a full
+		// version, as it does for #1012's chunks, which continues the dataset
+		// and is guarded as one is (#1642).
+		return nil, nil, &legacyChunksError{uploadID: rooted.uploadID, prefix: rooted.prefix, chain: chain,
+			dataset: mergedDataset(chain), bucket: s.bucket, readPrefix: s.prefix, held: rooted.listErr == nil,
+			listErr: rooted.listErr, rooted: rooted}
 	}
 	return mergedDataset(chain), chain, nil
 }
@@ -3279,7 +3294,9 @@ func deleteVersionsAdvice(dataset *manifest.Manifest) string {
 // at them: it uploads a full version instead, which stores every file at the
 // keys cargoship writes now. It wraps errNoPreviousManifest for that reason.
 // A chunked version that records the prefix "/p" is one too, though its
-// chunks aren't at "//" keys (rootedChunks, #2132).
+// chunks aren't at "//" keys (rootedChunks, #2132). So, since #2141 (option
+// (c)), is a chain with a version held rooted, direct or chunked (rooted):
+// a version built on it wouldn't restore that version's files.
 type legacyChunksError struct {
 	uploadID, prefix string
 	// chain is the chain, newest first, and dataset the dataset it
@@ -3293,18 +3310,35 @@ type legacyChunksError struct {
 	bucket, readPrefix string
 	held               bool
 	listErr            error
+	// rooted is set for a chain with a version held rooted that a sync would
+	// otherwise build on (#2141, option (c)): guardedChain's refusal, which
+	// says where that version's objects are.
+	rooted *rootedChainError
 }
 
+// fullVersionOnce is what a full version in place of a chain a sync doesn't
+// build on costs (#2141): the dataset is uploaded again once, and the
+// versions after the full one build on it.
+const fullVersionOnce = "; that uploads the dataset once more, and later versions build on it as on any other"
+
 func (e *legacyChunksError) Error() string {
+	// #2139 review of 413e2134: it may be an older version of the chain
+	// than the previous one.
+	which := "previous version " + e.uploadID
+	if len(e.chain) > 0 && e.chain[0].UploadID != e.uploadID {
+		which = fmt.Sprintf("version %s, which previous version %s chains to,", e.uploadID, e.chain[0].UploadID)
+	}
+	if e.rooted != nil {
+		return fmt.Sprintf("%s %s. A version built on its chain wouldn't restore the files they hold: the chain is "+
+			"merged under the new version's prefix, where they aren't (#2141). So this uploads a full version, which "+
+			"builds on nothing and stores every file at the keys cargoship writes now%s", which,
+			heldRootedClauseAt(e.rooted.bucket, e.rooted.recorded, e.rooted.prefix, e.rooted.uploadID, e.rooted.root,
+				e.rooted.listErr), fullVersionOnce)
+	}
 	if manifest.IsRootedPrefix(e.prefix) {
-		// #2139 review of 413e2134: it may be an older version of the chain
-		// than the previous one.
-		which := "previous version " + e.uploadID
-		if len(e.chain) > 0 && e.chain[0].UploadID != e.uploadID {
-			which = fmt.Sprintf("version %s, which previous version %s chains to,", e.uploadID, e.chain[0].UploadID)
-		}
 		return fmt.Sprintf("%s %s; a sync doesn't build on a chunked version that records that prefix, so this "+
-			"uploads a full version, which stores every file at the keys cargoship writes now", which, e.rootedChunks())
+			"uploads a full version, which stores every file at the keys cargoship writes now%s", which, e.rootedChunks(),
+			fullVersionOnce)
 	}
 	return fmt.Sprintf("previous version %s was written under the prefix %q, before #1012, so its chunks sit at \"//\" "+
 		"keys; a restore reads them there (#1113), but a sync doesn't build on them, so this uploads a full version, "+
@@ -3343,6 +3377,10 @@ func (e *legacyChunksError) recordedBucket() string {
 // the refusal of a full version of an empty source in its place
 // (refuseEmptyForce, emptyFullCause).
 func (e *legacyChunksError) chainClause() string {
+	if e.rooted != nil { // #2141
+		return fmt.Sprintf("has a version, upload %s, that %s", e.uploadID, heldRootedClauseAt(e.rooted.bucket,
+			e.rooted.recorded, e.rooted.prefix, e.rooted.uploadID, e.rooted.root, e.rooted.listErr))
+	}
 	if manifest.IsRootedPrefix(e.prefix) {
 		return fmt.Sprintf("has a chunked version, upload %s, that %s", e.uploadID,
 			rootedPrefixClause(e.bucket, e.recordedBucket(), e.prefix))
@@ -3457,10 +3495,6 @@ func retargetWarning(root manifest.SourceRoot, viaGiven, prev *manifest.Manifest
 // previousManifestReadError is the error sync fails with when the previous state
 // exists but can't be read (#992).
 func previousManifestReadError(bucket, prefix string, err error) error {
-	if re := (*rootedChainError)(nil); errors.As(err, &re) { // #2139 review H1
-		return fmt.Errorf("sync refused: %w. To back up this source, rerun with --force to upload every file as a "+
-			"full version that doesn't build on it", err)
-	}
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) { // #1629
 		return fmt.Errorf("sync refused: %w; %s, or rerun with --force to upload every file as a full version "+
 			"that doesn't build on it", err, trustPlaintextHint)

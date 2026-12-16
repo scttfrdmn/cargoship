@@ -195,9 +195,11 @@ prefix that starts with `/`, such as `/p`, while objects of it are under
 `/p/uploads/<id>/` (or the listing there fails). A release before v0.44.0
 stored such an upload for `s3://b//p`, and `create upload` before v0.45.0 for
 `--prefix /p`. Since v0.52.0 the readers restore it, but `delete` and
-`dataset prune` refuse it, and `sync`, `upload --incremental` and a ghostship
-cycle refuse to build on it, or upload a [full version](#full-version) instead
-([#2132](https://github.com/scttfrdmn/cargoship/issues/2132)).
+`dataset prune` refuse it ([#2132](https://github.com/scttfrdmn/cargoship/issues/2132)).
+Since v0.54.0 `sync`, `upload --incremental` and a ghostship cycle store a
+[full version](#full-version) in place of a version built on it, or on a
+version chained to it, and say why: one re-upload of the dataset, on which
+later versions build ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)).
 
 <a id="interrupted-upload"></a>**Interrupted upload** — An upload stopped before it
 wrote its final manifest (Ctrl-C, a crash, a lost connection). Its chunks and

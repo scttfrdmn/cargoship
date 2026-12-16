@@ -337,12 +337,14 @@ func TestCheckCachedParent_AHeldRootedEntryGetsAFullVersion(t *testing.T) {
 	}
 }
 
-// TestCheckCachedParent_ARootedEntryIsRefused pins L2 of the #2139 review of
-// 7f3f385a. A cycle on its manifest cache didn't judge the entry as a cycle
-// that reads S3 judges the chain. An entry records the writer's own prefix,
-// so it is never rooted; one that were, and that the role can't list the
-// rooted root of, is refused, naming #2141.
-func TestCheckCachedParent_ARootedEntryIsRefused(t *testing.T) {
+// TestCheckCachedParent_ARootedEntryGetsAFullVersion pins L2 of the #2139
+// review of 7f3f385a, as #2141's option (c) settles it. A cycle on its
+// manifest cache didn't judge the entry as a cycle that reads S3 judges the
+// chain. An entry records the writer's own prefix, so it is never rooted;
+// one that were, and that the role can't list the rooted root of, was
+// refused, naming #2141. A version built on it might not restore, so the
+// cycle uploads a full version instead, and says why.
+func TestCheckCachedParent_ARootedEntryGetsAFullVersion(t *testing.T) {
 	e := newVersionedUploadEmulator(t)
 	ctx := context.Background()
 	src := writeSourceTree(t, map[string]string{"old.txt": "cargoship-test 2132 old\n"})
@@ -355,14 +357,17 @@ func TestCheckCachedParent_ARootedEntryIsRefused(t *testing.T) {
 	cached.Prefix = "/" + p.prefix
 	p.s3Client = fleetRoleS3(e.s3, p.prefix, nil) // write-only: it lists its own prefix only
 
-	_, err = checkCachedParent(ctx, p, cached, manifestcache.Recorded{}, nil)
-	require.Error(t, err, "a cycle must not build on an entry that is held rooted")
-	t.Log(err)
-	assert.Contains(t, err.Error(), "refusing to back up on top of the previous version")
-	assert.Contains(t, err.Error(), "upload "+id+",")
-	assert.Contains(t, err.Error(), `records the prefix "/writers/w1"`)
-	assert.Contains(t, err.Error(), "AccessDenied", "it names the listing that failed")
-	assert.Contains(t, err.Error(), "#2141")
+	cp, err := checkCachedParent(ctx, p, cached, manifestcache.Recorded{}, nil)
+	require.NoError(t, err, "the cycle uploads a full version")
+	t.Log(cp.warning)
+	assert.True(t, cp.gone, "the cycle doesn't build on it")
+	assert.Nil(t, cp.parent)
+	assert.Contains(t, cp.warning, "upload "+id+",")
+	assert.Contains(t, cp.warning, `records the prefix "/writers/w1"`)
+	assert.Contains(t, cp.warning, "AccessDenied", "it names the listing that failed")
+	assert.Contains(t, cp.warning, "#2141")
+	assert.Contains(t, cp.warning, "as a full version of the dataset instead of chaining to it")
+	assert.Contains(t, cp.warning, "later versions build on it")
 }
 
 // TestSync_AHeldRootedChunkedVersionGetsAFullVersion pins #1012's full

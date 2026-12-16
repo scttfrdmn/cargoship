@@ -536,6 +536,10 @@ Examples:
 			// and the plan, so both see the same manifest.
 			var prevLoaded *manifest.Manifest
 			var parentVersion *manifest.Manifest // #1888: the version --incremental's builds on
+			// fullVersion is set when --incremental stores a full version that
+			// continues the dataset, in place of a chain with a version held
+			// rooted (#2141, option (c)).
+			var fullVersion bool
 			if incrementalMode {
 				var lerr error
 				if prevLoaded, lerr = loadPrevManifest(prevManifest); lerr != nil {
@@ -1058,13 +1062,21 @@ Examples:
 				located := prevManifestLocated(s3Client, bucket, prefix)
 				// #2139 review of 7f3f385a, M1: a --prev-manifest that records
 				// "/p" and was moved to the current layout is planned on as
-				// before #2132, which HeldRooted marks it for. One held rooted
-				// is refused once its chain is judged (guardedChain), so what
-				// this finds of it is left to that.
+				// before #2132, which HeldRooted marks it for.
 				_, _ = manifest.HeldRooted(ctx, s3Client, bucket, prefix, prevLoaded)
 				way := incrementalWay{resumed: resumeUploadID} // #1652 review round 3
 				fetch := guarded.fetcherFor(prevLoaded)
-				plan, err := planIncrementalFrom(ctx, cmd.ErrOrStderr(), prevLoaded, absPath, fetch, func(lctx context.Context, prev *manifest.Manifest) error {
+				// #2141, option (c): a version built on a chain with a version
+				// held rooted wouldn't restore that version's files, so this
+				// upload stores a full version instead, which continues the
+				// dataset (rootedFullVersion). A chain that can't be read is
+				// left to the judgment below, which refuses one held rooted.
+				// A resume keeps refusing one: resumeGuards judged its chain.
+				var rootedFull *rootedChainError
+				if resumed == nil {
+					fetch, rootedFull = rootedFullVersion(ctx, s3Client, bucket, prefix, prevLoaded, fetch)
+				}
+				locatedPrev := func(lctx context.Context, prev *manifest.Manifest) error {
 					if resumed != nil {
 						return nil // resumeGuards judged it, as every resume's
 					}
@@ -1072,7 +1084,14 @@ Examples:
 						return err
 					}
 					return refuseIncrementalDowngrade(prev, kmsKeyID, encryptManifest, way)
-				})
+				}
+				var plan *incrementalPlan
+				if rootedFull != nil {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n", rootedFullWarning(rootedFull))
+					plan, err = planFullVersion(ctx, prevLoaded, absPath, fetch, locatedPrev)
+				} else {
+					plan, err = planIncrementalFrom(ctx, cmd.ErrOrStderr(), prevLoaded, absPath, fetch, locatedPrev)
+				}
 				if err != nil {
 					return err
 				}
@@ -1081,6 +1100,7 @@ Examples:
 				// judged and their data objects are found, before any "No
 				// changes" exit too. Otherwise the plan compares with its own
 				// files, and the judgment below refuses a chain a read refuses.
+				// A full version skips none.
 				if plan, err = trustChainPlan(ctx, cmd.ErrOrStderr(), plan, absPath, fetch,
 					func(cctx context.Context, p *incrementalPlan) error {
 						if _, err := guarded.guardedChain(cctx, p.prev, chainRole{name: incrementalRole.name}); err != nil {
@@ -1095,13 +1115,22 @@ Examples:
 				}
 				includeOnlyFiles = plan.files
 				prevUploadID = plan.prevUploadID
-				// #1798 review round 2: the new version keeps the transfer mode
-				// of the dataset it builds on, as sync's incrementals do.
-				parentMode = incrementalParentMode(ctx, plan, func(fctx context.Context, id string) (*manifest.Manifest, error) {
-					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
-				})
-				parentVersion = plan.prev
+				if !plan.full {
+					// #1798 review round 2: the new version keeps the transfer mode
+					// of the dataset it builds on, as sync's incrementals do.
+					parentMode = incrementalParentMode(ctx, plan, func(fctx context.Context, id string) (*manifest.Manifest, error) {
+						return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
+					})
+					parentVersion = plan.prev
+				} else {
+					prevUploadID, fullVersion = "", true // #2141: it builds on nothing
+				}
 				noChanges := len(includeOnlyFiles) == 0
+				if noChanges && plan.full {
+					return fmt.Errorf("refusing to upload a full version of %s in place of upload %s: the source holds no "+
+						"files, and a full version of none records nothing, so the dataset would still hold every file "+
+						"it holds now. Check that the source is mounted", absPath, plan.prev.UploadID)
+				}
 				// #1562, #1652 review: its stored state is recorded before it's
 				// judged, so a change after the judgment is seen when the new
 				// version is written, not taken as the baseline. The judgment
@@ -1116,7 +1145,7 @@ Examples:
 				// listing. That exit said a version with an object gone was
 				// unchanged, and exited 0, every run, and a path now a link
 				// that only that version recorded was said to stand.
-				if resumed == nil {
+				if resumed == nil && !plan.full {
 					checked := role
 					checked.unchanged = noChanges
 					if parent, err = incrementalParent(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, prevUploadID, checked); err != nil {
@@ -1149,7 +1178,9 @@ Examples:
 				}
 				planSkipped = noteNotRegular(cmd.ErrOrStderr(), plan.notRegular)
 
-				if !quiet {
+				if !quiet && plan.full {
+					fmt.Printf("📊 Full version: %d files (#2141)\n\n", len(plan.files))
+				} else if !quiet {
 					stats := plan.stats
 					fmt.Printf("📊 Incremental Scan:\n")
 					fmt.Printf("   Files scanned:     %d\n", stats.FilesScanned)
@@ -1262,7 +1293,7 @@ Examples:
 			// Issue #179: Incremental sync configuration
 			pipelineConfig.IncludeOnlyFiles = includeOnlyFiles
 			pipelineConfig.SyncType = func() string {
-				if incrementalMode {
+				if incrementalMode && !fullVersion {
 					return "incremental"
 				}
 				return "full"
@@ -2534,6 +2565,10 @@ type incrementalPlan struct {
 	// round 2).
 	effective *manifest.Manifest
 	fromChain []manifest.FileEntry
+	// full is set for the plan of a full version that continues prev's
+	// dataset in place of a version built on it (planFullVersion, #2141):
+	// files is every file, and the version builds on nothing.
+	full bool
 	// notRegular are the entries kept out of files for not being regular
 	// files (#1818 review round 3), and fromChainNotRegular those of them
 	// whose copy, which stands, a version before prev records. Their entries
@@ -2951,6 +2986,11 @@ func versionFromHead(ctx context.Context, warn io.Writer, plan *incrementalPlan,
 	heads.versions = datasetVersions(ctx, all, plan.prev, id, base)
 	if next <= plan.versionOrdinal {
 		return plan.datasetID, plan.versionOrdinal, heads
+	}
+	if plan.full { // #2141
+		_, _ = fmt.Fprintf(warn, "⚠️  --prev-manifest is version %d of dataset %s, whose newest version is %d. This full "+
+			"version is version %d\n", base, id, next-1, next)
+		return id, next, heads
 	}
 	_, _ = fmt.Fprintf(warn, "⚠️  --prev-manifest is version %d of dataset %s, whose newest version is %d. This upload is "+
 		"version %d, and builds on version %d: it uploads what changed since version %d\n", base, id, next-1, next, base, base)

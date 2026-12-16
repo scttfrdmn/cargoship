@@ -74,12 +74,20 @@ type rootedChainError struct {
 }
 
 func (e *rootedChainError) Error() string {
+	return e.why() + ". Nothing was written"
+}
+
+// why names the version held rooted, the one built on, and where the first
+// one's objects are, and says why a version built on the chain wouldn't
+// restore their files: the refusal, and since #2141 (option (c)) the reason
+// for the full version a caller stores instead.
+func (e *rootedChainError) why() string {
 	which := fmt.Sprintf("upload %s, %s,", e.uploadID, e.role)
 	if e.uploadID != e.latest {
 		which = fmt.Sprintf("upload %s, which upload %s, %s, chains to,", e.uploadID, e.latest, e.role)
 	}
 	return fmt.Sprintf("%s %s. A version built on its chain wouldn't restore the files they hold: the chain is merged "+
-		"under the new version's prefix, where they aren't (#2141). Nothing was written",
+		"under the new version's prefix, where they aren't (#2141)",
 		which, heldRootedClauseAt(e.bucket, e.recorded, e.prefix, e.uploadID, e.root, e.listErr))
 }
 
