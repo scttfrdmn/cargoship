@@ -281,7 +281,8 @@ const dvcCacheDirDeprecation = "it has no effect: the .dvc files don't use the D
 // returns how (#1735 review). #2300: a chain whose encrypted manifests aren't
 // sealed under the key of the versions they build on is refused, unless keys,
 // --trust-manifest-key's, names the key: these commands read no data, so they
-// judge no more than that (CheckManifestKeys).
+// judge no more than that, and each plaintext version over an encrypted one
+// against its key (CheckManifestKeys, #2421 review 2).
 func loadManifestFromS3URL(ctx context.Context, s3URL, region string, keys []string, warn io.Writer) (*manifest.Manifest, mixedRoots, error) {
 	// #1238: the upload's URL, parsed as info parses it.
 	bucket, actualPrefix, uploadID, err := parseUploadURL(s3URL)
@@ -301,7 +302,7 @@ func loadManifestFromS3URL(ctx context.Context, s3URL, region string, keys []str
 	if err != nil {
 		return nil, mixedRoots{}, err
 	}
-	notes, kerr := manifest.CheckManifestKeys(es.chain, keys)
+	notes, kerr := manifest.CheckManifestKeys(ctx, s3Client, es.chain, keys)
 	if err := keysRefusal(warn, "reading the manifest", notes, kerr); err != nil {
 		return nil, mixedRoots{}, err
 	}

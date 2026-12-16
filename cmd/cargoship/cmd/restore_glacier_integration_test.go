@@ -84,6 +84,15 @@ func seedFrozenArchive(t *testing.T) (s3URL, filePath string) {
 // seedFrozenArchiveIn is seedFrozenArchive with the chunk in storage class sc.
 func seedFrozenArchiveIn(t *testing.T, sc s3types.StorageClass) (s3URL, filePath string) {
 	t.Helper()
+	filePath = "/src/frozen.txt"
+	return seedFrozenFilesIn(t, sc, filePath), filePath
+}
+
+// seedFrozenFilesIn is seedFrozenArchiveIn with the manifest recording
+// files, the paths under /src of its one chunk's files (#2146). The chunk
+// isn't a tar of them: no test that seeds it reads it.
+func seedFrozenFilesIn(t *testing.T, sc s3types.StorageClass, files ...string) (s3URL string) {
+	t.Helper()
 	ctx := context.Background()
 	cfg := aws.Config{Region: testRegion, BaseEndpoint: aws.String(substrateURL),
 		Credentials: credentials.NewStaticCredentialsProvider("test", "test", "")}
@@ -105,15 +114,18 @@ func seedFrozenArchiveIn(t *testing.T, sc s3types.StorageClass) (s3URL, filePath
 	})
 	require.NoError(t, err)
 
-	filePath = "/src/frozen.txt"
+	entries := make([]manifest.FileEntry, len(files))
+	for i, f := range files {
+		entries[i] = manifest.FileEntry{Path: f, Size: int64(len(body) / len(files)), S3Key: chunkKey}
+	}
 	m := &manifest.Manifest{
 		Version: manifest.ManifestVersion, UploadID: uploadID, Bucket: bucket, Prefix: prefix,
-		SourcePath: "/src", TotalFiles: 1, TotalChunks: 1,
-		Files:  []manifest.FileEntry{{Path: filePath, Size: int64(len(body)), S3Key: chunkKey}},
-		Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: chunkKey, FileCount: 1, CompressedSize: int64(len(body))}},
+		SourcePath: "/src", TotalFiles: int64(len(files)), TotalChunks: 1,
+		Files:  entries,
+		Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: chunkKey, FileCount: len(files), CompressedSize: int64(len(body))}},
 	}
 	require.NoError(t, m.UploadToS3(ctx, s3c, true))
-	return "s3://" + bucket + "/" + prefix + "/uploads/" + uploadID, filePath
+	return "s3://" + bucket + "/" + prefix + "/uploads/" + uploadID
 }
 
 // TestRestoreCmd_GlacierGatesRunBeforeRetrieval pins #973. The pre-flight used

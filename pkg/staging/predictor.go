@@ -30,6 +30,12 @@ type PredictiveStager struct {
 // StagingConfig configures predictive chunk staging behavior.
 type StagingConfig struct {
 	// Buffer management
+	//
+	// MaxBufferSizeMB is the most MiB of bytes a staging buffer manager
+	// holds at once: the chunks it has staged, the bytes a duplicate shares
+	// counted once, and the requests it has taken and not yet stored.
+	// StageChunk refuses a request that would take it over (#2477). It
+	// also sizes the pool of idle buffers kept for reuse.
 	MaxBufferSizeMB      int `yaml:"max_buffer_size_mb" json:"max_buffer_size_mb"`
 	TargetChunkSizeMB    int `yaml:"target_chunk_size_mb" json:"target_chunk_size_mb"`
 	MaxConcurrentStaging int `yaml:"max_concurrent_staging" json:"max_concurrent_staging"`
@@ -46,6 +52,13 @@ type StagingConfig struct {
 	EnableNetworkPrediction bool `yaml:"enable_network_prediction" json:"enable_network_prediction"`
 
 	// Memory management
+	//
+	// MemoryPressureThreshold is a hint for the size of the pool of idle
+	// buffers: while the memory monitor reads the heap over it, the pool
+	// keeps fewer (AdjustBufferSizes). No request is refused on it (#2477):
+	// what the monitor reads, Alloc/Sys, is how much of the memory the Go
+	// runtime holds is live, and a heap of large live buffers, as staged
+	// parts are, reads high however much memory the machine has free.
 	MemoryPressureThreshold float64 `yaml:"memory_pressure_threshold" json:"memory_pressure_threshold"`
 	GCTriggerThreshold      float64 `yaml:"gc_trigger_threshold" json:"gc_trigger_threshold"`
 }
@@ -132,6 +145,12 @@ type StagingBufferManager struct {
 	// under mu, which StageChunk holds as it queues. stopOnce ends it once.
 	stopped  bool
 	stopOnce sync.Once
+
+	// taken is the bytes of the requests StageChunk has taken, queued or on
+	// a worker, and not yet stored or failed (#2477). StageChunk counts
+	// them, with the bytes the staged chunks hold, against MaxBufferSizeMB.
+	// It is under mu.
+	taken int64
 
 	// beforeStore, when set, runs in a worker once its request's chunk is
 	// decided and before it is stored, so a test can release a chunk in

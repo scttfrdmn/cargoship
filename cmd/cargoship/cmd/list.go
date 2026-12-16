@@ -120,9 +120,10 @@ JSON output (--json):
 			_, _ = fmt.Fprint(progress, rootedNote(uploadID, es.form))   // #2132
 			_, _ = fmt.Fprint(progress, es.mixedRoots.warning(uploadID)) // #1713
 			// #2300: list reads no data, so it judges the keys its encrypted
-			// manifests are sealed under only as far as that takes no request,
-			// and warns.
-			notes, kerr := manifest.CheckManifestKeys(es.chain, trustKeys)
+			// manifests are sealed under only as far as that reads none, and
+			// warns; #2421 review 2: with a HEAD of each plaintext manifest
+			// over an encrypted one.
+			notes, kerr := manifest.CheckManifestKeys(ctx, s3Client, es.chain, trustKeys)
 			warnManifestKeys(cmd.ErrOrStderr(), notes, kerr)
 			// #2017 review round 2: a file under two spellings of the root,
 			// and what a restore does with it, said before a restore refuses.

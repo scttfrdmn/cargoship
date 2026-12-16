@@ -1177,14 +1177,7 @@ func (se *SelectiveExtractor) SkippedTargets(targets []string, destDir string) [
 	for i, target := range targets {
 		entries[i] = se.resolveEntry(target)
 	}
-	refused := se.aliasedTargets(root, destDir, entries, assumedShortNames())
-	for i, err := range se.blockedTargets(root, destDir, entries, refused) {
-		if refused == nil {
-			refused = map[int]error{}
-		}
-		refused[i] = err
-	}
-	skip, _, err := se.checkExisting(root, destDir, entries, refused)
+	skip, _, err := se.existingDecided(root, destDir, entries)
 	if err != nil {
 		return nil
 	}
@@ -1477,15 +1470,7 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 		}
 	}
 	// A copy left out is at the place of the one written, which is checked.
-	active := entries
-	if len(superseded) > 0 {
-		active = make([]*FileEntry, len(entries))
-		for i, e := range entries {
-			if e == nil || superseded[e.Path] == "" {
-				active[i] = e
-			}
-		}
-	}
+	active := withoutSuperseded(entries, superseded)
 	// #2071 step 3: a name that opens what is already there, through its
 	// 8.3 alias, fails before anything is written for it. #2105 items 2 and
 	// 3: it is decided first, so the existing-file policy doesn't take the
@@ -1496,7 +1481,7 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 	// them but keeps the ones it made. Under --overwrite, such a file was
 	// fetched, from a chunk the pre-flight left out, and failed as a GET.
 	// Step 1 still asks the probe, and only of a restore holding a pair.
-	aliased := se.aliasedTargets(root, destDir, active, assumedShortNames())
+	//
 	// #2193: and one whose path the destination refuses a write of as it
 	// is, a directory of it that is a file or a symlink, or under
 	// --overwrite a symlink or a directory at the file's own path. It was
@@ -1507,15 +1492,11 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 	// the policy found the file the link leads to. #2301: and under
 	// --skip-existing anything at the file's path but a regular file, which
 	// the policy kept as the file: the restore exited 0 with no copy of it.
-	for i, err := range se.blockedTargets(root, destDir, active, aliased) {
-		if aliased == nil {
-			aliased = map[int]error{}
-		}
-		aliased[i] = err
-	}
-	// #915: decide about files already at the destination before writing any.
-	// It adds any alias step 3 didn't find (#2105 review, L2).
-	skip, aliased, err := se.checkExisting(root, destDir, active, aliased)
+	//
+	// #915: then decide about files already at the destination before
+	// writing any (existingDecided). It adds any alias step 3 didn't find
+	// (#2105 review, L2).
+	skip, aliased, err := se.existingDecided(root, destDir, active)
 	if err != nil {
 		return nil, err
 	}
@@ -1717,6 +1698,40 @@ func (se *SelectiveExtractor) checkExisting(root *os.Root, destDir string, entri
 			"(%s); re-run with --overwrite to replace them or --skip-existing to keep them", ErrExistingFiles, n, strings.Join(conflicts, ", "))
 	}
 	return skip, aliased, nil
+}
+
+// existingDecided is the existing-file policy's decision (checkExisting) of
+// entries restored to destDir, which root holds, after #2071 step 3
+// (aliasedTargets) and the writes the destination refuses (blockedTargets,
+// #2193), whose entries it leaves to them: those it keeps, under
+// --skip-existing; those refused, by index; and its refusal of the whole
+// restore, under the default policy. BatchRestore decides so before it
+// writes anything, and SkippedTargets and DryRunRefusal as it would.
+func (se *SelectiveExtractor) existingDecided(root *os.Root, destDir string, entries []*FileEntry) (map[int]bool,
+	map[int]error, error) {
+	refused := se.aliasedTargets(root, destDir, entries, assumedShortNames())
+	for i, err := range se.blockedTargets(root, destDir, entries, refused) {
+		if refused == nil {
+			refused = map[int]error{}
+		}
+		refused[i] = err
+	}
+	return se.checkExisting(root, destDir, entries, refused)
+}
+
+// withoutSuperseded is entries, by index, with nil for each one superseded
+// holds (outputCollisions, #1043), which a restore doesn't write.
+func withoutSuperseded(entries []*FileEntry, superseded map[string]string) []*FileEntry {
+	if len(superseded) == 0 {
+		return entries
+	}
+	active := make([]*FileEntry, len(entries))
+	for i, e := range entries {
+		if e == nil || superseded[e.Path] == "" {
+			active[i] = e
+		}
+	}
+	return active
 }
 
 // writeCheck is the write-time check of rel, inside root (aliasedAtWrite,
