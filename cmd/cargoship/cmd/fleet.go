@@ -925,8 +925,8 @@ func bucketRootHint(bucket, prefix, command string) string {
 	if command == "monitor" {
 		verb = "monitor"
 	}
-	return fmt.Sprintf("Agents run with --config-url report at the bucket root, not under the config URL's prefix (#958). To %s them:\n  cargoship fleet %s s3://%s\n",
-		verb, command, bucket)
+	return fmt.Sprintf("Agents run with --config-url report at the bucket root, not under the config URL's prefix (#958). To %s them:\n  cargoship fleet %s %s\n",
+		verb, command, shellArg("s3://"+bucket))
 }
 
 // writeEmptyFleetHint prints bucketRootHint after a fleet status that listed

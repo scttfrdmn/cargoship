@@ -394,8 +394,8 @@ Examples:
 							jobID = job.ID
 							if !jsonOutput {
 								fmt.Printf("\n💾 Restore job saved: %s\n", job.ID)
-								fmt.Printf("   Check status:  cargoship restore jobs check %s\n", job.ID)
-								fmt.Printf("   Download when ready: cargoship restore jobs download %s\n", job.ID)
+								fmt.Printf("   Check status:  cargoship restore jobs check %s\n", shellArg(job.ID))
+								fmt.Printf("   Download when ready: cargoship restore jobs download %s\n", shellArg(job.ID))
 							}
 						} else {
 							storeErr = jobErr

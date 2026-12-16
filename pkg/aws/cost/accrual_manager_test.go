@@ -1108,6 +1108,19 @@ func TestManager_AsksAgainOnceThePriceListAnswers(t *testing.T) {
 	assert.Equal(t, 1, c.askedIn("sa-east-1"), "its failure cached")
 }
 
+// recordedAt2446 is when a test that checks a record's first month
+// (firstMonthList) dates the record (#2446), here and in
+// TestAdoptLegacy_KeepsTheRecurringRate. firstMonthList is what an entry
+// accrues from its start to a calendar month on, and adoption floors it at
+// what the record cost against the lesser of it and a flat month (floor,
+// #2455), so it books exactly the record's cost only where that span holds
+// no more than a month of storage, and more where it holds more. Here the
+// span is December's 31 days, then January's: a month. Dated by the wall
+// clock, a record made in January or later, or in the hour before December,
+// accrued more or less in that span than the record cost, and the tests
+// failed.
+var recordedAt2446 = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
 // TestManager_RepricesAProvisionalAdoptionOnce: a record whose adoption
 // lookup the network cut short is stored all the same, as the table prices
 // it, and provisional (the #1768 review, round 6: left unadopted, it had no

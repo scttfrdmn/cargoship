@@ -95,7 +95,7 @@ func (e *InterruptedError) Error() string {
 	case e.Unsaved && e.Partial && e.Dir != "":
 		return fmt.Sprintf("upload %s interrupted by %s: the chunks stored so far and its partial manifest are kept, "+
 			"but its local resume state isn't; run `cargoship create upload --resume %s` with the same --bucket and "+
-			"--prefix to continue it, which finds the upload by its partial manifest", e.UploadID, name, e.Dir)
+			"--prefix to continue it, which finds the upload by its partial manifest", e.UploadID, name, shellArg(e.Dir))
 	case e.Unsaved && e.Partial:
 		return fmt.Sprintf("upload %s interrupted by %s: what it stored so far and its partial manifest are kept, but "+
 			"no local resume state was saved, so upload --resume can't continue it. `cargoship create upload --resume` "+

@@ -137,9 +137,9 @@ func TestStagingBufferManager_ARestageLeavesAFetchedChunksBytes(t *testing.T) {
 // one stream's bytes for a duplicate of the first, with no Data, and the
 // store then dropped the first, the only chunk that held them, so the
 // stream's chunk held nothing. The stream keeps its chunk. A duplicate of
-// bytes another stream's chunk holds still holds none of its own, and once
-// no chunk holds them, as when that one is released, a stream staged with
-// them holds them itself.
+// bytes another stream's chunk holds still holds none of its own: it shares
+// that chunk's (#2449). Once no chunk holds them, as when both are
+// released, a stream staged with them holds them itself.
 func TestStagingBufferManager_TheSameBytesStagedAgainKeepTheirChunk(t *testing.T) {
 	sbm := newTestBufferManager(t, DefaultStagingConfig())
 	ctx, cancel := context.WithCancel(context.Background())
@@ -161,7 +161,8 @@ func TestStagingBufferManager_TheSameBytesStagedAgainKeepTheirChunk(t *testing.T
 
 	dup := stage2025(t, sbm, "t", x)
 	assert.True(t, dup.IsDuplicate, "a duplicate of bytes s's chunk holds")
-	assert.Nil(t, dup.Data)
+	require.NotEmpty(t, dup.Data)
+	assert.Same(t, &got.Data[0], &dup.Data[0], "it shares s's buffer (#2449)")
 	assert.Equal(t, 1, sbm.GetDuplicateReferenceCount(got.Hash))
 
 	sbm.ReleaseStagedChunk("s")

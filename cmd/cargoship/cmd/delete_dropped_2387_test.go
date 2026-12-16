@@ -74,7 +74,8 @@ func TestDeleteDrops_ThePruneItNamesQuotesTheDatasetID(t *testing.T) {
 			"cargoship dataset prune s3://b/p --dataset-id 'ds; touch /tmp/pwned' --keep-last 2 --allow-dropping-files"},
 		{"ds$(id)", "s3://b/p", "cargoship dataset prune s3://b/p --dataset-id 'ds$(id)' --keep-last 2 --allow-dropping-files"},
 		{"ds`id`", "s3://b/p", "cargoship dataset prune s3://b/p --dataset-id 'ds`id`' --keep-last 2 --allow-dropping-files"},
-		{"it's", "s3://b/p", `cargoship dataset prune s3://b/p --dataset-id 'it'\''s' --keep-last 2 --allow-dropping-files`},
+		{"it's", "s3://b/p", onPlatform(`cargoship dataset prune s3://b/p --dataset-id 'it'\''s' --keep-last 2 --allow-dropping-files`,
+			`cargoship dataset prune s3://b/p --dataset-id 'it''s' --keep-last 2 --allow-dropping-files`)},
 		{"ds", "s3://b/my data", "cargoship dataset prune 's3://b/my data' --dataset-id ds --keep-last 2 --allow-dropping-files"},
 	} {
 		d := &deleteDrops{dataset: tc.dataset, uploadID: "20261214-0001", files: []string{"/src/z"}, promised: true, keepLast: 2}

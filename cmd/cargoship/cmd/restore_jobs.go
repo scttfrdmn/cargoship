@@ -232,7 +232,7 @@ or its download would be refused.`,
 						fmt.Printf("  [%s] ⚠️  could not save status: %v\n", j.ID, saveErr)
 						failed++
 					} else {
-						fmt.Printf("  [%s] ✅ ready — run: cargoship restore jobs download %s\n", j.ID, j.ID)
+						fmt.Printf("  [%s] ✅ ready — run: cargoship restore jobs download %s\n", j.ID, shellArg(j.ID))
 					}
 				} else {
 					inProg := len(report.InProgress) + len(report.Frozen)
@@ -339,7 +339,7 @@ func recordCheckFlags(w io.Writer, store *restore.Store, job *restore.Job, run e
 func notPending(job *restore.Job, flags string) string {
 	switch job.Status {
 	case restore.JobStatusReady:
-		return fmt.Sprintf("job %s is ready, not pending: give %s to 'cargoship restore jobs download %s'", job.ID, flags, job.ID)
+		return fmt.Sprintf("job %s is ready, not pending: give %s to 'cargoship restore jobs download %s'", job.ID, flags, shellArg(job.ID))
 	case restore.JobStatusComplete:
 		return fmt.Sprintf("job %s is complete, not pending: it is downloaded; to restore its files again, "+
 			"run 'cargoship restore' with %s", job.ID, flags)
@@ -809,7 +809,7 @@ func (e *downloadRefusedError) Error() string {
 		"(no retrieval was requested): %v", e.frozen, e.refusal)
 	if flagLiftsRefusal(e.refusal) {
 		s += fmt.Sprintf("; to lift it, pass the flag it names to `cargoship restore jobs check %s`, which records it "+
-			"with the job, for its download too, and requests the retrieval again", e.job)
+			"with the job, for its download too, and requests the retrieval again", shellArg(e.job))
 	}
 	return s
 }
@@ -1014,7 +1014,7 @@ again once the destination can be written, or to another destination with
 			// is written, so the job stays ready for a run with the flag.
 			if es.mixedRoots.any() && !job.AllowMixedRoots && !allowMixed {
 				refusal := es.mixedRoots.refusal("download", uploadID, fmt.Sprintf("re-run `cargoship restore jobs "+
-					"download %s --allow-mixed-roots` to download it anyway", jobID))
+					"download %s --allow-mixed-roots` to download it anyway", shellArg(jobID)))
 				job.Status = restore.JobStatusReady
 				if sErr := store.Save(job); sErr != nil {
 					return fmt.Errorf("%w (and the job couldn't be set back to ready: %v)", refusal, sErr)

@@ -328,8 +328,11 @@ func (st *StagingTransporter) uploadPartsWithStaging(ctx context.Context, upload
 
 		chunkData := buffer[:n]
 
-		// Stage and upload chunk
-		streamID := fmt.Sprintf("%s-part-%d", uploadCtx.Archive.Key, partNumber)
+		// Stage and upload chunk. #2449: the transporter's uploads share its
+		// stager, so the part is named by its multipart upload as well as by
+		// its key and number, or two uploads of one key staged each part
+		// under one name, and released each other's.
+		streamID := fmt.Sprintf("%s/%s-part-%d", uploadCtx.UploadID, uploadCtx.Archive.Key, partNumber)
 		part := newStagedPart(func() { st.stagingSystem.ReleaseStagedChunk(streamID) })
 		stagingReq := &staging.StagingRequest{
 			StreamID:         streamID,

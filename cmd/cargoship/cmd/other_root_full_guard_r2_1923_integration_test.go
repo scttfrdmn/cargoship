@@ -81,7 +81,7 @@ func TestRunOneSync_ARemovedRecordStillGoesThrough(t *testing.T) {
 	_, err = runOneSync(ctx, p)
 	var capErr *manifest.DeletionCapError
 	require.ErrorAs(t, err, &capErr, "refused against the count")
-	assert.ErrorContains(t, err, "`docker compose exec ghostship rm '"+record+"'`", "it names the reset")
+	assert.ErrorContains(t, err, removalCommand(record), "it names the reset")
 
 	require.NoError(t, os.Remove(record))
 	res, err := runOneSync(ctx, p)
