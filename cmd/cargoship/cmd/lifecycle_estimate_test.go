@@ -93,18 +93,16 @@ func TestLifecycleEstimateSize_EstimatesOnly(t *testing.T) {
 			// The conversions round each product, so the compiler can't fuse
 			// one into the subtraction below (an FMA on arm64).
 			current := float64(100 * pricingfallback.StoragePrice(config.StorageClassStandard))
+			// INTELLIGENT_TIERING's monitoring fee on the 1,024 objects
+			// assumed, $0.0026, rounds away at 2 digits here;
+			// TestLifecycleEstimateSize_CountsTheMonitoringFee checks it.
 			optimized := float64(100 * pricingfallback.StoragePrice(final))
-			if final == config.StorageClassIntelligentTiering {
-				// #2444: and its monitoring fee, on the 1,024 objects of
-				// 100 MiB assumed.
-				optimized += float64(1024 * pricingfallback.IntelligentTieringMonitoringFee / 1000)
-			}
 			for _, want := range []string{
 				"Savings estimate",
 				"Region: us-west-2",
 				fmt.Sprintf("STANDARD: $%.2f/month", current),
 				fmt.Sprintf("%s: $%.2f/month", final, optimized),
-				"Monthly savings: " + (listNetView{digits: 2}).usd(current-optimized),
+				fmt.Sprintf("Monthly savings: $%.2f (", current-optimized),
 				"Nothing was applied",
 			} {
 				assert.Contains(t, out, want)
@@ -181,18 +179,32 @@ func TestLifecycleEstimateSize_CountsTheMonitoringFee(t *testing.T) {
 		return float64(objects) * pricingfallback.IntelligentTieringMonitoringFee / 1000
 	}
 
+	// The review of #2467: one object per 100 MiB is low for a prefix of
+	// smaller objects, 100 times at 1 MiB, so an assumed count says so, and
+	// says the most the fee can be: 100 GB holds 819,200 objects of 128 KiB.
+	assumedLow := "   One per 100 MiB is low for smaller objects, as a direct upload's files or a small incremental " +
+		"version's chunks are: the fee is at most " + fmt.Sprintf("$%.4f", fee(819200)) +
+		"/month, with every object at 128 KB.\n" +
+		"   For the count, pass --estimate-objects the prefix's object count, from S3's listing or Storage Lens, " +
+		"or the Objects line of `cargoship estimate` on the source.\n"
 	for _, tc := range []struct {
 		name    string
 		args    []string
 		objects int64
 		on      string
+		savings string
 	}{
-		{"assumed", nil, 1024, "on 1024 objects, assumed one per 100 MiB (--estimate-objects gives the count)"},
-		{"given", []string{"--estimate-objects", "400000"}, 400000, "on 400000 objects\n"},
+		// The savings is minus the fee, $0.0026, which rounds to $0.00,
+		// not $-0.00.
+		{"assumed", nil, 1024, "on 1024 objects, assumed one per 100 MiB\n" + assumedLow,
+			"   Monthly savings: $0.00 (-0.1%)\n"},
+		{"given", []string{"--estimate-objects", "400000"}, 400000, "on 400000 objects\n",
+			"   Monthly savings: $-1.00 (-43.5%)\n"},
 		// 100 GB holds 819,200 objects of 128 KiB: the rest are smaller, and
 		// pay no fee.
 		{"more than the size holds", []string{"--estimate-objects", "1000000"}, 819200,
-			"on 819200 of the 1000000 objects, as many as 100.0 GB holds at 128 KB each\n"},
+			"on 819200 of the 1000000 objects, as many as 100.0 GB holds at 128 KB each\n",
+			"   Monthly savings: $-2.05 (-89.0%)\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, errOut, err := runLifecycleCmd(t, append([]string{"--bucket", "b", "--prefix", "backup", "--template",
@@ -202,6 +214,10 @@ func TestLifecycleEstimateSize_CountsTheMonitoringFee(t *testing.T) {
 				storage+fee(tc.objects)))
 			assert.Contains(t, out, fmt.Sprintf("Of that, the INTELLIGENT_TIERING monitoring fee: $%.4f/month, %s",
 				fee(tc.objects), tc.on))
+			if tc.args != nil {
+				assert.NotContains(t, out, "is low for smaller objects", "a count given is the count")
+			}
+			assert.Contains(t, out, tc.savings)
 			assert.Contains(t, out, "priced at its Frequent Access tier, STANDARD's price, the most it costs")
 			assert.Contains(t, out, "Not counted: retrieval, transition requests and minimum storage durations.\n")
 			assert.Contains(t, errOut, "INTELLIGENT_TIERING monitoring priced from CargoShip's built-in table")

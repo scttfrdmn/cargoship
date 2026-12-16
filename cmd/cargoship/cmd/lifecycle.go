@@ -21,6 +21,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -78,9 +79,15 @@ contract pricing. Run the same command without --estimate-size to apply the
 template. For a template that moves chunks to INTELLIGENT_TIERING, it counts
 the class's monitoring fee, $0.0025 per 1,000 objects of 128 KB or more a
 month, on the --estimate-objects objects the size is stored as, else on one
-per 100 MiB, as the budget gate assumes for a chunked upload; it prices the
-class at its Frequent Access tier, STANDARD's price, which is the most it
-costs: objects S3 moves to its colder tiers cost less.
+per 100 MiB, as the budget gate assumes for a chunked upload. That is low for
+smaller objects, such as a direct upload's files or a small incremental
+version's chunks, so the estimate then also says the most the fee can be,
+with every object at 128 KB. For the count, pass --estimate-objects the
+prefix's object count, or the Objects line of "cargoship estimate" on the
+source. It prices the class at its Frequent Access tier, STANDARD's price,
+which is the most it costs: objects S3 moves to its colder tiers cost less.
+KB, MiB and GB are binary units, as AWS bills them: 1,024 bytes, 2^20 bytes
+and 2^30 bytes.
 
 Examples:
   # List available policy templates
@@ -113,7 +120,7 @@ Examples:
 	cmd.Flags().StringVar(&lifecycleImport, "import", "", "Import rules from a file (an --export, or a template); rules with other IDs are kept")
 	cmd.Flags().StringVar(&lifecycleRegion, "region", "", regionFlagUsage)
 	cmd.Flags().Float64Var(&lifecycleEstimateSize, "estimate-size", 0, "Estimate --template's monthly savings on this many GB, without applying it (writes nothing)")
-	cmd.Flags().Int64Var(&lifecycleEstimateObjects, "estimate-objects", 0, "With --estimate-size of a template that moves chunks to INTELLIGENT_TIERING, the objects the size is stored as, which its monitoring fee is charged on (0: assume one per 100 MiB)")
+	cmd.Flags().Int64Var(&lifecycleEstimateObjects, "estimate-objects", 0, "With --estimate-size of a template that moves chunks to INTELLIGENT_TIERING, the objects the size is stored as, which its monitoring fee is charged on (0: assume one per 100 MiB, which is low for smaller objects, such as a direct upload's files; the estimate then says the most the fee can be)")
 
 	cmd.AddCommand(newLifecycleTagExistingCmd())
 
@@ -333,11 +340,24 @@ func estimateLifecycleTemplate(ctx context.Context, cmd *cobra.Command, manager 
 				est.CurrentSizeGB)
 		}
 		if assumed {
-			on += ", assumed one per 100 MiB (--estimate-objects gives the count)"
+			on += ", assumed one per 100 MiB"
 		}
 		mv := newListNetView(contractConfigured(), 4, est.Monitoring)
 		p("   Of that, the %s monitoring fee: %s/month%s, on %s\n", config.StorageClassIntelligentTiering,
 			mv.usd(est.Monitoring.NetCost), mv.note(est.Monitoring), on)
+		if assumed {
+			// The review of #2467: one per 100 MiB, what the budget gate
+			// assumes for a chunked upload, is low for a prefix of smaller
+			// objects, 100 times at 1 MiB. Say so, with the most the fee can
+			// be, on every object at 128 KB, and how to give the count.
+			most := pricingfallback.MonitoredAtMost(math.MaxInt64, int64(math.Round(est.CurrentSizeGB*(1<<30))))
+			bound := calc.MonitoringAmount(config.StorageClassIntelligentTiering, most)
+			bv := newListNetView(contractConfigured(), 4, bound)
+			p("   One per 100 MiB is low for smaller objects, as a direct upload's files or a small incremental version's "+
+				"chunks are: the fee is at most %s/month%s, with every object at 128 KB.\n", bv.usd(bound.NetCost), bv.note(bound))
+			p("   For the count, pass --estimate-objects the prefix's object count, from S3's listing or Storage Lens, " +
+				"or the Objects line of `cargoship estimate` on the source.\n")
+		}
 	}
 	p("   Monthly savings: %s (%.1f%%)\n", v.usd(est.MonthlySavings), est.SavingsPercent)
 	p("   Annual savings: %s\n", v.usd(est.AnnualSavings))

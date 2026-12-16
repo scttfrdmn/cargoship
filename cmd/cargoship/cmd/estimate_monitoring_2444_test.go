@@ -53,15 +53,27 @@ func TestEstimate_ComparisonChargesTheMonitoringFeeOnEachLargeFile(t *testing.T)
 			Naive struct {
 				Monthly float64 `json:"total_monthly_cost"`
 			} `json:"naive_upload_cost"`
+			Chunked struct {
+				Monthly float64 `json:"total_monthly_cost"`
+			} `json:"chunked_upload_cost"`
+			FileStats struct {
+				Chunks int `json:"estimated_chunks"`
+			} `json:"file_stats"`
 		} `json:"cost_comparison"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &got), out)
 	require.Equal(t, "chunked", got.UploadMode, "over the direct-mode file limit")
-	// INTELLIGENT_TIERING bills no minimum size, so the naive storage is the
-	// headline's, and the rest of its month is the fee.
+	// INTELLIGENT_TIERING bills no minimum size, so each side's storage is
+	// the headline's, and the rest of its month is the fee.
 	monitoring := got.Comparison.Naive.Monthly - got.Estimate.Storage.IntelligentTiering
 	assert.InDelta(t, 2*pricingfallback.IntelligentTieringMonitoringFee/1000, monitoring, 1e-12,
 		"the fee on the 2 files of 128 KB or more")
+	// The review of #2467: the chunks pay the fee too. The tree's 1.5 MiB
+	// packs into 2 chunks, each of 128 KB or more.
+	require.Equal(t, 2, got.Comparison.FileStats.Chunks, out)
+	monitoring = got.Comparison.Chunked.Monthly - got.Estimate.Storage.IntelligentTiering
+	assert.InDelta(t, 2*pricingfallback.IntelligentTieringMonitoringFee/1000, monitoring, 1e-12,
+		"the fee on the 2 chunks")
 }
 
 // TestEstimate_SaysIntelligentTieringIsAnUpperBound pins #2444: the table

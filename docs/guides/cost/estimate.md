@@ -76,7 +76,8 @@ chunks from the scan's sizes
 ([#2444](https://github.com/scttfrdmn/cargoship/issues/2444)). Before, it
 charged the fee on all of a side's objects or none, by their average size:
 1,000 files of 4 KB beside 10 of 10 MB average about 103 KB, so the naive side
-paid no fee, where S3 charges it on the 10.
+paid no fee, where S3 charges it on the 10. KB, MB and GB here are binary
+units, as AWS bills them: 1,024 bytes, 2^20 bytes and 2^30 bytes.
 
 ::: tip Why request count matters
 S3 bills per 1,000 PUT/GET requests. Ten thousand tiny files uploaded

@@ -244,6 +244,19 @@ needs `--estimate-size`, a template whose last transition is to
 INTELLIGENT_TIERING, and a count of 0 or more; otherwise it is a usage error
 (exit code 2).
 
+One object per 100 MiB is low for a prefix of smaller objects. A
+[direct upload](/intro/how-it-works#small-uploads-direct-mode) stores each file
+as an object, and a small incremental version packs chunks well under 100 MiB.
+For 100 GB of 1 MiB objects, the fee is 100 times the assumed one. So when it
+assumes the count, the estimate also gives the most the fee can be, with every
+object at 128 KB: $2.05 a month for 100 GB. For the real fee, pass
+`--estimate-objects` the prefix's object count, from S3's listing or Storage
+Lens, or the `Objects` line of [`cargoship estimate`](/guides/cost/estimate) on
+the source.
+
+KB, MiB and GB here are binary units, as AWS bills them: 1,024 bytes, 2^20
+bytes and 2^30 bytes.
+
 ## Exporting, importing & removing
 
 Back up or version-control the bucket's rules, restore them from a file, or
