@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -69,16 +68,15 @@ func (c *tearingS3Client) PutObject(_ context.Context, in *s3.PutObjectInput, _ 
 // chunk path compares the status change time too (#2200), which a writer
 // can't set back, and so does a PUT now: the file is sent again.
 func TestDirectUpload_ASameSizeRewriteWithItsMtimeSetBack(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows gives an open file's stat no change time (statusChangeTime)")
-	}
 	src := t.TempDir()
 	p := filepath.Join(src, "live.db")
 	old := bytes.Repeat([]byte("cargoship-test old page\n"), 2)
 	newer := bytes.ToUpper(old) // same length, different bytes
 	require.NoError(t, os.WriteFile(p, old, 0o600))
+	requireChangeTime(t, p) // #2418: on Windows too
 	scanned := time.Now().Add(-time.Hour).Truncate(time.Second)
 	require.NoError(t, os.Chtimes(p, scanned, scanned))
+	waitForCtimeTick(t, p) // so the rewrite gives it a later one
 	scan := chunking.File{Path: p, Size: int64(len(old)), ModTime: scanned}
 
 	client := &tearingS3Client{tearOn: map[int]bool{1: true}, change: func() {
@@ -99,23 +97,42 @@ func TestDirectUpload_ASameSizeRewriteWithItsMtimeSetBack(t *testing.T) {
 // change time that gave it away (#2235 item 5), as the chunk path's does
 // (describeStat, #2200).
 func TestDirectUpload_AChangeEveryPUTNamesItsChangeTime(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows gives an open file's stat no change time (statusChangeTime)")
-	}
 	src := t.TempDir()
 	p := filepath.Join(src, "live.db")
 	old := bytes.Repeat([]byte("cargoship-test old page\n"), 2)
 	require.NoError(t, os.WriteFile(p, old, 0o600))
+	requireChangeTime(t, p) // #2418: on Windows too
 	scanned := time.Now().Add(-time.Hour).Truncate(time.Second)
 	require.NoError(t, os.Chtimes(p, scanned, scanned))
+	waitForCtimeTick(t, p)
 	scan := chunking.File{Path: p, Size: int64(len(old)), ModTime: scanned}
 
 	n := 0
+	last := openedChangeTime(t, p) // the change time the last rewrite gave
 	client := &tearingS3Client{tearOn: map[int]bool{1: true, 2: true, 3: true}, change: func() {
 		n++
 		body := bytes.Repeat([]byte{byte('a' + n)}, len(old))
-		require.NoError(t, os.WriteFile(p, body, 0o600))
-		require.NoError(t, os.Chtimes(p, scanned, scanned))
+		// #2424 review: the PUTs are a retry delay (1 ms) apart, and a
+		// coarse clock (NTFS's 15.6 ms tick) stamps rewrites that close
+		// alike, so each is made again until its change time is past the
+		// last one's. On the uploader's goroutine: assert, not require.
+		for deadline := time.Now().Add(10 * time.Second); ; {
+			if !assert.NoError(t, os.WriteFile(p, body, 0o600)) || !assert.NoError(t, os.Chtimes(p, scanned, scanned)) {
+				return
+			}
+			c, err := changeTimeAt(p)
+			if !assert.NoError(t, err) {
+				return
+			}
+			if c.After(last) {
+				last = c
+				return
+			}
+			if !assert.True(t, time.Now().Before(deadline), "the change time never moved past %s", last) {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
 	}}
 	b := &sentBytesBuilder{}
 	job := runDirectJob(t, client, b, src, scan)

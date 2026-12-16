@@ -271,7 +271,11 @@ and reads data only for those the order and the mark don't clear:
   file's chunk is under, one at `<prefix>/uploads/<id>/` and one at
   `<prefix>//uploads/<id>/` (at a bucket root, `uploads/<id>/` and
   `/uploads/<id>/`), and a GET of each one stored. So a full version that names
-  only its own chunks costs two HEADs.
+  only its own chunks costs two HEADs. One that a release before v0.44.0
+  stored under `s3://bucket//prefix`, and so records the prefix `/prefix`,
+  costs a third, at `/<prefix>/uploads/<id>/`, where a prune of such a
+  release left its backup
+  ([#2144](https://github.com/scttfrdmn/cargoship/issues/2144)).
 - For each moved file the order doesn't clear, a HEAD of its chunk, for the
   mark.
 - For each one the mark doesn't clear either, a GET of its chunk, and with no
