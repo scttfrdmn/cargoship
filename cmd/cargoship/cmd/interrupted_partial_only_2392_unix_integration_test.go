@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -35,7 +36,7 @@ func TestInterrupted_APartialManifestWithNoLocalState_2392(t *testing.T) {
 			return e.createUpload(t, src, "--prefix", prefix)
 		}, func(id, src string) []string {
 			return []string{"upload " + id + " interrupted by SIGTERM: the chunks stored so far and its partial manifest " +
-				"are kept, but its local resume state isn't; run `cargoship create upload --resume " + src + "` with the " +
+				"are kept, but its local resume state isn't; run `cargoship create upload --resume " + shellarg.Quote(src) + "` with the " +
 				"same --bucket and --prefix to continue it"}
 		}},
 		{"upload", func(e *uploadEmulator, t *testing.T, src, prefix string) (string, error) {

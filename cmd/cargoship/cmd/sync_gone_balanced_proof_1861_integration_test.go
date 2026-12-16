@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -358,7 +359,7 @@ func assertEmptiedNoted(t *testing.T, p syncRunParams, warning, id, root string)
 	assert.Contains(t, warning, "takes it for emptied by that balance")
 	assert.Contains(t, warning, "If it was deleted")
 	assert.Contains(t, warning, "cargoship verify --deep")
-	assert.Contains(t, warning, "rm "+shellWord(agentPath(p.manifestCache.EntryPath(cacheKeyFor(p)))))
+	assert.Contains(t, warning, shellarg.RemoveCommand(agentPath(p.manifestCache.EntryPath(cacheKeyFor(p)))))
 	assert.Contains(t, warning, "a full version of a new dataset")
 	assert.Contains(t, warning, "A `cargoship sync --force` doesn't make this writer's cycles build on one")
 	assert.NotContains(t, warning, composeExec+" cargoship sync")

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
@@ -142,7 +143,8 @@ func TestEmptiedWarning_OfOneAndOfTwo(t *testing.T) {
 	assert.Contains(t, two, "So this cycle takes them for emptied")
 	assert.Contains(t, two, "If they were deleted, the dataset as cached doesn't restore")
 	for _, w := range []string{one, two} {
-		assert.Contains(t, w, "rm "+shellWord(agentPath(cache.EntryPath(cacheKeyFor(p)))), "#2027: the way is removing the entry")
+		assert.Contains(t, w, shellarg.RemoveCommand(agentPath(cache.EntryPath(cacheKeyFor(p)))),
+			"#2027: the way is removing the entry")
 		assert.NotContains(t, w, composeExec+" cargoship sync")
 	}
 }

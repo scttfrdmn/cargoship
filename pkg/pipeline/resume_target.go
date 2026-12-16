@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -91,7 +92,8 @@ func (e *NoStoredFilesError) Error() string {
 		"nothing was stored or deleted, and the resume state is kept. If the source really no longer has those "+
 		"files, remove the upload's resume state with "+
 		"`cargoship resume clean %s`, delete what it stored with `cargoship delete %s`, and start a fresh upload",
-		e.UploadID, e.Stored, plural(e.Stored, "file", "files"), e.Root, e.Root, e.UploadID, e.Upload)
+		e.UploadID, e.Stored, plural(e.Stored, "file", "files"), e.Root, e.Root, shellarg.Quote(e.UploadID),
+		shellarg.Quote(e.Upload))
 }
 
 // StoredFilesGoneError refuses a resume whose source lacks more of the files
@@ -144,8 +146,8 @@ func (e *StoredFilesGoneError) Error() string {
 		"then run the same command again; nothing was stored or deleted, and the resume state is kept. If those "+
 		"files really are gone, remove the upload's resume state with `cargoship resume clean %s`, delete what it "+
 		"stored with `cargoship delete %s`, and start a fresh upload",
-		e.UploadID, len(e.Gone), e.Stored, e.Root, limit, strings.Join(named, ", "), more, e.Root, e.UploadID,
-		e.Upload)
+		e.UploadID, len(e.Gone), e.Stored, e.Root, limit, strings.Join(named, ", "), more, e.Root,
+		shellarg.Quote(e.UploadID), shellarg.Quote(e.Upload))
 }
 
 // refuseNoStoredFiles returns the NoStoredFilesError of a resume whose source

@@ -178,7 +178,7 @@ func TestRunOneSync_RefusesACachedParentWhoseManifestWasReplaced(t *testing.T) {
 	entries, gerr := filepath.Glob(filepath.Join(p.manifestCache.Dir(), "*.json"))
 	require.NoError(t, gerr)
 	require.Len(t, entries, 1, "the source's one cache entry")
-	assert.ErrorContains(t, err, "`docker compose exec ghostship rm '"+entries[0]+"'`")
+	assert.ErrorContains(t, err, removalCommand(entries[0]))
 	assert.NotContains(t, err.Error(), "run `cargoship sync --force` once for this source and writer")
 	assert.Len(t, versionsUnder(t, e, p.prefix), 2, "no version is built on it")
 

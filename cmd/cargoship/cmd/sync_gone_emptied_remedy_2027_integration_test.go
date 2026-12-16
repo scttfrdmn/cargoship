@@ -5,7 +5,6 @@ package cmd
 import (
 	"context"
 	"os"
-	"regexp"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -45,9 +44,9 @@ func TestRunOneSync_TheEmptiedWarningsWayToAFullVersionRestores(t *testing.T) {
 	}
 	require.Empty(t, deletionTestVersions(t, e, p.prefix), "the dataset as cached has no version left")
 
-	rm := regexp.MustCompile("or with `rm '([^']+)'` on a host").FindStringSubmatch(res.ParentWarning)
-	require.Len(t, rm, 2, "the warning names the entry to remove:\n%s", res.ParentWarning)
-	require.NoError(t, os.Remove(rm[1]))
+	entry := p.manifestCache.EntryPath(cacheKeyFor(p))
+	require.Contains(t, res.ParentWarning, hostRemoval(entry), "the warning names the entry to remove")
+	require.NoError(t, os.Remove(entry))
 
 	res, err = runOneSync(ctx, p)
 	require.NoError(t, err)

@@ -236,9 +236,10 @@ func globalSetError(cmd *cobra.Command, m *cost.Manager, err error) error {
 	return fmt.Errorf("failed to set global budget: %w", err)
 }
 
-// shellArg is s quoted for a POSIX shell when it needs it, so a command a
-// message names can be pasted as it is (shellarg.Quote, which the budget
-// gate's refusals use too).
+// shellArg is s quoted, when it needs it, for the shell of the platform
+// CargoShip runs on: POSIX on Unix, PowerShell on Windows (#2046). So a
+// command a message names can be pasted as it is (shellarg.Quote, which the
+// budget gate's refusals use too).
 func shellArg(s string) string {
 	return shellarg.Quote(s)
 }
