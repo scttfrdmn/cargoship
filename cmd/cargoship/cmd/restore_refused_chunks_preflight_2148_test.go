@@ -98,5 +98,5 @@ func TestJobTrustHint(t *testing.T) {
 		"restore didn't retrieve 2 archived object(s)")
 	assert.Contains(t, hint, "the restore given the flag requests their retrieval")
 	keyed := jobTrustHint(fmt.Errorf("sealed: %w", manifest.ErrManifestKeyNotTrusted), &restore.Job{RefusedChunkKeys: []string{"p/a"}})
-	assert.Contains(t, keyed, "pass --trust-manifest-key with that key's ARN to `cargoship restore`")
+	assert.Contains(t, keyed, "pass --trust-manifest-key with each key's ARN to `cargoship restore`") // #2415
 }
