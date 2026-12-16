@@ -332,9 +332,12 @@ func TestWholeChunks_AHoldsBytesAreGivenBackAfterItsLastGroup(t *testing.T) {
 // liveHeapPeak runs restore while it collects the heap's garbage, one cycle
 // after another, and reads the heap after each. It returns the most the heap
 // held after a collection, above what it held before, and how many
-// collections it read after. That is what restore kept reachable at once,
-// without the garbage heapPeak also counts, whose amount depends on how far
-// a collector short of CPU falls behind (#2436).
+// collections it read after. That is what was reachable when a cycle's
+// marking began, and what restore allocated during the cycle, which survives
+// it (#2440 review). It leaves out the garbage heapPeak also counts, whose
+// amount depends on how far a collector short of CPU falls behind (#2436).
+// The cycles run back to back, so nearly all that restore allocates falls in
+// one, and a cycle made long by load still reads higher.
 func liveHeapPeak(restore func()) (peak uint64, collections int) {
 	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
 	read := func() uint64 { metrics.Read(sample); return sample[0].Value.Uint64() }
@@ -379,8 +382,12 @@ func liveHeapPeak(restore func()) (peak uint64, collections int) {
 // reading also counted garbage the collector hadn't swept yet, beside a
 // fixture of 276 MiB, so a restore that reserved 56 MiB read as 88 to 160
 // MiB and failed under load, even run alone. Read after collections, the
-// same restore held 64 to 104 MiB in 70 runs, and with its holds left
-// uncounted, 160 to 272 MiB in 20.
+// same restore read 64 to 120 MiB in 180 runs under load, 72 most often. The
+// readings move in 8 MiB frames, so the highest was one frame under the
+// limit. As the reading still counts what restore allocates during each
+// cycle, its tail moves with load, and these runs don't show it never
+// reaches the limit. With its holds left uncounted, it read 160 to 288 MiB
+// in 40, every one over.
 func TestBatchRestore_HeldChunksStayUnderTheBufferCap(t *testing.T) {
 	if testing.Short() {
 		t.Skip("restores 256 MiB")
