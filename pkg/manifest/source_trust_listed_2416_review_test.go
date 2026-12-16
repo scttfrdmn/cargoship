@@ -2,7 +2,9 @@ package manifest
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -93,4 +95,40 @@ func TestManifestStorageGuard_TrustListedInNamesItForAKeylessWriter(t *testing.T
 	err = NewManifestStorageGuard(f, "b", "p", "v2").Chain(c).TrustKeys([]string{k1.KMSKeyID}).CheckChain(ctx)
 	require.ErrorIs(t, err, ErrManifestKeyNotTrusted)
 	assert.Contains(t, err.Error(), "pass --trust-manifest-key "+k1.KMSKeyID+" --trust-manifest-key "+k2.KMSKeyID)
+}
+
+// TestManifestStorageGuard_TrustListedInNamesItForARecordedAlias: #2421's
+// round 5, merged in, refuses a plaintext version written before v0.44.0
+// that records an alias, over an encrypted one, until the key that one is
+// sealed under is trusted. A writer given no key judges that link as a read
+// does (#2430 review 2's R1), so the refusal names the config's
+// trust_manifest_keys, not the flag the agent refuses; a reader's names the
+// flag.
+func TestManifestStorageGuard_TrustListedInNamesItForARecordedAlias(t *testing.T) {
+	k1 := sealedK1
+	def := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/bucket-default"}
+	pre44 := kmsManifestsSince.Add(-24 * time.Hour)
+	const where = "the config's trust_manifest_keys"
+	d := storedObject{k1, pre44}
+	chain := []chainVersion{{id: "v2", manifest: storedObject{def, pre44}, data: &d, claim: "alias/mine"},
+		{id: "v1", encrypted: true, manifest: sealedAt(k1), data: sealedData(k1), claim: k1.KMSKeyID}}
+	ctx := context.Background()
+
+	f, c := buildChain(chain)
+	err := NewManifestStorageGuard(f, "b", "p", "v2").Chain(c).TrustListedIn(where).CheckChain(ctx)
+	require.ErrorIs(t, err, ErrManifestKeyNotTrusted)
+	assert.Contains(t, err.Error(), "records its data under alias/mine")
+	assert.Contains(t, err.Error(), "list "+k1.KMSKeyID+" in "+where)
+	assert.NotContains(t, err.Error(), "--trust-manifest-key", "the agent refuses the flag")
+
+	f, c = buildChain(chain)
+	g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(c).TrustKeys([]string{k1.KMSKeyID}).TrustListedIn(where)
+	require.NoError(t, g.CheckChain(ctx))
+	assert.Contains(t, strings.Join(g.Notes(), "\n"), "trusted on request ("+where+" lists "+k1.KMSKeyID+")")
+
+	// A reader names the flag.
+	f, c = buildChain(chain)
+	err = NewManifestStorageGuard(f, "b", "p", "v2").Chain(c).CheckChain(ctx)
+	require.ErrorIs(t, err, ErrManifestKeyNotTrusted)
+	assert.Contains(t, err.Error(), "pass --trust-manifest-key "+k1.KMSKeyID)
 }

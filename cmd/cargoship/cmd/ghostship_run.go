@@ -1046,7 +1046,9 @@ Examples:
 	addTrustManifestKeyFlag(cmd, &trustKeys) // #2363: the chain each cycle builds on
 	// #2430 review 2, R4: refused with --config or --config-url (I1).
 	if f := cmd.Flags().Lookup("trust-manifest-key"); f != nil {
-		f.Usage = "With SOURCE_DIR S3_URL: " + f.Usage + ". A config lists trust_manifest_keys instead"
+		// Review 3's N-a: in lower case after the colon, as the siblings'.
+		f.Usage = "With SOURCE_DIR S3_URL: " + strings.ToLower(f.Usage[:1]) + f.Usage[1:] +
+			". A config lists trust_manifest_keys instead"
 	}
 	cmd.Flags().BoolVar(&dropEncryption, "drop-encryption", false,
 		"With SOURCE_DIR S3_URL: back up with weaker encryption than the dataset has (no --kms-key-id, or no --encrypt-manifest) by starting a new dataset with a full version; refused without it. A config sets drop_encryption on a watch path instead")

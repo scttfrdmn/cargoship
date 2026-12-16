@@ -662,12 +662,13 @@ func (e *ManifestKeyError) way() string {
 	if e.Alias != "" {
 		// #2421 review 4: the key to trust is UploadID's own, once it is
 		// shown to be the key the alias named.
+		// #2430: a writer given no key, as a config agent's, is told where
+		// its keys are listed (trustArgs).
 		return fmt.Sprintf("if %s is the key %s named when upload %s was written (aws kms describe-key --key-id %s "+
-			"shows the key it names now, and CloudTrail's UpdateAlias events for it show any change since), pass "+
-			"--trust-manifest-key %s, or write a full version (sync --force --kms-key-id %s --encrypt-manifest), which "+
-			"builds on neither version, after which no read needs the flag. If %s isn't that key, someone else stored upload "+
-			"%s again, and the dataset was tampered with", e.Key, e.Alias, e.Over, e.Alias, e.Key, e.Key, e.Key,
-			e.UploadID)
+			"shows the key it names now, and CloudTrail's UpdateAlias events for it show any change since), %s, or "+
+			"write a full version (sync --force --kms-key-id %s --encrypt-manifest), which builds on neither version, "+
+			"after which it needn't be trusted. If %s isn't that key, someone else stored upload %s again, and the "+
+			"dataset was tampered with", e.Key, e.Alias, e.Over, e.Alias, e.trustArgs(e.Key), e.Key, e.Key, e.UploadID)
 	}
 	if e.keyChange() && e.Keyless {
 		// #2421 review 2: no key was passed, and the second key is the

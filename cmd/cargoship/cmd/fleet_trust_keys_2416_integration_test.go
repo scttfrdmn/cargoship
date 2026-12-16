@@ -279,3 +279,74 @@ func TestGhostshipRun_AnAliasRePointedNeedsItsOldTargetListed(t *testing.T) {
 	assert.Equal(t, vs[0].UploadID, vs[1].PreviousManifestID, "it builds on the version sealed under old")
 	assert.Contains(t, f.status(t, "w1").Sources[0].Note, "trust_manifest_keys lists "+old)
 }
+
+// TestGhostshipRun_AKeylessConfigNamesItsListForAKeyChange is #2430 review
+// 2's R1 end to end (review 3's N-b). A config that drops kms_key_id, with
+// drop_encryption on its watch path, gives the agent no key of its own, so
+// its cycle judges each link of the chain it would leave as a read does: a
+// version sealed under the fleet's new key over one under its old key is a
+// change of key, trusted only when both keys are. The refusal named
+// --trust-manifest-key, which an agent run with a config refuses; it names
+// the config's trust_manifest_keys now, and listing both keys lets the
+// cycle start its new dataset, its note naming the list.
+func TestGhostshipRun_AKeylessConfigNamesItsListForAKeyChange(t *testing.T) {
+	f := newFleetPull(t)
+	old, next, src := rotation2416(t, f)
+
+	touchFile(t, src, "b.txt", "cargoship-test 2416 b\n", time.Now().Add(-time.Hour))
+	f.publish(t, "w1", "w1", f.keyConfig2416("w1", 2, next, []string{old}, src))
+	out, err := f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	vs := encryptedVersions(t, f.e, "writers/w1")
+	require.Len(t, vs, 2)
+	require.Equal(t, next, vs[1].Encryption.ManifestKMSKeyID, "the chain moves from the old key to the new one")
+
+	keyless := func(version int, trust ...string) string {
+		var b strings.Builder
+		// Dropping the key and encrypt_manifest widens what the writer
+		// stores in plaintext: the operator says so.
+		fmt.Fprintf(&b, "id: box-w1\nwriter_id: w1\nversion: %d\nallow_scope_expansion: true\ntrust_manifest_keys:\n",
+			version)
+		for _, k := range trust {
+			fmt.Fprintf(&b, "  - %s\n", k)
+		}
+		fmt.Fprintf(&b, "s3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n    drop_encryption: true\n", f.e.bucket, src)
+		return b.String()
+	}
+	manifests := func() int {
+		n := 0
+		for _, k := range f.e.keys(t, "writers/w1") {
+			if strings.HasSuffix(k, "/"+manifest.ManifestFileNameGZ) ||
+				strings.HasSuffix(k, "/"+manifest.EncryptedManifestFileNameGZ) {
+				n++
+			}
+		}
+		return n
+	}
+	before := manifests()
+
+	touchFile(t, src, "c.txt", "cargoship-test 2416 c\n", time.Now().Add(-time.Hour))
+	f.publish(t, "w1", "w1", keyless(3, old))
+	out, err = f.runOnce(t, "w1")
+	require.Error(t, err, "a change of key is trusted only when both keys are listed:\n%s", out)
+	assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
+	st := f.status(t, "w1")
+	require.Len(t, st.Sources, 1)
+	assert.False(t, st.Sources[0].OK, "the heartbeat reports the refusal")
+	for _, s := range []string{err.Error(), st.Sources[0].LastError} {
+		assert.Contains(t, s, "list "+old+" and "+next+" in the config's trust_manifest_keys")
+		assert.NotContains(t, s, "--trust-manifest-key", "an agent run with a config refuses the flag")
+	}
+	assert.Equal(t, before, manifests(), "a refused cycle stores no version")
+
+	f.publish(t, "w1", "w1", keyless(4, old, next))
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, "with both keys listed, the cycle starts its new dataset:\n%s", out)
+	st = f.status(t, "w1")
+	require.Len(t, st.Sources, 1)
+	assert.True(t, st.Sources[0].OK)
+	assert.Equal(t, before+1, manifests(), "a plaintext full version")
+	assert.Contains(t, st.Sources[0].Note, "trusted on request (the config's trust_manifest_keys lists "+old+" and "+next+")",
+		"the heartbeat says what the cycle trusted, and what trusted it")
+	assert.NotContains(t, st.Sources[0].Note, "--trust-manifest-key")
+}

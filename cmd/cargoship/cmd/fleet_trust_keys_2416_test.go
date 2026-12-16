@@ -133,11 +133,12 @@ func TestGhostshipRun_TrustManifestKeyFlagNeedsASingleSource(t *testing.T) {
 // TestGhostshipRun_TrustManifestKeyHelpSaysItIsForASingleSource is the #2430
 // review 2's R4: ghostship run refuses --trust-manifest-key with --config or
 // --config-url, but its help, shared with the readers, didn't say so, as
-// --allow-empty-source's does.
+// --allow-empty-source's does. Review 3's N-a: it goes on in lower case
+// after the colon, as --allow-empty-source's and --drop-encryption's do.
 func TestGhostshipRun_TrustManifestKeyHelpSaysItIsForASingleSource(t *testing.T) {
 	f := newGhostshipRunCmd().Flags().Lookup("trust-manifest-key")
 	require.NotNil(t, f)
-	assert.True(t, strings.HasPrefix(f.Usage, "With SOURCE_DIR S3_URL: "), f.Usage)
+	assert.True(t, strings.HasPrefix(f.Usage, "With SOURCE_DIR S3_URL: trust "), f.Usage)
 	assert.Contains(t, f.Usage, "trust_manifest_keys")
 	reader := &cobra.Command{}
 	addTrustManifestKeyFlag(reader, new(manifestKeys))
