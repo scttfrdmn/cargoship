@@ -35,7 +35,13 @@ import (
 // dataset was written, not when v2 was, as the alias may have moved between
 // them; and a full version doesn't spare a restore of an older version the
 // flag. The alias recorded as an alias ARN is refused the same way (P5), and
-// so is the read --trust-plaintext-manifest alone is given (P2).
+// so is the read --trust-plaintext-manifest alone is given (P2). Review 6:
+// the head-object shows the key the object is stored under, which is the
+// key the alias named only for an object v2's upload stored, so it names the
+// date its LastModified must be no later than, v2's manifest's, which bounds
+// v1's objects too, and says what a later one, or one stored again under the
+// key refused, shows; and how to tell an object a release before v0.43.0
+// stored under the bucket's default key.
 func TestManifestStorageGuard_APre044VersionThatRecordsAnAliasIsRefusedUntilTheKeyBelowIsTrusted(t *testing.T) {
 	for _, alias := range []string{"alias/mine", "arn:aws:kms:us-west-2:111122223333:alias/mine"} {
 		t.Run(alias, func(t *testing.T) { checkRecordedAlias(t, alias) })
@@ -91,8 +97,19 @@ func checkRecordedAlias(t *testing.T, alias string) {
 					for _, s := range []string{"upload v1's encrypted manifest", "is sealed under KMS key " + tc.key,
 						"upload v2, which builds on it", "before v0.44.0", "records its data under " + alias,
 						"is it a key " + alias + " named while this dataset was written?",
-						"aws s3api head-object --bucket b --key ", "SSEKMSKeyId", "a LastModified that can't be set back",
-						"s3://b/p/uploads/v1/", "aws kms describe-key --key-id " + alias + " --region REGION",
+						"aws s3api head-object --bucket b --key ", "SSEKMSKeyId",
+						// Review 6: the key the object is stored under, which
+						// its date, bounded by v2's manifest's, ties to v2.
+						"shows, as SSEKMSKeyId, the key the object is stored under, which is the key the alias named " +
+							"then only if upload v2 stored it",
+						"its LastModified, which can't be set back, says whether it did: it must be no later than " +
+							pre44.UTC().Format(time.RFC3339) + ", when upload v2's manifest was stored",
+						"A later LastModified means the object was stored again since, and shows nothing",
+						"one stored again under " + tc.key + ", the key this refusal names, is a sign of tampering, " +
+							"not evidence for that key",
+						"no SSEKMSKeyId, or the bucket's default key (aws s3api get-bucket-encryption --bucket b " +
+							"--region REGION shows it)", "use the alias's history",
+						"s3://b/p/uploads/v1/", "and the same date bounds them", "aws kms describe-key --key-id " + alias + " --region REGION",
 						"UpdateAlias, DeleteAlias and CreateAlias", "Event history keeps 90 days", "CloudTrail Lake",
 						"--trust-manifest-key " + tc.key, "sync --force --kms-key-id " + tc.key + " --encrypt-manifest",
 						"a restore that selects upload v2, or a version that builds on it, still reads both",
@@ -110,6 +127,8 @@ func checkRecordedAlias(t *testing.T, alias string) {
 					assert.Less(t, strings.Index(msg, "head-object"), strings.Index(msg, "describe-key"),
 						r.what+": S3's dates are the first check")
 					assert.NotContains(t, msg, "no read needs the flag", r.what)
+					assert.NotContains(t, msg, "the key the alias named when that object was stored", r.what+
+						": only an object v2 stored shows that, and only its date says so (review 6)")
 					assert.NotContains(t, msg, "when upload v2 was written", r.what+": the alias may have moved since v1")
 					assert.NotContains(t, msg, "a change of key", r.what+": an alias is no second key to trust")
 					if def.KMSKeyID != "" {

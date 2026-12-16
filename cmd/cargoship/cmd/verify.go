@@ -712,10 +712,10 @@ const trustKeyHint = "a change of key is trusted only with both keys: if each ke
 // aliasKeyHint is trustKeyHint for refusals that are each of a version below
 // a plaintext one written before v0.44.0 that records an alias (#2421 review
 // 5): one key, which the refusal says how to check, and no change of key,
-// which trustKeyHint would say it is. It ends with the flag, as trustKeyHint
-// does.
-const aliasKeyHint = "this is no change of key: the refusal says how to tell whether the one key it names is a key " +
-	"the alias named while this dataset was written, and if it is, pass --trust-manifest-key with that key's ARN"
+// which trustKeyHint would say it is, and the refusal says (review 6, nit
+// 3). It ends with the flag, as trustKeyHint does.
+const aliasKeyHint = "the refusal names one key, and says how to tell whether it is a key the alias named while this " +
+	"dataset was written: if it is, pass --trust-manifest-key with that key's ARN"
 
 // keyTrustHint is trustKeyHint for err, a guard's key refusals:
 // aliasKeyHint when each of them is a recorded alias's (aliasRefusalsOnly).

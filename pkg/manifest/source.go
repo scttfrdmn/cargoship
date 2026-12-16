@@ -452,11 +452,21 @@ type ManifestKeyError struct {
 	// trust. OverLocation is then that plaintext version's manifest, and
 	// OverData one of its own data objects the read found it naming (s3://
 	// bucket/key), "" when it found none: its SSE-KMS key ID, which S3 dates,
-	// shows what the alias named when it was stored (review 5).
+	// shows what the alias named when it was stored (review 5). Review 6:
+	// only if that version's upload stored it, as anyone who may write to
+	// the bucket can store it again under another key, dated then; so
+	// OverWritten is when S3 stored that version's manifest, which its
+	// upload stored after its data, and which bounds the date of each data
+	// object it, or an older version, stored. OverDataInherited says OverData
+	// is at the prefix root, not under that version's own root, so it or an
+	// older version stored it (releases up to v0.30.0 stored a direct
+	// upload's objects there, #591): it names one under its root if it can.
 	Writer, Over           string
 	Keyless, Recorded      bool
 	Alias                  string
 	OverLocation, OverData string
+	OverWritten            time.Time
+	OverDataInherited      bool
 	More                   int
 }
 
@@ -684,29 +694,56 @@ func (e *ManifestKeyError) way() string {
 // days of it. An alias, and so its history, is per region. A full version
 // spares the reads of the versions after it, but not a restore of an older
 // one, which still reads both.
+//
+// Review 6: an object's SSE-KMS key ID is the key whoever stored it last
+// chose. Someone who stored the encrypted version again under their key
+// can store the object the refusal names again under it too, with
+// s3:PutObject alone, and the check showed the very key refused. So it
+// counts only dated no later than the plaintext version's manifest
+// (OverWritten): one dated later was stored since, and one stored again
+// under Key is a sign of tampering. The same date bounds the encrypted
+// version's objects, as it is older. A release before v0.43.0 stored a
+// direct upload's data under the bucket's default key (#946), which the
+// bucket's encryption settings show.
 func (e *ManifestKeyError) aliasWay() string {
 	bucket, overKey := splitS3URL(e.OverLocation)
 	_, key := splitS3URL(e.Location)
 	object := fmt.Sprintf("--bucket %s --key KEY --region REGION, for KEY one of upload %s's own data objects, under "+
 		"s3://%s/%s/, and REGION the bucket's,", bucket, e.Over, bucket, path.Dir(overKey))
+	storer := "upload " + e.Over
 	if b, k := splitS3URL(e.OverData); k != "" {
 		object = fmt.Sprintf("--bucket %s --key %s --region REGION, for REGION the bucket's, on one of upload %s's own "+
 			"data objects,", b, k, e.Over)
+		if e.OverDataInherited {
+			object = fmt.Sprintf("--bucket %s --key %s --region REGION, for REGION the bucket's, on an object at the "+
+				"dataset's prefix root that upload %s names, which it or an older version stored (releases up to v0.30.0 "+
+				"stored a direct upload's objects there),", b, k, e.Over)
+			storer = "an upload of this dataset that passed the alias"
+		}
+	}
+	bound := fmt.Sprintf("the LastModified of upload %s's manifest, %s", e.Over, e.OverLocation)
+	if !e.OverWritten.IsZero() {
+		bound = fmt.Sprintf("%s, when upload %s's manifest was stored", e.OverWritten.UTC().Format(time.RFC3339), e.Over)
 	}
 	return fmt.Sprintf("this is no change of key, so the one key to judge is %[1]s: is it a key %[2]s named while this "+
-		"dataset was written? Check that first by S3's dates, which need no CloudTrail: aws s3api head-object %[3]s "+
-		"shows, as SSEKMSKeyId, the key the alias named when that object was stored, and a LastModified that can't be "+
-		"set back (a release before v0.43.0 may have stored it under the bucket's default key instead, which shows "+
-		"nothing of the alias); upload %[4]s's own data objects, under s3://%[5]s/%[6]s/, show the same of when it "+
-		"was written, if the alias was re-pointed between the two. Or aws kms describe-key --key-id %[2]s --region "+
-		"REGION shows the key the alias names now, in the bucket's region, as an alias is per region, and CloudTrail "+
-		"shows each UpdateAlias, DeleteAlias and CreateAlias of it since: its Event history keeps 90 days, and anything "+
-		"older needs a trail or CloudTrail Lake. If it is, pass --trust-manifest-key "+
-		"%[1]s, or write a full version (sync --force --kms-key-id %[1]s --encrypt-manifest), which builds on neither "+
+		"dataset was written? Check that first by S3's dates, which need no CloudTrail. aws s3api head-object %[3]s "+
+		"shows, as SSEKMSKeyId, the key the object is stored under, which is the key the alias named then only if "+
+		"%[8]s stored it, and its LastModified, which can't be set back, says whether it did: it must be no later "+
+		"than %[9]s. A later LastModified means the object was stored again since, and shows nothing, and one stored "+
+		"again under %[1]s, the key this refusal names, is a sign of tampering, not evidence for that key. If it shows no "+
+		"SSEKMSKeyId, or the bucket's default key (aws s3api get-bucket-encryption --bucket %[5]s --region REGION "+
+		"shows it), a release before v0.43.0 may have stored it under that in place of the alias's key, and it shows "+
+		"nothing of the alias: use the alias's history. Upload %[4]s's own data objects, under s3://%[5]s/%[6]s/, "+
+		"show the same of when it was written, if the alias was re-pointed between the two, and the same date bounds "+
+		"them, as upload %[4]s is older: one dated later was stored since. The alias's history: aws kms describe-key "+
+		"--key-id %[2]s --region REGION shows the key the alias names now, in the bucket's region, as an alias is per "+
+		"region, and CloudTrail shows each UpdateAlias, DeleteAlias and CreateAlias of it since: its Event history "+
+		"keeps 90 days, and anything older needs a trail or CloudTrail Lake. If %[1]s is one, pass "+
+		"--trust-manifest-key %[1]s, or write a full version (sync --force --kms-key-id %[1]s --encrypt-manifest), which builds on neither "+
 		"version: a read of it, or of a version after it, needn't trust %[1]s, but a restore that selects upload %[7]s, "+
 		"or a version that builds on it, still reads both, and needs it. If %[1]s is no key %[2]s named while the "+
 		"dataset was written, someone else stored upload %[4]s again, and the dataset was tampered with", e.Key, e.Alias,
-		object, e.UploadID, bucket, path.Dir(key), e.Over)
+		object, e.UploadID, bucket, path.Dir(key), e.Over, storer, bound)
 }
 
 // splitS3URL returns the bucket and key of url, s3://bucket/key; "" for
@@ -1819,14 +1856,29 @@ func (g *ManifestStorageGuard) keyOver(sm *storedManifest, over string) (verdict
 		// #2421 review 4: over's own key is the one to trust, once shown
 		// to be the key the alias named; a note let over stored again
 		// under another key pass.
-		// Review 5: and where S3 dates what the alias named.
-		data := ""
-		if j, ok := g.chain.index[sm.uploadID]; ok && len(g.chain.versions[j].own) > 0 {
-			data = "s3://" + p.src.Bucket + "/" + g.chain.versions[j].own[0]
+		// Review 5: and where S3 dates what the alias named. Review 6:
+		// by the date of sm, and, nit 4, an object under its own root
+		// where it names one, not one at the prefix root an older version
+		// may have stored.
+		data, inherited := "", false
+		if j, ok := g.chain.index[sm.uploadID]; ok {
+			for n, key := range g.chain.versions[j].own {
+				if id, under := uploadOf(g.chain.prefix, key); under && id == sm.uploadID {
+					data, inherited = key, false
+					break
+				}
+				if n == 0 {
+					data, inherited = key, true
+				}
+			}
+		}
+		if data != "" {
+			data = "s3://" + p.src.Bucket + "/" + data
 		}
 		sm.keyed.changed = true
 		sm.keyed.verdict = g.refuseKey(&ManifestKeyError{UploadID: over, Location: location, Key: p.src.KeyID,
-			Over: sm.uploadID, Alias: claim, OverLocation: sm.location, OverData: data})
+			Over: sm.uploadID, Alias: claim, OverLocation: sm.location, OverData: data, OverWritten: sm.written,
+			OverDataInherited: inherited})
 		return sm.keyed.verdict, true
 	case recorded:
 		want = claim

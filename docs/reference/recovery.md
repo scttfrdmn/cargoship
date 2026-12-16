@@ -746,11 +746,20 @@ dataset was written; the alias may have been re-pointed between the two versions
 1. **S3's dates, with no CloudTrail.** `aws s3api head-object --bucket BUCKET
    --key KEY --region REGION`, on one of the plaintext version's own data objects
    (the refusal names one, or the folder they are in), shows as `SSEKMSKeyId` the
-   key the alias named when that object was stored, and a `LastModified` that
-   can't be set back. A release before v0.43.0 may have stored that data under the
-   bucket's default key instead, which shows nothing of the alias. The encrypted
-   version's own data objects, under its upload's folder, show the same of when it
-   was written.
+   key the object is stored under. That is the key the alias named then only if
+   the plaintext version's upload stored the object, and its `LastModified`, which
+   can't be set back, says whether it did: it must be no later than the date the
+   refusal gives, when the plaintext version's manifest was stored. Anyone who may
+   write to the bucket can store an object again under another key, dated then.
+   So a later `LastModified` shows nothing, and an object stored again under the
+   very key the refusal names is a sign of tampering, not evidence for that key.
+   If the object shows no `SSEKMSKeyId`, or the bucket's default key (`aws s3api
+   get-bucket-encryption --bucket BUCKET --region REGION` shows it), a release
+   before v0.43.0 may have stored it under that in place of the alias's key, and it
+   shows nothing of the alias: use the alias's history. The encrypted version's own
+   data objects, under its upload's folder, show the same of when it was written,
+   and the same date bounds them, as that version is older: one dated later was
+   stored since.
 2. **The alias's history.** `aws kms describe-key --key-id alias/… --region
    REGION` shows the key the alias names now. An alias is per region, so give the
    bucket's region. CloudTrail shows each change since: an `UpdateAlias`, or a

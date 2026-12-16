@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,18 +87,21 @@ func TestKeysRefusal_ARecordedAliasIsNoChangeOfKey(t *testing.T) {
 			warnManifestKeys(&shown, notes, tc.err)
 			printed["dataset list"] = shown.String()
 			printed["restore"] = readRefusal(&read, staticVerdict{err: tc.err, notes: notes}, "restore", 0, "").Error()
-			printed["restore jobs download"] = jobTrustHint(tc.err, &restore.Job{RefusedChunkKeys: []string{"p/a"}})
+			// As restore jobs download prints it (restore_jobs.go).
+			printed["restore jobs download"] = fmt.Errorf("restore refused: %w; %s", tc.err,
+				jobTrustHint(tc.err, &restore.Job{RefusedChunkKeys: []string{"p/a"}})).Error()
 			for what, out := range printed {
 				if tc.generic {
 					assert.Contains(t, out, trustKeyHint, what)
 					continue
 				}
-				if what != "restore jobs download" {
-					assert.Contains(t, out, "pass --trust-manifest-key "+k, what+": the refusal's own way")
-				}
+				assert.Contains(t, out, "pass --trust-manifest-key "+k, what+": the refusal's own way")
 				assert.NotContains(t, out, "a change of key is trusted only with both keys", what)
 				assert.NotContains(t, out, "each key's ARN", what)
-				assert.Contains(t, out, "this is no change of key", what)
+				// Review 6, nit 3: the refusal says it, and the hint
+				// after it doesn't again.
+				assert.Equal(t, 1, strings.Count(strings.ToLower(out), "this is no change of key"), what+": "+out)
+				assert.Contains(t, out, "the refusal names one key", what)
 			}
 		})
 	}
