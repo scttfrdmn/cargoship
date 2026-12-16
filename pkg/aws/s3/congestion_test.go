@@ -46,6 +46,25 @@ func TestGlobalCongestionControllerStart(t *testing.T) {
 	}
 }
 
+// TestPipelineCoordinatorStart_StartsTheControllerBeforeItReturns pins the
+// #2471 review's nit 2. PipelineCoordinator.Start started the controller in
+// a goroutine, so when it returned the controller's loops could be not yet
+// counted (GlobalCongestionController.loops), and a wait on them could begin
+// first and return at once. It starts it in place now: once Start returns,
+// the controller runs with the coordinator's context, and its loops end on
+// Stop.
+func TestPipelineCoordinatorStart_StartsTheControllerBeforeItReturns(t *testing.T) {
+	gcc := NewGlobalCongestionController(DefaultCoordinationConfig())
+	pc := NewPipelineCoordinator(context.Background(), nil, gcc)
+	require.NoError(t, pc.Start())
+	gcc.mu.RLock()
+	started := gcc.ctx
+	gcc.mu.RUnlock()
+	assert.True(t, started == pc.ctx, "the controller isn't started with the coordinator's context when Start returns")
+	require.NoError(t, pc.Stop())
+	gcc.loops.Wait()
+}
+
 func TestGlobalCongestionControllerRegisterPrefix(t *testing.T) {
 	config := DefaultCoordinationConfig()
 	gcc := NewGlobalCongestionController(config)

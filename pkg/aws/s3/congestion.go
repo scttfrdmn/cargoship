@@ -16,6 +16,11 @@ import (
 
 // Start begins the global congestion controller operation. It returns at
 // once; the loops it starts run until ctx is canceled.
+//
+// Start each loop with gcc.loops.Go, never a plain go statement: the
+// WaitGroup is how a caller, and TestGlobalCongestionControllerStart,
+// knows every loop has returned, and a loop started outside it that
+// ignored cancel would go unseen (#2462).
 func (gcc *GlobalCongestionController) Start(ctx context.Context) {
 	gcc.mu.Lock()
 	gcc.ctx = ctx

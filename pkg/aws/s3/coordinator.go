@@ -482,7 +482,10 @@ func (pc *PipelineCoordinator) Start() error {
 
 	// Start coordination subsystems
 	go pc.scheduler.Start(pc.ctx)
-	go pc.congestionControl.Start(pc.ctx)
+	// Start returns at once, so it is called here, not in a goroutine:
+	// the controller has counted its loops by the time this Start
+	// returns, and a wait on them can't begin before they are (#2462).
+	pc.congestionControl.Start(pc.ctx)
 	go pc.metricsCollector(pc.ctx)
 
 	return nil
