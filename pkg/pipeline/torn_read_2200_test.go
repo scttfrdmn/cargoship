@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -49,20 +48,18 @@ func rewriteInPlace(path string, b byte, size int, mtime time.Time) error {
 
 // waitForCtimeTick returns once the clock the file system stamps status change
 // times from has moved past path's, so that a change to path now gives it a
-// later one. Linux stamps them from a coarse clock, whose tick is up to 10 ms.
+// later one. Linux stamps them from a coarse clock, whose tick is up to 10 ms,
+// and NTFS from one whose tick is 15.6 ms by default. The times are read as
+// the checks read them, from an open file (openedChangeTime, #2418).
 func waitForCtimeTick(t *testing.T, path string) {
 	t.Helper()
-	info, err := os.Stat(path)
-	require.NoError(t, err)
-	was := statusChangeTime(info)
+	was := openedChangeTime(t, path)
 	require.False(t, was.IsZero())
 	probe := filepath.Join(filepath.Dir(path), "ctime-probe")
 	defer func() { _ = os.Remove(probe) }()
 	for deadline := time.Now().Add(10 * time.Second); ; {
 		require.NoError(t, os.WriteFile(probe, nil, 0o600))
-		pi, err := os.Stat(probe)
-		require.NoError(t, err)
-		if statusChangeTime(pi).After(was) {
+		if openedChangeTime(t, probe).After(was) {
 			return
 		}
 		require.True(t, time.Now().Before(deadline), "the file system's clock didn't move past %s", was)
@@ -201,13 +198,13 @@ func TestArchive_StreamingPathRefusesAFileRewrittenWhileItIsCopied(t *testing.T)
 		} {
 			rewrite := change.rewrite
 			t.Run(mode.name+", "+change.name, func(t *testing.T) {
-				if change.setBack && runtime.GOOS == "windows" {
-					t.Skip("Windows' stat gives no status change time (statusChangeTime)")
-				}
 				dir := t.TempDir()
 				path := filepath.Join(dir, "db.img")
 				old := bytes.Repeat([]byte("A"), tornSize)
 				require.NoError(t, os.WriteFile(path, old, 0o600))
+				if change.setBack {
+					requireChangeTime(t, path) // #2418: on Windows too
+				}
 				scanned := time.Now().Add(-time.Hour).Truncate(time.Second)
 				require.NoError(t, os.Chtimes(path, scanned, scanned))
 				file := chunking.File{Path: path, Size: tornSize, ModTime: scanned}

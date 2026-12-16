@@ -24,7 +24,7 @@ import (
 // records the identity and status change time of the file it read, and the
 // skip requires the file the scan found to be that one, unchanged since: a
 // rename gives it another identity, and an in-place rewrite another status
-// change time (but on Windows, where CargoShip reads none: #2418).
+// change time (on Windows, its ChangeTime: #2418).
 func TestRecheckStored_ARewriteAfterTheReReadIsStoredAgain_2369(t *testing.T) {
 	old := []byte("cargoship-test 2369 the bytes the interrupted run stored\n")
 	other := []byte("cargoship-test 2369 rewritten after the re-read, same len\n")[:len(old)]
@@ -40,9 +40,8 @@ func TestRecheckStored_ARewriteAfterTheReReadIsStoredAgain_2369(t *testing.T) {
 		}{
 			{"unchanged", func(*testing.T, string) {}, true},
 			{"rewritten in place", func(t *testing.T, path string) {
-				if statusChangeTime(statOf(t, path)).IsZero() {
-					t.Skip("no status change time on this platform: an in-place rewrite that sets the mtime back isn't seen")
-				}
+				requireChangeTime(t, path) // #2418: on Windows too
+				waitForCtimeTick(t, path)
 				writeBytes(other)(t, path)
 				require.NoError(t, os.Chtimes(path, mtime, mtime))
 			}, false},

@@ -415,6 +415,12 @@ func TestAccrualBook_TheWarningSaysWhatTheGateDoes(t *testing.T) {
 func TestCheckWindowBudgets_TheGlobalBudgetWhenTheProjectsPasses(t *testing.T) {
 	store, _ := localTestStore(t)
 	m := testManager(t, store, &bytes.Buffer{})
+	// #2445: the store's clock is pinned at the start of a month. The global
+	// window is monthly, and the gate projects the upload to its end: on the
+	// wall clock, the rest of the month that held the run, which from about
+	// the 15th of a 31-day month projected under the $1 budget.
+	at := day(2027, 1, 1)
+	pinAccrualClock(t, m, at)
 	require.NoError(t, m.SetProjectBudget("p", 1000, 0, 0.8, 0.8))
 	require.NoError(t, m.SetGlobalBudget(1, 0, 0.8, 0.8))
 	load := []NewUpload{gatedUpload(config.StorageClassStandard, 100*gib, 1)}
@@ -425,6 +431,10 @@ func TestCheckWindowBudgets_TheGlobalBudgetWhenTheProjectsPasses(t *testing.T) {
 	assert.Equal(t, "", over.ProjectID)
 	assert.InDelta(t, 1.0, over.MaxBudget, 1e-12)
 	assert.Contains(t, over.Error(), "global budget exceeded")
+	require.NotNil(t, over.Projection)
+	assert.Equal(t, Window{Type: WindowMonthly, Start: at, End: day(2027, 2, 1)}, over.Projection.Window)
+	want := monthOf(config.StorageClassStandard, 100*gib, 1).NetCost + load[0].OneTime.NetCost
+	assert.InDelta(t, want, over.ProjectedSpend, 1e-9, "January's whole month of it, and its one-time cost")
 
 	require.NoError(t, m.SetGlobalBudget(1000, 0, 0.8, 0.8))
 	assert.NoError(t, m.CheckWindowBudgets("p", load), "under both")
