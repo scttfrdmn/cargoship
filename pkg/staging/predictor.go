@@ -7,6 +7,7 @@ and performance-driven pre-computation of optimal chunk boundaries while uploads
 package staging
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -116,8 +117,12 @@ type StagingBufferManager struct {
 
 	// sharedHashes are the hashes of the bytes a duplicate shares the
 	// buffer of: no buffer of them is recycled while a staged chunk has
-	// them (#2449). sharedChunks and bytesShared count the duplicates
-	// stored sharing one, and their bytes: the savings
+	// them (#2449). A hash stays while any staged chunk has its bytes, its
+	// holder included, long after its duplicates are gone. That is on
+	// purpose: a duplicate dropped from the manager that a caller fetched
+	// may still read the holder's buffer, and the cost is buffers the pool
+	// doesn't get back, not a leak. sharedChunks and bytesShared count the
+	// duplicates stored sharing one, and their bytes: the savings
 	// GetDeduplicationStats reports. All are under mu.
 	sharedHashes map[string]struct{}
 	sharedChunks int64
@@ -145,9 +150,11 @@ type StagedChunk struct {
 	// StreamID is the StreamID of the request it was staged for, which the
 	// buffer manager keeps it under (#2025).
 	StreamID string
-	// Data is the chunk's bytes. A duplicate's (IsDuplicate) is the buffer
-	// of a staged chunk with the same bytes, which it shares, so read it
-	// and don't write to it (#2449).
+	// Data is the chunk's bytes. Any chunk's Data may be shared (#2449): a
+	// duplicate's (IsDuplicate) is the buffer of a staged chunk with the
+	// same bytes, so that chunk's Data is shared too, as is the Data of a
+	// chunk its stream was staged again over with the same bytes. Read it;
+	// don't write to it.
 	Data                []byte
 	CompressedSize      int
 	UncompressedSize    int
@@ -350,11 +357,20 @@ func (ps *PredictiveStager) StageChunks(req *StagingRequest) error {
 		}
 	}
 
-	// Analyze content for optimal boundaries
-	boundaries, err := ps.chunkPredictor.PredictBoundaries(req.Reader, req.ContentType, req.ExpectedSize)
+	// Analyze content for optimal boundaries. #2439: the analysis reads the
+	// request's reader, up to its first 10 MiB or so (AnalyzeContent), and
+	// the chunk is staged from the bytes it read and then the rest. It was
+	// staged from the rest only, so it lost those bytes, and a part of
+	// 10 MiB or less wasn't staged.
+	var analyzed bytes.Buffer
+	boundaries, err := ps.chunkPredictor.PredictBoundaries(io.TeeReader(req.Reader, &analyzed), req.ContentType,
+		req.ExpectedSize)
 	if err != nil {
 		return err
 	}
+	staged := *req
+	staged.Reader = io.MultiReader(&analyzed, req.Reader)
+	req = &staged
 
 	// Get current network condition
 	networkCondition := ps.networkMonitor.GetCurrentCondition()

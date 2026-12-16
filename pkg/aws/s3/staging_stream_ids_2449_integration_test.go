@@ -25,7 +25,7 @@ import (
 // upload's chunk replaced the first's, and the first upload's release then
 // released the second's. Each part is now named by its multipart upload too.
 func TestUploadWithStaging_TwoUploadsOfOneKeyStageTheirOwnParts(t *testing.T) {
-	const partSize = 16 << 20 // over the content analysis's 10 MiB, so each part is staged
+	const partSize = 16 << 20
 	base := createSubstrateS3Client(t)
 	bucket := "cargoship-test-2449-streams"
 	createSubstrateTestBucket(t, base, bucket)

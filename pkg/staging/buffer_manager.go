@@ -2,7 +2,9 @@ package staging
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"runtime"
 	"sync"
 	"time"
@@ -304,8 +306,12 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 		return
 	}
 
-	// Read data into buffer
-	bytesRead, err := req.Reader.Read(buffer)
+	// Read data into buffer. #2439: up to ExpectedSize bytes, however many
+	// reads that takes. A single Read may return fewer bytes than asked, as
+	// a pipe's, a network body's, or the stager's analyzed bytes and then
+	// the rest do, and the chunk held only those. A reader that ends sooner
+	// gives a shorter chunk; one with no bytes at all fails the request.
+	bytesRead, err := readPart(req.Reader, buffer)
 	if err != nil {
 		sbm.bufferPool.ReturnBuffer(buffer)
 		if req.Callback != nil {
@@ -405,6 +411,40 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 	if req.Callback != nil {
 		req.Callback(chunk, nil)
 	}
+}
+
+// maxEmptyReads is how many reads in a row readPart takes that return no
+// bytes and no error before it gives up with io.ErrNoProgress, as bufio does.
+const maxEmptyReads = 100
+
+// readPart reads r into buf until buf is full or r ends, however many reads
+// that takes (#2439), and returns how many bytes it read. A reader that ends,
+// io.EOF, before buf is full gives fewer; one that ends before any byte is
+// io.EOF. Any other error is r's, the bytes before it included: one r returns
+// as io.ErrUnexpectedEOF too, which io.ReadFull would return for a reader
+// that merely ended short.
+func readPart(r io.Reader, buf []byte) (int, error) {
+	n, empty := 0, 0
+	for n < len(buf) {
+		m, err := r.Read(buf[n:])
+		n += m
+		switch {
+		case errors.Is(err, io.EOF):
+			if n == 0 {
+				return 0, io.EOF
+			}
+			return n, nil
+		case err != nil:
+			return n, err
+		case m > 0:
+			empty = 0
+		default:
+			if empty++; empty >= maxEmptyReads {
+				return n, io.ErrNoProgress
+			}
+		}
+	}
+	return n, nil
 }
 
 // storeChunk stores chunk under streamID, its request's StreamID, which
