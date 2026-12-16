@@ -435,9 +435,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   stored it: its `LastModified`, which can't be set back, must be no later than
   the date the refusal gives, when that version's manifest was stored. One dated
   later was stored again since and shows nothing, and one stored again under the
-  key the refusal names is a sign of tampering), or by the alias's history (`aws kms describe-key --key-id alias/… --region REGION`, and
-  CloudTrail's `UpdateAlias`, `DeleteAlias` and `CreateAlias` events, which its
-  Event history keeps for 90 days). Then pass it to `--trust-manifest-key`. If it
+  key the refusal names is a sign of tampering, unless you copied it in place
+  yourself, as the [recovery](/reference/recovery#data-uploaded-before-v0-43-0-or-v0-44-0-isn-t-stored-as-you-asked)
+  steps for #946 and #1000 do), or by the alias's history (`aws kms describe-key
+  --key-id alias/… --region REGION`, and CloudTrail's `UpdateAlias`,
+  `DeleteAlias` and `CreateAlias` events, which its Event history keeps for 90
+  days). Then pass it to `--trust-manifest-key`. If it
   is no key the alias named, someone else stored the encrypted version again
   ([recovery](/reference/recovery#an-encrypted-manifest-sealed-under-another-key)).
 - **What it can't detect.** Anyone allowed `kms:GenerateDataKey` on the key, which
@@ -620,9 +623,15 @@ unattended agents:
   Since v0.53.0 each cycle also checks its watch directory again just before its
   scan, just after it and just before its upload, and stores nothing if a link
   appeared on the path or the directory was replaced in between
-  ([#2206](https://github.com/scttfrdmn/cargoship/issues/2206)). A swap put in
-  place and taken away again between two of those checks is still not seen
-  ([#2273](https://github.com/scttfrdmn/cargoship/issues/2273)). See
+  ([#2206](https://github.com/scttfrdmn/cargoship/issues/2206)). Since v0.54.0
+  it opens the directory once, just after its link check, and records the
+  directory that handle is open on. Its scans, its case probe and every read
+  of a file's bytes go through that handle, following no link below it, so a
+  swap put in place and taken away again between two of those checks changes
+  nothing it stores
+  ([#2273](https://github.com/scttfrdmn/cargoship/issues/2273)). Magika, when
+  on, and the estimates that size the upload still read by path; none of them
+  decides what bytes are stored. See
   [A watch path that is a symbolic link](/enterprise/ghost-ship#a-watch-path-that-is-a-symbolic-link).
 - **Break-glass restore is separate.** Recovery uses a distinct role with bucket read +
   `kms:Decrypt`, never the write-only agent identity — so decryption capability isn't sitting

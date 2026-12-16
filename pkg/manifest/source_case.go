@@ -4,10 +4,11 @@ import (
 	"errors"
 	"hash/maphash"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 )
 
 // probeNamesMax bounds how many names of a source ProbeSourceFoldsCase
@@ -36,7 +37,34 @@ const (
 // that told, and the scan of the source records that it keeps case when it
 // finds a directory that holds two names equal but for case (CasePairs).
 func ProbeSourceFoldsCase(dir string) *bool {
-	queue, read := []string{dir}, 0
+	return probeTree(sourcefs.OpenDir(dir))
+}
+
+// ProbeSourceFoldsCaseAt is ProbeSourceFoldsCase of the directory root holds
+// open (#2273 review): each name is listed, and looked up, through a handle
+// opened relative to the root's, following no link, so a directory on the
+// root's path, or the root itself, swapped for a link since the root was
+// opened changes nothing it reads. A ghostship cycle reads its watch path
+// through one handle, and the answer, recorded in the version, is what a
+// merge of the chain and verify fold names by. It returns nil for a root
+// that isn't a directory held open.
+func ProbeSourceFoldsCaseAt(root *sourcefs.Root) *bool {
+	return probeTree(root.OpenDir())
+}
+
+// probeTree is the probe of the tree below d, which it closes, read
+// breadth first through handles opened relative to d's; nil when err, the
+// error opening d, is set.
+func probeTree(d *sourcefs.Dir, err error) *bool {
+	if err != nil {
+		return nil
+	}
+	queue, read := []*sourcefs.Dir{d}, 0
+	defer func() {
+		for _, d := range queue {
+			_ = d.Close()
+		}
+	}()
 	for i := 0; i < len(queue) && i < probeDirsMax && read < probeNamesMax; i++ {
 		folds, n, subs := probeDir(queue[i], probeNamesMax-read, probeDirsMax-len(queue))
 		if folds != nil {
@@ -49,33 +77,47 @@ func ProbeSourceFoldsCase(dir string) *bool {
 }
 
 // probeDir looks up, under another case, the first of up to most names of
-// dir that tells whether its filesystem ignores case (foldsCaseAt). It
+// d that tells whether its filesystem ignores case (foldsCaseAt). It
 // returns the answer, nil when none told, the number of names it read, and
-// up to dirs of the directories among them, which are no links.
-func probeDir(dir string, most, dirs int) (*bool, int, []string) {
-	d, err := os.Open(dir)
-	if err != nil {
-		return nil, 0, nil
-	}
-	defer func() { _ = d.Close() }()
-	var subs []string
+// up to dirs of the directories among them, which are no links, opened in
+// d for the caller to close.
+func probeDir(d *sourcefs.Dir, most, dirs int) (*bool, int, []*sourcefs.Dir) {
+	var subs []*sourcefs.Dir
 	read := 0
 	for read < most {
-		es, err := d.ReadDir(min(64, most-read))
-		read += len(es)
-		for _, e := range es {
-			if folds, ok := foldsCaseAt(dir, e.Name()); ok {
+		names, err := d.Readdirnames(min(64, most-read))
+		read += len(names)
+		for _, name := range names {
+			if folds, ok := foldsCaseAt(d, name); ok {
+				for _, sub := range subs {
+					_ = sub.Close()
+				}
 				return &folds, read, nil
 			}
-			if e.IsDir() && len(subs) < dirs {
-				subs = append(subs, filepath.Join(dir, e.Name()))
+			if len(subs) < dirs {
+				if sub := openSubdir(d, name); sub != nil {
+					subs = append(subs, sub)
+				}
 			}
 		}
-		if err != nil || len(es) == 0 {
+		if err != nil || len(names) == 0 {
 			break // io.EOF: no more names
 		}
 	}
 	return nil, read, subs
+}
+
+// openSubdir opens name in d when it is a directory, and no link; nil
+// otherwise, or when it can't be opened.
+func openSubdir(d *sourcefs.Dir, name string) *sourcefs.Dir {
+	if fi, err := d.Lstat(name); err != nil || !fi.IsDir() {
+		return nil
+	}
+	sub, err := d.OpenDir(name)
+	if err != nil {
+		return nil
+	}
+	return sub
 }
 
 // CasePairs finds, as a walk of a source lists it, a directory that holds
@@ -168,26 +210,26 @@ func pairKey(name string) string {
 	return strings.ToUpper(name)
 }
 
-// foldsCaseAt reports whether name, a name in dir, is opened under its
+// foldsCaseAt reports whether name, a name in d, is opened under its
 // ASCII letters' other case as the same file, and ok whether that tells:
 // name holds such a letter, and both lookups answered.
-func foldsCaseAt(dir, name string) (folds, ok bool) {
+func foldsCaseAt(d *sourcefs.Dir, name string) (folds, ok bool) {
 	other := swapASCIICase(name)
 	if other == name {
 		return false, false
 	}
-	fi, err := os.Lstat(filepath.Join(dir, name))
+	fi, err := d.Lstat(name)
 	if err != nil {
 		return false, false // gone since it was listed
 	}
-	oi, err := os.Lstat(filepath.Join(dir, other))
+	oi, err := d.Lstat(other)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return false, true
 	case err != nil:
 		return false, false
 	}
-	return os.SameFile(fi, oi), true
+	return sourcefs.SameFile(fi, oi), true
 }
 
 // swapASCIICase is s with each ASCII letter's case swapped.

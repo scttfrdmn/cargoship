@@ -752,11 +752,14 @@ dataset was written; the alias may have been re-pointed between the two versions
    refusal gives, when the plaintext version's manifest was stored. Anyone who may
    write to the bucket can store an object again under another key, dated then.
    So a later `LastModified` shows nothing, and an object stored again under the
-   very key the refusal names is a sign of tampering, not evidence for that key.
+   very key the refusal names is a sign of tampering, not evidence for that key,
+   unless you copied it in place yourself, as the #946 and #1000 steps
+   [below](#data-uploaded-before-v0-43-0-or-v0-44-0-isn-t-stored-as-you-asked) do.
    If the object shows no `SSEKMSKeyId`, or the bucket's default key (`aws s3api
-   get-bucket-encryption --bucket BUCKET --region REGION` shows it), a release
-   before v0.43.0 may have stored it under that in place of the alias's key, and it
-   shows nothing of the alias: use the alias's history. The encrypted version's own
+   get-bucket-encryption --bucket BUCKET --region REGION` shows today's), or a key
+   that was the bucket's default then, a release before v0.43.0 may have stored
+   it under that in place of the alias's key, and it shows nothing of the alias:
+   use the alias's history. The encrypted version's own
    data objects, under its upload's folder, show the same of when it was written,
    and the same date bounds them, as that version is older: one dated later was
    stored since.
@@ -902,16 +905,18 @@ version's bytes under those files' names
 ([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)).
 
 1. **Change nothing yet.** Don't prune, delete or balance the version: each can
-   remove the chunks the repair points back at. Since v0.54.0, `dataset prune`
-   and `delete` refuse such a version, their dry runs too
+   remove the chunks the repair points back at. Since v0.54.0, `dataset prune`,
+   `delete` and `balance --execute` refuse such a version, their dry runs too
    (`refusing to prune: version … holds N file(s) …`, exit `1`), until it is
-   repaired or `--accept-unresolved` marks it checked. They refuse a version
+   repaired or `--accept-unresolved` marks it checked
+   ([#2450](https://github.com/scttfrdmn/cargoship/issues/2450) for balance). They refuse a version
    with an ORDER UNKNOWN file too, until their own `--accept-unresolved`
    ([#2432](https://github.com/scttfrdmn/cargoship/issues/2432)). Of a copy,
    which `balance --repair` refuses, `delete` only warns, and `dataset prune`
    refuses until its `--accept-unresolved`: repair the original and copy it
    again instead, where you can. A release
-   before v0.54.0 doesn't, so stop any scheduled prune or delete that one runs.
+   before v0.54.0 doesn't, so stop any scheduled prune, delete or balance that
+   one runs.
    If a refusal names an archived chunk, restore it first: it may be the only
    copy of the file's own bytes.
 2. **See the repair:** `cargoship balance s3://BUCKET/PREFIX/uploads/UPLOAD_ID --repair`,
@@ -1448,7 +1453,12 @@ above it, was replaced, …`, or `… can't be read now (…), though it could w
 this cycle checked it, …`. Since v0.53.0 a cycle checks its watch directory
 again just before its scan, just after it and just before its upload, and
 stops if a link appeared on the path or the directory was replaced
-([#2206](https://github.com/scttfrdmn/cargoship/issues/2206)). The cycle
+([#2206](https://github.com/scttfrdmn/cargoship/issues/2206)). Since v0.54.0
+the directory it records is the one it opens for its reads, just after its
+link check, and it stops with `… was a symbolic link when this cycle opened
+it, …` when the watch path was a link by then, or `… was no directory when
+this cycle opened it, …` when it was a file, or on Windows a junction
+([#2273](https://github.com/scttfrdmn/cargoship/issues/2273)). The cycle
 stored nothing for that watch path. `fleet status` shows the writer
 `HEALTHY NO`, with the message as its last error, and the next cycle checks
 the path afresh.

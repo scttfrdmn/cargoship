@@ -762,13 +762,57 @@ func (c *Calculator) EstimateWithComparison(
 
 // EstimateWithComparisonForChunks is EstimateWithComparison for fileCount
 // files packed into chunkCount chunks, the count upload would pack them into
-// (#1529). A chunkCount of 0 or less assumes 100 files a chunk.
+// (#1529). A chunkCount of 0 or less assumes 100 files a chunk. The objects'
+// sizes aren't given, so INTELLIGENT_TIERING's monitoring fee is charged on
+// all of a side's objects or none, by their average size
+// (pricingfallback.MonitoringCost), which errs either way on a mix of sizes;
+// EstimateWithComparisonMonitored takes the count it is charged on.
 func (c *Calculator) EstimateWithComparisonForChunks(
 	ctx context.Context,
 	fileCount, chunkCount int,
 	totalSizeGB float64,
 	storageClass config.StorageClass,
 ) (*ComparisonEstimate, error) {
+	return c.estimateWithComparison(ctx, fileCount, chunkCount, totalSizeGB, storageClass, nil)
+}
+
+// MonitoredObjects is, of the objects a comparison prices, how many
+// INTELLIGENT_TIERING monitors and charges its monitoring fee for (#2444):
+// the files, a naive upload's objects, and the chunks, of 128 KB or more
+// (pricingfallback.MonitoredObjectsOf), counted from their sizes.
+type MonitoredObjects struct {
+	Files, Chunks int64
+}
+
+// EstimateWithComparisonMonitored is EstimateWithComparisonForChunks with
+// INTELLIGENT_TIERING's monitoring fee charged, on each side, on the objects
+// monitored says it monitors, as S3 charges it, rather than on all of them
+// or none by their average size (#2444): 1,000 files of 4 KB beside 10 of
+// 10 MB average about 103 KB, so the fee was charged on none, where S3
+// charges it on 10.
+func (c *Calculator) EstimateWithComparisonMonitored(
+	ctx context.Context,
+	fileCount, chunkCount int,
+	totalSizeGB float64,
+	storageClass config.StorageClass,
+	monitored MonitoredObjects,
+) (*ComparisonEstimate, error) {
+	return c.estimateWithComparison(ctx, fileCount, chunkCount, totalSizeGB, storageClass, &monitored)
+}
+
+// estimateWithComparison is EstimateWithComparisonMonitored, with monitored
+// nil when the objects' sizes aren't known.
+func (c *Calculator) estimateWithComparison(
+	ctx context.Context,
+	fileCount, chunkCount int,
+	totalSizeGB float64,
+	storageClass config.StorageClass,
+	monitored *MonitoredObjects,
+) (*ComparisonEstimate, error) {
+	var files, chunks *int64
+	if monitored != nil {
+		files, chunks = &monitored.Files, &monitored.Chunks
+	}
 	// Calculate file statistics. No files have no average: 0/0 was NaN, which
 	// JSON can't encode (#1445).
 	var avgFileSizeKB float64
@@ -790,13 +834,13 @@ func (c *Calculator) EstimateWithComparisonForChunks(
 	}
 
 	// Calculate naive upload cost (individual files without chunking)
-	naiveCost, err := c.estimateNaiveUploadCost(ctx, fileCount, totalSizeGB, storageClass, avgFileSizeKB)
+	naiveCost, err := c.estimateNaiveUploadCost(ctx, fileCount, totalSizeGB, storageClass, avgFileSizeKB, files)
 	if err != nil {
 		return nil, fmt.Errorf("failed to estimate naive upload cost: %w", err)
 	}
 
 	// Calculate chunked upload cost (with CargoShip chunking)
-	chunkedCost, err := c.estimateChunkedUploadCost(ctx, chunkCount, totalSizeGB, storageClass)
+	chunkedCost, err := c.estimateChunkedUploadCost(ctx, chunkCount, totalSizeGB, storageClass, chunks)
 	if err != nil {
 		return nil, fmt.Errorf("failed to estimate chunked upload cost: %w", err)
 	}
@@ -829,7 +873,8 @@ func (c *Calculator) EstimateWithComparisonForChunks(
 
 	// The monthly difference is the minimum-size penalty plus the monitoring
 	// fee; report them apart.
-	monitoringSaved := c.monitoringCost(storageClass, fileCount, totalSizeGB) - c.monitoringCost(storageClass, chunkCount, totalSizeGB)
+	monitoringSaved := c.monitoringCost(storageClass, fileCount, totalSizeGB, files) -
+		c.monitoringCost(storageClass, chunkCount, totalSizeGB, chunks)
 	savings := SavingsBreakdown{
 		MinimumSizePenaltySaved: naiveCost.TotalMonthlyCost - chunkedCost.TotalMonthlyCost - monitoringSaved,
 		RequestCostSaved:        naiveCost.TotalUploadCost - chunkedCost.TotalUploadCost,
@@ -870,13 +915,16 @@ func (c *Calculator) EstimateWithComparisonForChunks(
 	return comparison, nil
 }
 
-// estimateNaiveUploadCost calculates cost for uploading individual files without chunking
+// estimateNaiveUploadCost calculates cost for uploading individual files
+// without chunking, monitored of them monitored by INTELLIGENT_TIERING, or,
+// nil, all or none by their average size (monitoringCost).
 func (c *Calculator) estimateNaiveUploadCost(
 	ctx context.Context,
 	fileCount int,
 	totalSizeGB float64,
 	storageClass config.StorageClass,
 	avgFileSizeKB float64,
+	monitored *int64,
 ) (*CostEstimate, error) {
 	estimate := &CostEstimate{
 		Region:       c.region,
@@ -893,7 +941,7 @@ func (c *Calculator) estimateNaiveUploadCost(
 	requestCost := c.calculateRequestCost(ctx, fileCount, storageClass)
 
 	// INTELLIGENT_TIERING monitoring fee, for objects of at least 128 KB (#1276).
-	monitoring := c.monitoringCost(storageClass, fileCount, totalSizeGB)
+	monitoring := c.monitoringCost(storageClass, fileCount, totalSizeGB, monitored)
 
 	// Assign costs to estimate
 	estimate.TotalMonthlyCost = storageCost + monitoring
@@ -904,12 +952,15 @@ func (c *Calculator) estimateNaiveUploadCost(
 	return estimate, nil
 }
 
-// estimateChunkedUploadCost calculates cost for uploading with CargoShip chunking
+// estimateChunkedUploadCost calculates cost for uploading with CargoShip
+// chunking, monitored of the chunks monitored by INTELLIGENT_TIERING, or,
+// nil, all or none by their average size (monitoringCost).
 func (c *Calculator) estimateChunkedUploadCost(
 	ctx context.Context,
 	chunkCount int,
 	totalSizeGB float64,
 	storageClass config.StorageClass,
+	monitored *int64,
 ) (*CostEstimate, error) {
 	estimate := &CostEstimate{
 		Region:       c.region,
@@ -932,7 +983,7 @@ func (c *Calculator) estimateChunkedUploadCost(
 	requestCost := c.uploadRequestCost(ctx, storageClass, reqs)
 
 	// INTELLIGENT_TIERING monitoring fee, per chunk rather than per file (#1276).
-	monitoring := c.monitoringCost(storageClass, chunkCount, totalSizeGB)
+	monitoring := c.monitoringCost(storageClass, chunkCount, totalSizeGB, monitored)
 
 	// Assign costs to estimate
 	estimate.TotalMonthlyCost = storageCost + monitoring
@@ -966,18 +1017,36 @@ func (c *Calculator) calculateChargedSize(fileCount int, totalSizeGB float64, st
 }
 
 // monitoringCost is the monthly INTELLIGENT_TIERING monitoring fee for objects
-// objects totalling totalSizeGB (pricingfallback.MonitoringCost). The fee is
-// the table's: CargoShip doesn't read it from the Price List.
-func (c *Calculator) monitoringCost(storageClass config.StorageClass, objects int, totalSizeGB float64) float64 {
+// objects totalling totalSizeGB, monitored of them monitored, or, nil, all or
+// none by their average size (pricingfallback.MonitoringCost). The fee is the
+// table's: CargoShip doesn't read it from the Price List.
+func (c *Calculator) monitoringCost(storageClass config.StorageClass, objects int, totalSizeGB float64, monitored *int64) float64 {
+	if monitored != nil {
+		return c.MonitoringAmount(storageClass, *monitored).NetCost
+	}
 	return c.monitoringAmount(storageClass, objects, totalSizeGB).NetCost
 }
 
-// monitoringAmount is monitoringCost at list and net.
+// monitoringAmount is the monthly INTELLIGENT_TIERING monitoring fee for
+// objects objects totalling totalSizeGB, charged on all of them or none by
+// their average size (pricingfallback.MonitoringCost), at list and net.
 func (c *Calculator) monitoringAmount(storageClass config.StorageClass, objects int, totalSizeGB float64) pricing.Amount {
 	if objects <= 0 {
 		return pricing.Amount{}
 	}
-	fee := pricingfallback.MonitoringCost(storageClass, objects, totalSizeGB*1024*1024/float64(objects))
+	if pricingfallback.MonitoringCost(storageClass, objects, totalSizeGB*1024*1024/float64(objects)) == 0 {
+		return pricing.Amount{}
+	}
+	return c.MonitoringAmount(storageClass, int64(objects))
+}
+
+// MonitoringAmount is the monthly INTELLIGENT_TIERING monitoring fee for
+// monitored objects in storageClass, those of 128 KB or more, at list and
+// net of c's contract: 0 in any other class (#2444). The fee is the
+// table's, which CargoShip doesn't read from the Price List, said once as
+// a fallback.
+func (c *Calculator) MonitoringAmount(storageClass config.StorageClass, monitored int64) pricing.Amount {
+	fee := pricingfallback.MonitoringCostOf(storageClass, monitored)
 	if fee == 0 {
 		return pricing.Amount{}
 	}
@@ -1142,7 +1211,7 @@ func (c *Calculator) generateTCOScenarios(
 	monthlyStorageCost := c.calculateStorageCost(ctx, sizeGB, storageClass)
 
 	// Monitoring fees (if INTELLIGENT_TIERING)
-	monthlyMonitoringCost := c.monitoringCost(storageClass, numObjects, sizeGB)
+	monthlyMonitoringCost := c.monitoringCost(storageClass, numObjects, sizeGB, nil)
 
 	// Scenario 1: Zero retrievals (pure archival)
 	scenarios = append(scenarios, TCOScenario{

@@ -28,12 +28,19 @@ import (
 // to the bucket and use the key can. It returns the manifest it stored.
 func (e *uploadEmulator) sealUnclaimed2452(t *testing.T, prefix, id, key string) *manifest.Manifest {
 	t.Helper()
+	return e.resealWith(t, prefix, id, key, func(m *manifest.Manifest) { m.Encryption.ManifestEncrypted = false })
+}
+
+// resealWith is sealUnclaimed2452 with the content changed by mutate, which
+// must leave it recording no manifest encryption (#2463).
+func (e *uploadEmulator) resealWith(t *testing.T, prefix, id, key string, mutate func(*manifest.Manifest)) *manifest.Manifest {
+	t.Helper()
 	ctx := context.Background()
 	m, src, err := manifest.DownloadFromS3WithOptions(ctx, e.s3, e.kms, e.bucket, prefix, id, manifest.DownloadOptions{})
 	require.NoError(t, err)
 	require.True(t, src.Encrypted, "upload %s has an encrypted manifest", id)
 	require.True(t, m.Encryption != nil && m.Encryption.ManifestEncrypted, "and its content records it")
-	m.Encryption.ManifestEncrypted = false
+	mutate(m)
 	plain, err := m.ToJSON()
 	require.NoError(t, err)
 	sealed, err := encryption.NewKMSEncryptor(e.kms, key).EncryptManifest(ctx, plain, encryption.ManifestIdentity{UploadID: id})

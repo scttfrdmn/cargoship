@@ -304,6 +304,8 @@ Examples:
 					printSlashed(cmd.ErrOrStderr(), "Would restore", se.SlashedTargets(filePaths, outputDir))
 				}
 				copies.print(cmd.ErrOrStderr())
+				refusal := planRefusal(se, copies, targetPaths, outputDir)
+				refusal.print(cmd.ErrOrStderr())
 				// #1119: chunkKeys are resolved keys; StoredBytes resolves the
 				// manifest's own keys to match, and counts direct objects too.
 				totalBytes := se.StoredBytes(chunkKeys)
@@ -327,7 +329,8 @@ Examples:
 						out["retrieval_no_fee"] = free // #1535
 					}
 					copies.addTo(out)
-					plan.addTo(out) // #2108 review, Low 3
+					refusal.addTo(out) // #2146
+					plan.addTo(out)    // #2108 review, Low 3
 					return json.NewEncoder(os.Stdout).Encode(out)
 				}
 				fmt.Printf("\n📊 Dry-run summary:\n")
@@ -392,8 +395,8 @@ Examples:
 							jobID = job.ID
 							if !jsonOutput {
 								fmt.Printf("\n💾 Restore job saved: %s\n", job.ID)
-								fmt.Printf("   Check status:  cargoship restore jobs check %s\n", job.ID)
-								fmt.Printf("   Download when ready: cargoship restore jobs download %s\n", job.ID)
+								fmt.Printf("   Check status:  cargoship restore jobs check %s\n", shellArg(job.ID))
+								fmt.Printf("   Download when ready: cargoship restore jobs download %s\n", shellArg(job.ID))
 							}
 						} else {
 							storeErr = jobErr
@@ -1073,11 +1076,76 @@ func deprecateCacheGB(cmd *cobra.Command) {
 // dryRunUnchecked ends a dry run's summary (#2128). A restore is refused as
 // a whole for two files at one path at the destination (#908, #2071), an
 // older version's name for a newer version's file (#1043), or, under the
-// default policy, files already there (#915). Those checks probe the
-// destination with files, which a dry run doesn't write, so it says it
-// didn't make them, and that the restore makes them first.
-const dryRunUnchecked = "   Not checked:       whether two files restore to one path there, or files are already there;\n" +
-	"                      the restore checks both before it requests a retrieval or writes anything\n"
+// default policy, files already there (#915). Some of these are decided by
+// probes of the destination with files, which a dry run doesn't write, so
+// it says it didn't make them, and that the restore makes them first. #2146:
+// the rest it decides (planRefusal), and says on stderr. On Windows that
+// leaves out whether a destination that isn't there can be created, which
+// the restore finds as it creates it (manifest.DryRunRefusal, #2146 review,
+// I1).
+const dryRunUnchecked = "   Not checked:       whether the destination ignores case or Unicode normalization, or, on Windows, makes " +
+	"8.3 short names\n" +
+	"                      or can be created when it isn't there;\n" +
+	"                      the restore probes it with files before it requests a retrieval or writes anything\n"
+
+// dryRunRefusal is what a dry run says of a restore's refusal as a whole,
+// past its copies' (copiesPlan, #2146): refused, the refusal the restore
+// makes whatever its probes of the destination answer, or may, one it makes
+// for some of their answers. Both are nil when it refuses for none.
+type dryRunRefusal struct {
+	refused error
+	may     *manifest.ConditionalRefusal
+}
+
+// planRefusal is the dryRunRefusal of a restore of targets through se to
+// destDir, decided without writing there (manifest.DryRunRefusal). One
+// whose copies refuse it is refused for them first, as copies says, so it
+// says nothing more.
+func planRefusal(se *manifest.SelectiveExtractor, copies copiesPlan, targets []string, destDir string) dryRunRefusal {
+	if copies.refusal != nil {
+		return dryRunRefusal{}
+	}
+	err := se.DryRunRefusal(targets, destDir)
+	var may *manifest.ConditionalRefusal
+	if errors.As(err, &may) {
+		return dryRunRefusal{may: may}
+	}
+	return dryRunRefusal{refused: err}
+}
+
+// print says on w that the restore would refuse, or may, and why: each
+// refusal it may make, the next one for when the last one's condition
+// doesn't hold (the #2448 review, round 3, N1a).
+func (r dryRunRefusal) print(w io.Writer) {
+	if r.refused != nil {
+		_, _ = fmt.Fprintf(w, "⚠️  Would refuse: %s\n", refusalReason(r.refused))
+	}
+	lead := "May refuse"
+	for may := r.may; may != nil; may = may.Otherwise {
+		_, _ = fmt.Fprintf(w, "⚠️  %s, if %s: %s\n", lead, may.If, refusalReason(may.Err))
+		lead = "Otherwise, may refuse"
+	}
+}
+
+// addTo sets a --json dry run's would_refuse in out to the reason the
+// restore would refuse, whatever its probes answer. One it may refuse, for
+// some answers, is may_refuse instead, with the answers it is made for
+// ("if") and its reason (#2146 review, N1), so that would_refuse stays a
+// refusal the restore makes. may_refuse lists each refusal it may make, in
+// order: the restore makes the first whose answers hold, and none when
+// none do (the #2448 review, round 3, N1a).
+func (r dryRunRefusal) addTo(out map[string]any) {
+	if r.refused != nil {
+		out["would_refuse"] = refusalReason(r.refused)
+	}
+	var may []map[string]string
+	for c := r.may; c != nil; c = c.Otherwise {
+		may = append(may, map[string]string{"if": c.If, "reason": refusalReason(c.Err)})
+	}
+	if may != nil {
+		out["may_refuse"] = may
+	}
+}
 
 // restoreTargets is what a restore's pre-flight asks of its extractor, a
 // *manifest.SelectiveExtractor: the targets the restore fails before it

@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -81,7 +82,7 @@ func TestRefuseRootedPrefix(t *testing.T) {
 				assert.Contains(t, msg, "store the upload's manifest under "+tc.manifestAt+", where no reader looks for "+
 					"chunks stored under "+tc.stored+", so a chunked upload couldn't be restored.")
 			}
-			assert.Contains(t, msg, "`cargoship upload '/src' "+tc.dest+"`", "the source is one shell word")
+			assert.Contains(t, msg, "`cargoship upload /src "+shellarg.Quote(tc.dest)+"`", "the source is one shell word")
 			assert.Contains(t, msg, "`cargoship resume clean u`")
 			assert.True(t, strings.HasSuffix(msg, "by exactly those keys: see "+pipeline.StrayPrefixRemovalGuide), msg)
 		})

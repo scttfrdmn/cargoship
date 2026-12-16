@@ -85,8 +85,12 @@ func (sbm *StagingBufferManager) Start(ctx context.Context) {
 }
 
 // StageChunk stages a chunk with the given boundary. It never waits: a full
-// queue is an error. Once the manager has ended, by Shutdown or by the end
-// of Start's context, it refuses the request with a shut_down StagingError.
+// queue is an error. So is a request its buffer can't hold, a buffer_full
+// StagingError: the bytes of the chunks it holds and of the requests it has
+// taken but not stored, with this request's ExpectedSize, are over
+// MaxBufferSizeMB (#2477). Once the manager has ended, by Shutdown or by the
+// end of Start's context, it refuses the request with a shut_down
+// StagingError.
 // A request it queues has its Callback called once: by a worker, or, if no
 // worker took it before the end, by the end, with a shut_down StagingError
 // (#1742).
@@ -104,14 +108,31 @@ func (sbm *StagingBufferManager) StageChunk(req *StagingRequest, boundary ChunkB
 		}
 	}
 
-	// Check memory pressure
-	if sbm.memoryMonitor.IsUnderPressure() {
+	// #2477: a negative size panicked a worker's make, and would have
+	// counted as bytes given back.
+	if req.ExpectedSize < 0 {
 		return &StagingError{
-			Type:    "memory_pressure",
-			Message: "insufficient memory for staging",
+			Type:    "invalid_request",
+			Message: fmt.Sprintf("a staging request's expected size of %d bytes is negative", req.ExpectedSize),
+		}
+	}
+
+	// #2477: the request is refused for the bytes the manager holds, the
+	// cap its config sets, not for the memory monitor's Alloc/Sys. That
+	// ratio isn't memory pressure: a heap of large live buffers, staged
+	// parts' own included, reads over the 0.8 threshold however much the
+	// machine has free, so staging refused itself, sampled every 5 s.
+	limit := int64(sbm.config.MaxBufferSizeMB) << 20
+	if held := sbm.heldLocked(); held+sbm.taken+req.ExpectedSize > limit {
+		return &StagingError{
+			Type: "buffer_full",
+			Message: fmt.Sprintf("the staging buffer holds at most %d MiB (MaxBufferSizeMB): %d bytes are staged or being staged, and this request's %d would take it over",
+				sbm.config.MaxBufferSizeMB, held+sbm.taken, req.ExpectedSize),
 			Details: map[string]interface{}{
-				"memory_usage": sbm.memoryMonitor.GetUsage(),
-				"threshold":    sbm.config.MemoryPressureThreshold,
+				"held_bytes":    held,
+				"taken_bytes":   sbm.taken,
+				"request_bytes": req.ExpectedSize,
+				"limit_bytes":   limit,
 			},
 		}
 	}
@@ -131,6 +152,7 @@ func (sbm *StagingBufferManager) StageChunk(req *StagingRequest, boundary ChunkB
 	// Queue the staging request
 	select {
 	case sbm.stagingQueue <- req:
+		sbm.taken += req.ExpectedSize
 		return nil
 	default:
 		return &StagingError{
@@ -179,31 +201,68 @@ func (sbm *StagingBufferManager) ReleaseStagedChunk(streamID string) {
 // Only a release the caller asks for recycles it: a chunk a re-stage of its
 // stream replaces may still be read by a caller that fetched it, and a
 // buffer the pool hands out again is written with another request's bytes
-// (the #2429 review, I1). The caller holds sbm.mu.
+// (the #2429 review, I1). Nor is a buffer of bytes a duplicate shares
+// recycled (#2449): another chunk has it, or a chunk dropped from the
+// manager that a caller may still read does. Once no staged chunk has those
+// bytes, a buffer of them is the pool's to recycle again. The caller holds
+// sbm.mu.
 func (sbm *StagingBufferManager) releaseLocked(streamID string, recycle bool) {
 	chunk, exists := sbm.activeBuffers[streamID]
 	if !exists {
 		return
 	}
-	if recycle && chunk.Data != nil {
+	_, shared := sbm.sharedHashes[chunk.Hash]
+	if recycle && chunk.Data != nil && !shared {
 		sbm.bufferPool.ReturnBuffer(chunk.Data)
 	}
 	if chunk.Hash != "" {
 		sbm.removeDuplicateReference(chunk.Hash, chunk.ID)
 	}
 	delete(sbm.activeBuffers, streamID)
+	if shared && sbm.holderLocked(chunk.Hash) == nil {
+		delete(sbm.sharedHashes, chunk.Hash)
+	}
 }
 
-// holdsLocked reports whether a staged chunk holds the bytes of hash, as a
-// duplicate of them needs one to (the #2429 review, I1). The caller holds
-// sbm.mu.
-func (sbm *StagingBufferManager) holdsLocked(hash string) bool {
+// heldLocked is the bytes the staged chunks hold, each buffer counted once:
+// a duplicate shares the buffer of the chunk with its bytes (#2449, #2477).
+// The caller holds sbm.mu.
+func (sbm *StagingBufferManager) heldLocked() int64 {
+	seen := make(map[*byte]struct{}, len(sbm.activeBuffers))
+	var n int64
+	for _, c := range sbm.activeBuffers {
+		if len(c.Data) == 0 {
+			continue
+		}
+		if _, dup := seen[&c.Data[0]]; dup {
+			continue
+		}
+		seen[&c.Data[0]] = struct{}{}
+		n += int64(len(c.Data))
+	}
+	return n
+}
+
+// untake gives back the bytes of a request StageChunk took that ended
+// without a chunk stored (#2477). A stored one's bytes are given back as it
+// is stored (storeChunk), under the lock that stores it, so no request is
+// refused for bytes counted twice.
+func (sbm *StagingBufferManager) untake(size int64) {
+	sbm.mu.Lock()
+	defer sbm.mu.Unlock()
+	sbm.taken -= size
+}
+
+// holderLocked is a staged chunk that holds the bytes of hash, which a
+// duplicate of them shares (the #2429 review, I1; #2449), or nil if none
+// does. The caller holds sbm.mu.
+func (sbm *StagingBufferManager) holderLocked(hash string) *StagedChunk {
 	for _, c := range sbm.activeBuffers {
 		if c.Data != nil && c.Hash == hash {
-			return true
+			return c
 		}
 	}
-	return false
+	return nil
 }
 
 // GetActiveCount returns the number of actively staged chunks.
@@ -287,6 +346,7 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 	buffer := sbm.bufferPool.GetBuffer(req.ExpectedSize)
 	if buffer == nil {
 		// Failed to get buffer
+		sbm.untake(req.ExpectedSize)
 		if req.Callback != nil {
 			req.Callback(nil, &StagingError{
 				Type:    "buffer_allocation_failed",
@@ -300,6 +360,7 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 	bytesRead, err := req.Reader.Read(buffer)
 	if err != nil {
 		sbm.bufferPool.ReturnBuffer(buffer)
+		sbm.untake(req.ExpectedSize)
 		if req.Callback != nil {
 			req.Callback(nil, err)
 		}
@@ -337,13 +398,14 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 
 	case ActionDuplicate:
 		chunk.Hash = dedupeResult.ExistingHash
-		// Reference the chunk that holds these bytes, while one does. The
-		// deduplicator remembers bytes a released chunk held, so a stream
-		// released and staged again with them, or one whose chunk holding
-		// them expired, has no other: it holds them itself (the #2429
-		// review, I1). The store decides it again (storeChunk).
+		// Share the buffer of the chunk that holds these bytes, while one
+		// does. The deduplicator remembers bytes a released chunk held, so a
+		// stream released and staged again with them, or one whose chunk
+		// holding them expired, has no other: it holds them itself (the
+		// #2429 review, I1). The store decides it again, and shares it
+		// (storeChunk).
 		sbm.mu.RLock()
-		held := sbm.holdsLocked(chunk.Hash)
+		held := sbm.holderLocked(chunk.Hash) != nil
 		sbm.mu.RUnlock()
 		if !held {
 			holdOwnBytes(chunk, actualData)
@@ -374,12 +436,13 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 		if sbm.beforeStore != nil {
 			sbm.beforeStore()
 		}
-		stored, ok := sbm.storeChunk(req.StreamID, chunk)
+		own := chunk.Data != nil // the chunk holds its request's buffer
+		stored, ok := sbm.storeChunk(req.StreamID, chunk, req.ExpectedSize)
 		if ok {
 			// #2449: the buffer goes back to the pool only once the chunk
 			// that doesn't hold it is stored: until then, it is the bytes
 			// the chunk holds if the chunk holding them is released.
-			if stored != chunk || chunk.Data == nil {
+			if stored != chunk || !own {
 				sbm.bufferPool.ReturnBuffer(buffer)
 			}
 			chunk = stored
@@ -403,7 +466,10 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 // has, and false, storing nothing, for a duplicate with no Data whose bytes
 // no staged chunk holds any more: one released, or expired, since the
 // duplicate was decided (#2449). Whether one does is decided under the lock
-// the store holds, so no release comes in between.
+// the store holds, so no release comes in between. A duplicate shares the
+// buffer of a chunk that does, as its Data, so its stream has its bytes
+// however long that chunk stays (#2449); releaseLocked recycles no buffer
+// chunks share.
 //
 // A chunk staged for the stream before is dropped, not left behind until it
 // expires, but its buffer isn't recycled: a caller that fetched it may still
@@ -412,7 +478,10 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 // hold nothing once it was dropped (the #2429 review, I1). The stream has a
 // copy of it, staged as of now, so CleanupExpired counts its expiry from the
 // re-stage (#2449); the chunk a caller fetched is left as it is.
-func (sbm *StagingBufferManager) storeChunk(streamID string, chunk *StagedChunk) (*StagedChunk, bool) {
+//
+// A chunk stored gives back taken, the bytes StageChunk took for its
+// request (#2477): the bytes the chunk holds count from now on instead.
+func (sbm *StagingBufferManager) storeChunk(streamID string, chunk *StagedChunk, taken int64) (*StagedChunk, bool) {
 	sbm.mu.Lock()
 	defer sbm.mu.Unlock()
 	if chunk.Data == nil {
@@ -420,15 +489,25 @@ func (sbm *StagingBufferManager) storeChunk(streamID string, chunk *StagedChunk)
 			kept := *old
 			kept.StagedAt = chunk.StagedAt
 			sbm.activeBuffers[streamID] = &kept
+			sbm.taken -= taken
 			return &kept, true
 		}
-		if !sbm.holdsLocked(chunk.Hash) {
+		holder := sbm.holderLocked(chunk.Hash)
+		if holder == nil {
 			return nil, false
 		}
+		chunk.Data = holder.Data
+		if sbm.sharedHashes == nil {
+			sbm.sharedHashes = make(map[string]struct{})
+		}
+		sbm.sharedHashes[chunk.Hash] = struct{}{}
 		sbm.duplicateRefs[chunk.Hash] = append(sbm.duplicateRefs[chunk.Hash], chunk.ID)
+		sbm.sharedChunks++
+		sbm.bytesShared += int64(len(chunk.Data))
 	}
 	sbm.releaseLocked(streamID, false)
 	sbm.activeBuffers[streamID] = chunk
+	sbm.taken -= taken
 	return chunk, true
 }
 
@@ -766,7 +845,10 @@ func (mm *MemoryMonitor) GetUsage() float64 {
 	return mm.currentUsage
 }
 
-// IsUnderPressure returns true if the system is under memory pressure.
+// IsUnderPressure says whether the last sample read the heap over
+// MemoryPressureThreshold. That ratio, Alloc/Sys, isn't memory pressure, and
+// StageChunk doesn't refuse a request on it (#2477): it is a hint for the
+// size of the buffer pool (AdjustBufferSizes).
 func (mm *MemoryMonitor) IsUnderPressure() bool {
 	mm.mu.RLock()
 	defer mm.mu.RUnlock()
@@ -784,9 +866,23 @@ func (mm *MemoryMonitor) Shutdown() error {
 	return nil
 }
 
-// GetDeduplicationStats returns current deduplication statistics.
+// GetDeduplicationStats returns current deduplication statistics: the
+// deduplicator's, of the chunks it analyzed, but with the savings,
+// BytesSaved and DeduplicationRatio, of the duplicates the manager stores
+// sharing another chunk's bytes. A chunk the deduplicator found a duplicate
+// of bytes no staged chunk holds, or similar to another, is stored with
+// bytes of its own, and saves none (#2449).
 func (sbm *StagingBufferManager) GetDeduplicationStats() *DeduplicationStats {
-	return sbm.deduplicator.GetStats()
+	stats := sbm.deduplicator.GetStats()
+	sbm.mu.RLock()
+	shared, saved := sbm.sharedChunks, sbm.bytesShared
+	sbm.mu.RUnlock()
+	stats.BytesSaved = saved
+	stats.DeduplicationRatio = 0
+	if stats.TotalChunksProcessed > 0 {
+		stats.DeduplicationRatio = float64(shared) / float64(stats.TotalChunksProcessed)
+	}
+	return stats
 }
 
 // removeDuplicateReference removes a chunk ID from duplicate references.
@@ -807,7 +903,8 @@ func (sbm *StagingBufferManager) removeDuplicateReference(hash, chunkID string) 
 	}
 }
 
-// GetDuplicateReferenceCount returns the number of chunks referencing a hash.
+// GetDuplicateReferenceCount returns the number of staged duplicates that
+// share the bytes of hash.
 func (sbm *StagingBufferManager) GetDuplicateReferenceCount(hash string) int {
 	sbm.mu.RLock()
 	defer sbm.mu.RUnlock()
@@ -881,6 +978,7 @@ func (sbm *StagingBufferManager) stop() {
 		for {
 			select {
 			case req := <-sbm.stagingQueue:
+				sbm.untake(req.ExpectedSize)
 				if req.Callback != nil {
 					req.Callback(nil, &StagingError{
 						Type:    "shut_down",

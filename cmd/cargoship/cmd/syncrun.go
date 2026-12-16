@@ -20,6 +20,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/dustin/go-humanize"
 
+	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -107,6 +108,11 @@ type syncRunParams struct {
 	// cycle's check of its watch path found (#2206, rootPin.check), just
 	// before the scan, after it, and before the upload. nil checks nothing.
 	rootCheck func(stage string) error
+	// root is sourcePath, opened for the cycle's reads as the ghostship
+	// cycle's check of its watch path pinned it (#2273, holdingRoot), for
+	// the caller to close; nil, for a cycle with no rootCheck, opens it as
+	// the cycle starts.
+	root *sourcefs.Root
 }
 
 // syncRunResult reports what one sync cycle did, for the caller to log.
@@ -193,6 +199,24 @@ type syncRunResult struct {
 // also treats a non-Success pipeline result as an error, so a daemon cycle that
 // fails is surfaced rather than silently logged as done.
 func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr error) {
+	// #2273: the cycle reads sourcePath through one handle on it: the
+	// delta scan and the pipeline both read below it. A directory on its
+	// path, or the path itself, swapped for a link after it was opened
+	// changes nothing either reads. A ghostship cycle's was opened as its
+	// check of its watch path pinned it, to that handle's identity
+	// (holdingRoot), and the checks at each stage (#2206) compare the path
+	// with it, so a cycle that finds a swap still stops and says so. #2273
+	// review: a cycle with a check reads through no other handle, so one
+	// given none is refused, rather than open the path again.
+	root := p.root
+	if root == nil {
+		if p.rootCheck != nil {
+			return nil, fmt.Errorf("refusing to run the cycle of %s: it checks the directory against the one its "+
+				"check of the watch path found, but holds none open to read it through (#2273)", p.sourcePath)
+		}
+		root = sourcefs.Open(p.sourcePath)
+		defer func() { _ = root.Close() }()
+	}
 	// #2363: the key it stores the version under is the dataset's, for the
 	// check of the versions it builds on.
 	// #2363 review: and what the check notes, as a version accepted on
@@ -363,14 +387,14 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		}()
 	}
 
-	// #2206: the watch path was checked before the S3 round trips above, and
-	// the scan reads it by its path, following any link on it.
+	// #2206: the watch path was checked before the S3 round trips above.
+	// #2273: the scan reads the directory root holds, not the path.
 	if err := p.recheckRoot(rootBeforeScan); err != nil {
 		return nil, err
 	}
 	// #716: the delta must see the same tree the uploader will, or excluded files are
 	// reported New forever and every cycle writes an empty manifest version.
-	tree, err := manifest.ScanLocalTree(p.sourcePath, p.excludePatterns)
+	tree, err := manifest.ScanLocalTreeAt(root, p.excludePatterns)
 	if err != nil {
 		return nil, fmt.Errorf("scan local files: %w", err)
 	}
@@ -715,10 +739,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		builtOnNote = joinWarnings(builtOnNote, noteText(gateNote.String()))
 	}
 
-	// #2206: the pipeline scans sourcePath again, by its path.
+	// #2206: the pipeline scans sourcePath again. #2273: through root.
 	if err := p.recheckRoot(rootBeforeUpload); err != nil {
 		return nil, err
 	}
+	pc.SourceRoot = root
 	pipe, err := pipeline.NewPipeline(pc)
 	if err != nil {
 		return nil, fmt.Errorf("create pipeline: %w", err)
@@ -1949,7 +1974,7 @@ func markRefused(uploadID string, changed *parentChangedError, counted bool) str
 		completes = fmt.Sprintf("nothing showed that upload %s changed, so it would complete the upload", changed.uploadID)
 	}
 	return fmt.Sprintf(". Upload %s's local resume state couldn't be marked refused (%v), so `cargoship resume %s` "+
-		"isn't refused before it writes anything: %s%s", uploadID, err, uploadID, completes, twice)
+		"isn't refused before it writes anything: %s%s", uploadID, err, shellArg(uploadID), completes, twice)
 }
 
 // refusedCycleResume is refusedIncremental for a resume of a ghostship
@@ -1970,7 +1995,7 @@ func refusedCycleResume(ctx context.Context, client s3ListObjectsAPI, bucket, pr
 	changed *parentChangedError, refused error, record func([]rootObject) bool) error {
 	root := "s3://" + bucket + "/" + manifest.UploadKey(prefix, uploadID, "")
 	kept := fmt.Sprintf("Upload %s's local resume state is kept; once what it stored is deleted, "+
-		"`cargoship resume clean %s` removes it", uploadID, uploadID)
+		"`cargoship resume clean %s` removes it", uploadID, shellArg(uploadID))
 	left, err := uploadRootHeld(ctx, client, bucket, prefix, uploadID)
 	if err != nil {
 		return fmt.Errorf("%w. This writer's role can't delete, by design, what this upload stored under %s, and it "+
@@ -2070,7 +2095,7 @@ func rewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []string,
 			"verify --deep`, or restore one), then delete those you don't need, the furthest down the chain first "+
 			"(a delete refuses one another version builds on, and names it), and upload %[1]s last. Pass "+
 			"--allow-dependents only once you accept that it makes each upload its refusal names unrestorable",
-			r.UploadID, lost.url())
+			r.UploadID, shellArg(lost.url()))
 	}
 	return fmt.Sprintf("upload %s, a version this writer found rewritten since it cached it, and built on, at %s, is "+
 		"missing %d of the %d data objects it listed under its uploads/%s/ then (%s among them). %s So does a "+

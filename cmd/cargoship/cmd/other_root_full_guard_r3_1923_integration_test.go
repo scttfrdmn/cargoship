@@ -113,7 +113,7 @@ func TestRunOneSync_ACycleWithNoCountRecordsNoneTheDatasetRefuses(t *testing.T) 
 					"and no record was marked written here")
 			} else {
 				assert.Equal(t, record, capErr.UnusableRecord)
-				assert.ErrorContains(t, err, "with `docker compose exec ghostship rm '"+record+"'`")
+				assert.ErrorContains(t, err, "with "+removalCommand(record))
 				assert.ErrorContains(t, err, "the next cycle uploads the full version and records the count it finds")
 			}
 

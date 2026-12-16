@@ -314,12 +314,13 @@ func TestBalanceRepair_RemovesAPre1012Copy(t *testing.T) {
 
 // TestBalanceRepair_RefusesFlagsItDoesntUse: --repair writes no chunk and
 // deletes none, so --threshold, --tag-chunks and --yes are usage errors with
-// it, and --accept-unresolved is one without it (exit 2).
+// it, and --accept-unresolved is one without it, or --execute or --dry-run,
+// which check the upload since #2450 (exit 2).
 func TestBalanceRepair_RefusesFlagsItDoesntUse(t *testing.T) {
 	const url = "s3://b/p/uploads/20261201-a1b2c3d4"
 	for _, args := range [][]string{
 		{"--accept-unresolved"},
-		{"--accept-unresolved", "--execute"},
+		{"--accept-unresolved", "--threshold", "3"},
 		{"--repair", "--threshold", "3"},
 		{"--repair", "--tag-chunks"},
 		{"--repair", "--execute", "--yes"},

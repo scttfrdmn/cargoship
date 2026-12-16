@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 )
 
@@ -537,8 +538,8 @@ func (e *ManifestKeyError) writerError(head string) string {
 			"managed key's, so nothing shows it is under a key of this dataset, and no key can be trusted for it: a read "+
 			"refuses it too. If you know the data, store it again under %s (aws s3 cp with --sse aws:kms "+
 			"--sse-kms-key-id %s); otherwise someone else stored it, and the dataset was tampered with. Or write a full "+
-			"version under %s, which builds on none %s", e.Writer, e.trustNames(), plaintextDataWhy, before, before,
-			before, fullVersionWays)
+			"version under %s, which builds on none %s", e.Writer, e.trustNames(), plaintextDataWhy, before,
+			shellarg.Quote(before), before, fullVersionWays)
 		return b.String()
 	}
 	if e.DataKey != "" {
@@ -570,22 +571,29 @@ func (e *ManifestKeyError) trustNames() string {
 	return "--trust-manifest-key names"
 }
 
-// trustIt says how a writer is told to trust key k on each run.
+// trustIt says how a writer is told to trust key k on each run. The flag
+// form quotes k for the shell, as each value a refusal's command names is
+// (shellarg.Quote, #2421 review 7); the list form names it as it is.
 func (e *ManifestKeyError) trustIt(k string) string {
 	if e.TrustIn != "" {
 		return "list " + k + " in " + e.TrustIn + ", for each cycle"
 	}
-	return "pass --trust-manifest-key " + k + " on each run"
+	return "pass --trust-manifest-key " + shellarg.Quote(k) + " on each run"
 }
 
 // trustArgs says how a read is told to trust keys, as a writer given no key
-// judges each link (#2430 review 2, R1): --trust-manifest-key for each, or
-// listing them where TrustIn says.
+// judges each link (#2430 review 2, R1): --trust-manifest-key for each, each
+// key quoted for the shell (shellarg.Quote, #2421 review 7), or listing them
+// as they are where TrustIn says.
 func (e *ManifestKeyError) trustArgs(keys ...string) string {
 	if e.TrustIn != "" {
 		return "list " + strings.Join(keys, " and ") + " in " + e.TrustIn
 	}
-	return "pass --trust-manifest-key " + strings.Join(keys, " --trust-manifest-key ")
+	quoted := make([]string, len(keys))
+	for i, k := range keys {
+		quoted[i] = shellarg.Quote(k)
+	}
+	return "pass --trust-manifest-key " + strings.Join(quoted, " --trust-manifest-key ")
 }
 
 // trustList names what lists the keys trusted: --trust-manifest-key, or
@@ -664,7 +672,9 @@ func (e *ManifestKeyError) judged() string {
 	return fmt.Sprintf("the data of upload %s, %s, is stored with SSE-KMS under %s (object %s)", whose, where, want, e.DataKey)
 }
 
-// way says how past the refusal. For data outside KMS it names the way
+// way says how past the refusal. Each value one of its commands gives a
+// flag is quoted for the shell the user pastes it into (shellarg.Quote,
+// #2421 review 7). For data outside KMS it names the way
 // past for data that is the dataset's (#2300 review 2): a resume before
 // v0.51.0 that added --kms-key-id left what it uploaded first outside KMS
 // (#1527), as a release before v0.43.0 did all of a direct upload's (#946).
@@ -672,7 +682,8 @@ func (e *ManifestKeyError) way() string {
 	if e.Data != nil {
 		return fmt.Sprintf("if that data is this dataset's (a resume before v0.51.0 that added --kms-key-id stored what "+
 			"it uploaded first outside KMS, as a release before v0.43.0 stored a direct upload's), store it again under "+
-			"%s (aws s3 cp with --sse aws:kms --sse-kms-key-id %s), or %s", e.Key, e.Key, e.trustArgs(e.Key))
+			"%s (aws s3 cp with --sse aws:kms --sse-kms-key-id %s), or %s", e.Key, shellarg.Quote(e.Key),
+			e.trustArgs(e.Key))
 	}
 	if e.Alias != "" {
 		return e.aliasWay() // #2421 review 4
@@ -688,20 +699,21 @@ func (e *ManifestKeyError) way() string {
 			"knowing that. A full version (sync --force --kms-key-id %s --encrypt-manifest) builds on neither version, "+
 			"and stays encrypted, so the versions after it need neither key. If you don't know that history, or %s, "+
 			"someone else stored one of these versions, and the dataset was tampered with", e.trustArgs(e.Key, e.Want),
-			e.Want, e.UploadID, e.Key, e.Key)
+			e.Want, e.UploadID, shellarg.Quote(e.Key), e.Key)
 	}
 	if e.keyChange() {
 		// #2415: both keys, and both versions, which Error's head and judged
 		// name.
-		from, to, how := e.Want, e.Key, "as a sync with --kms-key-id "+e.Key+" after one with "+e.Want+" makes"
+		from, to := e.Want, e.Key
+		how := "as a sync with --kms-key-id " + shellarg.Quote(e.Key) + " after one with " + e.Want + " makes"
 		if e.Parent == "" {
 			from, to = e.Key, e.Want
 			before := "v0.52.0"
 			if e.Recorded {
 				before = "v0.44.0"
 			}
-			how = "as an upload --incremental --kms-key-id " + to + " without --encrypt-manifest after one with " + from +
-				" made before " + before
+			how = "as an upload --incremental --kms-key-id " + shellarg.Quote(to) + " without --encrypt-manifest after " +
+				"one with " + from + " made before " + before
 		}
 		way := fmt.Sprintf("a change of key is trusted only when both keys are. If %s and %s are both keys of this "+
 			"dataset (a move from %s to %s, %s), %s. If either isn't a key you know, someone else sealed or stored that "+
@@ -716,7 +728,8 @@ func (e *ManifestKeyError) way() string {
 		}
 		return way
 	}
-	return fmt.Sprintf("if %s is a key of this dataset (a sync with --kms-key-id %s), %s", e.Key, e.Key, e.trustArgs(e.Key))
+	return fmt.Sprintf("if %s is a key of this dataset (a sync with --kms-key-id %s), %s", e.Key, shellarg.Quote(e.Key),
+		e.trustArgs(e.Key))
 }
 
 // aliasWay is way for a refusal of an encrypted version below a plaintext
@@ -737,23 +750,29 @@ func (e *ManifestKeyError) way() string {
 // s3:PutObject alone, and the check showed the very key refused. So it
 // counts only dated no later than the plaintext version's manifest
 // (OverWritten): one dated later was stored since, and one stored again
-// under Key is a sign of tampering. The same date bounds the encrypted
-// version's objects, as it is older. A release before v0.43.0 stored a
-// direct upload's data under the bucket's default key (#946), which the
-// bucket's encryption settings show.
+// under Key is a sign of tampering, unless the user copied it in place, as
+// the recovery guide's #946 and #1000 steps do (review 7). The same date
+// bounds the encrypted version's objects, as it is older. A release before
+// v0.43.0 stored a direct upload's data under the bucket's default key
+// (#946), which the bucket's encryption settings show for today's default.
+//
+// Review 7: each value a command here gives a flag is quoted for the shell
+// (shellarg.Quote), as way's are: the object and the alias come from a
+// manifest anyone who may write to the bucket can store, and a user pastes
+// the command. REGION and KEY are placeholders.
 func (e *ManifestKeyError) aliasWay() string {
 	bucket, overKey := splitS3URL(e.OverLocation)
 	_, key := splitS3URL(e.Location)
 	object := fmt.Sprintf("--bucket %s --key KEY --region REGION, for KEY one of upload %s's own data objects, under "+
-		"s3://%s/%s/, and REGION the bucket's,", bucket, e.Over, bucket, path.Dir(overKey))
+		"s3://%s/%s/, and REGION the bucket's,", shellarg.Quote(bucket), e.Over, bucket, path.Dir(overKey))
 	storer := "upload " + e.Over
 	if b, k := splitS3URL(e.OverData); k != "" {
 		object = fmt.Sprintf("--bucket %s --key %s --region REGION, for REGION the bucket's, on one of upload %s's own "+
-			"data objects,", b, k, e.Over)
+			"data objects,", shellarg.Quote(b), shellarg.Quote(k), e.Over)
 		if e.OverDataInherited {
 			object = fmt.Sprintf("--bucket %s --key %s --region REGION, for REGION the bucket's, on an object at the "+
 				"dataset's prefix root that upload %s names, which it or an older version stored (releases up to v0.30.0 "+
-				"stored a direct upload's objects there),", b, k, e.Over)
+				"stored a direct upload's objects there),", shellarg.Quote(b), shellarg.Quote(k), e.Over)
 			storer = "an upload of this dataset that passed the alias"
 		}
 	}
@@ -766,20 +785,24 @@ func (e *ManifestKeyError) aliasWay() string {
 		"shows, as SSEKMSKeyId, the key the object is stored under, which is the key the alias named then only if "+
 		"%[8]s stored it, and its LastModified, which can't be set back, says whether it did: it must be no later "+
 		"than %[9]s. A later LastModified means the object was stored again since, and shows nothing, and one stored "+
-		"again under %[1]s, the key this refusal names, is a sign of tampering, not evidence for that key. If it "+
-		"shows no SSEKMSKeyId, or the bucket's default key (aws s3api get-bucket-encryption --bucket %[5]s --region "+
-		"REGION shows it), a release before v0.43.0 may have stored it under that in place of the alias's key, and it "+
-		"shows nothing of the alias: use the alias's history. Upload %[4]s's own data objects, under "+
-		"s3://%[5]s/%[6]s/, show the same of when it was written, if the alias was re-pointed between the two, and the "+
-		"same date bounds them, as upload %[4]s is older: one dated later was stored since. The alias's history: aws "+
-		"kms describe-key --key-id %[2]s --region REGION shows the key the alias names now, in the bucket's region, as "+
-		"an alias is per region, and CloudTrail shows each UpdateAlias, DeleteAlias and CreateAlias of it since: its "+
-		"Event history keeps 90 days, and anything older needs a trail or CloudTrail Lake. If %[1]s is one, %[10]s, "+
-		"or write a full version (sync --force --kms-key-id %[1]s --encrypt-manifest), which builds on neither "+
+		"again under %[1]s, the key this refusal names, is a sign of tampering, not evidence for that key, unless you "+
+		"copied it in place yourself, as the recovery guide's steps for data uploaded before v0.43.0 or v0.44.0 "+
+		"(#946, #1000) do. If it shows no SSEKMSKeyId, or the bucket's default key (aws s3api get-bucket-encryption "+
+		"--bucket %[10]s --region REGION shows today's), or a key that was the bucket's default then, a release before "+
+		"v0.43.0 may have stored it under that in place of the alias's key, and it shows nothing of the alias: use the "+
+		"alias's history. Upload %[4]s's own data objects, under s3://%[5]s/%[6]s/, "+
+		"show the same of when it was written, if the alias was re-pointed between the two, and the same date bounds "+
+		"them, as upload %[4]s is older: one dated later was stored since. The alias's history: aws kms describe-key "+
+		"--key-id %[11]s --region REGION shows the key the alias names now, in the bucket's region, as an alias is per "+
+		"region, and CloudTrail shows each UpdateAlias, DeleteAlias and CreateAlias of it since: its Event history "+
+		"keeps 90 days, and anything older needs a trail or CloudTrail Lake. If %[1]s is one, %[13]s, "+
+		"or write a full version (sync --force --kms-key-id %[12]s --encrypt-manifest), "+
+		"which builds on neither "+
 		"version: a read of it, or of a version after it, needn't trust %[1]s, but a restore that selects upload %[7]s, "+
 		"or a version that builds on it, still reads both, and needs it. If %[1]s is no key %[2]s named while the "+
 		"dataset was written, someone else stored upload %[4]s again, and the dataset was tampered with", e.Key, e.Alias,
-		object, e.UploadID, bucket, path.Dir(key), e.Over, storer, bound, e.trustArgs(e.Key)) // #2430: trustArgs
+		object, e.UploadID, bucket, path.Dir(key), e.Over, storer, bound, shellarg.Quote(bucket), shellarg.Quote(e.Alias),
+		shellarg.Quote(e.Key), e.trustArgs(e.Key)) // #2430: trustArgs
 }
 
 // splitS3URL returns the bucket and key of url, s3://bucket/key; "" for

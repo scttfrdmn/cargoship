@@ -49,14 +49,14 @@ func TestStatSource_ADedupOriginalRewrittenInPlaceIsSeen_2418(t *testing.T) {
 	}
 	require.Equal(t, orig, loc.Path)
 
-	info, err := statSource(root, orig)
+	info, err := statSource(root, orig, nil)
 	require.NoError(t, err)
 	assert.Empty(t, idx.RecheckOriginal(loc, info, nil), "an original as it was hashed is unchanged")
 
 	waitForCtimeTick(t, orig)
 	require.NoError(t, os.WriteFile(orig, []byte("cargoship-test 2418 the bytes stored"), 0o600))
 	require.NoError(t, os.Chtimes(orig, hashedAt, hashedAt))
-	info, err = statSource(root, orig)
+	info, err = statSource(root, orig, nil)
 	require.NoError(t, err)
 	require.Equal(t, loc.Size, info.Size(), "the rewrite keeps the size")
 	require.True(t, info.ModTime().Equal(hashedAt), "the writer set the modification time back")

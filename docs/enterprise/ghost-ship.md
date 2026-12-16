@@ -316,8 +316,42 @@ watch path /volume1/share/docs is now reached through the link /volume1/share, w
 
 Before v0.53.0, anyone who could write to a directory above the watch path could
 swap it for a link in that window, and the cycle backed up the other tree under the
-watch path's name. A swap that is put in place and taken away again between two of
-these checks, during a scan, is still not seen.
+watch path's name. A swap put in place and taken away again between two of these
+checks still was: the scans read the directory by its path. Since v0.54.0 the cycle
+opens the directory once, just after its link check, and the directory it records
+is the one that handle is open on, so no link can come and go between the two
+([#2273](https://github.com/scttfrdmn/cargoship/issues/2273)). Each later check
+compares the path with that directory. What the cycle stores is read through the
+handle, following no link below it, whatever the path names by then:
+
+- the delta scan's listing of the tree, and its stat of each entry;
+- the probe of whether the source ignores case, which the version records;
+- the upload's scan, and each read of a file's bytes: the archive, the compression
+  probe, a direct upload, a resume's re-read, and the check after the upload that a
+  deduplicated original is still as it was hashed.
+
+Some reads still go by path, and none of them decides what bytes are stored:
+
+- [Magika](/guides/features/magika), when it is on, is given each file's path, and its
+  answer chooses only the compression level;
+- the estimates that pick the transfer mode, the worker and shard counts, and the
+  budget gate's object count read the sizes of the files by path.
+
+A watch path that was itself a link as the cycle opened it, just after its check,
+is refused (`… was a symbolic link when this cycle opened it …`), and so is one
+that was a file, or on Windows a junction, then (`… was no directory when this
+cycle opened it …`). A watch
+directory the agent can see but not list is reported as unreadable
+(`cannot read source directory … permission denied`), not as replaced. A walk
+goes no deeper than a walk by path could: a path as long as `PATH_MAX` (4096
+bytes on Linux, 1024 on macOS and the BSDs, 32,767 UTF-16 code units on Windows) is
+reported and not walked into, so a
+tree built deep inside the watch path can't use up the agent's file descriptors or
+memory.
+
+On Windows a directory above the watch path can't be renamed while a cycle
+holds that handle (`Access is denied`): for the whole cycle now, where before
+only during its scan and its reads.
 
 ### `exclude_patterns`
 
@@ -673,7 +707,8 @@ docker compose exec ghostship rm '/home/cargoship/.cargoship/manifest-cache/<has
 ```
 
 For an agent run without compose, `rm` the path the error names on the host that runs it.
-The next cycle uploads the full version and records the count it finds. Or raise the watch
+An agent on Windows names `Remove-Item -LiteralPath`, quoted for PowerShell, in place of
+both ([#2046](https://github.com/scttfrdmn/cargoship/issues/2046)). The next cycle uploads the full version and records the count it finds. Or raise the watch
 path's `max_delete_percent` (`100` turns the check off) and re-sign the config.
 
 A record that can't be read, which the heartbeat warns about, isn't taken as no count. Until a

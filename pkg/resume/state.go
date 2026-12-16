@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 )
 
 const (
@@ -317,7 +319,7 @@ type SkippedState struct {
 // file that can't be read, which nothing else does. A file whose name can't
 // be an upload ID (ValidateUploadID) is named in the state directory instead.
 func (s SkippedState) String() string {
-	way := fmt.Sprintf("`cargoship resume clean %s` removes it", s.UploadID)
+	way := fmt.Sprintf("`cargoship resume clean %s` removes it", shellarg.Quote(s.UploadID))
 	if ValidateUploadID(s.UploadID) != nil {
 		way = fmt.Sprintf("remove %s%s from the state directory", s.UploadID, StateFileExtension)
 	}
