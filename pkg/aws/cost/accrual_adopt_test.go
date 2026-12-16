@@ -409,6 +409,12 @@ func TestAdoptLegacy_FloorsTheFirstCalendarSpan(t *testing.T) {
 			require.True(t, ok, "base is adopted")
 			require.Equal(t, u.Rate, e.Rate, "in us-east-1, with no evidence, the table prices both: only the floor differs")
 			main := life(u) + max(recordedList(r)-u.firstMonth(), 0) // v0.53.0's: the rest over a flat month, once
+			// The baseline is made of firstMonth and Cost, which a change to
+			// both would move together, so it is pinned to what v0.53.0 booked
+			// too: from a start in a year that isn't a leap year, 120 calendar
+			// months of $2.30 storage and the record's $5 less a flat month of
+			// it, $2.70, once (the #2456 review, round 2).
+			require.InDelta(t, 278.70, main, 1e-9, "v0.53.0's ten-year total")
 			assert.GreaterOrEqual(t, life(e), main-1e-9, "it books no less over its life than v0.53.0 did")
 
 			if tt.long {
