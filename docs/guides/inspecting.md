@@ -135,7 +135,12 @@ Since v0.52.0, `dataset versions` has a `MANIFEST` column, and its `--json` the
 `manifest_encrypted` and `readable` fields
 ([#1937](https://github.com/scttfrdmn/cargoship/issues/1937)). They say which
 versions have an encrypted manifest (`--encrypt-manifest`), which
-`dataset prune` refuses a dataset for. Only its own manifest names a version's
+`dataset prune` refuses a dataset for. Since v0.54.0 a manifest stored
+encrypted is marked `encrypted`, and prune refuses it, even when its content
+doesn't record manifest encryption
+([#2452](https://github.com/scttfrdmn/cargoship/issues/2452)): CargoShip
+records that in every manifest it encrypts, so another writer stored that one.
+Only its own manifest names a version's
 dataset, so without `kms:Decrypt` on the key of an encrypted one, the command
 can't tell which dataset it belongs to. It lists such a version, as
 `encrypted, unreadable` (`"readable": false`), only when its dataset is known
@@ -627,6 +632,41 @@ is a warning, with exit `0`, as in `verify --deep`. If the source still holds
 these files, `sync --force` stores a full version with their own bytes.
 `--accept-unresolved` marks the version checked, recording those files in
 `rebalance_check.unresolved`. Use it once you accept them as they are.
+
+Since v0.54.0, `dataset prune` and `delete` refuse a version with a
+MISBALANCED or an UNRESOLVED file that isn't marked checked, their dry runs
+too, exit `1`, with nothing changed. Merging such a file into a compaction, or
+removing its version, deletes the chunks its repair or its check reads. Each
+refusal names the commands for the version, and any archived chunk to restore
+first. Once `--repair --execute` repairs the version, or `--accept-unresolved`
+marks it checked, they go ahead.
+
+They also refuse a version with an order-unknown file
+([#2432](https://github.com/scttfrdmn/cargoship/issues/2432)). Their own
+`--accept-unresolved` gets past that, and accepts only those files. A prune
+records them in the merging compaction's `rebalance_check.unresolved`, so
+`verify --deep` keeps reporting them.
+
+Two more cases:
+
+- **A version the command keeps.** It is checked too, for the files a balance
+  of a version the command removes moved. A compaction an earlier prune left
+  standing can name such a file without listing its original chunk.
+- **A copy.** One read from a bucket, prefix or upload ID other than the one it
+  records is checked. `--repair` refuses a copy, so `delete` only warns: it
+  deletes the copy's chunks only with the version. `dataset prune` refuses
+  the copy's files, MISBALANCED and UNRESOLVED ones too, until its
+  `--accept-unresolved`, which accepts them all. A prune merges such a file
+  and deletes its original chunk in the copy's bucket, which holds the file's
+  own bytes, and once the dataset was moved there, the only copy of them.
+  Repair the original upload and copy it again, or restore the files first.
+
+A compaction that can't record the files `--accept-unresolved` accepted, as
+it can't mark a merge that keeps another file no check cleared, isn't done,
+and the prune deletes nothing.
+
+A release before v0.54.0 doesn't check, so don't run its prune or delete on
+such a dataset.
 
 `--repair` records nothing in the budget store. It writes no data object and
 deletes none. The pre-#1012 manifest copy it removes is a manifest, and no

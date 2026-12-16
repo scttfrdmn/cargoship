@@ -210,7 +210,7 @@ Examples:
 			// but for those only files the destination can't create need
 			// (#2104). #973: the cost cap is applied before any retrieval is
 			// requested.
-			gr := chunkRestorer(s3Client, restoreDays, se)
+			gr := chunkRestorer(s3Client, restoreDays, se, storage)
 			plan, err := glacierPreflight(ctx, os.Stdout, gr, bucket, restoreRun{se: se, targets: result.SelectedPaths,
 				destDir: destDir, wait: wait}, restoreTier, maxRestoreCost)
 			if err != nil {

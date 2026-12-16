@@ -239,6 +239,15 @@ func TestAdoptLegacy_KeepsTheRecurringRate(t *testing.T) {
 				own := entriesByID(t, AccrualLedger{Entries: readAccrualDoc(t, sibling).Entries})[AccrualID(records[0])]
 				require.Equal(t, AccrualFromRecord, own.Origin)
 				require.Equal(t, RateLive, own.Rate.Source, "the upload's storage priced from the Price List, or the test tests nothing")
+				// The record, and the entry recorded with it, moved to
+				// recordedAt2446, as if recorded then (#2446): recording dates
+				// a record by the wall clock (recordArchivalCosts), and the
+				// first month this checks is a month only where the two
+				// calendar months it spans are as long.
+				by := recordedAt2446.Sub(records[0].Timestamp)
+				records[0].Timestamp = recordedAt2446
+				own.Start, own.AccrueFrom, own.Rate.PricedAt = own.Start.Add(by), own.AccrueFrom.Add(by), own.Rate.PricedAt.Add(by)
+				require.WithinDuration(t, recordedAt2446, own.Start, 0, "the entry starts at its record")
 				evidence := own
 				evidence.ID, evidence.UploadID = "evidence", "evidence"
 				year := func(e AccrualEntry) float64 { return e.Cost(e.Start, e.Start.AddDate(1, 0, 0)).Total().ListCost }

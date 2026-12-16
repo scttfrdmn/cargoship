@@ -439,9 +439,11 @@ type FileEntry struct {
 // listed again. MergeChain itself drops a version's mark, which vouches only
 // for the manifest it is in.
 //
-// The mark vouches for those entries as they are: a writer that adds or
-// changes an entry that names a rebalance chunk and records no
-// RebalancedFrom must drop it.
+// The mark vouches for those entries as they are: a writer that adds an
+// entry that names a rebalance chunk and records no RebalancedFrom, or
+// changes the bytes such an entry names, must drop it. A balance that moves
+// one by key into a chunk of its own copies the same bytes, and keeps it
+// (#2432 re-review).
 type RebalanceCheck struct {
 	// CheckedAt is when the check ran.
 	CheckedAt time.Time `json:"checked_at"`
