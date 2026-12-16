@@ -114,13 +114,23 @@ the copy's own objects are deleted, never the original's.
 
 An upload whose manifest records a prefix with a leading slash, as a release
 before v0.44.0 recorded one for s3://BUCKET//PREFIX and create upload before
-v0.45.0 for --prefix /PREFIX, is refused, in a dry run too, and nothing is
-deleted, when objects of it are under /PREFIX/uploads/&lt;id&gt;/ or the listing
-there fails
-(https://github.com/scttfrdmn/cargoship/issues/2141). So is one whose
-PREFIX has a // or a . or .. segment while objects are under that prefix with
-them collapsed, where such a release stored a direct upload's files
-(/X/Y/uploads/&lt;id&gt;/ for /X//Y, and /uploads/&lt;id&gt;/ for /X/..).
+v0.45.0 for --prefix /PREFIX, can have objects under /PREFIX/uploads/&lt;id&gt;/,
+and such a release stored its manifest there too. Delete reads it there, and
+deletes it whole: what it holds under /PREFIX/uploads/&lt;id&gt;/, the objects
+there its manifest doesn't name among them, and, when PREFIX has a // or a
+. or .. segment, the direct files such a release stored under that prefix
+with them collapsed (/X/Y/uploads/&lt;id&gt;/ for /X//Y). It refuses, in a dry run
+too, and deletes nothing, when the listing of /PREFIX/uploads/&lt;id&gt;/ fails,
+when a final manifest of the upload is stored both there and under
+PREFIX/uploads/&lt;id&gt;/, as a copy of one is, and for a PREFIX such as /X/..,
+whose files are under /uploads/&lt;id&gt;/, where nothing tells them from a
+bucket-root upload's
+(https://github.com/scttfrdmn/cargoship/issues/2141). Its check of the
+uploads that depend on the one it deletes lists /PREFIX/uploads/ too, for
+those such a release stored there, when that upload, or one under
+PREFIX/uploads/, records such a prefix or a manifest format before 2.3,
+which every release before v0.51.0 wrote. A listing there that fails
+refuses the delete: allow s3:ListBucket on /PREFIX/uploads/.
 
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none

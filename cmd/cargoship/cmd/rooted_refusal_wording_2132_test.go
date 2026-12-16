@@ -34,7 +34,6 @@ func TestRootedRefusals_NameTheBucketTheUploadWasMadeTo(t *testing.T) {
 		name string
 		err  func() error
 	}{
-		{"delete", func() error { return refuseRootedDelete(ctx, heldLister{}, v, "b", "p") }},
 		{"prune", func() error {
 			return refuseRootedPrune(ctx, heldLister{}, "b", "p", "ds-2132", []*manifest.Manifest{v})
 		}},
@@ -50,6 +49,15 @@ func TestRootedRefusals_NameTheBucketTheUploadWasMadeTo(t *testing.T) {
 			assert.NotContains(t, err.Error(), "upload to s3://b//p")
 		})
 	}
+	// #2141: a delete removes an upload held rooted, and refuses one only
+	// when the listing of where its objects are fails.
+	t.Run("delete", func(t *testing.T) {
+		_, err := planRootedDelete(ctx, deniedLister{}, &manifest.Manifest{UploadID: "u-2132", Prefix: "/p", Bucket: "orig"}, "b", "p")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "which a release before v0.44.0 saved for an upload to s3://orig//p,")
+		assert.Contains(t, err.Error(), "s3://b//p/uploads/u-2132/")
+		assert.NotContains(t, err.Error(), "upload to s3://b//p")
+	})
 
 	legacy := &legacyChunksError{uploadID: "u-2132", prefix: "/p", bucket: "b", readPrefix: "p", held: true,
 		chain: []*manifest.Manifest{v}}

@@ -142,7 +142,7 @@ func TestInfoJSON_WarnsOfMixedSourceRoots(t *testing.T) {
 		const missing = "20261207-0000000000000000"
 		_, _, err := infoJSON(t, url(missing))
 		require.Error(t, err)
-		_, _, derr := downloadUploadManifest(ctx, e.s3, e.kms, e.bucket, prefix, missing, false)
+		_, _, derr := readUploadManifest(ctx, e.s3, e.kms, e.bucket, prefix, missing, manifest.DownloadOptions{})
 		require.Error(t, derr)
 		// #2392: wrapped once; the not-found error already says it.
 		assert.EqualError(t, err, manifestReadError(derr).Error())

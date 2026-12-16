@@ -626,7 +626,7 @@ func allFilePaths(m *manifest.Manifest) []string {
 // deliberately uses ResolveChain directly (it validates each version).
 //
 // allowRelocated is --allow-relocated (#1426): a manifest recording another
-// upload ID is refused without it (see downloadUploadManifest).
+// upload ID is refused without it (see readUploadManifest).
 func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string,
 	allowRelocated bool) (*manifest.Manifest, effectiveSource, error) {
 	// #2132: these commands write nothing of the upload, so they read one a
@@ -806,23 +806,17 @@ func (es effectiveSource) readGuard(c manifest.S3ObjectReader, bucket, prefix, u
 	return manifest.NewManifestStorageGuard(c, bucket, prefix, uploadID).Chain(es.chain).FailReads().Trust(trust).TrustKeys(keys)
 }
 
-// downloadUploadManifest reads upload uploadID's manifest under bucket and
-// prefix, decrypting it when needed. It is how every command that names an
-// upload by its URL reads it (#1426).
+// readUploadManifest reads upload uploadID's manifest under bucket and
+// prefix with opts, decrypting it when needed. It is how every command that
+// names an upload by its URL reads it (#1426), and opts.RootedLocation reads
+// one under the location a release before v0.44.0 stored it in (#2132).
 //
 // The manifest must record uploadID. One that records another upload ID is a
 // copy or a move of that upload, and the keys it names are that upload's:
 // read as uploadID, verify --deep checked the original's objects and delete
-// removed them. It is refused, with exit 1, unless allowRelocated
+// removed them. It is refused, with exit 1, unless opts.AllowRelocated
 // (--allow-relocated) is set; then its keys under the recorded upload are
 // re-rooted at uploadID, and src.RelocatedFrom names the recorded ID.
-func downloadUploadManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string,
-	allowRelocated bool) (*manifest.Manifest, manifest.ManifestSource, error) {
-	return readUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, manifest.DownloadOptions{AllowRelocated: allowRelocated})
-}
-
-// readUploadManifest is downloadUploadManifest with opts, for a reader that
-// also reads an upload under the location opts.RootedLocation names (#2132).
 func readUploadManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string,
 	opts manifest.DownloadOptions) (*manifest.Manifest, manifest.ManifestSource, error) {
 	m, src, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, uploadID, opts)
