@@ -73,7 +73,15 @@ func (p copiesPlan) print(w io.Writer) {
 
 // refusalReason is the plan's refusal without its "refusing to restore: ".
 func (p copiesPlan) refusalReason() string {
-	return strings.TrimPrefix(p.refusal.Error(), manifest.ErrTwoCopies.Error()+": ")
+	return refusalReason(p.refusal)
+}
+
+// refusalReason is err, a refusal of a whole restore, without the
+// "refusing to restore: " each of the manifest's begins with
+// (manifest.ErrTwoCopies, ErrOutputCollision, ErrSupersededNames,
+// ErrExistingFiles).
+func refusalReason(err error) string {
+	return strings.TrimPrefix(err.Error(), manifest.ErrTwoCopies.Error()+": ")
 }
 
 // addTo sets a --json dry run's fields for the plan in out: copies_left_out,

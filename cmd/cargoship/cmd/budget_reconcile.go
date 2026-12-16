@@ -552,7 +552,11 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		listings = append(listings, cost.ReconcileListing{Location: loc, Region: region(), BucketMissing: missing, Uploads: uploads})
 		counted = append(counted, cleaned)
 	}
-	leaveCleanedCounted(listings, counted) // #2110, item 2
+	open := make(map[string]map[string]bool, len(listings)) // #2457
+	for _, l := range listings {
+		open[l.Location] = setOf(mgr.ReconcileOpenUploads(l.Location))
+	}
+	leaveCleanedCounted(listings, counted, open) // #2110, item 2
 	rep, err := mgr.Reconcile(ctx, cost.ReconcileRequest{
 		Project: o.project, At: at, MinAge: o.minAge, Listings: listings, Given: given,
 		BucketsGone: o.bucketsGone, Adopt: o.adopt, Unlisted: unlisted, MovedAt: movedAt,
@@ -721,7 +725,17 @@ type cleanedCounts map[string]cost.ListedUpload
 // A listing there with a final manifest of the upload, or that counts less
 // of a class than was counted, as one does when objects changed between
 // the two listings, is left as it is.
-func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCounts) {
+//
+// An entry already placed at x/y, by a run that listed it alone, is the one
+// exception (#2457): with them left out there, it found none of its upload
+// where it is recorded, and the report called it a replica stored under
+// x//y, "not under x/y", though its files are there. So where the upload
+// has an open entry recorded at x/y and none at x//y (open, by location, the
+// uploads with an open entry recorded there), the files are left counted at
+// x/y, where that entry is, and are taken out of x//y's listing instead,
+// which then holds the upload's manifest and whatever else it counted
+// there. Either way they are counted once.
+func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCounts, open map[string]map[string]bool) {
 	at := make(map[string]int, len(listings))
 	for i, l := range listings {
 		at[l.Location] = i
@@ -743,6 +757,12 @@ func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCount
 			rest, ok := withoutCounted(u.Data, counted.Data)
 			switch {
 			case !ok:
+			case open[listings[j].Location][id] && !open[l.Location][id]: // #2457
+				own := l.Uploads[id]
+				if left, ok := withoutCounted(own.Data, counted.Data); ok {
+					own.Data, own.Small = left, withoutCountedSmall(own.Small, counted.Small, left)
+					l.Uploads[id] = own
+				}
 			case len(rest) == 0 && u.Other == 0:
 				delete(listings[j].Uploads, id)
 			default:
@@ -758,10 +778,17 @@ func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCount
 // is left of its data (withoutCounted): a class rest has none of is left
 // out, and a class counted in part has what was counted taken off. A class
 // whose rest it can't then count exactly, as Data does, which listings
-// that changed between them can make it, is left out too: a class with no
-// Small is priced on its average object size, and one Small counts wrong
-// would be priced wrong (#2442 review). A class nothing counted keeps its
-// Small, and nil is none left.
+// that changed between them can make it, is left out too, and a class with
+// no Small is priced on its average object size. A Small kept that counted
+// wrong would be priced so too, not wrong: an entry reconcile opens takes a
+// class's Small only when it counts the class's data exactly (cost's
+// listedSmall). So while only Data had what was counted taken off, as
+// #2442 first did, the stale Small, still counting it, wasn't taken, and the
+// rest of a class counted in part was priced on its average size, which errs
+// low on mixed sizes in the IA classes and high on INTELLIGENT_TIERING's fee
+// (the #2442 review, round 3); taking it off Small too prices that rest on
+// its own objects. A class nothing counted keeps its Small, and nil is none
+// left.
 func withoutCountedSmall(small, counted map[string]cost.ListedSmall, rest map[string]cost.ListedClass) map[string]cost.ListedSmall {
 	if len(rest) == 0 {
 		return nil

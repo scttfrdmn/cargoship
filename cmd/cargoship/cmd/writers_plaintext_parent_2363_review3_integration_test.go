@@ -50,15 +50,21 @@ func TestSync_EncryptingAPlaintextDatasetUnderANewKeyNeedsTheOldKeyTrusted(t *te
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + head.UploadID
 
 	// #2363 review 4: a read trusts the change by the key the version is
-	// sealed under, K2, where the writer was given K1.
-	out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--trust-manifest-key", k1, "--region", testRegion)
-	require.Error(t, err, "the key the writer trusted isn't the one a read needs:\n%s", out)
-	assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
-	assert.Contains(t, err.Error(), "--trust-manifest-key "+k2)
-	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--trust-manifest-key", k2, "--region", testRegion)
+	// sealed under, K2, where the writer was given K1; and since #2415 a
+	// change of key only when both keys are trusted, so neither alone does.
+	for _, k := range []string{k1, k2} {
+		out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--trust-manifest-key", k, "--region", testRegion)
+		require.Error(t, err, "a change of key is trusted only when both keys are, not %s alone:\n%s", k, out)
+		assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
+		assert.Contains(t, err.Error(), "--trust-manifest-key "+k1)
+		assert.Contains(t, err.Error(), "--trust-manifest-key "+k2)
+	}
+	out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--trust-manifest-key", k1, "--trust-manifest-key", k2,
+		"--region", testRegion)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Deep verification PASS")
-	out, err = runOut(t, NewRestoreCmd(), url, t.TempDir(), "--all", "--trust-manifest-key", k2, "--region", testRegion)
+	out, err = runOut(t, NewRestoreCmd(), url, t.TempDir(), "--all", "--trust-manifest-key", k1, "--trust-manifest-key", k2,
+		"--region", testRegion)
 	require.NoError(t, err, out)
 
 	// The next sync builds on it with K1 trusted, while the plaintext
