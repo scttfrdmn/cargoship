@@ -49,10 +49,14 @@ func TestBalance_RefusesAManifestReadSealedThatSaysItIsnt(t *testing.T) {
 		assert.Equal(t, ExitError, ExitCode(err), "%v", args)
 		// The review of #2466: said of the one upload balance reads, not of
 		// an upload "of the chain of" it.
+		// The review of #2466 again: in the writers' words
+		// (unclaimedSealText), so the two can't drift apart.
 		assert.ErrorContains(t, err, "refusing to balance "+id+", so nothing was changed: refusing a possible downgrade "+
-			"to a plaintext manifest: its manifest was read from its encrypted object s3://"+e.bucket+"/", "%v", args)
+			"to a plaintext manifest: upload "+id+", the one this balance reads, was read from its encrypted manifest s3://"+
+			e.bucket+"/", "%v", args)
 		assert.ErrorContains(t, err, ", but what it holds records no manifest encryption. CargoShip seals only a "+
-			"manifest that records it", "%v", args)
+			"manifest that records it, so this one wasn't written by CargoShip, and what it records of the dataset's "+
+			"encryption isn't trusted", "%v", args)
 		assert.NotContains(t, err.Error(), "of the chain of", "%v", args)
 		assert.Equal(t, before, objectsUnder2090(t, e.s3, e.bucket, prefix), "%v: nothing written or deleted", args)
 	}

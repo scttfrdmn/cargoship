@@ -69,6 +69,18 @@ func TestRefuseForgedPruneVersion(t *testing.T) {
 	all := []*manifest.Manifest{{UploadID: "d1"}, genuine, forged, forged2}
 
 	assert.NoError(t, refuseForgedPruneVersion("d1", all, []string{"d2"}, sources), "a genuine encrypted version")
+	// The review of #2487, N2: a version whose content claims manifest
+	// encryption but that was read plaintext is encrypted by its content
+	// alone (manifestSealed), not forged: it falls through to the
+	// encrypted-dataset refusal.
+	claims := &manifest.Manifest{UploadID: "d5", Encryption: &manifest.EncryptionMetadata{ManifestEncrypted: true}}
+	assert.NoError(t, refuseForgedPruneVersion("d1", append(all, claims), []string{"d5"},
+		map[string]manifest.ManifestSource{"d5": {Bucket: "b", Key: "p/manifests/d5.json"}}), "read plaintext, content claims it")
+
+	// One forged version: "it".
+	err1 := refuseForgedPruneVersion("d1", all, []string{"d2", "d3"}, sources)
+	assert.EqualError(t, err1, "refusing to prune dataset d1, so nothing was changed: "+manifest.ErrManifestDowngrade.Error()+
+		": "+unclaimedSealText("version d3", src("d3"))+". Find out who wrote it before you prune, balance or restore the dataset")
 
 	err := refuseForgedPruneVersion("d1", all, []string{"d2", "d3", "d4"}, sources)
 	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
