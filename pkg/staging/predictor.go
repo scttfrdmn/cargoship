@@ -114,6 +114,15 @@ type StagingBufferManager struct {
 	config              *StagingConfig
 	mu                  sync.RWMutex
 
+	// sharedHashes are the hashes of the bytes a duplicate shares the
+	// buffer of: no buffer of them is recycled while a staged chunk has
+	// them (#2449). sharedChunks and bytesShared count the duplicates
+	// stored sharing one, and their bytes: the savings
+	// GetDeduplicationStats reports. All are under mu.
+	sharedHashes map[string]struct{}
+	sharedChunks int64
+	bytesShared  int64
+
 	// Issue #142: Goroutine lifecycle management
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -135,7 +144,10 @@ type StagedChunk struct {
 	ID string
 	// StreamID is the StreamID of the request it was staged for, which the
 	// buffer manager keeps it under (#2025).
-	StreamID            string
+	StreamID string
+	// Data is the chunk's bytes. A duplicate's (IsDuplicate) is the buffer
+	// of a staged chunk with the same bytes, which it shares, so read it
+	// and don't write to it (#2449).
 	Data                []byte
 	CompressedSize      int
 	UncompressedSize    int
@@ -173,6 +185,11 @@ type ChunkBoundary struct {
 
 // StagingRequest represents a request to stage chunks predictively.
 type StagingRequest struct {
+	// StreamID names the request's chunk in the manager that stages it
+	// (GetStagedChunk, ReleaseStagedChunk). A request for a stream that
+	// has a chunk staged replaces that chunk. So requests that share a
+	// manager, such as two uploads' parts, need stream IDs of their own
+	// (#2449).
 	StreamID         string
 	Reader           io.Reader
 	ExpectedSize     int64
