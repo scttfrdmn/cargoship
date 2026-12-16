@@ -364,28 +364,38 @@ func firstMonthList(e AccrualEntry) float64 {
 }
 
 // TestAdoptLegacy_FloorsTheFirstCalendarSpan pins #2455: what an adopted
-// entry books from its start to a calendar month on (firstMonthList) is
-// floored at what its record cost, where the record was dearer. Storage
-// accrues by calendar day, as S3 bills it, so that span is a month of
-// storage only where the two calendar months it runs over are as long. The
-// floor compared the record with a flat month (firstMonth): the span booked
-// about 5% of a month's storage less than the record from 02-15, and more
-// from 01-15. Each start is a fixed instant, so the test doesn't move with
-// the run's date (#2446).
+// entry books from its start to a calendar month on (firstMonthList) is at
+// least what its record cost, where the record was dearer. Storage accrues
+// by calendar day, as S3 bills it, so that span is a month of storage only
+// where the two calendar months it runs over are as long. The floor
+// compared the record with a flat month (firstMonth): the span booked about
+// 5% of a month's storage less than the record from 02-15. Compared with
+// the span alone, an entry from 01-15 booked less over its life than
+// v0.53.0 booked for it, and one from 01-31, whose span ends in March, about
+// 10% of a month's storage less (the #2456 review). So floor books the rest
+// over the lesser of the two: the span books exactly the record's cost from
+// a short month, and a little more from a long one, and no entry's total is
+// less than v0.53.0's arithmetic makes it (the floor against a flat month,
+// on the entry the record's pricing makes). Each start is a fixed instant,
+// so the test doesn't move with the run's date (#2446).
 func TestAdoptLegacy_FloorsTheFirstCalendarSpan(t *testing.T) {
 	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	life := func(e AccrualEntry) float64 { return e.Cost(e.Start, e.Start.AddDate(10, 0, 0)).Total().ListCost }
 	for _, tt := range []struct {
 		name string
 		at   time.Time
+		long bool // the span holds more than a month of storage
 	}{
-		{"02-15, February then March", time.Date(2027, 2, 15, 12, 0, 0, 0, time.UTC)},
-		{"01-15, January then February", time.Date(2027, 1, 15, 12, 0, 0, 0, time.UTC)},
-		{"04-15, a 30-day month then a 31-day one", time.Date(2027, 4, 15, 12, 0, 0, 0, time.UTC)},
-		{"12-10, December then January", time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)},
-		{"02-01, the whole of February", day(2027, 2, 1)},
+		{"02-15, February then March", time.Date(2027, 2, 15, 12, 0, 0, 0, time.UTC), false},
+		{"04-15, a 30-day month then a 31-day one", time.Date(2027, 4, 15, 12, 0, 0, 0, time.UTC), false},
+		{"12-10, December then January", time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC), false},
+		{"02-01, the whole of February", day(2027, 2, 1), false},
+		{"01-15, January then February", time.Date(2027, 1, 15, 12, 0, 0, 0, time.UTC), true},
+		{"01-31, January into March", time.Date(2027, 1, 31, 12, 0, 0, 0, time.UTC), true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r := legacyRecord("r", "p", "STANDARD", 100*gib, tt.at)
+			base := legacyRecord("r", "p", "STANDARD", 100*gib, tt.at) // its cost below any month's: floor books nothing
+			r := base
 			r.Cost, r.OriginalCost = 5, 5 // over 100 GiB of STANDARD's month at the table's price, $2.30: requests it counted
 			got, _ := adoptLegacy(AccrualLedger{}, LedgerState{Records: []CostRecord{r}}, p, adoptNow)
 			e, ok := entriesByID(t, got)[AccrualID(r)]
@@ -393,6 +403,19 @@ func TestAdoptLegacy_FloorsTheFirstCalendarSpan(t *testing.T) {
 			require.Equal(t, AccrualAdopted, e.Origin)
 			require.Greater(t, recordedList(r), 1.5*e.monthly(e.PricedBytes(), e.Objects).ListCost,
 				"the record is dearer than any first span's storage, or the test tests nothing")
+
+			unfloored, _ := adoptLegacy(AccrualLedger{}, LedgerState{Records: []CostRecord{base}}, p, adoptNow)
+			u, ok := entriesByID(t, unfloored)[AccrualID(base)]
+			require.True(t, ok, "base is adopted")
+			require.Equal(t, u.Rate, e.Rate, "in us-east-1, with no evidence, the table prices both: only the floor differs")
+			main := life(u) + max(recordedList(r)-u.firstMonth(), 0) // v0.53.0's: the rest over a flat month, once
+			assert.GreaterOrEqual(t, life(e), main-1e-9, "it books no less over its life than v0.53.0 did")
+
+			if tt.long {
+				assert.GreaterOrEqual(t, firstMonthList(e), recordedList(r)-1e-12, "its first calendar span books at least what the record cost")
+				assert.InDelta(t, main, life(e), 1e-9, "and over its life what v0.53.0 did")
+				return
+			}
 			assert.InDelta(t, recordedList(r), firstMonthList(e), 1e-12, "its first calendar span books what the record cost")
 		})
 	}

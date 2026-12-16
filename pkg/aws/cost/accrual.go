@@ -1042,8 +1042,10 @@ func (e *AccrualEntry) firstMonth() float64 {
 // storage over that span by the time in each calendar month over the
 // month's length, as S3 bills it (storageMonths), and its requests. It is
 // firstMonth only where the two calendar months the span runs over are as
-// long: from 02-15 it holds about 0.95 of a month's storage, and from 01-15
-// about 1.05 (#2455).
+// long: from 02-15 it holds about 0.95 of a month's storage, from 02-28
+// about 0.905, from 01-15 about 1.05, and from 01-28 to 01-31 about 1.10 (a
+// month on from 01-29 to 01-31 is in March) (#2455). Adoption's floor takes
+// the lesser of the two.
 func (e *AccrualEntry) firstSpan() float64 {
 	start := e.Start.UTC()
 	return e.monthly(e.PricedBytes(), e.Objects).ListCost*storageMonths(start, start.AddDate(0, 1, 0)) + e.OneTime.ListCost
