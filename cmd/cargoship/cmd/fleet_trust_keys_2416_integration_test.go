@@ -346,6 +346,13 @@ func TestGhostshipRun_AKeylessConfigNamesItsListForAKeyChange(t *testing.T) {
 	require.Len(t, st.Sources, 1)
 	assert.True(t, st.Sources[0].OK)
 	assert.Equal(t, before+1, manifests(), "a plaintext full version")
+	// #2430 review 4, N-c: of a new dataset, building on nothing.
+	fresh := f.e.manifestsUnder(t, "writers/w1")
+	require.Len(t, fresh, 1, "the one plaintext manifest is the new dataset's")
+	assert.Empty(t, fresh[0].PreviousManifestID, "it builds on no version")
+	assert.Equal(t, manifest.SyncTypeFull, fresh[0].SyncType)
+	assert.NotEqual(t, vs[1].DatasetID, fresh[0].DatasetID, "a dataset of its own, not the encrypted one")
+	assert.Nil(t, fresh[0].Encryption)
 	assert.Contains(t, st.Sources[0].Note, "trusted on request (the config's trust_manifest_keys lists "+old+" and "+next+")",
 		"the heartbeat says what the cycle trusted, and what trusted it")
 	assert.NotContains(t, st.Sources[0].Note, "--trust-manifest-key")
