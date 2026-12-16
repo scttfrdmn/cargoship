@@ -2,16 +2,23 @@
 
 package manifest
 
-import "golang.org/x/sys/unix"
+import (
+	"errors"
+	"syscall"
+)
 
-// canMakeIn is the error os.Mkdir gives a directory made in dir, as
-// faccessat(2) finds it, for the process's effective IDs and privileges,
-// without making one (#2146 review, I1): EACCES when dir can't be written
-// to or searched, EROFS on a read-only volume, or nil. access(2) asks for
-// the right to add a file to dir too, which mkdir doesn't, so its EACCES
-// is only a likely refusal (destDirRefusal). Where Linux has no
-// faccessat2 (before 5.8, or a seccomp filter refuses it), x/sys checks the
-// mode bits alone for AT_EACCESS, which leaves out ACLs.
-func canMakeIn(dir string) error {
-	return unix.Faccessat(unix.AT_FDCWD, dir, unix.W_OK|unix.X_OK, unix.AT_EACCESS)
+// mkdirAccess is canMakeIn's answer from check, a check of dir that is
+// mkdir's own, and fallback, one that may be stricter than mkdir's (the
+// #2448 review, round 3). check is nil where there is none. One that the
+// kernel doesn't have, or that a seccomp filter refuses, answers ENOSYS or
+// EPERM, and fallback answers instead. definite reports whether an EACCES
+// is mkdir's own: the restore refuses it whatever. Any other error is, as
+// EROFS on a read-only volume.
+func mkdirAccess(check, fallback func() error) (definite bool, err error) {
+	if check != nil {
+		if err := check(); !errors.Is(err, syscall.ENOSYS) && !errors.Is(err, syscall.EPERM) {
+			return true, err
+		}
+	}
+	return false, fallback()
 }

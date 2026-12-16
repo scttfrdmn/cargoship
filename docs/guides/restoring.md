@@ -680,25 +680,38 @@ reads what is at the destination
 - a refusal made for some answers only is said on stderr as
   `⚠️  May refuse, if the destination ignores case: …`, or whichever answers
   it is made for. Two names that differ only in case are one. `--json` gives
-  it as `may_refuse`, an object with the answers as `if` and the reason as
-  `reason`, and leaves it out of `would_refuse`.
+  it in `may_refuse`, a list of objects, each with the answers as `if` and
+  the reason as `reason`, and leaves it out of `would_refuse`. The restore is
+  refused for the first whose answers hold, and for none when none do.
 
 A destination that isn't there yet is neither made nor probed: the restore
 creates it empty, so no file is already there. One the restore can't create
 is a refusal made whatever the probes answer, with the restore's reason,
 `create destination directory: mkdir …`. That covers a destination on a
 read-only volume, in a directory that can't be searched, that is a file or a
-symlink to nothing, or that is under either. One in a directory you can't
-write to is
+symlink to nothing, or that is under either. On Linux, one in a directory you
+can't write to is one too: the dry run asks the kernel's own check of what
+`mkdir` may do (`faccessat2`) rather than creating anything.
+
+Elsewhere the check the dry run can make there may be stricter than the
+restore's: on macOS, and on Linux without `faccessat2` (kernels before 5.8,
+such as RHEL 8's and Amazon Linux 2's, or a container whose seccomp profile
+refuses it). There, one in a directory you can't write to is
 `⚠️  May refuse, if no ACL or privilege lets the restore create the destination there: …`.
-The dry run reads the directory's permissions with `access(2)` rather than
-creating anything, and that can be stricter than the restore: on macOS an ACL
-can allow adding a subdirectory but not a file, and the restore then creates
-the destination. On Windows the dry run doesn't check whether a destination
-can be created, and `Not checked` says so. The reason given for a refusal made
-whatever the probes answer is the one the restore gives on a destination that
-ignores neither case nor normalization. Elsewhere the restore may name
-another reason first. The summary still ends with `Not checked`, for what the
+On macOS an ACL can allow adding a subdirectory but not a file, and the
+restore then creates the destination. A read-only volume is found either way.
+When the restore may create it, what it does next is said too:
+- if it would refuse the files whatever the probes answer, the dry run says
+  `⚠️  Would refuse: …` with that reason;
+- if it may refuse them for some answers, the next line says
+  `⚠️  Otherwise, may refuse, if the destination ignores case: …`, and
+  `may_refuse` lists both.
+
+On Windows the dry run doesn't check whether a destination can be created,
+and `Not checked` says so. The reason given for a refusal made whatever the
+probes answer is the one the restore gives on a destination that ignores
+neither case nor normalization. Elsewhere the restore may name another
+reason first. The summary still ends with `Not checked`, for what the
 probes would find out, and the restore makes all these checks itself before it
 requests anything. Before v0.54.0 the dry run made none of them, and
 `would_refuse` gave only the refusal of copies a `--keep-copy` must choose

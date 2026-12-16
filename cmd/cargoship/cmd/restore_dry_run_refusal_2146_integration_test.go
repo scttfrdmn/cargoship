@@ -30,16 +30,28 @@ import (
 // can't be written to is one it may refuse, as access(2), which the dry
 // run reads it with, can be stricter than mkdir (the #2448 review, round
 // 2, R1). It still requests no retrieval, and writes nothing.
+//
+// Round 3: on Linux, where the check is mkdir's own (faccessat2), that is
+// one it would refuse (N1b). Where it isn't, files that collide on any
+// destination are the reason a refusal whatever gives (N1c), and names
+// that differ only in case are one it may refuse too, if the restore can
+// create the destination (N1a): may_refuse lists each, in order.
 func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 	const there = "a file already there"
+	const unmakeable = "if no ACL or privilege lets the restore create the destination there: " +
+		"create destination directory: mkdir {dest}: permission denied"
+	const caseCollision = "if the destination ignores case: 1 output path collision(s), so a file would be silently lost"
+	const flattenCollision = "1 output path collision(s), so a file would be silently lost (restore them to separate " +
+		"directories or without --flatten): /src/a/x.txt and /src/b/x.txt both restore to x.txt"
 	for _, tc := range []struct {
-		name       string
-		files      []string
-		there      bool // /src/x.txt's file is at the destination
-		missing    bool // the destination isn't there
-		locked     bool // nor can it be created: its parent can't be written to
-		flags      []string
-		would, may string // {dest} is the destination
+		name    string
+		files   []string
+		there   bool // /src/x.txt's file is at the destination
+		missing bool // the destination isn't there
+		locked  bool // nor may it be created: its parent can't be written to
+		flags   []string
+		would   string   // {dest} is the destination
+		may     []string // each condition and reason, in order
 	}{
 		{name: "a file already there, under the default policy", files: []string{"/src/x.txt"}, there: true,
 			would: "1 file(s) already exist at the destination and would be replaced (x.txt); re-run with --overwrite " +
@@ -49,19 +61,27 @@ func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 		{name: "a file already there, under --skip-existing", files: []string{"/src/x.txt"}, there: true,
 			flags: []string{"--skip-existing"}},
 		{name: "two files at one path under --flatten", files: []string{"/src/a/x.txt", "/src/b/x.txt"}, missing: true,
-			flags: []string{"--flatten"},
-			would: "1 output path collision(s), so a file would be silently lost (restore them to separate directories " +
-				"or without --flatten): /src/a/x.txt and /src/b/x.txt both restore to x.txt"},
+			flags: []string{"--flatten"}, would: flattenCollision},
 		{name: "names that differ only in case", files: []string{"/src/x.txt", "/src/X.txt"},
-			may: "if the destination ignores case: 1 output path collision(s), so a file would be silently lost"},
+			may: []string{caseCollision}},
 		{name: "a destination that can't be created", files: []string{"/src/x.txt"}, missing: true, locked: true,
-			may: "if no ACL or privilege lets the restore create the destination there: " +
-				"create destination directory: mkdir {dest}: permission denied"},
+			may: []string{unmakeable}},
+		{name: "names that differ only in case, in a destination that can't be created",
+			files: []string{"/src/x.txt", "/src/X.txt"}, missing: true, locked: true,
+			may: []string{unmakeable, caseCollision}},
+		{name: "two files at one path under --flatten, in a destination that can't be created",
+			files: []string{"/src/a/x.txt", "/src/b/x.txt"}, missing: true, locked: true, flags: []string{"--flatten"},
+			would: flattenCollision},
 		{name: "nothing to refuse", files: []string{"/src/x.txt", "/src/d/y.txt"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.locked && (runtime.GOOS == "windows" || os.Geteuid() == 0) {
 				t.Skip("a directory's mode keeps neither root nor Windows from creating one in it")
+			}
+			if tc.locked && mkdirCheckIsDefinite2146(t, t.TempDir()) {
+				// N1b: mkdir's own check, which refuses the restore first.
+				_, reason, _ := strings.Cut(unmakeable, ": ")
+				tc.would, tc.may = reason, nil
 			}
 			s3URL := seedFrozenFilesIn(t, s3types.StorageClassGlacier, tc.files...)
 			proxy := newGlacierProxy(t)
@@ -76,7 +96,11 @@ func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 				t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 				dest = filepath.Join(locked, "out")
 			}
-			would, may := strings.ReplaceAll(tc.would, "{dest}", dest), strings.ReplaceAll(tc.may, "{dest}", dest)
+			would := strings.ReplaceAll(tc.would, "{dest}", dest)
+			var may []string
+			for _, m := range tc.may {
+				may = append(may, strings.ReplaceAll(m, "{dest}", dest))
+			}
 			if !tc.missing {
 				require.NoError(t, os.Mkdir(dest, 0o700))
 			}
@@ -94,11 +118,15 @@ func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 			} else {
 				assert.NotContains(t, out, "Would refuse")
 			}
-			if may != "" {
-				assert.Contains(t, out, "⚠️  May refuse, "+may)
-			} else {
+			lead := "⚠️  May refuse, "
+			for _, m := range may {
+				assert.Contains(t, out, lead+m)
+				lead = "⚠️  Otherwise, may refuse, "
+			}
+			if len(may) == 0 {
 				assert.NotContains(t, out, "May refuse")
 			}
+			assert.Equal(t, max(len(may)-1, 0), strings.Count(out, "Otherwise, may refuse"), out)
 
 			out, err = runOut(t, NewRestoreCmd(), append(args, "--json")...)
 			require.NoError(t, err, out)
@@ -108,11 +136,15 @@ func TestRestoreCmd_DryRunSaysWhatTheRestoreWouldRefuse(t *testing.T) {
 			} else {
 				assert.NotContains(t, got, "would_refuse", "one it may refuse isn't one it would: %s", out)
 			}
-			if may != "" {
-				cond, reason, _ := strings.Cut(strings.TrimPrefix(may, "if "), ": ")
-				may, _ := got["may_refuse"].(map[string]any)
-				assert.Equal(t, cond, may["if"], out)
-				assert.Contains(t, may["reason"], reason, out)
+			if len(may) > 0 {
+				entries, _ := got["may_refuse"].([]any)
+				require.Len(t, entries, len(may), out)
+				for i, m := range may {
+					cond, reason, _ := strings.Cut(strings.TrimPrefix(m, "if "), ": ")
+					entry, _ := entries[i].(map[string]any)
+					assert.Equal(t, cond, entry["if"], out)
+					assert.Contains(t, entry["reason"], reason, out)
+				}
 			} else {
 				assert.NotContains(t, got, "may_refuse", out)
 			}

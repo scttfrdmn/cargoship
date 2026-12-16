@@ -1113,13 +1113,17 @@ func planRefusal(se *manifest.SelectiveExtractor, copies copiesPlan, targets []s
 	return dryRunRefusal{refused: err}
 }
 
-// print says on w that the restore would refuse, or may, and why.
+// print says on w that the restore would refuse, or may, and why: each
+// refusal it may make, the next one for when the last one's condition
+// doesn't hold (the #2448 review, round 3, N1a).
 func (r dryRunRefusal) print(w io.Writer) {
-	switch {
-	case r.refused != nil:
+	if r.refused != nil {
 		_, _ = fmt.Fprintf(w, "⚠️  Would refuse: %s\n", refusalReason(r.refused))
-	case r.may != nil:
-		_, _ = fmt.Fprintf(w, "⚠️  May refuse, if %s: %s\n", r.may.If, refusalReason(r.may.Err))
+	}
+	lead := "May refuse"
+	for may := r.may; may != nil; may = may.Otherwise {
+		_, _ = fmt.Fprintf(w, "⚠️  %s, if %s: %s\n", lead, may.If, refusalReason(may.Err))
+		lead = "Otherwise, may refuse"
 	}
 }
 
@@ -1127,13 +1131,19 @@ func (r dryRunRefusal) print(w io.Writer) {
 // restore would refuse, whatever its probes answer. One it may refuse, for
 // some answers, is may_refuse instead, with the answers it is made for
 // ("if") and its reason (#2146 review, N1), so that would_refuse stays a
-// refusal the restore makes.
+// refusal the restore makes. may_refuse lists each refusal it may make, in
+// order: the restore makes the first whose answers hold, and none when
+// none do (the #2448 review, round 3, N1a).
 func (r dryRunRefusal) addTo(out map[string]any) {
-	switch {
-	case r.refused != nil:
+	if r.refused != nil {
 		out["would_refuse"] = refusalReason(r.refused)
-	case r.may != nil:
-		out["may_refuse"] = map[string]string{"if": r.may.If, "reason": refusalReason(r.may.Err)}
+	}
+	var may []map[string]string
+	for c := r.may; c != nil; c = c.Otherwise {
+		may = append(may, map[string]string{"if": c.If, "reason": refusalReason(c.Err)})
+	}
+	if may != nil {
+		out["may_refuse"] = may
 	}
 }
 

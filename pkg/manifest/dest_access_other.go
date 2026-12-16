@@ -6,6 +6,6 @@ package manifest
 // without making one (#2146 review, I1): nil, as only a dry run on Linux or
 // macOS asks. Windows decides it by the directory's ACL, which no dry run
 // reads.
-func canMakeIn(_ string) error {
-	return nil
+func canMakeIn(_ string) (definite bool, err error) {
+	return false, nil
 }

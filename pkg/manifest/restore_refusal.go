@@ -59,9 +59,19 @@ type ConditionalRefusal struct {
 	If string
 	// Err is the refusal, as RestoreRefusal returns it for those answers.
 	Err error
+	// Otherwise is the refusal the restore may make when If doesn't hold,
+	// nil for none (the #2448 review, round 3, N1a): a destination the
+	// restore may not be able to create is one, and if it can, it may
+	// refuse the files for the answers of its probes.
+	Otherwise *ConditionalRefusal
 }
 
-func (e *ConditionalRefusal) Error() string { return fmt.Sprintf("if %s, %v", e.If, e.Err) }
+func (e *ConditionalRefusal) Error() string {
+	if e.Otherwise != nil {
+		return fmt.Sprintf("if %s, %v; otherwise, %v", e.If, e.Err, e.Otherwise)
+	}
+	return fmt.Sprintf("if %s, %v", e.If, e.Err)
+}
 
 // Unwrap is the refusal. A ConditionalRefusal isn't one: a restore given
 // the other answers isn't refused.
@@ -85,11 +95,14 @@ func (e *ConditionalRefusal) Unwrap() error { return e.Err }
 // probed: the restore makes it empty, so it holds no file already there.
 // One the restore can't make, or that is there and isn't a directory,
 // refuses the restore first, as RestoreRefusal refuses it (destDirRefusal).
-// One it may not be able to make, in a directory access(2) finds can't be
-// written to, is a *ConditionalRefusal, unless the restore is refused
-// whatever, when it is refused for that. One that can't be opened for
-// another reason refuses it too, as it does BatchRestore, perhaps for a
-// reason worded otherwise.
+// One it may not be able to make, in a directory that a check stricter
+// than mkdir's finds can't be written to, is a *ConditionalRefusal. Then
+// the rest is what the restore refuses for wherever it can make it (the
+// #2448 review, round 3): a refusal made whatever the probes answer is
+// returned, which is a reason in every case (N1c), and one made for some
+// of their answers is the ConditionalRefusal's Otherwise (N1a). One that
+// can't be opened for another reason refuses it too, as it does
+// BatchRestore, perhaps for a reason worded otherwise.
 func (se *SelectiveExtractor) DryRunRefusal(targets []string, destDir string) error {
 	if len(targets) == 0 {
 		return nil
@@ -103,12 +116,12 @@ func (se *SelectiveExtractor) DryRunRefusal(targets []string, destDir string) er
 	switch {
 	case mayDest == nil:
 		return err
-	case err != nil && !errors.As(err, &may):
-		// Refused whatever: for destDir, as RestoreRefusal refuses it where
-		// access(2) is right, and else for the rest.
-		return mayDest.Err
+	case err == nil:
+		return mayDest // the restore makes destDir first
+	case !errors.As(err, &may):
+		return err // refused whatever: for this, wherever it can make destDir
 	}
-	return mayDest // the restore makes destDir first
+	return &ConditionalRefusal{If: mayDest.If, Err: mayDest.Err, Otherwise: may}
 }
 
 // answersRefusal is DryRunRefusal's decision for each answer the probes of
@@ -292,8 +305,8 @@ func makeDestDirs(dir string) ([]madeDir, error) {
 	return made, nil
 }
 
-// unmakeableIf is what a ConditionalRefusal of a destination access(2)
-// finds can't be made is made for (destDirRefusal).
+// unmakeableIf is what a ConditionalRefusal of a destination that a check
+// stricter than mkdir's finds can't be made is made for (destDirRefusal).
 const unmakeableIf = "no ACL or privilege lets the restore create the destination there"
 
 // destDirRefusal is RestoreRefusal's refusal of destDir itself, which it
@@ -304,11 +317,13 @@ const unmakeableIf = "no ACL or privilege lets the restore create the destinatio
 // So this refuses, with their wording:
 //   - a destDir that isn't there, when the directory makeDestDirs would
 //     make it in can't be written to (canMakeIn), as its first os.Mkdir
-//     fails. Where access(2) says only that it can't be written to
-//     (EACCES), that is a *ConditionalRefusal: it asks for the right to
-//     add a file there too, which mkdir doesn't, so an ACL that grants
-//     only adding a subdirectory, as macOS's can, or a privilege it
-//     doesn't count makes it stricter (the #2448 review, round 2, R1);
+//     fails. Where a check that may be stricter than mkdir's says only
+//     that it can't be written to (EACCES), that is a *ConditionalRefusal:
+//     macOS's asks for the right to add a file there too, which mkdir
+//     doesn't, so an ACL that grants only adding a subdirectory makes it
+//     stricter (the #2448 review, round 2, R1), and access(2), which Linux
+//     checks by without faccessat2, asks it of the real IDs (round 3, N2).
+//     Linux's faccessat2 is mkdir's own check, so its EACCES isn't (N1b);
 //   - a destDir that is, or is under, a symlink to nothing, which os.Stat
 //     takes for one that isn't there: makeDestDirs takes os.Mkdir's EEXIST
 //     for a directory another process made, and the next os.Mkdir, or
@@ -348,8 +363,8 @@ func destDirRefusal(destDir string) error {
 	if info, err := os.Stat(in); err == nil && !info.IsDir() {
 		return refused(top, syscall.ENOTDIR) // only on Windows, where a path under a file is one that isn't there
 	}
-	switch err := canMakeIn(in); {
-	case errors.Is(err, syscall.EACCES):
+	switch definite, err := canMakeIn(in); {
+	case errors.Is(err, syscall.EACCES) && !definite:
 		return &ConditionalRefusal{If: unmakeableIf, Err: refused(top, err)}
 	case err != nil:
 		return refused(top, err)
