@@ -740,17 +740,35 @@ and NEW, not the bucket's default key. If it says the plaintext version `records
 its data under alias/…, an alias, which names no one key`, it was written the
 same way with `--kms-key-id alias/…`, and the alias is no key to compare. This is
 no change of key: the one key to judge is the key the encrypted version is sealed
-under, which the refusal names. Check it against the key the alias named when the
-plaintext version was written: `aws kms describe-key --key-id alias/…` shows the
-key the alias names now, and CloudTrail's `UpdateAlias` events for it show any
-change since. If it is that key, pass `--trust-manifest-key` with its ARN, or write
-a full version under it (`sync --force --kms-key-id KEY --encrypt-manifest`),
-after which no read needs the flag. If it isn't, someone else stored the encrypted
-version again: treat it as an incident, as above. Otherwise, find out which it
-is, for each key the refusal names:
+under, which the refusal names. Ask whether it is a key the alias named while the
+dataset was written; the alias may have been re-pointed between the two versions.
+
+1. **S3's dates, with no CloudTrail.** `aws s3api head-object --bucket BUCKET
+   --key KEY --region REGION`, on one of the plaintext version's own data objects
+   (the refusal names one, or the folder they are in), shows as `SSEKMSKeyId` the
+   key the alias named when that object was stored, and a `LastModified` that
+   can't be set back. A release before v0.43.0 may have stored that data under the
+   bucket's default key instead, which shows nothing of the alias. The encrypted
+   version's own data objects, under its upload's folder, show the same of when it
+   was written.
+2. **The alias's history.** `aws kms describe-key --key-id alias/… --region
+   REGION` shows the key the alias names now. An alias is per region, so give the
+   bucket's region. CloudTrail shows each change since: an `UpdateAlias`, or a
+   `DeleteAlias` then a `CreateAlias`. Its Event history keeps 90 days; anything
+   older needs a trail or CloudTrail Lake.
+
+If it is such a key, pass `--trust-manifest-key` with its ARN, or write a full
+version under it (`sync --force --kms-key-id KEY --encrypt-manifest`). Reads of
+that version, and of the versions after it, needn't trust the key, but a restore
+that selects the plaintext version, or a version that builds on it, still reads
+both, and needs it. If it is no key the alias named while the dataset was
+written, someone else stored the encrypted version again: treat it as an
+incident, as above. Otherwise, find out which it is, for each key the refusal
+names:
 
 1. **Did you change the key?** Compare the new key with your own record: your sync
-   commands, config, or the alias's history (CloudTrail `UpdateAlias`). AWS KMS
+   commands, config, or the alias's history (CloudTrail `UpdateAlias`, or
+   `DeleteAlias` then `CreateAlias`). AWS KMS
    automatic rotation keeps the key's ARN, so it never causes this refusal.
 2. **Who wrote it?** CloudTrail data events record each `PutObject` on the manifest
    key, and KMS events record the `GenerateDataKey` on the new key. A write by your

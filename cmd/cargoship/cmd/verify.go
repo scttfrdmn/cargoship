@@ -709,16 +709,64 @@ const trustPlaintextHint = "if you know the manifest is genuine (written by a Ca
 const trustKeyHint = "a change of key is trusted only with both keys: if each key the refusal names is one of this " +
 	"dataset's (a sync with a new --kms-key-id), pass --trust-manifest-key with each key's ARN"
 
+// aliasKeyHint is trustKeyHint for refusals that are each of a version below
+// a plaintext one written before v0.44.0 that records an alias (#2421 review
+// 5): one key, which the refusal says how to check, and no change of key,
+// which trustKeyHint would say it is. It ends with the flag, as trustKeyHint
+// does.
+const aliasKeyHint = "this is no change of key: the refusal says how to tell whether the one key it names is a key " +
+	"the alias named while this dataset was written, and if it is, pass --trust-manifest-key with that key's ARN"
+
+// keyTrustHint is trustKeyHint for err, a guard's key refusals:
+// aliasKeyHint when each of them is a recorded alias's (aliasRefusalsOnly).
+func keyTrustHint(err error) string {
+	if aliasRefusalsOnly(err) {
+		return aliasKeyHint
+	}
+	return trustKeyHint
+}
+
+// aliasRefusalsOnly reports whether err holds a *manifest.ManifestKeyError
+// with Alias set, and no other refusal of a key: no ManifestKeyError
+// without it, nor ErrManifestKeyNotTrusted but through one.
+func aliasRefusalsOnly(err error) bool {
+	alias, other := false, false
+	var walk func(error)
+	walk = func(e error) {
+		if e == nil || other {
+			return
+		}
+		if ke, ok := e.(*manifest.ManifestKeyError); ok {
+			alias, other = alias || ke.Alias != "", other || ke.Alias == ""
+			return
+		}
+		if e == manifest.ErrManifestKeyNotTrusted {
+			other = true
+			return
+		}
+		switch u := e.(type) {
+		case interface{ Unwrap() []error }:
+			for _, x := range u.Unwrap() {
+				walk(x)
+			}
+		case interface{ Unwrap() error }:
+			walk(u.Unwrap())
+		}
+	}
+	walk(err)
+	return alias && !other
+}
+
 // manifestTrustHint names the opt-out for err, a guard's refusals
-// (#1560, #2300): trustPlaintextHint for a plaintext manifest's, trustKeyHint
-// for an encrypted one's, both for both.
+// (#1560, #2300): trustPlaintextHint for a plaintext manifest's,
+// keyTrustHint's for an encrypted one's, both for both.
 func manifestTrustHint(err error) string {
 	var plain *manifest.UnauthenticatedManifestError
 	switch key := errors.Is(err, manifest.ErrManifestKeyNotTrusted); {
 	case key && errors.As(err, &plain):
-		return trustPlaintextHint + "; " + trustKeyHint
+		return trustPlaintextHint + "; " + keyTrustHint(err)
 	case key:
-		return trustKeyHint
+		return keyTrustHint(err)
 	}
 	return trustPlaintextHint
 }
@@ -810,7 +858,7 @@ func keysRefusal(w io.Writer, verb string, notes []string, err error) error {
 	case !errors.Is(err, manifest.ErrManifestKeyNotTrusted):
 		return fmt.Errorf("%s refused: %w", verb, err)
 	}
-	return fmt.Errorf("%s refused: %w; %s", verb, err, trustKeyHint)
+	return fmt.Errorf("%s refused: %w; %s", verb, err, keyTrustHint(err))
 }
 
 // warnManifestKeys is keysRefusal for a command that only shows the manifests
@@ -828,7 +876,7 @@ func warnManifestKeys(w io.Writer, notes []string, err error) {
 		return
 	}
 	_, _ = fmt.Fprintf(w, "⚠️  WARNING: a manifest shown is not trusted: %v\n"+
-		"   restore, download, browse, shell, dvc and verify --deep refuse it.\n   💡 %s\n", err, trustKeyHint)
+		"   restore, download, browse, shell, dvc and verify --deep refuse it.\n   💡 %s\n", err, keyTrustHint(err))
 }
 
 // checksumName names m's checksum algorithm for output: "sha256", or
