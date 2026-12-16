@@ -384,6 +384,7 @@ Examples:
 							job.TrustPlaintext = trustPlaintext          // #2214
 							job.TrustManifestKeys = trustKeys            // #2300
 							job.RefusedChunkKeys = report.RefusedKeys()  // #2148
+							job.ReadClasses = report.Classes()           // #2465 review, N3
 							// #2128: the policy the pre-flight passed this restore under.
 							job.Overwrite, job.SkipExisting = existing.overwrite, existing.skip
 							jobErr = jobStore.Save(job)
@@ -1165,7 +1166,7 @@ func printRefusedChunks(w io.Writer, refused []s3pkg.RefusedObject, dryRun bool)
 		verb, fail = "wouldn't be retrieved or read", "would fail"
 	}
 	_, _ = fmt.Fprintf(w, "⚠️  %d object(s) %s, as a read of each would be refused, so nothing is paid or waited "+
-		"for them and their files %s (#2148):\n", len(refused), verb, fail)
+		"for them and their files %s (#2148, #2458):\n", len(refused), verb, fail)
 	for i, r := range refused {
 		if i == maxListedCopies {
 			_, _ = fmt.Fprintf(w, "     and %d more\n", len(refused)-i)

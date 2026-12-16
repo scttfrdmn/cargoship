@@ -743,7 +743,7 @@ read would be refused isn't retrieved, waited for, read, priced, or counted
 against `--max-restore-cost`. The restore names it:
 
 ```
-⚠️  1 object(s) aren't retrieved or read, as a read of each would be refused, so nothing is paid or waited for them and their files fail (#2148):
+⚠️  1 object(s) aren't retrieved or read, as a read of each would be refused, so nothing is paid or waited for them and their files fail (#2148, #2458):
      archives/uploads/20261203-9f3a6c2e1b0d4f57/shard-0/chunk-0.tar.zst
    upload 20261203-9f3a6c2e1b0d4f57's data is stored with SSE-KMS under … it is not trusted
    💡 if you know the manifest is genuine (…), pass --trust-plaintext-manifest
@@ -752,8 +752,8 @@ against `--max-restore-cost`. The restore names it:
 Before, the restore requested the retrieval of such a chunk, paid for it
 (INTELLIGENT_TIERING bills none), and waited hours or saved a job. Then it
 refused every file in the chunk. A chunk in GLACIER_IR or an IA class was
-priced, counted against the cap and read, so S3 billed the read, and then the
-restore refused its files.
+priced and counted against the cap, and a GET was sent for it, which S3 may
+bill as a read, before the restore refused its files.
 
 The restore still restores the files it can read, and fails the files of the
 refused chunks with the refusal. It exits `1` with `restore refused: …`, and
@@ -772,18 +772,31 @@ With `--trust-plaintext-manifest` or `--trust-manifest-key` the chunk is
 trusted, so it is retrieved and read as before.
 
 A restore that saves a job records the refused chunks in the job, and its
-`--json` status gives `chunks_refused`. The job's download checks them again,
-so their files fail with the same refusal, not as objects S3 can't serve yet.
-Its refusal says to pass the flag to `cargoship restore`, run again, and
-not to the download. A download given one of the flags still can't read the
-archived ones, since they weren't retrieved: it says so, fails their files as
-archived, and marks the job failed. One in GLACIER_IR or an IA class is
-readable, so a download given the flag reads it, and says the restore didn't
-price that read. The restore run again with the flag prices them, requests
-the retrieval of the archived ones, and saves a new job, whose download then
-restores them. The first job stays `ready` beside it, so download the new
-one. A job saved before v0.54.0 records none, since its restore retrieved
-them.
+`--json` status gives `chunks_refused`. It also records the storage class of
+each chunk it priced. The job's download checks each chunk it reads by its
+HEAD before any GET, so the files of a refused chunk fail with the same
+refusal, not as objects S3 can't serve yet. A chunk moved into GLACIER_IR or an IA class
+since the restore, as by a lifecycle rule, is judged by its class now.
+
+The download reads no chunk that S3 bills each GB read of and the restore
+didn't price: one it left out, or one in another class when it ran. Such a
+read would spend past the restore's `--max-restore-cost`. Their files fail,
+and the download names them
+([#2458](https://github.com/scttfrdmn/cargoship/issues/2458)).
+
+The download's refusal says to pass the flag to `cargoship restore`, run
+again, and not to the download. A download given one of the flags still
+doesn't read the chunks the restore left out: an archived one wasn't
+retrieved, and a GLACIER_IR or IA one wasn't priced. It says so, fails their
+files, and marks the job failed. The restore run again with the flag prices
+them and applies `--max-restore-cost`. When none of them is archived, it
+restores them at once and saves no job, so the first job stays `ready`, with
+nothing left to download. When some are archived, it requests their
+retrieval and saves a new job, whose download then restores them; download
+that one, as the first stays `ready` beside it.
+
+A job saved before v0.54.0 records neither, since its restore retrieved
+every chunk, and its download reads them as before.
 
 ## Deferred restore jobs
 

@@ -163,11 +163,17 @@ func (o *GlacierObjectInfo) intelligentTiering() bool {
 // ReadBilled reports whether o is readable now but billed for each GB read:
 // in GLACIER_IR, STANDARD_IA or ONEZONE_IA (#1442). A restored copy of an
 // archive object isn't, nor is an object in STANDARD or INTELLIGENT_TIERING.
-// Their retrieval fee is the same at every tier.
 func (o *GlacierObjectInfo) ReadBilled() bool {
-	class := config.StorageClass(o.StorageClass)
-	return o.Status == GlacierObjectAccessible && !pricingfallback.NeedsRestore(class) &&
-		pricingfallback.RetrievalPricePerGB(class, string(DefaultRestoreTier)) > 0
+	return o.Status == GlacierObjectAccessible && ReadBilledClass(o.StorageClass)
+}
+
+// ReadBilledClass reports whether S3 bills each GB read of a readable object
+// in storageClass, as HeadObject names it: GLACIER_IR, STANDARD_IA and
+// ONEZONE_IA (#1442), whose fee is the same at every tier. An archive class
+// bills the restore, not the read of the restored copy.
+func ReadBilledClass(storageClass string) bool {
+	class := config.StorageClass(storageClass)
+	return !pricingfallback.NeedsRestore(class) && pricingfallback.RetrievalPricePerGB(class, string(DefaultRestoreTier)) > 0
 }
 
 // restoreClass is the archive class o is retrieved like: an INTELLIGENT_TIERING
@@ -240,6 +246,19 @@ func (r *AccessibilityReport) Keys() []string {
 		keys[i] = r.Objects[i].Key
 	}
 	return keys
+}
+
+// Classes returns the storage class HeadObject named for each object
+// checked, by the key it was found at ("" for STANDARD, which HEAD doesn't
+// name). It leaves out the Refused ones. A restore's job records it, so its
+// download can tell a read S3 bills that the restore priced from one it
+// didn't (#2465 review, N3).
+func (r *AccessibilityReport) Classes() map[string]string {
+	classes := make(map[string]string, len(r.Objects))
+	for i := range r.Objects {
+		classes[r.Objects[i].Key] = r.Objects[i].StorageClass
+	}
+	return classes
 }
 
 // RefusedKeys returns the key of each Refused object, in order.

@@ -486,63 +486,98 @@ func jobTargets(se *manifest.SelectiveExtractor, m *manifest.Manifest, job *rest
 	return nil, fmt.Errorf("no selection criteria in job %s", job.ID)
 }
 
-// judgeUnretrieved judges again, through gr's guard (chunkRestorer), the
-// objects keys a job's restore didn't retrieve, as a read of each would be
-// refused (#2148), so a read of one it still refuses fails with the refusal.
-// One this download doesn't refuse, as it is given --trust-plaintext-manifest
-// or --trust-manifest-key, or as a lookup that failed then passes now, that
-// is still archived wasn't retrieved, so its files fail: w says so, and how
-// to retrieve it. A check that fails is said on w, and the reads fail as they
-// may.
+// judgeDownload judges, through guard, by its HEAD and before any GET, each
+// object keys names: those a download of job reads. gr is the restorer
+// whose Refuse is guard's (chunkRestorer).
 //
-// #2458: one in GLACIER_IR or an IA class, whose read S3 bills, the restore
-// left out as it does an archived one, and didn't price. One this download
-// doesn't refuse is readable, so it is read: w says that S3 bills the read,
-// which the restore's estimate and any --max-restore-cost didn't count.
-func judgeUnretrieved(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, bucket string, keys []string) {
-	if len(keys) == 0 {
-		return
+// #2148: a read of one guard refuses fails with the refusal and sends no
+// request. One the job's restore left out, as its read would be refused
+// (RefusedChunkKeys), that this download doesn't refuse, as it is given
+// --trust-plaintext-manifest or --trust-manifest-key, or as a lookup that
+// failed then passes now, and that is still archived, wasn't retrieved, so
+// its files fail: w says so, and how to retrieve it.
+//
+// #2465 review, N3: it judged only those the restore left out, so one
+// moved into GLACIER_IR or an IA class since the restore, by a lifecycle
+// rule, was read, and refused only then. Each is judged by its class now.
+//
+// #2465 review, N1: nor is an object read whose read S3 bills and the
+// restore didn't price (ReadClasses): one it left out, or one in another
+// class then. guard withholds its read, which would spend past the
+// restore's --max-restore-cost, and its files fail, with the way past, the
+// restore run again, which prices it and applies the cap. A job saved
+// before v0.54.0 records no classes, so its download reads them as before.
+// An object it can't HEAD is then withheld too, with why: nothing is read
+// that wasn't judged.
+func judgeDownload(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, guard *manifest.ManifestStorageGuard,
+	bucket string, job *restore.Job, keys []string) {
+	left := make(map[string]bool, len(job.RefusedChunkKeys))
+	for _, k := range job.RefusedChunkKeys {
+		left[k] = true
 	}
-	report, err := gr.Check(ctx, bucket, keys, "")
-	if err != nil {
-		_, _ = fmt.Fprintf(w, "⚠️  Couldn't check the %d object(s) the restore didn't retrieve, as their reads would be refused: %v\n",
-			len(keys), err)
-		return
+	var archived, unpriced []string
+	var unchecked []error
+	for _, k := range keys {
+		report, err := gr.Check(ctx, bucket, []string{k}, "")
+		if err != nil {
+			unchecked = append(unchecked, err)
+			if job.ReadClasses != nil {
+				guard.Withhold(k, fmt.Errorf("this download couldn't check it before reading it: %w", err))
+			}
+			continue
+		}
+		for _, f := range append(slices.Clone(report.Frozen), report.InProgress...) {
+			if left[f] {
+				archived = append(archived, f)
+			}
+		}
+		if job.ReadClasses == nil {
+			continue
+		}
+		for i := range report.Objects {
+			o := &report.Objects[i]
+			if class, ok := job.ReadClasses[o.Key]; !o.ReadBilled() || ok && s3pkg.ReadBilledClass(class) {
+				continue
+			}
+			guard.Withhold(o.Key, fmt.Errorf("%s is in %s, which S3 bills each GB read of, and the restore that saved this "+
+				"job didn't price its read; run `cargoship restore` again as before, with any flag this download was given, "+
+				"which prices it and applies --max-restore-cost", o.Key, o.StorageClass))
+			unpriced = append(unpriced, o.Key)
+		}
 	}
-	if archived := append(slices.Clone(report.Frozen), report.InProgress...); len(archived) > 0 {
+	if len(unchecked) > 0 {
+		_, _ = fmt.Fprintf(w, "⚠️  Couldn't check %d of the %d object(s) this download reads: %v\n", len(unchecked), len(keys),
+			unchecked[0])
+	}
+	if len(archived) > 0 {
 		_, _ = fmt.Fprintf(w, "⚠️  The restore didn't retrieve %d object(s), as their reads would be refused, and they are still archived, "+
 			"so their files fail: %s. This download doesn't refuse them; to restore their files, run the restore again, "+
 			"with the same flag if you gave one, which requests their retrieval\n", len(archived), strings.Join(archived, ", "))
 	}
-	var billed []string
-	for i := range report.Objects {
-		if report.Objects[i].ReadBilled() {
-			billed = append(billed, report.Objects[i].Key)
-		}
-	}
-	if len(billed) > 0 {
-		_, _ = fmt.Fprintf(w, "⚠️  The restore didn't price %d object(s) S3 bills each GB read of, as their reads would be refused: %s. "+
-			"This download doesn't refuse them, so it reads them, and S3 bills that, which the restore's estimate and any "+
-			"--max-restore-cost didn't count\n", len(billed), strings.Join(billed, ", "))
+	if len(unpriced) > 0 {
+		_, _ = fmt.Fprintf(w, "⚠️  The restore didn't price %d object(s) S3 bills each GB read of: %s. This download doesn't read "+
+			"them: to restore their files, run `cargoship restore` again as before, with any flag this download was given, "+
+			"which prices them and applies --max-restore-cost (#2458)\n", len(unpriced), strings.Join(unpriced, ", "))
 	}
 }
 
 // jobTrustHint is the way past err, the refusal of a download of job
 // (manifestTrustHint). When the job's restore left out objects whose reads
 // it refused (RefusedChunkKeys, #2148), it neither retrieved nor priced
-// them: a download given the flag fails the files of the archived ones, and
-// marks the job failed (#2454 review, N2), and reads the others unpriced
-// (#2458). The restore, run again with the flag, prices them, requests the
-// retrieval of the archived ones, and saves a job that downloads them. Each
-// flag the hint names is to be passed to the restore (#2454 review, R2).
+// them, so a download given the flag fails their files (#2454 review, N2;
+// #2465 review, N1) and marks the job failed. The restore, run again with
+// the flag, prices them and applies --max-restore-cost, and restores them,
+// or, when some are archived, requests their retrieval and saves a new job
+// that downloads them (#2465 review, N2). Each flag the hint names is to be
+// passed to the restore (#2454 review, R2).
 func jobTrustHint(err error, job *restore.Job) string {
 	if len(job.RefusedChunkKeys) == 0 {
 		return manifestTrustHint(err)
 	}
 	return fmt.Sprintf("%s, and run it again as before: this job's restore left out %d object(s), as their reads would "+
-		"be refused, and neither retrieved nor priced them; the restore given the flag prices them, requests the "+
-		"retrieval of those archived, and saves a job that downloads them", trustHintTo(err, " to `cargoship restore`"),
-		len(job.RefusedChunkKeys))
+		"be refused, and neither retrieved nor priced them; the restore given the flag prices them and applies "+
+		"--max-restore-cost, and restores them, or, when some are archived, requests their retrieval and saves a new job "+
+		"that downloads them", trustHintTo(err, " to `cargoship restore`"), len(job.RefusedChunkKeys))
 }
 
 // jobRefusal is how `restore jobs check` asks, before it requests a job's
@@ -858,14 +893,16 @@ again once the destination can be written, or to another destination with
 			}
 			fmt.Printf("🚀 Restoring files to %s…\n", job.OutputDir)
 
-			// #2148: the objects the restore didn't retrieve, as their reads
-			// would be refused, are judged again, so their files fail with
-			// the refusal, not as objects S3 can't serve yet.
-			judgeUnretrieved(ctx, os.Stdout, chunkRestorer(s3Client, job.RestoreDays, se, storage), bucket, job.RefusedChunkKeys)
-
 			var stats *manifest.RestoreStats
 			targets, err := jobTargets(se, m, job) // the files `restore jobs check` asks about (#2128 review)
 			if err == nil {
+				// #2148, #2465 review N1 and N3: each object the download
+				// reads, but for those only the files --skip-existing keeps
+				// need, is judged by its HEAD first, so a read the guard
+				// refuses, or that S3 bills and the restore didn't price,
+				// sends no request.
+				judgeDownload(ctx, os.Stdout, chunkRestorer(s3Client, job.RestoreDays, se, storage), storage, bucket, job,
+					keysPast(se, targets, nil, se.SkippedTargets(targets, job.OutputDir)))
 				stats, err = se.BatchRestore(ctx, targets, job.OutputDir)
 			}
 

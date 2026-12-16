@@ -101,7 +101,9 @@ func TestJobTrustHint(t *testing.T) {
 	hint := jobTrustHint(refusal, &restore.Job{RefusedChunkKeys: []string{"p/a", "p/b"}})
 	assert.Contains(t, hint, "pass --trust-plaintext-manifest to `cargoship restore`, and run it again as before: this job's "+
 		"restore left out 2 object(s), as their reads would be refused, and neither retrieved nor priced them")
-	assert.Contains(t, hint, "the restore given the flag prices them, requests the retrieval of those archived")
+	assert.Contains(t, hint, "the restore given the flag prices them and applies --max-restore-cost, and restores them, or, "+
+		"when some are archived, requests their retrieval and saves a new job that downloads them",
+		"a new job only when there is something to retrieve (#2465 review, N2)")
 	keyed := jobTrustHint(fmt.Errorf("sealed: %w", manifest.ErrManifestKeyNotTrusted), &restore.Job{RefusedChunkKeys: []string{"p/a"}})
 	assert.Contains(t, keyed, "pass --trust-manifest-key with that key's ARN to `cargoship restore`, and run it again")
 

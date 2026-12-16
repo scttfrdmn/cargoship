@@ -31,6 +31,21 @@ func (g *ManifestStorageGuard) JudgeStored(ctx context.Context, key string, enc 
 	return err
 }
 
+// Withhold makes a later read of data object key fail with err, and send no
+// request, when the guard fails reads (FailReads), as a read of one
+// JudgeStored refused does. It isn't a refusal of a manifest: Err doesn't
+// report it. A job's download withholds a read S3 bills that its restore
+// didn't price (#2465 review, N1): the read would spend past the
+// --max-restore-cost the restore applied.
+func (g *ManifestStorageGuard) Withhold(key string, err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.prejudged == nil {
+		g.prejudged = map[string]error{}
+	}
+	g.prejudged[key] = err
+}
+
 // readCheck is the check a read of a data object stored as enc takes:
 // check for data under a KMS key, checkSealed for data outside KMS. GetObject
 // and JudgeStored both take it, so the pre-flight judges an object as its

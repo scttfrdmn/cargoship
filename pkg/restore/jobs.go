@@ -112,6 +112,14 @@ type Job struct {
 	// as objects S3 can't serve yet, and no request is sent for them. A job
 	// saved before v0.54.0 doesn't record them: its restore retrieved them.
 	RefusedChunkKeys []string `json:"refused_chunk_keys,omitempty"`
+	// ReadClasses is the storage class S3 named for each of ChunkKeys when
+	// the restore priced their retrieval ("" for STANDARD). The download
+	// reads no object S3 bills each GB read of whose read the restore didn't
+	// price, as it was in another class then, or left out (#2465 review, N1,
+	// N3): the read would spend past the restore's --max-restore-cost. A job
+	// saved before v0.54.0 doesn't record it, so its download reads as
+	// before.
+	ReadClasses map[string]string `json:"read_classes,omitempty"`
 	// Bucket is the S3 bucket (parsed from S3URL for convenience).
 	Bucket string `json:"bucket"`
 	// EstimatedCostUSD is the approximate retrieval fee.
