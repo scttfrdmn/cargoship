@@ -424,20 +424,31 @@ func (p *Pipeline) skippedCopies(left []SkippedFile) []SkippedFile {
 // recheckOriginals stats each original the builder records as stored
 // without a checksum again, and records in index any change since it was
 // hashed (manifest.Builder.UncheckedOriginals, #2309 review). It opens each
-// as the archiver does (probeContainedSourceFile). On a volume that keeps no
+// as the archiver does (probeContainedSourceFile), below the root the run
+// holds (#2273 review), on the run's mounts. On a volume that keeps no
 // status change time (statusChangeTime: FAT, exFAT), a rewrite that kept the
 // size and set the modification time back isn't seen.
 func (p *Pipeline) recheckOriginals(builder *manifest.Builder, index *manifest.FileDeduplicationIndex) {
+	mounts := p.runMounts()
 	for _, loc := range builder.UncheckedOriginals(index) {
-		info, err := statSource(p.config.SourcePath, loc.Path)
+		info, err := statSource(p.config.SourcePath, loc.Path, mounts)
 		index.RecheckOriginal(loc, info, err)
 	}
 }
 
-// statSource is the stat of the source file at path, opened below root,
-// with its change time on Windows too (changetime.Stat, #2418).
-func statSource(root, path string) (os.FileInfo, error) {
-	f, err := probeContainedSourceFile(root, path, "", nil)
+// runMounts is the run's mounts (#1732 review round 6), which hold its
+// source root (#2273): its scanner's; nil before the run starts its stages.
+func (p *Pipeline) runMounts() *smbMounts {
+	if p.scanner == nil || p.scanner.config == nil {
+		return nil
+	}
+	return p.scanner.config.mounts
+}
+
+// statSource is the stat of the source file at path, opened below root on
+// mounts, with its change time on Windows too (changetime.Stat, #2418).
+func statSource(root, path string, mounts *smbMounts) (os.FileInfo, error) {
+	f, err := probeContainedSourceFile(root, path, "", mounts)
 	if err != nil {
 		return nil, err
 	}

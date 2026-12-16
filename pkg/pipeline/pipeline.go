@@ -24,6 +24,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithy "github.com/aws/smithy-go"
+	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	s3transport "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -373,11 +374,9 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			builder.SetSourceLink(filepath.ToSlash(config.SourceLink))
 			// #2297: how the source compares names, so a merge of the
 			// chain finds a type change whose names differ only in case.
-			probe := manifest.ProbeSourceFoldsCase
-			if config.ProbeSourceCase != nil {
-				probe = config.ProbeSourceCase
-			}
-			builder.SetSourceFoldsCase(probe(config.SourcePath))
+			// #2273 review: through the root the caller holds, when it
+			// holds one, as the run reads the source through it.
+			builder.SetSourceFoldsCase(probeSourceCase(config))
 		}
 
 		p.manifestBuilder = builder
@@ -483,6 +482,15 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	if err := p.refuseNoStoredFiles(); err != nil {
 		return nil, err
 	}
+	// #2273: the run reads its source through one handle on its root, the
+	// caller's or one opened here, so a directory on the root's path, or
+	// the root itself, swapped for a link during the run changes nothing it
+	// reads: the scan's walk, and every open of a source file.
+	srcRoot, releaseRoot, err := p.holdSourceRoot(rootPath)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseRoot()
 
 	// #1436: before the first write, since S3 overwrites without asking.
 	if err := p.checkUploadIDUnused(ctx); err != nil {
@@ -539,6 +547,7 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	// mounts, which the scan and the reads judge identities on, is this run's
 	// alone: a later run (the next ghostship cycle) looks them up again.
 	mounts := newSMBMounts()
+	mounts.root = srcRoot // #2273
 	// #2369: a resume re-reads what it would skip, where checksums were recorded.
 	p.recheckStored(ctx, mounts)
 	if err := p.startStages(ctx, rootPath, mounts); err != nil {
@@ -866,6 +875,47 @@ func buildScannerConfig(cfg *PipelineConfig, rootPath string) *ScannerConfig {
 		TierChunkingStrategy:       cfg.TierChunkingStrategy,          // Issue #164: Tier chunking strategy
 		MagikaConfig:               cfg.MagikaConfig,                  // Issue #30: AI file-type detection
 	}
+}
+
+// probeSourceCase is how the source compares names (#2297,
+// manifest.ProbeSourceFoldsCase): through the root the caller holds
+// (PipelineConfig.SourceRoot), when it holds one (#2273 review), as a
+// ghostship cycle reads its watch path through one handle, opened before
+// its checks of the path; by the source's path otherwise.
+func probeSourceCase(config *PipelineConfig) *bool {
+	switch {
+	case config.ProbeSourceCase != nil:
+		return config.ProbeSourceCase(config.SourcePath)
+	case config.SourceRoot != nil:
+		return manifest.ProbeSourceFoldsCaseAt(config.SourceRoot)
+	}
+	return manifest.ProbeSourceFoldsCase(config.SourcePath)
+}
+
+// holdSourceRoot is the root the run reads rootPath through (#2273), and
+// what releases it when the run is done: the caller's
+// PipelineConfig.SourceRoot, which must be of rootPath and which the caller
+// closes, or one opened here, which release closes. A caller's root must be
+// a directory held open (sourcefs.Root.Held), or the run would read its
+// source by its path (#2273 review, round 2).
+func (p *Pipeline) holdSourceRoot(rootPath string) (root *sourcefs.Root, release func(), err error) {
+	if r := p.config.SourceRoot; r != nil {
+		if r.Path() != rootPath {
+			return nil, nil, fmt.Errorf("refusing to run: the source root held open is %s, not %s, the root "+
+				"the run was given", r.Path(), rootPath)
+		}
+		if !r.Held() {
+			why := "it was no directory when it was opened"
+			if err := r.Err(); err != nil {
+				why = fmt.Sprintf("it couldn't be opened: %v", err)
+			}
+			return nil, nil, fmt.Errorf("refusing to run: the source root %s the run was given to read through "+
+				"isn't a directory held open (%s), so the run would read its source by its path (#2273)", r.Path(), why)
+		}
+		return r, func() {}, nil
+	}
+	r := sourcefs.Open(rootPath)
+	return r, func() { _ = r.Close() }, nil
 }
 
 // startStages builds and starts the run's stages, which read source files'
