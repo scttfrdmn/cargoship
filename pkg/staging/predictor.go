@@ -123,6 +123,11 @@ type StagingBufferManager struct {
 	// under mu, which StageChunk holds as it queues. stopOnce ends it once.
 	stopped  bool
 	stopOnce sync.Once
+
+	// beforeStore, when set, runs in a worker once its request's chunk is
+	// decided and before it is stored, so a test can release a chunk in
+	// between (#2449).
+	beforeStore func()
 }
 
 // StagedChunk represents a chunk that has been pre-processed and staged.

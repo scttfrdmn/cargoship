@@ -228,10 +228,15 @@ Examples:
 			// #1249: record what the migration stored, under the rule upload
 			// and sync follow: with --project, or into an existing budget store.
 			// The upload is in S3 even if --delete-original was then refused.
+			// #2275: each chunk billed at its class's minimum, where the run
+			// knows each one's size (MigrateResult.SmallObjects); it was billed
+			// on their average size, which bills a mix of sizes low.
 			if result.UploadID != "" {
 				recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 					projectID: projectID, storageClass: storageClass, region: cfg.Region,
 					uploadID: result.UploadID, bytes: result.BytesUploaded, stored: result.StoredBytes, objects: result.ObjectsStored,
+					usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.BytesUploaded,
+						StoredBytes: result.StoredBytes, Objects: result.ObjectsStored, Small: result.SmallObjects}},
 					location: cost.UploadLocation(destBucket, destPrefix),
 				})
 			}

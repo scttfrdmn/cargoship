@@ -10,6 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -412,6 +413,9 @@ type Pipeline struct {
 	replacedCopies  map[string]bool
 	undeleted       map[types.StorageClass]ClassTotal
 	replacedDeleted map[types.StorageClass]ClassTotal
+	// replacedSmall is, of replacedDeleted's objects, those whose sizes the
+	// run knows, and those under 128 KB (#2275, Result.ReplacedSmallByClass).
+	replacedSmall map[types.StorageClass]SmallTotal
 	// #2004: when Run started, by the local clock, and what the sweep of a
 	// resumed upload removed (Result.Swept). The sweep leaves anything S3
 	// dates from then on. Set and read on Run's goroutine.
@@ -535,6 +539,15 @@ type PipelineConfig struct {
 	// followed it to the directory in SourcePath (#1359, manifest.ResolveSourceRoot).
 	// Recorded in the manifest as source_link; empty for a directory.
 	SourceLink string
+	// SourceRoot, when set, is the source root the run reads through (#2273):
+	// opened by the caller at the path Run is given, which it must be, and
+	// closed by the caller after Run. Run refuses one that isn't a directory
+	// held open (sourcefs.Root.Held). A ghostship cycle opens its watch path
+	// once, and its delta scan and the pipeline read the same directory
+	// whatever happens to its path. NewPipeline probes whether the source
+	// ignores case through it too (#2273 review). nil has the run open the
+	// root itself.
+	SourceRoot *sourcefs.Root
 
 	// ProbeSourceCase, when set, answers in place of
 	// manifest.ProbeSourceFoldsCase whether the source ignores case (#2297
@@ -799,6 +812,11 @@ type Result struct {
 	// storage duration for the rest of it, so the budget books that early
 	// deletion, as it does the sweep's (ByClass).
 	ReplacedDeleted map[types.StorageClass]ClassTotal
+	// ReplacedSmallByClass is, of each class's ReplacedDeleted objects,
+	// those whose sizes the run knows, and of them those under 128 KB
+	// (#2275), as SmallByClass counts StoredByClass's. DeletedSmallIn gives
+	// them, with the sweep's (SweepTotal.SmallByClass).
+	ReplacedSmallByClass map[types.StorageClass]SmallTotal
 	// SmallByClass is, of each class's StoredByClass objects, those whose
 	// sizes the run knows, and of them those under 128 KB, which S3 bills at
 	// the class's minimum (#2198). SmallObjectsIn gives them where it knows

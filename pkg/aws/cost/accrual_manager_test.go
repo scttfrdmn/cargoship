@@ -1119,7 +1119,7 @@ func TestManager_AsksAgainOnceThePriceListAnswers(t *testing.T) {
 // Price List's price changed, leaves it, and asks nothing for it.
 func TestManager_RepricesAProvisionalAdoptionOnce(t *testing.T) {
 	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
-	old := legacyRecord("old", "p", "STANDARD", gib, time.Now().Add(-time.Hour))
+	old := legacyRecord("old", "p", "STANDARD", gib, recordedAt2446.Add(-time.Hour))
 	old.Region, old.Cost, old.OriginalCost = "sa-east-1", 0.5, 0.5
 	listed := regionalPricingClient{"sa-east-1": {"Standard": "0.0405"}}
 	reset := errors.New("read tcp 10.0.0.2:51234->54.239.0.1:443: read: connection reset by peer")
@@ -1128,7 +1128,10 @@ func TestManager_RepricesAProvisionalAdoptionOnce(t *testing.T) {
 			store, sibling := localTestStore(t)
 			writeLegacyStore(t, store, LedgerState{Records: []CostRecord{old}})
 			c := &countingPricingClient{listed: listed, failOnce: map[string]error{"sa-east-1": reset}}
+			// Each manager saves on a clock pinned at recordedAt2446, the
+			// record an hour old, as it was on the wall clock (#2446).
 			m := testManager(t, store, nil)
+			pinAccrualClock(t, m, recordedAt2446)
 			m.pricingMgr.config.UseAWSPricingAPI, m.pricingMgr.pricingAPI = true, c
 			require.NoError(t, m.RecordCompletedUploadByClass(context.Background(), "up1", twoClassUsage[:1], "us-east-1", "up1", "p", nil))
 			e, stored := storedEntries(t, sibling)[AccrualID(old)]
@@ -1139,6 +1142,7 @@ func TestManager_RepricesAProvisionalAdoptionOnce(t *testing.T) {
 
 			if next == "the next process" {
 				m = testManager(t, store, nil)
+				pinAccrualClock(t, m, recordedAt2446)
 				m.pricingMgr.config.UseAWSPricingAPI, m.pricingMgr.pricingAPI = true, c
 			} else {
 				sinceTheFailure(m.pricingMgr, pricelist.FailureRetryAfter)
@@ -1152,6 +1156,7 @@ func TestManager_RepricesAProvisionalAdoptionOnce(t *testing.T) {
 
 			dearer := &countingPricingClient{listed: regionalPricingClient{"sa-east-1": {"Standard": "0.05"}}}
 			m = testManager(t, store, nil)
+			pinAccrualClock(t, m, recordedAt2446)
 			m.pricingMgr.config.UseAWSPricingAPI, m.pricingMgr.pricingAPI = true, dearer
 			require.NoError(t, m.RecordCompletedUploadByClass(context.Background(), "up3", twoClassUsage[:1], "us-east-1", "up3", "p", nil))
 			again := storedEntries(t, sibling)[AccrualID(old)]

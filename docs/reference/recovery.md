@@ -667,6 +667,16 @@ came from:
    if an `upload --incremental` without `--encrypt-manifest`, by a CargoShip
    older than v0.52.0, wrote it after the key changed.
 
+From Glacier or Deep Archive, since v0.54.0, the restore finds this before it
+requests any retrieval. It doesn't retrieve the chunks whose reads it would
+refuse, so you aren't billed for them and the restore doesn't wait on them. It
+names them, and restores the rest
+([#2148](https://github.com/scttfrdmn/cargoship/issues/2148); see
+[Chunks whose reads would be refused](/guides/restoring#refused-chunks)).
+A restore with the flag then requests their retrieval. For a saved job, pass
+the flag to the restore, run again, not to `restore jobs download`: the job's
+download can't read the chunks its restore didn't retrieve.
+
 If the manifest is genuine, pass `--trust-plaintext-manifest` to the command (the
 DVC remote can't pass it; see
 [the DVC plugin](/guides/dvc/plugin#a-plaintext-manifest-is-refused)). To stop
@@ -811,7 +821,18 @@ version's bytes under those files' names
 ([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)).
 
 1. **Change nothing yet.** Don't prune, delete or balance the version: each can
-   remove the chunks the repair points back at.
+   remove the chunks the repair points back at. Since v0.54.0, `dataset prune`
+   and `delete` refuse such a version, their dry runs too
+   (`refusing to prune: version … holds N file(s) …`, exit `1`), until it is
+   repaired or `--accept-unresolved` marks it checked. They refuse a version
+   with an ORDER UNKNOWN file too, until their own `--accept-unresolved`
+   ([#2432](https://github.com/scttfrdmn/cargoship/issues/2432)). Of a copy,
+   which `balance --repair` refuses, `delete` only warns, and `dataset prune`
+   refuses until its `--accept-unresolved`: repair the original and copy it
+   again instead, where you can. A release
+   before v0.54.0 doesn't, so stop any scheduled prune or delete that one runs.
+   If a refusal names an archived chunk, restore it first: it may be the only
+   copy of the file's own bytes.
 2. **See the repair:** `cargoship balance s3://BUCKET/PREFIX/uploads/UPLOAD_ID --repair`,
    the command the output names, is a dry run. It shows each MISBALANCED file it
    would point back at its original chunk, which still holds its own bytes, and
@@ -1346,7 +1367,12 @@ above it, was replaced, …`, or `… can't be read now (…), though it could w
 this cycle checked it, …`. Since v0.53.0 a cycle checks its watch directory
 again just before its scan, just after it and just before its upload, and
 stops if a link appeared on the path or the directory was replaced
-([#2206](https://github.com/scttfrdmn/cargoship/issues/2206)). The cycle
+([#2206](https://github.com/scttfrdmn/cargoship/issues/2206)). Since v0.54.0
+the directory it records is the one it opens for its reads, just after its
+link check, and it stops with `… was a symbolic link when this cycle opened
+it, …` when the watch path was a link by then, or `… was no directory when
+this cycle opened it, …` when it was a file, or on Windows a junction
+([#2273](https://github.com/scttfrdmn/cargoship/issues/2273)). The cycle
 stored nothing for that watch path. `fleet status` shows the writer
 `HEALTHY NO`, with the message as its last error, and the next cycle checks
 the path afresh.
