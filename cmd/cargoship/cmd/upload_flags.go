@@ -241,7 +241,7 @@ func keptEncryptionNotice(ctx context.Context, previous, replaced *manifest.Mani
 	if n := len(encrypted) - len(named); n > 0 {
 		list += fmt.Sprintf(", and %d more", n)
 		how = "them. Delete those named first, " + order + ". Then delete the rest, which `cargoship dataset versions " +
-			where + " --dataset-id " + dataset + "` marks encrypted, the same way: the highest version first, the " +
+			shellArg(where) + " --dataset-id " + shellArg(dataset) + "` marks encrypted, the same way: the highest version first, the " +
 			"furthest down the chain"
 	}
 	return fmt.Sprintf(modeMixWarningPrefix+"this full version has a plaintext manifest, but the dataset it continues "+

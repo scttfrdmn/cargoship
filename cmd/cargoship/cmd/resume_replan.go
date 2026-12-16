@@ -161,7 +161,8 @@ func resumeGuard(state *resume.UploadState) manifest.DeletionGuard {
 		empty = "--allow-empty-source (allow_empty_source in a watch path's config)"
 		most = "--max-delete-percent (max_delete_percent in a watch path's config)"
 	}
-	on := fmt.Sprintf(" on a new run, once `cargoship resume clean %s` removes this upload's resume state", state.UploadID)
+	on := fmt.Sprintf(" on a new run, once `cargoship resume clean %s` removes this upload's resume state",
+		shellArg(state.UploadID))
 	return manifest.DeletionGuard{AllowEmptySource: s.AllowEmptySource, MaxDeletePercent: s.MaxDeletePercent,
 		EmptySourceOptIn: empty + on, MaxDeleteOptIn: most + on}
 }
@@ -276,14 +277,15 @@ func (e *nothingLeftError) Error() string {
 			"%s, the version it builds on, %s gone from it. %s. If those files really are gone, remove the upload's "+
 			"resume state with `cargoship resume clean %s`, delete what it stored with `cargoship delete %s`, and run "+
 			"%s again, which records them deleted", e.planned, files, e.uploadID, e.root, e.gone,
-			plural(e.gone, "file", "files"), e.prevUploadID, plural(e.gone, "is", "are"), check, e.uploadID, e.upload,
+			plural(e.gone, "file", "files"), e.prevUploadID, plural(e.gone, "is", "are"), check, shellArg(e.uploadID),
+			shellArg(e.upload),
 			cycleName(e.cycle))
 	}
 	return fmt.Sprintf("resume refused: none of the %d %s upload %s was storing is in %s now, and nothing else in it has "+
 		"changed since upload %s, the version it builds on. %s. If the source really is as it should be, the upload "+
 		"has nothing left to store: remove its resume state with `cargoship resume clean %s`, and delete what it "+
-		"stored with `cargoship delete %s`", e.planned, files, e.uploadID, e.root, e.prevUploadID, check, e.uploadID,
-		e.upload)
+		"stored with `cargoship delete %s`", e.planned, files, e.uploadID, e.root, e.prevUploadID, check,
+		shellArg(e.uploadID), shellArg(e.upload))
 }
 
 // deletionsOverCapError refuses the resume of a sync's upload whose
@@ -325,7 +327,8 @@ func (e *deletionsOverCapError) Error() string {
 		"kept. If the deletions are real, remove the upload's resume state with `cargoship resume clean %s`, delete "+
 		"what it stored with `cargoship delete %s` once nothing under it has been written for 15 minutes (delete "+
 		"refuses sooner), and run %s again with a higher %s (100 turns the cap off), which records them deleted",
-		e.uploadID, c.Deleted, c.PreviousFiles, e.prevUploadID, c.Percent(), limit, e.again, e.uploadID, e.upload,
+		e.uploadID, c.Deleted, c.PreviousFiles, e.prevUploadID, c.Percent(), limit, e.again, shellArg(e.uploadID),
+		shellArg(e.upload),
 		cycleName(e.cycle), most)
 }
 
@@ -336,7 +339,7 @@ func (e *deletionsOverCapError) Unwrap() error { return e.err }
 func (w incrementalWay) again(id string) string {
 	switch w.by {
 	case resumeByCommand:
-		return "`cargoship resume " + id + "`"
+		return "`cargoship resume " + shellArg(id) + "`"
 	case resumeByCreate:
 		return "the same `cargoship create upload --resume` command"
 	}

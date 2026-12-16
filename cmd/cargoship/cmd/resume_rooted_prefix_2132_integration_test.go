@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -178,7 +179,7 @@ func (r strayRefusal) assertRefused(t *testing.T, e *uploadEmulator, out string,
 		assert.ErrorContains(t, err, "so a chunked upload couldn't be restored")
 	}
 	assert.ErrorContains(t, err, "Nothing was written")
-	assert.ErrorContains(t, err, fmt.Sprintf("`cargoship upload %s %s`", shellWord(r.src), dest))
+	assert.ErrorContains(t, err, fmt.Sprintf("`cargoship upload %s %s`", shellarg.Quote(r.src), shellarg.Quote(dest)))
 	assert.ErrorContains(t, err, "`cargoship resume clean "+r.id+"`")
 	assert.ErrorContains(t, err, "https://cargoship.app/guides/resuming#removing-what-a-stopped-run-stored-under-a-stray-prefix")
 	assert.NotContains(t, err.Error(), "aws s3 rm", "the guide gives the commands")

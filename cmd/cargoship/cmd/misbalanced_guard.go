@@ -287,7 +287,7 @@ func (g *misbalancedGuard) refusal(verb, why string) error {
 		var repairs []string
 		for _, c := range g.failed {
 			n += len(c.Misbalanced) + len(c.Unresolved)
-			url := uploadURL(g.bucket, g.prefix, c.UploadID)
+			url := shellArg(uploadURL(g.bucket, g.prefix, c.UploadID)) // #2046
 			repairs = append(repairs, fmt.Sprintf("`cargoship balance %s --repair`, then the same with --execute; "+
 				"for files it can't repair, `cargoship balance %s --repair --execute --accept-unresolved`", url, url))
 		}

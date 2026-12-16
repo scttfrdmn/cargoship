@@ -441,8 +441,8 @@ func TestProjectMonthHint(t *testing.T) {
 	for _, tc := range []struct{ project, want string }{
 		{"p1", "budget set --period monthly -- p1"},
 		{"-x", "budget set --period monthly -- -x"},
-		{"it's", `budget set --period monthly -- 'it'\''s'`},
-		{"=p", "budget set --period monthly -- '=p'"},
+		{"it's", onPlatform(`budget set --period monthly -- 'it'\''s'`, `budget set --period monthly -- 'it''s'`)},
+		{"=p", onPlatform("budget set --period monthly -- '=p'", "budget set --period monthly -- =p")},
 	} {
 		t.Run(tc.project, func(t *testing.T) {
 			assert.Equal(t, tc.want, projectMonthHint(tc.project))

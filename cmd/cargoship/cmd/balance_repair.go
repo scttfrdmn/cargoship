@@ -339,7 +339,7 @@ func removeLegacyRepairCopies(ctx context.Context, w io.Writer, s3Client *s3.Cli
 		return fmt.Errorf("%sstoring the repaired manifest of %s again, once balance --repair removed its pre-#1012 "+
 			"copy, failed, so what is at s3://%s/%s now can't be told: %w. Check it with `cargoship verify %s --deep`, "+
 			"and run balance --repair --execute again if it is there", lead, m.UploadID, bucket, current, lerr,
-			uploadURL(bucket, m.Prefix, m.UploadID))
+			shellArg(uploadURL(bucket, m.Prefix, m.UploadID)))
 	default:
 		return fmt.Errorf("%sa pre-#1012 manifest of %s, which names the chunks the repair moved its files out of, could "+
 			"not be removed: %w. The repair is stored; run balance --repair --execute again to remove it",
@@ -359,7 +359,7 @@ func checkRepairedManifest(ctx context.Context, s3Client *s3.Client, kmsClient *
 		// repaired again, as they name no rebalance chunk now.
 		return fmt.Errorf("the repaired manifest of %s is stored, but reading it back to check it failed: %w. A rerun "+
 			"of balance --repair doesn't check the files it repaired again; check what the manifest names with "+
-			"`cargoship verify %s --deep`", m.UploadID, err, uploadURL(bucket, prefix, m.UploadID))
+			"`cargoship verify %s --deep`", m.UploadID, err, shellArg(uploadURL(bucket, prefix, m.UploadID)))
 	}
 	type ident struct {
 		path string

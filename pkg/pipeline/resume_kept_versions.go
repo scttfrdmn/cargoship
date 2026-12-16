@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -331,7 +332,7 @@ func refuseNamedResume(ctx context.Context, config *PipelineConfig, names otherN
 // --upload-id to leave out, so it says to remove that state, and what
 // starts afresh then.
 func namedRemedy(config *PipelineConfig) string {
-	clean := "`cargoship resume clean " + config.ResumeUploadID + "`"
+	clean := "`cargoship resume clean " + shellarg.Quote(config.ResumeUploadID) + "`"
 	switch config.SyncCycle {
 	case resume.CycleGhostship:
 		return "remove its local resume state with " + clean + ", and the agent's next cycle starts afresh"
