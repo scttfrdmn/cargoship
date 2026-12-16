@@ -105,13 +105,13 @@ func TestJobTrustHint(t *testing.T) {
 		"when some are archived, requests their retrieval and saves a new job that downloads them",
 		"a new job only when there is something to retrieve (#2465 review, N2)")
 	keyed := jobTrustHint(fmt.Errorf("sealed: %w", manifest.ErrManifestKeyNotTrusted), &restore.Job{RefusedChunkKeys: []string{"p/a"}})
-	assert.Contains(t, keyed, "pass --trust-manifest-key with that key's ARN to `cargoship restore`, and run it again")
+	assert.Contains(t, keyed, "pass --trust-manifest-key with each key's ARN to `cargoship restore`, and run it again") // #2415
 
 	both := errors.Join(refusal, fmt.Errorf("sealed: %w", manifest.ErrManifestKeyNotTrusted))
 	require.Equal(t, trustPlaintextHint+"; "+trustKeyHint, manifestTrustHint(both), "a refusal of both kinds")
 	hint = jobTrustHint(both, &restore.Job{RefusedChunkKeys: []string{"p/a"}})
-	assert.Contains(t, hint, "pass --trust-plaintext-manifest to `cargoship restore`; if the key", "the first flag names the restore")
-	assert.Contains(t, hint, "pass --trust-manifest-key with that key's ARN to `cargoship restore`, and run it again",
+	assert.Contains(t, hint, "pass --trust-plaintext-manifest to `cargoship restore`; a change of key", "the first flag names the restore")
+	assert.Contains(t, hint, "pass --trust-manifest-key with each key's ARN to `cargoship restore`, and run it again",
 		"and so does the second")
 	assert.Equal(t, 2, strings.Count(hint, "to `cargoship restore`"), "once for each: %s", hint)
 }

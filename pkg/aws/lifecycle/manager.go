@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -44,6 +45,25 @@ type StoragePricer interface {
 func (m *Manager) WithPricer(p StoragePricer) *Manager {
 	m.pricer = p
 	return m
+}
+
+// MonitoringPricer prices INTELLIGENT_TIERING's monitoring fee on monitored
+// objects, at list and net of the user's contract pricing. costs.Calculator
+// is one. A StoragePricer that is one prices EstimateSavingsOf's fee too
+// (#2444).
+type MonitoringPricer interface {
+	MonitoringAmount(class config.StorageClass, monitored int64) pricing.Amount
+}
+
+// monitoringAmount is class's monitoring fee on monitored objects a month,
+// at list and net: m's pricer's, when it is a MonitoringPricer, else the
+// canonical table's at list.
+func (m *Manager) monitoringAmount(class config.StorageClass, monitored int64) pricing.Amount {
+	if p, ok := m.pricer.(MonitoringPricer); ok {
+		return p.MonitoringAmount(class, monitored)
+	}
+	fee := pricingfallback.MonitoringCostOf(class, monitored)
+	return pricing.NewAmount(fee, fee)
 }
 
 // storageRate is class's storage price per GB-month, at list and net: m's
@@ -582,8 +602,23 @@ func (m *Manager) validateRule(rule LifecycleRule) error {
 	return nil
 }
 
-// EstimateSavings calculates potential savings from a lifecycle policy
+// EstimateSavings calculates potential savings from a lifecycle policy. It
+// is EstimateSavingsOf with the objects not known, so INTELLIGENT_TIERING's
+// monitoring fee isn't counted.
 func (m *Manager) EstimateSavings(ctx context.Context, template PolicyTemplate, currentSizeGB float64) (*SavingsEstimate, error) {
+	return m.EstimateSavingsOf(ctx, template, currentSizeGB, 0)
+}
+
+// EstimateSavingsOf is EstimateSavings of currentSizeGB stored as objects
+// objects. A template whose last transition is to INTELLIGENT_TIERING is
+// charged its monitoring fee, on as many of them as currentSizeGB can hold
+// at 128 KB each (pricingfallback.MonitoredAtMost), which is each of them
+// when none is smaller (#2444): S3 doesn't move an object smaller than that
+// to the class with a lifecycle rule, and charges the fee on each it
+// monitors. The fee was left out, so a bucket of such objects was estimated
+// low. With objects 0 or less, they aren't known, and it isn't counted.
+func (m *Manager) EstimateSavingsOf(ctx context.Context, template PolicyTemplate, currentSizeGB float64,
+	objects int64) (*SavingsEstimate, error) {
 	// This is a simplified calculation - real implementation would consider:
 	// - Current storage class distribution
 	// - Access patterns
@@ -612,8 +647,16 @@ func (m *Manager) EstimateSavings(ctx context.Context, template PolicyTemplate, 
 			finalStorageClass := config.StorageClass(rule.Transitions[len(rule.Transitions)-1].StorageClass)
 			estimate.FinalStorageClass = string(finalStorageClass)
 			estimate.OptimizedMonthly = m.storageRate(ctx, finalStorageClass).Cost(currentSizeGB)
+			estimate.MonitoredObjects, estimate.Monitoring = 0, pricing.Amount{}
+			if finalStorageClass == config.StorageClassIntelligentTiering && objects > 0 {
+				bytes := int64(math.Round(currentSizeGB * (1 << 30)))
+				estimate.MonitoredObjects = pricingfallback.MonitoredAtMost(objects, bytes)
+				estimate.Monitoring = m.monitoringAmount(finalStorageClass, estimate.MonitoredObjects)
+				estimate.OptimizedMonthly = estimate.OptimizedMonthly.Plus(estimate.Monitoring)
+			}
 		}
 	}
+	estimate.Objects = max(objects, 0)
 
 	estimate.CurrentMonthlyCost = estimate.CurrentMonthly.NetCost
 	estimate.OptimizedMonthlyCost = estimate.OptimizedMonthly.NetCost
@@ -639,6 +682,14 @@ type SavingsEstimate struct {
 	// FinalStorageClass is the class the template's last transition moves
 	// chunks to, which OptimizedMonthlyCost prices; "" when it has none.
 	FinalStorageClass string `json:"final_storage_class,omitempty"`
+	// Objects is how many objects CurrentSizeGB is stored as, 0 when not
+	// known (EstimateSavingsOf).
+	Objects int64 `json:"objects,omitempty"`
+	// MonitoredObjects are those of Objects INTELLIGENT_TIERING charges its
+	// monitoring fee on, when FinalStorageClass is it, and Monitoring the
+	// fee a month, which OptimizedMonthly includes (#2444).
+	MonitoredObjects int64          `json:"monitored_objects,omitempty"`
+	Monitoring       pricing.Amount `json:"monitoring_list_net"`
 	// CurrentMonthly and OptimizedMonthly are CurrentMonthlyCost and
 	// OptimizedMonthlyCost at list prices and net of the contract pricing
 	// (#1391); those two, and the savings, are the net.

@@ -536,8 +536,8 @@ for you and reports the estimated cost:
   It compares the **net** retrieval cost, after your
   [contract pricing](/guides/cost/pricing#contract-pricing).
 - `--dry-run` — show the size and estimated cost without requesting a retrieval or
-  restoring anything. It writes nothing at the destination, so it doesn't check
-  what the restore is refused for there
+  restoring anything. It writes nothing at the destination, so it doesn't probe
+  it, but it says whether the restore would be refused there, or may be
   (see [Refused before any retrieval](#refused-before-any-retrieval)).
 
 A chunk in INTELLIGENT_TIERING that S3 has moved to one of its opt-in archive
@@ -586,8 +586,9 @@ For a small upload whose one chunk is in DEEP_ARCHIVE, the dry run prints:
    Retrieval cost:    $0.0007 USD (Standard tier)
    Data transfer out: $0.0027 USD
                       if the data leaves AWS for the internet; to EC2 in us-east-1 it transfers nothing billable
-   Not checked:       whether two files restore to one path there, or files are already there;
-                      the restore checks both before it requests a retrieval or writes anything
+   Not checked:       whether the destination ignores case or Unicode normalization, or, on Windows, makes 8.3 short names
+                      or can be created when it isn't there;
+                      the restore probes it with files before it requests a retrieval or writes anything
 ```
 
 **Retrieval** is everything S3 bills to get the data back, apart from data
@@ -668,9 +669,53 @@ could share an 8.3 short name, whether it makes short names (see
 they created only while it is still that directory, and empty. A restore whose
 chunks can all be read now makes the same checks when it starts.
 
-`--dry-run` writes nothing at the destination, so it doesn't make these checks.
-Its summary says so, under `Not checked`. The restore itself still makes them
-before it requests anything.
+`--dry-run` writes nothing at the destination, so it doesn't probe it. Since
+v0.54.0 it makes these checks for each answer the probes could give, and only
+reads what is at the destination
+([#2146](https://github.com/scttfrdmn/cargoship/issues/2146)):
+- a refusal made whatever they answer is said on stderr as
+  `⚠️  Would refuse: …`, and with `--json` as `would_refuse`. Files already at
+  the destination under the default policy are one, and so are two `--flatten`
+  basenames that are the same;
+- a refusal made for some answers only is said on stderr as
+  `⚠️  May refuse, if the destination ignores case: …`, or whichever answers
+  it is made for. Two names that differ only in case are one. `--json` gives
+  it in `may_refuse`, a list of objects, each with the answers as `if` and
+  the reason as `reason`, and leaves it out of `would_refuse`. The restore is
+  refused for the first whose answers hold, and for none when none do.
+
+A destination that isn't there yet is neither made nor probed: the restore
+creates it empty, so no file is already there. One the restore can't create
+is a refusal made whatever the probes answer, with the restore's reason,
+`create destination directory: mkdir …`. That covers a destination on a
+read-only volume, in a directory that can't be searched, that is a file or a
+symlink to nothing, or that is under either. On Linux, one in a directory you
+can't write to is one too: the dry run asks the kernel's own check of what
+`mkdir` may do (`faccessat2`) rather than creating anything.
+
+Elsewhere the check the dry run can make there may be stricter than the
+restore's: on macOS, and on Linux without `faccessat2` (kernels before 5.8,
+such as RHEL 8's and Amazon Linux 2's, or a container whose seccomp profile
+refuses it). There, one in a directory you can't write to is
+`⚠️  May refuse, if no ACL or privilege lets the restore create the destination there: …`.
+On macOS an ACL can allow adding a subdirectory but not a file, and the
+restore then creates the destination. A read-only volume is found either way.
+When the restore may create it, what it does next is said too:
+- if it would refuse the files whatever the probes answer, the dry run says
+  `⚠️  Would refuse: …` with that reason;
+- if it may refuse them for some answers, the next line says
+  `⚠️  Otherwise, may refuse, if the destination ignores case: …`, and
+  `may_refuse` lists both.
+
+On Windows the dry run doesn't check whether a destination can be created,
+and `Not checked` says so. The reason given for a refusal made whatever the
+probes answer is the one the restore gives on a destination that ignores
+neither case nor normalization. Elsewhere the restore may name another
+reason first. The summary still ends with `Not checked`, for what the
+probes would find out, and the restore makes all these checks itself before it
+requests anything. Before v0.54.0 the dry run made none of them, and
+`would_refuse` gave only the refusal of copies a `--keep-copy` must choose
+between.
 
 A job a restore saves (without `--wait`) records its `--overwrite` or
 `--skip-existing`, and `restore jobs download` applies it, so you don't pass
@@ -768,8 +813,9 @@ chunk is stored shows nothing about the manifest.
 A `--dry-run` says which chunks it `wouldn't` retrieve. With `--json`, it
 lists each under `refused_chunks`, with its `key` and `reason`, and leaves them
 out of `chunks`, `bytes` and the cost. The list is `[]` when there are none.
-With `--trust-plaintext-manifest` or `--trust-manifest-key` the chunk is
-trusted, so it is retrieved and read as before.
+With `--trust-plaintext-manifest`, or `--trust-manifest-key` with each key the
+refusal names (both keys, for a change of key), the chunk is trusted, so it is
+retrieved and read as before.
 
 A restore that saves a job records the refused chunks in the job, and its
 `--json` status gives `chunks_refused`. It also records the storage class of
