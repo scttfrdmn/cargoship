@@ -14,7 +14,7 @@ func TestNewPredictiveStager(t *testing.T) {
 	ctx := context.Background()
 	config := DefaultStagingConfig()
 
-	stager := NewPredictiveStager(ctx, config)
+	stager := newTestStager(t, ctx, config)
 
 	assert.NotNil(t, stager)
 	assert.NotNil(t, stager.chunkPredictor)
@@ -30,7 +30,7 @@ func TestNewPredictiveStager(t *testing.T) {
 func TestNewPredictiveStagerWithNilConfig(t *testing.T) {
 	ctx := context.Background()
 
-	stager := NewPredictiveStager(ctx, nil)
+	stager := newTestStager(t, ctx, nil)
 
 	assert.NotNil(t, stager)
 	assert.NotNil(t, stager.config)
@@ -48,7 +48,7 @@ func TestPredictiveStager_Start(t *testing.T) {
 	defer cancel()
 
 	config := DefaultStagingConfig()
-	stager := NewPredictiveStager(ctx, config)
+	stager := newTestStager(t, ctx, config)
 
 	// Should not be active initially
 	assert.False(t, stager.active)
@@ -74,7 +74,7 @@ func TestPredictiveStager_Start(t *testing.T) {
 func TestPredictiveStager_Stop(t *testing.T) {
 	ctx := context.Background()
 	config := DefaultStagingConfig()
-	stager := NewPredictiveStager(ctx, config)
+	stager := newTestStager(t, ctx, config)
 
 	// Start the stager
 	err := stager.Start()
@@ -94,7 +94,7 @@ func TestPredictiveStager_Stop(t *testing.T) {
 func TestPredictiveStager_StageChunks(t *testing.T) {
 	ctx := context.Background()
 	config := DefaultStagingConfig()
-	stager := NewPredictiveStager(ctx, config)
+	stager := newTestStager(t, ctx, config)
 
 	testData := "test data for staging chunks"
 	req := &StagingRequest{
@@ -129,7 +129,7 @@ func TestPredictiveStager_StageChunks(t *testing.T) {
 func TestPredictiveStager_GetStagedChunk(t *testing.T) {
 	ctx := context.Background()
 	config := DefaultStagingConfig()
-	stager := NewPredictiveStager(ctx, config)
+	stager := newTestStager(t, ctx, config)
 
 	// Should delegate to staging buffer
 	chunk, err := stager.GetStagedChunk("test-stream")
@@ -141,7 +141,7 @@ func TestPredictiveStager_GetStagedChunk(t *testing.T) {
 func TestPredictiveStager_UpdatePerformance(t *testing.T) {
 	ctx := context.Background()
 	config := DefaultStagingConfig()
-	stager := NewPredictiveStager(ctx, config)
+	stager := newTestStager(t, ctx, config)
 
 	record := &ChunkPerformanceRecord{
 		ChunkID:        "test-chunk",
@@ -164,7 +164,7 @@ func TestPredictiveStager_UpdatePerformance(t *testing.T) {
 func TestPredictiveStager_GetMetrics(t *testing.T) {
 	ctx := context.Background()
 	config := DefaultStagingConfig()
-	stager := NewPredictiveStager(ctx, config)
+	stager := newTestStager(t, ctx, config)
 
 	metrics := stager.GetMetrics()
 
@@ -180,7 +180,7 @@ func TestPredictiveStager_GetMetrics(t *testing.T) {
 func TestPredictiveStager_SelectOptimalBoundary(t *testing.T) {
 	ctx := context.Background()
 	config := DefaultStagingConfig()
-	stager := NewPredictiveStager(ctx, config)
+	stager := newTestStager(t, ctx, config)
 
 	// Test with empty boundaries
 	boundaries := []ChunkBoundary{}
@@ -241,7 +241,7 @@ func TestPredictiveStager_SelectOptimalBoundary(t *testing.T) {
 func TestPredictiveStager_CalculateBoundaryScore(t *testing.T) {
 	ctx := context.Background()
 	config := DefaultStagingConfig()
-	stager := NewPredictiveStager(ctx, config)
+	stager := newTestStager(t, ctx, config)
 
 	boundary := ChunkBoundary{
 		Size:             1024 * 1024 * 10,
@@ -269,7 +269,7 @@ func TestPredictiveStager_CalculateBoundaryScore(t *testing.T) {
 func TestPredictiveStager_PerformStagingOptimizations(t *testing.T) {
 	ctx := context.Background()
 	config := DefaultStagingConfig()
-	stager := NewPredictiveStager(ctx, config)
+	stager := newTestStager(t, ctx, config)
 
 	// Should not panic
 	stager.performStagingOptimizations()

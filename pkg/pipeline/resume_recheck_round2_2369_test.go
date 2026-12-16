@@ -109,21 +109,21 @@ func TestRecheckStored_AChangeAsItIsReadIsStoredAgain_2369(t *testing.T) {
 			return os.Chtimes(path, mtime, mtime.Add(time.Second))
 		}},
 		{"its status changes, with its times kept", true, func(path string) error {
-			info, err := os.Stat(path)
+			before, err := changeTimeAt(path)
 			if err != nil {
 				return err
 			}
-			before := statusChangeTime(info)
 			// A coarse kernel clock can give a change made at once the same
 			// time: change it until its status change time moves.
 			for range 200 {
 				if err := os.Chtimes(path, mtime, mtime); err != nil {
 					return err
 				}
-				if info, err = os.Stat(path); err != nil {
+				now, err := changeTimeAt(path)
+				if err != nil {
 					return err
 				}
-				if !statusChangeTime(info).Equal(before) {
+				if !now.Equal(before) {
 					return nil
 				}
 				time.Sleep(5 * time.Millisecond)
@@ -136,8 +136,8 @@ func TestRecheckStored_AChangeAsItIsReadIsStoredAgain_2369(t *testing.T) {
 			path := filepath.Join(dir, "f.dat")
 			writeBytes(old)(t, path)
 			require.NoError(t, os.Chtimes(path, mtime, mtime))
-			if tc.ctime && statusChangeTime(statOf(t, path)).IsZero() {
-				t.Skip("no status change time on this platform (statusChangeTime)")
+			if tc.ctime {
+				requireChangeTime(t, path) // #2418: on Windows too
 			}
 			e := wholeEntry(old, sha256Hex(old))(filepath.ToSlash(path))
 			e.ModTime = mtime

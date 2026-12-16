@@ -163,13 +163,18 @@ func TestResumedClass_AFailedListingOfOneRootKeepsTheRest(t *testing.T) {
 			p.config.S3Prefix = "p/"
 			job := &Job{Chunk: chunking.Chunk{Files: []chunking.File{file}}}
 			var class types.StorageClass
-			stdout := captureStdout2004(t, func() { class = p.resumedChunkClass(ctx, job, cfg) })
-			t.Log(stdout)
+			var stdout string
+			// #2420: the warning is on stderr.
+			stderr := captureStderr(t, func() {
+				stdout = captureStdout2004(t, func() { class = p.resumedChunkClass(ctx, job, cfg) })
+			})
+			t.Log(stderr)
 			assert.Equal(t, types.StorageClassDeepArchive, class)
 			assert.Equal(t, []string{"p/uploads/u/", "p//uploads/u/"}, lister.listed, "each root, once")
-			assert.Equal(t, 1, strings.Count(stdout, "Warning: could not list the storage classes"), "one warning")
-			assert.Contains(t, stdout, "Warning: could not list the storage classes of the objects upload u already "+
+			assert.Equal(t, 1, strings.Count(stderr, "Warning: could not list the storage classes"), "one warning")
+			assert.Contains(t, stderr, "Warning: could not list the storage classes of the objects upload u already "+
 				"stored (list s3://b/"+tc.failed+": ")
+			assert.NotContains(t, stdout, "Warning", "a warning on stdout")
 		})
 	}
 }

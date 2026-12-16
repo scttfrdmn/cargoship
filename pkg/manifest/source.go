@@ -380,8 +380,9 @@ func (e *UnauthenticatedManifestError) Unwrap() error { return ErrManifestDowngr
 
 // ErrManifestKeyNotTrusted marks an encrypted manifest refused because the
 // KMS key its envelope is sealed under isn't shown to be its dataset's
-// (#2300). Every such refusal is also ErrManifestDowngrade, as every refusal
-// of a manifest that isn't trusted is.
+// (#2300), or an encrypted partial manifest refused because that key isn't
+// its upload's (#2364). Every such refusal is also ErrManifestDowngrade, as
+// every refusal of a manifest that isn't trusted is.
 var ErrManifestKeyNotTrusted = errors.New("the encrypted manifest is sealed under a KMS key that isn't its dataset's")
 
 // ManifestKeyError is ErrManifestKeyNotTrusted with what it judged (#2300).
