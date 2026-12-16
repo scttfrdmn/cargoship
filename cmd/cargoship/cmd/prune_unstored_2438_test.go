@@ -124,6 +124,11 @@ func TestRefuseUnstoredKeptObjects(t *testing.T) {
 				"the object is stored at the key without it (s3://copy/archives/uploads/" + chunk + ")",
 				"a compaction a prune before v0.54.0 stored names them",
 				"manifest.json.gz.pre-compact.bak",
+				// The #2443 review round 3: N1, the upgrading notes for
+				// #1853 had the user move the backup elsewhere; and one
+				// version is named as one.
+				"beside the version, manifest.json.gz.pre-compact.bak (or the copy of it you moved elsewhere), reads them",
+				"Keep the version: prune can't compact it",
 			} {
 				assert.Contains(t, err.Error(), want)
 			}
@@ -266,4 +271,98 @@ func TestRefuseUnstoredKeptObjects_ADryRunWarnsOfAFailedListOnly(t *testing.T) {
 	require.NoError(t, refuseUnstoredKeptObjects(ctx, &warned, f, "b", "p", v1.UploadID, []*manifest.Manifest{v1}, nil,
 		[]*manifest.Manifest{v1}, nil), "a dry run warns")
 	assert.Contains(t, warned.String(), "Warning: couldn't tell whether every object the kept versions name is stored")
+}
+
+// TestRefuseUnstoredKeptObjects_EachCauseNamesItsOwnRemedy pins the #2443
+// review round 3's N2 and its plural. With no object missing, two
+// compactions an earlier release stored that name keys with the bucket in
+// them, and a compaction this run plans that would name a key that isn't
+// stored, the refusal named the earlier compactions' cause, whose remedy is
+// to copy each backup back, and then said "Once they are stored,
+// compacting …", a remedy for objects that are missing, which none were.
+// It also said "the version" of two. Each cause now names its own remedy,
+// and several versions are named as several.
+func TestRefuseUnstoredKeptObjects_EachCauseNamesItsOwnRemedy(t *testing.T) {
+	ctx := context.Background()
+	const bucket = "uploads"
+	// root is a version a release before format 2.1 recorded at the root of
+	// a bucket named uploads: its chunk key has the bucket in it, and the
+	// chunk is stored at the key without it, which a read finds.
+	root := func(id string) (*manifest.Manifest, string, string) {
+		recorded := bucket + "/uploads/" + id + "/shard-0/chunk-0.tar.zst"
+		return &manifest.Manifest{UploadID: id, Bucket: bucket, Version: "2.0",
+				Chunks: []manifest.ChunkEntry{{S3Key: recorded, FileCount: 1, FilePaths: []string{"a.txt"}, CompressedSize: 1}},
+				Files:  []manifest.FileEntry{{Path: "a.txt", Size: 1, ChunkID: 0, S3Key: recorded}}}, recorded,
+			"uploads/" + id + "/shard-0/chunk-0.tar.zst"
+	}
+	over := func(id string, parent *manifest.Manifest) *manifest.Manifest {
+		return &manifest.Manifest{UploadID: id, PreviousManifestID: parent.UploadID, Bucket: bucket,
+			Version: manifest.ManifestVersion, DatasetID: parent.UploadID}
+	}
+	var objects []s3types.Object
+	var all, keep []*manifest.Manifest
+	var earlierKeys []string
+	// Two compactions an earlier release's prune stored, each beside the
+	// root it merged, which the refused deletes left.
+	for _, ids := range [][2]string{{"20260101-000000000001a438", "20261201-000000000001a438"},
+		{"20260101-000000000002a438", "20261201-000000000002a438"}} {
+		v1, recorded, stored := root(ids[0])
+		v2 := over(ids[1], v1)
+		compacted, err := plannedCompaction(ctx, inMemoryFetch([]*manifest.Manifest{v1, v2}), v2, bucket, "", v1.UploadID)
+		require.NoError(t, err)
+		objects = append(objects, s3types.Object{Key: aws.String(stored), Size: aws.Int64(1)})
+		all, keep = append(all, v1, compacted), append(keep, compacted)
+		earlierKeys = append(earlierKeys, recorded)
+	}
+	// And one this run compacts.
+	v3, planned, stored := root("20260101-000000000003a438")
+	v4 := over("20261215-000000000003a438", v3)
+	objects = append(objects, s3types.Object{Key: aws.String(stored), Size: aws.Int64(1)})
+	all, keep = append(all, v3, v4), append(keep, v4)
+	f := &fakeBuckets{objects: map[string][]s3types.Object{bucket: objects}, pageSize: 1000}
+
+	err := refuseUnstoredKeptObjects(ctx, nil, f, bucket, "", v3.UploadID, keep, []string{v4.UploadID}, all, nil)
+	require.Error(t, err)
+	msg := err.Error()
+	assert.Contains(t, msg, "refusing to prune: 2 kept version(s) name data objects at keys that aren't stored")
+	assert.NotContains(t, msg, "missing before prune changed anything", "no object is missing")
+	assert.NotContains(t, msg, "Once they are stored", "nothing is to be stored")
+	earlier, compaction, ok := strings.Cut(msg, "Compacting 1 kept version(s) would also name data objects at keys "+
+		"that aren't stored:")
+	require.True(t, ok, "the planned compaction is its own cause: %s", msg)
+	for _, k := range earlierKeys {
+		assert.Contains(t, earlier, "s3://"+bucket+"/"+k+".")
+		assert.NotContains(t, compaction, k)
+	}
+	assert.Contains(t, earlier, "beside each version, manifest.json.gz.pre-compact.bak (or the copy of it you moved "+
+		"elsewhere), reads them")
+	assert.Contains(t, earlier, "Keep these versions: prune can't compact them")
+	assert.NotContains(t, earlier, planned)
+	assert.Contains(t, compaction, "compacted, version "+v4.UploadID+" names 1 data object(s) that aren't stored: s3://"+
+		bucket+"/"+planned+".")
+	assert.Contains(t, compaction, "Keep these versions: prune can't compact them (https://github.com/scttfrdmn/cargoship/issues/2438)")
+
+	// With v4's own chunk missing too, "once they are stored" follows the
+	// missing objects it is the remedy for, and the earlier compactions'
+	// cause comes after, with its own.
+	own := "uploads/" + v4.UploadID + "/shard-0/chunk-0.tar.zst"
+	v4.Chunks = []manifest.ChunkEntry{{S3Key: own, FileCount: 1, FilePaths: []string{"b.txt"}, CompressedSize: 1}}
+	v4.Files = []manifest.FileEntry{{Path: "b.txt", Size: 1, ChunkID: 0, S3Key: own}}
+	err = refuseUnstoredKeptObjects(ctx, nil, f, bucket, "", v3.UploadID, keep, []string{v4.UploadID}, all, nil)
+	require.Error(t, err)
+	msg = err.Error()
+	gone, rest, ok := strings.Cut(msg, "\nOnce they are stored, compacting 1 kept version(s) would still name data "+
+		"objects at keys that aren't stored:")
+	require.True(t, ok, "the planned compaction's cause follows the missing objects': %s", msg)
+	assert.Contains(t, gone, "s3://"+bucket+"/"+own+".")
+	assert.Contains(t, gone, "were missing before prune changed anything")
+	planned2, earlier, ok := strings.Cut(rest, "These keys aren't stored either:")
+	require.True(t, ok, "the earlier compactions' cause comes last: %s", msg)
+	assert.Contains(t, planned2, planned)
+	assert.NotContains(t, planned2, "pre-compact.bak")
+	for _, k := range earlierKeys {
+		assert.Contains(t, earlier, "s3://"+bucket+"/"+k+".")
+	}
+	assert.Contains(t, earlier, "Keep these versions: prune can't compact them")
+	assert.NotContains(t, earlier, "Once they are stored")
 }

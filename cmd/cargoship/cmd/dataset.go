@@ -1918,22 +1918,29 @@ func refuseUnstoredKeptObjects(ctx context.Context, warn io.Writer, client s3Lis
 		}
 		// The #2443 review, N2: and the compaction's cause, when it
 		// applies too, which the next run would refuse with once these are
-		// stored.
-		also := ""
-		if more := missingBeyond(missing, now); len(more) > 0 {
-			also = fmt.Sprintf("\nOnce they are stored, compacting %d kept version(s) would still name data objects at "+
-				"keys that aren't stored:%s\n%s", len(more), compacted(more), unnamableCompaction)
+		// stored. Round 3, N2: each cause with its own remedy, so the
+		// compaction's follows the missing objects', as "once they are
+		// stored", and stands on its own after an earlier compaction's.
+		more := missingBeyond(missing, now)
+		plannedToo := func(lead, still string) string {
+			if len(more) == 0 {
+				return ""
+			}
+			return fmt.Sprintf("\n%s %d kept version(s) would %s name data objects at keys that aren't stored:%s\n%s",
+				lead, len(more), still, compacted(more), unnamableCompaction)
 		}
 		// The #2443 review round 2, N2: a compaction an earlier release
 		// stored, of the kind this check now refuses to write.
 		earlier, gone, at := earlierCompacted(ctx, client, bucket, prefix, now, known)
 		if len(gone) == 0 {
 			return fmt.Errorf("refusing to prune: %d kept version(s) name data objects at keys that aren't stored, so "+
-				"nothing was changed:%s\n%s%s", len(earlier), listed(earlier), earlierCompactionCause(bucket, at), also)
+				"nothing was changed:%s\n%s%s", len(earlier), listed(earlier),
+				earlierCompactionCause(bucket, at, len(earlier)), plannedToo("Compacting", "also"))
 		}
+		also := plannedToo("Once they are stored, compacting", "still")
 		if len(earlier) > 0 {
-			also = fmt.Sprintf("\nThese keys aren't stored either:%s\n%s%s", listed(earlier), earlierCompactionCause(bucket, at),
-				also)
+			also += fmt.Sprintf("\nThese keys aren't stored either:%s\n%s", listed(earlier),
+				earlierCompactionCause(bucket, at, len(earlier)))
 		}
 		// The #2443 review, N1: prune had removed nothing, but a command
 		// beside it may have, after prune listed the versions.
@@ -2029,15 +2036,23 @@ func keyWithoutBucket(prefix, key string) (string, bool) {
 
 // earlierCompactionCause says that the kept versions' objects
 // earlierCompacted found are named by a compaction an earlier release
-// stored, the first of them stored at at in bucket.
-func earlierCompactionCause(bucket, at string) string {
+// stored, the first of them stored at at in bucket, in n versions. The
+// backup it names may have been moved, as the upgrading notes for #1853
+// advise (the #2443 review round 3, N1).
+func earlierCompactionCause(bucket, at string, n int) string {
+	the, it, of, keep := "the version", "it", "copy it over manifest.json.gz, run `cargoship verify --deep` of the "+
+		"version, and move the backup elsewhere rather than delete it", "Keep the version: prune can't compact it"
+	if n > 1 {
+		the, it, of, keep = "each version", "each", "copy each over that version's manifest.json.gz, run `cargoship "+
+			"verify --deep` of each version, and move the backups elsewhere rather than delete them",
+			"Keep these versions: prune can't compact them"
+	}
 	return fmt.Sprintf("Each of these keys names a bucket, as a key of a version copied from another bucket does, or "+
 		"one a release before format 2.1 recorded at a bucket root, and the object is stored at the key without it "+
 		"(s3://%s/%s): a compaction a prune before v0.54.0 stored names them, where its versions read them without it "+
 		"(https://github.com/scttfrdmn/cargoship/issues/2438). While `cargoship dataset versions` lists every version "+
-		"it builds on, the backup that prune left beside the version, manifest.json.gz.pre-compact.bak, reads them: "+
-		"copy it over manifest.json.gz, run `cargoship verify --deep` of the version, and move the backup elsewhere "+
-		"rather than delete it. Keep these versions: prune can't compact them", bucket, at)
+		"%s builds on, the backup that prune left beside %s, manifest.json.gz.pre-compact.bak (or the copy of it you "+
+		"moved elsewhere), reads them: %s. %s", bucket, at, it, the, of, keep)
 }
 
 // unnamableCompaction is why a compaction names objects at keys that aren't
