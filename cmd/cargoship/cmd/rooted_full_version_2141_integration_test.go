@@ -193,6 +193,12 @@ func TestBuildOn_AChainWithARootedVersionGetsAFullVersion(t *testing.T) {
 			m2 := e.requireStandalone2141(t, prefix, v2, older...)
 			assert.Equal(t, dataset, m2.DatasetID, "it continues the dataset")
 			assert.Equal(t, ordinal+1, m2.VersionOrdinal, "numbered after the version it replaces as HEAD")
+			// #2483 review, nit 5: upload's records the line it continues, and
+			// that it keeps a file deleted from the source, as sync's does.
+			assert.Equal(t, head, m2.ReplacesManifestID, "it continues the version it was built in place of")
+			if assert.NotNil(t, m2.TrackDeletes, "it records whether it tracks deletes") {
+				assert.False(t, *m2.TrackDeletes)
+			}
 			e.restoresAll2141(t, prefix, v2, want)
 
 			// The next version builds on the full one, as on any other.

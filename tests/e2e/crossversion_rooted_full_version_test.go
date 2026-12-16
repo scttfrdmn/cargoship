@@ -72,6 +72,25 @@ func TestCrossVersionRootedChain_BuildsAFullVersion(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeFile(t, filepath.Join(src, "d", "b.txt"), "cargoship-test 2141 b\n")
+			// #2483 review, I1: and the dataset's files, as a run on the same
+			// tree finds them. The full version builds on nothing, so one
+			// that leaves out most of them is refused, as sync's is (#1639).
+			for _, id := range stored {
+				v, err := manifest.DownloadFromS3(ctx, c, bucket, fixturePrefix, id)
+				if err != nil {
+					t.Fatalf("read upload %s: %v", id, err)
+				}
+				for _, f := range v.Files {
+					rel, ok := strings.CutPrefix(f.Path, v.SourcePath+"/")
+					if !ok {
+						t.Fatalf("file %s of upload %s is outside its source %s", f.Path, id, v.SourcePath)
+					}
+					if err := os.MkdirAll(filepath.Join(src, filepath.Dir(filepath.FromSlash(rel))), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					writeFile(t, filepath.Join(src, filepath.FromSlash(rel)), "cargoship-test 2141 "+rel+"\n")
+				}
+			}
 			prev := filepath.Join(dir, "objects", filepath.FromSlash(strings.TrimPrefix(fm.ManifestKey, "/")))
 			dest := fmt.Sprintf("s3://%s/%s", bucket, fixturePrefix)
 			before := listKeys(t, bucket, fixturePrefix+"/uploads/")

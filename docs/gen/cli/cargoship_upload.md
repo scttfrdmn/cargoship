@@ -59,8 +59,10 @@ JSON output (--json):
   manifest_key, files, bytes and chunks (what this upload's manifest records:
   the changed files only, for an incremental run), direct, storage_class
   (empty with auto_tier), skipped {symlinks, special}, and previous_upload_id
-  for an incremental run. sync adds dataset_id and version, and deleted with
-  --track-deletes. When there is nothing to upload, upload_id is empty,
+  for an incremental run. sync adds dataset_id and version, deleted with
+  --track-deletes, sync_type (full or incremental) when it has changes, and
+  full_version_reason when it stores a full version in place of one built on
+  what is stored. When there is nothing to upload, upload_id is empty,
   unchanged is true, and direct is how the version it follows stores its
   files. When the upload --resume would resume already completed,
   already_completed is true, upload_id and manifest_key are that upload's, and
@@ -114,6 +116,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --incremental                      Enable incremental sync: only upload new or changed files
       --json                             Print one JSON result object on stdout when the run ends (progress and logs go to stderr)
       --kms-key-id string                AWS KMS key ID or ARN for encryption (data chunks encrypted with SSE-KMS)
+      --max-delete-percent int           With --incremental, refuse a full version stored in place of a version built on a chain with a version held rooted (#2141) that leaves out more than this share (1-100) of the dataset's files. 100 turns the cap off (default 50)
       --no-file-checksums                Disable per-file content checksums (faster uploads, but 'verify --deep' can't confirm per-file integrity, and a resume takes a stored file as unchanged on its size and modification time alone)
       --optimization                     Pace each chunk upload with a BBR-fed congestion pacer that backs off on S3 503 SlowDown (--congestion-control picks the algorithm) (default true)
       --prev-manifest string             Path to previous manifest JSON (or .json.gz) for incremental sync

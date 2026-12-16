@@ -318,6 +318,10 @@ version instead.
 			// on, when that is why it uploads a full version
 			// (legacyChunksError.chainClause); "" otherwise.
 			var legacyClause string
+			// fullReason is why a sync of a source with a version stored
+			// uploads a full version, for --json (#2483 review, nit 4); ""
+			// for any other sync.
+			var fullReason string
 			// parent is the stored state of the version this sync builds on,
 			// looked at again just before the new version is written (#1506);
 			// nil without one.
@@ -358,6 +362,7 @@ version instead.
 					var legacy *legacyChunksError
 					if errors.As(err, &legacy) {
 						_, _ = fmt.Fprintf(os.Stderr, "⚠️  %v\n", legacy)
+						fullReason = legacy.Error()
 						// #1642: the full version continues the chain's dataset, as
 						// a --force version does (#1454), and is guarded as one is
 						// against what it leaves out of it (#1639).
@@ -429,7 +434,7 @@ version instead.
 				if !quiet {
 					fmt.Println("⚠️  Force mode: uploading every file as a full version")
 				}
-				syncType = manifest.SyncTypeFull
+				syncType, fullReason = manifest.SyncTypeFull, "--force"
 				replaced, stored = forcedPredecessor(ctx, store, root)
 				listed = stored // #1890 review round 4: every manifest, for manifest.OnlyHead
 				var fdErr error
@@ -555,8 +560,8 @@ version instead.
 			if mixedFull {
 				// --quiet doesn't hide it: the dataset's next version leaves out
 				// what the other root's versions hold (#1854's rule).
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n",
-					mixedChainWarning("sync", dryRun, prefix, previousManifest, mixed, localFiles))
+				fullReason = mixedChainWarning("sync", dryRun, prefix, previousManifest, mixed, localFiles)
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n", fullReason)
 				replaced, stored = previousManifest, listed // the full version continues the dataset (#1454)
 				previousManifest, parent, syncType = nil, nil, manifest.SyncTypeFull
 				if !quiet {
@@ -588,6 +593,10 @@ version instead.
 				}
 				return nil
 			}
+
+			// #2483 review, nit 4: what kind of version it stores, and why a
+			// full one in place of a version built on what is stored.
+			jsonRes.SyncType, jsonRes.FullVersionReason = syncType, fullReason
 
 			// Calculate total size to upload
 			var totalSize int64
@@ -3193,6 +3202,14 @@ func mergedDataset(chain []*manifest.Manifest) *manifest.Manifest {
 // caller prints the warning once the guards pass; it was printed before
 // them, so a sync they refused said what its full version left out.
 func ownRootOfReplaced(dataset *manifest.Manifest, dryRun bool) (own *manifest.Manifest, warning string) {
+	return ownRootOfReplacedBy("sync", dataset, dryRun)
+}
+
+// ownRootOfReplacedBy is ownRootOfReplaced for who, the command that
+// uploads the full version: "sync", or "upload" for the full version
+// `upload --incremental` stores in place of a chain with a version held
+// rooted (#2483 review, I1).
+func ownRootOfReplacedBy(who string, dataset *manifest.Manifest, dryRun bool) (own *manifest.Manifest, warning string) {
 	if dataset == nil {
 		return nil, ""
 	}
@@ -3203,7 +3220,7 @@ func ownRootOfReplaced(dataset *manifest.Manifest, dryRun bool) (own *manifest.M
 			leaves = "This full version would leave out"
 		}
 		warning = fmt.Sprintf("The dataset as of upload %s holds files of another directory than its source root, %s "+
-			"(#1713).%s", dataset.UploadID, dataset.SourcePath, otherRootsLeftOut(leaves, "sync", dataset, s))
+			"(#1713).%s", dataset.UploadID, dataset.SourcePath, otherRootsLeftOut(leaves, who, dataset, s))
 	}
 	return s.own, warning
 }
@@ -3331,9 +3348,9 @@ func (e *legacyChunksError) Error() string {
 	if e.rooted != nil {
 		return fmt.Sprintf("%s %s. A version built on its chain wouldn't restore the files they hold: the chain is "+
 			"merged under the new version's prefix, where they aren't (#2141). So this uploads a full version, which "+
-			"builds on nothing and stores every file at the keys cargoship writes now%s", which,
+			"builds on nothing and stores every file at the keys cargoship writes now%s%s", which,
 			heldRootedClauseAt(e.rooted.bucket, e.rooted.recorded, e.rooted.prefix, e.rooted.uploadID, e.rooted.root,
-				e.rooted.listErr), fullVersionOnce)
+				e.rooted.listErr), fullVersionOnce, rootedVersionsKept)
 	}
 	if manifest.IsRootedPrefix(e.prefix) {
 		return fmt.Sprintf("%s %s; a sync doesn't build on a chunked version that records that prefix, so this "+
@@ -3495,6 +3512,10 @@ func retargetWarning(root manifest.SourceRoot, viaGiven, prev *manifest.Manifest
 // previousManifestReadError is the error sync fails with when the previous state
 // exists but can't be read (#992).
 func previousManifestReadError(bucket, prefix string, err error) error {
+	if re := (*rootedChainError)(nil); errors.As(err, &re) { // #2139 review H1; #2483 review, I2
+		return fmt.Errorf("sync refused: %w. Run the sync again once that listing succeeds; to back up this source "+
+			"now, rerun with --force to upload every file as a full version of the dataset", err)
+	}
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) { // #1629
 		return fmt.Errorf("sync refused: %w; %s, or rerun with --force to upload every file as a full version "+
 			"that doesn't build on it", err, trustPlaintextHint)
