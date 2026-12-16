@@ -670,9 +670,15 @@ func filesReading(se restoreTargets, targets, skipped, keys []string) int64 {
 // files a download read from objects it couldn't check first, and withheld
 // the reads of (uncheckedRead): each reason stats records says so, and no
 // more files failed than n, past the reasons it keeps (#2465 review, round
-// 3's N2).
+// 3's N2). Of the n, a file a newer name superseded, or a copy left out
+// (#1972), neither fails nor is restored, so past the reasons kept, those
+// count against n too: a failure past them fitted in their slack (round 4's
+// N1).
 func onlyUnchecked(stats *manifest.RestoreStats, n int64) bool {
 	if stats.Failed > n {
+		return false
+	}
+	if stats.FailedUnnamed(len(stats.Errors)) > 0 && stats.Failed+stats.Superseded+stats.CopiesLeftOut > n {
 		return false
 	}
 	for _, r := range stats.Errors {

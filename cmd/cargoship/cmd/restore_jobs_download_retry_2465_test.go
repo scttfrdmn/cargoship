@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,6 +15,12 @@ import (
 // couldn't check first, whose reads it withheld. A file failed for any other
 // reason, or more files failed than those, past the reasons the stats keep,
 // fails the job.
+//
+// Round 4's N1: n counts files of those objects that the restore neither
+// failed nor restored, as a newer name superseded them or a copy was left
+// out (#1972), so one failure past the 20 reasons kept fit in their slack,
+// and the job stayed ready. Past the reasons kept, those files count
+// against n too.
 func TestOnlyUnchecked(t *testing.T) {
 	unchecked := `S3 GetObject "k": ` + uncheckedRead + `: HeadObject "k": 403`
 	tests := []struct {
@@ -30,6 +37,14 @@ func TestOnlyUnchecked(t *testing.T) {
 			`S3 GetObject "m": not sent, as the object is missing: NotFound; retrying won't help`}}, 2, false},
 		{"more than read from them, past the reasons kept", manifest.RestoreStats{Failed: 3, Errors: []string{unchecked}}, 2, false},
 		{"none read from them", manifest.RestoreStats{Failed: 1}, 0, false},
+		{"one past the reasons kept, in the slack of files left out", manifest.RestoreStats{Failed: 21,
+			Errors: slices.Repeat([]string{unchecked}, 20), Superseded: 2}, 22, false},
+		{"one past the reasons kept, in the slack of copies left out", manifest.RestoreStats{Failed: 21,
+			Errors: slices.Repeat([]string{unchecked}, 20), CopiesLeftOut: 1}, 21, false},
+		{"all past the reasons kept unchecked, beside files left out", manifest.RestoreStats{Failed: 21,
+			Errors: slices.Repeat([]string{unchecked}, 20), Superseded: 1}, 22, true},
+		{"files left out, the reasons all kept", manifest.RestoreStats{Failed: 2,
+			Errors: []string{unchecked, unchecked}, Superseded: 5}, 2, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
