@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 )
 
@@ -1381,10 +1383,16 @@ func recordRemoval(what, record string) string {
 			record = abs
 		}
 	}
-	q := shellQuote(record)
-	return fmt.Sprintf("delete %s, with `docker compose exec ghostship rm %s` from the directory "+
-		"that holds the compose.yaml `ghostship init` wrote, or with `rm %s` on a host that runs the agent without compose",
-		what, q, q)
+	// #2046: quoted for the agent's shell (shellarg.RemoveCommand): POSIX,
+	// as in the compose container, or PowerShell on Windows, where the
+	// agent runs without compose.
+	rm := shellarg.RemoveCommand(record)
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf("delete %s, with `%s` in PowerShell", what, rm)
+	}
+	return fmt.Sprintf("delete %s, with `docker compose exec ghostship %s` from the directory "+
+		"that holds the compose.yaml `ghostship init` wrote, or with `%s` on a host that runs the agent without compose",
+		what, rm, rm)
 }
 
 // Percent is Deleted as a percentage of PreviousFiles, rounded up, so a
@@ -1395,11 +1403,6 @@ func (e *DeletionCapError) Percent() int {
 		return 0
 	}
 	return (e.Deleted*100 + e.PreviousFiles - 1) / e.PreviousFiles
-}
-
-// shellQuote is s as one single-quoted POSIX shell word.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func (e *DeletionCapError) Error() string {

@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -23,9 +22,6 @@ func init() { testutil.ServeShellWords() }
 // shell alone, and it and the others left the destination, the URL and the
 // ID as they were, so a shell split them into other words.
 func TestRemedies_ReadBackThroughTheShell_2046(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("TEMPORARY (#2046): fails off Windows too until the fix in the next commit; this commit records Windows' failures")
-	}
 	const id = "it's 100% ^&"
 	source := filepath.Join(t.TempDir(), "it's here 100% ^&’ café")
 	url := "s3://b/my data/it’s/uploads/" + id

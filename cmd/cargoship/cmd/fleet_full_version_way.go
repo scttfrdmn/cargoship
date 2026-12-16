@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -23,7 +25,14 @@ const composeExec = "docker compose exec ghostship"
 // out, and it stored that version without the watch path's encryption. The
 // command runs where the agent runs, so the paths, the credentials and the
 // budget store are the agent's. purpose says what the version is for.
+//
+// #2046: an agent on Windows runs without compose, so its command is the
+// bare one, quoted for PowerShell, and said to be.
 func fleetForceSync(p syncRunParams, purpose string) string {
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf("run `%s` once, in PowerShell, %s. Unlike a bare `cargoship sync --force`, it keeps this "+
+			"source's excludes and encryption", fleetForceSyncCommand(p), purpose)
+	}
 	return fmt.Sprintf("run `%s %s` once, from the directory that holds the compose.yaml `ghostship init` wrote, "+
 		"%s (on a host that runs the agent without compose, run it without `%s`). Unlike a bare `cargoship sync "+
 		"--force`, it keeps this source's excludes and encryption", composeExec, fleetForceSyncCommand(p), purpose, composeExec)
@@ -34,8 +43,9 @@ func fleetForceSync(p syncRunParams, purpose string) string {
 // writer, its exclude patterns, its encryption, region and storage class,
 // the chunk-shaping flags ghostship run was started with, its chunk tagging
 // and delete tracking, its deletion guard and its budget project. Each value
-// is quoted for a POSIX shell. --ignore-budget is left out: without it the
-// sync is held to the writer's cap, which fails safe.
+// is quoted for the agent's shell (#2046, shellarg.Quote): POSIX, as in the
+// compose container, or PowerShell on Windows. --ignore-budget is left out:
+// without it the sync is held to the writer's cap, which fails safe.
 func fleetForceSyncCommand(p syncRunParams) string {
 	src := p.sourcePath
 	if p.sourceLink != "" {
@@ -44,26 +54,26 @@ func fleetForceSyncCommand(p syncRunParams) string {
 		src = p.sourceLink
 	}
 	url, writer := fleetSyncURL(p)
-	args := []string{"cargoship", "sync", "--force", shellWord(src), shellWord(url)}
+	args := []string{"cargoship", "sync", "--force", shellarg.Quote(src), shellarg.Quote(url)}
 	if writer {
-		args = append(args, "--writer-id", shellWord(p.writerID))
+		args = append(args, "--writer-id", shellarg.Quote(p.writerID))
 	}
 	for _, pat := range p.excludePatterns {
 		if pat != "" {
-			args = append(args, "--exclude", shellWord(pat))
+			args = append(args, "--exclude", shellarg.Quote(pat))
 		}
 	}
 	if p.enc.kmsKeyID != "" {
-		args = append(args, "--kms-key-id", shellWord(p.enc.kmsKeyID))
+		args = append(args, "--kms-key-id", shellarg.Quote(p.enc.kmsKeyID))
 	}
 	if p.enc.encryptManifest {
 		args = append(args, "--encrypt-manifest")
 	}
 	if p.region != "" {
-		args = append(args, "--region", shellWord(p.region))
+		args = append(args, "--region", shellarg.Quote(p.region))
 	}
 	if p.storageClass != "" {
-		args = append(args, "--storage-class", shellWord(p.storageClass))
+		args = append(args, "--storage-class", shellarg.Quote(p.storageClass))
 	}
 	// #1828 review: --compression-level, --shard-count and --shard-strategy,
 	// each as the cycle uses it, when ghostship run was started with it
@@ -77,7 +87,7 @@ func fleetForceSyncCommand(p syncRunParams) string {
 		case "--shard-count":
 			args = append(args, f, strconv.Itoa(p.shardCount))
 		case "--shard-strategy":
-			args = append(args, f, shellWord(p.shardStrategy))
+			args = append(args, f, shellarg.Quote(p.shardStrategy))
 		}
 	}
 	if p.tagChunks {
@@ -93,7 +103,7 @@ func fleetForceSyncCommand(p syncRunParams) string {
 		args = append(args, "--max-delete-percent", strconv.Itoa(p.maxDeletePercent))
 	}
 	if p.projectID != "" {
-		args = append(args, "--project", shellWord(p.projectID))
+		args = append(args, "--project", shellarg.Quote(p.projectID))
 	}
 	return strings.Join(args, " ")
 }
@@ -151,12 +161,15 @@ func removeCacheEntryFor(p syncRunParams, what string) string {
 	if p.manifestCache == nil {
 		return fleetForceSync(p, "for a full version of the dataset")
 	}
-	q := shellWord(agentPath(p.manifestCache.EntryPath(cacheKeyFor(p))))
-	return fmt.Sprintf("remove this source's manifest cache entry, with `%s rm %s` from the directory that holds the "+
-		"compose.yaml `ghostship init` wrote, or with `rm %s` on a host that runs the agent without compose. The next "+
-		"cycle then uploads every file as a full version of a new dataset, with the watch path's exclude_patterns and "+
-		"encryption. A `cargoship sync --force` doesn't %s: this writer can't read its manifests, so its cycles stay "+
-		"on the entry", composeExec, q, q, what)
+	rm := shellarg.RemoveCommand(agentPath(p.manifestCache.EntryPath(cacheKeyFor(p))))
+	how := fmt.Sprintf("with `%s %s` from the directory that holds the compose.yaml `ghostship init` wrote, or with "+
+		"`%s` on a host that runs the agent without compose", composeExec, rm, rm)
+	if runtime.GOOS == "windows" {
+		how = fmt.Sprintf("with `%s` in PowerShell", rm) // #2046: no compose on Windows
+	}
+	return fmt.Sprintf("remove this source's manifest cache entry, %s. The next cycle then uploads every file as a "+
+		"full version of a new dataset, with the watch path's exclude_patterns and encryption. A `cargoship sync "+
+		"--force` doesn't %s: this writer can't read its manifests, so its cycles stay on the entry", how, what)
 }
 
 // fleetChunkFlagsWay is how an agent cycle's note that its chunk-only flags
@@ -201,9 +214,4 @@ func validateExcludes(patterns []string) error {
 		}
 	}
 	return nil
-}
-
-// shellWord is s as one single-quoted POSIX shell word.
-func shellWord(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -12,6 +13,7 @@ func init() { ServeShellWords() }
 // TestShellWords: a command line run through each shell a printed command
 // is pasted into here, and through any PowerShell on PATH, gives the test
 // binary the words the shell reads, quoted or not; with no words, none.
+// ShellWordsEach runs several through one start of the shell.
 func TestShellWords(t *testing.T) {
 	shells := append(Shells(t), PowerShells()...)
 	slices.Sort(shells)
@@ -23,23 +25,49 @@ func TestShellWords(t *testing.T) {
 			if got := ShellWords(t, sh, ""); len(got) != 0 {
 				t.Errorf("ShellWords(%s) of no words = %q", sh, got)
 			}
+			got := ShellWordsEach(t, sh, []string{"x", "", `'y z' w`})
+			if want := [][]string{{"x"}, {}, {"y z", "w"}}; !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+				t.Errorf("ShellWordsEach(%s) = %q, want %q", sh, got, want)
+			}
+		})
+	}
+}
+
+// TestShellWords_ACommandRunIsReported pins #2046's review: a value of a
+// command that a shell runs as a command of its own, here one that makes a
+// file, is an error, as the shell runs in a directory of its own.
+func TestShellWords_ACommandRunIsReported(t *testing.T) {
+	for _, sh := range Shells(t) {
+		t.Run(sh, func(t *testing.T) {
+			line := "a; touch injected"
+			if IsPowerShell(sh) {
+				line = "a; New-Item -ItemType File -Path injected | Out-Null"
+			}
+			dir := t.TempDir()
+			_, err := shellWordsIn(dir, sh, []string{line})
+			if err == nil || !strings.Contains(err.Error(), "ran something in its directory") {
+				t.Errorf("shellWordsIn(%s, %q) = %v, want the command it ran reported", sh, line, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "injected")); err != nil {
+				t.Errorf("%s ran no command: %v", sh, err)
+			}
 		})
 	}
 }
 
 // TestRunShell: a script run through each shell runs, here one that makes
-// a directory.
+// a directory, named through the environment.
 func TestRunShell(t *testing.T) {
 	shells := append(Shells(t), PowerShells()...)
 	slices.Sort(shells)
 	for i, sh := range slices.Compact(shells) {
 		t.Run(sh, func(t *testing.T) {
 			dir := t.TempDir()
-			script := "cd '" + dir + "' && mkdir made"
+			script := `cd "$DIR" && mkdir made`
 			if IsPowerShell(sh) {
-				script = "New-Item -ItemType Directory -Path '" + filepath.Join(dir, "made") + "' | Out-Null"
+				script = `New-Item -ItemType Directory -Path (Join-Path $env:DIR made) | Out-Null`
 			}
-			RunShell(t, sh, script)
+			RunShell(t, sh, script, "DIR="+dir)
 			if _, err := os.Stat(filepath.Join(dir, "made")); err != nil {
 				t.Errorf("shell %d, %s, didn't run %s: %v", i, sh, script, err)
 			}

@@ -346,7 +346,7 @@ func TestRunOneSync_TheChunkFlagNoteNamesTheFullVersion(t *testing.T) {
 		require.Equal(t, deltaSourceCache, res.DeltaSource)
 		entry := p.manifestCache.EntryPath(cacheKeyFor(p))
 		assert.Contains(t, res.ModeNote, "--shard-count applies from the next full version; to write it, remove this "+
-			"source's manifest cache entry, with `docker compose exec ghostship rm "+shellWord(agentPath(entry))+"`")
+			"source's manifest cache entry, "+cacheEntryRemoval(agentPath(entry)))
 		assert.Contains(t, res.ModeNote, "A `cargoship sync --force` doesn't make this writer's cycles build on one")
 		assert.NotContains(t, res.ModeNote, "end the refusals")
 

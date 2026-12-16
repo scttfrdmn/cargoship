@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
@@ -308,9 +309,9 @@ func TestRunOneSync_AChainlessEntryItCantReadNotesEveryCycle(t *testing.T) {
 			Note string `json:"note"`
 		}
 		require.NoError(t, json.Unmarshal(raw, &heartbeat))
-		entry := shellWord(p.manifestCache.EntryPath(cacheKeyFor(p)))
+		entry := shellarg.RemoveCommand(p.manifestCache.EntryPath(cacheKeyFor(p)))
 		for _, s := range []string{"written before v0.52.0", "records no chain", "expires on " + expires,
-			"unless a version the chain runs through is deleted", "rm " + entry, "a full version of a new dataset"} {
+			"unless a version the chain runs through is deleted", entry, "a full version of a new dataset"} {
 			assert.Contains(t, heartbeat.Note, s, "cycle %d: the heartbeat's note", cycle)
 		}
 		assert.NotContains(t, heartbeat.Note, composeExec+" cargoship sync --force", "cycle %d: no sync --force to run", cycle)

@@ -1612,14 +1612,14 @@ func compactionNotRestored(id, bucket, key, bakKey string, cause error) error {
 	}
 	return fmt.Errorf("upload %s is compacted, but %s. Don't store the backup s3://%s/%s over it: the command may have "+
 		"deleted objects the backup names. Whether a version the compaction merges changed meanwhile can't be told, so "+
-		"the backup is kept, and nothing is deleted. Check the version with `cargoship verify s3://%s/%s --deep`. If it "+
+		"the backup is kept, and nothing is deleted. Check the version with `cargoship verify %s --deep`. If it "+
 		"passes, copy the backup elsewhere and delete it, and run prune again: until then a prune keeps the versions the "+
 		"backup builds on, and none deletes anything while a kept version names an object that isn't stored. If it "+
 		"reports a file CORRUPTED or a chunk missing, keep the backup, and don't run `dataset prune` on the dataset or "+
 		"`delete` the version until it is repaired: a balance of a release before v0.52.0 of a compacted version may "+
 		"have stored another version's bytes as a file (https://github.com/scttfrdmn/cargoship/issues/1930); see "+
-		"https://github.com/scttfrdmn/cargoship/issues/1940: %w", id, state, bucket, bakKey, bucket,
-		strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ), cause)
+		"https://github.com/scttfrdmn/cargoship/issues/1940: %w", id, state, bucket, bakKey,
+		shellArg("s3://"+bucket+"/"+strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ)), cause)
 }
 
 // compactionUnchecked is the error of a compaction of upload id whose
@@ -1685,12 +1685,12 @@ func undoFailed(id, rewritten, bucket, bakKey string, sent *manifest.SentObject,
 	case other:
 		return fmt.Errorf("%s Another command, such as a balance of upload %s, has stored its manifest at s3://%s/%s "+
 			"since, so don't store the backup s3://%s/%s over it: that command may have deleted objects the backup "+
-			"names. Check the version with `cargoship verify s3://%s/%s --deep`. If it passes, copy the backup "+
+			"names. Check the version with `cargoship verify %s --deep`. If it passes, copy the backup "+
 			"elsewhere and delete it, and run prune again: until then a prune keeps the versions it builds on. If it "+
 			"reports a file CORRUPTED or a chunk missing, keep the backup, and don't run `dataset prune` on the "+
 			"dataset or `delete` the version until it is repaired; see "+
-			"https://github.com/scttfrdmn/cargoship/issues/1940: %w", failed, id, bucket, key, bucket, bakKey, bucket,
-			strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ), cause)
+			"https://github.com/scttfrdmn/cargoship/issues/1940: %w", failed, id, bucket, key, bucket, bakKey,
+			shellArg("s3://"+bucket+"/"+strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ)), cause)
 	}
 	return fmt.Errorf("%s First check that the manifest at s3://%s/%s is still this compaction: %s. Only then store "+
 		"the backup s3://%s/%s there again: another command, such as a balance of upload %s, may have stored its "+
@@ -1912,7 +1912,8 @@ func interruptedRefusal(ctx context.Context, s3Client *s3.Client, kmsClient *kms
 	var b strings.Builder
 	for _, s := range stranded {
 		_, _ = fmt.Fprintf(&b, "\n  - %s %s. Resume it on the machine that ran it (`cargoship resume %s`, or its upload "+
-			"command again with --resume), or delete it (`cargoship delete %s`).", s.id, s.why, s.id, uploadURL(bucket, prefix, s.id))
+			"command again with --resume), or delete it (`cargoship delete %s`).", s.id, s.why, shellArg(s.id),
+			shellArg(uploadURL(bucket, prefix, s.id)))
 	}
 	return fmt.Errorf("refusing to prune: %d interrupted upload(s), with a partial manifest only, need what this prune "+
 		"removes, and a resume would then record a version that can't be restored:%s\nResume or delete each one, then "+
@@ -2484,8 +2485,8 @@ func encryptedPruneRefusal(bucket, prefix, datasetID string, encrypted []string)
 		first += fmt.Sprintf(", and %d more", n)
 	}
 	return fmt.Errorf("prune does not yet support encrypted-manifest datasets: %d version(s) of dataset %s have an "+
-		"encrypted manifest (%s), and `cargoship dataset versions s3://%s/%s --dataset-id %s` marks them",
-		len(encrypted), datasetID, first, bucket, prefix, datasetID)
+		"encrypted manifest (%s), and `cargoship dataset versions %s --dataset-id %s` marks them",
+		len(encrypted), datasetID, first, shellArg("s3://"+bucket+"/"+prefix), shellArg(datasetID))
 }
 
 type datasetSummary struct {

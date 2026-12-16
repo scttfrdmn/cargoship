@@ -649,7 +649,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 					where = " on the host that started it, which holds its resume state"
 				}
 				return fmt.Errorf("%w: upload %s was started with --encrypt-manifest, which create upload doesn't take; "+
-					"resume it with `cargoship resume %s`%s", ErrUsage, started.UploadID, started.UploadID, where)
+					"resume it with `cargoship resume %s`%s", ErrUsage, started.UploadID, shellArg(started.UploadID), where)
 			}
 			// #2022: nothing records the mode, as when the upload's local
 			// state, saved by v0.46.0 or earlier, records none and it was
@@ -1543,7 +1543,7 @@ func besideEncryptedPartial(id, bucket, sealed string, remote bool) error {
 		"--encrypt-manifest upload's partial manifest has been encrypted since v0.43.0 (#913), and nothing "+
 		"authenticates a plaintext one, which anyone who may write to the bucket can store. Resumed on it, the upload "+
 		"would store the rest of its chunks and its manifest unencrypted. Resume it with `cargoship resume %s`%s",
-		ErrUsage, id, bucket, sealed, manifest.PartialManifestFileNameGZ, id, where)
+		ErrUsage, id, bucket, sealed, manifest.PartialManifestFileNameGZ, shellArg(id), where)
 }
 
 // state returns the local resume state of upload f.id, which `create upload
@@ -1569,7 +1569,7 @@ func (f *createResumeFound) state() (*resume.UploadState, error) {
 	return nil, fmt.Errorf("%w: upload %s is %s, and its local resume state isn't on this host. That state records the "+
 		"files the version changes, and how the version it builds on was when the upload started, so create upload "+
 		"can't resume it as that version; resume it with `cargoship resume %s` on the host that started it, or run the "+
-		"same command without --resume to start a new upload", ErrUsage, id, what, id)
+		"same command without --resume to start a new upload", ErrUsage, id, what, shellArg(id))
 }
 
 // transferMode is the transfer mode upload f.id resumes in (#1798 review
@@ -1735,12 +1735,13 @@ func partialOnlyClass(started *resume.UploadState, classes []string, listErr err
 			"--storage-class %s to all of them, so it wasn't started in %s: it was started in another class, or with "+
 			"--auto-tier, which create upload doesn't take. %s. An --auto-tier upload's tiers are recorded only in its "+
 			"local resume state, so resume one with `cargoship resume %s` on the host that started it. Or run it without "+
-			"--resume to start a new upload", ErrUsage, id, joinAnd(classes), storageClass, storageClass, resumeIt, id)
+			"--resume to start a new upload", ErrUsage, id, joinAnd(classes), storageClass, storageClass, resumeIt,
+			shellArg(id))
 	}
 	return nil, fmt.Errorf("%w: upload %s stores its objects in %s: it was started with --auto-tier, which picks each "+
 		"one's class, or a lifecycle rule moved some of them. %s. An --auto-tier upload's tiers are recorded only in its "+
 		"local resume state, so resume one with `cargoship resume %s` on the host that started it. Or run it without "+
-		"--resume to start a new upload", ErrUsage, id, joinAnd(classes), resumeIt, id)
+		"--resume to start a new upload", ErrUsage, id, joinAnd(classes), resumeIt, shellArg(id))
 }
 
 // lifecycleOrder lists the classes S3's lifecycle rules move objects
@@ -2112,7 +2113,7 @@ func (f *createResumeFound) keyShownRefusal(bucket string, o storedObject, other
 		"started with: its local resume state isn't on this host, and %s. This run would store the rest of it %s, and "+
 		"its manifest, which names every file, in plaintext. %s%s Resume it with `cargoship resume %s` on the host "+
 		"that started it, which holds its resume state%s; or run the same command without --resume to start a new "+
-		"upload", ErrUsage, f.id, bucket, o.key, o.kmsKey, f.recordedKey(), other.under, cause, other.changed, f.id, here)
+		"upload", ErrUsage, f.id, bucket, o.key, o.kmsKey, f.recordedKey(), other.under, cause, other.changed, shellArg(f.id), here)
 }
 
 // keyUnchecked is refuseKeyOnlyTheObjectsShow's refusal of upload f, the
@@ -2132,7 +2133,7 @@ func (f *createResumeFound) keyUnchecked(bucket string, shown *storedObject, cau
 	plain := fmt.Sprintf("Pass --kms-key-id only for an upload started without --encrypt-manifest: create upload "+
 		"writes its manifest, which names every file, in plaintext, and nothing here tells whether it was started "+
 		"with --encrypt-manifest, as only its encrypted partial manifest would, and none is here; resume an upload "+
-		"started with it with `cargoship resume %s` on the host that started it", f.id)
+		"started with it with `cargoship resume %s` on the host that started it", shellArg(f.id))
 	if shown == nil {
 		pass := `--kms-key-id naming the key it was started with, or --kms-key-id "" if it was started without one`
 		switch k := f.partialKey(); {
@@ -2146,7 +2147,7 @@ func (f *createResumeFound) keyUnchecked(bucket string, shown *storedObject, cau
 			"resume state isn't on this host, and %s; and the encryption of the objects it stored, which shows the key, "+
 			"can't be checked: %w. Resume it with `cargoship resume %s` on the host that started it, or grant what the "+
 			"check takes and run the same command again, or run it with %s, which stores the rest unchecked. %s",
-			f.id, f.recordedKey(), cause, f.id, pass, plain)
+			f.id, f.recordedKey(), cause, shellArg(f.id), pass, plain)
 	}
 	k := shown.kmsKey
 	var pass string
@@ -2165,7 +2166,7 @@ func (f *createResumeFound) keyUnchecked(bucket string, shown *storedObject, cau
 		"resume state isn't on this host, and %s; and s3://%s/%s is under KMS key %s, which can't be checked against "+
 		"how this run would store the rest of it: %w. Resume it with `cargoship resume %s` on the host that started "+
 		"it, or grant what the check takes and run the same command again, or run it with %s, which stores the rest "+
-		"unchecked. %s", f.id, f.recordedKey(), bucket, shown.key, k, cause, f.id, pass, plain)
+		"unchecked. %s", f.id, f.recordedKey(), bucket, shown.key, k, cause, shellArg(f.id), pass, plain)
 }
 
 // runStore is how a resume stores the rest of upload id in bucket: under

@@ -57,9 +57,6 @@ func readsBack(t *testing.T, msg string, want [][]string) {
 // an apostrophe in it, and the others quoted nothing, so any shell split a
 // path, a prefix or an upload ID with a space in it.
 func TestRemedies_ReadBackThroughTheShell_2046(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("TEMPORARY (#2046): fails off Windows too until the fix in the next commit; this commit records Windows' failures")
-	}
 	const id = "it's 100% ^&"
 	interrupted := &InterruptedError{Signal: os.Interrupt, UploadID: id}
 	src := trickyDir(t)

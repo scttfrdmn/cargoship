@@ -694,8 +694,8 @@ func orphanedVacatedChunks(ctx context.Context, w io.Writer, s3Client *s3.Client
 	}
 	_, _ = fmt.Fprintf(w, "Warning: left the %d vacated chunk(s) in place. No manifest of this upload names them now "+
 		"that its pre-#1012 copy is removed, so they are billed until deleted. Once the upload's manifest is settled "+
-		"(`cargoship verify s3://%s/%s --deep` passes), delete these %d, which no other upload names either:\n",
-		len(keys), bucket, upload, len(deletable))
+		"(`cargoship verify %s --deep` passes), delete these %d, which no other upload names either:\n",
+		len(keys), shellArg("s3://"+bucket+"/"+upload), len(deletable))
 	for _, key := range deletable {
 		_, _ = fmt.Fprintf(w, "  s3://%s/%s\n", bucket, key)
 	}

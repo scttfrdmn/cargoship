@@ -4,15 +4,47 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
 // bareForceSync is the advice #1784 removes: a sync with no excludes.
 const bareForceSync = "run `cargoship sync --force` once for this source and writer"
+
+// cacheEntryRemoval is how removeCacheEntryFor names the removal of the
+// manifest cache entry at path on the platform the test runs on (#2046):
+// through compose, quoted for a POSIX shell, or, on Windows, where the
+// agent runs without compose, in PowerShell.
+func cacheEntryRemoval(path string) string {
+	if runtime.GOOS == "windows" {
+		return "with " + removalCommand(path) + " in PowerShell"
+	}
+	return "with " + removalCommand(path)
+}
+
+// removalCommand is the command, in backticks, a refusal names to remove
+// the file at path on the platform the test runs on (#2046): rm through
+// compose, quoted for a POSIX shell, or Remove-Item on Windows.
+func removalCommand(path string) string {
+	if runtime.GOOS == "windows" {
+		return "`" + shellarg.RemoveCommand(path) + "`"
+	}
+	return "`" + composeExec + " " + shellarg.RemoveCommand(path) + "`"
+}
+
+// onPlatform is posix, or on Windows pwsh: a command's text as CargoShip
+// quotes it for the platform's shell (#2046, shellarg.Quote).
+func onPlatform(posix, pwsh string) string {
+	if runtime.GOOS == "windows" {
+		return pwsh
+	}
+	return posix
+}
 
 // watchPathParams is cacheTestParams for a watch path that excludes paths and
 // encrypts, as a signed config sets them.
@@ -37,11 +69,11 @@ func watchPathParams(t *testing.T, store *manifestcache.Store) syncRunParams {
 // remove the entry, and the next cycle uploads the full version itself.
 func TestFleetRefusals_NameAFullVersionThatKeepsTheWatchPathsExcludes(t *testing.T) {
 	sync := []string{
-		"cargoship sync --force '/share/data' 's3://fleet-bucket/base' --writer-id 'lab-nas-1'",
-		"--exclude '*.tmp' --exclude 'scratch/'",
-		"--kms-key-id 'arn:aws:kms:us-west-2:111122223333:key/cargoship-test-1784' --encrypt-manifest",
-		"--region 'us-west-2' --storage-class 'GLACIER_IR'",
-		"docker compose exec ghostship",
+		"cargoship sync --force /share/data s3://fleet-bucket/base --writer-id lab-nas-1",
+		"--exclude '*.tmp' --exclude scratch/",
+		"--kms-key-id arn:aws:kms:us-west-2:111122223333:key/cargoship-test-1784 --encrypt-manifest",
+		"--region us-west-2 --storage-class GLACIER_IR",
+		onPlatform("docker compose exec ghostship", "once, in PowerShell"),
 	}
 	for _, c := range []struct {
 		name  string
@@ -58,7 +90,7 @@ func TestFleetRefusals_NameAFullVersionThatKeepsTheWatchPathsExcludes(t *testing
 			if err != nil || len(entries) != 1 {
 				t.Fatalf("glob: %v %v", entries, err)
 			}
-			return []string{"docker compose exec ghostship rm '" + entries[0] + "'", "exclude_patterns", "new dataset"}
+			return []string{cacheEntryRemoval(entries[0]), "exclude_patterns", "new dataset"}
 		}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -97,7 +129,8 @@ func TestFleetRefusals_NameAFullVersionThatKeepsTheWatchPathsExcludes(t *testing
 
 // TestFleetForceSyncCommand pins the command line #1784's refusals name: it
 // writes to the prefix the cycle writes to, from the source the cycle backs
-// up, with what the cycle stores it with, each value one shell word.
+// up, with what the cycle stores it with, each value one word of the
+// platform's shell (#2046): quoted only when it needs it.
 func TestFleetForceSyncCommand(t *testing.T) {
 	base := syncRunParams{bucket: "b", prefix: "writers/w1", sourcePath: "/share/data", writerID: "w1"}
 	for _, c := range []struct {
@@ -106,35 +139,42 @@ func TestFleetForceSyncCommand(t *testing.T) {
 		want string
 	}{
 		{"a config-url writer at the bucket root", func(*syncRunParams) {},
-			"cargoship sync --force '/share/data' 's3://b' --writer-id 'w1'"},
+			"cargoship sync --force /share/data s3://b --writer-id w1"},
 		{"a writer under a base", func(p *syncRunParams) { p.prefix = "fleet/nas/writers/w1" },
-			"cargoship sync --force '/share/data' 's3://b/fleet/nas' --writer-id 'w1'"},
+			"cargoship sync --force /share/data s3://b/fleet/nas --writer-id w1"},
 		{"a prefix that isn't a writer's", func(p *syncRunParams) { p.prefix = "fleet/nas/w1" },
-			"cargoship sync --force '/share/data' 's3://b/fleet/nas/w1'"},
+			"cargoship sync --force /share/data s3://b/fleet/nas/w1"},
 		{"a quote in a path or pattern", func(p *syncRunParams) {
 			p.sourcePath, p.excludePatterns = "/share/it's here", []string{"", "it's"}
-		}, `cargoship sync --force '/share/it'\''s here' 's3://b' --writer-id 'w1' --exclude 'it'\''s'`},
+		}, onPlatform(`cargoship sync --force '/share/it'\''s here' s3://b --writer-id w1 --exclude 'it'\''s'`,
+			`cargoship sync --force '/share/it''s here' s3://b --writer-id w1 --exclude 'it''s'`)},
+		// #2046: what each shell acts on is quoted for it.
+		{"a value either shell acts on", func(p *syncRunParams) {
+			p.sourcePath, p.excludePatterns, p.projectID = "/share/100% ^&", []string{"$HOME", "-x"}, "café"
+		}, onPlatform(`cargoship sync --force '/share/100% ^&' s3://b --writer-id w1 --exclude '$HOME' --exclude -x `+
+			`--project 'café'`, `cargoship sync --force '/share/100% ^&' s3://b --writer-id w1 --exclude '$HOME' `+
+			`--exclude '-x' --project 'café'`)},
 		{"a followed watch path link", func(p *syncRunParams) { p.sourcePath, p.sourceLink = "/share/run-43", "/share/latest" },
-			"cargoship sync --force '/share/latest' 's3://b' --writer-id 'w1'"},
+			"cargoship sync --force /share/latest s3://b --writer-id w1"},
 		{"the cycle's other settings", func(p *syncRunParams) {
 			p.tagChunks, p.trackDeletes, p.allowEmptySource, p.maxDeletePercent, p.projectID = true, true, true, 80, "w1"
-		}, "cargoship sync --force '/share/data' 's3://b' --writer-id 'w1' --tag-chunks --track-deletes --allow-empty-source " +
-			"--max-delete-percent 80 --project 'w1'"},
+		}, "cargoship sync --force /share/data s3://b --writer-id w1 --tag-chunks --track-deletes --allow-empty-source " +
+			"--max-delete-percent 80 --project w1"},
 		{"the default deletion cap", func(p *syncRunParams) { p.maxDeletePercent = manifest.DefaultMaxDeletePercent },
-			"cargoship sync --force '/share/data' 's3://b' --writer-id 'w1'"},
+			"cargoship sync --force /share/data s3://b --writer-id w1"},
 		// #1828 review: the chunk-shaping flags ghostship run was started
 		// with, at its values, so the version is packed as the cycle's are.
 		{"ghostship run's chunk-shaping flags", func(p *syncRunParams) {
 			p.compressionLevel, p.shardCount, p.shardStrategy = 19, 4, "hash"
 			p.chunkFlags = []string{"--compression-level", "--shard-count", "--shard-strategy"}
-		}, "cargoship sync --force '/share/data' 's3://b' --writer-id 'w1' --compression-level 19 --shard-count 4 " +
-			"--shard-strategy 'hash'"},
+		}, "cargoship sync --force /share/data s3://b --writer-id w1 --compression-level 19 --shard-count 4 " +
+			"--shard-strategy hash"},
 		{"one set, at its default value", func(p *syncRunParams) {
 			p.shardCount, p.shardStrategy, p.chunkFlags = 10, "round-robin", []string{"--shard-count"}
-		}, "cargoship sync --force '/share/data' 's3://b' --writer-id 'w1' --shard-count 10"},
+		}, "cargoship sync --force /share/data s3://b --writer-id w1 --shard-count 10"},
 		{"none set: ghostship run's defaults are sync's", func(p *syncRunParams) {
 			p.shardCount, p.shardStrategy = 10, "round-robin"
-		}, "cargoship sync --force '/share/data' 's3://b' --writer-id 'w1'"},
+		}, "cargoship sync --force /share/data s3://b --writer-id w1"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := base

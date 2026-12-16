@@ -314,7 +314,7 @@ func newMigrateInterruptedError(sig os.Signal, err error) error {
 func dropSourcelessState(id string) string {
 	if err := resume.DeleteState(id); err != nil {
 		return fmt.Sprintf(", but its local resume state couldn't be removed (%v): `cargoship resume clean %s` "+
-			"removes it", err, id)
+			"removes it", err, shellArg(id))
 	}
 	return ", and its local resume state is removed with them"
 }
@@ -335,7 +335,7 @@ func (e *migrateInterruptedError) Error() string {
 		return fmt.Sprintf("migration interrupted by %s: upload %s keeps what it stored, its partial manifest and its "+
 			"local resume state, and the original archive is kept. --keep-temp kept the extracted files in %s: run "+
 			"`cargoship resume %s` to finish the upload from them, or run the same command again to migrate the "+
-			"archive afresh, and `cargoship delete` upload %s", name, e.UploadID, e.tempDir, e.UploadID, e.UploadID)
+			"archive afresh, and `cargoship delete` upload %s", name, e.UploadID, e.tempDir, shellArg(e.UploadID), e.UploadID)
 	}
 	return fmt.Sprintf("migration interrupted by %s: upload %s keeps what it stored and its partial manifest, and the "+
 		"original archive is kept. The extracted files it uploads from are removed, so it can't be resumed%s. Run the "+
@@ -360,12 +360,12 @@ func unconfirmedMigration(err error, bucket, prefix string) error {
 		return fmt.Errorf("migration failed: %w. The original archive is kept. Run `cargoship resume %s`: it writes "+
 			"the manifest from the kept files if it isn't stored, and if it is, says the upload already completed, "+
 			"which it then is. Running the migration again instead stores the archive as a second upload",
-			err, u.UploadID)
+			err, shellArg(u.UploadID))
 	}
 	return fmt.Errorf("migration failed: %w. The original archive is kept. The extracted files are removed, so the "+
 		"upload can't be resumed%s. Before you run the migration again, which stores the archive as a second upload, check whether upload %s "+
 		"is stored with `cargoship verify %s`: if it is, the migration is complete; if not, `cargoship delete` "+
-		"upload %s, then run it again", err, dropSourcelessState(u.UploadID), u.UploadID, upload, u.UploadID)
+		"upload %s, then run it again", err, dropSourcelessState(u.UploadID), u.UploadID, shellArg(upload), u.UploadID)
 }
 
 // Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and
@@ -564,9 +564,9 @@ func displayResult(result *migration.MigrateResult, sourceArchive, destination s
 	// Note: Temp directory cleanup is handled by the migrator based on --keep-temp flag
 
 	fmt.Printf("💡 Next Steps\n")
-	fmt.Printf("  • Verify migration: cargoship verify %s --deep\n", upload) // #1449: reads the data
-	fmt.Printf("  • List files:       cargoship list %s\n", upload)
-	fmt.Printf("  • Download files:   cargoship download %s ./restored\n", upload)
+	fmt.Printf("  • Verify migration: cargoship verify %s --deep\n", shellArg(upload)) // #1449: reads the data
+	fmt.Printf("  • List files:       cargoship list %s\n", shellArg(upload))
+	fmt.Printf("  • Download files:   cargoship download %s ./restored\n", shellArg(upload))
 	fmt.Println()
 }
 

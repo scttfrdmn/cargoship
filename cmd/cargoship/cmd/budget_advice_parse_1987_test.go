@@ -18,23 +18,32 @@ import (
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
 
-// adviceWords is the words of c, a `cargoship …` command, as each shell a
-// user of this platform runs reads them (#2046): sh, bash and zsh on Unix,
-// PowerShell on Windows, through which the test binary gets them. Each
-// shell must read the same words.
-func adviceWords(t *testing.T, c string) []string {
+// adviceWords is the words of each of cmds, `cargoship …` commands, as
+// each shell a user of this platform runs reads them (#2046): sh, bash and
+// zsh on Unix, PowerShell on Windows, through which the test binary gets
+// them. Each shell must read the same words. #2046 review: each shell is
+// started once for them all, as PowerShell takes a second or more to start
+// on Windows.
+func adviceWords(t *testing.T, cmds []string) map[string][]string {
 	t.Helper()
-	args, ok := strings.CutPrefix(c, "cargoship ")
-	require.True(t, ok, "%q is a cargoship command", c)
-	var words []string
-	for i, sh := range testutil.Shells(t) {
-		w := testutil.ShellWords(t, sh, args)
-		if i > 0 && !slices.Equal(w, words) {
-			t.Fatalf("%s reads %q as %q, and another shell as %q", sh, c, w, words)
-		}
-		words = w
+	lines := make([]string, len(cmds))
+	for i, c := range cmds {
+		args, ok := strings.CutPrefix(c, "cargoship ")
+		require.True(t, ok, "%q is a cargoship command", c)
+		lines[i] = args
 	}
-	return append([]string{"cargoship"}, words...)
+	words := map[string][]string{}
+	for i, sh := range testutil.Shells(t) {
+		all := testutil.ShellWordsEach(t, sh, lines)
+		for j, c := range cmds {
+			w := append([]string{"cargoship"}, all[j]...)
+			if i > 0 && !slices.Equal(w, words[c]) {
+				t.Fatalf("%s reads %q as %q, and another shell as %q", sh, c, w, words[c])
+			}
+			words[c] = w
+		}
+	}
+	return words
 }
 
 // adviceCommands is each command message gives on a line of its own, as
@@ -64,26 +73,35 @@ func TestBudgetAdvice_TheCommandsRunAsTheyRead(t *testing.T) {
 		NewEnd: at.AddDate(0, 1, 0), Accrued: pricelist.NewAmount(5, 5)}
 
 	// #2046: and IDs with what PowerShell and cmd.exe act on.
-	for _, id := range []string{"p1", "-x", "it's mine", "=p", "it’s 100% ^&", "café", ""} {
+	ids := []string{"p1", "-x", "it's mine", "=p", "it’s 100% ^&", "café", ""}
+	sources := make([]map[string][]string, len(ids))
+	var all []string
+	for i, id := range ids {
+		sources[i] = map[string][]string{
+			"the ended window": adviceCommands((&cost.BudgetWindowEndedError{ProjectID: id, Window: ended}).Error()),
+			"the refusal": adviceCommands((&cost.BudgetExceededError{ProjectID: id, MaxBudget: 1, Overage: 4, Currency: "USD",
+				ProjectedSpend: 5, Projection: over}).Error()),
+		}
+		require.Len(t, sources[i]["the ended window"], 2, "%q: a new window, or lifetime", id)
+		require.Len(t, sources[i]["the refusal"], 2, "%q: raise the budget, or count a window", id)
+		if id != "" {
+			sources[i]["budget status"] = []string{"cargoship " + projectMonthHint(id)}
+		}
+		for _, cmds := range sources[i] {
+			all = append(all, cmds...)
+		}
+	}
+	words := adviceWords(t, all)
+	for i, id := range ids {
 		name := id
 		if id == "" {
 			name = "the global budget"
 		}
 		t.Run(name, func(t *testing.T) {
-			sources := map[string][]string{
-				"the ended window": adviceCommands((&cost.BudgetWindowEndedError{ProjectID: id, Window: ended}).Error()),
-				"the refusal": adviceCommands((&cost.BudgetExceededError{ProjectID: id, MaxBudget: 1, Overage: 4, Currency: "USD",
-					ProjectedSpend: 5, Projection: over}).Error()),
-			}
-			require.Len(t, sources["the ended window"], 2, "a new window, or lifetime")
-			require.Len(t, sources["the refusal"], 2, "raise the budget, or count a window")
-			if id != "" {
-				sources["budget status"] = []string{"cargoship " + projectMonthHint(id)}
-			}
-			for source, cmds := range sources {
+			for source, cmds := range sources[i] {
 				for _, c := range cmds {
 					t.Run(source+": "+c, func(t *testing.T) {
-						runAdvice(t, id, c)
+						runAdvice(t, id, words[c])
 					})
 				}
 			}
@@ -91,16 +109,16 @@ func TestBudgetAdvice_TheCommandsRunAsTheyRead(t *testing.T) {
 	}
 }
 
-// runAdvice runs c, a `cargoship budget set` command for project id's
-// budget ("" for the global one), against a fresh store holding that budget
-// alone, $100 with a fixed window, and checks that c changed it, and that
+// runAdvice runs words, the words of a `cargoship budget set` command for
+// project id's budget ("" for the global one) as a shell reads it
+// (adviceWords), against a fresh store holding that budget alone, $100
+// with a fixed window, and checks that the command changed it, and that
 // the store holds no other budget.
-func runAdvice(t *testing.T, id, c string) {
+func runAdvice(t *testing.T, id string, words []string) {
 	t.Helper()
-	words := adviceWords(t, c)
 	require.GreaterOrEqual(t, len(words), 3)
 	require.Equal(t, []string{"cargoship", "budget", "set"}, words[:3])
-	args := words[2:]
+	args := slices.Clone(words[2:])
 	for i := range args {
 		if args[i] == "USD" && i > 0 && args[i-1] == "--cost" {
 			args[i] = "250" // the placeholder for a new limit
@@ -146,6 +164,6 @@ func runAdvice(t *testing.T, id, c string) {
 			assert.Empty(t, stored(), "a lifetime window stores no period")
 		}
 	default:
-		t.Fatalf("a command this test doesn't know: %q", c)
+		t.Fatalf("a command this test doesn't know: %q", words)
 	}
 }

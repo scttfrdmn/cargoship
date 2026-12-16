@@ -1929,7 +1929,7 @@ func markRefused(uploadID string, changed *parentChangedError, counted bool) str
 		completes = fmt.Sprintf("nothing showed that upload %s changed, so it would complete the upload", changed.uploadID)
 	}
 	return fmt.Sprintf(". Upload %s's local resume state couldn't be marked refused (%v), so `cargoship resume %s` "+
-		"isn't refused before it writes anything: %s%s", uploadID, err, uploadID, completes, twice)
+		"isn't refused before it writes anything: %s%s", uploadID, err, shellArg(uploadID), completes, twice)
 }
 
 // refusedCycleResume is refusedIncremental for a resume of a ghostship
@@ -1950,7 +1950,7 @@ func refusedCycleResume(ctx context.Context, client s3ListObjectsAPI, bucket, pr
 	changed *parentChangedError, refused error, record func([]rootObject) bool) error {
 	root := "s3://" + bucket + "/" + manifest.UploadKey(prefix, uploadID, "")
 	kept := fmt.Sprintf("Upload %s's local resume state is kept; once what it stored is deleted, "+
-		"`cargoship resume clean %s` removes it", uploadID, uploadID)
+		"`cargoship resume clean %s` removes it", uploadID, shellArg(uploadID))
 	left, err := uploadRootHeld(ctx, client, bucket, prefix, uploadID)
 	if err != nil {
 		return fmt.Errorf("%w. This writer's role can't delete, by design, what this upload stored under %s, and it "+
@@ -2050,7 +2050,7 @@ func rewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []string,
 			"verify --deep`, or restore one), then delete those you don't need, the furthest down the chain first "+
 			"(a delete refuses one another version builds on, and names it), and upload %[1]s last. Pass "+
 			"--allow-dependents only once you accept that it makes each upload its refusal names unrestorable",
-			r.UploadID, lost.url())
+			r.UploadID, shellArg(lost.url()))
 	}
 	return fmt.Sprintf("upload %s, a version this writer found rewritten since it cached it, and built on, at %s, is "+
 		"missing %d of the %d data objects it listed under its uploads/%s/ then (%s among them). %s So does a "+

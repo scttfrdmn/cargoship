@@ -1992,7 +1992,7 @@ func resumeStorageClassOr(state *resume.UploadState, storageClass string, classS
 		case tiered && !autoTier:
 			return "", fmt.Errorf("%w: upload %s was started with --auto-tier, which picks each chunk's storage class; "+
 				"resume it with --auto-tier, which tiers by the --tier-* settings it started with, or with `cargoship resume %s`, %s",
-				ErrUsage, state.UploadID, state.UploadID, restart)
+				ErrUsage, state.UploadID, shellArg(state.UploadID), restart)
 		case !tiered && autoTier:
 			started := state.StorageClass
 			if started == "" {
@@ -3639,7 +3639,7 @@ func (e *incrementalParentDataError) refusal() string {
 				"and that file as --prev-manifest. Otherwise delete what upload %s stored with `cargoship delete "+
 				"%s`. Then, %s: while upload %s's partial manifest names it as the version it builds on, that "+
 				"delete is refused. %s. %s", l.uploadID, e.role.resumed, why, e.role.resumed, e.role.resumed,
-				e.resumedURL(), ranDelete(l), e.role.resumed, ranDeleteOnly, e.role.remedy())
+				shellArg(e.resumedURL()), ranDelete(l), e.role.resumed, ranDeleteOnly, e.role.remedy())
 		}
 		return fmt.Sprintf("upload %s, the version this upload builds on (--prev-manifest), %s, so nothing was "+
 			"uploaded. If it was rebalanced, download its manifest again with a role that can read it and pass "+
@@ -3673,7 +3673,7 @@ func (e *incrementalParentDataError) then() string {
 // It is a clause; sentence starts a sentence with it.
 func ranDelete(l *parentDataLostError) string {
 	return fmt.Sprintf("if you ran `cargoship delete` of upload %s and it was interrupted, finish it with "+
-		"`cargoship delete %s`", l.uploadID, l.url())
+		"`cargoship delete %s`", l.uploadID, shellArg(l.url()))
 }
 
 // ranDeleteOnly follows ranDelete.
@@ -4400,7 +4400,7 @@ func resumeIncremental(st *resume.UploadState, incremental bool, prev *manifest.
 		return fmt.Errorf("%w: upload %s was started by `cargoship sync`, as a version that records %d file(s) deleted "+
 			"since the one it builds on, and `upload --resume` would record it without those deletions, so a restore "+
 			"would bring the files back; resume it with `cargoship resume %s`, or use --force-restart to start a new upload",
-			ErrUsage, st.UploadID, n, st.UploadID)
+			ErrUsage, st.UploadID, n, shellArg(st.UploadID))
 	}
 	parent := st.Settings.PreviousUploadID
 	startedIncremental := parent != "" || st.Settings.SyncType == manifest.SyncTypeIncremental
@@ -4417,12 +4417,12 @@ func resumeIncremental(st *resume.UploadState, incremental bool, prev *manifest.
 	case !incremental:
 		return fmt.Errorf("%w: upload %s was started with --incremental, as a version that builds on upload %s; resume it "+
 			"with --incremental and upload %s's manifest as --prev-manifest, or with `cargoship resume %s`, or use "+
-			"--force-restart to start a new upload", ErrUsage, st.UploadID, parent, parent, st.UploadID)
+			"--force-restart to start a new upload", ErrUsage, st.UploadID, parent, parent, shellArg(st.UploadID))
 	}
 	if prev.UploadID != parent {
 		return fmt.Errorf("%w: upload %s was started with --incremental on upload %s, and --prev-manifest is upload %s; "+
 			"resume it with upload %s's manifest as --prev-manifest, or with `cargoship resume %s`, or use "+
-			"--force-restart to start a new upload", ErrUsage, st.UploadID, parent, prev.UploadID, parent, st.UploadID)
+			"--force-restart to start a new upload", ErrUsage, st.UploadID, parent, prev.UploadID, parent, shellArg(st.UploadID))
 	}
 	return nil
 }
@@ -4450,7 +4450,7 @@ func nothingToResume(bucket, prefix, uploadID, prevUploadID string, gone int) er
 		"upload %s, the version it builds on, so %s. It isn't recorded as a version", uploadID, prevUploadID, as)
 	del := fmt.Sprintf("Delete what it stored with `cargoship delete %s` once %d minutes have passed since its partial "+
 		"manifest was saved (%d since it stored anything, if it saved none): delete refuses an upload that may still "+
-		"be running", root, int(interruptedQuietPeriod/time.Minute), int(orphanQuietPeriod/time.Minute))
+		"be running", shellArg(root), int(interruptedQuietPeriod/time.Minute), int(orphanQuietPeriod/time.Minute))
 	if err := resume.DeleteState(uploadID); err != nil {
 		return fmt.Errorf("%s, and its resume state couldn't be removed: %w. %s", what, err, del)
 	}
@@ -4544,7 +4544,7 @@ type uploadNextStep struct {
 // uploadNextSteps returns the follow-up commands upload suggests. Each one must
 // run as printed (#994: list rejected the URL form it was given here).
 func uploadNextSteps(bucket, prefix, uploadID string) []uploadNextStep {
-	u := uploadURL(bucket, prefix, uploadID)
+	u := shellArg(uploadURL(bucket, prefix, uploadID))
 	return []uploadNextStep{
 		// #1449: --deep reads the data; plain verify checks the manifest only.
 		{label: "Verify upload:", command: "cargoship verify " + u + " --deep"},

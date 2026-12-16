@@ -175,13 +175,13 @@ func TestRunOneSync_LastScanResetNamesTheComposeCommand(t *testing.T) {
 	require.NoError(t, err)
 	record := p.manifestCache.LastScanPath(cacheKeyFor(p))
 	w := heartbeatWarning(res)
-	assert.Contains(t, w, "`docker compose exec ghostship rm '"+record+"'`")
+	assert.Contains(t, w, removalCommand(record))
 	assert.Contains(t, w, "`rm '"+record+"'` on a host")
 
 	expireToAFullVersion(t, e, p)
 	_, err = runOneSync(ctx, p)
 	require.Error(t, err)
 	t.Log(err)
-	assert.Contains(t, err.Error(), "`docker compose exec ghostship rm '"+record+"'`")
+	assert.Contains(t, err.Error(), removalCommand(record))
 	assert.Contains(t, err.Error(), "`rm '"+record+"'` on a host")
 }

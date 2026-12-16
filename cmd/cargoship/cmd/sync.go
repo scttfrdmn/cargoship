@@ -2503,7 +2503,7 @@ const lostDataCauses = "A `cargoship delete` interrupted before it removed the m
 // It is a clause; sentence starts a sentence with it.
 func (e *parentDataLostError) ifInterrupted() string {
 	return fmt.Sprintf("if a delete of upload %s was interrupted, finish it with `cargoship delete %s`", e.uploadID,
-		e.url())
+		shellArg(e.url()))
 }
 
 // sentence is s with its first letter upper-cased, to start a sentence. s is
@@ -3546,7 +3546,16 @@ func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) 
 	fmt.Fprintf(&b, " Make %s readable: fix what refuses the read, as the error above says, or put back a readable "+
 		"copy of a damaged one, such as an earlier object version if the bucket keeps them. A manifest that can't be "+
 		"repaired can be removed by hand, which gives up its version", each)
-	del := fmt.Sprintf("`cargoship delete s3://%s/%s<upload-id>`", u.Bucket, u.ListPrefix)
+	// #2046: a template, with <upload-id> to replace, so it is quoted only
+	// when the prefix needs it, for the command to read as one word once
+	// the ID is in.
+	url := "s3://" + u.Bucket + "/" + u.ListPrefix
+	if shellArg(url) != url {
+		url = shellArg(url + "<upload-id>")
+	} else {
+		url += "<upload-id>"
+	}
+	del := "`cargoship delete " + url + "`"
 	if givesUp.n == 0 {
 		fmt.Fprintf(&b, "; %s then removes the rest of that upload's objects, found by listing them", del)
 	} else {
@@ -3698,7 +3707,7 @@ func (e *syncInterruptedError) Error() string {
 	}
 	return fmt.Sprintf("sync upload %s interrupted by %s: %s; run `cargoship resume %s` to %s. Running the sync "+
 		"again instead uploads the changes as a new upload, and leaves this one's objects stored until "+
-		"`cargoship delete` removes them", e.UploadID, name, kept, e.UploadID, resume)
+		"`cargoship delete` removes them", e.UploadID, name, kept, shellArg(e.UploadID), resume)
 }
 
 // Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and

@@ -205,7 +205,7 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: upload %s is stored, and may be recorded nowhere, but its "+
 			"local resume state, which records the class and project it was stored with, can't be read: %v. If nothing "+
 			"recorded it, `cargoship budget reconcile %s --location %s --adopt --apply` records it\n",
-			id, err, reconcileProject(c.projectID), c.location)
+			id, err, shellArg(reconcileProject(c.projectID)), shellArg(c.location))
 		return
 	default:
 		return
@@ -237,7 +237,7 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 	if err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: nothing recorded the cost of upload %s, which is stored, and "+
 			"its final manifest can't be read to record it: %v. `cargoship budget reconcile %s --location %s --adopt "+
-			"--apply` records it\n", id, err, reconcileProject(c.projectID), c.location)
+			"--apply` records it\n", id, err, shellArg(reconcileProject(c.projectID)), shellArg(c.location))
 		return
 	}
 	c.uploadID, c.usage = id, nil
@@ -479,10 +479,10 @@ func supersedeEncryption(was *resume.UploadState, f encryptionFlags, by, absPath
 		switch {
 		case was.EncryptManifest:
 			return fmt.Errorf("%w: %s, whose manifest, which lists every file's path, create upload would write in "+
-				"plaintext: it takes no --encrypt-manifest. Run `cargoship upload %s s3://%s/%s --kms-key-id %s "+
+				"plaintext: it takes no --encrypt-manifest. Run `cargoship upload %s %s --kms-key-id %s "+
 				"--encrypt-manifest` to store it encrypted as the completed upload is, or create upload without --resume "+
-				"to start a new upload with a plaintext manifest", ErrUsage, what, absPath, was.Bucket, was.Prefix,
-				keyOrPlaceholder(was.KMSKeyID))
+				"to start a new upload with a plaintext manifest", ErrUsage, what, shellArg(absPath),
+				shellArg("s3://"+was.Bucket+"/"+was.Prefix), shellArg(keyOrPlaceholder(was.KMSKeyID)))
 		case f.kmsKeyID != "":
 			return nil
 		}
