@@ -341,20 +341,12 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 		// deduplicator remembers bytes a released chunk held, so a stream
 		// released and staged again with them, or one whose chunk holding
 		// them expired, has no other: it holds them itself (the #2429
-		// review, I1).
-		sbm.mu.Lock()
+		// review, I1). The store decides it again (storeChunk).
+		sbm.mu.RLock()
 		held := sbm.holdsLocked(chunk.Hash)
-		if held {
-			sbm.duplicateRefs[chunk.Hash] = append(sbm.duplicateRefs[chunk.Hash], chunk.ID)
-		}
-		sbm.mu.Unlock()
-		if held {
-			sbm.bufferPool.ReturnBuffer(buffer) // Return unused buffer
-			chunk.Data = nil
-		} else {
-			chunk.Data = actualData
-			chunk.IsDuplicate, chunk.DuplicateHash, chunk.BytesSaved = false, "", 0
-			chunk.DeduplicationAction = ActionStore
+		sbm.mu.RUnlock()
+		if !held {
+			holdOwnBytes(chunk, actualData)
 		}
 
 	case ActionDeltaCompress:
@@ -364,47 +356,89 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 		chunk.CompressedSize = int(dedupeResult.DeltaSize)
 
 	case ActionSimilarityReplace:
-		// Store reference to similar chunk
-		chunk.Data = nil
-		chunk.Hash = dedupeResult.ExistingHash
-
-		// Track reference
-		sbm.mu.Lock()
-		sbm.duplicateRefs[dedupeResult.ExistingHash] = append(sbm.duplicateRefs[dedupeResult.ExistingHash], chunk.ID)
-		sbm.mu.Unlock()
+		// #2449: a reference to the similar chunk names other bytes than
+		// these, which nothing would hold, and nothing resolves one to
+		// them: store them, as a plain store does.
+		holdOwnBytes(chunk, actualData)
+		chunk.Hash = sbm.deduplicator.computeStrongHash(actualData)
 	}
 
-	// Analyze content for additional metadata if we have data
-	if chunk.Data != nil {
-		sbm.analyzeChunkContent(chunk)
-	}
+	for {
+		// Analyze content for additional metadata if we have data
+		if chunk.Data != nil {
+			sbm.analyzeChunkContent(chunk)
+		}
 
-	// Always select compression algorithm (even for duplicates for compatibility)
-	sbm.selectOptimalCompression(chunk, req)
-
-	// #2025: under its request's StreamID, which GetStagedChunk and
-	// ReleaseStagedChunk name it by; its own ID no caller knows before it is
-	// staged. A chunk staged for the stream before is dropped, not left
-	// behind until it expires, but its buffer isn't recycled: a caller that
-	// fetched it may still read it. The same bytes staged again for the
-	// stream keep its chunk, which holds them, rather than replace it with a
-	// reference to itself, which would hold nothing once it was dropped (the
-	// #2429 review, I1).
-	sbm.mu.Lock()
-	if old := sbm.activeBuffers[req.StreamID]; old != nil && chunk.Data == nil && chunk.IsDuplicate &&
-		old.Data != nil && old.Hash == chunk.Hash {
-		sbm.removeDuplicateReference(chunk.Hash, chunk.ID)
-		chunk = old
-	} else {
-		sbm.releaseLocked(req.StreamID, false)
-		sbm.activeBuffers[req.StreamID] = chunk
+		// Always select compression algorithm (even for duplicates for compatibility)
+		sbm.selectOptimalCompression(chunk, req)
+		if sbm.beforeStore != nil {
+			sbm.beforeStore()
+		}
+		stored, ok := sbm.storeChunk(req.StreamID, chunk)
+		if ok {
+			// #2449: the buffer goes back to the pool only once the chunk
+			// that doesn't hold it is stored: until then, it is the bytes
+			// the chunk holds if the chunk holding them is released.
+			if stored != chunk || chunk.Data == nil {
+				sbm.bufferPool.ReturnBuffer(buffer)
+			}
+			chunk = stored
+			break
+		}
+		// The chunk that held its bytes was released since it was decided
+		// (#2449): it holds them itself, and is analyzed as a chunk that
+		// does.
+		holdOwnBytes(chunk, actualData)
 	}
-	sbm.mu.Unlock()
 
 	// Notify completion
 	if req.Callback != nil {
 		req.Callback(chunk, nil)
 	}
+}
+
+// storeChunk stores chunk under streamID, its request's StreamID, which
+// GetStagedChunk and ReleaseStagedChunk name it by (#2025); its own ID no
+// caller knows before it is staged. It returns the chunk the stream then
+// has, and false, storing nothing, for a duplicate with no Data whose bytes
+// no staged chunk holds any more: one released, or expired, since the
+// duplicate was decided (#2449). Whether one does is decided under the lock
+// the store holds, so no release comes in between.
+//
+// A chunk staged for the stream before is dropped, not left behind until it
+// expires, but its buffer isn't recycled: a caller that fetched it may still
+// read it. The same bytes staged again for the stream keep its chunk, which
+// holds them, rather than replace it with a reference to itself, which would
+// hold nothing once it was dropped (the #2429 review, I1). The stream has a
+// copy of it, staged as of now, so CleanupExpired counts its expiry from the
+// re-stage (#2449); the chunk a caller fetched is left as it is.
+func (sbm *StagingBufferManager) storeChunk(streamID string, chunk *StagedChunk) (*StagedChunk, bool) {
+	sbm.mu.Lock()
+	defer sbm.mu.Unlock()
+	if chunk.Data == nil {
+		if old := sbm.activeBuffers[streamID]; old != nil && old.Data != nil && old.Hash == chunk.Hash {
+			kept := *old
+			kept.StagedAt = chunk.StagedAt
+			sbm.activeBuffers[streamID] = &kept
+			return &kept, true
+		}
+		if !sbm.holdsLocked(chunk.Hash) {
+			return nil, false
+		}
+		sbm.duplicateRefs[chunk.Hash] = append(sbm.duplicateRefs[chunk.Hash], chunk.ID)
+	}
+	sbm.releaseLocked(streamID, false)
+	sbm.activeBuffers[streamID] = chunk
+	return chunk, true
+}
+
+// holdOwnBytes makes chunk hold data, its request's bytes, as a plain store
+// does: it is no duplicate of, or reference to, another chunk (the #2429
+// review, I1; #2449).
+func holdOwnBytes(chunk *StagedChunk, data []byte) {
+	chunk.Data = data
+	chunk.IsDuplicate, chunk.DuplicateHash, chunk.BytesSaved = false, "", 0
+	chunk.DeduplicationAction = ActionStore
 }
 
 // analyzeChunkContent analyzes chunk content for metadata.
