@@ -869,6 +869,14 @@ finds it missing, at its key and every other place it may be, is named as
 missing, since retrying won't restore its files. A missing chunk, or any
 other failure, marks the job failed.
 
+Under `--skip-existing`, the download doesn't check the chunks that only the
+files it keeps need. A kept file deleted while the download checks the
+chunks it reads isn't restored, since its chunk may not have been checked.
+It fails, and the download says why. When such files, and those of chunks
+it couldn't HEAD, are the only ones that failed, the job stays `ready`. Run
+again, the download checks the file's chunk, and reads it
+([#2475](https://github.com/scttfrdmn/cargoship/issues/2475)).
+
 The download's refusal says to pass the flag to `cargoship restore`, run
 again, and not to the download. A download given one of the flags still
 doesn't read an archived chunk the restore left out, since it wasn't

@@ -84,6 +84,10 @@ type RestoreStats struct {
 	// Copies names them, at most maxRecordedErrors, each as "path: left out
 	// for the copy written, and why".
 	Copies []string
+	// KeptGone is how many of Failed failed, unread, with ErrKeptGone: files
+	// --skip-existing kept when the objects the restore reads were judged
+	// (SetKeptTargets), and that had gone since (#2475).
+	KeptGone int64
 
 	// errorFiles[i] is how many of Failed Errors[i] is the reason for: one
 	// for a file, each file of a chunk for the chunk's (FailedUnnamed).
@@ -316,6 +320,10 @@ type SelectiveExtractor struct {
 	// with SetKeepCopies.
 	keepCopies []string
 
+	// kept are the targets --skip-existing kept when the caller judged the
+	// objects the restore reads (SetKeptTargets, #2475).
+	kept map[string]bool
+
 	// bucket overrides the bucket objects are fetched from. Empty means use
 	// manifest.Bucket, which is the historical behavior.
 	//
@@ -422,6 +430,28 @@ const (
 // the receiver for chaining.
 func (se *SelectiveExtractor) SetExisting(p ExistingFilePolicy) *SelectiveExtractor {
 	se.existing = p
+	return se
+}
+
+// ErrKeptGone is the reason a file fails, unread, that --skip-existing kept
+// when the objects a restore reads were judged (SetKeptTargets), and that
+// was gone from the destination by the time it would be read (#2475).
+var ErrKeptGone = errors.New("not read, as --skip-existing kept the file at its path when the objects this restore " +
+	"reads were judged, and it has gone since, so its object may not have been judged")
+
+// SetKeptTargets records targets, those of a BatchRestore call that
+// --skip-existing kept (SkippedTargets) when the caller judged the objects
+// the call reads, which needn't include the objects only they need. The call
+// reads none of them: one it no longer keeps, as the file at its path has
+// gone since, fails, unread, with ErrKeptGone, as its object may not have
+// been judged (#2475). Before, the call decided again which files it keeps,
+// and read the object of one gone since. A file at a target's path since is
+// kept, as before, and read from nothing. Returns the receiver for chaining.
+func (se *SelectiveExtractor) SetKeptTargets(targets []string) *SelectiveExtractor {
+	se.kept = make(map[string]bool, len(targets))
+	for _, t := range targets {
+		se.kept[t] = true
+	}
 	return se
 }
 
@@ -1518,6 +1548,14 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 		}
 		if skip[i] {
 			stats.Skipped++
+			continue
+		}
+		// #2475: a file kept when the caller judged the objects this reads
+		// (SetKeptTargets), and gone since, fails, unread, as its object may
+		// not have been judged.
+		if se.kept[target] {
+			stats.KeptGone++
+			se.noteFailure(stats, 1, fmt.Errorf("%s: %w", target, ErrKeptGone))
 			continue
 		}
 		if entry == nil {
