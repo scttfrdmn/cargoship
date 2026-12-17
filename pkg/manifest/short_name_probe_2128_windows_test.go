@@ -3,6 +3,7 @@
 package manifest
 
 import (
+	"io"
 	"os"
 	"testing"
 
@@ -24,12 +25,12 @@ func TestShortNamesProbe_AFailedProbe(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, root.Close()) // so each probe of it fails
 
-	makes, assumed := makesShortNames(root, dest)
+	makes, assumed := makesShortNames(root, dest, io.Discard)
 	assert.True(t, makes, "it fails closed")
 	assert.ErrorIs(t, assumed, os.ErrClosed)
 	assert.ErrorContains(t, assumed, "short-name probe: ")
 
-	probe := shortNamesProbe(root, dest)
+	probe := shortNamesProbe(root, dest, io.Discard)
 	require.NotNil(t, probe, "Windows probes")
 	for range 2 {
 		makes, assumed = probe()
@@ -42,7 +43,7 @@ func TestShortNamesProbe_AFailedProbe(t *testing.T) {
 	se := NewSelectiveExtractor(m, nil, 0)
 	se.caseProbe = func(*os.Root) (bool, error) { return true, nil }
 	se.normProbe = func(*os.Root) (bool, error) { return false, nil }
-	_, _, err = se.collisionsProbing(root, dest, entries, shortNamesProbe(root, dest))
+	_, _, err = se.collisionsProbing(root, dest, entries, shortNamesProbe(root, dest, io.Discard))
 	require.ErrorIs(t, err, ErrOutputCollision)
 	assert.ErrorIs(t, err, ErrProbeFailed, "the assumption reaches the second pass")
 	assert.ErrorIs(t, err, os.ErrClosed, "the probe's error")
