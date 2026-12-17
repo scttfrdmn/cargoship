@@ -1,9 +1,11 @@
 package staging
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"math"
+	"slices"
 	"sync"
 	"time"
 )
@@ -18,6 +20,7 @@ type ChunkDeduplicator struct {
 	config         *DeduplicationConfig
 	rollingHasher  *RollingHasher
 	weakHashMap    map[uint64][]*ChunkHashInfo // Weak hash -> strong hash candidates
+	stored         uint64                      // how many chunks have been stored, for ChunkHashInfo.seq
 	mu             sync.RWMutex
 }
 
@@ -28,7 +31,9 @@ type DeduplicationConfig struct {
 	EnableContentAwareness bool  `yaml:"enable_content_awareness" json:"enable_content_awareness"`
 	ChunkSizeThreshold     int64 `yaml:"chunk_size_threshold" json:"chunk_size_threshold"`
 
-	// Performance settings
+	// Performance settings. MaxHashCacheSize is the most chunks whose hashes
+	// are kept: past it, those least recently stored or found go (#2494).
+	// 0 or less takes the default, 10,000.
 	MaxHashCacheSize        int           `yaml:"max_hash_cache_size" json:"max_hash_cache_size"`
 	HashCacheExpirationTime time.Duration `yaml:"hash_cache_expiration_time" json:"hash_cache_expiration_time"`
 	EnableAsyncHashing      bool          `yaml:"enable_async_hashing" json:"enable_async_hashing"`
@@ -62,19 +67,27 @@ func DefaultDeduplicationConfig() *DeduplicationConfig {
 
 // ChunkHashInfo stores hash and metadata for a chunk.
 type ChunkHashInfo struct {
-	StrongHash       string
-	WeakHash         uint64
-	Size             int64
-	ContentType      string
-	CreatedAt        time.Time
-	LastAccessedAt   time.Time
-	AccessCount      int64
-	ChunkData        []byte    // Stored for delta compression
+	StrongHash     string
+	WeakHash       uint64
+	Size           int64
+	ContentType    string
+	CreatedAt      time.Time
+	LastAccessedAt time.Time
+	AccessCount    int64
+	// ChunkData is not set.
+	//
+	// Deprecated: since #2494 a stored chunk keeps a sketch of its shingles
+	// for the similarity check, not a copy of its bytes, which was kept for
+	// as long as its hash, whatever the staging cap.
+	ChunkData        []byte
 	SimilarityVector []float64 // Feature vector for similarity detection
 	DeltaParent      string    // Hash of parent chunk if this is a delta
 	DeltaChildren    []string  // Hashes of child delta chunks
 	CompressionRatio float64
 	Entropy          float64
+
+	sketch shingleSketch // the chunk's shingles, for the similarity check
+	seq    uint64        // the order the chunks were stored in
 }
 
 // DeduplicationStats tracks deduplication performance metrics.
@@ -167,14 +180,20 @@ func (cd *ChunkDeduplicator) AnalyzeChunk(data []byte, contentType string) *Dedu
 		return result
 	}
 
+	// The chunk's shingles, once, for the check and to store (#2494).
+	var sketch shingleSketch
+	if cd.config.EnableSimilarityDetection {
+		sketch = newShingleSketch(data, cd.config.RollingWindowSize)
+	}
+
 	// Find similar chunk candidates
 	candidates := cd.findSimilarityCandidates(weakHash, data)
 
 	// Analyze similarity with candidates
-	bestCandidate, bestSimilarity := cd.analyzeSimilarity(data, candidates, contentType)
+	bestCandidate, bestSimilarity := cd.analyzeSimilarity(int64(len(data)), sketch, candidates, contentType)
 
 	// Determine and execute action
-	result := cd.determineDeduplicationAction(data, strongHash, weakHash, contentType, bestCandidate, bestSimilarity)
+	result := cd.determineDeduplicationAction(data, sketch, strongHash, weakHash, contentType, bestCandidate, bestSimilarity)
 
 	return result
 }
@@ -210,6 +229,7 @@ func (cd *ChunkDeduplicator) checkExactDuplicate(strongHash string, data []byte)
 
 	if found {
 		cd.recordDuplicate(existing)
+		cd.touch(existing)
 		return &DeduplicationResult{
 			IsDuplicate:       true,
 			ExistingHash:      strongHash,
@@ -220,16 +240,26 @@ func (cd *ChunkDeduplicator) checkExactDuplicate(strongHash string, data []byte)
 	return nil
 }
 
-// findSimilarityCandidates finds potential similar chunks
+// maxSimilarityCandidates is how many stored chunks a chunk is compared
+// with, at most: those stored last (#2494). Each part of a multipart upload
+// is the same size, so it was compared with every part stored before it.
+const maxSimilarityCandidates = 64
+
+// findSimilarityCandidates finds potential similar chunks: those of its weak
+// hash or of about its size, each once, the maxSimilarityCandidates stored
+// last, in the order they were stored, so that of two as similar the first
+// stored is taken, as it was.
 func (cd *ChunkDeduplicator) findSimilarityCandidates(weakHash uint64, data []byte) []*ChunkHashInfo {
 	cd.mu.RLock()
 	defer cd.mu.RUnlock()
 
 	var candidates []*ChunkHashInfo
 
-	// Add weak hash candidates
+	// Add weak hash candidates: a copy, which is sorted below (#2494). The
+	// map's own slice was appended to, past its end, where the map's next
+	// append to it would write too.
 	if cd.config.EnableWeakHashing {
-		candidates = cd.weakHashMap[weakHash]
+		candidates = append(candidates, cd.weakHashMap[weakHash]...)
 	}
 
 	// Add size-based candidates
@@ -237,60 +267,68 @@ func (cd *ChunkDeduplicator) findSimilarityCandidates(weakHash uint64, data []by
 		candidates = append(candidates, cd.findSizeSimilarChunks(data)...)
 	}
 
-	return candidates
+	slices.SortFunc(candidates, func(a, b *ChunkHashInfo) int { return cmp.Compare(a.seq, b.seq) })
+	candidates = slices.CompactFunc(candidates, func(a, b *ChunkHashInfo) bool { return a == b })
+	return candidates[max(len(candidates)-maxSimilarityCandidates, 0):]
 }
 
-// findSizeSimilarChunks finds chunks with similar sizes (±10%)
+// findSizeSimilarChunks finds chunks with similar sizes (±10%). #2494: by the
+// sizes stored, not by each size in the range, which was 3.4M lookups for a
+// 16 MiB part.
 func (cd *ChunkDeduplicator) findSizeSimilarChunks(data []byte) []*ChunkHashInfo {
 	sizeRange := int64(len(data))
 	lowerBound := sizeRange - (sizeRange / 10)
 	upperBound := sizeRange + (sizeRange / 10)
 
 	var candidates []*ChunkHashInfo
-	for size := lowerBound; size <= upperBound; size++ {
-		if chunks, exists := cd.sizeIndex[size]; exists {
+	for size, chunks := range cd.sizeIndex {
+		if size >= lowerBound && size <= upperBound {
 			candidates = append(candidates, chunks...)
 		}
 	}
 	return candidates
 }
 
-// analyzeSimilarity analyzes similarity with candidate chunks
-func (cd *ChunkDeduplicator) analyzeSimilarity(data []byte, candidates []*ChunkHashInfo, contentType string) (*ChunkHashInfo, float64) {
+// analyzeSimilarity analyzes similarity with candidate chunks, of a chunk of
+// size bytes whose shingles' sketch is sketch.
+func (cd *ChunkDeduplicator) analyzeSimilarity(size int64, sketch shingleSketch, candidates []*ChunkHashInfo, contentType string) (*ChunkHashInfo, float64) {
 	if !cd.config.EnableSimilarityDetection || len(candidates) == 0 {
 		return nil, 0.0
 	}
-	return cd.findMostSimilar(data, candidates, contentType)
+	return cd.findMostSimilar(size, sketch, candidates, contentType)
 }
 
 // determineDeduplicationAction determines the appropriate deduplication action
-func (cd *ChunkDeduplicator) determineDeduplicationAction(data []byte, strongHash string, weakHash uint64, contentType string, bestCandidate *ChunkHashInfo, bestSimilarity float64) *DeduplicationResult {
+func (cd *ChunkDeduplicator) determineDeduplicationAction(data []byte, sketch shingleSketch, strongHash string, weakHash uint64, contentType string, bestCandidate *ChunkHashInfo, bestSimilarity float64) *DeduplicationResult {
 	result := &DeduplicationResult{
 		IsDuplicate:     false,
 		SimilarityScore: bestSimilarity,
 	}
 
 	if bestSimilarity >= cd.config.SimilarityThreshold {
-		cd.applySimilarityBasedAction(result, data, bestCandidate, bestSimilarity)
+		cd.applySimilarityBasedAction(result, data, sketch, bestCandidate, bestSimilarity)
 	} else {
 		result.RecommendedAction = ActionStore
 	}
 
 	// Store new chunk if needed
 	if cd.shouldStoreChunk(result) {
-		cd.storeChunkHash(data, strongHash, weakHash, contentType, result.DeltaParent)
+		cd.storeChunkHash(data, sketch, strongHash, weakHash, contentType, result.DeltaParent)
 	}
 
 	return result
 }
 
-// applySimilarityBasedAction applies similarity-based deduplication action
-func (cd *ChunkDeduplicator) applySimilarityBasedAction(result *DeduplicationResult, data []byte, bestCandidate *ChunkHashInfo, bestSimilarity float64) {
+// applySimilarityBasedAction applies similarity-based deduplication action,
+// to data, whose shingles' sketch is sketch.
+func (cd *ChunkDeduplicator) applySimilarityBasedAction(result *DeduplicationResult, data []byte, sketch shingleSketch, bestCandidate *ChunkHashInfo, bestSimilarity float64) {
 	result.IsSemanticDuplicate = true
 	result.ExistingHash = bestCandidate.StrongHash
 
 	if cd.shouldUseDeltaCompression(bestCandidate) {
-		deltaSize := cd.estimateDeltaSize(data, bestCandidate.ChunkData)
+		// The similarity itself, without the content type's bonus.
+		alike := computeSimilarity(int64(len(data)), bestCandidate.Size, sketch, bestCandidate.sketch)
+		deltaSize := estimateDeltaSize(len(data), alike)
 		result.DeltaParent = bestCandidate.StrongHash
 		result.DeltaSize = deltaSize
 		result.BytesSaved = int64(len(data)) - deltaSize
@@ -301,6 +339,7 @@ func (cd *ChunkDeduplicator) applySimilarityBasedAction(result *DeduplicationRes
 	}
 
 	cd.recordSimilarityHit(bestCandidate)
+	cd.touch(bestCandidate)
 }
 
 // shouldUseDeltaCompression determines if delta compression should be used
@@ -343,8 +382,9 @@ func (rh *RollingHasher) Hash(data []byte) uint64 {
 	return hash
 }
 
-// findMostSimilar finds the most similar chunk from candidates.
-func (cd *ChunkDeduplicator) findMostSimilar(data []byte, candidates []*ChunkHashInfo, contentType string) (*ChunkHashInfo, float64) {
+// findMostSimilar finds the most similar chunk from candidates, to a chunk of
+// size bytes whose shingles' sketch is sketch.
+func (cd *ChunkDeduplicator) findMostSimilar(size int64, sketch shingleSketch, candidates []*ChunkHashInfo, contentType string) (*ChunkHashInfo, float64) {
 	var bestCandidate *ChunkHashInfo
 	var bestSimilarity float64
 
@@ -355,7 +395,7 @@ func (cd *ChunkDeduplicator) findMostSimilar(data []byte, candidates []*ChunkHas
 	for _, candidate := range candidates {
 		// Content type matching bonus
 		if cd.config.EnableContentAwareness && candidate.ContentType == contentType {
-			similarity := cd.computeSimilarity(data, candidate.ChunkData)
+			similarity := computeSimilarity(size, candidate.Size, sketch, candidate.sketch)
 			similarity *= 1.1 // 10% bonus for matching content type
 
 			if similarity > bestSimilarity {
@@ -363,7 +403,7 @@ func (cd *ChunkDeduplicator) findMostSimilar(data []byte, candidates []*ChunkHas
 				bestCandidate = candidate
 			}
 		} else if !cd.config.EnableContentAwareness {
-			similarity := cd.computeSimilarity(data, candidate.ChunkData)
+			similarity := computeSimilarity(size, candidate.Size, sketch, candidate.sketch)
 			if similarity > bestSimilarity {
 				bestSimilarity = similarity
 				bestCandidate = candidate
@@ -374,101 +414,160 @@ func (cd *ChunkDeduplicator) findMostSimilar(data []byte, candidates []*ChunkHas
 	return bestCandidate, bestSimilarity
 }
 
-// computeSimilarity computes similarity between two chunks using various metrics.
-func (cd *ChunkDeduplicator) computeSimilarity(data1, data2 []byte) float64 {
-	if len(data1) == 0 || len(data2) == 0 {
+// computeSimilarity is the similarity of two chunks, of size1 and size2
+// bytes, by their shingles' sketches: none if either has no bytes.
+//
+// #2494: it built a map of each chunk's shingles, one entry for each of its
+// bytes, for each pair: 2.3 GiB and 40 s for two 16 MiB parts. And it took a
+// copy of each stored chunk to do it.
+func computeSimilarity(size1, size2 int64, a, b shingleSketch) float64 {
+	if size1 == 0 || size2 == 0 {
 		return 0.0
 	}
-
-	// Use Jaccard similarity with rolling hash shingles
-	shingles1 := cd.generateShingles(data1)
-	shingles2 := cd.generateShingles(data2)
-
-	return cd.jaccardSimilarity(shingles1, shingles2)
+	return a.similarity(b)
 }
 
-// generateShingles generates hash shingles for similarity comparison.
-func (cd *ChunkDeduplicator) generateShingles(data []byte) map[uint64]bool {
-	shingles := make(map[uint64]bool)
-	windowSize := cd.config.RollingWindowSize
+// sketchSize is how many hashes a shingle sketch keeps, at most: a
+// similarity of 0.8 is estimated to within about 0.025 (its standard error,
+// sqrt(0.8*0.2/256)), and the sketch takes 2 KiB.
+const sketchSize = 256
 
-	if len(data) < windowSize {
-		return shingles
-	}
-
-	// Use a simple polynomial rolling hash for each window
-	for i := 0; i <= len(data)-windowSize; i++ {
-		window := data[i : i+windowSize]
-		hash := cd.simpleHash(window)
-		shingles[hash] = true
-	}
-
-	return shingles
+// shingleSketch is a bottom-k MinHash sketch of a chunk's shingles, the
+// hashes of each of its windows of RollingWindowSize bytes (#2494): the
+// sketchSize least of them, distinct, ascending, each hash mixed so that the
+// least are a uniform sample. complete says it holds every one, as it does
+// for a chunk of sketchSize distinct shingles or fewer.
+type shingleSketch struct {
+	hashes   []uint64
+	complete bool
 }
 
-// simpleHash computes a simple polynomial hash for a byte slice.
-func (cd *ChunkDeduplicator) simpleHash(data []byte) uint64 {
-	var hash uint64 = 5381 // djb2 hash initial value
-
-	for _, b := range data {
-		hash = ((hash << 5) + hash) + uint64(b) // hash * 33 + b
+// newShingleSketch is the sketch of data's shingles, of window bytes each.
+// Each window's hash is the djb2 hash of its bytes, as the shingles' were,
+// rolled from the one before.
+func newShingleSketch(data []byte, window int) shingleSketch {
+	sk := shingleSketch{complete: true}
+	if window <= 0 || len(data) < window {
+		return sk
+	}
+	// djb2 is 5381*33^w + the sum of data[i+j]*33^(w-1-j), mod 2^64.
+	var top uint64 = 1 // 33^(w-1)
+	for range window - 1 {
+		top *= 33
+	}
+	base := 5381 * top * 33
+	var sum uint64
+	for _, b := range data[:window] {
+		sum = sum*33 + uint64(b)
 	}
 
-	return hash
+	// A max-heap of the least hashes, and the set of them.
+	heap := make([]uint64, 0, sketchSize)
+	in := make(map[uint64]struct{}, sketchSize)
+	add := func(h uint64) {
+		if len(heap) == sketchSize && h >= heap[0] {
+			if h > heap[0] {
+				sk.complete = false // one more distinct hash
+			}
+			return
+		}
+		if _, ok := in[h]; ok {
+			return
+		}
+		in[h] = struct{}{}
+		heap = append(heap, h)
+		for i := len(heap) - 1; i > 0 && heap[(i-1)/2] < heap[i]; i = (i - 1) / 2 {
+			heap[i], heap[(i-1)/2] = heap[(i-1)/2], heap[i]
+		}
+		if len(heap) > sketchSize {
+			sk.complete = false
+			delete(in, heap[0])
+			last := len(heap) - 1
+			heap[0] = heap[last]
+			heap = heap[:last]
+			for i := 0; ; {
+				big, l, r := i, 2*i+1, 2*i+2
+				if l < last && heap[l] > heap[big] {
+					big = l
+				}
+				if r < last && heap[r] > heap[big] {
+					big = r
+				}
+				if big == i {
+					break
+				}
+				heap[i], heap[big] = heap[big], heap[i]
+				i = big
+			}
+		}
+	}
+	add(mix64(base + sum))
+	for i := window; i < len(data); i++ {
+		sum = (sum-uint64(data[i-window])*top)*33 + uint64(data[i])
+		add(mix64(base + sum))
+	}
+	slices.Sort(heap)
+	sk.hashes = heap
+	return sk
 }
 
-// jaccardSimilarity computes Jaccard similarity between two sets of shingles.
-func (cd *ChunkDeduplicator) jaccardSimilarity(set1, set2 map[uint64]bool) float64 {
-	if len(set1) == 0 && len(set2) == 0 {
+// mix64 is SplitMix64's finalizer: a bijection, so distinct shingles keep
+// distinct hashes, that spreads djb2's hashes uniformly.
+func mix64(x uint64) uint64 {
+	x ^= x >> 30
+	x *= 0xbf58476d1ce4e5b9
+	x ^= x >> 27
+	x *= 0x94d049bb133111eb
+	x ^= x >> 31
+	return x
+}
+
+// similarity is the Jaccard similarity of the shingles of a and b: exactly,
+// when each sketch holds all its chunk's, and otherwise estimated, as the
+// share of the sketchSize least hashes of either that are in both. Two
+// chunks with no shingle are alike, as they were (1.0).
+func (a shingleSketch) similarity(b shingleSketch) float64 {
+	if len(a.hashes) == 0 && len(b.hashes) == 0 {
 		return 1.0
 	}
-
-	intersection := 0
-	union := len(set1)
-
-	for hash := range set2 {
-		if set1[hash] {
-			intersection++
-		} else {
-			union++
+	limit := sketchSize
+	if a.complete && b.complete {
+		limit = len(a.hashes) + len(b.hashes)
+	}
+	union, both := 0, 0
+	for i, j := 0, 0; union < limit && (i < len(a.hashes) || j < len(b.hashes)); union++ {
+		switch {
+		case j == len(b.hashes) || (i < len(a.hashes) && a.hashes[i] < b.hashes[j]):
+			i++
+		case i == len(a.hashes) || b.hashes[j] < a.hashes[i]:
+			j++
+		default:
+			both++
+			i++
+			j++
 		}
 	}
-
-	if union == 0 {
-		return 0.0
-	}
-
-	return float64(intersection) / float64(union)
+	return float64(both) / float64(union)
 }
 
-// estimateDeltaSize estimates the size of delta compression between two chunks.
-func (cd *ChunkDeduplicator) estimateDeltaSize(newData, baseData []byte) int64 {
-	// Simple estimation: count differing bytes
-	minLen := len(newData)
-	if len(baseData) < minLen {
-		minLen = len(baseData)
-	}
-
-	differences := 0
-	for i := 0; i < minLen; i++ {
-		if newData[i] != baseData[i] {
-			differences++
-		}
-	}
-
-	// Add size difference
-	differences += abs(len(newData) - len(baseData))
-
-	// Add some overhead for delta metadata
-	return int64(differences) + 64
+// estimateDeltaSize estimates the size of a delta of a chunk of size bytes
+// against one it is similarity alike, from 0 to 1: the share of its bytes
+// not alike, and 64 for the delta's metadata. #2494: it counted the bytes
+// that differed, offset by offset, which took a copy of each stored chunk
+// to compare with.
+func estimateDeltaSize(size int, similarity float64) int64 {
+	alike := min(max(similarity, 0), 1)
+	return int64(math.Round((1-alike)*float64(size))) + 64
 }
 
-// storeChunkHash stores a new chunk hash in the deduplicator.
-func (cd *ChunkDeduplicator) storeChunkHash(data []byte, strongHash string, weakHash uint64, contentType, deltaParent string) {
+// storeChunkHash stores a new chunk hash in the deduplicator, with the sketch
+// of its shingles, and no copy of its bytes (#2494).
+func (cd *ChunkDeduplicator) storeChunkHash(data []byte, sketch shingleSketch, strongHash string, weakHash uint64, contentType, deltaParent string) {
 	cd.mu.Lock()
 	defer cd.mu.Unlock()
 
 	now := time.Now()
+	cd.stored++
 
 	chunkInfo := &ChunkHashInfo{
 		StrongHash:       strongHash,
@@ -482,12 +581,8 @@ func (cd *ChunkDeduplicator) storeChunkHash(data []byte, strongHash string, weak
 		DeltaChildren:    make([]string, 0),
 		CompressionRatio: 1.0, // Will be updated later
 		Entropy:          cd.calculateEntropy(data),
-	}
-
-	// Store chunk data for delta compression if enabled
-	if cd.config.EnableDeltaCompression {
-		chunkInfo.ChunkData = make([]byte, len(data))
-		copy(chunkInfo.ChunkData, data)
+		sketch:           sketch,
+		seq:              cd.stored,
 	}
 
 	// Update parent's children list if this is a delta
@@ -510,9 +605,65 @@ func (cd *ChunkDeduplicator) storeChunkHash(data []byte, strongHash string, weak
 		cd.contentIndex[contentType] = append(cd.contentIndex[contentType], chunkInfo)
 	}
 
-	// Cleanup if cache is too large
-	if len(cd.chunkHashes) > cd.config.MaxHashCacheSize {
+	// Cleanup if cache is too large. #2494: those expired went, and no
+	// others, so the cap wasn't one: past it, the least recently stored or
+	// found go too.
+	if limit := cd.hashCacheLimit(); len(cd.chunkHashes) > limit {
 		cd.cleanupOldEntries()
+		cd.evictLeastRecent(len(cd.chunkHashes) - limit)
+	}
+}
+
+// hashCacheLimit is MaxHashCacheSize, or the default for one of 0 or less.
+func (cd *ChunkDeduplicator) hashCacheLimit() int {
+	if cd.config.MaxHashCacheSize > 0 {
+		return cd.config.MaxHashCacheSize
+	}
+	return DefaultDeduplicationConfig().MaxHashCacheSize
+}
+
+// evictLeastRecent removes the n chunks least recently stored or found, the
+// earliest stored first of those found at once. cd.mu is held.
+func (cd *ChunkDeduplicator) evictLeastRecent(n int) {
+	if n <= 0 {
+		return
+	}
+	infos := make([]*ChunkHashInfo, 0, len(cd.chunkHashes))
+	for _, info := range cd.chunkHashes {
+		infos = append(infos, info)
+	}
+	slices.SortFunc(infos, func(a, b *ChunkHashInfo) int {
+		if c := cd.recentAccess[a.StrongHash].Compare(cd.recentAccess[b.StrongHash]); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.seq, b.seq)
+	})
+	for _, info := range infos[:min(n, len(infos))] {
+		cd.removeLocked(info)
+	}
+}
+
+// removeLocked removes a stored chunk from the maps and indexes. cd.mu is
+// held.
+func (cd *ChunkDeduplicator) removeLocked(chunkInfo *ChunkHashInfo) {
+	cd.removeFromSizeIndex(chunkInfo)
+	cd.removeFromWeakHashMap(chunkInfo)
+	cd.removeFromContentIndex(chunkInfo)
+	delete(cd.chunkHashes, chunkInfo.StrongHash)
+	delete(cd.recentAccess, chunkInfo.StrongHash)
+}
+
+// touch records that a stored chunk was found again, for the cap's order.
+// #2494: under cd.mu, as the cap reads it; its fields were written under
+// the stats' lock alone.
+func (cd *ChunkDeduplicator) touch(chunkInfo *ChunkHashInfo) {
+	cd.mu.Lock()
+	defer cd.mu.Unlock()
+	now := time.Now()
+	chunkInfo.AccessCount++
+	chunkInfo.LastAccessedAt = now
+	if cd.chunkHashes[chunkInfo.StrongHash] == chunkInfo {
+		cd.recentAccess[chunkInfo.StrongHash] = now
 	}
 }
 
@@ -522,8 +673,8 @@ func (cd *ChunkDeduplicator) calculateEntropy(data []byte) float64 {
 		return 0.0
 	}
 
-	// Count byte frequencies
-	freq := make(map[byte]int)
+	// Count byte frequencies, in an array: a map took 10 ns a byte (#2494).
+	var freq [256]int
 	for _, b := range data {
 		freq[b]++
 	}
@@ -558,10 +709,6 @@ func (cd *ChunkDeduplicator) recordDuplicate(existing *ChunkHashInfo) {
 	cd.duplicateStats.DuplicateChunksFound++
 	cd.duplicateStats.BytesSaved += existing.Size
 	cd.duplicateStats.CacheHitRate = float64(cd.duplicateStats.DuplicateChunksFound) / float64(cd.duplicateStats.TotalChunksProcessed)
-
-	// Update access tracking
-	existing.AccessCount++
-	existing.LastAccessedAt = time.Now()
 }
 
 // recordSimilarityHit records statistics for a similarity match.
@@ -571,10 +718,6 @@ func (cd *ChunkDeduplicator) recordSimilarityHit(similar *ChunkHashInfo) {
 
 	cd.duplicateStats.SimilarChunksFound++
 	cd.duplicateStats.DeltaCompressions++
-
-	// Update access tracking
-	similar.AccessCount++
-	similar.LastAccessedAt = time.Now()
 }
 
 // cleanupOldEntries removes old entries from the cache to maintain size limits.
@@ -592,14 +735,7 @@ func (cd *ChunkDeduplicator) cleanupOldEntries() {
 	// Remove entries
 	for _, hash := range toRemove {
 		if chunkInfo, exists := cd.chunkHashes[hash]; exists {
-			// Remove from indexes
-			cd.removeFromSizeIndex(chunkInfo)
-			cd.removeFromWeakHashMap(chunkInfo)
-			cd.removeFromContentIndex(chunkInfo)
-
-			// Remove from main maps
-			delete(cd.chunkHashes, hash)
-			delete(cd.recentAccess, hash)
+			cd.removeLocked(chunkInfo)
 		}
 	}
 }
@@ -692,12 +828,4 @@ func (cd *ChunkDeduplicator) ClearCache() {
 	cd.contentIndex = make(map[string][]*ChunkHashInfo)
 	cd.recentAccess = make(map[string]time.Time)
 	cd.weakHashMap = make(map[uint64][]*ChunkHashInfo)
-}
-
-// abs returns the absolute value of an integer.
-func abs(x int) int {
-	if x < 0 {
-		return -x
-	}
-	return x
 }

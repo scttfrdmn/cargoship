@@ -42,7 +42,7 @@ func TestPredictBoundaries_AnalysesRandomDataQuickly(t *testing.T) {
 
 // exhaustiveRepetitivePatterns is detectRepetitivePatterns as it was before
 // #2498: each pattern length at each offset. The faster search must find
-// what it found.
+// what it found, less what #2494 drops (distinctRepeats2494).
 func exhaustiveRepetitivePatterns(data []byte, offset int64) []ContentPattern {
 	patterns := make([]ContentPattern, 0)
 	minPatternLength := 16
@@ -77,6 +77,22 @@ func exhaustiveRepetitivePatterns(data []byte, offset int64) []ContentPattern {
 		}
 	}
 	return patterns
+}
+
+// distinctRepeats2494 is patterns, found in the order the search finds
+// them, less each whose bytes are all in one kept before it, and at most
+// maxRepeatsPerWindow: what #2494 keeps.
+func distinctRepeats2494(patterns []ContentPattern) []ContentPattern {
+	kept := make([]ContentPattern, 0)
+	for _, p := range patterns {
+		if len(kept) == maxRepeatsPerWindow {
+			break
+		}
+		if !withinAny(kept, p) {
+			kept = append(kept, p)
+		}
+	}
+	return kept
 }
 
 // TestDetectRepetitivePatterns_FindsWhatTheExhaustiveSearchFound pins that
@@ -144,7 +160,7 @@ func TestDetectRepetitivePatterns_FindsWhatTheExhaustiveSearchFound(t *testing.T
 	cpd := NewContentPatternDetector()
 	for name, data := range cases {
 		t.Run(name, func(t *testing.T) {
-			want := exhaustiveRepetitivePatterns(data, 4096)
+			want := distinctRepeats2494(exhaustiveRepetitivePatterns(data, 4096))
 			assert.Equal(t, want, cpd.detectRepetitivePatterns(data, 4096))
 		})
 	}

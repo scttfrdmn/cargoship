@@ -485,9 +485,21 @@ func (cpd *ContentPatternDetector) detectPatternsInternal(data []byte, offset in
 	return patterns
 }
 
+// maxRepeatsPerWindow is how many runs detectRepetitivePatterns finds in a
+// window, at most (#2494).
+const maxRepeatsPerWindow = 64
+
 // detectRepetitivePatterns detects repetitive byte sequences: for each
 // pattern length from 16 to 256 bytes, each run of three or more copies of
-// a pattern in a row, the leftmost first, the search going on after it.
+// a pattern in a row, the leftmost first, the search going on after it;
+// less each whose bytes are all in a run found before it, and at most
+// maxRepeatsPerWindow runs.
+//
+// #2494: bytes that repeat with a period repeat with each multiple of it,
+// and a run of one byte with every period, so a patterned 16 KiB window
+// was hundreds of runs of the same bytes, and a patterned 16 MiB part's
+// profile 617,021, which took 300 MB to build. Each bytes' run is now the
+// one of their shortest period.
 //
 // #2498: it tried each length at each offset, comparing the pattern there
 // with what follows: about 3.9M comparisons in a 16 KiB window, and data
@@ -509,19 +521,35 @@ func (cpd *ContentPatternDetector) detectRepetitivePatterns(data []byte, offset 
 				break
 			}
 			repetitions := 1 + (end-start)/patternLen
-			patterns = append(patterns, ContentPattern{
+			p := ContentPattern{
 				Type:            PatternRepetitive,
 				Offset:          offset + int64(start),
 				Length:          int64(repetitions * patternLen),
 				Frequency:       float64(repetitions),
 				Compressibility: 0.95, // Highly compressible
-			})
+			}
+			if !withinAny(patterns, p) {
+				patterns = append(patterns, p)
+				if len(patterns) == maxRepeatsPerWindow {
+					return patterns
+				}
+			}
 			// Search on past this pattern.
 			from = start + repetitions*patternLen
 		}
 	}
 
 	return patterns
+}
+
+// withinAny says p's bytes are all in those of one of patterns.
+func withinAny(patterns []ContentPattern, p ContentPattern) bool {
+	for _, k := range patterns {
+		if p.Offset >= k.Offset && p.Offset+p.Length <= k.Offset+k.Length {
+			return true
+		}
+	}
+	return false
 }
 
 // matchRun is the first run of need or more offsets i in a row, from from
