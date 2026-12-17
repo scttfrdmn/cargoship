@@ -676,10 +676,13 @@ directory it writes files in the way the restore writes them: it creates and
 removes a file there named like a restore's temporary file. Where it would
 make a directory first, it makes that directory and removes it. So a
 directory's ACL is honoured, on Windows too, not only its mode bits. A
-destination that is there but read-only is refused with
-`write in destination directory …: permission denied`, and a directory it
-can't make there with `create destination directory: mkdir …`, each saying
-that no retrieval was requested. Before, the retrieval was requested and paid
+destination that is there and that you can't write to is refused with
+`write in destination directory …: permission denied` (or
+`read-only file system` on a read-only volume), and a directory it can't
+make there with `create destination directory: mkdir …`, each saying that no
+retrieval was requested. The restore opens each directory under the
+destination it writes through for reading, so one you can write to but not
+read (mode `0333`) is refused too. Before, the retrieval was requested and paid
 for, a job saved, and its download failed every file. Files written only
 in a directory under the destination that can be written to aren't refused,
 nor are those `--skip-existing` keeps. A directory the check made and couldn't
@@ -709,9 +712,7 @@ is a refusal made whatever the probes answer, with the restore's reason,
 read-only volume, in a directory that can't be searched, that is a file or a
 symlink to nothing, or that is under either. A read-only mount of a writable
 volume (a `:ro` bind mount or volume, a Kubernetes `readOnly` volume) is a
-read-only volume too: since v0.54.0 the dry run says `read-only file system`
-there, as the restore does, where it said `permission denied` when you also
-can't write to the directory. On Linux, one in a directory you
+read-only volume too. On Linux, one in a directory you
 can't write to is one too: the dry run asks the kernel's own check of what
 `mkdir` may do (`faccessat2`) rather than creating anything.
 
@@ -730,9 +731,12 @@ When the restore may create it, what it does next is said too:
   `may_refuse` lists both.
 
 For a restore that requests a retrieval, the dry run asks the same check of
-each directory there that the restore writes files in, or makes one in. On
-Linux with `faccessat2`, one you can't write to is `⚠️  Would refuse: write in
-destination directory …: permission denied`. Elsewhere it is
+each directory there that the restore writes files in, or makes one in. It
+also checks that you can read each of those directories, and each one on the
+way to them from the destination, because the restore opens them for
+reading. On Linux with `faccessat2`, one you can't write to, or can't read,
+is `⚠️  Would refuse: write in destination directory …: permission denied`
+(`read-only file system` on a read-only volume). Elsewhere it is
 `⚠️  May refuse, if no ACL or privilege lets the restore write files there: …`,
 or `… create directories there: …`. That refusal comes after any other the dry
 run finds, as the restore checks it last.

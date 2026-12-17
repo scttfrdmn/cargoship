@@ -2,8 +2,10 @@ package manifest
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,7 +26,7 @@ import (
 func TestDestDirRefusal_GivesMkdirsReasonOnAReadOnlyMount(t *testing.T) {
 	dirs := readOnlyDirs(t)
 	if len(dirs) == 0 {
-		t.Skip("no volume is mounted read-only here")
+		skipWithoutReadOnlyMount(t, "no volume is mounted read-only here")
 	}
 	checks := []struct {
 		name   string
@@ -61,31 +63,58 @@ func TestDestDirRefusal_GivesMkdirsReasonOnAReadOnlyMount(t *testing.T) {
 	}
 }
 
-// TestCanMakeIn_GivesMkdirsReasonInEachDirectoryOfAReadOnlyMount pins
-// canMakeIn's own word on a read-only mount: the error os.Mkdir gives a
-// directory made in dir. mkdir looks in dir before it looks at the mount's
-// flag, so in a directory that can't be searched it answers EACCES, not
-// EROFS: an EACCES on a read-only mount is EROFS only where dir can be
-// searched (#2476). It checks each read-only mount found here, and each
-// directory at its top that statfs finds on a read-only mount too, where
-// os.Mkdir answers either.
-func TestCanMakeIn_GivesMkdirsReasonInEachDirectoryOfAReadOnlyMount(t *testing.T) {
+// readOnlyTopDirs returns each read-only mount found here (readOnlyDirs),
+// and each directory at its top that statfs finds on a read-only mount too:
+// not a writable mount over a directory of one. A read-only mount's
+// directories can't be written in, so a restore that tries makes nothing.
+func readOnlyTopDirs(t *testing.T) []string {
+	t.Helper()
 	var dirs []string
 	for _, ro := range readOnlyDirs(t) {
 		dirs = append(dirs, ro)
 		entries, _ := os.ReadDir(ro)
 		for _, e := range entries {
-			if e.IsDir() && len(dirs) < 64 {
-				dirs = append(dirs, filepath.Join(ro, e.Name()))
+			if !e.IsDir() || len(dirs) >= 64 {
+				continue
+			}
+			dir := filepath.Join(ro, e.Name())
+			var st unix.Statfs_t
+			if err := unix.Statfs(dir, &st); err == nil && st.Flags&unix.ST_RDONLY != 0 {
+				dirs = append(dirs, dir)
 			}
 		}
 	}
+	return dirs
+}
+
+// withoutFaccessat2 makes faccessat2 answer ENOSYS, as a kernel before 5.8
+// does, until t ends, when without is set.
+func withoutFaccessat2(t *testing.T, without bool) {
+	t.Helper()
+	if !without {
+		return
+	}
+	orig := faccessat2
+	t.Cleanup(func() { faccessat2 = orig })
+	faccessat2 = func(int, string, uint32, int) error { return unix.ENOSYS }
+}
+
+// TestCanMakeIn_GivesMkdirsReasonInEachDirectoryOfAReadOnlyMount pins
+// canMakeIn's own word on a read-only mount: the error os.Mkdir gives a
+// directory made in dir, a refusal made whatever. mkdir looks in dir
+// before it looks at the mount's flag, or the filesystem's, so in a
+// directory that can't be searched it answers EACCES, not EROFS (#2476).
+// The kernel's check of write permission looks at the filesystem's flag
+// before dir's mode bits, and at the mount's after them, so it answers
+// EROFS in such a directory on a read-only filesystem, as an Ubuntu snap's
+// squashfs, whose root is 0700, and EACCES on a read-only mount over a
+// writable one (the #2499 review, I2). Without faccessat2, access(2) checks
+// as the real IDs, and its answer is a refusal made whatever on a read-only
+// mount all the same (N1). It checks each directory readOnlyTopDirs finds
+// where os.Mkdir answers either.
+func TestCanMakeIn_GivesMkdirsReasonInEachDirectoryOfAReadOnlyMount(t *testing.T) {
 	checked := 0
-	for _, dir := range dirs {
-		var st unix.Statfs_t
-		if err := unix.Statfs(dir, &st); err != nil || st.Flags&unix.ST_RDONLY == 0 {
-			continue // a writable mount on a directory of a read-only one
-		}
+	for _, dir := range readOnlyTopDirs(t) {
 		dest := filepath.Join(dir, "cargoship-2146-out")
 		if _, err := os.Lstat(dest); err == nil {
 			continue
@@ -100,16 +129,71 @@ func TestCanMakeIn_GivesMkdirsReasonInEachDirectoryOfAReadOnlyMount(t *testing.T
 			continue // procfs's ENOENT
 		}
 		checked++
-		definite, err := canMakeIn(dir)
-		assert.ErrorIs(t, err, want, "%s: mkdir's reason, %v", dir, mkErr)
-		if want == unix.EROFS {
-			assert.True(t, definite, "%s: refused whatever", dir)
+		for _, without := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/without faccessat2 %t", dir, without), func(t *testing.T) {
+				withoutFaccessat2(t, without)
+				definite, err := canMakeIn(dir)
+				assert.ErrorIs(t, err, want, "mkdir's reason, %v", mkErr)
+				assert.True(t, definite, "refused whatever on a read-only mount")
+			})
 		}
 	}
 	if checked == 0 {
-		t.Skip("no directory on a read-only mount here")
+		skipWithoutReadOnlyMount(t, "no directory on a read-only mount here")
 	}
 	t.Logf("checked %d directories", checked)
+}
+
+// roRestore is a restore of files to dest, in a test of a read-only mount.
+type roRestore struct {
+	dest  string
+	files []FileEntry
+}
+
+// TestDryRunRetrievalRefusal_GivesTheRestoresReasonOnAReadOnlyMount pins the
+// #2499 review's I1: #2459's dry run gives RestoreRefusal's refusal, word for
+// word, of a restore to a read-only mount, made whatever. The restore writes
+// through os.Root, which opens each directory on the way for reading, so a
+// directory it can search but not read (0311) is "permission denied", not
+// "read-only file system", as is one it can't search. It restores a file to
+// each read-only mount found here, one to each directory at its top
+// (readOnlyTopDirs), and one to a directory it makes in each, with
+// faccessat2 and without.
+func TestDryRunRetrievalRefusal_GivesTheRestoresReasonOnAReadOnlyMount(t *testing.T) {
+	var cases []roRestore
+	tops := readOnlyTopDirs(t)
+	for _, ro := range readOnlyDirs(t) {
+		cases = append(cases, roRestore{ro, []FileEntry{{Path: "/src/cargoship-2476.txt", S3Key: "c0"}}})
+		for _, dir := range tops {
+			if filepath.Dir(dir) != ro {
+				continue
+			}
+			name := filepath.Base(dir)
+			cases = append(cases,
+				roRestore{ro, []FileEntry{{Path: "/src/" + name + "/cargoship-2476.txt", S3Key: "c0"}}},
+				roRestore{ro, []FileEntry{{Path: "/src/" + name + "/cargoship-2476-new/a.txt", S3Key: "c0"}}})
+		}
+	}
+	if len(cases) == 0 {
+		skipWithoutReadOnlyMount(t, "no volume is mounted read-only here")
+	}
+	for _, tc := range cases {
+		for _, without := range []bool{false, true} {
+			name := fmt.Sprintf("%s%s/without faccessat2 %t", tc.dest, strings.TrimPrefix(tc.files[0].Path, "/src"), without)
+			t.Run(name, func(t *testing.T) {
+				c := refusalCase{files: tc.files}
+				se, targets := c.extractor()
+				want := se.RestoreRefusal(t.Context(), targets, tc.dest)
+				require.Error(t, want, "a restore can't write on a read-only mount")
+				withoutFaccessat2(t, without)
+				se, targets = c.extractor()
+				got := se.DryRunRetrievalRefusal(targets, tc.dest)
+				var cond *ConditionalRefusal
+				assert.False(t, errors.As(got, &cond), "refused whatever on a read-only mount: %v", got)
+				assert.EqualError(t, got, want.Error(), "as RestoreRefusal refuses it")
+			})
+		}
+	}
 }
 
 // TestCanMakeIn_AnEACCESOnAReadOnlyMount pins how canMakeIn takes an EACCES
@@ -128,7 +212,8 @@ func TestCanMakeIn_AnEACCESOnAReadOnlyMount(t *testing.T) {
 		definite bool  // canMakeIn's
 		want     error // canMakeIn's error
 		statfses int   // statfs calls
-		locked   bool  // in a directory made 0500, with faccessat2 answering ENOSYS
+		locked   bool  // in a directory made 0500, or mode, with faccessat2 answering ENOSYS
+		mode     os.FileMode
 	}{
 		{name: "a read-only mount it can search", access: answer{unix.EACCES, nil}, rdonly: true, definite: true, want: unix.EROFS, statfses: 1},
 		{name: "a writable mount", access: answer{unix.EACCES, nil}, definite: true, want: unix.EACCES, statfses: 1},
@@ -136,8 +221,10 @@ func TestCanMakeIn_AnEACCESOnAReadOnlyMount(t *testing.T) {
 		{name: "a read-only mount it can't search", access: answer{unix.EACCES, unix.EACCES}, rdonly: true, definite: true, want: unix.EACCES, statfses: 1},
 		{name: "a directory it can write to", access: answer{nil, nil}, rdonly: true, definite: true},
 		{name: "a read-only filesystem", access: answer{unix.EROFS, nil}, rdonly: true, definite: true, want: unix.EROFS},
+		{name: "a read-only filesystem it can't search", access: answer{unix.EROFS, unix.EACCES}, rdonly: true, definite: true, want: unix.EACCES},
 		{name: "access(2) on a read-only mount", locked: true, rdonly: true, definite: true, want: unix.EROFS, statfses: 1},
 		{name: "access(2) on a writable mount", locked: true, want: unix.EACCES, statfses: 1},
+		{name: "access(2) on a read-only mount it can't search", locked: true, mode: 0o600, rdonly: true, definite: true, want: unix.EACCES, statfses: 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -149,7 +236,12 @@ func TestCanMakeIn_AnEACCESOnAReadOnlyMount(t *testing.T) {
 					t.Skip("root makes a directory in one without write permission")
 				}
 				dir = filepath.Join(dir, "locked")
-				require.NoError(t, os.Mkdir(dir, 0o500))
+				mode := c.mode
+				if mode == 0 {
+					mode = 0o500
+				}
+				require.NoError(t, os.Mkdir(dir, 0o700))
+				require.NoError(t, os.Chmod(dir, mode))
 				t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 				faccessat2 = func(int, string, uint32, int) error { return unix.ENOSYS }
 			} else {
