@@ -300,17 +300,26 @@ jobs:
           go test -count=1 -run 'TestDialerSetsCongestionOnRealSocket' -v ./pkg/aws/config/ | tee test-cc.log
           grep -q -- '--- PASS: TestDialerSetsCongestionOnRealSocket/bbr' test-cc.log
 
-      # #2476, #2499 review I4: a GitHub Ubuntu VM has no read-only mount, so
-      # the tests that compare a dry run's reasons on one with the restore's
-      # skip unseen. Make a read-only bind mount over a writable filesystem and
+      # #2476, #2499 review I4, #2508: the tests that compare a dry run's
+      # reasons on a read-only mount with the restore's check each one they
+      # find. The runner's own (its snaps) don't hold every shape the tests
+      # compare, so make a read-only bind mount over a writable filesystem and
       # a filesystem mounted read-only, each holding root's directories of the
       # modes the tests compare. CARGOSHIP_REQUIRE_RO_MOUNT=1 makes a skip for
-      # want of one a failure.
+      # want of a read-only mount a failure. The step fails too if the tests
+      # didn't check its own mounts, or ran as root, for whom the rows that
+      # give permission denied skip.
       - name: Prove the dry run's reasons on read-only mounts
         run: |
           set -euo pipefail
+          if [ "$(id -u)" -eq 0 ]; then
+            echo "::error::as root the tests skip their permission denied rows: run them as a user"
+            exit 1
+          fi
           base="$RUNNER_TEMP/cargoship-ro"
+          log="$RUNNER_TEMP/cargoship-ro.log"
           sudo mkdir -p "$base/bind" "$base/fs"
+          trap 'sudo umount "$base/bind" "$base/fs" 2>/dev/null || true' EXIT
           sudo mount -t tmpfs -o size=1m tmpfs "$base/fs"
           for d in "$base/bind" "$base/fs"; do
             sudo mkdir -m 0700 "$d/nox"
@@ -321,8 +330,17 @@ jobs:
           sudo mount --bind "$base/bind" "$base/bind"
           sudo mount -o remount,bind,ro "$base/bind"
           sudo mount -o remount,ro "$base/fs"
-          CARGOSHIP_REQUIRE_RO_MOUNT=1 go test -count=1 -v -run 'TestCanMakeIn|TestDestDirRefusal|TestDryRunRetrievalRefusal' ./pkg/manifest/ | grep -E -- '^(--- |ok|FAIL|PASS)|checked'
-          sudo umount "$base/bind" "$base/fs"
+          if ! CARGOSHIP_REQUIRE_RO_MOUNT=1 go test -count=1 -v -run 'TestCanMakeIn|TestDestDirRefusal|TestDryRunRetrievalRefusal' ./pkg/manifest/ > "$log" 2>&1; then
+            cat "$log"
+            exit 1
+          fi
+          grep -E -- '^(--- |ok|PASS)|checked' "$log"
+          for d in fs/nox fs/x00 fs/rx fs/wx bind/nox bind/x00 bind/rx bind/wx; do
+            if ! grep -q -- "cargoship-ro/$d/" "$log"; then
+              echo "::error::the tests didn't check $base/$d"
+              exit 1
+            fi
+          done
 
       - name: Run tests with race detector
         run: go test ./... -short -race -timeout=15m

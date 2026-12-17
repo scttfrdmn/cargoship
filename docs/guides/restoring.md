@@ -735,11 +735,15 @@ each directory there that the restore writes files in, or makes one in. It
 also checks that you can read each of those directories, and each one on the
 way to them from the destination, because the restore opens them for
 reading. On Linux with `faccessat2`, one you can't write to, or can't read,
-is `⚠️  Would refuse: write in destination directory …: permission denied`
-(`read-only file system` on a read-only volume). Elsewhere it is
+is `⚠️  Would refuse: write in destination directory …: permission denied`.
+Elsewhere it is
 `⚠️  May refuse, if no ACL or privilege lets the restore write files there: …`,
-or `… create directories there: …`. That refusal comes after any other the dry
-run finds, as the restore checks it last.
+or `… create directories there: …`. On a read-only volume nothing lets the
+restore write, so it is `⚠️  Would refuse: …` everywhere, on macOS and
+without `faccessat2` too: with `read-only file system`, or with
+`permission denied` for a directory you can't read or search, as the
+restore gives it. That refusal comes after any other the dry run finds, as
+the restore checks it last.
 
 On Windows the dry run doesn't check whether a destination can be created,
 or written in, and `Not checked` says so. The reason given for a refusal made whatever the
