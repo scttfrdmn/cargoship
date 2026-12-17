@@ -385,8 +385,11 @@ const (
 	// prefix cleaned, and a reconcile before v0.54.0 with Adopt opened a
 	// second entry of them where the manifest is (#2110), so the two
 	// counted them twice. None of that data was deleted: the close is a
-	// correction, booked at the snapshot, with any early deletion its
-	// class's minimum books, as each reconcile close is.
+	// correction, at the snapshot, as each reconcile close is, that ends a
+	// count, not data (AccrualClose.Duplicate), so it books no early
+	// deletion; only what the entry counted beyond what is counted there
+	// is closed as any reconcile close is, with its early deletion (#2496
+	// review).
 	ReconcileCountedTwice ReconcileCode = "counted_twice"
 )
 
@@ -527,11 +530,8 @@ type ReconcileChange struct {
 	SeenAt time.Time `json:"seen_at,omitzero"`
 	// At is when a move's close, or the entry it opens, is dated
 	// (ReconcileMovedClosed, ReconcileMovedOpened): when the move ended, or
-	// when its copy began, not the snapshot (#1979 review). A close or cut
-	// of a count made twice (ReconcileCountedTwice) that ends a count, not
-	// data (AccrualClose.Duplicate), gives where it takes effect: where the
-	// entry that counts the data too began (#2480). It is zero for every
-	// other change, which is dated at the snapshot.
+	// when its copy began, not the snapshot (#1979 review). It is zero for
+	// every other change, which is dated at the snapshot.
 	At time.Time `json:"at,omitzero"`
 	// Rate is what an entry opened is priced at, or one re-priced is priced
 	// at from the snapshot on.
@@ -933,15 +933,9 @@ type reconcilePlan struct {
 	req    ReconcileRequest
 	at     time.Time
 	cutoff time.Time
-	// in is the ledger as the run found it, which out is planned from: what
-	// it held open before this run's closes and entries (countedFrom).
-	in AccrualLedger
-	// listedIn is each listing's data of each upload, by location and
-	// upload ID, as listed, before the run divides or sums it (countedFrom).
-	listedIn map[[2]string]map[string]ListedClass
-	out      AccrualLedger
-	rep      ReconcileReport
-	open     func(*AccrualEntry)
+	out    AccrualLedger
+	rep    ReconcileReport
+	open   func(*AccrualEntry)
 	// reprice is the rate an entry whose data didn't change accrues at from
 	// the snapshot (accrualPricer.repricing), or why it can't be re-priced;
 	// nil re-prices nothing.
@@ -1049,7 +1043,7 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 	}
 	at := req.At.UTC()
 	p := &reconcilePlan{
-		req: req, at: at, cutoff: at.Add(-req.MinAge), in: l, out: l.clone(), open: open, reprice: reprice,
+		req: req, at: at, cutoff: at.Add(-req.MinAge), out: l.clone(), open: open, reprice: reprice,
 		rep: ReconcileReport{At: at, Listed: []ReconcileListed{}, Changes: []ReconcileChange{},
 			Skipped: []ReconcileSkip{}, NotRepriced: []ReconcileSkip{}, Untracked: []ReconcileUntrackedData{},
 			Unattributed: []ReconcileUnattributed{}},
@@ -1074,7 +1068,6 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		closedDated:  map[string]time.Time{},
 		attrs:        map[[2]string]ReconcileAttribute{},
 		attrUsed:     map[[2]string]bool{},
-		listedIn:     map[[2]string]map[string]ListedClass{},
 	}
 	for _, a := range req.Attribute {
 		a.Class, a.At = normClass(a.Class), a.At.UTC()
@@ -1094,9 +1087,6 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		for id, u := range ls.Uploads {
 			if u.Held() {
 				p.holders[id] = append(p.holders[id], key)
-			}
-			if len(u.Data) > 0 {
-				p.listedIn[[2]string{key, id}] = maps.Clone(u.Data)
 			}
 		}
 	}
@@ -1609,14 +1599,18 @@ func (p *reconcilePlan) closeWhole(i int, code ReconcileCode, detail string) {
 // at countedAt count counted of what it counts beyond m
 // (ListedUpload.CountedAt, #2480). That share is a count made twice, not
 // data deleted, so it is closed as a duplicate's (AccrualClose.Duplicate),
-// which books no early deletion. Where it is all that i counts beyond m,
-// the close is dated where those entries began to count it (countedFrom),
-// so the two don't both accrue for it from then. What i counts beyond both
-// may have been deleted: it is closed at the snapshot, as any reconcile
-// close is, after the duplicate's, which is then dated at the snapshot too
-// (#2496 review, round 2). An entry on its raw size, whose bytes a listing
-// can't compare, is judged by its objects: where none is beyond, what its
-// bytes are beyond is the gap between raw and stored, not data.
+// which books no early deletion. What i counts beyond both may have been
+// deleted: it is closed as any close is, after the duplicate's (#2496
+// review, round 2). Both are at the snapshot, as any reconcile close is,
+// so the two entries count the data till then, which errs high (#2496
+// review, round 3: dated where the entries at countedAt began, it billed
+// the data low wherever they had stood for other data as large, as an
+// entry opened for copies of the files, deleted since, does). An entry on
+// its raw size, whose bytes a listing can't compare, is judged by its
+// objects where it records them: where none is beyond, what its bytes are
+// beyond is the gap between raw and stored, not data. One that records
+// none is judged by its bytes, so that gap is closed as what may have been
+// deleted, which errs high (round 3, nit 2).
 func (p *reconcilePlan) countedTwice(i int, key, countedAt string, m ListedClass, whole bool, counted ListedClass) {
 	e := &p.out.Entries[i]
 	bytes, objects, _ := e.openSize()
@@ -1626,27 +1620,26 @@ func (p *reconcilePlan) countedTwice(i int, key, countedAt string, m ListedClass
 	beyond := ListedClass{Bytes: max(bytes-m.Bytes, 0), Objects: max(objects-m.Objects, 0)}
 	dup := ListedClass{Bytes: min(counted.Bytes, beyond.Bytes), Objects: min(counted.Objects, beyond.Objects)}
 	rest := ListedClass{Bytes: beyond.Bytes - dup.Bytes, Objects: beyond.Objects - dup.Objects}
-	if !e.measured() && rest.Objects == 0 {
+	if !e.measured() && objects > 0 && rest.Objects == 0 {
 		dup.Bytes, rest.Bytes = beyond.Bytes, 0
 	}
 	stamp := p.at.Format(time.RFC3339Nano)
 	if rest.Bytes == 0 && rest.Objects == 0 {
-		from, agreed := p.countedFrom(i, countedAt)
-		detail := countedTwiceDetail(key, countedAt, false, from.Before(p.at), agreed)
+		detail := countedTwiceDetail(key, countedAt, false)
 		if whole {
-			p.closeAt(i, from, ReconcileCountedTwice, detail, true)
+			p.closeAt(i, p.at, ReconcileCountedTwice, detail, true)
 			return
 		}
-		p.correctAt(i, m, from, ReconcileCountedTwice, detail, counted, true)
+		p.correct(i, m, ReconcileCountedTwice, detail, counted, true)
 		return
 	}
-	detail := countedTwiceDetail(key, countedAt, true, false, false)
+	detail := countedTwiceDetail(key, countedAt, true)
 	if dup.Bytes == 0 && dup.Objects == 0 {
 		if whole {
 			p.closeAt(i, p.at, ReconcileCountedTwice, detail, false)
 			return
 		}
-		p.correctAt(i, m, p.at, ReconcileCountedTwice, detail, counted, false)
+		p.correct(i, m, ReconcileCountedTwice, detail, counted, false)
 		return
 	}
 	seen := e.lastSeen()
@@ -1668,67 +1661,6 @@ func (p *reconcilePlan) countedTwice(i int, key, countedAt string, m ListedClass
 	}, detail)
 }
 
-// countedFrom is when entry i's upload's entries at countedAt, open when
-// the run began, began to count what of it i counts too
-// (ListedUpload.CountedAt, #2480): the latest Start of them, so that from
-// then nothing of it is counted by neither, though both may have counted it
-// a while before, which errs high. It is never before i's Start or any of
-// its closes, nor after the snapshot.
-//
-// #2496 review, round 2: only where those entries hold, in each class,
-// what is listed of the upload there (agreed), in bytes and in objects, on
-// a measured size. That they stand for the data at all is judged by their
-// size now (leaveCleanedCounted): one that holds data deleted since, outside
-// CargoShip, may hold no more than what is listed there with the data, and
-// never have counted it. Dated where it began, the data was then counted by
-// neither, which billed it low. Otherwise it is the snapshot: both count it
-// till then, which errs high.
-func (p *reconcilePlan) countedFrom(i int, countedAt string) (from time.Time, agreed bool) {
-	e := &p.out.Entries[i]
-	where, err := canonicalLocation(countedAt)
-	if err != nil {
-		return p.at, false
-	}
-	held := map[string]ListedClass{}
-	for _, j := range p.in.live() {
-		o := &p.in.Entries[j]
-		if o.UploadID != e.UploadID || o.Origin == AccrualCarried {
-			continue
-		}
-		bytes, objects, open := o.openSize()
-		if !open {
-			continue
-		}
-		if key, err := canonicalLocation(o.Location); err != nil || key != where {
-			continue
-		}
-		if !o.measured() || o.cohort() != "" {
-			return p.at, false
-		}
-		h := held[o.listedClass()]
-		h.Bytes, h.Objects = h.Bytes+bytes, h.Objects+objects
-		held[o.listedClass()] = h
-		from = latest(from, o.Start.UTC())
-	}
-	listed := p.listedIn[[2]string{where, e.UploadID}]
-	if len(held) == 0 || len(held) != len(listed) {
-		return p.at, false
-	}
-	for class, l := range listed {
-		if h, ok := held[class]; !ok || h.Bytes != l.Bytes || h.Objects != l.Objects {
-			return p.at, false
-		}
-	}
-	from = latest(from, e.Start.UTC())
-	for _, c := range e.Closes {
-		from = latest(from, c.At.UTC())
-	}
-	if from.After(p.at) {
-		return p.at, true
-	}
-	return from, true
-}
-
 // countedOnly reports whether entries, the open entries of an upload under
 // a location, count beyond listed, what is listed of the upload there, no
 // more than counted, what of it its entries at another location count too
@@ -1738,24 +1670,27 @@ func (p *reconcilePlan) countedFrom(i int, countedAt string) (from time.Time, ag
 // false: the entries are then judged class by class. #2496 review, round
 // 2: where one is on its raw size, whose bytes a listing can't compare, as
 // a direct upload's before v0.52.0 is, they are judged by their objects
-// alone.
+// alone; round 3, nit 2: unless one of those records no objects, whose
+// objects then say nothing, so they are judged by their bytes too.
 func (p *reconcilePlan) countedOnly(entries []int, listed, counted map[string]ListedClass) bool {
 	if len(counted) == 0 {
 		return false
 	}
 	var open ListedClass
-	raw := false
+	raw, unknown := false, false
 	for _, i := range entries {
 		e := &p.out.Entries[i]
 		if e.cohort() != "" {
 			return false
 		}
-		raw = raw || !e.measured()
 		bytes, objects, _ := e.openSize()
+		if !e.measured() {
+			raw, unknown = true, unknown || objects == 0
+		}
 		open.Bytes, open.Objects = open.Bytes+bytes, open.Objects+objects
 	}
 	here, there := sumListed(listed), sumListed(counted)
-	return open.Objects-here.Objects <= there.Objects && (raw || open.Bytes-here.Bytes <= there.Bytes)
+	return open.Objects-here.Objects <= there.Objects && (raw && !unknown || open.Bytes-here.Bytes <= there.Bytes)
 }
 
 // sumListed is classes summed.
@@ -1784,8 +1719,7 @@ func (p *reconcilePlan) closeMoved(i int, end time.Time, detail string) {
 
 // closeAt closes entry i whole at at, written at the snapshot, and, with
 // dup, as a duplicate's (AccrualClose.Duplicate, #2496 review). A move's
-// close (ReconcileMovedClosed), and a duplicate's dated before the
-// snapshot, reports when it takes effect (At).
+// close (ReconcileMovedClosed) reports when it takes effect (At).
 func (p *reconcilePlan) closeAt(i int, at time.Time, code ReconcileCode, detail string, dup bool) {
 	e := &p.out.Entries[i]
 	bytes, objects, _ := e.openSize()
@@ -1798,7 +1732,7 @@ func (p *reconcilePlan) closeAt(i int, at time.Time, code ReconcileCode, detail 
 	// close is dated at a correction's snapshot that saw the data after the
 	// copy (#2076).
 	ch := ReconcileChange{FromBytes: bytes, FromObjects: objects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionBy(c.ID), SeenAt: e.lastSeen()}
-	if code == ReconcileMovedClosed || dup && at.Before(p.at) {
+	if code == ReconcileMovedClosed {
 		ch.At = end
 	}
 	p.change(e, code, &ch, detail)
@@ -1825,44 +1759,35 @@ func (p *reconcilePlan) resize(i int, m ListedClass) {
 	if !e.measured() {
 		detail = "measured: it was priced on its raw size (its past stays as recorded)"
 	}
-	p.correctAt(i, m, p.at, ReconcileResized, detail, ListedClass{}, false)
+	p.correct(i, m, ReconcileResized, detail, ListedClass{}, false)
 }
 
 // countedTwiceDetail is why an entry under key is closed, or cut, as
 // ReconcileCountedTwice: its upload's files there are counted by its entry
 // at at, the listing that counts them (ListedUpload.CountedAt, #2480).
 // Without more, that is all it counted beyond what is stored here, and
-// nothing is booked deleted; dated, it is dated where the entry there began
-// to count them, and, not agreed, the entries there don't hold what is
-// listed there, so it is at the snapshot (countedFrom). With more, it
-// counted more besides, which may have been deleted (#2496 review, round 2).
-func countedTwiceDetail(key, at string, more, dated, agreed bool) string {
+// nothing is booked deleted. With more, it counted more besides, which may
+// have been deleted (#2496 review, round 2). Either is at the snapshot, so
+// what the two counted before it stays counted twice (round 3).
+func countedTwiceDetail(key, at string, more bool) string {
 	d := fmt.Sprintf("its upload's files under %q are counted by its entry at %q, where its final manifest is, which stands for "+
 		"them too, so the two counted them twice", key, at)
-	switch {
-	case more:
+	if more {
 		return d + ", but it counted more than is counted there, and that may have been deleted: the count made twice books " +
 			"no early deletion, and the rest's close is booked as any reconcile close is"
-	case dated:
-		return d + "; none of them was deleted, so no early deletion is booked, and it is dated where the entry there began " +
-			"to count them"
-	case !agreed:
-		return d + "; none of them was deleted, so no early deletion is booked, and it is dated at the snapshot, as the " +
-			"entries there don't hold what is stored there now, so when they began to count the files can't be told"
 	}
-	return d + "; none of them was deleted, so no early deletion is booked"
+	return d + "; none of them was deleted, so no early deletion is booked, and what the two counted before this run stays " +
+		"counted twice, as when the entry there began to count them can't be told"
 }
 
-// correctAt books entry i's correction to m, what its upload stores in its
-// class, at at, as code, with detail: resize's, at the snapshot, or a cut
-// of an entry part of whose data, counted, is counted by its upload's entry
-// at another location (ReconcileCountedTwice, #2480). What it closes is
+// correct books entry i's correction to m, what its upload stores in its
+// class, at the snapshot, as code, with detail: resize's, or a cut of an
+// entry part of whose data, counted, is counted by its upload's entry at
+// another location (ReconcileCountedTwice, #2480). What it closes is
 // reported deleted only beyond counted. With dup, it ends a count, not data
-// (AccrualClose.Duplicate, #2496 review): it books no early deletion,
-// reports nothing deleted, and, dated before the snapshot, reports when it
-// takes effect (At).
-func (p *reconcilePlan) correctAt(i int, m ListedClass, at time.Time, code ReconcileCode, detail string, counted ListedClass,
-	dup bool) {
+// (AccrualClose.Duplicate, #2496 review): it books no early deletion, and
+// reports nothing deleted.
+func (p *reconcilePlan) correct(i int, m ListedClass, code ReconcileCode, detail string, counted ListedClass, dup bool) {
 	e := &p.out.Entries[i]
 	bytes, objects, _ := e.openSize()
 	var dBytes, dObjects int64
@@ -1880,7 +1805,7 @@ func (p *reconcilePlan) correctAt(i int, m ListedClass, at time.Time, code Recon
 		return
 	}
 	c := AccrualClose{
-		ID: reconcileID("close", e.ID, p.at.Format(time.RFC3339Nano)), At: at,
+		ID: reconcileID("close", e.ID, p.at.Format(time.RFC3339Nano)), At: p.at,
 		StoredBytes: dBytes, Objects: dObjects, RemainingBytes: m.Bytes, RemainingObjects: m.Objects, Reason: CloseReconcile,
 		Duplicate: dup,
 	}
@@ -1892,9 +1817,6 @@ func (p *reconcilePlan) correctAt(i int, m ListedClass, at time.Time, code Recon
 	}
 	if dup {
 		ch.DeletedBytes, ch.DeletedObjects = 0, 0
-		if at.Before(p.at) {
-			ch.At = latest(at, e.accrueFrom().UTC()) // where it takes effect (timeline)
-		}
 	}
 	p.change(e, code, ch, detail)
 }

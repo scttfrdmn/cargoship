@@ -113,15 +113,14 @@ For each upload it finds one of these, each with a code that --json gives:
                  (s3://b/x/y), and its entries where the manifest is stand
                  for them too, in whatever class they are now, as --adopt
                  opened one before v0.54.0: its entry under the prefix
-                 cleaned is closed, or cut to what else is stored there. None
-                 of the files was deleted, so where that entry counted
-                 nothing else, the close books no early deletion. It is
-                 dated where the entry that counts them too began when the
-                 entries there hold what is listed there, else at the
-                 snapshot. An entry priced on its raw size is judged by its
-                 objects. Where it counted more, the part counted there too
-                 is closed so, at the snapshot, and only the rest books early
-                 deletion, as any close does.
+                 cleaned is closed, or cut to what else is stored there, at
+                 the snapshot, so what the two counted before stays counted
+                 twice. None of the files was deleted, so where that entry
+                 counted nothing else, the close books no early deletion.
+                 An entry priced on its raw size is judged by its objects,
+                 where it records them. Where it counted more, the part
+                 counted there too is closed so, and only the rest books
+                 early deletion, as any close does.
   located        an entry with no location (one adopted from a release before
                  v0.52.0) was matched by its upload ID to one location, where
                  its upload's other open entries are recorded or a location
@@ -1531,11 +1530,6 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 	if slices.ContainsFunc(rep.Changes, func(c cost.ReconcileChange) bool { return c.Code == cost.ReconcileAttributed }) {
 		dated += ", and an attribution's, dated when --attribute says the copy was made"
 	}
-	if slices.ContainsFunc(rep.Changes, func(c cost.ReconcileChange) bool {
-		return c.Code == cost.ReconcileCountedTwice && !c.At.IsZero()
-	}) {
-		dated += ", and a count made twice's, dated as its line says" // #2496 review
-	}
 	p("Reconcile of the accrual ledger at %s (UTC): %s\n", rep.At.UTC().Format(time.RFC3339), dated)
 	if !rep.Apply {
 		p("Dry run: nothing is written. --apply writes these changes.\n")
@@ -1747,21 +1741,15 @@ func describeChange(c cost.ReconcileChange) string {
 	case cost.ReconcileMovedClosed:
 		fmt.Fprintf(&b, "%s in %d objects closed at %s (%s)", formatBytes(c.FromBytes), c.FromObjects, c.At.UTC().Format(time.RFC3339), c.Detail)
 	case cost.ReconcileCountedTwice: // #2480: nothing left, or was deleted
-		// #2496 review: dated where the entry that counts it too began, when
-		// it counted nothing else.
-		when := "at the snapshot"
-		if !c.At.IsZero() {
-			when = "as of " + c.At.UTC().Format(time.RFC3339)
-		}
 		if countedTwiceClosed(c) {
-			fmt.Fprintf(&b, "%s in %d objects closed %s (%s)", formatBytes(c.FromBytes), c.FromObjects, when, c.Detail)
+			fmt.Fprintf(&b, "%s in %d objects closed at the snapshot (%s)", formatBytes(c.FromBytes), c.FromObjects, c.Detail)
 			if c.DeletedBytes > 0 || c.DeletedObjects > 0 {
 				fmt.Fprintf(&b, "; %s in %d objects of it deleted", formatBytes(c.DeletedBytes), c.DeletedObjects)
 			}
 			break
 		}
-		fmt.Fprintf(&b, "%s in %d objects, now %s in %d objects %s (%s)", formatBytes(c.FromBytes), c.FromObjects,
-			formatBytes(c.ToBytes), c.ToObjects, when, c.Detail)
+		fmt.Fprintf(&b, "%s in %d objects, now %s in %d objects (%s)", formatBytes(c.FromBytes), c.FromObjects,
+			formatBytes(c.ToBytes), c.ToObjects, c.Detail)
 		if c.DeletedBytes > 0 || c.DeletedObjects > 0 {
 			fmt.Fprintf(&b, "; %s in %d objects deleted besides", formatBytes(c.DeletedBytes), c.DeletedObjects)
 		}

@@ -3,6 +3,8 @@ package cmd
 import (
 	"cmp"
 	"context"
+	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -355,14 +357,16 @@ func TestBudgetReconcile_EntriesAtBothCountTheFilesOnceWhateverTheirClassNow(t *
 	}
 }
 
-// TestBudgetReconcile_ACountedTwiceCloseEndsTheDoubleCountWhereItBegan pins
-// #2496 review's follow-up: entries at both counted V's files from when the
-// entry at x//y began, and the entry at x/y was closed, or cut, as counted
-// twice, at the snapshot, so both had accrued for them since, and the close
-// booked the rest of STANDARD_IA's 30 days as an early deletion, though
-// nothing was deleted. It is dated where the entry at x//y began now, and
-// books no early deletion.
-func TestBudgetReconcile_ACountedTwiceCloseEndsTheDoubleCountWhereItBegan(t *testing.T) {
+// TestBudgetReconcile_ACountedTwiceCloseBooksNoEarlyDeletion pins #2496
+// review's follow-up: entries at both counted V's files, and the entry at
+// x/y was closed, or cut, as counted twice, and the close booked the rest
+// of STANDARD_IA's 30 days as an early deletion, though nothing was
+// deleted. It ends a count, not data (AccrualClose.Duplicate), and books
+// none. Round 3 dated it where the entry at x//y began; round 4 dates it at
+// the snapshot, as any reconcile close is: when that entry began to count
+// the files can't be told from what it holds
+// (TestBudgetReconcile_ACountedTwiceCloseNeverBillsLowWhereCopiesWereDeleted).
+func TestBudgetReconcile_ACountedTwiceCloseBooksNoEarlyDeletion(t *testing.T) {
 	ia := s3types.ObjectStorageClassStandardIa
 	for _, tc := range []struct {
 		name   string
@@ -389,9 +393,11 @@ func TestBudgetReconcile_ACountedTwiceCloseEndsTheDoubleCountWhereItBegan(t *tes
 			dry, err := reconcileRun(t, f, reconcileOptions{locations: []string{"s3://b/x/y", "s3://b/x//y"}})
 			require.NoError(t, err, dry)
 			assert.Contains(t, dry, "Dry run: nothing is written")
-			assert.Contains(t, dry, "as of "+began.Format(time.RFC3339), "it says from when, as the run does")
+			assert.Contains(t, dry, "counted_twice")
+			assert.NotContains(t, dry, "as of", "at the snapshot, as the run does")
 			assert.Equal(t, before, accrualEntryOf(t, "V"), "a dry run writes nothing: %s", dry)
 
+			ran := time.Now()
 			out, err := reconcileRun(t, f, reconcileOptions{apply: true, locations: []string{"s3://b/x/y", "s3://b/x//y"}})
 			require.NoError(t, err, out)
 			assert.Contains(t, out, "counted_twice")
@@ -405,14 +411,111 @@ func TestBudgetReconcile_ACountedTwiceCloseEndsTheDoubleCountWhereItBegan(t *tes
 			require.NotEmpty(t, xy.Closes, out)
 			last := xy.Closes[len(xy.Closes)-1]
 			assert.True(t, last.Duplicate, "it ends a count, not data")
-			assert.True(t, began.Equal(last.At.UTC()), "dated where x//y's entry began, %s, not %s", began, last.At)
+			assert.False(t, last.At.Before(ran.Add(-time.Minute)), "at the snapshot, not where x//y's entry began, %s: %s",
+				began, last.At)
 			_, closed := xy.ClosedAt()
 			assert.Equal(t, tc.closed, closed)
-			assert.Contains(t, out, began.Format(time.RFC3339), "the report says from when")
-			assert.Contains(t, out, "and a count made twice's, dated as its line says",
-				"the report's first line says not every close is dated at the snapshot")
+			assert.NotContains(t, out, "as of", "the report gives no other date")
+			assert.NotContains(t, out, "a count made twice's", "the report's first line says every close is at the snapshot")
 		})
 	}
+}
+
+// TestBudgetReconcile_ACountedTwiceCloseNeverBillsLowWhereCopiesWereDeleted
+// pins #2496 review, round 3, I-A: V's files are under s3://b/x/y, where its
+// entry E is placed, and the user copies them to the prefix as typed,
+// s3://b/x//y, which a run with --adopt adopts there, as V's own data (G).
+// Once the copies are deleted, G holds what x//y's listing holds, the
+// files, so G stands for them, and E is closed as counted twice. Round 3
+// dated that close where G began, as G holds what is listed there: from
+// then the files were counted by neither entry, and the copies' storage
+// was billed nowhere, which billed both low, for good. The close is at the
+// snapshot: both count the files till then, which errs high.
+func TestBudgetReconcile_ACountedTwiceCloseNeverBillsLowWhereCopiesWereDeleted(t *testing.T) {
+	both := []string{"s3://b/x/y", "s3://b/x//y"}
+	ledger := reconcileStore(t)
+	at := time.Now().Add(-48 * time.Hour)
+	f := &fakeBuckets{pageSize: 1}
+	f.put("b", fileA2136, 10, s3types.ObjectStorageClassStandard, at)
+	f.put("b", fileB2136, 20, s3types.ObjectStorageClassStandard, at)
+	storeManifest2095(t, f, ownV2136, manifestV2136())
+	recordV2136(t, "")
+	out, err := reconcileRun(t, f, reconcileOptions{apply: true, locations: []string{"s3://b/x/y"}})
+	require.NoError(t, err, out)
+	require.Equal(t, "s3://b/x/y", entryV2136(t).Location, out)
+	copies := []string{"x//y/uploads/V/files/a.txt", "x//y/uploads/V/files/b.txt"}
+	f.put("b", copies[0], 10, s3types.ObjectStorageClassStandard, at)
+	f.put("b", copies[1], 20, s3types.ObjectStorageClassStandard, at)
+	out, err = reconcileRun(t, f, reconcileOptions{apply: true, adopt: true, project: "p", locations: both})
+	require.NoError(t, err, out)
+	require.Equal(t, map[string]int64{"s3://b/x/y STANDARD": 30, "s3://b/x//y STANDARD": 30}, openSizes2480(t),
+		"the copies are adopted at x//y, beside E, which keeps the files: %s", out)
+
+	now := time.Now().UTC()
+	startsAt2496(t, ledger, map[string]time.Time{"s3://b/x/y": now.AddDate(0, 0, -60), "s3://b/x//y": now.AddDate(0, 0, -20)})
+	f.objects["b"] = slices.DeleteFunc(f.objects["b"], func(o s3types.Object) bool {
+		return slices.Contains(copies, aws.ToString(o.Key))
+	})
+
+	ran := time.Now()
+	out, err = reconcileRun(t, f, reconcileOptions{apply: true, locations: both})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "counted_twice", "G stands for the files now")
+	assert.NotContains(t, out, "as of")
+	var e cost.AccrualEntry
+	for _, o := range accrualEntryOf(t, "V") {
+		if o.Location == "s3://b/x/y" {
+			e = o
+		}
+	}
+	require.NotEmpty(t, e.Closes, out)
+	for _, c := range e.Closes {
+		assert.False(t, c.At.Before(ran.Add(-time.Minute)), "E counts the files till the snapshot, not from G's start: %s", c.At)
+	}
+	// 15 days ago, the files and the copies were stored, 60 B: E and G
+	// count them, so neither is billed low.
+	probe := now.AddDate(0, 0, -15)
+	var held int64
+	for _, o := range accrualEntryOf(t, "V") {
+		if end, closed := o.ClosedAt(); o.Start.Before(probe) && (!closed || end.After(probe)) {
+			held += o.PricedBytes()
+		}
+	}
+	assert.Equal(t, int64(60), held, "what is counted 15 days ago")
+
+	out, err = reconcileRun(t, f, reconcileOptions{apply: true, locations: both})
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "counted_twice", "a rerun changes nothing more")
+}
+
+// startsAt2496 moves the start of V's entry recorded at each location in
+// starts to that time, in the local budget store's ledger file, as a store
+// hand-edited to an earlier upload, so a test can tell where a close takes
+// effect.
+func startsAt2496(t *testing.T, ledger string, starts map[string]time.Time) {
+	t.Helper()
+	var doc map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(fileBytes(t, ledger), &doc))
+	var entries []map[string]any
+	require.NoError(t, json.Unmarshal(doc["entries"], &entries))
+	moved := 0
+	for _, e := range entries {
+		loc, _ := e["location"].(string)
+		at, ok := starts[loc]
+		if !ok || e["upload_id"] != "V" {
+			continue
+		}
+		e["start"], e["accrue_from"] = at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano)
+		moved++
+	}
+	require.Equal(t, len(starts), moved, "one entry of V at each location")
+	raw, err := json.Marshal(entries)
+	require.NoError(t, err)
+	doc["entries"] = raw
+	data, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(ledger, data, 0o600))
+	require.Len(t, accrualEntryOf(t, "V"), len(starts), "the store reads back")
 }
 
 // TestBudgetReconcile_ACountedTwiceCloseOfMoreThanIsCountedIsBookedAtTheSnapshot
