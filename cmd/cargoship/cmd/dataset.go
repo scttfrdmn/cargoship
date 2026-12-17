@@ -213,8 +213,10 @@ direct dataset into chunks, and upload's four flags above choose an
 incremental's mode outright too. Such a prune is refused. A kept range that
 starts at a full version compacts nothing, so it prunes whatever mode the older
 versions were stored in. A plain upload starts a dataset of its own, so it is
-no full version of an upload --incremental chain's dataset; sync --force of the
-same directory to the same destination writes one.
+no full version of an upload --incremental chain's dataset. sync --force of the
+same directory to the same destination writes one, and since v0.54.0 so does
+upload --incremental in place of a version built on a chain with a version held
+rooted (https://github.com/scttfrdmn/cargoship/issues/2141).
 
 A kept version whose chain's versions were uploaded from different source
 directories (an upload --incremental --prev-manifest of a parent from another
@@ -231,7 +233,10 @@ every kept version records that its sync doesn't track deletes, the dataset
 promises that a file deleted from the source stays in the backup, so a prune
 that drops a file no version recorded deleted is refused, in a dry run too;
 --allow-dropping-files prunes it anyway. A version written before v0.52.0
-records neither, so it only warns.`,
+records neither, so it only warns. Since v0.54.0 upload --incremental records
+it too, for the full version it stores in place of a chain with a version held
+rooted, and for a version built on one that records it, so such a dataset is
+held to the same promise; one built on any other records neither, as before.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
@@ -928,7 +933,8 @@ func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
 // refused unless allow. A full version left those files out: sync --force; a
 // sync or ghostship cycle in place of a chain of two source roots, or of a
 // version compacted from one (#1870), or of a chain with legacy chunks
-// (#1642); a ghostship cycle on a version that records a relative root
+// (#1642); a sync, ghostship cycle or upload --incremental in place of a
+// chain with a version held rooted (#2141); a ghostship cycle on a version that records a relative root
 // (#1782, #1803); or a ghostship cycle whose cached version was deleted, or
 // whose expired manifest cache entry couldn't be re-validated (before
 // v0.52.0, every expiry, every 30 days). Or the dataset forked with no full
@@ -979,7 +985,8 @@ func printableList(paths []string) string {
 func unrecordedDropsError(kept []string, changed []manifest.TypeChange) error {
 	var b strings.Builder
 	_, _ = fmt.Fprintf(&b, "refusing to prune: the kept versions record that this dataset's syncs don't track deletes "+
-		"(sync, or ghostship run, without --track-deletes), so a file deleted from the source stays in the "+
+		"(sync, or ghostship run, without --track-deletes, and since v0.54.0 upload --incremental on such a version, "+
+		"or one that stores a full version of the dataset), so a file deleted from the source stays in the "+
 		"backup. This prune would remove the last versions that hold %d file(s) that no kept version does and "+
 		"no version recorded deleted: %s. ", len(kept), printableList(kept))
 	if len(changed) > 0 {
@@ -1014,7 +1021,8 @@ func unrecordedDropsError(kept []string, changed []manifest.TypeChange) error {
 		}
 		b.WriteString(full + " leaves out the files deleted locally. sync --force " +
 			"uploads one. So do a sync or ghostship cycle in place of a chain of two source roots, or of a version " +
-			"compacted from one, or of a chain with legacy chunks; a ghostship cycle on a version that records a " +
+			"compacted from one, or of a chain with legacy chunks; a sync, ghostship cycle or upload --incremental in " +
+			"place of a chain with a version held rooted (#2141); a ghostship cycle on a version that records a " +
 			"relative root; and a ghostship cycle whose cached version was deleted, or whose manifest cache entry " +
 			"expired: before v0.52.0 at every expiry, every 30 days, and since then when the entry can't be " +
 			"re-validated, because a data object or a manifest it needs is gone, the entry records no chain and the " +

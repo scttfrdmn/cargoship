@@ -2,7 +2,9 @@ package staging
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"runtime"
 	"sync"
 	"time"
@@ -97,7 +99,38 @@ func (sbm *StagingBufferManager) Start(ctx context.Context) {
 func (sbm *StagingBufferManager) StageChunk(req *StagingRequest, boundary ChunkBoundary) error {
 	sbm.mu.Lock()
 	defer sbm.mu.Unlock()
+	if err := sbm.admitLocked(req); err != nil {
+		return err
+	}
 
+	// Queue the staging request
+	select {
+	case sbm.stagingQueue <- req:
+		sbm.taken += req.ExpectedSize
+		return nil
+	default:
+		return &StagingError{
+			Type:    "queue_full",
+			Message: "could not queue staging request",
+		}
+	}
+}
+
+// admits is whether StageChunk would queue req now: nil, or the StagingError
+// it would refuse it with (admitLocked). The stager asks before it analyzes
+// a request's content, so a request refused doesn't read and keep its first
+// 10 MiB first (the review of #2439, N4). It is a hint: StageChunk decides,
+// under the same lock, when it queues.
+func (sbm *StagingBufferManager) admits(req *StagingRequest) error {
+	sbm.mu.Lock()
+	defer sbm.mu.Unlock()
+	return sbm.admitLocked(req)
+}
+
+// admitLocked is StageChunk's admission of req, with mu held: nil, or the
+// StagingError it refuses req with, shut_down, invalid_request, buffer_full
+// or queue_full.
+func (sbm *StagingBufferManager) admitLocked(req *StagingRequest) error {
 	// #1742: the end sets stopped under mu, so a request is either queued
 	// before it, and then taken or failed, or refused here. The queue is
 	// never closed: a send on it after Shutdown had closed it panicked.
@@ -148,18 +181,7 @@ func (sbm *StagingBufferManager) StageChunk(req *StagingRequest, boundary ChunkB
 			},
 		}
 	}
-
-	// Queue the staging request
-	select {
-	case sbm.stagingQueue <- req:
-		sbm.taken += req.ExpectedSize
-		return nil
-	default:
-		return &StagingError{
-			Type:    "queue_full",
-			Message: "could not queue staging request",
-		}
-	}
+	return nil
 }
 
 // GetStagedChunk retrieves a staged chunk for upload: the one last stored
@@ -356,8 +378,12 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 		return
 	}
 
-	// Read data into buffer
-	bytesRead, err := req.Reader.Read(buffer)
+	// Read data into buffer. #2439: up to ExpectedSize bytes, however many
+	// reads that takes. A single Read may return fewer bytes than asked, as
+	// a pipe's, a network body's, or the stager's analyzed bytes and then
+	// the rest do, and the chunk held only those. A reader that ends sooner
+	// gives a shorter chunk; one with no bytes at all fails the request.
+	bytesRead, err := readPart(req.Reader, buffer)
 	if err != nil {
 		sbm.bufferPool.ReturnBuffer(buffer)
 		sbm.untake(req.ExpectedSize)
@@ -458,6 +484,40 @@ func (sbm *StagingBufferManager) processStagingRequest(req *StagingRequest, work
 	if req.Callback != nil {
 		req.Callback(chunk, nil)
 	}
+}
+
+// maxEmptyReads is how many reads in a row readPart takes that return no
+// bytes and no error before it gives up with io.ErrNoProgress, as bufio does.
+const maxEmptyReads = 100
+
+// readPart reads r into buf until buf is full or r ends, however many reads
+// that takes (#2439), and returns how many bytes it read. A reader that ends,
+// io.EOF, before buf is full gives fewer; one that ends before any byte is
+// io.EOF. Any other error is r's, the bytes before it included: one r returns
+// as io.ErrUnexpectedEOF too, which io.ReadFull would return for a reader
+// that merely ended short.
+func readPart(r io.Reader, buf []byte) (int, error) {
+	n, empty := 0, 0
+	for n < len(buf) {
+		m, err := r.Read(buf[n:])
+		n += m
+		switch {
+		case errors.Is(err, io.EOF):
+			if n == 0 {
+				return 0, io.EOF
+			}
+			return n, nil
+		case err != nil:
+			return n, err
+		case m > 0:
+			empty = 0
+		default:
+			if empty++; empty >= maxEmptyReads {
+				return n, io.ErrNoProgress
+			}
+		}
+	}
+	return n, nil
 }
 
 // storeChunk stores chunk under streamID, its request's StreamID, which
@@ -847,8 +907,9 @@ func (mm *MemoryMonitor) GetUsage() float64 {
 
 // IsUnderPressure says whether the last sample read the heap over
 // MemoryPressureThreshold. That ratio, Alloc/Sys, isn't memory pressure, and
-// StageChunk doesn't refuse a request on it (#2477): it is a hint for the
-// size of the buffer pool (AdjustBufferSizes).
+// StageChunk doesn't refuse a request on it (#2477). Nothing in the stager
+// reads this: AdjustBufferSizes, which sizes the buffer pool, reads the
+// ratio itself (GetUsage).
 func (mm *MemoryMonitor) IsUnderPressure() bool {
 	mm.mu.RLock()
 	defer mm.mu.RUnlock()
