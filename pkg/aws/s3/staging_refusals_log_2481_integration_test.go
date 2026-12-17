@@ -43,7 +43,9 @@ func (b *syncBuffer) String() string {
 // half. A part the stager refuses is uploaded directly, and the transporter
 // logged a WARN for each: with the cap full, as it is when other uploads'
 // parts are staged and uploading, that was a line per part. An upload now
-// logs its refusals once, when it ends, with how many parts and why.
+// logs its refusals once, when it ends, with how many parts and why. Each
+// part of this one was refused, so its line is a WARN, with the upload's
+// ID and the first refusal's error (#2510's review).
 func TestUploadWithStaging_LogsTheRefusalsOncePerUpload(t *testing.T) {
 	const partSize = 16 << 20
 	const holder, refused = "archives/holder.tar.zst", "archives/refused.tar.zst"
@@ -102,7 +104,7 @@ func TestUploadWithStaging_LogsTheRefusalsOncePerUpload(t *testing.T) {
 		t.Fatal("the holder didn't reach its part")
 	}
 
-	_, err = st.UploadWithStaging(ctx, Archive{Key: refused, Reader: bytes.NewReader(data), Size: int64(len(data))})
+	result, err := st.UploadWithStaging(ctx, Archive{Key: refused, Reader: bytes.NewReader(data), Size: int64(len(data))})
 	require.NoError(t, err, "a part the stager refuses is uploaded directly")
 	release()
 	require.NoError(t, <-errs)
@@ -120,4 +122,8 @@ func TestUploadWithStaging_LogsTheRefusalsOncePerUpload(t *testing.T) {
 	assert.Contains(t, summaries[0], "refused=3")
 	assert.Contains(t, summaries[0], "parts=3")
 	assert.Contains(t, summaries[0], "buffer_full=3")
+	assert.Contains(t, summaries[0], "level=WARN", "every part was refused")
+	assert.Contains(t, summaries[0], "upload_id="+result.UploadID)
+	assert.Contains(t, summaries[0], "error=\"buffer_full: ")
+	assert.Contains(t, summaries[0], "which were uploaded directly")
 }

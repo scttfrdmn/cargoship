@@ -13,8 +13,8 @@ import (
 
 // TestNewStagingTransporter_RefusesACapUnderOnePart pins #2481's first
 // half. Since #2477 the stager refuses a part that would take what it holds
-// over MaxStagingMemoryMB, so with a cap under one part, 0 included, no part
-// was ever staged: staging was accepted, then each part refused. Such a cap
+// over MaxStagingMemoryMB, so with a cap under one part, 0 included, no full
+// part was ever staged: staging was accepted, then every full part refused. Such a cap
 // is refused when the transporter is made, as a part under 5 MiB is (#2025);
 // staging off, the cap isn't the stager's, and isn't checked.
 func TestNewStagingTransporter_RefusesACapUnderOnePart(t *testing.T) {
