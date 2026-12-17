@@ -2,9 +2,11 @@ package s3
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -76,6 +78,13 @@ func NewStagingTransporter(ctx context.Context, client *s3.Client, s3Config awsc
 		// a part size under 1 MiB, 0 included, divided by zero.
 		if s3Config.MultipartChunkSize < minStagedPartSize {
 			return nil, fmt.Errorf("staging: a part size of %d bytes is under S3's 5 MiB minimum part size", s3Config.MultipartChunkSize)
+		}
+		// #2481: the stager refuses a part that would take what it holds
+		// over its cap (#2477), so with a cap under one part, 0 included,
+		// each part was refused: staging was accepted, and nothing staged.
+		if int64(stagingConfig.MaxStagingMemoryMB)<<20 < s3Config.MultipartChunkSize {
+			return nil, fmt.Errorf("staging: a staging cap of %d MiB (MaxStagingMemoryMB) is under one %d-byte part, so no part would be staged",
+				stagingConfig.MaxStagingMemoryMB, s3Config.MultipartChunkSize)
 		}
 		stagingSystemConfig := &staging.StagingConfig{
 			MaxBufferSizeMB:         stagingConfig.MaxStagingMemoryMB,
@@ -301,6 +310,13 @@ func (st *StagingTransporter) uploadPartsWithStaging(ctx context.Context, upload
 	partNumber := int32(1)
 	partSize := st.Transporter.config.MultipartChunkSize
 
+	// #2481: a part the stager refuses is uploaded directly. A refusal is
+	// routine when the cap is full, as it is while other uploads' parts are
+	// staged and uploading, and a WARN for each part was a line per part. Each
+	// is logged at Debug, and the upload logs them once, when it ends.
+	var refusals stagingRefusals
+	defer func() { refusals.log(st.logger, uploadCtx.Archive.Key) }()
+
 	for last := false; !last; {
 		// #2020: a part is filled before it is uploaded, and only the last
 		// may be short. A Read may return fewer bytes than asked, and its
@@ -345,8 +361,10 @@ func (st *StagingTransporter) uploadPartsWithStaging(ctx context.Context, upload
 		}
 
 		// Stage chunk predictively
+		refusals.parts++
 		if err := st.stagingSystem.StageChunks(stagingReq); err != nil {
-			st.logger.Warn("staging failed, uploading directly", "part", partNumber, "error", err)
+			refusals.add(err)
+			st.logger.Debug("staging refused a part, uploading it directly", "part", partNumber, "error", err)
 			part.done() // not queued, so its callback is never called
 		}
 
@@ -392,6 +410,52 @@ func (st *StagingTransporter) uploadPartsWithStaging(ctx context.Context, upload
 		return nil, fmt.Errorf("read %d bytes of the archive, but its size is %d", uploadCtx.UploadedSize, size)
 	}
 	return completedParts, nil
+}
+
+// stagingRefusals counts an upload's parts, and those the stager refused, by
+// the kind of its refusal (#2481).
+type stagingRefusals struct {
+	parts  int
+	byKind map[string]int
+}
+
+// add counts a part the stager refused with err: by its StagingError's Type,
+// or as "error".
+func (r *stagingRefusals) add(err error) {
+	kind := "error"
+	var se *staging.StagingError
+	if errors.As(err, &se) && se.Type != "" {
+		kind = se.Type
+	}
+	if r.byKind == nil {
+		r.byKind = map[string]int{}
+	}
+	r.byKind[kind]++
+}
+
+// log logs the upload of key's refusals, if there were any, in one line: at
+// Info when each was the cap or the queue being full, which load makes
+// routine, and at Warn otherwise.
+func (r *stagingRefusals) log(logger *slog.Logger, key string) {
+	if len(r.byKind) == 0 {
+		return
+	}
+	kinds := make([]string, 0, len(r.byKind))
+	refused := 0
+	level := slog.LevelInfo
+	for kind, n := range r.byKind {
+		kinds = append(kinds, kind)
+		refused += n
+		if kind != "buffer_full" && kind != "queue_full" {
+			level = slog.LevelWarn
+		}
+	}
+	sort.Strings(kinds)
+	attrs := []any{"key", key, "parts", r.parts, "refused", refused}
+	for _, kind := range kinds {
+		attrs = append(attrs, kind, r.byKind[kind])
+	}
+	logger.Log(context.Background(), level, "staging refused parts of the upload, which were uploaded directly", attrs...)
 }
 
 // stagedPart releases a part's staged chunk once both its staging and its
