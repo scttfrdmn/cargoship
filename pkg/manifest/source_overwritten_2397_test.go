@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"syscall"
@@ -714,6 +715,20 @@ func TestPassingFailure(t *testing.T) {
 			err: sent(&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{Cert: &x509.Certificate{}}})},
 		{name: "a certificate for another host", err: sent(x509.HostnameError{Certificate: &x509.Certificate{}, Host: "b.s3.amazonaws.com"})},
 		{name: "an expired certificate", err: sent(x509.CertificateInvalidError{Cert: &x509.Certificate{}, Reason: x509.Expired})},
+		// #2404 review round 6, nit 3: no answer is a refused connection, or
+		// a DNS lookup that failed, too; no TLS failure is passing.
+		{name: "a refused connection",
+			err:  sent(&net.OpError{Op: "dial", Net: "tcp", Err: &os.SyscallError{Syscall: "connect", Err: syscall.ECONNREFUSED}}),
+			want: true},
+		{name: "a DNS lookup that failed",
+			err: sent(&net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host",
+				Name: "b.s3.us-west-2.amazonaws.com", IsNotFound: true}}),
+			want: true},
+		{name: "a TLS alert S3 sent", err: sent(&net.OpError{Op: "remote error", Err: errors.New("tls: handshake failure")})},
+		{name: "a TLS alert the client sent", err: sent(&net.OpError{Op: "local error", Err: errors.New("tls: unexpected message")})},
+		{name: "an answer that isn't TLS",
+			err: sent(tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"})},
+		{name: "a TLS alert, over QUIC", err: sent(tls.AlertError(40))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, passingFailure(tc.err))

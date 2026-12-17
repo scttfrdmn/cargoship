@@ -504,15 +504,19 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     read judges each object it reads.
   - **S3 or the network may not fail so again.** That is a 5xx other than a
     501 or 505, a throttle the SDK's retries didn't outlast, or no answer (a
-    timeout or a reset connection, not a TLS certificate that doesn't
-    verify). The version is unchecked: `sync` doesn't build on it, and a
-    read fails (exit `1`) and says to run the command again, without
-    suggesting a trust flag. The trust flags still get past it. A read
-    whose `HEAD` of the version's manifest object fails so leaves the
-    version unchecked too.
-  - **Any other failure.** A read refuses the version, and the trust flags get
-    past that. S3 fails a `HEAD` this way (a 400) for an object stored under
-    SSE-C, which anyone who may write to the bucket can store.
+    timeout, a reset or refused connection, or a DNS lookup that failed). A
+    TLS failure isn't one: a certificate that doesn't verify, a handshake
+    that fails, or an endpoint that doesn't speak TLS. The version is
+    unchecked: `sync` doesn't build on it, and a read fails (exit `1`) and
+    says to run the command again, without suggesting a trust flag. The
+    trust flags still get past it. A read whose `HEAD` of the version's
+    manifest object fails so leaves the version unchecked too, also where
+    it judges the version by how that object is stored (below), and
+    `verify --deep` fails on it.
+  - **Any other failure.** A read refuses the version, also for a `HEAD` of
+    its manifest object that fails so, and the trust flags get past that.
+    S3 fails a `HEAD` this way (a 400) for an object stored under SSE-C,
+    which anyone who may write to the bucket can store.
 
   Junk over every object sampled (three, or all of a version's when it has
   fewer) still shows no key. Then a manifest that records the dataset's key
@@ -521,7 +525,11 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   nothing then shows that version's key either, so once
   `--trust-plaintext-manifest` trusts the manifest, the encrypted version is
   refused for its key, unless a version further down shows it: that flag
-  doesn't trust a key, and the version takes `--trust-manifest-key` too.
+  doesn't trust a key, and the version takes `--trust-manifest-key` too. When
+  the `HEAD` of that manifest object fails, nothing shows how it is stored:
+  a read leaves the version unchecked, or refuses it, as above, and once
+  `--trust-plaintext-manifest` trusts it, the encrypted version is left
+  unchecked, or refused, until `--trust-manifest-key` names its key.
 - **What it can't detect.** Anyone allowed `kms:GenerateDataKey` on the key, which
   storing an object under it takes, can write a plaintext manifest the check
   accepts. Each fleet writer is allowed that for its own prefix, so a compromised

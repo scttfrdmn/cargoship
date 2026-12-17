@@ -3,6 +3,7 @@ package manifest
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,6 +159,9 @@ func TestManifestStorageGuard_AManifestHEADThatMayNotFailAgainLeavesTheVersionUn
 			}
 			assert.Equal(t, tc.left, refusedVersions(g.Err()), "the version's, once")
 			assert.Contains(t, err.Error(), tc.err.Error(), "the HEAD that failed")
+			// #2404 review round 6, nit 2: once, though the read judged v1
+			// as the chain, and as the manifest that decided the object.
+			assert.Equal(t, 1, strings.Count(err.Error(), tc.err.Error()), "named once: %v", err)
 			if tc.left[0] == "unchecked v1" {
 				assert.ErrorIs(t, err, ErrManifestUnchecked)
 				assert.ErrorIs(t, err, tc.err)

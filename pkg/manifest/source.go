@@ -347,8 +347,12 @@ func (e *UnauthenticatedManifestError) Error() string {
 			"written by someone who can't use the key: it is not trusted. %s", e.claimed(), copiedOutsideKMS)
 	}
 	if e.DataKey == "" && e.Err != nil {
-		return fmt.Sprintf("upload %s's plaintext manifest %s couldn't be checked against how the data it reads is stored: %v. "+
-			"Nothing else authenticates a plaintext manifest, so it is not trusted", e.UploadID, e.Location, e.Err)
+		where := ""
+		if e.Location != "" {
+			where = " " + e.Location
+		}
+		return fmt.Sprintf("upload %s's plaintext manifest%s couldn't be checked against how the data it reads is stored: %v. "+
+			"Nothing else authenticates a plaintext manifest, so it is not trusted", e.UploadID, where, e.Err)
 	}
 	if e.Err != nil {
 		return fmt.Sprintf("%s, and how its plaintext manifest is stored couldn't be checked: %v. Nothing else authenticates "+
@@ -855,13 +859,15 @@ var ErrManifestUnchecked = errors.New("couldn't check a plaintext manifest again
 
 // ManifestUncheckedError is a read's ErrManifestUnchecked (#2404 review round
 // 4, nit a): how the data a version's manifest decides is stored, or how the
-// manifest object itself is stored (round 5, nit 3), couldn't be read, for a
-// failure S3 or the network may not repeat (passingFailure), a 5xx or a
-// throttle the SDK's retries didn't outlast, so the version wasn't judged. A read refused it as not trusted, and said to pass
-// --trust-manifest-key: advice to trust a key, for a failure a retry
-// clears. It isn't ErrManifestDowngrade: nothing showed the manifest isn't
-// trusted. Its data isn't read until it is judged, as before, and the trust
-// flags get past it, as they got past the refusal.
+// manifest object itself is stored (round 5, nit 3; round 6, I1), couldn't
+// be read, for a failure S3 or the network may not repeat (passingFailure),
+// as a 5xx or a throttle the SDK's retries didn't outlast, so the version
+// wasn't judged. Before round 4, a read refused such a version as not
+// trusted, and said to pass --trust-manifest-key: advice to trust a key, for
+// a failure a retry clears. It isn't ErrManifestDowngrade: nothing showed
+// the manifest isn't trusted. Its data isn't read until it is judged, as
+// before, and the trust flags get past it, as they got past the refusal. A
+// writer gives it as ErrManifestUnchecked, in its own words (CheckChain).
 type ManifestUncheckedError struct {
 	// UploadID is the version that wasn't judged, Location its manifest
 	// object, and Err the HEAD that failed.
@@ -1267,12 +1273,13 @@ type ManifestStorageGuard struct {
 	writerSeals    bool     // the writer seals the version it writes (WriterSeals, #2363 review 3)
 	trustIn        string   // where the writer's trusted keys are listed (TrustListedIn, #2430 review)
 
-	mu       sync.Mutex
-	versions map[string]*storedManifest
-	own      map[int]*ownData // what HEADs of each chain version's own data found
-	vouched  map[string]bool  // whether each chain version vouches for what it names (#1618)
-	judged   bool             // the chain was judged (#1615)
-	chainErr error            // what judging it refused
+	mu        sync.Mutex
+	versions  map[string]*storedManifest
+	own       map[int]*ownData // what HEADs of each chain version's own data found
+	vouched   map[string]bool  // whether each chain version vouches for what it names (#1618)
+	judged    bool             // the chain was judged (#1615)
+	chainErr  error            // what judging it refused
+	chainErrs []error          // chainErr's refusals, each once (onceEach)
 	// deferred maps a chain version none of whose own data was seen to the
 	// versions that are judged against its objects as they are read.
 	deferred map[int][]int
@@ -1296,9 +1303,10 @@ type storedManifest struct {
 	written  time.Time
 	err      error
 	verdicts map[ObjectEncryption]error
-	// failed is judge's verdict for err, a HEAD of the manifest that failed,
-	// once failedDone: the version's, once, however many of its objects are
-	// judged (#2404 review round 5, nit 3).
+	// failed is headFailed's verdict for err, a HEAD of the manifest that
+	// failed, once failedDone: the version's, once, however many of its
+	// objects are judged (#2404 review round 5, nit 3), or walks reach it
+	// (round 6, I1).
 	failed     error
 	failedDone bool
 	// over is its verdict against the data of the encrypted version it
@@ -1613,6 +1621,7 @@ func (g *ManifestStorageGuard) CheckChain(ctx context.Context) error {
 		return fmt.Errorf("%w: the guard was given no version chain", ErrManifestUnchecked)
 	}
 	errs := g.checkSealedKeys(ctx)
+	given := map[error]bool{}
 	for i, v := range g.chain.versions {
 		if g.manifestOf(ctx, v.id).encrypted {
 			continue // checkSealedKeys judged it
@@ -1621,39 +1630,75 @@ func (g *ManifestStorageGuard) CheckChain(ctx context.Context) error {
 		if w.lookup == nil && w.verdict == nil && v.foreign != "" && !g.vouches(ctx, v.id) {
 			w.verdict, w.lookup = g.checkForeign(ctx, v.foreign)
 		}
-		var ue *UnauthenticatedManifestError
 		switch {
 		case w.lookup != nil && isAccessDenied(w.lookup):
-			errs = append(errs, g.judgeClaim(ctx, i))
+			errs = append(errs, forWriter(g.judgeClaim(ctx, i), given))
 		case w.lookup != nil:
 			errs = append(errs, fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, w.lookup))
-		case errors.As(w.verdict, &ue) && ue.Err != nil && !errors.Is(ue.Err, ErrDataStoredOver):
-			// How the manifest object is stored couldn't be read: unchecked, not
-			// refused. Data stored over (refuseStoredOver, #2397) is refused,
-			// as a read refuses it.
-			errs = append(errs, fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, ue.Err))
 		case w.verdict == nil && len(w.unseen) > 0:
 			// Some of the data it decides wasn't seen, and none found is under
 			// a KMS key: it is gone, or S3 won't show it to this writer (a
 			// write-only fleet writer, or one without s3:ListBucket). A read
 			// would judge it against that data as it is read; sync reads none.
-			errs = append(errs, g.judgeClaim(ctx, i))
+			errs = append(errs, forWriter(g.judgeClaim(ctx, i), given))
 		default:
-			errs = append(errs, w.verdict)
+			errs = append(errs, forWriter(w.verdict, given))
 		}
 	}
 	return joinOnce(errs)
 }
 
-// joinOnce is errors.Join of errs, with each refusal once: the walk of every
-// version above a version claimVerdict refuses returns that refusal (#2404
-// review item 4).
+// forWriter is err, a verdict on a version of the chain, as CheckChain gives
+// it. A version whose manifest object's storage couldn't be read is
+// unchecked, not refused, whatever the read made of it: a read refuses one
+// whose HEAD failed as S3 or the network would fail it again, and leaves
+// unchecked one that may not, in the words of a read, which reads no data
+// through it until it is checked (#2404 review round 6, nit 1). A writer
+// gives each as ErrManifestUnchecked, in its own: it reads no data. Data
+// stored over (refuseStoredOver, #2397) is refused, as a read refuses it.
+// given holds the verdicts given so: each is given once, however many walks
+// of the versions above reach it, and nil after.
+func forWriter(err error, given map[error]bool) error {
+	var (
+		unchecked *ManifestUncheckedError
+		ue        *UnauthenticatedManifestError
+		verdict   error
+		id        string
+		cause     error
+	)
+	switch {
+	case errors.As(err, &unchecked):
+		verdict, id, cause = unchecked, unchecked.UploadID, unchecked.Err
+	case errors.As(err, &ue) && ue.Err != nil && !errors.Is(ue.Err, ErrDataStoredOver):
+		verdict, id, cause = ue, ue.UploadID, ue.Err
+	default:
+		return err
+	}
+	if given[verdict] {
+		return nil
+	}
+	given[verdict] = true
+	return fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, id, cause)
+}
+
+// joinOnce is errors.Join of errs, with each refusal once (onceEach).
 func joinOnce(errs []error) error {
+	return errors.Join(onceEach(errs)...)
+}
+
+// onceEach is errs without nil, with each refusal once: the walk of every
+// version above a version claimVerdict refuses returns that refusal (#2404
+// review item 4), and a read judges a version whose manifest's HEAD failed
+// both as the chain and as the manifest that decided the object (round 6,
+// nit 2).
+func onceEach(errs []error) []error {
 	seen := map[error]bool{}
 	var out []error
 	for _, err := range errs {
 		switch err.(type) {
-		case *UnauthenticatedManifestError, *ManifestKeyError:
+		case nil:
+			continue
+		case *UnauthenticatedManifestError, *ManifestKeyError, *ManifestUncheckedError:
 			if seen[err] {
 				continue
 			}
@@ -1661,7 +1706,7 @@ func joinOnce(errs []error) error {
 		}
 		out = append(out, err)
 	}
-	return errors.Join(out...)
+	return out
 }
 
 // checkSealedKeys is CheckChain's judgement of the encrypted versions of the
@@ -1922,9 +1967,15 @@ func (g *ManifestStorageGuard) judgeClaimOnce(ctx context.Context, i int) error 
 	g.stat(ctx, sm)
 	switch {
 	case sm.err != nil:
-		return fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, sm.err)
+		// #2404 review round 6, I1: a read judges it from its walks
+		// (claimVerdict), and by Err, so it is recorded as judge records
+		// it, and cleared by the flag that clears a refusal of the version.
+		// A writer gives it as ErrManifestUnchecked (forWriter).
+		return g.headFailed(sm, &UnauthenticatedManifestError{UploadID: v.id, Location: sm.location, Err: sm.err})
 	case !sm.found:
-		return fmt.Errorf("%w: upload %s: no manifest object for it was found", ErrManifestUnchecked, v.id)
+		sm.claimRefusal = &UnauthenticatedManifestError{UploadID: v.id, Location: sm.location,
+			Err: errors.New("no manifest object for it was found")}
+		return g.refuse(sm.claimRefusal)
 	case sm.enc.KMS():
 		// Stored under a KMS key, which takes the right to use one, but not
 		// the dataset's when it builds on an encrypted version (#2232).
@@ -1958,21 +2009,23 @@ func (g *ManifestStorageGuard) judgeClaimOnce(ctx context.Context, i int) error 
 // key, and for a manifest the read dated before v0.44.0, which is read as
 // before. refused is what judgeClaim refused, also when Trust noted it
 // instead (#2404 review 2: the walk of an encrypted version above it refuses
-// that version's key for it).
+// that version's key for it). lookup is the HEAD of its manifest object that
+// failed, when it did: then nothing showed how the manifest is stored, nor so
+// the key, also when Trust noted it instead (#2404 review round 6, I1).
 func (g *ManifestStorageGuard) claimVerdict(ctx context.Context, i int) (refused *UnauthenticatedManifestError,
-	verdict error) {
+	lookup, verdict error) {
 	v := g.chain.versions[i]
 	if v.claim == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	sm := g.manifestOf(ctx, v.id)
 	if sm.encrypted || g.before(sm.src.Stored) {
 		// An encrypted one's data outside KMS is judged against its key
 		// (sealedVerdict).
-		return nil, nil
+		return nil, nil, nil
 	}
 	verdict = g.judgeClaim(ctx, i)
-	return sm.claimRefusal, verdict
+	return sm.claimRefusal, sm.err, verdict
 }
 
 // claimAt returns the KMS key the nearest chain version at or below i records
@@ -2185,11 +2238,13 @@ func (g *ManifestStorageGuard) encryptedParentOf(ctx context.Context, id string)
 }
 
 // check judges, for data object key stored as enc on date stored, the
-// manifests that decided to read it, and returns what they refused.
+// manifests that decided to read it, and returns what they refused, each
+// once (#2404 review round 6, nit 2).
 func (g *ManifestStorageGuard) check(ctx context.Context, key string, enc ObjectEncryption, stored time.Time) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return errors.Join(g.judgeChain(ctx), g.checkObject(ctx, key, enc, stored))
+	_ = g.judgeChain(ctx) // its refusals, each once, are chainErrs
+	return joinOnce(append(slices.Clone(g.chainErrs), g.objectVerdicts(ctx, key, enc, stored)...))
 }
 
 // checkSealed is check for data object key stored outside KMS, as enc (#2300
@@ -2210,7 +2265,8 @@ func (g *ManifestStorageGuard) checkSealed(ctx context.Context, key string, enc 
 	if g.chain == nil || !slices.ContainsFunc(g.chain.versions, func(v readVersion) bool { return v.src.Encrypted }) {
 		return nil // nothing read was decided by a manifest whose key is known
 	}
-	errs := []error{g.judgeChain(ctx)}
+	_ = g.judgeChain(ctx) // its refusals, each once, are chainErrs
+	errs := slices.Clone(g.chainErrs)
 	namers := g.namersOf(key)
 	sm := g.deciderOf(ctx, key)
 	if !sm.found && sm.err == nil && sm.uploadID != g.uploadID {
@@ -2227,11 +2283,16 @@ func (g *ManifestStorageGuard) checkSealed(ctx context.Context, key string, enc 
 			errs = append(errs, g.sealedVerdict(ctx, n, key, enc, stored))
 		}
 	}
-	return errors.Join(errs...)
+	return joinOnce(errs)
 }
 
 // checkObject is check without judging the chain.
 func (g *ManifestStorageGuard) checkObject(ctx context.Context, key string, enc ObjectEncryption, stored time.Time) error {
+	return joinOnce(g.objectVerdicts(ctx, key, enc, stored))
+}
+
+// objectVerdicts is checkObject's verdicts, one for each manifest it judges.
+func (g *ManifestStorageGuard) objectVerdicts(ctx context.Context, key string, enc ObjectEncryption, stored time.Time) []error {
 	var errs []error
 	namers := g.namersOf(key)
 	sm := g.deciderOf(ctx, key)
@@ -2270,7 +2331,7 @@ func (g *ManifestStorageGuard) checkObject(ctx context.Context, key string, enc 
 			errs = append(errs, g.verdict(ctx, n, key, enc, stored))
 		}
 	}
-	return errors.Join(errs...)
+	return errs
 }
 
 // deferredOf returns the versions judgeChain left to be judged against the
@@ -2362,7 +2423,8 @@ func (g *ManifestStorageGuard) judgeChain(ctx context.Context) error {
 		}
 		errs = append(errs, w.verdict)
 	}
-	g.chainErr = joinOnce(errs)
+	g.chainErrs = onceEach(errs)
+	g.chainErr = errors.Join(g.chainErrs...)
 	return g.chainErr
 }
 
@@ -2429,7 +2491,7 @@ func (g *ManifestStorageGuard) judgeVersion(ctx context.Context, i int) walk {
 		case o.found:
 			// #2404 review item 4: outside KMS, it shows no key, unless
 			// how its manifest is stored refuses the version.
-			if _, verdict := g.claimVerdict(ctx, j); verdict != nil {
+			if _, _, verdict := g.claimVerdict(ctx, j); verdict != nil {
 				return walk{verdict: verdict}
 			}
 			w.found = true
@@ -2817,19 +2879,7 @@ func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectE
 		Data: enc, DataKey: key, DataUploadID: g.versionOf(key), Err: sm.err, Over: over}
 	switch {
 	case sm.err != nil:
-		// #2404 review round 5, nit 3: a failure S3 or the network may not
-		// repeat leaves the version unchecked, as one of a HEAD of its data
-		// does (judgeChain); any other is a refusal. Either is the version's
-		// once.
-		if !sm.failedDone {
-			sm.failedDone = true
-			if passingFailure(sm.err) {
-				sm.failed = g.uncheckedOf(sm, sm.err)
-			} else {
-				sm.failed = g.refuse(refusal)
-			}
-		}
-		return sm.failed
+		return g.headFailed(sm, refusal)
 	case !sm.found:
 		refusal.Err = errors.New("no manifest object for it was found")
 	case sm.enc.KMS() && sm.enc.KMSKeyID == enc.KMSKeyID:
@@ -2852,6 +2902,24 @@ func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectE
 		return nil
 	}
 	return g.refuse(refusal)
+}
+
+// headFailed is the verdict on sm, whose manifest object's HEAD failed
+// (sm.err), once, however many of its objects the read judges (judge), and
+// from however many walks (judgeClaim): the version's (#2404 review round 5,
+// nit 3; round 6, I1). A failure S3 or the network may not repeat leaves it
+// unchecked, as one of a HEAD of its data does (judgeChain); any other is
+// refusal, refused as any refusal of the version is (refuse).
+func (g *ManifestStorageGuard) headFailed(sm *storedManifest, refusal *UnauthenticatedManifestError) error {
+	if !sm.failedDone {
+		sm.failedDone = true
+		if passingFailure(sm.err) {
+			sm.failed = g.uncheckedOf(sm, sm.err)
+		} else {
+			sm.failed = g.refuse(refusal)
+		}
+	}
+	return sm.failed
 }
 
 // refuse records refusal, or with Trust, notes it, and returns what it
@@ -3038,9 +3106,15 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 		case o.found:
 			// #2404 review item 4: outside KMS, it shows no key, unless how
 			// its manifest is stored refuses it.
-			refused, verdict := g.claimVerdict(ctx, k)
-			if verdict != nil {
+			refused, lookup, verdict := g.claimVerdict(ctx, k)
+			switch {
+			case verdict != nil:
 				return walk{verdict: verdict}
+			case lookup != nil:
+				// #2404 review round 6, I1: trusted on request, its
+				// manifest still shows nothing of this version's key, as
+				// when a HEAD of its data fails.
+				return g.failedWalk(ctx, i, lookup)
 			}
 			if unshown == nil {
 				unshown = refused

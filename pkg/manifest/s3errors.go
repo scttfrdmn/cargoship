@@ -118,12 +118,13 @@ func isAccessDenied(err error) bool {
 // network may not repeat (#2404 review round 4, nit a): S3 answering 5xx or
 // 429, or with an error code it gives a request it throttles or couldn't
 // serve (SlowDown, InternalError, ServiceUnavailable, ...), or no answer at
-// all, a timeout or a reset connection. The SDK has retried it already. Any
-// other answer of S3 is its answer to the request, which a retry gets again:
-// its 400 to a HEAD without its key of an object under SSE-C, its 403. A
-// cancelled request isn't one either. Nor, since round 5's nit 4, are a 501
-// or a 505, which S3 gives a request it can't serve however often it is
-// sent, or a TLS certificate that doesn't verify.
+// all: a timeout, a reset or refused connection, a DNS lookup that failed.
+// The SDK has retried it already. Any other answer of S3 is its answer to the
+// request, which a retry gets again: its 400 to a HEAD without its key of an
+// object under SSE-C, its 403. A cancelled request isn't one either. Nor,
+// since round 5's nit 4, are a 501 or a 505, which S3 gives a request it
+// can't serve however often it is sent, or, since round 6's nit 3, a TLS
+// failure (tlsFailure).
 func passingFailure(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
@@ -146,25 +147,34 @@ func passingFailure(err error) bool {
 		}
 		return false
 	}
-	if unverified(err) {
+	if tlsFailure(err) {
 		return false
 	}
 	var netErr net.Error
 	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr)
 }
 
-// unverified reports whether err is a TLS certificate's that doesn't
-// verify: one no trusted authority signed, for another host, or invalid,
-// as an expired one. The request's *url.Error is a net.Error, but the
-// certificate is the same when it is sent again.
-func unverified(err error) bool {
+// tlsFailure reports whether err is TLS's: a certificate that doesn't verify
+// (one no trusted authority signed, for another host, or invalid, as an
+// expired one), an alert either end sent in the handshake, or an answer that
+// isn't TLS at all, as an endpoint that speaks plain HTTP gives. The
+// request's *url.Error is a net.Error, but each is the same when the request
+// is sent again (#2404 review round 5, nit 4; round 6, nit 3).
+func tlsFailure(err error) bool {
 	var (
 		verify   *tls.CertificateVerificationError
 		unknown  x509.UnknownAuthorityError
 		hostname x509.HostnameError
 		invalid  x509.CertificateInvalidError
+		header   tls.RecordHeaderError
+		alert    tls.AlertError
+		op       *net.OpError
 	)
-	return errors.As(err, &verify) || errors.As(err, &unknown) || errors.As(err, &hostname) || errors.As(err, &invalid)
+	if errors.As(err, &op) && (op.Op == "remote error" || op.Op == "local error") {
+		return true // crypto/tls's alert, received or sent
+	}
+	return errors.As(err, &verify) || errors.As(err, &unknown) || errors.As(err, &hostname) ||
+		errors.As(err, &invalid) || errors.As(err, &header) || errors.As(err, &alert)
 }
 
 // isKMSAccessDenied reports whether err is KMS refusing a request for want of
