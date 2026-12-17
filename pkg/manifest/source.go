@@ -1489,6 +1489,16 @@ func (g *ManifestStorageGuard) Notes() []string {
 // manifest was found at all, is why the first object looked for wasn't: S3's
 // refusal, or an error that wraps ErrDataObjectMissing when it isn't there.
 // Missing names each object found missing, whatever CheckHead returns.
+//
+// #2464: a plaintext manifest over a version whose manifest is encrypted is
+// judged by the key that version's envelope is sealed under (keyOver)
+// whatever its HEADs of data found, which takes a HEAD of the manifest: data
+// it decides that went unseen, missing or its HEAD refused, and, the #2491
+// review, a HEAD that failed otherwise (a throttle, a 5xx, the network).
+// dvc, list and info judge it by keyOver whatever its data
+// (CheckManifestKeys); verify reported only what was missing, or that it
+// couldn't check. A refusal is joined with that failure, which it returns
+// too.
 func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1496,6 +1506,13 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 		return errors.New("the guard was given no version chain to check")
 	}
 	w := g.judgeVersion(ctx, 0)
+	if w.verdict == nil && (w.lookup != nil || len(w.unseen) > 0) {
+		// #2464: the walk ended on a HEAD that failed, or left data unseen,
+		// without judging the HEAD's key (keyOverWalk). Judge it as
+		// CheckManifestKeys does, by keyOver, beside what is missing, or the
+		// failure. One whose manifest HEAD fails too is judged nil.
+		w.verdict = g.keyOverVerdict(ctx, 0)
+	}
 	// #2300: and every older encrypted version against the encrypted
 	// version it builds on, which takes no request; #2421 review: and every
 	// older plaintext version that builds on an encrypted one against that
@@ -1505,6 +1522,9 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 		links = append(links, g.sealedLinkVerdict(ctx, i), g.keyOverVerdict(ctx, i))
 	}
 	if err := errors.Join(append([]error{w.verdict}, links...)...); err != nil {
+		if w.lookup != nil {
+			return errors.Join(err, w.lookup) // #2491 review: both
+		}
 		return err
 	}
 	switch {

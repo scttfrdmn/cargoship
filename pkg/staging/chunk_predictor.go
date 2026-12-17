@@ -20,6 +20,11 @@ func NewChunkBoundaryPredictor(config *StagingConfig) *ChunkBoundaryPredictor {
 	}
 }
 
+// maxContentAnalysisBytes is how much of a request's content AnalyzeContent
+// reads: it stops after the window that takes it over this. The stager
+// keeps what it reads to stage it (StageChunks, analysisBufferSize).
+const maxContentAnalysisBytes = 10 << 20
+
 // PredictBoundaries predicts optimal chunk boundaries for the given content.
 func (cbp *ChunkBoundaryPredictor) PredictBoundaries(reader io.Reader, contentType string, expectedSize int64) ([]ChunkBoundary, error) {
 	cbp.mu.Lock()
@@ -129,7 +134,7 @@ func (ca *ContentAnalyzer) AnalyzeContent(reader io.Reader, contentType string) 
 		offset += int64(n)
 
 		// Limit analysis to prevent excessive processing
-		if offset > 10*1024*1024 { // 10MB analysis limit
+		if offset > maxContentAnalysisBytes {
 			break
 		}
 	}
