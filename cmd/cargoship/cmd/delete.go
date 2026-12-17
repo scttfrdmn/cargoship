@@ -93,9 +93,9 @@ except one another upload's manifest names. Delete takes only the objects
 there from a readable partial manifest too, so nothing is missed. The other
 checks still apply. One whose partial manifest records another upload ID was
 copied or moved here; --allow-relocated deletes only the objects under its
-own uploads/<id>/. Such a copy whose partial manifest also records a prefix
-with a leading slash is refused, as its keys name the original's objects
-under /PREFIX/uploads/<id>/
+own uploads/<id>/. Such a copy whose partial manifest also records the
+prefix it is read under with a leading slash is refused, as its keys name
+the original's objects under /PREFIX/uploads/<id>/
 (https://github.com/scttfrdmn/cargoship/issues/2514).
 
 A run that stopped before it saved any manifest (a sync that was interrupted
@@ -255,6 +255,7 @@ Examples:
 			// partial one its run saved. Delete read the final one only, so it
 			// failed for exactly the uploads the resuming guide says to delete.
 			var interrupted *uploadManifestState
+			var unreadRooted string // #2511 review 2, N-d: said again beside the result
 			if manifest.IsNotFound(err) {
 				var st uploadManifestState
 				if st, m, err = loadInterruptedUpload(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated,
@@ -266,10 +267,11 @@ Examples:
 						// #2511 review, N4: nor does it say whether it
 						// records "/p", so the rooted root isn't looked at.
 						if roots := rootedOrphanRoots(prefix, uploadID); len(roots) > 0 {
-							fmt.Printf("   Not looked at:    s3://%s/%s, where a release before v0.44.0 stored an upload to "+
-								"s3://%s//%s: the partial manifest that would say whether this upload was one can't be read, "+
-								"so what is there, objects and multipart uploads, isn't deleted or aborted\n", bucket, roots[0],
-								bucket, manifest.NormalizePrefix(prefix))
+							unreadRooted = fmt.Sprintf("   Not looked at:    s3://%s/%s, where a release before v0.44.0 "+
+								"stored an upload to s3://%s//%s: the partial manifest that would say whether this upload "+
+								"was one can't be read, so what is there, objects and multipart uploads, isn't deleted or "+
+								"aborted\n", bucket, roots[0], bucket, manifest.NormalizePrefix(prefix))
+							fmt.Print(unreadRooted)
 						}
 					} else {
 						fmt.Printf("   No final manifest: upload %s was interrupted, so its partial manifest is read instead\n", uploadID)
@@ -324,11 +326,11 @@ Examples:
 			// #2484: and under the rooted roots of one that records "/p"
 			// (rootedMultipartRoots).
 			// #2511 review, N1, I3: and the messages say where each is.
-			mpuRooted := rootedMultipartRoots(rooted, m, prefix, uploadID)
+			mpuRooted, mpuSkipped := rootedMultipartRoots(rooted, m, prefix, uploadID)
 			if orphan != nil {
-				mpuRooted = orphanMultipartRoots(prefix, uploadID)
+				mpuRooted, mpuSkipped = orphanMultipartRoots(prefix, uploadID)
 			}
-			mpus := mpuPlaces{bucket: bucket, prefix: prefix, uploadID: uploadID, rooted: mpuRooted}
+			mpus := mpuPlaces{bucket: bucket, prefix: prefix, uploadID: uploadID, rooted: mpuRooted, skipped: mpuSkipped}
 			open, err := uploadOpenUploads(ctx, s3Client, bucket, prefix, uploadID, orphan, mpuRooted...)
 			if err != nil {
 				return fmt.Errorf("unable to list the multipart uploads of upload %s, so nothing was deleted: %w", uploadID, err)
@@ -577,6 +579,7 @@ Examples:
 					fmt.Printf("\n🔍 Dry run - would abort %d multipart upload(s):\n", len(open.stale))
 					printOpenUploads(bucket, open.stale)
 				}
+				mpus.notListed(os.Stdout) // #2511 review 2, N-d
 				// #1464: a dry run of a delete that would be refused exits 1, as
 				// the delete would, so a script's dry run catches it. It exited 0.
 				refused := false
@@ -842,6 +845,10 @@ Examples:
 			fmt.Printf("   Duration:         %s\n", duration.Round(time.Millisecond))
 			fmt.Printf("   Upload ID:        %s\n", uploadID)
 			orphanProbe.notLookedAt(os.Stdout, bucket) // #2511 review, N5
+			// #2511 review 2, N-d: and what the load and the plan said they
+			// didn't look at.
+			fmt.Print(unreadRooted)
+			mpus.notListed(os.Stdout)
 			printKept(uploadID, kept, keptBy)
 			printCleanedCopies(os.Stdout, bucket, copies, nil, keptPriors, "it", "this upload's")
 
@@ -1905,6 +1912,10 @@ func deleteS3ObjectsConfirmed(ctx context.Context, s3Client *s3.Client, bucket s
 type unreadableManifest struct {
 	UploadID string
 	Err      error
+	// Prefix is the prefix a partial manifest that records another upload
+	// ID records, which says whether delete removes the copy (#2511 review
+	// 2, S2): namesOthersRootedRoots.
+	Prefix string
 }
 
 // unreadableSummary names up to five unreadable uploads with their errors.
@@ -2043,26 +2054,50 @@ func loadInterruptedUpload(ctx context.Context, s3Client *s3.Client, kmsClient *
 		st.unreadable = err
 		return st, &manifest.Manifest{UploadID: uploadID, Bucket: bucket, Prefix: prefix}, nil
 	}
-	if m.UploadID != uploadID && !allowRelocated {
-		return st, nil, fmt.Errorf("the partial manifest of upload %s records upload ID %q, so it was copied or moved here; "+
-			"re-run with --allow-relocated to delete only the objects under uploads/%s/", uploadID, m.UploadID, uploadID)
-	}
 	// #2514 (#2511 review, I1): --allow-relocated re-keys a final manifest
 	// to the upload it is read as (RelocateUploadID), not a partial one,
 	// which keeps the ID of the run that wrote it. A copy of one that records
 	// "/p" named the original's rooted roots, /p/uploads/<original>/, so the
 	// delete of the copy listed the original's objects there for deletion,
-	// and aborted its multipart uploads there. Such a copy is refused.
-	if m.UploadID != uploadID && manifest.IsRootedPrefix(m.Prefix) {
+	// and aborted its multipart uploads there. Such a copy is refused, with
+	// --allow-relocated or without: without, the refusal below named that
+	// flag as the way (#2511 review 2).
+	if namesOthersRootedRoots(m.UploadID, m.Prefix, prefix, uploadID) {
 		return st, nil, refusedLoad{fmt.Errorf("refusing to delete upload %s: its partial manifest records upload ID %q "+
 			"and the prefix %q, so it is a copy of upload %s, whose objects and multipart uploads a release before "+
 			"v0.44.0 left under s3://%s/%s, and its keys name them. Nothing was deleted: --allow-relocated deletes only "+
-			"a copy's own objects, and a partial manifest isn't re-keyed to the copy, as a final one is. To remove the "+
-			"copy, delete the objects under s3://%s/%s by hand; to remove upload %s, delete that upload",
-			uploadID, m.UploadID, m.Prefix, m.UploadID, bucket, rootedOrphanRoots(m.Prefix, m.UploadID)[0], bucket,
-			uploadRoots(prefix, uploadID)[0], m.UploadID)}
+			"a copy's own objects, and a partial manifest isn't re-keyed to the copy, as a final one is. %s",
+			uploadID, m.UploadID, m.Prefix, m.UploadID, bucket, rootedOrphanRoots(m.Prefix, m.UploadID)[0],
+			rootedCopyRemedy(bucket, prefix, uploadID, m.UploadID))}
+	}
+	if m.UploadID != uploadID && !allowRelocated {
+		return st, nil, fmt.Errorf("the partial manifest of upload %s records upload ID %q, so it was copied or moved here; "+
+			"re-run with --allow-relocated to delete only the objects under uploads/%s/", uploadID, m.UploadID, uploadID)
 	}
 	return st, m, nil
+}
+
+// namesOthersRootedRoots says whether the manifest of upload uploadID, read
+// under prefix, records another upload ID, recorded, and the prefix "/p" of
+// p, prefix, as a copy of an interrupted upload a run of a release before
+// v0.44.0 for s3://b//p left does (#2514). Its keys name that upload's
+// objects and multipart uploads under /p/uploads/<recorded>/, which a delete
+// of the copy reaches from p. Read under another prefix, nothing of that
+// upload's is reached, as HeldRootedAt and rootedMultipartRoots look only
+// under the prefix read, and the copy's own objects are deleted, as v0.53.0
+// deleted them (#2511 review 2, N-a).
+func namesOthersRootedRoots(recorded, recordedPrefix, prefix, uploadID string) bool {
+	return recorded != uploadID && manifest.IsRootedPrefix(recordedPrefix) &&
+		manifest.NormalizePrefix(recordedPrefix) == manifest.NormalizePrefix(prefix)
+}
+
+// rootedCopyRemedy says how upload uploadID under prefix, a copy of upload
+// recorded that delete refuses (namesOthersRootedRoots), is removed: by
+// hand, or with the original (#2514). Prune's refusal names it too (#2511
+// review 2, S2).
+func rootedCopyRemedy(bucket, prefix, uploadID, recorded string) string {
+	return fmt.Sprintf("To remove the copy, delete the objects under s3://%s/%s by hand; to remove upload %s, delete "+
+		"that upload", bucket, uploadRoots(prefix, uploadID)[0], recorded)
 }
 
 // refusedLoad is a refusal of the delete found while its manifest was looked
@@ -2159,7 +2194,7 @@ func listOrphanState(ctx context.Context, client *s3.Client, bucket, prefix, upl
 	if err != nil {
 		return st, err
 	}
-	if roots := orphanMultipartRoots(prefix, uploadID); len(roots) > 0 {
+	if roots, _ := orphanMultipartRoots(prefix, uploadID); len(roots) > 0 {
 		rooted, root, err := listOpenUploadsUnder(ctx, client, bucket, roots, manifest.NormalizePrefix(prefix))
 		switch {
 		case errors.As(err, new(*mpuPartsError)):
@@ -2324,25 +2359,36 @@ func (e *mpuPartsError) Unwrap() error { return e.err }
 // as the original's. #2511 review, N3: for one that isn't held rooted, only
 // /p/uploads/<id>/: the other root is in the uploads/ tree of the prefix
 // path.Join cleaned, another dataset's, where nothing says a multipart
-// upload is this one's.
-func rootedMultipartRoots(rooted *rootedDelete, m *manifest.Manifest, prefix, uploadID string) []string {
+// upload is this one's. That root is skipped, and the delete says so
+// (mpuPlaces.notListed, #2511 review 2, N-d).
+func rootedMultipartRoots(rooted *rootedDelete, m *manifest.Manifest, prefix, uploadID string) (listed, skipped []string) {
 	if rooted != nil {
-		return rooted.listed()
+		return rooted.listed(), nil
 	}
 	if manifest.NormalizePrefix(m.Prefix) != manifest.NormalizePrefix(prefix) {
-		return nil
+		return nil, nil
 	}
-	roots := manifest.RootedUploadRoots(&manifest.Manifest{UploadID: uploadID, Prefix: m.Prefix})
-	return roots[:min(len(roots), 1)]
+	return firstRoot(manifest.RootedUploadRoots(&manifest.Manifest{UploadID: uploadID, Prefix: m.Prefix}))
 }
 
 // orphanMultipartRoots returns the rooted roots delete lists the multipart
 // uploads of upload uploadID, which has no manifest under prefix, under
-// (#2484): /p/uploads/<id>/ only (rootedMultipartRoots, #2511 review, N3);
-// none at a bucket root.
-func orphanMultipartRoots(prefix, uploadID string) []string {
-	roots := rootedOrphanRoots(prefix, uploadID)
-	return roots[:min(len(roots), 1)]
+// (#2484): /p/uploads/<id>/ only (rootedMultipartRoots, #2511 review, N3),
+// and skipped, the cleaned root it doesn't; none at a bucket root.
+func orphanMultipartRoots(prefix, uploadID string) (listed, skipped []string) {
+	return firstRoot(rootedOrphanRoots(prefix, uploadID))
+}
+
+// firstRoot splits roots, rooted roots in manifest.RootedUploadRoots' order,
+// into /p/uploads/<id>/ and the rest; each is nil when empty.
+func firstRoot(roots []string) (first, rest []string) {
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	if len(roots) > 1 {
+		rest = roots[1:]
+	}
+	return roots[:1], rest
 }
 
 // refusal returns why upload uploadID can't be deleted while a multipart
@@ -2369,10 +2415,24 @@ func (o *openUploads) refusal(bucket, uploadID string) error {
 
 // mpuPlaces is where delete lists the multipart uploads of upload uploadID,
 // read under prefix in bucket (#2511 review, N1, I3): its own uploads/<id>/
-// (uploadRoots), and the rooted roots it lists (#2484).
+// (uploadRoots), and the rooted roots it lists (#2484); skipped are those
+// it doesn't (rootedMultipartRoots).
 type mpuPlaces struct {
 	bucket, prefix, uploadID string
-	rooted                   []string
+	rooted, skipped          []string
+}
+
+// notListed prints on w, in the delete's dry run and beside its result,
+// each rooted root of the upload whose multipart uploads delete doesn't list
+// (#2511 review 2, N-d): one of the upload's open there isn't aborted, and
+// nothing else says so.
+func (p mpuPlaces) notListed(w io.Writer) {
+	for _, r := range p.skipped {
+		_, _ = fmt.Fprintf(w, "   Not listed:       s3://%s/%s, where a release before v0.44.0 stored a direct upload's "+
+			"files for s3://%s//%s: it is in another dataset's uploads/ tree, so the multipart uploads there aren't "+
+			"listed, and one open there isn't aborted; S3 bills its parts until it is\n", p.bucket, r, p.bucket,
+			manifest.NormalizePrefix(p.prefix))
+	}
 }
 
 // rootsOf returns, in order, the roots of p that hold one of keys, and
@@ -2814,7 +2874,7 @@ func readPartialManifests(ctx context.Context, s3Client *s3.Client, kmsClient *k
 		}
 		if m.UploadID != id {
 			unreadable = append(unreadable, unreadableManifest{UploadID: id,
-				Err: &manifest.UploadIDMismatchError{Requested: id, Recorded: m.UploadID}})
+				Err: &manifest.UploadIDMismatchError{Requested: id, Recorded: m.UploadID}, Prefix: m.Prefix})
 			continue
 		}
 		manifests = append(manifests, m)
@@ -2830,11 +2890,23 @@ func readPartialManifests(ctx context.Context, s3Client *s3.Client, kmsClient *k
 // moved here, and delete removes only the copy's own objects with
 // --allow-relocated; any other is deleted, every object under its
 // uploads/<id>/, with --allow-unreadable.
+//
+// #2511 review 2, S2: delete refuses a copy whose partial manifest records
+// this prefix with a leading slash, "/p" (namesOthersRootedRoots, #2514), so
+// for that one it names the removal by hand that delete's refusal names.
 func unreadablePartialsRefusal(bucket, prefix string, unreadable []unreadableManifest) error {
 	var b strings.Builder
 	for _, u := range unreadable {
 		url := uploadURL(bucket, prefix, u.UploadID)
 		var mismatch *manifest.UploadIDMismatchError
+		if errors.As(u.Err, &mismatch) && namesOthersRootedRoots(mismatch.Recorded, u.Prefix, prefix, u.UploadID) {
+			_, _ = fmt.Fprintf(&b, "\n  - %s: its partial manifest records upload %s and the prefix %q, so it is a copy of "+
+				"upload %s, and its keys name that upload's objects under s3://%s/%s, where a release before v0.44.0 "+
+				"stored them: `cargoship delete` refuses it (#2514). %s.", u.UploadID, mismatch.Recorded, u.Prefix,
+				mismatch.Recorded, bucket, rootedOrphanRoots(u.Prefix, mismatch.Recorded)[0],
+				rootedCopyRemedy(bucket, prefix, u.UploadID, mismatch.Recorded))
+			continue
+		}
 		if errors.As(u.Err, &mismatch) {
 			_, _ = fmt.Fprintf(&b, "\n  - %s: its partial manifest records upload %s, so it was copied or moved here. "+
 				"Delete the copy: `cargoship delete %s --allow-relocated` removes only the objects under its own uploads/%s/.",

@@ -179,12 +179,13 @@ func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, pr
 //     that m names as one of its files is that file (ownFileKeys).
 //
 // #2514: every root it plans is upload uploadID's, the one deleted. A
-// manifest that records "/p" and another upload ID names that upload's
-// rooted roots, and is refused: a partial one, which --allow-relocated
-// doesn't re-key, is refused before (loadInterruptedUpload).
+// manifest that records "/p" and another upload ID, read under p, names that
+// upload's rooted roots, and is refused (namesOthersRootedRoots): a partial
+// one, which --allow-relocated doesn't re-key, is refused before
+// (loadInterruptedUpload).
 func planRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *manifest.Manifest, bucket, prefix,
 	uploadID string) (*rootedDelete, error) {
-	if m.UploadID != uploadID && manifest.IsRootedPrefix(m.Prefix) {
+	if namesOthersRootedRoots(m.UploadID, m.Prefix, prefix, uploadID) {
 		return nil, fmt.Errorf("refusing to delete upload %s: its manifest records upload ID %q and the prefix %q, so "+
 			"its rooted roots are that upload's, not this one's. Nothing was deleted", uploadID, m.UploadID, m.Prefix)
 	}
@@ -475,7 +476,7 @@ func readRootedManifests(ctx context.Context, s3Client *s3.Client, kmsClient *km
 			unreadable = append(unreadable, unreadableManifest{UploadID: id, Err: err})
 		case m.UploadID != id:
 			unreadable = append(unreadable, unreadableManifest{UploadID: id,
-				Err: &manifest.UploadIDMismatchError{Requested: id, Recorded: m.UploadID}})
+				Err: &manifest.UploadIDMismatchError{Requested: id, Recorded: m.UploadID}, Prefix: m.Prefix})
 		default:
 			partials = append(partials, m)
 		}

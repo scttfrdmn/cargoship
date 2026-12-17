@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/aws/smithy-go"
@@ -272,6 +273,10 @@ func TestPlanRootedDelete(t *testing.T) {
 	plan, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "a", Prefix: "p"}, "b", "p", "u")
 	require.NoError(t, err)
 	assert.Nil(t, plan, "one that records p has no rooted root to name")
+	// #2511 review 2, N-a: nor has one read under another prefix.
+	plan, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "a", Prefix: "/p"}, "b", "q", "u")
+	require.NoError(t, err)
+	assert.Nil(t, plan, "one read under another prefix has no rooted root to name")
 
 	var nilPlan *rootedDelete
 	assert.Nil(t, nilPlan.listed())
@@ -284,25 +289,90 @@ func TestPlanRootedDelete(t *testing.T) {
 // "/p" under are built from the upload ID deleted, not the one a copy's
 // partial manifest keeps, and are /p/uploads/<id>/ only, not the root of
 // the prefix path.Join cleaned, another dataset's uploads/ tree.
+//
+// #2511 review 2, N-d: the cleaned root is returned as skipped, which the
+// delete says it didn't list.
 func TestRootedMultipartRoots(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		m          *manifest.Manifest
-		prefix, id string
-		want       []string
+		name          string
+		m             *manifest.Manifest
+		prefix, id    string
+		want, skipped []string
 	}{
-		{"its rooted root", &manifest.Manifest{UploadID: "u", Prefix: "/x"}, "x", "u", []string{"/x/uploads/u/"}},
+		{"its rooted root", &manifest.Manifest{UploadID: "u", Prefix: "/x"}, "x", "u", []string{"/x/uploads/u/"}, nil},
 		{"the deleted ID's, not the one a copy records", &manifest.Manifest{UploadID: "a", Prefix: "/x"}, "x", "u",
-			[]string{"/x/uploads/u/"}},
+			[]string{"/x/uploads/u/"}, nil},
 		{"not the cleaned root", &manifest.Manifest{UploadID: "u", Prefix: "/x//y"}, "x//y", "u",
-			[]string{"/x//y/uploads/u/"}},
-		{"none for a copy under another prefix", &manifest.Manifest{UploadID: "u", Prefix: "/x"}, "y", "u", nil},
-		{"none for one that records p", &manifest.Manifest{UploadID: "u", Prefix: "x"}, "x", "u", nil},
+			[]string{"/x//y/uploads/u/"}, []string{"/x/y/uploads/u/"}},
+		{"none for a copy under another prefix", &manifest.Manifest{UploadID: "u", Prefix: "/x"}, "y", "u", nil, nil},
+		{"none for one that records p", &manifest.Manifest{UploadID: "u", Prefix: "x"}, "x", "u", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, rootedMultipartRoots(nil, tc.m, tc.prefix, tc.id))
+			listed, skipped := rootedMultipartRoots(nil, tc.m, tc.prefix, tc.id)
+			assert.Equal(t, tc.want, listed)
+			assert.Equal(t, tc.skipped, skipped)
 		})
 	}
-	assert.Equal(t, []string{"/x//y/uploads/u/"}, orphanMultipartRoots("x//y", "u"), "an upload with no manifest's too")
-	assert.Empty(t, orphanMultipartRoots("", "u"), "none at a bucket root")
+	listed, skipped := orphanMultipartRoots("x//y", "u")
+	assert.Equal(t, []string{"/x//y/uploads/u/"}, listed, "an upload with no manifest's too")
+	assert.Equal(t, []string{"/x/y/uploads/u/"}, skipped)
+	listed, skipped = orphanMultipartRoots("", "u")
+	assert.Empty(t, listed, "none at a bucket root")
+	assert.Empty(t, skipped)
+	held := &rootedDelete{roots: []string{"/x//y/uploads/u/", "/x/y/uploads/u/"}}
+	listed, skipped = rootedMultipartRoots(held, &manifest.Manifest{UploadID: "u", Prefix: "/x//y"}, "x//y", "u")
+	assert.Equal(t, held.roots, listed, "one held rooted lists its roots as #2472 planned them")
+	assert.Nil(t, skipped)
+}
+
+// TestNamesOthersRootedRoots pins #2514 and N-a of the #2511 review, round
+// 2: delete refuses a copy whose partial manifest records another upload ID
+// and the prefix it is read under with a leading slash, and only that one.
+func TestNamesOthersRootedRoots(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		recorded, recordedPrefix string
+		prefix                   string
+		want                     bool
+	}{
+		{"a copy that records /p, read under p", "a", "/p", "p", true},
+		{"the same, the prefix nested", "a", "/p/q", "p/q", true},
+		{"the upload itself", "u", "/p", "p", false},
+		{"a copy that records p", "a", "p", "p", false},
+		{"a copy that records /p, read under another prefix", "a", "/p", "q", false},
+		{"a copy that records /p, read at the bucket root", "a", "/p", "", false},
+		{"a copy that records the bucket root", "a", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, namesOthersRootedRoots(tc.recorded, tc.recordedPrefix, tc.prefix, "u"))
+		})
+	}
+}
+
+// TestUnreadablePartialsRefusal_NamesARemovalThatWorks pins S2 of the #2511
+// review, round 2: prune's refusal named `cargoship delete <copy>
+// --allow-relocated` for every partial copy, which delete refuses for one
+// whose partial manifest records "/p" (#2514). For that one it names the
+// removal by hand.
+func TestUnreadablePartialsRefusal_NamesARemovalThatWorks(t *testing.T) {
+	mismatch := func(id string) error { return &manifest.UploadIDMismatchError{Requested: id, Recorded: "a"} }
+	err := unreadablePartialsRefusal("b", "p", []unreadableManifest{
+		{UploadID: "c1", Err: mismatch("c1"), Prefix: "/p"},
+		{UploadID: "c2", Err: mismatch("c2"), Prefix: "p"},
+		{UploadID: "c3", Err: mismatch("c3"), Prefix: "/q"},
+	})
+	require.Error(t, err)
+	msg := err.Error()
+	t.Log(msg)
+	first, rest, ok := strings.Cut(msg, "\n  - c2:")
+	require.True(t, ok, msg)
+	assert.Contains(t, first, `c1: its partial manifest records upload a and the prefix "/p", so it is a copy of upload a, `+
+		"and its keys name that upload's objects under s3://b//p/uploads/a/, where a release before v0.44.0 stored "+
+		"them: `cargoship delete` refuses it (#2514). To remove the copy, delete the objects under "+
+		"s3://b/p/uploads/c1/ by hand; to remove upload a, delete that upload.")
+	assert.NotContains(t, first, "--allow-relocated", "delete refuses that one")
+	assert.Contains(t, rest, "`cargoship delete s3://b/p/uploads/c2 --allow-relocated` removes only the objects under "+
+		"its own uploads/c2/.")
+	assert.Contains(t, rest, "`cargoship delete s3://b/p/uploads/c3 --allow-relocated` removes only the objects under "+
+		"its own uploads/c3/.", "one that records another prefix is deleted")
 }

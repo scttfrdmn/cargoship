@@ -47,9 +47,9 @@ except one another upload's manifest names. Delete takes only the objects
 there from a readable partial manifest too, so nothing is missed. The other
 checks still apply. One whose partial manifest records another upload ID was
 copied or moved here; --allow-relocated deletes only the objects under its
-own uploads/&lt;id&gt;/. Such a copy whose partial manifest also records a prefix
-with a leading slash is refused, as its keys name the original's objects
-under /PREFIX/uploads/&lt;id&gt;/
+own uploads/&lt;id&gt;/. Such a copy whose partial manifest also records the
+prefix it is read under with a leading slash is refused, as its keys name
+the original's objects under /PREFIX/uploads/&lt;id&gt;/
 (https://github.com/scttfrdmn/cargoship/issues/2514).
 
 A run that stopped before it saved any manifest (a sync that was interrupted

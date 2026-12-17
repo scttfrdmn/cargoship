@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"strings"
@@ -54,7 +55,8 @@ func (e *uploadEmulator) interruptedRootedCopy2514(t *testing.T, held bool) (a s
 // dry run listed the original's data held rooted under /x/uploads/<a>/ for
 // deletion, which --allow-dependents deleted, and it aborted the multipart
 // upload the original's run left open there. Such a copy is refused, and
-// nothing of the original is touched.
+// nothing of the original is touched. #2511 review 2: without
+// --allow-relocated too, whose refusal named that flag as the way.
 func TestDelete_ACopyOfAnInterruptedRootedUploadIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -73,15 +75,18 @@ func TestDelete_ACopyOfAnInterruptedRootedUploadIsRefused(t *testing.T) {
 			require.NotEmpty(t, original)
 			url := "s3://" + e.bucket + "/x/uploads/" + copyID2514
 
-			for _, args := range [][]string{{"--dry-run"}, {"--allow-dependents", "--yes"}, {"--yes"}} {
-				out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--region", testRegion, "--allow-relocated"},
-					args...)...)
+			for _, args := range [][]string{{"--allow-relocated", "--dry-run"},
+				{"--allow-relocated", "--allow-dependents", "--yes"}, {"--allow-relocated", "--yes"}, {"--yes"}} {
+				out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--region", testRegion}, args...)...)
 				t.Log(out)
 				require.Error(t, err, "%v: the delete of the copy went on:\n%s", args, out)
 				t.Log(err)
 				assert.Contains(t, err.Error(), "refusing to delete upload "+copyID2514+": its partial manifest records "+
 					"upload ID \""+a+"\" and the prefix \"/x\", so it is a copy of upload "+a)
 				assert.Contains(t, err.Error(), "Nothing was deleted")
+				assert.Contains(t, err.Error(), "To remove the copy, delete the objects under s3://"+e.bucket+"/x/uploads/"+
+					copyID2514+"/ by hand")
+				assert.NotContains(t, err.Error(), "re-run with --allow-relocated", "%v: that is refused", args)
 				for _, k := range original {
 					assert.NotContains(t, out, k, "%v: it lists the original's", args)
 				}
@@ -92,6 +97,39 @@ func TestDelete_ACopyOfAnInterruptedRootedUploadIsRefused(t *testing.T) {
 	}
 }
 
+// TestDelete_ACopyUnderAnotherPrefixOfAnInterruptedRootedUploadIsDeleted
+// pins N-a of the #2511 review, round 2. A copy of an interrupted upload whose
+// partial manifest records "/x", read under y, reaches nothing of the
+// original's: its rooted roots are under /x/, and delete looks only under the
+// prefix read. #2514's refusal refused it too, where v0.53.0 deleted the
+// copy's own objects; it deletes them again, and only them.
+func TestDelete_ACopyUnderAnotherPrefixOfAnInterruptedRootedUploadIsDeleted(t *testing.T) {
+	e := newVersionedUploadEmulator(t)
+	a := e.interruptedRootedCopy2514(t, false)
+	copied := map[string]bool{}
+	for _, k := range e.keys(t, "x/uploads/"+copyID2514) {
+		y := "y/" + strings.TrimPrefix(k, "x/")
+		e.put2141(t, y, e.objectBody(t, k))
+		copied[y] = true
+	}
+	require.NotEmpty(t, copied)
+	rootedMPUEndpoint2484(t, false, false)
+	before := e.bucketState(t, "x")
+	mpus := e.openMultipartKeys(t, "/x/uploads/"+a)
+	require.NotEmpty(t, mpus)
+
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/y/uploads/"+copyID2514, "--region", testRegion,
+		"--allow-relocated", "--yes")
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Deletion complete!")
+	for _, k := range e.keys(t, "y") {
+		assert.False(t, copied[k], "%s, the copy's, is left", k)
+	}
+	assert.Equal(t, before, e.bucketState(t, "x"), "nothing of the original's, nor of the copy under x, was deleted")
+	assert.Equal(t, mpus, e.openMultipartKeys(t, "/x/uploads/"+a), "the original's multipart upload is left open")
+}
+
 // TestDelete_LeavesOpenTheMultipartUploadsOfOtherUploads pins I4 and N3 of
 // the #2511 review: the multipart uploads delete aborts under an upload's
 // roots are only those under them. The emulator ignores the Prefix of
@@ -100,7 +138,9 @@ func TestDelete_ACopyOfAnInterruptedRootedUploadIsRefused(t *testing.T) {
 // prefix has no rooted root; and an upload with no manifest has its
 // multipart uploads aborted under /p/uploads/<id>/ only, not under the root
 // path.Join cleaned its prefix to, /x/y/uploads/<id>/ for x//y, which is in
-// another dataset's uploads/ tree.
+// another dataset's uploads/ tree. #2511 review 2: nor is one whose moved
+// manifest records "/x//y" (N-c), and beside the result each says it didn't
+// list the multipart uploads there (N-d).
 func TestDelete_LeavesOpenTheMultipartUploadsOfOtherUploads(t *testing.T) {
 	sibling := func(prefix, id string) string { return prefix + "/uploads/" + id + "X/shard-0/sibling.tar.zst" }
 	for _, tc := range []struct {
@@ -140,6 +180,14 @@ func TestDelete_LeavesOpenTheMultipartUploadsOfOtherUploads(t *testing.T) {
 				e.openMultipart(t, cleaned)
 				return url, []string{own}, []string{cleaned}
 			}},
+		{name: "the cleaned root of a moved upload whose manifest records /x//y", prefix: "x//y",
+			shape: func(e *uploadEmulator, t *testing.T, id string) (string, []string, []string) {
+				e.unrootUpload(t, "x//y", id)
+				own, cleaned := "/x//y/uploads/"+id+"/shard-3/c.tar.zst", "/x/y/uploads/"+id+"/shard-3/c.tar.zst"
+				e.openMultipart(t, own)
+				e.openMultipart(t, cleaned)
+				return "s3://" + e.bucket + "/x//y/uploads/" + id, []string{own}, []string{cleaned}
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)
@@ -172,6 +220,12 @@ func TestDelete_LeavesOpenTheMultipartUploadsOfOtherUploads(t *testing.T) {
 			}
 			for _, k := range kept {
 				assert.True(t, now[k], "%s, which isn't the upload's, was aborted", k)
+			}
+			if tc.prefix == "x//y" {
+				result := out[strings.Index(out, "Deletion complete!"):]
+				assert.Contains(t, result, "Not listed:       s3://"+e.bucket+"//x/y/uploads/"+id+"/, where a release "+
+					"before v0.44.0 stored a direct upload's files for s3://"+e.bucket+"//x//y: it is in another "+
+					"dataset's uploads/ tree, so the multipart uploads there aren't listed, and one open there isn't aborted")
 			}
 		})
 	}
@@ -278,14 +332,20 @@ func TestDelete_ARefusedAbortUnderTheRootedRootNamesIt(t *testing.T) {
 // first look had listed them. One the first look found refused, whose
 // warning said one open there isn't aborted, that lists at the re-check
 // aborted what neither the summary nor the prompt showed; one that failed
-// otherwise at the re-check went on unjudged. Either is refused.
+// otherwise at the re-check went on unjudged. Either is refused, as one the
+// first look listed that the re-check can't is (#2484; #2511 review 2, N-b).
 func TestDelete_ARecheckThatDisagreesWithTheFirstLookRefuses(t *testing.T) {
 	for _, tc := range []struct {
-		name, then string
-		want       string
+		name string
+		deny deny2511
+		want string
 	}{
-		{name: "refused, then listed", want: "which failed before the prompt"},
-		{name: "refused, then failed otherwise", then: "InvalidRequest", want: "failed otherwise than before the prompt"},
+		{name: "refused, then listed", deny: deny2511{uploads: true, first: true},
+			want: "which failed before the prompt"},
+		{name: "refused, then failed otherwise", deny: deny2511{uploads: true, first: true, then: "InvalidRequest"},
+			want: "failed otherwise than before the prompt"},
+		{name: "listed, then refused", deny: deny2511{first: true, then: "AccessDenied"},
+			want: "where it listed them before the prompt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)
@@ -295,7 +355,7 @@ func TestDelete_ARecheckThatDisagreesWithTheFirstLookRefuses(t *testing.T) {
 			id := e.newUploadID(t, "x")
 			url := e.orphanUpload(t, "x", id)
 			e.openRootedMPU2484(t, id)
-			rootedMPUEndpoint2511(t, deny2511{uploads: true, first: true, then: tc.then})
+			rootedMPUEndpoint2511(t, tc.deny)
 			before := e.bucketState(t, "x")
 
 			out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
@@ -362,7 +422,79 @@ func TestDelete_AnUnreadablePartialSaysTheRootedRootIsntLookedAt(t *testing.T) {
 		"--allow-unreadable")
 	t.Log(out)
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "Not looked at:    s3://"+e.bucket+"//x/uploads/"+id+"/, where a release before v0.44.0 "+
-		"stored an upload to s3://"+e.bucket+"//x: the partial manifest that would say whether this upload was one "+
-		"can't be read")
+	note := "Not looked at:    s3://" + e.bucket + "//x/uploads/" + id + "/, where a release before v0.44.0 " +
+		"stored an upload to s3://" + e.bucket + "//x: the partial manifest that would say whether this upload was one " +
+		"can't be read"
+	assert.Contains(t, out, note)
+	// #2511 review 2, N-d: and beside the result, as the probe's notes are.
+	assert.Contains(t, out[strings.Index(out, "Deletion complete!"):], note)
+}
+
+// TestPrune_NamesARemovalThatWorksForEachPartialCopy pins S2 of the #2511
+// review, round 2. A copy of an interrupted upload stops a prune of its
+// prefix, and the refusal names how to remove the copy: `cargoship delete
+// <copy> --allow-relocated`. Delete refuses that for a copy whose partial
+// manifest records "/x" (#2514), so for that one it names the removal by hand
+// that delete's refusal names; for one that records "x", the delete it names
+// removes the copy.
+func TestPrune_NamesARemovalThatWorksForEachPartialCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		rooted bool // the original's partial manifest records "/x"
+	}{
+		{name: "a partial manifest that records /x", rooted: true},
+		{name: "a partial manifest that records x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newVersionedUploadEmulator(t)
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2511 prune a\n"})
+			require.NoError(t, e.sync(t, src, "x"))
+			touchFile(t, src, "b.txt", "cargoship-test 2511 prune b\n", time.Now().Add(-time.Hour))
+			require.NoError(t, e.sync(t, src, "x"))
+			vs := deletionTestVersions(t, e, "x")
+			require.Len(t, vs, 2)
+			ds, err := manifest.DatasetIDOf(context.Background(), vs[0], nil)
+			require.NoError(t, err)
+
+			other := writeSourceTree(t, map[string]string{"c.txt": "cargoship-test 2511 prune c\n"})
+			_, err = e.upload(t, other, "x", "--direct-upload=false")
+			require.NoError(t, err)
+			a := e.newUploadID(t, "x", vs[0].UploadID, vs[1].UploadID)
+			if tc.rooted {
+				e.unrootUpload(t, "x", a)
+			}
+			final := "x/uploads/" + a + "/" + manifest.ManifestFileNameGZ
+			e.put2141(t, "x/uploads/"+a+"/"+manifest.PartialManifestFileNameGZ, e.objectBody(t, final))
+			e.deleteKeys(t, final)
+			for _, k := range e.keys(t, "x/uploads/"+a) {
+				e.put2141(t, "x/uploads/"+copyID2514+"/"+strings.TrimPrefix(k, "x/uploads/"+a+"/"), e.objectBody(t, k))
+			}
+			base := "s3://" + e.bucket + "/x"
+			url := base + "/uploads/" + copyID2514
+			rootedMPUEndpoint2484(t, false, false) // the copy was written long ago
+
+			out, err := runOut(t, NewDatasetCmd(), "prune", base, "--dataset-id", ds, "--keep-last", "1", "--dry-run",
+				"--region", testRegion)
+			t.Log(out)
+			require.Error(t, err, out)
+			t.Log(err)
+			msg := err.Error()
+			if !tc.rooted {
+				assert.Contains(t, msg, copyID2514+": its partial manifest records upload "+a+", so it was copied or "+
+					"moved here. Delete the copy: `cargoship delete "+url+" --allow-relocated` removes only the objects "+
+					"under its own uploads/"+copyID2514+"/.")
+				out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--allow-relocated", "--yes")
+				t.Log(out)
+				require.NoError(t, err, "the delete prune names is refused:\n%s", out)
+				assert.Empty(t, e.keys(t, "x/uploads/"+copyID2514))
+				return
+			}
+			assert.Contains(t, msg, copyID2514+": its partial manifest records upload "+a+" and the prefix \"/x\", so it "+
+				"is a copy of upload "+a+", and its keys name that upload's objects under s3://"+e.bucket+"//x/uploads/"+
+				a+"/, where a release before v0.44.0 stored them: `cargoship delete` refuses it (#2514). To remove the "+
+				"copy, delete the objects under s3://"+e.bucket+"/x/uploads/"+copyID2514+"/ by hand; to remove upload "+
+				a+", delete that upload.")
+			assert.NotContains(t, msg, "`cargoship delete "+url+" --allow-relocated`", "delete refuses that")
+		})
+	}
 }
