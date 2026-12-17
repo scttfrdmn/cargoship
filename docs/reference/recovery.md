@@ -707,6 +707,50 @@ Otherwise store a full version that doesn't build on it: `sync --force`, an
 `upload` without `--incremental`, or, for a fleet writer, the full-version
 command its refusal names.
 
+#### Data stored over since its manifest
+
+```
+⚠️  The manifest is not trusted: upload 20261203-…'s plaintext manifest s3://my-bucket/archives/uploads/20261203-…/manifest.json.gz couldn't be checked against how the data it reads is stored: its data was copied or re-stored outside KMS, or stored over, since its manifest was written: upload 20261203-…'s data object s3://my-bucket/archives/uploads/20261203-…/shard-0/chunk-0.tar.zst (and 2 more of its data objects) is stored outside KMS, and S3 dates it after its manifest …
+```
+
+Since v0.54.0 ([#2397](https://github.com/scttfrdmn/cargoship/issues/2397)).
+Genuine data is stored before its manifest, so data outside KMS that S3 dates
+after its version's manifest was stored there since. It shows nothing of the key
+the version records, or that its manifest is stored under. When every data object
+of the version that was looked at is like that, or some are and the rest are
+outside KMS too, as the first objects of a version a resume before v0.51.0
+stored outside KMS ([#1527](https://github.com/scttfrdmn/cargoship/issues/1527)),
+nothing shows how its data was stored. The version, and every version that builds on it, isn't trusted: plain
+`verify` warns, a read of data under a KMS key through it is refused, and `sync`,
+`upload --incremental` and a `ghostship` cycle refuse to build on it. Find out
+which it is:
+
+- **A copy or a re-store outside KMS.** A copy to a bucket whose default
+  encryption is SSE-S3 (`aws s3 sync`, S3 Batch Operations, DataSync), or the
+  objects stored again in place without `--sse aws:kms`. Store each object it
+  names under the dataset's key again, for example
+  `aws s3 cp s3://BUCKET/KEY s3://BUCKET/KEY --sse aws:kms --sse-kms-key-id KEY_ARN`,
+  or pass `--trust-plaintext-manifest`. When an encrypted version builds on
+  it, the refusal is of that version's key: pass `--trust-manifest-key` with
+  the key it is sealed under instead.
+- **Someone stored junk over it,** to erase the evidence of the version's key
+  and plant a version over it that leaves files out. `verify --deep` of the
+  version stored over checks each chunk against the SHA-256 its manifest
+  records. Treat it as an incident, as above. On a versioned bucket, restore the
+  objects' earlier versions.
+
+A writer can also store a full version that doesn't build on the chain:
+`sync --force`, or an `upload` without `--incremental`.
+
+A version whose data was found outside KMS while its plaintext manifest records
+a KMS key, and is stored outside KMS since v0.44.0, gets the refusal
+`… records its data stored with SSE-KMS under …, but is stored …: it is not
+trusted` instead (#2397). It has the same two causes, a copy that didn't keep
+the key or a manifest stored again after junk, and the same ways past. When an
+encrypted version builds on it, nothing shows that version's key either: with
+`--trust-plaintext-manifest` it is refused for its key, and takes
+`--trust-manifest-key` too.
+
 #### An encrypted manifest sealed under another key
 
 ```
@@ -1182,7 +1226,10 @@ the answer doesn't confirm.
   flags, to upload every file as a full version. A fleet writer's error
   names the `docker compose exec ghostship cargoship sync --force …` command
   that keeps the watch path's excludes and encryption; run it once from the
-  directory that holds the agent's `compose.yaml`. A writer whose manifest
+  directory that holds the agent's `compose.yaml`. An agent whose config sets
+  no `s3_config.kms_key_id` has no encryption to keep: its error says that
+  command stores a plaintext manifest, and that setting the key and
+  `encrypt_manifest: true` first stores it encrypted. A writer whose manifest
   cache has the version uploads a full version itself, with a warning.
   Before v0.53.0 the sync reported no changes, or recorded those files as
   unchanged, and the latest version didn't restore them.
