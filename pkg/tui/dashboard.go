@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -581,6 +582,10 @@ func (d *Dashboard) renderAnalyze() string {
 		fmt.Sprintf("  Projected (CargoShip): %s%s\n", qualified(a.ProjectedAtMost, "at most"),
 			listNet(a.ProjectedMonthly, a.ProjectedMonthlyListNet)) +
 		fmt.Sprintf("  Potential savings:     %s$%.2f/mo", qualified(a.CurrentAtLeast || a.ProjectedAtMost, "at least"), a.Savings)
+	// #2488: as analyze says it, a negative saving is an increase.
+	if note, _ := costs.CostChange(a.CurrentMonthly, a.CurrentMonthly-a.Savings, a.CurrentAtLeast || a.ProjectedAtMost); note != "" {
+		out += " " + note
+	}
 	if len(a.DiscountsApplied) > 0 {
 		out += "\n  Discounts applied:     " + strings.Join(a.DiscountsApplied, ", ")
 	}

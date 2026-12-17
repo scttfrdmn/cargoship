@@ -248,7 +248,8 @@ func (a *S3Analyzer) analyzeStats(ctx context.Context, stats *s3.BucketStats) (*
 	}
 
 	// Generate recommendations
-	recommendations := a.generateRecommendations(stats, savings, migrationCost)
+	recommendations := a.generateRecommendations(stats, savings, migrationCost,
+		currentCosts.PerObjectAtLeast || projectedCosts.PerObjectAtMost)
 
 	result := &S3AnalysisResult{
 		Region:          a.region,
@@ -553,9 +554,16 @@ func (a *S3Analyzer) estimateMigrationCost(ctx context.Context, stats *s3.Bucket
 	return estimate
 }
 
-// generateRecommendations generates actionable recommendations based on analysis
-func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *SavingsAnalysis, migration *MigrationCostEstimate) []string {
+// generateRecommendations generates actionable recommendations based on
+// analysis. bounded says the savings are the least they can be, a side being
+// a bound (#2469).
+func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *SavingsAnalysis, migration *MigrationCostEstimate, bounded bool) []string {
 	var recommendations []string
+	// #2488: the least savings and reduction, and the longest payback.
+	atLeast, atMost := "", ""
+	if bounded {
+		atLeast, atMost = "at least ", "at most "
+	}
 
 	// Issue #170 Phase 3: Add provider-specific benefit message
 	if providerPricing := a.providerPricing(); providerPricing != nil {
@@ -566,33 +574,49 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 	// Recommendation based on savings
 	if savings.SavingsPercentage > 90 {
 		recommendations = append(recommendations, fmt.Sprintf(
-			"⚡ CRITICAL: Migrate now. Savings: $%.2f/month (%.1f%% reduction)",
-			savings.MonthlySavings, savings.SavingsPercentage))
+			"⚡ CRITICAL: Migrate now. Savings: %s$%.2f/month (%s%.1f%% reduction)",
+			atLeast, savings.MonthlySavings, atLeast, savings.SavingsPercentage))
 	} else if savings.SavingsPercentage > 50 {
 		recommendations = append(recommendations, fmt.Sprintf(
-			"💰 HIGH: Significant savings available: $%.2f/month (%.1f%% reduction)",
-			savings.MonthlySavings, savings.SavingsPercentage))
+			"💰 HIGH: Significant savings available: %s$%.2f/month (%s%.1f%% reduction)",
+			atLeast, savings.MonthlySavings, atLeast, savings.SavingsPercentage))
 	} else if savings.SavingsPercentage > 20 {
 		recommendations = append(recommendations, fmt.Sprintf(
-			"✅ MEDIUM: Moderate savings available: $%.2f/month (%.1f%% reduction)",
-			savings.MonthlySavings, savings.SavingsPercentage))
+			"✅ MEDIUM: Moderate savings available: %s$%.2f/month (%s%.1f%% reduction)",
+			atLeast, savings.MonthlySavings, atLeast, savings.SavingsPercentage))
+	}
+
+	// #2488: what follows is advice to migrate, for the savings it gives. A
+	// migration that saves nothing a month has no payback, which is left at
+	// 0, so it was "IMMEDIATE ROI: Payback in 0.0 hours"; any figure is
+	// over a share of savings under 0, so each source was named their
+	// primary one; and the bucket was a "PERFECT FIT" for "massive
+	// monitoring fee savings".
+	switch {
+	case savings.MonthlySavings <= 0 && bounded:
+		return append(recommendations,
+			"ℹ️  NO SAVINGS SHOWN: the least CargoShip's projection can save a month isn't positive, so migrating isn't recommended on these figures")
+	case savings.MonthlySavings <= 0:
+		return append(recommendations,
+			"ℹ️  NO SAVINGS: CargoShip's projection costs no less a month than the bucket does now, so migrating isn't recommended")
 	}
 
 	// Payback period recommendation
 	if savings.PaybackPeriodDays < 1 {
 		recommendations = append(recommendations, fmt.Sprintf(
-			"⏱️  IMMEDIATE ROI: Payback in %.1f hours (migration cost: $%.2f)",
-			savings.PaybackPeriodDays*24, migration.TotalCost))
+			"⏱️  IMMEDIATE ROI: Payback in %s%.1f hours (migration cost: $%.2f)",
+			atMost, savings.PaybackPeriodDays*24, migration.TotalCost))
 	} else if savings.PaybackPeriodDays < 30 {
 		recommendations = append(recommendations, fmt.Sprintf(
-			"⏱️  FAST ROI: Payback in %.0f days (migration cost: $%.2f)",
-			savings.PaybackPeriodDays, migration.TotalCost))
+			"⏱️  FAST ROI: Payback in %s%.0f days (migration cost: $%.2f)",
+			atMost, savings.PaybackPeriodDays, migration.TotalCost))
 	}
 
-	// Primary savings source
+	// Primary savings source. #2488: the fees' saving, not a percentage:
+	// "(99.9% reduction)" was written in, whatever the fees were.
 	if savings.MonitoringFeeSavings > savings.MonthlySavings*0.8 {
-		recommendations = append(recommendations,
-			"📊 PRIMARY SAVINGS: INTELLIGENT_TIERING monitoring fee elimination (99.9% reduction)")
+		recommendations = append(recommendations, fmt.Sprintf(
+			"📊 PRIMARY SAVINGS: INTELLIGENT_TIERING monitoring fees, %s$%.2f/month of the savings", atLeast, savings.MonitoringFeeSavings))
 	}
 
 	if savings.MinimumSizeSavings > savings.MonthlySavings*0.5 {

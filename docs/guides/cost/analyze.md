@@ -64,11 +64,11 @@ the built-in table.
 ├─ Total Size:            6.1 TB (same)
 └─ Projected Monthly Cost: $114.35
    ├─ Storage:            $113.60
-   ├─ Monitoring fees:    $0.75  (90.0% reduction!)
+   ├─ Monitoring fees:    $0.75  (at least 90.0% reduction)
    └─ Request costs:      FREE (amortized)
    At most: the chunks' sizes are modelled, so each is billed the most S3 can bill it (the 128 KB minimum, the monitoring fee).
 
-🎯 Monthly Savings:  at least $9.18 (7.4% reduction)
+🎯 Monthly Savings:  at least $9.18 (at least 7.4% reduction)
 📅 Annual Savings:   at least $110.13
 
 📊 Savings Breakdown:
@@ -77,7 +77,7 @@ the built-in table.
    Request costs:        $1.14/month
 
 💰 One-time Migration Cost:  $14.67
-⏱️  Payback Period: 1.6 months
+⏱️  Payback Period: at most 1.6 months
 ```
 
 Total Size and Average Object Size are in decimal units (1 TB is 10^12 bytes,
@@ -91,6 +91,16 @@ are equal.
 
 The full output also shows the size and storage-class distribution, the
 estimated migration time, and recommendations.
+
+Here and in the dashboard's Analyze view, a projected figure lower than
+today's shows the reduction as a percentage of today's. A projected figure
+that is higher shows how much higher, as `(+$0.02, an increase)`. A figure
+that is nothing today shows no percentage. When the projection saves nothing
+a month, the payback period is `none`, and the recommendations don't advise
+migrating. When a side is a bound (`At least` or `At most`), the reduction is
+the least it can be, `(at least 7.4% reduction)`; an increase is the most it
+can be, `(at most $0.02 more)`; and the payback period is the longest it can
+be, `at most`, or `not known` when the least saving isn't positive.
 
 ## How analyze prices a bucket
 
@@ -151,7 +161,7 @@ cost, with the list price and the savings beside it, as in `estimate`. With an
    Discounts applied: EDP
    Net is after your cost_control.pricing.
 …
-🎯 Monthly Savings:  at least $8.44 net ($9.18 at list prices) (7.4% reduction)
+🎯 Monthly Savings:  at least $8.44 net ($9.18 at list prices) (at least 7.4% reduction)
 💰 One-time Migration Cost:  $13.50 net (list $14.67, savings $1.17)
 ```
 
