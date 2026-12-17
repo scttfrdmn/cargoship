@@ -2064,9 +2064,10 @@ func loadInterruptedUpload(ctx context.Context, s3Client *s3.Client, kmsClient *
 	// flag as the way (#2511 review 2).
 	if namesOthersRootedRoots(m.UploadID, m.Prefix, prefix, uploadID) {
 		return st, nil, refusedLoad{fmt.Errorf("refusing to delete upload %s: its partial manifest records upload ID %q "+
-			"and the prefix %q, so it is a copy of upload %s, whose objects and multipart uploads a release before "+
-			"v0.44.0 left under s3://%s/%s, and its keys name them. Nothing was deleted: --allow-relocated deletes only "+
-			"a copy's own objects, and a partial manifest isn't re-keyed to the copy, as a final one is. %s",
+			"and the prefix %q, so it is a copy of upload %s, and its keys name that upload's objects and multipart "+
+			"uploads, which may be under s3://%s/%s, where a release before v0.44.0 stored them. Nothing was deleted: "+
+			"--allow-relocated deletes only a copy's own objects, and a partial manifest isn't re-keyed to the copy, as "+
+			"a final one is. %s",
 			uploadID, m.UploadID, m.Prefix, m.UploadID, bucket, rootedOrphanRoots(m.Prefix, m.UploadID)[0],
 			rootedCopyRemedy(bucket, prefix, uploadID, m.UploadID))}
 	}
@@ -2092,12 +2093,16 @@ func namesOthersRootedRoots(recorded, recordedPrefix, prefix, uploadID string) b
 }
 
 // rootedCopyRemedy says how upload uploadID under prefix, a copy of upload
-// recorded that delete refuses (namesOthersRootedRoots), is removed: by
-// hand, or with the original (#2514). Prune's refusal names it too (#2511
-// review 2, S2).
+// recorded that delete refuses (namesOthersRootedRoots), is removed: by hand
+// (#2514). Prune's refusal names it too (#2511 review 2, S2). #2511 review 3,
+// W1: first, as until it is gone prune is refused there, and so is the
+// delete of the original, whose guard can't read the copy's partial manifest
+// (readPartialManifests); then the original is deleted.
 func rootedCopyRemedy(bucket, prefix, uploadID, recorded string) string {
-	return fmt.Sprintf("To remove the copy, delete the objects under s3://%s/%s by hand; to remove upload %s, delete "+
-		"that upload", bucket, uploadRoots(prefix, uploadID)[0], recorded)
+	return fmt.Sprintf("Remove the copy first, by hand: delete the objects under s3://%s/%s. Until they are gone, "+
+		"prune under this prefix is refused, and so is the delete of upload %s there, as the copy's partial manifest "+
+		"is one neither can read. Then, to remove upload %s too, delete it by its own URL", bucket,
+		uploadRoots(prefix, uploadID)[0], recorded, recorded)
 }
 
 // refusedLoad is a refusal of the delete found while its manifest was looked
@@ -2430,8 +2435,10 @@ func (p mpuPlaces) notListed(w io.Writer) {
 	for _, r := range p.skipped {
 		_, _ = fmt.Fprintf(w, "   Not listed:       s3://%s/%s, where a release before v0.44.0 stored a direct upload's "+
 			"files for s3://%s//%s: it is in another dataset's uploads/ tree, so the multipart uploads there aren't "+
-			"listed, and one open there isn't aborted; S3 bills its parts until it is\n", p.bucket, r, p.bucket,
-			manifest.NormalizePrefix(p.prefix))
+			"listed, and one open there isn't aborted; S3 bills its parts until it is. To abort one, list them with "+
+			"`aws s3api list-multipart-uploads --bucket %s --prefix %s`, check from its key and start time that it is "+
+			"this upload's, not that dataset's, and abort it with `aws s3api abort-multipart-upload`\n", p.bucket, r,
+			p.bucket, manifest.NormalizePrefix(p.prefix), p.bucket, r)
 	}
 }
 
@@ -2901,8 +2908,8 @@ func unreadablePartialsRefusal(bucket, prefix string, unreadable []unreadableMan
 		var mismatch *manifest.UploadIDMismatchError
 		if errors.As(u.Err, &mismatch) && namesOthersRootedRoots(mismatch.Recorded, u.Prefix, prefix, u.UploadID) {
 			_, _ = fmt.Fprintf(&b, "\n  - %s: its partial manifest records upload %s and the prefix %q, so it is a copy of "+
-				"upload %s, and its keys name that upload's objects under s3://%s/%s, where a release before v0.44.0 "+
-				"stored them: `cargoship delete` refuses it (#2514). %s.", u.UploadID, mismatch.Recorded, u.Prefix,
+				"upload %s, and its keys name that upload's objects, which may be under s3://%s/%s, where a release "+
+				"before v0.44.0 stored them: `cargoship delete` refuses it (#2514). %s.", u.UploadID, mismatch.Recorded, u.Prefix,
 				mismatch.Recorded, bucket, rootedOrphanRoots(u.Prefix, mismatch.Recorded)[0],
 				rootedCopyRemedy(bucket, prefix, u.UploadID, mismatch.Recorded))
 			continue

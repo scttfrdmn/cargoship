@@ -337,6 +337,12 @@ func TestNamesOthersRootedRoots(t *testing.T) {
 	}{
 		{"a copy that records /p, read under p", "a", "/p", "p", true},
 		{"the same, the prefix nested", "a", "/p/q", "p/q", true},
+		// #2511 review 3, T1: HeldRootedAt and the rooted roots fold the
+		// read prefix with NormalizePrefix, so the refusal must too: a raw
+		// compare let `--prefix x/` delete the original's data.
+		{"the same, read under p/", "a", "/p", "p/", true},
+		{"the same, read under /p", "a", "/p", "/p", true},
+		{"the same, read under //p//", "a", "/p", "//p//", true},
 		{"the upload itself", "u", "/p", "p", false},
 		{"a copy that records p", "a", "p", "p", false},
 		{"a copy that records /p, read under another prefix", "a", "/p", "q", false},
@@ -367,9 +373,11 @@ func TestUnreadablePartialsRefusal_NamesARemovalThatWorks(t *testing.T) {
 	first, rest, ok := strings.Cut(msg, "\n  - c2:")
 	require.True(t, ok, msg)
 	assert.Contains(t, first, `c1: its partial manifest records upload a and the prefix "/p", so it is a copy of upload a, `+
-		"and its keys name that upload's objects under s3://b//p/uploads/a/, where a release before v0.44.0 stored "+
-		"them: `cargoship delete` refuses it (#2514). To remove the copy, delete the objects under "+
-		"s3://b/p/uploads/c1/ by hand; to remove upload a, delete that upload.")
+		"and its keys name that upload's objects, which may be under s3://b//p/uploads/a/, where a release before "+
+		"v0.44.0 stored them: `cargoship delete` refuses it (#2514). Remove the copy first, by hand: delete the "+
+		"objects under s3://b/p/uploads/c1/. Until they are gone, prune under this prefix is refused, and so is the "+
+		"delete of upload a there, as the copy's partial manifest is one neither can read. Then, to remove upload a "+
+		"too, delete it by its own URL.")
 	assert.NotContains(t, first, "--allow-relocated", "delete refuses that one")
 	assert.Contains(t, rest, "`cargoship delete s3://b/p/uploads/c2 --allow-relocated` removes only the objects under "+
 		"its own uploads/c2/.")
