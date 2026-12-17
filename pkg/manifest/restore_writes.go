@@ -171,13 +171,14 @@ const (
 
 // dryRunWriteRefusal is what a dry run can say of writeRefusal's refusal of
 // a restore of targets to destDir, without writing there (#2459). It asks
-// canMakeIn of each directory the restore writes files in, or makes one in
-// (writeDirs): EACCES where that check is the kernel's own, and any other
-// error, as EROFS, is the refusal, and EACCES elsewhere, as an ACL or a
-// privilege can let the restore write where the check says it can't, is a
-// *ConditionalRefusal. A destDir that isn't there is made by the restore,
-// which writes in it, or refused (destDirRefusal). On Windows, where no dry
-// run reads a directory's ACL, it finds none.
+// canWriteThrough of each directory the restore writes files in, or makes
+// one in (writeDirs): writeRefusal writes through os.Root, which opens each
+// directory on the way for reading (#2504). EACCES where that check is the
+// kernel's own, and any other error, as EROFS, is the refusal, and EACCES
+// elsewhere, as an ACL or a privilege can let the restore write where the
+// check says it can't, is a *ConditionalRefusal. A destDir that isn't there
+// is made by the restore, which writes in it, or refused (destDirRefusal).
+// On Windows, where no dry run reads a directory's ACL, it finds none.
 func (se *SelectiveExtractor) dryRunWriteRefusal(targets []string, destDir string) error {
 	if info, err := os.Stat(destDir); err != nil || !info.IsDir() {
 		return nil
@@ -185,7 +186,7 @@ func (se *SelectiveExtractor) dryRunWriteRefusal(targets []string, destDir strin
 	var may *ConditionalRefusal
 	for _, w := range se.writeDirs(targets, destDir) {
 		dir := filepath.Join(destDir, w.dir)
-		definite, err := canMakeIn(dir)
+		definite, err := canWriteThrough(destDir, dir)
 		if err == nil {
 			continue
 		}

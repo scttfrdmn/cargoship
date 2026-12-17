@@ -769,9 +769,10 @@ Since v0.52.0 that holds on every resume
   looks like this.
   The cap is the `--max-delete-percent` the sync ran with, or a watch path's
   `max_delete_percent` for a `cargoship ghostship run` cycle, which the resume
-  state saves; one set to `100` turns the cap off, as for sync. For an upload,
-  or a state saved before v0.52.0, it is 50%, fixed: a resume takes no flag to
-  change it.
+  state saves; one set to `100` turns the cap off, as for sync. Since v0.54.0
+  an `upload --incremental` run with `--max-delete-percent` saves its cap too,
+  and the message names it as the upload's. For any other upload, or a state
+  saved before v0.52.0, it is 50%, fixed: a resume takes no flag to change it.
   Check that the source is whole and run the resume again. If the files
   really are gone, clean up and start a fresh upload or sync as above. Up to
   the cap the resume goes ahead and leaves out the files that are gone (above).
