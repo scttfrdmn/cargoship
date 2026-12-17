@@ -42,7 +42,10 @@ func TestEstimateTable_SaysAnIncreaseIsOne(t *testing.T) {
 		annual, notAnn string
 	}{
 		{"the chunks cost more", comparison2503(1, 0.10, 1.20, 0.02, false),
-			"Total Monthly Savings:  $-0.12 (+$0.12, an increase)\n", "reduction", "Annual Savings:         $-1.44\n", "at least"},
+			"Total Monthly Savings:  -$0.12 (+$0.12, an increase)\n", "reduction", "Annual Savings:         -$1.44 (+$1.44, an increase)\n", "at least"},
+		// #2502's review: "-$X.XX", not "$-X.XX" or "$-0.00".
+		{"the chunks cost more by under a cent", comparison2503(1, 0, 1.004, 0, false),
+			"Total Monthly Savings:  $0.00 (an increase of under $0.01)\n", "$-", "Annual Savings:         -$0.05 (+$0.05, an increase)\n", "at least"},
 		{"the chunks cost less", comparison2503(1, 0, 0.50, 0, false),
 			"Total Monthly Savings:  $0.50 (50.0% reduction)\n", "increase", "Annual Savings:         $6.00\n", "at least"},
 		{"nothing either way", comparison2503(0, 0, 0, 0, false),
@@ -50,7 +53,11 @@ func TestEstimateTable_SaysAnIncreaseIsOne(t *testing.T) {
 		// #2469: each side's per-object charges a bound, the savings the
 		// least they can be.
 		{"a bound, the chunks cost more", comparison2503(1, 0.10, 1.20, 0.02, true),
-			"Total Monthly Savings:  at least $-0.12 (at most $0.12 more)\n", "an increase", "Annual Savings:         at least $-1.44\n", ""},
+			"Total Monthly Savings:  at least -$0.12 (at most $0.12 more)\n", "an increase", "Annual Savings:         at least -$1.44 (at most $1.44 more)\n", ""},
+		// #2502's review: a lower bound rounds down. To the nearest it was
+		// $9.19 and 91.9%.
+		{"a bound, rounded", comparison2503(10, 0, 0.814, 0, true),
+			"Total Monthly Savings:  at least $9.18 (at least 91.8% reduction)\n", "increase", "Annual Savings:         at least $110.23\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var err error

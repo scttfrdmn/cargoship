@@ -85,9 +85,16 @@ INTELLIGENT_TIERING, none paid the monitoring fee, where S3 charges it on the
 
 The Total Monthly Savings line shows the reduction as a percentage of the naive
 cost. When the chunks would cost more, as they can for a small tree, it shows
-the increase instead, as `(+$0.12, an increase)`, and a tree that costs nothing
-either way shows no percentage. Before v0.54.0 it printed a negative
-"reduction".
+the increase instead, as `-$0.12 (+$0.12, an increase)`, or `(an increase of
+under $0.01)`, and Annual Savings says it is an increase too. A tree that costs
+nothing either way shows no percentage. Before v0.54.0 it printed a negative
+"reduction", as `$-0.12 (-10.9% reduction)`.
+
+The Key Benefits lines about PUT requests and INTELLIGENT_TIERING monitoring
+fees give the comparison's own figures: how many fewer PUTs the chunks need, as
+a percentage, and what the chunks save in monitoring fees a month. Neither
+appears when chunking doesn't save it. Files under 128 KB pay no monitoring fee,
+so chunks that do can raise the fees.
 
 ::: tip Why request count matters
 S3 bills per 1,000 PUT/GET requests. Ten thousand tiny files uploaded
