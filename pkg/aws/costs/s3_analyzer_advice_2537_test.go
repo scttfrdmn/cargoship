@@ -100,3 +100,36 @@ func TestGenerateRecommendations_GivesASavingUnderACent(t *testing.T) {
 		})
 	}
 }
+
+// TestGenerateRecommendations_GivesAFitOnlyForACent pins the FIT lines'
+// gate (#2550's review, T1): they appear only when the fees' saving shows
+// as a cent or more. That is half a cent to the nearest, and a least of a
+// cent under a bound. Without the cent check, a bucket of over 100,000
+// objects saving $0.0049 of fees read "GREAT FIT: … chunking saves under
+// $0.01/month of monitoring fees".
+func TestGenerateRecommendations_GivesAFitOnlyForACent(t *testing.T) {
+	a := NewS3Analyzer(NewCalculator("us-east-1"), nil, "us-east-1")
+	stats := &s3.BucketStats{ObjectCount: 200_000, TotalSize: 200_000 << 20, AverageSize: 1 << 20}
+	migration := &MigrationCostEstimate{TotalCost: 0.5}
+	for _, tc := range []struct {
+		name    string
+		fees    float64
+		bounded bool
+		want    string // "" for no FIT line
+	}{
+		{"under half a cent", 0.0049, false, ""},
+		{"half a cent", 0.005, false, "🎯 GREAT FIT: 200.0K objects - chunking saves $0.01/month of monitoring fees"},
+		{"a bound, under a cent", 0.0095, true, ""},
+		{"a bound, a cent", 0.0101, true, "🎯 GREAT FIT: 200.0K objects - chunking saves at least $0.01/month of monitoring fees"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &SavingsAnalysis{MonthlySavings: 1, SavingsPercentage: 25, MonitoringFeeSavings: tc.fees, PaybackPeriodDays: 15}
+			got := strings.Join(a.generateRecommendations(stats, s, migration, 4, tc.bounded), "\n")
+			if tc.want == "" {
+				assert.NotContains(t, got, "FIT")
+				return
+			}
+			assert.Contains(t, got, tc.want)
+		})
+	}
+}

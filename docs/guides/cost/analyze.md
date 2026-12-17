@@ -112,7 +112,8 @@ Backblaze B2 bucket of under 10 objects), the recommendations say only that
 cost alone doesn't call for migrating.
 
 The recommendations advise migrating only for a saving that matters. A saving
-is negligible if Monthly Savings shows it as under $0.01, or if the Payback Period
+is negligible if Monthly Savings shows it as under $0.01, or, when a side is
+a bound, as at least a fraction of a cent, or if the Payback Period
 shows over 12.0 months to pay the one-time migration back
 (`paybackHorizonMonths` in `pkg/aws/costs/s3_analyzer.go`). The gate uses the
 figures as the table rounds them, so a saving of $0.009 shows as $0.01 and
@@ -134,8 +135,9 @@ fees' saving a share of the total.
 The recommendations claim a saving only where chunking makes it, and give it:
 
 - The GREAT FIT and PERFECT FIT lines, for over 100,000 and over 1,000,000
-  objects, appear only when chunking saves a cent or more a month of
-  monitoring fees, and say how much, as `PERFECT FIT: Large object count
+  objects, appear only when the monitoring fees' saving shows as a cent or
+  more a month: half a cent or more, or, when a side is a bound, a least of
+  a cent or more. They say how much, as `PERFECT FIT: Large object count
   (2.0M objects) - chunking saves at least $4.50/month of monitoring fees`.
 - The SMALL FILES WORKLOAD line gives the minimum size penalty chunking saves.
   In a class with no minimum, such as STANDARD, it says chunking reduces the
