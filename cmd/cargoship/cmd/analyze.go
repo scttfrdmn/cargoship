@@ -269,17 +269,21 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 	cost := func(a pricingpkg.Amount, net float64) string { return v.text(listNetOr(a, net)) }
 	// #2502's round-2 review: a bound's figures round the way it errs, the
 	// current costs down when they are the least they can be and the
-	// projection up when it is the most (#2469), as the dashboard's do. Its
-	// list price rounds with its net, and the savings beside them are their
-	// difference. To the nearest, the projection was under the most it
-	// bounds, and today's less the projection wasn't the savings shown.
+	// projection up when it is the most (#2469), as the dashboard's do. To
+	// the nearest, the projection was under the most it bounds, and today's
+	// less the projection wasn't the savings shown. #2502's round-3 review:
+	// the contract savings beside it are a bound the same way, so the net
+	// and the savings are each rounded so, and the list is their sum. As
+	// the rounded list less the rounded net, the savings added up but were
+	// on the wrong side of their bound about half the time.
 	bound := func(bound bool, to func(x, scale float64) float64) func(pricingpkg.Amount, float64) pricingpkg.Amount {
 		return func(a pricingpkg.Amount, net float64) pricingpkg.Amount {
 			a = listNetOr(a, net)
 			if !bound {
 				return a
 			}
-			return pricingpkg.NewAmount(to(a.ListCost, 100), to(a.NetCost, 100))
+			net, saved := to(a.NetCost, 100), to(a.ListCost-a.NetCost, 100)
+			return pricingpkg.Amount{ListCost: net + saved, NetCost: net, Savings: saved}
 		}
 	}
 	atLeastCur := bound(cur.PerObjectAtLeast, costs.RoundDown)
