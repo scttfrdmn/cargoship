@@ -105,18 +105,18 @@ func TestRootedOrphanProbe(t *testing.T) {
 	}
 	assert.Equal(t, []string{"/x//y/uploads/u/", "/x/y/uploads/u/"}, rootedOrphanRoots("x//y", "u"))
 
-	probe, err := probeRootedOrphan(ctx, &fakeLister{}, "b", "p", "u")
+	probe, err := probeRootedOrphan(ctx, &fakeLister{}, "b", "p", "u", nil)
 	require.NoError(t, err)
 	assert.Nil(t, probe, "nothing there")
 	_, err = probeRootedOrphan(ctx, &fakeLister{pageSize: 1, objects: map[string]int64{"/p/uploads/u/" +
-		manifest.PartialManifestFileNameGZ: 1}}, "b", "p", "u")
+		manifest.PartialManifestFileNameGZ: 1}}, "b", "p", "u", nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "refusing to delete upload u: it has no manifest, and objects of it are under "+
 		"s3://b//p/uploads/u/")
 	assert.Contains(t, err.Error(), pipeline.StrayPrefixRemovalGuide)
 
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
-	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u")
+	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u", nil)
 	require.NoError(t, err)
 	require.NotNil(t, probe)
 	var w bytes.Buffer
@@ -134,9 +134,36 @@ func TestRootedOrphanProbe(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "upload a records manifest format 2.2")
 	assert.Contains(t, err.Error(), "Allow s3:ListBucket on the prefix /p/uploads/u/")
-	err = (&rootedOrphanProbe{root: "/p/uploads/u/", err: errors.New("SlowDown")}).judge(&w, "b", "p", "u", nil)
+	err = (&rootedOrphanProbe{objects: &rootedListing{root: "/p/uploads/u/", err: errors.New("SlowDown")}}).judge(&w, "b",
+		"p", "u", nil)
 	require.ErrorContains(t, err, "Fix the listing")
 	assert.NoError(t, (*rootedOrphanProbe)(nil).judge(&w, "b", "p", "u", nil))
+
+	// #2484: a failed listing of the multipart uploads there is judged so
+	// too, with no object there or with its listing refused as well.
+	open := &rootedListing{root: "/p/uploads/u/", err: denied}
+	probe, err = probeRootedOrphan(ctx, &fakeLister{}, "b", "p", "u", open)
+	require.NoError(t, err)
+	require.NotNil(t, probe, "the multipart uploads there couldn't be listed")
+	w.Reset()
+	require.NoError(t, probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
+	assert.Contains(t, w.String(), "S3 refused the listing of the multipart uploads open under s3://b//p/uploads/u/")
+	assert.Contains(t, w.String(), "isn't aborted, and S3 bills its parts until it is")
+	assert.NotContains(t, w.String(), "anything that is isn't deleted", "the objects there were listed")
+	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: "2.2"}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "whether multipart uploads of it are open under s3://b//p/uploads/u/ too")
+	assert.Contains(t, err.Error(), "such a release may have left one open, as upload a records manifest format 2.2")
+	assert.Contains(t, err.Error(), "Allow s3:ListBucketMultipartUploads on the bucket b")
+	err = (&rootedOrphanProbe{open: &rootedListing{root: "/p/uploads/u/", err: errors.New("SlowDown")}}).judge(&w, "b",
+		"p", "u", nil)
+	require.ErrorContains(t, err, "Fix the listing")
+	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u", open)
+	require.NoError(t, err)
+	w.Reset()
+	require.NoError(t, probe.judge(&w, "b", "p", "u", nil))
+	assert.Contains(t, w.String(), "S3 refused the listing of s3://b//p/uploads/u/")
+	assert.Contains(t, w.String(), "S3 refused the listing of the multipart uploads open under s3://b//p/uploads/u/")
 }
 
 // TestFinalManifestRoot pins the check of where a final manifest of an

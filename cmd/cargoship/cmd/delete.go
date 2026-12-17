@@ -180,9 +180,15 @@ PREFIX/uploads/ that depends on it, records a manifest format before 2.3,
 which every release before v0.51.0 wrote. A listing there that fails
 refuses the delete: allow s3:ListBucket on /PREFIX/uploads/. An upload with
 no manifest that has objects under /PREFIX/uploads/<id>/, however PREFIX is
-spelled, is refused. If S3 refuses that listing, the delete is refused when
-a version under PREFIX/uploads/ records such a prefix or format, and warns
-otherwise; any other failure of that listing refuses it.
+spelled, is refused. A multipart upload that such a release's run left open
+there when it stopped while storing a chunk is aborted with the upload, for
+one with no manifest and for one whose manifest records such a prefix, and
+one still receiving parts refuses the delete, as under PREFIX/uploads/<id>/
+(https://github.com/scttfrdmn/cargoship/issues/2484). If S3 refuses the
+listing of the objects, or of the multipart uploads, under
+/PREFIX/uploads/<id>/ of an upload with no manifest, the delete is refused
+when a version under PREFIX/uploads/ records such a prefix or format, and
+warns otherwise; any other failure of that listing refuses it.
 
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
@@ -259,10 +265,10 @@ Examples:
 			// kind (a sync that failed or was interrupted, an upload that
 			// crashed) leaves only its objects. They are found by listing.
 			var orphan *orphanState
+			var looked orphanState // #2484: what the listing found, for notStoredError too
 			if manifest.IsNotFound(err) {
-				var st orphanState
-				if st, m, err = loadOrphanUpload(ctx, s3Client, bucket, prefix, uploadID, err); err == nil {
-					orphan = &st
+				if looked, m, err = loadOrphanUpload(ctx, s3Client, bucket, prefix, uploadID, err); err == nil {
+					orphan = &looked
 					fmt.Printf("   No manifest: upload %s saved none, so its objects are found by listing uploads/%s/\n", uploadID, uploadID)
 				}
 			}
@@ -270,7 +276,7 @@ Examples:
 			// wrapping the read's once. It said "failed to download manifest
 			// from S3: failed to download manifest from S3: … NoSuchKey".
 			if manifest.IsNotFound(err) {
-				return notStoredError(ctx, s3Client, bucket, prefix, uploadID, err)
+				return notStoredError(ctx, s3Client, bucket, prefix, uploadID, looked.rootedOpen, err)
 			}
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
@@ -287,7 +293,7 @@ Examples:
 			var rooted *rootedDelete
 			var orphanProbe *rootedOrphanProbe
 			if orphan != nil {
-				orphanProbe, err = probeRootedOrphan(ctx, s3Client, bucket, prefix, uploadID)
+				orphanProbe, err = probeRootedOrphan(ctx, s3Client, bucket, prefix, uploadID, orphan.rootedOpen)
 			} else {
 				rooted, err = planRootedDelete(ctx, s3Client, m, bucket, prefix)
 			}
@@ -297,7 +303,10 @@ Examples:
 			// #1616: a run that stopped while storing a chunk left its
 			// multipart upload open under uploads/<id>/, and S3 bills its
 			// parts until it is aborted. listOrphanState listed them already.
-			open, err := uploadOpenUploads(ctx, s3Client, bucket, prefix, uploadID, orphan, rooted.listed()...)
+			// #2484: and under the rooted roots of one that records "/p"
+			// (rootedMultipartRoots).
+			open, err := uploadOpenUploads(ctx, s3Client, bucket, prefix, uploadID, orphan,
+				rootedMultipartRoots(rooted, m, prefix)...)
 			if err != nil {
 				return fmt.Errorf("unable to list the multipart uploads of upload %s, so nothing was deleted: %w", uploadID, err)
 			}
@@ -470,8 +479,12 @@ Examples:
 			switch {
 			case orphan != nil:
 				fmt.Printf("\n⚠️  Will delete upload with no manifest: %s\n", m.UploadID)
-				fmt.Printf("   Manifest:         none, final or partial; its newest object was written %s (%s)\n",
-					orphan.written.Format(time.RFC3339), humanize.Time(orphan.written))
+				if orphan.objects == 0 { // #2484: it has only multipart uploads, which it was found by
+					fmt.Printf("   Manifest:         none, final or partial, and no object: only multipart uploads are open under it\n")
+				} else {
+					fmt.Printf("   Manifest:         none, final or partial; its newest object was written %s (%s)\n",
+						orphan.written.Format(time.RFC3339), humanize.Time(orphan.written))
+				}
 			case interrupted != nil:
 				fmt.Printf("\n⚠️  Will delete interrupted upload: %s\n", m.UploadID)
 				fmt.Printf("   Final manifest:   none; its partial manifest was saved %s (%s)\n",
@@ -662,11 +675,19 @@ Examples:
 					if err := now.refusal(uploadID); err != nil {
 						return fmt.Errorf("%w (found re-checking just before the delete)", err)
 					}
+					// #2484: a re-check that can't list the multipart uploads
+					// under the rooted roots the first look listed would leave
+					// a stale one there open, and say nothing of it.
+					if now.rootedOpen != nil && orphan.rootedOpen == nil {
+						return fmt.Errorf("unable to re-check upload %s just before the delete, so nothing was deleted: %w",
+							uploadID, now.rootedOpen.err)
+					}
 					orphanNow = &now
 				}
 				// #1616: a run may have started storing a chunk there meanwhile;
 				// what is aborted is what is stale now.
-				now, err := uploadOpenUploads(ctx, s3Client, bucket, prefix, uploadID, orphanNow, rooted.listed()...)
+				now, err := uploadOpenUploads(ctx, s3Client, bucket, prefix, uploadID, orphanNow,
+					rootedMultipartRoots(rooted, m, prefix)...)
 				if err != nil {
 					return fmt.Errorf("unable to re-check the multipart uploads of upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
 				}
@@ -2017,13 +2038,25 @@ type orphanState struct {
 	oldest   time.Time   // the oldest object's LastModified
 	written  time.Time   // the newest object's LastModified
 	manifest bool        // a final or partial manifest is stored now
-	open     openUploads // the multipart uploads in progress under it
+	open     openUploads // the multipart uploads in progress under it, and under its rooted roots (#2484)
 	now      time.Time   // S3's clock at the listing, else the local one
+	// rootedOpen is the listing of the multipart uploads under its rooted
+	// roots when it failed (#2484), for rootedOrphanProbe to judge; nil
+	// when it listed them, into open.
+	rootedOpen *rootedListing
 }
 
 // listOrphanState lists everything under upload uploadID's own uploads/<id>/,
 // current and pre-#1012 forms, and the multipart uploads in progress there
 // (listOpenUploads).
+//
+// #2484: and the multipart uploads in progress under its rooted roots
+// (rootedOrphanRoots), where a run of a release before v0.44.0 for s3://b//p
+// that stopped while storing a chunk left one, billed. delete listed only
+// uploads/<id>/, so it never aborted that one, nor named it, nor found an
+// upload that had nothing else stored. A listing there that fails is
+// st.rootedOpen, judged with the probe of the objects there
+// (rootedOrphanProbe).
 func listOrphanState(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string) (orphanState, error) {
 	var st orphanState
 	for _, root := range uploadRoots(prefix, uploadID) {
@@ -2054,6 +2087,14 @@ func listOrphanState(ctx context.Context, client *s3.Client, bucket, prefix, upl
 	open, err := listOpenUploads(ctx, client, bucket, prefix, uploadID)
 	if err != nil {
 		return st, err
+	}
+	if roots := rootedOrphanRoots(prefix, uploadID); len(roots) > 0 {
+		rooted, root, err := listOpenUploadsUnder(ctx, client, bucket, roots)
+		if err != nil {
+			st.rootedOpen = &rootedListing{root: root, err: err}
+		} else {
+			open.add(rooted)
+		}
 	}
 	st.open = open
 	if st.now.IsZero() {
@@ -2091,16 +2132,26 @@ type s3MultipartAPI interface {
 // #2141: and under each of extra, the rooted roots of an upload held rooted,
 // where a run of a release before v0.44.0 stored its chunks.
 func listOpenUploads(ctx context.Context, client s3MultipartAPI, bucket, prefix, uploadID string, extra ...string) (openUploads, error) {
+	st, _, err := listOpenUploadsUnder(ctx, client, bucket, append(uploadRoots(prefix, uploadID), extra...))
+	return st, err
+}
+
+// listOpenUploadsUnder is listOpenUploads of the multipart uploads under
+// roots. With an error, root is the root whose listing failed, or that holds
+// the multipart upload whose parts couldn't be listed.
+func listOpenUploadsUnder(ctx context.Context, client s3MultipartAPI, bucket string, roots []string) (openUploads, string,
+	error) {
 	var st openUploads
 	seen := map[[2]string]bool{}
 	var mpus []types.MultipartUpload
-	for _, root := range append(uploadRoots(prefix, uploadID), extra...) {
+	var under []string // the root each of mpus is under
+	for _, root := range roots {
 		pages := s3.NewListMultipartUploadsPaginator(client, &s3.ListMultipartUploadsInput{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
-				return st, fmt.Errorf("list the multipart uploads under s3://%s/%s, which show whether a run is still storing "+
-					"a chunk there: %w", bucket, root, err)
+				return st, root, fmt.Errorf("list the multipart uploads under s3://%s/%s, which show whether a run is "+
+					"still storing a chunk there: %w", bucket, root, err)
 			}
 			if t, ok := awsmiddleware.GetServerTime(page.ResultMetadata); ok && st.now.IsZero() {
 				st.now = t
@@ -2112,16 +2163,17 @@ func listOpenUploads(ctx context.Context, client s3MultipartAPI, bucket, prefix,
 				}
 				seen[id] = true
 				mpus = append(mpus, u)
+				under = append(under, root)
 			}
 		}
 	}
 	if st.now.IsZero() {
 		st.now = time.Now()
 	}
-	for _, u := range mpus {
+	for i, u := range mpus {
 		last, err := lastPartTime(ctx, client, bucket, u)
 		if err != nil {
-			return st, err
+			return st, under[i], err
 		}
 		if st.now.Sub(last) < orphanQuietPeriod {
 			if last.After(st.active) {
@@ -2131,7 +2183,34 @@ func listOpenUploads(ctx context.Context, client s3MultipartAPI, bucket, prefix,
 		}
 		st.stale = append(st.stale, u)
 	}
-	return st, nil
+	return st, "", nil
+}
+
+// add adds the multipart uploads o lists to those st lists (#2484): those
+// under an upload's rooted roots to those under its own uploads/<id>/.
+func (st *openUploads) add(o openUploads) {
+	st.stale = append(st.stale, o.stale...)
+	if o.active.After(st.active) {
+		st.active = o.active
+	}
+}
+
+// rootedMultipartRoots returns the rooted roots delete lists the multipart
+// uploads of upload m, read under prefix, under, besides its own
+// uploads/<id>/: those of one held rooted (rootedDelete.listed), and, for one
+// that records "/p", read under p, that isn't, as one moved to
+// p/uploads/<id>/ isn't, its rooted roots too (#2484). A run of a release
+// before v0.44.0 that stopped while storing a chunk of it left the multipart
+// upload of that chunk open there, and a move of the upload's objects moves
+// no multipart upload. A copy read under another prefix (#1023) has none.
+func rootedMultipartRoots(rooted *rootedDelete, m *manifest.Manifest, prefix string) []string {
+	if rooted != nil {
+		return rooted.listed()
+	}
+	if manifest.NormalizePrefix(m.Prefix) != manifest.NormalizePrefix(prefix) {
+		return nil
+	}
+	return manifest.RootedUploadRoots(m)
 }
 
 // refusal returns why upload uploadID can't be deleted while a multipart

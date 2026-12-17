@@ -134,9 +134,15 @@ PREFIX/uploads/ that depends on it, records a manifest format before 2.3,
 which every release before v0.51.0 wrote. A listing there that fails
 refuses the delete: allow s3:ListBucket on /PREFIX/uploads/. An upload with
 no manifest that has objects under /PREFIX/uploads/&lt;id&gt;/, however PREFIX is
-spelled, is refused. If S3 refuses that listing, the delete is refused when
-a version under PREFIX/uploads/ records such a prefix or format, and warns
-otherwise; any other failure of that listing refuses it.
+spelled, is refused. A multipart upload that such a release's run left open
+there when it stopped while storing a chunk is aborted with the upload, for
+one with no manifest and for one whose manifest records such a prefix, and
+one still receiving parts refuses the delete, as under PREFIX/uploads/&lt;id&gt;/
+(https://github.com/scttfrdmn/cargoship/issues/2484). If S3 refuses the
+listing of the objects, or of the multipart uploads, under
+/PREFIX/uploads/&lt;id&gt;/ of an upload with no manifest, the delete is refused
+when a version under PREFIX/uploads/ records such a prefix or format, and
+warns otherwise; any other failure of that listing refuses it.
 
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
