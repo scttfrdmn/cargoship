@@ -529,6 +529,13 @@ func (e *ManifestKeyError) writerError(head string) string {
 	if before == "" {
 		before = e.Writer
 	}
+	// #2513 review, N2: the full version an agent run with a config stores
+	// is under its own key, the one its cycle's command passes, which before
+	// isn't when Want is a key its config lists.
+	full := before
+	if e.TrustIn != "" {
+		full = e.Writer
+	}
 	if e.DataKey != "" && e.Key == "" {
 		// #2402 review 5: S3 names no key, so no key trusted gets past it,
 		// as no read's does.
@@ -539,7 +546,7 @@ func (e *ManifestKeyError) writerError(head string) string {
 			"refuses it too. If you know the data, store it again under %s (aws s3 cp with --sse aws:kms "+
 			"--sse-kms-key-id %s); otherwise someone else stored it, and the dataset was tampered with. Or write a full "+
 			"version under %s, which builds on none %s", e.Writer, e.trustNames(), plaintextDataWhy, before,
-			shellarg.Quote(before), before, e.fullWays())
+			shellarg.Quote(before), full, e.fullWays())
 		return b.String()
 	}
 	if e.DataKey != "" {
@@ -552,7 +559,7 @@ func (e *ManifestKeyError) writerError(head string) string {
 			"data is under it is in the chain. If %s is the account's AWS managed key (aws kms describe-key --key-id "+
 			"alias/aws/s3 shows that key's ARN), don't trust it on each run, as that accepts a plaintext version anyone "+
 			"who may write to the bucket stores under it: write a full version under %s instead, which builds on none %s",
-			e.Writer, e.trustNames(), plaintextDataWhy, e.Key, before, e.trustIt(e.Key), e.Key, before, e.fullWays())
+			e.Writer, e.trustNames(), plaintextDataWhy, e.Key, before, e.trustIt(e.Key), e.Key, full, e.fullWays())
 		return b.String()
 	}
 	fmt.Fprintf(&b, ". A writer builds only on versions sealed under its own key (%s) or a key %s. %s. If %s isn't a "+
@@ -613,9 +620,20 @@ const fullVersionWays = "(sync --force, or an upload without --incremental)"
 // fleetFullVersionWay is fullVersionWays for an agent run with a config
 // (TrustIn, #2497): its cycle's refusal ends with the command that stores a
 // full version of its source as the cycle stores it, with the watch path's
-// excludes and encryption. A bare `sync --force` here was another command,
-// run outside the signed config.
-const fleetFullVersionWay = "(the command this refusal ends with stores one)"
+// excludes and encryption, under its own key. A bare `sync --force` here was
+// another command, run outside the config. #2513 review, N1: the refusal's
+// last words name a bare `cargoship sync --force` too, to say what that one
+// doesn't keep, so this names the one it gives in full.
+const fleetFullVersionWay = "(the `sync --force` this refusal names in full at its end stores one)"
+
+// fleetKeylessFullWay is how an agent run with a config that sets no
+// s3_config.kms_key_id stores a full version (#2513 review, I1). The command
+// its cycle's refusal names in full at its end passes neither --kms-key-id
+// nor --encrypt-manifest, so it would store one with a plaintext manifest,
+// under no key: its config gets a key first.
+const fleetKeylessFullWay = "set s3_config.kms_key_id, and encrypt_manifest, in the config first, and the `sync " +
+	"--force` a cycle's refusal then names in full at its end stores it under that key, encrypted; as configured now, " +
+	"with no key, the one this refusal names stores it with a plaintext manifest, the dataset's file names in the clear"
 
 // fullWays is fullVersionWays, or fleetFullVersionWay for an agent run with a
 // config (#2497).
@@ -629,14 +647,28 @@ func (e *ManifestKeyError) fullWays() string {
 // fullVersionUnder names, without its article, a full version stored under
 // key k, which builds on neither version of a change of key, and how it is
 // stored: the `sync --force` that stores one, its key quoted for the shell
-// (shellarg.Quote), or, for an agent run with a config (TrustIn, #2497), the
-// command its cycle's refusal ends with, which keeps the watch path's
-// excludes and encryption.
+// (shellarg.Quote). The Keyless and alias forms that name it reach only a
+// writer with no key of its own (keyOver), so for an agent run with a
+// config (TrustIn, #2497) that is one whose config sets no
+// s3_config.kms_key_id: the command its cycle's refusal ends with stores no
+// full version under k, nor encrypted, and it names no key, but says how
+// the config gets one first (fleetKeylessFullWay, #2513 review, I1).
 func (e *ManifestKeyError) fullVersionUnder(k string) string {
 	if e.TrustIn != "" {
-		return "full version under " + k + " " + fleetFullVersionWay
+		return "full version (" + fleetKeylessFullWay + ")"
 	}
 	return "full version (sync --force --kms-key-id " + shellarg.Quote(k) + " --encrypt-manifest)"
+}
+
+// staysEncrypted says what a full version fullVersionUnder names keeps: its
+// encryption, so the versions after it need neither key of the change. An
+// agent run with a config that sets no key would store it plaintext
+// (fleetKeylessFullWay), so it says nothing of that (#2513 review, I1).
+func (e *ManifestKeyError) staysEncrypted() string {
+	if e.TrustIn != "" {
+		return ""
+	}
+	return ", and stays encrypted, so the versions after it need neither key"
 }
 
 // dataKeyName says how data is stored under key, a KMS key ID S3 reported
@@ -725,10 +757,9 @@ func (e *ManifestKeyError) way() string {
 			"bucket's default encryption. If that is this dataset's history, %s to read it. If %s is the account's AWS managed key (aws kms describe-key --key-id "+
 			"alias/aws/s3 shows that key's ARN), S3 lets anyone who may write to the bucket store objects under it, so "+
 			"trusting it accepts any plaintext version stored under it over upload %s: trust it only for that read, "+
-			"knowing that. A %s builds on neither version, "+
-			"and stays encrypted, so the versions after it need neither key. If you don't know that history, or %s, "+
+			"knowing that. A %s builds on neither version%s. If you don't know that history, or %s, "+
 			"someone else stored one of these versions, and the dataset was tampered with", e.trustArgs(e.Key, e.Want),
-			e.Want, e.UploadID, e.fullVersionUnder(e.Key), e.Key)
+			e.Want, e.UploadID, e.fullVersionUnder(e.Key), e.staysEncrypted(), e.Key)
 	}
 	if e.keyChange() {
 		// #2415: both keys, and both versions, which Error's head and judged

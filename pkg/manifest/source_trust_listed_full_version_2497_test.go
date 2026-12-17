@@ -18,39 +18,76 @@ import (
 // stores one as its cycle does (fleetForceSync), so the refusal says that
 // one stores it. A refusal for --trust-manifest-key names sync --force, as
 // before.
+//
+// #2513 review, I1: the Keyless and alias forms reach only a writer with no
+// key of its own (keyOver), so for an agent that is one whose config sets no
+// s3_config.kms_key_id, and its cycle's command passes neither --kms-key-id
+// nor --encrypt-manifest. They named "a full version under K" that "stays
+// encrypted", which that command doesn't store: they name no key, and say
+// the config gets one first. N2: the writer's data-key form names the key
+// the command uses, the writer's own, not a key the config lists.
 func TestManifestKeyError_AnAgentRunWithAConfigIsNotToldToSyncForce(t *testing.T) {
 	const where = "the config's trust_manifest_keys"
 	k1, k2 := sealedK1.KMSKeyID, sealedK2.KMSKeyID
 	def := "arn:aws:kms:us-west-2:111122223333:key/bucket-default"
+	const keyless = "set s3_config.kms_key_id, and encrypt_manifest, in the config first"
+	// The texts, as the agent reads them (fleetFullVersionWay,
+	// fleetKeylessFullWay).
+	const (
+		agentWay   = "(the `sync --force` this refusal names in full at its end stores one)"
+		keylessWay = keyless + ", and the `sync --force` a cycle's refusal then names in full at its end stores it " +
+			"under that key, encrypted; as configured now, with no key, the one this refusal names stores it with a " +
+			"plaintext manifest, the dataset's file names in the clear"
+	)
 	for _, tc := range []struct {
 		name string
 		e    ManifestKeyError
 		flag string // what the --trust-manifest-key form says of a full version
+		want string // what the agent's form says of it
+		not  string // nor may it say this
 	}{
-		{"a writer's refusal of data under a key S3 doesn't name",
-			ManifestKeyError{UploadID: "v1", Writer: k2, Want: k2, DataKey: "p/uploads/v1/files/a", DataUploadID: "v1"},
-			fullVersionWays},
-		{"a writer's refusal of a plaintext version's data key",
-			ManifestKeyError{UploadID: "v1", Writer: k2, Want: k2, DataKey: "p/uploads/v1/files/a", DataUploadID: "v1",
+		{name: "a writer's refusal of data under a key S3 doesn't name",
+			e:    ManifestKeyError{UploadID: "v1", Writer: k2, Want: k2, DataKey: "p/uploads/v1/files/a", DataUploadID: "v1"},
+			flag: fullVersionWays, want: agentWay},
+		{name: "a writer's refusal of a plaintext version's data key",
+			e: ManifestKeyError{UploadID: "v1", Writer: k2, Want: k2, DataKey: "p/uploads/v1/files/a", DataUploadID: "v1",
 				Key: k1},
-			fullVersionWays},
-		{"a keyless writer's refusal of a change of key",
-			ManifestKeyError{UploadID: "v1", Location: "s3://b/p/uploads/v1/manifest.encrypted.json.gz", Key: k1,
+			flag: fullVersionWays, want: "write a full version under " + k2 + " instead, which builds on none " +
+				agentWay},
+		{name: "the same, judged against a key the config lists (N2)",
+			e: ManifestKeyError{UploadID: "v1", Writer: k2, Want: def, Over: "v2", DataKey: "p/uploads/v1/files/a",
+				DataUploadID: "v1", Key: k1},
+			flag: "write a full version under " + def + " instead",
+			want: "write a full version under " + k2 + " instead", not: "full version under " + def},
+		{name: "a keyless writer's refusal of a change of key, which only a writer with no key gets",
+			e: ManifestKeyError{UploadID: "v1", Location: "s3://b/p/uploads/v1/manifest.encrypted.json.gz", Key: k1,
 				Want: def, Over: "v2", Keyless: true},
-			"A full version (sync --force --kms-key-id " + k1 + " --encrypt-manifest) builds on neither"},
+			flag: "A full version (sync --force --kms-key-id " + k1 + " --encrypt-manifest) builds on neither version, " +
+				"and stays encrypted",
+			want: "A full version (" + keylessWay + ") builds on neither version. If you don't know",
+			not:  "stays encrypted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := tc.e
-			assert.Contains(t, e.Error(), tc.flag, "the flag form names sync --force")
+			assert.Contains(t, e.Error(), tc.flag, "the flag form is as before")
 			e.TrustIn = where
 			msg := e.Error()
-			assert.NotContains(t, msg, "sync --force", "an agent run with a config isn't told to run another command")
-			assert.Contains(t, msg, "(the command this refusal ends with stores one)")
+			t.Log(msg)
+			assert.NotContains(t, msg, "sync --force --kms-key-id", "an agent run with a config isn't told to run another command")
+			assert.NotContains(t, msg, fullVersionWays)
+			assert.Contains(t, msg, tc.want)
 			assert.NotContains(t, msg, "--trust-manifest-key")
+			if tc.not != "" {
+				assert.NotContains(t, msg, tc.not)
+			}
+			if e.Keyless {
+				assert.Contains(t, msg, keyless)
+				assert.NotContains(t, msg, "full version under "+k1, "it names no key its command doesn't pass")
+			}
 		})
 	}
 
-	t.Run("a refusal of a recorded alias", func(t *testing.T) {
+	t.Run("a refusal of a recorded alias, which only a writer with no key gets", func(t *testing.T) {
 		k := sealedK1
 		d := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: def}
 		pre44 := kmsManifestsSince.Add(-24 * time.Hour)
@@ -62,10 +99,11 @@ func TestManifestKeyError_AnAgentRunWithAConfigIsNotToldToSyncForce(t *testing.T
 		f, c := buildChain(chain)
 		err := NewManifestStorageGuard(f, "b", "p", "v2").Chain(c).TrustListedIn(where).CheckChain(ctx)
 		require.ErrorIs(t, err, ErrManifestKeyNotTrusted)
+		t.Log(err)
 		assert.Contains(t, err.Error(), "list "+k.KMSKeyID+" in "+where)
-		assert.NotContains(t, err.Error(), "sync --force", "an agent run with a config isn't told to run another command")
-		assert.Contains(t, err.Error(), "or write a full version under "+k.KMSKeyID+
-			" (the command this refusal ends with stores one), which builds on neither version")
+		assert.NotContains(t, err.Error(), "sync --force --kms-key-id", "an agent run with a config isn't told to run another command")
+		assert.Contains(t, err.Error(), "or write a full version ("+keylessWay+"), which builds on neither version")
+		assert.NotContains(t, err.Error(), "full version under "+k.KMSKeyID, "it names no key its command doesn't pass")
 
 		f, c = buildChain(chain)
 		err = NewManifestStorageGuard(f, "b", "p", "v2").Chain(c).CheckChain(ctx)

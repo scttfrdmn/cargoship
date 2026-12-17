@@ -39,7 +39,7 @@ func TestGhostshipRun_AKeyRefusalNamesTheAgentsWayToAFullVersion(t *testing.T) {
 	require.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
 	st := f.status(t, "w1")
 	require.Len(t, st.Sources, 1)
-	const marker = "(the command this refusal ends with stores one)"
+	const marker = "(the `sync --force` this refusal names in full at its end stores one)"
 	for _, s := range []string{err.Error(), st.Sources[0].LastError} {
 		t.Log(s)
 		assert.Contains(t, s, "list "+old+" in the config's trust_manifest_keys")
@@ -47,6 +47,7 @@ func TestGhostshipRun_AKeyRefusalNamesTheAgentsWayToAFullVersion(t *testing.T) {
 		at := strings.Index(s, marker)
 		require.Positive(t, at, "the refusal points at the agent's way to a full version")
 		assert.NotContains(t, s[:at], "sync --force", "no other command comes before it")
+		assert.Contains(t, s, "write a full version under "+next+" instead", "under the key its command passes")
 		assert.Greater(t, strings.LastIndex(s, composeExec+" cargoship sync --force"), at,
 			"the refusal ends with the command it points at")
 	}

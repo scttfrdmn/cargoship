@@ -1390,12 +1390,9 @@ s3_config:
    command a refused cycle's error names in full (`docker compose exec ghostship cargoship
    sync …` for a bundle from `ghostship init`). It keeps what the cycle stores with: the
    watch path's excludes, the new key and `--encrypt-manifest`, the region and storage
-   class, and the writer's `--project`, so the upload counts against its budget. Since
-   v0.54.0 the refusal's account of the key points at that command ("the command this
-   refusal ends with stores one"). Before, it also offered a bare `sync --force`, or an
-   upload, which keep none of that and run outside the signed config
-   ([#2497](https://github.com/scttfrdmn/cargoship/issues/2497)). Then sign a config
-   without `trust_manifest_keys`. Its cycles build on the full version.
+   class, and the writer's `--project`, so the upload counts against its budget. The
+   refusal's account of the key points at that command. Then sign a config without
+   `trust_manifest_keys`. Its cycles build on the full version.
 
 A move to another key before that full version exists leaves versions sealed under both
 older keys in the chain, so list both until it does. If the old key may be compromised,
