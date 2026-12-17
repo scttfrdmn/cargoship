@@ -1336,12 +1336,29 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		case err != nil:
 			return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, err)
 		case len(gone) > 0:
+			// #2492: a version held rooted, under /p/uploads/<id>/, isn't
+			// deleted: it gets #2141's full version, and says so.
+			rooted, rest, denied, rerr := splitRooted(ctx, p, gone)
+			if rerr != nil {
+				return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, rerr)
+			}
+			if len(rest) == 0 {
+				return *fullVersionForRooted(p, cached.UploadID, rooted), nil
+			}
+			how := "deleted, as `cargoship delete --allow-dependents` deletes a version others build on"
+			if denied != nil {
+				how += ", or " + rootedUnlisted(p, rest, denied)
+			}
 			cause := fmt.Sprintf("upload %s, the version this source's manifest cache builds on, reads files from %s, "+
-				"which %s no longer in s3://%s/%s (deleted, as `cargoship delete --allow-dependents` deletes a version "+
-				"others build on), so the dataset as cached doesn't restore", cached.UploadID, uploadList(gone),
-				isAre(len(gone)), p.bucket, p.prefix)
+				"which %s no longer in s3://%s/%s (%s), so the dataset as cached doesn't restore", cached.UploadID,
+				uploadList(rest), isAre(len(rest)), p.bucket, p.prefix, how)
+			kept := ""
+			if len(rooted) > 0 {
+				cause += ". It also reads files from " + heldRootedAncestors(p, rooted)
+				kept = rootedAncestorsKept(p, rooted)
+			}
 			return cachedParentCheck{gone: true, cause: cause, warning: cause + ". This cycle uploads every file " +
-				"again as a full version of the dataset instead of chaining to it"}, nil
+				"again as a full version of the dataset instead of chaining to it" + kept}, nil
 		}
 		// #2016 review, item 5: after #1643's check, so a listing of the
 		// chain S3 denies doesn't hide a version it found deleted.
