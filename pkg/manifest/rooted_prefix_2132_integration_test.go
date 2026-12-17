@@ -78,9 +78,31 @@ func TestDownloadFromS3WithOptions_RootedLocation(t *testing.T) {
 		require.Error(t, err)
 		assert.True(t, isNotFound(err), "%v", err)
 		assert.False(t, isAccessDenied(err), "%v", err)
-		assert.Contains(t, err.Error(), "S3 refused the read of s3://"+bucket+"//x/uploads/"+id+"/, where a release before v0.44.0 "+
-			"stored an upload to s3://"+bucket+"//x: ")
+		// #2529 review, M1: a role whose policy covers only x/* gets this
+		// for every manifest missing at x/, so it says "may".
+		assert.Contains(t, err.Error(), "S3 refused the read of s3://"+bucket+"//x/uploads/"+id+"/, where it may be, as a "+
+			"release before v0.44.0 stored an upload to s3://"+bucket+"//x there: ")
 		assert.Contains(t, err.Error(), "AccessDenied")
+	})
+
+	// #2529 review, I1: a release before v0.44.0 stored there a manifest
+	// that records "/x". One that records another prefix was moved or written
+	// there by hand, and the readers' judgment of a version held rooted looks
+	// at the prefix it records, not where it was read: a writer built on it,
+	// and a restore read it. It is refused, and isn't taken for a not-found.
+	t.Run("one that records another prefix is refused", func(t *testing.T) {
+		for _, recorded := range []string{"x", "/y", "", "/x/"} {
+			bucket, client := newPrefixKeysBucket(t)
+			put(t, client, bucket, rooted, recorded, "/planted")
+			for _, prefix := range []string{"x", "/x"} {
+				m, _, err := DownloadFromS3WithOptions(ctx, client, nil, bucket, prefix, id, DownloadOptions{RootedLocation: true})
+				require.Error(t, err, "%q read under %q", recorded, prefix)
+				assert.Nil(t, m)
+				assert.False(t, isNotFound(err), "%v", err)
+				assert.Contains(t, err.Error(), fmt.Sprintf("the manifest of upload %s at s3://%s/%s records the prefix %q, "+
+					"which no release stored there", id, bucket, rooted, recorded))
+			}
+		}
 	})
 }
 

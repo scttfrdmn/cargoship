@@ -1900,7 +1900,13 @@ func DownloadFromS3WithOptions(ctx context.Context, s3Client *s3.Client, kmsClie
 // legacy location: notFound says so. It is notFound again when there is none
 // there either, and when S3 refuses the read, as it refuses one of a key
 // outside the caller's policy or of a missing key without s3:ListBucket; the
-// refusal is named in it.
+// refusal is named in it (*RootedReadRefusedError).
+//
+// #2529 review, I1: that release stored there a manifest that records "/p".
+// One that records another prefix was moved or written there by hand, and is
+// refused: the judgment of a version held rooted (HeldRootedAt) looks only at
+// the prefix recorded, so a writer built on it, and a restore read it, with
+// no word of where it was read.
 func downloadRootedManifest(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string,
 	notFound error) (*Manifest, ManifestSource, error) {
 	base := rootedUploadsPrefix(prefix)
@@ -1909,14 +1915,20 @@ func downloadRootedManifest(ctx context.Context, s3Client *s3.Client, kmsClient 
 	}
 	m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, []string{base}, uploadID)
 	switch {
+	case err == nil && (!IsRootedPrefix(m.Prefix) || NormalizePrefix(m.Prefix) != NormalizePrefix(prefix)):
+		src.Rooted = true
+		return nil, src, fmt.Errorf("the manifest of upload %s at s3://%s/%s records the prefix %q, which no release "+
+			"stored there: a release before v0.44.0 stored one that records %q, so it was moved or written there by "+
+			"hand, and isn't read. If it is genuine, move it back to the prefix it records", uploadID, src.Bucket,
+			src.Key, m.Prefix, "/"+NormalizePrefix(prefix))
 	case err == nil:
 		src.Rooted = true
 		return m, src, nil
 	case isNotFound(err):
 		return nil, ManifestSource{}, notFound
 	case isAccessDenied(err):
-		return nil, ManifestSource{}, fmt.Errorf("%w (and S3 refused the read of s3://%s/%s%s/, where a release before v0.44.0 "+
-			"stored an upload to s3://%s//%s: %v)", notFound, bucket, base, uploadID, bucket, NormalizePrefix(prefix), err)
+		return nil, ManifestSource{}, &RootedReadRefusedError{NotFound: notFound, Bucket: bucket, Prefix: prefix,
+			UploadID: uploadID, Err: err}
 	}
 	return nil, ManifestSource{}, err
 }

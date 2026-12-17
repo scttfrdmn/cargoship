@@ -2992,19 +2992,35 @@ func (s syncManifestStore) fetcherFor(head *manifest.Manifest) manifest.ChainFet
 // and reports the manifest object it read. A v0.44.0–v0.51.1 resume of a
 // v0.43.1 child left the child's manifest at p/uploads/<id>/ and its
 // parent's only there, so sync and upload --incremental couldn't read the
-// chain, and upload's refusal advised a new dataset. The version read there
-// is held rooted (its manifest is under /p/uploads/<id>/), which the chain's
-// judgment then sees (refuseRootedChain): a full version continues the
-// dataset in place of one built on it (#2141). Nothing builds on it.
+// chain, and upload's refusal advised a new dataset. Only a manifest that
+// records "/p" is read there, as that release stored it (#2529 review, I1:
+// the chain's judgment, refuseRootedChain, sees a version held rooted by the
+// prefix it records, not by where it was read, so one that records "p",
+// moved there by hand, was built on). The version read is held rooted, which
+// that judgment sees: a full version continues the dataset in place of one
+// built on it (#2141). Nothing builds on it.
 //
 // It is the not-found of the current location when there is none there
-// either, worded as the chain read's was, and names S3's refusal of the
-// read there, as a role whose policy covers only p/* gets, so the refusal
-// says where the manifest may be.
+// either, worded as the chain read's was, and a
+// *manifest.RootedReadRefusedError when S3 refuses the read there, as a role
+// whose policy covers only p/* gets, so the refusal says where the manifest
+// may be (rootedReadWays).
 func (s syncManifestStore) rootedVersionSource(ctx context.Context, id string) (*manifest.Manifest,
 	manifest.ManifestSource, error) {
 	return manifest.DownloadFromS3WithOptions(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id,
 		manifest.DownloadOptions{RootedLocation: true})
+}
+
+// rootedReadWays is how past a refusal of a chain read that S3 refused under
+// /p/uploads/<id>/ (rr, #2486): the read allowed there, or the version moved
+// to p/uploads/<id>/, where it is read as any other. The caller names the
+// third way, a full version that continues the dataset (#2529 review, M1):
+// an upload without --incremental starts a dataset of its own.
+func rootedReadWays(rr *manifest.RootedReadRefusedError) string {
+	cur := manifest.UploadsPrefixes(rr.Prefix)[0] + rr.UploadID + "/"
+	return fmt.Sprintf("To read it, allow s3:GetObject on arn:aws:s3:::%s/%s* and retry; or, with a role that may, "+
+		"move that version to s3://%s/%s, as `aws s3 mv --recursive s3://%s/%s s3://%s/%s` moves it, and retry",
+		rr.Bucket, manifest.RootedUploadsPrefix(rr.Prefix), rr.Bucket, cur, rr.Bucket, rr.Root(), rr.Bucket, cur)
 }
 
 // findSyncVersions lists the versions stored for root (Issue #148, #1359): the
@@ -3543,6 +3559,10 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 	if re := (*rootedChainError)(nil); errors.As(err, &re) { // #2139 review H1; #2483 review, I2
 		return fmt.Errorf("sync refused: %w. Run the sync again once that listing succeeds; to back up this source "+
 			"now, rerun with --force to upload every file as a full version of the dataset", err)
+	}
+	if rr := (*manifest.RootedReadRefusedError)(nil); errors.As(err, &rr) { // #2529 review, M1
+		return fmt.Errorf("sync refused: %w. %s; or, to back up this source now, rerun with --force to upload every "+
+			"file as a full version of the dataset", err, rootedReadWays(rr))
 	}
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) { // #1629
 		return fmt.Errorf("sync refused: %w; %s, or rerun with --force to upload every file as a full version "+
