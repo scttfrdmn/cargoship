@@ -328,7 +328,9 @@ func TestAccrualFormat_EveryFieldHasAFormatDecision(t *testing.T) {
 
 // accrualDocFields is every field an accrual document holds, each with its
 // format decision made: the fields of format 1, and format 2's (#2306),
-// AccrualEntry.resumed, small_objects and theirs.
+// AccrualEntry.resumed, small_objects and theirs. AccrualClose.duplicate
+// (#2480) stays format 1: a build that drops it books the early deletion a
+// close of a count made twice doesn't owe, which bills high, never low.
 const accrualDocFields = `
 accrualDoc.closing accrualDoc.digests accrualDoc.entries accrualDoc.format
 accrualDoc.global_period accrualDoc.mirror_of accrualDoc.reattributing
@@ -341,8 +343,8 @@ AccrualEntry.provisional AccrualEntry.rate AccrualEntry.raw_bytes
 AccrualEntry.recorded_class AccrualEntry.region AccrualEntry.repricings
 AccrualEntry.resumed AccrualEntry.small_objects AccrualEntry.start
 AccrualEntry.stored_bytes AccrualEntry.upload_id
-AccrualClose.at AccrualClose.by AccrualClose.hand AccrualClose.id
-AccrualClose.objects AccrualClose.raw AccrualClose.reason
+AccrualClose.at AccrualClose.by AccrualClose.duplicate AccrualClose.hand
+AccrualClose.id AccrualClose.objects AccrualClose.raw AccrualClose.reason
 AccrualClose.remaining_bytes AccrualClose.remaining_objects
 AccrualClose.settled AccrualClose.settled_from AccrualClose.stored_bytes
 AccrualClose.whole

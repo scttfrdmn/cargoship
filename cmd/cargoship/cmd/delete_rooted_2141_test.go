@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/aws/smithy-go"
@@ -105,18 +106,18 @@ func TestRootedOrphanProbe(t *testing.T) {
 	}
 	assert.Equal(t, []string{"/x//y/uploads/u/", "/x/y/uploads/u/"}, rootedOrphanRoots("x//y", "u"))
 
-	probe, err := probeRootedOrphan(ctx, &fakeLister{}, "b", "p", "u")
+	probe, err := probeRootedOrphan(ctx, &fakeLister{}, "b", "p", "u", nil)
 	require.NoError(t, err)
 	assert.Nil(t, probe, "nothing there")
 	_, err = probeRootedOrphan(ctx, &fakeLister{pageSize: 1, objects: map[string]int64{"/p/uploads/u/" +
-		manifest.PartialManifestFileNameGZ: 1}}, "b", "p", "u")
+		manifest.PartialManifestFileNameGZ: 1}}, "b", "p", "u", nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "refusing to delete upload u: it has no manifest, and objects of it are under "+
 		"s3://b//p/uploads/u/")
 	assert.Contains(t, err.Error(), pipeline.StrayPrefixRemovalGuide)
 
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
-	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u")
+	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u", nil)
 	require.NoError(t, err)
 	require.NotNil(t, probe)
 	var w bytes.Buffer
@@ -134,9 +135,36 @@ func TestRootedOrphanProbe(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "upload a records manifest format 2.2")
 	assert.Contains(t, err.Error(), "Allow s3:ListBucket on the prefix /p/uploads/u/")
-	err = (&rootedOrphanProbe{root: "/p/uploads/u/", err: errors.New("SlowDown")}).judge(&w, "b", "p", "u", nil)
+	err = (&rootedOrphanProbe{objects: &rootedListing{root: "/p/uploads/u/", err: errors.New("SlowDown")}}).judge(&w, "b",
+		"p", "u", nil)
 	require.ErrorContains(t, err, "Fix the listing")
 	assert.NoError(t, (*rootedOrphanProbe)(nil).judge(&w, "b", "p", "u", nil))
+
+	// #2484: a failed listing of the multipart uploads there is judged so
+	// too, with no object there or with its listing refused as well.
+	open := &rootedListing{root: "/p/uploads/u/", err: denied}
+	probe, err = probeRootedOrphan(ctx, &fakeLister{}, "b", "p", "u", open)
+	require.NoError(t, err)
+	require.NotNil(t, probe, "the multipart uploads there couldn't be listed")
+	w.Reset()
+	require.NoError(t, probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
+	assert.Contains(t, w.String(), "S3 refused the listing of the multipart uploads open under s3://b//p/uploads/u/")
+	assert.Contains(t, w.String(), "isn't aborted, and S3 bills its parts until it is")
+	assert.NotContains(t, w.String(), "anything that is isn't deleted", "the objects there were listed")
+	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: "2.2"}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "whether multipart uploads of it are open under s3://b//p/uploads/u/ too")
+	assert.Contains(t, err.Error(), "such a release may have left one open, as upload a records manifest format 2.2")
+	assert.Contains(t, err.Error(), "Allow s3:ListBucketMultipartUploads on the bucket b")
+	err = (&rootedOrphanProbe{open: &rootedListing{root: "/p/uploads/u/", err: errors.New("SlowDown")}}).judge(&w, "b",
+		"p", "u", nil)
+	require.ErrorContains(t, err, "Fix the listing")
+	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u", open)
+	require.NoError(t, err)
+	w.Reset()
+	require.NoError(t, probe.judge(&w, "b", "p", "u", nil))
+	assert.Contains(t, w.String(), "S3 refused the listing of s3://b//p/uploads/u/")
+	assert.Contains(t, w.String(), "S3 refused the listing of the multipart uploads open under s3://b//p/uploads/u/")
 }
 
 // TestFinalManifestRoot pins the check of where a final manifest of an
@@ -203,16 +231,16 @@ func TestListRootedUploadIDs(t *testing.T) {
 // bucket root.
 func TestPlanRootedDelete(t *testing.T) {
 	ctx := context.Background()
-	plan, err := planRootedDelete(ctx, &fakeLister{}, &manifest.Manifest{UploadID: "u", Prefix: "p"}, "b", "p")
+	plan, err := planRootedDelete(ctx, &fakeLister{}, &manifest.Manifest{UploadID: "u", Prefix: "p"}, "b", "p", "u")
 	require.NoError(t, err)
 	assert.Nil(t, plan, "an upload that records p")
 
-	plan, err = planRootedDelete(ctx, &fakeLister{}, &manifest.Manifest{UploadID: "u", Prefix: "/p"}, "b", "p")
+	plan, err = planRootedDelete(ctx, &fakeLister{}, &manifest.Manifest{UploadID: "u", Prefix: "/p"}, "b", "p", "u")
 	require.NoError(t, err)
 	assert.Nil(t, plan, "one that records /p with nothing under /p/uploads/u/ was moved")
 
 	f := &fakeLister{pageSize: 10, objects: map[string]int64{"/x/y/uploads/u/files/a.txt": 1}}
-	plan, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x//y"}, "b", "x//y")
+	plan, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x//y"}, "b", "x//y", "u")
 	require.NoError(t, err)
 	require.NotNil(t, plan)
 	assert.Equal(t, []string{"/x//y/uploads/u/", "/x/y/uploads/u/"}, plan.listed())
@@ -221,24 +249,138 @@ func TestPlanRootedDelete(t *testing.T) {
 	assert.Contains(t, plan.manifestKeys(), "/x//y/uploads/u/"+manifest.ManifestFileNameGZ)
 
 	f = &fakeLister{pageSize: 10, objects: map[string]int64{"/uploads/u/files/a.txt": 1}}
-	_, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x/.."}, "b", "x/..")
+	_, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x/.."}, "b", "x/..", "u")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "A delete can't name its files there: s3://b//uploads/u/ is also where an upload to "+
 		"the bucket root was stored")
 	assert.Contains(t, err.Error(), "Nothing was deleted")
 	// The same, as v0.43.1 stored it, with its manifest under /x/../uploads/u/.
 	f.objects["/x/../uploads/u/"+manifest.ManifestFileNameGZ] = 1
-	_, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x/.."}, "b", "x/..")
+	_, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x/.."}, "b", "x/..", "u")
 	require.ErrorContains(t, err, "A delete can't name its files there")
 	// Once its files are removed, as the guide says, it is deleted.
 	delete(f.objects, "/uploads/u/files/a.txt")
-	plan, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x/.."}, "b", "x/..")
+	plan, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x/.."}, "b", "x/..", "u")
 	require.NoError(t, err)
 	require.NotNil(t, plan)
 	assert.Equal(t, "/x/../uploads/u/", plan.own)
+
+	// #2514: a manifest that records "/p" and another upload ID than the
+	// one deleted names that upload's rooted roots.
+	f = &fakeLister{pageSize: 10, objects: map[string]int64{"/p/uploads/a/shard-0/chunk-0.tar.zst": 1}}
+	_, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "a", Prefix: "/p"}, "b", "p", "u")
+	require.ErrorContains(t, err, `refusing to delete upload u: its manifest records upload ID "a" and the prefix "/p"`)
+	plan, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "a", Prefix: "p"}, "b", "p", "u")
+	require.NoError(t, err)
+	assert.Nil(t, plan, "one that records p has no rooted root to name")
+	// #2511 review 2, N-a: nor has one read under another prefix.
+	plan, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "a", Prefix: "/p"}, "b", "q", "u")
+	require.NoError(t, err)
+	assert.Nil(t, plan, "one read under another prefix has no rooted root to name")
 
 	var nilPlan *rootedDelete
 	assert.Nil(t, nilPlan.listed())
 	assert.Nil(t, nilPlan.manifestKeys())
 	assert.Equal(t, uploadRoots("p", "u"), nilPlan.sweepRoots("p", "u"))
+}
+
+// TestRootedMultipartRoots pins I1 and N3 of the #2511 review (#2514): the
+// rooted roots delete lists the multipart uploads of a manifest that records
+// "/p" under are built from the upload ID deleted, not the one a copy's
+// partial manifest keeps, and are /p/uploads/<id>/ only, not the root of
+// the prefix path.Join cleaned, another dataset's uploads/ tree.
+//
+// #2511 review 2, N-d: the cleaned root is returned as skipped, which the
+// delete says it didn't list.
+func TestRootedMultipartRoots(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		m             *manifest.Manifest
+		prefix, id    string
+		want, skipped []string
+	}{
+		{"its rooted root", &manifest.Manifest{UploadID: "u", Prefix: "/x"}, "x", "u", []string{"/x/uploads/u/"}, nil},
+		{"the deleted ID's, not the one a copy records", &manifest.Manifest{UploadID: "a", Prefix: "/x"}, "x", "u",
+			[]string{"/x/uploads/u/"}, nil},
+		{"not the cleaned root", &manifest.Manifest{UploadID: "u", Prefix: "/x//y"}, "x//y", "u",
+			[]string{"/x//y/uploads/u/"}, []string{"/x/y/uploads/u/"}},
+		{"none for a copy under another prefix", &manifest.Manifest{UploadID: "u", Prefix: "/x"}, "y", "u", nil, nil},
+		{"none for one that records p", &manifest.Manifest{UploadID: "u", Prefix: "x"}, "x", "u", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listed, skipped := rootedMultipartRoots(nil, tc.m, tc.prefix, tc.id)
+			assert.Equal(t, tc.want, listed)
+			assert.Equal(t, tc.skipped, skipped)
+		})
+	}
+	listed, skipped := orphanMultipartRoots("x//y", "u")
+	assert.Equal(t, []string{"/x//y/uploads/u/"}, listed, "an upload with no manifest's too")
+	assert.Equal(t, []string{"/x/y/uploads/u/"}, skipped)
+	listed, skipped = orphanMultipartRoots("", "u")
+	assert.Empty(t, listed, "none at a bucket root")
+	assert.Empty(t, skipped)
+	held := &rootedDelete{roots: []string{"/x//y/uploads/u/", "/x/y/uploads/u/"}}
+	listed, skipped = rootedMultipartRoots(held, &manifest.Manifest{UploadID: "u", Prefix: "/x//y"}, "x//y", "u")
+	assert.Equal(t, held.roots, listed, "one held rooted lists its roots as #2472 planned them")
+	assert.Nil(t, skipped)
+}
+
+// TestNamesOthersRootedRoots pins #2514 and N-a of the #2511 review, round
+// 2: delete refuses a copy whose partial manifest records another upload ID
+// and the prefix it is read under with a leading slash, and only that one.
+func TestNamesOthersRootedRoots(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		recorded, recordedPrefix string
+		prefix                   string
+		want                     bool
+	}{
+		{"a copy that records /p, read under p", "a", "/p", "p", true},
+		{"the same, the prefix nested", "a", "/p/q", "p/q", true},
+		// #2511 review 3, T1: HeldRootedAt and the rooted roots fold the
+		// read prefix with NormalizePrefix, so the refusal must too: a raw
+		// compare let `--prefix x/` delete the original's data.
+		{"the same, read under p/", "a", "/p", "p/", true},
+		{"the same, read under /p", "a", "/p", "/p", true},
+		{"the same, read under //p//", "a", "/p", "//p//", true},
+		{"the upload itself", "u", "/p", "p", false},
+		{"a copy that records p", "a", "p", "p", false},
+		{"a copy that records /p, read under another prefix", "a", "/p", "q", false},
+		{"a copy that records /p, read at the bucket root", "a", "/p", "", false},
+		{"a copy that records the bucket root", "a", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, namesOthersRootedRoots(tc.recorded, tc.recordedPrefix, tc.prefix, "u"))
+		})
+	}
+}
+
+// TestUnreadablePartialsRefusal_NamesARemovalThatWorks pins S2 of the #2511
+// review, round 2: prune's refusal named `cargoship delete <copy>
+// --allow-relocated` for every partial copy, which delete refuses for one
+// whose partial manifest records "/p" (#2514). For that one it names the
+// removal by hand.
+func TestUnreadablePartialsRefusal_NamesARemovalThatWorks(t *testing.T) {
+	mismatch := func(id string) error { return &manifest.UploadIDMismatchError{Requested: id, Recorded: "a"} }
+	err := unreadablePartialsRefusal("b", "p", []unreadableManifest{
+		{UploadID: "c1", Err: mismatch("c1"), Prefix: "/p"},
+		{UploadID: "c2", Err: mismatch("c2"), Prefix: "p"},
+		{UploadID: "c3", Err: mismatch("c3"), Prefix: "/q"},
+	})
+	require.Error(t, err)
+	msg := err.Error()
+	t.Log(msg)
+	first, rest, ok := strings.Cut(msg, "\n  - c2:")
+	require.True(t, ok, msg)
+	assert.Contains(t, first, `c1: its partial manifest records upload a and the prefix "/p", so it is a copy of upload a, `+
+		"and its keys name that upload's objects, which may be under s3://b//p/uploads/a/, where a release before "+
+		"v0.44.0 stored them: `cargoship delete` refuses it (#2514). Remove the copy first, by hand: delete the "+
+		"objects under s3://b/p/uploads/c1/. Until they are gone, prune under this prefix is refused, and so is the "+
+		"delete of upload a there, as the copy's partial manifest is one neither can read. Then, to remove upload a "+
+		"too, delete it by its own URL.")
+	assert.NotContains(t, first, "--allow-relocated", "delete refuses that one")
+	assert.Contains(t, rest, "`cargoship delete s3://b/p/uploads/c2 --allow-relocated` removes only the objects under "+
+		"its own uploads/c2/.")
+	assert.Contains(t, rest, "`cargoship delete s3://b/p/uploads/c3 --allow-relocated` removes only the objects under "+
+		"its own uploads/c3/.", "one that records another prefix is deleted")
 }

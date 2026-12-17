@@ -95,7 +95,11 @@ estimated migration time, and recommendations.
 Three lines compare the projection with today's cost in a note: the
 projected monitoring fees, Monthly Savings, and the dashboard Analyze view's
 Potential savings. A lower projection shows the reduction as a percentage of
-today's cost, as `(90.0% reduction)`. A higher one shows how much higher, as
+today's cost, as `(90.0% reduction)`. It reads `100.0%` only when the
+projection costs nothing: 99.96% reads `99.9%`. A reduction that would read
+`0.0%` is given to its first significant digit instead, as `(0.04% reduction)`.
+That is one under 0.05%, or under 0.1% for a lower bound, which is rounded
+down: 0.06% reads `0.1%`. A higher one shows how much higher, as
 `(+$0.02, an increase)`, or `(an increase of under $0.01)` when it is higher
 by less than half a cent. A cost of nothing today shows no percentage. A
 saving under nothing prints as `-$0.50`, and Annual Savings then says it is an
@@ -107,6 +111,26 @@ either way, and for another provider whose projection saves nothing (a
 Backblaze B2 bucket of under 10 objects), the recommendations say only that
 cost alone doesn't call for migrating.
 
+The recommendations advise migrating only for a saving that matters. A saving
+is negligible if Monthly Savings shows it as $0.00, or if the Payback Period
+shows over 12.0 months to pay the one-time migration back
+(`paybackHorizonMonths` in `pkg/aws/costs/s3_analyzer.go`). The gate uses the
+figures as the table rounds them, so a saving of $0.009 shows as $0.01 and
+isn't negligible on that count, and a payback of 361 days shows as 12.0 months
+and isn't either. For one, the recommendations give a single `NEGLIGIBLE SAVING`
+line with the saving and the payback, and no tiers, workload or migration
+advice. When a side is a bound, it reads `NEGLIGIBLE SAVING SHOWN`, with the
+least saving and the longest payback. The Payback Period line still gives its
+figure. A STANDARD bucket of large objects is the usual case: chunking saves
+it a fraction of a cent of requests a month. For 1,000 objects of 1 GiB, that
+is `NEGLIGIBLE SAVING: under $0.01/month, paying back the $0.51 migration in
+468 years, so migrating isn't recommended on cost`.
+
+When the monitoring fees save more than the total, because the rest costs
+more after migrating, the fee recommendation says both, as `monitoring fees
+save $5.00/month; the rest costs $4.00/month more`, instead of calling the
+fees' saving a share of the total.
+
 When a side is a bound (`At least` or `At most`), the savings, the reduction
 and the Savings Breakdown are the least they can be, as `at least $9.17` and
 `(at least 7.4% reduction)`. An increase is the most it can be, as
@@ -114,12 +138,16 @@ and the Savings Breakdown are the least they can be, as `at least $9.17` and
 `at most`, or `not known` when the least saving isn't positive. A bound is
 rounded the way it errs: a lower bound down and an upper bound up, to the cent,
 the tenth of a percent, or the payback's unit. So `at least $9.17` is $9.17 or
-more, and `(at most $0.02 more)` is $0.02 or less. The current costs above an
-`At least` line, and the projected costs above an `At most` line, are rounded
-the same way, with their list prices, as are the dashboard's `at least`
-current cost and `at most` projected cost. So the example's projection of
-$114.3544 reads $114.36, and $123.53 less $114.36 is the `at least $9.17`
-saved.
+more, and `(at most $0.02 more)` is $0.02 or less. Above an `At least` line,
+the current Storage Cost, Monitoring Fees, Total Monthly Cost and Annual Cost
+are rounded down. Above an `At most` line, the projected total, Storage and
+Monitoring fees are rounded up. The dashboard's `at least` current cost and
+`at most` projected cost are rounded the same way. Request costs aren't bounds,
+so they stay to the nearest. So the example's projection of $114.3544 reads
+$114.36, and $123.53 less $114.36 is the `at least $9.17` saved. With contract
+pricing, a rounded figure's net and contract savings are each rounded the way
+it errs, and its list price is their sum. So all three are bounds, and they
+add up.
 
 ## How analyze prices a bucket
 

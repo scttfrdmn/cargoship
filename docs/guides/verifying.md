@@ -386,7 +386,11 @@ with a HEAD of its manifest, whatever the HEADs of its data found: missing,
 refused or failed. When the key isn't trusted, `verify` says the manifest is
 not trusted, beside any data object missing; a trusted key's note shows
 there too ([#2421](https://github.com/scttfrdmn/cargoship/issues/2421),
-[#2464](https://github.com/scttfrdmn/cargoship/issues/2464)). The
+[#2464](https://github.com/scttfrdmn/cargoship/issues/2464)). A version
+refused for its data found outside KMS, as stored over or by how its manifest
+is stored ([#2397](https://github.com/scttfrdmn/cargoship/issues/2397)),
+doesn't end the HEADs: they go on below it as they would past data outside
+KMS, to name what is missing there. The
 exit code reports the
 manifest's consistency, and, since v0.52.0, each data object those HEADs found
 missing: S3 answered not found at its key and at every other key a read looks

@@ -245,7 +245,9 @@ Examples:
 			}
 
 			fmt.Printf("🚀 Restoring %d file(s) to %s…\n", len(result.SelectedPaths), destDir)
-			stats, err := se.BatchRestore(ctx, result.SelectedPaths, destDir)
+			// #2512: as restore, it reads none of the files the pre-flight
+			// kept, whose chunks it may not have checked.
+			stats, err := se.SetKeptTargets(plan.kept).BatchRestore(ctx, result.SelectedPaths, destDir)
 			if err != nil {
 				return fmt.Errorf("restore failed: %w", err)
 			}
@@ -273,7 +275,7 @@ Examples:
 				fmt.Print(egressLines(estimateRestoreEgress(ctx, cfg, region, se.StoredBytes(chunkKeys)), region))
 			}
 			fmt.Printf("   Output directory:  %s\n", destDir)
-			return restoreOutcomeError(stats)
+			return keptGoneRetry(restoreOutcomeError(stats), stats, "run browse again, and select them,")
 		},
 	}
 
