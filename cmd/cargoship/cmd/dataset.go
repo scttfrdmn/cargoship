@@ -541,7 +541,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			own := map[string]bool{}
 			for _, id := range plan.CompactIDs {
 				compacted, err := compactVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, datasetID,
-					misbalanced.members)
+					misbalanced.members, sources)
 				if err != nil {
 					return fmt.Errorf("compaction of %s failed — nothing deleted: %w", id, err)
 				}
@@ -1167,6 +1167,12 @@ const preCompactBackupSuffix = manifest.CompactionBackupSuffix
 // stored, and when one changed the compaction is undone. Either way the error
 // says to run prune again, and prune deletes nothing. warn gets the warnings.
 //
+// #2470: and the manifests read must be the ones prune listed (listed, the
+// listing's sources by upload ID), which its checks judged before any write:
+// a balance in between re-keyed an entry the misbalanced guard had accepted,
+// and the compaction merged a state no check saw (changedSinceListed). nil
+// listed compares nothing.
+//
 // #1858 review round 3: a version found self-contained already, as another
 // prune compacted it meanwhile, isn't compacted again, and compacted is
 // false. Compacting it again replaced the other prune's backup, which says
@@ -1182,7 +1188,7 @@ const preCompactBackupSuffix = manifest.CompactionBackupSuffix
 // stored its manifest at the normalized key and then removed the legacy
 // one, the compaction: neither write saw the other.
 func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, uploadID, datasetID string,
-	guarded map[string]*manifest.MemberRebalanceCheck) (compacted bool, err error) {
+	guarded map[string]*manifest.MemberRebalanceCheck, listed map[string]manifest.ManifestSource) (compacted bool, err error) {
 	reads := make(map[string]manifest.ManifestSource)
 	fetch := func(ctx context.Context, id string) (*manifest.Manifest, error) {
 		m, src, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, nil, bucket, prefix, id, manifest.DownloadOptions{ETag: true})
@@ -1208,6 +1214,9 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	chain, err := manifest.ResolveChain(ctx, target, fetch)
 	if err != nil {
 		return false, fmt.Errorf("resolve chain of %s: %w", uploadID, err)
+	}
+	if err := changedSinceListed(uploadID, chain, reads, listed); err != nil {
+		return false, err
 	}
 	// #1940 design, §6: each version's files a balance before v0.52.0 moved
 	// are judged as stored, before the merge, to mark the merge checked.
@@ -1469,6 +1478,26 @@ func removeOwnBackup(ctx context.Context, warn io.Writer, s3Client *s3.Client, b
 	case head.Metadata[compactionRunMetaKey] == run:
 		removeCompactionBackup(ctx, warn, s3Client, bucket, bakKey)
 	}
+}
+
+// changedSinceListed returns the refusal of the compaction of upload id when
+// a version of chain, as read (reads), isn't the manifest prune listed
+// (listed, by upload ID), which its checks, #2432's misbalanced guard among
+// them, judged (#2470). A balance --execute between the two re-keys an entry
+// of a version the guard accepted, and the compaction was built from, and
+// stored, a manifest state no check saw. A version read or listed with no
+// ETag isn't compared: compactVersion warns that it can't check it.
+func changedSinceListed(id string, chain []*manifest.Manifest, reads, listed map[string]manifest.ManifestSource) error {
+	for _, m := range chain {
+		was, ok := listed[m.UploadID]
+		now := reads[m.UploadID]
+		if !ok || was.ETag == "" || now.ETag == "" || was.Key != now.Key || was.ETag == now.ETag {
+			continue
+		}
+		return compactionChanged(id, fmt.Errorf("upload %s's manifest isn't the one prune checked (ETag %s when "+
+			"listed, %s now)", m.UploadID, was.ETag, now.ETag))
+	}
+	return nil
 }
 
 // compactionChanged is the error of a compaction of upload id whose manifest

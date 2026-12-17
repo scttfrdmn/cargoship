@@ -197,7 +197,12 @@ datasets with encrypted manifests; see [Incremental sync](/guides/sync#tracking-
 
 Since v0.52.0, the compaction reads the version and the versions it builds on
 again, and stores the self-contained manifest only if the version's manifest is
-still the one it read (`If-Match` on the ETag it read). Once that is stored, it
+still the one it read (`If-Match` on the ETag it read). Each manifest it reads
+must also be the one prune listed and checked before writing anything, by ETag
+([#2470](https://github.com/scttfrdmn/cargoship/issues/2470)). When another
+command rewrote one in between, such as a `balance --execute` that re-keyed a
+file prune's check of balanced files had accepted, nothing is compacted or
+deleted, and the error says to run prune again. Once that is stored, it
 checks the versions it builds on again. When another command rewrote one of
 them meanwhile, such as a `balance` that stored its rebalanced manifest and
 deleted the chunks it vacated, the compaction isn't stored, or is undone, and
