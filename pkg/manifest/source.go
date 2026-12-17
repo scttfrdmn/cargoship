@@ -1693,6 +1693,9 @@ func (g *ManifestStorageGuard) keyBelowPlaintext(ctx context.Context, from int, 
 		if v.src.Encrypted {
 			return "", "", "", nil // checkSealedKeys judges the key it is sealed under
 		}
+		if g.rotatedTo(ctx, k, overKey) {
+			return "", "", "", nil // #2501: it shows overKey, as a read's walk has it
+		}
 		switch o := g.ownOf(ctx, k); {
 		case o.err != nil && past:
 			return "", "", "", fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, o.err)
@@ -2623,6 +2626,9 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 			refusal.Want, refusal.Below, refusal.Sealed = pm.src.KeyID, below, true
 			return walk{verdict: g.refuseKey(&refusal)}
 		}
+		if g.rotatedTo(ctx, k, key) {
+			return walk{} // #2501
+		}
 		switch o := g.ownOf(ctx, k); {
 		case o.err != nil:
 			return walk{lookup: o.err}
@@ -2643,6 +2649,39 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 		}
 	}
 	return w // nothing at or below the version it builds on shows a key
+}
+
+// rotatedTo reports whether chain version k, a plaintext version that names
+// no data and records a KMS key for its data, as a deletion-only sync writes
+// one, has its manifest stored under key, with no encrypted version at or
+// below it (#2501). #2194 judges such a version by how its manifest is
+// stored, as it has no data to be judged by: a sync under a new key that
+// only deleted files records the rotation so, and reads in a plaintext line.
+// An encrypted version's walk below (sealedWalk), and a writer's
+// (keyBelowPlaintext), passed over it, and charged that rotation to the
+// version sealed over it: a genuine dataset rotated by a deletion-only sync
+// and then encrypted was refused. Its manifest under the key a version over
+// it is sealed under is that walk's evidence, as its data would be: anyone
+// who may store it under that key may store data there too. Under another
+// key, or outside KMS, it shows nothing of that key, and the walk goes on
+// below it. A version over an encrypted one is judged by that one's key
+// (#2232), and so is the walk. It takes a HEAD of the manifest, once.
+func (g *ManifestStorageGuard) rotatedTo(ctx context.Context, k int, key string) bool {
+	v := g.chain.versions[k]
+	if len(v.own) > 0 || v.foreign != "" || v.claim == "" || v.src.Encrypted {
+		return false
+	}
+	for _, below := range g.chain.versions[k+1:] {
+		if below.src.Encrypted {
+			return false
+		}
+	}
+	sm := g.manifestOf(ctx, v.id)
+	if sm.encrypted {
+		return false
+	}
+	g.stat(ctx, sm)
+	return sm.err == nil && sm.found && sm.enc.KMS() && encryption.SameKey(sm.enc.KMSKeyID, key)
 }
 
 // sealedLinkVerdict is the refusal of chain version i, whose manifest is

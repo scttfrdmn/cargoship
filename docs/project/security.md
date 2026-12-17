@@ -158,7 +158,15 @@ reader then judges the key against the dataset's:
   deletion-only version `dataset prune` compacted, is judged by the pruned
   versions' objects it names
   ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)). Their manifests
-  are gone, so before, nothing judged a version over it.
+  are gone, so before, nothing judged a version over it. A version there that
+  names no data at all and records a KMS key, as a deletion-only sync writes
+  one, shows the key its manifest is stored under, as it does in a plaintext
+  line ([#2194](https://github.com/scttfrdmn/cargoship/issues/2194)), when no
+  encrypted version is below it
+  ([#2501](https://github.com/scttfrdmn/cargoship/issues/2501)). So a dataset
+  rotated to a new key by a sync that only deleted files, and then encrypted
+  under that key, reads. Before, the rotation was charged to the encrypted
+  version, and the dataset was refused.
 - **Each data object read** through an encrypted manifest must be stored under the
   key that manifest is sealed under. An object under another key is refused, and
   so is one outside KMS, with SSE-S3 or no encryption: anyone who may write to the
@@ -295,7 +303,9 @@ says how to trust them: a change of key is trusted only when both keys are
     data it names. After a move to a new key, legitimate chains are refused too:
     pass the old key, as above.
   - A version sealed over a plaintext one is judged as a read judges it: by the
-    key of the first data under a KMS key at or below the plaintext version. A
+    key of the first data under a KMS key at or below the plaintext version, or
+    of a deletion-only version's manifest, as above
+    ([#2501](https://github.com/scttfrdmn/cargoship/issues/2501)). A
     writer refuses that key unless it is its own or trusted, and it judges the
     version it would seal over a plaintext HEAD the same way. Anyone who may write
     to the bucket can store a plaintext manifest, and the data it names under a key
