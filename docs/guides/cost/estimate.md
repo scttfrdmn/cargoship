@@ -83,6 +83,12 @@ average size. Take 1,000 files of 4 KB beside 10 of 10 MB, which average about
 INTELLIGENT_TIERING, none paid the monitoring fee, where S3 charges it on the
 10.
 
+The Total Monthly Savings line shows the reduction as a percentage of the naive
+cost. When the chunks would cost more, as they can for a small tree, it shows
+the increase instead, as `(+$0.12, an increase)`, and a tree that costs nothing
+either way shows no percentage. Before v0.54.0 it printed a negative
+"reduction".
+
 ::: tip Why request count matters
 S3 bills per 1,000 PUT/GET requests. Ten thousand tiny files uploaded
 individually is ten thousand PUTs; the same files packed into a dozen chunks is a

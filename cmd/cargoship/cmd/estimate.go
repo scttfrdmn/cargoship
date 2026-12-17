@@ -870,10 +870,22 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 			fmt.Printf("   Monitoring Cost Savings:          $%.2f/month\n", comparison.SavingsBreakdown.MonitoringCostSaved)
 		}
 
-		fmt.Printf("\n🎯 Total Monthly Savings:  $%.2f (%.1f%% reduction)\n",
-			comparison.SavingsBreakdown.TotalMonthlySavings,
-			comparison.SavingsBreakdown.SavingsPercentage)
-		fmt.Printf("📅 Annual Savings:         $%.2f\n", comparison.SavingsBreakdown.AnnualSavings)
+		// #2503: the rule analyze's is (#2488). A chunked layout that costs
+		// more is an increase; it was a negative "reduction". The note is
+		// taken of the naive total, which the savings are of. With each
+		// side's per-object charges a bound (#2469), the savings are the
+		// least they can be.
+		naive := comparison.NaiveUploadCost.TotalMonthlyCost + comparison.NaiveUploadCost.TotalUploadCost
+		atLeast := ""
+		if comparison.PerObjectBounded {
+			atLeast = "at least "
+		}
+		note, _ := costs.CostChange(naive, naive-comparison.SavingsBreakdown.TotalMonthlySavings, comparison.PerObjectBounded)
+		if note != "" {
+			note = " " + note
+		}
+		fmt.Printf("\n🎯 Total Monthly Savings:  %s$%.2f%s\n", atLeast, comparison.SavingsBreakdown.TotalMonthlySavings, note)
+		fmt.Printf("📅 Annual Savings:         %s$%.2f\n", atLeast, comparison.SavingsBreakdown.AnnualSavings)
 
 		// Recommendations
 		if len(comparison.Recommendations) > 0 {
