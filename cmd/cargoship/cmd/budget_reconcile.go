@@ -110,12 +110,16 @@ For each upload it finds one of these, each with a code that --json gives:
                  its past stays as recorded.
   counted_twice  a direct upload before v0.52.0 to a prefix path.Join changes
                  (s3://b/x//y) stored its files under the prefix cleaned
-                 (s3://b/x/y), and its entry where the manifest is stands for
-                 them too, as --adopt opened one before v0.54.0: its entry
-                 under the prefix cleaned is closed at the snapshot, or cut
-                 to what else is stored there. None of the files was deleted;
-                 any early deletion is charged, as for any close.
-  located       an entry with no location (one adopted from a release before
+                 (s3://b/x/y), and its entries where the manifest is stand
+                 for them too, in whatever class they are now, as --adopt
+                 opened one before v0.54.0: its entry under the prefix
+                 cleaned is closed, or cut to what else is stored there. None
+                 of the files was deleted, so where that entry counted
+                 nothing else, the close books no early deletion, and is
+                 dated where the entry that counts them too began. Where it
+                 counted more, its close is booked at the snapshot, as any
+                 close is.
+  located        an entry with no location (one adopted from a release before
                  v0.52.0) was matched by its upload ID to one location, where
                  its upload's other open entries are recorded or a location
                  listed holds the upload: one that holds it, or that a
@@ -804,17 +808,29 @@ type openSizes map[string]map[string]map[string]cost.ListedClass
 // standsFor reports whether entries, what an upload's open entries at a
 // location count there by class, stand for counted, what that location's
 // listing counted of the upload's files under the prefix cleaned, by class
-// (#2480): in each class counted, they count at least what the listing
-// holds of the upload there, listed, those files with it. Entries opened
-// for the upload's own data there alone count less, so the files aren't
-// theirs.
+// (#2480): they count at least what the listing holds of the upload there,
+// listed, those files with it. Entries opened for the upload's own data
+// there alone count less, so the files aren't theirs.
+//
+// #2496 review: it is asked of what they count in all classes, in bytes
+// and in objects. Asked class by class, entries that counted the files in
+// the class they were in didn't stand for them once a lifecycle rule moved
+// them, so both locations counted them, on every run. Asked of bytes alone,
+// no entries at all stood for empty files, so the entry at the prefix
+// cleaned was closed, and nothing counted them. No entries stand for
+// nothing.
 func standsFor(entries, listed, counted map[string]cost.ListedClass) bool {
-	for class := range counted {
-		if entries[class].Bytes < listed[class].Bytes {
-			return false
-		}
+	if len(entries) == 0 || len(counted) == 0 {
+		return false
 	}
-	return len(counted) > 0
+	var e, l cost.ListedClass
+	for _, c := range entries {
+		e.Bytes, e.Objects = e.Bytes+c.Bytes, e.Objects+c.Objects
+	}
+	for _, c := range listed {
+		l.Bytes, l.Objects = l.Bytes+c.Bytes, l.Objects+c.Objects
+	}
+	return e.Bytes >= l.Bytes && e.Objects >= l.Objects
 }
 
 // withoutCountedSmall is small, an upload's listed small objects by class
@@ -1723,11 +1739,18 @@ func describeChange(c cost.ReconcileChange) string {
 	case cost.ReconcileMovedClosed:
 		fmt.Fprintf(&b, "%s in %d objects closed at %s (%s)", formatBytes(c.FromBytes), c.FromObjects, c.At.UTC().Format(time.RFC3339), c.Detail)
 	case cost.ReconcileCountedTwice: // #2480: nothing left, or was deleted
+		// #2496 review: dated where the entry that counts it too began, when
+		// it counted nothing else.
+		when := "at the snapshot"
+		if !c.At.IsZero() {
+			when = "as of " + c.At.UTC().Format(time.RFC3339)
+		}
 		if countedTwiceClosed(c) {
-			fmt.Fprintf(&b, "%s in %d objects closed at the snapshot (%s)", formatBytes(c.FromBytes), c.FromObjects, c.Detail)
+			fmt.Fprintf(&b, "%s in %d objects closed %s (%s)", formatBytes(c.FromBytes), c.FromObjects, when, c.Detail)
 			break
 		}
-		fmt.Fprintf(&b, "%s in %d objects, now %s in %d objects (%s)", formatBytes(c.FromBytes), c.FromObjects, formatBytes(c.ToBytes), c.ToObjects, c.Detail)
+		fmt.Fprintf(&b, "%s in %d objects, now %s in %d objects %s (%s)", formatBytes(c.FromBytes), c.FromObjects,
+			formatBytes(c.ToBytes), c.ToObjects, when, c.Detail)
 		if c.DeletedBytes > 0 || c.DeletedObjects > 0 {
 			fmt.Fprintf(&b, "; %s in %d objects deleted besides", formatBytes(c.DeletedBytes), c.DeletedObjects)
 		}
