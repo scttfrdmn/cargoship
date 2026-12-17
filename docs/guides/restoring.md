@@ -689,7 +689,11 @@ creates it empty, so no file is already there. One the restore can't create
 is a refusal made whatever the probes answer, with the restore's reason,
 `create destination directory: mkdir …`. That covers a destination on a
 read-only volume, in a directory that can't be searched, that is a file or a
-symlink to nothing, or that is under either. On Linux, one in a directory you
+symlink to nothing, or that is under either. A read-only mount of a writable
+volume (a `:ro` bind mount or volume, a Kubernetes `readOnly` volume) is a
+read-only volume too: since v0.54.0 the dry run says `read-only file system`
+there, as the restore does, where it said `permission denied` when you also
+can't write to the directory. On Linux, one in a directory you
 can't write to is one too: the dry run asks the kernel's own check of what
 `mkdir` may do (`faccessat2`) rather than creating anything.
 
