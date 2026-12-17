@@ -96,6 +96,10 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		// nothing, the HEAD that failed it returns.
 		reason string
 		failed error
+		// below is, when CheckHead leaves the version unchecked for data below
+		// whose key isn't shown, which no trust flag gets past (#2541), that
+		// version; the reason is the failure's.
+		below string
 		// missing is what Missing names; unheaded, a chunk not HEADed, as
 		// the walk didn't HEAD it before.
 		missing  []string
@@ -110,9 +114,11 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		{name: "a sealed HEAD over a version refused by how its manifest is stored",
 			chain: []chainVersion{sealed("v3"), claimRefused("v2"), plain("v1")}, gone: []string{"v1"},
 			reason: claimRefusedReason, missing: []string{chunkOf("v1")}},
+		// #2541: data stored over below a sealed version shows no key, and
+		// the walk goes on below it, so it names what is missing there itself.
 		{name: "a sealed HEAD over a version whose data is stored over",
 			chain: []chainVersion{sealed("v3"), storedOver("v2"), plain("v1")}, gone: []string{"v1"},
-			reason: storedOverReason, missing: []string{chunkOf("v1")}},
+			reason: storedOverReason, below: "v2", missing: []string{chunkOf("v1")}},
 		{name: "a plaintext HEAD over a sealed version, below it data stored over",
 			chain: []chainVersion{plain("v4"), sealed("v3"), storedOver("v2"), plain("v1")}, gone: []string{"v3", "v1"},
 			reason: storedOverReason, missing: []string{chunkOf("v3"), chunkOf("v1")}},
@@ -124,7 +130,7 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		// its walk below names what is missing too.
 		{name: "an older sealed version over a version whose data is stored over",
 			chain: []chainVersion{sealed("v4"), sealed("v3"), storedOver("v2"), plain("v1")}, gone: []string{"v1"},
-			reason: storedOverReason, missing: []string{chunkOf("v1")}},
+			reason: storedOverReason, below: "v2", missing: []string{chunkOf("v1")}},
 		{name: "an older sealed version over a version refused by how its manifest is stored",
 			chain: []chainVersion{sealed("v4"), sealed("v3"), claimRefused("v2"), plain("v1")}, gone: []string{"v1"},
 			reason: claimRefusedReason, missing: []string{chunkOf("v1")}},
@@ -205,9 +211,15 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 			err := g.CheckHead(context.Background())
 
 			require.Error(t, err)
-			if tc.failed != nil {
+			var ue *ManifestUncheckedError
+			switch {
+			case tc.below != "":
+				require.ErrorAs(t, err, &ue)
+				assert.Equal(t, tc.below, ue.Below)
+				assert.Contains(t, ue.Error(), tc.reason)
+			case tc.failed != nil:
 				assert.ErrorIs(t, err, tc.failed)
-			} else {
+			default:
 				assert.ErrorIs(t, err, ErrManifestDowngrade, "verify says the manifest is not trusted")
 				assert.Contains(t, err.Error(), tc.reason)
 			}

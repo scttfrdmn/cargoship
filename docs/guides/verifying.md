@@ -384,7 +384,11 @@ under, down to the first encrypted version, since each key there must be that
 key ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). That is up to
 one more HEAD for each plaintext version below the first encrypted one, until a
 full version, or a `dataset prune` that compacts those versions, shortens the
-chain. A version that
+chain. They go on past a HEAD there that fails, or data stored over, too, which
+shows no key: `verify` then says `Manifest storage: not checked`, naming the
+version below whose data's key wasn't shown, and `--deep` and every read refuse
+the manifest whatever is trusted, as no flag can name that key
+([#2541](https://github.com/scttfrdmn/cargoship/issues/2541)). A version that
 stores no data of its own takes no HEAD. A plaintext version that builds on
 one whose manifest is encrypted is judged by the key that version's envelope
 is sealed under as well, as `--deep`, `dvc`, `list` and `info` judge it,

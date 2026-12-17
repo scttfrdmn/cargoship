@@ -507,7 +507,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   the manifest, as a resume before v0.51.0 that added `--kms-key-id` stored a
   version's first objects ([#1527](https://github.com/scttfrdmn/cargoship/issues/1527)).
   Then nothing shows how the version's data is stored:
-  - plain `verify` reports the manifest as not trusted;
+  - plain `verify` reports the manifest as not trusted, or, under an encrypted
+    version, that it couldn't check it (below);
   - `sync`, `upload --incremental` and `ghostship run` refuse to build on it;
   - a read refuses it when it reads data under a KMS key through it, as a
     restore of the version's other files does. In a chain without an encrypted
@@ -516,10 +517,22 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     outside KMS still read it. In a chain with one, an encrypted version above it
     is judged first, and the read is refused for that version's key.
 
-  The way past is `--trust-plaintext-manifest`. When an encrypted version builds
-  on it, the newest or another, it is the key that version is sealed under that
-  nothing then shows to be the dataset's, so the refusal is of that version, and
-  the way past is `--trust-manifest-key` with that key.
+  The way past is `--trust-plaintext-manifest`. An encrypted version above it,
+  the newest or another, is judged by the key of each data under a KMS key at
+  or below the plaintext version it builds on, down to an encrypted version
+  ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)), and the key of
+  the data stored over isn't shown. No flag can name a key that isn't shown,
+  so since [#2541](https://github.com/scttfrdmn/cargoship/issues/2541) the
+  encrypted version is left unchecked whatever is trusted. The walk goes on
+  below the data stored over, and refuses a key there that isn't the encrypted
+  version's, beside it. A writer sealing under that key, or over the
+  plaintext version, refuses it so too, whatever is trusted. The ways past are
+  to store the data again under the dataset's key, or to write a full version,
+  which builds on none. A refusal of the encrypted version's own key would let
+  `--trust-manifest-key` naming that key alone past it, and so past whatever
+  key the data stored over was under: anyone who may write to the bucket could
+  store over the data of a version under the old key of a move, and a read
+  trusting the new key alone would pass the move.
   Some cases read as before:
   - a dataset outside KMS, whose manifests record no key, copied to another
     bucket (`aws s3 sync` copies a version's manifest before its data);
@@ -559,7 +572,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     that doesn't speak TLS. The version is
     unchecked: `sync` doesn't build on it, and a read fails (exit `1`) and
     says to run the command again, without suggesting a trust flag. The
-    trust flags still get past it. A read whose `HEAD` of the version's
+    trust flags still get past it, but not below an encrypted version (next
+    paragraph). A read whose `HEAD` of the version's
     manifest object fails so leaves the version unchecked too, also where
     it judges the version by how that object is stored (below), and
     `verify --deep` fails on it.
@@ -567,6 +581,24 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     its manifest object that fails so, and the trust flags get past that.
     S3 fails a `HEAD` this way (a 400) for an object stored under SSE-C,
     which anyone who may write to the bucket can store.
+
+  Below an encrypted version, a `HEAD` of a plaintext version's data that
+  fails, either way, hides a key the encrypted version is judged by (#2515).
+  That ended its walk with a refusal of its own key, which
+  `--trust-manifest-key` naming that key alone got past, and with it each key
+  below: anyone who may write to the bucket could store an object with SSE-C
+  over a version's data, under the old key of a move, and a read trusting
+  the new key alone passed the move. Since
+  [#2541](https://github.com/scttfrdmn/cargoship/issues/2541) the walk goes on
+  below the failure, and judges each key there, and the encrypted version is
+  left unchecked whatever is trusted, beside any refusal the walk reaches: run
+  the command again, or, if it fails again, store the data again under the
+  dataset's key, or write a full version. A `sync` sealing under that key
+  refuses it too, as it refused such a failure before. A `HEAD` of the
+  encrypted version's own data that fails, and one of a manifest below whose
+  data is outside KMS, hide no key below it: the walk goes on past them too,
+  a refusal it reaches stands for them, and otherwise `--trust-manifest-key`
+  with its key gets past them, as before.
 
   Junk over every object sampled (three, or all of a version's when it has
   fewer) still shows no key. Then a manifest that records the dataset's key
@@ -579,7 +611,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   the `HEAD` of that manifest object fails, nothing shows how it is stored:
   a read leaves the version unchecked, or refuses it, as above, and once
   `--trust-plaintext-manifest` trusts it, the encrypted version is left
-  unchecked, or refused, until `--trust-manifest-key` names its key.
+  unchecked, or refused, until `--trust-manifest-key` names its key. Its walk
+  goes on below that version first, and judges each key there (#2541).
 - **What it can't detect.** Anyone allowed `kms:GenerateDataKey` on the key, which
   storing an object under it takes, can write a plaintext manifest the check
   accepts. Each fleet writer is allowed that for its own prefix, so a compromised
