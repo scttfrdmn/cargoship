@@ -39,11 +39,17 @@ func onSMB1732(t *testing.T, src string) *atomic.Int32 {
 		if err := realFstatfs(fd, buf); err != nil {
 			return err
 		}
-		buf.Type = cifsSuperMagic
+		setFSType(&buf.Type, cifsSuperMagic)
 		return nil
 	}
 	return opens
 }
+
+// setFSType sets a statfs f_type to magic. The field is an int32, uint32 or
+// int64 by architecture, and cifs's magic, above 2^31, isn't a constant an
+// int32 can hold (#2500), so it's converted at run time, as the kernel
+// stores it: negative in an int32.
+func setFSType[T ~int32 | ~uint32 | ~int64](p *T, magic uint32) { *p = T(magic) }
 
 // writeFiles1732 writes n files named name%d.dat under dir, of size bytes.
 func writeFiles1732(t *testing.T, dir string, n, size int) {

@@ -2,12 +2,15 @@
 
 package manifest
 
-import "os"
+import (
+	"io"
+	"os"
+)
 
 // makesShortNames reports whether the volume under destDir, which root
 // holds, gives a file it creates an 8.3 short name (#2071): false, as only a
 // restore on Windows looks for them, and nothing is assumed.
-func makesShortNames(_ *os.Root, _ string) (makes bool, assumed error) {
+func makesShortNames(_ *os.Root, _ string, _ io.Writer) (makes bool, assumed error) {
 	return false, nil
 }
 
