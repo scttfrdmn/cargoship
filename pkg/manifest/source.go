@@ -655,10 +655,14 @@ const fleetFullVersionWay = "(the `sync --force` this refusal names in full at i
 // s3_config.kms_key_id stores a full version (#2513 review, I1). The command
 // its cycle's refusal names in full at its end passes neither --kms-key-id
 // nor --encrypt-manifest, so it would store one with a plaintext manifest,
-// under no key: its config gets a key first.
-const fleetKeylessFullWay = "set s3_config.kms_key_id, and encrypt_manifest, in the config first, and the `sync " +
-	"--force` a cycle's refusal then names in full at its end stores it under that key, encrypted; as configured now, " +
-	"with no key, the one this refusal names stores it with a plaintext manifest, the dataset's file names in the clear"
+// and its data under the bucket's default encryption: its config gets a key
+// first. #2513 review 2, N-a: sentences of their own, after the one that
+// names the full version; and a cycle that trusts the keys builds instead,
+// naming no command, so the command is a refused cycle's.
+const fleetKeylessFullWay = "To store one encrypted, set s3_config.kms_key_id and `encrypt_manifest: true` in the " +
+	"config first: the `sync --force` a refused cycle then names in full stores it under that key. As configured now, " +
+	"with no key, the one this refusal names stores a plaintext manifest, the dataset's file names in the clear, and " +
+	"its data under the bucket's default encryption, outside any key of the dataset's."
 
 // fullWays is fullVersionWays, or fleetFullVersionWay for an agent run with a
 // config (#2497).
@@ -676,13 +680,23 @@ func (e *ManifestKeyError) fullWays() string {
 // writer with no key of its own (keyOver), so for an agent run with a
 // config (TrustIn, #2497) that is one whose config sets no
 // s3_config.kms_key_id: the command its cycle's refusal ends with stores no
-// full version under k, nor encrypted, and it names no key, but says how
-// the config gets one first (fleetKeylessFullWay, #2513 review, I1).
+// full version under k, nor encrypted, so it names no key and no command,
+// and keylessFullWay says how the config gets one first (#2513 review, I1).
 func (e *ManifestKeyError) fullVersionUnder(k string) string {
 	if e.TrustIn != "" {
-		return "full version (" + fleetKeylessFullWay + ")"
+		return "full version"
 	}
 	return "full version (sync --force --kms-key-id " + shellarg.Quote(k) + " --encrypt-manifest)"
+}
+
+// keylessFullWay is fleetKeylessFullWay, led by a space, for an agent run
+// with a config, after the sentence that names fullVersionUnder; "" for any
+// other writer, whose fullVersionUnder names its command.
+func (e *ManifestKeyError) keylessFullWay() string {
+	if e.TrustIn != "" {
+		return " " + fleetKeylessFullWay
+	}
+	return ""
 }
 
 // staysEncrypted says what a full version fullVersionUnder names keeps: its
@@ -782,9 +796,9 @@ func (e *ManifestKeyError) way() string {
 			"bucket's default encryption. If that is this dataset's history, %s to read it. If %s is the account's AWS managed key (aws kms describe-key --key-id "+
 			"alias/aws/s3 shows that key's ARN), S3 lets anyone who may write to the bucket store objects under it, so "+
 			"trusting it accepts any plaintext version stored under it over upload %s: trust it only for that read, "+
-			"knowing that. A %s builds on neither version%s. If you don't know that history, or %s, "+
+			"knowing that. A %s builds on neither version%s.%s If you don't know that history, or %s, "+
 			"someone else stored one of these versions, and the dataset was tampered with", e.trustArgs(e.Key, e.Want),
-			e.Want, e.UploadID, e.fullVersionUnder(e.Key), e.staysEncrypted(), e.Key)
+			e.Want, e.UploadID, e.fullVersionUnder(e.Key), e.staysEncrypted(), e.keylessFullWay(), e.Key)
 	}
 	if e.keyChange() {
 		// #2415: both keys, and both versions, which Error's head and judged
@@ -884,10 +898,11 @@ func (e *ManifestKeyError) aliasWay() string {
 		"or write a %[13]s, "+
 		"which builds on neither "+
 		"version: a read of it, or of a version after it, needn't trust %[1]s, but a restore that selects upload %[7]s, "+
-		"or a version that builds on it, still reads both, and needs it. If %[1]s is no key %[2]s named while the "+
+		"or a version that builds on it, still reads both, and needs it.%[14]s If %[1]s is no key %[2]s named while the "+
 		"dataset was written, someone else stored upload %[4]s again, and the dataset was tampered with", e.Key, e.Alias,
 		object, e.UploadID, bucket, path.Dir(key), e.Over, storer, bound, shellarg.Quote(bucket), shellarg.Quote(e.Alias),
-		e.trustArgs(e.Key), e.fullVersionUnder(e.Key)) // #2430: trustArgs; #2497: fullVersionUnder
+		e.trustArgs(e.Key), e.fullVersionUnder(e.Key), // #2430: trustArgs; #2497: fullVersionUnder
+		e.keylessFullWay()) // #2513 review 2, N-a
 }
 
 // splitS3URL returns the bucket and key of url, s3://bucket/key; "" for

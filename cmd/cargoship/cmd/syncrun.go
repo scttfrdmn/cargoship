@@ -4472,12 +4472,14 @@ func parentRefusedError(p syncRunParams, err error, way string) error {
 //
 // #2518: a refusal of data under a key S3 names none of has no key to list,
 // and lists none: the way past is the data's encryption, or the full version.
+// #2513 review 2, N-b: it follows "once you know the dataset is genuine,"
+// (parentRefusedError), so it leads with what to do.
 func fleetTrustKeyWay(k *manifest.ManifestKeyError, full string) string {
 	if k.Key == "" {
-		return fmt.Sprintf("the data is under a KMS key S3 didn't name, so no key listed in the config's "+
-			"trust_manifest_keys gets past it: check how the object the refusal names is stored (aws s3api head-object "+
-			"shows its SSEKMSKeyId), and if S3's answer was incomplete, the next cycle asks again. To stop building on "+
-			"this version, %s", full)
+		return fmt.Sprintf("check how the object the refusal names is stored (aws s3api head-object shows its "+
+			"SSEKMSKeyId): the data is under a KMS key S3 didn't name, so no key listed in the config's "+
+			"trust_manifest_keys gets past it, and if S3's answer was incomplete, the next cycle asks again. To stop "+
+			"building on this version, %s", full)
 	}
 	return fmt.Sprintf("if %s is a key this writer sealed under before a move to %s (a new s3_config.kms_key_id, or "+
 		"the alias it names re-pointed), list it in the config's trust_manifest_keys. Each cycle checks the chain it "+

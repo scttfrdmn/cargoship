@@ -30,14 +30,16 @@ func TestManifestKeyError_AnAgentRunWithAConfigIsNotToldToSyncForce(t *testing.T
 	const where = "the config's trust_manifest_keys"
 	k1, k2 := sealedK1.KMSKeyID, sealedK2.KMSKeyID
 	def := "arn:aws:kms:us-west-2:111122223333:key/bucket-default"
-	const keyless = "set s3_config.kms_key_id, and encrypt_manifest, in the config first"
+	const keyless = "set s3_config.kms_key_id and `encrypt_manifest: true` in the config first"
 	// The texts, as the agent reads them (fleetFullVersionWay,
-	// fleetKeylessFullWay).
+	// fleetKeylessFullWay). #2513 review 2, N-a: the keyless one is
+	// sentences of its own, after the one that names the full version.
 	const (
 		agentWay   = "(the `sync --force` this refusal names in full at its end stores one)"
-		keylessWay = keyless + ", and the `sync --force` a cycle's refusal then names in full at its end stores it " +
-			"under that key, encrypted; as configured now, with no key, the one this refusal names stores it with a " +
-			"plaintext manifest, the dataset's file names in the clear"
+		keylessWay = "To store one encrypted, " + keyless + ": the `sync --force` a refused cycle then names in full " +
+			"stores it under that key. As configured now, with no key, the one this refusal names stores a plaintext " +
+			"manifest, the dataset's file names in the clear, and its data under the bucket's default encryption, " +
+			"outside any key of the dataset's."
 	)
 	for _, tc := range []struct {
 		name string
@@ -64,7 +66,7 @@ func TestManifestKeyError_AnAgentRunWithAConfigIsNotToldToSyncForce(t *testing.T
 				Want: def, Over: "v2", Keyless: true},
 			flag: "A full version (sync --force --kms-key-id " + k1 + " --encrypt-manifest) builds on neither version, " +
 				"and stays encrypted",
-			want: "A full version (" + keylessWay + ") builds on neither version. If you don't know",
+			want: "A full version builds on neither version. " + keylessWay + " If you don't know",
 			not:  "stays encrypted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,7 +104,8 @@ func TestManifestKeyError_AnAgentRunWithAConfigIsNotToldToSyncForce(t *testing.T
 		t.Log(err)
 		assert.Contains(t, err.Error(), "list "+k.KMSKeyID+" in "+where)
 		assert.NotContains(t, err.Error(), "sync --force --kms-key-id", "an agent run with a config isn't told to run another command")
-		assert.Contains(t, err.Error(), "or write a full version ("+keylessWay+"), which builds on neither version")
+		assert.Contains(t, err.Error(), "or write a full version, which builds on neither version: a read of it")
+		assert.Contains(t, err.Error(), "still reads both, and needs it. "+keylessWay+" If ")
 		assert.NotContains(t, err.Error(), "full version under "+k.KMSKeyID, "it names no key its command doesn't pass")
 
 		f, c = buildChain(chain)
