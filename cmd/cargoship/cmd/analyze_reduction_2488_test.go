@@ -262,6 +262,26 @@ func TestAnalyzeTable_RoundsItsBoundsTheWayTheyErr(t *testing.T) {
 	assert.Contains(t, lineOf(t, buf.String(), "Projected Monthly Cost"), "$114.36 net (list $124.31, savings $9.95)")
 }
 
+// TestAnalyzeTable_RoundsTheContractSavingsAsABound pins #2502's round-3
+// review, N1. With contract pricing a bound's list price and net were each
+// rounded and the savings beside them were their difference, which adds up
+// but in about half the cases is on the wrong side of the savings' own
+// bound: "$0.80 net (list $0.87, savings $0.07)" where the contract saves at
+// least $0.069993. The net and the savings are each rounded the way the
+// bound errs, and the list is their sum.
+func TestAnalyzeTable_RoundsTheContractSavingsAsABound(t *testing.T) {
+	r := analysis2488(0, 0, 20, 11.554)
+	cur, proj := r.CurrentCosts, r.ProjectedCosts
+	cur.StorageCostListNet = pricingpkg.NewAmount(0.874923, 0.80493)
+	proj.TotalMonthlyCost, proj.TotalMonthlyCostListNet = 114.354412, pricingpkg.NewAmount(124.355, 114.354412)
+	cur.PerObjectAtLeast, proj.PerObjectAtMost = true, true
+	var buf bytes.Buffer
+	require.NoError(t, outputAnalysisTable(&buf, r, true, true))
+	out := buf.String()
+	assert.Contains(t, lineOf(t, out, "Storage Cost:"), "$0.80 net (list $0.86, savings $0.06)")
+	assert.Contains(t, lineOf(t, out, "Projected Monthly Cost"), "$114.36 net (list $124.37, savings $10.01)")
+}
+
 // TestAnalyzeTable_RoundsTheSavingsDown pins #2502's round-2 review: with a
 // side a bound, the savings at list prices and the annual savings are the
 // least they can be, rounded down, as the monthly savings are. Only the
