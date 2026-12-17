@@ -482,15 +482,22 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   first object found is outside KMS takes up to two more `HEAD`s of its data.
   A `HEAD` of one of those that fails ends the search with that failure, as
   one of the first object does. Plain `verify` reports that it couldn't check
-  the version, and how the `HEAD` failed decides the rest:
+  the version when its `HEAD`s reach it: they stop at the first data found
+  under a KMS key, so one under a version whose own data is under its key
+  isn't reached, and a read of that version's data fails as below. How the
+  `HEAD` failed decides the rest:
   - **S3 refused it (403).** The version is unseen, as when the first object's
     `HEAD` is refused: S3 answers 403 for a missing object to a caller without
     `s3:ListBucket`. `sync` judges it by the key its manifest records, and a
     read judges each object it reads.
-  - **S3 or the network may not fail so again.** That is a 5xx, or a throttle
-    the SDK's retries didn't outlast. The version is unchecked: `sync` doesn't
-    build on it, and a read fails (exit `1`) and says to run the command
-    again, without suggesting a trust flag. The trust flags still get past it.
+  - **S3 or the network may not fail so again.** That is a 5xx other than a
+    501 or 505, a throttle the SDK's retries didn't outlast, or no answer (a
+    timeout or a reset connection, not a TLS certificate that doesn't
+    verify). The version is unchecked: `sync` doesn't build on it, and a
+    read fails (exit `1`) and says to run the command again, without
+    suggesting a trust flag. The trust flags still get past it. A read
+    whose `HEAD` of the version's manifest object fails so leaves the
+    version unchecked too.
   - **Any other failure.** A read refuses the version, and the trust flags get
     past that. S3 fails a `HEAD` this way (a 400) for an object stored under
     SSE-C, which anyone who may write to the bucket can store.

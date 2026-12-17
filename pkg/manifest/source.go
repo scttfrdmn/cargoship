@@ -810,10 +810,10 @@ func (e *ManifestKeyError) Unwrap() []error {
 var ErrManifestUnchecked = errors.New("couldn't check a plaintext manifest against how its data is stored")
 
 // ManifestUncheckedError is a read's ErrManifestUnchecked (#2404 review round
-// 4, nit a): how the data a version's manifest decides is stored couldn't be
-// read, for a failure S3 or the network may not repeat (passingFailure), a
-// 5xx or a throttle the SDK's retries didn't outlast, so the version wasn't
-// judged. A read refused it as not trusted, and said to pass
+// 4, nit a): how the data a version's manifest decides is stored, or how the
+// manifest object itself is stored (round 5, nit 3), couldn't be read, for a
+// failure S3 or the network may not repeat (passingFailure), a 5xx or a
+// throttle the SDK's retries didn't outlast, so the version wasn't judged. A read refused it as not trusted, and said to pass
 // --trust-manifest-key: advice to trust a key, for a failure a retry
 // clears. It isn't ErrManifestDowngrade: nothing showed the manifest isn't
 // trusted. Its data isn't read until it is judged, as before, and the trust
@@ -825,12 +825,13 @@ type ManifestUncheckedError struct {
 	Err                error
 }
 
-// Error says which manifest wasn't checked, why, and to run the command
-// again.
+// Error says which manifest wasn't checked, and why. That the command is
+// to be run again is the command's to say, once, in the hint it gives with
+// it (#2404 review round 5, nit 5).
 func (e *ManifestUncheckedError) Error() string {
 	return fmt.Sprintf("upload %s's manifest %s couldn't be checked against how the data it reads is stored: %v. "+
 		"That is a failure S3 or the network may not repeat, and no data is read through the manifest until it is "+
-		"checked: run the command again", e.UploadID, e.Location, e.Err)
+		"checked", e.UploadID, e.Location, e.Err)
 }
 
 // Unwrap returns ErrManifestUnchecked and Err.
@@ -1250,6 +1251,11 @@ type storedManifest struct {
 	written  time.Time
 	err      error
 	verdicts map[ObjectEncryption]error
+	// failed is judge's verdict for err, a HEAD of the manifest that failed,
+	// once failedDone: the version's, once, however many of its objects are
+	// judged (#2404 review round 5, nit 3).
+	failed     error
+	failedDone bool
 	// over is its verdict against the data of the encrypted version it
 	// builds on (overVerdict, #2232), once overDone; keyed, against the key
 	// that version is sealed under (keyOver, #2421 review), once judged.
@@ -2756,6 +2762,19 @@ func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectE
 		Data: enc, DataKey: key, DataUploadID: g.versionOf(key), Err: sm.err, Over: over}
 	switch {
 	case sm.err != nil:
+		// #2404 review round 5, nit 3: a failure S3 or the network may not
+		// repeat leaves the version unchecked, as one of a HEAD of its data
+		// does (judgeChain); any other is a refusal. Either is the version's
+		// once.
+		if !sm.failedDone {
+			sm.failedDone = true
+			if passingFailure(sm.err) {
+				sm.failed = g.uncheckedOf(sm, sm.err)
+			} else {
+				sm.failed = g.refuse(refusal)
+			}
+		}
+		return sm.failed
 	case !sm.found:
 		refusal.Err = errors.New("no manifest object for it was found")
 	case sm.enc.KMS() && sm.enc.KMSKeyID == enc.KMSKeyID:
@@ -2798,7 +2817,14 @@ func (g *ManifestStorageGuard) refuse(refusal *UnauthenticatedManifestError) err
 // --trust-manifest-key naming the key an encrypted one is sealed under,
 // --trust-plaintext-manifest for a plaintext one.
 func (g *ManifestStorageGuard) unchecked(ctx context.Context, id string, lookup error) error {
-	sm := g.manifestOf(ctx, id)
+	return g.uncheckedOf(g.manifestOf(ctx, id), lookup)
+}
+
+// uncheckedOf is unchecked for sm, the version's manifest: lookup is a HEAD
+// of the data it decides, or of the manifest object itself (judge), that
+// failed so.
+func (g *ManifestStorageGuard) uncheckedOf(sm *storedManifest, lookup error) error {
+	id := sm.uploadID
 	e := &ManifestUncheckedError{UploadID: id, Location: sm.location, Err: lookup}
 	trusted := g.trust && !sm.encrypted
 	if sm.encrypted {

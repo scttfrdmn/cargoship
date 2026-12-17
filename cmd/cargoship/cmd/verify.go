@@ -777,23 +777,40 @@ func manifestTrustHint(err error) string {
 // " to `cargoship restore`", so a refusal of both kinds names the command for
 // both flags (#2454 review, R2).
 func trustHintTo(err error, to string) string {
-	var unchecked *manifest.ManifestUncheckedError
-	retry := errors.As(err, &unchecked)
-	if retry && !errors.Is(err, manifest.ErrManifestDowngrade) {
+	if uncheckedOnly(err) {
 		return retryCheckHint
 	}
+	return flagHintTo(err, to) + retrySuffix(err)
+}
+
+// flagHintTo is trustHintTo's flags alone, for err's refusals.
+func flagHintTo(err error, to string) string {
 	var plain *manifest.UnauthenticatedManifestError
-	hint := trustPlaintextHint + to
 	switch key := errors.Is(err, manifest.ErrManifestKeyNotTrusted); {
 	case key && errors.As(err, &plain):
-		hint = trustPlaintextHint + to + "; " + keyTrustHint(err) + to
+		return trustPlaintextHint + to + "; " + keyTrustHint(err) + to
 	case key:
-		hint = keyTrustHint(err) + to
+		return keyTrustHint(err) + to
 	}
-	if retry {
-		hint += "; " + retryCheckHint
+	return trustPlaintextHint + to
+}
+
+// uncheckedOnly reports whether err, a guard's, holds checks that couldn't
+// run (manifest.ManifestUncheckedError) and no refusal: its hint names no
+// trust flag, only retryCheckHint.
+func uncheckedOnly(err error) bool {
+	var unchecked *manifest.ManifestUncheckedError
+	return errors.As(err, &unchecked) && !errors.Is(err, manifest.ErrManifestDowngrade)
+}
+
+// retrySuffix is "; " and retryCheckHint when err holds a check that
+// couldn't run, to follow the flags its refusals name; "" otherwise.
+func retrySuffix(err error) string {
+	var unchecked *manifest.ManifestUncheckedError
+	if errors.As(err, &unchecked) {
+		return "; " + retryCheckHint
 	}
-	return hint
+	return ""
 }
 
 // reportManifestStorage prints what storage found about the upload's

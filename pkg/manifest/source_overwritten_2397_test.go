@@ -2,11 +2,16 @@ package manifest
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -535,6 +540,9 @@ func TestManifestStorageGuard_ASampleThatFailsIsJudgedByHowItFailed(t *testing.T
 	slowDown := &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate"}
 	internal := &smithy.GenericAPIError{Code: "InternalError", Message: "We encountered an internal error. Please try again."}
 	sseC := &smithy.GenericAPIError{Code: "BadRequest", Message: "Bad Request"}
+	// sseCSent is the SDK's own error for that 400 (#2404 review round 5,
+	// nit 5): a status, which passingFailure reads first.
+	sseCSent := sdkHeadError(http.StatusBadRequest, "BadRequest", "Bad Request")
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 	ctx := context.Background()
 
@@ -576,6 +584,9 @@ func TestManifestStorageGuard_ASampleThatFailsIsJudgedByHowItFailed(t *testing.T
 		{name: "InternalError at the second sample", chain: genuine, sample: 1, err: internal, want: unchecked},
 		{name: "SSE-C's 400 at the second sample", chain: genuine, sample: 1, err: sseC, want: refused},
 		{name: "SSE-C's 400 at the third sample", chain: genuineThird, sample: 2, err: sseC, want: refused},
+		{name: "SSE-C's 400, as the SDK gives it, at the first sample", chain: genuine, sample: 0, err: sseCSent, want: refused},
+		{name: "SSE-C's 400, as the SDK gives it, at the second sample", chain: genuine, sample: 1, err: sseCSent, want: refused},
+		{name: "SSE-C's 400, as the SDK gives it, at the third sample", chain: genuineThird, sample: 2, err: sseCSent, want: refused},
 		{name: "a 403 at the second sample, under a planted manifest", chain: planted, sample: 1, err: denied, want: unseen},
 		{name: "a 403 at the third sample, under a planted manifest", chain: planted, sample: 2, err: denied, want: unseen},
 	} {
@@ -619,7 +630,8 @@ func TestManifestStorageGuard_ASampleThatFailsIsJudgedByHowItFailed(t *testing.T
 				assert.ErrorIs(t, err, ErrManifestUnchecked)
 				assert.ErrorIs(t, err, tc.err)
 				assert.NotErrorIs(t, err, ErrManifestDowngrade, "nothing showed the manifest isn't trusted")
-				assert.Contains(t, err.Error(), "run the command again")
+				assert.Contains(t, err.Error(), "That is a failure S3 or the network may not repeat")
+				assert.NotContains(t, err.Error(), "run the command again", "the command's hint says so (round 5, nit 5)")
 				assert.NotContains(t, err.Error(), "--trust-manifest-key", "no advice to trust a key for it")
 				assert.NotContains(t, err.Error(), "--trust-plaintext-manifest")
 				assert.ErrorIs(t, g.Err(), ErrManifestUnchecked, "verify --deep fails on it")
@@ -655,6 +667,12 @@ func (timeoutErr) Temporary() bool { return true }
 // version unchecked for: a failure S3 or the network may not repeat. S3's
 // answer to the request itself, which a retry gets again, isn't one.
 func TestPassingFailure(t *testing.T) {
+	// sent is the SDK's error for a HEAD whose request got no answer, for err.
+	sent := func(err error) error {
+		return &smithy.OperationError{ServiceID: "S3", OperationName: "HeadObject", Err: &smithyhttp.RequestSendError{
+			Err: &url.Error{Op: "Head", URL: "https://b.s3.us-west-2.amazonaws.com/k", Err: err},
+		}}
+	}
 	status := func(code int, apiCode string) error {
 		return &smithy.OperationError{ServiceID: "S3", OperationName: "HeadObject", Err: &awshttp.ResponseError{
 			ResponseError: &smithyhttp.ResponseError{
@@ -684,6 +702,18 @@ func TestPassingFailure(t *testing.T) {
 		{name: "cancelled", err: fmt.Errorf("HEAD s3://b/k: %w", context.Canceled)},
 		{name: "none", err: nil},
 		{name: "another failure", err: errors.New("HEAD s3://b/k: something else")},
+		// #2404 review round 5, nit 4: a 5xx that S3 gives again, and a
+		// certificate that doesn't verify, aren't passing.
+		{name: "502", err: status(http.StatusBadGateway, "BadGateway"), want: true},
+		{name: "504", err: status(http.StatusGatewayTimeout, "GatewayTimeout"), want: true},
+		{name: "501", err: status(http.StatusNotImplemented, "NotImplemented")},
+		{name: "505", err: status(http.StatusHTTPVersionNotSupported, "HTTPVersionNotSupported")},
+		{name: "a reset connection", err: sent(&net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}), want: true},
+		{name: "a timeout, as the SDK sends it", err: sent(timeoutErr{}), want: true},
+		{name: "an unknown certificate authority",
+			err: sent(&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{Cert: &x509.Certificate{}}})},
+		{name: "a certificate for another host", err: sent(x509.HostnameError{Certificate: &x509.Certificate{}, Host: "b.s3.amazonaws.com"})},
+		{name: "an expired certificate", err: sent(x509.CertificateInvalidError{Cert: &x509.Certificate{}, Reason: x509.Expired})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, passingFailure(tc.err))
