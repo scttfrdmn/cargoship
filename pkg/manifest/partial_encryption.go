@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
@@ -139,6 +141,41 @@ func DownloadPartialManifestFromS3WithDecryption(ctx context.Context, s3Client *
 		return nil, fmt.Errorf("download encrypted partial manifest: %w", err)
 	}
 	return DownloadPartialManifestFromS3(ctx, s3Client, bucket, prefix, uploadID)
+}
+
+// DownloadRootedPartialManifest is DownloadPartialManifestFromS3WithDecryption
+// under rootedUploadsPrefix(prefix), where a release before v0.44.0 stored
+// the partial manifest of an upload to s3://b//p it was interrupted in
+// (#2132). delete reads it there, as it reads one under p/uploads/, for an
+// interrupted upload that may build on the one it deletes (#1625, #2141). It
+// is a not-found at a bucket root, which no release stored that way.
+func DownloadRootedPartialManifest(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix,
+	uploadID string) (*Manifest, error) {
+	base := rootedUploadsPrefix(prefix)
+	if base == "" {
+		return nil, fmt.Errorf("no partial manifest of upload %s under s3://%s//: %w", uploadID, bucket,
+			&types.NoSuchKey{Message: aws.String("no rooted uploads prefix at a bucket root")})
+	}
+	root := base + uploadID + "/"
+	data, err := downloadS3Object(ctx, s3Client, bucket, root+PartialEncryptedManifestFileNameGZ)
+	var m *Manifest
+	switch {
+	case err == nil:
+		if m, err = DecryptPartialManifest(ctx, kmsClient, data, uploadID); err != nil {
+			return nil, err
+		}
+	case !isNotFound(err):
+		return nil, fmt.Errorf("download encrypted partial manifest: %w", err)
+	default:
+		if data, err = downloadS3Object(ctx, s3Client, bucket, root+PartialManifestFileNameGZ); err != nil {
+			return nil, fmt.Errorf("failed to download partial manifest from S3: %w", err)
+		}
+		if m, err = FromJSONCompressed(data); err != nil {
+			return nil, err
+		}
+	}
+	markMoved(ctx, s3Client, bucket, prefix, m)
+	return m, nil
 }
 
 // encryptedPartialsSince is when every --encrypt-manifest upload's partial

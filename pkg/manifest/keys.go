@@ -124,6 +124,61 @@ func rootedRoots(m *Manifest) []string {
 	return roots
 }
 
+// RootedUploadRoots returns rootedRoots(m) for a manifest that records the
+// prefix "/p" (IsRootedPrefix), and nil for any other: the roots a delete of
+// such an upload held rooted lists and removes its objects from (#2141).
+func RootedUploadRoots(m *Manifest) []string {
+	if m == nil || !IsRootedPrefix(m.Prefix) {
+		return nil
+	}
+	return rootedRoots(m)
+}
+
+// RootedUploadsPrefix is rootedUploadsPrefix, for a reader outside the
+// package: "/p/uploads/", where a release before v0.44.0 stored the uploads
+// of s3://b//p, and "" at a bucket root. delete lists it for the versions
+// stored there that may build on the one it deletes (#2141).
+func RootedUploadsPrefix(prefix string) string {
+	return rootedUploadsPrefix(prefix)
+}
+
+// RootedManifestObjectKeys is ManifestObjectKeys under
+// RootedUploadsPrefix(prefix): every key a release before v0.44.0 stored
+// upload uploadID's final manifest at for s3://b//p, nil at a bucket root.
+func RootedManifestObjectKeys(prefix, uploadID string) []string {
+	base := rootedUploadsPrefix(prefix)
+	if base == "" {
+		return nil
+	}
+	var keys []string
+	for _, name := range []string{ManifestFileNameGZ, ManifestFileName, EncryptedManifestFileNameGZ, EncryptedManifestFileName} {
+		keys = append(keys, base+uploadID+"/"+name)
+	}
+	return keys
+}
+
+// RootedCleanedAtBucketRoot reports whether path.Join cleans the rooted
+// prefix "/p" to the bucket root, as it cleans "/x/..": a release before
+// v0.44.0 then stored a direct upload's files under /uploads/<id>/
+// (RootedCleanedRoot), which is also the bucket root's root before #1012,
+// and the readers don't read them there (rootedCleanedPrefix). So a delete
+// of such an upload held rooted can't name them, and refuses (#2141).
+func RootedCleanedAtBucketRoot(prefix string) bool {
+	return IsRootedPrefix(prefix) && path.Join(prefix, uploadsDir) == path.Join("/", uploadsDir)
+}
+
+// MayPredateV044 reports whether a release before v0.44.0 may have written
+// m. Such a release stored an upload to s3://b//p under /p/uploads/<id>/
+// (#2132), and could build one there on a version under p/uploads/, as
+// `upload --incremental --prev-manifest` builds one on any parent. A
+// manifest records its format version, not the release that wrote it, and
+// every release before v0.51.0 wrote a format before 2.3 (#1504): v0.43.1's
+// and v0.44.0's manifests are both 2.2, with the same fields. So m may be
+// one when its format is before 2.3, or not recorded (#2141).
+func MayPredateV044(m *Manifest) bool {
+	return m != nil && !manifestAtLeast(m.Version, 2, 3)
+}
+
 // IsRootedPrefix reports whether prefix is "/p", the prefix a release before
 // v0.44.0 recorded for an upload to s3://b//p, and stored it under
 // (rootedUploadsPrefix, #2132).

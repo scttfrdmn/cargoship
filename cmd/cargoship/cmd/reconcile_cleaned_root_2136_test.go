@@ -323,8 +323,8 @@ func TestBudgetReconcile_JudgesTheUploadStoredAtTheCleanedPrefixAsACopy(t *testi
 // #2139's rooted uploads (#2132). V's manifest at x//y/uploads/V/ records the
 // prefix "/x//y", as a v0.44.0–v0.51.1 resume of a state saved for
 // s3://b//x//y stores it, and its chunk is under /x//y/uploads/V/, where that
-// release stored it. V is held rooted (manifest.HeldRooted), so delete
-// refuses it, and its manifest stays. holdCleanedRoots judges only an upload
+// release stored it. V is held rooted (manifest.HeldRooted), and its
+// manifest stays. holdCleanedRoots judges only an upload
 // with no final manifest at the location, so it leaves V to the listing of
 // s3://b/x//y, which finds its manifest and none of its data there: V's
 // entry is left as it is (manifest_only), not closed as gone, whether V's
@@ -350,8 +350,9 @@ func TestBudgetReconcile_LeavesARootedUploadToItsListing(t *testing.T) {
 				f.put("b", k, n, s3types.ObjectStorageClassStandard, cleanedAt)
 			}
 			recordV2136(t, "s3://b/x//y")
-			require.ErrorContains(t, refuseRootedDelete(context.Background(), f, m, "b", "x//y"), "refusing to delete upload V",
-				"#2139's refusal applies")
+			held, err := manifest.HeldRooted(context.Background(), f, "b", "x//y", m)
+			require.NoError(t, err)
+			require.True(t, held, "V is held rooted")
 			f.listed = nil
 
 			out, err := reconcileRun(t, f, reconcileOptions{apply: true})
