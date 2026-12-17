@@ -477,6 +477,14 @@ type ManifestKeyError struct {
 	// (refuseSealedData). DataOn is when the data was stored.
 	Compacted           string
 	CompactedOn, DataOn time.Time
+	// Rotation is, for a read's refusal, a plaintext version below UploadID
+	// that names no data and records a KMS key for it, as a deletion-only
+	// sync writes one, whose manifest a HEAD, RotationErr, couldn't check
+	// (#2507 review round 2, M1): stored under Key, it would show that sync
+	// rotated the dataset to Key, and the version wouldn't be refused
+	// (#2501). A retry may show it.
+	Rotation    string
+	RotationErr error
 	// TrustIn is where a writer's trusted keys are listed, as its refusal
 	// names it (ManifestStorageGuard.TrustListedIn, #2430 review): "" for
 	// --trust-manifest-key.
@@ -512,7 +520,21 @@ func (e *ManifestKeyError) Error() string {
 		return fmt.Sprintf("%s, and couldn't be checked against how the data it reads is stored: %v. Nothing else shows "+
 			"that key is the dataset's, so it is not trusted; %s", head, e.Err, e.way())
 	}
-	return fmt.Sprintf("%s, but %s. %s; %s%s", head, e.judged(), sealedWhy, e.way(), e.compactedWhy())
+	return fmt.Sprintf("%s, but %s. %s; %s%s%s", head, e.judged(), sealedWhy, e.way(), e.compactedWhy(), e.rotationWhy())
+}
+
+// rotationWhy says, for a refusal whose walk passed a deletion-only version
+// whose manifest it couldn't check (Rotation, #2507 review round 2, M1), that
+// a retry may show that version rotated the dataset to Key; "" for any other
+// refusal.
+func (e *ManifestKeyError) rotationWhy() string {
+	if e.Rotation == "" {
+		return ""
+	}
+	return fmt.Sprintf(". But first run it again: upload %[1]s, below it, names no data and records a KMS key for it, "+
+		"as a sync that only deleted files writes one, and if its manifest is stored under %[2]s, that sync rotated "+
+		"this dataset to %[2]s and upload %[3]s isn't refused (#2501); a HEAD of that manifest failed: %[4]v",
+		e.Rotation, e.Key, e.UploadID, e.RotationErr)
 }
 
 // compactedWhy says, for a refusal of data a compacted version's manifest
@@ -1827,7 +1849,8 @@ func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refu
 // was stored before v0.44.0, as releases before v0.43.0 stored a
 // --kms-key-id upload's data under the bucket's default key (#946): that is
 // noted, and the walk goes on below it, where a HEAD that fails is err, as
-// it is a read's.
+// it is a read's. So is a HEAD of a deletion-only version's manifest that
+// fails (rotatedTo), wherever it is (#2507 review round 2, M1).
 func (g *ManifestStorageGuard) keyBelowPlaintext(ctx context.Context, from int, overKey string) (key, object, below string,
 	err error) {
 	past := false // past data a read notes, which the plaintext version's own check doesn't go below
@@ -1837,13 +1860,14 @@ func (g *ManifestStorageGuard) keyBelowPlaintext(ctx context.Context, from int, 
 			return "", "", "", nil // checkSealedKeys judges the key it is sealed under
 		}
 		switch rotated, err := g.rotatedTo(ctx, k, overKey); {
-		case err != nil && past:
-			return "", "", "", fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, err)
 		case err != nil:
-			// #2507 review, N2: the version's own check, judgeVersion, which
-			// HEADs its manifest too, reports it as unchecked when data
-			// below it is under a KMS key, which alone could refuse.
-			return "", "", "", nil
+			// #2507 review, N2: it shows nothing either way. Round 2, M1:
+			// it is unchecked here even where the version's own check,
+			// judgeVersion, which HEADs its manifest too, reports it, as
+			// --trust-plaintext-manifest makes that a note, and the flag
+			// trusts no key: the walk would go on to data below it, whose
+			// key this writer may not trust.
+			return "", "", "", fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, err)
 		case rotated:
 			return "", "", "", nil // #2501: it shows overKey, as a read's walk has it
 		}
@@ -2818,8 +2842,15 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 			return walk{verdict: g.refuseKey(&refusal)}
 		}
 		switch rotated, err := g.rotatedTo(ctx, k, key); {
-		case err != nil:
-			return walk{lookup: err}
+		case err != nil && refusal.Rotation == "":
+			// #2507 review round 2, M1: it shows nothing either way, so
+			// the walk goes on, and a refusal it reaches names it. Ending
+			// the walk here made it a refusal for the HEAD alone, which
+			// trusting the key this version is sealed under got past, and
+			// --trust-plaintext-manifest past the version's own check:
+			// a key change that needs both keys trusted was trusted with
+			// one.
+			refusal.Rotation, refusal.RotationErr = below, err
 		case rotated:
 			return walk{} // #2501
 		}

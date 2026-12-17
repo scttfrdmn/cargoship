@@ -171,8 +171,11 @@ reader then judges the key against the dataset's:
   ([#2501](https://github.com/scttfrdmn/cargoship/issues/2501)). So a dataset
   rotated to a new key by a sync that only deleted files, and then encrypted
   under that key, reads. Before, the rotation was charged to the encrypted
-  version, and the dataset was refused. Anyone who may use a key can store such
-  a manifest under it, so a read also takes one planted under a key the planter
+  version, and the dataset was refused. A HEAD of that manifest that fails, as
+  a throttle does, shows nothing either way: the walk goes on below it, and a
+  refusal it reaches stays a change of key, trusted only with both keys, and
+  names the failed HEAD and says to run the command again first. Anyone who may
+  use a key can store such a manifest under it, so a read also takes one planted under a key the planter
   may use, with a version sealed under that key over it, as a key change
   ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)), as it takes
   one that names a data object of its own under that key.
@@ -337,8 +340,11 @@ says how to trust them: a change of key is trusted only when both keys are
     of a deletion-only version's manifest, as above
     ([#2501](https://github.com/scttfrdmn/cargoship/issues/2501)). A
     writer refuses that key unless it is its own or trusted, and it judges the
-    version it would seal over a plaintext HEAD the same way. Anyone who may write
-    to the bucket can store a plaintext manifest, and the data it names under a key
+    version it would seal over a plaintext HEAD the same way. A HEAD of a
+    deletion-only version's manifest that fails leaves the chain unchecked,
+    which `--trust-plaintext-manifest` doesn't get past: that flag trusts no
+    key, and the data below may be under one the writer doesn't. Anyone who may
+    write to the bucket can store a plaintext manifest, and the data it names under a key
     they may use (the account's `aws/s3` key among them), in place of a version.
     So `sync --kms-key-id K2 --encrypt-manifest` over a plaintext dataset under K1
     is refused, and passes with `--trust-manifest-key K1` on each run while the

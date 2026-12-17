@@ -177,8 +177,11 @@ func TestManifestStorageGuard_ARotationPlantOverACompactedVersion(t *testing.T) 
 // failed (a throttle, a 5xx) was taken to show no key change (#2501), so a
 // genuine dataset rotated by a deletion-only sync was refused with the
 // rotation charged to the encrypted version over it, and told to trust both
-// keys, and a writer under the new key was too. It fails as a failed HEAD of
-// data fails: the version couldn't be checked, which a retry may.
+// keys, and a writer under the new key was too. A writer fails as for a
+// failed HEAD of data: the version couldn't be checked, which a retry may.
+// A read's refusal stays a key change, which needs both keys trusted (round
+// 2, M1: TestManifestStorageGuard_AFailedHEADOfARotationsManifestTrustsNoKey),
+// but it names the HEAD that failed, and says to run it again first.
 func TestManifestStorageGuard_AFailedHEADOfARotationsManifestIsntAKeyChange(t *testing.T) {
 	throttled := &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate"}
 	rotation := UploadKey("p", "v2", ManifestFileNameGZ)
@@ -191,23 +194,76 @@ func TestManifestStorageGuard_AFailedHEADOfARotationsManifestIsntAKeyChange(t *t
 		return NewManifestStorageGuard(f, "b", "p", chain[0].id).Chain(c)
 	}
 
+	retry := "But first run it again: upload v2, below it, names no data and records a KMS key for it"
 	err := guard([]chainVersion{v3, v2, v1}).CheckHead(context.Background())
-	require.Error(t, err, "verify")
-	assert.NotErrorIs(t, err, ErrManifestKeyNotTrusted, "verify: the key isn't judged")
-	assert.ErrorIs(t, err, error(throttled), "verify")
+	require.ErrorIs(t, err, ErrManifestKeyNotTrusted, "verify")
+	assert.Contains(t, err.Error(), retry, "verify")
+	assert.Contains(t, err.Error(), "a HEAD of that manifest failed: HEAD s3://b/"+rotation, "verify")
+	assert.Contains(t, err.Error(), "SlowDown", "verify")
 
 	g := guard([]chainVersion{v3, v2, v1}).FailReads()
 	_, err = g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"),
 		Key: aws.String(chunkOf("v3"))})
 	require.ErrorIs(t, err, ErrManifestKeyNotTrusted, "restore")
 	assert.Contains(t, err.Error(), "upload v3's encrypted manifest", "restore")
-	assert.Contains(t, err.Error(), "couldn't be checked against how the data it reads is stored", "restore")
+	assert.Contains(t, err.Error(), retry, "restore")
 	assert.Contains(t, err.Error(), "SlowDown", "restore")
 
 	err = guard([]chainVersion{v2, v1}).WriterKeys([]string{sealedK2.KMSKeyID}).WriterSeals(true).
 		CheckChain(context.Background())
 	require.ErrorIs(t, err, ErrManifestUnchecked, "writer")
 	assert.NotErrorIs(t, err, ErrManifestKeyNotTrusted, "writer")
+}
+
+// TestManifestStorageGuard_AFailedHEADOfARotationsManifestTrustsNoKey pins
+// the #2507 review round 2's M1. N2's fix ended the walk at the failed HEAD,
+// so --trust-plaintext-manifest, which makes a plaintext manifest that
+// couldn't be checked a note, got past the key the walk would have reached
+// below it: a writer under the new key built over data under the old one,
+// which it doesn't trust, and a read trusting only the new key got past a
+// key change that needs both. --trust-plaintext-manifest doesn't trust a
+// key. A HEAD that failed as for an SSE-C object stored over the manifest
+// (a 400) does as a throttle does.
+func TestManifestStorageGuard_AFailedHEADOfARotationsManifestTrustsNoKey(t *testing.T) {
+	rotation := UploadKey("p", "v2", ManifestFileNameGZ)
+	v1 := chainVersion{id: "v1", manifest: sealedAt(sealedK1), data: sealedData(sealedK1), claim: sealedK1.KMSKeyID}
+	v2 := chainVersion{id: "v2", manifest: sealedAt(sealedK2), claim: sealedK2.KMSKeyID}
+	v3 := chainVersion{id: "v3", encrypted: true, manifest: sealedAt(sealedK2), data: sealedData(sealedK2)}
+	for _, failed := range []error{
+		&smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate"},
+		&smithy.GenericAPIError{Code: "BadRequest", Message: "Bad Request"},
+	} {
+		guard := func(chain []chainVersion) *ManifestStorageGuard {
+			f, c := buildChain(chain)
+			f.headErr = map[string]error{rotation: failed}
+			return NewManifestStorageGuard(f, "b", "p", chain[0].id).Chain(c).Trust(true)
+		}
+		code := failed.(*smithy.GenericAPIError).Code
+		read := func(trusted ...string) error {
+			g := guard([]chainVersion{v3, v2, v1}).FailReads().TrustKeys(trusted)
+			_, err := g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"),
+				Key: aws.String(chunkOf("v3"))})
+			return err
+		}
+
+		t.Run(code+"/a writer under the new key", func(t *testing.T) {
+			err := guard([]chainVersion{v2, v1}).WriterKeys([]string{sealedK2.KMSKeyID}).WriterSeals(true).
+				CheckChain(context.Background())
+			require.ErrorIs(t, err, ErrManifestUnchecked, "unchecked, which the flag doesn't note")
+			assert.Contains(t, err.Error(), code)
+		})
+		t.Run(code+"/a restore trusting the new key", func(t *testing.T) {
+			err := read(sealedK2.KMSKeyID)
+			require.ErrorIs(t, err, ErrManifestKeyNotTrusted, "a key change, which needs both keys")
+			msg := err.Error()
+			assert.Contains(t, msg, sealedK1.KMSKeyID, "it names the key below")
+			assert.Contains(t, msg, "upload v2", "it names the rotation it couldn't check")
+			assert.Contains(t, msg, code, "it names the failed HEAD")
+		})
+		t.Run(code+"/a restore trusting both keys", func(t *testing.T) {
+			require.NoError(t, read(sealedK1.KMSKeyID, sealedK2.KMSKeyID))
+		})
+	}
 }
 
 // TestManifestStorageGuard_APlantAtAPrunedVersionsIDDoesntHideADeferredRead

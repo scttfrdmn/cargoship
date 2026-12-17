@@ -365,7 +365,15 @@ manifest records the new key and is stored under it, and the data before it is
 under the old key. Before, it was checked against that old key and refused, and
 every reader and every later sync refused the dataset. A manifest that names no
 data and is stored under the bucket's SSE-S3 default, or that records no KMS key,
-is still checked against the data before it.
+is still checked against the data before it, and so is one over a version
+`dataset prune` compacted, against the pruned objects
+([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)). A genuine one
+is refused this way: a dataset synced without `--kms-key-id` stores its
+manifests under the bucket's default encryption, so once that default changes,
+a sync that only deleted files stores a version that names no data and records
+no key under the new default. If that is how the refused version was written,
+pass `--trust-plaintext-manifest`, or run the next sync with `--force` to
+upload every file as a full version that doesn't build on it.
 
 A plaintext version that builds on a version whose manifest is encrypted is
 checked against that version's data, not against its own
@@ -412,7 +420,8 @@ A manifest written before v0.44.0 was stored under the bucket's default
 encryption, so it can't be checked this way, and gets a warning instead. If you
 know a refused manifest is genuine, pass `--trust-plaintext-manifest`. One
 written after the v0.44.0 release by an older CargoShip, or rewritten by hand,
-is an example.
+is an example, as is one a sync without `--kms-key-id` that only deleted files
+wrote after the bucket's default encryption changed, as above.
 
 A framed chunk that records neither a whole-object checksum nor a checksum on
 every frame is reported **STRUCTURE ONLY**. `--deep` checks that its frames tile

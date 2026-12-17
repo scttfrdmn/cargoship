@@ -699,8 +699,19 @@ type manifestStorageVerdict interface {
 
 // trustPlaintextHint names the opt-out in a refusal of an unauthenticated
 // manifest (#1560).
-const trustPlaintextHint = "if you know the manifest is genuine (written by a CargoShip older than v0.44.0, or rewritten " +
-	"by hand), pass --trust-plaintext-manifest"
+const trustPlaintextHint = "if you know the manifest is genuine (" + plaintextGenuineWhy + "), pass " +
+	"--trust-plaintext-manifest"
+
+// plaintextGenuineWhy is how a genuine plaintext manifest comes to be
+// refused, for the hints that name --trust-plaintext-manifest. The last:
+// a dataset synced without --kms-key-id stores its manifests under the
+// bucket's default encryption, and once that changes, a sync that only
+// deleted files stores a version that names no data, and records no key,
+// under the new default, not under the key of the data it is judged by
+// (#2194), a compacted version's pruned objects among them (#2507 review
+// round 2, M2).
+const plaintextGenuineWhy = "written by a CargoShip older than v0.44.0, rewritten by hand, or written by a sync " +
+	"without --kms-key-id that only deleted files, run after the bucket's default encryption changed"
 
 // trustKeyHint names the opt-out in a refusal of an encrypted manifest sealed
 // under a key that isn't shown to be its dataset's (#2300). A change of key
