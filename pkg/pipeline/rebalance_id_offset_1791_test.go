@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"errors"
+	"fmt"
 	"math"
 	"math/bits"
 	"testing"
@@ -60,10 +62,15 @@ func TestFirstNewChunkID_RefusesIDsAnIntDoesntHold(t *testing.T) {
 		// number, in an int too.
 		{name: "the highest the run may start above", chunks: chunks(math.MaxInt - 6), offset: 2, n: 3,
 			want: math.MaxInt - 3},
+		// The #2516 review, nit 1: the bound's other side. The run's last
+		// ID would be the highest an int holds, which leaves no ID above it
+		// for the next run, and a chunk there is refused as corrupt.
+		{name: "the run's last ID the highest an int holds", chunks: chunks(math.MaxInt - 5), offset: 2, n: 3,
+			wantErr: "this run's 3 new chunk IDs"},
 		{name: "the last ID past the top of an int", chunks: chunks(math.MaxInt - 4), offset: 2, n: 3,
-			wantErr: "this run's 3 new chunk IDs would overflow"},
+			wantErr: "this run's 3 new chunk IDs, numbered above the manifest's highest"},
 		{name: "the offset alone overflows", chunks: chunks(math.MaxInt - 2), offset: 5, n: 1,
-			wantErr: "this run's 1 new chunk ID would overflow"},
+			wantErr: "this run's 1 new chunk ID, numbered above the manifest's highest"},
 		{name: "a chunk at the highest ID", chunks: chunks(1, math.MaxInt), offset: 1, n: 1,
 			wantErr: "has the highest ID an int holds"},
 	} {
@@ -72,11 +79,56 @@ func TestFirstNewChunkID_RefusesIDsAnIntDoesntHold(t *testing.T) {
 			if tc.wantErr != "" {
 				require.Error(t, err, "got first ID %d", got)
 				assert.Contains(t, err.Error(), tc.wantErr)
-				assert.Contains(t, err.Error(), "nothing was written")
+				if bits.UintSize == 32 && tc.chunks[len(tc.chunks)-1].ID != math.MaxInt {
+					// #2516 review, nit 2: plainly, what a 64-bit balance costs.
+					assert.Contains(t, err.Error(), "after that balance no 32-bit build can read this upload")
+				}
 				return
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})
+	}
+}
+
+// TestRebalanceShards_RefusesChunkIDsBeforeItReadsAnything pins the #2516
+// review's nit 2. firstNewChunkID refused only at step 3 of the run, after
+// the source chunks were downloaded, which S3 bills (more for an archived
+// class), and a dry run passed a balance the run then refused. The plan is
+// checked now, against the highest offset a run may draw and a new chunk for
+// each shard it moves files to, so a dry run refuses as the run does, and
+// the run refuses before it reads anything: here with no S3 client at all.
+func TestRebalanceShards_RefusesChunkIDsBeforeItReadsAnything(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		highest int // the manifest's highest chunk ID; one file moves, to one shard
+		refused bool
+	}{
+		{name: "IDs that may overflow", highest: math.MaxInt - rebalanceIDSpace, refused: true},
+		{name: "the highest the plan passes", highest: math.MaxInt - rebalanceIDSpace - 1},
+	} {
+		for _, dry := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, dry run %v", tc.name, dry), func(t *testing.T) {
+				m := imbalancedManifest()
+				m.Chunks[0].ID = tc.highest
+				res, err := RebalanceShards(t.Context(), m, &RebalanceConfig{ImbalanceThreshold: 2.0, DryRun: dry})
+				var refused *RefusalError
+				switch {
+				case tc.refused:
+					require.ErrorAs(t, err, &refused, "the plan's IDs are refused, dry run or not: %+v", res)
+					assert.Contains(t, err.Error(), "new chunk ID")
+					assert.Contains(t, err.Error(), "nothing was read or written")
+				case dry:
+					require.NoError(t, err)
+					require.NotNil(t, res.Plan)
+					assert.Len(t, res.Plan.Moves, 1)
+				default:
+					// Past the check, the run needs S3 to read the chunks.
+					require.Error(t, err)
+					assert.False(t, errors.As(err, &refused), "%v", err)
+					assert.Contains(t, err.Error(), "S3 client required")
+				}
+			})
+		}
 	}
 }
