@@ -533,10 +533,15 @@ func TestManifestStorageGuard_CheckChainBuildsOnTheWritersKey(t *testing.T) {
 // TestManifestStorageGuard_ASealedVersionsFailedHEADIsARefusal pins that a
 // HEAD of an encrypted version's data that fails, other than as missing or
 // refused, refuses the version, as it does a plaintext one: nothing shows
-// that the key it is sealed under is the dataset's.
+// that the key it is sealed under is the dataset's. Since the #2404 review's
+// round 4, nit a, one that fails as S3 or the network may not fail again, as
+// a SlowDown does, leaves it unchecked instead
+// (TestManifestStorageGuard_ASampleThatFailsIsJudgedByHowItFailed): a 400,
+// as S3 answers a HEAD of an object under SSE-C without its key, is S3's
+// answer to the request.
 func TestManifestStorageGuard_ASealedVersionsFailedHEADIsARefusal(t *testing.T) {
 	f, chain := buildChain([]chainVersion{{id: "v1", encrypted: true, manifest: sealedAt(sealedK2), data: sealedData(sealedK2)}})
-	f.headErr = map[string]error{chunkOf("v1"): &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate"}}
+	f.headErr = map[string]error{chunkOf("v1"): &smithy.GenericAPIError{Code: "BadRequest", Message: "Bad Request"}}
 	g := NewManifestStorageGuard(f, "b", "p", "v1").Chain(chain)
 	_, err := g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(chunkOf("v1"))})
 	require.NoError(t, err)

@@ -66,10 +66,11 @@ func TestBudgetReconcile_AnEntryPlacedAtTheCleanedPrefixIsTheUploadsOwn(t *testi
 // TestBudgetReconcile_EntriesAtBothCountTheFilesOnce pins the entries-at-both
 // case of #2457's rule end to end (the #2474 review, Nit 3): V's entry placed
 // at x/y by a run that listed it alone, and a second entry of V at x//y, as
-// main's --adopt opened before #2442. With an open entry at x//y, the files
-// are counted there, as #2442 counts them, and the entry at x/y, which then
-// holds none of V, is closed as gone: one entry counts them. Left counted
-// at x/y too, both entries stayed open, and counted them twice.
+// main's --adopt opened before #2442. With an open entry at x//y that
+// stands for them, the files are counted there, as #2442 counts them, and
+// the entry at x/y, which then holds none of V, is closed: one entry counts
+// them. Left counted at x/y too, both entries stayed open, and counted them
+// twice. It is closed as counted twice, naming x//y, not as gone (#2480).
 func TestBudgetReconcile_EntriesAtBothCountTheFilesOnce(t *testing.T) {
 	reconcileStore(t)
 	at := time.Now().Add(-48 * time.Hour)
@@ -93,11 +94,15 @@ func TestBudgetReconcile_EntriesAtBothCountTheFilesOnce(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []string{"s3://b/x//y"}, open, "one open entry counts V's files: %s", out)
+	assert.Contains(t, out, "counted_twice")
+	assert.NotContains(t, out, "gone", "V's files are stored under x/y")
 }
 
 // TestLeaveCleanedCounted_WhereTheEntryIs pins which listing keeps what the
 // listing of x//y counted of V under x/y (#2457): x/y's, when an open entry
-// of V is recorded there and none at x//y, and otherwise x//y's (#2110).
+// of V is recorded there and none at x//y that stands for them (#2480), and
+// otherwise x//y's (#2110). With entries at both that stand for them, x/y's
+// listing says where they are counted (CountedAt).
 func TestLeaveCleanedCounted_WhereTheEntryIs(t *testing.T) {
 	std := string(s3types.ObjectStorageClassStandard)
 	files := map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}}
@@ -105,27 +110,44 @@ func TestLeaveCleanedCounted_WhereTheEntryIs(t *testing.T) {
 	// With each object's size listed (#2275): V's two files, and one object
 	// of V's own under x//y, of 7 B.
 	smallFiles := map[string]cost.ListedSmall{std: {Objects: 2, Bytes: 30, Small: pricingfallback.SmallObjectsOf(10, 20)}}
+	ia := string(s3types.ObjectStorageClassStandardIa)
+	own := map[string]cost.ListedClass{std: {Bytes: 5, Objects: 1}}  // V's own data at x//y, in STANDARD
+	ownIA := map[string]cost.ListedClass{ia: {Bytes: 5, Objects: 1}} // or in STANDARD_IA
 	for _, tc := range []struct {
-		name        string
-		open        map[string]map[string]bool
+		name string
+		// open is what V's open entries at each location count there.
+		open        openSizes
 		atXY, atXXY *cost.ListedUpload // what each listing holds of V after, nil for none
 		// xxy and xy are V as each listing holds it before, and counts what
 		// x//y's counted of it under x/y; as above when unset.
 		xxy, xy *cost.ListedUpload
 		counts  cleanedCounts
 	}{
-		{name: "an entry at x/y alone", open: map[string]map[string]bool{"s3://b/x/y": {"V": true}},
+		{name: "an entry at x/y alone", open: openSizes{"s3://b/x/y": {"V": files}},
 			atXY: &cost.ListedUpload{Data: files}, atXXY: &cost.ListedUpload{Manifest: true}},
 		{name: "no entry recorded at either", atXXY: &cost.ListedUpload{Manifest: true, Data: files}},
-		{name: "an entry at x//y", open: map[string]map[string]bool{"s3://b/x//y": {"V": true}},
+		{name: "an entry at x//y", open: openSizes{"s3://b/x//y": {"V": files}},
 			atXXY: &cost.ListedUpload{Manifest: true, Data: files}},
-		{name: "entries at both", open: map[string]map[string]bool{"s3://b/x/y": {"V": true}, "s3://b/x//y": {"V": true}},
+		{name: "entries at both", open: openSizes{"s3://b/x/y": {"V": files}, "s3://b/x//y": {"V": files}},
+			atXY:  &cost.ListedUpload{CountedAt: "s3://b/x//y", Counted: files},
 			atXXY: &cost.ListedUpload{Manifest: true, Data: files}},
-		{name: "another upload's entry at x/y", open: map[string]map[string]bool{"s3://b/x/y": {"W": true}},
+		// #2480: the entry at x//y is of V's own data there, which a run
+		// with --adopt opened, not of the files.
+		{name: "entries at both, the one at x//y of the upload's own data there",
+			open: openSizes{"s3://b/x/y": {"V": files}, "s3://b/x//y": {"V": own}},
+			xxy:  &cost.ListedUpload{Manifest: true, Data: map[string]cost.ListedClass{std: {Bytes: 35, Objects: 3}}},
+			xy:   &cost.ListedUpload{Data: files}, counts: counted,
+			atXY: &cost.ListedUpload{Data: files}, atXXY: &cost.ListedUpload{Manifest: true, Data: own}},
+		{name: "entries at both, the one at x//y of the upload's own data there in another class",
+			open: openSizes{"s3://b/x/y": {"V": files}, "s3://b/x//y": {"V": ownIA}},
+			xxy:  &cost.ListedUpload{Manifest: true, Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}, ia: {Bytes: 5, Objects: 1}}},
+			xy:   &cost.ListedUpload{Data: files}, counts: counted,
+			atXY: &cost.ListedUpload{Data: files}, atXXY: &cost.ListedUpload{Manifest: true, Data: ownIA}},
+		{name: "another upload's entry at x/y", open: openSizes{"s3://b/x/y": {"W": files}},
 			atXXY: &cost.ListedUpload{Manifest: true, Data: files}},
 		// The #2474 review, Nit 3: what is counted comes off x//y's Small
 		// too, class by class, so what is left there counts its own 7 B.
-		{name: "an entry at x/y alone, the sizes listed", open: map[string]map[string]bool{"s3://b/x/y": {"V": true}},
+		{name: "an entry at x/y alone, the sizes listed", open: openSizes{"s3://b/x/y": {"V": files}},
 			xxy: &cost.ListedUpload{Manifest: true, Data: map[string]cost.ListedClass{std: {Bytes: 37, Objects: 3}},
 				Small: map[string]cost.ListedSmall{std: {Objects: 3, Bytes: 37, Small: pricingfallback.SmallObjectsOf(10, 20, 7)}}},
 			xy:     &cost.ListedUpload{Data: files, Small: smallFiles},

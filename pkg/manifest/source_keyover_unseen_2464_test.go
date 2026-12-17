@@ -65,6 +65,12 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeyOfAHeadWhoseDataIsUnseen(t *t
 		// that the first object looked for is missing: no data at or
 		// below the HEAD was found.
 		lost bool
+		// claimed is true when v2's data is found outside KMS: it records
+		// K, so the walk judges it by how its manifest is stored (#2404
+		// review item 4), which takes a HEAD of its manifest. When that
+		// refuses it, the walk ends there, and CheckHead still HEADs v1's
+		// data to name what is missing (#2404 review round 8, R1).
+		claimed bool
 	}{
 		{name: "v1 sealed under another key, naming no data", v1: sealed(other, nil), refused: true},
 		{name: "v1 sealed under another key, its data outside KMS", v1: sealed(other, data(sses3)), refused: true},
@@ -78,9 +84,9 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeyOfAHeadWhoseDataIsUnseen(t *t
 		// left v1's data unseen, so CheckHead passed, saying nothing of
 		// the key.
 		{name: "v1's data missing, the HEAD's outside KMS", v2: head(data(sses3)), v1: sealed(other, data(k)),
-			gone: "v1", refused: true},
+			gone: "v1", refused: true, claimed: true},
 		{name: "v1's data missing, the HEAD's outside KMS, both keys trusted", v2: head(data(sses3)),
-			v1: sealed(other, data(k)), gone: "v1", trust: []ObjectEncryption{k, other}, noted: true},
+			v1: sealed(other, data(k)), gone: "v1", trust: []ObjectEncryption{k, other}, noted: true, claimed: true},
 		// The #2491 review, Nit 1: a HEAD of v2's data throttled.
 		{name: "a HEAD of the HEAD's data throttled, v1 sealed under another key", v1: sealed(other, data(sses3)),
 			throttled: true, refused: true},
@@ -91,7 +97,8 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeyOfAHeadWhoseDataIsUnseen(t *t
 		// Nit 4: over a plaintext version there is no key to judge, so data
 		// unseen takes no HEAD of a manifest, as before.
 		{name: "v1 plaintext, its data outside KMS", v1: plain},
-		{name: "v1 plaintext, its data missing, the HEAD's outside KMS", v2: head(data(sses3)), v1: plain, gone: "v1"},
+		{name: "v1 plaintext, its data missing, the HEAD's outside KMS", v2: head(data(sses3)), v1: plain, gone: "v1",
+			claimed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v2, gone := tc.v2, tc.gone
@@ -117,7 +124,10 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeyOfAHeadWhoseDataIsUnseen(t *t
 			err := g.CheckHead(context.Background())
 
 			assert.Equal(t, missing, g.Missing(), "the object missing is named whatever the verdict")
-			if !tc.v1.encrypted {
+			switch {
+			case tc.claimed:
+				assert.Contains(t, heads.keys, UploadKey("p", "v2", ManifestFileNameGZ), "v2 judged by how its manifest is stored")
+			case !tc.v1.encrypted:
 				assert.NotContains(t, heads.keys, UploadKey("p", "v2", ManifestFileNameGZ), "no key to judge, so no HEAD of the manifest")
 			}
 			if tc.throttled {
