@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -51,6 +52,8 @@ func TestDownloadFromS3WithOptions_RootedLocation(t *testing.T) {
 			m, src, err := DownloadFromS3WithOptions(ctx, client, nil, bucket, prefix, id, DownloadOptions{RootedLocation: true})
 			require.NoError(t, err, prefix)
 			assert.Equal(t, "/rooted", m.SourcePath, prefix)
+			assert.False(t, src.Stored.IsZero(), "the read dates the object (#2397)")
+			src.Stored = time.Time{}
 			assert.Equal(t, ManifestSource{Bucket: bucket, Key: rooted, Rooted: true}, src, prefix)
 		}
 	})

@@ -3,7 +3,9 @@ package manifest
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -19,7 +21,9 @@ import (
 // counted in KeptGone. A file there since is kept, as before, and a call
 // given none decides as before. #2509 review, I1: a symlink or a directory
 // at a kept file's path since fails with its own refusal (#2301), not as
-// gone, as a retry can't restore it.
+// gone, as a retry can't restore it. Round 2, L1: nor is one whose
+// directory lost its search bit since, so its path can't be looked at: it
+// fails with that error.
 func TestBatchRestore_ReadsNoneOfTheKeptTargets(t *testing.T) {
 	const keyA, keyB = "uploads/u/shard-0/chunk-0.tar.zst", "uploads/u/shard-0/chunk-1.tar.zst"
 	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
@@ -27,7 +31,7 @@ func TestBatchRestore_ReadsNoneOfTheKeptTargets(t *testing.T) {
 		Files: []FileEntry{{Path: "/src/data/a.txt", Size: 64, ChunkID: 0, S3Key: keyA},
 			{Path: "/src/data/b.txt", Size: 64, ChunkID: 1, S3Key: keyB}}}
 	targets := []string{"/src/data/a.txt", "/src/data/b.txt"}
-	const file, symlink, dir = "file", "symlink", "directory"
+	const file, symlink, dir, unsearchable = "file", "symlink", "directory", "unsearchable"
 
 	for _, tc := range []struct {
 		name     string
@@ -44,6 +48,8 @@ func TestBatchRestore_ReadsNoneOfTheKeptTargets(t *testing.T) {
 		{"kept, and gone since", []string{targets[0]}, "", 0, 1, 1, 1, ErrKeptGone.Error(), false},
 		{"kept, and a symlink there since", []string{targets[0]}, symlink, 0, 1, 1, 0, "destination path is a symlink", false},
 		{"kept, and a directory there since", []string{targets[0]}, dir, 0, 1, 1, 0, "destination path is a directory", false},
+		// b.txt is in the same directory, so its write fails too.
+		{"kept, and its directory unsearchable since", []string{targets[0]}, unsearchable, 0, 0, 2, 0, "permission denied", false},
 		{"not kept, and there since", []string{}, file, 1, 1, 0, 0, "", false},
 		{"none given, and gone", nil, "", 0, 2, 0, 0, "", true},
 	} {
@@ -66,6 +72,13 @@ func TestBatchRestore_ReadsNoneOfTheKeptTargets(t *testing.T) {
 				}
 			case dir:
 				require.NoError(t, os.Mkdir(leaf, 0o700))
+			case unsearchable:
+				if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+					t.Skip("a directory's search bit isn't honoured here")
+				}
+				require.NoError(t, os.WriteFile(leaf, []byte("mine"), 0o600))
+				require.NoError(t, os.Chmod(filepath.Dir(leaf), 0o600))
+				t.Cleanup(func() { _ = os.Chmod(filepath.Dir(leaf), 0o700) })
 			}
 			se := NewSelectiveExtractor(m, client, 0).SetExisting(ExistingSkip)
 			if tc.kept != nil {
@@ -81,10 +94,12 @@ func TestBatchRestore_ReadsNoneOfTheKeptTargets(t *testing.T) {
 			assert.Equal(t, tc.readA, slices.Contains(client.requested, keyA), "a GET of a's object: %v", client.requested)
 			assert.Contains(t, client.requested, keyB)
 			if tc.failed > 0 {
-				require.Len(t, stats.Errors, 1)
-				assert.Contains(t, stats.Errors[0], tc.reason)
+				require.Len(t, stats.Errors, int(tc.failed))
+				i := slices.IndexFunc(stats.Errors, func(e string) bool { return strings.HasPrefix(e, targets[0]+":") })
+				require.NotEqual(t, -1, i, "a.txt fails: %v", stats.Errors)
+				assert.Contains(t, stats.Errors[i], tc.reason)
 				if tc.keptGone == 0 {
-					assert.NotContains(t, stats.Errors[0], ErrKeptGone.Error(), "it isn't gone")
+					assert.NotContains(t, stats.Errors[i], ErrKeptGone.Error(), "it isn't gone")
 				}
 			}
 			switch tc.at {
@@ -102,6 +117,11 @@ func TestBatchRestore_ReadsNoneOfTheKeptTargets(t *testing.T) {
 				assert.Equal(t, os.ModeSymlink, fi.Mode().Type(), "what is there is left as it was")
 			case dir:
 				assert.DirExists(t, leaf, "what is there is left as it was")
+			case unsearchable:
+				require.NoError(t, os.Chmod(filepath.Dir(leaf), 0o700))
+				got, err := os.ReadFile(leaf)
+				require.NoError(t, err)
+				assert.Equal(t, "mine", string(got), "the file kept is left as it was")
 			}
 		})
 	}

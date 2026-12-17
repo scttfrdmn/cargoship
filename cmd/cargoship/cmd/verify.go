@@ -757,9 +757,18 @@ func aliasRefusalsOnly(err error) bool {
 	return alias && !other
 }
 
+// retryCheckHint is the way past a read's check that couldn't run, for a
+// failure S3 or the network may not repeat (manifest.ManifestUncheckedError,
+// #2404 review round 4, nit a): a 5xx or a throttle the SDK's retries didn't
+// outlast. A trust flag got past it, as the refusal it was, which advised
+// trusting a key for a failure a retry clears.
+const retryCheckHint = "where a check couldn't run for a failure S3 or the network may not repeat, run the command again"
+
 // manifestTrustHint names the opt-out for err, a guard's refusals
 // (#1560, #2300): trustPlaintextHint for a plaintext manifest's,
-// keyTrustHint's for an encrypted one's, both for both.
+// keyTrustHint's for an encrypted one's, both for both. A check that couldn't
+// run, for a failure S3 or the network may not repeat, is run again
+// (retryCheckHint): alone, it names no trust flag.
 func manifestTrustHint(err error) string {
 	return trustHintTo(err, "")
 }
@@ -768,6 +777,14 @@ func manifestTrustHint(err error) string {
 // " to `cargoship restore`", so a refusal of both kinds names the command for
 // both flags (#2454 review, R2).
 func trustHintTo(err error, to string) string {
+	if uncheckedOnly(err) {
+		return retryCheckHint
+	}
+	return flagHintTo(err, to) + retrySuffix(err)
+}
+
+// flagHintTo is trustHintTo's flags alone, for err's refusals.
+func flagHintTo(err error, to string) string {
 	var plain *manifest.UnauthenticatedManifestError
 	switch key := errors.Is(err, manifest.ErrManifestKeyNotTrusted); {
 	case key && errors.As(err, &plain):
@@ -776,6 +793,24 @@ func trustHintTo(err error, to string) string {
 		return keyTrustHint(err) + to
 	}
 	return trustPlaintextHint + to
+}
+
+// uncheckedOnly reports whether err, a guard's, holds checks that couldn't
+// run (manifest.ManifestUncheckedError) and no refusal: its hint names no
+// trust flag, only retryCheckHint.
+func uncheckedOnly(err error) bool {
+	var unchecked *manifest.ManifestUncheckedError
+	return errors.As(err, &unchecked) && !errors.Is(err, manifest.ErrManifestDowngrade)
+}
+
+// retrySuffix is "; " and retryCheckHint when err holds a check that
+// couldn't run, to follow the flags its refusals name; "" otherwise.
+func retrySuffix(err error) string {
+	var unchecked *manifest.ManifestUncheckedError
+	if errors.As(err, &unchecked) {
+		return "; " + retryCheckHint
+	}
+	return ""
 }
 
 // reportManifestStorage prints what storage found about the upload's
@@ -792,7 +827,11 @@ func reportManifestStorage(storage manifestStorageVerdict) error {
 	if err == nil {
 		return nil
 	}
-	fmt.Printf("\n❌ Deep verification FAIL — the manifest is not trusted:\n   %v\n   💡 %s\n", err, manifestTrustHint(err))
+	what := "is not trusted"
+	if !errors.Is(err, manifest.ErrManifestDowngrade) {
+		what = "couldn't be checked" // manifest.ManifestUncheckedError alone
+	}
+	fmt.Printf("\n❌ Deep verification FAIL — the manifest %s:\n   %v\n   💡 %s\n", what, err, manifestTrustHint(err))
 	return fmt.Errorf("deep verification failed: %w; %s", err, manifestTrustHint(err))
 }
 
@@ -854,13 +893,6 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 	}
 	return missing
 }
-
-// retryCheckHint is the way past a check that couldn't run, for a failure S3
-// or the network may not repeat. It is #2404's, in its words (#2527 review,
-// F4): plain verify gave the same advice in other words, for "a throttle or
-// a 5xx", which a HEAD that failed otherwise, on the network or for an SSE-C
-// object, isn't.
-const retryCheckHint = "where a check couldn't run for a failure S3 or the network may not repeat, run the command again"
 
 // storageRefusal splits err, CheckHead's, into the refusals it holds and the
 // rest (#2505): CheckHead joins a HEAD that failed to a refusal of the HEAD's
