@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -131,7 +132,7 @@ func TestCheckOutputCollisions_SameVersionStillRefused(t *testing.T) {
 	root, err := os.OpenRoot(dest)
 	require.NoError(t, err)
 	defer func() { _ = root.Close() }()
-	if fold, _ := caseInsensitive(root); !fold {
+	if fold, _ := caseInsensitive(root, io.Discard); !fold {
 		t.Skip("the destination filesystem is case-sensitive")
 	}
 	_, _, err = se.checkOutputCollisions(root, dest, []*FileEntry{&eff.Files[0], &eff.Files[1]})

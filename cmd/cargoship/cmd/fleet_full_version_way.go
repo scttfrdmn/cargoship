@@ -30,12 +30,35 @@ const composeExec = "docker compose exec ghostship"
 // bare one, quoted for PowerShell, and said to be.
 func fleetForceSync(p syncRunParams, purpose string) string {
 	if runtime.GOOS == "windows" {
-		return fmt.Sprintf("run `%s` once, in PowerShell, %s. Unlike a bare `cargoship sync --force`, it keeps this "+
-			"source's excludes and encryption", fleetForceSyncCommand(p), purpose)
+		return fmt.Sprintf("run `%s` once, in PowerShell, %s. Unlike a bare `cargoship sync --force`, %s",
+			fleetForceSyncCommand(p), purpose, fleetForceSyncKeeps(p))
 	}
 	return fmt.Sprintf("run `%s %s` once, from the directory that holds the compose.yaml `ghostship init` wrote, "+
 		"%s (on a host that runs the agent without compose, run it without `%s`). Unlike a bare `cargoship sync "+
-		"--force`, it keeps this source's excludes and encryption", composeExec, fleetForceSyncCommand(p), purpose, composeExec)
+		"--force`, %s", composeExec, fleetForceSyncCommand(p), purpose, composeExec, fleetForceSyncKeeps(p))
+}
+
+// fleetForceSyncKeeps says what the command fleetForceSync names keeps that
+// a bare `cargoship sync --force` doesn't: the source's excludes, and its
+// encryption. #2513 review 2, R1: an agent with no s3_config.kms_key_id and
+// no encrypt_manifest has none to keep, and its command passes neither
+// --kms-key-id nor --encrypt-manifest, so it stores a plaintext manifest and
+// its data under the bucket's default encryption, which in a dataset whose
+// versions are encrypted is outside the dataset's key. The refusal said it
+// kept the encryption, beside a key refusal's warning of just that.
+func fleetForceSyncKeeps(p syncRunParams) string {
+	if p.enc.kmsKeyID != "" || p.enc.encryptManifest {
+		return "it keeps this source's excludes and encryption"
+	}
+	why, set := "the config sets no s3_config.kms_key_id",
+		"set s3_config.kms_key_id and `encrypt_manifest: true` in the config first"
+	if p.guardFlagOptIns { // #1632: flag mode
+		why, set = "ghostship run was started without --kms-key-id",
+			"start ghostship run with --kms-key-id and --encrypt-manifest first"
+	}
+	return "it keeps this source's excludes. It passes no key, as " + why + ", so it stores a plaintext manifest, " +
+		"the dataset's file names in the clear, and its data under the bucket's default encryption, outside any key " +
+		"of the dataset's. To store it encrypted, " + set
 }
 
 // fleetForceSyncCommand is the `cargoship sync --force` command line for

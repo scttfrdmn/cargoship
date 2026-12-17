@@ -699,8 +699,19 @@ type manifestStorageVerdict interface {
 
 // trustPlaintextHint names the opt-out in a refusal of an unauthenticated
 // manifest (#1560).
-const trustPlaintextHint = "if you know the manifest is genuine (written by a CargoShip older than v0.44.0, or rewritten " +
-	"by hand), pass --trust-plaintext-manifest"
+const trustPlaintextHint = "if you know the manifest is genuine (" + plaintextGenuineWhy + "), pass " +
+	"--trust-plaintext-manifest"
+
+// plaintextGenuineWhy is how a genuine plaintext manifest comes to be
+// refused, for the hints that name --trust-plaintext-manifest. The last:
+// a dataset synced without --kms-key-id stores its manifests under the
+// bucket's default encryption, and once that changes, a sync that only
+// deleted files stores a version that names no data, and records no key,
+// under the new default, not under the key of the data it is judged by
+// (#2194), a compacted version's pruned objects among them (#2507 review
+// round 2, M2).
+const plaintextGenuineWhy = "written by a CargoShip older than v0.44.0, rewritten by hand, or written by a sync " +
+	"without --kms-key-id that only deleted files, run after the bucket's default encryption changed"
 
 // trustKeyHint names the opt-out in a refusal of an encrypted manifest sealed
 // under a key that isn't shown to be its dataset's (#2300). A change of key
@@ -757,9 +768,18 @@ func aliasRefusalsOnly(err error) bool {
 	return alias && !other
 }
 
+// retryCheckHint is the way past a read's check that couldn't run, for a
+// failure S3 or the network may not repeat (manifest.ManifestUncheckedError,
+// #2404 review round 4, nit a): a 5xx or a throttle the SDK's retries didn't
+// outlast. A trust flag got past it, as the refusal it was, which advised
+// trusting a key for a failure a retry clears.
+const retryCheckHint = "where a check couldn't run for a failure S3 or the network may not repeat, run the command again"
+
 // manifestTrustHint names the opt-out for err, a guard's refusals
 // (#1560, #2300): trustPlaintextHint for a plaintext manifest's,
-// keyTrustHint's for an encrypted one's, both for both.
+// keyTrustHint's for an encrypted one's, both for both. A check that couldn't
+// run, for a failure S3 or the network may not repeat, is run again
+// (retryCheckHint): alone, it names no trust flag.
 func manifestTrustHint(err error) string {
 	return trustHintTo(err, "")
 }
@@ -768,6 +788,14 @@ func manifestTrustHint(err error) string {
 // " to `cargoship restore`", so a refusal of both kinds names the command for
 // both flags (#2454 review, R2).
 func trustHintTo(err error, to string) string {
+	if uncheckedOnly(err) {
+		return retryCheckHint
+	}
+	return flagHintTo(err, to) + retrySuffix(err)
+}
+
+// flagHintTo is trustHintTo's flags alone, for err's refusals.
+func flagHintTo(err error, to string) string {
 	var plain *manifest.UnauthenticatedManifestError
 	switch key := errors.Is(err, manifest.ErrManifestKeyNotTrusted); {
 	case key && errors.As(err, &plain):
@@ -776,6 +804,24 @@ func trustHintTo(err error, to string) string {
 		return keyTrustHint(err) + to
 	}
 	return trustPlaintextHint + to
+}
+
+// uncheckedOnly reports whether err, a guard's, holds checks that couldn't
+// run (manifest.ManifestUncheckedError) and no refusal: its hint names no
+// trust flag, only retryCheckHint.
+func uncheckedOnly(err error) bool {
+	var unchecked *manifest.ManifestUncheckedError
+	return errors.As(err, &unchecked) && !errors.Is(err, manifest.ErrManifestDowngrade)
+}
+
+// retrySuffix is "; " and retryCheckHint when err holds a check that
+// couldn't run, to follow the flags its refusals name; "" otherwise.
+func retrySuffix(err error) string {
+	var unchecked *manifest.ManifestUncheckedError
+	if errors.As(err, &unchecked) {
+		return "; " + retryCheckHint
+	}
+	return ""
 }
 
 // reportManifestStorage prints what storage found about the upload's
@@ -792,7 +838,11 @@ func reportManifestStorage(storage manifestStorageVerdict) error {
 	if err == nil {
 		return nil
 	}
-	fmt.Printf("\n❌ Deep verification FAIL — the manifest is not trusted:\n   %v\n   💡 %s\n", err, manifestTrustHint(err))
+	what := "is not trusted"
+	if !errors.Is(err, manifest.ErrManifestDowngrade) {
+		what = "couldn't be checked" // manifest.ManifestUncheckedError alone
+	}
+	fmt.Printf("\n❌ Deep verification FAIL — the manifest %s:\n   %v\n   💡 %s\n", what, err, manifestTrustHint(err))
 	return fmt.Errorf("deep verification failed: %w; %s", err, manifestTrustHint(err))
 }
 

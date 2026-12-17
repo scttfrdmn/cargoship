@@ -57,10 +57,13 @@ func TestOpenUploads_Refusal(t *testing.T) {
 		{"only stale ones", &openUploads{stale: make([]types.MultipartUpload, 2), now: now}, ""},
 		{"a part received recently", &openUploads{active: now.Add(-30 * time.Second), now: now}, "received a part 30s ago"},
 		{"a clock ahead of S3's can't hide a part", &openUploads{active: now.Add(time.Minute), now: now}, "received a part 0s ago"},
+		{"it names the one receiving parts (#2511 review, N1)", &openUploads{active: now.Add(-30 * time.Second),
+			activeKey: "/x/uploads/20261204-open/shard-0/c.tar.zst", now: now},
+			"a multipart upload at s3://b//x/uploads/20261204-open/shard-0/c.tar.zst received a part 30s ago"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := tc.o.refusal("20261204-open")
+			err := tc.o.refusal("b", "20261204-open")
 			if tc.want == "" {
 				require.NoError(t, err)
 				return
@@ -76,6 +79,35 @@ func TestOpenUploads_Refusal(t *testing.T) {
 // or whose multipart uploads it refused to abort, says which (#1029, #1616).
 func TestIncompleteDeleteError(t *testing.T) {
 	assert.EqualError(t, incompleteDeleteError("u1", 2, 5), "deletion incomplete: 2 of 5 object(s) of upload u1 could not be deleted")
-	assert.EqualError(t, abortRefusedError("u1", 1),
+	assert.EqualError(t, abortRefusedError("uploads/u1/", 1),
 		"deletion stopped, nothing was deleted: 1 multipart upload(s) under uploads/u1/ could not be aborted, so S3 still bills their parts")
+}
+
+// TestMPUPlaces pins N1 and I3 of the #2511 review: delete's messages about
+// an upload's multipart uploads named its own uploads/<id>/ for one under
+// its rooted root /p/uploads/<id>/ (#2484), and the remedy for a refused
+// abort named s3:AbortMultipartUpload "under uploads/<id>/", which a role
+// whose object actions are granted on b/p/* has. That action is granted per
+// object key, and b/p/* doesn't cover b//p/.
+func TestMPUPlaces(t *testing.T) {
+	p := mpuPlaces{bucket: "b", prefix: "x", uploadID: "u1", rooted: []string{"/x/uploads/u1/"}}
+	own, rooted := "x/uploads/u1/shard-0/c.tar.zst", "/x/uploads/u1/shard-3/c.tar.zst"
+	for _, tc := range []struct {
+		name          string
+		keys          []string
+		where, grants string
+	}{
+		{"its own root", []string{own}, "uploads/u1/", "arn:aws:s3:::b/x/uploads/u1/*"},
+		{"the rooted root", []string{rooted}, "s3://b//x/uploads/u1/",
+			"arn:aws:s3:::b//x/uploads/u1/* (a grant on arn:aws:s3:::b/x/* doesn't cover a key under s3://b//x/)"},
+		{"both", []string{rooted, own}, "uploads/u1/ and s3://b//x/uploads/u1/",
+			"arn:aws:s3:::b/x/uploads/u1/* and arn:aws:s3:::b//x/uploads/u1/* (a grant on arn:aws:s3:::b/x/* doesn't " +
+				"cover a key under s3://b//x/)"},
+		{"a sibling is under none", []string{"/x/uploads/u1X/shard-0/c.tar.zst"}, "uploads/u1/", "arn:aws:s3:::b/x/uploads/u1/*"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.where, p.where(tc.keys))
+			assert.Equal(t, tc.grants, p.grants(tc.keys))
+		})
+	}
 }

@@ -263,7 +263,8 @@ func TestLocateManifest(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, ManifestSource{Bucket: "b", Key: tc.want, Encrypted: tc.encrypted}, src)
+			// Stored: as the HEAD dated it (#2397).
+			assert.Equal(t, ManifestSource{Bucket: "b", Key: tc.want, Encrypted: tc.encrypted, Stored: k.written}, src)
 		})
 	}
 }

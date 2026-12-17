@@ -1336,12 +1336,37 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		case err != nil:
 			return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, err)
 		case len(gone) > 0:
+			// #2492: a version held rooted, under /p/uploads/<id>/, isn't
+			// deleted: it gets #2141's full version, and says so.
+			rooted, rest, strays, denied, rerr := splitRooted(ctx, p, gone)
+			if rerr != nil {
+				return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, rerr)
+			}
+			if len(rest) == 0 {
+				return *fullVersionForRooted(p, cached.UploadID, rooted, false), nil
+			}
+			// The #2526 review, N2: held rooted, it would restore.
+			restores := "doesn't restore"
+			if denied != nil {
+				restores = "may not restore"
+			}
 			cause := fmt.Sprintf("upload %s, the version this source's manifest cache builds on, reads files from %s, "+
 				"which %s no longer in s3://%s/%s (deleted, as `cargoship delete --allow-dependents` deletes a version "+
-				"others build on), so the dataset as cached doesn't restore", cached.UploadID, uploadList(gone),
-				isAre(len(gone)), p.bucket, p.prefix)
+				"others build on), so the dataset as cached %s", cached.UploadID, uploadList(rest), isAre(len(rest)),
+				p.bucket, p.prefix, restores)
+			if denied != nil {
+				cause += fmt.Sprintf(". Or %s %s %s", uploadList(rest), isAre(len(rest)), rootedUnlisted(p, rest, denied))
+			}
+			if len(strays) > 0 {
+				cause += rootedStrays(p, strays)
+			}
+			kept := ""
+			if len(rooted) > 0 {
+				cause += ". It also reads files from " + heldRootedAncestors(p, rooted, false)
+				kept = rootedAncestorsKept(p, rooted)
+			}
 			return cachedParentCheck{gone: true, cause: cause, warning: cause + ". This cycle uploads every file " +
-				"again as a full version of the dataset instead of chaining to it"}, nil
+				"again as a full version of the dataset instead of chaining to it" + kept}, nil
 		}
 		// #2016 review, item 5: after #1643's check, so a listing of the
 		// chain S3 denies doesn't hide a version it found deleted.
@@ -4469,7 +4494,18 @@ func parentRefusedError(p syncRunParams, err error, way string) error {
 // move is a new kms_key_id or, for an alias, the alias re-pointed, which
 // changes no config, so the way names both; and a --config file isn't
 // signed, so it says "the config".
+//
+// #2518: a refusal of data under a key S3 names none of has no key to list,
+// and lists none: the way past is the data's encryption, or the full version.
+// #2513 review 2, N-b: it follows "once you know the dataset is genuine,"
+// (parentRefusedError), so it leads with what to do.
 func fleetTrustKeyWay(k *manifest.ManifestKeyError, full string) string {
+	if k.Key == "" {
+		return fmt.Sprintf("check how the object the refusal names is stored (aws s3api head-object shows its "+
+			"SSEKMSKeyId): the data is under a KMS key S3 didn't name, so no key listed in the config's "+
+			"trust_manifest_keys gets past it, and if S3's answer was incomplete, the next cycle asks again. To stop "+
+			"building on this version, %s", full)
+	}
 	return fmt.Sprintf("if %s is a key this writer sealed under before a move to %s (a new s3_config.kms_key_id, or "+
 		"the alias it names re-pointed), list it in the config's trust_manifest_keys. Each cycle checks the chain it "+
 		"builds on, so keep it listed until a full version sealed under %s exists. To store one, or to stop building "+
