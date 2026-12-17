@@ -208,13 +208,24 @@ reader then judges the key against the dataset's:
   ([#946](https://github.com/scttfrdmn/cargoship/issues/946)); the cut-off is the
   release after that fix. What is dated is the data object and the manifest of
   the version whose data it is, not the manifest being judged, so a
-  `sync --encrypt-manifest` today over a version written then still reads. The
+  `sync --encrypt-manifest` today over a version written then still reads. An
+  encrypted manifest's warnings for such data under one key are one warning,
+  which names the first version's data and counts the other versions, naming up
+  to five ([#2396](https://github.com/scttfrdmn/cargoship/issues/2396)). The
   warning covers only a version's own data, and the pruned versions' objects a
   version `dataset prune` compacted is judged by
   ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)), never other
   objects under another upload's root that a manifest names. For a pruned
   object, whose version's manifest is gone, the compacted version's manifest is
-  the one dated. For an object at the prefix root, each version that
+  the one dated. `dataset prune`'s compaction stores a version's
+  manifest again, dated when it ran, so that version's data from before the
+  cut-off is refused, not warned of. The refusal says so when the version's
+  manifest is newer than its data and names data outside its own upload's root,
+  as a compacted version's does. Compaction explains only the data's age, not
+  the key the encrypted manifest is sealed under. If you compacted it and that
+  key is the dataset's, pass both keys the refusal names to
+  `--trust-manifest-key`, or store the data again under the dataset's key. For
+  an object at the prefix root, each version that
   names it counts as its own, and that version's manifest is the one dated. S3 dates an object when it stores it, with one exception: an
   object a multipart upload stores is dated when the upload was started. So
   someone who started a multipart upload at an old version's key before the
