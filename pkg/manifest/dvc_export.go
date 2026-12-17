@@ -3,6 +3,7 @@ package manifest
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -82,6 +83,20 @@ type DVCGenerateOptions struct {
 	// normalization (normalizationInsensitive), as a restore's are
 	// (SelectiveExtractor.caseProbe, #2413).
 	caseProbe, normProbe func(*os.Root) (bool, error)
+
+	// warn is where an export says what it left in the output directory
+	// that it couldn't undo, as a probe's file it couldn't remove (#2490):
+	// nil is os.Stderr, and a test sets it.
+	warn io.Writer
+}
+
+// warnings is where an export with opts says what it left that it
+// couldn't undo (warn, #2490).
+func (opts *DVCGenerateOptions) warnings() io.Writer {
+	if opts.warn == nil {
+		return os.Stderr
+	}
+	return opts.warn
 }
 
 // GenerateDVCFiles emits one DVC sidecar .dvc file per FileEntry in the

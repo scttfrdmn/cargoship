@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"testing"
@@ -71,9 +72,9 @@ func TestOutputKey_FoldsAsTheDestinationDoes(t *testing.T) {
 	root, err := os.OpenRoot(t.TempDir())
 	require.NoError(t, err)
 	defer func() { _ = root.Close() }()
-	fold, err := caseInsensitive(root)
+	fold, err := caseInsensitive(root, io.Discard)
 	require.NoError(t, err)
-	foldNorm, err := normalizationInsensitive(root)
+	foldNorm, err := normalizationInsensitive(root, io.Discard)
 	require.NoError(t, err)
 	if !fold {
 		t.Skip("the test's temporary directory keeps case")

@@ -667,7 +667,13 @@ whether it ignores case or normalization and, on Windows, when two of the files
 could share an 8.3 short name, whether it makes short names (see
 [Windows 8.3 short names](#windows-8-3-short-names)). They remove a directory
 they created only while it is still that directory, and empty. A restore whose
-chunks can all be read now makes the same checks when it starts.
+chunks can all be read now makes the same checks when it starts. A probe file
+that can't be removed, as under an ACL that allows making a file there but
+not removing one, is left there, and since v0.54.0 the restore names it on
+stderr, with why, so you can delete it
+([#2490](https://github.com/scttfrdmn/cargoship/issues/2490)). Before, it was
+left without a word. A DVC export that probes its output directory does the
+same.
 
 Since v0.54.0 such a restore, and `restore jobs check` before it requests a
 retrieval again, also checks that it can write its files at the destination

@@ -62,7 +62,7 @@ func TestRestoreRefusal_SaysWhatItCouldntRemove(t *testing.T) {
 		se, targets := c.extractor()
 		err := se.RestoreRefusal(t.Context(), targets, dest)
 		require.Error(t, err)
-		var left []string // past the volume's probes' files, which batchRestore leaves there too
+		var left []string // past the volume's probes' files, which batchRestore leaves there too, and names (#2490)
 		for _, name := range names(t, dest) {
 			if strings.HasPrefix(name, restoreTempPrefix) {
 				left = append(left, name)
