@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,8 +26,30 @@ import (
 // 2026-01-01, as staleMultipart does, so nothing under the upload is being
 // written still. With denyObjects, it answers each ListObjectsV2 of a prefix
 // that starts with "/" with AccessDenied, and with denyUploads, each
-// ListMultipartUploads of one.
+// ListMultipartUploads of one (rootedMPUEndpoint2511).
 func rootedMPUEndpoint2484(t *testing.T, denyObjects, denyUploads bool) {
+	t.Helper()
+	rootedMPUEndpoint2511(t, deny2511{objects: denyObjects, uploads: denyUploads})
+}
+
+// deny2511 is what rootedMPUEndpoint2511 refuses under the rooted prefix /x/
+// (#2484, #2511 review).
+type deny2511 struct {
+	objects bool // each ListObjectsV2 of a prefix that starts with "/"
+	uploads bool // each ListMultipartUploads of one; with first, the first only
+	parts   bool // each ListParts of a key under //x/ (s3:ListMultipartUploadParts)
+	abort   bool // each AbortMultipartUpload of one
+	first   bool
+	// then is the error code each ListMultipartUploads of a rooted prefix
+	// after the first gets, with first; "" passes them.
+	then string
+}
+
+// rootedMPUEndpoint2511 is rootedMPUEndpoint2484's proxy, refusing what d
+// says, as a policy whose object actions are granted on b/x/* refuses them
+// on b//x/: s3:ListMultipartUploadParts and s3:AbortMultipartUpload are
+// granted per object key (#2511 review, I2, I3).
+func rootedMPUEndpoint2511(t *testing.T, d deny2511) {
 	t.Helper()
 	target, err := url.Parse(substrateURL)
 	require.NoError(t, err)
@@ -49,13 +72,38 @@ func rootedMPUEndpoint2484(t *testing.T, denyObjects, denyUploads bool) {
 		resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
 		return nil
 	}
+	var uploadsListed atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		rooted := r.Method == http.MethodGet && strings.HasPrefix(q.Get("prefix"), "/")
-		if rooted && (denyObjects && q.Has("list-type") || denyUploads && q.Has("uploads")) {
+		path := r.URL.EscapedPath()
+		rootedKey := strings.Contains(path, "//x/") || strings.Contains(path, "/%2Fx/")
+		code := ""
+		switch {
+		case rooted && d.objects && q.Has("list-type"):
+			code = "AccessDenied"
+		case rooted && q.Has("uploads"):
+			n := uploadsListed.Add(1)
+			switch {
+			case d.uploads && (!d.first || n == 1):
+				code = "AccessDenied"
+			case d.first && n > 1:
+				code = d.then
+			}
+		case rootedKey && d.parts && r.Method == http.MethodGet && q.Has("uploadId"):
+			code = "AccessDenied"
+		case rootedKey && d.abort && r.Method == http.MethodDelete && q.Has("uploadId"):
+			code = "AccessDenied"
+		}
+		if code != "" {
+			status := http.StatusForbidden
+			if code != "AccessDenied" {
+				status = http.StatusBadRequest
+			}
 			w.Header().Set("Content-Type", "application/xml")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`))
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>` + code + `</Code><Message>` +
+				code + `</Message></Error>`))
 			return
 		}
 		proxy.ServeHTTP(w, r)

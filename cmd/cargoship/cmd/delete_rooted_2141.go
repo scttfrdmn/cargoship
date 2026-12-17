@@ -177,7 +177,17 @@ func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, pr
 //     other's data. A copy of a v0.43.1 layout to p/uploads/<id>/, which
 //     made it readable before v0.53.0, is one. An object at a manifest's key
 //     that m names as one of its files is that file (ownFileKeys).
-func planRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *manifest.Manifest, bucket, prefix string) (*rootedDelete, error) {
+//
+// #2514: every root it plans is upload uploadID's, the one deleted. A
+// manifest that records "/p" and another upload ID names that upload's
+// rooted roots, and is refused: a partial one, which --allow-relocated
+// doesn't re-key, is refused before (loadInterruptedUpload).
+func planRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *manifest.Manifest, bucket, prefix,
+	uploadID string) (*rootedDelete, error) {
+	if m.UploadID != uploadID && manifest.IsRootedPrefix(m.Prefix) {
+		return nil, fmt.Errorf("refusing to delete upload %s: its manifest records upload ID %q and the prefix %q, so "+
+			"its rooted roots are that upload's, not this one's. Nothing was deleted", uploadID, m.UploadID, m.Prefix)
+	}
 	root, err := manifest.HeldRootedAt(ctx, c, bucket, prefix, m)
 	if root == "" {
 		return nil, nil
@@ -188,7 +198,7 @@ func planRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *manif
 	// upload's file, named as such, not a manifest.
 	files := ownFileKeys(m, prefix)
 	rd := &rootedDelete{roots: manifest.RootedUploadRoots(m)}
-	for _, k := range manifest.RootedManifestObjectKeys(prefix, m.UploadID) {
+	for _, k := range manifest.RootedManifestObjectKeys(prefix, uploadID) {
 		if !files[k] {
 			rd.manifests = append(rd.manifests, k)
 		}
@@ -212,7 +222,7 @@ func planRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *manif
 			m.UploadID, heldRootedClauseAt(bucket, m.Bucket, m.Prefix, m.UploadID, root, nil), bucket, root,
 			pipeline.StrayPrefixRemovalGuide)
 	}
-	at, err := finalManifestRoot(ctx, c, bucket, uploadRoots(prefix, m.UploadID), files)
+	at, err := finalManifestRoot(ctx, c, bucket, uploadRoots(prefix, uploadID), files)
 	if err != nil {
 		return nil, fmt.Errorf("unable to list the roots of upload %s, so nothing was deleted: %w", m.UploadID, err)
 	}
@@ -614,6 +624,25 @@ func (p *rootedOrphanProbe) judge(w io.Writer, bucket, prefix, uploadID string, 
 			uploadID, bucket, l.root, bucket, p0, l.err, bucket, p0, bucket)
 	}
 	return nil
+}
+
+// notLookedAt prints on w, beside the delete's result, what of an upload
+// with no manifest the delete couldn't look at under its rooted root, which
+// the warnings judge printed before the summary said (#2511 review, N5). A
+// delete goes on past a listing there only when S3 refused it. A nil p
+// prints nothing.
+func (p *rootedOrphanProbe) notLookedAt(w io.Writer, bucket string) {
+	if p == nil {
+		return
+	}
+	if l := p.objects; l != nil {
+		_, _ = fmt.Fprintf(w, "   Not looked at:    s3://%s/%s: S3 refused the listing of the objects there, so anything "+
+			"of the upload there isn't deleted\n", bucket, l.root)
+	}
+	if l := p.open; l != nil {
+		_, _ = fmt.Fprintf(w, "   Not looked at:    s3://%s/%s: S3 refused the listing of the multipart uploads there, so "+
+			"one open there isn't aborted, and S3 bills its parts until it is\n", bucket, l.root)
+	}
 }
 
 // rootedOrphanError refuses the delete of upload uploadID, which has no

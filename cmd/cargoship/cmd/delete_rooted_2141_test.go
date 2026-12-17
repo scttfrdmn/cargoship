@@ -230,16 +230,16 @@ func TestListRootedUploadIDs(t *testing.T) {
 // bucket root.
 func TestPlanRootedDelete(t *testing.T) {
 	ctx := context.Background()
-	plan, err := planRootedDelete(ctx, &fakeLister{}, &manifest.Manifest{UploadID: "u", Prefix: "p"}, "b", "p")
+	plan, err := planRootedDelete(ctx, &fakeLister{}, &manifest.Manifest{UploadID: "u", Prefix: "p"}, "b", "p", "u")
 	require.NoError(t, err)
 	assert.Nil(t, plan, "an upload that records p")
 
-	plan, err = planRootedDelete(ctx, &fakeLister{}, &manifest.Manifest{UploadID: "u", Prefix: "/p"}, "b", "p")
+	plan, err = planRootedDelete(ctx, &fakeLister{}, &manifest.Manifest{UploadID: "u", Prefix: "/p"}, "b", "p", "u")
 	require.NoError(t, err)
 	assert.Nil(t, plan, "one that records /p with nothing under /p/uploads/u/ was moved")
 
 	f := &fakeLister{pageSize: 10, objects: map[string]int64{"/x/y/uploads/u/files/a.txt": 1}}
-	plan, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x//y"}, "b", "x//y")
+	plan, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x//y"}, "b", "x//y", "u")
 	require.NoError(t, err)
 	require.NotNil(t, plan)
 	assert.Equal(t, []string{"/x//y/uploads/u/", "/x/y/uploads/u/"}, plan.listed())
@@ -248,24 +248,61 @@ func TestPlanRootedDelete(t *testing.T) {
 	assert.Contains(t, plan.manifestKeys(), "/x//y/uploads/u/"+manifest.ManifestFileNameGZ)
 
 	f = &fakeLister{pageSize: 10, objects: map[string]int64{"/uploads/u/files/a.txt": 1}}
-	_, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x/.."}, "b", "x/..")
+	_, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x/.."}, "b", "x/..", "u")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "A delete can't name its files there: s3://b//uploads/u/ is also where an upload to "+
 		"the bucket root was stored")
 	assert.Contains(t, err.Error(), "Nothing was deleted")
 	// The same, as v0.43.1 stored it, with its manifest under /x/../uploads/u/.
 	f.objects["/x/../uploads/u/"+manifest.ManifestFileNameGZ] = 1
-	_, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x/.."}, "b", "x/..")
+	_, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x/.."}, "b", "x/..", "u")
 	require.ErrorContains(t, err, "A delete can't name its files there")
 	// Once its files are removed, as the guide says, it is deleted.
 	delete(f.objects, "/uploads/u/files/a.txt")
-	plan, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x/.."}, "b", "x/..")
+	plan, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x/.."}, "b", "x/..", "u")
 	require.NoError(t, err)
 	require.NotNil(t, plan)
 	assert.Equal(t, "/x/../uploads/u/", plan.own)
+
+	// #2514: a manifest that records "/p" and another upload ID than the
+	// one deleted names that upload's rooted roots.
+	f = &fakeLister{pageSize: 10, objects: map[string]int64{"/p/uploads/a/shard-0/chunk-0.tar.zst": 1}}
+	_, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "a", Prefix: "/p"}, "b", "p", "u")
+	require.ErrorContains(t, err, `refusing to delete upload u: its manifest records upload ID "a" and the prefix "/p"`)
+	plan, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "a", Prefix: "p"}, "b", "p", "u")
+	require.NoError(t, err)
+	assert.Nil(t, plan, "one that records p has no rooted root to name")
 
 	var nilPlan *rootedDelete
 	assert.Nil(t, nilPlan.listed())
 	assert.Nil(t, nilPlan.manifestKeys())
 	assert.Equal(t, uploadRoots("p", "u"), nilPlan.sweepRoots("p", "u"))
+}
+
+// TestRootedMultipartRoots pins I1 and N3 of the #2511 review (#2514): the
+// rooted roots delete lists the multipart uploads of a manifest that records
+// "/p" under are built from the upload ID deleted, not the one a copy's
+// partial manifest keeps, and are /p/uploads/<id>/ only, not the root of
+// the prefix path.Join cleaned, another dataset's uploads/ tree.
+func TestRootedMultipartRoots(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		m          *manifest.Manifest
+		prefix, id string
+		want       []string
+	}{
+		{"its rooted root", &manifest.Manifest{UploadID: "u", Prefix: "/x"}, "x", "u", []string{"/x/uploads/u/"}},
+		{"the deleted ID's, not the one a copy records", &manifest.Manifest{UploadID: "a", Prefix: "/x"}, "x", "u",
+			[]string{"/x/uploads/u/"}},
+		{"not the cleaned root", &manifest.Manifest{UploadID: "u", Prefix: "/x//y"}, "x//y", "u",
+			[]string{"/x//y/uploads/u/"}},
+		{"none for a copy under another prefix", &manifest.Manifest{UploadID: "u", Prefix: "/x"}, "y", "u", nil},
+		{"none for one that records p", &manifest.Manifest{UploadID: "u", Prefix: "x"}, "x", "u", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, rootedMultipartRoots(nil, tc.m, tc.prefix, tc.id))
+		})
+	}
+	assert.Equal(t, []string{"/x//y/uploads/u/"}, orphanMultipartRoots("x//y", "u"), "an upload with no manifest's too")
+	assert.Empty(t, orphanMultipartRoots("", "u"), "none at a bucket root")
 }
