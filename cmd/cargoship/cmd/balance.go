@@ -381,23 +381,17 @@ func runBalance(cmd *cobra.Command, args []string) error {
 var balanceReads = chainRole{name: "the upload this balance reads"}
 
 // balanceSealRefusal is err, refuseUnclaimedSeal's refusal of upload id,
-// said of the one upload a balance reads (#2463). refuseUnclaimedSeal's own
-// words name an upload "of the chain of" the one a writer reads, and a
-// balance reads only that upload (the review of #2466). It wraps
-// manifest.ErrManifestDowngrade, as err does.
+// said of the one upload a balance reads (#2463), in the writers' words
+// (unclaimedSealText), which name an upload "of the chain of" the one a
+// writer reads, where a balance reads only that upload (the review of
+// #2466). It wraps manifest.ErrManifestDowngrade, as err does.
 func balanceSealRefusal(id string, err error) error {
 	var seal *unclaimedSealError
 	if !errors.As(err, &seal) {
 		return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", id, err)
 	}
-	sealed := ""
-	if seal.src.KeyID != "" {
-		sealed = ", sealed under KMS key " + seal.src.KeyID
-	}
-	return fmt.Errorf("refusing to balance %s, so nothing was changed: %w: its manifest was read from its encrypted "+
-		"object s3://%s/%s%s, but what it holds records no manifest encryption. CargoShip seals only a manifest that "+
-		"records it, so this one wasn't written by CargoShip, and what it records of the upload's encryption isn't "+
-		"trusted", id, manifest.ErrManifestDowngrade, seal.src.Bucket, seal.src.Key, sealed)
+	return fmt.Errorf("refusing to balance %s, so nothing was changed: %w: %s", id, manifest.ErrManifestDowngrade,
+		unclaimedSealText("upload "+seal.uploadID+", the one this balance reads,", seal.src))
 }
 
 // readBalanceManifest reads the manifest of upload uploadID, decryption-aware,

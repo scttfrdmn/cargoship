@@ -52,3 +52,49 @@ func TestDatasetVersionsOf_MarksAVersionReadSealed(t *testing.T) {
 	}
 	assert.Equal(t, map[string]string{"d1": "plain", "d2": "encrypted"}, got)
 }
+
+// TestRefuseForgedPruneVersion pins #2463's second part: prune refuses a
+// version read sealed whose content records no manifest encryption, which
+// CargoShip never writes, with the writers' tampering message, ahead of the
+// encrypted-dataset refusal, whose remedy ends by deleting the versions. A
+// genuine encrypted version isn't refused by it.
+func TestRefuseForgedPruneVersion(t *testing.T) {
+	genuine := &manifest.Manifest{UploadID: "d2", Encryption: &manifest.EncryptionMetadata{ManifestEncrypted: true}}
+	forged := &manifest.Manifest{UploadID: "d3"}
+	forged2 := &manifest.Manifest{UploadID: "d4", Encryption: &manifest.EncryptionMetadata{DataKMSKeyID: "k"}}
+	src := func(id string) manifest.ManifestSource {
+		return manifest.ManifestSource{Encrypted: true, Bucket: "b", Key: "p/manifests/" + id + ".json.enc", KeyID: "arn:k"}
+	}
+	sources := map[string]manifest.ManifestSource{"d2": src("d2"), "d3": src("d3"), "d4": src("d4")}
+	all := []*manifest.Manifest{{UploadID: "d1"}, genuine, forged, forged2}
+
+	assert.NoError(t, refuseForgedPruneVersion("d1", all, []string{"d2"}, sources), "a genuine encrypted version")
+	// The review of #2487, N2: a version whose content claims manifest
+	// encryption but that was read plaintext is encrypted by its content
+	// alone (manifestSealed), not forged: it falls through to the
+	// encrypted-dataset refusal.
+	claims := &manifest.Manifest{UploadID: "d5", Encryption: &manifest.EncryptionMetadata{ManifestEncrypted: true}}
+	assert.NoError(t, refuseForgedPruneVersion("d1", append(all, claims), []string{"d5"},
+		map[string]manifest.ManifestSource{"d5": {Bucket: "b", Key: "p/manifests/d5.json"}}), "read plaintext, content claims it")
+
+	// One forged version: "it".
+	err1 := refuseForgedPruneVersion("d1", all, []string{"d2", "d3"}, sources)
+	assert.EqualError(t, err1, "refusing to prune dataset d1, so nothing was changed: "+manifest.ErrManifestDowngrade.Error()+
+		": "+unclaimedSealText("version d3", src("d3"))+". Find out who wrote it before you prune, balance or restore the dataset")
+
+	err := refuseForgedPruneVersion("d1", all, []string{"d2", "d3", "d4"}, sources)
+	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
+	assert.EqualError(t, err, "refusing to prune dataset d1, so nothing was changed: "+manifest.ErrManifestDowngrade.Error()+
+		": "+unclaimedSealText("version d3", src("d3"))+". 1 more version(s) were read the same way: d4. Find out who "+
+		"wrote them before you prune, balance or restore the dataset")
+
+	// The writers' refusal says the same of a version of a chain, in the
+	// same words.
+	w := &unclaimedSealError{uploadID: "d3", role: "the head", src: src("d3")}
+	assert.Equal(t, manifest.ErrManifestDowngrade.Error()+": "+unclaimedSealText("upload d3, of the chain of the head,", src("d3")),
+		w.Error())
+	assert.Contains(t, w.Error(), "upload d3, of the chain of the head, was read from its encrypted manifest "+
+		"s3://b/p/manifests/d3.json.enc, sealed under KMS key arn:k, but what it holds records no manifest encryption. "+
+		"CargoShip seals only a manifest that records it, so this one wasn't written by CargoShip, and what it records "+
+		"of the dataset's encryption isn't trusted")
+}

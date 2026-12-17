@@ -616,7 +616,17 @@ func (m *Manager) EstimateSavings(ctx context.Context, template PolicyTemplate, 
 // when none is smaller (#2444): S3 doesn't move an object smaller than that
 // to the class with a lifecycle rule, and charges the fee on each it
 // monitors. The fee was left out, so a bucket of such objects was estimated
-// low. With objects 0 or less, they aren't known, and it isn't counted.
+// low.
+//
+// The objects' sizes aren't known, so the last class's cost is the most S3
+// can bill them there (pricingfallback.TransitionedAtMost), whatever the
+// bucket's TransitionDefaultMinimumObjectSize, and the savings the least
+// (OptimizedAtMost, #2469): each object moved to GLACIER or DEEP_ARCHIVE
+// pays 40 KB of overhead, and one moved to STANDARD_IA or ONEZONE_IA at
+// least 128 KB, while one under 128 KB S3 doesn't move stays at STANDARD's
+// price. They were priced by the GB alone, which was low for small objects.
+// With objects 0 or less, they aren't known, and neither the fee nor the
+// objects' own costs are counted.
 func (m *Manager) EstimateSavingsOf(ctx context.Context, template PolicyTemplate, currentSizeGB float64,
 	objects int64) (*SavingsEstimate, error) {
 	// This is a simplified calculation - real implementation would consider:
@@ -647,9 +657,14 @@ func (m *Manager) EstimateSavingsOf(ctx context.Context, template PolicyTemplate
 			finalStorageClass := config.StorageClass(rule.Transitions[len(rule.Transitions)-1].StorageClass)
 			estimate.FinalStorageClass = string(finalStorageClass)
 			estimate.OptimizedMonthly = m.storageRate(ctx, finalStorageClass).Cost(currentSizeGB)
-			estimate.MonitoredObjects, estimate.Monitoring = 0, pricing.Amount{}
-			if finalStorageClass == config.StorageClassIntelligentTiering && objects > 0 {
-				bytes := int64(math.Round(currentSizeGB * (1 << 30)))
+			estimate.MonitoredObjects, estimate.Monitoring, estimate.OptimizedAtMost = 0, pricing.Amount{}, false
+			if objects <= 0 {
+				continue
+			}
+			bytes := int64(math.Round(currentSizeGB * (1 << 30)))
+			estimate.OptimizedMonthly = m.transitionedAtMost(ctx, finalStorageClass, objects, bytes)
+			estimate.OptimizedAtMost = true
+			if finalStorageClass == config.StorageClassIntelligentTiering {
 				estimate.MonitoredObjects = pricingfallback.MonitoredAtMost(objects, bytes)
 				estimate.Monitoring = m.monitoringAmount(finalStorageClass, estimate.MonitoredObjects)
 				estimate.OptimizedMonthly = estimate.OptimizedMonthly.Plus(estimate.Monitoring)
@@ -667,6 +682,23 @@ func (m *Manager) EstimateSavingsOf(ctx context.Context, template PolicyTemplate
 	}
 
 	return estimate, nil
+}
+
+// transitionedAtMost is the most S3 bills a month for objects objects
+// totalling bytes in STANDARD that a lifecycle rule moves to class, at m's
+// prices, at list and net: of each, the larger of
+// pricingfallback.TransitionedAtMost's two bills (#2469).
+func (m *Manager) transitionedAtMost(ctx context.Context, class config.StorageClass, objects, bytes int64) pricing.Amount {
+	rate, standard := m.storageRate(ctx, class), m.storageRate(ctx, config.StorageClassStandard)
+	var most pricing.Amount
+	for i, b := range pricingfallback.TransitionedAtMost(class, objects, bytes) {
+		a := rate.Cost(b.ClassGB).Plus(standard.Cost(b.StandardGB))
+		if i > 0 {
+			a = pricing.NewAmount(max(most.ListCost, a.ListCost), max(most.NetCost, a.NetCost))
+		}
+		most = a
+	}
+	return most
 }
 
 // SavingsEstimate contains lifecycle policy savings analysis
@@ -695,6 +727,10 @@ type SavingsEstimate struct {
 	// (#1391); those two, and the savings, are the net.
 	CurrentMonthly   pricing.Amount `json:"current_monthly_list_net"`
 	OptimizedMonthly pricing.Amount `json:"optimized_monthly_list_net"`
+	// OptimizedAtMost says OptimizedMonthly is the most the Objects can
+	// cost in FinalStorageClass, their sizes not known, and the savings the
+	// least they can save (EstimateSavingsOf, #2469).
+	OptimizedAtMost bool `json:"optimized_at_most,omitempty"`
 }
 
 // ExportPolicy exports a lifecycle policy to JSON

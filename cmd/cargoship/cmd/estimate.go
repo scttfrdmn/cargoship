@@ -206,11 +206,12 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 		// Calculate comparison, with the chunks upload would pack the files
 		// into (#1529), not 100 files a chunk.
 		totalSizeGB := float64(plan.totalBytes) / (1024 * 1024 * 1024)
-		// #2444: INTELLIGENT_TIERING's monitoring fee on each file and chunk
-		// of 128 KB or more, from the scan's sizes, not on all or none by
-		// their average size.
-		est, err := calculator.EstimateWithComparisonMonitored(ctx, fileCount, len(plan.chunks), totalSizeGB, storageClass,
-			plan.monitored())
+		// #2444, #2469: each file and chunk billed by its size, from the
+		// scan's: INTELLIGENT_TIERING's monitoring fee on each of 128 KB or
+		// more, and the 128 KB minimum on each smaller one, not on all or
+		// none by their average size.
+		est, err := calculator.EstimateWithComparisonOfSizes(ctx, fileCount, len(plan.chunks), totalSizeGB, storageClass,
+			plan.sizes())
 		if err != nil {
 			return fmt.Errorf("failed to calculate comparison: %w", err)
 		}
@@ -266,23 +267,23 @@ type uploadPlan struct {
 	direct     bool
 	fileCount  int
 	totalBytes int64
-	// monitoredFiles are the files of 128 KB or more, which
-	// INTELLIGENT_TIERING charges its monitoring fee for, stored one object
-	// each (#2444).
-	monitoredFiles int64
+	// smallFiles are the files under 128 KB, which STANDARD_IA, ONEZONE_IA
+	// and GLACIER_IR bill at 128 KB and INTELLIGENT_TIERING doesn't monitor,
+	// stored one object each (#2444, #2469).
+	smallFiles pricingfallback.SmallObjects
 	// nothing is set when the tree holds only entries upload skips (symbolic
 	// links, FIFOs, sockets, devices), so it would store nothing.
 	nothing *manifest.NothingToUploadError
 }
 
-// monitored is how many of p's files, and of its chunks, INTELLIGENT_TIERING
-// monitors: those of 128 KB or more, by their sizes (#2444).
-func (p *uploadPlan) monitored() costs.MonitoredObjects {
-	chunks := make([]int64, len(p.chunks))
-	for i, c := range p.chunks {
-		chunks[i] = c.Size
+// sizes is, of p's files and of its chunks, those under 128 KB, by their
+// sizes (#2444, #2469).
+func (p *uploadPlan) sizes() costs.ComparisonSizes {
+	sizes := costs.ComparisonSizes{Files: p.smallFiles}
+	for _, c := range p.chunks {
+		sizes.Chunks.Add(c.Size)
 	}
-	return costs.MonitoredObjects{Files: p.monitoredFiles, Chunks: pricingfallback.MonitoredObjectsOf(chunks...)}
+	return sizes
 }
 
 // objects is what the upload stores: its files when direct, else its chunks.
@@ -323,7 +324,7 @@ func planUpload(ctx context.Context, sourcePath string, storageClass config.Stor
 		plan.fileCount += len(chunk.Files)
 		plan.totalBytes += chunk.TotalSize
 		for _, f := range chunk.Files {
-			plan.monitoredFiles += pricingfallback.MonitoredObjectsOf(f.Size)
+			plan.smallFiles.Add(f.Size)
 		}
 		if direct {
 			for _, f := range chunk.Files {
