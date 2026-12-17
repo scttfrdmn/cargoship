@@ -2,6 +2,7 @@ package staging
 
 import (
 	"cmp"
+	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
 	"math"
@@ -21,6 +22,7 @@ type ChunkDeduplicator struct {
 	rollingHasher  *RollingHasher
 	weakHashMap    map[uint64][]*ChunkHashInfo // Weak hash -> strong hash candidates
 	stored         uint64                      // how many chunks have been stored, for ChunkHashInfo.seq
+	lru            *list.List                  // of each *ChunkHashInfo stored, the most recently stored or found first
 	mu             sync.RWMutex
 }
 
@@ -88,6 +90,7 @@ type ChunkHashInfo struct {
 
 	sketch shingleSketch // the chunk's shingles, for the similarity check
 	seq    uint64        // the order the chunks were stored in
+	lru    *list.Element // its place in the deduplicator's lru, while it is in it
 }
 
 // DeduplicationStats tracks deduplication performance metrics.
@@ -149,6 +152,7 @@ func NewChunkDeduplicator(config *DeduplicationConfig) *ChunkDeduplicator {
 		config:         config,
 		rollingHasher:  NewRollingHasher(config.RollingWindowSize),
 		weakHashMap:    make(map[uint64][]*ChunkHashInfo),
+		lru:            list.New(),
 	}
 }
 
@@ -259,7 +263,7 @@ func (cd *ChunkDeduplicator) findSimilarityCandidates(weakHash uint64, data []by
 	// map's own slice was appended to, past its end, where the map's next
 	// append to it would write too.
 	if cd.config.EnableWeakHashing {
-		candidates = append(candidates, cd.weakHashMap[weakHash]...)
+		candidates = append(candidates, lastStored(cd.weakHashMap[weakHash])...)
 	}
 
 	// Add size-based candidates
@@ -283,10 +287,17 @@ func (cd *ChunkDeduplicator) findSizeSimilarChunks(data []byte) []*ChunkHashInfo
 	var candidates []*ChunkHashInfo
 	for size, chunks := range cd.sizeIndex {
 		if size >= lowerBound && size <= upperBound {
-			candidates = append(candidates, chunks...)
+			candidates = append(candidates, lastStored(chunks)...)
 		}
 	}
 	return candidates
+}
+
+// lastStored is the maxSimilarityCandidates of an index's chunks stored
+// last: each index holds its chunks in the order they were stored. #2530's
+// review: each of 10,000 parts of a size were taken, and sorted, for 64.
+func lastStored(chunks []*ChunkHashInfo) []*ChunkHashInfo {
+	return chunks[max(len(chunks)-maxSimilarityCandidates, 0):]
 }
 
 // analyzeSimilarity analyzes similarity with candidate chunks, of a chunk of
@@ -349,9 +360,15 @@ func (cd *ChunkDeduplicator) shouldUseDeltaCompression(candidate *ChunkHashInfo)
 		len(candidate.DeltaChildren) < cd.config.MaxDeltaChainLength
 }
 
-// shouldStoreChunk determines if chunk should be stored
+// shouldStoreChunk determines if chunk should be stored. #2530's review: a
+// chunk found similar is too. It holds its own bytes, under its own hash
+// (#2449), and a copy of it found later wasn't found a duplicate.
 func (cd *ChunkDeduplicator) shouldStoreChunk(result *DeduplicationResult) bool {
-	return result.RecommendedAction == ActionStore || result.RecommendedAction == ActionDeltaCompress
+	switch result.RecommendedAction {
+	case ActionStore, ActionDeltaCompress, ActionSimilarityReplace:
+		return true
+	}
+	return false
 }
 
 // computeStrongHash computes a cryptographically strong hash of the data.
@@ -595,6 +612,7 @@ func (cd *ChunkDeduplicator) storeChunkHash(data []byte, sketch shingleSketch, s
 	// Store in main hash map
 	cd.chunkHashes[strongHash] = chunkInfo
 	cd.recentAccess[strongHash] = now
+	chunkInfo.lru = cd.lru.PushFront(chunkInfo)
 
 	// Update indexes
 	cd.sizeIndex[chunkInfo.Size] = append(cd.sizeIndex[chunkInfo.Size], chunkInfo)
@@ -610,7 +628,7 @@ func (cd *ChunkDeduplicator) storeChunkHash(data []byte, sketch shingleSketch, s
 	// found go too.
 	if limit := cd.hashCacheLimit(); len(cd.chunkHashes) > limit {
 		cd.cleanupOldEntries()
-		cd.evictLeastRecent(len(cd.chunkHashes) - limit)
+		cd.evictDownTo(limit)
 	}
 }
 
@@ -622,35 +640,34 @@ func (cd *ChunkDeduplicator) hashCacheLimit() int {
 	return DefaultDeduplicationConfig().MaxHashCacheSize
 }
 
-// evictLeastRecent removes the n chunks least recently stored or found, the
-// earliest stored first of those found at once. cd.mu is held.
-func (cd *ChunkDeduplicator) evictLeastRecent(n int) {
-	if n <= 0 {
-		return
-	}
-	infos := make([]*ChunkHashInfo, 0, len(cd.chunkHashes))
-	for _, info := range cd.chunkHashes {
-		infos = append(infos, info)
-	}
-	slices.SortFunc(infos, func(a, b *ChunkHashInfo) int {
-		if c := cd.recentAccess[a.StrongHash].Compare(cd.recentAccess[b.StrongHash]); c != 0 {
-			return c
+// evictDownTo removes the chunks least recently stored or found until limit
+// are kept. cd.mu is held. #2530's review: they were found by sorting each
+// chunk stored, under the lock, for each store past the cap, 6-20 ms of it
+// at 10,000. The lru has them in order.
+func (cd *ChunkDeduplicator) evictDownTo(limit int) {
+	for len(cd.chunkHashes) > limit {
+		last := cd.lru.Back()
+		if last == nil {
+			return
 		}
-		return cmp.Compare(a.seq, b.seq)
-	})
-	for _, info := range infos[:min(n, len(infos))] {
-		cd.removeLocked(info)
+		cd.removeLocked(last.Value.(*ChunkHashInfo))
 	}
 }
 
-// removeLocked removes a stored chunk from the maps and indexes. cd.mu is
-// held.
+// removeLocked removes a stored chunk from the maps, the indexes and the
+// lru. cd.mu is held. The maps keep a chunk stored again under its hash.
 func (cd *ChunkDeduplicator) removeLocked(chunkInfo *ChunkHashInfo) {
 	cd.removeFromSizeIndex(chunkInfo)
 	cd.removeFromWeakHashMap(chunkInfo)
 	cd.removeFromContentIndex(chunkInfo)
-	delete(cd.chunkHashes, chunkInfo.StrongHash)
-	delete(cd.recentAccess, chunkInfo.StrongHash)
+	if chunkInfo.lru != nil {
+		cd.lru.Remove(chunkInfo.lru)
+		chunkInfo.lru = nil
+	}
+	if cd.chunkHashes[chunkInfo.StrongHash] == chunkInfo {
+		delete(cd.chunkHashes, chunkInfo.StrongHash)
+		delete(cd.recentAccess, chunkInfo.StrongHash)
+	}
 }
 
 // touch records that a stored chunk was found again, for the cap's order.
@@ -662,6 +679,9 @@ func (cd *ChunkDeduplicator) touch(chunkInfo *ChunkHashInfo) {
 	now := time.Now()
 	chunkInfo.AccessCount++
 	chunkInfo.LastAccessedAt = now
+	if chunkInfo.lru != nil {
+		cd.lru.MoveToFront(chunkInfo.lru)
+	}
 	if cd.chunkHashes[chunkInfo.StrongHash] == chunkInfo {
 		cd.recentAccess[chunkInfo.StrongHash] = now
 	}
@@ -720,23 +740,18 @@ func (cd *ChunkDeduplicator) recordSimilarityHit(similar *ChunkHashInfo) {
 	cd.duplicateStats.DeltaCompressions++
 }
 
-// cleanupOldEntries removes old entries from the cache to maintain size limits.
+// cleanupOldEntries removes the entries last stored or found longer than
+// HashCacheExpirationTime ago. cd.mu is held. They are the lru's last, so
+// it stops at the first that isn't (#2530's review): it read every entry,
+// for each store past the cap.
 func (cd *ChunkDeduplicator) cleanupOldEntries() {
-	// Remove least recently used entries
 	cutoff := time.Now().Add(-cd.config.HashCacheExpirationTime)
-
-	toRemove := make([]string, 0)
-	for hash, accessTime := range cd.recentAccess {
-		if accessTime.Before(cutoff) {
-			toRemove = append(toRemove, hash)
+	for last := cd.lru.Back(); last != nil; last = cd.lru.Back() {
+		chunkInfo := last.Value.(*ChunkHashInfo)
+		if !chunkInfo.LastAccessedAt.Before(cutoff) {
+			return
 		}
-	}
-
-	// Remove entries
-	for _, hash := range toRemove {
-		if chunkInfo, exists := cd.chunkHashes[hash]; exists {
-			cd.removeLocked(chunkInfo)
-		}
+		cd.removeLocked(chunkInfo)
 	}
 }
 
@@ -744,7 +759,7 @@ func (cd *ChunkDeduplicator) cleanupOldEntries() {
 func (cd *ChunkDeduplicator) removeFromSizeIndex(chunkInfo *ChunkHashInfo) {
 	if chunks, exists := cd.sizeIndex[chunkInfo.Size]; exists {
 		for i, chunk := range chunks {
-			if chunk.StrongHash == chunkInfo.StrongHash {
+			if chunk == chunkInfo {
 				cd.sizeIndex[chunkInfo.Size] = append(chunks[:i], chunks[i+1:]...)
 				break
 			}
@@ -761,7 +776,7 @@ func (cd *ChunkDeduplicator) removeFromSizeIndex(chunkInfo *ChunkHashInfo) {
 func (cd *ChunkDeduplicator) removeFromWeakHashMap(chunkInfo *ChunkHashInfo) {
 	if chunks, exists := cd.weakHashMap[chunkInfo.WeakHash]; exists {
 		for i, chunk := range chunks {
-			if chunk.StrongHash == chunkInfo.StrongHash {
+			if chunk == chunkInfo {
 				cd.weakHashMap[chunkInfo.WeakHash] = append(chunks[:i], chunks[i+1:]...)
 				break
 			}
@@ -778,7 +793,7 @@ func (cd *ChunkDeduplicator) removeFromWeakHashMap(chunkInfo *ChunkHashInfo) {
 func (cd *ChunkDeduplicator) removeFromContentIndex(chunkInfo *ChunkHashInfo) {
 	if chunks, exists := cd.contentIndex[chunkInfo.ContentType]; exists {
 		for i, chunk := range chunks {
-			if chunk.StrongHash == chunkInfo.StrongHash {
+			if chunk == chunkInfo {
 				cd.contentIndex[chunkInfo.ContentType] = append(chunks[:i], chunks[i+1:]...)
 				break
 			}
@@ -828,4 +843,5 @@ func (cd *ChunkDeduplicator) ClearCache() {
 	cd.contentIndex = make(map[string][]*ChunkHashInfo)
 	cd.recentAccess = make(map[string]time.Time)
 	cd.weakHashMap = make(map[uint64][]*ChunkHashInfo)
+	cd.lru = list.New()
 }
