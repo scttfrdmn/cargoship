@@ -209,6 +209,13 @@ type AccrualClose struct {
 	// Hand is the change by hand a close of reason CloseHand is (#2036),
 	// zero on every other close.
 	Hand AccrualHand `json:"hand,omitzero"`
+	// Duplicate marks a reconcile's close of a count another of the
+	// upload's entries makes too (ReconcileCountedTwice, #2480): the data is
+	// still stored, and counted there, so nothing was deleted, and the close
+	// books no early deletion (timeline). A build that doesn't know it drops
+	// it, and books the early deletion, as v0.53.0 did: it errs high, so a
+	// document that holds it is still format 1 (AccrualEntry.format).
+	Duplicate bool `json:"duplicate,omitempty"`
 }
 
 // AccrualEntry is one upload's data in one storage class, accruing over time
@@ -765,7 +772,9 @@ type accrualCharge struct {
 // the entry's settled accrual (accrueFrom) when it is dated before it: the
 // digest already holds the storage before that, so the rest of the minimum is
 // booked there. A settled close books no charge: its early deletion is in the
-// digest. A charge is the rest of the minimum, which counts from the
+// digest. Nor does a re-attribute's (transfers), nor a duplicate's
+// (Duplicate, #2480): its data is still stored, and another entry stands for
+// it. A charge is the rest of the minimum, which counts from the
 // entry's record (recordedAt) whatever the re-pricings, at the rate in force
 // where the close takes effect: a later re-pricing changes no charge booked
 // before it.
@@ -805,7 +814,7 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 		if at.After(cur.from) {
 			spans = e.atRates(spans, accrualSpan{from: cur.from, to: at, bytes: cur.bytes, objects: cur.objects})
 		}
-		if !c.Settled && !c.transfers() && at.Before(minEnd) && (closedBytes > 0 || closedObjects > 0) {
+		if !c.Settled && !c.transfers() && !c.Duplicate && at.Before(minEnd) && (closedBytes > 0 || closedObjects > 0) {
 			charges = append(charges, accrualCharge{
 				at:     at,
 				close:  c.ID,
@@ -885,13 +894,19 @@ func (e *AccrualEntry) rateAt(t time.Time) *AccrualRate {
 // orderedCloses is e's closes in the order they apply, each id once (Validate
 // refuses an id twice): by their At, except that an unsettled whole close is
 // placed where it takes effect, latest(At, accrueFrom); at one instant,
-// partial closes before whole ones; then by ID.
+// partial closes before whole ones, and a duplicate's (Duplicate) before
+// the rest; then by ID.
 //
 // A whole close dated before a settled prune then closes what the prune
 // left, rather than all of it, which would charge the pruned bytes' early
 // deletion a second time; and at one instant a delete closes what a prune's
 // listing left, whatever their ids. Partial closes keep the order of their
-// At, because each one's listing measures what the ones before it left.
+// At, because each one's listing measures what the ones before it left. A
+// reconcile that ends a count made twice and closes the rest of what the
+// entry counted writes both at its snapshot, the duplicate's listing what
+// is open before the other (#2496 review, round 2). A build that doesn't
+// know Duplicate orders them by ID, and may then leave open what the
+// duplicate's listed, which errs high until a reconcile corrects it.
 func (e *AccrualEntry) orderedCloses() []AccrualClose {
 	lo := e.accrueFrom().UTC()
 	order := func(c AccrualClose) time.Time {
@@ -906,9 +921,16 @@ func (e *AccrualEntry) orderedCloses() []AccrualClose {
 		}
 		return 0
 	}
+	other := func(c AccrualClose) int {
+		if c.Duplicate {
+			return 0
+		}
+		return 1
+	}
 	closes := slices.Clone(e.Closes)
 	slices.SortStableFunc(closes, func(a, b AccrualClose) int {
-		return cmp.Or(order(a).Compare(order(b)), cmp.Compare(whole(a), whole(b)), strings.Compare(a.ID, b.ID))
+		return cmp.Or(order(a).Compare(order(b)), cmp.Compare(whole(a), whole(b)), cmp.Compare(other(a), other(b)),
+			strings.Compare(a.ID, b.ID))
 	})
 	seen := make(map[string]bool, len(closes))
 	return slices.DeleteFunc(closes, func(c AccrualClose) bool {
@@ -1434,6 +1456,8 @@ func (c AccrualClose) validate() error {
 		return errors.New("a whole close has no raw sizes: it closes all of the entry")
 	case !c.Settled && !c.SettledFrom.IsZero():
 		return errors.New("the close says where it was settled from, but isn't settled")
+	case c.Duplicate && c.Reason != CloseReconcile:
+		return fmt.Errorf("a close of reason %q says it ends a count another entry makes too, which only a reconcile's does", c.Reason)
 	}
 	switch c.Reason {
 	case CloseDelete, ClosePrune, CloseScuttle, CloseReconcile, CloseRebalance, CloseHand:
