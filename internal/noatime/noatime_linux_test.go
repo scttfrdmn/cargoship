@@ -19,7 +19,7 @@ func accessTime(t *testing.T, path string) time.Time {
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	st := info.Sys().(*syscall.Stat_t)
-	return time.Unix(st.Atim.Sec, st.Atim.Nsec)
+	return time.Unix(st.Atim.Unix())
 }
 
 // TestOpenLeavesAccessTimeAlone is the Linux-real check behind #1516: a read

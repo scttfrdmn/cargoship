@@ -12,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"math/bits"
 	"slices"
 	"sort"
 	"strings"
@@ -1372,9 +1373,12 @@ func graceContext(ctx context.Context, d time.Duration) (context.Context, contex
 }
 
 // rebalanceIDSpace is the size of the space each run's first new chunk ID is
-// offset by (#1791 review). Two runs of one upload draw the same offset with
-// odds of 1 in 2^40, and the IDs stay far below the largest int.
-const rebalanceIDSpace = 1 << 40
+// offset by (#1791 review): 2^40, or 2^20 in a 32-bit build. Two runs of one
+// upload draw the same offset with odds of 1 in that. A 32-bit int can't hold
+// 2^40, and the offset was truncated there, to a negative ID as often as not
+// (#2500). Each run numbers its chunks above the last's, so an int holds at
+// least 2^23 runs' worth of IDs (2^11 in a 32-bit build).
+const rebalanceIDSpace = 1 << (bits.UintSize / 32 * 20)
 
 // rebalanceIDOffset returns a random offset in [1, rebalanceIDSpace).
 func rebalanceIDOffset() (int, error) {
