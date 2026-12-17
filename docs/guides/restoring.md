@@ -479,10 +479,11 @@ chunk that a file the restore writes needs is still retrieved. The check looks
 at the destination as it is when the retrieval is requested. If you remove a
 kept file before a saved job's download, that file fails then, since its chunk
 wasn't retrieved: run the restore again for it. The same holds for a kept file
-removed while the restore or `browse` checks the chunks it reads, after its
-chunk was left out: it isn't read from a chunk that wasn't retrieved or priced.
-It fails, and the restore says to run it again, which checks the file's chunk,
-prices its read and requests any retrieval it needs first
+whose chunk the restore's or `browse`'s pre-flight left out, removed after the
+pre-flight, before the restore reads it (as during `--wait`): it isn't read
+from a chunk that wasn't retrieved or priced. It fails, and the restore says to
+run it again, which checks the file's chunk, prices its read and requests any
+retrieval it needs first
 ([#2512](https://github.com/scttfrdmn/cargoship/issues/2512)).
 
 ### File permissions
@@ -895,9 +896,9 @@ those of chunks it couldn't HEAD, are the only ones that failed, the job
 stays `ready`. Run again, the download checks the file's chunk. It then
 reads the chunk, or withholds the read, as described above for a chunk
 whose read the restore didn't price. A kept file replaced by anything but a
-regular file, or one whose path a directory that changed since makes the
-download refuse or unable to look at, fails with that reason, as any such
-file does, and marks the job failed
+regular file, or one under a directory that has since become a symlink or a
+file, or lost its search permission, fails with that reason, as any such file
+does, and marks the job failed
 ([#2475](https://github.com/scttfrdmn/cargoship/issues/2475),
 [#2482](https://github.com/scttfrdmn/cargoship/issues/2482)).
 
