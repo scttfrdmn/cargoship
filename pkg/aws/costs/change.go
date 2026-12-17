@@ -59,8 +59,10 @@ func CostChange(current, projected float64, bound bool) (note string, increase b
 // "0.0": to the nearest, 99.96% was "100.0" and 0.04% "0.0", as if the
 // projection cost nothing or saved nothing, and RoundDown, which ignores a
 // figure's last bits, took a lower bound of 99.99999999% to "100.0" (#2519's
-// review). A reduction short of all is at most "99.9", and one under a tenth
-// is given to its first significant digit, rounded as the tenths are.
+// review). A reduction short of all is at most "99.9", and one that would
+// read "0.0" is given to its first significant digit, rounded as the tenths
+// are: under 0.05% to the nearest, or under 0.1% rounded down (#2519's
+// review, N4).
 func reduction(r float64, all, down bool) string {
 	tenths := fmt.Sprintf("%.1f", r)
 	if down {

@@ -96,9 +96,10 @@ Three lines compare the projection with today's cost in a note: the
 projected monitoring fees, Monthly Savings, and the dashboard Analyze view's
 Potential savings. A lower projection shows the reduction as a percentage of
 today's cost, as `(90.0% reduction)`. It reads `100.0%` only when the
-projection costs nothing: 99.96% reads `99.9%`. A reduction under a tenth of a
-percent is given to its first significant digit, as `(0.04% reduction)`, not
-`0.0%`. A higher one shows how much higher, as
+projection costs nothing: 99.96% reads `99.9%`. A reduction that would read
+`0.0%` is given to its first significant digit instead, as `(0.04% reduction)`.
+That is one under 0.05%, or under 0.1% for a lower bound, which is rounded
+down: 0.06% reads `0.1%`. A higher one shows how much higher, as
 `(+$0.02, an increase)`, or `(an increase of under $0.01)` when it is higher
 by less than half a cent. A cost of nothing today shows no percentage. A
 saving under nothing prints as `-$0.50`, and Annual Savings then says it is an
@@ -111,9 +112,12 @@ Backblaze B2 bucket of under 10 objects), the recommendations say only that
 cost alone doesn't call for migrating.
 
 The recommendations advise migrating only for a saving that matters. A saving
-under $0.01 a month, or one that takes over 12 months to pay the one-time
-migration back (`paybackHorizonMonths` in `pkg/aws/costs/s3_analyzer.go`), is
-negligible. For one, the recommendations give a single `NEGLIGIBLE SAVING`
+is negligible if Monthly Savings shows it as $0.00, or if the Payback Period
+shows over 12.0 months to pay the one-time migration back
+(`paybackHorizonMonths` in `pkg/aws/costs/s3_analyzer.go`). The gate uses the
+figures as the table rounds them, so a saving of $0.009 shows as $0.01 and
+isn't negligible on that count, and a payback of 361 days shows as 12.0 months
+and isn't either. For one, the recommendations give a single `NEGLIGIBLE SAVING`
 line with the saving and the payback, and no tiers, workload or migration
 advice. When a side is a bound, it reads `NEGLIGIBLE SAVING SHOWN`, with the
 least saving and the longest payback. The Payback Period line still gives its

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -604,15 +605,22 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 	// a cent, paid back in centuries, was told "MIGRATION: Dataset size
 	// supports quick migration". Under a bound the saving is the least it can
 	// be, and the payback the longest (#2469).
-	if savings.MonthlySavings > 0 &&
-		(savings.MonthlySavings < 0.01 || savings.PaybackPeriodDays > paybackHorizonMonths*30) {
+	//
+	// #2519's review: the gate tests the figures analyze's table shows, the
+	// saving to the cent and the payback to a tenth of a month, rounded as
+	// the table rounds them. On the raw figures, a saving of $0.005 up to
+	// $0.01 showed "Monthly Savings: $0.01" beside "under $0.01/month", and
+	// a payback of 361 days "12.0 months, over the 12-month horizon".
+	underACent := fmt.Sprintf("%.2f", least(savings.MonthlySavings, 100)) == "0.00"
+	months, _ := strconv.ParseFloat(fmt.Sprintf("%.1f", most(savings.PaybackPeriodDays/30, 10)), 64)
+	if savings.MonthlySavings > 0 && (underACent || months > paybackHorizonMonths) {
 		payback := paybackText(savings.PaybackPeriodDays, most)
 		switch {
-		case savings.MonthlySavings < 0.01 && bounded:
+		case underACent && bounded:
 			return append(recommendations, fmt.Sprintf(
 				"ℹ️  NEGLIGIBLE SAVING SHOWN: the least it can save is under $0.01/month, paying back the $%.2f migration in at most %s, so migrating isn't recommended on these figures",
 				migration.TotalCost, payback))
-		case savings.MonthlySavings < 0.01:
+		case underACent:
 			return append(recommendations, fmt.Sprintf(
 				"ℹ️  NEGLIGIBLE SAVING: under $0.01/month, paying back the $%.2f migration in %s, so migrating isn't recommended on cost",
 				migration.TotalCost, payback))

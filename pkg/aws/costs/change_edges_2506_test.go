@@ -12,9 +12,9 @@ import (
 // of 0.04% "(0.0% reduction)", as if there were none. A lower bound of
 // 99.99999999% printed "(at least 100.0% reduction)" too, since RoundDown
 // ignores a figure's last bits. A reduction short of all is at most 99.9%,
-// rounded the way that doesn't overclaim, and one under a tenth of a
-// percent is given to its first significant digit. Elsewhere the rounding
-// is as it was.
+// rounded the way that doesn't overclaim, and one that would read 0.0% is
+// given to its first significant digit. Elsewhere the rounding is as it
+// was.
 func TestCostChange_SaysAllOrNoneOnlyOfAllOrNone(t *testing.T) {
 	for _, tt := range []struct {
 		name               string

@@ -49,6 +49,7 @@ func TestAnalyzeStats_SaysANegligibleSavingIsOne(t *testing.T) {
 			recs := strings.Join(res.Recommendations, "\n")
 			assert.Contains(t, recs, "NEGLIGIBLE SAVING: under $0.01/month, paying back the $")
 			assert.Contains(t, recs, "years, so migrating isn't recommended on cost")
+			assertOneNegligible2506(t, recs)
 			assertNoAdvice2506(t, recs)
 		})
 	}
@@ -69,18 +70,22 @@ func TestGenerateRecommendations_SaysASlowPaybackIsNegligible(t *testing.T) {
 
 	slow := recs(100, 601, false)
 	assert.Contains(t, slow, "NEGLIGIBLE SAVING: $100.00/month pays back the $2000.00 migration in 20.0 months, over the 12-month horizon, so migrating isn't recommended on cost")
+	assertOneNegligible2506(t, slow)
 	assertNoAdvice2506(t, slow)
 
 	slow = recs(100.006, 601, true)
 	assert.Contains(t, slow, "NEGLIGIBLE SAVING SHOWN: at least $100.00/month pays back the $2000.00 migration in at most 20.1 months, over the 12-month horizon, so migrating isn't recommended on these figures")
+	assertOneNegligible2506(t, slow)
 	assertNoAdvice2506(t, slow)
 
 	slow = recs(0.004, 17, true)
 	assert.Contains(t, slow, "NEGLIGIBLE SAVING SHOWN: the least it can save is under $0.01/month, paying back the $2000.00 migration in at most 17 days, so migrating isn't recommended on these figures")
+	assertOneNegligible2506(t, slow)
 	assertNoAdvice2506(t, slow)
 
 	slow = recs(0.0001, 170_800, false)
 	assert.Contains(t, slow, "NEGLIGIBLE SAVING: under $0.01/month, paying back the $2000.00 migration in 468 years, so migrating isn't recommended on cost")
+	assertOneNegligible2506(t, slow)
 
 	for _, days := range []float64{29, 360} {
 		material := recs(100, days, false)
