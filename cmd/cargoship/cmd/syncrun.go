@@ -4838,14 +4838,22 @@ type unclaimedSealError struct {
 }
 
 func (e *unclaimedSealError) Error() string {
+	return fmt.Sprintf("%v: %s", manifest.ErrManifestDowngrade,
+		unclaimedSealText(fmt.Sprintf("upload %s, of the chain of %s,", e.uploadID, e.role), e.src))
+}
+
+// unclaimedSealText says of subject, a version read from its encrypted
+// manifest object src whose content records no manifest encryption, why
+// what it records isn't trusted: the words of every refusal of one
+// (unclaimedSealError's, prune's), so they can't drift apart (#2463).
+func unclaimedSealText(subject string, src manifest.ManifestSource) string {
 	sealed := ""
-	if e.src.KeyID != "" {
-		sealed = ", sealed under KMS key " + e.src.KeyID
+	if src.KeyID != "" {
+		sealed = ", sealed under KMS key " + src.KeyID
 	}
-	return fmt.Sprintf("%v: upload %s, of the chain of %s, was read from its encrypted manifest s3://%s/%s%s, but what it "+
-		"holds records no manifest encryption. CargoShip seals only a manifest that records it, so this one wasn't "+
-		"written by CargoShip, and what it records of the dataset's encryption isn't trusted",
-		manifest.ErrManifestDowngrade, e.uploadID, e.role, e.src.Bucket, e.src.Key, sealed)
+	return fmt.Sprintf("%s was read from its encrypted manifest s3://%s/%s%s, but what it holds records no manifest "+
+		"encryption. CargoShip seals only a manifest that records it, so this one wasn't written by CargoShip, and what "+
+		"it records of the dataset's encryption isn't trusted", subject, src.Bucket, src.Key, sealed)
 }
 
 // Unwrap returns manifest.ErrManifestDowngrade.

@@ -8,7 +8,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
-	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // heldRootedClause says why upload id, read from bucket, whose manifest
@@ -146,40 +145,6 @@ func hasUnreachableLegacyChunks(chain []*manifest.Manifest) bool {
 		}
 	}
 	return false
-}
-
-// refuseRootedDelete refuses the delete of upload m, read under prefix in
-// bucket, when it is held rooted (manifest.HeldRooted, #2132): its manifest
-// records the prefix "/p", and objects of it are under /p/uploads/<id>/, or
-// the listing there failed. That is one a v0.44.0–v0.51.1 resume of a state
-// saved for s3://b//p completed, one `create upload --prefix /p` stored in
-// v0.44.x, or a copy of one a release before v0.44.0 stored under
-// /p/uploads/<id>/. delete doesn't list /p/uploads/<id>/, so a delete left
-// the rest of its objects billed and exited 0, and a delete of a copy at
-// p/uploads/<id>/ removed the original's data (the #2139 review, M1 and L1).
-// #2141 tracks deleting one; until then the guide says how to remove its
-// objects by hand. nil for any other manifest: one moved to
-// p/uploads/<id>/ is deleted as it was before #2132 (#2139 review of
-// 7f3f385a, M1).
-//
-// #2143: and one whose prefix path.Join changes, "/x//y", while objects are
-// under /x/y/uploads/<id>/, where such a release stored a direct upload's
-// files, or /uploads/<id>/ for "/x/..", which path.Join joined to the
-// bucket root (manifest.RootedCleanedRoot, #2161 review). A v0.44.0–v0.51.1
-// resume of such an upload stored its manifest under x//y/uploads/<id>/,
-// with nothing under /x//y/uploads/<id>/, so it was taken for a moved one:
-// its files were read under x/y/uploads/<id>/, where they aren't, and a
-// delete removed the manifest, left them billed, and exited 0.
-func refuseRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *manifest.Manifest, bucket, prefix string) error {
-	root, err := manifest.HeldRootedAt(ctx, c, bucket, prefix, m)
-	if root == "" {
-		return nil
-	}
-	return fmt.Errorf("refusing to delete upload %s: its manifest %s. A delete lists only s3://%s/%s, so it would "+
-		"leave some of them billed, or remove the objects of another copy of the upload stored there (#2141). Nothing "+
-		"was deleted. To remove them by hand, key by key, see %s",
-		m.UploadID, heldRootedClauseAt(bucket, m.Bucket, m.Prefix, m.UploadID, root, err), bucket,
-		manifest.UploadsPrefix(prefix)+m.UploadID+"/", pipeline.StrayPrefixRemovalGuide)
 }
 
 // refuseRootedPrune refuses a prune of dataset datasetID, read from prefix in

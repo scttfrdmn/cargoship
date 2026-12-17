@@ -9,6 +9,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/aws/s3"
@@ -123,6 +124,14 @@ type CurrentCostBreakdown struct {
 	// Breakdown by storage class
 	ByStorageClass        map[string]float64        `json:"by_storage_class"`
 	ByStorageClassListNet map[string]pricing.Amount `json:"by_storage_class_list_net"`
+
+	// PerObjectAtLeast says the bucket's stats didn't count which objects
+	// are under 128 KB in a class S3 bills them apart in: STANDARD_IA,
+	// ONEZONE_IA and GLACIER_IR at 128 KB each, INTELLIGENT_TIERING with no
+	// monitoring fee (#2469). Their objects are billed then the least S3
+	// can bill them, so the savings are never more than S3 would give. A
+	// scan counts them.
+	PerObjectAtLeast bool `json:"per_object_at_least,omitempty"`
 }
 
 // ProjectedCostBreakdown shows costs after migrating to CargoShip. Each cost
@@ -142,6 +151,14 @@ type ProjectedCostBreakdown struct {
 	// Request costs (amortized, effectively zero)
 	RequestCosts        float64        `json:"request_costs"`
 	RequestCostsListNet pricing.Amount `json:"request_costs_list_net"`
+
+	// PerObjectAtMost says the chunks are in a class S3 bills an object
+	// under 128 KB apart in: STANDARD_IA, ONEZONE_IA and GLACIER_IR at
+	// 128 KB, INTELLIGENT_TIERING with no monitoring fee (#2469). The
+	// chunks are modelled, so their sizes aren't known: they are billed the
+	// most S3 can bill them, so the savings are never more than S3 would
+	// give.
+	PerObjectAtMost bool `json:"per_object_at_most,omitempty"`
 
 	// Total monthly cost
 	TotalMonthlyCost        float64        `json:"total_monthly_cost"`
@@ -313,6 +330,7 @@ const (
 func (a *S3Analyzer) calculateCurrentCosts(ctx context.Context, stats *s3.BucketStats) (*CurrentCostBreakdown, error) {
 	byClass := map[string]pricing.Amount{}
 	var storage, monitoring, requests pricing.Amount
+	var atLeast bool // #2469
 
 	// Issue #170 Phase 3: an S3-compatible provider's flat rates; nil for AWS.
 	providerPricing := a.providerPricing()
@@ -333,9 +351,21 @@ func (a *S3Analyzer) calculateCurrentCosts(ctx context.Context, stats *s3.Bucket
 			// class's minimum size, and GLACIER's and DEEP_ARCHIVE's 40 KB
 			// overhead on every object (#1445); the INTELLIGENT_TIERING
 			// monitoring fee for monitored objects (128 KB or more); a month's
-			// GETs at the class's GET rate.
-			storageCost = a.calculator.BilledStorage(ctx, configClass, int(objectCount), sizeGB, avgFileSizeKB)
-			monitoring = monitoring.Plus(a.calculator.monitoringAmount(configClass, int(objectCount), sizeGB))
+			// GETs at the class's GET rate. #2469: the minimum and the fee by
+			// each object's size, as the scan counts the small ones; they
+			// were by the class's average size. Stats that don't count them
+			// bill the least S3 can.
+			bytes := stats.StorageClassSizes[storageClass]
+			var billed pricingfallback.BilledStorage
+			var monitored int64
+			if small, ok := stats.SmallObjectsOf(storageClass); ok {
+				billed, monitored = pricingfallback.BilledObjects(configClass, objectCount, bytes, &small, objectCount, bytes)
+			} else {
+				billed, monitored = pricingfallback.BilledObjectsAtLeast(configClass, objectCount, bytes)
+				atLeast = atLeast || billedBySize(configClass)
+			}
+			storageCost = a.calculator.billedAmount(ctx, configClass, billed)
+			monitoring = monitoring.Plus(a.calculator.MonitoringAmount(configClass, monitored))
 			gets := int(float64(objectCount) * monthlyGetShare)
 			requests = requests.Plus(a.calculator.getRequestRate(ctx, configClass).Cost(float64(gets) / 1000))
 		} else {
@@ -375,11 +405,20 @@ func (a *S3Analyzer) calculateCurrentCosts(ctx context.Context, stats *s3.Bucket
 		TotalAnnualCost: total.Times(12).NetCost, TotalAnnualCostListNet: total.Times(12),
 		ByStorageClass:        make(map[string]float64, len(byClass)),
 		ByStorageClassListNet: byClass,
+		PerObjectAtLeast:      atLeast,
 	}
 	for class, cost := range byClass {
 		breakdown.ByStorageClass[class] = cost.NetCost
 	}
 	return breakdown, nil
+}
+
+// billedBySize is whether S3 bills an object of storageClass under 128 KB
+// apart from its size: STANDARD_IA, ONEZONE_IA and GLACIER_IR at 128 KB, and
+// INTELLIGENT_TIERING with no monitoring fee (#2469).
+func billedBySize(storageClass config.StorageClass) bool {
+	return pricingfallback.MinBillableObjectBytes(storageClass) == pricingfallback.SmallObjectBytes ||
+		storageClass == config.StorageClassIntelligentTiering
 }
 
 // calculateProjectedCosts calculates projected costs after migrating to CargoShip
@@ -425,12 +464,17 @@ func (a *S3Analyzer) calculateProjectedCosts(ctx context.Context, stats *s3.Buck
 		}
 
 		if providerPricing == nil {
-			// AWS, through the calculator (no minimum size penalty, but
-			// GLACIER's and DEEP_ARCHIVE's overhead on every chunk, #1445),
-			// and the monitoring fee per chunk rather than per object (#1397).
-			chunkKB := sizeGB * 1024 * 1024 / float64(tierChunks)
-			storage = storage.Plus(a.calculator.BilledStorage(ctx, configClass, tierChunks, sizeGB, chunkKB))
-			monitoring = monitoring.Plus(a.calculator.monitoringAmount(configClass, tierChunks, sizeGB))
+			// AWS, through the calculator: GLACIER's and DEEP_ARCHIVE's
+			// overhead on every chunk (#1445), and the monitoring fee per
+			// chunk rather than per object (#1397). #2469: the chunks are
+			// modelled, so their sizes aren't known: the 128 KB minimum and
+			// the fee are the most S3 can bill them. They were by the
+			// chunks' average size, all of them or none.
+			bytes := stats.StorageClassSizes[storageClass]
+			billed, monitored := pricingfallback.BilledObjectsAtMost(configClass, int64(tierChunks), bytes)
+			storage = storage.Plus(a.calculator.billedAmount(ctx, configClass, billed))
+			monitoring = monitoring.Plus(a.calculator.MonitoringAmount(configClass, monitored))
+			breakdown.PerObjectAtMost = breakdown.PerObjectAtMost || billedBySize(configClass)
 			continue
 		}
 		// S3-compatible provider: Use flat provider pricing (no minimum size penalty)

@@ -1,0 +1,244 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/aws/smithy-go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+)
+
+// TestRootedListingTrigger pins when delete's guard lists /p/uploads/ for
+// the versions a release before v0.44.0 stored there (#2141), and what it
+// says why: when the upload deleted, or a version under p, records "/p"; when
+// the upload, or a version under p that depends on it, may have been written
+// by such a release (the #2472 review); and never at a bucket root.
+func TestRootedListingTrigger(t *testing.T) {
+	current := &manifest.Manifest{UploadID: "cur", Version: manifest.ManifestVersion, Prefix: "p"}
+	old := &manifest.Manifest{UploadID: "old", Version: "2.2", Prefix: "p"}
+	onTarget := &manifest.Manifest{UploadID: "dep", Version: "2.2", Prefix: "p", PreviousManifestID: "u"}
+	onDep := &manifest.Manifest{UploadID: "dep2", Version: "2.2", Prefix: "p", PreviousManifestID: "dep"}
+	newOnTarget := &manifest.Manifest{UploadID: "dep", Version: manifest.ManifestVersion, Prefix: "p", PreviousManifestID: "u"}
+	// #2472 r2, nit 3: a compacted version builds on nothing, and names the
+	// target's objects by key (manifest.ReferencingUploads, #1022).
+	const ownKey = "p/uploads/u/files/base"
+	compacted := &manifest.Manifest{UploadID: "cmp", Version: "2.2", Prefix: "p", Files: []manifest.FileEntry{
+		{Path: "base", S3Key: ownKey}, {Path: "a", S3Key: "p/uploads/cmp/files/a"}}}
+	unrelated := &manifest.Manifest{UploadID: "cmp", Version: "2.2", Prefix: "p", Files: []manifest.FileEntry{
+		{Path: "a", S3Key: "p/uploads/cmp/files/a"}}}
+	newCompacted := &manifest.Manifest{UploadID: "cmp", Version: manifest.ManifestVersion, Prefix: "p",
+		Files: compacted.Files}
+	for _, tc := range []struct {
+		name   string
+		prefix string
+		target *manifest.Manifest
+		keys   []string
+		all    []*manifest.Manifest
+		want   string
+	}{
+		{name: "a dataset this build wrote", prefix: "p", target: current, all: []*manifest.Manifest{current}},
+		{name: "no final manifest, nothing else", prefix: "p"},
+		{name: "the upload records /p", prefix: "p", target: &manifest.Manifest{Version: manifest.ManifestVersion, Prefix: "/p"},
+			want: `upload u records the prefix "/p"`},
+		{name: "the upload is format 2.2", prefix: "p", target: &manifest.Manifest{Version: "2.2", Prefix: "p"},
+			want: "upload u records manifest format 2.2, which every release before v0.51.0 wrote"},
+		{name: "the upload records no format", prefix: "p", target: &manifest.Manifest{Prefix: "p"},
+			want: "upload u records no manifest format"},
+		{name: "a version under p records /p", prefix: "p", target: current,
+			all:  []*manifest.Manifest{current, {UploadID: "r", Version: manifest.ManifestVersion, Prefix: "/p"}},
+			want: `upload r records the prefix "/p"`},
+		{name: "a version under p that builds on it is format 2.2", prefix: "p", target: current,
+			all: []*manifest.Manifest{onTarget}, want: "upload dep records manifest format 2.2"},
+		{name: "one that builds on one that builds on it", prefix: "p", target: current,
+			all: []*manifest.Manifest{newOnTarget, onDep}, want: "upload dep2 records manifest format 2.2"},
+		{name: "an older version under p it doesn't build on", prefix: "p", target: current,
+			all: []*manifest.Manifest{old, current}},
+		{name: "a version under p that names its objects is format 2.2", prefix: "p", target: current,
+			keys: []string{ownKey}, all: []*manifest.Manifest{current, compacted},
+			want: "upload cmp records manifest format 2.2"},
+		{name: "a version under p that names none of its objects is format 2.2", prefix: "p", target: current,
+			keys: []string{ownKey}, all: []*manifest.Manifest{current, unrelated}},
+		{name: "a version under p that names its objects is this build's", prefix: "p", target: current,
+			keys: []string{ownKey}, all: []*manifest.Manifest{current, newCompacted}},
+		{name: "no final manifest, an older version under p", prefix: "p", all: []*manifest.Manifest{old}},
+		{name: "at a bucket root", prefix: "", target: &manifest.Manifest{Version: "2.2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := rootedListingTrigger(tc.prefix, "u", tc.target, tc.keys, tc.all)
+			if tc.want == "" {
+				assert.Empty(t, got)
+				return
+			}
+			assert.Contains(t, got, tc.want)
+		})
+	}
+}
+
+// TestOlderVersionClause pins what decides a failed listing of an orphan's
+// rooted root (rootedOrphanProbe.judge, the #2472 review, I1): any version
+// under the prefix that records "/p" or may have been written by a release
+// before v0.44.0.
+func TestOlderVersionClause(t *testing.T) {
+	assert.Empty(t, olderVersionClause(nil))
+	assert.Empty(t, olderVersionClause([]*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion, Prefix: "p"}}))
+	assert.Contains(t, olderVersionClause([]*manifest.Manifest{{UploadID: "a", Version: "2.2", Prefix: "p"}}),
+		"upload a records manifest format 2.2")
+	assert.Contains(t, olderVersionClause([]*manifest.Manifest{{UploadID: "a", Version: "2.2", Prefix: "p"},
+		{UploadID: "b", Version: manifest.ManifestVersion, Prefix: "/p"}}), `upload b records the prefix "/p"`)
+}
+
+// TestRootedOrphanProbe pins the probe of an orphan's rooted roots (#2472
+// review, I1): from the prefix however it is spelled, an object there
+// refuses, and a failed listing refuses under a dataset an older release
+// wrote, and on any failure but S3's refusal, and warns otherwise.
+func TestRootedOrphanProbe(t *testing.T) {
+	ctx := context.Background()
+	assert.Nil(t, rootedOrphanRoots("", "u"))
+	for _, p := range []string{"p", "/p", "p/"} {
+		assert.Equal(t, []string{"/p/uploads/u/"}, rootedOrphanRoots(p, "u"), p)
+	}
+	assert.Equal(t, []string{"/x//y/uploads/u/", "/x/y/uploads/u/"}, rootedOrphanRoots("x//y", "u"))
+
+	probe, err := probeRootedOrphan(ctx, &fakeLister{}, "b", "p", "u")
+	require.NoError(t, err)
+	assert.Nil(t, probe, "nothing there")
+	_, err = probeRootedOrphan(ctx, &fakeLister{pageSize: 1, objects: map[string]int64{"/p/uploads/u/" +
+		manifest.PartialManifestFileNameGZ: 1}}, "b", "p", "u")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "refusing to delete upload u: it has no manifest, and objects of it are under "+
+		"s3://b//p/uploads/u/")
+	assert.Contains(t, err.Error(), pipeline.StrayPrefixRemovalGuide)
+
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u")
+	require.NoError(t, err)
+	require.NotNil(t, probe)
+	var w bytes.Buffer
+	require.NoError(t, probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
+	assert.Contains(t, w.String(), "S3 refused the listing of s3://b//p/uploads/u/")
+	assert.Contains(t, w.String(), "No version under s3://b/p was written")
+	// #2472 r2, nit 1: the versions it means are under p/, however p is spelled.
+	for _, p := range []string{"/p", "p/"} {
+		w.Reset()
+		require.NoError(t, probe.judge(&w, "b", p, "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
+		assert.Contains(t, w.String(), "No version under s3://b/p was written", p)
+		assert.Contains(t, w.String(), "stored an upload to s3://b//p (", p)
+	}
+	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: "2.2"}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "upload a records manifest format 2.2")
+	assert.Contains(t, err.Error(), "Allow s3:ListBucket on the prefix /p/uploads/u/")
+	err = (&rootedOrphanProbe{root: "/p/uploads/u/", err: errors.New("SlowDown")}).judge(&w, "b", "p", "u", nil)
+	require.ErrorContains(t, err, "Fix the listing")
+	assert.NoError(t, (*rootedOrphanProbe)(nil).judge(&w, "b", "p", "u", nil))
+}
+
+// TestFinalManifestRoot pins the check of where a final manifest of an
+// upload held rooted is stored (planRootedDelete, #2141): a partial
+// manifest, or an object in a directory below the root, is none.
+func TestFinalManifestRoot(t *testing.T) {
+	const own, rooted = "p/uploads/u/", "/p/uploads/u/"
+	f := &fakeLister{pageSize: 1, objects: map[string]int64{
+		own + manifest.PartialManifestFileNameGZ:            1,
+		own + "manifest/" + manifest.ManifestFileNameGZ:     1, // a file's object, under files/ in a direct upload
+		rooted + "shard-0/chunk-0.tar.zst":                  1,
+		rooted + manifest.EncryptedManifestFileNameGZ:       1,
+		"/p/uploads/u2/" + manifest.ManifestFileNameGZ:      1,
+		"/p/uploads/u-other/" + manifest.ManifestFileNameGZ: 1,
+	}}
+	at, err := finalManifestRoot(context.Background(), f, "b", []string{own}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, at, "no final manifest directly under %s", own)
+	at, err = finalManifestRoot(context.Background(), f, "b", []string{own, rooted}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, rooted, at)
+	// #2472 review, I2: nor is a file the upload names.
+	at, err = finalManifestRoot(context.Background(), f, "b", []string{own, rooted},
+		map[string]bool{rooted + manifest.EncryptedManifestFileNameGZ: true})
+	require.NoError(t, err)
+	assert.Empty(t, at, "a file of the upload at a manifest's key is no manifest")
+
+	f.err = errors.New("AccessDenied")
+	_, err = finalManifestRoot(context.Background(), f, "b", []string{own}, nil)
+	require.ErrorContains(t, err, "list s3://b/"+own)
+}
+
+// TestListRootedUploadIDs pins the listing of /p/uploads/ (#2141): an upload
+// with a final manifest there is a final one, one with only a partial one is
+// interrupted, and a listing that fails is an error.
+func TestListRootedUploadIDs(t *testing.T) {
+	f := &fakeLister{pageSize: 2, objects: map[string]int64{
+		"/p/uploads/a/" + manifest.ManifestFileNameGZ:        1,
+		"/p/uploads/a/" + manifest.PartialManifestFileNameGZ: 1,
+		"/p/uploads/a/shard-0/chunk-0.tar.zst":               1,
+		"/p/uploads/b/" + manifest.PartialManifestFileNameGZ: 1,
+		"/p/uploads/c/shard-0/chunk-0.tar.zst":               1,
+		"p/uploads/d/" + manifest.ManifestFileNameGZ:         1,
+	}}
+	final, interrupted, err := listRootedUploadIDs(context.Background(), f, "bucket", "p")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a"}, final)
+	assert.Equal(t, []string{"b"}, interrupted)
+	assert.Equal(t, []string{"/p/uploads/", "/p/uploads/", "/p/uploads/"}, f.prefixes, "it lists /p/uploads/ only, page by page")
+
+	f.err = errors.New("AccessDenied")
+	_, _, err = listRootedUploadIDs(context.Background(), f, "bucket", "p")
+	require.Error(t, err)
+	msg := rootedListingError("bucket", "/p/uploads/", "u", "upload u records manifest format 2.2", err).Error()
+	assert.Contains(t, msg, "refusing to delete upload u: a version stored under s3://bucket//p/uploads/, where a release "+
+		"before v0.44.0 stored an upload to s3://bucket//p, may build on it, as upload u records manifest format 2.2")
+	assert.Contains(t, msg, "Allow s3:ListBucket on the prefix /p/uploads/")
+	assert.Contains(t, msg, "Nothing was deleted")
+}
+
+// TestPlanRootedDelete pins what a delete adds for an upload held rooted
+// (#2141): nothing for one that isn't, its rooted roots and manifest keys
+// for one that is, and a refusal when path.Join cleans its prefix to the
+// bucket root.
+func TestPlanRootedDelete(t *testing.T) {
+	ctx := context.Background()
+	plan, err := planRootedDelete(ctx, &fakeLister{}, &manifest.Manifest{UploadID: "u", Prefix: "p"}, "b", "p")
+	require.NoError(t, err)
+	assert.Nil(t, plan, "an upload that records p")
+
+	plan, err = planRootedDelete(ctx, &fakeLister{}, &manifest.Manifest{UploadID: "u", Prefix: "/p"}, "b", "p")
+	require.NoError(t, err)
+	assert.Nil(t, plan, "one that records /p with nothing under /p/uploads/u/ was moved")
+
+	f := &fakeLister{pageSize: 10, objects: map[string]int64{"/x/y/uploads/u/files/a.txt": 1}}
+	plan, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x//y"}, "b", "x//y")
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	assert.Equal(t, []string{"/x//y/uploads/u/", "/x/y/uploads/u/"}, plan.listed())
+	assert.Equal(t, []string{"x//y/uploads/u/", "x//y//uploads/u/", "/x//y/uploads/u/"}, plan.sweepRoots("x//y", "u"),
+		"the objects its manifest doesn't name go from its own roots, and /x//y/uploads/u/")
+	assert.Contains(t, plan.manifestKeys(), "/x//y/uploads/u/"+manifest.ManifestFileNameGZ)
+
+	f = &fakeLister{pageSize: 10, objects: map[string]int64{"/uploads/u/files/a.txt": 1}}
+	_, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x/.."}, "b", "x/..")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "A delete can't name its files there: s3://b//uploads/u/ is also where an upload to "+
+		"the bucket root was stored")
+	assert.Contains(t, err.Error(), "Nothing was deleted")
+	// The same, as v0.43.1 stored it, with its manifest under /x/../uploads/u/.
+	f.objects["/x/../uploads/u/"+manifest.ManifestFileNameGZ] = 1
+	_, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x/.."}, "b", "x/..")
+	require.ErrorContains(t, err, "A delete can't name its files there")
+	// Once its files are removed, as the guide says, it is deleted.
+	delete(f.objects, "/uploads/u/files/a.txt")
+	plan, err = planRootedDelete(ctx, f, &manifest.Manifest{UploadID: "u", Prefix: "/x/.."}, "b", "x/..")
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	assert.Equal(t, "/x/../uploads/u/", plan.own)
+
+	var nilPlan *rootedDelete
+	assert.Nil(t, nilPlan.listed())
+	assert.Nil(t, nilPlan.manifestKeys())
+	assert.Equal(t, uploadRoots("p", "u"), nilPlan.sweepRoots("p", "u"))
+}
