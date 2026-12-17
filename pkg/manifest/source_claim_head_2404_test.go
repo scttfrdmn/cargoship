@@ -145,9 +145,14 @@ func TestManifestStorageGuard_AFailedManifestHEADOfAClaimIsTheVersions(t *testin
 				// sync: the writers' check. It skips an encrypted version
 				// (#2363) and gives v1 as unchecked, in its own words: it
 				// reads no data.
-				err = guard().CheckChain(ctx)
+				writer := guard()
+				err = writer.CheckChain(ctx)
 				if tc.trust {
 					require.NoError(t, err, "--trust-plaintext-manifest gets past v1, as on judge's path")
+					// #2404 review round 7, nit 1: and notes it in the
+					// writers' words, as it gives the error.
+					assert.Contains(t, writer.Notes(), writerTrustedNote(failure),
+						"a writer reads no data: %q", writer.Notes())
 					return
 				}
 				require.Error(t, err, "sync must not build on v1")
@@ -192,4 +197,115 @@ func TestManifestStorageGuard_AFailedClaimHEADFromSeveralWalksIsGivenOnce(t *tes
 			assert.Len(t, refusedVersions(g.Err()), 1, "recorded once")
 		})
 	}
+}
+
+// writerTrustedNote is a writer's note of v1, trusted on request, whose
+// manifest's HEAD failed with failure (#2404 review round 7, nit 1).
+func writerTrustedNote(failure error) string {
+	return "trusted on request: " + ErrManifestUnchecked.Error() + ": upload v1: HEAD " +
+		"s3://b/p/uploads/v1/manifest.json.gz: " + failure.Error()
+}
+
+// TestManifestStorageGuard_AWriterNotesAFailedManifestHEADInItsWords pins
+// the #2404 review's round 7, nit 1: a writer that --trust-plaintext-manifest
+// gets past a version whose manifest's HEAD failed noted it in a read's
+// words, "the data it reads", and for a 403 "so it is not trusted", after
+// "trusted on request". It reads no data: its note is in the words of its
+// error, whether the version is judged by its data under KMS (judge) or by
+// how its manifest is stored (judgeClaim).
+func TestManifestStorageGuard_AWriterNotesAFailedManifestHEADInItsWords(t *testing.T) {
+	k1 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/one"}
+	sses3 := ObjectEncryption{Algorithm: "AES256"}
+	written := kmsManifestsSince.Add(time.Hour)
+	later := written.Add(24 * time.Hour)
+	at := func(e ObjectEncryption, when time.Time) storedObject { return storedObject{e, when} }
+	head := chainVersion{id: "v2", manifest: at(k1, later), data: &storedObject{k1, written}, claim: k1.KMSKeyID}
+	ctx := context.Background()
+
+	for _, data := range []ObjectEncryption{k1, sses3} {
+		for name, failure := range map[string]error{
+			"a 503": sdkHeadError(http.StatusServiceUnavailable, "ServiceUnavailable", "Service Unavailable"),
+			"a 403": sdkHeadError(http.StatusForbidden, "Forbidden", "Forbidden"),
+		} {
+			t.Run(data.Algorithm+", "+name, func(t *testing.T) {
+				f, chain := buildChain([]chainVersion{head,
+					{id: "v1", manifest: at(k1, later), data: &storedObject{data, written}, claim: k1.KMSKeyID}})
+				f.headErr = map[string]error{UploadKey("p", "v1", ManifestFileNameGZ): failure}
+				g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).Trust(true)
+				require.NoError(t, g.CheckChain(ctx))
+				assert.Equal(t, []string{writerTrustedNote(failure)}, g.Notes())
+			})
+		}
+	}
+}
+
+// TestManifestStorageGuard_CheckChainKeepsARefusalBesideAnUncheckedVersion
+// pins the #2404 review's round 7, M1. v3, a compacted plaintext version,
+// names v1's chunk and none of its own, and its manifest is stored under K2,
+// not under K1, v1's data key: refused, against v1's chunk (checkForeign).
+// The HEAD of v1's manifest fails, so v1 is unchecked. CheckChain gave the
+// verdicts on v1's chunk as one error, and forWriter turned it into v1's
+// unchecked alone: v3's refusal was lost, and sync said it couldn't check,
+// not that v3 isn't trusted.
+func TestManifestStorageGuard_CheckChainKeepsARefusalBesideAnUncheckedVersion(t *testing.T) {
+	k1 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/one"}
+	k2 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/two"}
+	written := kmsManifestsSince.Add(time.Hour)
+	later := written.Add(24 * time.Hour)
+	at := func(e ObjectEncryption, when time.Time) storedObject { return storedObject{e, when} }
+	f, chain := buildChain([]chainVersion{{id: "v3", manifest: at(k2, later), foreign: []string{chunkOf("v1")}},
+		{id: "v2", manifest: at(k2, later), data: &storedObject{k2, written}},
+		{id: "v1", manifest: at(k1, later), data: &storedObject{k1, written}}})
+	failure := sdkHeadError(http.StatusServiceUnavailable, "ServiceUnavailable", "Service Unavailable")
+	f.headErr = map[string]error{UploadKey("p", "v1", ManifestFileNameGZ): failure}
+	g := NewManifestStorageGuard(f, "b", "p", "v3").Chain(chain)
+
+	err := g.CheckChain(context.Background())
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrManifestDowngrade, "v3 isn't trusted: %v", err)
+	assert.ErrorIs(t, err, ErrManifestUnchecked, "v1 wasn't checked: %v", err)
+	assert.Contains(t, err.Error(), "upload v3's manifest reads data stored")
+	assert.Contains(t, err.Error(), "couldn't check a plaintext manifest against how its data is stored: upload v1: ")
+	assert.Equal(t, 1, strings.Count(err.Error(), failure.Error()), "v1's HEAD named once: %v", err)
+}
+
+// TestManifestStorageGuard_AClaimWhoseManifestIsntThereIsRefused pins the
+// #2404 review's round 7, nit 2. A read judges v1, whose manifest records K1
+// and whose data is outside KMS, by how its manifest is stored. The read was
+// given no ManifestSource for v1, and no manifest object is at any of its
+// names: that is a refusal, recorded, as judge records one, and cleared by
+// --trust-plaintext-manifest with a note.
+func TestManifestStorageGuard_AClaimWhoseManifestIsntThereIsRefused(t *testing.T) {
+	k1 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/one"}
+	sses3 := ObjectEncryption{Algorithm: "AES256"}
+	written := kmsManifestsSince.Add(time.Hour)
+	later := written.Add(24 * time.Hour)
+	at := func(e ObjectEncryption, when time.Time) storedObject { return storedObject{e, when} }
+	build := func() (*storageFakeS3, *ReadChain) {
+		f, chain := buildChain([]chainVersion{
+			{id: "v2", manifest: at(k1, later), data: &storedObject{k1, written}, claim: k1.KMSKeyID},
+			{id: "v1", manifest: at(k1, later), data: &storedObject{sses3, written}, claim: k1.KMSKeyID}})
+		delete(f.objects, UploadKey("p", "v1", ManifestFileNameGZ))
+		chain.versions[chain.index["v1"]].src = ManifestSource{}
+		return f, chain
+	}
+	read := func(g *ManifestStorageGuard) error {
+		_, err := g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(chunkOf("v2"))})
+		return err
+	}
+
+	f, chain := build()
+	g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).FailReads()
+	err := read(g)
+	require.Error(t, err, "a read through v1")
+	assert.ErrorIs(t, err, ErrManifestDowngrade)
+	assert.Equal(t, []string{"refused v1"}, refusedVersions(g.Err()))
+	assert.Contains(t, err.Error(), "upload v1's plaintext manifest couldn't be checked against how the data it reads is "+
+		"stored: no manifest object for it was found")
+
+	f, chain = build()
+	g = NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).FailReads().Trust(true)
+	require.NoError(t, read(g), "--trust-plaintext-manifest gets past it")
+	require.NoError(t, g.Err())
+	assert.NotEmpty(t, g.Notes())
 }

@@ -118,13 +118,13 @@ func isAccessDenied(err error) bool {
 // network may not repeat (#2404 review round 4, nit a): S3 answering 5xx or
 // 429, or with an error code it gives a request it throttles or couldn't
 // serve (SlowDown, InternalError, ServiceUnavailable, ...), or no answer at
-// all: a timeout, a reset or refused connection, a DNS lookup that failed.
-// The SDK has retried it already. Any other answer of S3 is its answer to the
-// request, which a retry gets again: its 400 to a HEAD without its key of an
-// object under SSE-C, its 403. A cancelled request isn't one either. Nor,
-// since round 5's nit 4, are a 501 or a 505, which S3 gives a request it
-// can't serve however often it is sent, or, since round 6's nit 3, a TLS
-// failure (tlsFailure).
+// all: a timeout, a reset or refused connection, a DNS lookup that failed, a
+// TLS record damaged on the way. The SDK has retried it already. Any other
+// answer of S3 is its answer to the request, which a retry gets again: its
+// 400 to a HEAD without its key of an object under SSE-C, its 403. A
+// cancelled request isn't one either. Nor, since round 5's nit 4, are a 501
+// or a 505, which S3 gives a request it can't serve however often it is
+// sent, or, since round 6's nit 3, any other TLS failure (tlsFailure).
 func passingFailure(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
@@ -156,10 +156,18 @@ func passingFailure(err error) bool {
 
 // tlsFailure reports whether err is TLS's: a certificate that doesn't verify
 // (one no trusted authority signed, for another host, or invalid, as an
-// expired one), an alert either end sent in the handshake, or an answer that
-// isn't TLS at all, as an endpoint that speaks plain HTTP gives. The
-// request's *url.Error is a net.Error, but each is the same when the request
-// is sent again (#2404 review round 5, nit 4; round 6, nit 3).
+// expired one), an alert either end sent, or an answer that isn't TLS at
+// all, as an endpoint that speaks plain HTTP gives. The request's *url.Error
+// is a net.Error, but each is the same when the request is sent again (#2404
+// review round 5, nit 4; round 6, nit 3).
+//
+// crypto/tls gives each alert it sends as a *net.OpError whose Op is "local
+// error", and each it receives as one whose Op is "remote error", the
+// alert's text its Err: those of a handshake that fails (handshake_failure,
+// protocol_version, ...), and of a record that isn't one (unexpected_message,
+// decode_error, ...). All of those repeat. One for a record whose MAC didn't
+// verify (bad_record_mac) doesn't: the record was damaged on the way, which
+// a retry may not repeat (round 7, nit 3).
 func tlsFailure(err error) bool {
 	var (
 		verify   *tls.CertificateVerificationError
@@ -171,11 +179,14 @@ func tlsFailure(err error) bool {
 		op       *net.OpError
 	)
 	if errors.As(err, &op) && (op.Op == "remote error" || op.Op == "local error") {
-		return true // crypto/tls's alert, received or sent
+		return op.Err == nil || op.Err.Error() != badRecordMAC
 	}
 	return errors.As(err, &verify) || errors.As(err, &unknown) || errors.As(err, &hostname) ||
 		errors.As(err, &invalid) || errors.As(err, &header) || errors.As(err, &alert)
 }
+
+// badRecordMAC is crypto/tls's text of its bad_record_mac alert.
+const badRecordMAC = "tls: bad record MAC"
 
 // isKMSAccessDenied reports whether err is KMS refusing a request for want of
 // permission, as it refuses a Decrypt to a caller without kms:Decrypt on the

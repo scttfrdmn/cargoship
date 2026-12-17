@@ -729,6 +729,12 @@ func TestPassingFailure(t *testing.T) {
 		{name: "an answer that isn't TLS",
 			err: sent(tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"})},
 		{name: "a TLS alert, over QUIC", err: sent(tls.AlertError(40))},
+		// #2404 review round 7, nit 3: but a record whose MAC didn't verify
+		// was damaged on the way, which a retry may not repeat.
+		{name: "a bad record MAC the client found",
+			err: sent(&net.OpError{Op: "local error", Err: errors.New("tls: bad record MAC")}), want: true},
+		{name: "a bad record MAC S3 found",
+			err: sent(&net.OpError{Op: "remote error", Err: errors.New("tls: bad record MAC")}), want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, passingFailure(tc.err))

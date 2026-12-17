@@ -504,9 +504,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     read judges each object it reads.
   - **S3 or the network may not fail so again.** That is a 5xx other than a
     501 or 505, a throttle the SDK's retries didn't outlast, or no answer (a
-    timeout, a reset or refused connection, or a DNS lookup that failed). A
-    TLS failure isn't one: a certificate that doesn't verify, a handshake
-    that fails, or an endpoint that doesn't speak TLS. The version is
+    timeout, a reset or refused connection, a DNS lookup that failed, or a
+    TLS record damaged on the way). Any other TLS failure isn't one: a
+    certificate that doesn't verify, a handshake that fails, or an endpoint
+    that doesn't speak TLS. The version is
     unchecked: `sync` doesn't build on it, and a read fails (exit `1`) and
     says to run the command again, without suggesting a trust flag. The
     trust flags still get past it. A read whose `HEAD` of the version's

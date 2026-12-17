@@ -1280,6 +1280,7 @@ type ManifestStorageGuard struct {
 	judged    bool             // the chain was judged (#1615)
 	chainErr  error            // what judging it refused
 	chainErrs []error          // chainErr's refusals, each once (onceEach)
+	writing   bool             // CheckChain is judging the chain, for a writer
 	// deferred maps a chain version none of whose own data was seen to the
 	// versions that are judged against its objects as they are read.
 	deferred map[int][]int
@@ -1617,6 +1618,8 @@ func (g *ManifestStorageGuard) Missing() []string {
 func (g *ManifestStorageGuard) CheckChain(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.writing = true
+	defer func() { g.writing = false }()
 	if g.chain == nil {
 		return fmt.Errorf("%w: the guard was given no version chain", ErrManifestUnchecked)
 	}
@@ -1627,10 +1630,15 @@ func (g *ManifestStorageGuard) CheckChain(ctx context.Context) error {
 			continue // checkSealedKeys judged it
 		}
 		w := g.judgeVersion(ctx, i)
+		var foreign []error // checkForeign's verdicts, each apart (#2404 review round 7, M1)
 		if w.lookup == nil && w.verdict == nil && v.foreign != "" && !g.vouches(ctx, v.id) {
-			w.verdict, w.lookup = g.checkForeign(ctx, v.foreign)
+			foreign, w.lookup = g.checkForeign(ctx, v.foreign)
 		}
 		switch {
+		case len(foreign) > 0:
+			for _, verdict := range foreign {
+				errs = append(errs, forWriter(verdict, given))
+			}
 		case w.lookup != nil && isAccessDenied(w.lookup):
 			errs = append(errs, forWriter(g.judgeClaim(ctx, i), given))
 		case w.lookup != nil:
@@ -1917,12 +1925,13 @@ func (g *ManifestStorageGuard) writerKey(key string) bool {
 }
 
 // checkForeign judges, for CheckChain, the manifests that decide data object
-// key, which a version names under another version's root: verdict is their
-// refusal, and lookup a HEAD of the object that failed. An object that isn't
-// there (at its key or any other a read looks for it at, #1105, #1665), or
-// isn't under a KMS key,
-// decides nothing here.
-func (g *ManifestStorageGuard) checkForeign(ctx context.Context, key string) (verdict, lookup error) {
+// key, which a version names under another version's root: verdicts are
+// their refusals, each once, apart (#2404 review round 7, M1: one of them
+// left unchecked hid the others in a join), and lookup a HEAD of the object
+// that failed. An object that isn't there (at its key or any other a read
+// looks for it at, #1105, #1665), or isn't under a KMS key, decides nothing
+// here.
+func (g *ManifestStorageGuard) checkForeign(ctx context.Context, key string) (verdicts []error, lookup error) {
 	at, out, err := g.headData(ctx, key)
 	switch {
 	case isNotFound(err):
@@ -1934,7 +1943,7 @@ func (g *ManifestStorageGuard) checkForeign(ctx context.Context, key string) (ve
 	if !enc.KMS() {
 		return nil, nil
 	}
-	return g.checkObject(ctx, at, enc, aws.ToTime(out.LastModified)), nil
+	return onceEach(g.checkObject(ctx, at, enc, aws.ToTime(out.LastModified))), nil
 }
 
 // judgeClaim judges chain version i by the KMS key its manifest records its
@@ -2244,7 +2253,7 @@ func (g *ManifestStorageGuard) check(ctx context.Context, key string, enc Object
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	_ = g.judgeChain(ctx) // its refusals, each once, are chainErrs
-	return joinOnce(append(slices.Clone(g.chainErrs), g.objectVerdicts(ctx, key, enc, stored)...))
+	return joinOnce(append(slices.Clone(g.chainErrs), g.checkObject(ctx, key, enc, stored)...))
 }
 
 // checkSealed is check for data object key stored outside KMS, as enc (#2300
@@ -2286,13 +2295,9 @@ func (g *ManifestStorageGuard) checkSealed(ctx context.Context, key string, enc 
 	return joinOnce(errs)
 }
 
-// checkObject is check without judging the chain.
-func (g *ManifestStorageGuard) checkObject(ctx context.Context, key string, enc ObjectEncryption, stored time.Time) error {
-	return joinOnce(g.objectVerdicts(ctx, key, enc, stored))
-}
-
-// objectVerdicts is checkObject's verdicts, one for each manifest it judges.
-func (g *ManifestStorageGuard) objectVerdicts(ctx context.Context, key string, enc ObjectEncryption, stored time.Time) []error {
+// checkObject is check without judging the chain: its verdicts, one for
+// each manifest it judges, nil for each it doesn't refuse.
+func (g *ManifestStorageGuard) checkObject(ctx context.Context, key string, enc ObjectEncryption, stored time.Time) []error {
 	var errs []error
 	namers := g.namersOf(key)
 	sm := g.deciderOf(ctx, key)
@@ -2913,9 +2918,15 @@ func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectE
 func (g *ManifestStorageGuard) headFailed(sm *storedManifest, refusal *UnauthenticatedManifestError) error {
 	if !sm.failedDone {
 		sm.failedDone = true
-		if passingFailure(sm.err) {
+		switch {
+		case g.writing && g.trust && !sm.encrypted:
+			// #2404 review round 7, nit 1: a writer, which reads no data,
+			// notes it in the words it gives it in (forWriter).
+			g.notes = append(g.notes, fmt.Sprintf("trusted on request: %v: upload %s: %v", ErrManifestUnchecked,
+				sm.uploadID, sm.err))
+		case passingFailure(sm.err):
 			sm.failed = g.uncheckedOf(sm, sm.err)
-		} else {
+		default:
 			sm.failed = g.refuse(refusal)
 		}
 	}
