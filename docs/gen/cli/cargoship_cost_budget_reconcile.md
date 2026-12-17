@@ -47,10 +47,13 @@ For each upload it finds one of these, each with a code that --json gives:
                  opened one before v0.54.0: its entry under the prefix
                  cleaned is closed, or cut to what else is stored there. None
                  of the files was deleted, so where that entry counted
-                 nothing else, the close books no early deletion, and is
-                 dated where the entry that counts them too began. Where it
-                 counted more, its close is booked at the snapshot, as any
-                 close is.
+                 nothing else, the close books no early deletion. It is
+                 dated where the entry that counts them too began when the
+                 entries there hold what is listed there, else at the
+                 snapshot. An entry priced on its raw size is judged by its
+                 objects. Where it counted more, the part counted there too
+                 is closed so, at the snapshot, and only the rest books early
+                 deletion, as any close does.
   located        an entry with no location (one adopted from a release before
                  v0.52.0) was matched by its upload ID to one location, where
                  its upload's other open entries are recorded or a location

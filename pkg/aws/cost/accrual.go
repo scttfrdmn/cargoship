@@ -894,13 +894,19 @@ func (e *AccrualEntry) rateAt(t time.Time) *AccrualRate {
 // orderedCloses is e's closes in the order they apply, each id once (Validate
 // refuses an id twice): by their At, except that an unsettled whole close is
 // placed where it takes effect, latest(At, accrueFrom); at one instant,
-// partial closes before whole ones; then by ID.
+// partial closes before whole ones, and a duplicate's (Duplicate) before
+// the rest; then by ID.
 //
 // A whole close dated before a settled prune then closes what the prune
 // left, rather than all of it, which would charge the pruned bytes' early
 // deletion a second time; and at one instant a delete closes what a prune's
 // listing left, whatever their ids. Partial closes keep the order of their
-// At, because each one's listing measures what the ones before it left.
+// At, because each one's listing measures what the ones before it left. A
+// reconcile that ends a count made twice and closes the rest of what the
+// entry counted writes both at its snapshot, the duplicate's listing what
+// is open before the other (#2496 review, round 2). A build that doesn't
+// know Duplicate orders them by ID, and may then leave open what the
+// duplicate's listed, which errs high until a reconcile corrects it.
 func (e *AccrualEntry) orderedCloses() []AccrualClose {
 	lo := e.accrueFrom().UTC()
 	order := func(c AccrualClose) time.Time {
@@ -915,9 +921,16 @@ func (e *AccrualEntry) orderedCloses() []AccrualClose {
 		}
 		return 0
 	}
+	other := func(c AccrualClose) int {
+		if c.Duplicate {
+			return 0
+		}
+		return 1
+	}
 	closes := slices.Clone(e.Closes)
 	slices.SortStableFunc(closes, func(a, b AccrualClose) int {
-		return cmp.Or(order(a).Compare(order(b)), cmp.Compare(whole(a), whole(b)), strings.Compare(a.ID, b.ID))
+		return cmp.Or(order(a).Compare(order(b)), cmp.Compare(whole(a), whole(b)), cmp.Compare(other(a), other(b)),
+			strings.Compare(a.ID, b.ID))
 	})
 	seen := make(map[string]bool, len(closes))
 	return slices.DeleteFunc(closes, func(c AccrualClose) bool {

@@ -1415,12 +1415,19 @@ objects, so a lifecycle rule that moved the files since doesn't change
 the answer, and no entries stand for empty files. The files are then
 counted at `s3://b/x//y`, and the entry at `s3://b/x/y` is closed, or
 cut to what else is stored there, as `counted_twice`, naming
-`s3://b/x//y`: none of the files was deleted. Where that entry counted
-nothing else, its close books no early deletion. It is dated where the
-entry at `s3://b/x//y` began, so the two stop accruing for the same
-files from then. Where it counted more than is stored there besides the
-files, the rest may have been deleted, so its close is booked as any
-reconcile close is, at the snapshot
+`s3://b/x//y`: none of the files was deleted. An entry at `s3://b/x/y`
+priced on its raw size is judged by its objects alone, as its bytes
+aren't what S3 stores. Where that entry counted nothing else, its close
+books no early deletion. Where the entries at `s3://b/x//y` hold what
+is listed there now, it is dated where the latest of them began, so the
+two stop accruing for the same files from then. Where they don't, their
+own data there changed since, so when they began to count the files
+can't be told, and the close is dated at the snapshot, which errs high.
+Where the entry at `s3://b/x/y` counted more than is stored there
+besides the files, the rest may have been deleted. The part
+`s3://b/x//y` counts too is closed as a count made twice, with no early
+deletion, and only the rest is closed as any reconcile close is, early
+deletion with it, both at the snapshot
 ([#2496](https://github.com/scttfrdmn/cargoship/pull/2496)).
 Under a prefix that cleans to the bucket root (`s3://b/x/..`, `s3://b/.`),
 such files aren't counted, and the upload's entry is left as booked
@@ -1456,7 +1463,7 @@ zero-width space, shows as an escape.
 |---|---|---|
 | `gone` | none of the upload's objects is stored where its entry is recorded, nor under another location listed that no other open entry of it is recorded under (`moved`) | a close of its entry at the snapshot |
 | `class_closed`, `class_opened` | the upload's data is in another class now | a close of the old class's entry, which charges the rest of that class's minimum storage duration, as S3 bills a transition, and a new entry in the class it is in now |
-| `counted_twice` | the upload's files under a prefix path.Join cleans (`s3://b/x/y` for `s3://b/x//y`) are counted by its entry where its final manifest is, which stands for them too, as `--adopt` opened one before v0.54.0 ([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)) | a close of its entry under the prefix cleaned, or a cut to what else is stored there. None of the files was deleted: where the entry counted nothing else, the close books no early deletion, and is dated where the entry that counts the files too began; where it counted more, the close is booked at the snapshot, as any close is |
+| `counted_twice` | the upload's files under a prefix path.Join cleans (`s3://b/x/y` for `s3://b/x//y`) are counted by its entry where its final manifest is, which stands for them too, as `--adopt` opened one before v0.54.0 ([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)) | a close of its entry under the prefix cleaned, or a cut to what else is stored there. None of the files was deleted: where the entry counted nothing else, the close books no early deletion, and is dated where the entry that counts the files too began when the entries there hold what is listed there, else at the snapshot; where it counted more, the part counted there too is closed so, and only the rest books early deletion, both at the snapshot. An entry priced on its raw size is judged by its objects |
 | `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded |
 | `located` | an entry with no location was matched by its upload ID to one location, where its upload's other open entries are recorded or a location listed holds the upload: one that holds it, or that a `--location` names | the location, so later runs check it unasked. It is reconciled with the upload's other entries there, as one upload |
 | `adopted` | with `--adopt`, data no open entry stands for | a new entry in the project named |

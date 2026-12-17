@@ -231,13 +231,28 @@ func entriesAtBoth2480(t *testing.T, f *fakeBuckets, files s3types.ObjectStorage
 // nothing: the entry at x/y stays open, as it did before #2496.
 func TestBudgetReconcile_EmptyFilesStayCountedWhereTheirEntryIs(t *testing.T) {
 	both := []string{"s3://b/x/y", "s3://b/x//y"}
-	for _, class := range []s3types.ObjectStorageClass{s3types.ObjectStorageClassStandard, s3types.ObjectStorageClassStandardIa} {
-		t.Run(string(class), func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		class s3types.ObjectStorageClass
+		own   bool // 5 B of V's own data at x//y, adopted there
+	}{
+		{"STANDARD", s3types.ObjectStorageClassStandard, false},
+		{"STANDARD_IA", s3types.ObjectStorageClassStandardIa, false},
+		// #2496 review, round 2, nit 3 (bytesonly): the entry adopted at
+		// x//y counts 5 B, as much as is listed there with the files, but
+		// in 1 object, not 3, so it doesn't stand for them.
+		{"beside own data adopted at x//y", s3types.ObjectStorageClassStandard, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			class := tc.class
 			reconcileStore(t)
 			at := time.Now().Add(-48 * time.Hour)
 			f := &fakeBuckets{pageSize: 1}
 			f.put("b", fileA2136, 0, class, at)
 			f.put("b", fileB2136, 0, class, at)
+			if tc.own {
+				f.put("b", ownXXY2480, 5, class, at)
+			}
 			m := manifestV2136()
 			m.Files[0].Size, m.Files[1].Size = 0, 0
 			storeManifest2095(t, f, ownV2136, m)
@@ -246,8 +261,16 @@ func TestBudgetReconcile_EmptyFilesStayCountedWhereTheirEntryIs(t *testing.T) {
 			require.NoError(t, err, out)
 			want := map[string]int64{"s3://b/x/y " + string(class): 0}
 			require.Equal(t, want, openSizes2480(t), out)
+			adopts := []bool{false, true}
+			if tc.own {
+				out, err = reconcileRun(t, f, reconcileOptions{apply: true, adopt: true, project: "p", locations: both})
+				require.NoError(t, err, out)
+				want["s3://b/x//y "+string(class)] = 5
+				require.Equal(t, want, openSizes2480(t), "V's own data at x//y is adopted there: %s", out)
+				adopts = []bool{true, false}
+			}
 
-			for _, adopt := range []bool{false, true} {
+			for _, adopt := range adopts {
 				out, err = reconcileRun(t, f, reconcileOptions{apply: true, adopt: adopt, project: "p", locations: both})
 				require.NoError(t, err, out)
 				assert.NotContains(t, out, "counted_twice", "no entry at x//y counts them")
@@ -255,6 +278,9 @@ func TestBudgetReconcile_EmptyFilesStayCountedWhereTheirEntryIs(t *testing.T) {
 				assert.NotContains(t, out, "replica")
 				assert.NotContains(t, out, "early deletion")
 				assert.Equal(t, want, openSizes2480(t), "the files stay counted at x/y, adopt %v: %s", adopt, out)
+				if tc.own {
+					assert.Contains(t, out, "Unchanged: 2 entries agree with the listing")
+				}
 			}
 		})
 	}
@@ -281,17 +307,25 @@ func TestBudgetReconcile_EntriesAtBothCountTheFilesOnceWhateverTheirClassNow(t *
 		xxy   cargoconfig.StorageClass // the class of the entry at x//y
 		moved []string                 // the files moved into STANDARD_IA since
 		after map[string]int64
+		extra bool // another object of V's at x/y, in STANDARD, so the entry there is cut to it
 	}{
 		{"both files moved into STANDARD_IA", cargoconfig.StorageClassStandard, []string{fileA2136, fileB2136},
-			map[string]int64{"s3://b/x//y STANDARD_IA": 30}},
+			map[string]int64{"s3://b/x//y STANDARD_IA": 30}, false},
 		{"one file moved into STANDARD_IA", cargoconfig.StorageClassStandard, []string{fileA2136},
-			map[string]int64{"s3://b/x//y STANDARD": 20, "s3://b/x//y STANDARD_IA": 10}},
+			map[string]int64{"s3://b/x//y STANDARD": 20, "s3://b/x//y STANDARD_IA": 10}, false},
 		{"the entry at x//y in STANDARD_IA, as the files are now", cargoconfig.StorageClassStandardIA,
-			[]string{fileA2136, fileB2136}, map[string]int64{"s3://b/x//y STANDARD_IA": 30}},
+			[]string{fileA2136, fileB2136}, map[string]int64{"s3://b/x//y STANDARD_IA": 30}, false},
+		// #2496 review, round 2, nit 3 (classonly2): the entry at x/y is
+		// cut, in a class x//y counts none of the files in.
+		{"both files moved into STANDARD_IA, beside another object at x/y", cargoconfig.StorageClassStandard,
+			[]string{fileA2136, fileB2136}, map[string]int64{"s3://b/x/y STANDARD": 5, "s3://b/x//y STANDARD_IA": 30}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reconcileStore(t)
 			f := &fakeBuckets{pageSize: 1}
+			if tc.extra {
+				f.put("b", extraXY2480, 5, s3types.ObjectStorageClassStandard, time.Now().Add(-48*time.Hour))
+			}
 			entriesAtBoth2480(t, f, s3types.ObjectStorageClassStandard, tc.xxy)
 			for _, k := range tc.moved {
 				reclass2480(t, f, k, ia)
@@ -349,6 +383,15 @@ func TestBudgetReconcile_ACountedTwiceCloseEndsTheDoubleCountWhereItBegan(t *tes
 			require.Len(t, xxy, 1)
 			began := xxy[0].Start.UTC()
 
+			// #2496 review, round 2: a dry run says what the run does, and
+			// writes nothing.
+			before := accrualEntryOf(t, "V")
+			dry, err := reconcileRun(t, f, reconcileOptions{locations: []string{"s3://b/x/y", "s3://b/x//y"}})
+			require.NoError(t, err, dry)
+			assert.Contains(t, dry, "Dry run: nothing is written")
+			assert.Contains(t, dry, "as of "+began.Format(time.RFC3339), "it says from when, as the run does")
+			assert.Equal(t, before, accrualEntryOf(t, "V"), "a dry run writes nothing: %s", dry)
+
 			out, err := reconcileRun(t, f, reconcileOptions{apply: true, locations: []string{"s3://b/x/y", "s3://b/x//y"}})
 			require.NoError(t, err, out)
 			assert.Contains(t, out, "counted_twice")
@@ -366,7 +409,7 @@ func TestBudgetReconcile_ACountedTwiceCloseEndsTheDoubleCountWhereItBegan(t *tes
 			_, closed := xy.ClosedAt()
 			assert.Equal(t, tc.closed, closed)
 			assert.Contains(t, out, began.Format(time.RFC3339), "the report says from when")
-			assert.Contains(t, out, "and a count made twice's, dated where the entry that counts it too began",
+			assert.Contains(t, out, "and a count made twice's, dated as its line says",
 				"the report's first line says not every close is dated at the snapshot")
 		})
 	}
@@ -376,9 +419,11 @@ func TestBudgetReconcile_ACountedTwiceCloseEndsTheDoubleCountWhereItBegan(t *tes
 // pins the other side of #2496 review's back-dating: entries at both, and
 // one of the files deleted since. The entry at x/y counted the two files,
 // and the entry at x//y counts the one left, so the entry at x/y counted
-// more than is counted there, which was deleted. Its close isn't a
-// duplicate's: it is dated at the snapshot, and books its early deletion,
-// as any reconcile close does, and the report says why.
+// more than is counted there, which was deleted. Round 2: of its close,
+// what x//y counts is a duplicate's, which books no early deletion, and
+// the rest an ordinary close, which does, both at the snapshot; before, the
+// whole was one ordinary close, which booked the early deletion of the
+// file still stored too. The report says why.
 func TestBudgetReconcile_ACountedTwiceCloseOfMoreThanIsCountedIsBookedAtTheSnapshot(t *testing.T) {
 	reconcileStore(t)
 	ia := s3types.ObjectStorageClassStandardIa
@@ -395,14 +440,25 @@ func TestBudgetReconcile_ACountedTwiceCloseOfMoreThanIsCountedIsBookedAtTheSnaps
 			xy = e
 		}
 	}
-	require.Len(t, xy.Closes, 1, out)
-	c := xy.Closes[0]
-	assert.False(t, c.Duplicate, "it closes more than another entry counts: %s", out)
+	require.Len(t, xy.Closes, 2, out)
+	dup, rest := xy.Closes[0], xy.Closes[1]
+	if rest.Duplicate {
+		dup, rest = rest, dup
+	}
+	assert.True(t, dup.Duplicate, "what x//y counts is a count made twice: %s", out)
+	assert.False(t, dup.Whole)
+	assert.Equal(t, [2]int64{10, 1}, [2]int64{dup.StoredBytes, dup.Objects}, "a.txt, which x//y counts")
+	assert.False(t, rest.Duplicate, "the rest may have been deleted")
+	assert.True(t, rest.Whole)
+	assert.True(t, dup.At.Equal(rest.At), "both at the snapshot")
 	lines := linesNaming2480(out, []cost.AccrualEntry{xy})
 	require.Len(t, lines, 1, out)
 	assert.Contains(t, lines[0], "counted_twice")
 	assert.Contains(t, lines[0], "closed at the snapshot")
-	assert.Contains(t, lines[0], "but it counted more than they hold, which may have been, so its close is booked as any reconcile close is")
+	assert.Contains(t, lines[0], "but it counted more than is counted there, and that may have been deleted: the count made "+
+		"twice books no early deletion, and the rest's close is booked as any reconcile close is")
+	assert.NotContains(t, lines[0], "none of them was deleted")
+	assert.Contains(t, lines[0], "; 20 B in 1 objects of it deleted", "b.txt")
 	assert.Contains(t, lines[0], "; early deletion", "the rest of STANDARD_IA's minimum, as for any close")
 	assert.NotContains(t, out, "a count made twice's", "nothing is dated but at the snapshot")
 }
