@@ -693,7 +693,13 @@ in a directory under the destination that can be written to aren't refused,
 nor are those `--skip-existing` keeps. A directory the check made and couldn't
 remove, as under an ACL that allows making a directory but not removing one,
 is named in the refusal. A restore whose chunks can all be read makes no such
-check: it pays for nothing first, and fails each file it can't write.
+check: it pays for nothing first, and fails each file it can't write. Where
+it can't remove that file's temporary file either, as under an ACL that
+allows making a file but not removing one, or the append-only attribute on
+Linux, the file's failure names it, since v0.54.0:
+`its temporary file "…/.cargoship-restore-….tmp", which holds what was written of it, is left there, as it couldn't be removed (…)`
+([#2533](https://github.com/scttfrdmn/cargoship/issues/2533)). Before, it was
+left with the file's bytes, and nothing said so.
 
 `--dry-run` writes nothing at the destination, so it doesn't probe it. Since
 v0.54.0 it makes these checks for each answer the probes could give, and only
