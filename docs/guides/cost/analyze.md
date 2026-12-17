@@ -68,13 +68,13 @@ the built-in table.
    └─ Request costs:      FREE (amortized)
    At most: the chunks' sizes are modelled, so each is billed the most S3 can bill it (the 128 KB minimum, the monitoring fee).
 
-🎯 Monthly Savings:  at least $9.18 (at least 7.4% reduction)
+🎯 Monthly Savings:  at least $9.17 (at least 7.4% reduction)
 📅 Annual Savings:   at least $110.13
 
 📊 Savings Breakdown:
-   Monitoring fees:      $6.75/month
-   Minimum size penalty: $1.28/month
-   Request costs:        $1.14/month
+   Monitoring fees:      at least $6.75/month
+   Minimum size penalty: at least $1.28/month
+   Request costs:        at least $1.14/month
 
 💰 One-time Migration Cost:  $14.67
 ⏱️  Payback Period: at most 1.6 months
@@ -92,15 +92,29 @@ are equal.
 The full output also shows the size and storage-class distribution, the
 estimated migration time, and recommendations.
 
-Here and in the dashboard's Analyze view, a projected figure lower than
-today's shows the reduction as a percentage of today's. A projected figure
-that is higher shows how much higher, as `(+$0.02, an increase)`. A figure
-that is nothing today shows no percentage. When the projection saves nothing
-a month, the payback period is `none`, and the recommendations don't advise
-migrating. When a side is a bound (`At least` or `At most`), the reduction is
-the least it can be, `(at least 7.4% reduction)`; an increase is the most it
-can be, `(at most $0.02 more)`; and the payback period is the longest it can
-be, `at most`, or `not known` when the least saving isn't positive.
+Three lines compare the projection with today's cost in a note: the
+projected monitoring fees, Monthly Savings, and the dashboard Analyze view's
+Potential savings. A lower projection shows the reduction as a percentage of
+today's cost, as `(90.0% reduction)`. A higher one shows how much higher, as
+`(+$0.02, an increase)`, or `(an increase of under $0.01)` when it is higher
+by less than half a cent. A cost of nothing today shows no percentage. A
+saving under nothing prints as `-$0.50`, and Annual Savings then says it is an
+increase too. When the projection saves nothing a month, the payback period is
+`none`, and the recommendations don't advise migrating. CargoShip has no rates
+for a `custom` provider, so there the payback period and the recommendations
+say the saving isn't known. For MinIO and Wasabi, whose costs are the same
+either way, the recommendations say only that cost alone doesn't call for
+migrating.
+
+When a side is a bound (`At least` or `At most`), the savings, the reduction
+and the Savings Breakdown are the least they can be, as `at least $9.17` and
+`(at least 7.4% reduction)`. An increase is the most it can be, as
+`(at most $0.02 more)`, and the payback period is the longest it can be,
+`at most`, or `not known` when the least saving isn't positive. A bound is
+rounded the way it errs: a lower bound down and an upper bound up, to the cent,
+the tenth of a percent, or the payback's unit. So `at least $9.17` is $9.17 or
+more, and `(at most $0.02 more)` is $0.02 or less. The dashboard's `at least`
+current cost and `at most` projected cost are rounded the same way.
 
 ## How analyze prices a bucket
 
@@ -161,7 +175,7 @@ cost, with the list price and the savings beside it, as in `estimate`. With an
    Discounts applied: EDP
    Net is after your cost_control.pricing.
 …
-🎯 Monthly Savings:  at least $8.44 net ($9.18 at list prices) (at least 7.4% reduction)
+🎯 Monthly Savings:  at least $8.44 net ($9.17 at list prices) (at least 7.4% reduction)
 💰 One-time Migration Cost:  $13.50 net (list $14.67, savings $1.17)
 ```
 

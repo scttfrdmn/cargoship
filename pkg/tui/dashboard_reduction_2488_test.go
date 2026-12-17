@@ -18,12 +18,14 @@ func TestRenderAnalyze_SaysAnIncreaseIsOne(t *testing.T) {
 		cur, proj     float64
 		want, notWant string
 	}{
-		{"a projection over today's cost", 1, 1.5, "Potential savings:     $-0.50/mo (+$0.50, an increase)\n", "reduction"},
-		{"a projection where nothing is paid now", 0, 0.25, "Potential savings:     $-0.25/mo (+$0.25, an increase)\n", "reduction"},
+		{"a projection over today's cost", 1, 1.5, "Potential savings:     -$0.50/mo (+$0.50, an increase)\n", "reduction"},
+		{"a projection where nothing is paid now", 0, 0.25, "Potential savings:     -$0.25/mo (+$0.25, an increase)\n", "reduction"},
 		{"nothing either way", 0, 0, "Potential savings:     $0.00/mo\n", "("},
 		{"a projection under today's cost", 9, 4.5, "Potential savings:     $4.50/mo (50.0% reduction)\n", "increase"},
+		// #2502's review: "$-0.00" for a saving under nothing by under a cent.
+		{"a projection over today's cost by under a cent", 1, 1.004, "Potential savings:     $0.00/mo (an increase of under $0.01)\n", "$-"},
 		// #2469: a projection that is the most S3 can bill the chunks.
-		{"a bound over today's cost", 1, 1.5, "Potential savings:     at least $-0.50/mo (at most $0.50 more)\n", "an increase"},
+		{"a bound over today's cost", 1, 1.5, "Potential savings:     at least -$0.50/mo (at most $0.50 more)\n", "an increase"},
 		{"a bound under today's cost", 9, 4.5, "Potential savings:     at least $4.50/mo (at least 50.0% reduction)\n", "increase"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -42,5 +44,29 @@ func TestRenderAnalyze_SaysAnIncreaseIsOne(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRenderAnalyze_RoundsABoundAgainstCargoShip pins #2502's review: a
+// bound printed to the nearest cent or tenth could be over the least or
+// under the most it bounds, in CargoShip's favour. The current cost, the
+// least it can be, rounds down; the projection, the most, up; and the
+// savings and reduction down. They were $9.19, $4.50 and 51.0%.
+func TestRenderAnalyze_RoundsABoundAgainstCargoShip(t *testing.T) {
+	cur, proj := 9.186, 4.504
+	out := analyzeView(t, &AnalyzeResult{
+		CurrentMonthly: cur, CurrentMonthlyListNet: pricing.NewAmount(cur, cur),
+		ProjectedMonthly: proj, ProjectedMonthlyListNet: pricing.NewAmount(proj, proj),
+		CurrentAtLeast: true, ProjectedAtMost: true,
+		Savings: cur - proj, Prices: "live, from the AWS Price List",
+	})
+	for _, want := range []string{
+		"Current cost:          at least $9.18/mo\n",
+		"Projected (CargoShip): at most $4.51/mo\n",
+		"Potential savings:     at least $4.68/mo (at least 50.9% reduction)\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Analyze view lacks %q:\n%s", want, out)
+		}
 	}
 }
