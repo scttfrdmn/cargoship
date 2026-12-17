@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -20,11 +21,6 @@ const iamPolicyVersion = "2012-10-17"
 // that isn't a KMS key ARN (#1651).
 var ErrInvalidKMSKeyARN = errors.New("not a KMS key ARN")
 
-// kmsKeyARN matches a KMS key ARN in any partition (aws, aws-cn, aws-us-gov,
-// aws-iso-b, ...): arn:PARTITION:kms:REGION:ACCOUNT:key/KEY-ID, the key id a
-// UUID or a multi-Region key's mrk-... id.
-var kmsKeyARN = regexp.MustCompile(`^arn:aws(-[a-z]+)*:kms:[a-z]+(-[a-z]+)+-[0-9]+:[0-9]{12}:key/[A-Za-z0-9-]+$`)
-
 // kmsAliasARN matches a KMS alias ARN.
 var kmsAliasARN = regexp.MustCompile(`^arn:aws(-[a-z]+)*:kms:[^:]*:[^:]*:alias/`)
 
@@ -34,7 +30,7 @@ var kmsAliasARN = regexp.MustCompile(`^arn:aws(-[a-z]+)*:kms:[^:]*:[^:]*:alias/`
 // no key, and every SSE-KMS write the writer makes is denied.
 func checkKMSKeyARN(arn string) error {
 	switch {
-	case kmsKeyARN.MatchString(arn):
+	case encryption.IsKeyARN(arn): // in any partition, as trust_manifest_keys takes one (#2430 review)
 		return nil
 	case kmsAliasARN.MatchString(arn):
 		return fmt.Errorf("%w: %q is an alias ARN, and a policy's resource matches a key by its key ARN only, "+
