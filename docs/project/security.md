@@ -269,11 +269,17 @@ says how to trust them: a change of key is trusted only when both keys are
   `upload --incremental`, a resume of an incremental upload, and a `ghostship run`
   cycle build only on encrypted versions sealed under the key they are given
   (`--kms-key-id`, or the fleet config's `s3_config.kms_key_id`) or a key
-  `--trust-manifest-key` names. They refuse any other chain before they upload
-  anything, with one exception. The check takes no request. `sync`, `upload
-  --incremental` and `ghostship run` take `--trust-manifest-key`. The exception is
-  `upload --incremental` and a resume of one. They skip an older version of the
-  chain that their role can't read
+  `--trust-manifest-key` names (a fleet config's `trust_manifest_keys`). They
+  refuse any other chain before they upload anything, with one exception. The
+  check takes no request. `sync` and `upload --incremental` take
+  `--trust-manifest-key`, and so does `ghostship run` with `SOURCE_DIR S3_URL`. A
+  fleet config lists them in `trust_manifest_keys`, in the same signed bytes as
+  its `kms_key_id` ([#2416](https://github.com/scttfrdmn/cargoship/issues/2416)).
+  With a config, `ghostship run` refuses `--trust-manifest-key` (exit `2`), as it
+  refuses the other flags that would weaken a guard the config sets: a flag on
+  the agent's host doesn't widen what the config trusts. The
+  exception is `upload --incremental` and a resume of one. They skip an older
+  version of the chain that their role can't read
   ([#1652](https://github.com/scttfrdmn/cargoship/issues/1652)), as with S3 access
   denied, or a KMS key the role can't use, which includes one someone else sealed
   under. They print a ⚠️ note naming it and exit `0`. That has the effect of
@@ -328,10 +334,16 @@ says how to trust them: a change of key is trusted only when both keys are
     writer never gets here: it may decrypt only through S3, so it can't read its
     manifests, and its manifest cache stands in.
   - A `ghostship run` cycle that refuses fails, and the refusal is its heartbeat's
-    `last_error`. It logs what it accepted on `--trust-manifest-key`, and its
-    heartbeat carries that as the source's `note`. After the fleet's key changes,
-    each cycle is refused until the agent runs with `--trust-manifest-key
-    OLD_KEY_ARN`.
+    `last_error`. It logs what it accepted on a trusted key, and its heartbeat
+    carries that as the source's `note`, naming the list that trusted it. After
+    the fleet's key moves, by a config with a new `kms_key_id` or by re-pointing
+    the alias it names, each cycle is refused unless the config lists the old key
+    in `trust_manifest_keys`. Keep it listed until a full version under the new key exists:
+    each cycle checks the chain again. The entries are key ARNs or key IDs. A
+    config with an alias or anything else there is invalid, and an agent keeps
+    its last-good config instead. The
+    [runbook](/enterprise/ghost-ship#moving-a-fleet-to-a-new-kms-key) has the
+    steps.
 - **What it can't detect.** Anyone who may use the dataset's key can seal a manifest
   that the check accepts. A reader accepts a planted version that builds on no
   other version, and names only data of its own stored under the key it is sealed

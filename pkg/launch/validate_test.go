@@ -121,6 +121,119 @@ func TestValidateConfig(t *testing.T) {
 	})
 }
 
+// TestValidateConfig_TrustManifestKeysWarnsOfTheWritersOwnKey: the #2430
+// review's N6. The key to list is the fleet's old one; its own key,
+// s3_config.kms_key_id, is trusted anyway, so listing it instead of the old
+// one is a slip that leaves every cycle refused. It's warned of.
+func TestValidateConfig_TrustManifestKeysWarnsOfTheWritersOwnKey(t *testing.T) {
+	const (
+		id    = "1234abcd-12ab-34cd-56ef-1234567890ab"
+		own   = "arn:aws:kms:us-east-1:123456789012:key/" + id
+		other = "arn:aws:kms:us-east-1:123456789012:key/2234abcd-12ab-34cd-56ef-1234567890ab"
+	)
+	for _, tt := range []struct {
+		name string
+		keys []string
+		warn string // the field warned of, "" for none
+	}{
+		{"the old key", []string{other}, ""},
+		{"its own key", []string{own}, "trust_manifest_keys[0]"},
+		{"its own key, by its key ID", []string{other, id}, "trust_manifest_keys[1]"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := validConfig()
+			c.S3Config.KMSKeyID = own
+			c.TrustManifestKeys = tt.keys
+			issues := ValidateConfig(c)
+			if hasIssue(issues, SeverityError, "trust_manifest_keys") {
+				t.Fatalf("%q is valid: %+v", tt.keys, issues)
+			}
+			var warned []ConfigIssue
+			for _, is := range issues {
+				if is.Severity == SeverityWarn && strings.HasPrefix(is.Field, "trust_manifest_keys") {
+					warned = append(warned, is)
+				}
+			}
+			if tt.warn == "" {
+				if len(warned) != 0 {
+					t.Fatalf("no warning expected: %+v", warned)
+				}
+				return
+			}
+			if len(warned) != 1 || warned[0].Field != tt.warn {
+				t.Fatalf("expected one warning on %s, got: %+v", tt.warn, warned)
+			}
+			for _, want := range []string{"s3_config.kms_key_id", "trusted anyway", "the key before the move"} {
+				if !strings.Contains(warned[0].Message, want) {
+					t.Errorf("warning %q doesn't say %q", warned[0].Message, want)
+				}
+			}
+		})
+	}
+}
+
+// TestValidateConfig_TrustManifestKeys pins #2416's check of a config's
+// trust_manifest_keys: each entry names one KMS key, by its key ARN or key
+// ID. An alias names whichever key it points at now, the new one after a
+// rotation, and anything else trusts no key, so either is refused.
+func TestValidateConfig_TrustManifestKeys(t *testing.T) {
+	const (
+		id  = "1234abcd-12ab-34cd-56ef-1234567890ab"
+		arn = "arn:aws:kms:us-east-1:123456789012:key/" + id
+		mrk = "arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/mrk-1234abcd12ab34cd56ef1234567890ab"
+	)
+	tests := []struct {
+		name  string
+		keys  []string
+		field string // "" when valid
+		want  string // in the error's message
+	}{
+		{"key ARN", []string{arn}, "", ""},
+		{"key ID", []string{id}, "", ""},
+		{"multi-Region key ARN in another partition", []string{mrk}, "", ""},
+		{"several", []string{arn, id}, "", ""},
+		// #2430 review I2: a region's first part isn't always two letters.
+		{"key ARN in the European Sovereign Cloud", []string{"arn:aws-eusc:kms:eusc-de-east-1:123456789012:key/" + id}, "", ""},
+		{"key ARN in aws-iso-b", []string{"arn:aws-iso-b:kms:us-isob-east-1:123456789012:key/" + id}, "", ""},
+		{"key ARN in China", []string{"arn:aws-cn:kms:cn-north-1:123456789012:key/" + id}, "", ""},
+		{"a key ID not shaped as KMS assigns one", []string{"arn:aws:kms:us-east-1:123456789012:key/fleet-old"},
+			"trust_manifest_keys[0]", "doesn't name one KMS key"},
+		{"alias", []string{"alias/fleet-old"}, "trust_manifest_keys[0]", "an alias names whichever key it points at now"},
+		{"alias ARN", []string{"arn:aws:kms:us-east-1:123456789012:alias/fleet-old"}, "trust_manifest_keys[0]",
+			"an alias names whichever key it points at now"},
+		{"empty", []string{""}, "trust_manifest_keys[0]", "doesn't name one KMS key"},
+		{"padded", []string{" " + arn}, "trust_manifest_keys[0]", "doesn't name one KMS key"},
+		{"not a key ID", []string{"fleet-old"}, "trust_manifest_keys[0]", "doesn't name one KMS key"},
+		{"not a KMS ARN", []string{"arn:aws:s3:::fleet-old"}, "trust_manifest_keys[0]", "doesn't name one KMS key"},
+		{"the second of two", []string{arn, "alias/x"}, "trust_manifest_keys[1]", "alias/x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := validConfig()
+			c.TrustManifestKeys = tt.keys
+			issues := ValidateConfig(c)
+			if tt.field == "" {
+				if hasIssue(issues, SeverityError, "trust_manifest_keys") {
+					t.Fatalf("%q must be valid: %+v", tt.keys, issues)
+				}
+				return
+			}
+			var found bool
+			for _, is := range issues {
+				if is.Severity == SeverityError && is.Field == tt.field {
+					found = true
+					if !strings.Contains(is.Message, tt.want) {
+						t.Errorf("message %q doesn't say %q", is.Message, tt.want)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("expected an error on %s, got: %+v", tt.field, issues)
+			}
+		})
+	}
+}
+
 func TestWatchScopeWidenings(t *testing.T) {
 	base := validConfig()
 

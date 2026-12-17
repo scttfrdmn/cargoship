@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/scttfrdmn/cargoship/pkg/encryption"
 )
 
 // Severity classifies a ConfigIssue found by ValidateConfig.
@@ -31,6 +33,22 @@ var validStorageClasses = map[string]bool{
 	"INTELLIGENT_TIERING": true, "GLACIER": true, "GLACIER_IR": true, "DEEP_ARCHIVE": true,
 }
 
+// trustKeyProblem says why k, an entry of trust_manifest_keys, doesn't name
+// one KMS key, or "" when it does (#2416). An alias is refused as
+// --trust-manifest-key refuses one: it names whichever key it points at now,
+// which after a rotation is the new key, not the one to trust.
+func trustKeyProblem(k string) string {
+	if strings.HasPrefix(k, "alias/") || strings.Contains(k, ":alias/") {
+		return fmt.Sprintf("%q is an alias: give the key ARN of the key to trust (an alias names whichever key it "+
+			"points at now; 'aws kms describe-key --key-id ALIAS' shows the ARN of the one it does)", k)
+	}
+	if !encryption.IsKeyName(k) { // #2430 review: one validator with pkg/fleet's, in any partition
+		return fmt.Sprintf("%q doesn't name one KMS key: give its key ARN (arn:aws:kms:REGION:ACCOUNT:key/KEY-ID) "+
+			"or key ID", k)
+	}
+	return ""
+}
+
 // ValidateConfig checks a ghost ship config for correctness and dangerous
 // combinations WITHOUT mutating it (#614). It is the strict, non-mutating
 // counterpart to validateGhostShipConfig, which only checks presence and fills
@@ -52,6 +70,19 @@ func ValidateConfig(c *GhostShipConfig) []ConfigIssue {
 	}
 	if c.EncryptManifest && strings.TrimSpace(c.S3Config.KMSKeyID) == "" {
 		add(SeverityError, "encrypt_manifest", "encrypt_manifest requires s3_config.kms_key_id")
+	}
+	// #2416: a key the guard compares sealed manifests' keys with, so it must
+	// name one key. Anything else would trust no key and say nothing.
+	for i, k := range c.TrustManifestKeys {
+		if why := trustKeyProblem(k); why != "" {
+			add(SeverityError, fmt.Sprintf("trust_manifest_keys[%d]", i), why)
+		} else if own := c.S3Config.KMSKeyID; own != "" && encryption.SameKey(k, own) {
+			// #2430 review N6: the writer's own key is trusted anyway, so
+			// an entry of it is a slip for the key before the move.
+			add(SeverityWarn, fmt.Sprintf("trust_manifest_keys[%d]", i), fmt.Sprintf("%q is s3_config.kms_key_id, the "+
+				"writer's own key, which is trusted anyway: list the key before the move, the one a refused cycle "+
+				"names, not the new one", k))
+		}
 	}
 	// #1493: accepted and never read, so a config that asked for S3 Transfer
 	// Acceleration got none; refused rather than ignored.
