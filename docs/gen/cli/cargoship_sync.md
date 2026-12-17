@@ -85,7 +85,11 @@ JSON output (--json):
   the changed files only, for an incremental run), direct, storage_class
   (empty with auto_tier), skipped {symlinks, special}, and previous_upload_id
   for an incremental run. sync adds dataset_id and version, and deleted with
-  --track-deletes. When there is nothing to upload, upload_id is empty,
+  --track-deletes. sync and upload --incremental add sync_type (full or
+  incremental) when they have changes, and full_version_reason when they
+  store a full version in place of one built on what is stored (upload's,
+  in place of a chain with a version held rooted). When there is nothing to
+  upload, upload_id is empty,
   unchanged is true, and direct is how the version it follows stores its
   files. When the upload --resume would resume already completed,
   already_completed is true, upload_id and manifest_key are that upload's, and

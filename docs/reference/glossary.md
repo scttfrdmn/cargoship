@@ -195,11 +195,16 @@ prefix that starts with `/`, such as `/p`, while objects of it are under
 `/p/uploads/<id>/` (or the listing there fails). A release before v0.44.0
 stored such an upload for `s3://b//p`, and `create upload` before v0.45.0 for
 `--prefix /p`. Since v0.52.0 the readers restore it, but `dataset prune`
-refuses it, and `sync`, `upload --incremental` and a ghostship cycle refuse to
-build on it, or upload a [full version](#full-version) instead
-([#2132](https://github.com/scttfrdmn/cargoship/issues/2132)). Since v0.54.0
-`delete` removes it whole, its objects under `/p/uploads/<id>/` too
-([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)).
+refuses it, and `sync`, `upload --incremental` and a ghostship cycle refused to
+build on it ([#2132](https://github.com/scttfrdmn/cargoship/issues/2132)).
+Since v0.54.0 `delete` removes it whole, its objects under `/p/uploads/<id>/`
+too, and those commands store a [full version](#full-version) in place of a
+version built on it, or on a version chained to it, and say why: one re-upload
+of the dataset, on which later versions build
+([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). When the
+listing there fails, `delete` refuses, and so do those commands, unless S3
+refused the listing (`AccessDenied`): then they store the full version too. A
+resume of an interrupted `upload --incremental` on such a chain refuses.
 
 <a id="interrupted-upload"></a>**Interrupted upload** — An upload stopped before it
 wrote its final manifest (Ctrl-C, a crash, a lost connection). Its chunks and

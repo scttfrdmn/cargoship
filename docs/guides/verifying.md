@@ -389,7 +389,15 @@ under a KMS key, and only then HEAD the manifest object too. A version that
 stores no data of its own takes no HEAD, unless `dataset prune` compacted it:
 then they HEAD the pruned versions' objects it names, as its own
 ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)), and one found
-missing fails `verify` as below. The exit code reports the
+missing fails `verify` as below. A plaintext version that builds on
+one whose manifest is encrypted is judged by the key that version's envelope
+is sealed under as well, as `--deep`, `dvc`, `list` and `info` judge it,
+with a HEAD of its manifest, whatever the HEADs of its data found: missing,
+refused or failed. When the key isn't trusted, `verify` says the manifest is
+not trusted, beside any data object missing; a trusted key's note shows
+there too ([#2421](https://github.com/scttfrdmn/cargoship/issues/2421),
+[#2464](https://github.com/scttfrdmn/cargoship/issues/2464)). The
+exit code reports the
 manifest's consistency, and, since v0.52.0, each data object those HEADs found
 missing: S3 answered not found at its key and at every other key a read looks
 for it at, so `verify` prints `❌ Data object missing: s3://…` and fails

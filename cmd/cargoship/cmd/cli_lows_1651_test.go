@@ -255,6 +255,8 @@ var numericFlags = map[string]numericFlag{
 	"upload --direct-upload-threshold-mb": {owner: "upload stream: checked"},
 	"upload --direct-upload-workers": {args: []string{"upload", "SRC", "s3://b/p", "--direct-upload-workers", "-1"},
 		want: "--direct-upload-workers must be 0 (the default, 256) or more"},
+	"upload --max-delete-percent": {args: []string{"upload", "SRC", "s3://b/p", "--incremental", "--prev-manifest", "m.json",
+		"--max-delete-percent", "0"}, want: "--max-delete-percent must be 1-100"}, // #2483 review, I1
 	"upload --shard-count": {owner: "upload stream: checked"},
 	"upload --tier-archive-days": {args: []string{"upload", "SRC", "s3://b/p", "--auto-tier", "--yes", "--tier-archive-days", "-1"},
 		want: "--tier-archive-days must be 0 or more"},
