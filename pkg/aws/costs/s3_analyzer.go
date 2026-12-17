@@ -554,6 +554,26 @@ func (a *S3Analyzer) estimateMigrationCost(ctx context.Context, stats *s3.Bucket
 	return estimate
 }
 
+// paybackHorizonMonths is the longest payback, in 30-day months, that
+// analyze's recommendations advise migrating for (#2506). A saving that
+// takes longer to pay the migration back, or is under a cent a month, is
+// negligible.
+const paybackHorizonMonths = 12
+
+// paybackText is a payback of days in hours, days, months or years, each
+// rounded by round (#2502: up, for the longest a bound's payback can be).
+func paybackText(days float64, round func(x, scale float64) float64) string {
+	switch {
+	case days < 1:
+		return fmt.Sprintf("%.1f hours", round(days*24, 10))
+	case days < 30:
+		return fmt.Sprintf("%.0f days", round(days, 1))
+	case days < 24*30:
+		return fmt.Sprintf("%.1f months", round(days/30, 10))
+	}
+	return fmt.Sprintf("%.0f years", round(days/365, 1))
+}
+
 // generateRecommendations generates actionable recommendations based on
 // analysis. current is the bucket's monthly cost now, which the savings are
 // of; bounded says the savings are the least they can be, a side being a
@@ -576,6 +596,34 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 	if providerPricing != nil {
 		recommendations = append(recommendations, fmt.Sprintf("🌐 %s: %s",
 			providerPricing.Name, providerPricing.GetProviderBenefitMessage()))
+	}
+
+	// #2506: a negligible saving, under a cent a month or paying the
+	// migration back over paybackHorizonMonths, isn't advice to migrate. It
+	// got all of it: a STANDARD bucket of large objects saving a fraction of
+	// a cent, paid back in centuries, was told "MIGRATION: Dataset size
+	// supports quick migration". Under a bound the saving is the least it can
+	// be, and the payback the longest (#2469).
+	if savings.MonthlySavings > 0 &&
+		(savings.MonthlySavings < 0.01 || savings.PaybackPeriodDays > paybackHorizonMonths*30) {
+		payback := paybackText(savings.PaybackPeriodDays, most)
+		switch {
+		case savings.MonthlySavings < 0.01 && bounded:
+			return append(recommendations, fmt.Sprintf(
+				"ℹ️  NEGLIGIBLE SAVING SHOWN: the least it can save is under $0.01/month, paying back the $%.2f migration in at most %s, so migrating isn't recommended on these figures",
+				migration.TotalCost, payback))
+		case savings.MonthlySavings < 0.01:
+			return append(recommendations, fmt.Sprintf(
+				"ℹ️  NEGLIGIBLE SAVING: under $0.01/month, paying back the $%.2f migration in %s, so migrating isn't recommended on cost",
+				migration.TotalCost, payback))
+		case bounded:
+			return append(recommendations, fmt.Sprintf(
+				"ℹ️  NEGLIGIBLE SAVING SHOWN: at least $%.2f/month pays back the $%.2f migration in at most %s, over the %d-month horizon, so migrating isn't recommended on these figures",
+				least(savings.MonthlySavings, 100), migration.TotalCost, payback, paybackHorizonMonths))
+		}
+		return append(recommendations, fmt.Sprintf(
+			"ℹ️  NEGLIGIBLE SAVING: $%.2f/month pays back the $%.2f migration in %s, over the %d-month horizon, so migrating isn't recommended on cost",
+			savings.MonthlySavings, migration.TotalCost, payback, paybackHorizonMonths))
 	}
 
 	// Recommendation based on savings. #2502's round-2 review: the
@@ -633,8 +681,16 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 	}
 
 	// Primary savings source. #2488: the fees' saving, not a percentage:
-	// "(99.9% reduction)" was written in, whatever the fees were.
-	if savings.MonitoringFeeSavings > savings.MonthlySavings*0.8 {
+	// "(99.9% reduction)" was written in, whatever the fees were. #2506:
+	// when the rest costs more after migrating, the fees save more than the
+	// total, which isn't a share of it. Each part's saving is the least it
+	// can be under a bound, so what the rest costs more is the most.
+	switch rest := savings.MonitoringFeeSavings - savings.MonthlySavings; {
+	case rest > lastBits(savings.MonthlySavings, 1e-6):
+		recommendations = append(recommendations, fmt.Sprintf(
+			"📊 PRIMARY SAVINGS: INTELLIGENT_TIERING monitoring fees save %s$%.2f/month; the rest costs %s$%.2f/month more",
+			atLeast, least(savings.MonitoringFeeSavings, 100), atMost, most(rest, 100)))
+	case savings.MonitoringFeeSavings > savings.MonthlySavings*0.8:
 		recommendations = append(recommendations, fmt.Sprintf(
 			"📊 PRIMARY SAVINGS: INTELLIGENT_TIERING monitoring fees, %s$%.2f/month of the savings",
 			atLeast, least(savings.MonitoringFeeSavings, 100)))
@@ -665,8 +721,14 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 		recommendations = append(recommendations,
 			fmt.Sprintf("📦 MEDIUM FILES WORKLOAD: %.0f%% of files 1-100MB - good chunking candidate", mediumFilePct))
 	} else if largeFilePct+hugeFilePct > 50 {
+		// #2506: monitoring fees only when chunking saves some; STANDARD
+		// and most classes charge none.
+		gain := "the object count"
+		if savings.MonitoringFeeSavings > 0 {
+			gain = "monitoring fees"
+		}
 		recommendations = append(recommendations,
-			fmt.Sprintf("📦 LARGE FILES WORKLOAD: %.0f%% of files >100MB - chunking still reduces monitoring fees", largeFilePct+hugeFilePct))
+			fmt.Sprintf("📦 LARGE FILES WORKLOAD: %.0f%% of files >100MB - chunking still reduces %s", largeFilePct+hugeFilePct, gain))
 	}
 
 	// Object count recommendations

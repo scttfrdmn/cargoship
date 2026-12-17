@@ -107,6 +107,23 @@ either way, and for another provider whose projection saves nothing (a
 Backblaze B2 bucket of under 10 objects), the recommendations say only that
 cost alone doesn't call for migrating.
 
+The recommendations advise migrating only for a saving that matters. A saving
+under $0.01 a month, or one that takes over 12 months to pay the one-time
+migration back (`paybackHorizonMonths` in `pkg/aws/costs/s3_analyzer.go`), is
+negligible. For one, the recommendations give a single `NEGLIGIBLE SAVING`
+line with the saving and the payback, and no tiers, workload or migration
+advice. When a side is a bound, it reads `NEGLIGIBLE SAVING SHOWN`, with the
+least saving and the longest payback. The Payback Period line still gives its
+figure. A STANDARD bucket of large objects is the usual case: chunking saves
+it a fraction of a cent of requests a month. For 1,000 objects of 1 GiB, that
+is `NEGLIGIBLE SAVING: under $0.01/month, paying back the $0.51 migration in
+468 years, so migrating isn't recommended on cost`.
+
+When the monitoring fees save more than the total, because the rest costs
+more after migrating, the fee recommendation says both, as `monitoring fees
+save $5.00/month; the rest costs $4.00/month more`, instead of calling the
+fees' saving a share of the total.
+
 When a side is a bound (`At least` or `At most`), the savings, the reduction
 and the Savings Breakdown are the least they can be, as `at least $9.17` and
 `(at least 7.4% reduction)`. An increase is the most it can be, as
