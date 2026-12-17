@@ -15,5 +15,5 @@ func integrationAvailableDiskBytes(t *testing.T, path string) uint64 {
 		t.Fatalf("stat filesystem space: %v", err)
 	}
 
-	return stat.Bavail * uint64(stat.Bsize)
+	return uint64(stat.Bavail) * uint64(stat.Bsize) //nolint:unconvert // an int64 on FreeBSD (#2500)
 }

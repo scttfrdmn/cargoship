@@ -111,6 +111,36 @@ jobs:
       - name: Check the quality report script
         run: bash scripts/ci/test-quality-report.sh
 
+  # #2500: the tag matrix for 32-bit linux, where int and syscall.Timespec's
+  # fields are 32 bits wide. No release or other lane builds 32-bit, so code
+  # and tests that assumed 64 bits had stopped compiling there unseen. It is a
+  # job of its own, beside Build Tags Compile rather than a fourth target in
+  # it: each target's first pass compiles the dependency graph cold (~2 min),
+  # and as a fourth target it took that job to 19m22s of its 20.
+  build-tags-32bit:
+    name: Build Tags Compile (linux/386)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Check all build tags compile for linux/386
+        env:
+          BUILD_TAGS_PLATFORMS: linux/386
+          BUILD_TAGS_HOST: '0'
+        run: bash scripts/ci/check-build-tags.sh
+
   e2e-quickstart:
     name: Quick Start E2E (emulator)
     runs-on: ubuntu-latest
