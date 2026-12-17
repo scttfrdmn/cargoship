@@ -210,3 +210,38 @@ func TestManifestStorageGuard_OldDataUnderTwoKeysIsTwoNotes(t *testing.T) {
 		assert.NotContains(t, note, "more version")
 	}
 }
+
+// TestManifestStorageGuard_OldDataUnderTwoEncryptedManifestsIsTwoNotes pins
+// the rest of #2493 review nit 2 (round 2): the note of old data is one for
+// each encrypted manifest, too. top and v2 are each sealed under K1 over a
+// plaintext version whose data and manifest were stored before v0.44.0
+// under K_b. One note would charge v1's data to top's manifest, as "1 more
+// version", though it is what v2's manifest is judged by.
+func TestManifestStorageGuard_OldDataUnderTwoEncryptedManifestsIsTwoNotes(t *testing.T) {
+	kb := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/bucket-default"}
+	old := kmsManifestsSince.Add(-30 * 24 * time.Hour)
+	db := storedObject{kb, old}
+	chain := []chainVersion{
+		{id: "top", encrypted: true, manifest: sealedAt(sealedK1), data: sealedData(sealedK1), claim: sealedK1.KMSKeyID},
+		{id: "v3", manifest: storedObject{kb, old}, data: &db, claim: sealedK1.KMSKeyID},
+		{id: "v2", encrypted: true, manifest: sealedAt(sealedK1), data: sealedData(sealedK1), claim: sealedK1.KMSKeyID},
+		{id: "v1", manifest: storedObject{kb, old}, data: &db, claim: sealedK1.KMSKeyID},
+	}
+	f, c := buildChain(chain)
+	g := NewManifestStorageGuard(f, "b", "p", "top").Chain(c)
+	require.NoError(t, g.CheckHead(context.Background()))
+	var notes []string
+	for _, note := range g.Notes() {
+		if strings.Contains(note, oldDataNote) {
+			notes = append(notes, note)
+		}
+	}
+	require.Len(t, notes, 2, "%q", notes)
+	assert.Contains(t, notes[0], "upload top's encrypted manifest")
+	assert.Contains(t, notes[0], "the data of upload v3,")
+	assert.Contains(t, notes[1], "upload v2's encrypted manifest")
+	assert.Contains(t, notes[1], "the data of upload v1,")
+	for _, note := range notes {
+		assert.NotContains(t, note, "more version")
+	}
+}

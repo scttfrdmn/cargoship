@@ -17,6 +17,13 @@
 #
 # Usage: scripts/ci/check-build-tags.sh
 # Exit 0 = every tag compiles; exit 1 = at least one does not.
+#
+# BUILD_TAGS_PLATFORMS lists the other GOOS/GOARCH targets vetted after the
+# host (default: windows/amd64 darwin/amd64). BUILD_TAGS_HOST=0 skips the host.
+# CI runs the 32-bit target (linux/386, #2500) as a job of its own, with
+# BUILD_TAGS_PLATFORMS=linux/386 BUILD_TAGS_HOST=0, beside this default run:
+# each target's first pass compiles the dependency graph cold, and a fourth
+# target here took the job to 19m22s of its 20.
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -62,25 +69,30 @@ echo "custom build tags discovered: ${custom[*]}"
 echo
 
 fail=0
+read -r -a platforms <<< "${BUILD_TAGS_PLATFORMS:-windows/amd64 darwin/amd64}"
+vetted=()
 
-# Baseline: the default build. Cheap, and it means a failure below is
-# unambiguously tag-specific rather than a broken tree.
-echo "→ go vet ./...  (no tags)"
-if ! out="$(go vet ./... 2>&1)"; then
-  echo "::error::go vet failed with no build tags set"
-  echo "$out"
-  fail=1
-fi
-
-for t in "${custom[@]}"; do
-  echo "→ go vet -tags $t ./..."
-  if ! out="$(go vet -tags "$t" ./... 2>&1)"; then
-    echo "::error::build tag '$t' does not compile; tagged files are not built by any"
-    echo "::error::other lane, so this rot is invisible until something sets the tag."
+if [ "${BUILD_TAGS_HOST:-1}" != 0 ]; then
+  vetted+=(host)
+  # Baseline: the default build. Cheap, and it means a failure below is
+  # unambiguously tag-specific rather than a broken tree.
+  echo "→ go vet ./...  (no tags)"
+  if ! out="$(go vet ./... 2>&1)"; then
+    echo "::error::go vet failed with no build tags set"
     echo "$out"
     fail=1
   fi
-done
+
+  for t in "${custom[@]}"; do
+    echo "→ go vet -tags $t ./..."
+    if ! out="$(go vet -tags "$t" ./... 2>&1)"; then
+      echo "::error::build tag '$t' does not compile; tagged files are not built by any"
+      echo "::error::other lane, so this rot is invisible until something sets the tag."
+      echo "$out"
+      fail=1
+    fi
+  done
+fi
 
 # Cross-platform: the loop above only ever vets the HOST platform (ubuntu in CI), so a
 # tagged file that cannot compile on another GOOS passes silently. That is exactly how
@@ -89,21 +101,30 @@ done
 # the breakage was invisible until someone ran it. A runtime GOOS check cannot guard a
 # missing symbol, so this has to be caught at compile time.
 #
+# linux/386 is the 32-bit build (#2500). syscall.Timespec's fields are int32
+# there, and so is int, so `time.Unix(st.Atim.Sec, st.Atim.Nsec)` and an int
+# constant above 2^31 don't compile. Neither had been noticed: no release or
+# lane builds 32-bit, and pkg/pipeline itself didn't build for it. linux/arm
+# has the same 32-bit types and no file of its own, so 386 stands in for it.
+#
 # Vet only, and only for the tag matrix: `go vet` type-checks without producing
 # binaries, so this is cheap next to the suites.
-for goos in windows darwin; do
-  echo "→ GOOS=$goos go vet ./...  (no tags)"
-  if ! out="$(GOOS="$goos" go vet ./... 2>&1)"; then
-    echo "::error::go vet failed for GOOS=$goos with no build tags set"
+for platform in "${platforms[@]}"; do
+  vetted+=("$platform")
+  goos="${platform%/*}"
+  goarch="${platform#*/}"
+  echo "→ GOOS=$goos GOARCH=$goarch go vet ./...  (no tags)"
+  if ! out="$(GOOS="$goos" GOARCH="$goarch" go vet ./... 2>&1)"; then
+    echo "::error::go vet failed for $platform with no build tags set"
     echo "$out"
     fail=1
   fi
   for t in "${custom[@]}"; do
-    echo "→ GOOS=$goos go vet -tags $t ./..."
-    if ! out="$(GOOS="$goos" go vet -tags "$t" ./... 2>&1)"; then
-      echo "::error::build tag '$t' does not compile for GOOS=$goos. A platform-specific"
+    echo "→ GOOS=$goos GOARCH=$goarch go vet -tags $t ./..."
+    if ! out="$(GOOS="$goos" GOARCH="$goarch" go vet -tags "$t" ./... 2>&1)"; then
+      echo "::error::build tag '$t' does not compile for $platform. A platform-specific"
       echo "::error::symbol behind a build tag is built by no other lane, so this rot is"
-      echo "::error::invisible until someone runs that combination (see issue #699)."
+      echo "::error::invisible until someone runs that combination (see issues #699, #2500)."
       echo "$out"
       fail=1
     fi
@@ -112,6 +133,6 @@ done
 
 echo
 if [ "$fail" -eq 0 ]; then
-  echo "✅ build tags: default build plus ${#custom[@]} custom tag(s) compile for the host, windows and darwin."
+  echo "✅ build tags: default build plus ${#custom[@]} custom tag(s) compile for: ${vetted[*]}."
 fi
 exit $fail

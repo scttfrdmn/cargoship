@@ -392,6 +392,14 @@ func (ps *PredictiveStager) StageChunks(req *StagingRequest) error {
 		return err
 	}
 
+	// #2498: EnableContentAnalysis was never read, so each part was
+	// analysed, its first 10 MiB or so read here, whatever the caller set.
+	// With it off, the part isn't read until a staging worker stages it,
+	// with no predicted boundary: StageChunk doesn't use one.
+	if !ps.config.EnableContentAnalysis {
+		return ps.stagingBuffer.StageChunk(req, ChunkBoundary{})
+	}
+
 	// Analyze content for optimal boundaries. #2439: the analysis reads the
 	// request's reader, up to its first maxContentAnalysisBytes and a window
 	// more (AnalyzeContent), and the chunk is staged from the bytes it read

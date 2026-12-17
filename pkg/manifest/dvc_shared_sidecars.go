@@ -72,7 +72,9 @@ func (m *Manifest) refuseSharedSidecars(root *os.Root, outputDir string, opts *D
 		return nil
 	}
 
-	probeCase, probeNorm := caseInsensitive, normalizationInsensitive
+	warn := opts.warnings()
+	probeCase := func(root *os.Root) (bool, error) { return caseInsensitive(root, warn) }
+	probeNorm := func(root *os.Root) (bool, error) { return normalizationInsensitive(root, warn) }
 	if opts.caseProbe != nil {
 		probeCase = opts.caseProbe
 	}
