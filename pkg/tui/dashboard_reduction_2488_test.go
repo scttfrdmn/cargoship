@@ -91,3 +91,25 @@ func TestRenderAnalyze_RoundsAListPriceAsItsNet(t *testing.T) {
 		}
 	}
 }
+
+// TestRenderAnalyze_RoundsTheContractSavingsAsABound pins #2502's round-3
+// review, N1: the savings beside a bound's list price and net are rounded
+// the way the bound errs, and the list is the net and the savings. As the
+// rounded list less the rounded net they were "savings $0.07" where the
+// contract saves at least $0.069993.
+func TestRenderAnalyze_RoundsTheContractSavingsAsABound(t *testing.T) {
+	out := analyzeView(t, &AnalyzeResult{
+		CurrentMonthly: 0.80493, CurrentMonthlyListNet: pricing.NewAmount(0.874923, 0.80493),
+		ProjectedMonthly: 114.354412, ProjectedMonthlyListNet: pricing.NewAmount(124.355, 114.354412),
+		CurrentAtLeast: true, ProjectedAtMost: true, ShowListNet: true,
+		Prices: "live, from the AWS Price List",
+	})
+	for _, want := range []string{
+		"Current cost:          at least $0.80/mo net (list $0.86, savings $0.06)\n",
+		"Projected (CargoShip): at most $114.36/mo net (list $124.37, savings $10.01)\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Analyze view lacks %q:\n%s", want, out)
+		}
+	}
+}
