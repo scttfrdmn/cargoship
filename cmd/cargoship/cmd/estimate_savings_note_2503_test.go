@@ -13,12 +13,13 @@ import (
 
 // comparison2503 is a chunked comparison whose naive and chunked layouts cost
 // these a month and once, with the savings as the calculator works them out
-// (EstimateWithComparisonOfSizes).
+// (EstimateWithComparisonOfSizes): since #2522, a month's savings are of the
+// monthly costs, and the annual savings 12 months and the upload once.
 func comparison2503(naiveMonthly, naiveUpload, chunkedMonthly, chunkedUpload float64, bounded bool) *comparisonResult {
-	naive, chunked := naiveMonthly+naiveUpload, chunkedMonthly+chunkedUpload
-	savings := costs.SavingsBreakdown{TotalMonthlySavings: naive - chunked, AnnualSavings: 12 * (naive - chunked)}
-	if naive > 0 {
-		savings.SavingsPercentage = (naive - chunked) / naive * 100
+	monthly, upload := naiveMonthly-chunkedMonthly, naiveUpload-chunkedUpload
+	savings := costs.SavingsBreakdown{TotalMonthlySavings: monthly, RequestCostSaved: upload, AnnualSavings: 12*monthly + upload}
+	if naive := 12*naiveMonthly + naiveUpload; naive > 0 {
+		savings.SavingsPercentage = savings.AnnualSavings / naive * 100
 	}
 	return &comparisonResult{ComparisonEstimate: &costs.ComparisonEstimate{
 		NaiveUploadCost:   &costs.CostEstimate{TotalMonthlyCost: naiveMonthly, TotalUploadCost: naiveUpload},
@@ -41,28 +42,39 @@ func TestEstimateTable_SaysAnIncreaseIsOne(t *testing.T) {
 		want, notWant  string
 		annual, notAnn string
 	}{
+		// #2522: the chunks' month costs $0.20 more, and their upload $0.08
+		// less, once. A month's savings were the $0.12 of the two, and the
+		// annual savings 12 of them, -$1.44.
 		{"the chunks cost more", comparison2503(1, 0.10, 1.20, 0.02, false),
-			"Total Monthly Savings:  -$0.12 (+$0.12, an increase)\n", "reduction", "Annual Savings:         -$1.44\n", "at least"},
+			"Total Monthly Savings:  -$0.20 (+$0.20, an increase)\n", "reduction",
+			"Annual Savings:         -$2.32 the first year (+$2.32, an increase), then -$2.40 a year\n", "reduction"},
 		// #2502's review: "-$X.XX", not "$-X.XX" or "$-0.00".
 		{"the chunks cost more by under a cent", comparison2503(1, 0, 1.004, 0, false),
-			"Total Monthly Savings:  $0.00 (an increase of under $0.01)\n", "$-", "Annual Savings:         -$0.05\n", "at least"},
+			"Total Monthly Savings:  $0.00 (an increase of under $0.01)\n", "$-",
+			"Annual Savings:         -$0.05 the first year (+$0.05, an increase), then -$0.05 a year\n", "$-"},
 		{"the chunks cost less", comparison2503(1, 0, 0.50, 0, false),
-			"Total Monthly Savings:  $0.50 (50.0% reduction)\n", "increase", "Annual Savings:         $6.00\n", "at least"},
-		// #2517's review: the reduction is of the naive monthly and upload
-		// costs, which the savings are of; of the monthly cost alone it
-		// was 100.0%.
+			"Total Monthly Savings:  $0.50 (50.0% reduction)\n", "increase",
+			"Annual Savings:         $6.00 the first year (50.0% reduction), then $6.00 a year\n", "increase"},
+		// #2517's review: each reduction is of the naive cost its saving is
+		// of. #2522: a month's, of the month's cost, with no upload in
+		// either; of the month's and the upload's it would be 25.0%. The
+		// first year's, of 12 months and the upload, which it saves once.
 		{"the chunks cost less, with an upload cost", comparison2503(1, 1, 0.50, 0.50, false),
-			"Total Monthly Savings:  $1.00 (50.0% reduction)\n", "increase", "Annual Savings:         $12.00\n", "at least"},
+			"Total Monthly Savings:  $0.50 (50.0% reduction)\n", "increase",
+			"Annual Savings:         $6.50 the first year (50.0% reduction), then $6.00 a year\n", "increase"},
 		{"nothing either way", comparison2503(0, 0, 0, 0, false),
-			"Total Monthly Savings:  $0.00\n", "(", "Annual Savings:         $0.00\n", "at least"},
+			"Total Monthly Savings:  $0.00\n", "(",
+			"Annual Savings:         $0.00 the first year, then $0.00 a year\n", "("},
 		// #2469: each side's per-object charges a bound, the savings the
 		// least they can be.
 		{"a bound, the chunks cost more", comparison2503(1, 0.10, 1.20, 0.02, true),
-			"Total Monthly Savings:  at least -$0.12 (at most $0.12 more)\n", "an increase", "Annual Savings:         at least -$1.44\n", ""},
+			"Total Monthly Savings:  at least -$0.20 (at most $0.20 more)\n", "an increase",
+			"Annual Savings:         at least -$2.32 the first year (at most $2.32 more), then at least -$2.40 a year\n", "an increase"},
 		// #2502's review: a lower bound rounds down. To the nearest it was
 		// $9.19 and 91.9%.
 		{"a bound, rounded", comparison2503(10, 0, 0.814, 0, true),
-			"Total Monthly Savings:  at least $9.18 (at least 91.8% reduction)\n", "increase", "Annual Savings:         at least $110.23\n", ""},
+			"Total Monthly Savings:  at least $9.18 (at least 91.8% reduction)\n", "increase",
+			"Annual Savings:         at least $110.23 the first year (at least 91.8% reduction), then at least $110.23 a year\n", "increase"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var err error
@@ -77,15 +89,8 @@ func TestEstimateTable_SaysAnIncreaseIsOne(t *testing.T) {
 				if strings.Contains(line, "Total Monthly Savings") {
 					assert.NotContains(t, line, tc.notWant)
 				}
-				if tc.notAnn != "" && strings.Contains(line, "Annual Savings") {
-					assert.NotContains(t, line, tc.notAnn)
-				}
-				// #2517's review: no annual note until #2522. AnnualSavings
-				// is the monthly savings times 12, which counts the one-time
-				// upload's saving 12 times, so an increase from it is wrong:
-				// "+$1.44" is $2.32 in the first year.
 				if strings.Contains(line, "Annual Savings") {
-					assert.NotContains(t, line, "(", "an annual note")
+					assert.NotContains(t, line, tc.notAnn)
 				}
 			}
 		})
