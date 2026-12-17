@@ -878,7 +878,7 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 			"   verify --deep refuses this manifest, and restore, download, browse and shell read no data through it.\n"+
 			"   💡 %s\n", refusal, manifestTrustHint(refusal))
 		if unchecked != nil {
-			_, _ = fmt.Fprintf(w, "   Manifest storage: not fully checked: %v\n   💡 %s\n", unchecked, retryCheckHint)
+			_, _ = fmt.Fprintf(w, "   Manifest storage: not fully checked: %s\n   💡 %s\n", indentLines(unchecked), retryCheckHint)
 		}
 	case errors.Is(err, manifest.ErrDataObjectMissing):
 		// #2140 review: an older version's HEAD may have been refused, so
@@ -889,9 +889,16 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: %v\n", err)
 	case err != nil:
 		// #2527 review, F4: the way past it, as with a refusal.
-		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: %v\n   💡 %s\n", err, retryCheckHint)
+		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: %s\n   💡 %s\n", indentLines(err), retryCheckHint)
 	}
 	return missing
+}
+
+// indentLines is err's message with each line after the first indented as
+// warnManifestStorage's lines are, so each failed HEAD of a join is on a line
+// of its own within the block, not at column 0 (#2527 review round 2).
+func indentLines(err error) string {
+	return strings.ReplaceAll(err.Error(), "\n", "\n   ")
 }
 
 // storageRefusal splits err, CheckHead's, into the refusals it holds and the

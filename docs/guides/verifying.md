@@ -396,7 +396,9 @@ not repeat stopped the check. A HEAD S3 refused gets no such advice. A version
 refused for its data found outside KMS, as stored over or by how its manifest
 is stored ([#2397](https://github.com/scttfrdmn/cargoship/issues/2397)),
 doesn't end the HEADs: they go on below it as they would past data outside
-KMS, to name what is missing there. The exit code reports the
+KMS, to name what is missing there. A HEAD there that fails ends them, and is
+on the `not fully checked` line too
+([#2527](https://github.com/scttfrdmn/cargoship/pull/2527)). The exit code reports the
 manifest's consistency, and, since v0.52.0, each data object those HEADs found
 missing: S3 answered not found at its key and at every other key a read looks
 for it at, so `verify` prints `❌ Data object missing: s3://…` and fails

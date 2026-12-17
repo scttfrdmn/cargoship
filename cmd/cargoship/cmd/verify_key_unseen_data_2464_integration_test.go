@@ -185,7 +185,12 @@ func TestVerify_EachFailedHEADIsOffTheRefusal(t *testing.T) {
 	notTrusted, unchecked, ok := strings.Cut(notTrusted, "\n   Manifest storage: not fully checked: ")
 	require.True(t, ok, "a line of its own says the check is incomplete, after the refusal:\n%s", out)
 	assert.Contains(t, notTrusted, "upload "+v1.UploadID)
-	unchecked, _, _ = strings.Cut(unchecked, "💡")
+	unchecked, _, _ = strings.Cut(unchecked, "\n   💡")
+	// #2527 review round 2: each failed HEAD after the first is on a line
+	// of its own, indented as the line is, not at column 0.
+	lines := strings.Split(unchecked, "\n")
+	require.Len(t, lines, 2, "a line for each failed HEAD:\n%s", out)
+	assert.True(t, strings.HasPrefix(lines[1], "   HEAD s3://"), "the second failed HEAD is indented:\n%s", out)
 	for _, id := range []string{v1.UploadID, v2.UploadID} {
 		head := "HEAD s3://" + e.bucket + "/" + prefix + "/uploads/" + id + "/"
 		assert.NotContains(t, notTrusted, head, "upload %s's failed HEAD isn't laid out as part of the refusal:\n%s", id, out)
