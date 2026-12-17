@@ -91,8 +91,13 @@ func keyOverStore2464(t *testing.T) (e *uploadEmulator, url, key, other string, 
 // or refused, here S3's 503 SlowDown, ended plain verify's walk. It said
 // "Manifest storage: not checked", and nothing of the key, which dvc, list
 // and info refuse or warn of. It now says the manifest is not trusted, once,
-// naming both keys and the HEAD that failed. Plain verify warns of a
-// refusal, and exits 0, as for any (#1581).
+// naming both keys. Plain verify warns of a refusal, and exits 0, as for any
+// (#1581).
+//
+// #2505: the HEAD that failed was printed inside the refusal, as a line of
+// it, and nothing said the check was incomplete. It is a line of its own
+// now, after the refusal: the storage check wasn't finished, why, and that
+// running verify again may finish it.
 func TestVerify_ThePlaintextHeadsKeyIsJudgedWhenAHEADOfItsDataFails(t *testing.T) {
 	e, url, key, other, v1, v2, gone := keyOverStore2464(t)
 	proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
@@ -112,8 +117,14 @@ func TestVerify_ThePlaintextHeadsKeyIsJudgedWhenAHEADOfItsDataFails(t *testing.T
 	_, notTrusted, ok := strings.Cut(out, "⚠️  The manifest is not trusted: ")
 	require.True(t, ok, "plain verify says why the key is doubtful:\n%s", out)
 	assert.Equal(t, 1, strings.Count(out, "The manifest is not trusted"), "said once:\n%s", out)
-	for _, s := range []string{"upload " + v1.UploadID, "upload " + v2.UploadID, key, other, "--trust-manifest-key " + other,
-		"HEAD s3://" + e.bucket + "/" + gone[0]} {
+	notTrusted, unchecked, ok := strings.Cut(notTrusted, "\n   Manifest storage: not fully checked: ")
+	require.True(t, ok, "a line of its own says the check is incomplete, after the refusal:\n%s", out)
+	for _, s := range []string{"upload " + v1.UploadID, "upload " + v2.UploadID, key, other, "--trust-manifest-key " + other} {
 		assert.Contains(t, notTrusted, s)
 	}
+	head := "HEAD s3://" + e.bucket + "/" + gone[0]
+	assert.NotContains(t, notTrusted, head, "the failed HEAD isn't laid out as part of the refusal:\n%s", out)
+	line, rest, _ := strings.Cut(unchecked, "\n")
+	assert.Contains(t, line, head)
+	assert.Contains(t, rest, "run verify again")
 }
