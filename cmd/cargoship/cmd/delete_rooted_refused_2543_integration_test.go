@@ -84,26 +84,56 @@ func TestDelete_ADependentUnderTheRootedPrefixWhoseReadIsRefusedRefuses(t *testi
 // with RootedLocation, whose refusal there is a not-found too. Delete then
 // looks for a partial manifest and for the objects of an upload with no
 // manifest, and refuses one with objects under /x/uploads/<id>/ (#2472), so
-// nothing is deleted. It passes on ee58872e0 as well.
+// nothing is deleted. That passes on ee58872e0 as well.
+//
+// The refusal said the upload "has no manifest" and named a removal by hand,
+// key by key, of an upload whose manifest is there, and which versions may
+// build on. It says S3 refused the read of that manifest, and how to read it
+// (round 3 of the #2529 review): reached with nothing of the upload under
+// x/uploads/<id>/ (notStoredError), and with an object there too
+// (probeRootedOrphan).
 func TestDelete_AnUploadUnderTheRootedPrefixWhoseReadIsRefusedRefuses(t *testing.T) {
-	e := newVersionedUploadEmulator(t)
-	const prefix = "x"
-	src := writeSourceTree(t, map[string]string{"old.txt": "cargoship-test 2543 old\n"})
-	out, err := e.upload(t, src, prefix)
-	require.NoError(t, err, out)
-	v1 := e.newUploadID(t, prefix)
-	e.rootUpload(t, prefix, v1)
-	e.rootObject(t, prefix+"/uploads/"+v1+"/"+manifest.ManifestFileNameGZ)
-	before := e.bucketState(t, prefix)
-	denyRootedGets2543(t)
+	for _, tc := range []struct {
+		name    string
+		current bool // an object of the upload under x/uploads/<id>/ too
+		refused string
+	}{
+		{name: "all of it under the rooted prefix", refused: "S3 refused delete's read there ("},
+		{name: "an object of it under the prefix too", current: true, refused: "delete couldn't read it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newVersionedUploadEmulator(t)
+			const prefix = "x"
+			src := writeSourceTree(t, map[string]string{"old.txt": "cargoship-test 2543 old\n"})
+			out, err := e.upload(t, src, prefix)
+			require.NoError(t, err, out)
+			v1 := e.newUploadID(t, prefix)
+			e.rootUpload(t, prefix, v1)
+			key := prefix + "/uploads/" + v1 + "/" + manifest.ManifestFileNameGZ
+			e.rootObject(t, key)
+			if tc.current {
+				e.put2141(t, prefix+"/uploads/"+v1+"/shard-0/stray.bin", []byte("cargoship-test 2543 stray\n"))
+			}
+			before := e.bucketState(t, prefix)
+			denyRootedGets2543(t)
 
-	for _, args := range [][]string{{"--yes"}, {"--yes", "--allow-unreadable", "--allow-dependents"}} {
-		out, err = runOut(t, NewDeleteCmd(), append([]string{"s3://" + e.bucket + "/" + prefix + "/uploads/" + v1,
-			"--region", testRegion}, args...)...)
-		t.Log(out)
-		require.Error(t, err, "%v: the delete went on:\n%s", args, out)
-		t.Log(err)
-		assert.NotContains(t, out, "Deletion complete!", "%v", args)
-		assert.Equal(t, before, e.bucketState(t, prefix), "%v: nothing was deleted", args)
+			for _, args := range [][]string{{"--yes"}, {"--yes", "--allow-unreadable", "--allow-dependents"}} {
+				out, err = runOut(t, NewDeleteCmd(), append([]string{"s3://" + e.bucket + "/" + prefix + "/uploads/" + v1,
+					"--region", testRegion}, args...)...)
+				t.Log(out)
+				require.Error(t, err, "%v: the delete went on:\n%s", args, out)
+				t.Log(err)
+				assert.NotContains(t, out, "Deletion complete!", "%v", args)
+				assert.Equal(t, before, e.bucketState(t, prefix), "%v: nothing was deleted", args)
+				msg := err.Error()
+				assert.Contains(t, msg, "refusing to delete upload "+v1+": its manifest is at s3://"+e.bucket+"//"+key+
+					", where a release before v0.44.0 stored an upload to s3://"+e.bucket+"//x, and "+tc.refused, "%v", args)
+				assert.Contains(t, msg, "So the upload is there, and a version built on it may be there too; nothing "+
+					"was deleted. Run delete with a role that may read there: s3:GetObject on arn:aws:s3:::"+e.bucket+
+					"//x/uploads/*", "%v", args)
+				assert.NotContains(t, msg, "it has no manifest", "%v: it has one", args)
+				assert.NotContains(t, msg, "To remove them by hand", "%v: that removes a complete upload", args)
+			}
+		})
 	}
 }
