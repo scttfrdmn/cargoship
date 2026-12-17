@@ -417,7 +417,9 @@ Examples:
 				}
 			}
 
-			// Perform the actual restore.
+			// Perform the actual restore. #2512: of the files the pre-flight
+			// kept, whose chunks it may not have checked, it reads none.
+			se.SetKeptTargets(plan.kept)
 			var stats *manifest.RestoreStats
 
 			switch {
@@ -475,7 +477,7 @@ Examples:
 				errJSON, _ := json.Marshal(errs)
 				fmt.Printf(`{"restored":%d,"failed":%d,"skipped":%d,"superseded":%d,"copies_left_out":%d,"bytes":%d,"chunks_downloaded":%d,"retrieval_cost_usd":%.4f,"egress_cost_usd":%.4f,"errors":%s}`+"\n",
 					stats.Restored, stats.Failed, stats.Skipped, stats.Superseded, stats.CopiesLeftOut, stats.Bytes, stats.ChunksDownloaded, report.EstimatedCostUSD, egressCostUSD(egress), errJSON)
-				return restoreOutcomeError(stats)
+				return keptGoneRetry(restoreOutcomeError(stats), stats, "run the restore again")
 			}
 
 			fmt.Println(restoreBanner(stats))
@@ -493,7 +495,7 @@ Examples:
 			fmt.Print(egressLines(egress, cargoconfig.ClientBucketRegion(s3Client, bucket)))
 			fmt.Printf("   Output directory:  %s\n", outputDir)
 
-			return restoreOutcomeError(stats)
+			return keptGoneRetry(restoreOutcomeError(stats), stats, "run the restore again")
 		},
 	}
 
@@ -1178,12 +1180,15 @@ type restoreRun struct {
 // preflight is what a restore's pre-flight found (glacierPreflight): keys,
 // the chunks the restore needs, but for those it refused to retrieve
 // (report.Refused, #2148), with report, their accessibility and the
-// retrieval estimate, and refused, the targets it fails before it fetches
-// anything for them.
+// retrieval estimate; refused, the targets it fails before it fetches
+// anything for them; and kept, those --skip-existing kept, whose chunks it
+// checked only where a file it restores needs them too (#2234). The restore
+// reads none of kept's (SetKeptTargets, #2512).
 type preflight struct {
 	report  *s3pkg.AccessibilityReport
 	keys    []string
 	refused []manifest.RefusedTarget
+	kept    []string
 }
 
 // wouldFail is an entry of a --json dry run's would_fail (#2108 review, Low
@@ -1318,7 +1323,11 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 // (SkippedTargets), which the restore doesn't fetch. It requested and paid
 // for a chunk whose every file it then kept. The destination is asked as it
 // is then: a file of the restore that is removed before a saved job's
-// download fails then, as its chunk wasn't retrieved.
+// download fails then, as its chunk wasn't retrieved. #2512: the files it
+// kept are returned (preflight.kept), so that the restore keeps them too
+// (SetKeptTargets). It decided again which files it keeps, maybe hours
+// later under --wait, and read the chunk of one removed since, which it
+// hadn't retrieved, or, in GLACIER_IR or an IA class, priced.
 //
 // #2128: a restore that BatchRestore refuses as a whole, before it writes
 // anything, was refused only when BatchRestore ran: for a chunk in Glacier,
@@ -1347,7 +1356,8 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, bucket string, run restoreRun,
 	tier s3pkg.RestoreTier, maxCost float64) (*preflight, error) {
 	refused := run.se.UnwritableTargets(run.targets, run.destDir)
-	keys := keysPast(run.se, run.targets, refused, run.se.SkippedTargets(run.targets, run.destDir))
+	kept := run.se.SkippedTargets(run.targets, run.destDir)
+	keys := keysPast(run.se, run.targets, refused, kept)
 	report, err := gr.Check(ctx, bucket, keys, tier)
 	if err != nil {
 		return nil, fmt.Errorf("glacier pre-flight check failed: %w", err)
@@ -1379,7 +1389,7 @@ func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestore
 		printRefused(w, refused, run.dryRun)
 	}
 	printRefusedChunks(w, report.Refused, run.dryRun)
-	return &preflight{report: report, keys: keysBut(keys, report.Refused), refused: refused}, nil
+	return &preflight{report: report, keys: keysBut(keys, report.Refused), refused: refused, kept: kept}, nil
 }
 
 // keysBut is keys without those of refused, which the restore doesn't
@@ -1486,6 +1496,20 @@ func restoreBanner(stats *manifest.RestoreStats) string {
 // this a restore that produced nothing exits 0. (#336)
 func restoreOutcomeError(stats *manifest.RestoreStats) error {
 	return readOutcomeError(stats, "restore", "restored")
+}
+
+// keptGoneRetry is err, the outcome error of a restore that stats counts,
+// and, when files --skip-existing kept at its pre-flight were gone by the
+// time they would be read (RestoreStats.KeptGone, #2512), how to restore
+// them: again, as the pre-flight then checks their chunks, prices their
+// reads and requests any retrieval they need.
+func keptGoneRetry(err error, stats *manifest.RestoreStats, again string) error {
+	if err == nil || stats.KeptGone == 0 {
+		return err
+	}
+	return fmt.Errorf("%w\n%d file(s) --skip-existing kept when the chunks this restore reads were checked were gone by the "+
+		"time they would be read, so their chunks weren't read: %s to restore them, which checks their chunks, prices "+
+		"their reads and requests any retrieval they need first", err, stats.KeptGone, again)
 }
 
 // downloadOutcomeError is restoreOutcomeError for download, whose error said
