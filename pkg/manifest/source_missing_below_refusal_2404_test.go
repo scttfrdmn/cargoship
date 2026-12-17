@@ -50,6 +50,30 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 	sealed := func(id string) chainVersion {
 		return chainVersion{id: id, encrypted: true, manifest: at(k, later), data: ptr(at(k, later))}
 	}
+	// #2404 review round 9, Nit B: unsealed is encrypted, but the read didn't
+	// learn the key it is sealed under; outside is a plaintext version stored
+	// outside KMS that records no key, as one written without --kms-key-id.
+	unsealed := func(id string) chainVersion {
+		v := sealed(id)
+		v.unsealed = true
+		return v
+	}
+	outside := func(id string) chainVersion {
+		return chainVersion{id: id, manifest: at(sses3, written), data: ptr(at(sses3, written.Add(-time.Minute)))}
+	}
+	// Review round 9, N1: under another key, OTHER. pre44 is such a version
+	// stored, data and manifest, before v0.44.0, its manifest under the
+	// bucket's default encryption, as a release then stored it; underOther,
+	// one CargoShip stores today under OTHER.
+	other := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/other"}
+	before44 := kmsManifestsSince.Add(-24 * time.Hour)
+	pre44 := func(id string) chainVersion {
+		return chainVersion{id: id, manifest: at(sses3, before44), data: ptr(at(other, before44.Add(-time.Minute)))}
+	}
+	underOther := func(id string) chainVersion {
+		return chainVersion{id: id, manifest: at(other, written), data: ptr(at(other, written.Add(-time.Minute))),
+			claim: other.KMSKeyID}
+	}
 	// A refusal doesn't unwrap to its reason, which its message gives.
 	const (
 		claimRefusedReason = "records its data stored with SSE-KMS under " + "arn:aws:kms:us-west-2:111122223333:key/mine"
@@ -66,7 +90,8 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		// manifest's HEAD S3 refuses.
 		gone              []string
 		throttled, denied string
-		trust             bool // --trust-plaintext-manifest
+		trust             bool     // --trust-plaintext-manifest
+		trustKeys         []string // --trust-manifest-key
 		// reason is what CheckHead's refusal says; failed, when it refuses
 		// nothing, the HEAD that failed it returns.
 		reason string
@@ -106,6 +131,28 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		{name: "a sealed HEAD over a version trusted on request whose manifest's HEAD S3 refuses",
 			chain: []chainVersion{sealed("v3"), claimRefused("v2"), plain("v1")}, gone: []string{"v1"}, denied: "v2",
 			trust: true, failed: forbidden, missing: []string{chunkOf("v1")}},
+		// Review round 9, N1: a sealed version's walk went on past data
+		// under another key that it only noted, stored before v0.44.0 with
+		// its version's manifest, or trusted as a change of key (both keys
+		// trusted).
+		{name: "a sealed HEAD's refusal over data stored before v0.44.0 under another key",
+			chain: []chainVersion{sealed("v4"), claimRefused("v3"), pre44("v2"), pre44("v1")}, gone: []string{"v1"},
+			reason: claimRefusedReason, missing: []string{chunkOf("v1")}},
+		{name: "a sealed HEAD's refusal over data under another key, the change trusted",
+			chain: []chainVersion{sealed("v4"), claimRefused("v3"), underOther("v2"), underOther("v1")}, gone: []string{"v1"},
+			trustKeys: []string{k.KMSKeyID, other.KMSKeyID}, reason: claimRefusedReason, missing: []string{chunkOf("v1")}},
+		// Nit B: past data found outside KMS that nothing refuses, and, in a
+		// sealed version's walk, past an encrypted version whose key the
+		// read didn't learn, as the walk went on before.
+		{name: "data outside KMS between the refusal and the loss",
+			chain: []chainVersion{claimRefused("v3"), outside("v2"), plain("v1")}, gone: []string{"v1"},
+			reason: claimRefusedReason, missing: []string{chunkOf("v1")}},
+		{name: "data outside KMS between a sealed HEAD's refusal and the loss",
+			chain: []chainVersion{sealed("v4"), claimRefused("v3"), outside("v2"), plain("v1")}, gone: []string{"v1"},
+			reason: claimRefusedReason, missing: []string{chunkOf("v1")}},
+		{name: "an encrypted version of no known key below a sealed HEAD's refusal",
+			chain: []chainVersion{sealed("v4"), claimRefused("v3"), unsealed("v2"), plain("v1")}, gone: []string{"v2", "v1"},
+			reason: claimRefusedReason, missing: []string{chunkOf("v2"), chunkOf("v1")}},
 		// Where the walk stopped before, CheckHead stops too.
 		{name: "a HEAD that failed, refusing nothing",
 			chain: []chainVersion{plain("v2"), plain("v1")}, throttled: "v2", gone: []string{"v1"},
@@ -119,6 +166,22 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		{name: "an encrypted version below a sealed HEAD's refusal",
 			chain: []chainVersion{sealed("v3"), claimRefused("v2"), sealed("v1")}, gone: []string{"v1"},
 			reason: claimRefusedReason, unheaded: chunkOf("v1")},
+		// Review round 9, N1: and where a sealed version's walk refused data
+		// under another key, or accepted data under its own.
+		{name: "data under a sealed HEAD's own key below its refusal",
+			chain: []chainVersion{sealed("v4"), claimRefused("v3"), plain("v2"), plain("v1")}, gone: []string{"v1"},
+			reason: claimRefusedReason, unheaded: chunkOf("v1")},
+		{name: "data stored before v0.44.0 under a sealed HEAD's own key below its refusal",
+			chain: []chainVersion{sealed("v4"), claimRefused("v3"),
+				{id: "v2", manifest: at(sses3, before44), data: ptr(at(k, before44.Add(-time.Minute)))}, pre44("v1")},
+			gone: []string{"v1"}, reason: claimRefusedReason, unheaded: chunkOf("v1")},
+		{name: "data under another key below a sealed HEAD's refusal, only that key trusted",
+			chain: []chainVersion{sealed("v4"), claimRefused("v3"), underOther("v2"), underOther("v1")}, gone: []string{"v1"},
+			trustKeys: []string{other.KMSKeyID}, reason: claimRefusedReason, unheaded: chunkOf("v1")},
+		{name: "data stored before v0.44.0 under another key whose version's manifest wasn't",
+			chain: []chainVersion{sealed("v4"), claimRefused("v3"),
+				{id: "v2", manifest: at(sses3, written), data: ptr(at(other, before44))}, pre44("v1")},
+			gone: []string{"v1"}, reason: claimRefusedReason, unheaded: chunkOf("v1")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, chain := buildChain(tc.chain)
@@ -133,7 +196,7 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 				f.headErr[UploadKey("p", tc.denied, ManifestFileNameGZ)] = forbidden
 			}
 			heads := &headKeys{storageFakeS3: f}
-			g := NewManifestStorageGuard(heads, "b", "p", tc.chain[0].id).Chain(chain).Trust(tc.trust)
+			g := NewManifestStorageGuard(heads, "b", "p", tc.chain[0].id).Chain(chain).Trust(tc.trust).TrustKeys(tc.trustKeys)
 			err := g.CheckHead(context.Background())
 
 			require.Error(t, err)

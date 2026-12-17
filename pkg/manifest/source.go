@@ -1544,7 +1544,7 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	if w.rest > 0 {
 		// #2404 review round 8, R1: refused at data found outside KMS, it
 		// still names what is missing below, as it did before.
-		g.sampleRest(ctx, w.rest, w.restSealed)
+		g.sampleRest(ctx, w.rest, w.restKey)
 	}
 	if w.verdict == nil && (w.lookup != nil || len(w.unseen) > 0) {
 		// #2464: the walk ended on a HEAD that failed, or left data unseen,
@@ -1650,7 +1650,7 @@ func (g *ManifestStorageGuard) sealedOverPlaintextVerdict(ctx context.Context, i
 	}
 	w := g.judgeVersion(ctx, i)
 	if w.rest > 0 {
-		g.sampleRest(ctx, w.rest, w.restSealed) // #2404 review round 8, R1, as for the HEAD
+		g.sampleRest(ctx, w.rest, w.restKey) // #2404 review round 8, R1, as for the HEAD
 	}
 	if w.verdict != nil {
 		return w.verdict
@@ -2538,29 +2538,31 @@ type walk struct {
 	// rest is set when the walk ended on data found outside KMS that
 	// refused it, by how a manifest is stored (#2404 review item 4) or for
 	// being stored over (#2397), where the search went on below that data
-	// before: the index of the version after it, and whether the walk is a
-	// sealed version's, which ends at an encrypted version with a key
-	// (sampleRest).
-	rest       int
-	restSealed bool
+	// before: the index of the version after it. restKey is, for a sealed
+	// version's walk, the key it is sealed under, which the search judged
+	// the data below by (sampleRest); "" for a plaintext version's.
+	rest    int
+	restKey string
 }
 
 // cut returns w with rest set to go on from chain version j+1, as a walk
-// that refused at version j's data, found outside KMS, did before.
-func (w walk) cut(j int, sealed bool) walk {
-	w.rest, w.restSealed = j+1, sealed
+// that refused at version j's data, found outside KMS, did before. key is
+// the key a sealed version's walk is sealed under, "" for a plaintext
+// version's.
+func (w walk) cut(j int, key string) walk {
+	w.rest, w.restKey = j+1, key
 	return w
 }
 
 // failedAt is failedWalk, in a walk of chain version i, for a HEAD of
 // version j's data that found err, cut to go on below j (walk.rest) when it
 // found that data stored over: found outside KMS, it went on before. A
-// lookup that failed otherwise ended the walk before too. sealed is as for
+// lookup that failed otherwise ended the walk before too. key is as for
 // cut.
-func (g *ManifestStorageGuard) failedAt(ctx context.Context, i, j int, err error, sealed bool) walk {
+func (g *ManifestStorageGuard) failedAt(ctx context.Context, i, j int, err error, key string) walk {
 	w := g.failedWalk(ctx, i, err)
 	if errors.Is(err, ErrDataStoredOver) {
-		w = w.cut(j, sealed)
+		w = w.cut(j, key)
 	}
 	return w
 }
@@ -2568,24 +2570,44 @@ func (g *ManifestStorageGuard) failedAt(ctx context.Context, i, j int, err error
 // sampleRest HEADs the data of chain versions from from on, as a walk that
 // ended at a refusal before them went on before #2404 (walk.rest): until
 // data under a KMS key, a HEAD that failed other than for data stored over,
-// or for a sealed version's walk, an encrypted version with a key. It judges
-// nothing, and only names what is missing (Missing): plain verify fails on a
-// data object missing (#2133), and a refusal of a newer version is a warning
-// (#1581), so stopping there passed a dataset that had lost an older
-// version's data (#2404 review round 8, R1). It makes the HEADs that walk
-// made before.
-func (g *ManifestStorageGuard) sampleRest(ctx context.Context, from int, sealed bool) {
+// or for a sealed version's walk, sealed under key, an encrypted version
+// with a key. It judges nothing, and only names what is missing (Missing):
+// plain verify fails on a data object missing (#2133), and a refusal of a
+// newer version is a warning (#1581), so stopping there passed a dataset
+// that had lost an older version's data (#2404 review round 8, R1). It
+// makes the HEADs the walk makes, through ownOf, which samples a version's
+// data past its first object found outside KMS (keySampled).
+//
+// Review round 9, N1: a sealed version's walk goes on past data under
+// another KMS key than key that refuseSealedData lets pass (sealedGoesOn),
+// and so does sampleRest, without the note refuseSealedData makes.
+func (g *ManifestStorageGuard) sampleRest(ctx context.Context, from int, key string) {
 	for j := from; j < len(g.chain.versions); j++ {
-		if sealed {
-			if pm := g.manifestOf(ctx, g.chain.versions[j].id); pm.encrypted && pm.src.KeyID != "" {
+		pm := g.manifestOf(ctx, g.chain.versions[j].id)
+		if key != "" && pm.encrypted && pm.src.KeyID != "" {
+			return
+		}
+		switch o := g.ownOf(ctx, j); {
+		case o.err != nil && !errors.Is(o.err, ErrDataStoredOver):
+			return
+		case o.found && o.enc.KMS():
+			if key == "" || encryption.SameKey(o.enc.KMSKeyID, key) || !g.sealedGoesOn(ctx, key, pm, o) {
 				return
 			}
 		}
-		o := g.ownOf(ctx, j)
-		if (o.err != nil && !errors.Is(o.err, ErrDataStoredOver)) || (o.found && o.enc.KMS()) {
-			return
-		}
 	}
+}
+
+// sealedGoesOn reports whether a walk of a version sealed under key goes on
+// past data o of the version whose manifest is pm, stored under another KMS
+// key, as refuseSealedData lets it, for no note: the data and that manifest
+// were stored before v0.44.0, or both keys are trusted, a change of key
+// trusted (refuseKey).
+func (g *ManifestStorageGuard) sealedGoesOn(ctx context.Context, key string, pm *storedManifest, o *ownData) bool {
+	if g.trustedKey(key) != "" && g.trustedKey(o.enc.KMSKeyID) != "" {
+		return true
+	}
+	return g.before(o.stored) && g.storedBefore(ctx, pm)
 }
 
 // judgeVersion judges chain version i against the data it decides: the first
@@ -2630,7 +2652,7 @@ func (g *ManifestStorageGuard) judgeVersion(ctx context.Context, i int) walk {
 		o := g.ownOf(ctx, j)
 		switch {
 		case o.err != nil:
-			return g.failedAt(ctx, i, j, o.err, false)
+			return g.failedAt(ctx, i, j, o.err, "")
 		case o.found && o.enc.KMS():
 			w = walk{verdict: g.verdict(ctx, sm, o.key, o.enc, o.stored)}
 			if j == i && w.verdict == nil && sm.err == nil && sm.found && sm.enc.KMS() && sm.enc.KMSKeyID == o.enc.KMSKeyID {
@@ -2641,7 +2663,7 @@ func (g *ManifestStorageGuard) judgeVersion(ctx context.Context, i int) walk {
 			// #2404 review item 4: outside KMS, it shows no key, unless
 			// how its manifest is stored refuses the version.
 			if _, _, verdict := g.claimVerdict(ctx, j); verdict != nil {
-				return walk{verdict: verdict}.cut(j, false)
+				return walk{verdict: verdict}.cut(j, "")
 			}
 			w.found = true
 		case o.key != "":
@@ -2699,7 +2721,7 @@ func (g *ManifestStorageGuard) overVerdict(ctx context.Context, sm *storedManife
 		o := g.ownOf(ctx, j)
 		switch {
 		case o.err != nil:
-			return g.failedAt(ctx, g.chain.index[sm.uploadID], j, o.err, false)
+			return g.failedAt(ctx, g.chain.index[sm.uploadID], j, o.err, "")
 		case o.found && o.enc.KMS():
 			sm.over, sm.overDone = g.judge(sm, o.key, o.enc, over), true
 			return walk{verdict: sm.over}
@@ -3267,7 +3289,7 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 		}
 		switch o := g.ownOf(ctx, k); {
 		case o.err != nil:
-			return g.failedAt(ctx, i, k, o.err, true)
+			return g.failedAt(ctx, i, k, o.err, key)
 		case o.found && o.enc.KMS():
 			if encryption.SameKey(o.enc.KMSKeyID, key) {
 				return walk{}
@@ -3284,12 +3306,12 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 			refused, lookup, verdict := g.claimVerdict(ctx, k)
 			switch {
 			case verdict != nil:
-				return walk{verdict: verdict}.cut(k, true)
+				return walk{verdict: verdict}.cut(k, key)
 			case lookup != nil:
 				// #2404 review round 6, I1: trusted on request, its
 				// manifest still shows nothing of this version's key, as
 				// when a HEAD of its data fails.
-				return g.failedWalk(ctx, i, lookup).cut(k, true)
+				return g.failedWalk(ctx, i, lookup).cut(k, key)
 			}
 			if unshown == nil {
 				unshown = refused
