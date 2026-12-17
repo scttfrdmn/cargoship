@@ -75,6 +75,10 @@ func TestProbes_NameWhatTheyCouldntRemove(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, reason := noRemoval2490(t, tc.row)
+			// What the directory held already isn't counted. A directory
+			// CARGOSHIP_APPEND_ONLY_DIR names is single-use all the same: a
+			// second pass finds what the first left, and fails (the #2523
+			// review, round 2, N2).
 			before := names(t, dir)
 			var warn bytes.Buffer
 			tc.probe(t, filepath.Join(dir, tc.sub), &warn)

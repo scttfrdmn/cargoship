@@ -330,7 +330,9 @@ jobs:
       # the attribute, so without this step the test that checks the probes
       # name what they leave skips on Linux. Make a directory for each of its
       # rows with sudo, and clear the attribute after, which the files left
-      # in them need before they can be removed.
+      # in them need before they can be removed. The directories are
+      # single-use: a second pass, as -count=2 would make, finds what the
+      # first left there and fails (the #2523 review, round 2, N2).
       - name: Prove the probes name what they leave in an append-only directory
         run: |
           set -euo pipefail

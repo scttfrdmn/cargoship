@@ -2,9 +2,12 @@ package manifest
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -57,4 +60,22 @@ func TestRemoveProbe_NamesOnlyWhatItLeaves(t *testing.T) {
 			assert.NotContains(t, warn.String(), "\x1b", "no escape sequence reaches the terminal")
 		})
 	}
+}
+
+// TestLeftDir_NamesItsDirectoryEscaped pins leftDir's escaping, on every
+// platform (the #2523 review, round 2, N1): the directory RestoreRefusal
+// made to check the destination, and couldn't remove, is named on the
+// warnings, and its name is the user's, under the destination, so one that
+// holds an escape sequence, a newline or a bidi override can't drive the
+// terminal.
+func TestLeftDir_NamesItsDirectoryEscaped(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "out\x1b[31m\n\u202e")
+	var warn bytes.Buffer
+	se := &SelectiveExtractor{warn: &warn}
+	se.leftDir(&fs.PathError{Op: "remove", Path: dir, Err: errors.New("operation not permitted")})
+	assert.Equal(t, "⚠️  Couldn't remove "+strconv.Quote(dir)+", a directory made to check the restore's destination, so "+
+		"it is left there (operation not permitted): the restore makes it too; otherwise delete it once the ACL or "+
+		"attributes of the directory that holds it allow it\n", warn.String())
+	assert.NotContains(t, warn.String(), "\x1b", "no escape sequence reaches the terminal")
+	assert.Equal(t, 1, strings.Count(warn.String(), "\n"), "one line")
 }
