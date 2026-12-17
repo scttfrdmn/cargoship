@@ -302,13 +302,15 @@ jobs:
 
       # #2476, #2499 review I4, #2508: the tests that compare a dry run's
       # reasons on a read-only mount with the restore's check each one they
-      # find. The runner's own (its snaps) don't hold every shape the tests
-      # compare, so make a read-only bind mount over a writable filesystem and
-      # a filesystem mounted read-only, each holding root's directories of the
-      # modes the tests compare. CARGOSHIP_REQUIRE_RO_MOUNT=1 makes a skip for
-      # want of a read-only mount a failure. The step fails too if the tests
-      # didn't check its own mounts, or ran as root, for whom the rows that
-      # give permission denied skip.
+      # find. The runner's own read-only mounts vary by image, and don't hold
+      # every shape the tests compare (the step lists them first, to show
+      # what else the tests found), so make a read-only bind mount over a
+      # writable filesystem and a filesystem mounted read-only, each holding
+      # root's directories of the modes the tests compare.
+      # CARGOSHIP_REQUIRE_RO_MOUNT=1 makes a skip for want of a read-only
+      # mount a failure. The step fails too if the tests didn't check its own
+      # mounts, or ran as root, for whom the rows that give permission denied
+      # skip.
       - name: Prove the dry run's reasons on read-only mounts
         run: |
           set -euo pipefail
@@ -316,6 +318,8 @@ jobs:
             echo "::error::as root the tests skip their permission denied rows: run them as a user"
             exit 1
           fi
+          echo "The runner's own read-only mounts:"
+          findmnt -rn -O ro -o TARGET,FSTYPE || true
           base="$RUNNER_TEMP/cargoship-ro"
           log="$RUNNER_TEMP/cargoship-ro.log"
           sudo mkdir -p "$base/bind" "$base/fs"

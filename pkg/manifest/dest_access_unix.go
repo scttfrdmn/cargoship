@@ -53,11 +53,11 @@ func canWriteThrough(root, dir string) (definite bool, err error) {
 // directory from root down to dir, which it opens for reading and looks in
 // (#2504): EACCES for one without read or search permission, which a
 // directory a restore may write in can lack, as a 0333 one. On a read-only
-// volume, the restore is refused whatever (canWriteIn). No directory on the
-// way is a symlink, which the check would follow wherever it points and
+// volume, the restore is refused whatever (canWriteIn). No directory under
+// root is a symlink, which the check would follow wherever it points and
 // os.Root only within root: writeDirs leaves out each file UnwritableTargets
 // refuses, and #2193's blockedThere refuses, one by one, each file whose
-// path goes through one (#2508).
+// path goes through one (#2508). Root itself may be one: both follow it.
 func canOpenFrom(root, dir string) (definite bool, err error) {
 	rel, err := filepath.Rel(root, dir)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {

@@ -734,8 +734,9 @@ For a restore that requests a retrieval, the dry run asks the same check of
 each directory there that the restore writes files in, or makes one in. It
 also checks that you can read each of those directories, and each one on the
 way to them from the destination, because the restore opens them for
-reading. On Linux with `faccessat2`, one you can't write to, or can't read,
-is `⚠️  Would refuse: write in destination directory …: permission denied`.
+reading. On Linux with `faccessat2`, on a writable volume, one you can't
+write to, or can't read, is
+`⚠️  Would refuse: write in destination directory …: permission denied`.
 Elsewhere it is
 `⚠️  May refuse, if no ACL or privilege lets the restore write files there: …`,
 or `… create directories there: …`. On a read-only volume nothing lets the
