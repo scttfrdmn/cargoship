@@ -3,6 +3,7 @@ package costs
 import (
 	"fmt"
 	"math"
+	"strconv"
 )
 
 // CostChange says how a projected cost compares with the current one, for a
@@ -14,7 +15,9 @@ import (
 // (0 against -1), and when either isn't a finite number: a reduction is a
 // percentage only of a cost above zero. A percentage taken of either was
 // "-Inf%" for a current cost of nothing, and a negative "reduction" for a
-// higher projection. increase says the projection is higher.
+// higher projection. increase says the projection is higher. A reduction
+// is "100.0%" only of a projection of nothing, and never "0.0%" (see
+// reduction).
 //
 // bound says the current cost is the least it can be and the projection the
 // most (#2469). The reduction is then the least it can be, "(at least N.N%
@@ -43,11 +46,38 @@ func CostChange(current, projected float64, bound bool) (note string, increase b
 		}
 		return "(an increase of under $0.01)", true
 	case current > 0 && bound:
-		return fmt.Sprintf("(at least %.1f%% reduction)", RoundDown(100*(1-projected/current), 10)), false
+		return "(at least " + reduction(100*(1-projected/current), projected <= 0, true) + "% reduction)", false
 	case current > 0:
-		return fmt.Sprintf("(%.1f%% reduction)", 100*(1-projected/current)), false
+		return "(" + reduction(100*(1-projected/current), projected <= 0, false) + "% reduction)", false
 	}
 	return "", false
+}
+
+// reduction is a reduction of r percent, r above 0, for CostChange's note:
+// to a tenth, rounded down for a lower bound and to the nearest otherwise.
+// It is "100.0" only when all says the projection costs nothing, and never
+// "0.0": to the nearest, 99.96% was "100.0" and 0.04% "0.0", as if the
+// projection cost nothing or saved nothing, and RoundDown, which ignores a
+// figure's last bits, took a lower bound of 99.99999999% to "100.0" (#2519's
+// review). A reduction short of all is at most "99.9", and one under a tenth
+// is given to its first significant digit, rounded as the tenths are.
+func reduction(r float64, all, down bool) string {
+	tenths := fmt.Sprintf("%.1f", r)
+	if down {
+		tenths = fmt.Sprintf("%.1f", RoundDown(r, 10))
+	}
+	switch {
+	case tenths == "100.0" && !all:
+		return "99.9"
+	case tenths == "0.0":
+		scale := math.Pow(10, math.Ceil(-math.Log10(r)))
+		digit := math.Round(r*scale) / scale
+		if down {
+			digit = RoundDown(r, scale)
+		}
+		return strconv.FormatFloat(digit, 'f', -1, 64)
+	}
+	return tenths
 }
 
 // RoundDown is x rounded down to a multiple of 1/scale: 100 for a cent, 10
