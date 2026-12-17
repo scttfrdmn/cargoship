@@ -349,8 +349,12 @@ objects, which are stored under the old key, and their manifests are gone. A
 version whose manifest is stored under the key of its own data, or is
 encrypted, is trusted for the objects of other versions it names. Any other
 version that names them is checked against their key, so a planted manifest
-still can't. A version linked to one that records another dataset is refused as
-well, whatever its manifest's form.
+still can't. A version whose only data is the pruned versions' objects, as a
+compacted deletion-only version's is
+([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)), isn't trusted for
+them: none of them is its own, so each one read is checked against how its
+manifest is stored. A version linked to one that records another dataset is
+refused as well, whatever its manifest's form.
 
 A version that names no data at all and records a KMS key for its data is
 checked against how its own manifest is stored, not against the data before it
@@ -382,7 +386,10 @@ would refuse the manifest. From the version read down its chain, they HEAD
 each version's first data object, or, when S3 has no object there, each of up
 to three of its objects, until one is there. They stop at the first one stored
 under a KMS key, and only then HEAD the manifest object too. A version that
-stores no data of its own takes no HEAD. The exit code reports the
+stores no data of its own takes no HEAD, unless `dataset prune` compacted it:
+then they HEAD the pruned versions' objects it names, as its own
+([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)), and one found
+missing fails `verify` as below. The exit code reports the
 manifest's consistency, and, since v0.52.0, each data object those HEADs found
 missing: S3 answered not found at its key and at every other key a read looks
 for it at, so `verify` prints `❌ Data object missing: s3://…` and fails

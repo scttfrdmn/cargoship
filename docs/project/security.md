@@ -158,15 +158,24 @@ reader then judges the key against the dataset's:
   deletion-only version `dataset prune` compacted, is judged by the pruned
   versions' objects it names
   ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)). Their manifests
-  are gone, so before, nothing judged a version over it. A version there that
-  names no data at all and records a KMS key, as a deletion-only sync writes
-  one, shows the key its manifest is stored under, as it does in a plaintext
+  are gone, so before, nothing judged a version over it. A version names no data
+  of one written after it, so an object counts as pruned when no version at or
+  below the compacted one is of its upload: a manifest planted over it at a
+  pruned version's upload ID doesn't make the objects that plant's. The
+  compacted version isn't trusted for the pruned objects as it is for its own
+  data: each one read is checked against how its manifest is stored. A version
+  there that names no data at all and records a KMS key, as a deletion-only sync
+  writes one, shows the key its manifest is stored under, as it does in a plaintext
   line ([#2194](https://github.com/scttfrdmn/cargoship/issues/2194)), when no
   encrypted version is below it
   ([#2501](https://github.com/scttfrdmn/cargoship/issues/2501)). So a dataset
   rotated to a new key by a sync that only deleted files, and then encrypted
   under that key, reads. Before, the rotation was charged to the encrypted
-  version, and the dataset was refused.
+  version, and the dataset was refused. Anyone who may use a key can store such
+  a manifest under it, so a read also takes one planted under a key the planter
+  may use, with a version sealed under that key over it, as a key change
+  ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)), as it takes
+  one that names a data object of its own under that key.
 - **Each data object read** through an encrypted manifest must be stored under the
   key that manifest is sealed under. An object under another key is refused, and
   so is one outside KMS, with SSE-S3 or no encryption: anyone who may write to the
@@ -200,8 +209,12 @@ reader then judges the key against the dataset's:
   release after that fix. What is dated is the data object and the manifest of
   the version whose data it is, not the manifest being judged, so a
   `sync --encrypt-manifest` today over a version written then still reads. The
-  warning covers only a version's own data, never objects under another upload's
-  root that a manifest names. For an object at the prefix root, each version that
+  warning covers only a version's own data, and the pruned versions' objects a
+  version `dataset prune` compacted is judged by
+  ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)), never other
+  objects under another upload's root that a manifest names. For a pruned
+  object, whose version's manifest is gone, the compacted version's manifest is
+  the one dated. For an object at the prefix root, each version that
   names it counts as its own, and that version's manifest is the one dated. S3 dates an object when it stores it, with one exception: an
   object a multipart upload stores is dated when the upload was started. So
   someone who started a multipart upload at an old version's key before the

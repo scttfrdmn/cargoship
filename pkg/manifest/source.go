@@ -905,10 +905,16 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 	rc := &ReadChain{prefix: NormalizePrefix(prefix), index: map[string]int{}, foreign: map[string][]string{},
 		alts: map[string][]string{}, resolved: map[string]string{}, rootless: map[string]string{}}
 	named := map[string]bool{}
-	held := map[string]bool{} // the uploads the chain has a version of
-	for _, m := range chain {
+	// #2507 review, I2: the oldest version of each upload the chain has, by
+	// index. A version names no data of a version written after it, so the
+	// uploads a version's pruned objects can be of are those with none at or
+	// below it: one planted over it at a pruned version's upload ID, which
+	// ResolveChain doesn't order, took its objects for that plant's, and
+	// left it none to be judged by.
+	lowest := map[string]int{}
+	for i, m := range chain {
 		if m != nil {
-			held[m.UploadID] = true
+			lowest[m.UploadID] = i
 		}
 	}
 	for i, m := range chain {
@@ -916,7 +922,7 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 			continue
 		}
 		v := readVersion{id: m.UploadID, src: srcs[m.UploadID], parent: m.PreviousManifestID}
-		var pruned []string // what it names under the roots of uploads the chain has no version of
+		var pruned []string // what it names under the roots of uploads with no version at or below it
 		if m.Encryption != nil {
 			v.claim = m.Encryption.DataKMSKeyID
 		}
@@ -962,14 +968,14 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 				if !under && rc.rootless[key] == m.UploadID && len(v.own) < ownSamples {
 					v.own = append(v.own, key)
 				}
-				if under && !held[id] && len(pruned) < ownSamples {
+				if j, held := lowest[id]; under && (!held || j < i) && len(pruned) < ownSamples {
 					pruned = append(pruned, key)
 				}
 			}
 		}
 		// #2495: a version that names no data of its own, as a version prune
 		// compacted after a deletion-only sync names none, is judged by the
-		// objects it names of uploads the chain has no version of, as its
+		// objects it names of uploads with no version at or below it, as its
 		// pruned ancestors' are: nothing else judges a version over it by
 		// them, as their manifests are gone, and an encrypted version planted
 		// over it under another key than theirs was judged by nothing.
@@ -1748,7 +1754,15 @@ func (g *ManifestStorageGuard) keyBelowPlaintext(ctx context.Context, from int, 
 		if v.src.Encrypted {
 			return "", "", "", nil // checkSealedKeys judges the key it is sealed under
 		}
-		if g.rotatedTo(ctx, k, overKey) {
+		switch rotated, err := g.rotatedTo(ctx, k, overKey); {
+		case err != nil && past:
+			return "", "", "", fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, err)
+		case err != nil:
+			// #2507 review, N2: the version's own check, judgeVersion, which
+			// HEADs its manifest too, reports it as unchecked when data
+			// below it is under a KMS key, which alone could refuse.
+			return "", "", "", nil
+		case rotated:
 			return "", "", "", nil // #2501: it shows overKey, as a read's walk has it
 		}
 		switch o := g.ownOf(ctx, k); {
@@ -2139,10 +2153,10 @@ func (g *ManifestStorageGuard) checkObject(ctx context.Context, key string, enc 
 
 // deferredOf returns the versions judgeChain left to be judged against the
 // data of the version whose root holds data object key. An object under the
-// root of an upload the chain has no version of is the data of each version
-// that names it and none of its own (#2495): such a version's data is its
-// pruned ancestors' objects (readVersion.own), so a version left to be judged
-// against it was judged by no object read.
+// root of an upload with no version at or below a version that names it and
+// none of its own is that version's data too (#2495): such a version's data
+// is its pruned ancestors' objects (readVersion.own), so a version left to be
+// judged against it was judged by no object read.
 func (g *ManifestStorageGuard) deferredOf(key string) []string {
 	if g.chain == nil {
 		return nil
@@ -2154,10 +2168,14 @@ func (g *ManifestStorageGuard) deferredOf(key string) []string {
 		}
 		return out
 	}
-	if j, ok := g.chain.index[g.versionOf(key)]; ok {
-		return ids(j)
-	}
+	// #2507 review, I2: and the versions deferred to a version judged by it
+	// as a pruned object, though the chain has a version of its upload: one
+	// planted over that version at the pruned version's ID, which decides
+	// what is read of it, and had nothing deferred to it.
 	var out []string
+	if j, ok := g.chain.index[g.versionOf(key)]; ok {
+		out = ids(j)
+	}
 	for _, id := range g.namersOf(key) {
 		if j, ok := g.chain.index[id]; ok && g.chain.versions[j].pruned {
 			out = append(out, ids(j)...)
@@ -2175,6 +2193,9 @@ func (g *ManifestStorageGuard) deferredOf(key string) []string {
 // data of its own under a KMS key doesn't vouch, nor does one trusted only by
 // its age or on request; without a chain, none does. Nor does any vouch for
 // an object of a version whose manifest is encrypted (checkObject, #2232).
+// Nor does one judged by pruned versions' objects (#2495), which aren't its
+// own: it would vouch for all of them by the first, under its manifest's
+// key, and each of the others is judged (#2507 review, I1).
 func (g *ManifestStorageGuard) vouches(ctx context.Context, id string) bool {
 	if g.chain == nil {
 		return false
@@ -2196,7 +2217,7 @@ func (g *ManifestStorageGuard) vouches(ctx context.Context, id string) bool {
 // encrypted version's objects under another key.
 func (g *ManifestStorageGuard) vouchesAt(ctx context.Context, i int) bool {
 	sm := g.manifestOf(ctx, g.chain.versions[i].id)
-	if sm.encrypted {
+	if sm.encrypted || g.chain.versions[i].pruned {
 		return false
 	}
 	o := g.ownOf(ctx, i)
@@ -2694,7 +2715,10 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 			refusal.Want, refusal.Below, refusal.Sealed = pm.src.KeyID, below, true
 			return walk{verdict: g.refuseKey(&refusal)}
 		}
-		if g.rotatedTo(ctx, k, key) {
+		switch rotated, err := g.rotatedTo(ctx, k, key); {
+		case err != nil:
+			return walk{lookup: err}
+		case rotated:
 			return walk{} // #2501
 		}
 		switch o := g.ownOf(ctx, k); {
@@ -2733,23 +2757,28 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 // who may store it under that key may store data there too. Under another
 // key, or outside KMS, it shows nothing of that key, and the walk goes on
 // below it. A version over an encrypted one is judged by that one's key
-// (#2232), and so is the walk. It takes a HEAD of the manifest, once.
-func (g *ManifestStorageGuard) rotatedTo(ctx context.Context, k int, key string) bool {
+// (#2232), and so is the walk. It takes a HEAD of the manifest, once; err is
+// that HEAD's failure (#2507 review, N2), which shows nothing either way, as
+// a failed HEAD of data doesn't.
+func (g *ManifestStorageGuard) rotatedTo(ctx context.Context, k int, key string) (bool, error) {
 	v := g.chain.versions[k]
 	if len(v.own) > 0 || v.foreign != "" || v.claim == "" || v.src.Encrypted {
-		return false
+		return false, nil
 	}
 	for _, below := range g.chain.versions[k+1:] {
 		if below.src.Encrypted {
-			return false
+			return false, nil
 		}
 	}
 	sm := g.manifestOf(ctx, v.id)
 	if sm.encrypted {
-		return false
+		return false, nil
 	}
 	g.stat(ctx, sm)
-	return sm.err == nil && sm.found && sm.enc.KMS() && encryption.SameKey(sm.enc.KMSKeyID, key)
+	if sm.err != nil {
+		return false, sm.err
+	}
+	return sm.found && sm.enc.KMS() && encryption.SameKey(sm.enc.KMSKeyID, key), nil
 }
 
 // sealedLinkVerdict is the refusal of chain version i, whose manifest is
