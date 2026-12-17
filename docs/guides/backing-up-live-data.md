@@ -37,7 +37,8 @@ a `detail` and a `reason`:
 The rest of the run was stored: the exit `1` means "stored without these
 files". A file left out run after run is written all the time, and only the
 ways below back it up. A run that leaves out more than half of its files
-(more than `--max-delete-percent` for a sync) writes no manifest at all, since
+(more than `--max-delete-percent` for a sync, and since v0.54.0 for an
+`upload --incremental` given it) writes no manifest at all, since
 a source unmounted while it is read looks the same.
 
 ## A snapshot at a fixed path

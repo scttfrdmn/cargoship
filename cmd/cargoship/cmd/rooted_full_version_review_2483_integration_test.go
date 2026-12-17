@@ -171,6 +171,24 @@ func TestBuildOn_AMovedVersionWhoseRootedListingFailsIsRefused(t *testing.T) {
 			assert.NotContains(t, out, "So this upload stores a full version")
 			assert.NotContains(t, out, "So this uploads a full version")
 			assert.Equal(t, before, e.bucketState(t, prefix), "nothing is stored")
+			// Round 2, nit 4: the way on now that it names stores a full
+			// version of the dataset. An upload without --incremental starts
+			// a dataset of its own, so it is no full version of this one.
+			assert.NotContains(t, err.Error(), "upload without --incremental to store every file as a full version")
+			assert.Contains(t, err.Error(), "--force")
+
+			known := uploadIDs(e.keys(t, prefix), prefix)
+			out, err = runOut(t, NewSyncCmd(), src, "s3://"+e.bucket+"/"+prefix, "--region", testRegion, "--force")
+			require.NoError(t, err, "sync --force, with the listing still failing, is the way on it names:\n%s", out)
+			m1, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, v1)
+			require.NoError(t, err)
+			full, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, e.newUploadID(t, prefix, known...))
+			require.NoError(t, err)
+			assert.Empty(t, full.PreviousManifestID, "a full version")
+			assert.Equal(t, v1, full.ReplacesManifestID, "of the dataset")
+			id, err := manifest.DatasetIDOf(context.Background(), m1, nil)
+			require.NoError(t, err)
+			assert.Equal(t, id, full.DatasetID)
 		})
 	}
 }

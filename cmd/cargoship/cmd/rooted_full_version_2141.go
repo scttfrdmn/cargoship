@@ -34,10 +34,10 @@ type rootedFull struct {
 //
 // #2483 review, I2: a chain whose version held rooted is one whose listing
 // failed for any reason but S3's refusal (rootedChainError.storesFull) is
-// refused, as before #2141, so the upload can be retried; way says how past
-// it now.
+// refused, as before #2141, so the upload can be retried; rootedFullNow says
+// how past it now.
 func rootedFullVersion(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string, prev *manifest.Manifest,
-	fetch manifest.ChainFetcher, way incrementalWay) (manifest.ChainFetcher, *rootedFull, error) {
+	fetch manifest.ChainFetcher) (manifest.ChainFetcher, *rootedFull, error) {
 	chain, err := manifest.ResolveChain(ctx, prev, fetch)
 	if err != nil {
 		return fetch, nil, nil
@@ -55,10 +55,21 @@ func rootedFullVersion(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 	}
 	if !rooted.storesFull() {
 		return nil, nil, fmt.Errorf("upload refused: %w. Run the upload again once that listing succeeds; to back up "+
-			"this source now, %s", rooted, way.full())
+			"this source now, %s", rooted, rootedFullNow)
 	}
 	return read, &rootedFull{why: rooted, dataset: mergedDataset(chain)}, nil
 }
+
+// rootedFullNow is the way on from upload's refusal of a chain whose rooted
+// listing failed otherwise than by S3's refusal (#2483 review, I2): a full
+// version of the dataset now, which `sync --force` of the same source to the
+// same destination stores, also of a dataset `upload --incremental` wrote
+// (findLatestManifestForSource). Round 2, nit 4: an upload without
+// --incremental starts a dataset of its own, so it is no full version of
+// this one, and the refusal says so.
+const rootedFullNow = "run `cargoship sync --force` of it to the same destination, which stores every file as a full " +
+	"version of the dataset that builds on nothing; an upload without --incremental stores every file too, but " +
+	"starts a dataset of its own"
 
 // rootedVersionsKept is what a full version in place of a chain with a
 // version held rooted leaves as it is (#2483 review, nit 2): the chain's
