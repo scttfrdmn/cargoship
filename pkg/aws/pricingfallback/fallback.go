@@ -492,6 +492,99 @@ func MonitoredAtMost(objects, bytes int64) int64 {
 	return min(max(objects, 0), max(bytes, 0)/IntelligentTieringMonitoredBytes)
 }
 
+// S3MaxObjectBytes is the largest object S3 stores: 5 TiB.
+const S3MaxObjectBytes int64 = 5 << 40
+
+// MonitoredAtLeast is the fewest of objects objects totalling bytes, their
+// sizes not known, that INTELLIGENT_TIERING monitors (#2469): none while each
+// can be under 128 KB, else as few as hold, at S3MaxObjectBytes each, what
+// the rest can't. It errs low; MonitoredAtMost errs high.
+func MonitoredAtLeast(objects, bytes int64) int64 {
+	objects, bytes = max(objects, 0), max(bytes, 0)
+	const small = IntelligentTieringMonitoredBytes - 1 // the most an unmonitored object holds
+	if objects == 0 || bytes/objects < small || bytes-objects*small <= 0 {
+		return 0
+	}
+	excess, per := bytes-objects*small, S3MaxObjectBytes-small
+	return min(objects, (excess+per-1)/per)
+}
+
+// ShortfallAtMost is the most the 128 KB minimum of STANDARD_IA, ONEZONE_IA
+// and GLACIER_IR adds to the size S3 bills objects objects totalling bytes
+// at, their sizes not known (#2469): all of them empty but one, which holds
+// the bytes, or, with under 128 KB in all, each of them small. It errs high;
+// the minimum applied to the average size (ChargedSizeGB) errs low.
+func ShortfallAtMost(objects, bytes int64) int64 {
+	objects, bytes = max(objects, 0), max(bytes, 0)
+	if objects == 0 {
+		return 0
+	}
+	if objects > math.MaxInt64/SmallObjectBytes {
+		return math.MaxInt64
+	}
+	return objects*SmallObjectBytes - min(bytes, SmallObjectBytes)
+}
+
+// BilledObjectsAtLeast and BilledObjectsAtMost are BilledObjects for objects
+// objects totalling bytes in a storage class whose sizes aren't known
+// (#2469): the least S3 can bill them, and how few of them
+// INTELLIGENT_TIERING can monitor, and the most. A comparison that claims
+// savings prices the objects it compares against at the least, and
+// CargoShip's at the most, so that it never claims more than S3 would save.
+// GLACIER's and DEEP_ARCHIVE's overhead is on every object, so both are
+// exact for it.
+func BilledObjectsAtLeast(storageClass config.StorageClass, objects, bytes int64) (BilledStorage, int64) {
+	billed, _ := BilledObjects(storageClass, objects, bytes, nil, objects, bytes) // the average's minimum, a lower bound
+	return billed, MonitoredAtLeast(objects, bytes)
+}
+
+// BilledObjectsAtMost is the most S3 can bill (BilledObjectsAtLeast).
+func BilledObjectsAtMost(storageClass config.StorageClass, objects, bytes int64) (BilledStorage, int64) {
+	billed, monitored := BilledObjects(storageClass, objects, bytes, nil, objects, bytes)
+	if MinBillableObjectBytes(storageClass) == SmallObjectBytes {
+		sizeGB := float64(max(bytes, 0)) / (1 << 30)
+		billed.ClassGB = max(billed.ClassGB, sizeGB+float64(ShortfallAtMost(objects, bytes))/(1<<30))
+	}
+	return billed, monitored
+}
+
+// TransitionedAtMost is, for objects objects totalling bytes in STANDARD that
+// a lifecycle rule moves to storageClass, their sizes not known, two bills,
+// each at storageClass's and STANDARD's storage prices: priced at any
+// prices, the larger of them is the most S3 bills them a month (#2469).
+// Whether an object under 128 KB moves at all is the bucket's
+// TransitionDefaultMinimumObjectSize: all_storage_classes_128K, S3's
+// default, keeps it in STANDARD, and varies_by_storage_class moves it to
+// GLACIER or DEEP_ARCHIVE, with their 40 KB overhead. A size filter on the
+// rule can move it to any class, billed the class's 128 KB minimum. An
+// object of 128 KB or more moves, with any overhead.
+//
+// Over the price of its bytes at storageClass's, a moved object costs at
+// most the minimum and overhead a moved empty object pays, and one left in
+// STANDARD its bytes at STANDARD's price less the class's, on under 128 KB.
+// Summed over the objects, that is the most either with every object moved,
+// the first bill, or with as many objects as the bytes fill at 128 KB left
+// in STANDARD and the rest moved empty, the second. INTELLIGENT_TIERING has
+// no minimum or overhead: its monitoring fee is MonitoredAtMost's.
+func TransitionedAtMost(storageClass config.StorageClass, objects, bytes int64) [2]BilledStorage {
+	objects, bytes = max(objects, 0), max(bytes, 0)
+	n, b := float64(objects), float64(bytes)
+	var emptyClass, emptyStandard float64 // what a moved empty object pays, in bytes at each price
+	switch storageClass {
+	case config.StorageClassGlacier, config.StorageClassDeepArchive:
+		emptyClass, emptyStandard = ArchiveOverheadClassBytes, ArchiveOverheadStandardBytes
+	default:
+		emptyClass = float64(MinBillableObjectBytes(storageClass))
+	}
+	const gb = 1 << 30
+	staying := min(b, n*SmallObjectBytes) // the bytes of the objects that stay
+	rest := n - staying/SmallObjectBytes  // the objects that move empty
+	return [2]BilledStorage{
+		{ClassGB: (b + n*emptyClass) / gb, StandardGB: n * emptyStandard / gb},
+		{ClassGB: (b - staying + rest*emptyClass) / gb, StandardGB: (staying + rest*emptyStandard) / gb},
+	}
+}
+
 // MonitoredObjectsOf is how many objects of sizes INTELLIGENT_TIERING
 // monitors and charges the monitoring fee for: those of
 // IntelligentTieringMonitoredBytes or more (#2444). It is exact where each

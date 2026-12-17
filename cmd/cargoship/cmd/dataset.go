@@ -288,6 +288,13 @@ records neither, so it only warns.`,
 				members = append(members, m)
 			}
 			if len(encrypted) > 0 {
+				// #2463: a version read sealed whose content says it isn't,
+				// which CargoShip never writes, is refused as the writers
+				// refuse it, before the encrypted-dataset refusal, whose
+				// remedy ends by deleting the versions.
+				if err := refuseForgedPruneVersion(datasetID, all, encrypted, sources); err != nil {
+					return err
+				}
 				return encryptedPruneRefusal(bucket, prefix, datasetID, encrypted)
 			}
 			// #2139 review of 7f3f385a, M2: before the plan resolves their
@@ -3053,6 +3060,45 @@ func keyNamingRecordedBucket(m *manifest.Manifest, bucket string) string {
 // else, and prune and `dataset versions` go by the read as well (#2452).
 func manifestSealed(m *manifest.Manifest, sources map[string]manifest.ManifestSource) bool {
 	return (m.Encryption != nil && m.Encryption.ManifestEncrypted) || sources[m.UploadID].Encrypted
+}
+
+// refuseForgedPruneVersion is prune's refusal of datasetID when a version of
+// encrypted, of the manifests all, was read from its encrypted manifest
+// object (sources) but records no manifest encryption, which CargoShip never
+// seals (refuseUnclaimedSeal): the writers' tampering message, of the first
+// such version, with the rest counted (#2463). It was refused as a genuine
+// encrypted-manifest dataset (encryptedPruneRefusal), whose remedy ends by
+// deleting the versions, so a forged one could be deleted unnoticed. nil when
+// none is. It wraps manifest.ErrManifestDowngrade.
+func refuseForgedPruneVersion(datasetID string, all []*manifest.Manifest, encrypted []string,
+	sources map[string]manifest.ManifestSource) error {
+	var versions []*manifest.Manifest
+	for _, m := range all {
+		if slices.Contains(encrypted, m.UploadID) {
+			versions = append(versions, m)
+		}
+	}
+	var forged []string
+	var first *unclaimedSealError
+	for _, m := range versions {
+		var seal *unclaimedSealError
+		if errors.As(refuseUnclaimedSeal([]*manifest.Manifest{m}, sources, chainRole{}), &seal) {
+			forged = append(forged, m.UploadID)
+			if first == nil {
+				first = seal
+			}
+		}
+	}
+	if first == nil {
+		return nil
+	}
+	more, them := "", "it"
+	if n := len(forged) - 1; n > 0 {
+		more, them = fmt.Sprintf(". %d more version(s) were read the same way: %s", n, strings.Join(forged[1:], ", ")), "them"
+	}
+	return fmt.Errorf("refusing to prune dataset %s, so nothing was changed: %w: %s%s. Find out who wrote %s before "+
+		"you prune, balance or restore the dataset", datasetID, manifest.ErrManifestDowngrade,
+		unclaimedSealText("version "+first.uploadID, first.src), more, them)
 }
 
 // encryptedPruneRefusal is prune's refusal of datasetID, under bucket and
