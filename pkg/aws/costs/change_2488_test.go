@@ -25,6 +25,9 @@ func TestCostChange(t *testing.T) {
 		{"from nothing", 0, 0.02, "(+$0.02, an increase)", true},
 		{"higher by under a cent", 1, 1.004, "(an increase of under $0.01)", true},
 		{"higher by a cent", 1, 1.006, "(+$0.01, an increase)", true},
+		// #2502's round-2 review: a tolerance relative to the cost swallowed
+		// this at $10M, where the savings print "-$0.01".
+		{"higher by under a cent, of $10M", 10_000_000, 10_000_000.009, "(+$0.01, an increase)", true},
 		// Not a bound: to the nearest.
 		{"lower by 7.46%", 100, 92.54, "(7.5% reduction)", false},
 		{"the same", 2, 2, "", false},
@@ -108,6 +111,12 @@ func TestRoundBound(t *testing.T) {
 		{"tenths, summed", 100 * (1 - share), 10, "7.4", "7.4", 1},
 		{"under nothing", -0.004, 100, "-0.01", "0.00", 2},
 		{"whole days", 1.2, 1, "1", "2", 0},
+		// #2502's round-2 review: a tolerance relative to the figure was a
+		// whole cent at $10M, and turned the rounding round.
+		{"$10M", 10_000_000, 100, "10000000.00", "10000000.00", 2},
+		{"$50M", 50_000_000, 100, "50000000.00", "50000000.00", 2},
+		{"just under $50M", 49_999_999.97, 100, "49999999.97", "49999999.97", 2},
+		{"a cent under $10M", 9_999_999.99, 100, "9999999.99", "9999999.99", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.down, fmt.Sprintf("%.*f", tc.digits, RoundDown(tc.x, tc.scale)))

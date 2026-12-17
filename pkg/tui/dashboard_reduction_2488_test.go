@@ -70,3 +70,24 @@ func TestRenderAnalyze_RoundsABoundAgainstCargoShip(t *testing.T) {
 		}
 	}
 }
+
+// TestRenderAnalyze_RoundsAListPriceAsItsNet pins #2502's round-2 review:
+// with contract pricing, a bound's list price rounds the way its net does,
+// and the savings beside them are their difference, so the note adds up. To
+// the nearest, the savings were $0.82 beside $9.99 and $9.18.
+func TestRenderAnalyze_RoundsAListPriceAsItsNet(t *testing.T) {
+	out := analyzeView(t, &AnalyzeResult{
+		CurrentMonthly: 9.181, CurrentMonthlyListNet: pricing.NewAmount(9.999, 9.181),
+		ProjectedMonthly: 4.504, ProjectedMonthlyListNet: pricing.NewAmount(4.904, 4.504),
+		CurrentAtLeast: true, ProjectedAtMost: true, ShowListNet: true,
+		Savings: 4.677, Prices: "live, from the AWS Price List",
+	})
+	for _, want := range []string{
+		"Current cost:          at least $9.18/mo net (list $9.99, savings $0.81)\n",
+		"Projected (CargoShip): at most $4.51/mo net (list $4.91, savings $0.40)\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Analyze view lacks %q:\n%s", want, out)
+		}
+	}
+}

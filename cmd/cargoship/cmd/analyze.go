@@ -267,6 +267,23 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 	}
 	// cost is a figure's net cost and, when shown, its list price and savings.
 	cost := func(a pricingpkg.Amount, net float64) string { return v.text(listNetOr(a, net)) }
+	// #2502's round-2 review: a bound's figures round the way it errs, the
+	// current costs down when they are the least they can be and the
+	// projection up when it is the most (#2469), as the dashboard's do. Its
+	// list price rounds with its net, and the savings beside them are their
+	// difference. To the nearest, the projection was under the most it
+	// bounds, and today's less the projection wasn't the savings shown.
+	bound := func(bound bool, to func(x, scale float64) float64) func(pricingpkg.Amount, float64) pricingpkg.Amount {
+		return func(a pricingpkg.Amount, net float64) pricingpkg.Amount {
+			a = listNetOr(a, net)
+			if !bound {
+				return a
+			}
+			return pricingpkg.NewAmount(to(a.ListCost, 100), to(a.NetCost, 100))
+		}
+	}
+	atLeastCur := bound(cur.PerObjectAtLeast, costs.RoundDown)
+	atMostProj := bound(result.ProjectedCosts != nil && result.ProjectedCosts.PerObjectAtMost, costs.RoundUp)
 
 	// Define styles
 	titleStyle := lipgloss.NewStyle().
@@ -376,20 +393,22 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 	ln(titleStyle.Render("═══════════════════════════════════════════════════════════"))
 	ln()
 
-	p("   Storage Cost:         %s\n", cost(cur.StorageCostListNet, cur.StorageCost))
+	p("   Storage Cost:         %s\n", v.text(atLeastCur(cur.StorageCostListNet, cur.StorageCost)))
 	if cur.MonitoringFees > 0 {
 		p("   Monitoring Fees:      %s  %s\n",
-			cost(cur.MonitoringFeesListNet, cur.MonitoringFees),
+			v.text(atLeastCur(cur.MonitoringFeesListNet, cur.MonitoringFees)),
 			warningStyle.Render("(INTELLIGENT_TIERING)"))
 	}
 	p("   Request Costs:        %s  (estimated)\n", cost(cur.RequestCostsListNet, cur.RequestCosts))
 	ln()
+	total := atLeastCur(cur.TotalMonthlyCostListNet, cur.TotalMonthlyCost)
 	p("   %s:  %s%s\n",
 		headerStyle.Render("Total Monthly Cost"),
-		valueStyle.Render(fmt.Sprintf("$%.2f", cur.TotalMonthlyCost)), v.note(listNetOr(cur.TotalMonthlyCostListNet, cur.TotalMonthlyCost)))
+		valueStyle.Render(fmt.Sprintf("$%.2f", total.NetCost)), v.note(total))
+	annualCost := atLeastCur(cur.TotalAnnualCostListNet, cur.TotalAnnualCost)
 	p("   %s: %s%s\n",
 		headerStyle.Render("Annual Cost"),
-		valueStyle.Render(fmt.Sprintf("$%.2f", cur.TotalAnnualCost)), v.note(listNetOr(cur.TotalAnnualCostListNet, cur.TotalAnnualCost)))
+		valueStyle.Render(fmt.Sprintf("$%.2f", annualCost.NetCost)), v.note(annualCost))
 	if cur.PerObjectAtLeast { // #2469
 		ln("   At least: the objects' sizes weren't counted, so each is billed the least S3 can bill it (the 128 KB minimum, the monitoring fee).")
 	}
@@ -413,8 +432,9 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 			humanize.Comma(result.BucketStats.ObjectCount))
 		p("├─ Total Size:            %s (same)\n",
 			humanize.Bytes(uint64(result.BucketStats.TotalSize)))
+		projTotal := atMostProj(proj.TotalMonthlyCostListNet, proj.TotalMonthlyCost)
 		p("└─ Projected Monthly Cost: %s%s\n",
-			savingsStyle.Render(fmt.Sprintf("$%.2f", proj.TotalMonthlyCost)), v.note(listNetOr(proj.TotalMonthlyCostListNet, proj.TotalMonthlyCost)))
+			savingsStyle.Render(fmt.Sprintf("$%.2f", projTotal.NetCost)), v.note(projTotal))
 		// #2469's review: "(same)" only when it is. The chunks escape the
 		// minimum and overhead the bucket's objects pay, and in those classes
 		// are billed at their most.
@@ -422,7 +442,7 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 		if sameAmount(listNetOr(proj.StorageCostListNet, proj.StorageCost), listNetOr(cur.StorageCostListNet, cur.StorageCost)) {
 			same = " (same)"
 		}
-		p("   ├─ Storage:            %s%s\n", cost(proj.StorageCostListNet, proj.StorageCost), same)
+		p("   ├─ Storage:            %s%s\n", v.text(atMostProj(proj.StorageCostListNet, proj.StorageCost)), same)
 		// #2488: a reduction is a percentage only of a fee paid now, and a
 		// higher projection is an increase. It was "1 - projected / now":
 		// "-Inf%" when the bucket pays no fee, and negative when it is higher.
@@ -433,8 +453,9 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 			feeStyle = warningStyle
 		}
 		if proj.MonitoringFees > 0 {
+			fees := atMostProj(proj.MonitoringFeesListNet, proj.MonitoringFees)
 			p("   ├─ Monitoring fees:    %s%s%s\n",
-				feeStyle.Render(fmt.Sprintf("$%.2f", proj.MonitoringFees)), v.note(listNetOr(proj.MonitoringFeesListNet, proj.MonitoringFees)),
+				feeStyle.Render(fmt.Sprintf("$%.2f", fees.NetCost)), v.note(fees),
 				monitoring)
 		} else {
 			p("   ├─ Monitoring fees:    $%.2f%s\n", proj.MonitoringFees, monitoring)

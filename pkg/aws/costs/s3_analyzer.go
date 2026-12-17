@@ -248,7 +248,7 @@ func (a *S3Analyzer) analyzeStats(ctx context.Context, stats *s3.BucketStats) (*
 	}
 
 	// Generate recommendations
-	recommendations := a.generateRecommendations(stats, savings, migrationCost,
+	recommendations := a.generateRecommendations(stats, savings, migrationCost, currentCosts.TotalMonthlyCost,
 		currentCosts.PerObjectAtLeast || projectedCosts.PerObjectAtMost)
 
 	result := &S3AnalysisResult{
@@ -555,9 +555,11 @@ func (a *S3Analyzer) estimateMigrationCost(ctx context.Context, stats *s3.Bucket
 }
 
 // generateRecommendations generates actionable recommendations based on
-// analysis. bounded says the savings are the least they can be, a side being
-// a bound (#2469).
-func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *SavingsAnalysis, migration *MigrationCostEstimate, bounded bool) []string {
+// analysis. current is the bucket's monthly cost now, which the savings are
+// of; bounded says the savings are the least they can be, a side being a
+// bound (#2469).
+func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *SavingsAnalysis, migration *MigrationCostEstimate,
+	current float64, bounded bool) []string {
 	var recommendations []string
 	// #2488: the least savings and reduction, and the longest payback.
 	// #2502's review: rounded down and up, as a bound to the nearest could
@@ -576,20 +578,21 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 			providerPricing.Name, providerPricing.GetProviderBenefitMessage()))
 	}
 
-	// Recommendation based on savings
-	saved, reduction := least(savings.MonthlySavings, 100), least(savings.SavingsPercentage, 10)
+	// Recommendation based on savings. #2502's round-2 review: the
+	// reduction is analyze's Monthly Savings note, from the one formula
+	// (CostChange). SavingsPercentage is the same figure worked another
+	// way, which can print a tenth apart at a .x5.
+	saved := least(savings.MonthlySavings, 100)
+	reduction, _ := CostChange(current, current-savings.MonthlySavings, bounded)
 	if savings.SavingsPercentage > 90 {
 		recommendations = append(recommendations, fmt.Sprintf(
-			"⚡ CRITICAL: Migrate now. Savings: %s$%.2f/month (%s%.1f%% reduction)",
-			atLeast, saved, atLeast, reduction))
+			"⚡ CRITICAL: Migrate now. Savings: %s$%.2f/month %s", atLeast, saved, reduction))
 	} else if savings.SavingsPercentage > 50 {
 		recommendations = append(recommendations, fmt.Sprintf(
-			"💰 HIGH: Significant savings available: %s$%.2f/month (%s%.1f%% reduction)",
-			atLeast, saved, atLeast, reduction))
+			"💰 HIGH: Significant savings available: %s$%.2f/month %s", atLeast, saved, reduction))
 	} else if savings.SavingsPercentage > 20 {
 		recommendations = append(recommendations, fmt.Sprintf(
-			"✅ MEDIUM: Moderate savings available: %s$%.2f/month (%s%.1f%% reduction)",
-			atLeast, saved, atLeast, reduction))
+			"✅ MEDIUM: Moderate savings available: %s$%.2f/month %s", atLeast, saved, reduction))
 	}
 
 	// #2488: what follows is advice to migrate, for the savings it gives. A

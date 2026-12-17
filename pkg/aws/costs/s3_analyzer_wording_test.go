@@ -20,7 +20,7 @@ func TestGenerateRecommendations_NoRegration(t *testing.T) {
 	}
 	// > 90%: the CRITICAL line.
 	savings := &SavingsAnalysis{MonthlySavings: 950, SavingsPercentage: 95, PaybackPeriodDays: 0.5}
-	recs := a.generateRecommendations(stats, savings, &MigrationCostEstimate{TotalCost: 12}, false)
+	recs := a.generateRecommendations(stats, savings, &MigrationCostEstimate{TotalCost: 12}, 1000, false)
 
 	if len(recs) == 0 {
 		t.Fatal("no recommendations")
