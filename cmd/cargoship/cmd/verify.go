@@ -761,14 +761,21 @@ func aliasRefusalsOnly(err error) bool {
 // (#1560, #2300): trustPlaintextHint for a plaintext manifest's,
 // keyTrustHint's for an encrypted one's, both for both.
 func manifestTrustHint(err error) string {
+	return trustHintTo(err, "")
+}
+
+// trustHintTo is manifestTrustHint with to after each flag it names, such as
+// " to `cargoship restore`", so a refusal of both kinds names the command for
+// both flags (#2454 review, R2).
+func trustHintTo(err error, to string) string {
 	var plain *manifest.UnauthenticatedManifestError
 	switch key := errors.Is(err, manifest.ErrManifestKeyNotTrusted); {
 	case key && errors.As(err, &plain):
-		return trustPlaintextHint + "; " + keyTrustHint(err)
+		return trustPlaintextHint + to + "; " + keyTrustHint(err) + to
 	case key:
-		return keyTrustHint(err)
+		return keyTrustHint(err) + to
 	}
-	return trustPlaintextHint
+	return trustPlaintextHint + to
 }
 
 // reportManifestStorage prints what storage found about the upload's

@@ -1823,7 +1823,11 @@ aws s3api abort-multipart-upload --bucket b --key '<Key>' --upload-id '<UploadId
 Delete a partial manifest the refusal names by its own key, the same way.
 
 - **A final manifest means stop.** A root that holds `manifest.json.gz` or
-  `manifest.encrypted.json.gz` belongs to a completed upload. A direct
+  `manifest.encrypted.json.gz` belongs to a completed upload. To remove one
+  under `/x/uploads/<upload-id>/`, run `cargoship delete
+  s3://b/x/uploads/<upload-id>`: since v0.54.0 it lists and deletes such an
+  upload's objects under both roots
+  ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). A direct
   upload's collapsed root can be `x/uploads/<upload-id>/`, where an upload
   under `x` keeps everything. For example, after a v0.43.1 direct run to
   `s3://b/x///` stopped, a `create upload --resume --upload-id` of it by a

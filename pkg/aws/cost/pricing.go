@@ -880,6 +880,12 @@ type ComparisonEstimate struct {
 	SavingsBreakdown  SavingsBreakdown `json:"savings_breakdown"`
 	Recommendations   []string         `json:"recommendations"`
 	FileStats         FileStatistics   `json:"file_stats"`
+	// PerObjectBounded says each side's per-object charges are bounds
+	// (#2469): the objects' sizes aren't given, so the 128 KB minimum and
+	// INTELLIGENT_TIERING's monitoring fee are the least S3 can bill the
+	// files and the most it can bill the chunks, and the savings the least
+	// the chunks can save. EstimateWithComparison always sets it.
+	PerObjectBounded bool `json:"per_object_bounded,omitempty"`
 }
 
 // SavingsBreakdown shows cost savings from chunking
@@ -901,7 +907,12 @@ type FileStatistics struct {
 }
 
 // EstimateWithComparison calculates naive vs chunking cost comparison
-// Issue #169: Show chunking benefits in cost estimates
+// Issue #169: Show chunking benefits in cost estimates. The objects' sizes
+// aren't given, so each per-object charge is a bound (#2469): the files are
+// billed the least S3 can bill them (pricingfallback.BilledObjectsAtLeast)
+// and the chunks the most (BilledObjectsAtMost), so the comparison never
+// claims more savings than S3 would give. They were billed by each side's
+// average size, which errs either way on a mix of sizes.
 func (pm *PricingManager) EstimateWithComparison(
 	ctx context.Context,
 	fileCount int,
@@ -920,14 +931,20 @@ func (pm *PricingManager) EstimateWithComparison(
 		EstimatedChunks:   chunkCount,
 	}
 
+	bytes := int64(math.Round(totalSizeGB * (1 << 30)))
+	naiveBill, naiveMonitored := pricingfallback.BilledObjectsAtLeast(storageClass, int64(max(fileCount, 0)), bytes)
+	chunkBill, chunkMonitored := pricingfallback.BilledObjectsAtMost(storageClass, int64(max(chunkCount, 0)), bytes)
+
 	// Calculate naive upload cost (individual files without chunking)
-	naiveCost, err := pm.estimateNaiveUploadCost(ctx, fileCount, totalSizeGB, storageClass, region, avgFileSizeKB)
+	naiveCost, err := pm.estimateNaiveUploadCost(ctx, fileCount, totalSizeGB, storageClass, region, avgFileSizeKB,
+		naiveBill, naiveMonitored)
 	if err != nil {
 		return nil, fmt.Errorf("failed to estimate naive upload cost: %w", err)
 	}
 
 	// Calculate chunked upload cost (with CargoShip chunking)
-	chunkedCost, err := pm.estimateChunkedUploadCost(ctx, chunkCount, totalSizeGB, storageClass, region)
+	chunkedCost, err := pm.estimateChunkedUploadCost(ctx, chunkCount, totalSizeGB, storageClass, region,
+		chunkBill, chunkMonitored)
 	if err != nil {
 		return nil, fmt.Errorf("failed to estimate chunked upload cost: %w", err)
 	}
@@ -954,12 +971,15 @@ func (pm *PricingManager) EstimateWithComparison(
 		SavingsBreakdown:  savings,
 		Recommendations:   recommendations,
 		FileStats:         fileStats,
+		PerObjectBounded:  true,
 	}
 
 	return comparison, nil
 }
 
-// estimateNaiveUploadCost calculates cost for uploading individual files without chunking
+// estimateNaiveUploadCost calculates cost for uploading individual files
+// without chunking: billed, the storage S3 bills them, and monitored of them
+// monitored by INTELLIGENT_TIERING (#2469).
 func (pm *PricingManager) estimateNaiveUploadCost(
 	ctx context.Context,
 	fileCount int,
@@ -967,6 +987,8 @@ func (pm *PricingManager) estimateNaiveUploadCost(
 	storageClass config.StorageClass,
 	region string,
 	avgFileSizeKB float64,
+	billed pricingfallback.BilledStorage,
+	monitored int64,
 ) (*CostEstimate, error) {
 	estimate := &CostEstimate{
 		Currency:    pm.config.Currency,
@@ -982,7 +1004,7 @@ func (pm *PricingManager) estimateNaiveUploadCost(
 
 	// Storage as S3 bills one object a file: the class's minimum size, and
 	// GLACIER's and DEEP_ARCHIVE's overhead on every object (#1528).
-	if err := pm.listStorage(ctx, estimate, storageClass, region, fileCount, totalSizeGB, avgFileSizeKB); err != nil {
+	if err := pm.listStorage(ctx, estimate, storageClass, region, totalSizeGB, billed); err != nil {
 		return nil, err
 	}
 
@@ -993,7 +1015,7 @@ func (pm *PricingManager) estimateNaiveUploadCost(
 	}
 
 	// INTELLIGENT_TIERING monitoring fee, for objects of at least 128 KB (#1276).
-	monitoringCost := pricingfallback.MonitoringCost(storageClass, fileCount, avgFileSizeKB)
+	monitoringCost := pricingfallback.MonitoringCostOf(storageClass, monitored)
 	estimate.Breakdown.ServiceBreakdown["monitoring"] = monitoringCost
 
 	// Data transfer (uploads are free)
@@ -1007,13 +1029,17 @@ func (pm *PricingManager) estimateNaiveUploadCost(
 	return estimate, nil
 }
 
-// estimateChunkedUploadCost calculates cost for uploading with CargoShip chunking
+// estimateChunkedUploadCost calculates cost for uploading with CargoShip
+// chunking: billed, the storage S3 bills the chunks, and monitored of them
+// monitored by INTELLIGENT_TIERING (#2469).
 func (pm *PricingManager) estimateChunkedUploadCost(
 	ctx context.Context,
 	chunkCount int,
 	totalSizeGB float64,
 	storageClass config.StorageClass,
 	region string,
+	billed pricingfallback.BilledStorage,
+	monitored int64,
 ) (*CostEstimate, error) {
 	estimate := &CostEstimate{
 		Currency:    pm.config.Currency,
@@ -1033,7 +1059,7 @@ func (pm *PricingManager) estimateChunkedUploadCost(
 	if chunkCount > 0 {
 		avgChunkKB = totalSizeGB * 1024 * 1024 / float64(chunkCount)
 	}
-	if err := pm.listStorage(ctx, estimate, storageClass, region, chunkCount, totalSizeGB, avgChunkKB); err != nil {
+	if err := pm.listStorage(ctx, estimate, storageClass, region, totalSizeGB, billed); err != nil {
 		return nil, err
 	}
 
@@ -1045,7 +1071,7 @@ func (pm *PricingManager) estimateChunkedUploadCost(
 
 	// INTELLIGENT_TIERING monitoring fee, per chunk rather than per file, for
 	// chunks of at least 128 KB (#1276).
-	monitoringCost := pricingfallback.MonitoringCost(storageClass, chunkCount, avgChunkKB)
+	monitoringCost := pricingfallback.MonitoringCostOf(storageClass, monitored)
 	estimate.Breakdown.ServiceBreakdown["monitoring"] = monitoringCost
 
 	// Data transfer (uploads are free)
@@ -1058,18 +1084,17 @@ func (pm *PricingManager) estimateChunkedUploadCost(
 	return estimate, nil
 }
 
-// listStorage sets e's storage cost, at list prices, for a month of objects
-// objects totalling sizeGB, averaging avgObjectKB, in storageClass, as S3
-// bills it (pricingfallback.BilledStorageGB, #1528): the class's rate for the
-// billed size, STANDARD's for GLACIER's and DEEP_ARCHIVE's 8 KB an object.
-// minimum_size_penalty is the storage billed beyond the data's size.
+// listStorage sets e's storage cost, at list prices, for a month of billed,
+// the storage S3 bills objects totalling sizeGB in storageClass (#1528,
+// #2469): the class's rate for the billed size, STANDARD's for GLACIER's and
+// DEEP_ARCHIVE's 8 KB an object. minimum_size_penalty is the storage billed
+// beyond the data's size.
 func (pm *PricingManager) listStorage(ctx context.Context, e *CostEstimate, storageClass config.StorageClass, region string,
-	objects int, sizeGB, avgObjectKB float64) error {
+	sizeGB float64, billed pricingfallback.BilledStorage) error {
 	price, err := pm.getStoragePrice(ctx, storageClass, region)
 	if err != nil {
 		return fmt.Errorf("failed to get storage price: %w", err)
 	}
-	billed := pricingfallback.BilledStorageGB(storageClass, objects, sizeGB, avgObjectKB)
 	e.StorageCost = billed.ClassGB * price
 	if billed.StandardGB > 0 {
 		standard, err := pm.getStoragePrice(ctx, config.StorageClassStandard, region)

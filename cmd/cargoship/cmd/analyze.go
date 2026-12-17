@@ -229,6 +229,13 @@ func outputAnalysisJSON(w io.Writer, result *costs.S3AnalysisResult) error {
 	return encoder.Encode(result)
 }
 
+// sameAmount is whether a and b are the same cost, at list and net, but for
+// the rounding of summing it in another order.
+func sameAmount(a, b pricingpkg.Amount) bool {
+	near := func(x, y float64) bool { return math.Abs(x-y) <= 1e-9*math.Max(1, math.Abs(y)) }
+	return near(a.ListCost, b.ListCost) && near(a.NetCost, b.NetCost)
+}
+
 // analysisPrices says where an analysis's prices came from (#1397): the AWS
 // sources, or the provider's flat rates.
 func analysisPrices(result *costs.S3AnalysisResult) string {
@@ -358,6 +365,9 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 	p("   %s: %s%s\n",
 		headerStyle.Render("Annual Cost"),
 		valueStyle.Render(fmt.Sprintf("$%.2f", cur.TotalAnnualCost)), v.note(listNetOr(cur.TotalAnnualCostListNet, cur.TotalAnnualCost)))
+	if cur.PerObjectAtLeast { // #2469
+		ln("   At least: the objects' sizes weren't counted, so each is billed the least S3 can bill it (the 128 KB minimum, the monitoring fee).")
+	}
 	if v.always {
 		_, _ = fmt.Fprint(w, discountsLine("   ", result.DiscountsApplied))
 		ln("   Net is after your cost_control.pricing.")
@@ -380,7 +390,14 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 			humanize.Bytes(uint64(result.BucketStats.TotalSize)))
 		p("└─ Projected Monthly Cost: %s%s\n",
 			savingsStyle.Render(fmt.Sprintf("$%.2f", proj.TotalMonthlyCost)), v.note(listNetOr(proj.TotalMonthlyCostListNet, proj.TotalMonthlyCost)))
-		p("   ├─ Storage:            %s (same)\n", cost(proj.StorageCostListNet, proj.StorageCost))
+		// #2469's review: "(same)" only when it is. The chunks escape the
+		// minimum and overhead the bucket's objects pay, and in those classes
+		// are billed at their most.
+		same := ""
+		if sameAmount(listNetOr(proj.StorageCostListNet, proj.StorageCost), listNetOr(cur.StorageCostListNet, cur.StorageCost)) {
+			same = " (same)"
+		}
+		p("   ├─ Storage:            %s%s\n", cost(proj.StorageCostListNet, proj.StorageCost), same)
 		if proj.MonitoringFees > 0 {
 			reductionPct := 100.0 * (1.0 - proj.MonitoringFees/cur.MonitoringFees)
 			p("   ├─ Monitoring fees:    %s%s  %s\n",
@@ -395,6 +412,9 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 		} else {
 			p("   └─ Request costs:      %s\n", cost(proj.RequestCostsListNet, proj.RequestCosts))
 		}
+		if proj.PerObjectAtMost { // #2469
+			ln("   At most: the chunks' sizes are modelled, so each is billed the most S3 can bill it (the 128 KB minimum, the monitoring fee).")
+		}
 		ln()
 
 		// Savings summary (Issue #170 Phase 2: More compact format). #1397:
@@ -405,12 +425,17 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 			}
 			return fmt.Sprintf(" net ($%.2f at list prices)", a.ListCost)
 		}
-		p("🎯 %s:  %s%s %s\n",
-			savingsStyle.Render("Monthly Savings"),
+		// #2469: the least the savings can be, when a side is a bound.
+		atLeast := ""
+		if cur.PerObjectAtLeast || proj.PerObjectAtMost {
+			atLeast = "at least "
+		}
+		p("🎯 %s:  %s%s%s %s\n",
+			savingsStyle.Render("Monthly Savings"), atLeast,
 			savingsStyle.Render(fmt.Sprintf("$%.2f", result.Savings.MonthlySavings)), atList(result.Savings.MonthlySavingsListNet),
 			savingsStyle.Render(fmt.Sprintf("(%.1f%% reduction)", result.Savings.SavingsPercentage)))
-		p("📅 %s:   %s%s\n",
-			savingsStyle.Render("Annual Savings"),
+		p("📅 %s:   %s%s%s\n",
+			savingsStyle.Render("Annual Savings"), atLeast,
 			savingsStyle.Render(fmt.Sprintf("$%.2f", result.Savings.AnnualSavings)), atList(result.Savings.AnnualSavingsListNet))
 		ln()
 

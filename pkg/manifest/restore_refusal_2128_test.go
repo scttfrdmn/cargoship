@@ -133,7 +133,7 @@ func TestRestoreRefusal_LeavesNoDirectoryItMade(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, made, 2, "a, then b")
 	require.NoError(t, os.WriteFile(filepath.Join(top, "a", "b", "f.txt"), []byte("x"), 0o600))
-	removeMadeDirs(made)
+	assert.NoError(t, removeMadeDirs(made), "one it leaves on purpose isn't a removal that failed")
 	assert.FileExists(t, filepath.Join(top, "a", "b", "f.txt"), "a directory with something in it now stays, and its parents")
 }
 
@@ -154,7 +154,7 @@ func TestRemoveMadeDirs_OnlyTheDirectoryMade(t *testing.T) {
 		// once (ext4) can't give the new directory the one made's.
 		require.NoError(t, os.Rename(a, filepath.Join(top, "moved")))
 		require.NoError(t, os.Mkdir(a, 0o700))
-		removeMadeDirs(made)
+		assert.NoError(t, removeMadeDirs(made), "one it leaves on purpose isn't a removal that failed")
 		assert.DirExists(t, a, "a directory it didn't make stays")
 	})
 	t.Run("one a parent swapped for a link leads to", func(t *testing.T) {
@@ -168,7 +168,7 @@ func TestRemoveMadeDirs_OnlyTheDirectoryMade(t *testing.T) {
 		if err := os.Symlink(elsewhere, filepath.Join(top, "a")); err != nil {
 			t.Skipf("can't make a symlink here: %v", err)
 		}
-		removeMadeDirs(made)
+		assert.NoError(t, removeMadeDirs(made), "one it leaves on purpose isn't a removal that failed")
 		assert.DirExists(t, filepath.Join(elsewhere, "b"), "a directory it didn't make stays")
 	})
 }

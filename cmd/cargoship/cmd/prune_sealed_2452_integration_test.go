@@ -73,6 +73,11 @@ func (e *uploadEmulator) resealWith(t *testing.T, prefix, id, key string, mutate
 // as a plaintext one, and `dataset versions`, which the refusal points to,
 // marked it plain. Both go by the read too: prune refuses, in a dry run too,
 // changing nothing, and the listing marks the version encrypted.
+//
+// #2463: prune refuses such a version with the writers' tampering message,
+// not as a genuine encrypted-manifest dataset, whose remedy, the
+// troubleshooting row's, ends by deleting the versions: someone may write
+// to the bucket and use the key, so the user finds out who first.
 func TestPrune_RefusesAVersionReadSealedThatSaysItIsnt(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "prune-sealed-2452"
@@ -104,8 +109,14 @@ func TestPrune_RefusesAVersionReadSealedThatSaysItIsnt(t *testing.T) {
 		out, err := runOut(t, NewDatasetCmd(), args...)
 		require.Error(t, err, "dry run %v:\n%s", dry, out)
 		assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-		assert.ErrorContains(t, err, "prune does not yet support encrypted-manifest datasets: 1 version(s) of dataset "+
-			v1+" have an encrypted manifest (version "+v2+")")
+		assert.ErrorIs(t, err, manifest.ErrManifestDowngrade, "dry run %v", dry)
+		assert.ErrorContains(t, err, "refusing to prune dataset "+v1+", so nothing was changed: "+
+			manifest.ErrManifestDowngrade.Error()+": version "+v2+" was read from its encrypted manifest s3://"+e.bucket+"/")
+		assert.ErrorContains(t, err, "CargoShip seals only a manifest that records it, so this one wasn't written by "+
+			"CargoShip, and what it records of the dataset's encryption isn't trusted. Find out who wrote it before you "+
+			"prune, balance or restore the dataset")
+		assert.NotContains(t, err.Error(), "prune does not yet support encrypted-manifest datasets",
+			"the forged version isn't refused as a genuine encrypted one")
 		assert.Equal(t, before, objectsUnder2090(t, e.s3, e.bucket, prefix), "dry run %v: nothing written or deleted", dry)
 	}
 
