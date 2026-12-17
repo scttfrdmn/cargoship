@@ -65,10 +65,10 @@ func TestUploadWithStaging_StagesWithAnUnsetDepthOrConcurrency(t *testing.T) {
 }
 
 // TestUploadWithStaging_ReusedAfterStopLogsNoRefusals pins N6 of #2510's
-// review. A pipeline's Run closes its transporter, which still uploads
-// after that (NewPipelineTransporter). But its stopped stager refused each
-// part stager_inactive, so each archive logged a WARN. Once stopped, the
-// transporter uploads each part directly, without asking its stager.
+// review. A caller that uploads with UploadWithStaging after Stop still
+// uploads, but the stopped stager refused each part stager_inactive, so
+// each archive logged a WARN. Once stopped, the transporter uploads each
+// part directly, without asking its stager.
 func TestUploadWithStaging_ReusedAfterStopLogsNoRefusals(t *testing.T) {
 	const partSize = 5 << 20
 	data := archiveBytes2020(4 * partSize)

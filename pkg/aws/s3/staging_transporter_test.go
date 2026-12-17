@@ -248,7 +248,7 @@ func TestStagingTransporter_GetStagingMetrics(t *testing.T) {
 
 	// Test with staging enabled. #2481: with a cap of a part at least; one
 	// under it, as the 0 this was, is refused.
-	config.EnableStaging, config.MaxStagingMemoryMB, config.StageAheadChunks = true, 64, 3
+	config.EnableStaging, config.MaxStagingMemoryMB = true, 64
 	st, err = NewStagingTransporter(ctx, client, s3Config, config, nil)
 	assert.NoError(t, err)
 
@@ -277,7 +277,7 @@ func TestStagingTransporter_Stop(t *testing.T) {
 	assert.NoError(t, err) // Should succeed even with staging disabled
 
 	// Test with staging enabled, and a cap of a part at least (#2481)
-	config.EnableStaging, config.MaxStagingMemoryMB, config.StageAheadChunks = true, 64, 3
+	config.EnableStaging, config.MaxStagingMemoryMB = true, 64
 	st, err = NewStagingTransporter(ctx, client, s3Config, config, nil)
 	assert.NoError(t, err)
 
@@ -296,7 +296,6 @@ func TestStagingTransporter_PerformStagedUpload_SmallFile(t *testing.T) {
 
 	config := &StagingConfig{
 		EnableStaging:      true,
-		StageAheadChunks:   3,
 		MaxStagingMemoryMB: 256, // 256MB, so files < 64MB are considered small
 	}
 

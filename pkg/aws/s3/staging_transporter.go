@@ -32,6 +32,11 @@ type StagingTransporter struct {
 	// part directly: its stager refuses every part once stopped (#2510's
 	// review).
 	stopped atomic.Bool
+
+	// staged says the stager has taken a part, of any upload (#2510's
+	// round-2 review). Until it has, a refusal of the cap or the queue
+	// being full isn't load: staging has staged nothing.
+	staged atomic.Bool
 }
 
 // StagingConfig configures the staging-enhanced S3 transporter.
@@ -352,7 +357,10 @@ func (st *StagingTransporter) uploadPartsWithStaging(ctx context.Context, upload
 	// staged and uploading, and a WARN for each part was a line per part. Each
 	// is logged at Debug, and the upload logs them once, when it ends.
 	var refusals stagingRefusals
-	defer func() { refusals.log(st.logger, uploadCtx.Archive.Key, uploadCtx.UploadID, err) }()
+	defer func() {
+		refusals.nothingStaged, refusals.stopped = !st.staged.Load(), st.stopped.Load()
+		refusals.log(st.logger, uploadCtx.Archive.Key, uploadCtx.UploadID, err)
+	}()
 
 	for last := false; !last; {
 		// #2020: a part is filled before it is uploaded, and only the last
@@ -398,16 +406,17 @@ func (st *StagingTransporter) uploadPartsWithStaging(ctx context.Context, upload
 		}
 
 		// Stage chunk predictively. #2510's review: a stopped stager refuses
-		// every part, so a transporter used after Stop doesn't ask it.
+		// every part, so a transporter used after Stop doesn't ask it. A
+		// part it takes says it stages (#2510's round-2 review).
+		refusals.parts++
 		if st.stopped.Load() {
 			part.done() // not queued, so its callback is never called
+		} else if err := st.stagingSystem.StageChunks(stagingReq); err != nil {
+			refusals.add(err)
+			st.logger.Debug("staging refused a part, uploading it directly", "part", partNumber, "error", err)
+			part.done() // not queued, so its callback is never called
 		} else {
-			refusals.parts++
-			if err := st.stagingSystem.StageChunks(stagingReq); err != nil {
-				refusals.add(err)
-				st.logger.Debug("staging refused a part, uploading it directly", "part", partNumber, "error", err)
-				part.done() // not queued, so its callback is never called
-			}
+			st.staged.Store(true)
 		}
 
 		// Upload chunk
@@ -460,6 +469,10 @@ type stagingRefusals struct {
 	parts  int
 	byKind map[string]int
 	first  error // the first refusal's error
+
+	// nothingStaged says the transporter's stager had taken no part, of
+	// any upload, when this one ended; stopped, that Stop had been called.
+	nothingStaged, stopped bool
 }
 
 // add counts a part the stager refused with err: by its StagingError's Type,
@@ -479,15 +492,29 @@ func (r *stagingRefusals) add(err error) {
 	r.byKind[kind]++
 }
 
+// routine says a refusal of kind is one the transporter's use makes routine:
+// the cap or the queue being full, which load fills, or, once Stop is
+// called, the stager having stopped (#2510's round-2 review).
+func (r *stagingRefusals) routine(kind string) bool {
+	switch kind {
+	case "buffer_full", "queue_full":
+		return true
+	case "shut_down", "stager_inactive":
+		return r.stopped
+	}
+	return false
+}
+
 // log logs the refusals of the upload uploadID of key, if there were any,
-// in one line, once the upload has ended with failed. It is at Info when a
-// part was staged and each refusal was the cap or the queue being full,
-// which load makes routine. It is at Warn when every part was refused,
-// whatever the reason, since staging then staged nothing, as a stager whose
-// queue holds nothing never does (#2510's review), and when a refusal was
-// of another kind. The line keeps the first refusal's error, and says
-// whether the upload failed: a refused part of an upload that failed may
-// not have been uploaded.
+// in one line, once the upload has ended with failed. It is at Info when
+// each refusal was routine, and at Warn when one wasn't, or when the
+// transporter had staged no part (#2510's review): a full cap or queue then
+// isn't load, since a stager takes the first part it is given. That was
+// "every part of the upload refused", which another upload holding the cap,
+// as load does, made routine (#2510's round-2 review). The line keeps the
+// first refusal's error, as first_error, and says whether the upload
+// failed: a refused part of an upload that failed may not have been
+// uploaded.
 func (r *stagingRefusals) log(logger *slog.Logger, key, uploadID string, failed error) {
 	if len(r.byKind) == 0 {
 		return
@@ -495,22 +522,25 @@ func (r *stagingRefusals) log(logger *slog.Logger, key, uploadID string, failed 
 	kinds := make([]string, 0, len(r.byKind))
 	refused := 0
 	level := slog.LevelInfo
+	if r.nothingStaged && !r.stopped {
+		level = slog.LevelWarn
+	}
 	for kind, n := range r.byKind {
 		kinds = append(kinds, kind)
 		refused += n
-		if kind != "buffer_full" && kind != "queue_full" {
+		if !r.routine(kind) {
 			level = slog.LevelWarn
 		}
-	}
-	if refused >= r.parts {
-		level = slog.LevelWarn
 	}
 	sort.Strings(kinds)
 	attrs := []any{"key", key, "upload_id", uploadID, "parts", r.parts, "refused", refused}
 	for _, kind := range kinds {
 		attrs = append(attrs, kind, r.byKind[kind])
 	}
-	attrs = append(attrs, "error", r.first)
+	// #2510's round-2 review: "first_error", not "error", which a refusal
+	// that isn't a StagingError is counted under, and which on a failed
+	// upload's line read as the upload's own error.
+	attrs = append(attrs, "first_error", r.first)
 	msg := "staging refused parts of the upload, which were uploaded directly"
 	if failed != nil {
 		msg = "staging refused parts of an upload that failed"

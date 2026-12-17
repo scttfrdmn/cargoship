@@ -16,12 +16,12 @@ import (
 )
 
 // TestNewStagingTransporter_RefusesANegativeDepthOrConcurrency pins I1 of
-// #2510's review. A 0 StageAheadChunks or Concurrency takes a default (see
-// TestUploadWithStaging_StagesWithAnUnsetDepthOrConcurrency), but one under
-// 0 is refused when the transporter is made, by the field's name. A
-// negative depth was refused as "a staging queue depth of -2", which names
-// no field the caller set, and a negative concurrency started no staging
-// worker.
+// #2510's review. A 0 StageAheadChunks or Concurrency takes a default, 3
+// and 5 (see TestUploadWithStaging_StagesWithAnUnsetDepthOrConcurrency),
+// but one under 0 is refused when the transporter is made, by the field's
+// name. A negative depth was refused as "a staging queue depth of -2",
+// which names no field the caller set, and a negative concurrency started
+// no staging worker.
 func TestNewStagingTransporter_RefusesANegativeDepthOrConcurrency(t *testing.T) {
 	for _, tt := range []struct {
 		name                    string
@@ -35,6 +35,7 @@ func TestNewStagingTransporter_RefusesANegativeDepthOrConcurrency(t *testing.T) 
 		t.Run(tt.name, func(t *testing.T) {
 			config := DefaultStagingConfig()
 			config.StageAheadChunks = tt.stageAhead
+			var h records
 			var st *StagingTransporter
 			var err error
 			require.NotPanics(t, func() {
@@ -42,13 +43,30 @@ func TestNewStagingTransporter_RefusesANegativeDepthOrConcurrency(t *testing.T) 
 					Bucket:             "test-bucket",
 					MultipartChunkSize: 16 << 20,
 					Concurrency:        tt.concurrency,
-				}, config, nil)
+				}, config, slog.New(&h))
 			})
 			if st != nil {
 				t.Cleanup(func() { _ = st.Stop() })
 			}
 			if tt.want == "" {
 				require.NoError(t, err)
+				// The defaults the 0s take, as the transporter logs them.
+				var depth, workers any
+				for _, rec := range h.all() {
+					if rec.Message == "staging-enhanced S3 transporter initialized" {
+						rec.Attrs(func(a slog.Attr) bool {
+							switch a.Key {
+							case "stage_ahead_chunks":
+								depth = a.Value.Any()
+							case "staging_workers":
+								workers = a.Value.Any()
+							}
+							return true
+						})
+					}
+				}
+				assert.Equal(t, int64(3), depth, "stage_ahead_chunks")
+				assert.Equal(t, int64(5), workers, "staging_workers")
 				return
 			}
 			require.Error(t, err)
@@ -74,48 +92,71 @@ func (h *records) Handle(_ context.Context, r slog.Record) error {
 func (h *records) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h *records) WithGroup(string) slog.Handler      { return h }
 
+// all is what h has been given so far.
+func (h *records) all() []slog.Record {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]slog.Record(nil), h.logs...)
+}
+
 // TestStagingRefusals_Log pins the summary #2481 logs for an upload's
-// refusals, and the changes #2510's review asked for. A refusal of the cap
+// refusals, and the changes #2510's reviews asked for. A refusal of the cap
 // or the queue being full is routine under load, and logs at Info, but only
-// when some part was staged: when every part was refused, whatever the
-// reason, staging staged nothing, and that is a Warn. So is a refusal of
-// any other kind. The line names the upload, keeps the first refusal's
-// error, and says what happened to the upload.
+// once the transporter has staged a part: until then a full cap or queue
+// isn't load, and is a Warn. Every part of an upload refused was a Warn,
+// which another upload holding the cap, as load does, made routine (round
+// 2). A refusal of any other kind is a Warn, but for the stager's stopping
+// once Stop is called. The line names the upload, keeps the first
+// refusal's error as first_error, which the kind "error" doesn't collide
+// with, and says what happened to the upload.
 func TestStagingRefusals_Log(t *testing.T) {
 	full := func(kind string) error { return &staging.StagingError{Type: kind, Message: "it is full"} }
 	for _, tt := range []struct {
 		name    string
 		parts   int
 		refused []error
-		failed  error
-		level   slog.Level
-		msg     string
-		want    map[string]any // the attributes, those named here
-		order   []string       // the kinds, in the order they are logged
+		// nothing says the transporter had staged no part; stopped, that
+		// Stop had been called.
+		nothing, stopped bool
+		failed           error
+		level            slog.Level
+		msg              string
+		want             map[string]any // the attributes, those named here
+		order            []string       // the kinds, in the order they are logged
 	}{
 		{name: "none refused", parts: 3},
 		{name: "the cap full, a part staged", parts: 3, refused: []error{full("buffer_full"), full("buffer_full")},
 			level: slog.LevelInfo, msg: "staging refused parts of the upload, which were uploaded directly",
-			want: map[string]any{"parts": int64(3), "refused": int64(2), "buffer_full": int64(2), "error": "buffer_full: it is full"}},
+			want: map[string]any{"parts": int64(3), "refused": int64(2), "buffer_full": int64(2), "first_error": "buffer_full: it is full"}},
 		{name: "the queue full, a part staged", parts: 3, refused: []error{full("queue_full")},
 			level: slog.LevelInfo, want: map[string]any{"queue_full": int64(1)}},
-		{name: "every part refused, the cap full", parts: 2, refused: []error{full("buffer_full"), full("buffer_full")},
-			level: slog.LevelWarn, want: map[string]any{"refused": int64(2)}},
-		{name: "every part refused, the queue full", parts: 4,
-			refused: []error{full("queue_full"), full("queue_full"), full("queue_full"), full("queue_full")},
-			level:   slog.LevelWarn, want: map[string]any{"queue_full": int64(4)}},
+		{name: "every part refused, another upload's staged", parts: 2, refused: []error{full("buffer_full"), full("buffer_full")},
+			level: slog.LevelInfo, want: map[string]any{"refused": int64(2)}},
+		{name: "nothing staged, the cap full", parts: 2, refused: []error{full("buffer_full")}, nothing: true,
+			level: slog.LevelWarn, want: map[string]any{"parts": int64(2), "refused": int64(1)}},
+		{name: "nothing staged, the queue full", parts: 4,
+			refused: []error{full("queue_full"), full("queue_full"), full("queue_full"), full("queue_full")}, nothing: true,
+			level: slog.LevelWarn, want: map[string]any{"queue_full": int64(4)}},
 		{name: "another kind", parts: 3, refused: []error{full("invalid_request")},
-			level: slog.LevelWarn, want: map[string]any{"invalid_request": int64(1), "error": "invalid_request: it is full"}},
-		{name: "not a StagingError", parts: 3, refused: []error{errors.New("boom")},
-			level: slog.LevelWarn, want: map[string]any{"error": "boom"}},
+			level: slog.LevelWarn, want: map[string]any{"invalid_request": int64(1), "first_error": "invalid_request: it is full"}},
+		{name: "not a StagingError", parts: 3, refused: []error{errors.New("boom"), errors.New("bang")},
+			level: slog.LevelWarn, want: map[string]any{"error": int64(2), "first_error": "boom"}},
+		{name: "the stager shut down", parts: 4, refused: []error{full("shut_down")},
+			level: slog.LevelWarn, want: map[string]any{"shut_down": int64(1)}},
+		{name: "stopped, the stager shut down", parts: 4, refused: []error{full("shut_down")}, stopped: true,
+			level: slog.LevelInfo, want: map[string]any{"parts": int64(4), "shut_down": int64(1)}},
+		{name: "stopped, the stager inactive, nothing staged", parts: 2, refused: []error{full("stager_inactive")},
+			nothing: true, stopped: true, level: slog.LevelInfo},
+		{name: "stopped, another kind", parts: 3, refused: []error{full("invalid_request")}, stopped: true,
+			level: slog.LevelWarn},
 		{name: "kinds in order, the first error kept", parts: 5, refused: []error{full("queue_full"), full("buffer_full")},
-			level: slog.LevelInfo, want: map[string]any{"error": "queue_full: it is full"}, order: []string{"buffer_full", "queue_full"}},
+			level: slog.LevelInfo, want: map[string]any{"first_error": "queue_full: it is full"}, order: []string{"buffer_full", "queue_full"}},
 		{name: "the upload failed", parts: 3, refused: []error{full("buffer_full")}, failed: errors.New("part 3 failed"),
 			level: slog.LevelInfo, msg: "staging refused parts of an upload that failed"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var h records
-			r := stagingRefusals{parts: tt.parts}
+			r := stagingRefusals{parts: tt.parts, nothingStaged: tt.nothing, stopped: tt.stopped}
 			for _, err := range tt.refused {
 				r.add(err)
 			}
@@ -145,6 +186,7 @@ func TestStagingRefusals_Log(t *testing.T) {
 				keys = append(keys, a.Key)
 				return true
 			})
+			assert.Len(t, attrs, len(keys), "a key logged twice: %v", keys)
 			assert.Equal(t, "archives/a.tar.zst", attrs["key"])
 			assert.Equal(t, "upload-1", attrs["upload_id"])
 			for k, v := range tt.want {
