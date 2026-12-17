@@ -485,6 +485,14 @@ type ManifestKeyError struct {
 	OverWritten            time.Time
 	OverDataInherited      bool
 	More                   int
+	// Compacted is, when the data refused was stored before v0.44.0, the
+	// plaintext version whose data it is, if its manifest was stored since,
+	// on CompactedOn, and names data outside its own upload's root, as one
+	// dataset prune's compaction stores again does (#2396 item 1): a
+	// manifest as old as the data would have excused the data's key
+	// (refuseSealedData). DataOn is when the data was stored.
+	Compacted           string
+	CompactedOn, DataOn time.Time
 	// TrustIn is where a writer's trusted keys are listed, as its refusal
 	// names it (ManifestStorageGuard.TrustListedIn, #2430 review): "" for
 	// --trust-manifest-key.
@@ -520,7 +528,24 @@ func (e *ManifestKeyError) Error() string {
 		return fmt.Sprintf("%s, and couldn't be checked against how the data it reads is stored: %v. Nothing else shows "+
 			"that key is the dataset's, so it is not trusted; %s", head, e.Err, e.way())
 	}
-	return fmt.Sprintf("%s, but %s. %s; %s", head, e.judged(), sealedWhy, e.way())
+	return fmt.Sprintf("%s, but %s. %s; %s%s", head, e.judged(), sealedWhy, e.way(), e.compactedWhy())
+}
+
+// compactedWhy says, for a refusal of data a compacted version's manifest
+// names (Compacted, #2396 item 1), why its age didn't excuse it; "" for any
+// other refusal.
+func (e *ManifestKeyError) compactedWhy() string {
+	if e.Compacted == "" {
+		return ""
+	}
+	return fmt.Sprintf("; upload %[1]s's manifest was stored on %[2]s, after its data (on %[3]s). Data stored before "+
+		"v0.44.0 under another key is excused only when its version's manifest was stored before then too, as "+
+		"releases before v0.43.0 stored a --kms-key-id upload's data under the bucket's default key (#946). dataset "+
+		"prune's compaction stores a version's manifest again, dated when it ran, and upload %[1]s names data outside "+
+		"its own upload's root, as a compacted version does. If upload %[1]s was compacted, that explains why the "+
+		"data's age didn't excuse it, but not the key upload %[4]s's manifest is sealed under: trust both keys, as "+
+		"above, only if %[5]s is this dataset's key", e.Compacted, e.CompactedOn.UTC().Format(time.DateOnly),
+		e.DataOn.UTC().Format(time.DateOnly), e.UploadID, e.Key)
 }
 
 // writerError is Error for a writer's refusal, whose head names the version
@@ -1273,19 +1298,27 @@ type ManifestStorageGuard struct {
 	writerSeals    bool     // the writer seals the version it writes (WriterSeals, #2363 review 3)
 	trustIn        string   // where the writer's trusted keys are listed (TrustListedIn, #2430 review)
 
-	mu        sync.Mutex
-	versions  map[string]*storedManifest
-	own       map[int]*ownData // what HEADs of each chain version's own data found
-	vouched   map[string]bool  // whether each chain version vouches for what it names (#1618)
-	judged    bool             // the chain was judged (#1615)
-	chainErr  error            // what judging it refused
-	chainErrs []error          // chainErr's refusals, each once (onceEach)
-	writing   bool             // CheckChain is judging the chain, for a writer
+	mu       sync.Mutex
+	versions map[string]*storedManifest
+	own      map[int]*ownData // what HEADs of each chain version's own data found
+	// heads holds what headData found for each data object key, so a check
+	// HEADs an object once (#2396 item 2): CheckChain judged a version's
+	// object (ownOf), then again as one a newer version names under its root
+	// (checkForeign).
+	heads     map[string]headResult
+	vouched   map[string]bool // whether each chain version vouches for what it names (#1618)
+	judged    bool            // the chain was judged (#1615)
+	chainErr  error           // what judging it refused
+	chainErrs []error         // chainErr's refusals, each once (onceEach)
+	writing   bool            // CheckChain is judging the chain, for a writer
 	// deferred maps a chain version none of whose own data was seen to the
 	// versions that are judged against its objects as they are read.
 	deferred map[int][]int
 	refused  []error
 	notes    []string
+	// oldData holds the note of each encrypted manifest's refusals for old
+	// data under one key, so they are one note (noteOldData, #2396 item 2).
+	oldData map[string]*oldDataGroup
 	// prejudged holds what JudgeStored refused, by key (#2148).
 	prejudged map[string]error
 }
@@ -1359,7 +1392,7 @@ type ownData struct {
 func NewManifestStorageGuard(c S3ObjectReader, bucket, prefix, uploadID string) *ManifestStorageGuard {
 	return &ManifestStorageGuard{c: c, bucket: bucket, prefix: prefix, uploadID: uploadID,
 		since: kmsManifestsSince, versions: map[string]*storedManifest{}, own: map[int]*ownData{},
-		vouched: map[string]bool{}, deferred: map[int][]int{}}
+		heads: map[string]headResult{}, vouched: map[string]bool{}, deferred: map[int][]int{}}
 }
 
 // FailReads makes a read of data whose manifest is refused fail with the
@@ -1526,7 +1559,7 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	// version's key, which takes a HEAD of its manifest.
 	var links []error
 	for i := 1; i < len(g.chain.versions); i++ {
-		links = append(links, g.sealedLinkVerdict(ctx, i), g.keyOverVerdict(ctx, i))
+		links = append(links, g.sealedLinkVerdict(ctx, i), g.keyOverVerdict(ctx, i), g.sealedOverPlaintextVerdict(ctx, i))
 	}
 	if err := errors.Join(append([]error{w.verdict}, links...)...); err != nil {
 		if w.lookup != nil {
@@ -1590,6 +1623,35 @@ func (g *ManifestStorageGuard) failedWalk(ctx context.Context, i int, err error)
 		return walk{verdict: g.refuseStoredOver(ctx, i, err)}
 	}
 	return walk{lookup: err}
+}
+
+// sealedOverPlaintextVerdict is CheckHead's verdict on chain version i when
+// it is encrypted and builds on a plaintext version (#2396 item 3): judged as
+// the HEAD is (judgeSealed), against its own data and the data at and below
+// the version it builds on, as a read judges it. Its link judges nothing:
+// someone who may seal under another key could plant it over a genuine
+// plaintext version, and a HEAD sealed under that key over it, and plain
+// verify passed both, which a restore refuses. A failed HEAD is returned as
+// one is for the HEAD: nothing shows how the data is stored. nil for any
+// other version, and for one whose key the read didn't learn, which its link
+// refuses.
+func (g *ManifestStorageGuard) sealedOverPlaintextVerdict(ctx context.Context, i int) error {
+	v := g.chain.versions[i]
+	if _, ok := g.chain.index[v.parent]; !ok || v.parent == "" || !g.manifestOf(ctx, v.id).encrypted ||
+		g.manifestOf(ctx, v.parent).encrypted {
+		return nil
+	}
+	// #2493 review nit 1: one whose key the read didn't learn is judged by
+	// its link (sealedLinkVerdict), and judgeSealed returns that refusal
+	// again, which CheckHead's errors.Join would hold twice.
+	if v.src.KeyID == "" {
+		return nil
+	}
+	w := g.judgeVersion(ctx, i)
+	if w.verdict != nil {
+		return w.verdict
+	}
+	return w.lookup
 }
 
 // ErrDataObjectMissing is wrapped by CheckHead's error when it found no data
@@ -2832,13 +2894,33 @@ func (g *ManifestStorageGuard) storedOverError(ctx context.Context, i int, over 
 		sm.uploadID, g.bucket, over[0], more, sm.location, written.UTC().Format(time.RFC3339))
 }
 
+// headResult is what headData found for a data object key.
+type headResult struct {
+	at  string
+	out *s3.HeadObjectOutput
+	err error
+}
+
 // headData HEADs data object key and, when it isn't there or S3 refuses the
 // HEAD, the object at each of the other keys a read looks for it at, in turn
 // (alternatesOf: #1105, #1637). at is the key the object was found at. The
 // error names the key; when the object is at none of them, it is the first
 // HEAD of an alternate that failed otherwise, else a refusal when any HEAD was
-// refused, and NotFound when the object is at none of the keys.
+// refused, and NotFound when the object is at none of the keys. It HEADs each
+// key once a guard, and answers again from what it found (#2396 item 2).
 func (g *ManifestStorageGuard) headData(ctx context.Context, key string) (at string, out *s3.HeadObjectOutput, err error) {
+	if r, ok := g.heads[key]; ok {
+		return r.at, r.out, r.err
+	}
+	at, out, err = g.headDataOnce(ctx, key)
+	if g.heads != nil {
+		g.heads[key] = headResult{at: at, out: out, err: err}
+	}
+	return at, out, err
+}
+
+// headDataOnce is headData's HEADs of key and its alternates.
+func (g *ManifestStorageGuard) headDataOnce(ctx context.Context, key string) (at string, out *s3.HeadObjectOutput, err error) {
 	head := func(k string) (*s3.HeadObjectOutput, error) {
 		out, err := g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(g.bucket), Key: aws.String(k)})
 		if err != nil {
@@ -3343,16 +3425,100 @@ type sealedRead struct {
 // version's, which verify --deep finds by the file's checksum.
 func (g *ManifestStorageGuard) refuseSealedData(ctx context.Context, owner *storedManifest, refusal *ManifestKeyError,
 	stored time.Time) error {
-	if !g.before(stored) || !g.storedBefore(ctx, owner) {
+	if !g.before(stored) {
 		return g.refuseKey(refusal)
 	}
-	g.notes = append(g.notes, fmt.Sprintf("upload %s's encrypted manifest %s is sealed under KMS key %s, and %s. That data and "+
-		"upload %s's manifest were stored before v0.44.0 (the manifest on %s); releases before v0.43.0 stored a "+
-		"--kms-key-id upload's data under the bucket's default encryption, so that data's key doesn't show whether the "+
-		"manifest is the dataset's",
-		refusal.UploadID, refusal.Location, refusal.Key, refusal.judged(), owner.uploadID,
-		owner.written.UTC().Format(time.DateOnly)))
+	if !g.storedBefore(ctx, owner) {
+		if g.compactedSince(owner) {
+			refusal.Compacted, refusal.CompactedOn, refusal.DataOn = owner.uploadID, owner.written, stored
+		}
+		return g.refuseKey(refusal)
+	}
+	g.noteOldData(refusal, owner)
 	return nil
+}
+
+// compactedSince reports whether owner, the manifest of the version whose
+// data stored before v0.44.0 refuseSealedData refuses, is a plaintext one S3
+// dated since and that names data outside its own upload's root, as one
+// dataset prune's compaction stores again does (#2396 item 1). Nothing else
+// shows a version was compacted: a field its manifest recorded, anyone who may
+// write to the bucket could write. What it names is manifest content too, but
+// it only adds a hedged cause to a refusal, and never excuses one. Prune
+// rewrites a kept version whose parent it prunes even when it names only its
+// own data (compactions), so such a version isn't taken to be compacted.
+func (g *ManifestStorageGuard) compactedSince(owner *storedManifest) bool {
+	if owner == nil || owner.encrypted || !owner.found || owner.err != nil || owner.written.IsZero() ||
+		g.before(owner.written) || g.chain == nil {
+		return false
+	}
+	i, ok := g.chain.index[owner.uploadID]
+	return ok && g.chain.versions[i].foreign != ""
+}
+
+// oldDataNamed is how many more versions the note of old data names by
+// upload (noteOldData); the rest it counts.
+const oldDataNamed = 5
+
+// oldDataGroup is the note of an encrypted manifest's refusals for the data of
+// versions stored, with their manifests, before v0.44.0 (noteOldData): at is
+// the note's place in the guard's notes, first the text of the first such
+// refusal and owner its version, and more the versions of the others.
+type oldDataGroup struct {
+	at           int
+	first, owner string
+	more         []string
+}
+
+// noteOldData notes refusal, of an encrypted manifest for data that, with
+// owner, its version's manifest, was stored before v0.44.0
+// (refuseSealedData). The refusals of one manifest for data under one key
+// are one note (#2396 item 2): an encrypted version over fifty such versions
+// got fifty near-identical notes on every read. The note names the first
+// version's data, and the others by count, and by upload up to oldDataNamed.
+func (g *ManifestStorageGuard) noteOldData(refusal *ManifestKeyError, owner *storedManifest) {
+	stored := refusal.Want
+	if refusal.Data != nil {
+		stored = refusal.Data.String()
+	}
+	group := refusal.UploadID + "\x00" + refusal.Key + "\x00" + stored
+	if n, ok := g.oldData[group]; ok {
+		if owner.uploadID != n.owner && !slices.Contains(n.more, owner.uploadID) {
+			n.more = append(n.more, owner.uploadID)
+			g.notes[n.at] = n.String()
+		}
+		return
+	}
+	n := &oldDataGroup{at: len(g.notes), owner: owner.uploadID, first: fmt.Sprintf("upload %s's encrypted manifest %s is sealed under KMS key "+
+		"%s, and %s. That data and upload %s's manifest were stored before v0.44.0 (the manifest on %s); releases "+
+		"before v0.43.0 stored a --kms-key-id upload's data under the bucket's default encryption, so that data's key "+
+		"doesn't show whether the manifest is the dataset's",
+		refusal.UploadID, refusal.Location, refusal.Key, refusal.judged(), owner.uploadID,
+		owner.written.UTC().Format(time.DateOnly))}
+	if g.oldData == nil {
+		g.oldData = map[string]*oldDataGroup{}
+	}
+	g.oldData[group] = n
+	g.notes = append(g.notes, n.String())
+}
+
+// String is the note: the first refusal's, and the count and uploads of the
+// others.
+func (n *oldDataGroup) String() string {
+	if len(n.more) == 0 {
+		return n.first
+	}
+	if len(n.more) == 1 {
+		return fmt.Sprintf("%s. The same is true of the data of 1 more version, stored the same way before v0.44.0, "+
+			"with its manifest: upload %s", n.first, n.more[0])
+	}
+	named := n.more[:min(len(n.more), oldDataNamed)]
+	list := strings.Join(named[:len(named)-1], ", ") + " and " + named[len(named)-1]
+	if len(n.more) > len(named) {
+		list = strings.Join(named, ", ") + fmt.Sprintf(" and %d more", len(n.more)-len(named))
+	}
+	return fmt.Sprintf("%s. The same is true of the data of %d more versions, stored the same way before v0.44.0, "+
+		"with their manifests: uploads %s", n.first, len(n.more), list)
 }
 
 // before reports whether an object S3 dated stored was stored before v0.44.0

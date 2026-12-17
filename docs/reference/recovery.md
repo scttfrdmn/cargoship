@@ -852,6 +852,20 @@ version under the new key: `sync --force --kms-key-id NEW --encrypt-manifest`. I
 either key isn't the dataset's, treat it as an incident, as above, and give readers
 `kms:Decrypt` on the dataset's keys only.
 
+If the refusal says a version's manifest `was stored on DATE, after its data`,
+and names `dataset prune`'s compaction, that data was stored before v0.44.0,
+which a release before v0.43.0 may have stored under the bucket's default key
+([#946](https://github.com/scttfrdmn/cargoship/issues/946)). Data that old gets
+only a warning when its version's manifest is as old, but a compaction stores the
+manifest again, dated when it ran
+([#2396](https://github.com/scttfrdmn/cargoship/issues/2396)). Compaction
+explains only the data's age, not the key the encrypted manifest is sealed
+under. If you compacted that version and that key is the dataset's, trust both
+keys as above, or store its data again under the dataset's key, as the #946
+steps
+[below](#data-uploaded-before-v0-43-0-or-v0-44-0-isn-t-stored-as-you-asked) do.
+Otherwise treat it as an incident.
+
 If the refusal says the manifest names data stored with SSE-S3, or with no
 server-side encryption, not under a KMS key, no CargoShip writer since v0.51.0
 stored that data. Find out which of these it is:
