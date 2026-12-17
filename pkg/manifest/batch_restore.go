@@ -2520,17 +2520,26 @@ func caseInsensitive(root *os.Root, warn io.Writer) (insensitive bool, assumed e
 }
 
 // removeProbe removes name, the file a probe created in the directory root
-// holds, to check whether the destination does what says, and says on warn
-// when it can't, naming the file left there and why (#2490). An ACL that
-// lets a file be made there and none be removed leaves it, and the probe
-// left it without a word. The answer the probe found stands: it was found
-// before the remove.
+// holds to check whether the destination does what what says (as "ignores
+// case"), and says on warn when it can't, naming the file left there,
+// escaped, and why (#2490). A directory that lets a file be made in it and
+// none be removed, as under an ACL on macOS or with the append-only
+// attribute on Linux, leaves it, and the probe left it without a word. The
+// same ACL or attribute usually stops the user too, and root on Linux, so
+// it says when the file can be deleted (the #2523 review). The answer the
+// probe found stands: it was found before the remove.
 func removeProbe(root *os.Root, name, what string, warn io.Writer) {
 	if err := root.Remove(name); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  Couldn't remove %q, created to check whether the destination %s, so it is left "+
-			"there (%v): delete it by hand\n", filepath.Join(root.Name(), name), what, errOf(err))
+			"there (%v): %s\n", filepath.Join(root.Name(), name), what, errOf(err), deleteLeftOnce)
 	}
 }
+
+// deleteLeftOnce is when what a probe, or a check of a restore's
+// destination, left there can be deleted: the ACL or attribute that kept
+// it from being removed usually keeps the user from it too (the #2523
+// review).
+const deleteLeftOnce = "delete it once the ACL or attributes of the directory that holds it allow it"
 
 // platformCaseInsensitive is the usual default: macOS and Windows filesystems
 // ignore case, Linux ones don't.
