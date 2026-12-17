@@ -102,9 +102,10 @@ func (e *NoStoredFilesError) Error() string {
 // none of them, so with one file there the resume left every other one out of
 // its manifest and deleted the objects that held them, where an uninterrupted
 // run would have stored them all. The cap is sync's: the --max-delete-percent
-// the sync ran with, or a ghostship watch path's max_delete_percent, which the
-// resume state saves, and otherwise manifest.DefaultMaxDeletePercent. A resume
-// takes no guard flags, and 100 turns the cap off, as it does sync's.
+// the sync ran with, or a ghostship watch path's max_delete_percent, or an
+// upload --incremental's --max-delete-percent (#2483), which the resume state
+// saves, and otherwise manifest.DefaultMaxDeletePercent. A resume takes no
+// guard flags, and 100 turns the cap off, as it does sync's.
 type StoredFilesGoneError struct {
 	UploadID string
 	Root     string   // the source root the upload records
@@ -112,11 +113,16 @@ type StoredFilesGoneError struct {
 	Stored   int      // how many files the upload stored
 	Gone     []string // the paths of those of them that aren't there now, sorted
 	// MaxPercent is the cap, and Saved says where it came from: "" for the
-	// default, or resume.CycleSync or resume.CycleGhostship for the one the
-	// upload's state saved.
+	// default, or resume.CycleSync, resume.CycleGhostship or SavedByUpload
+	// for the one the upload's state saved.
 	MaxPercent int
 	Saved      string
 }
+
+// SavedByUpload is StoredFilesGoneError.Saved for a cap that `upload
+// --incremental --max-delete-percent` set (#2483 review round 2): its state
+// saves the cap and no cycle.
+const SavedByUpload = "upload"
 
 // goneNamed is how many of the files it lacks a StoredFilesGoneError names.
 const goneNamed = 5
@@ -139,6 +145,8 @@ func (e *StoredFilesGoneError) Error() string {
 		limit = fmt.Sprintf("the %d%% cap the sync ran with (--max-delete-percent)", e.MaxPercent)
 	case resume.CycleGhostship:
 		limit = fmt.Sprintf("the %d%% cap of the watch path (max_delete_percent)", e.MaxPercent)
+	case SavedByUpload:
+		limit = fmt.Sprintf("the %d%% cap the upload ran with (upload --incremental --max-delete-percent)", e.MaxPercent)
 	}
 	return fmt.Sprintf("refusing to resume upload %s: %d of the %d files it stored from %s are not there now, over "+
 		"%s: %s%s. The resume would leave them out of the upload and delete the objects that hold them. A source "+
@@ -179,7 +187,11 @@ func (p *Pipeline) refuseNoStoredFiles() error {
 	if pct := p.config.MaxDeletePercent; pct > 0 {
 		refused.MaxPercent, refused.Saved = pct, p.config.SyncCycle
 		if refused.Saved == "" {
-			refused.Saved = resume.CycleSync
+			// #2483 review round 2: a cap with no cycle is an upload
+			// --incremental's. A sync's state has saved its cycle since
+			// before it saved a cap (#1625, #1959), so it took every cap
+			// for a sync's, and named "the cap the sync ran with".
+			refused.Saved = SavedByUpload
 		}
 	}
 	return refused

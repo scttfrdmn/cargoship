@@ -60,7 +60,11 @@ JSON output (--json):
   the changed files only, for an incremental run), direct, storage_class
   (empty with auto_tier), skipped {symlinks, special}, and previous_upload_id
   for an incremental run. sync adds dataset_id and version, and deleted with
-  --track-deletes. When there is nothing to upload, upload_id is empty,
+  --track-deletes. sync and upload --incremental add sync_type (full or
+  incremental) when they have changes, and full_version_reason when they
+  store a full version in place of one built on what is stored (upload's,
+  in place of a chain with a version held rooted). When there is nothing to
+  upload, upload_id is empty,
   unchanged is true, and direct is how the version it follows stores its
   files. When the upload --resume would resume already completed,
   already_completed is true, upload_id and manifest_key are that upload's, and
@@ -114,6 +118,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --incremental                      Enable incremental sync: only upload new or changed files
       --json                             Print one JSON result object on stdout when the run ends (progress and logs go to stderr)
       --kms-key-id string                AWS KMS key ID or ARN for encryption (data chunks encrypted with SSE-KMS)
+      --max-delete-percent int           With --incremental, refuse a full version stored in place of a version built on a chain with a version held rooted (#2141) that leaves out more than this share (1-100) of the dataset's files. It is also the largest share of the files a run may leave out because they vanished, were replaced or changed while it read them (50 without the flag). 100 turns these caps off (default 50)
       --no-file-checksums                Disable per-file content checksums (faster uploads, but 'verify --deep' can't confirm per-file integrity, and a resume takes a stored file as unchanged on its size and modification time alone)
       --optimization                     Pace each chunk upload with a BBR-fed congestion pacer that backs off on S3 503 SlowDown (--congestion-control picks the algorithm) (default true)
       --prev-manifest string             Path to previous manifest JSON (or .json.gz) for incremental sync
