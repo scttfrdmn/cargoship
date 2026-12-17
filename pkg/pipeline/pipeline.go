@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -947,7 +946,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 	if p.resumeIdx != nil {
 		// #904: number this run's chunks above every stored one, so a re-uploaded
 		// chunk's key can't overwrite a stored chunk that other entries still use.
-		p.scanner.chunkIDSeq = int64(p.resumeIdx.nextChunkID)
+		p.scanner.chunkIDSeq.Store(int64(p.resumeIdx.nextChunkID))
 	}
 
 	// Issue #166: Check if we should use direct upload (fast path for small files)
@@ -1363,7 +1362,7 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		// Update progress
 		p.progress.mu.Lock()
 		p.progress.progress.ChunksCompleted++
-		p.progress.progress.BytesProcessed += atomic.LoadInt64(&job.ArchiveSize)
+		p.progress.progress.BytesProcessed += job.ArchiveSize.Load()
 		// #1766: but the files left out.
 		p.progress.progress.FilesProcessed += int64(job.Chunk.FileCount - len(left))
 		if job.Error == nil {
