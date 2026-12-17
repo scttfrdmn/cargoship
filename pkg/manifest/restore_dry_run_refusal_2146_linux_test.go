@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,31 +30,73 @@ func mkdirCheckIsDefinite(t *testing.T, dir string) bool {
 // /proc/self/mountinfo; "" when there is none.
 func readOnlyDir(t *testing.T) string {
 	t.Helper()
+	if dirs := readOnlyDirs(t); len(dirs) > 0 {
+		return dirs[0]
+	}
+	return ""
+}
+
+// readOnlyDirs returns each directory mounted read-only that a process can
+// look in, from /proc/self/mountinfo: one whose mount, or filesystem, is
+// read-only there (#2476), and that statfs reports as on a read-only mount
+// (ST_RDONLY), as the dry run's check finds it. Only those mountinfo lists
+// as read-only are asked statfs, which would mount an automount, or hang on
+// a stale NFS one (the #2499 review, N3). Each is one in which os.Mkdir, as
+// the restore makes its destination, fails for "read-only file system":
+// procfs's mounts, which a container mounts read-only over parts of /proc,
+// give ENOENT.
+func readOnlyDirs(t *testing.T) []string {
+	t.Helper()
 	f, err := os.Open("/proc/self/mountinfo")
 	if err != nil {
-		return ""
+		return nil
 	}
 	defer func() { _ = f.Close() }()
+	var dirs []string
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		// ID parent major:minor root mountpoint options ...
+		// ID parent major:minor root mountpoint options [optional...] - fstype source super-options
 		fields := strings.Fields(sc.Text())
-		if len(fields) < 6 || !strings.HasPrefix(fields[5], "ro") {
+		sep := slices.Index(fields, "-")
+		if len(fields) < 6 || sep < 6 || sep+3 >= len(fields) {
 			continue
 		}
-		if opts := strings.Split(fields[5], ","); opts[0] != "ro" {
+		if !slices.Contains(strings.Split(fields[5], ","), "ro") && !slices.Contains(strings.Split(fields[sep+3], ","), "ro") {
 			continue
 		}
 		dir := strings.ReplaceAll(fields[4], `\040`, " ")
+		var st unix.Statfs_t
+		if err := unix.Statfs(dir, &st); err != nil || st.Flags&unix.ST_RDONLY == 0 {
+			continue
+		}
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(dir, "cargoship-2146-out")); !errors.Is(err, os.ErrNotExist) {
+		out := filepath.Join(dir, "cargoship-2146-out")
+		if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		return dir
+		if err := os.Mkdir(out, 0o700); !errors.Is(err, unix.EROFS) {
+			if err == nil {
+				_ = os.Remove(out)
+			}
+			continue
+		}
+		dirs = append(dirs, dir)
 	}
-	return ""
+	return dirs
+}
+
+// skipWithoutReadOnlyMount skips t, for why, unless CARGOSHIP_REQUIRE_RO_MOUNT
+// is set, as the CI job that makes read-only mounts for these tests sets it
+// (the #2499 review, I4): then it fails, as a test that would otherwise skip
+// unseen.
+func skipWithoutReadOnlyMount(t *testing.T, why string) {
+	t.Helper()
+	if os.Getenv("CARGOSHIP_REQUIRE_RO_MOUNT") != "" {
+		t.Fatalf("%s, and CARGOSHIP_REQUIRE_RO_MOUNT is set", why)
+	}
+	t.Skip(why)
 }
 
 // TestDestDirRefusal_ARestoreToAReadOnlyVolume pins N2 of the #2448
@@ -67,7 +110,7 @@ func readOnlyDir(t *testing.T) string {
 func TestDestDirRefusal_ARestoreToAReadOnlyVolume(t *testing.T) {
 	ro := readOnlyDir(t)
 	if ro == "" {
-		t.Skip("no volume is mounted read-only here")
+		skipWithoutReadOnlyMount(t, "no volume is mounted read-only here")
 	}
 	dest := filepath.Join(ro, "cargoship-2146-out")
 	err := destDirRefusal(dest)

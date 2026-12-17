@@ -161,8 +161,10 @@ direct dataset into chunks, and upload's four flags above choose an
 incremental's mode outright too. Such a prune is refused. A kept range that
 starts at a full version compacts nothing, so it prunes whatever mode the older
 versions were stored in. A plain upload starts a dataset of its own, so it is
-no full version of an upload --incremental chain's dataset; sync --force of the
-same directory to the same destination writes one.
+no full version of an upload --incremental chain's dataset. sync --force of the
+same directory to the same destination writes one, and since v0.54.0 so does
+upload --incremental in place of a version built on a chain with a version held
+rooted (https://github.com/scttfrdmn/cargoship/issues/2141).
 
 A kept version whose chain's versions were uploaded from different source
 directories (an upload --incremental --prev-manifest of a parent from another
@@ -179,7 +181,10 @@ every kept version records that its sync doesn't track deletes, the dataset
 promises that a file deleted from the source stays in the backup, so a prune
 that drops a file no version recorded deleted is refused, in a dry run too;
 --allow-dropping-files prunes it anyway. A version written before v0.52.0
-records neither, so it only warns.
+records neither, so it only warns. Since v0.54.0 upload --incremental records
+it too, for the full version it stores in place of a chain with a version held
+rooted, and for a version built on one that records it, so such a dataset is
+held to the same promise; one built on any other records neither, as before.
 
 ```
 cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]

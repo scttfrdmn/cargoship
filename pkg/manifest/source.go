@@ -469,6 +469,10 @@ type ManifestKeyError struct {
 	OverWritten            time.Time
 	OverDataInherited      bool
 	More                   int
+	// TrustIn is where a writer's trusted keys are listed, as its refusal
+	// names it (ManifestStorageGuard.TrustListedIn, #2430 review): "" for
+	// --trust-manifest-key.
+	TrustIn string
 }
 
 // sealedWhy is why a manifest sealed under another key than its dataset's is
@@ -489,8 +493,8 @@ func (e *ManifestKeyError) Error() string {
 	if e.Key == "" {
 		return fmt.Sprintf("upload %s's encrypted manifest %s was read, but KMS didn't report which key unwrapped its data "+
 			"key, and its envelope names no one key KMS checked. Nothing shows it is sealed under a key of this dataset, so "+
-			"it is not trusted; --trust-manifest-key can't name a key that wasn't reported, so read it through AWS KMS, "+
-			"which reports the key", e.UploadID, e.Location)
+			"it is not trusted; %s can't name a key that wasn't reported, so read it through AWS KMS, which reports the "+
+			"key", e.UploadID, e.Location, e.trustList())
 	}
 	head := fmt.Sprintf("upload %s's encrypted manifest %s is sealed under KMS key %s", e.UploadID, e.Location, e.Key)
 	switch {
@@ -528,35 +532,77 @@ func (e *ManifestKeyError) writerError(head string) string {
 	if e.DataKey != "" && e.Key == "" {
 		// #2402 review 5: S3 names no key, so no key trusted gets past it,
 		// as no read's does.
-		fmt.Fprintf(&b, ". A writer builds only on versions sealed under its own key (%s) or a key --trust-manifest-key "+
-			"names, and a version sealed over a plaintext one is judged, as a read judges it, by the key of the first "+
-			"data under a KMS key at or below the plaintext one. %s. S3 names no key ID for that data, as a store that "+
-			"omits it reports the AWS managed key's, so nothing shows it is under a key of this dataset, and no key can "+
-			"be trusted for it: a read refuses it too. If you know the data, store it again under %s (aws s3 cp with "+
-			"--sse aws:kms --sse-kms-key-id %s); otherwise someone else stored it, and the dataset was tampered with. "+
-			"Or write a full version under %s, which builds on none %s", e.Writer, plaintextDataWhy, before,
+		fmt.Fprintf(&b, ". A writer builds only on versions sealed under its own key (%s) or a key %s, and a version "+
+			"sealed over a plaintext one is judged, as a read judges it, by the key of the first data under a KMS key at "+
+			"or below the plaintext one. %s. S3 names no key ID for that data, as a store that omits it reports the AWS "+
+			"managed key's, so nothing shows it is under a key of this dataset, and no key can be trusted for it: a read "+
+			"refuses it too. If you know the data, store it again under %s (aws s3 cp with --sse aws:kms "+
+			"--sse-kms-key-id %s); otherwise someone else stored it, and the dataset was tampered with. Or write a full "+
+			"version under %s, which builds on none %s", e.Writer, e.trustNames(), plaintextDataWhy, before,
 			shellarg.Quote(before), before, fullVersionWays)
 		return b.String()
 	}
 	if e.DataKey != "" {
 		// #2363 review 3: the key of a plaintext version's data, which a read
 		// judges the version sealed over it by.
-		fmt.Fprintf(&b, ". A writer builds only on versions sealed under its own key (%s) or a key --trust-manifest-key "+
-			"names, and a version sealed over a plaintext one is judged, as a read judges it, by the key of the first "+
-			"data under a KMS key at or below the plaintext one. %s. If %s isn't a key you know, someone else stored that "+
-			"version, and the dataset was tampered with; if it is a key of this dataset (its key before a move to %s), "+
-			"pass --trust-manifest-key %s on each run while a version whose data is under it is in the chain. If %s is "+
-			"the account's AWS managed key (aws kms describe-key --key-id alias/aws/s3 shows that key's ARN), don't trust "+
-			"it on each run, as that accepts a plaintext version anyone who may write to the bucket stores under it: "+
-			"write a full version under %s instead, which builds on none %s", e.Writer, plaintextDataWhy, e.Key, before,
-			shellarg.Quote(e.Key), e.Key, before, fullVersionWays)
+		fmt.Fprintf(&b, ". A writer builds only on versions sealed under its own key (%s) or a key %s, and a version "+
+			"sealed over a plaintext one is judged, as a read judges it, by the key of the first data under a KMS key at "+
+			"or below the plaintext one. %s. If %s isn't a key you know, someone else stored that version, and the dataset "+
+			"was tampered with; if it is a key of this dataset (its key before a move to %s), %s while a version whose "+
+			"data is under it is in the chain. If %s is the account's AWS managed key (aws kms describe-key --key-id "+
+			"alias/aws/s3 shows that key's ARN), don't trust it on each run, as that accepts a plaintext version anyone "+
+			"who may write to the bucket stores under it: write a full version under %s instead, which builds on none %s",
+			e.Writer, e.trustNames(), plaintextDataWhy, e.Key, before, e.trustIt(e.Key), e.Key, before, fullVersionWays)
 		return b.String()
 	}
-	fmt.Fprintf(&b, ". A writer builds only on versions sealed under its own key (%s) or a key --trust-manifest-key "+
-		"names. %s. If %s isn't a key you know, someone else sealed this version, and the dataset was tampered with; if "+
-		"it is a key of this dataset (its key before a move to %s), pass --trust-manifest-key %s on each run while a "+
-		"version sealed under it is in the chain", e.Writer, sealedWhy, e.Key, before, shellarg.Quote(e.Key))
+	fmt.Fprintf(&b, ". A writer builds only on versions sealed under its own key (%s) or a key %s. %s. If %s isn't a "+
+		"key you know, someone else sealed this version, and the dataset was tampered with; if it is a key of this "+
+		"dataset (its key before a move to %s), %s while a version sealed under it is in the chain", e.Writer,
+		e.trustNames(), sealedWhy, e.Key, before, e.trustIt(e.Key))
 	return b.String()
+}
+
+// trustNames says what names a key a writer trusts: --trust-manifest-key,
+// or the list TrustIn names (#2430 review).
+func (e *ManifestKeyError) trustNames() string {
+	if e.TrustIn != "" {
+		return e.TrustIn + " lists"
+	}
+	return "--trust-manifest-key names"
+}
+
+// trustIt says how a writer is told to trust key k on each run. The flag
+// form quotes k for the shell, as each value a refusal's command names is
+// (shellarg.Quote, #2421 review 7); the list form names it as it is.
+func (e *ManifestKeyError) trustIt(k string) string {
+	if e.TrustIn != "" {
+		return "list " + k + " in " + e.TrustIn + ", for each cycle"
+	}
+	return "pass --trust-manifest-key " + shellarg.Quote(k) + " on each run"
+}
+
+// trustArgs says how a read is told to trust keys, as a writer given no key
+// judges each link (#2430 review 2, R1): --trust-manifest-key for each, each
+// key quoted for the shell (shellarg.Quote, #2421 review 7), or listing them
+// as they are where TrustIn says.
+func (e *ManifestKeyError) trustArgs(keys ...string) string {
+	if e.TrustIn != "" {
+		return "list " + strings.Join(keys, " and ") + " in " + e.TrustIn
+	}
+	quoted := make([]string, len(keys))
+	for i, k := range keys {
+		quoted[i] = shellarg.Quote(k)
+	}
+	return "pass --trust-manifest-key " + strings.Join(quoted, " --trust-manifest-key ")
+}
+
+// trustList names what lists the keys trusted: --trust-manifest-key, or
+// TrustIn.
+func (e *ManifestKeyError) trustList() string {
+	if e.TrustIn != "" {
+		return e.TrustIn
+	}
+	return "--trust-manifest-key"
 }
 
 // fullVersionWays names how each writer writes a full version, which builds
@@ -636,8 +682,8 @@ func (e *ManifestKeyError) way() string {
 	if e.Data != nil {
 		return fmt.Sprintf("if that data is this dataset's (a resume before v0.51.0 that added --kms-key-id stored what "+
 			"it uploaded first outside KMS, as a release before v0.43.0 stored a direct upload's), store it again under "+
-			"%s (aws s3 cp with --sse aws:kms --sse-kms-key-id %s), or pass --trust-manifest-key %s", e.Key,
-			shellarg.Quote(e.Key), shellarg.Quote(e.Key))
+			"%s (aws s3 cp with --sse aws:kms --sse-kms-key-id %s), or %s", e.Key, shellarg.Quote(e.Key),
+			e.trustArgs(e.Key))
 	}
 	if e.Alias != "" {
 		return e.aliasWay() // #2421 review 4
@@ -647,14 +693,13 @@ func (e *ManifestKeyError) way() string {
 		// bucket's default, which may be aws/s3.
 		return fmt.Sprintf("a change of key is trusted only when both keys are. A release before v0.52.0 stored such a "+
 			"version for an upload --incremental without --kms-key-id over an encrypted one, and its data, under the "+
-			"bucket's default encryption. If that is this dataset's history, pass --trust-manifest-key %s "+
-			"--trust-manifest-key %s to read it. If %s is the account's AWS managed key (aws kms describe-key --key-id "+
+			"bucket's default encryption. If that is this dataset's history, %s to read it. If %s is the account's AWS managed key (aws kms describe-key --key-id "+
 			"alias/aws/s3 shows that key's ARN), S3 lets anyone who may write to the bucket store objects under it, so "+
 			"trusting it accepts any plaintext version stored under it over upload %s: trust it only for that read, "+
 			"knowing that. A full version (sync --force --kms-key-id %s --encrypt-manifest) builds on neither version, "+
 			"and stays encrypted, so the versions after it need neither key. If you don't know that history, or %s, "+
-			"someone else stored one of these versions, and the dataset was tampered with", shellarg.Quote(e.Key),
-			shellarg.Quote(e.Want), e.Want, e.UploadID, shellarg.Quote(e.Key), e.Key)
+			"someone else stored one of these versions, and the dataset was tampered with", e.trustArgs(e.Key, e.Want),
+			e.Want, e.UploadID, shellarg.Quote(e.Key), e.Key)
 	}
 	if e.keyChange() {
 		// #2415: both keys, and both versions, which Error's head and judged
@@ -671,9 +716,8 @@ func (e *ManifestKeyError) way() string {
 				"one with " + from + " made before " + before
 		}
 		way := fmt.Sprintf("a change of key is trusted only when both keys are. If %s and %s are both keys of this "+
-			"dataset (a move from %s to %s, %s), pass --trust-manifest-key %s --trust-manifest-key %s. If either isn't a "+
-			"key you know, someone else sealed or stored that version, and the dataset was tampered with", from, to, from,
-			to, how, shellarg.Quote(from), shellarg.Quote(to))
+			"dataset (a move from %s to %s, %s), %s. If either isn't a key you know, someone else sealed or stored that "+
+			"version, and the dataset was tampered with", from, to, from, to, how, e.trustArgs(from, to))
 		if !e.Sealed && !e.Recorded {
 			// #2421 review: S3 reports the ARN of the key an object is
 			// stored under, the AWS managed key's too. A recorded key is the
@@ -684,8 +728,8 @@ func (e *ManifestKeyError) way() string {
 		}
 		return way
 	}
-	return fmt.Sprintf("if %s is a key of this dataset (a sync with --kms-key-id %s), pass --trust-manifest-key %s",
-		e.Key, shellarg.Quote(e.Key), shellarg.Quote(e.Key))
+	return fmt.Sprintf("if %s is a key of this dataset (a sync with --kms-key-id %s), %s", e.Key, shellarg.Quote(e.Key),
+		e.trustArgs(e.Key))
 }
 
 // aliasWay is way for a refusal of an encrypted version below a plaintext
@@ -751,14 +795,14 @@ func (e *ManifestKeyError) aliasWay() string {
 		"them, as upload %[4]s is older: one dated later was stored since. The alias's history: aws kms describe-key "+
 		"--key-id %[11]s --region REGION shows the key the alias names now, in the bucket's region, as an alias is per "+
 		"region, and CloudTrail shows each UpdateAlias, DeleteAlias and CreateAlias of it since: its Event history "+
-		"keeps 90 days, and anything older needs a trail or CloudTrail Lake. If %[1]s is one, pass "+
-		"--trust-manifest-key %[12]s, or write a full version (sync --force --kms-key-id %[12]s --encrypt-manifest), "+
+		"keeps 90 days, and anything older needs a trail or CloudTrail Lake. If %[1]s is one, %[13]s, "+
+		"or write a full version (sync --force --kms-key-id %[12]s --encrypt-manifest), "+
 		"which builds on neither "+
 		"version: a read of it, or of a version after it, needn't trust %[1]s, but a restore that selects upload %[7]s, "+
 		"or a version that builds on it, still reads both, and needs it. If %[1]s is no key %[2]s named while the "+
 		"dataset was written, someone else stored upload %[4]s again, and the dataset was tampered with", e.Key, e.Alias,
 		object, e.UploadID, bucket, path.Dir(key), e.Over, storer, bound, shellarg.Quote(bucket), shellarg.Quote(e.Alias),
-		shellarg.Quote(e.Key))
+		shellarg.Quote(e.Key), e.trustArgs(e.Key)) // #2430: trustArgs
 }
 
 // splitS3URL returns the bucket and key of url, s3://bucket/key; "" for
@@ -1179,6 +1223,7 @@ type ManifestStorageGuard struct {
 	chain          *ReadChain
 	writerKeys     []string // the keys the writer stores the dataset under (WriterKeys, #2363)
 	writerSeals    bool     // the writer seals the version it writes (WriterSeals, #2363 review 3)
+	trustIn        string   // where the writer's trusted keys are listed (TrustListedIn, #2430 review)
 
 	mu       sync.Mutex
 	versions map[string]*storedManifest
@@ -1298,6 +1343,15 @@ func (g *ManifestStorageGuard) WriterSeals(seals bool) *ManifestStorageGuard {
 	return g
 }
 
+// TrustListedIn names where the keys of TrustKeys are listed, for a writer's
+// notes and refusals (#2430 review): a fleet agent run with a config trusts
+// the keys its trust_manifest_keys lists, and refuses --trust-manifest-key.
+// "" names --trust-manifest-key.
+func (g *ManifestStorageGuard) TrustListedIn(where string) *ManifestStorageGuard {
+	g.trustIn = where
+	return g
+}
+
 // Chain tells the guard the chain of versions the read resolved (#1615), so
 // it judges every plaintext version of it, and each version that names
 // another version's data. c must be the chain of the upload the guard reads,
@@ -1369,6 +1423,16 @@ func (g *ManifestStorageGuard) Notes() []string {
 // manifest was found at all, is why the first object looked for wasn't: S3's
 // refusal, or an error that wraps ErrDataObjectMissing when it isn't there.
 // Missing names each object found missing, whatever CheckHead returns.
+//
+// #2464: a plaintext manifest over a version whose manifest is encrypted is
+// judged by the key that version's envelope is sealed under (keyOver)
+// whatever its HEADs of data found, which takes a HEAD of the manifest: data
+// it decides that went unseen, missing or its HEAD refused, and, the #2491
+// review, a HEAD that failed otherwise (a throttle, a 5xx, the network).
+// dvc, list and info judge it by keyOver whatever its data
+// (CheckManifestKeys); verify reported only what was missing, or that it
+// couldn't check. A refusal is joined with that failure, which it returns
+// too.
 func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1376,6 +1440,13 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 		return errors.New("the guard was given no version chain to check")
 	}
 	w := g.judgeVersion(ctx, 0)
+	if w.verdict == nil && (w.lookup != nil || len(w.unseen) > 0) {
+		// #2464: the walk ended on a HEAD that failed, or left data unseen,
+		// without judging the HEAD's key (keyOverWalk). Judge it as
+		// CheckManifestKeys does, by keyOver, beside what is missing, or the
+		// failure. One whose manifest HEAD fails too is judged nil.
+		w.verdict = g.keyOverVerdict(ctx, 0)
+	}
 	// #2300: and every older encrypted version against the encrypted
 	// version it builds on, which takes no request; #2421 review: and every
 	// older plaintext version that builds on an encrypted one against that
@@ -1385,6 +1456,9 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 		links = append(links, g.sealedLinkVerdict(ctx, i), g.keyOverVerdict(ctx, i))
 	}
 	if err := errors.Join(append([]error{w.verdict}, links...)...); err != nil {
+		if w.lookup != nil {
+			return errors.Join(err, w.lookup) // #2491 review: both
+		}
 		return err
 	}
 	switch {
@@ -1540,6 +1614,7 @@ func (g *ManifestStorageGuard) checkSealedKeys(ctx context.Context) []error {
 		key := v.src.KeyID
 		if key == "" {
 			if refusal := g.chain.sealedLink(i); refusal != nil {
+				refusal.TrustIn = g.trustIn
 				g.refused = append(g.refused, refusal) // no key to trust
 				errs = append(errs, refusal)
 			}
@@ -1552,7 +1627,7 @@ func (g *ManifestStorageGuard) checkSealedKeys(ctx context.Context) []error {
 				s := &sealed{key: key, flag: g.trustedKey(key)}
 				if s.flag == "" {
 					s.refusal = &ManifestKeyError{UploadID: v.id, Location: "s3://" + v.src.Bucket + "/" + v.src.Key, Key: key,
-						Want: overKey, Writer: g.writerKeys[0], Over: over}
+						Want: overKey, Writer: g.writerKeys[0], Over: over, TrustIn: g.trustIn}
 				}
 				keys, at = append(keys, s), len(keys)
 			} else if keys[at].refusal != nil {
@@ -1573,8 +1648,8 @@ func (g *ManifestStorageGuard) checkSealedKeys(ctx context.Context) []error {
 			which = fmt.Sprintf("the encrypted manifests of %d versions this writer builds on, the newest upload %s, are",
 				len(s.ids), s.ids[0])
 		}
-		g.notes = append(g.notes, fmt.Sprintf("trusted on request (--trust-manifest-key %s): %s sealed under KMS key %s, "+
-			"not this writer's own key %s", s.flag, which, s.key, g.writerKeys[0]))
+		g.notes = append(g.notes, fmt.Sprintf("trusted on request (%s): %s sealed under KMS key %s, not this writer's "+
+			"own key %s", g.trustedBy(s.flag), which, s.key, g.writerKeys[0]))
 	}
 	return append(errs, g.checkKeysBelowPlaintext(ctx, func(key string) bool {
 		return slices.ContainsFunc(keys, func(s *sealed) bool { return s.refusal != nil && encryption.SameKey(s.key, key) })
@@ -1622,13 +1697,13 @@ func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refu
 		}
 		pm := g.manifestOf(ctx, below)
 		if flag := g.trustedKey(key); flag != "" {
-			g.notes = append(g.notes, fmt.Sprintf("trusted on request (--trust-manifest-key %s): the data of upload %s, "+
-				"%s, a plaintext version this writer builds on, is stored under KMS key %s, not this writer's own key %s",
-				flag, below, object, key, g.writerKeys[0]))
+			g.notes = append(g.notes, fmt.Sprintf("trusted on request (%s): the data of upload %s, %s, a plaintext "+
+				"version this writer builds on, is stored under KMS key %s, not this writer's own key %s",
+				g.trustedBy(flag), below, object, key, g.writerKeys[0]))
 			return
 		}
 		refusal := &ManifestKeyError{UploadID: below, Location: pm.location, Key: key, Want: overKey, DataKey: object,
-			DataUploadID: below, Writer: g.writerKeys[0], Over: over}
+			DataUploadID: below, Writer: g.writerKeys[0], Over: over, TrustIn: g.trustIn}
 		g.refused = append(g.refused, refusal)
 		errs = append(errs, refusal)
 	}
@@ -2480,6 +2555,9 @@ func (g *ManifestStorageGuard) refuse(refusal *UnauthenticatedManifestError) err
 // trusting the operator's own key accepted a version under it built on one
 // sealed, or whose data is stored, under any other key.
 func (g *ManifestStorageGuard) refuseKey(refusal *ManifestKeyError) error {
+	if refusal.TrustIn == "" {
+		refusal.TrustIn = g.trustIn // #2430 review 2, R1
+	}
 	k := g.trustedKey(refusal.Key)
 	switch {
 	case k == "":
@@ -2488,19 +2566,29 @@ func (g *ManifestStorageGuard) refuseKey(refusal *ManifestKeyError) error {
 		if what == nil {
 			what = errors.New(refusal.judged())
 		}
-		g.notes = append(g.notes, fmt.Sprintf("trusted on request (--trust-manifest-key %s): upload %s's encrypted "+
-			"manifest %s is sealed under KMS key %s: %v", k, refusal.UploadID, refusal.Location, refusal.Key, what))
+		g.notes = append(g.notes, fmt.Sprintf("trusted on request (%s): upload %s's encrypted manifest %s is sealed "+
+			"under KMS key %s: %v", g.trustedBy(k), refusal.UploadID, refusal.Location, refusal.Key, what))
 		return nil
 	default:
 		if w := g.trustedKey(refusal.Want); w != "" {
-			g.notes = append(g.notes, fmt.Sprintf("trusted on request (--trust-manifest-key %s and %s): upload %s's "+
-				"encrypted manifest %s is sealed under KMS key %s, and %s", w, k, refusal.UploadID, refusal.Location,
-				refusal.Key, refusal.judged()))
+			g.notes = append(g.notes, fmt.Sprintf("trusted on request (%s): upload %s's encrypted manifest %s is sealed "+
+				"under KMS key %s, and %s", g.trustedBy(w+" and "+k), refusal.UploadID, refusal.Location, refusal.Key,
+				refusal.judged()))
 			return nil
 		}
 	}
 	g.refused = append(g.refused, refusal)
 	return refusal
+}
+
+// trustedBy says what trusted k, keys of TrustKeys, for a note:
+// --trust-manifest-key, or the list TrustListedIn names (#2430 review N1;
+// review 2, R1, for a read's refusal too).
+func (g *ManifestStorageGuard) trustedBy(k string) string {
+	if g.trustIn != "" {
+		return g.trustIn + " lists " + k
+	}
+	return "--trust-manifest-key " + k
 }
 
 // trustedKey returns the key TrustKeys names that is key; "" when none is.

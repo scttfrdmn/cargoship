@@ -300,6 +300,30 @@ jobs:
           go test -count=1 -run 'TestDialerSetsCongestionOnRealSocket' -v ./pkg/aws/config/ | tee test-cc.log
           grep -q -- '--- PASS: TestDialerSetsCongestionOnRealSocket/bbr' test-cc.log
 
+      # #2476, #2499 review I4: a GitHub Ubuntu VM has no read-only mount, so
+      # the tests that compare a dry run's reasons on one with the restore's
+      # skip unseen. Make a read-only bind mount over a writable filesystem and
+      # a filesystem mounted read-only, each holding root's directories of the
+      # modes the tests compare. CARGOSHIP_REQUIRE_RO_MOUNT=1 makes a skip for
+      # want of one a failure.
+      - name: Prove the dry run's reasons on read-only mounts
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/cargoship-ro"
+          sudo mkdir -p "$base/bind" "$base/fs"
+          sudo mount -t tmpfs -o size=1m tmpfs "$base/fs"
+          for d in "$base/bind" "$base/fs"; do
+            sudo mkdir -m 0700 "$d/nox"
+            sudo mkdir -m 0311 "$d/x00"
+            sudo mkdir -m 0555 "$d/rx"
+            sudo mkdir -m 0777 "$d/wx"
+          done
+          sudo mount --bind "$base/bind" "$base/bind"
+          sudo mount -o remount,bind,ro "$base/bind"
+          sudo mount -o remount,ro "$base/fs"
+          CARGOSHIP_REQUIRE_RO_MOUNT=1 go test -count=1 -v -run 'TestCanMakeIn|TestDestDirRefusal|TestDryRunRetrievalRefusal' ./pkg/manifest/ | grep -E -- '^(--- |ok|FAIL|PASS)|checked'
+          sudo umount "$base/bind" "$base/fs"
+
       - name: Run tests with race detector
         run: go test ./... -short -race -timeout=15m
 
