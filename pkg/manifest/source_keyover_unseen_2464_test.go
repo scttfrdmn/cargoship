@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -20,7 +23,11 @@ import (
 // version's data found outside KMS, nothing about the manifest at all, while
 // a restore, dvc, list and info refused the change of key. CheckHead now
 // judges the HEAD's key when its own data is unseen, and reports the refusal,
-// or its note, beside what is missing.
+// or its note, beside what is missing. #2491 review: so it does when a HEAD
+// of its data fails otherwise, as a throttle (SlowDown) does, which ended the
+// walk, and verify said only "not checked": the refusal is joined with the
+// failure. A plaintext version over a plaintext one takes no HEAD of its
+// manifest, as before.
 func TestManifestStorageGuard_CheckHeadJudgesTheKeyOfAHeadWhoseDataIsUnseen(t *testing.T) {
 	k := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/mine"}
 	other := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/other"}
@@ -37,6 +44,9 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeyOfAHeadWhoseDataIsUnseen(t *t
 	sealed := func(e ObjectEncryption, d *storedObject) chainVersion {
 		return chainVersion{id: "v1", encrypted: true, manifest: at(e, now), data: d}
 	}
+	// v1, a plaintext version, its data outside KMS.
+	plain := chainVersion{id: "v1", manifest: at(sses3, old), data: data(sses3)}
+	slowDown := &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate."}
 
 	for _, tc := range []struct {
 		name string
@@ -44,7 +54,10 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeyOfAHeadWhoseDataIsUnseen(t *t
 		// whose data is removed, v2 unless set.
 		v2, v1 chainVersion
 		gone   string
-		trust  []ObjectEncryption
+		// throttled is true when the HEAD of v2's data fails with
+		// SlowDown, which ends the walk, in place of the data removed.
+		throttled bool
+		trust     []ObjectEncryption
 		// refused is true when the change of key is refused; noted, when
 		// it is trusted, and noted.
 		refused, noted bool
@@ -68,6 +81,17 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeyOfAHeadWhoseDataIsUnseen(t *t
 			gone: "v1", refused: true},
 		{name: "v1's data missing, the HEAD's outside KMS, both keys trusted", v2: head(data(sses3)),
 			v1: sealed(other, data(k)), gone: "v1", trust: []ObjectEncryption{k, other}, noted: true},
+		// The #2491 review, Nit 1: a HEAD of v2's data throttled.
+		{name: "a HEAD of the HEAD's data throttled, v1 sealed under another key", v1: sealed(other, data(sses3)),
+			throttled: true, refused: true},
+		{name: "a HEAD of the HEAD's data throttled, both keys trusted", v1: sealed(other, data(sses3)),
+			throttled: true, trust: []ObjectEncryption{k, other}, noted: true},
+		{name: "a HEAD of the HEAD's data throttled, v1 sealed under the HEAD's key", v1: sealed(k, data(sses3)),
+			throttled: true},
+		// Nit 4: over a plaintext version there is no key to judge, so data
+		// unseen takes no HEAD of a manifest, as before.
+		{name: "v1 plaintext, its data outside KMS", v1: plain},
+		{name: "v1 plaintext, its data missing, the HEAD's outside KMS", v2: head(data(sses3)), v1: plain, gone: "v1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v2, gone := tc.v2, tc.gone
@@ -78,15 +102,27 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeyOfAHeadWhoseDataIsUnseen(t *t
 				gone = "v2"
 			}
 			f, chain := buildChain([]chainVersion{v2, tc.v1})
-			delete(f.objects, chunkOf(gone))
+			missing := []string{chunkOf(gone)}
+			if tc.throttled {
+				f.headErr, missing = map[string]error{chunkOf("v2"): slowDown}, nil
+			} else {
+				delete(f.objects, chunkOf(gone))
+			}
 			var trust []string
 			for _, e := range tc.trust {
 				trust = append(trust, e.KMSKeyID)
 			}
-			g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).TrustKeys(trust)
+			heads := &headKeys{storageFakeS3: f}
+			g := NewManifestStorageGuard(heads, "b", "p", "v2").Chain(chain).TrustKeys(trust)
 			err := g.CheckHead(context.Background())
 
-			assert.Equal(t, []string{chunkOf(gone)}, g.Missing(), "the object missing is named whatever the verdict")
+			assert.Equal(t, missing, g.Missing(), "the object missing is named whatever the verdict")
+			if !tc.v1.encrypted {
+				assert.NotContains(t, heads.keys, UploadKey("p", "v2", ManifestFileNameGZ), "no key to judge, so no HEAD of the manifest")
+			}
+			if tc.throttled {
+				assert.ErrorIs(t, err, slowDown, "the HEAD that failed is returned, whatever the verdict")
+			}
 			notes := strings.Join(g.Notes(), "\n")
 			switch {
 			case tc.refused:
@@ -100,6 +136,8 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeyOfAHeadWhoseDataIsUnseen(t *t
 			case tc.lost:
 				assert.ErrorIs(t, err, ErrDataObjectMissing)
 				assert.NotErrorIs(t, err, ErrManifestDowngrade)
+			case tc.throttled:
+				assert.NotErrorIs(t, err, ErrManifestDowngrade)
 			default:
 				assert.NoError(t, err)
 			}
@@ -112,4 +150,15 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeyOfAHeadWhoseDataIsUnseen(t *t
 			assert.Contains(t, notes, other.KMSKeyID, "the note names both keys")
 		})
 	}
+}
+
+// headKeys is a storageFakeS3 that records the key of each HEAD.
+type headKeys struct {
+	*storageFakeS3
+	keys []string
+}
+
+func (h *headKeys) HeadObject(ctx context.Context, in *s3.HeadObjectInput, opts ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+	h.keys = append(h.keys, aws.ToString(in.Key))
+	return h.storageFakeS3.HeadObject(ctx, in, opts...)
 }
