@@ -28,9 +28,8 @@ jobs:
   build-tags:
     name: Build Tags Compile
     runs-on: ubuntu-latest
-    # 20, not 10: this job cross-vets the tag matrix for windows, darwin and 32-bit
-    # linux as well as the host (#699's and #2500's escape route), which is 21
-    # extra `go vet ./...` passes (linux/386's 7 add about 3 minutes, to ~12).
+    # 20, not 10: this job cross-vets the tag matrix for windows and darwin as well
+    # as the host (#699's escape route), which is 14 extra `go vet ./...` passes.
     # Each new GOOS has a cold build cache and recompiles the whole dependency
     # graph for that platform, so the job legitimately grew past 10 minutes. It was
     # cancelled at 10m18s having reached the very last darwin tag -- close enough to
@@ -111,6 +110,36 @@ jobs:
       # load broke its score arithmetic (#1947). Check it against stub linters.
       - name: Check the quality report script
         run: bash scripts/ci/test-quality-report.sh
+
+  # #2500: the tag matrix for 32-bit linux, where int and syscall.Timespec's
+  # fields are 32 bits wide. No release or other lane builds 32-bit, so code
+  # and tests that assumed 64 bits had stopped compiling there unseen. It is a
+  # job of its own, beside Build Tags Compile rather than a fourth target in
+  # it: each target's first pass compiles the dependency graph cold (~2 min),
+  # and as a fourth target it took that job to 19m22s of its 20.
+  build-tags-32bit:
+    name: Build Tags Compile (linux/386)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Check all build tags compile for linux/386
+        env:
+          BUILD_TAGS_PLATFORMS: linux/386
+          BUILD_TAGS_HOST: '0'
+        run: bash scripts/ci/check-build-tags.sh
 
   e2e-quickstart:
     name: Quick Start E2E (emulator)
