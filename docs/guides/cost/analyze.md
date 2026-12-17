@@ -131,12 +131,16 @@ and the Savings Breakdown are the least they can be, as `at least $9.17` and
 `at most`, or `not known` when the least saving isn't positive. A bound is
 rounded the way it errs: a lower bound down and an upper bound up, to the cent,
 the tenth of a percent, or the payback's unit. So `at least $9.17` is $9.17 or
-more, and `(at most $0.02 more)` is $0.02 or less. The current costs above an
-`At least` line, and the projected costs above an `At most` line, are rounded
-the same way, with their list prices, as are the dashboard's `at least`
-current cost and `at most` projected cost. So the example's projection of
-$114.3544 reads $114.36, and $123.53 less $114.36 is the `at least $9.17`
-saved.
+more, and `(at most $0.02 more)` is $0.02 or less. Above an `At least` line,
+the current Storage Cost, Monitoring Fees, Total Monthly Cost and Annual Cost
+are rounded down. Above an `At most` line, the projected total, Storage and
+Monitoring fees are rounded up. The dashboard's `at least` current cost and
+`at most` projected cost are rounded the same way. Request costs aren't bounds,
+so they stay to the nearest. So the example's projection of $114.3544 reads
+$114.36, and $123.53 less $114.36 is the `at least $9.17` saved. With contract
+pricing, a rounded figure's net and contract savings are each rounded the way
+it errs, and its list price is their sum. So all three are bounds, and they
+add up.
 
 ## How analyze prices a bucket
 
