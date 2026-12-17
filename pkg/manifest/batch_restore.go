@@ -435,16 +435,20 @@ func (se *SelectiveExtractor) SetExisting(p ExistingFilePolicy) *SelectiveExtrac
 
 // ErrKeptGone is the reason a file fails, unread, that --skip-existing kept
 // when the objects a restore reads were judged (SetKeptTargets), and that
-// was gone from the destination by the time it would be read (#2475).
+// was gone from the destination by the time it would be read (#2475), or
+// that the restore can no longer see there (#2509 review, I1). One
+// replaced by anything that isn't a regular file fails with the refusal of
+// what is there instead (#2301).
 var ErrKeptGone = errors.New("not read, as --skip-existing kept the file at its path when the objects this restore " +
-	"reads were judged, and it has gone since, so its object may not have been judged")
+	"reads were judged, and it is no longer there to keep, so its object may not have been judged")
 
 // SetKeptTargets records targets, those of a BatchRestore call that
 // --skip-existing kept (SkippedTargets) when the caller judged the objects
 // the call reads, which needn't include the objects only they need. The call
 // reads none of them: one it no longer keeps, as the file at its path has
 // gone since, fails, unread, with ErrKeptGone, as its object may not have
-// been judged (#2475). Before, the call decided again which files it keeps,
+// been judged (#2475), and one replaced by a symlink or a directory fails,
+// unread, with its refusal (#2301). Before, the call decided again which files it keeps,
 // and read the object of one gone since. A file at a target's path since is
 // kept, as before, and read from nothing. Returns the receiver for chaining.
 func (se *SelectiveExtractor) SetKeptTargets(targets []string) *SelectiveExtractor {
@@ -1550,14 +1554,6 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 			stats.Skipped++
 			continue
 		}
-		// #2475: a file kept when the caller judged the objects this reads
-		// (SetKeptTargets), and gone since, fails, unread, as its object may
-		// not have been judged.
-		if se.kept[target] {
-			stats.KeptGone++
-			se.noteFailure(stats, 1, fmt.Errorf("%s: %w", target, ErrKeptGone))
-			continue
-		}
 		if entry == nil {
 			if resolveErrs[i] != nil {
 				se.noteFailure(stats, 1, resolveErrs[i])
@@ -1576,6 +1572,16 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 		}
 		if err := aliased[i]; err != nil {
 			se.noteFailure(stats, 1, err)
+			continue
+		}
+		// #2475: a file kept when the caller judged the objects this reads
+		// (SetKeptTargets), and no longer there to keep, fails, unread, as
+		// its object may not have been judged. #2509 review, I1: after the
+		// refusals above, so a symlink or a directory there since is refused
+		// as such (#2301), as a retry can't restore it, not called gone.
+		if se.kept[target] {
+			stats.KeptGone++
+			se.noteFailure(stats, 1, fmt.Errorf("%s: %w", target, ErrKeptGone))
 			continue
 		}
 		// #436: fetch and decode just this file's frame when the chunk carries a
