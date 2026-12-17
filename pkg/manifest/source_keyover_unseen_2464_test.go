@@ -67,8 +67,9 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeyOfAHeadWhoseDataIsUnseen(t *t
 		lost bool
 		// claimed is true when v2's data is found outside KMS: it records
 		// K, so the walk judges it by how its manifest is stored (#2404
-		// review item 4), which takes a HEAD of its manifest, and ends
-		// there, before v1's data, when that refuses it.
+		// review item 4), which takes a HEAD of its manifest. When that
+		// refuses it, the walk ends there, and CheckHead still HEADs v1's
+		// data to name what is missing (#2404 review round 8, R1).
 		claimed bool
 	}{
 		{name: "v1 sealed under another key, naming no data", v1: sealed(other, nil), refused: true},
@@ -113,9 +114,6 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeyOfAHeadWhoseDataIsUnseen(t *t
 				f.headErr, missing = map[string]error{chunkOf("v2"): slowDown}, nil
 			} else {
 				delete(f.objects, chunkOf(gone))
-			}
-			if tc.claimed && tc.refused {
-				missing = nil // the walk ended at v2, refused
 			}
 			var trust []string
 			for _, e := range tc.trust {
