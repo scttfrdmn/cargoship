@@ -154,7 +154,11 @@ reader then judges the key against the dataset's:
   be sealed under the key of the first evidence at or below the version it builds
   on: an encrypted version's key, or data under a KMS key. Data outside KMS there
   is no evidence, since a dataset written without a KMS key may be encrypted from
-  some version on.
+  some version on. A version there that stores no data of its own, as a
+  deletion-only version `dataset prune` compacted, is judged by the pruned
+  versions' objects it names
+  ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)). Their manifests
+  are gone, so before, nothing judged a version over it.
 - **Each data object read** through an encrypted manifest must be stored under the
   key that manifest is sealed under. An object under another key is refused, and
   so is one outside KMS, with SSE-S3 or no encryption: anyone who may write to the

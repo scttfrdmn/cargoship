@@ -328,7 +328,10 @@ resolves to, and the one read above all
 ([#1615](https://github.com/scttfrdmn/cargoship/issues/1615)). Each is checked
 against the data it decides: the first of its own data objects that's found, or
 for a version that stores none (one that records only deletions), the data of the
-version before it. CargoShip looks for up to three objects of each version, each
+version before it. When `dataset prune` compacted such a version, it names the
+pruned versions' objects, and is checked against those
+([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)). CargoShip looks
+for up to three objects of each version, each
 at its `p//uploads/…` key too (an archive synced to a trailing-slash prefix before
 v0.44.0 is stored there, [#1105](https://github.com/scttfrdmn/cargoship/issues/1105)).
 A version none of whose objects is found, because they were deleted or because

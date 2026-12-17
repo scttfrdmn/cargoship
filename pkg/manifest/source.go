@@ -830,8 +830,12 @@ type readVersion struct {
 	// (uploads/<id>/), resolved, or at the prefix root, where releases up to
 	// v0.30.0 stored a direct upload's (#591): for the upload read, each one
 	// there, and for an older version, each one no newer version names
-	// (#2300 review 3). Empty when it names none.
-	own []string
+	// (#2300 review 3). When it names none, it is the first ownSamples it
+	// names under the roots of uploads the chain has no version of, as a
+	// compacted version names its pruned ancestors' (#2495), and pruned is
+	// true; empty when it names none of those either.
+	own    []string
+	pruned bool
 	// foreign is the first data object it names under another version's
 	// root, resolved; "" when it names none.
 	foreign string
@@ -857,11 +861,18 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 	rc := &ReadChain{prefix: NormalizePrefix(prefix), index: map[string]int{}, foreign: map[string][]string{},
 		alts: map[string][]string{}, resolved: map[string]string{}, rootless: map[string]string{}}
 	named := map[string]bool{}
+	held := map[string]bool{} // the uploads the chain has a version of
+	for _, m := range chain {
+		if m != nil {
+			held[m.UploadID] = true
+		}
+	}
 	for i, m := range chain {
 		if m == nil {
 			continue
 		}
 		v := readVersion{id: m.UploadID, src: srcs[m.UploadID], parent: m.PreviousManifestID}
+		var pruned []string // what it names under the roots of uploads the chain has no version of
 		if m.Encryption != nil {
 			v.claim = m.Encryption.DataKMSKeyID
 		}
@@ -907,7 +918,19 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 				if !under && rc.rootless[key] == m.UploadID && len(v.own) < ownSamples {
 					v.own = append(v.own, key)
 				}
+				if under && !held[id] && len(pruned) < ownSamples {
+					pruned = append(pruned, key)
+				}
 			}
+		}
+		// #2495: a version that names no data of its own, as a version prune
+		// compacted after a deletion-only sync names none, is judged by the
+		// objects it names of uploads the chain has no version of, as its
+		// pruned ancestors' are: nothing else judges a version over it by
+		// them, as their manifests are gone, and an encrypted version planted
+		// over it under another key than theirs was judged by nothing.
+		if len(v.own) == 0 && len(pruned) > 0 {
+			v.own, v.pruned = pruned, true
 		}
 		rc.index[v.id] = len(rc.versions)
 		rc.versions = append(rc.versions, v)
@@ -1121,7 +1144,9 @@ func uploadOf(prefix, key string) (id string, ok bool) {
 //     objects, stored under the key they were written with.
 //   - An object whose version has no manifest (prune deleted it after
 //     compacting the version into a later one) is judged by the versions that
-//     name it, as above, and against the upload read when none does.
+//     name it, as above, and against the upload read when none does. A
+//     version that names no data of its own, as a deletion-only version
+//     prune compacted, is judged by those objects, as by its own (#2495).
 //
 // A version whose manifest is encrypted is judged by the KMS key its envelope
 // is sealed under, which the read recorded (ManifestSource.KeyID, #2300): the
@@ -2055,20 +2080,32 @@ func (g *ManifestStorageGuard) checkObject(ctx context.Context, key string, enc 
 }
 
 // deferredOf returns the versions judgeChain left to be judged against the
-// data of the version whose root holds data object key.
+// data of the version whose root holds data object key. An object under the
+// root of an upload the chain has no version of is the data of each version
+// that names it and none of its own (#2495): such a version's data is its
+// pruned ancestors' objects (readVersion.own), so a version left to be judged
+// against it was judged by no object read.
 func (g *ManifestStorageGuard) deferredOf(key string) []string {
 	if g.chain == nil {
 		return nil
 	}
-	j, ok := g.chain.index[g.versionOf(key)]
-	if !ok {
-		return nil
+	ids := func(j int) []string {
+		out := make([]string, 0, len(g.deferred[j]))
+		for _, i := range g.deferred[j] {
+			out = append(out, g.chain.versions[i].id)
+		}
+		return out
 	}
-	ids := make([]string, 0, len(g.deferred[j]))
-	for _, i := range g.deferred[j] {
-		ids = append(ids, g.chain.versions[i].id)
+	if j, ok := g.chain.index[g.versionOf(key)]; ok {
+		return ids(j)
 	}
-	return ids
+	var out []string
+	for _, id := range g.namersOf(key) {
+		if j, ok := g.chain.index[id]; ok && g.chain.versions[j].pruned {
+			out = append(out, ids(j)...)
+		}
+	}
+	return out
 }
 
 // vouches reports whether chain version id may name data objects under other
