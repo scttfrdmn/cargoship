@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -62,4 +63,21 @@ func TestManifestStorageGuard_CheckHeadJudgesAnOlderEncryptedVersionOverAPlainte
 			assert.ErrorIs(t, err, ErrManifestDowngrade, "verify says --deep refuses it")
 		})
 	}
+}
+
+// TestManifestStorageGuard_CheckHeadRefusesAnUnsealedVersionOnce pins #2493
+// review nit 1. An encrypted version read without learning the key it is
+// sealed under is refused by its link (sealedLinkVerdict), and, as it builds
+// on a plaintext version, was judged again as the HEAD is, which returns the
+// same refusal: plain verify printed it twice.
+func TestManifestStorageGuard_CheckHeadRefusesAnUnsealedVersionOnce(t *testing.T) {
+	f, c := buildChain([]chainVersion{
+		{id: "v3", encrypted: true, manifest: sealedAt(sealedK1), data: sealedData(sealedK1)},
+		{id: "v2", encrypted: true, manifest: sealedAt(sealedK1), data: sealedData(sealedK1), unsealed: true},
+		{id: "v1", manifest: sealedAt(sealedK1), data: sealedData(sealedK1), claim: sealedK1.KMSKeyID},
+	})
+	err := NewManifestStorageGuard(f, "b", "p", "v3").Chain(c).CheckHead(context.Background())
+	var ke *ManifestKeyError
+	require.ErrorAs(t, err, &ke)
+	assert.Equal(t, 1, strings.Count(err.Error(), "upload v2's encrypted manifest s3://"), "%v", err)
 }

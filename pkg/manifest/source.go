@@ -522,9 +522,10 @@ func (e *ManifestKeyError) compactedWhy() string {
 		"v0.44.0 under another key is excused only when its version's manifest was stored before then too, as "+
 		"releases before v0.43.0 stored a --kms-key-id upload's data under the bucket's default key (#946). dataset "+
 		"prune's compaction stores a version's manifest again, dated when it ran, and upload %[1]s names data outside "+
-		"its own upload's root, as a compacted version does. If upload %[1]s was compacted, that is the likely cause, "+
-		"and the way past is the one above", e.Compacted, e.CompactedOn.UTC().Format(time.DateOnly),
-		e.DataOn.UTC().Format(time.DateOnly))
+		"its own upload's root, as a compacted version does. If upload %[1]s was compacted, that explains why the "+
+		"data's age didn't excuse it, but not the key upload %[4]s's manifest is sealed under: trust both keys, as "+
+		"above, only if %[5]s is this dataset's key", e.Compacted, e.CompactedOn.UTC().Format(time.DateOnly),
+		e.DataOn.UTC().Format(time.DateOnly), e.UploadID, e.Key)
 }
 
 // writerError is Error for a writer's refusal, whose head names the version
@@ -1440,11 +1441,18 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 // plaintext version, and a HEAD sealed under that key over it, and plain
 // verify passed both, which a restore refuses. A failed HEAD is returned as
 // one is for the HEAD: nothing shows how the data is stored. nil for any
-// other version.
+// other version, and for one whose key the read didn't learn, which its link
+// refuses.
 func (g *ManifestStorageGuard) sealedOverPlaintextVerdict(ctx context.Context, i int) error {
 	v := g.chain.versions[i]
 	if _, ok := g.chain.index[v.parent]; !ok || v.parent == "" || !g.manifestOf(ctx, v.id).encrypted ||
 		g.manifestOf(ctx, v.parent).encrypted {
+		return nil
+	}
+	// #2493 review nit 1: one whose key the read didn't learn is judged by
+	// its link (sealedLinkVerdict), and judgeSealed returns that refusal
+	// again, which CheckHead's errors.Join would hold twice.
+	if v.src.KeyID == "" {
 		return nil
 	}
 	w := g.judgeVersion(ctx, i)
@@ -2815,7 +2823,10 @@ func (g *ManifestStorageGuard) refuseSealedData(ctx context.Context, owner *stor
 // dated since and that names data outside its own upload's root, as one
 // dataset prune's compaction stores again does (#2396 item 1). Nothing else
 // shows a version was compacted: a field its manifest recorded, anyone who may
-// write to the bucket could write.
+// write to the bucket could write. What it names is manifest content too, but
+// it only adds a hedged cause to a refusal, and never excuses one. Prune
+// rewrites a kept version whose parent it prunes even when it names only its
+// own data (compactions), so such a version isn't taken to be compacted.
 func (g *ManifestStorageGuard) compactedSince(owner *storedManifest) bool {
 	if owner == nil || owner.encrypted || !owner.found || owner.err != nil || owner.written.IsZero() ||
 		g.before(owner.written) || g.chain == nil {

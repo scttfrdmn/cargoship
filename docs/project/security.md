@@ -196,9 +196,10 @@ reader then judges the key against the dataset's:
   manifest again, dated when it ran, so that version's data from before the
   cut-off is refused, not warned of. The refusal says so when the version's
   manifest is newer than its data and names data outside its own upload's root,
-  as a compacted version's does. If you compacted it, pass both keys the refusal
-  names to `--trust-manifest-key`, or store the data again under the dataset's
-  key. For an object at the prefix root, each version that
+  as a compacted version's does. Compaction explains only the data's age, not
+  the key the encrypted manifest is sealed under. If you compacted it and that
+  key is the dataset's, pass both keys the refusal names to
+  `--trust-manifest-key`, or store the data again under the dataset's key. For an object at the prefix root, each version that
   names it counts as its own, and that version's manifest is the one dated. S3 dates an object when it stores it, with one exception: an
   object a multipart upload stores is dated when the upload was started. So
   someone who started a multipart upload at an old version's key before the
