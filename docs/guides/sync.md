@@ -1316,7 +1316,8 @@ cargoship sync ./my-data s3://my-bucket/backups/ --json
   },
   "dataset_id": "20261201-e0cd34f07a9b2c15",
   "version": 2,
-  "previous_upload_id": "20261201-e0cd34f07a9b2c15"
+  "previous_upload_id": "20261201-e0cd34f07a9b2c15",
+  "sync_type": "incremental"
 }
 ```
 
@@ -1330,6 +1331,10 @@ cargoship sync ./my-data s3://my-bucket/backups/ --json
   one object a file. Before v0.54.0 a dry run with no changes omitted
   `dry_run`, and every dry run said `"direct": false`.
 - `--track-deletes` adds `deleted`, the deletions this version records.
+- Since v0.54.0, `sync_type` says whether the version is `incremental` or
+  `full`, and `full_version_reason` says why a sync stored a full version
+  though a version of its source was stored: `--force`, or the warning it
+  printed, as for a chain with a version held rooted (#2141).
 - A failure prints `{"error": …, "exit_code": …}` instead, with the same exit code
   as without `--json`, and since v0.54.0 so does an error raised before the sync
   starts, such as a wrong number of arguments. A command line that can't be

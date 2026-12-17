@@ -73,12 +73,20 @@ type rootedChainError struct {
 }
 
 func (e *rootedChainError) Error() string {
+	return e.why() + ". Nothing was written"
+}
+
+// why names the version held rooted, the one built on, and where the first
+// one's objects are, and says why a version built on the chain wouldn't
+// restore their files: the refusal, and since #2141 (option (c)) the reason
+// for the full version a caller stores instead.
+func (e *rootedChainError) why() string {
 	which := fmt.Sprintf("upload %s, %s,", e.uploadID, e.role)
 	if e.uploadID != e.latest {
 		which = fmt.Sprintf("upload %s, which upload %s, %s, chains to,", e.uploadID, e.latest, e.role)
 	}
 	return fmt.Sprintf("%s %s. A version built on its chain wouldn't restore the files they hold: the chain is merged "+
-		"under the new version's prefix, where they aren't (#2141). Nothing was written",
+		"under the new version's prefix, where they aren't (#2141)",
 		which, heldRootedClauseAt(e.bucket, e.recorded, e.prefix, e.uploadID, e.root, e.listErr))
 }
 
@@ -89,16 +97,42 @@ func (e *rootedChainError) Error() string {
 // is built on as it was before #2132 (#2139 review of 7f3f385a, M1). It
 // judges every version, so each one moved is read where it is, after a
 // refusal too: a caller may go on past one.
+//
+// #2483 review, I2: a version with objects there, or whose listing there S3
+// refuses, is returned before one whose listing failed otherwise, so a
+// caller that stores a full version for the first two (storesFull) does
+// when any version of the chain is one.
 func refuseRootedChain(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string,
 	chain []*manifest.Manifest, latest *manifest.Manifest, role chainRole) error {
-	var refusal error
+	var refusal *rootedChainError
 	for _, m := range chain {
-		if root, err := manifest.HeldRootedAt(ctx, c, bucket, prefix, m); root != "" && refusal == nil {
-			refusal = &rootedChainError{bucket: bucket, latest: latest.UploadID, role: role.name, uploadID: m.UploadID,
-				prefix: m.Prefix, recorded: m.Bucket, root: root, listErr: err}
+		root, err := manifest.HeldRootedAt(ctx, c, bucket, prefix, m)
+		if root == "" {
+			continue
+		}
+		e := &rootedChainError{bucket: bucket, latest: latest.UploadID, role: role.name, uploadID: m.UploadID,
+			prefix: m.Prefix, recorded: m.Bucket, root: root, listErr: err}
+		if refusal == nil || e.storesFull() && !refusal.storesFull() {
+			refusal = e
 		}
 	}
+	if refusal == nil {
+		return nil
+	}
 	return refusal
+}
+
+// storesFull reports whether a caller that stores a full version in place
+// of a chain with a version held rooted (#2141, option (c)) stores one for
+// e: objects of the version are under its rooted root, or S3 refused the
+// listing there, as it does a role whose policy covers only p/*, which a
+// refusal would leave stuck. A full version restores either way. Any other
+// failure of that listing, a throttle or an error of S3's, is refused, as
+// before #2141, so the run can be retried (#2483 review, I2): a version
+// moved to p/uploads/<id>/ is built on once the listing succeeds, and one
+// transient failure doesn't cost a whole re-upload.
+func (e *rootedChainError) storesFull() bool {
+	return e.listErr == nil || isAccessDenied(e.listErr)
 }
 
 // hasUnreachableLegacyChunks reports whether a version of chain stored its

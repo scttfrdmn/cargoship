@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -559,10 +560,21 @@ func (d *Dashboard) renderAnalyze() string {
 	a := d.analysis
 	// #1397: net of the contract pricing, with the list price and savings
 	// beside when there is one.
-	listNet := func(net float64, ln pricing.Amount) string {
-		s := fmt.Sprintf("$%.2f/mo", net)
+	// #2502's review: a bound rounds the way it errs, a lower one down and
+	// an upper one up, its list price with it; to the nearest it could be
+	// over the least or under the most it bounds.
+	round := func(bound bool, to func(x, scale float64) float64) func(float64) float64 {
+		if bound {
+			return func(x float64) float64 { return to(x, 100) }
+		}
+		return func(x float64) float64 { return x }
+	}
+	// #2502's round-2 review: the savings beside them are the rounded list
+	// less the rounded net, so the note adds up.
+	listNet := func(net float64, ln pricing.Amount, r func(float64) float64) string {
+		s := fmt.Sprintf("$%.2f/mo", r(net))
 		if a.ShowListNet {
-			s += fmt.Sprintf(" net (list $%.2f, savings $%.2f)", ln.ListCost, ln.Savings)
+			s += fmt.Sprintf(" net (list $%.2f, savings $%.2f)", r(ln.ListCost), r(ln.ListCost)-r(net))
 		}
 		return s
 	}
@@ -573,14 +585,20 @@ func (d *Dashboard) renderAnalyze() string {
 		}
 		return ""
 	}
+	saved := a.CurrentAtLeast || a.ProjectedAtMost
 	out := head + "\n\n" +
 		fmt.Sprintf("  Objects:               %d\n", a.Objects) +
 		fmt.Sprintf("  Size:                  %s\n", humanBytes(a.Bytes)) +
 		fmt.Sprintf("  Current cost:          %s%s\n", qualified(a.CurrentAtLeast, "at least"),
-			listNet(a.CurrentMonthly, a.CurrentMonthlyListNet)) +
+			listNet(a.CurrentMonthly, a.CurrentMonthlyListNet, round(a.CurrentAtLeast, costs.RoundDown))) +
 		fmt.Sprintf("  Projected (CargoShip): %s%s\n", qualified(a.ProjectedAtMost, "at most"),
-			listNet(a.ProjectedMonthly, a.ProjectedMonthlyListNet)) +
-		fmt.Sprintf("  Potential savings:     %s$%.2f/mo", qualified(a.CurrentAtLeast || a.ProjectedAtMost, "at least"), a.Savings)
+			listNet(a.ProjectedMonthly, a.ProjectedMonthlyListNet, round(a.ProjectedAtMost, costs.RoundUp))) +
+		// #2502's review: "-$X.XX" under nothing, not "$-X.XX" or "$-0.00".
+		fmt.Sprintf("  Potential savings:     %s%s/mo", qualified(saved, "at least"), costs.Dollars(round(saved, costs.RoundDown)(a.Savings)))
+	// #2488: as analyze says it, a negative saving is an increase.
+	if note, _ := costs.CostChange(a.CurrentMonthly, a.CurrentMonthly-a.Savings, saved); note != "" {
+		out += " " + note
+	}
 	if len(a.DiscountsApplied) > 0 {
 		out += "\n  Discounts applied:     " + strings.Join(a.DiscountsApplied, ", ")
 	}

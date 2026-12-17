@@ -187,9 +187,8 @@ func TestNewPredictiveStager_RefusesANonPositiveAnalysisWindow(t *testing.T) {
 }
 
 // TestPredictiveStager_FetchesAStagedChunkByItsStream: through the stager,
-// as the staging transporter stages each part (#2025). Its content analysis
-// reads the first 10 MiB of the request's reader, and the worker the rest,
-// so the part is over 10 MiB.
+// as the staging transporter stages each part (#2025). The part is over the
+// content analysis's 10 MiB, which the chunk is staged from too (#2439).
 func TestPredictiveStager_FetchesAStagedChunkByItsStream(t *testing.T) {
 	ps := newTestStager(t, context.Background(), DefaultStagingConfig())
 	require.NoError(t, ps.Start())
@@ -205,10 +204,12 @@ func TestPredictiveStager_FetchesAStagedChunkByItsStream(t *testing.T) {
 		ContentType:  "binary",
 		Callback:     func(_ *StagedChunk, err error) { done <- err },
 	}))
+	// The worker reads and analyzes each of its bytes now: under -race,
+	// about 1 s a MiB.
 	select {
 	case err := <-done:
 		require.NoError(t, err)
-	case <-time.After(30 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the part wasn't staged")
 	}
 	_, err := ps.GetStagedChunk(stream)
