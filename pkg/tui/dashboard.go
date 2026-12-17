@@ -569,10 +569,12 @@ func (d *Dashboard) renderAnalyze() string {
 		}
 		return func(x float64) float64 { return x }
 	}
+	// #2502's round-2 review: the savings beside them are the rounded list
+	// less the rounded net, so the note adds up.
 	listNet := func(net float64, ln pricing.Amount, r func(float64) float64) string {
 		s := fmt.Sprintf("$%.2f/mo", r(net))
 		if a.ShowListNet {
-			s += fmt.Sprintf(" net (list $%.2f, savings $%.2f)", r(ln.ListCost), ln.Savings)
+			s += fmt.Sprintf(" net (list $%.2f, savings $%.2f)", r(ln.ListCost), r(ln.ListCost)-r(net))
 		}
 		return s
 	}

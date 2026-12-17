@@ -27,8 +27,10 @@ func CostChange(current, projected float64, bound bool) (note string, increase b
 		return "", false
 	}
 	// The two are summed in different orders, so the same cost may differ
-	// in its last bits.
-	if math.Abs(projected-current) <= 1e-9*math.Max(1, math.Abs(current)) {
+	// in its last bits: by a billionth of it, but never by a millionth of a
+	// dollar, which at $10M would hide an increase of a cent (#2502's
+	// round-2 review).
+	if math.Abs(projected-current) <= lastBits(current, 1e-6) {
 		return "", false
 	}
 	more := projected - current
@@ -53,17 +55,25 @@ func CostChange(current, projected float64, bound bool) (note string, increase b
 // still one; to the nearest it could be over the least it bounds, in
 // CargoShip's favour (#2502's review). x's last bits are ignored, as
 // CostChange ignores them: a sum that is 7.4 to float64's rounding isn't
-// 7.3.
+// 7.3. They are a billionth of x, but never a millionth of the unit: a
+// billionth of $10M is a cent, and turned the rounding round (#2502's
+// round-2 review).
 func RoundDown(x, scale float64) float64 {
 	q := x * scale
-	return notNegativeZero(math.Floor(q+1e-9*math.Max(1, math.Abs(q))) / scale)
+	return notNegativeZero(math.Floor(q+lastBits(q, 1e-6)) / scale)
 }
 
 // RoundUp is x rounded up to a multiple of 1/scale, for an upper bound, as
 // RoundDown is for a lower one.
 func RoundUp(x, scale float64) float64 {
 	q := x * scale
-	return notNegativeZero(math.Ceil(q-1e-9*math.Max(1, math.Abs(q))) / scale)
+	return notNegativeZero(math.Ceil(q-lastBits(q, 1e-6)) / scale)
+}
+
+// lastBits is how far x may be from a figure summed in another order and
+// still be taken for it: a billionth of x, but never more than most.
+func lastBits(x, most float64) float64 {
+	return math.Min(1e-9*math.Max(1, math.Abs(x)), most)
 }
 
 // Dollars is x to the cent as "$X.XX", or "-$X.XX" when it is under

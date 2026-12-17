@@ -197,14 +197,85 @@ func TestAnalyzeTable_ABoundsNotes(t *testing.T) {
 // be, as the recommendations say, rounded down. They read "$9.00/month"
 // where a recommendation read "at least $9.00/month".
 func TestAnalyzeTable_ABoundsBreakdown(t *testing.T) {
-	for bound, want := range map[bool]string{false: "Monitoring fees:      $9.00/month", true: "Monitoring fees:      at least $8.99/month"} {
+	for bound, want := range map[bool][]string{
+		false: {"Monitoring fees:      $9.00/month", "Minimum size penalty: $1.29/month", "Request costs:        $1.15/month"},
+		// #2502's round-2 review: each line, not the monitoring fees alone.
+		true: {"Monitoring fees:      at least $8.99/month", "Minimum size penalty: at least $1.28/month", "Request costs:        at least $1.14/month"},
+	} {
 		r := analysis2488(10, 1.004, 20, 11.004)
-		r.Savings.MonitoringFeeSavings = 8.996
+		r.Savings.MonitoringFeeSavings, r.Savings.MinimumSizeSavings, r.Savings.RequestCostSavings = 8.996, 1.286, 1.146
 		r.ProjectedCosts.PerObjectAtMost = bound
 		var buf bytes.Buffer
 		require.NoError(t, outputAnalysisTable(&buf, r, true, false))
-		assert.Contains(t, buf.String(), want, "bound %v", bound)
+		for _, w := range want {
+			assert.Contains(t, buf.String(), w, "bound %v", bound)
+		}
 	}
+}
+
+// TestAnalyzeTable_RoundsItsBoundsTheWayTheyErr pins #2502's round-2
+// review, I3. With the current costs the least they can be, or the
+// projection the most (#2469), analyze rounded those figures to the nearest
+// cent, as the dashboard no longer did: the docs example's projection of
+// $114.3544 printed as $114.35 beside its "At most:" line, and a reader
+// working $123.53 - $114.35 got $9.18 where the savings said "at least
+// $9.17". A lower bound rounds down and an upper one up, with its list
+// price, and the savings beside them add up.
+func TestAnalyzeTable_RoundsItsBoundsTheWayTheyErr(t *testing.T) {
+	at := func(x float64) pricingpkg.Amount { return pricingpkg.NewAmount(x, x) }
+	bounds := func(bound bool) *costs.S3AnalysisResult {
+		r := analysis2488(7.506, 0.7546, 123.536, 114.354412)
+		cur, proj := r.CurrentCosts, r.ProjectedCosts
+		cur.StorageCost, cur.StorageCostListNet = 114.896, at(114.896)
+		cur.TotalAnnualCost, cur.TotalAnnualCostListNet = 1482.436, at(1482.436)
+		proj.StorageCost, proj.StorageCostListNet = 113.604412, at(113.604412)
+		cur.PerObjectAtLeast, proj.PerObjectAtMost = bound, bound
+		return r
+	}
+	for _, tc := range []struct {
+		bound bool
+		want  []string
+	}{
+		{true, []string{
+			"Storage Cost:         $114.89\n", "Monitoring Fees:      $7.50 ", "Total Monthly Cost:  $123.53\n", "Annual Cost: $1482.43\n",
+			"Projected Monthly Cost: $114.36\n", "├─ Storage:            $113.61\n", "├─ Monitoring fees:    $0.76 ",
+		}},
+		// Not bounds: to the nearest.
+		{false, []string{
+			"Storage Cost:         $114.90\n", "Monitoring Fees:      $7.51 ", "Total Monthly Cost:  $123.54\n", "Annual Cost: $1482.44\n",
+			"Projected Monthly Cost: $114.35\n", "├─ Storage:            $113.60\n", "├─ Monitoring fees:    $0.75 ",
+		}},
+	} {
+		var buf bytes.Buffer
+		require.NoError(t, outputAnalysisTable(&buf, bounds(tc.bound), true, false))
+		for _, w := range tc.want {
+			assert.Contains(t, buf.String(), w, "bound %v", tc.bound)
+		}
+	}
+
+	// With contract pricing the list price rounds as the net does, and the
+	// savings beside them are their difference.
+	r := bounds(true)
+	r.ProjectedCosts.TotalMonthlyCostListNet = pricingpkg.NewAmount(124.304, 114.354412)
+	var buf bytes.Buffer
+	require.NoError(t, outputAnalysisTable(&buf, r, true, true))
+	assert.Contains(t, lineOf(t, buf.String(), "Projected Monthly Cost"), "$114.36 net (list $124.31, savings $9.95)")
+}
+
+// TestAnalyzeTable_RoundsTheSavingsDown pins #2502's round-2 review: with a
+// side a bound, the savings at list prices and the annual savings are the
+// least they can be, rounded down, as the monthly savings are. Only the
+// monthly figure had a case where down and nearest differ.
+func TestAnalyzeTable_RoundsTheSavingsDown(t *testing.T) {
+	r := analysis2488(0, 0, 20, 11.554)
+	r.ProjectedCosts.PerObjectAtMost = true
+	r.Savings.MonthlySavings, r.Savings.MonthlySavingsListNet = 8.446, pricingpkg.NewAmount(9.186, 8.446)
+	r.Savings.AnnualSavings, r.Savings.AnnualSavingsListNet = 110.236, pricingpkg.NewAmount(120.236, 110.236)
+	var buf bytes.Buffer
+	require.NoError(t, outputAnalysisTable(&buf, r, true, true))
+	out := buf.String()
+	assert.Contains(t, lineOf(t, out, "Monthly Savings"), "at least $8.44 net ($9.18 at list prices)")
+	assert.Contains(t, lineOf(t, out, "Annual Savings"), "at least $110.23 net ($120.23 at list prices)")
 }
 
 // TestAnalyzeTable_SaysACustomProvidersPaybackIsNotKnown pins #2502's

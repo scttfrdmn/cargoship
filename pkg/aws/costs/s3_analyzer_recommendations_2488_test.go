@@ -44,7 +44,7 @@ func TestGenerateRecommendations_SavesNothing(t *testing.T) {
 				// #2469: the least it can save isn't positive, so it may save.
 				true: "NO SAVINGS SHOWN: the least CargoShip's projection can save a month isn't positive, so migrating isn't recommended on these figures",
 			} {
-				recs := a.generateRecommendations(stats, tc.savings, migration, bounded)
+				recs := a.generateRecommendations(stats, tc.savings, migration, 10, bounded)
 				for _, r := range recs {
 					for _, untrue := range untrue2488 {
 						assert.NotContains(t, r, untrue)
@@ -57,7 +57,7 @@ func TestGenerateRecommendations_SavesNothing(t *testing.T) {
 
 	saves := &SavingsAnalysis{MonthlySavings: 10, SavingsPercentage: 25, MonitoringFeeSavings: 9, PaybackPeriodDays: 1.5}
 	t.Run("a projection that saves", func(t *testing.T) {
-		recs := strings.Join(a.generateRecommendations(stats, saves, migration, false), "\n")
+		recs := strings.Join(a.generateRecommendations(stats, saves, migration, 40, false), "\n")
 		assert.Contains(t, recs, "MEDIUM: Moderate savings available: $10.00/month (25.0% reduction)")
 		assert.Contains(t, recs, "FAST ROI: Payback in 2 days")
 		assert.Contains(t, recs, "PRIMARY SAVINGS: INTELLIGENT_TIERING monitoring fees, $9.00/month of the savings")
@@ -66,7 +66,7 @@ func TestGenerateRecommendations_SavesNothing(t *testing.T) {
 	// #2469: the savings are the least they can be, and the payback the
 	// longest.
 	t.Run("a projection that saves at least", func(t *testing.T) {
-		recs := strings.Join(a.generateRecommendations(stats, saves, migration, true), "\n")
+		recs := strings.Join(a.generateRecommendations(stats, saves, migration, 40, true), "\n")
 		assert.Contains(t, recs, "MEDIUM: Moderate savings available: at least $10.00/month (at least 25.0% reduction)")
 		assert.Contains(t, recs, "FAST ROI: Payback in at most 2 days")
 		assert.Contains(t, recs, "PRIMARY SAVINGS: INTELLIGENT_TIERING monitoring fees, at least $9.00/month of the savings")
@@ -76,18 +76,38 @@ func TestGenerateRecommendations_SavesNothing(t *testing.T) {
 	// rounds down and an upper one up.
 	t.Run("a bound rounded", func(t *testing.T) {
 		near := &SavingsAnalysis{MonthlySavings: 9.186, SavingsPercentage: 25.06, MonitoringFeeSavings: 8.996, PaybackPeriodDays: 1.2}
-		recs := strings.Join(a.generateRecommendations(stats, near, migration, true), "\n")
+		current := near.MonthlySavings / near.SavingsPercentage * 100
+		recs := strings.Join(a.generateRecommendations(stats, near, migration, current, true), "\n")
 		assert.Contains(t, recs, "MEDIUM: Moderate savings available: at least $9.18/month (at least 25.0% reduction)")
 		assert.Contains(t, recs, "FAST ROI: Payback in at most 2 days")
 		assert.Contains(t, recs, "PRIMARY SAVINGS: INTELLIGENT_TIERING monitoring fees, at least $8.99/month of the savings")
 		near.PaybackPeriodDays = 0.5004 // 12.0096 hours
-		recs = strings.Join(a.generateRecommendations(stats, near, migration, true), "\n")
+		recs = strings.Join(a.generateRecommendations(stats, near, migration, current, true), "\n")
 		assert.Contains(t, recs, "IMMEDIATE ROI: Payback in at most 12.1 hours")
 		// Not a bound: to the nearest.
-		recs = strings.Join(a.generateRecommendations(stats, near, migration, false), "\n")
+		recs = strings.Join(a.generateRecommendations(stats, near, migration, current, false), "\n")
 		assert.Contains(t, recs, "MEDIUM: Moderate savings available: $9.19/month (25.1% reduction)")
 		assert.Contains(t, recs, "IMMEDIATE ROI: Payback in 12.0 hours")
 	})
+}
+
+// TestGenerateRecommendations_GiveTheMonthlySavingsReduction pins #2502's
+// round-2 review. A savings tier gave SavingsPercentage, savings over
+// today's cost, and analyze's Monthly Savings note 1 - projected / today's:
+// the same figure worked two ways, which printed a tenth apart at a .x5.
+// $1125.30 of $3720 was "(30.2% reduction)" in the recommendation and
+// "(30.3% reduction)" in the note. Both are the note's now.
+func TestGenerateRecommendations_GiveTheMonthlySavingsReduction(t *testing.T) {
+	a := NewS3Analyzer(NewCalculator("us-east-1"), nil, "us-east-1")
+	stats := &s3.BucketStats{ObjectCount: 1000, TotalSize: 1 << 30, AverageSize: 1 << 20}
+	current, saved := 3720.0, 1125.30 // variables: the analyzer works them out at run time
+	savings := &SavingsAnalysis{MonthlySavings: saved, SavingsPercentage: saved / current * 100, PaybackPeriodDays: 40}
+	for _, bounded := range []bool{false, true} {
+		note, _ := CostChange(current, current-saved, bounded)
+		require.NotEmpty(t, note)
+		recs := strings.Join(a.generateRecommendations(stats, savings, &MigrationCostEstimate{TotalCost: 1}, current, bounded), "\n")
+		assert.Contains(t, recs, "/month "+note+"\n", "bounded %v", bounded)
+	}
 }
 
 // TestAnalyzeStats_SaysAProviderSavesNothingAtItsRates pins #2502's review.
