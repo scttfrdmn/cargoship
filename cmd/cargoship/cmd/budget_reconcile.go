@@ -1528,6 +1528,11 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 	if slices.ContainsFunc(rep.Changes, func(c cost.ReconcileChange) bool { return c.Code == cost.ReconcileAttributed }) {
 		dated += ", and an attribution's, dated when --attribute says the copy was made"
 	}
+	if slices.ContainsFunc(rep.Changes, func(c cost.ReconcileChange) bool {
+		return c.Code == cost.ReconcileCountedTwice && !c.At.IsZero()
+	}) {
+		dated += ", and a count made twice's, dated where the entry that counts it too began" // #2496 review
+	}
 	p("Reconcile of the accrual ledger at %s (UTC): %s\n", rep.At.UTC().Format(time.RFC3339), dated)
 	if !rep.Apply {
 		p("Dry run: nothing is written. --apply writes these changes.\n")

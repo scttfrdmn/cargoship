@@ -527,8 +527,11 @@ type ReconcileChange struct {
 	SeenAt time.Time `json:"seen_at,omitzero"`
 	// At is when a move's close, or the entry it opens, is dated
 	// (ReconcileMovedClosed, ReconcileMovedOpened): when the move ended, or
-	// when its copy began, not the snapshot (#1979 review). It is zero for
-	// every other change, which is dated at the snapshot.
+	// when its copy began, not the snapshot (#1979 review). A close or cut
+	// of a count made twice (ReconcileCountedTwice) that ends a count, not
+	// data (AccrualClose.Duplicate), gives where it takes effect: where the
+	// entry that counts the data too began (#2480). It is zero for every
+	// other change, which is dated at the snapshot.
 	At time.Time `json:"at,omitzero"`
 	// Rate is what an entry opened is priced at, or one re-priced is priced
 	// at from the snapshot on.

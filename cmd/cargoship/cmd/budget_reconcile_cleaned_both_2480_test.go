@@ -3,6 +3,7 @@ package cmd
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -365,8 +366,45 @@ func TestBudgetReconcile_ACountedTwiceCloseEndsTheDoubleCountWhereItBegan(t *tes
 			_, closed := xy.ClosedAt()
 			assert.Equal(t, tc.closed, closed)
 			assert.Contains(t, out, began.Format(time.RFC3339), "the report says from when")
+			assert.Contains(t, out, "and a count made twice's, dated where the entry that counts it too began",
+				"the report's first line says not every close is dated at the snapshot")
 		})
 	}
+}
+
+// TestBudgetReconcile_ACountedTwiceCloseOfMoreThanIsCountedIsBookedAtTheSnapshot
+// pins the other side of #2496 review's back-dating: entries at both, and
+// one of the files deleted since. The entry at x/y counted the two files,
+// and the entry at x//y counts the one left, so the entry at x/y counted
+// more than is counted there, which was deleted. Its close isn't a
+// duplicate's: it is dated at the snapshot, and books its early deletion,
+// as any reconcile close does, and the report says why.
+func TestBudgetReconcile_ACountedTwiceCloseOfMoreThanIsCountedIsBookedAtTheSnapshot(t *testing.T) {
+	reconcileStore(t)
+	ia := s3types.ObjectStorageClassStandardIa
+	f := &fakeBuckets{pageSize: 1}
+	entriesAtBoth2480(t, f, ia, cargoconfig.StorageClassStandardIA)
+	f.objects["b"] = slices.DeleteFunc(f.objects["b"], func(o s3types.Object) bool { return aws.ToString(o.Key) == fileB2136 })
+
+	out, err := reconcileRun(t, f, reconcileOptions{apply: true, locations: []string{"s3://b/x/y", "s3://b/x//y"}})
+	require.NoError(t, err, out)
+	assert.Equal(t, map[string]int64{"s3://b/x//y STANDARD_IA": 10}, openSizes2480(t), "the file left, counted once: %s", out)
+	var xy cost.AccrualEntry
+	for _, e := range accrualEntryOf(t, "V") {
+		if e.Location == "s3://b/x/y" {
+			xy = e
+		}
+	}
+	require.Len(t, xy.Closes, 1, out)
+	c := xy.Closes[0]
+	assert.False(t, c.Duplicate, "it closes more than another entry counts: %s", out)
+	lines := linesNaming2480(out, []cost.AccrualEntry{xy})
+	require.Len(t, lines, 1, out)
+	assert.Contains(t, lines[0], "counted_twice")
+	assert.Contains(t, lines[0], "closed at the snapshot")
+	assert.Contains(t, lines[0], "but it counted more than they hold, which may have been, so its close is booked as any reconcile close is")
+	assert.Contains(t, lines[0], "; early deletion", "the rest of STANDARD_IA's minimum, as for any close")
+	assert.NotContains(t, out, "a count made twice's", "nothing is dated but at the snapshot")
 }
 
 // TestBudgetReconcile_NewOwnDataAtXXYBesideEntriesAtBoth pins what #2496
