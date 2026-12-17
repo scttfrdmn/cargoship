@@ -53,8 +53,8 @@ func TestEstimateRecommendations_SayWhatChunkingSaves(t *testing.T) {
 		assert.NotContains(t, got, "99.9%")
 		saved, naive := cmp.SavingsBreakdown.PutRequestsSaved, cmp.NaiveUploadCost.UploadRequests
 		require.Positive(t, saved)
-		assert.Contains(t, got, fmt.Sprintf("High file count - chunking needs %.1f%% fewer PUT requests, saving on request costs",
-			RoundDown(100*float64(saved)/float64(naive), 10)))
+		note, _ := CostChange(float64(naive), float64(naive)-float64(saved), false)
+		assert.Contains(t, got, "High file count - chunking needs fewer PUT requests "+note+", saving on request costs")
 		assert.NotContains(t, got, "by 99%")
 	})
 
@@ -64,7 +64,7 @@ func TestEstimateRecommendations_SayWhatChunkingSaves(t *testing.T) {
 		cmp, err := c.EstimateWithComparisonOfSizes(ctx, files, 10, gb(files*size), config.StorageClassStandard, ComparisonSizes{})
 		require.NoError(t, err)
 		got := recs(t, cmp)
-		assert.Contains(t, got, "chunking needs 99.9% fewer PUT requests")
+		assert.Contains(t, got, "chunking needs fewer PUT requests (99.9% reduction)")
 		assert.NotContains(t, got, "100.0%")
 	})
 

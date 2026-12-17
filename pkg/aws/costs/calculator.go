@@ -1161,23 +1161,35 @@ func (c *Calculator) generateChunkingRecommendations(stats FileStatistics, stora
 	// Request cost recommendations. #2503: the comparison's own figures.
 	// "reduces PUT requests by 99%" and "reduces monitoring fees by 99.9%"
 	// were written in: files packed one to a chunk need no fewer PUTs, and
-	// files under 128 KB pay no monitoring fee, where the chunks do. The
-	// percentage is rounded down: 99.95% fewer isn't all of them.
+	// files under 128 KB pay no monitoring fee, where the chunks do.
+	// #2517's review: the share reads as CostChange's reductions do, all
+	// only of all and never 0.0: rounded down on its own, 9 fewer of 20,010
+	// read "0.0% fewer".
 	if stats.TotalFiles > 10000 && savings.PutRequestsSaved > 0 && naiveRequests > 0 {
-		recommendations = append(recommendations, fmt.Sprintf(
-			"💡 High file count - chunking needs %.1f%% fewer PUT requests, saving on request costs",
-			RoundDown(100*float64(savings.PutRequestsSaved)/float64(naiveRequests), 10)))
+		note, _ := CostChange(float64(naiveRequests), float64(naiveRequests)-float64(savings.PutRequestsSaved), false)
+		recommendations = append(recommendations,
+			"💡 High file count - chunking needs fewer PUT requests "+note+", saving on request costs")
 	}
 
 	// INTELLIGENT_TIERING recommendations
 	if storageClass == config.StorageClassIntelligentTiering && stats.TotalFiles > 100000 {
 		if note, increase := CostChange(naiveMonitoring, chunkMonitoring, bounded); note != "" && !increase {
-			atLeast, saved := "", naiveMonitoring-chunkMonitoring
+			// #2517's review: a saving that reads $0.00 isn't given as one.
+			// The saving itself is then under half a cent, so under $0.01;
+			// the least it can be, under a cent, says nothing of what it is.
+			diff := naiveMonitoring - chunkMonitoring
+			saved := fmt.Sprintf("$%.2f/month of monitoring fees", diff)
 			if bounded {
-				atLeast, saved = "at least ", RoundDown(saved, 100)
+				saved = fmt.Sprintf("at least $%.2f/month of monitoring fees", RoundDown(diff, 100))
+			}
+			if strings.Contains(saved, "$0.00/") {
+				saved = "under $0.01/month of monitoring fees"
+				if bounded {
+					saved = "monitoring fees"
+				}
 			}
 			recommendations = append(recommendations, fmt.Sprintf(
-				"💡 INTELLIGENT_TIERING with 100k+ files - chunking saves %s$%.2f/month of monitoring fees %s", atLeast, saved, note))
+				"💡 INTELLIGENT_TIERING with 100k+ files - chunking saves %s %s", saved, note))
 		}
 	}
 

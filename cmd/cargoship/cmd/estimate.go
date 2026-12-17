@@ -875,9 +875,12 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		// taken of the naive total, which the savings are of. With each
 		// side's per-object charges a bound (#2469), the savings are the
 		// least they can be.
-		// As analyze's (#2502's review), a lower bound rounds down, a saving
-		// under nothing is "-$X.XX", not "$-X.XX" or "$-0.00", and the
-		// annual savings say an increase is one.
+		// As analyze's (#2502's review), a lower bound rounds down, and a
+		// saving under nothing is "-$X.XX", not "$-X.XX" or "$-0.00".
+		// #2517's review: the annual savings have no note until #2522.
+		// AnnualSavings is the monthly savings times 12, which counts the
+		// one-time upload's saving 12 times, so a note taken of it would
+		// be as wrong as the figure.
 		naive := comparison.NaiveUploadCost.TotalMonthlyCost + comparison.NaiveUploadCost.TotalUploadCost
 		bounded := comparison.PerObjectBounded
 		atLeast, least := "", func(x float64) float64 { return x }
@@ -889,14 +892,8 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		if note != "" {
 			note = " " + note
 		}
-		annualNote, increase := costs.CostChange(12*naive, 12*naive-annual, bounded)
-		if increase {
-			annualNote = " " + annualNote
-		} else {
-			annualNote = ""
-		}
 		fmt.Printf("\n🎯 Total Monthly Savings:  %s%s%s\n", atLeast, costs.Dollars(least(monthly)), note)
-		fmt.Printf("📅 Annual Savings:         %s%s%s\n", atLeast, costs.Dollars(least(annual)), annualNote)
+		fmt.Printf("📅 Annual Savings:         %s%s\n", atLeast, costs.Dollars(least(annual)))
 
 		// Recommendations
 		if len(comparison.Recommendations) > 0 {

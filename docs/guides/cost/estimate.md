@@ -84,18 +84,23 @@ INTELLIGENT_TIERING, none paid the monitoring fee, where S3 charges it on the
 10.
 
 The Total Monthly Savings line shows the reduction as a percentage of the naive
-cost. When the chunks would cost more, as they can for a small tree, it shows
+cost, as `analyze` does: `100.0%` only when the chunks cost nothing, and a
+reduction that would read `0.0%` to its first significant digit, as `0.04%`.
+When the chunks would cost more, as they can for a tree of large files, each
+chunk a multipart upload of several requests where a file is one PUT, it shows
 the increase instead, as `-$0.12 (+$0.12, an increase)`, or `(an increase of
-under $0.01)`, and Annual Savings says it is an increase too. A tree that costs
-nothing either way shows no percentage. Before v0.54.0 it printed a negative
-"reduction", as `$-0.12 (-10.9% reduction)`.
+under $0.01)`. A tree that costs nothing either way shows no percentage. Before
+v0.54.0 it printed a negative "reduction", as `$-0.12 (-10.9% reduction)`.
 
 The Key Benefits lines about PUT requests and INTELLIGENT_TIERING monitoring
 fees give the comparison's own figures: how many fewer PUTs the chunks need, as
 a percentage, and what the chunks save in monitoring fees a month. Neither
 appears when chunking doesn't save it. Files under 128 KB pay no monitoring fee,
-so chunks that do can raise the fees. The PUT percentage is rounded down, so
-99.95% fewer shows as 99.9%, not 100.0%.
+so chunks that do can raise the fees. Both percentages read as Total Monthly
+Savings' does, so 99.95% fewer PUTs shows as `99.9%`, and 9 fewer of 20,010 as
+`0.04%`. A monitoring-fee saving under half a cent a month shows as `under
+$0.01/month`; when the sizes aren't known and the least it can be is under a
+cent, the line gives no amount.
 
 The small-files line names the class's own charge for small objects:
 STANDARD_IA, ONEZONE_IA and GLACIER_IR bill each object at least 128 KB, and

@@ -42,18 +42,23 @@ func TestEstimateTable_SaysAnIncreaseIsOne(t *testing.T) {
 		annual, notAnn string
 	}{
 		{"the chunks cost more", comparison2503(1, 0.10, 1.20, 0.02, false),
-			"Total Monthly Savings:  -$0.12 (+$0.12, an increase)\n", "reduction", "Annual Savings:         -$1.44 (+$1.44, an increase)\n", "at least"},
+			"Total Monthly Savings:  -$0.12 (+$0.12, an increase)\n", "reduction", "Annual Savings:         -$1.44\n", "at least"},
 		// #2502's review: "-$X.XX", not "$-X.XX" or "$-0.00".
 		{"the chunks cost more by under a cent", comparison2503(1, 0, 1.004, 0, false),
-			"Total Monthly Savings:  $0.00 (an increase of under $0.01)\n", "$-", "Annual Savings:         -$0.05 (+$0.05, an increase)\n", "at least"},
+			"Total Monthly Savings:  $0.00 (an increase of under $0.01)\n", "$-", "Annual Savings:         -$0.05\n", "at least"},
 		{"the chunks cost less", comparison2503(1, 0, 0.50, 0, false),
 			"Total Monthly Savings:  $0.50 (50.0% reduction)\n", "increase", "Annual Savings:         $6.00\n", "at least"},
+		// #2517's review: the reduction is of the naive monthly and upload
+		// costs, which the savings are of; of the monthly cost alone it
+		// was 100.0%.
+		{"the chunks cost less, with an upload cost", comparison2503(1, 1, 0.50, 0.50, false),
+			"Total Monthly Savings:  $1.00 (50.0% reduction)\n", "increase", "Annual Savings:         $12.00\n", "at least"},
 		{"nothing either way", comparison2503(0, 0, 0, 0, false),
 			"Total Monthly Savings:  $0.00\n", "(", "Annual Savings:         $0.00\n", "at least"},
 		// #2469: each side's per-object charges a bound, the savings the
 		// least they can be.
 		{"a bound, the chunks cost more", comparison2503(1, 0.10, 1.20, 0.02, true),
-			"Total Monthly Savings:  at least -$0.12 (at most $0.12 more)\n", "an increase", "Annual Savings:         at least -$1.44 (at most $1.44 more)\n", ""},
+			"Total Monthly Savings:  at least -$0.12 (at most $0.12 more)\n", "an increase", "Annual Savings:         at least -$1.44\n", ""},
 		// #2502's review: a lower bound rounds down. To the nearest it was
 		// $9.19 and 91.9%.
 		{"a bound, rounded", comparison2503(10, 0, 0.814, 0, true),
@@ -74,6 +79,13 @@ func TestEstimateTable_SaysAnIncreaseIsOne(t *testing.T) {
 				}
 				if tc.notAnn != "" && strings.Contains(line, "Annual Savings") {
 					assert.NotContains(t, line, tc.notAnn)
+				}
+				// #2517's review: no annual note until #2522. AnnualSavings
+				// is the monthly savings times 12, which counts the one-time
+				// upload's saving 12 times, so an increase from it is wrong:
+				// "+$1.44" is $2.32 in the first year.
+				if strings.Contains(line, "Annual Savings") {
+					assert.NotContains(t, line, "(", "an annual note")
 				}
 			}
 		})
