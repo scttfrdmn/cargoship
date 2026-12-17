@@ -41,7 +41,13 @@ func TestEstimateSavingsOf_ChargesTheMonitoringFee(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.monitored, est.MonitoredObjects)
 			assert.InDelta(t, fee(float64(tc.monitored)), est.Monitoring.NetCost, 1e-12)
-			assert.InDelta(t, sizeGB*pricingfallback.StoragePrice(tc.class)+fee(float64(tc.monitored)),
+			sizeBilled := sizeGB
+			if tc.class == config.StorageClassStandardIA {
+				// #2469: the most the 1,024 objects can cost, each billed
+				// at least 128 KiB.
+				sizeBilled += 1024 * 128.0 / (1 << 20)
+			}
+			assert.InDelta(t, sizeBilled*pricingfallback.StoragePrice(tc.class)+fee(float64(tc.monitored)),
 				est.OptimizedMonthlyCost, 1e-9, "the fee is in the class's month")
 		})
 	}

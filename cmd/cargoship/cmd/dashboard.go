@@ -327,10 +327,12 @@ func (d dashAnalyzer) Analyze(ctx context.Context) (*tui.AnalyzeResult, error) {
 	if res.CurrentCosts != nil {
 		out.CurrentMonthly = res.CurrentCosts.TotalMonthlyCost
 		out.CurrentMonthlyListNet = listNetOr(res.CurrentCosts.TotalMonthlyCostListNet, res.CurrentCosts.TotalMonthlyCost)
+		out.CurrentAtLeast = res.CurrentCosts.PerObjectAtLeast // #2469
 	}
 	if res.ProjectedCosts != nil {
 		out.ProjectedMonthly = res.ProjectedCosts.TotalMonthlyCost
 		out.ProjectedMonthlyListNet = listNetOr(res.ProjectedCosts.TotalMonthlyCostListNet, res.ProjectedCosts.TotalMonthlyCost)
+		out.ProjectedAtMost = res.ProjectedCosts.PerObjectAtMost
 	}
 	if res.Savings != nil {
 		out.Savings = res.Savings.MonthlySavings

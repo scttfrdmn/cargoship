@@ -96,13 +96,18 @@ func TestLifecycleEstimateSize_EstimatesOnly(t *testing.T) {
 			// INTELLIGENT_TIERING's monitoring fee on the 1,024 objects
 			// assumed, $0.0026, rounds away at 2 digits here;
 			// TestLifecycleEstimateSize_CountsTheMonitoringFee checks it.
+			// Any other class's is the most the 1,024 objects can cost
+			// there (#2469).
 			optimized := float64(100 * pricingfallback.StoragePrice(final))
+			if final != config.StorageClassIntelligentTiering {
+				optimized = transitionBound2469(final, 1024, 100)
+			}
 			for _, want := range []string{
 				"Savings estimate",
 				"Region: us-west-2",
 				fmt.Sprintf("STANDARD: $%.2f/month", current),
-				fmt.Sprintf("%s: $%.2f/month", final, optimized),
-				fmt.Sprintf("Monthly savings: $%.2f (", current-optimized),
+				fmt.Sprintf("%s: at most $%.2f/month", final, optimized),
+				fmt.Sprintf("Monthly savings: at least $%.2f (", current-optimized),
 				"Nothing was applied",
 			} {
 				assert.Contains(t, out, want)
@@ -122,11 +127,29 @@ func TestLifecycleEstimateSize_NetOfTheContract(t *testing.T) {
 	unparseableConfigHome(t, "aws:\n  region: us-east-1\n"+edpConfig)
 	withLifecycleAWS(t, readOnlyLifecycleBucket{t: t}, "us-east-1")
 
-	out, _, err := runLifecycleCmd(t, "--bucket", "b", "--prefix", "backup", "--template", "archive-optimization", "--estimate-size", "1000")
-	require.NoError(t, err)
-	list := 1000 * pricingfallback.StoragePrice(config.StorageClassStandard)
-	assert.Contains(t, out, fmt.Sprintf("STANDARD: $%.2f/month net (list $%.2f, savings $%.2f)", 0.9*list, list, 0.1*list))
-	assert.Contains(t, out, "Discounts applied: EDP")
+	// The review of #2467, N-c: with the count assumed, the most
+	// INTELLIGENT_TIERING's monitoring fee can be is net of the contract
+	// too: 1,000 GB holds 8,192,000 objects of 128 KiB.
+	bound := 8192000 * pricingfallback.IntelligentTieringMonitoringFee / 1000
+	for _, tc := range []struct {
+		template string
+		want     []string
+	}{
+		{"archive-optimization", nil},
+		{"intelligent-tiering", []string{fmt.Sprintf("the fee is at most $%.4f/month net (list $%.4f, savings $%.4f), "+
+			"with every object at 128 KB.\n", 0.9*bound, bound, 0.1*bound)}},
+	} {
+		t.Run(tc.template, func(t *testing.T) {
+			out, _, err := runLifecycleCmd(t, "--bucket", "b", "--prefix", "backup", "--template", tc.template, "--estimate-size", "1000")
+			require.NoError(t, err)
+			list := 1000 * pricingfallback.StoragePrice(config.StorageClassStandard)
+			assert.Contains(t, out, fmt.Sprintf("STANDARD: $%.2f/month net (list $%.2f, savings $%.2f)", 0.9*list, list, 0.1*list))
+			assert.Contains(t, out, "Discounts applied: EDP")
+			for _, want := range tc.want {
+				assert.Contains(t, out, want)
+			}
+		})
+	}
 }
 
 func TestLifecycleEstimateSize_UsageErrors(t *testing.T) {
@@ -151,7 +174,6 @@ func TestLifecycleEstimateSize_UsageErrors(t *testing.T) {
 		// #2444
 		{"negative --estimate-objects", []string{"--bucket", "b", "--prefix", "p", "--template", "intelligent-tiering", "--estimate-size", "100", "--estimate-objects", "-1"}, "--estimate-objects -1: give a count of 0 or more"},
 		{"--estimate-objects alone", []string{"--bucket", "b", "--prefix", "p", "--template", "intelligent-tiering", "--estimate-objects", "10"}, "--estimate-objects goes with --estimate-size"},
-		{"--estimate-objects for another class", []string{"--bucket", "b", "--prefix", "p", "--template", "archive-optimization", "--estimate-size", "100", "--estimate-objects", "10"}, "archive-optimization moves chunks to DEEP_ARCHIVE, which has no such fee; drop --estimate-objects"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -185,8 +207,8 @@ func TestLifecycleEstimateSize_CountsTheMonitoringFee(t *testing.T) {
 	assumedLow := "   One per 100 MiB is low for smaller objects, as a direct upload's files or a small incremental " +
 		"version's chunks are: the fee is at most " + fmt.Sprintf("$%.4f", fee(819200)) +
 		"/month, with every object at 128 KB.\n" +
-		"   For the count, pass --estimate-objects the prefix's object count, from S3's listing or Storage Lens, " +
-		"or the Objects line of `cargoship estimate` on the source.\n"
+		"   For the count, pass --estimate-objects the prefix's object count from S3's listing or Storage Lens, " +
+		"which counts every version's chunks; the Objects line of `cargoship estimate` on the source counts one full upload.\n"
 	for _, tc := range []struct {
 		name    string
 		args    []string
@@ -197,20 +219,20 @@ func TestLifecycleEstimateSize_CountsTheMonitoringFee(t *testing.T) {
 		// The savings is minus the fee, $0.0026, which rounds to $0.00,
 		// not $-0.00.
 		{"assumed", nil, 1024, "on 1024 objects, assumed one per 100 MiB\n" + assumedLow,
-			"   Monthly savings: $0.00 (-0.1%)\n"},
+			"   Monthly savings: at least $0.00 (-0.1%)\n"},
 		{"given", []string{"--estimate-objects", "400000"}, 400000, "on 400000 objects\n",
-			"   Monthly savings: $-1.00 (-43.5%)\n"},
+			"   Monthly savings: at least $-1.00 (-43.5%)\n"},
 		// 100 GB holds 819,200 objects of 128 KiB: the rest are smaller, and
 		// pay no fee.
 		{"more than the size holds", []string{"--estimate-objects", "1000000"}, 819200,
 			"on 819200 of the 1000000 objects, as many as 100.0 GB holds at 128 KB each\n",
-			"   Monthly savings: $-2.05 (-89.0%)\n"},
+			"   Monthly savings: at least $-2.05 (-89.0%)\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, errOut, err := runLifecycleCmd(t, append([]string{"--bucket", "b", "--prefix", "backup", "--template",
 				"intelligent-tiering", "--estimate-size", "100"}, tc.args...)...)
 			require.NoError(t, err, "stdout:\n%s\nstderr:\n%s", out, errOut)
-			assert.Contains(t, out, fmt.Sprintf("After the last transition, in INTELLIGENT_TIERING: $%.2f/month\n",
+			assert.Contains(t, out, fmt.Sprintf("After the last transition, in INTELLIGENT_TIERING: at most $%.2f/month, on ",
 				storage+fee(tc.objects)))
 			assert.Contains(t, out, fmt.Sprintf("Of that, the INTELLIGENT_TIERING monitoring fee: $%.4f/month, %s",
 				fee(tc.objects), tc.on))

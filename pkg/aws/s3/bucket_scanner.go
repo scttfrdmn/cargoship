@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // BucketScanner scans S3 buckets and collects object metadata for cost analysis
@@ -60,6 +61,16 @@ type BucketStats struct {
 	StorageClassCounts map[types.ObjectStorageClass]int64
 	StorageClassSizes  map[types.ObjectStorageClass]int64
 
+	// StorageClassSmallCounts and StorageClassSmallSizes are, of each
+	// storage class, the objects under 128 KB
+	// (pricingfallback.SmallObjectBytes): how many, and their bytes
+	// (#2469). STANDARD_IA, ONEZONE_IA and GLACIER_IR bill each at 128 KB,
+	// and INTELLIGENT_TIERING doesn't monitor them, so what S3 bills a class
+	// of mixed sizes depends on which objects are small, which the average
+	// size can't say. Nil when not counted (SmallObjectsOf).
+	StorageClassSmallCounts map[types.ObjectStorageClass]int64
+	StorageClassSmallSizes  map[types.ObjectStorageClass]int64
+
 	// Size distribution buckets
 	SmallFiles  int64 // < 1 MB
 	MediumFiles int64 // 1 MB - 100 MB
@@ -94,6 +105,18 @@ type ObjectInfo struct {
 	ETag         string
 }
 
+// SmallObjectsOf is the objects under 128 KB of storageClass, and whether
+// s counted them (#2469): a scan does, and stats made another way may not.
+func (s *BucketStats) SmallObjectsOf(storageClass types.ObjectStorageClass) (pricingfallback.SmallObjects, bool) {
+	if s.StorageClassSmallCounts == nil || s.StorageClassSmallSizes == nil {
+		return pricingfallback.SmallObjects{}, false
+	}
+	return pricingfallback.SmallObjects{
+		Objects: s.StorageClassSmallCounts[storageClass],
+		Bytes:   s.StorageClassSmallSizes[storageClass],
+	}, true
+}
+
 // ProgressCallback is called periodically during scanning
 type ProgressCallback func(stats *BucketStats)
 
@@ -114,9 +137,11 @@ func NewBucketScanner(client *s3.Client, config *BucketScanConfig) *BucketScanne
 		client: client,
 		config: config,
 		objectStats: &BucketStats{
-			StorageClassCounts: make(map[types.ObjectStorageClass]int64),
-			StorageClassSizes:  make(map[types.ObjectStorageClass]int64),
-			ScanTime:           time.Now(),
+			StorageClassCounts:      make(map[types.ObjectStorageClass]int64),
+			StorageClassSizes:       make(map[types.ObjectStorageClass]int64),
+			StorageClassSmallCounts: make(map[types.ObjectStorageClass]int64),
+			StorageClassSmallSizes:  make(map[types.ObjectStorageClass]int64),
+			ScanTime:                time.Now(),
 		},
 	}
 }
@@ -288,6 +313,10 @@ func (bs *BucketScanner) extrapolateStats(estimatedTotal int64) {
 		bs.objectStats.StorageClassCounts[class] = int64(float64(bs.objectStats.StorageClassCounts[class]) * scaleFactor)
 		bs.objectStats.StorageClassSizes[class] = int64(float64(bs.objectStats.StorageClassSizes[class]) * scaleFactor)
 	}
+	for class := range bs.objectStats.StorageClassSmallCounts { // #2469: in the sample's proportion
+		bs.objectStats.StorageClassSmallCounts[class] = int64(float64(bs.objectStats.StorageClassSmallCounts[class]) * scaleFactor)
+		bs.objectStats.StorageClassSmallSizes[class] = int64(float64(bs.objectStats.StorageClassSmallSizes[class]) * scaleFactor)
+	}
 
 	bs.objectStats.SmallFiles = int64(float64(bs.objectStats.SmallFiles) * scaleFactor)
 	bs.objectStats.MediumFiles = int64(float64(bs.objectStats.MediumFiles) * scaleFactor)
@@ -317,6 +346,10 @@ func (bs *BucketScanner) processObject(obj types.Object) {
 
 	// Update size distribution
 	size := aws.ToInt64(obj.Size)
+	if size >= 0 && size < pricingfallback.SmallObjectBytes { // #2469
+		bs.objectStats.StorageClassSmallCounts[storageClass]++
+		bs.objectStats.StorageClassSmallSizes[storageClass] += size
+	}
 	switch {
 	case size < 1*1024*1024: // < 1 MB
 		bs.objectStats.SmallFiles++

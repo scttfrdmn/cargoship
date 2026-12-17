@@ -4,6 +4,7 @@ package costs
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -568,6 +569,13 @@ type ComparisonEstimate struct {
 	Recommendations   []string         `json:"recommendations"`
 	FileStats         FileStatistics   `json:"file_stats"`
 	TCOScenarios      []TCOScenario    `json:"tco_scenarios,omitempty"` // Issue #169 Phase 3: Archive tier TCO scenarios
+	// PerObjectBounded says the objects' sizes weren't given, so each
+	// side's per-object charges are bounds (#2469): the 128 KB minimum and
+	// INTELLIGENT_TIERING's monitoring fee are the least S3 can bill the
+	// files, and the most it can bill the chunks. The savings are then the
+	// least the chunks can save. Without it, each object is billed by its
+	// size (EstimateWithComparisonOfSizes).
+	PerObjectBounded bool `json:"per_object_bounded,omitempty"`
 }
 
 // SavingsBreakdown shows cost savings from chunking
@@ -763,10 +771,11 @@ func (c *Calculator) EstimateWithComparison(
 // EstimateWithComparisonForChunks is EstimateWithComparison for fileCount
 // files packed into chunkCount chunks, the count upload would pack them into
 // (#1529). A chunkCount of 0 or less assumes 100 files a chunk. The objects'
-// sizes aren't given, so INTELLIGENT_TIERING's monitoring fee is charged on
-// all of a side's objects or none, by their average size
-// (pricingfallback.MonitoringCost), which errs either way on a mix of sizes;
-// EstimateWithComparisonMonitored takes the count it is charged on.
+// sizes aren't given, so each side's per-object charges are bounds (#2469):
+// the files are billed the least S3 can bill them, and the chunks the most
+// (pricingfallback.BilledObjectsAtLeast and BilledObjectsAtMost), so the
+// comparison never claims more savings than S3 would give, and
+// PerObjectBounded says so. EstimateWithComparisonOfSizes takes the sizes.
 func (c *Calculator) EstimateWithComparisonForChunks(
 	ctx context.Context,
 	fileCount, chunkCount int,
@@ -776,43 +785,40 @@ func (c *Calculator) EstimateWithComparisonForChunks(
 	return c.estimateWithComparison(ctx, fileCount, chunkCount, totalSizeGB, storageClass, nil)
 }
 
-// MonitoredObjects is, of the objects a comparison prices, how many
-// INTELLIGENT_TIERING monitors and charges its monitoring fee for (#2444):
-// the files, a naive upload's objects, and the chunks, of 128 KB or more
-// (pricingfallback.MonitoredObjectsOf), counted from their sizes.
-type MonitoredObjects struct {
-	Files, Chunks int64
+// ComparisonSizes is, of each side a comparison prices, its objects under
+// 128 KB, counted from their sizes (pricingfallback.SmallObjects): the
+// files, a naive upload's objects, and the chunks (#2444, #2469).
+type ComparisonSizes struct {
+	Files, Chunks pricingfallback.SmallObjects
 }
 
-// EstimateWithComparisonMonitored is EstimateWithComparisonForChunks with
-// INTELLIGENT_TIERING's monitoring fee charged, on each side, on the objects
-// monitored says it monitors, as S3 charges it, rather than on all of them
-// or none by their average size (#2444): 1,000 files of 4 KB beside 10 of
-// 10 MB average about 103 KB, so the fee was charged on none, where S3
-// charges it on 10.
-func (c *Calculator) EstimateWithComparisonMonitored(
+// EstimateWithComparisonOfSizes is EstimateWithComparisonForChunks with each
+// object billed as S3 bills it, by its size, as sizes says which are small
+// (#2444, #2469): the 128 KB minimum of STANDARD_IA, ONEZONE_IA and
+// GLACIER_IR on each small one, and INTELLIGENT_TIERING's monitoring fee on
+// each of the others. 1,000 files of 4 KB beside 10 of 10 MB average about
+// 105 KB, so by their average all 1,010 were billed at 128 KB in STANDARD_IA,
+// ONEZONE_IA or GLACIER_IR, where S3 bills the 1,000 so, and none paid the fee
+// in INTELLIGENT_TIERING, where S3 charges it on the 10.
+func (c *Calculator) EstimateWithComparisonOfSizes(
 	ctx context.Context,
 	fileCount, chunkCount int,
 	totalSizeGB float64,
 	storageClass config.StorageClass,
-	monitored MonitoredObjects,
+	sizes ComparisonSizes,
 ) (*ComparisonEstimate, error) {
-	return c.estimateWithComparison(ctx, fileCount, chunkCount, totalSizeGB, storageClass, &monitored)
+	return c.estimateWithComparison(ctx, fileCount, chunkCount, totalSizeGB, storageClass, &sizes)
 }
 
-// estimateWithComparison is EstimateWithComparisonMonitored, with monitored
-// nil when the objects' sizes aren't known.
+// estimateWithComparison is EstimateWithComparisonOfSizes, with sizes nil
+// when the objects' sizes aren't known.
 func (c *Calculator) estimateWithComparison(
 	ctx context.Context,
 	fileCount, chunkCount int,
 	totalSizeGB float64,
 	storageClass config.StorageClass,
-	monitored *MonitoredObjects,
+	sizes *ComparisonSizes,
 ) (*ComparisonEstimate, error) {
-	var files, chunks *int64
-	if monitored != nil {
-		files, chunks = &monitored.Files, &monitored.Chunks
-	}
 	// Calculate file statistics. No files have no average: 0/0 was NaN, which
 	// JSON can't encode (#1445).
 	var avgFileSizeKB float64
@@ -833,14 +839,28 @@ func (c *Calculator) estimateWithComparison(
 		EstimatedChunks:   chunkCount,
 	}
 
+	// #2469: what S3 bills each side's objects, the 128 KB minimum and the
+	// monitoring fee included, by each object's size where sizes says which
+	// are small; else the least it can bill the files and the most the
+	// chunks, so the comparison never claims more savings than S3 would give.
+	bytes := int64(math.Round(totalSizeGB * (1 << 30)))
+	files, chunks := int64(max(fileCount, 0)), int64(chunkCount)
+	naiveBill, naiveMonitored := pricingfallback.BilledObjectsAtLeast(storageClass, files, bytes)
+	chunkBill, chunkMonitored := pricingfallback.BilledObjectsAtMost(storageClass, chunks, bytes)
+	if sizes != nil {
+		smallFiles, smallChunks := sizes.Files, sizes.Chunks
+		naiveBill, naiveMonitored = pricingfallback.BilledObjects(storageClass, files, bytes, &smallFiles, files, bytes)
+		chunkBill, chunkMonitored = pricingfallback.BilledObjects(storageClass, chunks, bytes, &smallChunks, chunks, bytes)
+	}
+
 	// Calculate naive upload cost (individual files without chunking)
-	naiveCost, err := c.estimateNaiveUploadCost(ctx, fileCount, totalSizeGB, storageClass, avgFileSizeKB, files)
+	naiveCost, err := c.estimateNaiveUploadCost(ctx, fileCount, totalSizeGB, storageClass, naiveBill, naiveMonitored)
 	if err != nil {
 		return nil, fmt.Errorf("failed to estimate naive upload cost: %w", err)
 	}
 
 	// Calculate chunked upload cost (with CargoShip chunking)
-	chunkedCost, err := c.estimateChunkedUploadCost(ctx, chunkCount, totalSizeGB, storageClass, chunks)
+	chunkedCost, err := c.estimateChunkedUploadCost(ctx, chunkCount, totalSizeGB, storageClass, chunkBill, chunkMonitored)
 	if err != nil {
 		return nil, fmt.Errorf("failed to estimate chunked upload cost: %w", err)
 	}
@@ -873,8 +893,8 @@ func (c *Calculator) estimateWithComparison(
 
 	// The monthly difference is the minimum-size penalty plus the monitoring
 	// fee; report them apart.
-	monitoringSaved := c.monitoringCost(storageClass, fileCount, totalSizeGB, files) -
-		c.monitoringCost(storageClass, chunkCount, totalSizeGB, chunks)
+	monitoringSaved := c.MonitoringAmount(storageClass, naiveMonitored).NetCost -
+		c.MonitoringAmount(storageClass, chunkMonitored).NetCost
 	savings := SavingsBreakdown{
 		MinimumSizePenaltySaved: naiveCost.TotalMonthlyCost - chunkedCost.TotalMonthlyCost - monitoringSaved,
 		RequestCostSaved:        naiveCost.TotalUploadCost - chunkedCost.TotalUploadCost,
@@ -910,21 +930,22 @@ func (c *Calculator) estimateWithComparison(
 		Recommendations:   recommendations,
 		FileStats:         fileStats,
 		TCOScenarios:      tcoScenarios,
+		PerObjectBounded:  sizes == nil,
 	}
 
 	return comparison, nil
 }
 
 // estimateNaiveUploadCost calculates cost for uploading individual files
-// without chunking, monitored of them monitored by INTELLIGENT_TIERING, or,
-// nil, all or none by their average size (monitoringCost).
+// without chunking: billed, the storage S3 bills them, and monitored of them
+// monitored by INTELLIGENT_TIERING (#2469).
 func (c *Calculator) estimateNaiveUploadCost(
 	ctx context.Context,
 	fileCount int,
 	totalSizeGB float64,
 	storageClass config.StorageClass,
-	avgFileSizeKB float64,
-	monitored *int64,
+	billed pricingfallback.BilledStorage,
+	monitored int64,
 ) (*CostEstimate, error) {
 	estimate := &CostEstimate{
 		Region:       c.region,
@@ -935,13 +956,13 @@ func (c *Calculator) estimateNaiveUploadCost(
 
 	// Storage as S3 bills one object a file: the class's minimum billable
 	// size, or GLACIER's and DEEP_ARCHIVE's overhead on every object (#1445).
-	storageCost := c.BilledStorage(ctx, storageClass, fileCount, totalSizeGB, avgFileSizeKB).NetCost
+	storageCost := c.billedAmount(ctx, storageClass, billed).NetCost
 
 	// Calculate request cost (one PUT per file, as a direct upload sends them)
 	requestCost := c.calculateRequestCost(ctx, fileCount, storageClass)
 
 	// INTELLIGENT_TIERING monitoring fee, for objects of at least 128 KB (#1276).
-	monitoring := c.monitoringCost(storageClass, fileCount, totalSizeGB, monitored)
+	monitoring := c.MonitoringAmount(storageClass, monitored).NetCost
 
 	// Assign costs to estimate
 	estimate.TotalMonthlyCost = storageCost + monitoring
@@ -953,14 +974,15 @@ func (c *Calculator) estimateNaiveUploadCost(
 }
 
 // estimateChunkedUploadCost calculates cost for uploading with CargoShip
-// chunking, monitored of the chunks monitored by INTELLIGENT_TIERING, or,
-// nil, all or none by their average size (monitoringCost).
+// chunking: billed, the storage S3 bills the chunks, and monitored of them
+// monitored by INTELLIGENT_TIERING (#2469).
 func (c *Calculator) estimateChunkedUploadCost(
 	ctx context.Context,
 	chunkCount int,
 	totalSizeGB float64,
 	storageClass config.StorageClass,
-	monitored *int64,
+	billed pricingfallback.BilledStorage,
+	monitored int64,
 ) (*CostEstimate, error) {
 	estimate := &CostEstimate{
 		Region:       c.region,
@@ -975,7 +997,7 @@ func (c *Calculator) estimateChunkedUploadCost(
 	if chunkCount > 0 {
 		avgChunkKB = totalSizeGB * 1024 * 1024 / float64(chunkCount)
 	}
-	storageCost := c.BilledStorage(ctx, storageClass, chunkCount, totalSizeGB, avgChunkKB).NetCost
+	storageCost := c.billedAmount(ctx, storageClass, billed).NetCost
 
 	// The requests upload sends the chunks with: one PutObject under 16 MiB,
 	// else a multipart upload of 64 MiB parts (#1529). It was one PUT a chunk.
@@ -983,7 +1005,7 @@ func (c *Calculator) estimateChunkedUploadCost(
 	requestCost := c.uploadRequestCost(ctx, storageClass, reqs)
 
 	// INTELLIGENT_TIERING monitoring fee, per chunk rather than per file (#1276).
-	monitoring := c.monitoringCost(storageClass, chunkCount, totalSizeGB, monitored)
+	monitoring := c.MonitoringAmount(storageClass, monitored).NetCost
 
 	// Assign costs to estimate
 	estimate.TotalMonthlyCost = storageCost + monitoring
@@ -1000,7 +1022,13 @@ func (c *Calculator) estimateChunkedUploadCost(
 // least the class's minimum size, and GLACIER's and DEEP_ARCHIVE's 40 KB on
 // every object, 32 KB at the class's price and 8 KB at STANDARD's.
 func (c *Calculator) BilledStorage(ctx context.Context, storageClass config.StorageClass, objects int, sizeGB, avgObjectKB float64) pricing.Amount {
-	b := pricingfallback.BilledStorageGB(storageClass, objects, sizeGB, avgObjectKB)
+	return c.billedAmount(ctx, storageClass, pricingfallback.BilledStorageGB(storageClass, objects, sizeGB, avgObjectKB))
+}
+
+// billedAmount is a month of b, storage S3 bills in storageClass, at list
+// and net of c's contract: its ClassGB at the class's price, and its
+// StandardGB, GLACIER's and DEEP_ARCHIVE's 8 KB an object, at STANDARD's.
+func (c *Calculator) billedAmount(ctx context.Context, storageClass config.StorageClass, b pricingfallback.BilledStorage) pricing.Amount {
 	a := c.StorageRate(ctx, storageClass).Cost(b.ClassGB)
 	if b.StandardGB > 0 {
 		a = a.Plus(c.StorageRate(ctx, config.StorageClassStandard).Cost(b.StandardGB))
