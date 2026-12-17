@@ -75,7 +75,10 @@ func TestDelete_ADependentUnderTheRootedPrefixWhoseReadIsRefusedRefuses(t *testi
 	assert.NotContains(t, out, "Deletion complete!")
 	assert.Contains(t, err.Error(), "could not be read")
 	assert.Contains(t, err.Error(), v2, "it names the version it can't read")
-	assert.Contains(t, err.Error(), "S3 refused the read of s3://"+e.bucket+"//x/uploads/"+v2+"/")
+	// #2545: and of /x//uploads/<v2>/, where a sync before v0.44.0 to
+	// s3://b//x/ stored one.
+	assert.Contains(t, err.Error(), "S3 refused the reads of s3://"+e.bucket+"//x/uploads/"+v2+"/ and s3://"+e.bucket+
+		"//x//uploads/"+v2+"/")
 	assert.Equal(t, before, e.bucketState(t, prefix), "nothing was deleted")
 }
 

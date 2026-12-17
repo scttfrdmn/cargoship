@@ -158,35 +158,78 @@ func checkUploadID(m *Manifest, requested, location string) error {
 
 // RootedReadRefusedError is a read with DownloadOptions.RootedLocation that
 // found no manifest of upload UploadID at the current or the legacy location
-// under Prefix in Bucket, NotFound, and that S3 then refused under Root(),
-// where a release before v0.44.0 stored an upload to s3://b//p (#2486). It
-// is that not-found (Unwrap), as S3 refuses the GET of a key outside the
-// caller's policy and of a missing key without s3:ListBucket alike, so
-// nothing says the manifest is there: Err is the refusal. #2529 review, M1:
-// a refusal of the chain read names the ways out from its fields.
+// under Prefix in Bucket, NotFound, and that S3 then refused under Roots(),
+// where a release before v0.44.0 stored an upload to s3://b//p (#2486), or
+// its sync one to s3://b//p/ (#2545). It is that not-found (Unwrap), as S3
+// refuses the GET of a key outside the caller's policy and of a missing key
+// without s3:ListBucket alike, so nothing says the manifest is there: Err is
+// the first refusal. #2529 review, M1: a refusal of the chain read names the
+// ways out from its fields.
 type RootedReadRefusedError struct {
 	// NotFound is the not-found of the current and the legacy location.
 	NotFound error
 	// Bucket and Prefix are where the manifest was read, and UploadID the
 	// upload it was read as.
 	Bucket, Prefix, UploadID string
+	// Bases are the uploads prefixes S3 refused the read under, of
+	// RootedUploadsPrefixes(Prefix), in the order they were read; nil is
+	// "/p/uploads/" alone.
+	Bases []string
 	// Err is S3's refusal of the read under Root().
 	Err error
 }
 
-// Root is where S3 refused the read: "/p/uploads/<id>/".
+// bases returns e.Bases, or "/p/uploads/" when it is nil.
+func (e *RootedReadRefusedError) bases() []string {
+	if len(e.Bases) == 0 {
+		return []string{rootedUploadsPrefix(e.Prefix)}
+	}
+	return e.Bases
+}
+
+// Root is the first root S3 refused the read under: "/p/uploads/<id>/", or
+// "/p//uploads/<id>/" (#2545).
 func (e *RootedReadRefusedError) Root() string {
-	return rootedUploadsPrefix(e.Prefix) + e.UploadID + "/"
+	return e.Roots()[0]
+}
+
+// Roots are the roots S3 refused the read under, "/p/uploads/<id>/" or
+// "/p//uploads/<id>/" or both, in the order they were read.
+func (e *RootedReadRefusedError) Roots() []string {
+	var roots []string
+	for _, base := range e.bases() {
+		roots = append(roots, base+e.UploadID+"/")
+	}
+	return roots
 }
 
 func (e *RootedReadRefusedError) Error() string {
-	return fmt.Sprintf("%v (and S3 refused the read of s3://%s/%s, where it may be, as a release before v0.44.0 stored "+
-		"an upload to s3://%s//%s there: %v)", e.NotFound, e.Bucket, e.Root(), e.Bucket, NormalizePrefix(e.Prefix), e.Err)
+	bases := e.bases()
+	if len(bases) == 1 {
+		return fmt.Sprintf("%v (and S3 refused the read of s3://%s/%s, where it may be, as %s there: %v)", e.NotFound,
+			e.Bucket, e.Root(), RootedStoredBy(e.Bucket, bases[0]), e.Err)
+	}
+	roots := e.Roots()
+	return fmt.Sprintf("%v (and S3 refused the reads of s3://%s/%s and s3://%s/%s, where it may be, as %s at the "+
+		"first, and %s at the second: %v)", e.NotFound, e.Bucket, roots[0], e.Bucket, roots[1],
+		RootedStoredBy(e.Bucket, bases[0]), RootedStoredBy(e.Bucket, bases[1]), e.Err)
 }
 
 // Unwrap returns NotFound: the read is a not-found, as it was before the
 // rooted location was looked at.
 func (e *RootedReadRefusedError) Unwrap() error { return e.NotFound }
+
+// RootedStoredBy says which release stored the uploads of base, one of
+// RootedUploadsPrefixes, in bucket: "a release before v0.44.0 stored an
+// upload to s3://b//p" for "/p/uploads/", and "a sync before v0.44.0 stored
+// one to s3://b//p/" for "/p//uploads/" (#2545).
+func RootedStoredBy(bucket, base string) string {
+	recorded := RootedPrefixStoredUnder(base)
+	if strings.HasSuffix(recorded, "/") {
+		return fmt.Sprintf("a sync before v0.44.0 stored one to s3://%s/%s", bucket, recorded)
+	}
+	return fmt.Sprintf("a release before v0.44.0 stored an upload to s3://%s/%s", bucket, recorded)
+}
 
 // DownloadOptions are the choices a manifest read takes (#1426).
 type DownloadOptions struct {
@@ -203,17 +246,19 @@ type DownloadOptions struct {
 	// RootedLocation also looks for the manifest under "/p/uploads/<id>/",
 	// where a release before v0.44.0 stored an upload to s3://b//p (#2132):
 	// it kept the slash after the bucket, so it recorded the prefix "/p".
-	// That is looked at last, when there is no manifest at the current or the
-	// legacy location, and ManifestSource.Rooted says the manifest was read
-	// there. A refusal there is reported as that not-found, a
-	// *RootedReadRefusedError. It is for the commands that read an upload by
-	// its URL and write nothing of it, and for the chain reads of the
+	// Then under "/p//uploads/<id>/", where its sync stored one to
+	// s3://b//p/, which kept the trailing slash too and recorded "/p/"
+	// (#2545). Those are looked at last, when there is no manifest at the
+	// current or the legacy location, and ManifestSource.Rooted says the
+	// manifest was read there. A refusal there is reported as that not-found,
+	// a *RootedReadRefusedError. It is for the commands that read an upload
+	// by its URL and write nothing of it, and for the chain reads of the
 	// commands that build versions (#2486). Only a manifest that records "/p"
-	// is read there, as that release stored it (#2529 review, I1): the
-	// judgment of a version held rooted (HeldRootedAt) looks at the prefix
-	// the manifest records, not where it was read, so one that records
-	// another prefix, moved or written there by hand, would be built on, and
-	// is refused. A version read there is then held rooted, and the build
+	// is read under the first, and "/p/" under the second, as that release
+	// stored them (#2529 review, I1): the judgment of a version held rooted
+	// (HeldRootedAt) looks at the prefix the manifest records, not where it
+	// was read, so one that records another prefix, moved or written there by
+	// hand, would be built on, and is refused. A version read there is then held rooted, and the build
 	// commands build none on it (#2141). No lister looks there.
 	RootedLocation bool
 }
@@ -1305,13 +1350,10 @@ func namedObjectKeys(m *Manifest) []string {
 
 // uploadOf returns the upload whose root (uploads/<id>/ below prefix, at the
 // current or the legacy location, or where a release before v0.44.0 stored an
-// upload to s3://b//p, #2132) holds key; ok is false for a key under no
-// upload's root.
+// upload to s3://b//p, #2132, or its sync one to s3://b//p/, #2545) holds
+// key; ok is false for a key under no upload's root.
 func uploadOf(prefix, key string) (id string, ok bool) {
-	for _, base := range append(UploadsPrefixes(prefix), rootedUploadsPrefix(prefix)) {
-		if base == "" {
-			continue
-		}
+	for _, base := range append(UploadsPrefixes(prefix), rootedUploadsPrefixes(prefix)...) {
 		if rest, under := strings.CutPrefix(key, base); under {
 			if id, _, found := strings.Cut(rest, "/"); found && id != "" {
 				return id, true

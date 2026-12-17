@@ -81,7 +81,7 @@ func TestCrossVersionDeepVerify(t *testing.T) {
 // archive's own manifest.
 func fixtureChecksumAlgorithm(t *testing.T, dir string, fm fixtureManifest) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(dir, "objects", filepath.FromSlash(fm.ManifestKey)))
+	raw, err := os.ReadFile(fm.objectPath(dir, fm.ManifestKey))
 	if err != nil {
 		t.Fatalf("read archive manifest: %v", err)
 	}

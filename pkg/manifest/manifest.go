@@ -1898,42 +1898,60 @@ func DownloadFromS3WithOptions(ctx context.Context, s3Client *s3.Client, kmsClie
 }
 
 // downloadRootedManifest reads upload uploadID's final manifest under
-// rootedUploadsPrefix(prefix), where a release before v0.44.0 stored an upload
-// to s3://b//p (#2132), for a read that found none at the current or the
-// legacy location: notFound says so. It is notFound again when there is none
-// there either, and when S3 refuses the read, as it refuses one of a key
-// outside the caller's policy or of a missing key without s3:ListBucket; the
-// refusal is named in it (*RootedReadRefusedError).
+// rootedUploadsPrefixes(prefix), for a read that found none at the current or
+// the legacy location: notFound says so. A release before v0.44.0 stored an
+// upload to s3://b//p under "/p/uploads/" (#2132), and its sync one to
+// s3://b//p/ under "/p//uploads/" (#2545), and they are read in that order.
+// It is notFound again when there is none there either, and when S3 refuses
+// a read, as it refuses one of a key outside the caller's policy or of a
+// missing key without s3:ListBucket; the refusals are named in it
+// (*RootedReadRefusedError).
 //
-// #2529 review, I1: that release stored there a manifest that records "/p".
-// One that records another prefix was moved or written there by hand, and is
-// refused: the judgment of a version held rooted (HeldRootedAt) looks only at
-// the prefix recorded, so a writer built on it, and a restore read it, with
-// no word of where it was read.
+// #2529 review, I1: that release stored there a manifest that records "/p",
+// and its sync, under "/p//uploads/", one that records "/p/"
+// (RootedPrefixStoredUnder). One that records another prefix was moved or
+// written there by hand, and is refused: the judgment of a version held
+// rooted (HeldRootedAt) looks only at the prefix recorded, so a writer built
+// on it, and a restore read it, with no word of where it was read.
+//
+// #2545: a manifest under "/p//uploads/" is read only when there is none
+// under "/p/uploads/" and S3 refused no read there: one there is the one
+// read, as a read takes the first location that holds one, and a refusal
+// leaves that unknown. Each refused location is read, so the refusal names
+// every one.
 func downloadRootedManifest(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string,
 	notFound error) (*Manifest, ManifestSource, error) {
-	base := rootedUploadsPrefix(prefix)
-	if base == "" {
-		return nil, ManifestSource{}, notFound
+	var refused *RootedReadRefusedError
+	for _, base := range rootedUploadsPrefixes(prefix) {
+		m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, []string{base}, uploadID)
+		want := RootedPrefixStoredUnder(base)
+		switch {
+		case err == nil && refused != nil:
+			continue // the refused location is read first
+		case err == nil && m.Prefix != want:
+			src.Rooted = true
+			return nil, src, fmt.Errorf("the manifest of upload %s at s3://%s/%s records the prefix %q, which no "+
+				"release stored there: a release before v0.44.0 stored one that records %q, so it was moved or "+
+				"written there by hand, and isn't read. If it is genuine, move it back to the prefix it records",
+				uploadID, src.Bucket, src.Key, m.Prefix, want)
+		case err == nil:
+			src.Rooted = true
+			return m, src, nil
+		case isNotFound(err):
+		case isAccessDenied(err):
+			if refused == nil {
+				refused = &RootedReadRefusedError{NotFound: notFound, Bucket: bucket, Prefix: prefix, UploadID: uploadID,
+					Err: err}
+			}
+			refused.Bases = append(refused.Bases, base)
+		default:
+			return nil, ManifestSource{}, err
+		}
 	}
-	m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, []string{base}, uploadID)
-	switch {
-	case err == nil && (!IsRootedPrefix(m.Prefix) || NormalizePrefix(m.Prefix) != NormalizePrefix(prefix)):
-		src.Rooted = true
-		return nil, src, fmt.Errorf("the manifest of upload %s at s3://%s/%s records the prefix %q, which no release "+
-			"stored there: a release before v0.44.0 stored one that records %q, so it was moved or written there by "+
-			"hand, and isn't read. If it is genuine, move it back to the prefix it records", uploadID, src.Bucket,
-			src.Key, m.Prefix, "/"+NormalizePrefix(prefix))
-	case err == nil:
-		src.Rooted = true
-		return m, src, nil
-	case isNotFound(err):
-		return nil, ManifestSource{}, notFound
-	case isAccessDenied(err):
-		return nil, ManifestSource{}, &RootedReadRefusedError{NotFound: notFound, Bucket: bucket, Prefix: prefix,
-			UploadID: uploadID, Err: err}
+	if refused != nil {
+		return nil, ManifestSource{}, refused
 	}
-	return nil, ManifestSource{}, err
+	return nil, ManifestSource{}, notFound
 }
 
 // downloadManifestWithSource is DownloadFromS3WithSource without the upload
