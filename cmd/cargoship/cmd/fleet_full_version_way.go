@@ -46,7 +46,24 @@ func fleetForceSync(p syncRunParams, purpose string) string {
 // its data under the bucket's default encryption, which in a dataset whose
 // versions are encrypted is outside the dataset's key. The refusal said it
 // kept the encryption, beside a key refusal's warning of just that.
+//
+// The #2513 review, round 3, N1: an agent with a key and no encrypt_manifest
+// keeps its source's encryption, its data under the key, but its command
+// passes no --encrypt-manifest either, so over a dataset whose manifests are
+// encrypted (encrypt_manifest turned off without drop_encryption) it stores
+// a plaintext one, the file names in the clear. A refusal that comes before
+// refuseFleetEncryptionDowngrade's said only that it kept the encryption.
 func fleetForceSyncKeeps(p syncRunParams) string {
+	if p.enc.kmsKeyID != "" && !p.enc.encryptManifest {
+		why, set := "the config sets no `encrypt_manifest: true`", "set `encrypt_manifest: true` in the config first"
+		if p.guardFlagOptIns { // #1632: flag mode
+			why, set = "ghostship run was started without --encrypt-manifest",
+				"start ghostship run with --encrypt-manifest first"
+		}
+		return "it keeps this source's excludes and encryption. It passes no --encrypt-manifest, as " + why + ", so it " +
+			"stores a plaintext manifest, the dataset's file names in the clear, though its data is under the source's " +
+			"key. Where the dataset's manifests are encrypted, " + set
+	}
 	if p.enc.kmsKeyID != "" || p.enc.encryptManifest {
 		return "it keeps this source's excludes and encryption"
 	}
