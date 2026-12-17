@@ -38,8 +38,9 @@ func TestEstimateRecommendations_SayWhatChunkingSaves(t *testing.T) {
 		require.NoError(t, err)
 		require.Negative(t, cmp.SavingsBreakdown.MonitoringCostSaved, "the chunks pay the fee the files don't")
 		got := recs(t, cmp)
-		assert.NotContains(t, got, "99.9%")
+		assert.NotContains(t, got, "by 99.9%")
 		assert.NotContains(t, got, "monitoring fees", "chunking raises them")
+		assert.NotContains(t, got, "Small files", "INTELLIGENT_TIERING bills no minimum size")
 	})
 
 	t.Run("large files, monitored either way", func(t *testing.T) {
@@ -53,8 +54,18 @@ func TestEstimateRecommendations_SayWhatChunkingSaves(t *testing.T) {
 		saved, naive := cmp.SavingsBreakdown.PutRequestsSaved, cmp.NaiveUploadCost.UploadRequests
 		require.Positive(t, saved)
 		assert.Contains(t, got, fmt.Sprintf("High file count - chunking needs %.1f%% fewer PUT requests, saving on request costs",
-			100*float64(saved)/float64(naive)))
+			RoundDown(100*float64(saved)/float64(naive), 10)))
 		assert.NotContains(t, got, "by 99%")
+	})
+
+	t.Run("all but a few", func(t *testing.T) {
+		// 20,000 PUTs to 10: 99.95% fewer, which is short of all of them.
+		const files, size = 20_000, 4 << 10
+		cmp, err := c.EstimateWithComparisonOfSizes(ctx, files, 10, gb(files*size), config.StorageClassStandard, ComparisonSizes{})
+		require.NoError(t, err)
+		got := recs(t, cmp)
+		assert.Contains(t, got, "chunking needs 99.9% fewer PUT requests")
+		assert.NotContains(t, got, "100.0%")
 	})
 
 	t.Run("a bound", func(t *testing.T) {
@@ -87,5 +98,55 @@ func TestEstimateRecommendations_SayWhatChunkingSaves(t *testing.T) {
 		require.LessOrEqual(t, cmp.SavingsBreakdown.PutRequestsSaved, 0, "as many chunks as files need as many PUTs")
 		got := recs(t, cmp)
 		assert.NotContains(t, got, "PUT requests", "chunking saves none")
+	})
+}
+
+// TestEstimateRecommendations_SayAClassesMinimumOnlyWhereItHasOne pins a
+// line #2503's review found: "Small files (<40 KB average) - chunking
+// eliminates 4x minimum size penalty on archive tiers" was said of any tree
+// of small files, in INTELLIGENT_TIERING and STANDARD too, which bill no
+// minimum size; and its "4x" and "2-4x" were written in. The line names
+// the class's own minimum, or GLACIER's and DEEP_ARCHIVE's 40 KB an object,
+// and is given only where chunking saves storage.
+func TestEstimateRecommendations_SayAClassesMinimumOnlyWhereItHasOne(t *testing.T) {
+	c := NewOfflineCalculator("us-east-1")
+	recs := func(class config.StorageClass, avgKB, saved float64) string {
+		return strings.Join(c.generateChunkingRecommendations(FileStatistics{TotalFiles: 1000, AverageFileSizeKB: avgKB}, class,
+			SavingsBreakdown{MinimumSizePenaltySaved: saved}, 0, 0, 0, false), "\n")
+	}
+	for _, class := range []config.StorageClass{config.StorageClassIntelligentTiering, config.StorageClassStandard} {
+		assert.NotContains(t, recs(class, 4, 1), "Small files", "%s bills no minimum size", class)
+	}
+	for _, class := range []config.StorageClass{config.StorageClassStandardIA, config.StorageClassOneZoneIA, config.StorageClassGlacierIR} {
+		assert.Contains(t, recs(class, 100, 1), fmt.Sprintf(
+			"Small files (under 128 KB average) - %s bills each object at least 128 KB; chunking stores fewer objects", class))
+	}
+	for _, class := range []config.StorageClass{config.StorageClassGlacier, config.StorageClassDeepArchive} {
+		got := recs(class, 4, 1)
+		assert.Contains(t, got, fmt.Sprintf(
+			"Small files (under 128 KB average) - %s adds 40 KB to each object it stores; chunking adds it to fewer", class))
+		assert.NotContains(t, got, "4x", "a multiple written in")
+	}
+	assert.NotContains(t, recs(config.StorageClassStandardIA, 200, 1), "Small files", "over the minimum")
+	assert.NotContains(t, recs(config.StorageClassStandardIA, 4, 0), "Small files", "chunking saves no storage")
+
+	t.Run("an estimate", func(t *testing.T) {
+		const files, size = 20_000, 4 << 10
+		ctx := context.Background()
+		for class, want := range map[config.StorageClass]bool{
+			config.StorageClassStandardIA:         true,
+			config.StorageClassIntelligentTiering: false,
+			config.StorageClassStandard:           false,
+		} {
+			cmp, err := c.EstimateWithComparisonOfSizes(ctx, files, 10, float64(files*size)/(1<<30), class,
+				ComparisonSizes{Files: pricingfallback.SmallObjects{Objects: files, Bytes: files * size}})
+			require.NoError(t, err)
+			got := strings.Join(cmp.Recommendations, "\n")
+			if want {
+				assert.Contains(t, got, "Small files (under 128 KB average) - STANDARD_IA bills each object at least 128 KB", "%s", class)
+				continue
+			}
+			assert.NotContains(t, got, "Small files", "%s bills no minimum size", class)
+		}
 	})
 }

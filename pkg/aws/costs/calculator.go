@@ -1143,21 +1143,30 @@ func (c *Calculator) generateChunkingRecommendations(stats FileStatistics, stora
 		recommendations = append(recommendations, "👍 Good! CargoShip chunking provides >25% cost savings for this workload")
 	}
 
-	// File size recommendations
-	if stats.AverageFileSizeKB < 40 {
-		recommendations = append(recommendations, "💡 Small files (<40 KB average) - chunking eliminates 4x minimum size penalty on archive tiers")
-	} else if stats.AverageFileSizeKB < 128 {
-		recommendations = append(recommendations, "💡 Small files (<128 KB average) - chunking eliminates 2-4x minimum size penalty on some tiers")
+	// File size recommendations. #2503: "chunking eliminates 4x minimum size
+	// penalty on archive tiers" was said of small files in any class, and
+	// STANDARD and INTELLIGENT_TIERING bill no minimum; its "4x" and "2-4x"
+	// were written in. It names the class's own minimum, and only where
+	// chunking saves storage.
+	if minimum := pricingfallback.MinBillableObjectBytes(storageClass); minimum > 0 &&
+		stats.AverageFileSizeKB*1024 < pricingfallback.SmallObjectBytes && savings.MinimumSizePenaltySaved > 0 {
+		how := fmt.Sprintf("bills each object at least %d KB; chunking stores fewer objects", minimum/1024)
+		if minimum != pricingfallback.SmallObjectBytes {
+			how = fmt.Sprintf("adds %d KB to each object it stores; chunking adds it to fewer", minimum/1024)
+		}
+		recommendations = append(recommendations, fmt.Sprintf("💡 Small files (under %d KB average) - %s %s",
+			pricingfallback.SmallObjectBytes/1024, storageClass, how))
 	}
 
 	// Request cost recommendations. #2503: the comparison's own figures.
 	// "reduces PUT requests by 99%" and "reduces monitoring fees by 99.9%"
 	// were written in: files packed one to a chunk need no fewer PUTs, and
-	// files under 128 KB pay no monitoring fee, where the chunks do.
+	// files under 128 KB pay no monitoring fee, where the chunks do. The
+	// percentage is rounded down: 99.95% fewer isn't all of them.
 	if stats.TotalFiles > 10000 && savings.PutRequestsSaved > 0 && naiveRequests > 0 {
 		recommendations = append(recommendations, fmt.Sprintf(
 			"💡 High file count - chunking needs %.1f%% fewer PUT requests, saving on request costs",
-			100*float64(savings.PutRequestsSaved)/float64(naiveRequests)))
+			RoundDown(100*float64(savings.PutRequestsSaved)/float64(naiveRequests), 10)))
 	}
 
 	// INTELLIGENT_TIERING recommendations

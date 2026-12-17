@@ -94,7 +94,16 @@ The Key Benefits lines about PUT requests and INTELLIGENT_TIERING monitoring
 fees give the comparison's own figures: how many fewer PUTs the chunks need, as
 a percentage, and what the chunks save in monitoring fees a month. Neither
 appears when chunking doesn't save it. Files under 128 KB pay no monitoring fee,
-so chunks that do can raise the fees.
+so chunks that do can raise the fees. The PUT percentage is rounded down, so
+99.95% fewer shows as 99.9%, not 100.0%.
+
+The small-files line names the class's own charge for small objects:
+STANDARD_IA, ONEZONE_IA and GLACIER_IR bill each object at least 128 KB, and
+GLACIER and DEEP_ARCHIVE add 40 KB to each one. It appears only for those
+classes, when the files average under 128 KB and chunking saves storage.
+STANDARD and INTELLIGENT_TIERING bill no minimum size, so it doesn't appear for
+them. Before v0.54.0 it said "chunking eliminates 4x minimum size penalty on
+archive tiers" of small files in any class.
 
 ::: tip Why request count matters
 S3 bills per 1,000 PUT/GET requests. Ten thousand tiny files uploaded
