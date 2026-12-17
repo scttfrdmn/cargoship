@@ -892,11 +892,13 @@ func (c *Calculator) estimateWithComparison(
 		chunkedListRequests = 20
 	}
 
-	// Calculate GET and LIST costs
-	naiveGetCost := c.calculateGetRequestCost(ctx, naiveGetRequests, storageClass)
-	chunkedGetCost := c.calculateGetRequestCost(ctx, chunkedGetRequests, storageClass)
-	naiveListCost := c.calculateListRequestCost(ctx, naiveListRequests)
-	chunkedListCost := c.calculateListRequestCost(ctx, chunkedListRequests)
+	// The GET and LIST savings are the cost of the requests saved. #2537:
+	// they were one side's cost less the other's, and Go may fuse the
+	// multiplication into the subtraction, so on arm64 20 LISTs less 20
+	// were 6e-22 dollars, and "LIST Request Cost Savings: $0.00/month (0
+	// requests reduced)" printed.
+	getSaved := c.calculateGetRequestCost(ctx, naiveGetRequests-chunkedGetRequests, storageClass)
+	listSaved := c.calculateListRequestCost(ctx, naiveListRequests-chunkedListRequests)
 
 	// Calculate savings breakdown. #2522: a month's savings were the naive
 	// layout's monthly and one-time costs less the chunked one's, and the
@@ -919,8 +921,8 @@ func (c *Calculator) estimateWithComparison(
 		PutRequestsSaved:     int(naiveCost.UploadRequests - chunkedCost.UploadRequests), // #1529: the chunks' multipart requests too
 		GetRequestsSaved:     naiveGetRequests - chunkedGetRequests,
 		ListRequestsSaved:    naiveListRequests - chunkedListRequests,
-		GetRequestCostSaved:  naiveGetCost - chunkedGetCost,
-		ListRequestCostSaved: naiveListCost - chunkedListCost,
+		GetRequestCostSaved:  getSaved,
+		ListRequestCostSaved: listSaved,
 	}
 
 	savings.AnnualSavings = 12*savings.TotalMonthlySavings + savings.RequestCostSaved

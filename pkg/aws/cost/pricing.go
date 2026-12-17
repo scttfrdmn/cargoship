@@ -1163,23 +1163,30 @@ func (pm *PricingManager) generateRecommendations(stats FileStatistics, storageC
 		recommendations = append(recommendations, "👍 Good! CargoShip chunking saves >25% of this workload's first-year cost")
 	}
 
-	// File size recommendations
-	if stats.AverageFileSizeKB < 40 {
-		recommendations = append(recommendations, "💡 Small files (<40 KB average) - chunking eliminates 4x minimum size penalty on archive tiers")
-	} else if stats.AverageFileSizeKB < 128 {
-		recommendations = append(recommendations, "💡 Small files (<128 KB average) - chunking eliminates 2-4x minimum size penalty on some tiers")
+	// #2537: these were the costs package's lines before #2503, each
+	// written in of its figures: "eliminates 4x minimum size penalty on
+	// archive tiers" of small files in any class, and "reduces PUT
+	// requests by 99%" and "reduces monitoring fees by 99.9%" whatever
+	// chunking saved. Each appears only when chunking saves what it names,
+	// and names no figure the comparison doesn't give.
+	if minimum := pricingfallback.MinBillableObjectBytes(storageClass); minimum > 0 &&
+		stats.AverageFileSizeKB*1024 < pricingfallback.SmallObjectBytes && savings.MinimumSizePenaltySaved > 0 {
+		how := fmt.Sprintf("bills each object at least %d KB; chunking stores fewer objects", minimum/1024)
+		if minimum != pricingfallback.SmallObjectBytes {
+			how = fmt.Sprintf("adds %d KB to each object it stores; chunking adds it to fewer", minimum/1024)
+		}
+		recommendations = append(recommendations, fmt.Sprintf("💡 Small files (under %d KB average) - %s %s",
+			pricingfallback.SmallObjectBytes/1024, storageClass, how))
 	}
 
 	// Request cost recommendations
-	if stats.TotalFiles > 10000 {
-		recommendations = append(recommendations, "💡 High file count - chunking reduces PUT requests by 99%, saving on request costs")
+	if stats.TotalFiles > 10000 && savings.RequestCostSaved > 0 {
+		recommendations = append(recommendations, "💡 High file count - chunking needs fewer PUT requests, saving on request costs")
 	}
 
 	// INTELLIGENT_TIERING recommendations
-	if storageClass == config.StorageClassIntelligentTiering {
-		if stats.TotalFiles > 100000 {
-			recommendations = append(recommendations, "💡 INTELLIGENT_TIERING with 100k+ files - chunking reduces monitoring fees by 99.9%")
-		}
+	if storageClass == config.StorageClassIntelligentTiering && stats.TotalFiles > 100000 && savings.MonitoringCostSaved > 0 {
+		recommendations = append(recommendations, "💡 INTELLIGENT_TIERING with 100k+ files - chunking saves on monitoring fees")
 	}
 
 	// Annual savings recommendations: the first year's, the upload saved
