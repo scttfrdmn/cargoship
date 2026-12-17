@@ -26,6 +26,10 @@ import (
 // --execute re-keys an entry: it copies the object that holds it to a new
 // key, points the file's entry at it, and stores the manifest again. It runs
 // in the proxy's handler, so it returns its failure for the test to report.
+// It is only the shape of a balance, for a refusal test: a version it
+// re-keys doesn't restore (the copy's checksum isn't what the manifest
+// records), so no test asserts a restore after it; balanceVia runs a real
+// one.
 func rekey2470(e *uploadEmulator, prefix, id string) error {
 	ctx := context.Background()
 	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
@@ -50,56 +54,97 @@ func rekey2470(e *uploadEmulator, prefix, id string) error {
 // TestPrune_RefusesAVersionABalanceRekeyedAfterItsGuard pins #2470. prune
 // runs #2432's misbalanced guard over each version it removes or compacts,
 // as it listed them, and then compactVersion reads them again to merge
-// them. A balance --execute in between re-keyed an entry of v2 the guard had
-// judged, and the compaction was built from, and stored, a manifest state
-// the guard never saw. The compaction now refuses a version whose manifest
-// isn't the one prune listed: the prune fails, says to run it again, and
-// stores no compaction and deletes nothing.
+// them. A balance --execute in between re-keyed an entry of a version the
+// guard had judged, and the compaction was built from, and stored, a
+// manifest state the guard never saw. The compaction now refuses a version
+// whose manifest isn't the one prune listed: the prune fails, says to run it
+// again, and stores no compaction and deletes nothing. The #2525 review: the
+// compacted version itself is compared too (T1), and so is a version a
+// release before v0.44.0 stored at "<prefix>//uploads/" (#1012), which a
+// balance moves to the normalized key, removing the one prune listed (G1):
+// the compaction read it at another key, and didn't compare it.
 func TestPrune_RefusesAVersionABalanceRekeyedAfterItsGuard(t *testing.T) {
-	e := newUploadEmulator(t)
-	const prefix = "prune-rekeyed-2470"
-	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2470 a, v1\n",
-		"b.txt": "cargoship-test 2470 b\n"})
-	ids := syncedVersions1849(t, e, src, prefix, 3)
-	v2, v3 := ids[1], ids[2]
-	dataset := e.manifestOf(t, prefix, v3).DatasetID
-	require.NotEmpty(t, dataset)
-
-	// The second read of v2's manifest is after the listing the guard
-	// judges: balance re-keys v2 before S3 answers it.
-	v2Key := "/" + e.bucket + "/" + manifest.UploadKey(prefix, v2, manifest.ManifestFileNameGZ)
-	target, err := url.Parse(substrateURL)
-	require.NoError(t, err)
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	var mu sync.Mutex
-	reads, rekeyed := 0, false
-	var rekeyErr error
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == v2Key {
-			mu.Lock()
-			reads++
-			if reads == 2 && !rekeyed {
-				rekeyed = true
-				rekeyErr = rekey2470(e, prefix, v2)
+	for _, tc := range []struct {
+		name string
+		// at is the index in the chain of the version re-keyed: 1, an
+		// ancestor of the compacted version, or 2, that version itself.
+		at     int
+		legacy bool
+	}{
+		{name: "an ancestor", at: 1},
+		{name: "the compacted version", at: 2},
+		{name: "a legacy ancestor, balanced", at: 1, legacy: true},
+		{name: "the legacy compacted version, balanced", at: 2, legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			prefix := fmt.Sprintf("prune-rekeyed-2470-%d", tc.at)
+			var ids []string
+			var dataset string
+			rekey := func(id string) (string, error) { return "", rekey2470(e, prefix, id) }
+			if tc.legacy {
+				prefix += "-legacy"
+				balanceSettings(t)
+				_, ids, dataset = legacyChain(t, e, prefix, 3)
+				rekey = func(id string) (string, error) { return e.balanceVia(prefix, id, http.DefaultTransport) }
+			} else {
+				src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2470 a, v1\n",
+					"b.txt": "cargoship-test 2470 b\n"})
+				ids = syncedVersions1849(t, e, src, prefix, 3)
+				dataset = e.manifestOf(t, prefix, ids[2]).DatasetID
 			}
-			mu.Unlock()
-		}
-		proxy.ServeHTTP(w, r)
-	}))
-	t.Cleanup(srv.Close)
-	useEndpoint(t, srv.URL)
+			require.NotEmpty(t, dataset)
+			v1, v2, v3, changed := ids[0], ids[1], ids[2], ids[tc.at]
 
-	out, err := e.pruneOut(t, prefix, dataset, "--force")
-	mu.Lock()
-	require.True(t, rekeyed, "the balance ran between the listing and the compaction: %s", out)
-	require.NoError(t, rekeyErr, "the balance")
-	mu.Unlock()
-	require.Error(t, err, out)
-	assert.Contains(t, err.Error(), "its manifest changed while prune compacted upload "+v3)
-	assert.Contains(t, err.Error(), "upload "+v2+"'s manifest isn't the one prune checked")
-	assert.Equal(t, v2, e.manifestOf(t, prefix, v3).PreviousManifestID, "v3 still builds on v2: no compaction is stored")
-	assert.Equal(t, v2, e.manifestOf(t, prefix, v2).UploadID, "v2 isn't deleted")
-	for _, k := range e.keys(t, prefix) {
-		assert.NotContains(t, k, manifest.CompactionBackupSuffix, "no compaction backup is stored")
+			// The second read of the version's manifest at its normalized
+			// key is after the listing the guard judges: it is re-keyed
+			// before S3 answers it. A legacy version's listing read found
+			// nothing there, and read it at the legacy key.
+			at := "/" + e.bucket + "/" + manifest.UploadKey(prefix, changed, manifest.ManifestFileNameGZ)
+			target, err := url.Parse(substrateURL)
+			require.NoError(t, err)
+			proxy := httputil.NewSingleHostReverseProxy(target)
+			var mu sync.Mutex
+			reads, rekeyed := 0, false
+			var rekeyOut string
+			var rekeyErr error
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == at {
+					mu.Lock()
+					reads++
+					if reads == 2 && !rekeyed {
+						rekeyed = true
+						rekeyOut, rekeyErr = rekey(changed)
+					}
+					mu.Unlock()
+				}
+				proxy.ServeHTTP(w, r)
+			}))
+			t.Cleanup(srv.Close)
+			useEndpoint(t, srv.URL)
+
+			out, err := e.pruneOut(t, prefix, dataset, "--force")
+			mu.Lock()
+			require.True(t, rekeyed, "the balance ran between the listing and the compaction: %s", out)
+			require.NoError(t, rekeyErr, "the balance: %s", rekeyOut)
+			mu.Unlock()
+			if tc.legacy {
+				require.Contains(t, rekeyOut, "Removed the pre-#1012 manifest", "the balance moved the manifest")
+			}
+			require.Error(t, err, out)
+			if changed == v3 {
+				assert.Contains(t, err.Error(), "its manifest changed while prune compacted upload "+v3)
+			} else {
+				assert.Contains(t, err.Error(), "the manifest of version "+v2+", which compacting upload "+v3+
+					" merges, changed after prune checked it")
+			}
+			assert.Contains(t, err.Error(), "upload "+changed+"'s manifest isn't the one prune checked")
+			assert.Equal(t, v2, e.manifestOf(t, prefix, v3).PreviousManifestID, "v3 still builds on v2: no compaction is stored")
+			assert.Equal(t, v2, e.manifestOf(t, prefix, v2).UploadID, "v2 isn't deleted")
+			assert.Equal(t, v1, e.manifestOf(t, prefix, v1).UploadID, "v1 isn't deleted")
+			for _, k := range e.keys(t, prefix) {
+				assert.NotContains(t, k, manifest.CompactionBackupSuffix, "no compaction backup is stored")
+			}
+		})
 	}
 }

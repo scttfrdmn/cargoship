@@ -1486,16 +1486,35 @@ func removeOwnBackup(ctx context.Context, warn io.Writer, s3Client *s3.Client, b
 // them, judged (#2470). A balance --execute between the two re-keys an entry
 // of a version the guard accepted, and the compaction was built from, and
 // stored, a manifest state no check saw. A version read or listed with no
-// ETag isn't compared: compactVersion warns that it can't check it.
+// ETag isn't compared: compactVersion warns that it can't check it. One read
+// at another key than it was listed at changed (#2525 review, G1): the
+// listing and the compaction read each version's keys in the same order
+// (manifestReadOrder), going on past one only when nothing is there, and a
+// balance of a version a release before v0.44.0 stored at
+// "<prefix>//uploads/" (#1012) stores its manifest at the normalized key and
+// removes the legacy one (#1171).
 func changedSinceListed(id string, chain []*manifest.Manifest, reads, listed map[string]manifest.ManifestSource) error {
 	for _, m := range chain {
 		was, ok := listed[m.UploadID]
 		now := reads[m.UploadID]
-		if !ok || was.ETag == "" || now.ETag == "" || was.Key != now.Key || was.ETag == now.ETag {
+		if !ok || (was.Key == now.Key && (was.ETag == "" || now.ETag == "" || was.ETag == now.ETag)) {
 			continue
 		}
-		return compactionChanged(id, fmt.Errorf("upload %s's manifest isn't the one prune checked (ETag %s when "+
-			"listed, %s now)", m.UploadID, was.ETag, now.ETag))
+		how := fmt.Sprintf("ETag %s when listed, %s now", was.ETag, now.ETag)
+		if was.Key != now.Key {
+			how = fmt.Sprintf("listed at %s, read at %s", was.Key, now.Key)
+		}
+		cause := fmt.Errorf("upload %s's manifest isn't the one prune checked (%s)", m.UploadID, how)
+		if m.UploadID == id {
+			return compactionChanged(id, cause)
+		}
+		// #2525 review: it is a version the compaction merges that
+		// changed, not the compacted version's own manifest, which is as it
+		// was.
+		return fmt.Errorf("the manifest of version %s, which compacting upload %s merges, changed after prune checked "+
+			"it (another command, such as balance, rewrote it), so the compaction isn't stored, and upload %s's "+
+			"manifest is as it was; run prune again to plan against the versions as they are now: %w", m.UploadID, id,
+			id, cause)
 	}
 	return nil
 }

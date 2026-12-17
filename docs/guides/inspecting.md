@@ -197,12 +197,7 @@ datasets with encrypted manifests; see [Incremental sync](/guides/sync#tracking-
 
 Since v0.52.0, the compaction reads the version and the versions it builds on
 again, and stores the self-contained manifest only if the version's manifest is
-still the one it read (`If-Match` on the ETag it read). Each manifest it reads
-must also be the one prune listed and checked before writing anything, by ETag
-([#2470](https://github.com/scttfrdmn/cargoship/issues/2470)). When another
-command rewrote one in between, such as a `balance --execute` that re-keyed a
-file prune's check of balanced files had accepted, nothing is compacted or
-deleted, and the error says to run prune again. Once that is stored, it
+still the one it read (`If-Match` on the ETag it read). Once that is stored, it
 checks the versions it builds on again. When another command rewrote one of
 them meanwhile, such as a `balance` that stored its rebalanced manifest and
 deleted the chunks it vacated, the compaction isn't stored, or is undone, and
@@ -229,6 +224,19 @@ without that check. Each way prune deletes nothing and exits `1`, saying to
 run it again. Before, it stored
 a manifest that named the chunks the balance had deleted, so the version's
 files no longer restored, and it said the version was compacted.
+
+Since v0.54.0, each manifest the compaction reads must also be the one prune
+listed and checked, at the same key and with the same ETag, before it writes
+anything ([#2470](https://github.com/scttfrdmn/cargoship/issues/2470)). When
+another command rewrote one in between, the version isn't compacted, prune
+deletes nothing and exits `1`, and the error names the version that changed and
+says to run prune again. Two examples are a `balance --execute` that re-keyed a
+file prune's check of balanced files had accepted, and one that moved the
+manifest of a version a release before v0.44.0 stored at `<prefix>//uploads/`
+to the normalized key. In a dataset with more than one branch, a branch prune
+compacted before the refusal keeps its compaction and its `.pre-compact.bak`,
+and the versions it no longer needs are still stored: the next prune compacts
+the other branch and deletes them.
 
 Since v0.52.0 the compaction also checks, in each version it merges, as stored,
 the files a balance of a release from v0.31.0 to v0.51.1 moved
