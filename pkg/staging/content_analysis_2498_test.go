@@ -36,8 +36,10 @@ func TestPredictBoundaries_AnalysesRandomDataQuickly(t *testing.T) {
 	start := time.Now()
 	_, err := cbp.PredictBoundaries(bytes.NewReader(data), "binary", int64(len(data)))
 	require.NoError(t, err)
-	// It took 9 s; it takes about 0.1 s.
-	assert.Less(t, time.Since(start), 2*time.Second, "the analysis of a 16 MiB random part")
+	// It took 7.8-11.8 s; it takes about 0.1 s, and 0.8 s under
+	// -covermode=atomic, as CI's -short lane and the pre-commit hook run it
+	// (#2528's review): 5 s leaves room for a loaded runner.
+	assert.Less(t, time.Since(start), 5*time.Second, "the analysis of a 16 MiB random part")
 }
 
 // exhaustiveRepetitivePatterns is detectRepetitivePatterns as it was before
@@ -141,6 +143,17 @@ func TestDetectRepetitivePatterns_FindsWhatTheExhaustiveSearchFound(t *testing.T
 	copy(short[2500:], repeat(randomBytes(40, 11), 3*40))
 	cases["a byte short"] = short
 
+	// #2528's review, N3: random windows, on small alphabets, with runs set
+	// in them. A search that went on a byte too far after a run too short,
+	// missing one that starts just past it, passed every case above.
+	windows := 300
+	if raceDetector {
+		windows = 100
+	}
+	for i, data := range differentialWindows2498(windows, 2<<10) {
+		cases["differential "+itoa(i)] = data
+	}
+
 	cpd := NewContentPatternDetector()
 	for name, data := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -148,6 +161,55 @@ func TestDetectRepetitivePatterns_FindsWhatTheExhaustiveSearchFound(t *testing.T
 			assert.Equal(t, want, cpd.detectRepetitivePatterns(data, 4096))
 		})
 	}
+}
+
+// differentialWindows2498 is n windows of up to most bytes, each on an
+// alphabet of 1 to 256 symbols, with up to five runs set in it: of periods
+// from 1 to 300, of two to five copies and part of one more, some a byte
+// short, at the window's start, at its end, or anywhere. A third have a byte
+// changed after.
+func differentialWindows2498(n, most int) [][]byte {
+	r := rand.New(rand.NewPCG(2528, 3))
+	alphabets := []int{1, 2, 3, 4, 16, 256}
+	windows := make([][]byte, n)
+	for w := range windows {
+		size := r.IntN(most + 1)
+		symbols := alphabets[r.IntN(len(alphabets))]
+		symbol := func() byte { return byte(r.IntN(symbols)) }
+		data := make([]byte, size)
+		for i := range data {
+			data[i] = symbol()
+		}
+		for range r.IntN(6) {
+			period := 1 + r.IntN(300)
+			length := period*(2+r.IntN(4)) + r.IntN(period)
+			if r.IntN(4) == 0 {
+				length-- // a byte short
+			}
+			if length <= 0 || length > size {
+				continue
+			}
+			at := r.IntN(size - length + 1)
+			switch r.IntN(3) {
+			case 0:
+				at = 0
+			case 1:
+				at = size - length
+			}
+			unit := make([]byte, period)
+			for i := range unit {
+				unit[i] = symbol()
+			}
+			for i := range length {
+				data[at+i] = unit[i%period]
+			}
+		}
+		if size > 0 && r.IntN(3) == 0 {
+			data[r.IntN(size)] ^= byte(1 + r.IntN(255))
+		}
+		windows[w] = data
+	}
+	return windows
 }
 
 // itoa is n in decimal.
