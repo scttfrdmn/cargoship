@@ -103,7 +103,8 @@ func TestRunOneSync_RefusesToBuildOnAManifestSealedUnderAnotherKey(t *testing.T)
 	_, err = runOneSync(ctx, p)
 	require.Error(t, err, "a cycle must not build on a version sealed under another key")
 	assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
-	assert.Contains(t, err.Error(), "--trust-manifest-key "+other)
+	// #2430 review: an agent run with a config lists its trusted keys there.
+	assert.Contains(t, err.Error(), "list "+other+" in the config's trust_manifest_keys")
 	assert.Len(t, encryptedVersions(t, e, p.prefix), 2, "no version is built on it")
 
 	p.trustKeys = []string{other}

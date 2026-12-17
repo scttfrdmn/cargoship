@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,7 +48,7 @@ func newGhostshipRunCmd() *cobra.Command {
 		tagChunks     bool         // #1077: opt-in lifecycle tag
 		kmsKeyID      string       // #990
 		encryptMan    bool         // #990
-		trustKeys     manifestKeys // #2363: --trust-manifest-key, for the chain a cycle builds on
+		trustKeys     manifestKeys // #2363: --trust-manifest-key, for the chain a cycle builds on (SOURCE_DIR S3_URL only)
 
 		// #1632: the #1450 opt-ins of a single source (SOURCE_DIR S3_URL).
 		// A config sets them on each watch path.
@@ -141,6 +142,13 @@ Examples:
 			if configURL != "" || configPath != "" {
 				if err := flagsApplyOnly(cmd, "with SOURCE_DIR S3_URL: a config sets allow_empty_source and "+
 					"max_delete_percent on each watch path", "allow-empty-source", "max-delete-percent"); err != nil {
+					return err
+				}
+				// #2430 review I1: nor may a flag on the agent host widen the
+				// keys a config trusts. A --config-url config lists them where
+				// it is signed, beside its kms_key_id.
+				if err := flagsApplyOnly(cmd, "with SOURCE_DIR S3_URL: a config lists the keys its cycles trust in "+
+					"trust_manifest_keys, as a --config-url config signs its kms_key_id (#2416)", "trust-manifest-key"); err != nil {
 					return err
 				}
 			} else if maxDeletePercent < 1 || maxDeletePercent > 100 {
@@ -255,7 +263,7 @@ Examples:
 				region: region, storageClass: storageClass, shardCount: shardCount,
 				shardStrategy: shardStrategy, compression: compression, chunkFlags: chunkFlags, trackDeletes: trackDeletes,
 				tagChunks: tagChunks, kmsKeyID: kmsKeyID, encryptManifest: encryptMan,
-				fileKMSKeyID: fileKMSKeyID, settings: settings, trustKeys: trustKeys,
+				fileKMSKeyID: fileKMSKeyID, settings: settings,
 			}
 
 			var (
@@ -1039,6 +1047,12 @@ Examples:
 	cmd.Flags().BoolVar(&encryptMan, "encrypt-manifest", false,
 		"Encrypt manifests with KMS envelope encryption (needs a KMS key); a config's encrypt_manifest: true also turns it on")
 	addTrustManifestKeyFlag(cmd, &trustKeys) // #2363: the chain each cycle builds on
+	// #2430 review 2, R4: refused with --config or --config-url (I1).
+	if f := cmd.Flags().Lookup("trust-manifest-key"); f != nil {
+		// Review 3's N-a: in lower case after the colon, as the siblings'.
+		f.Usage = "With SOURCE_DIR S3_URL: " + strings.ToLower(f.Usage[:1]) + f.Usage[1:] +
+			". A config lists trust_manifest_keys instead"
+	}
 	cmd.Flags().BoolVar(&dropEncryption, "drop-encryption", false,
 		"With SOURCE_DIR S3_URL: back up with weaker encryption than the dataset has (no --kms-key-id, or no --encrypt-manifest) by starting a new dataset with a full version; refused without it. A config sets drop_encryption on a watch path instead")
 	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp+"; a config's tag_chunks: true also turns it on") // #1077
@@ -1086,10 +1100,6 @@ type runDefaults struct {
 	// (nil: no file settings, as in tests that build runDefaults directly).
 	fileKMSKeyID string
 	settings     *config.FileSettings
-	// trustKeys is --trust-manifest-key (#2363): each cycle's check of the
-	// chain it builds on notes, not refuses, an encrypted version sealed
-	// under one, as after a rotation of the fleet's key.
-	trustKeys []string
 }
 
 // runEncryption resolves a config run's encryption from the signed config and
@@ -1162,6 +1172,11 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 		return "", nil, nil, err
 	}
 
+	// #2416: the keys the config trusts. --trust-manifest-key is refused with
+	// a config (#2430 review I1), so they are the config's alone, in a slice
+	// of the plan's own.
+	trustKeys := slices.Clone(cfg.TrustManifestKeys)
+
 	prefix := pipeline.WriterPrefix("", writerID)
 	for _, wp := range cfg.WatchPaths {
 		// #990: s3_config.storage_class is the config's box-wide default. It was
@@ -1188,7 +1203,7 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 			trackDeletes:     d.trackDeletes,
 			// #1077: opt-in lifecycle tag, from --tag-chunks or the signed config.
 			tagChunks: d.tagChunks || cfg.TagChunks,
-			trustKeys: d.trustKeys, // #2363
+			trustKeys: trustKeys, // #2363, #2416
 			// #710: honour the signed config's per-path exclusions. Previously accepted,
 			// validated, and silently ignored — an operator could sign exclusions and the
 			// agent would back everything up anyway.
