@@ -94,12 +94,17 @@ func checkCachedChainData(ctx context.Context, p syncRunParams, cached *manifest
 	// #2492: an object stored under its version's rooted root,
 	// /p/uploads/<id>/, isn't lost: that version gets #2141's full version,
 	// and says so.
-	rooted, lost, rootedIDs, ids, denied, err := splitRootedKeys(ctx, p, lost)
+	lost, rootedIDs, ids, denied, err := splitRootedKeys(ctx, p, lost)
 	switch {
 	case err != nil:
 		return nil, nil, err
 	case len(lost) == 0:
-		return fullVersionForRooted(p, cached.UploadID, rootedIDs), nil, nil
+		return fullVersionForRooted(p, cached.UploadID, rootedIDs, true), nil, nil
+	}
+	// The #2526 review, N2: held rooted, they would restore.
+	restore := "don't restore"
+	if denied != nil {
+		restore = "may not restore"
 	}
 	var files []string
 	for i, k := range missing.keys {
@@ -109,16 +114,16 @@ func checkCachedChainData(ctx context.Context, p syncRunParams, cached *manifest
 	}
 	full = fullVersionInstead(fmt.Sprintf("upload %s, the version this source's manifest cache builds on, reads files "+
 		"from data objects that the versions before it stored, and %d of those objects are no longer in s3://%s/%s "+
-		"(s3://%s/%s among them), so %d file(s) of the dataset as cached don't restore: %s. A `cargoship delete "+
+		"(s3://%s/%s among them), so %d file(s) of the dataset as cached %s: %s. A `cargoship delete "+
 		"--allow-dependents` interrupted before it removed a version's manifest leaves it so, as does removing a "+
 		"version's objects outside CargoShip, by hand or by a lifecycle rule", cached.UploadID, len(lost), p.bucket,
-		p.prefix, p.bucket, lost[0], len(files), namedLostPaths(files)))
+		p.prefix, p.bucket, lost[0], len(files), restore, namedLostPaths(files)))
 	switch {
 	case denied != nil:
 		full.cause += fmt.Sprintf(". Or %s %s %s", uploadList(ids), isAre(len(ids)), rootedUnlisted(p, ids, denied))
 		full.warning = fullVersionInstead(full.cause).warning
-	case len(rooted) > 0:
-		full.cause += ". It also reads files from " + heldRootedAncestors(p, rootedIDs)
+	case len(rootedIDs) > 0:
+		full.cause += ". It also reads files from " + heldRootedAncestors(p, rootedIDs, true)
 		full.warning = fullVersionInstead(full.cause).warning + rootedAncestorsKept(p, rootedIDs)
 	}
 	return full, nil, nil

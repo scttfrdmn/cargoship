@@ -4,6 +4,9 @@ package cmd
 
 import (
 	"context"
+	"path"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -116,6 +119,12 @@ func TestRunOneSync_ARootedAncestorIsNotCalledDeletedOrLost(t *testing.T) {
 			assert.Contains(t, ss.Warning, "uploads every file again as a full version")
 			if !tc.listable {
 				assert.Contains(t, ss.Warning, "which this writer's role can't list", "it can't tell, and says so")
+				// The #2526 review, N2: held rooted, it would restore; N3:
+				// that cause is a sentence of its own.
+				assert.Contains(t, ss.Warning, "may not restore")
+				assert.NotContains(t, ss.Warning, "doesn't restore")
+				assert.NotContains(t, ss.Warning, "don't restore")
+				assert.Contains(t, ss.Warning, ". Or upload "+v1+" is held rooted under s3://")
 				return
 			}
 			for _, wrong := range []string{"(deleted, as", "no longer in s3://", "don't restore:",
@@ -123,6 +132,13 @@ func TestRunOneSync_ARootedAncestorIsNotCalledDeletedOrLost(t *testing.T) {
 				assert.NotContains(t, ss.Warning, wrong, "v1 is neither deleted nor lost")
 			}
 			assert.Contains(t, ss.Warning, "held rooted")
+			// The #2526 review, N3: with its manifest under the prefix, only
+			// its data objects are held rooted.
+			if tc.manifest {
+				assert.Contains(t, ss.Warning, "not deleted or lost: its objects are under s3://")
+			} else {
+				assert.Contains(t, ss.Warning, "not deleted or lost: its data objects are under s3://")
+			}
 			assert.Contains(t, ss.Warning, "#2141")
 			assert.Contains(t, ss.Warning, "stays stored, and billed, until it is moved to s3://"+e.bucket+"/"+
 				p.prefix+"/uploads/"+v1+"/ or deleted")
@@ -193,4 +209,112 @@ func TestRunOneSync_ADeletedAncestorBesideARootedOneIsNamedApart(t *testing.T) {
 				"none of v1's objects is called lost")
 		})
 	}
+}
+
+// TestRunOneSync_AnAncestorWithNoManifestLeftIsCalledDeleted pins the
+// #2526 review's I1. The dataset a write-only writer's cycle builds on
+// reads a.txt from v1, nothing of which is left under the prefix, and it
+// was called held rooted, "not deleted or lost", when any object of it was
+// under its rooted root: a stray one, or its data, held rooted, once its
+// manifest, all of it left under the prefix, was removed (`aws s3 rm
+// --recursive`, or a lifecycle rule). With no manifest of v1 anywhere, it
+// doesn't restore, nor does any version that reads files from it, and
+// #2472's delete takes such objects for an orphan's. It is called deleted,
+// as before #2492, and the objects left are named, as billed.
+func TestRunOneSync_AnAncestorWithNoManifestLeftIsCalledDeleted(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		leave func(t *testing.T, e *uploadEmulator, prefix, v1 string)
+	}{
+		{"a stray object under its rooted root", func(t *testing.T, e *uploadEmulator, prefix, v1 string) {
+			e.deleteKeys(t, e.keys(t, prefix+"/uploads/"+v1)...)
+			e.putObject(t, "/"+prefix+"/uploads/"+v1+"/files/stray", "cargoship-test 2526 stray\n")
+		}},
+		{"its data held rooted, its manifest removed since", func(t *testing.T, e *uploadEmulator, prefix, v1 string) {
+			e.rootUpload(t, prefix, v1)
+			e.deleteKeys(t, e.keys(t, prefix+"/uploads/"+v1)...)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			ctx := context.Background()
+			want := map[string]string{"a.txt": "cargoship-test 2526 a\n", "b.txt": "cargoship-test 2526 b\n"}
+			src := writeSourceTree(t, want)
+			p := fleetCycleParams(t, e, src, rootedListingRole2492(e.s3, "writers/w1"))
+			res, err := runOneSync(ctx, p)
+			require.NoError(t, err)
+			v1 := res.Result.UploadID
+			touchFile(t, src, "b.txt", "cargoship-test 2526 b, changed\n", time.Now().Add(-time.Hour))
+			res, err = runOneSync(ctx, p)
+			require.NoError(t, err)
+			require.Equal(t, manifest.SyncTypeIncremental, res.SyncType, "v2 builds on v1, and reads a.txt from it")
+
+			tc.leave(t, e, p.prefix, v1)
+			require.Empty(t, e.keys(t, p.prefix+"/uploads/"+v1), "nothing of v1 is left under the prefix")
+			require.NotEmpty(t, e.keys(t, "/"+p.prefix+"/uploads/"+v1), "objects of it are under its rooted root")
+			touchFile(t, src, "c.txt", "cargoship-test 2526 c\n", time.Now().Add(-time.Hour))
+
+			res, err = runOneSync(ctx, p)
+			require.NoError(t, err)
+			var ss fleet.SourceStatus
+			recordCycleResult(&ss, res, time.Now())
+			t.Log(ss.Warning)
+			assert.Equal(t, manifest.SyncTypeFull, ss.SyncType)
+			assert.Contains(t, ss.Warning, "reads files from upload "+v1+", which is no longer in s3://"+e.bucket+"/"+
+				p.prefix+" (deleted, as `cargoship delete --allow-dependents`")
+			assert.Contains(t, ss.Warning, "so the dataset as cached doesn't restore")
+			assert.NotContains(t, ss.Warning, "held rooted, not deleted or lost", "no manifest of v1 is left")
+			assert.NotContains(t, ss.Warning, "until it is moved to")
+			assert.Contains(t, ss.Warning, "Objects of upload "+v1+" are still under s3://"+e.bucket+"//"+p.prefix+
+				"/uploads/"+v1+"/, with no manifest that names them: they restore nothing, and are billed")
+		})
+	}
+}
+
+// TestRunOneSync_AnAncestorPartlyLostIsntCalledHeldRooted pins the #2526
+// review's N1. v1 holds a.txt, b.txt and c.txt, and v2 changes b.txt, so
+// the dataset a write-only writer's cycle builds on reads a.txt and c.txt
+// from v1. a.txt's object is held rooted, and c.txt's is gone from both
+// spellings. The warning named c.txt's object lost, and then said v1 "is
+// held rooted, not deleted or lost". It names c.txt's object lost, and
+// doesn't call v1 held rooted.
+func TestRunOneSync_AnAncestorPartlyLostIsntCalledHeldRooted(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	want := map[string]string{"a.txt": "cargoship-test 2526 a\n", "b.txt": "cargoship-test 2526 b\n",
+		"c.txt": "cargoship-test 2526 c\n"}
+	src := writeSourceTree(t, want)
+	p := fleetCycleParams(t, e, src, rootedListingRole2492(e.s3, "writers/w1"))
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	v1 := res.Result.UploadID
+	touchFile(t, src, "b.txt", "cargoship-test 2526 b, changed\n", time.Now().Add(-time.Hour))
+	res, err = runOneSync(ctx, p)
+	require.NoError(t, err)
+	require.Equal(t, manifest.SyncTypeIncremental, res.SyncType, "v2 builds on v1, and reads a.txt and c.txt from it")
+
+	var a, c string
+	for _, k := range e.dataObjectsOf(t, p.prefix, v1) {
+		switch path.Base(k) {
+		case "a.txt":
+			a = k
+		case "c.txt":
+			c = k
+		}
+	}
+	require.NotEmpty(t, a, "a.txt is an object of its own")
+	require.NotEmpty(t, c, "c.txt is an object of its own")
+	e.rootObject(t, a)
+	e.deleteKeys(t, c)
+	touchFile(t, src, "d.txt", "cargoship-test 2526 d\n", time.Now().Add(-time.Hour))
+
+	res, err = runOneSync(ctx, p)
+	require.NoError(t, err)
+	t.Log(res.ParentWarning)
+	assert.Equal(t, manifest.SyncTypeFull, res.SyncType)
+	assert.Contains(t, res.ParentWarning, "1 of those objects are no longer in s3://"+e.bucket+"/"+p.prefix+
+		" (s3://"+e.bucket+"/"+c+" among them)")
+	assert.Contains(t, res.ParentWarning, "don't restore: "+strconv.Quote(filepath.Join(src, "c.txt")))
+	assert.NotContains(t, res.ParentWarning, "held rooted, not deleted or lost", "v1 is partly lost")
+	assert.NotContains(t, res.ParentWarning, "until it is moved to")
 }
