@@ -8,40 +8,81 @@ import (
 // CostChange says how a projected cost compares with the current one, for a
 // line that shows the projection (#2488). note is "(N.N% reduction)" when the
 // projection is lower and the current cost is above zero, "(+$X.XX, an
-// increase)" when the projection is higher, and "" when they are the same or
-// both nothing: a reduction is a percentage only of a cost above zero. A
-// percentage taken of either was "-Inf%" for a current cost of nothing, and a
-// negative "reduction" for a higher projection. increase says the projection
-// is higher.
+// increase)" when the projection is higher, or "(an increase of under
+// $0.01)" when it is higher by under half a cent. It is "" when they are the
+// same, when the projection is lower but the current cost isn't above zero
+// (0 against -1), and when either isn't a finite number: a reduction is a
+// percentage only of a cost above zero. A percentage taken of either was
+// "-Inf%" for a current cost of nothing, and a negative "reduction" for a
+// higher projection. increase says the projection is higher.
 //
 // bound says the current cost is the least it can be and the projection the
 // most (#2469). The reduction is then the least it can be, "(at least N.N%
-// reduction)", and an increase the most, "(at most $X.XX more)": the
-// projection may cost less than the current cost.
+// reduction)", rounded down, and an increase the most, "(at most $X.XX
+// more)", rounded up to a cent at least: the projection may cost less than
+// the current cost. A bound to the nearest could be over the least or under
+// the most it bounds.
 func CostChange(current, projected float64, bound bool) (note string, increase bool) {
+	if !finite(current) || !finite(projected) {
+		return "", false
+	}
 	// The two are summed in different orders, so the same cost may differ
 	// in its last bits.
 	if math.Abs(projected-current) <= 1e-9*math.Max(1, math.Abs(current)) {
 		return "", false
 	}
-	switch more := projected - current; {
+	more := projected - current
+	switch {
+	case more > 0 && bound:
+		return fmt.Sprintf("(at most $%.2f more)", RoundUp(more, 100)), true
 	case more > 0:
-		cents := fmt.Sprintf("%.2f", more)
-		switch {
-		case bound && cents == "0.00":
-			return "(at most under $0.01 more)", true
-		case bound:
-			return "(at most $" + cents + " more)", true
-		case cents == "0.00":
-			return "(an increase of under $0.01)", true
+		if cents := fmt.Sprintf("%.2f", more); cents != "0.00" {
+			return "(+$" + cents + ", an increase)", true
 		}
-		return "(+$" + cents + ", an increase)", true
+		return "(an increase of under $0.01)", true
+	case current > 0 && bound:
+		return fmt.Sprintf("(at least %.1f%% reduction)", RoundDown(100*(1-projected/current), 10)), false
 	case current > 0:
-		pct := fmt.Sprintf("%.1f%% reduction", 100*(1-projected/current))
-		if bound {
-			return "(at least " + pct + ")", false
-		}
-		return "(" + pct + ")", false
+		return fmt.Sprintf("(%.1f%% reduction)", 100*(1-projected/current)), false
 	}
 	return "", false
+}
+
+// RoundDown is x rounded down to a multiple of 1/scale: 100 for a cent, 10
+// for a tenth of a percent, 1 for a whole day. A lower bound printed so is
+// still one; to the nearest it could be over the least it bounds, in
+// CargoShip's favour (#2502's review). x's last bits are ignored, as
+// CostChange ignores them: a sum that is 7.4 to float64's rounding isn't
+// 7.3.
+func RoundDown(x, scale float64) float64 {
+	q := x * scale
+	return notNegativeZero(math.Floor(q+1e-9*math.Max(1, math.Abs(q))) / scale)
+}
+
+// RoundUp is x rounded up to a multiple of 1/scale, for an upper bound, as
+// RoundDown is for a lower one.
+func RoundUp(x, scale float64) float64 {
+	q := x * scale
+	return notNegativeZero(math.Ceil(q-1e-9*math.Max(1, math.Abs(q))) / scale)
+}
+
+// Dollars is x to the cent as "$X.XX", or "-$X.XX" when it is under
+// nothing by a cent or more: Go prints "$-0.00" for a figure under nothing
+// by less (#2502's review).
+func Dollars(x float64) string {
+	s := fmt.Sprintf("%.2f", math.Abs(x))
+	if x < 0 && s != "0.00" {
+		return "-$" + s
+	}
+	return "$" + s
+}
+
+func finite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
+
+// notNegativeZero is x, with -0 as 0, which prints as "-0.00".
+func notNegativeZero(x float64) float64 {
+	if x == 0 {
+		return 0
+	}
+	return x
 }

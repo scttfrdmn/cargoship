@@ -101,20 +101,29 @@ func TestAnalyzeTable_SaysAnIncreaseIsOne(t *testing.T) {
 		})
 	}
 
+	// #2502's review: a saving under nothing is "-$X.XX", not "$-X.XX",
+	// and one under a cent "$0.00", not "$-0.00"; the annual savings say an
+	// increase is one, as the monthly do.
 	for _, tc := range []struct {
 		name                string
 		curTotal, projTotal float64
 		want, notWant       []string
+		annual              string
 		payback             string
 	}{
 		{"a projection over today's cost", 1, 1.5,
-			[]string{"$-0.50 (+$0.50, an increase)"}, []string{"reduction"}, "none: the monthly savings above aren't positive"},
+			[]string{"Monthly Savings:  -$0.50 (+$0.50, an increase)"}, []string{"reduction"},
+			"Annual Savings:   -$6.00 (+$6.00, an increase)", "none: the monthly savings above aren't positive"},
+		{"a projection over today's cost by under a cent", 1, 1.004,
+			[]string{"Monthly Savings:  $0.00 (an increase of under $0.01)"}, []string{"reduction", "$-"},
+			"Annual Savings:   -$0.05 (+$0.05, an increase)", "none: the monthly savings above aren't positive"},
 		{"a projection where nothing is paid now", 0, 0.25,
-			[]string{"(+$0.25, an increase)"}, []string{"reduction", "Inf", "NaN"}, "none: the monthly savings above aren't positive"},
+			[]string{"(+$0.25, an increase)"}, []string{"reduction", "Inf", "NaN"},
+			"Annual Savings:   -$3.00 (+$3.00, an increase)", "none: the monthly savings above aren't positive"},
 		{"nothing either way", 0, 0,
-			nil, []string{"(", "reduction", "increase"}, "none: the monthly savings above aren't positive"},
+			nil, []string{"(", "reduction", "increase"}, "Annual Savings:   $0.00", "none: the monthly savings above aren't positive"},
 		{"a projection under today's cost", 10, 9,
-			[]string{"$1.00 (10.0% reduction)"}, []string{"increase"}, "15 days"},
+			[]string{"$1.00 (10.0% reduction)"}, []string{"increase"}, "Annual Savings:   $12.00", "15 days"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
@@ -126,6 +135,12 @@ func TestAnalyzeTable_SaysAnIncreaseIsOne(t *testing.T) {
 			}
 			for _, w := range tc.notWant {
 				assert.NotContains(t, line, w)
+			}
+			annual := lineOf(t, out, "Annual Savings")
+			assert.Contains(t, annual, tc.annual)
+			assert.NotContains(t, annual, "$-")
+			if !strings.Contains(tc.annual, "(") {
+				assert.NotContains(t, annual, "(", "a saving's percentage is the monthly line's")
 			}
 			payback := lineOf(t, out, "Payback Period")
 			assert.Contains(t, payback, tc.payback)
@@ -147,8 +162,19 @@ func TestAnalyzeTable_ABoundsNotes(t *testing.T) {
 		{"lower", 0.10, 0.05, 10, 9,
 			"(at least 50.0% reduction)", "at least $1.00 (at least 10.0% reduction)", "at most 15 days", "increase"},
 		{"higher", 0.01, 0.03, 1, 1.5,
-			"(at most $0.02 more)", "at least $-0.50 (at most $0.50 more)",
+			"(at most $0.02 more)", "at least -$0.50 (at most $0.50 more)",
 			"not known: the least the monthly savings can be isn't positive", "an increase"},
+		// #2502's review: a lower bound rounds down and an upper one up. To
+		// the nearest, these were 7.5%, $9.19, 91.9%, 1.6 months, 21 days
+		// and 17.1 hours.
+		{"rounded", 1, 0.9254, 10, 0.814,
+			"(at least 7.4% reduction)", "at least $9.18 (at least 91.8% reduction)", "at most 2 days", "increase"},
+		{"rounded months", 0, 0, 10, 9.69,
+			"", "at least $0.31 (at least 3.1% reduction)", "at most 1.7 months", "increase"},
+		{"rounded days", 0, 0, 10, 9.3,
+			"", "at least $0.70 (at least 7.0% reduction)", "at most 22 days", "increase"},
+		{"rounded hours", 0, 0, 30, 9,
+			"", "at least $21.00 (at least 70.0% reduction)", "at most 17.2 hours", "increase"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := analysis2488(tc.curMon, tc.projMon, tc.curTotal, tc.projTotal)
@@ -164,4 +190,33 @@ func TestAnalyzeTable_ABoundsNotes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAnalyzeTable_ABoundsBreakdown pins #2502's review: with a side a
+// bound (#2469), the savings breakdown's figures are the least they can
+// be, as the recommendations say, rounded down. They read "$9.00/month"
+// where a recommendation read "at least $9.00/month".
+func TestAnalyzeTable_ABoundsBreakdown(t *testing.T) {
+	for bound, want := range map[bool]string{false: "Monitoring fees:      $9.00/month", true: "Monitoring fees:      at least $8.99/month"} {
+		r := analysis2488(10, 1.004, 20, 11.004)
+		r.Savings.MonitoringFeeSavings = 8.996
+		r.ProjectedCosts.PerObjectAtMost = bound
+		var buf bytes.Buffer
+		require.NoError(t, outputAnalysisTable(&buf, r, true, false))
+		assert.Contains(t, buf.String(), want, "bound %v", bound)
+	}
+}
+
+// TestAnalyzeTable_SaysACustomProvidersPaybackIsNotKnown pins #2502's
+// review: CargoShip has no rates for a custom provider, so its costs are
+// $0 for want of them, and a payback isn't known. It was "none: the
+// monthly savings above aren't positive", from prices that are missing.
+func TestAnalyzeTable_SaysACustomProvidersPaybackIsNotKnown(t *testing.T) {
+	r := analysis2488(0, 0, 0, 0)
+	r.Provider, r.ProviderRates, r.PriceSources = costs.ProviderCustom, "Custom S3-compatible provider: CargoShip has no rates for it", nil
+	var buf bytes.Buffer
+	require.NoError(t, outputAnalysisTable(&buf, r, true, false))
+	payback := lineOf(t, buf.String(), "Payback Period")
+	assert.Contains(t, payback, "not known: CargoShip has no rates for this provider")
+	assert.NotContains(t, payback, "none")
 }

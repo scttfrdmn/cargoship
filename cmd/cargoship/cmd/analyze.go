@@ -291,18 +291,26 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 	// bounded says a side is a bound (#2469): the current costs at least,
 	// the projection at most, so the savings are the least they can be.
 	bounded := cur.PerObjectAtLeast || result.ProjectedCosts != nil && result.ProjectedCosts.PerObjectAtMost
+	// least and most round a lower bound down and an upper one up, to a
+	// multiple of 1/scale, when the figures are bounds (#2502's review): to
+	// the nearest, a bound could be over the least or under the most it
+	// bounds. They aren't rounded otherwise.
+	least, most := func(x, _ float64) float64 { return x }, func(x, _ float64) float64 { return x }
+	if bounded {
+		least, most = costs.RoundDown, costs.RoundUp
+	}
 	// changeNote is how a projected cost compares with the current one
 	// (costs.CostChange), after sep, styled as a saving or, for an
-	// increase, a warning; or "" (#2488).
-	changeNote := func(sep string, current, projected float64) string {
-		note, increase := costs.CostChange(current, projected, bounded)
+	// increase, a warning; or "" (#2488). increase says it is one.
+	changeNote := func(sep string, current, projected float64) (note string, increase bool) {
+		note, increase = costs.CostChange(current, projected, bounded)
 		switch {
 		case note == "":
-			return ""
+			return "", false
 		case increase:
-			return sep + warningStyle.Render(note)
+			return sep + warningStyle.Render(note), true
 		}
-		return sep + savingsStyle.Render(note)
+		return sep + savingsStyle.Render(note), false
 	}
 
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
@@ -418,10 +426,15 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 		// #2488: a reduction is a percentage only of a fee paid now, and a
 		// higher projection is an increase. It was "1 - projected / now":
 		// "-Inf%" when the bucket pays no fee, and negative when it is higher.
-		monitoring := changeNote("  ", cur.MonitoringFees, proj.MonitoringFees)
+		// #2502's review: an increase's figure is a warning, as its note is.
+		monitoring, more := changeNote("  ", cur.MonitoringFees, proj.MonitoringFees)
+		feeStyle := savingsStyle
+		if more {
+			feeStyle = warningStyle
+		}
 		if proj.MonitoringFees > 0 {
 			p("   ├─ Monitoring fees:    %s%s%s\n",
-				savingsStyle.Render(fmt.Sprintf("$%.2f", proj.MonitoringFees)), v.note(listNetOr(proj.MonitoringFeesListNet, proj.MonitoringFees)),
+				feeStyle.Render(fmt.Sprintf("$%.2f", proj.MonitoringFees)), v.note(listNetOr(proj.MonitoringFeesListNet, proj.MonitoringFees)),
 				monitoring)
 		} else {
 			p("   ├─ Monitoring fees:    $%.2f%s\n", proj.MonitoringFees, monitoring)
@@ -443,7 +456,7 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 			if !v.always {
 				return ""
 			}
-			return fmt.Sprintf(" net ($%.2f at list prices)", a.ListCost)
+			return fmt.Sprintf(" net (%s at list prices)", costs.Dollars(least(a.ListCost, 100)))
 		}
 		// #2469: the least the savings can be, when a side is a bound.
 		atLeast := ""
@@ -452,26 +465,36 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 		}
 		// #2488: the monthly savings' note is the rule the monitoring
 		// fees' is: a negative saving is an increase, not a "reduction".
+		// #2502's review: a saving under nothing is "-$X.XX", not "$-X.XX",
+		// and the annual savings say an increase is one; their reduction is
+		// the monthly line's.
+		monthly, _ := changeNote(" ", cur.TotalMonthlyCost, cur.TotalMonthlyCost-result.Savings.MonthlySavings)
 		p("🎯 %s:  %s%s%s%s\n",
 			savingsStyle.Render("Monthly Savings"), atLeast,
-			savingsStyle.Render(fmt.Sprintf("$%.2f", result.Savings.MonthlySavings)), atList(result.Savings.MonthlySavingsListNet),
-			changeNote(" ", cur.TotalMonthlyCost, cur.TotalMonthlyCost-result.Savings.MonthlySavings))
-		p("📅 %s:   %s%s%s\n",
+			savingsStyle.Render(costs.Dollars(least(result.Savings.MonthlySavings, 100))), atList(result.Savings.MonthlySavingsListNet),
+			monthly)
+		annual, more := changeNote(" ", cur.TotalAnnualCost, cur.TotalAnnualCost-result.Savings.AnnualSavings)
+		if !more {
+			annual = ""
+		}
+		p("📅 %s:   %s%s%s%s\n",
 			savingsStyle.Render("Annual Savings"), atLeast,
-			savingsStyle.Render(fmt.Sprintf("$%.2f", result.Savings.AnnualSavings)), atList(result.Savings.AnnualSavingsListNet))
+			savingsStyle.Render(costs.Dollars(least(result.Savings.AnnualSavings, 100))), atList(result.Savings.AnnualSavingsListNet),
+			annual)
 		ln()
 
-		// Savings breakdown
+		// Savings breakdown. #2502's review: each the least it can be when
+		// the savings are, as the recommendations say.
 		if result.Savings.MonitoringFeeSavings > 0 || result.Savings.MinimumSizeSavings > 0 {
 			ln(headerStyle.Render("📊 Savings Breakdown:"))
 			if result.Savings.MonitoringFeeSavings > 0 {
-				p("   Monitoring fees:      $%.2f/month\n", result.Savings.MonitoringFeeSavings)
+				p("   Monitoring fees:      %s$%.2f/month\n", atLeast, least(result.Savings.MonitoringFeeSavings, 100))
 			}
 			if result.Savings.MinimumSizeSavings > 0 {
-				p("   Minimum size penalty: $%.2f/month\n", result.Savings.MinimumSizeSavings)
+				p("   Minimum size penalty: %s$%.2f/month\n", atLeast, least(result.Savings.MinimumSizeSavings, 100))
 			}
 			if result.Savings.RequestCostSavings > 0 {
-				p("   Request costs:        $%.2f/month\n", result.Savings.RequestCostSavings)
+				p("   Request costs:        %s$%.2f/month\n", atLeast, least(result.Savings.RequestCostSavings, 100))
 			}
 			ln()
 		}
@@ -491,7 +514,13 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 			if bounded {
 				atMost = "at most "
 			}
+			// #2502's review: CargoShip has no rates for a custom provider,
+			// so its costs are $0 for want of them.
 			switch {
+			case result.Savings.MonthlySavings <= 0 && result.Provider == costs.ProviderCustom:
+				p("⏱️  %s: %s\n",
+					headerStyle.Render("Payback Period"),
+					warningStyle.Render("not known: CargoShip has no rates for this provider"))
 			case result.Savings.MonthlySavings <= 0 && bounded:
 				p("⏱️  %s: %s\n",
 					headerStyle.Render("Payback Period"),
@@ -503,15 +532,15 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 			case result.Savings.PaybackPeriodDays < 1:
 				p("⏱️  %s: %s%s\n",
 					headerStyle.Render("Payback Period"), atMost,
-					savingsStyle.Render(fmt.Sprintf("%.1f hours (IMMEDIATE ROI!)", result.Savings.PaybackPeriodDays*24)))
+					savingsStyle.Render(fmt.Sprintf("%.1f hours (IMMEDIATE ROI!)", most(result.Savings.PaybackPeriodDays*24, 10))))
 			case result.Savings.PaybackPeriodDays < 30:
 				p("⏱️  %s: %s%s\n",
 					headerStyle.Render("Payback Period"), atMost,
-					savingsStyle.Render(fmt.Sprintf("%.0f days", result.Savings.PaybackPeriodDays)))
+					savingsStyle.Render(fmt.Sprintf("%.0f days", most(result.Savings.PaybackPeriodDays, 1))))
 			default:
 				p("⏱️  %s: %s%s\n",
 					headerStyle.Render("Payback Period"), atMost,
-					savingsStyle.Render(fmt.Sprintf("%.1f months", result.Savings.PaybackPeriodDays/30)))
+					savingsStyle.Render(fmt.Sprintf("%.1f months", most(result.Savings.PaybackPeriodDays/30, 10))))
 			}
 
 			// Migration time estimation (Issue #170 Phase 2)
