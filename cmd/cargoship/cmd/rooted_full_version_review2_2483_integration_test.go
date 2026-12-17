@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // moveBack2483 moves each of rooted, the keys rootUpload returned, back to
@@ -231,4 +233,44 @@ func TestUpload_JSONSaysAFullVersionAndWhy(t *testing.T) {
 	assert.Contains(t, full.FullVersionReason, "upload "+mid.UploadID+",", "it names the version held rooted")
 	assert.Contains(t, full.FullVersionReason, "#2141")
 	assert.Contains(t, full.FullVersionReason, "dataset prune", "it says what stays as it is")
+}
+
+// TestResume_ACapAnUploadSavedIsNamedAsTheUploads pins #2483's review round
+// 2: `upload --incremental --max-delete-percent` saves its cap in the upload's
+// resume state (nit 1), with no cycle, and `cargoship resume` holds the files
+// the upload stored to it (#2204). The refusal called it "the cap the sync ran
+// with". It names the upload's flag now.
+func TestResume_ACapAnUploadSavedIsNamedAsTheUploads(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	src := interruptedSource(t)
+	prefix := fmt.Sprintf("resume-2483-%d", time.Now().UnixNano())
+	id := fmt.Sprintf("20261216-%016x", time.Now().UnixNano())
+	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) { cfg.MaxDeletePercent = 40 })
+	st, err := resume.LoadState(id)
+	require.NoError(t, err)
+	require.NotNil(t, st.Settings)
+	require.Equal(t, 40, st.Settings.MaxDeletePercent, "the state saves the cap")
+	require.Empty(t, st.Settings.Cycle, "an upload's state saves no cycle")
+
+	pm, err := manifest.DownloadPartialManifestFromS3(ctx, e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	var stored []string
+	for _, f := range pm.Files {
+		if f.S3Key != "" {
+			stored = append(stored, f.Path)
+		}
+	}
+	require.Greater(t, len(stored), 4, "the interrupted run stored a chunk of files")
+	for _, path := range stored[len(stored)/2:] { // half of them gone: over a 40% cap
+		require.NoError(t, os.Remove(filepath.FromSlash(path)))
+	}
+
+	out, err := runResumeCmd(t, id)
+	require.Error(t, err, out)
+	t.Log(err)
+	assert.Contains(t, err.Error(), "refusing to resume upload "+id+": ")
+	assert.Contains(t, err.Error(), "over the 40% cap the upload ran with (upload --incremental --max-delete-percent)")
+	assert.NotContains(t, err.Error(), "the sync ran with")
+	assert.True(t, resume.StateExists(id), "the resume state is kept")
 }
