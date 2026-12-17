@@ -5,6 +5,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -73,6 +74,22 @@ func (p *headHookProxy2475) onHead(key string, hook func()) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.hooks[key] = hook
+}
+
+// removeOnHead removes path before the next HEAD of key is forwarded. The
+// func it returns reports what the removal returned, or that no HEAD of key
+// came. A channel hands it over, so the race detector sees it ordered.
+func (p *headHookProxy2475) removeOnHead(key, path string) func() error {
+	done := make(chan error, 1)
+	p.onHead(key, func() { done <- os.Remove(path) })
+	return func() error {
+		select {
+		case err := <-done:
+			return err
+		default:
+			return fmt.Errorf("no HEAD of %s came", key)
+		}
+	}
 }
 
 // getsOf is how many GETs of key were sent.
@@ -145,10 +162,9 @@ func TestRestoreJobsDownload_AKeptFileGoneDuringTheHEADsIsntRead(t *testing.T) {
 	thaw()
 	job.Status = restore.JobStatusReady
 	require.NoError(t, store.Save(job))
-	var removed error
-	p.onHead(b, func() { removed = os.Remove(kept) })
+	removed := p.removeOnHead(b, kept)
 	out, err = runOut(t, newRestoreJobsDownloadCmd(), job.ID, "--skip-existing")
-	require.NoError(t, removed, "the hook ran, and deleted a.txt during the HEADs")
+	require.NoError(t, removed(), "the hook ran, and deleted a.txt during the HEADs")
 	assert.Error(t, err, out)
 	assert.Zero(t, p.getsOf(a), "GETs of a's object, which no HEAD judged")
 	assert.ErrorContains(t, err, "a.txt: "+manifest.ErrKeptGone.Error())

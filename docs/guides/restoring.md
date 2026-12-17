@@ -875,7 +875,8 @@ chunks it reads isn't restored, since its chunk may not have been checked.
 It fails, and the download says why. When such files, and those of chunks
 it couldn't HEAD, are the only ones that failed, the job stays `ready`. Run
 again, the download checks the file's chunk, and reads it
-([#2475](https://github.com/scttfrdmn/cargoship/issues/2475)).
+([#2475](https://github.com/scttfrdmn/cargoship/issues/2475),
+[#2482](https://github.com/scttfrdmn/cargoship/issues/2482)).
 
 The download's refusal says to pass the flag to `cargoship restore`, run
 again, and not to the download. A download given one of the flags still
