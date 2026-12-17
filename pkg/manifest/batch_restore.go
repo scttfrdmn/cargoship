@@ -749,6 +749,30 @@ func leafRefusal(relPath string, fi os.FileInfo) error {
 	return nil
 }
 
+// keptGone is nil where entry, a file the caller saw --skip-existing keep
+// (SetKeptTargets) and that the existing-file policy didn't keep now, has
+// gone from its path in root, under destDir, since (#2475). #2509 review,
+// round 2, L1: an Lstat of the path that fails otherwise, as it does once a
+// directory of it lost its search bit, doesn't say the file is gone, and a
+// retry that finds the same can't restore it, so the file fails with that
+// error, which marks a job failed. One there again by now is counted gone
+// too: it was gone when the policy looked, and a retry judges it afresh.
+func (se *SelectiveExtractor) keptGone(root *os.Root, destDir string, entry *FileEntry) error {
+	out, err := se.restorePath(destDir, entry.Path)
+	if err != nil {
+		return err
+	}
+	rel, err := destRelPath(destDir, out)
+	if err != nil {
+		return err
+	}
+	if _, err := root.Lstat(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("not read, as --skip-existing kept the file at its path when the objects this restore "+
+			"reads were judged, and whether it is still there can't be told: %w", err)
+	}
+	return nil
+}
+
 // keptRefusal is --skip-existing's refusal to keep fi, what Lstat finds at
 // relPath inside the root, as the file restored there, or nil (#2301). Only
 // a regular file is kept. A symlink or a directory is refused as a write
@@ -1579,7 +1603,13 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 		// its object may not have been judged. #2509 review, I1: after the
 		// refusals above, so a symlink or a directory there since is refused
 		// as such (#2301), as a retry can't restore it, not called gone.
+		// Round 2, L1: and one whose path can't be looked at is refused
+		// with that error (keptGone), not called gone either.
 		if se.kept[target] {
+			if err := se.keptGone(root, destDir, entry); err != nil {
+				se.noteFailure(stats, 1, fmt.Errorf("%s: %w", target, err))
+				continue
+			}
 			stats.KeptGone++
 			se.noteFailure(stats, 1, fmt.Errorf("%s: %w", target, ErrKeptGone))
 			continue

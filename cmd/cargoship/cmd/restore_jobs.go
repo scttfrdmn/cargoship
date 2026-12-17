@@ -742,15 +742,17 @@ func listKeys(w io.Writer, keys []string) {
 // --max-restore-cost, and restores them, or, when some are archived,
 // requests their retrieval and saves a new job that downloads them (#2465
 // review, N2). Each flag the hint names is to be passed to the restore
-// (#2454 review, R2).
+// (#2454 review, R2). An error that names no flag, a check that couldn't run
+// alone, is run again (retryCheckHint), with nothing for the restore; with
+// refusals, that comes last (#2404 review round 5, nit 5).
 func jobTrustHint(err error, job *restore.Job) string {
-	if len(job.RefusedChunkKeys) == 0 {
+	if len(job.RefusedChunkKeys) == 0 || uncheckedOnly(err) {
 		return manifestTrustHint(err)
 	}
 	return fmt.Sprintf("%s, and run it again as before: this job's restore left out %d object(s), as their reads would "+
 		"be refused, and neither retrieved nor priced them; the restore given the flag prices them and applies "+
 		"--max-restore-cost, and restores them, or, when some are archived, requests their retrieval and saves a new job "+
-		"that downloads them", trustHintTo(err, " to `cargoship restore`"), len(job.RefusedChunkKeys))
+		"that downloads them%s", flagHintTo(err, " to `cargoship restore`"), len(job.RefusedChunkKeys), retrySuffix(err))
 }
 
 // jobRefusal is how `restore jobs check` asks, before it requests a job's

@@ -218,8 +218,8 @@ func createStagingTransporter(config TransporterConfig, s3Config awsconfig.S3Con
 		EnableStaging:       !config.DisableStaging,
 		EnableNetworkAdapt:  config.EnableOptimization,
 		EnableOptimization:  config.EnableOptimization,
-		StageAheadChunks:    3,   // Default: stage 3 chunks ahead
-		MaxStagingMemoryMB:  256, // Default: 256MB staging buffer
+		StageAheadChunks:    3, // Default: stage 3 chunks ahead
+		MaxStagingMemoryMB:  factoryStagingCapMB(s3Config.MultipartChunkSize),
 		NetworkMonitoringHz: 1.0, // Monitor network once per second
 		OptimizationConfig:  nil, // Will be set if optimization enabled
 	}
@@ -255,6 +255,22 @@ func createStagingTransporter(config TransporterConfig, s3Config awsconfig.S3Con
 	return adapter, nil
 }
 
+// factoryStagingCapMB is the staging cap, in MiB, of the staging and
+// adaptive transporters the factory makes with parts of partSize bytes:
+// 256 MiB, or one part, rounded up to a MiB, when a part is larger.
+// TransporterConfig has no field for the cap, and NewStagingTransporter
+// refuses a cap under one part (#2481), so parts over 256 MiB failed, with
+// an error that said to raise MaxStagingMemoryMB, which a caller of the
+// factory can't (#2510's review). One part is the least that stages; a cap
+// of several would hold several parts that size in memory.
+func factoryStagingCapMB(partSize int64) int {
+	const defaultMB = 256
+	if mb := (partSize + 1<<20 - 1) >> 20; mb > defaultMB {
+		return int(mb)
+	}
+	return defaultMB
+}
+
 // stopThenCancel is a transporter's stop: its Stop, then the cancel of the
 // context it was built on, which ends any goroutine Stop leaves (#1991).
 func stopThenCancel(stop func() error, cancel context.CancelFunc) func() error {
@@ -272,7 +288,7 @@ func createAdaptiveTransporter(config TransporterConfig, s3Config awsconfig.S3Co
 		EnableNetworkAdapt:  true, // Always enable for adaptive
 		EnableOptimization:  config.EnableOptimization,
 		StageAheadChunks:    3,
-		MaxStagingMemoryMB:  256,
+		MaxStagingMemoryMB:  factoryStagingCapMB(s3Config.MultipartChunkSize),
 		NetworkMonitoringHz: 2.0, // Higher frequency for adaptive
 		OptimizationConfig:  nil,
 	}
