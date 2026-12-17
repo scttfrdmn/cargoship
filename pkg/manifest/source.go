@@ -1634,7 +1634,8 @@ func (g *ManifestStorageGuard) failedWalk(ctx context.Context, i int, err error)
 // verify passed both, which a restore refuses. A failed HEAD is returned as
 // one is for the HEAD: nothing shows how the data is stored. nil for any
 // other version, and for one whose key the read didn't learn, which its link
-// refuses.
+// refuses. Refused at data found outside KMS, it HEADs on below, as the
+// HEAD's walk does (sampleRest), so Missing names what is missing there.
 func (g *ManifestStorageGuard) sealedOverPlaintextVerdict(ctx context.Context, i int) error {
 	v := g.chain.versions[i]
 	if _, ok := g.chain.index[v.parent]; !ok || v.parent == "" || !g.manifestOf(ctx, v.id).encrypted ||
@@ -1648,6 +1649,9 @@ func (g *ManifestStorageGuard) sealedOverPlaintextVerdict(ctx context.Context, i
 		return nil
 	}
 	w := g.judgeVersion(ctx, i)
+	if w.rest > 0 {
+		g.sampleRest(ctx, w.rest, w.restSealed) // #2404 review round 8, R1, as for the HEAD
+	}
 	if w.verdict != nil {
 		return w.verdict
 	}
