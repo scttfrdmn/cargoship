@@ -29,15 +29,22 @@ type tier struct {
 	bytes   int64
 }
 
-// bucketOf is the scan of a bucket holding tiers.
+// bucketOf is the scan of a bucket holding tiers, each of objects of one
+// size, which a scan counts as under 128 KB or not (#2469).
 func bucketOf(tiers ...tier) *s3.BucketStats {
 	st := &s3.BucketStats{
-		StorageClassCounts: map[types.ObjectStorageClass]int64{},
-		StorageClassSizes:  map[types.ObjectStorageClass]int64{},
+		StorageClassCounts:      map[types.ObjectStorageClass]int64{},
+		StorageClassSizes:       map[types.ObjectStorageClass]int64{},
+		StorageClassSmallCounts: map[types.ObjectStorageClass]int64{},
+		StorageClassSmallSizes:  map[types.ObjectStorageClass]int64{},
 	}
 	for _, t := range tiers {
 		st.StorageClassCounts[t.class] += t.objects
 		st.StorageClassSizes[t.class] += t.bytes
+		if t.objects > 0 && t.bytes < t.objects*pricingfallback.SmallObjectBytes {
+			st.StorageClassSmallCounts[t.class] += t.objects
+			st.StorageClassSmallSizes[t.class] += t.bytes
+		}
 		st.ObjectCount += t.objects
 		st.TotalSize += t.bytes
 	}

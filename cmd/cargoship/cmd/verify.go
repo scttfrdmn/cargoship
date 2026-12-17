@@ -770,18 +770,25 @@ const retryCheckHint = "where a check couldn't run for a failure S3 or the netwo
 // run, for a failure S3 or the network may not repeat, is run again
 // (retryCheckHint): alone, it names no trust flag.
 func manifestTrustHint(err error) string {
+	return trustHintTo(err, "")
+}
+
+// trustHintTo is manifestTrustHint with to after each flag it names, such as
+// " to `cargoship restore`", so a refusal of both kinds names the command for
+// both flags (#2454 review, R2).
+func trustHintTo(err error, to string) string {
 	var unchecked *manifest.ManifestUncheckedError
 	retry := errors.As(err, &unchecked)
 	if retry && !errors.Is(err, manifest.ErrManifestDowngrade) {
 		return retryCheckHint
 	}
 	var plain *manifest.UnauthenticatedManifestError
-	hint := trustPlaintextHint
+	hint := trustPlaintextHint + to
 	switch key := errors.Is(err, manifest.ErrManifestKeyNotTrusted); {
 	case key && errors.As(err, &plain):
-		hint = trustPlaintextHint + "; " + keyTrustHint(err)
+		hint = trustPlaintextHint + to + "; " + keyTrustHint(err) + to
 	case key:
-		hint = keyTrustHint(err)
+		hint = keyTrustHint(err) + to
 	}
 	if retry {
 		hint += "; " + retryCheckHint

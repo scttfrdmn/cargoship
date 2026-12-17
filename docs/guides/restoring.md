@@ -587,7 +587,7 @@ For a small upload whose one chunk is in DEEP_ARCHIVE, the dry run prints:
    Data transfer out: $0.0027 USD
                       if the data leaves AWS for the internet; to EC2 in us-east-1 it transfers nothing billable
    Not checked:       whether the destination ignores case or Unicode normalization, or, on Windows, makes 8.3 short names
-                      or can be created when it isn't there;
+                      or can be created when it isn't there, or written in;
                       the restore probes it with files before it requests a retrieval or writes anything
 ```
 
@@ -669,6 +669,24 @@ could share an 8.3 short name, whether it makes short names (see
 they created only while it is still that directory, and empty. A restore whose
 chunks can all be read now makes the same checks when it starts.
 
+Since v0.54.0 such a restore, and `restore jobs check` before it requests a
+retrieval again, also checks that it can write its files at the destination
+([#2459](https://github.com/scttfrdmn/cargoship/issues/2459)). It tries each
+directory it writes files in the way the restore writes them: it creates and
+removes a file there named like a restore's temporary file. Where it would
+make a directory first, it makes that directory and removes it. So a
+directory's ACL is honoured, on Windows too, not only its mode bits. A
+destination that is there but read-only is refused with
+`write in destination directory …: permission denied`, and a directory it
+can't make there with `create destination directory: mkdir …`, each saying
+that no retrieval was requested. Before, the retrieval was requested and paid
+for, a job saved, and its download failed every file. Files written only
+in a directory under the destination that can be written to aren't refused,
+nor are those `--skip-existing` keeps. A directory the check made and couldn't
+remove, as under an ACL that allows making a directory but not removing one,
+is named in the refusal. A restore whose chunks can all be read makes no such
+check: it pays for nothing first, and fails each file it can't write.
+
 `--dry-run` writes nothing at the destination, so it doesn't probe it. Since
 v0.54.0 it makes these checks for each answer the probes could give, and only
 reads what is at the destination
@@ -707,8 +725,16 @@ When the restore may create it, what it does next is said too:
   `⚠️  Otherwise, may refuse, if the destination ignores case: …`, and
   `may_refuse` lists both.
 
+For a restore that requests a retrieval, the dry run asks the same check of
+each directory there that the restore writes files in, or makes one in. On
+Linux with `faccessat2`, one you can't write to is `⚠️  Would refuse: write in
+destination directory …: permission denied`. Elsewhere it is
+`⚠️  May refuse, if no ACL or privilege lets the restore write files there: …`,
+or `… create directories there: …`. That refusal comes after any other the dry
+run finds, as the restore checks it last.
+
 On Windows the dry run doesn't check whether a destination can be created,
-and `Not checked` says so. The reason given for a refusal made whatever the
+or written in, and `Not checked` says so. The reason given for a refusal made whatever the
 probes answer is the one the restore gives on a destination that ignores
 neither case nor normalization. Elsewhere the restore may name another
 reason first. The summary still ends with `Not checked`, for what the
@@ -780,12 +806,15 @@ as a plaintext manifest over KMS-encrypted data (see
 Deep Archive or INTELLIGENT_TIERING's archive tiers, a restore or `browse`
 makes that check for each archived chunk before it requests anything. It uses
 how the chunk's HEAD says S3 stored it, and the same check the read makes
-([#2148](https://github.com/scttfrdmn/cargoship/issues/2148)). A chunk whose
-read would be refused isn't retrieved, waited for, priced, or counted against
-`--max-restore-cost`. The restore names it:
+([#2148](https://github.com/scttfrdmn/cargoship/issues/2148)). It makes the
+same check for each chunk in GLACIER_IR, STANDARD_IA or ONEZONE_IA, which S3
+bills for each GB read, before it reads anything
+([#2458](https://github.com/scttfrdmn/cargoship/issues/2458)). A chunk whose
+read would be refused isn't retrieved, waited for, read, priced, or counted
+against `--max-restore-cost`. The restore names it:
 
 ```
-⚠️  1 archived object(s) aren't retrieved, as a read of each would be refused, so nothing is paid or waited for them and their files fail (#2148):
+⚠️  1 object(s) aren't retrieved or read, as a read of each would be refused, so nothing is paid or waited for them and their files fail (#2148, #2458):
      archives/uploads/20261203-9f3a6c2e1b0d4f57/shard-0/chunk-0.tar.zst
    upload 20261203-9f3a6c2e1b0d4f57's data is stored with SSE-KMS under … it is not trusted
    💡 if you know the manifest is genuine (…), pass --trust-plaintext-manifest
@@ -793,7 +822,9 @@ read would be refused isn't retrieved, waited for, priced, or counted against
 
 Before, the restore requested the retrieval of such a chunk, paid for it
 (INTELLIGENT_TIERING bills none), and waited hours or saved a job. Then it
-refused every file in the chunk.
+refused every file in the chunk. A chunk in GLACIER_IR or an IA class was
+priced and counted against the cap, and a GET was sent for it, which S3 may
+bill as a read, before the restore refused its files.
 
 The restore still restores the files it can read, and fails the files of the
 refused chunks with the refusal. It exits `1` with `restore refused: …`, and
@@ -813,14 +844,50 @@ refusal names (both keys, for a change of key), the chunk is trusted, so it is
 retrieved and read as before.
 
 A restore that saves a job records the refused chunks in the job, and its
-`--json` status gives `chunks_refused`. The job's download checks them again,
-so their files fail with the same refusal, not as objects S3 can't serve yet.
-Its refusal says to pass the flag to `cargoship restore`, run again, and
-not to the download. A download given one of the flags still can't read them,
-since they weren't retrieved: it says so, fails their files as archived, and
-marks the job failed. The restore run again with the flag requests their
-retrieval and saves a job, whose download then restores them. A job saved
-before v0.54.0 records none, since its restore retrieved them.
+`--json` status gives `chunks_refused`. It also records the storage class of
+each chunk it priced, and its `--max-restore-cost`. The job's download checks
+each chunk it reads by its HEAD before any GET, so the files of a refused
+chunk fail with the same refusal, not as objects S3 can't serve yet. A chunk
+moved into GLACIER_IR or an IA class since the restore, as by a lifecycle
+rule, is judged by its class now.
+
+A chunk that S3 bills each GB read of, whose read the restore didn't price,
+is one it left out, or one whose class S3 billed less to read, or nothing,
+when it ran, such as STANDARD_IA then and GLACIER_IR now. When the restore
+had a `--max-restore-cost`, the download doesn't read such a chunk, as the
+read would spend past the cap. Its files fail, and the download names it.
+When the restore had no cap, the download reads it, and says what S3 bills
+for the reads
+([#2458](https://github.com/scttfrdmn/cargoship/issues/2458)).
+
+When the download can't HEAD a chunk, it doesn't read it, so nothing is
+read that wasn't checked. It names the chunk, and says which of them the
+restore left out as refused. When those chunks' files are the only ones
+that failed, the job stays `ready`, and the download says how to retry:
+with `--skip-existing` once files are already there. A chunk whose HEAD
+finds it missing, at its key and every other place it may be, is named as
+missing, since retrying won't restore its files. A missing chunk, or any
+other failure, marks the job failed.
+
+The download's refusal says to pass the flag to `cargoship restore`, run
+again, and not to the download. A download given one of the flags still
+doesn't read an archived chunk the restore left out, since it wasn't
+retrieved. Under a cap, it doesn't read a GLACIER_IR or IA one either, since
+it wasn't priced. It says so, fails their files, and marks the job failed.
+
+The restore run again with the flag prices them and applies
+`--max-restore-cost`. If nothing it needs is archived, it restores them at
+once and saves no job, and the first job stays `ready`, with nothing left to
+download. That holds only while the copies the first job's retrievals made
+are still readable. Otherwise, or when the chunks it left out are archived,
+it requests their retrieval and saves a new job, whose download then restores
+them. Download that one, since the first stays `ready` beside it.
+
+A job saved before v0.54.0 records none of this, since its restore retrieved
+and priced every chunk. Its download reads them as before. Don't let a
+cargoship older than v0.54.0 touch a job a v0.54.0 restore saved. It drops
+the refused chunks and classes when it saves the job, and a download given
+a flag then reads the refused chunks unpriced.
 
 ## Deferred restore jobs
 
