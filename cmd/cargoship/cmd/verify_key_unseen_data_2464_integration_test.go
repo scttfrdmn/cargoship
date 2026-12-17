@@ -128,3 +128,68 @@ func TestVerify_ThePlaintextHeadsKeyIsJudgedWhenAHEADOfItsDataFails(t *testing.T
 	assert.Contains(t, line, head)
 	assert.Contains(t, rest, "run verify again")
 }
+
+// TestVerify_EachFailedHEADIsOffTheRefusal pins the #2527 review's F1. The
+// #2505 fix lays a failed HEAD out on a line of its own, after the refusal,
+// but only one: plain verify's check of a three-version chain also judges
+// the older encrypted version over a plaintext one, by a HEAD of its own
+// data, and that HEAD's failure was joined to the refusal one level down,
+// so it still printed inside the refusal, unlabeled. v0 and v1 are synced
+// outside KMS, then v1's manifest is sealed under OTHER; v2 is synced under
+// KEY, a plaintext version over the encrypted v1. A HEAD of v1's or v2's
+// data gets S3's 503.
+func TestVerify_EachFailedHEADIsOffTheRefusal(t *testing.T) {
+	e := newUploadEmulator(t)
+	key, other := e.newKey(t), e.newKey(t)
+	const prefix = "eachhead2527"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2527 a\n"})
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "b.txt", "cargoship-test 2527 b\n", time.Now().Add(-2*time.Hour))
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "c.txt", "cargoship-test 2527 c\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", key))
+	vs := e.versionsUnder(t, prefix, 3)
+	v1, v2 := vs[1], vs[2]
+	require.Equal(t, v1.UploadID, v2.PreviousManifestID)
+	e.deleteKeys(t, manifest.UploadKey(prefix, v1.UploadID, manifest.ManifestFileNameGZ))
+	e.sealUnder(t, v1, other)
+
+	failing := map[string]bool{}
+	for _, id := range []string{v1.UploadID, v2.UploadID} {
+		keys := dataKeysOf(e.keys(t, prefix+"/uploads/"+id))
+		require.NotEmpty(t, keys, "upload %s stores data of its own", id)
+		for _, k := range keys {
+			failing[k] = true
+		}
+	}
+	proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodHead {
+			return false
+		}
+		for k := range failing {
+			if strings.HasSuffix(r.URL.Path, "/"+k) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return true
+			}
+		}
+		return false
+	})
+	cargoconfig.ClearGlobalCache()
+	t.Cleanup(cargoconfig.ClearGlobalCache)
+
+	out, err := runOut(t, NewVerifyCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+v2.UploadID, "--region", testRegion)
+	require.NoError(t, err, out)
+	_, notTrusted, ok := strings.Cut(out, "⚠️  The manifest is not trusted: ")
+	require.True(t, ok, "plain verify says why the key is doubtful:\n%s", out)
+	notTrusted, unchecked, ok := strings.Cut(notTrusted, "\n   Manifest storage: not fully checked: ")
+	require.True(t, ok, "a line of its own says the check is incomplete, after the refusal:\n%s", out)
+	assert.Contains(t, notTrusted, "upload "+v1.UploadID)
+	unchecked, _, _ = strings.Cut(unchecked, "💡")
+	for _, id := range []string{v1.UploadID, v2.UploadID} {
+		head := "HEAD s3://" + e.bucket + "/" + prefix + "/uploads/" + id + "/"
+		assert.NotContains(t, notTrusted, head, "upload %s's failed HEAD isn't laid out as part of the refusal:\n%s", id, out)
+		assert.Contains(t, unchecked, head, "upload %s's failed HEAD is on the line that says the check is incomplete:\n%s",
+			id, out)
+	}
+}

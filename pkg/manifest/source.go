@@ -1448,10 +1448,12 @@ func (g *ManifestStorageGuard) Notes() []string {
 // verify makes without --deep (#1581, #1615). It HEADs the data objects the
 // manifest decides (see ManifestStorageGuard): its own first ones, or when
 // none found is under a KMS key, the nearest older version's. A plaintext
-// manifest's object is HEADed when one is under a KMS key, and, over a
-// version whose manifest is encrypted, when the walk ended on data it didn't
-// see or a HEAD that failed (keyOverVerdict, #2464, below); an encrypted
-// manifest's own takes no request. It returns the refusal a
+// manifest's object is HEADed when one is under a KMS key; when it names no
+// data and records a KMS key for it (#2194); and, over a version whose
+// manifest is encrypted, whatever its HEADs of data found: data under no KMS
+// key at all (keyOverWalk, #2421 review), or data it didn't see, or a HEAD
+// that failed (keyOverVerdict, #2464, below). An encrypted manifest's own
+// takes no request. It returns the refusal a
 // read would get, nil when there is none; Notes has what it couldn't prove.
 // A HEAD of a data object that fails is returned as it is, not as a refusal:
 // nothing shows how the data is stored. So, when no data at or below the
@@ -1467,7 +1469,10 @@ func (g *ManifestStorageGuard) Notes() []string {
 // dvc, list and info judge it by keyOver whatever its data
 // (CheckManifestKeys); verify reported only what was missing, or that it
 // couldn't check. A refusal is joined with that failure, which it returns
-// too.
+// too, in one join with the refusals and with each older version's failed
+// HEAD (#2527 review, F1): verify lays out each part that isn't a refusal on
+// a line of its own, and a failure in a join within the join was printed as
+// part of the refusal.
 func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1490,11 +1495,9 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	for i := 1; i < len(g.chain.versions); i++ {
 		links = append(links, g.sealedLinkVerdict(ctx, i), g.keyOverVerdict(ctx, i), g.sealedOverPlaintextVerdict(ctx, i))
 	}
-	if err := errors.Join(append([]error{w.verdict}, links...)...); err != nil {
-		if w.lookup != nil {
-			return errors.Join(err, w.lookup) // #2491 review: both
-		}
-		return err
+	parts := append([]error{w.verdict}, links...)
+	if errors.Join(parts...) != nil {
+		return errors.Join(append(parts, w.lookup)...) // #2491 review: both; #2527 review, F1: in one join
 	}
 	switch {
 	case w.lookup != nil:
