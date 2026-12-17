@@ -36,16 +36,35 @@ import (
 // makesShortNames). It writes nothing else. It removes each directory it
 // created, if that is still empty, whatever it returns. It returns ctx's
 // error, if ctx is done, before it looks and after.
-func (se *SelectiveExtractor) RestoreRefusal(ctx context.Context, targets []string, destDir string) error {
+//
+// #2459: and, as it is asked before a retrieval, it refuses one more
+// restore, which BatchRestore doesn't, as it pays for nothing before it
+// fails each file: one whose files are written in a directory there that
+// they can't be, or in one made there. It tries as the restore does
+// (writeRefusal), leaving nothing. A refusal says which directory it made
+// is left, as it couldn't remove it, as an ACL that lets a directory be
+// made there and none be removed leaves it.
+func (se *SelectiveExtractor) RestoreRefusal(ctx context.Context, targets []string, destDir string) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	made, err := makeDestDirs(destDir)
-	defer removeMadeDirs(made)
+	var left error
+	defer func() {
+		if rerr := removeMadeDirs(made); left == nil {
+			left = rerr
+		}
+		if err != nil && left != nil {
+			err = fmt.Errorf("%w; a directory it made to check is left there, as it couldn't be removed: %v", err, left)
+		}
+	}()
 	if err != nil {
 		return err
 	}
 	if _, err := se.batchRestore(ctx, targets, destDir, true); err != nil {
+		return err
+	}
+	if left, err = se.writeRefusal(targets, destDir); err != nil {
 		return err
 	}
 	return ctx.Err()
@@ -406,18 +425,21 @@ func mkdirAllRefusal(path string) error {
 
 // removeMadeDirs removes the directories makeDestDirs made, the deepest
 // first, each only while it is still the directory made, and empty. Where
-// one isn't, the ones above it are left too.
-func removeMadeDirs(made []madeDir) {
+// one isn't, the ones above it are left too. It returns the error of a
+// removal that failed, as one under an ACL that lets a directory be made
+// and none be removed does (#2459), and nil when none did.
+func removeMadeDirs(made []madeDir) error {
 	for i := len(made) - 1; i >= 0; i-- {
 		info, err := os.Lstat(made[i].path)
 		if err != nil || !info.IsDir() || !os.SameFile(info, made[i].info) {
-			return
+			return nil
 		}
 		if entries, err := os.ReadDir(made[i].path); err != nil || len(entries) > 0 {
-			return
+			return nil
 		}
-		if os.Remove(made[i].path) != nil {
-			return
+		if err := os.Remove(made[i].path); err != nil {
+			return err
 		}
 	}
+	return nil
 }

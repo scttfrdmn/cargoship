@@ -59,3 +59,32 @@ func TestRenderAnalyze_NoContract(t *testing.T) {
 		t.Errorf("Analyze view:\n%s", out)
 	}
 }
+
+// TestRenderAnalyze_SaysWhichSideIsABound: a side billed at a bound says so,
+// and the saving is then the least it can be (#2469).
+func TestRenderAnalyze_SaysWhichSideIsABound(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		least, most bool
+		want        []string
+	}{
+		{"exact", false, false, []string{"Current cost:          $3.00/mo\n", "Projected (CargoShip): $1.00/mo\n", "Potential savings:     $2.00/mo"}},
+		{"the chunks at their most", false, true, []string{"Current cost:          $3.00/mo\n",
+			"Projected (CargoShip): at most $1.00/mo\n", "Potential savings:     at least $2.00/mo"}},
+		{"the bucket at its least", true, false, []string{"Current cost:          at least $3.00/mo\n",
+			"Projected (CargoShip): $1.00/mo\n", "Potential savings:     at least $2.00/mo"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := analyzeView(t, &AnalyzeResult{
+				CurrentMonthly: 3, CurrentMonthlyListNet: pricing.NewAmount(3, 3),
+				ProjectedMonthly: 1, ProjectedMonthlyListNet: pricing.NewAmount(1, 1),
+				Savings: 2, CurrentAtLeast: tc.least, ProjectedAtMost: tc.most,
+			})
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("Analyze view lacks %q:\n%s", want, out)
+				}
+			}
+		})
+	}
+}

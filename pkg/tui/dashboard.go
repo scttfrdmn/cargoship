@@ -91,6 +91,11 @@ type AnalyzeResult struct {
 	// costs at list prices and net.
 	CurrentMonthlyListNet   pricing.Amount
 	ProjectedMonthlyListNet pricing.Amount
+	// CurrentAtLeast says CurrentMonthly is the least S3 can bill the
+	// bucket's objects, their sizes not counted, and ProjectedAtMost that
+	// ProjectedMonthly is the most it can bill the modelled chunks. Either
+	// makes Savings the least the chunks can save (#2469).
+	CurrentAtLeast, ProjectedAtMost bool
 	// ShowListNet shows the list price and savings beside each net cost: the
 	// user has contract pricing, or it saves something.
 	ShowListNet bool
@@ -561,12 +566,21 @@ func (d *Dashboard) renderAnalyze() string {
 		}
 		return s
 	}
+	// #2469: a bound says which way it errs, as analyze's text does.
+	qualified := func(bound bool, q string) string {
+		if bound {
+			return q + " "
+		}
+		return ""
+	}
 	out := head + "\n\n" +
 		fmt.Sprintf("  Objects:               %d\n", a.Objects) +
 		fmt.Sprintf("  Size:                  %s\n", humanBytes(a.Bytes)) +
-		fmt.Sprintf("  Current cost:          %s\n", listNet(a.CurrentMonthly, a.CurrentMonthlyListNet)) +
-		fmt.Sprintf("  Projected (CargoShip): %s\n", listNet(a.ProjectedMonthly, a.ProjectedMonthlyListNet)) +
-		fmt.Sprintf("  Potential savings:     $%.2f/mo", a.Savings)
+		fmt.Sprintf("  Current cost:          %s%s\n", qualified(a.CurrentAtLeast, "at least"),
+			listNet(a.CurrentMonthly, a.CurrentMonthlyListNet)) +
+		fmt.Sprintf("  Projected (CargoShip): %s%s\n", qualified(a.ProjectedAtMost, "at most"),
+			listNet(a.ProjectedMonthly, a.ProjectedMonthlyListNet)) +
+		fmt.Sprintf("  Potential savings:     %s$%.2f/mo", qualified(a.CurrentAtLeast || a.ProjectedAtMost, "at least"), a.Savings)
 	if len(a.DiscountsApplied) > 0 {
 		out += "\n  Discounts applied:     " + strings.Join(a.DiscountsApplied, ", ")
 	}

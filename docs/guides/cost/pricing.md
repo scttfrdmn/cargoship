@@ -283,7 +283,7 @@ full schema.
 | `cost benchmark-compare` | The Price List, else the table | Applied (storage and PUT requests; before v0.51.0, not applied) | Net |
 | `cost upload` | The Price List, else the table, in the class each object is stored in (read with `HeadObject`) | Applied | Net, with list and savings beside when `cost_control.pricing` is set |
 | `migrate --dry-run` | The Price List, else the table, in `--storage-class` | Applied | Net |
-| `lifecycle --estimate-size` (writes nothing) | The Price List for the bucket's region, else the table, in STANDARD and the template's last class; INTELLIGENT_TIERING's monitoring fee from the table (since v0.54.0) | Applied | Net, with list and savings beside when `cost_control.pricing` is set |
+| `lifecycle --estimate-size` (writes nothing) | The Price List for the bucket's region, else the table, in STANDARD and the template's last class, at the most the objects can cost there; INTELLIGENT_TIERING's monitoring fee from the table (both since v0.54.0) | Applied | Net, with list and savings beside when `cost_control.pricing` is set |
 
 To plan an upload of a directory, use `estimate`. `cost estimate --size` prices a
 size you give it instead, uncompressed: compression isn't modelled. Give it the

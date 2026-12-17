@@ -208,9 +208,12 @@ cargoship lifecycle --bucket my-bucket --prefix backup --template archive-optimi
    Region: us-east-1
    Prices: live, from the AWS Price List
    Now, in STANDARD: $2.30/month
-   After the last transition, in DEEP_ARCHIVE: $0.10/month
-   Monthly savings: $2.20 (95.7%)
-   Annual savings: $26.41
+   After the last transition, in DEEP_ARCHIVE: at most $0.10/month, on 1024 objects, assumed one per 100 MiB
+   At most, as the objects' sizes aren't known: each pays DEEP_ARCHIVE's minimum or overhead, and one under 128 KB stays in STANDARD under the bucket's transition minimum all_storage_classes_128K (S3's default) or moves to GLACIER or DEEP_ARCHIVE under varies_by_storage_class; it holds under either.
+   One per 100 MiB is low for smaller objects, as a direct upload's files or a small incremental version's chunks are, and more objects can cost more in DEEP_ARCHIVE.
+   For the count, pass --estimate-objects the prefix's object count from S3's listing or Storage Lens, which counts every version's chunks; the Objects line of `cargoship estimate` on the source counts one full upload.
+   Monthly savings: at least $2.20 (95.6%)
+   Annual savings: at least $26.38
    Not counted: retrieval, transition requests and minimum storage durations.
 
 Nothing was applied. To apply the template, run the same command without --estimate-size.
@@ -232,27 +235,45 @@ and minimum storage durations. For `intelligent-tiering`, it prices the whole
 size at the Frequent Access tier, the most the class costs, since objects S3
 moves to its colder tiers cost less and its archive tiers aren't modelled.
 
-Since v0.54.0 it counts that template's monitoring fee too, $0.0025 per 1,000
-objects of 128 KB or more a month
-([#2444](https://github.com/scttfrdmn/cargoship/issues/2444)). It is charged on
-the objects `--estimate-objects N` says the size is stored as, else on one per
+The size is stored as the objects `--estimate-objects N` gives, else as one per
 100 MiB, as the [budget gate](/guides/cost/budgets) assumes for a chunked
-upload, and on no more objects than the size holds at 128 KB each. The output
-gives it on its own line, `Of that, the INTELLIGENT_TIERING monitoring fee: …`.
-Before, it was left out, so the estimate was low by the fee. `--estimate-objects`
-needs `--estimate-size`, a template whose last transition is to
-INTELLIGENT_TIERING, and a count of 0 or more; otherwise it is a usage error
-(exit code 2).
+upload. `--estimate-objects` needs `--estimate-size` and a count of 0 or more;
+otherwise it is a usage error (exit code 2).
+
+Since v0.54.0 the last class's month is the most S3 can bill those objects
+there, and the savings the least they can be, as the output says with `at
+most` and `at least`
+([#2469](https://github.com/scttfrdmn/cargoship/issues/2469)). The objects'
+sizes aren't known, and what each costs depends on its size. Each object moved
+to GLACIER or DEEP_ARCHIVE pays 40 KB of overhead, 8 KB of it at STANDARD's
+price, and each moved to STANDARD_IA or ONEZONE_IA is billed at least 128 KB.
+Whether an object under 128 KB moves at all is the bucket's
+[transition minimum](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-transition-general-considerations.html),
+`TransitionDefaultMinimumObjectSize`: `all_storage_classes_128K`, S3's
+default, keeps it in STANDARD, at STANDARD's price, and
+`varies_by_storage_class` moves it to GLACIER or DEEP_ARCHIVE. The estimate
+holds under either. Before, the class was priced by the GB alone, which was low
+for small objects: 10 GB stored as a million objects was estimated to save 96%
+in DEEP_ARCHIVE, and can cost more there than in STANDARD.
+
+It counts the `intelligent-tiering` template's monitoring fee too, $0.0025 per
+1,000 objects of 128 KB or more a month
+([#2444](https://github.com/scttfrdmn/cargoship/issues/2444)), on no more of the
+objects than the size holds at 128 KB each. The output gives it on its own line,
+`Of that, the INTELLIGENT_TIERING monitoring fee: …`. Before, it was left out,
+so the estimate was low by the fee.
 
 One object per 100 MiB is low for a prefix of smaller objects. A
 [direct upload](/intro/how-it-works#small-uploads-direct-mode) stores each file
 as an object, and a small incremental version packs chunks well under 100 MiB.
-For 100 GB of 1 MiB objects, the fee is 100 times the assumed one. So when it
-assumes the count, the estimate also gives the most the fee can be, with every
-object at 128 KB: $2.05 a month for 100 GB. For the real fee, pass
-`--estimate-objects` the prefix's object count, from S3's listing or Storage
-Lens, or the `Objects` line of [`cargoship estimate`](/guides/cost/estimate) on
-the source.
+More objects can cost more: for 100 GB of 1 MiB objects, the monitoring fee is
+100 times the assumed one. So when it assumes the count, the estimate says so,
+and for `intelligent-tiering` also gives the most the fee can be, with every
+object at 128 KB: $2.05 a month for 100 GB. For the real count, pass
+`--estimate-objects` the prefix's object count from S3's listing or Storage
+Lens. That counts every version's chunks; the `Objects` line of
+[`cargoship estimate`](/guides/cost/estimate) on the source counts one full
+upload.
 
 KB, MiB and GB here are binary units, as AWS bills them: 1,024 bytes, 2^20
 bytes and 2^30 bytes.

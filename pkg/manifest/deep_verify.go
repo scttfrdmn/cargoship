@@ -826,6 +826,13 @@ func (k *ObjectKeys) rootedTwin(key string) (twin string, ok bool) {
 	return "", false
 }
 
+// RootedTwin is rootedTwin, for a reader outside the package: the other
+// spelling of key, an object key of a manifest read rooted (#2132), and ok
+// false for any other. delete removes an object at either (#2141).
+func (k *ObjectKeys) RootedTwin(key string) (twin string, ok bool) {
+	return k.rootedTwin(key)
+}
+
 // PriorObjectKey returns the key the resolution before #1637 named for the
 // chunk whose object key is key, when a release may have stored the chunk
 // there (ObjectKeys); ok is false otherwise. It is computed from the key the

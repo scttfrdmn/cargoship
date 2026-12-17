@@ -6,6 +6,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -52,7 +53,11 @@ func TestCalculateChargedSize_PerClass(t *testing.T) {
 
 // TestEstimateWithComparison_TotalIsItsParts: for every class, each estimate's
 // total is its storage, request, transfer and monitoring costs, and only
-// INTELLIGENT_TIERING objects of at least 128 KB pay the monitoring fee.
+// INTELLIGENT_TIERING objects pay the monitoring fee. #2469: given totals
+// alone, a comparison charges the fee on as few files as can be 128 KB or
+// more, and on as many chunks: it never claims more savings than S3 would
+// give. 10,000 files of 1 MiB were charged as 10,000 monitored objects; as
+// few as one can be.
 func TestEstimateWithComparison_TotalIsItsParts(t *testing.T) {
 	pm := fallbackPricingManager(t)
 	const files, chunks = 10000, 10
@@ -61,19 +66,23 @@ func TestEstimateWithComparison_TotalIsItsParts(t *testing.T) {
 			totalGB := files * avgKB / (1024 * 1024)
 			cmp, err := pm.EstimateWithComparison(context.Background(), files, totalGB, class, "us-east-1", chunks)
 			require.NoError(t, err)
+			// The fewest files of 128 KB or more: none for 64 KB, one for
+			// 1 MiB (it can hold all but 128 KB less a byte of each other).
+			// The most chunks: all 10, each well over 128 KB.
+			leastFiles := map[float64]int{1024: 1, 64: 0}[avgKB]
 			for _, e := range []struct {
-				name    string
-				est     *CostEstimate
-				objects int
-				objKB   float64
+				name      string
+				est       *CostEstimate
+				monitored int
+				objKB     float64
 			}{
-				{"naive", cmp.NaiveUploadCost, files, avgKB},
+				{"naive", cmp.NaiveUploadCost, leastFiles, avgKB},
 				{"chunked", cmp.ChunkedUploadCost, chunks, totalGB * 1024 * 1024 / chunks},
 			} {
 				monitoring := e.est.Breakdown.ServiceBreakdown["monitoring"]
 				want := 0.0
-				if class == config.StorageClassIntelligentTiering && e.objKB >= 128 {
-					want = float64(e.objects) / 1000 * 0.0025
+				if class == config.StorageClassIntelligentTiering {
+					want = float64(e.monitored) / 1000 * 0.0025
 				}
 				assert.InDelta(t, want, monitoring, 1e-12, "%s %s, %.0f KB objects: monitoring fee", class, e.name, e.objKB)
 				assert.InDelta(t, e.est.StorageCost+e.est.RequestCost+e.est.DataTransferCost+monitoring, e.est.TotalCost, 1e-12,
@@ -81,4 +90,22 @@ func TestEstimateWithComparison_TotalIsItsParts(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestEstimateWithComparison_BillsTheChunksMinimumAtItsMost pins #2469's
+// second item for the 128 KB minimum. Given totals alone, the chunks were
+// billed it by their average size, and 2 chunks of 62.5 MiB in all average
+// far over 128 KB, so they were billed at their size. Either can be all but
+// empty, and billed at 128 KB, so CargoShip's side is billed the most S3 can
+// bill it: its size and 128 KB more. The files' side stays at the least,
+// the minimum on their average: 1,000 files of 64 KB at 128 KB each.
+func TestEstimateWithComparison_BillsTheChunksMinimumAtItsMost(t *testing.T) {
+	pm := fallbackPricingManager(t)
+	const files, chunks = 1000, 2
+	totalGB := files * 64.0 / (1024 * 1024)
+	cmp, err := pm.EstimateWithComparison(context.Background(), files, totalGB, config.StorageClassStandardIA, "us-east-1", chunks)
+	require.NoError(t, err)
+	price := pricingfallback.StoragePrice(config.StorageClassStandardIA)
+	assert.InDelta(t, files*128.0/(1024*1024)*price, cmp.NaiveUploadCost.StorageCost, 1e-12, "the files at the least")
+	assert.InDelta(t, (totalGB+128.0/(1024*1024))*price, cmp.ChunkedUploadCost.StorageCost, 1e-12, "the chunks at the most")
 }

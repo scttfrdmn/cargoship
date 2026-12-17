@@ -164,44 +164,13 @@ func TestRestore_ARootedDirectUploadWhosePrefixPathJoinCleans(t *testing.T) {
 	}
 }
 
-// TestDelete_ARootedDirectUploadWhoseFilesPathJoinStoredApartIsRefused pins
-// the gap #2143's comment names. A v0.44.0–v0.51.1 resume of a state v0.43.1
-// saved for s3://b//x//y leaves the manifest under x//y/uploads/<id>/,
-// recording "/x//y", and the files under /x/y/uploads/<id>/files/, with
-// nothing under /x//y/uploads/<id>/. #2139's HeldRooted listed only that
-// root, so the upload was taken for a moved one and read under x//y: delete
-// removed the manifest, named the files at x/y/uploads/<id>/files/, where
-// none is, left them billed, and exited 0, and dataset prune did the same
-// to such a version. Both refuse it now, as #2139 refuses every upload held
-// rooted (#2141), naming the root that holds the files, and delete nothing.
-func TestDelete_ARootedDirectUploadWhoseFilesPathJoinStoredApartIsRefused(t *testing.T) {
-	e := newVersionedUploadEmulator(t)
-	src := writeSourceTree(t, files2143)
-	id := e.uploadedIDWith(t, src, "x//y", "--force-direct-upload")
-	e.rootedCleaned2143(t, id, true)
-	before := e.state2143(t)
-
-	for _, url := range []string{"s3://" + e.bucket + "//x//y/uploads/" + id, "s3://" + e.bucket + "/x//y/uploads/" + id} {
-		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
-		require.Error(t, err, "delete %s left the files billed and exited 0:\n%s", url, out)
-		t.Log(err)
-		assert.Equal(t, ExitError, ExitCode(err), url)
-		assert.Contains(t, err.Error(), "refusing to delete upload "+id, url)
-		assert.Contains(t, err.Error(), `records the prefix "/x//y"`, url)
-		assert.Contains(t, err.Error(), "objects of it are under s3://"+e.bucket+"//x/y/uploads/"+id+"/, where that release "+
-			"stored a direct upload's files", url)
-		assert.Contains(t, err.Error(), "#2141", url)
-		assert.Contains(t, err.Error(), "Nothing was deleted", url)
-		assert.Equal(t, before, e.state2143(t), "delete %s deleted nothing", url)
-	}
-}
-
 // TestDelete_ARootedDirectUploadIsRefusedWhenTheListingOfItsCollapsedRootIsDenied
-// is TestDelete_ARootedDirectUploadWhoseFilesPathJoinStoredApartIsRefused
+// is TestDelete_ARootedDirectUploadWhoseFilesPathJoinStoredApartIsDeleted
 // with S3 denying the second listing HeldRooted makes, of
 // /x/y/uploads/<id>/ (#2161 review). The files may be there, so a delete
-// refuses, naming the listing that failed, and deletes nothing: taken for
-// a moved upload, it would delete the manifest and leave them billed.
+// refuses, naming the listing that failed and the permission it needs
+// (#2141), and deletes nothing: taken for a moved upload, it would delete
+// the manifest and leave them billed.
 func TestDelete_ARootedDirectUploadIsRefusedWhenTheListingOfItsCollapsedRootIsDenied(t *testing.T) {
 	e := newVersionedUploadEmulator(t)
 	id := e.uploadedIDWith(t, writeSourceTree(t, files2143), "x//y", "--force-direct-upload")
@@ -218,6 +187,7 @@ func TestDelete_ARootedDirectUploadIsRefusedWhenTheListingOfItsCollapsedRootIsDe
 	assert.Contains(t, err.Error(), "the listing of where that release stored its objects failed")
 	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+root)
 	assert.Contains(t, err.Error(), "AccessDenied")
+	assert.Contains(t, err.Error(), "Allow s3:ListBucket on the prefix "+root)
 	assert.Contains(t, err.Error(), "Nothing was deleted")
 	assert.Equal(t, before, e.state2143(t), "nothing was deleted")
 }
