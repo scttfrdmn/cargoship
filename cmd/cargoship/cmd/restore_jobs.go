@@ -673,7 +673,8 @@ func filesReading(se restoreTargets, targets, skipped, keys []string) int64 {
 // 3's N2). Of the n, a file a newer name superseded, or a copy left out
 // (#1972), neither fails nor is restored, so past the reasons kept, those
 // count against n too: a failure past them fitted in their slack (round 4's
-// N1).
+// N1). n counts, and a reason may be, a file --skip-existing kept that was
+// gone by the time it would be read too (manifest.ErrKeptGone, #2475).
 func onlyUnchecked(stats *manifest.RestoreStats, n int64) bool {
 	if stats.Failed > n {
 		return false
@@ -682,11 +683,27 @@ func onlyUnchecked(stats *manifest.RestoreStats, n int64) bool {
 		return false
 	}
 	for _, r := range stats.Errors {
-		if !strings.Contains(r, uncheckedRead) {
+		if !strings.Contains(r, uncheckedRead) && !strings.Contains(r, manifest.ErrKeptGone.Error()) {
 			return false
 		}
 	}
 	return true
+}
+
+// readyWhy is why a download's job stays ready, as the files it failed are
+// only those of the unchecked objects it couldn't check first, and the gone
+// files: those --skip-existing kept, gone by the time they would be read
+// (#2475).
+func readyWhy(unchecked int, gone int64) string {
+	switch {
+	case gone == 0:
+		return fmt.Sprintf("%d object(s) couldn't be checked, and only their files failed", unchecked)
+	case unchecked == 0:
+		return fmt.Sprintf("%d file(s) --skip-existing kept were gone by the time they would be read, and only they failed",
+			gone)
+	}
+	return fmt.Sprintf("%d object(s) couldn't be checked, and %d file(s) --skip-existing kept were gone by the time they "+
+		"would be read, and only those files failed", unchecked, gone)
 }
 
 // downloadRetry is how to retry the download of job, which stats restored
@@ -1058,12 +1075,14 @@ again once the destination can be written, or to another destination with
 				// reads, but for those only the files --skip-existing keeps
 				// need, is judged by its HEAD first, so a read the guard
 				// refuses, or that S3 bills and the restore didn't price,
-				// sends no request.
+				// sends no request. #2475: BatchRestore keeps those files,
+				// and reads none of them: one gone while the HEADs ran
+				// fails, unread, as its object may not have been judged.
 				skipped := se.SkippedTargets(targets, job.OutputDir)
 				judged = judgeDownload(ctx, os.Stdout, chunkRestorer(s3Client, job.RestoreDays, se, storage), storage, bucket,
 					job, keysPast(se, targets, nil, skipped))
 				retryable = filesReading(se, targets, skipped, judged.unchecked)
-				stats, err = se.BatchRestore(ctx, targets, job.OutputDir)
+				stats, err = se.SetKeptTargets(skipped).BatchRestore(ctx, targets, job.OutputDir)
 			}
 
 			if err != nil {
@@ -1099,11 +1118,14 @@ again once the destination can be written, or to another destination with
 			// now: the job stays ready, for the download to be run again,
 			// rather than failed for good, which would take the restore run
 			// again. Round 3's N2: only when each file that failed is one,
-			// as a retry restores no other.
-			if outcome != nil && len(judged.unchecked) > 0 && onlyUnchecked(stats, retryable) {
+			// as a retry restores no other. #2475: as does a file
+			// --skip-existing kept, gone while the HEADs ran, which a retry
+			// judges, and reads.
+			if outcome != nil && (len(judged.unchecked) > 0 || stats.KeptGone > 0) &&
+				onlyUnchecked(stats, retryable+stats.KeptGone) {
 				job.Status, job.Error, job.CompletedAt = restore.JobStatusReady, "", nil
-				outcome = fmt.Errorf("%w; %d object(s) couldn't be checked, and only their files failed, so the job stays "+
-					"ready: %s", outcome, len(judged.unchecked), downloadRetry(job, stats))
+				outcome = fmt.Errorf("%w; %s, so the job stays ready: %s", outcome, readyWhy(len(judged.unchecked),
+					stats.KeptGone), downloadRetry(job, stats))
 			}
 			if err := store.Save(job); err != nil {
 				fmt.Printf("⚠️  could not save final job status: %v\n", err)
