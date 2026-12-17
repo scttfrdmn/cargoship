@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -421,9 +422,9 @@ func listRootedUploadIDs(ctx context.Context, c s3.ListObjectsV2APIClient, bucke
 // the final manifest of each, read there (manifest.DownloadOptions.
 // RootedLocation), and the partial manifest of each that has none (#1625). One
 // that can't be read is unreadable, as one under prefix is (#919), and so is
-// a partial one that records another upload ID (readPartialManifests). A
-// listing that fails is rootedListingError, naming why, the
-// rootedListingTrigger.
+// a partial one that records another upload ID (readPartialManifests), and
+// one whose read S3 refused (#2543). A listing that fails is
+// rootedListingError, naming why, the rootedListingTrigger.
 func readRootedManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID, why string,
 	known []string) (finals, partials []*manifest.Manifest, unreadable []unreadableManifest, err error) {
 	final, interrupted, err := listRootedUploadIDs(ctx, s3Client, bucket, prefix)
@@ -441,6 +442,13 @@ func readRootedManifests(ctx context.Context, s3Client *s3.Client, kmsClient *km
 		m, _, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, id,
 			manifest.DownloadOptions{RootedLocation: true})
 		switch {
+		// #2543: S3's refusal of the read there is the not-found it wraps
+		// (manifest.RootedReadRefusedError), as a read by URL reports it.
+		// Here it is a version listed there that may build on the upload:
+		// taken for one that isn't there, it was stranded by a delete that
+		// went on. It is unreadable, which refuses the delete (#919).
+		case errors.As(err, new(*manifest.RootedReadRefusedError)):
+			unreadable = append(unreadable, unreadableManifest{UploadID: id, Err: err})
 		case manifest.IsNotFound(err):
 		case err != nil:
 			unreadable = append(unreadable, unreadableManifest{UploadID: id, Err: err})
