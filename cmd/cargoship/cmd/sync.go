@@ -2969,14 +2969,42 @@ func (s syncManifestStore) kmsClient() encryption.KMSClient {
 // any other with the plaintext read, since the decrypting one tries the
 // encrypted names first and so costs extra requests for every version.
 func (s syncManifestStore) fetcherFor(head *manifest.Manifest) manifest.ChainFetcher {
+	read := func(ctx context.Context, id string) (*manifest.Manifest, error) {
+		return manifest.DownloadFromS3(ctx, s.s3, s.bucket, s.prefix, id)
+	}
 	if head != nil && head.Encryption != nil && head.Encryption.ManifestEncrypted {
-		return func(ctx context.Context, id string) (*manifest.Manifest, error) {
+		read = func(ctx context.Context, id string) (*manifest.Manifest, error) {
 			return manifest.DownloadFromS3WithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id)
 		}
 	}
 	return func(ctx context.Context, id string) (*manifest.Manifest, error) {
-		return manifest.DownloadFromS3(ctx, s.s3, s.bucket, s.prefix, id)
+		m, err := read(ctx, id)
+		if err != nil && manifest.IsNotFound(err) {
+			m, _, err = s.rootedVersionSource(ctx, id)
+		}
+		return m, err
 	}
+}
+
+// rootedVersionSource reads upload id's manifest, for a chain read that
+// found none at the current or the legacy location, where a release before
+// v0.44.0 stored an upload to s3://b//p too, under /p/uploads/<id>/ (#2486),
+// and reports the manifest object it read. A v0.44.0–v0.51.1 resume of a
+// v0.43.1 child left the child's manifest at p/uploads/<id>/ and its
+// parent's only there, so sync and upload --incremental couldn't read the
+// chain, and upload's refusal advised a new dataset. The version read there
+// is held rooted (its manifest is under /p/uploads/<id>/), which the chain's
+// judgment then sees (refuseRootedChain): a full version continues the
+// dataset in place of one built on it (#2141). Nothing builds on it.
+//
+// It is the not-found of the current location when there is none there
+// either, worded as the chain read's was, and names S3's refusal of the
+// read there, as a role whose policy covers only p/* gets, so the refusal
+// says where the manifest may be.
+func (s syncManifestStore) rootedVersionSource(ctx context.Context, id string) (*manifest.Manifest,
+	manifest.ManifestSource, error) {
+	return manifest.DownloadFromS3WithOptions(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id,
+		manifest.DownloadOptions{RootedLocation: true})
 }
 
 // findSyncVersions lists the versions stored for root (Issue #148, #1359): the

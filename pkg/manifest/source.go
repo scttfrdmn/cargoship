@@ -170,8 +170,10 @@ type DownloadOptions struct {
 	// That is looked at last, when there is no manifest at the current or the
 	// legacy location, and ManifestSource.Rooted says the manifest was read
 	// there. A refusal there is reported as that not-found. It is for the
-	// commands that read an upload by its URL and write nothing of it; no
-	// writer looks there, and no lister.
+	// commands that read an upload by its URL and write nothing of it, and
+	// for the chain reads of the commands that build versions (#2486), whose
+	// judgment of the chain then sees a version read there held rooted, and
+	// builds none on it (#2141). No lister looks there.
 	RootedLocation bool
 }
 
