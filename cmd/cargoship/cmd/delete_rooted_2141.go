@@ -641,10 +641,10 @@ type rootedOrphanProbe struct {
 // open, the listing of the multipart uploads there when it failed
 // (orphanState.rootedOpen, #2484).
 func probeRootedOrphan(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID string,
-	open []*rootedListing) (*rootedOrphanProbe, error) {
+	open []*rootedListing, read error) (*rootedOrphanProbe, error) {
 	root, failed := rootHoldingObjects(ctx, c, bucket, rootedOrphanRoots(prefix, uploadID))
 	if root != "" {
-		return nil, rootedOrphanError(ctx, c, bucket, prefix, uploadID, root, nil)
+		return nil, rootedOrphanError(ctx, c, bucket, prefix, uploadID, root, read)
 	}
 	if len(failed) == 0 && len(open) == 0 {
 		return nil, nil
@@ -751,7 +751,9 @@ func (p *rootedOrphanProbe) notLookedAt(w io.Writer, bucket string) {
 func rootedOrphanError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID, root string,
 	read error) error {
 	stored := rootedStoredAt(bucket, prefix, root)
-	if key := finalManifestUnder(ctx, c, bucket, root); key != "" {
+	key, err := finalManifestUnder(ctx, c, bucket, root)
+	switch {
+	case key != "":
 		why := "delete couldn't read it"
 		if rr := (*manifest.RootedReadRefusedError)(nil); errors.As(read, &rr) {
 			why = fmt.Sprintf("S3 refused delete's read there (%v)", rr.Err)
@@ -760,6 +762,13 @@ func rootedOrphanError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 			"is there, and a version built on it may be there too; nothing was deleted. Run delete with a role that may "+
 			"read there: s3:GetObject on arn:aws:s3:::%s/%s*",
 			uploadID, bucket, key, stored, why, bucket, rootedBaseOf(prefix, root))
+	case err != nil:
+		// #2549 (#2529 review 3, N1): the listing that would find its
+		// manifest failed, so whether the upload is complete there can't be
+		// told, and the removal by hand would remove one that may be.
+		return fmt.Errorf("refusing to delete upload %s: objects of it are under s3://%s/%s, where %s, and whether its "+
+			"manifest is there too can't be told: %w. Nothing was deleted. Run delete again", uploadID, bucket, root, stored,
+			err)
 	}
 	return fmt.Errorf("refusing to delete upload %s: it has no manifest, and objects of it are under s3://%s/%s, where "+
 		"%s. Delete doesn't remove an upload stored there with no manifest. Nothing was deleted. To remove them by hand, "+
@@ -767,20 +776,21 @@ func rootedOrphanError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 }
 
 // finalManifestUnder returns the key of a final manifest under root, the
-// first a listing finds, and "" when it finds none or fails. A failure
-// leaves rootedOrphanError's refusal as it was, which still deletes nothing.
-func finalManifestUnder(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, root string) string {
+// first a listing finds, and "" when it finds none. A listing that fails is
+// the error (#2549): rootedOrphanError then says whether a manifest is there
+// can't be told, not that there is none.
+func finalManifestUnder(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, root string) (string, error) {
 	pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			return ""
+			return "", fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
 		}
 		for _, o := range page.Contents {
 			if k := aws.ToString(o.Key); isFinalManifestName(strings.TrimPrefix(k, root)) {
-				return k
+				return k, nil
 			}
 		}
 	}
-	return ""
+	return "", nil
 }

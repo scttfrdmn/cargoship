@@ -106,18 +106,18 @@ func TestRootedOrphanProbe(t *testing.T) {
 	}
 	assert.Equal(t, []string{"/x//y/uploads/u/", "/x/y/uploads/u/", "/x//y//uploads/u/"}, rootedOrphanRoots("x//y", "u"))
 
-	probe, err := probeRootedOrphan(ctx, &fakeLister{}, "b", "p", "u", nil)
+	probe, err := probeRootedOrphan(ctx, &fakeLister{}, "b", "p", "u", nil, nil)
 	require.NoError(t, err)
 	assert.Nil(t, probe, "nothing there")
 	_, err = probeRootedOrphan(ctx, &fakeLister{pageSize: 1, objects: map[string]int64{"/p/uploads/u/" +
-		manifest.PartialManifestFileNameGZ: 1}}, "b", "p", "u", nil)
+		manifest.PartialManifestFileNameGZ: 1}}, "b", "p", "u", nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "refusing to delete upload u: it has no manifest, and objects of it are under "+
 		"s3://b//p/uploads/u/")
 	assert.Contains(t, err.Error(), pipeline.StrayPrefixRemovalGuide)
 
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
-	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u", nil)
+	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u", nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, probe)
 	var w bytes.Buffer
@@ -143,7 +143,7 @@ func TestRootedOrphanProbe(t *testing.T) {
 	// #2484: a failed listing of the multipart uploads there is judged so
 	// too, with no object there or with its listing refused as well.
 	open := []*rootedListing{{root: "/p/uploads/u/", err: denied}}
-	probe, err = probeRootedOrphan(ctx, &fakeLister{}, "b", "p", "u", open)
+	probe, err = probeRootedOrphan(ctx, &fakeLister{}, "b", "p", "u", open, nil)
 	require.NoError(t, err)
 	require.NotNil(t, probe, "the multipart uploads there couldn't be listed")
 	w.Reset()
@@ -159,7 +159,7 @@ func TestRootedOrphanProbe(t *testing.T) {
 	err = (&rootedOrphanProbe{open: []*rootedListing{{root: "/p/uploads/u/", err: errors.New("SlowDown")}}}).judge(&w, "b",
 		"p", "u", nil)
 	require.ErrorContains(t, err, "Fix the listing")
-	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u", open)
+	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u", open, nil)
 	require.NoError(t, err)
 	w.Reset()
 	require.NoError(t, probe.judge(&w, "b", "p", "u", nil))

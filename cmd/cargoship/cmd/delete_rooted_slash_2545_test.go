@@ -27,7 +27,7 @@ func TestProbeRootedOrphan_EachOwnRoot(t *testing.T) {
 	} {
 		f := newFakeLister2298(r2 + manifest.PartialManifestFileNameGZ)
 		f.deny = deny
-		_, err := probeRootedOrphan(ctx, f, "b", "p", "u", nil)
+		_, err := probeRootedOrphan(ctx, f, "b", "p", "u", nil, nil)
 		require.Error(t, err, "an object under %s, %s", r2, name)
 		assert.Contains(t, err.Error(), "refusing to delete upload u: it has no manifest, and objects of it are under "+
 			"s3://b/"+r2+", where a sync before v0.44.0 stored one to s3://b//p/.", name)
@@ -43,7 +43,7 @@ func TestProbeRootedOrphan_EachOwnRoot(t *testing.T) {
 	assert.Contains(t, err.Error(), "whether anything is stored under s3://b/"+r1+", where a release before v0.44.0 "+
 		"stored an upload to s3://b//p, and s3://b/"+r2+", where a sync before v0.44.0 stored one to s3://b//p/, "+
 		"can't be told (")
-	probe, err := probeRootedOrphan(ctx, f, "b", "p", "u", nil)
+	probe, err := probeRootedOrphan(ctx, f, "b", "p", "u", nil, nil)
 	require.NoError(t, err)
 	var w bytes.Buffer
 	require.NoError(t, probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))

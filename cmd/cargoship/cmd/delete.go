@@ -251,6 +251,7 @@ Examples:
 			// s3://b//p, under /p/uploads/<id>/, which it deletes now.
 			m, src, err := readUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID,
 				manifest.DownloadOptions{AllowRelocated: allowRelocated, RootedLocation: true})
+			read := err // #2549: the manifest read's, for the rooted probe of an upload with no manifest
 			// #1534: an interrupted upload has no final manifest, only the
 			// partial one its run saved. Delete read the final one only, so it
 			// failed for exactly the uploads the resuming guide says to delete.
@@ -288,7 +289,6 @@ Examples:
 			if manifest.IsNotFound(err) {
 				if looked, m, err = loadOrphanUpload(ctx, s3Client, bucket, prefix, uploadID, err); err == nil {
 					orphan = &looked
-					fmt.Printf("   No manifest: upload %s saved none, so its objects are found by listing uploads/%s/\n", uploadID, uploadID)
 				}
 			}
 			// #2331: nothing is stored under the ID, and the error says so,
@@ -315,12 +315,17 @@ Examples:
 			var rooted *rootedDelete
 			var orphanProbe *rootedOrphanProbe
 			if orphan != nil {
-				orphanProbe, err = probeRootedOrphan(ctx, s3Client, bucket, prefix, uploadID, orphan.rootedOpen)
+				orphanProbe, err = probeRootedOrphan(ctx, s3Client, bucket, prefix, uploadID, orphan.rootedOpen, read)
 			} else {
 				rooted, err = planRootedDelete(ctx, s3Client, m, bucket, prefix, uploadID)
 			}
 			if err != nil {
 				return err
+			}
+			if orphan != nil {
+				// #2549 (#2529 review 3, N3): said once the probe of its
+				// rooted roots found no manifest there, which it refuses.
+				fmt.Printf("   No manifest: upload %s saved none, so its objects are found by listing uploads/%s/\n", uploadID, uploadID)
 			}
 			// #1616: a run that stopped while storing a chunk left its
 			// multipart upload open under uploads/<id>/, and S3 bills its

@@ -25,7 +25,7 @@ func TestProbeRootedOrphan_EachFailedListingIsJudged(t *testing.T) {
 	f.deny = func(p string) bool { return strings.HasPrefix(p, "/") }
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 	open := []*rootedListing{{root: r1, err: denied}, {root: r2, err: denied}}
-	probe, err := probeRootedOrphan(ctx, f, "b", "p", "u", open)
+	probe, err := probeRootedOrphan(ctx, f, "b", "p", "u", open, nil)
 	require.NoError(t, err)
 	require.NotNil(t, probe)
 	require.Len(t, probe.objects, 2, "both roots' listings failed")
