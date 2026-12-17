@@ -178,6 +178,11 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		{name: "data under another key below a sealed HEAD's refusal, only that key trusted",
 			chain: []chainVersion{sealed("v4"), claimRefused("v3"), underOther("v2"), underOther("v1")}, gone: []string{"v1"},
 			trustKeys: []string{other.KMSKeyID}, reason: claimRefusedReason, unheaded: chunkOf("v1")},
+		// #2404 review round 10, Nit C: a change of key is trusted only when
+		// both keys are, so the sealed key alone goes on past nothing.
+		{name: "data under another key below a sealed HEAD's refusal, only the sealed key trusted",
+			chain: []chainVersion{sealed("v4"), claimRefused("v3"), underOther("v2"), underOther("v1")}, gone: []string{"v1"},
+			trustKeys: []string{k.KMSKeyID}, reason: claimRefusedReason, unheaded: chunkOf("v1")},
 		{name: "data stored before v0.44.0 under another key whose version's manifest wasn't",
 			chain: []chainVersion{sealed("v4"), claimRefused("v3"),
 				{id: "v2", manifest: at(sses3, written), data: ptr(at(other, before44))}, pre44("v1")},

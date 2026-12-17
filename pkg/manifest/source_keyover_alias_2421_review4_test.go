@@ -134,7 +134,24 @@ func checkRecordedAlias(t *testing.T, alias string) {
 					assert.NotContains(t, msg, "the key the alias named when that object was stored", r.what+
 						": only an object v2 stored shows that, and only its date says so (review 6)")
 					assert.NotContains(t, msg, "when upload v2 was written", r.what+": the alias may have moved since v1")
-					assert.NotContains(t, msg, "a change of key", r.what+": an alias is no second key to trust")
+					// #2515: below an encrypted HEAD, a read's walk of v3 goes on
+					// past v2's data under v3's key, down to v1, sealed under
+					// OTHER, a change of key it refuses beside the alias's
+					// refusal of v1, which offers none.
+					var ofAlias []string
+					for _, l := range strings.Split(msg, "\n") {
+						if strings.Contains(l, "upload v1's encrypted manifest") {
+							ofAlias = append(ofAlias, l)
+						}
+					}
+					require.NotEmpty(t, ofAlias, r.what)
+					assert.NotContains(t, strings.Join(ofAlias, "\n"), "a change of key",
+						r.what+": an alias is no second key to trust")
+					if tc.chain[0].id == "v3" && !tc.genuine && !r.meta {
+						assert.Contains(t, msg, "upload v3's encrypted manifest", r.what)
+						assert.Contains(t, msg, "but upload v1, below the version it builds on, v2, is sealed under "+
+							other.KMSKeyID, r.what)
+					}
 					if def.KMSKeyID != "" {
 						assert.NotContains(t, msg, def.KMSKeyID, r.what+": the bucket's default key is no key of the dataset")
 					}

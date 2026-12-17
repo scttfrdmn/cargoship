@@ -913,10 +913,15 @@ refusal names the key, the key it was judged against, and the version above:
   store data under it too.
 - **`the data of upload V, OBJECT, a plaintext version, is stored under KMS key
   OLD, and …`.** A version sealed over a plaintext one is judged, as a read judges
-  it, by the key of the first data under a KMS key at or below the plaintext
-  version. After `sync --kms-key-id NEW --encrypt-manifest` over a plaintext
-  dataset under OLD, pass `--trust-manifest-key OLD` on each run while the
-  plaintext versions are in the chain, or write a full version under NEW. A fleet
+  it, by the key of each data under a KMS key at or below the plaintext version,
+  down to the first encrypted version
+  ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). After `sync
+  --kms-key-id NEW --encrypt-manifest` over a plaintext dataset under OLD, pass
+  `--trust-manifest-key OLD` on each run while the plaintext versions are in the
+  chain, or write a full version under NEW. The same goes after `sync
+  --kms-key-id NEW` and then `sync --kms-key-id NEW --encrypt-manifest`: the
+  plaintext version under NEW doesn't vouch for the versions under OLD below it.
+  After two moves, the refusal names each older key. A fleet
   agent lists OLD in the signed config's `trust_manifest_keys`. Reads of the
   result need both keys, `--trust-manifest-key OLD --trust-manifest-key NEW`, as
   for any change of key.

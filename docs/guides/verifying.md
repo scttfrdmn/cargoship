@@ -378,7 +378,13 @@ They read how the data is stored, with HEAD requests, and warn when `--deep`
 would refuse the manifest. From the version read down its chain, they HEAD
 each version's first data object, or, when S3 has no object there, each of up
 to three of its objects, until one is there. They stop at the first one stored
-under a KMS key, and only then HEAD the manifest object too. A version that
+under a KMS key, and only then HEAD the manifest object too. Below a version
+sealed over a plaintext one, they go on, past data under the key it is sealed
+under, down to the first encrypted version, since each key there must be that
+key ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). That is up to
+one more HEAD for each plaintext version below the first encrypted one, until a
+full version, or a `dataset prune` that compacts those versions, shortens the
+chain. A version that
 stores no data of its own takes no HEAD. A plaintext version that builds on
 one whose manifest is encrypted is judged by the key that version's envelope
 is sealed under as well, as `--deep`, `dvc`, `list` and `info` judge it,

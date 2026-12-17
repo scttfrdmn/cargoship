@@ -574,9 +574,10 @@ func (e *ManifestKeyError) writerError(head string) string {
 		// #2402 review 5: S3 names no key, so no key trusted gets past it,
 		// as no read's does.
 		fmt.Fprintf(&b, ". A writer builds only on versions sealed under its own key (%s) or a key %s, and a version "+
-			"sealed over a plaintext one is judged, as a read judges it, by the key of the first data under a KMS key at "+
-			"or below the plaintext one. %s. S3 names no key ID for that data, as a store that omits it reports the AWS "+
-			"managed key's, so nothing shows it is under a key of this dataset, and no key can be trusted for it: a read "+
+			"sealed over a plaintext one is judged, as a read judges it, by the key of each data under a KMS key at or "+
+			"below the plaintext one, down to an encrypted version. %s. S3 names no key ID for that data, as a store "+
+			"that omits it reports the AWS managed key's, so nothing shows it is under a key of this dataset, and no key "+
+			"can be trusted for it: a read "+
 			"refuses it too. If you know the data, store it again under %s (aws s3 cp with --sse aws:kms "+
 			"--sse-kms-key-id %s); otherwise someone else stored it, and the dataset was tampered with. Or write a full "+
 			"version under %s, which builds on none %s", e.Writer, e.trustNames(), plaintextDataWhy, before,
@@ -587,9 +588,10 @@ func (e *ManifestKeyError) writerError(head string) string {
 		// #2363 review 3: the key of a plaintext version's data, which a read
 		// judges the version sealed over it by.
 		fmt.Fprintf(&b, ". A writer builds only on versions sealed under its own key (%s) or a key %s, and a version "+
-			"sealed over a plaintext one is judged, as a read judges it, by the key of the first data under a KMS key at "+
-			"or below the plaintext one. %s. If %s isn't a key you know, someone else stored that version, and the dataset "+
-			"was tampered with; if it is a key of this dataset (its key before a move to %s), %s while a version whose "+
+			"sealed over a plaintext one is judged, as a read judges it, by the key of each data under a KMS key at or "+
+			"below the plaintext one, down to an encrypted version. %s. If %s isn't a key you know, someone else stored "+
+			"that version, and the dataset was tampered with; if it is a key of this dataset (its key before a move to "+
+			"%s), %s while a version whose "+
 			"data is under it is in the chain. If %s is the account's AWS managed key (aws kms describe-key --key-id "+
 			"alias/aws/s3 shows that key's ARN), don't trust it on each run, as that accepts a plaintext version anyone "+
 			"who may write to the bucket stores under it: write a full version under %s instead, which builds on none %s",
@@ -1907,13 +1909,14 @@ func (g *ManifestStorageGuard) checkSealedKeys(ctx context.Context) []error {
 // checkKeysBelowPlaintext is checkSealedKeys's judgement, with WriterKeys,
 // of each encrypted version that builds on a plaintext one, and, with
 // WriterSeals, of the version the writer would seal over a plaintext HEAD
-// (#2363 review 3). A read judges such a version by the key of the first data under a KMS key
-// at or below the plaintext version, and refuses it when that is another key
-// than the one it is sealed under (sealedWalk): anyone who may write to the
-// bucket can store a plaintext manifest, and the data it names under a key
-// they may use, the account's aws/s3 key among them, in place of a version.
-// So a writer refuses that key unless it is its own or a key of TrustKeys,
-// as for a key a version is sealed under, and notes a trusted one. A version
+// (#2363 review 3). A read judges such a version by the key of each data
+// under a KMS key at or below the plaintext version, down to an encrypted
+// version (#2515), and refuses it when one is another key than the one it is
+// sealed under (sealedWalk): anyone who may write to the bucket can store a
+// plaintext manifest, and the data it names under a key they may use, the
+// account's aws/s3 key among them, in place of a version. So a writer refuses
+// each such key unless it is its own or a key of TrustKeys, as for a key a
+// version is sealed under, and notes a trusted one, each once. A version
 // whose own key was refused (refused) isn't judged again, nor is one whose
 // key the read didn't learn. The data's storage is what the plaintext
 // versions' own checks read (ownOf), so it takes no request of its own but
@@ -1923,37 +1926,40 @@ func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refu
 	var errs []error
 	var judged []string // the keys refused or noted
 	keyless := false    // data under no key ID was refused
-	judge := func(from int, over, overKey string) {
-		key, object, below, err := g.keyBelowPlaintext(ctx, from, overKey)
+	judgeKey := func(e keyBelow, over, overKey string) {
 		switch {
-		case err != nil:
-			errs = append(errs, err)
-			return
-		case object == "": // no data shows a key
-			return
-		case key == "": // #2402 review 5: SSE-KMS under no key ID, which a read refuses and no trust names
+		case e.key == "": // #2402 review 5: SSE-KMS under no key ID, which a read refuses and no trust names
 			if keyless {
 				return
 			}
 			keyless = true
-		case g.writerKey(key) || encryption.SameKey(key, overKey) || refused(key):
+		case g.writerKey(e.key) || encryption.SameKey(e.key, overKey) || refused(e.key):
 			return
-		case slices.ContainsFunc(judged, func(k string) bool { return encryption.SameKey(k, key) }):
+		case slices.ContainsFunc(judged, func(k string) bool { return encryption.SameKey(k, e.key) }):
 			return
 		default:
-			judged = append(judged, key)
+			judged = append(judged, e.key)
 		}
-		pm := g.manifestOf(ctx, below)
-		if flag := g.trustedKey(key); flag != "" {
+		pm := g.manifestOf(ctx, e.below)
+		if flag := g.trustedKey(e.key); flag != "" {
 			g.notes = append(g.notes, fmt.Sprintf("trusted on request (%s): the data of upload %s, %s, a plaintext "+
 				"version this writer builds on, is stored under KMS key %s, not this writer's own key %s",
-				g.trustedBy(flag), below, object, key, g.writerKeys[0]))
+				g.trustedBy(flag), e.below, e.object, e.key, g.writerKeys[0]))
 			return
 		}
-		refusal := &ManifestKeyError{UploadID: below, Location: pm.location, Key: key, Want: overKey, DataKey: object,
-			DataUploadID: below, Writer: g.writerKeys[0], Over: over, TrustIn: g.trustIn}
+		refusal := &ManifestKeyError{UploadID: e.below, Location: pm.location, Key: e.key, Want: overKey, DataKey: e.object,
+			DataUploadID: e.below, Writer: g.writerKeys[0], Over: over, TrustIn: g.trustIn}
 		g.refused = append(g.refused, refusal)
 		errs = append(errs, refusal)
+	}
+	judge := func(from int, over, overKey string) {
+		found, err := g.keysBelowPlaintext(ctx, from, overKey)
+		for _, e := range found {
+			judgeKey(e, over, overKey)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
 	}
 	for i, v := range g.chain.versions {
 		switch {
@@ -1971,31 +1977,36 @@ func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refu
 	return errs
 }
 
-// keyBelowPlaintext returns the KMS key of the first data at or below chain
+// keyBelow is data under a KMS key that keysBelowPlaintext found: its key,
+// "" when S3 names none, the object, and the version whose data it is.
+type keyBelow struct{ key, object, below string }
+
+// keysBelowPlaintext returns the data under a KMS key at or below chain
 // version from, a plaintext version, that a read's walk below a version
-// sealed under overKey over it finds (sealedWalk), with that data object and
-// its version: object "" when an encrypted version comes first, or no data
-// shows a key. Data outside KMS shows none, nor data that S3 doesn't show.
-// Data S3 reports stored with SSE-KMS under no key ID is returned with key ""
-// (#2402 review 5): a read refuses it. Nor does
-// data under another key than overKey that, with its version's manifest,
-// was stored before v0.44.0, as releases before v0.43.0 stored a
-// --kms-key-id upload's data under the bucket's default key (#946): that is
-// noted, and the walk goes on below it, where a HEAD that fails is err, as
-// it is a read's.
-func (g *ManifestStorageGuard) keyBelowPlaintext(ctx context.Context, from int, overKey string) (key, object, below string,
-	err error) {
-	past := false // past data a read notes, which the plaintext version's own check doesn't go below
+// sealed under overKey over it judges (sealedWalk): the first object of each
+// version's data found under a KMS key, down to the first encrypted version,
+// whose key checkSealedKeys judges. Each key there must be the sealed one
+// (#2515), not the first only. Data outside KMS shows none, nor data that S3
+// doesn't show. Data S3 reports stored with SSE-KMS under no key ID is
+// returned with key "" (#2402 review 5): a read refuses it. Nor does data
+// under another key than overKey that, with its version's manifest, was
+// stored before v0.44.0, as releases before v0.43.0 stored a --kms-key-id
+// upload's data under the bucket's default key (#946): that is noted, and
+// the walk goes on below it. A HEAD that fails below data it found or noted
+// is err, as it is a read's; above it, the version's own check reports it.
+func (g *ManifestStorageGuard) keysBelowPlaintext(ctx context.Context, from int, overKey string) ([]keyBelow, error) {
+	var found []keyBelow
+	past := false // past data a read judges or notes, which the plaintext version's own check doesn't go below
 	for k := from; k < len(g.chain.versions); k++ {
 		v := g.chain.versions[k]
 		if v.src.Encrypted {
-			return "", "", "", nil // checkSealedKeys judges the key it is sealed under
+			return found, nil // checkSealedKeys judges the key it is sealed under
 		}
 		switch o := g.ownOf(ctx, k); {
 		case o.err != nil && past:
-			return "", "", "", fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, o.err)
+			return found, fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, o.err)
 		case o.err != nil:
-			return "", "", "", nil // the version's own check, judgeVersion, reports it
+			return found, nil // the version's own check, judgeVersion, reports it
 		case !o.found || !o.enc.KMS():
 		case !encryption.SameKey(o.enc.KMSKeyID, overKey) && g.before(o.stored) && g.storedBefore(ctx, g.manifestOf(ctx, v.id)):
 			pm := g.manifestOf(ctx, v.id)
@@ -2006,10 +2017,11 @@ func (g *ManifestStorageGuard) keyBelowPlaintext(ctx context.Context, from int, 
 				overKey, v.id, pm.written.UTC().Format(time.DateOnly)))
 			past = true
 		default:
-			return o.enc.KMSKeyID, o.key, v.id, nil
+			found = append(found, keyBelow{key: o.enc.KMSKeyID, object: o.key, below: v.id})
+			past = true
 		}
 	}
-	return "", "", "", nil
+	return found, nil
 }
 
 // writerKey reports whether key is one of WriterKeys.
@@ -3269,14 +3281,27 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 	if !inChain {
 		return w
 	}
-	// And the key of the first data under a KMS key at or below the
-	// plaintext version it builds on, or of the first encrypted one there.
-	// Data outside KMS there shows no key: a dataset written without one may
-	// be encrypted from a version on. Nor does data under another key whose
-	// version was stored before v0.44.0, which may be under the bucket's
-	// default key (#946): that is noted, and the walk goes on below it.
+	// And the key of each data under a KMS key at or below the plaintext
+	// version it builds on, down to the first encrypted version there, and
+	// that one's key. Data outside KMS there shows no key: a dataset written
+	// without one may be encrypted from a version on. Nor does data under
+	// another key whose version was stored before v0.44.0, which may be under
+	// the bucket's default key (#946): that is noted, and the walk goes on
+	// below it.
+	//
+	// #2515: each key, not the first. A plaintext version, and the data it
+	// names under a key, is what anyone who may write to the bucket and use
+	// that key stores: one under the key they seal under, over the dataset's
+	// versions under its own key, made a version sealed under their key pass
+	// every read, a change of key that only their own objects showed. Data
+	// under the seal key no longer ends the walk; a key below it that isn't
+	// the seal key is refused unless both keys are trusted, as any change of
+	// key is (#2415). A dataset's own move to a new key through a plaintext
+	// sync is refused so too, as its move straight to a version sealed under
+	// the new key is.
 	refusal := ManifestKeyError{UploadID: sm.uploadID, Location: sm.location, Key: key, Parent: v.parent}
 	var unshown *UnauthenticatedManifestError // a manifest below refused, and trusted, for its data outside KMS
+	matched := false                          // data under the seal key was found
 	for k := j; k < len(g.chain.versions); k++ {
 		below := g.chain.versions[k].id
 		pm := g.manifestOf(ctx, below)
@@ -3292,7 +3317,8 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 			return g.failedAt(ctx, i, k, o.err, key)
 		case o.found && o.enc.KMS():
 			if encryption.SameKey(o.enc.KMSKeyID, key) {
-				return walk{}
+				matched = true // #2515: and on below it
+				continue
 			}
 			r := refusal
 			r.Want, r.Below, r.DataKey = o.enc.KMSKeyID, below, o.key
@@ -3317,9 +3343,14 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 				unshown = refused
 			}
 			w.found = true
-		case o.key != "":
+		case o.key != "" && !matched:
 			w.unseen = append(w.unseen, k)
 		}
+	}
+	if matched {
+		// As when the walk ended at that data: what it didn't see isn't left
+		// to be judged as it is read.
+		return walk{}
 	}
 	// Nothing at or below the version it builds on shows a key. #2404 review
 	// 2: when that is because a manifest there was refused for its data

@@ -4,8 +4,10 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -98,8 +100,8 @@ func (p *plant2515) plant(t *testing.T) {
 	p.d = d
 	_, err := e.syncUnder(t, p.src, p.prefix, p.ka, "--track-deletes")
 	if err != nil {
-		// A writer that judges each key below, as #2515's option (a) has
-		// it, refuses this; the planter writes the same objects by hand.
+		// A writer judges each key below (#2515), so it refuses this, as
+		// kds is below; the planter writes the same objects by hand.
 		t.Logf("the writer under ka refused without kds trusted: %v", err)
 		_, err = e.syncUnder(t, p.src, p.prefix, p.ka, "--track-deletes", "--trust-manifest-key", p.kds)
 	}
@@ -144,8 +146,9 @@ func (p *plant2515) assertReadRefused(t *testing.T, out string, err error) {
 }
 
 // TestReaders_RefuseARotationEvidencedOnlyUnderTheNewKey pins #2515 on the
-// emulator: one row per read path, for each layout. Each fails on main
-// 3c4e4d5e: every read accepts the chain, and a restore leaves b.txt out.
+// emulator: one row per read path, for each layout. Each failed on main
+// 3c4e4d5e, 28ecf9b4e and #2404's head a50cf6ee: every read accepted the
+// chain, and a restore left b.txt out. Plain verify warns, and exits 0.
 func TestReaders_RefuseARotationEvidencedOnlyUnderTheNewKey(t *testing.T) {
 	p := genuine2515(t)
 	e := p.e
@@ -312,36 +315,114 @@ func TestWriters_RefuseARotationEvidencedOnlyUnderTheNewKey(t *testing.T) {
 	})
 }
 
-// TestReaders_AGenuineRotationLooksLikeThePlant documents what #2515's fix
-// would refuse: a dataset synced under k1, then by `sync --kms-key-id k2`,
-// then by `sync --kms-key-id k2 --encrypt-manifest`, is the plant's layout
-// written by the dataset's own writer. Reads accept it on main, with no
-// flag, as they accept the plant.
-func TestReaders_AGenuineRotationLooksLikeThePlant(t *testing.T) {
-	e := newUploadEmulator(t)
-	k1, k2 := e.newKey(t), e.newKey(t)
-	const prefix = "genuine-rotation-2515"
-	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2515 a\n", "b.txt": "cargoship-test 2515 b\n"})
-	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k1))
-	touchFile(t, src, "c.txt", "cargoship-test 2515 c\n", time.Now().Add(-time.Hour))
-	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k2))
-	_, err := e.syncUnder(t, src, prefix, k2)
-	if err != nil {
-		// #2515's option (a) refuses it, as it refuses `sync --kms-key-id
-		// k2 --encrypt-manifest` straight over the versions under k1.
-		t.Logf("the writer under k2 refused without k1 trusted: %v", err)
-		_, err = e.syncUnder(t, src, prefix, k2, "--trust-manifest-key", k1)
-	}
-	require.NoError(t, err, "the writer under k2 builds on its own key's evidence")
-	ev := encryptedVersions(t, e, prefix)
-	require.Len(t, ev, 1)
-	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + ev[0].UploadID
-	for _, args := range [][]string{nil, {"--trust-manifest-key", k2}, {"--trust-manifest-key", k1 + "," + k2}} {
-		t.Run("verify --deep "+strings.Join(args, " "), func(t *testing.T) {
-			out, err := runOut(t, NewVerifyCmd(), append([]string{url, "--deep", "--region", testRegion}, args...)...)
+// TestRotation_AMoveThroughAPlaintextVersionNeedsEveryKeyTrusted pins what
+// #2515 refuses of a dataset's own moves to a new key: each plaintext sync
+// under its key, and then `sync --kms-key-id SEAL --encrypt-manifest`. That
+// is the plant's shape, written by the dataset's own writer, and nothing in
+// S3 tells the two apart. A version sealed over plaintext ones is judged by
+// each KMS key below it, so the encrypting sync, each later sync and each
+// read need every other key trusted, as the move straight to a version
+// sealed under the new key does (#2363 review 3, #2415), until a full
+// version under the new key builds on none of them. On main 3c4e4d5e and on
+// #2404's head the move through one plaintext version and the two moves
+// were accepted with no flag; the move back was refused there too, by the
+// first key below.
+func TestRotation_AMoveThroughAPlaintextVersionNeedsEveryKeyTrusted(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// moves are the keys of the plaintext syncs, oldest first, by
+		// index into the test's keys; seal, the key the encrypting sync
+		// seals under.
+		moves []int
+		seal  int
+	}{
+		{name: "the move through a plaintext version", moves: []int{1, 2}, seal: 2},
+		{name: "two moves before encrypting", moves: []int{0, 1, 2}, seal: 2},
+		{name: "a move back", moves: []int{1, 2}, seal: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			keys := []string{e.newKey(t), e.newKey(t), e.newKey(t)}
+			seal := keys[tc.seal]
+			var others []string // the keys below the encrypted version but the seal key
+			for _, i := range tc.moves {
+				if i != tc.seal && !slices.Contains(others, keys[i]) {
+					others = append(others, keys[i])
+				}
+			}
+			trust := func(ks ...string) []string {
+				var args []string
+				for _, k := range ks {
+					args = append(args, "--trust-manifest-key", k)
+				}
+				return args
+			}
+			const prefix = "genuine-rotation-2515"
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2515 a\n"})
+			for n, i := range tc.moves {
+				touchFile(t, src, fmt.Sprintf("m%d.txt", n), "cargoship-test 2515 move\n", time.Now().Add(-time.Hour))
+				require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", keys[i]))
+			}
+
+			_, err := e.syncUnder(t, src, prefix, seal)
+			require.Error(t, err, "the encrypting sync builds on data under other keys")
+			assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
+			for _, k := range others {
+				assert.Contains(t, err.Error(), "is stored under KMS key "+k)
+				assert.Contains(t, err.Error(), "--trust-manifest-key "+k)
+			}
+			require.Empty(t, encryptedVersions(t, e, prefix), "nothing is stored")
+			_, err = e.syncUnder(t, src, prefix, seal, trust(others...)...)
+			require.NoError(t, err, "the old keys trusted")
+			ev := encryptedVersions(t, e, prefix)
+			require.Len(t, ev, 1)
+			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + ev[0].UploadID
+
+			all := append([]string{seal}, others...)
+			for _, ks := range [][]string{nil, {seal}, others, all[:len(all)-1]} {
+				t.Run("verify --deep trusting "+strings.Join(ks, ","), func(t *testing.T) {
+					out, err := runOut(t, NewVerifyCmd(), append([]string{url, "--deep", "--region", testRegion}, trust(ks...)...)...)
+					t.Log(out)
+					require.Error(t, err, "a change of key is trusted only when both keys are:\n%s", out)
+					assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
+					assert.NotContains(t, out, "Deep verification PASS")
+				})
+			}
+			out, err := runOut(t, NewVerifyCmd(), url, "--region", testRegion)
+			t.Log(out)
+			require.NoError(t, err, "plain verify warns:\n%s", out)
+			assert.Contains(t, out, "The manifest is not trusted")
+			out, err = runOut(t, NewVerifyCmd(), append([]string{url, "--deep", "--region", testRegion}, trust(all...)...)...)
 			t.Log(out)
 			require.NoError(t, err, out)
 			assert.Contains(t, out, "Deep verification PASS")
+			assert.Contains(t, out, "trusted on request")
+			out, err = runOut(t, NewRestoreCmd(), append([]string{url, t.TempDir(), "--all", "--region", testRegion},
+				trust(all...)...)...)
+			require.NoError(t, err, out)
+
+			// Each sync after it needs the old keys trusted, while the
+			// plaintext versions are in the chain it builds on.
+			_, err = e.syncUnder(t, src, prefix, seal)
+			require.Error(t, err, "each run judges the chain again")
+			assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
+			_, err = e.syncUnder(t, src, prefix, seal, trust(others...)...)
+			require.NoError(t, err)
+
+			// A full version under the seal key builds on none of them.
+			_, err = e.syncUnder(t, src, prefix, seal, "--force")
+			require.NoError(t, err, "a full version builds on no version under another key")
+			ev = encryptedVersions(t, e, prefix)
+			require.Len(t, ev, 3)
+			full := ev[len(ev)-1] // the newest: encryptedVersions sorts oldest first
+			require.Empty(t, full.PreviousManifestID, "a full version")
+			url = "s3://" + e.bucket + "/" + prefix + "/uploads/" + full.UploadID
+			out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+			t.Log(out)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "Deep verification PASS")
+			_, err = e.syncUnder(t, src, prefix, seal)
+			require.NoError(t, err, "and the next sync builds on it with no flag")
 		})
 	}
 }
