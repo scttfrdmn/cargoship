@@ -839,18 +839,28 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 			"   verify --deep refuses this manifest, and restore, download, browse and shell read no data through it.\n"+
 			"   💡 %s\n", refusal, manifestTrustHint(refusal))
 		if unchecked != nil {
-			_, _ = fmt.Fprintf(w, "   Manifest storage: not fully checked: %v\n"+
-				"   💡 a throttle or a 5xx is usually brief: run verify again to finish the check\n", unchecked)
+			_, _ = fmt.Fprintf(w, "   Manifest storage: not fully checked: %v\n   💡 %s\n", unchecked, retryCheckHint)
 		}
 	case errors.Is(err, manifest.ErrDataObjectMissing):
 		// #2140 review: an older version's HEAD may have been refused, so
 		// only the first object looked for is known to be missing.
 		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: no data object it looked for was found (%v)\n", err)
-	case err != nil:
+	case manifest.IsAccessDenied(err):
+		// A retry doesn't get past S3's refusal of the HEAD.
 		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: %v\n", err)
+	case err != nil:
+		// #2527 review, F4: the way past it, as with a refusal.
+		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: %v\n   💡 %s\n", err, retryCheckHint)
 	}
 	return missing
 }
+
+// retryCheckHint is the way past a check that couldn't run, for a failure S3
+// or the network may not repeat. It is #2404's, in its words (#2527 review,
+// F4): plain verify gave the same advice in other words, for "a throttle or
+// a 5xx", which a HEAD that failed otherwise, on the network or for an SSE-C
+// object, isn't.
+const retryCheckHint = "where a check couldn't run for a failure S3 or the network may not repeat, run the command again"
 
 // storageRefusal splits err, CheckHead's, into the refusals it holds and the
 // rest (#2505): CheckHead joins a HEAD that failed to a refusal of the HEAD's

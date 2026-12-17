@@ -387,10 +387,12 @@ refused or failed. When the key isn't trusted, `verify` says the manifest is
 not trusted, beside any data object missing; a trusted key's note shows
 there too ([#2421](https://github.com/scttfrdmn/cargoship/issues/2421),
 [#2464](https://github.com/scttfrdmn/cargoship/issues/2464)). When a HEAD
-failed as well, a line of its own after that says
-`Manifest storage: not fully checked:` and the HEAD's error: run `verify`
-again to finish the check
-([#2505](https://github.com/scttfrdmn/cargoship/issues/2505)). The
+failed as well, each such HEAD's error is on a line of its own after that,
+`Manifest storage: not fully checked:`
+([#2505](https://github.com/scttfrdmn/cargoship/issues/2505)). That line, and a
+`Manifest storage: not checked:` line for a HEAD that failed with nothing
+refused, says to run the command again where a failure S3 or the network may
+not repeat stopped the check. A HEAD S3 refused gets no such advice. The
 exit code reports the
 manifest's consistency, and, since v0.52.0, each data object those HEADs found
 missing: S3 answered not found at its key and at every other key a read looks

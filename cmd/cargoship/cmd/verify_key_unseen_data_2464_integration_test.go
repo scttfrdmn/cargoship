@@ -126,7 +126,7 @@ func TestVerify_ThePlaintextHeadsKeyIsJudgedWhenAHEADOfItsDataFails(t *testing.T
 	assert.NotContains(t, notTrusted, head, "the failed HEAD isn't laid out as part of the refusal:\n%s", out)
 	line, rest, _ := strings.Cut(unchecked, "\n")
 	assert.Contains(t, line, head)
-	assert.Contains(t, rest, "run verify again")
+	assert.Contains(t, rest, retryCheckHint)
 }
 
 // TestVerify_EachFailedHEADIsOffTheRefusal pins the #2527 review's F1. The
@@ -192,4 +192,42 @@ func TestVerify_EachFailedHEADIsOffTheRefusal(t *testing.T) {
 		assert.Contains(t, unchecked, head, "upload %s's failed HEAD is on the line that says the check is incomplete:\n%s",
 			id, out)
 	}
+}
+
+// TestVerify_ALoneFailedHEADSaysToRunItAgain pins the #2527 review's F4.
+// The retry hint came only with a refusal, in words of its own ("a throttle
+// or a 5xx"), though the failure isn't always either; a HEAD that failed
+// with nothing refused printed "Manifest storage: not checked" and no way
+// past it. Both lines now give one hint, #2404's, in its words; a HEAD S3
+// refused, which a retry doesn't clear, gets none
+// (TestVerify_ADataObjectItFindsMissingFails has one).
+func TestVerify_ALoneFailedHEADSaysToRunItAgain(t *testing.T) {
+	e := newUploadEmulator(t)
+	key := e.newKey(t)
+	const prefix = "lonehead2527"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2527 lone a\n"})
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", key))
+	v := e.versionsUnder(t, prefix, 1)[0]
+	data := dataKeysOf(e.keys(t, prefix+"/uploads/"+v.UploadID))
+	require.NotEmpty(t, data)
+	proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodHead || !strings.HasSuffix(r.URL.Path, "/"+data[0]) {
+			return false
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return true
+	})
+	cargoconfig.ClearGlobalCache()
+	t.Cleanup(cargoconfig.ClearGlobalCache)
+
+	out, err := runOut(t, NewVerifyCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+v.UploadID, "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "The manifest is not trusted", "nothing is refused")
+	_, line, ok := strings.Cut(out, "   Manifest storage: not checked: HEAD s3://"+e.bucket+"/"+data[0])
+	require.True(t, ok, "the failed HEAD is named:\n%s", out)
+	_, hint, _ := strings.Cut(line, "\n")
+	hint, _, _ = strings.Cut(hint, "\n")
+	assert.Equal(t, "   💡 where a check couldn't run for a failure S3 or the network may not repeat, run the command again",
+		hint, "the line after it says to run the command again:\n%s", out)
 }
