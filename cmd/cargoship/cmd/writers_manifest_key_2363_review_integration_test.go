@@ -272,10 +272,11 @@ func TestRunOneSync_SaysWhatItTrusted(t *testing.T) {
 	p.trustKeys = []string{other}
 	res, err := runOneSync(ctx, p)
 	require.NoError(t, err, "trusted, it builds on it")
-	assert.Contains(t, res.ParentNote, "trusted on request (--trust-manifest-key "+other+")")
+	// #2430 review N1: an agent run with a config names the config's list.
+	assert.Contains(t, res.ParentNote, "trusted on request (the config's trust_manifest_keys lists "+other+")")
 	var ss fleet.SourceStatus
 	recordCycleResult(&ss, res, time.Now())
-	assert.Contains(t, ss.Note, "trusted on request (--trust-manifest-key "+other+")", "the heartbeat says so")
+	assert.Contains(t, ss.Note, "trusted on request (the config's trust_manifest_keys lists "+other+")", "the heartbeat says so")
 	assert.True(t, ss.OK)
 }
 

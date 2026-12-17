@@ -859,7 +859,11 @@ refusal names the key, the key it was judged against, and the version above:
   NEW`.** After a move to NEW, as a sync with a new `--kms-key-id` or an alias
   re-pointed, OLD is the dataset's old key. Pass `--trust-manifest-key OLD` on each
   run while a version sealed under it is in the chain, or write a full version under
-  NEW, after which no run needs it. Trusting NEW gets nothing past it. If you don't
+  NEW, after which no run needs it. For a fleet agent, list OLD in the signed
+  config's `trust_manifest_keys` beside the new `kms_key_id`
+  ([#2416](https://github.com/scttfrdmn/cargoship/issues/2416); see [moving a fleet
+  to a new KMS key](/enterprise/ghost-ship#moving-a-fleet-to-a-new-kms-key)).
+  Trusting NEW gets nothing past it. If you don't
   know OLD, someone else sealed that version: treat it as an incident, as above.
   Data stored under OLD shows nothing, as anyone who may seal under a key may
   store data under it too.
@@ -868,11 +872,13 @@ refusal names the key, the key it was judged against, and the version above:
   it, by the key of the first data under a KMS key at or below the plaintext
   version. After `sync --kms-key-id NEW --encrypt-manifest` over a plaintext
   dataset under OLD, pass `--trust-manifest-key OLD` on each run while the
-  plaintext versions are in the chain, or write a full version under NEW. Reads of
-  the result need both keys, `--trust-manifest-key OLD --trust-manifest-key NEW`,
-  as for any change of key.
+  plaintext versions are in the chain, or write a full version under NEW. A fleet
+  agent lists OLD in the signed config's `trust_manifest_keys`. Reads of the
+  result need both keys, `--trust-manifest-key OLD --trust-manifest-key NEW`, as
+  for any change of key.
   If OLD is the account's `aws/s3` key, don't trust it on each run: write the full
-  version instead (`sync --force`, or an `upload` without `--incremental`). If you don't know OLD, someone else stored that version, maybe under the account's
+  version instead (`sync --force`, or an `upload` without `--incremental`). If you
+  don't know OLD, someone else stored that version, maybe under the account's
   `aws/s3` key, which anyone who may write to the bucket can use: treat it as an
   incident, as above.
 - **`the data of upload V, OBJECT, a plaintext version, is stored with SSE-KMS
