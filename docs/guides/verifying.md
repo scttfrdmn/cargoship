@@ -386,7 +386,11 @@ with a HEAD of its manifest, whatever the HEADs of its data found: missing,
 refused or failed. When the key isn't trusted, `verify` says the manifest is
 not trusted, beside any data object missing; a trusted key's note shows
 there too ([#2421](https://github.com/scttfrdmn/cargoship/issues/2421),
-[#2464](https://github.com/scttfrdmn/cargoship/issues/2464)). The
+[#2464](https://github.com/scttfrdmn/cargoship/issues/2464)). When a HEAD
+failed as well, a line of its own after that says
+`Manifest storage: not fully checked:` and the HEAD's error: run `verify`
+again to finish the check
+([#2505](https://github.com/scttfrdmn/cargoship/issues/2505)). The
 exit code reports the
 manifest's consistency, and, since v0.52.0, each data object those HEADs found
 missing: S3 answered not found at its key and at every other key a read looks

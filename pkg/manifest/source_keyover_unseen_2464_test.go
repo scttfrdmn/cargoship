@@ -92,6 +92,9 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeyOfAHeadWhoseDataIsUnseen(t *t
 		// unseen takes no HEAD of a manifest, as before.
 		{name: "v1 plaintext, its data outside KMS", v1: plain},
 		{name: "v1 plaintext, its data missing, the HEAD's outside KMS", v2: head(data(sses3)), v1: plain, gone: "v1"},
+		// #2505: nor does a HEAD of the HEAD's data that failed; the
+		// failure is returned, and nothing is refused.
+		{name: "v1 plaintext, a HEAD of the HEAD's data throttled", v1: plain, throttled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v2, gone := tc.v2, tc.gone

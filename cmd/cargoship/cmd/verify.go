@@ -833,11 +833,15 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 	for _, k := range missing {
 		_, _ = fmt.Fprintf(w, "❌ Data object missing: s3://%s/%s: S3 has no object there, nor at any other key a read looks for it at\n", bucket, k)
 	}
-	switch {
-	case errors.Is(err, manifest.ErrManifestDowngrade):
+	switch refusal, unchecked := storageRefusal(err); {
+	case refusal != nil:
 		_, _ = fmt.Fprintf(w, "⚠️  The manifest is not trusted: %v\n"+
 			"   verify --deep refuses this manifest, and restore, download, browse and shell read no data through it.\n"+
-			"   💡 %s\n", err, manifestTrustHint(err))
+			"   💡 %s\n", refusal, manifestTrustHint(refusal))
+		if unchecked != nil {
+			_, _ = fmt.Fprintf(w, "   Manifest storage: not fully checked: %v\n"+
+				"   💡 a throttle or a 5xx is usually brief: run verify again to finish the check\n", unchecked)
+		}
 	case errors.Is(err, manifest.ErrDataObjectMissing):
 		// #2140 review: an older version's HEAD may have been refused, so
 		// only the first object looked for is known to be missing.
@@ -846,6 +850,30 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: %v\n", err)
 	}
 	return missing
+}
+
+// storageRefusal splits err, CheckHead's, into the refusals it holds and the
+// rest (#2505): CheckHead joins a HEAD that failed to a refusal of the HEAD's
+// key (#2491 review), and verify printed that HEAD's error inside the
+// refusal, as a line of it, and nothing said the check was incomplete.
+// refusal is nil when err holds none.
+func storageRefusal(err error) (refusal, rest error) {
+	if !errors.Is(err, manifest.ErrManifestDowngrade) {
+		return nil, err
+	}
+	parts := []error{err}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		parts = j.Unwrap()
+	}
+	var refused, other []error
+	for _, p := range parts {
+		if errors.Is(p, manifest.ErrManifestDowngrade) {
+			refused = append(refused, p)
+		} else {
+			other = append(other, p)
+		}
+	}
+	return errors.Join(refused...), errors.Join(other...)
 }
 
 // keysRefusal prints to w the notes of judging the KMS keys the encrypted

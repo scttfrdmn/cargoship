@@ -1447,9 +1447,11 @@ func (g *ManifestStorageGuard) Notes() []string {
 // read judges it before serving any data, but without reading data: the check
 // verify makes without --deep (#1581, #1615). It HEADs the data objects the
 // manifest decides (see ManifestStorageGuard): its own first ones, or when
-// none found is under a KMS key, the nearest older version's. Only when one
-// is under a KMS key and the manifest is plaintext does it HEAD the manifest
-// object; an encrypted manifest takes no request. It returns the refusal a
+// none found is under a KMS key, the nearest older version's. A plaintext
+// manifest's object is HEADed when one is under a KMS key, and, over a
+// version whose manifest is encrypted, when the walk ended on data it didn't
+// see or a HEAD that failed (keyOverVerdict, #2464, below); an encrypted
+// manifest's own takes no request. It returns the refusal a
 // read would get, nil when there is none; Notes has what it couldn't prove.
 // A HEAD of a data object that fails is returned as it is, not as a refusal:
 // nothing shows how the data is stored. So, when no data at or below the
@@ -2060,9 +2062,12 @@ type keyVerdict struct {
 // one), and builds on a version whose manifest is encrypted: the refusal, or
 // nil. It takes a HEAD of the manifest, once.
 // judgeVersion makes it for a version it judged against data without
-// overVerdict, when that refused nothing (keyOverWalk); CheckHead, which
-// judges the HEAD alone against data, makes it for each older version, as it
-// judges each link between encrypted versions.
+// overVerdict, when that refused nothing and saw all it looked for
+// (keyOverWalk). CheckHead, which judges the HEAD alone against data, makes
+// it for each older version, as it judges each link between encrypted
+// versions, and for the HEAD itself when judgeVersion's walk refused nothing
+// but ended on data it didn't see or a HEAD that failed (#2464, #2491
+// review), which keyOverWalk leaves unjudged.
 func (g *ManifestStorageGuard) keyOverVerdict(ctx context.Context, i int) error {
 	v := g.chain.versions[i]
 	sm := g.manifestOf(ctx, v.id)
