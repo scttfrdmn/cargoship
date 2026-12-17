@@ -49,6 +49,8 @@ exit code is the same as without `--json`. The
 | `previous_upload_id` | string | The upload this one builds on, for an incremental run. Omitted otherwise. |
 | `dataset_id`, `version` | string, number | `sync` only: the dataset version written, or the current one when `unchanged`. |
 | `deleted` | number | `sync --track-deletes` only: the deletions recorded. Omitted when `0`. |
+| `sync_type` | string | `sync` and `upload --incremental`, since v0.54.0: `incremental` for a version built on the one before it, `full` for one that builds on nothing, stored or, with `dry_run`, to be stored. Omitted when there is nothing to upload, and for an `upload` without `--incremental`. |
+| `full_version_reason` | string | `sync` and `upload --incremental`, since v0.54.0: why the run stored a full version though a version of its source was stored. For a sync that is `--force`, or the warning it printed on stderr, as for a chain with a version [held rooted](/reference/glossary#held-rooted) ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). For `upload --incremental` it is the warning it printed for the full version it stores in place of such a chain. Omitted otherwise. |
 | `unchanged` | boolean | `true` when there was nothing to upload, so no upload was made. Omitted otherwise. |
 | `dry_run` | boolean | `true` for `sync --dry-run`: nothing was uploaded. Since v0.54.0 a dry run with no changes sets it too, beside `unchanged`. Omitted otherwise. |
 | `skipped_files` | array | Since v0.53.0: the files the run left out because they vanished, were replaced or changed while it read them, each with `path`, `reason` (`vanished`, `replaced` or `changed`) and `detail`. The manifest records every other file. Omitted when none. |
