@@ -587,7 +587,9 @@ type SavingsBreakdown struct {
 	RequestCostSaved    float64 `json:"request_cost_saved"`
 	MonitoringCostSaved float64 `json:"monitoring_cost_saved"`
 	// TotalMonthlySavings is the saving each month: the naive layout's
-	// monthly cost less the chunked one's. It has no upload in it.
+	// monthly cost, its storage and monitoring, less the chunked one's. It
+	// has no upload in it, nor the GET and LIST savings, which are of an
+	// access pattern the comparison assumes (#2544's review, P2).
 	TotalMonthlySavings float64 `json:"total_monthly_savings"`
 	// SavingsPercentage is AnnualSavings as a percentage of the naive
 	// layout's first-year cost: 12 months and the upload.

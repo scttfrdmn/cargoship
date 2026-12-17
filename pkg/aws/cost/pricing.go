@@ -1189,13 +1189,10 @@ func (pm *PricingManager) generateRecommendations(stats FileStatistics, storageC
 		recommendations = append(recommendations, "💡 INTELLIGENT_TIERING with 100k+ files - chunking saves on monitoring fees")
 	}
 
-	// Annual savings recommendations: the first year's, the upload saved
-	// once (#2522).
-	if savings.AnnualSavings > 1000 {
-		recommendations = append(recommendations, fmt.Sprintf("💰 First-year savings: $%.2f - significant cost reduction!", savings.AnnualSavings))
-	} else if savings.AnnualSavings > 100 {
-		recommendations = append(recommendations, fmt.Sprintf("💰 First-year savings: $%.2f - meaningful cost reduction", savings.AnnualSavings))
-	}
+	// #2544's review, P3: a "First-year savings: $X" line gave the least
+	// the chunks save, EstimateWithComparison being always a bound, as if
+	// it were what they save. No command shows these lines, so it went
+	// rather than be fixed; the costs package's says "at least".
 
 	return recommendations
 }

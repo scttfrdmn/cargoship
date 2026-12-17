@@ -858,14 +858,14 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 			fmt.Printf("   Minimum Size Penalty Eliminated: %s/month\n", costs.Saving(sb.MinimumSizePenaltySaved, bounded))
 		}
 		if costs.Saves(sb.RequestCostSaved) {
-			fmt.Printf("   PUT Request Cost Savings:         %s (one-time, %s requests reduced)\n",
-				costs.Saving(sb.RequestCostSaved, false), humanize.Comma(int64(sb.PutRequestsSaved)))
+			fmt.Printf("   PUT Request Cost Savings:         %s (one-time, %s)\n",
+				costs.Saving(sb.RequestCostSaved, false), requestsSaved(sb.PutRequestsSaved, true))
 		} else if costs.Saves(-sb.RequestCostSaved) {
 			// #2522: the monthly savings have no upload in them, so an
 			// upload that costs more is shown here. A chunk sent in parts
 			// needs more requests than a file sent in one.
-			fmt.Printf("   PUT Request Cost Increase:        %s (one-time, %s more requests)\n",
-				costs.Saving(-sb.RequestCostSaved, false), humanize.Comma(int64(-sb.PutRequestsSaved)))
+			fmt.Printf("   PUT Request Cost Increase:        %s (one-time, %s)\n",
+				costs.Saving(-sb.RequestCostSaved, false), requestsSaved(sb.PutRequestsSaved, false))
 		}
 		// Issue #169 Phase 2: Show GET and LIST request savings
 		if costs.Saves(sb.GetRequestCostSaved) {
@@ -878,6 +878,12 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		}
 		if costs.Saves(sb.MonitoringCostSaved) {
 			fmt.Printf("   Monitoring Cost Savings:          %s/month\n", costs.Saving(sb.MonitoringCostSaved, bounded))
+		}
+		// #2544's review, P2: the GET and LIST savings are of an access
+		// pattern the comparison assumes, so the totals leave them out, and
+		// read as if they had them in.
+		if costs.Saves(sb.GetRequestCostSaved) || costs.Saves(sb.ListRequestCostSaved) {
+			fmt.Println("   GET and LIST assume a tenth of the objects read, and each listed, a month; they aren't in the totals.")
 		}
 
 		// #2503: the rule analyze's is (#2488). A chunked layout that costs
@@ -900,7 +906,7 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		naiveMonthly, naiveYear := comparison.NaiveUploadCost.TotalMonthlyCost, firstYear(comparison.NaiveUploadCost)
 		fmt.Printf("\n🎯 Total Monthly Savings:  %s%s\n", costs.Saving(monthly, bounded), changeNoteOf(naiveMonthly, monthly, bounded))
 		fmt.Printf("📅 Annual Savings:         %s the first year%s, then %s a year\n", costs.Saving(annual, bounded),
-			changeNoteOf(naiveYear, annual, bounded), costs.Saving(12*monthly, bounded))
+			changeNoteOf(naiveYear, annual, bounded), afterFirstYear(12*monthly, bounded))
 
 		// Recommendations
 		if len(comparison.Recommendations) > 0 {
@@ -966,6 +972,38 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 // requests once (#2522).
 func firstYear(e *costs.CostEstimate) float64 {
 	return 12*e.TotalMonthlyCost + e.TotalUploadCost
+}
+
+// afterFirstYear is what each year after the first saves, for the Annual
+// Savings line, which gives it no note: costs.Saving's figure, but an
+// increase under half a cent, which reads "$0.00" as nothing does, is "an
+// increase of under $0.01", as CostChange words one (#2544's review, L2).
+// Under a bound the least is rounded down, so an increase shows as one.
+func afterFirstYear(saved float64, bounded bool) string {
+	if !bounded && costs.Saves(-saved) && costs.Dollars(saved) == "$0.00" {
+		return "an increase of under $0.01"
+	}
+	return costs.Saving(saved, bounded)
+}
+
+// requestsSaved is the PUT line's count of the requests saved, which can
+// run against the cost: in DEEP_ARCHIVE a chunk's multipart create and
+// parts are priced at a tenth of a PUT, so chunks can need more requests
+// and still cost less. The line said "-125 requests reduced" (#2544's
+// review, P1). cheaper says the line is a saving.
+func requestsSaved(saved int, cheaper bool) string {
+	n := humanize.Comma(int64(max(saved, -saved)))
+	switch {
+	case saved > 0 && cheaper:
+		return n + " requests reduced"
+	case saved > 0:
+		return n + " fewer requests, at a higher price"
+	case saved < 0 && cheaper:
+		return n + " more requests, at a lower price"
+	case saved < 0:
+		return n + " more requests"
+	}
+	return "as many requests"
 }
 
 // changeNoteOf is CostChange's note on a saving of saved from cost, after a

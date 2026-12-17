@@ -10,6 +10,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // estimateTable2537 is estimate's table for files in chunks, totalling
@@ -97,4 +98,59 @@ func TestEstimateTable_GivesASavingUnderACent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestEstimateTable_SaysWhichWayTheRequestsGo pins #2544's review, for
+// estimate's lines it added or kept:
+//   - L1: an upload that costs under a cent more read "$0.00" on its new
+//     increase line: 10 files of 1 GiB in 10 chunks, sent in parts.
+//   - L2: years after the first that cost under a cent more read "then
+//     $0.00 a year", as nothing does. The tutorial's tree in
+//     INTELLIGENT_TIERING: the chunks pay the monitoring fee the files
+//     don't.
+//   - P1: in DEEP_ARCHIVE a chunk's parts are priced at a tenth of a PUT,
+//     so chunks can need more requests and still cost less. estimate's own
+//     plan for 100 files of 100 MiB, 25 chunks, read "(one-time, -125
+//     requests reduced)".
+//   - P2: the GET and LIST savings, of an access pattern the comparison
+//     assumes, aren't in the totals, which didn't say so.
+func TestEstimateTable_SaysWhichWayTheRequestsGo(t *testing.T) {
+	t.Run("L1: 10 files of 1 GiB in STANDARD", func(t *testing.T) {
+		out := estimateTable2537(t, 10, 10, 10<<30, cargoconfig.StorageClassStandard)
+		assert.Contains(t, out, "   PUT Request Cost Increase:        under $0.01 (one-time, 170 more requests)\n")
+	})
+	t.Run("L2: the tutorial's tree in INTELLIGENT_TIERING", func(t *testing.T) {
+		const files, size = 10_000, 172
+		cmp, err := costs.NewOfflineCalculator("us-east-1").EstimateWithComparisonOfSizes(context.Background(), files, 10,
+			float64(files*size)/(1<<30), cargoconfig.StorageClassIntelligentTiering,
+			costs.ComparisonSizes{Files: pricingfallback.SmallObjects{Objects: files, Bytes: files * size}})
+		require.NoError(t, err)
+		var outErr error
+		out := drainStdout(t, func() {
+			outErr = outputTable(&costs.CostEstimate{StorageClass: cargoconfig.StorageClassIntelligentTiering, TotalSizeGB: 1},
+				nil, nil, &comparisonResult{ComparisonEstimate: cmp}, "/data")
+		})
+		require.NoError(t, outErr)
+		assert.Contains(t, out, "🎯 Total Monthly Savings:  $0.00 (an increase of under $0.01)\n")
+		assert.Contains(t, out, ", then an increase of under $0.01 a year\n")
+	})
+	t.Run("L2: a year after costs under a cent more", func(t *testing.T) {
+		var err error
+		out := drainStdout(t, func() {
+			err = outputTable(&costs.CostEstimate{StorageClass: cargoconfig.StorageClassStandard, TotalSizeGB: 1}, nil, nil,
+				withPuts2537(comparison2503(1, 0.10, 1.0003, 0, false), 20_000), "/data")
+		})
+		require.NoError(t, err)
+		assert.Contains(t, out, "📅 Annual Savings:         $0.10 the first year (0.8% reduction), then an increase of under $0.01 a year\n")
+		assert.Contains(t, out, "   PUT Request Cost Savings:         $0.10 (one-time, 20,000 requests reduced)\n")
+	})
+	t.Run("P1: 100 files of 100 MiB in DEEP_ARCHIVE", func(t *testing.T) {
+		out := estimateTable2537(t, 100, 25, 100*100<<20, cargoconfig.StorageClassDeepArchive)
+		assert.Contains(t, out, "   PUT Request Cost Savings:         under $0.01 (one-time, 125 more requests, at a lower price)\n")
+		assert.NotContains(t, out, "-125")
+	})
+	t.Run("P2: the GET and LIST lines", func(t *testing.T) {
+		out := estimateTable2537(t, 10_000, 10, 10_000*172, cargoconfig.StorageClassStandard)
+		assert.Contains(t, out, "   GET and LIST assume a tenth of the objects read, and each listed, a month; they aren't in the totals.\n")
+	})
 }

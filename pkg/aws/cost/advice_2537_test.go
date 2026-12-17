@@ -56,3 +56,17 @@ func TestEstimateWithComparison_ClaimsOnlyWhatChunkingSaves(t *testing.T) {
 		})
 	}
 }
+
+// TestEstimateWithComparison_GivesNoFirstYearAsExact pins #2544's review,
+// P3: this comparison is always a bound, and its "First-year savings: $X"
+// line gave the least the chunks save as if it were what they save. No
+// command shows it; it is gone. 25,000,000 small files save $125 of PUTs.
+func TestEstimateWithComparison_GivesNoFirstYearAsExact(t *testing.T) {
+	pm := fallbackPricingManager(t)
+	const files = 25_000_000
+	cmp, err := pm.EstimateWithComparison(context.Background(), files, float64(files)*4/(1024*1024), config.StorageClassStandard, "us-east-1", 2500)
+	require.NoError(t, err)
+	require.True(t, cmp.PerObjectBounded)
+	require.Greater(t, cmp.SavingsBreakdown.AnnualSavings, 100.0, "the case saves over $100 the first year")
+	assert.NotContains(t, strings.Join(cmp.Recommendations, "\n"), "First-year savings: $")
+}
