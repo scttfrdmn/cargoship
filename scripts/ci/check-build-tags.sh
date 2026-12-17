@@ -89,21 +89,29 @@ done
 # the breakage was invisible until someone ran it. A runtime GOOS check cannot guard a
 # missing symbol, so this has to be caught at compile time.
 #
+# linux/386 is the 32-bit build (#2500). syscall.Timespec's fields are int32
+# there, and so is int, so `time.Unix(st.Atim.Sec, st.Atim.Nsec)` and an int
+# constant above 2^31 don't compile. Neither had been noticed: no release or
+# lane builds 32-bit, and pkg/pipeline itself didn't build for it. linux/arm
+# has the same 32-bit types and no file of its own, so 386 stands in for it.
+#
 # Vet only, and only for the tag matrix: `go vet` type-checks without producing
 # binaries, so this is cheap next to the suites.
-for goos in windows darwin; do
-  echo "→ GOOS=$goos go vet ./...  (no tags)"
-  if ! out="$(GOOS="$goos" go vet ./... 2>&1)"; then
-    echo "::error::go vet failed for GOOS=$goos with no build tags set"
+for platform in windows/amd64 darwin/amd64 linux/386; do
+  goos="${platform%/*}"
+  goarch="${platform#*/}"
+  echo "→ GOOS=$goos GOARCH=$goarch go vet ./...  (no tags)"
+  if ! out="$(GOOS="$goos" GOARCH="$goarch" go vet ./... 2>&1)"; then
+    echo "::error::go vet failed for $platform with no build tags set"
     echo "$out"
     fail=1
   fi
   for t in "${custom[@]}"; do
-    echo "→ GOOS=$goos go vet -tags $t ./..."
-    if ! out="$(GOOS="$goos" go vet -tags "$t" ./... 2>&1)"; then
-      echo "::error::build tag '$t' does not compile for GOOS=$goos. A platform-specific"
+    echo "→ GOOS=$goos GOARCH=$goarch go vet -tags $t ./..."
+    if ! out="$(GOOS="$goos" GOARCH="$goarch" go vet -tags "$t" ./... 2>&1)"; then
+      echo "::error::build tag '$t' does not compile for $platform. A platform-specific"
       echo "::error::symbol behind a build tag is built by no other lane, so this rot is"
-      echo "::error::invisible until someone runs that combination (see issue #699)."
+      echo "::error::invisible until someone runs that combination (see issues #699, #2500)."
       echo "$out"
       fail=1
     fi
@@ -112,6 +120,6 @@ done
 
 echo
 if [ "$fail" -eq 0 ]; then
-  echo "✅ build tags: default build plus ${#custom[@]} custom tag(s) compile for the host, windows and darwin."
+  echo "✅ build tags: default build plus ${#custom[@]} custom tag(s) compile for the host, windows, darwin and 32-bit linux."
 fi
 exit $fail

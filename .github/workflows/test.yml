@@ -28,8 +28,9 @@ jobs:
   build-tags:
     name: Build Tags Compile
     runs-on: ubuntu-latest
-    # 20, not 10: this job cross-vets the tag matrix for windows and darwin as well
-    # as the host (#699's escape route), which is 14 extra `go vet ./...` passes.
+    # 20, not 10: this job cross-vets the tag matrix for windows, darwin and 32-bit
+    # linux as well as the host (#699's and #2500's escape route), which is 21
+    # extra `go vet ./...` passes (linux/386's 7 add about 3 minutes, to ~12).
     # Each new GOOS has a cold build cache and recompiles the whole dependency
     # graph for that platform, so the job legitimately grew past 10 minutes. It was
     # cancelled at 10m18s having reached the very last darwin tag -- close enough to
