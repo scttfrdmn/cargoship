@@ -77,5 +77,4 @@ pkg/s3count 92
 pkg/s3metrics 90
 pkg/s3optimization 58
 pkg/staging 81
-pkg/testutils 76
 pkg/tui 63

@@ -734,12 +734,17 @@ For a restore that requests a retrieval, the dry run asks the same check of
 each directory there that the restore writes files in, or makes one in. It
 also checks that you can read each of those directories, and each one on the
 way to them from the destination, because the restore opens them for
-reading. On Linux with `faccessat2`, one you can't write to, or can't read,
-is `⚠️  Would refuse: write in destination directory …: permission denied`
-(`read-only file system` on a read-only volume). Elsewhere it is
+reading. On Linux with `faccessat2`, on a writable volume, one you can't
+write to, or can't read, is
+`⚠️  Would refuse: write in destination directory …: permission denied`.
+Elsewhere it is
 `⚠️  May refuse, if no ACL or privilege lets the restore write files there: …`,
-or `… create directories there: …`. That refusal comes after any other the dry
-run finds, as the restore checks it last.
+or `… create directories there: …`. On a read-only volume nothing lets the
+restore write, so it is `⚠️  Would refuse: …` everywhere, on macOS and
+without `faccessat2` too: with `read-only file system`, or with
+`permission denied` for a directory you can't read or search, as the
+restore gives it. That refusal comes after any other the dry run finds, as
+the restore checks it last.
 
 On Windows the dry run doesn't check whether a destination can be created,
 or written in, and `Not checked` says so. The reason given for a refusal made whatever the
@@ -875,7 +880,19 @@ that failed, the job stays `ready`, and the download says how to retry:
 with `--skip-existing` once files are already there. A chunk whose HEAD
 finds it missing, at its key and every other place it may be, is named as
 missing, since retrying won't restore its files. A missing chunk, or any
-other failure, marks the job failed.
+other failure but the one described next, marks the job failed.
+
+Under `--skip-existing`, the download doesn't check the chunks that only the
+files it keeps need. A kept file deleted while the download checks the
+chunks it reads isn't restored from its chunk, since the chunk may not have
+been checked. It fails, and the download says why. When such files, and
+those of chunks it couldn't HEAD, are the only ones that failed, the job
+stays `ready`. Run again, the download checks the file's chunk. It then
+reads the chunk, or withholds the read, as described above for a chunk
+whose read the restore didn't price. A kept file replaced by a symlink or a
+directory fails as any such file does, and marks the job failed
+([#2475](https://github.com/scttfrdmn/cargoship/issues/2475),
+[#2482](https://github.com/scttfrdmn/cargoship/issues/2482)).
 
 The download's refusal says to pass the flag to `cargoship restore`, run
 again, and not to the download. A download given one of the flags still
