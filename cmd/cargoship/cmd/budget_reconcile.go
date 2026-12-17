@@ -108,7 +108,14 @@ For each upload it finds one of these, each with a code that --json gives:
                  that shrank is charged as deleted, early deletion with it.
                  An entry priced on its raw size is measured from then on;
                  its past stays as recorded.
-  located        an entry with no location (one adopted from a release before
+  counted_twice  a direct upload before v0.52.0 to a prefix path.Join changes
+                 (s3://b/x//y) stored its files under the prefix cleaned
+                 (s3://b/x/y), and its entry where the manifest is stands for
+                 them too, as --adopt opened one before v0.54.0: its entry
+                 under the prefix cleaned is closed at the snapshot, or cut
+                 to what else is stored there. None of the files was deleted;
+                 any early deletion is charged, as for any close.
+  located       an entry with no location (one adopted from a release before
                  v0.52.0) was matched by its upload ID to one location, where
                  its upload's other open entries are recorded or a location
                  listed holds the upload: one that holds it, or that a
@@ -552,9 +559,9 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		listings = append(listings, cost.ReconcileListing{Location: loc, Region: region(), BucketMissing: missing, Uploads: uploads})
 		counted = append(counted, cleaned)
 	}
-	open := make(map[string]map[string]bool, len(listings)) // #2457
+	open := make(openSizes, len(listings)) // #2457, #2480
 	for _, l := range listings {
-		open[l.Location] = setOf(mgr.ReconcileOpenUploads(l.Location))
+		open[l.Location] = mgr.ReconcileOpenSizes(l.Location)
 	}
 	leaveCleanedCounted(listings, counted, open) // #2110, item 2
 	rep, err := mgr.Reconcile(ctx, cost.ReconcileRequest{
@@ -730,12 +737,24 @@ type cleanedCounts map[string]cost.ListedUpload
 // exception (#2457): with them left out there, it found none of its upload
 // where it is recorded, and the report called it a replica stored under
 // x//y, "not under x/y", though its files are there. So where the upload
-// has an open entry recorded at x/y and none at x//y (open, by location, the
-// uploads with an open entry recorded there), the files are left counted at
-// x/y, where that entry is, and are taken out of x//y's listing instead,
-// which then holds the upload's manifest and whatever else it counted
-// there. Either way they are counted once.
-func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCounts, open map[string]map[string]bool) {
+// has an open entry recorded at x/y (open, by location, what the open
+// entries recorded there count), the files are left counted at x/y, where
+// that entry is, and are taken out of x//y's listing instead, which then
+// holds the upload's manifest and whatever else it counted there. Either
+// way they are counted once.
+//
+// #2480: so they are too while the upload's open entries at x//y don't
+// stand for them (standsFor): those of its own data there, which a run
+// with --adopt opened once its files were left at x/y. While only an
+// absent entry at x//y kept them at x/y, the next run counted them at
+// x//y, closed the entry at x/y as gone, "none of its upload's objects is
+// stored under x/y", and opened, or grew, one at x//y for them, which
+// restarts an IA class's minimum. Where the entries at x//y stand for them
+// too, as a run before v0.54.0 with --adopt opened them, the two counted
+// them twice: they are counted at x//y, and x/y's listing says so
+// (CountedAt, Counted), so its entry is closed, or cut to what else is
+// stored there, as counted twice, not as gone or deleted.
+func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCounts, open openSizes) {
 	at := make(map[string]int, len(listings))
 	for i, l := range listings {
 		at[l.Location] = i
@@ -755,14 +774,19 @@ func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCount
 				continue
 			}
 			rest, ok := withoutCounted(u.Data, counted.Data)
+			_, placed := open[listings[j].Location][id]
 			switch {
 			case !ok:
-			case open[listings[j].Location][id] && !open[l.Location][id]: // #2457
+			case placed && !standsFor(open[l.Location][id], l.Uploads[id].Data, counted.Data): // #2457, #2480
 				own := l.Uploads[id]
 				if left, ok := withoutCounted(own.Data, counted.Data); ok {
 					own.Data, own.Small = left, withoutCountedSmall(own.Small, counted.Small, left)
 					l.Uploads[id] = own
 				}
+			case placed: // #2480: counted twice
+				u.Data, u.Small = rest, withoutCountedSmall(u.Small, counted.Small, rest)
+				u.CountedAt, u.Counted = l.Location, counted.Data
+				listings[j].Uploads[id] = u
 			case len(rest) == 0 && u.Other == 0:
 				delete(listings[j].Uploads, id)
 			default:
@@ -771,6 +795,26 @@ func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCount
 			}
 		}
 	}
+}
+
+// openSizes is, by location listed, what the open entries recorded there
+// count, by upload, by class (cost.Manager.ReconcileOpenSizes).
+type openSizes map[string]map[string]map[string]cost.ListedClass
+
+// standsFor reports whether entries, what an upload's open entries at a
+// location count there by class, stand for counted, what that location's
+// listing counted of the upload's files under the prefix cleaned, by class
+// (#2480): in each class counted, they count at least what the listing
+// holds of the upload there, listed, those files with it. Entries opened
+// for the upload's own data there alone count less, so the files aren't
+// theirs.
+func standsFor(entries, listed, counted map[string]cost.ListedClass) bool {
+	for class := range counted {
+		if entries[class].Bytes < listed[class].Bytes {
+			return false
+		}
+	}
+	return len(counted) > 0
 }
 
 // withoutCountedSmall is small, an upload's listed small objects by class
@@ -1678,6 +1722,15 @@ func describeChange(c cost.ReconcileChange) string {
 			formatBytes(c.FromBytes), c.FromObjects, c.Detail, c.SeenAt.UTC().Format(time.RFC3339))
 	case cost.ReconcileMovedClosed:
 		fmt.Fprintf(&b, "%s in %d objects closed at %s (%s)", formatBytes(c.FromBytes), c.FromObjects, c.At.UTC().Format(time.RFC3339), c.Detail)
+	case cost.ReconcileCountedTwice: // #2480: nothing left, or was deleted
+		if countedTwiceClosed(c) {
+			fmt.Fprintf(&b, "%s in %d objects closed at the snapshot (%s)", formatBytes(c.FromBytes), c.FromObjects, c.Detail)
+			break
+		}
+		fmt.Fprintf(&b, "%s in %d objects, now %s in %d objects (%s)", formatBytes(c.FromBytes), c.FromObjects, formatBytes(c.ToBytes), c.ToObjects, c.Detail)
+		if c.DeletedBytes > 0 || c.DeletedObjects > 0 {
+			fmt.Fprintf(&b, "; %s in %d objects deleted besides", formatBytes(c.DeletedBytes), c.DeletedObjects)
+		}
 	case cost.ReconcileResized:
 		fmt.Fprintf(&b, "%s in %d objects, now %s in %d objects (%s)", formatBytes(c.FromBytes), c.FromObjects, formatBytes(c.ToBytes), c.ToObjects, c.Detail)
 		if c.DeletedBytes > 0 || c.DeletedObjects > 0 {
@@ -1715,6 +1768,12 @@ func describeChange(c cost.ReconcileChange) string {
 	return b.String()
 }
 
+// countedTwiceClosed reports whether c, a ReconcileCountedTwice change,
+// closed its entry whole, not cut it to what else is stored (#2480).
+func countedTwiceClosed(c cost.ReconcileChange) bool {
+	return c.ToBytes == 0 && c.ToObjects == 0
+}
+
 // tally counts rep's changes: closes, corrections, entries opened (an
 // attribution's too), locations given, and re-pricings; and the first
 // sightings recorded and removed, where there are any.
@@ -1726,6 +1785,12 @@ func tally(rep cost.ReconcileReport) string {
 			closes++
 		case cost.ReconcileResized:
 			resized++
+		case cost.ReconcileCountedTwice:
+			if countedTwiceClosed(c) {
+				closes++
+			} else {
+				resized++
+			}
 		case cost.ReconcileClassOpened, cost.ReconcileAdopted, cost.ReconcileMovedOpened, cost.ReconcileAttributed:
 			opened++
 		case cost.ReconcileLocated:

@@ -163,6 +163,16 @@ type ListedUpload struct {
 	// ReconcileManifestOnly, with it as the reason (#2106 review round 2),
 	// and so are those recorded where none of it is stored (heldUnmeasured).
 	Unmeasured string `json:"unmeasured,omitempty"`
+	// CountedAt, when it isn't "", is the location whose listing counts the
+	// upload's data stored here that Counted holds, by class, which is left
+	// out of Data, as the upload's open entries recorded there stand for it
+	// too (#2480): a direct upload before v0.52.0 to a prefix path.Join
+	// changes stored its files under the prefix cleaned, here. An entry of
+	// it here, in a class Counted holds, that then finds none, or less, of
+	// its data here is closed, or cut to what is listed, as
+	// ReconcileCountedTwice, not as data gone or deleted.
+	CountedAt string                 `json:"counted_at,omitempty"`
+	Counted   map[string]ListedClass `json:"counted,omitempty"`
 }
 
 // ListedSmall is, of one class of an upload's data a listing found
@@ -367,6 +377,17 @@ const (
 	// prices it otherwise than the rate in force, or the contract pricing
 	// changed its net price. Its past keeps the rate it accrued at.
 	ReconcileRepriced ReconcileCode = "repriced"
+	// ReconcileCountedTwice is an entry closed whole, or cut to what is
+	// listed, because its upload's data where it is recorded is counted by
+	// the upload's open entries at another location listed, which stand
+	// for it too (ListedUpload.CountedAt, #2480). A direct upload before
+	// v0.52.0 to a prefix path.Join changes stored its files under the
+	// prefix cleaned, and a reconcile before v0.54.0 with Adopt opened a
+	// second entry of them where the manifest is (#2110), so the two
+	// counted them twice. None of that data was deleted: the close is a
+	// correction, booked at the snapshot, with any early deletion its
+	// class's minimum books, as each reconcile close is.
+	ReconcileCountedTwice ReconcileCode = "counted_twice"
 )
 
 // Why reconcile leaves an entry, or an upload, as it is.
@@ -1371,6 +1392,23 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 			}
 			return nil
 		}
+		// #2480: what of the upload is stored here is counted where its
+		// other entries are, which stand for it too: an entry of it here in
+		// a class that is counted there isn't gone.
+		if listed && u.CountedAt != "" {
+			var rest []int
+			for _, i := range scoped {
+				if _, twice := u.Counted[p.out.Entries[i].listedClass()]; twice {
+					p.closeWhole(i, ReconcileCountedTwice, countedTwiceDetail(key, u.CountedAt))
+					continue
+				}
+				rest = append(rest, i)
+			}
+			if len(rest) == 0 {
+				return nil
+			}
+			scoped = rest
+		}
 		why := fmt.Sprintf("none of its upload's objects is stored under %q", key)
 		if p.heldUnmeasured(g.upload, projects, scoped, key, why) || p.heldUnlisted(scoped, key, why) {
 			return nil
@@ -1432,7 +1470,22 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 				continue
 			}
 		}
-		if m, ok := data[k]; ok {
+		m, ok := data[k]
+		// #2480: what of its class is counted where the upload's other
+		// entries are, which stand for it too, wasn't deleted, nor moved to
+		// another class.
+		if counted, twice := u.Counted[k.class]; twice && u.CountedAt != "" && k.cohort == "" {
+			bytes, objects, _ := e.openSize()
+			switch {
+			case !ok:
+				p.closeWhole(i, ReconcileCountedTwice, countedTwiceDetail(key, u.CountedAt))
+				continue
+			case m.Bytes < bytes || m.Objects < objects:
+				p.correct(i, m, ReconcileCountedTwice, countedTwiceDetail(key, u.CountedAt), counted)
+				continue
+			}
+		}
+		if ok {
 			p.resize(i, m)
 		} else {
 			p.closeWhole(i, ReconcileClassClosed, classClosedDetail(k, e.Chunks, data))
@@ -1580,6 +1633,29 @@ func (p *reconcilePlan) resize(i int, m ListedClass) {
 		}
 		return
 	}
+	detail := "corrected to the size listed"
+	if !e.measured() {
+		detail = "measured: it was priced on its raw size (its past stays as recorded)"
+	}
+	p.correct(i, m, ReconcileResized, detail, ListedClass{})
+}
+
+// countedTwiceDetail is why an entry under key is closed, or cut, as
+// ReconcileCountedTwice: its upload's files there are counted by its entry
+// at at, the listing that counts them (ListedUpload.CountedAt, #2480).
+func countedTwiceDetail(key, at string) string {
+	return fmt.Sprintf("its upload's files under %q are counted by its entry at %q, where its final manifest is, which stands for "+
+		"them too, so the two counted them twice; none of them was deleted", key, at)
+}
+
+// correct books entry i's correction to m, what its upload stores in its
+// class, as code, with detail: resize's, or a cut of an entry part of
+// whose data, counted, is counted by its upload's entry at another
+// location (ReconcileCountedTwice, #2480). What it closes is reported
+// deleted only beyond counted.
+func (p *reconcilePlan) correct(i int, m ListedClass, code ReconcileCode, detail string, counted ListedClass) {
+	e := &p.out.Entries[i]
+	bytes, objects, _ := e.openSize()
 	var dBytes, dObjects int64
 	if objects > 0 && m.Objects < objects {
 		dObjects = objects - m.Objects
@@ -1598,14 +1674,11 @@ func (p *reconcilePlan) resize(i int, m ListedClass) {
 		ID: reconcileID("close", e.ID, p.at.Format(time.RFC3339Nano)), At: p.at,
 		StoredBytes: dBytes, Objects: dObjects, RemainingBytes: m.Bytes, RemainingObjects: m.Objects, Reason: CloseReconcile,
 	}
-	detail := "corrected to the size listed"
-	if !e.measured() {
-		detail = "measured: it was priced on its raw size (its past stays as recorded)"
-	}
 	e.Closes = append(e.Closes, c)
-	p.change(e, ReconcileResized, &ReconcileChange{
+	p.change(e, code, &ReconcileChange{
 		FromBytes: bytes, FromObjects: objects, ToBytes: m.Bytes, ToObjects: m.Objects,
-		DeletedBytes: dBytes, DeletedObjects: dObjects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionBy(c.ID),
+		DeletedBytes: max(dBytes-counted.Bytes, 0), DeletedObjects: max(dObjects-counted.Objects, 0), CloseID: c.ID,
+		EarlyDeletion: e.earlyDeletionBy(c.ID),
 	}, detail)
 }
 
@@ -4095,4 +4168,38 @@ func (m *Manager) ReconcileOpenUploads(location string) []string {
 		}
 	}
 	return slices.Sorted(maps.Keys(set))
+}
+
+// ReconcileOpenSizes is, by upload, what the open entries recorded at
+// location, every project's, count there, summed by the class S3 lists
+// their data in (#2480): what a listing there that agrees with them holds.
+// A raw-basis entry counts its raw size. None is for a location that isn't
+// one, or is "".
+func (m *Manager) ReconcileOpenSizes(location string) map[string]map[string]ListedClass {
+	want, err := canonicalLocation(location)
+	if err != nil || want == "" {
+		return nil
+	}
+	l := m.AccrualLedger()
+	out := map[string]map[string]ListedClass{}
+	for _, i := range l.live() {
+		e := &l.Entries[i]
+		if e.UploadID == "" {
+			continue
+		}
+		bytes, objects, open := e.openSize()
+		if !open {
+			continue
+		}
+		if key, err := canonicalLocation(e.Location); err != nil || key != want {
+			continue
+		}
+		if out[e.UploadID] == nil {
+			out[e.UploadID] = map[string]ListedClass{}
+		}
+		class := e.listedClass()
+		c := out[e.UploadID][class]
+		out[e.UploadID][class] = ListedClass{Bytes: c.Bytes + bytes, Objects: c.Objects + objects}
+	}
+	return out
 }

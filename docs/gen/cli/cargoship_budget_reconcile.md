@@ -40,7 +40,14 @@ For each upload it finds one of these, each with a code that --json gives:
                  that shrank is charged as deleted, early deletion with it.
                  An entry priced on its raw size is measured from then on;
                  its past stays as recorded.
-  located        an entry with no location (one adopted from a release before
+  counted_twice  a direct upload before v0.52.0 to a prefix path.Join changes
+                 (s3://b/x//y) stored its files under the prefix cleaned
+                 (s3://b/x/y), and its entry where the manifest is stands for
+                 them too, as --adopt opened one before v0.54.0: its entry
+                 under the prefix cleaned is closed at the snapshot, or cut
+                 to what else is stored there. None of the files was deleted;
+                 any early deletion is charged, as for any close.
+  located       an entry with no location (one adopted from a release before
                  v0.52.0) was matched by its upload ID to one location, where
                  its upload's other open entries are recorded or a location
                  listed holds the upload: one that holds it, or that a

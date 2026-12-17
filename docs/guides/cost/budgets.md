@@ -1397,16 +1397,23 @@ files are counted once
 entry at `s3://b/x//y`, what else is stored in the upload's root at
 `s3://b/x/y` is still reported. An entry
 placed at `s3://b/x/y` keeps counting them there, as its upload's own
-entry, while no entry of the upload is recorded at `s3://b/x//y`: the
-run counts the files under `s3://b/x/y`, and its listing of
+entry: the run counts the files under `s3://b/x/y`, and its listing of
 `s3://b/x//y` holds the upload's manifest and whatever else it counted
 there ([#2457](https://github.com/scttfrdmn/cargoship/issues/2457)).
-The upload's entries there stand for what else is stored in its root at
-`s3://b/x/y` too: a class none of them is in gets one (`class_opened`),
-so none of it is reported as untracked. Once an entry of the upload is
-recorded at `s3://b/x//y` too, the files are counted there, and the
-entry at `s3://b/x/y` is closed, or cut to what else is stored there
-([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)).
+So it does while the upload's entries recorded at `s3://b/x//y` stand
+for what else of it is stored there alone, as one `--adopt` opens for
+it there: the files stay counted at `s3://b/x/y`, and nothing is closed
+or opened for them
+([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)). The
+upload's entries at `s3://b/x/y` stand for what else is stored in its
+root there too: a class none of them is in gets one (`class_opened`),
+so none of it is reported as untracked. Where an entry of the upload
+recorded at `s3://b/x//y` stands for the files too, as `--adopt` opened
+one before v0.54.0, the two counted them twice. The files are then
+counted at `s3://b/x//y`, and the entry at `s3://b/x/y` is closed, or
+cut to what else is stored there, as `counted_twice`, naming
+`s3://b/x//y`: none of the files was deleted. The close is booked as
+any reconcile close is, at the snapshot.
 Under a prefix that cleans to the bucket root (`s3://b/x/..`, `s3://b/.`),
 such files aren't counted, and the upload's entry is left as booked
 (`manifest_only`). A direct upload before v0.52.0 stored them at the bucket
@@ -1441,6 +1448,7 @@ zero-width space, shows as an escape.
 |---|---|---|
 | `gone` | none of the upload's objects is stored where its entry is recorded, nor under another location listed that no other open entry of it is recorded under (`moved`) | a close of its entry at the snapshot |
 | `class_closed`, `class_opened` | the upload's data is in another class now | a close of the old class's entry, which charges the rest of that class's minimum storage duration, as S3 bills a transition, and a new entry in the class it is in now |
+| `counted_twice` | the upload's files under a prefix path.Join cleans (`s3://b/x/y` for `s3://b/x//y`) are counted by its entry where its final manifest is, which stands for them too, as `--adopt` opened one before v0.54.0 ([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)) | a close of its entry under the prefix cleaned, or a cut to what else is stored there, at the snapshot. None of the files was deleted; any early deletion its class's minimum books is charged, as for any close |
 | `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded |
 | `located` | an entry with no location was matched by its upload ID to one location, where its upload's other open entries are recorded or a location listed holds the upload: one that holds it, or that a `--location` names | the location, so later runs check it unasked. It is reconciled with the upload's other entries there, as one upload |
 | `adopted` | with `--adopt`, data no open entry stands for | a new entry in the project named |
