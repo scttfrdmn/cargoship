@@ -1226,10 +1226,15 @@ the answer doesn't confirm.
   flags, to upload every file as a full version. A fleet writer's error
   names the `docker compose exec ghostship cargoship sync --force …` command
   that keeps the watch path's excludes and encryption; run it once from the
-  directory that holds the agent's `compose.yaml`. An agent whose config sets
-  no `s3_config.kms_key_id` has no encryption to keep: its error says that
+  directory that holds the agent's `compose.yaml`. Where no KMS key is
+  configured (`s3_config.kms_key_id`, `storage.kms_key_id` or
+  `--kms-key-id`), the agent has no encryption to keep: its error says that
   command stores a plaintext manifest, and that setting the key and
-  `encrypt_manifest: true` first stores it encrypted. A writer whose manifest
+  `encrypt_manifest: true` first stores it encrypted. Where a key is
+  configured with no `encrypt_manifest: true`, its error says the command
+  keeps the data under the key, but stores a plaintext manifest, and to set
+  `encrypt_manifest: true` first where the dataset's manifests are
+  encrypted. A writer whose manifest
   cache has the version uploads a full version itself, with a warning.
   Before v0.53.0 the sync reported no changes, or recorded those files as
   unchanged, and the latest version didn't restore them.

@@ -47,22 +47,22 @@ type ScannerStage struct {
 	batchWorkerPool *WorkerPool
 
 	// Atomic counters
-	jobsProcessed  int64
-	bytesProcessed int64
+	jobsProcessed  atomic.Int64
+	bytesProcessed atomic.Int64
 
 	// skippedNonRegular counts the FIFOs, sockets and device nodes the walk
 	// skipped (#1010).
-	skippedNonRegular int64
+	skippedNonRegular atomic.Int64
 
 	// skippedSymlinks counts the symbolic links the walk skipped (#1239).
-	skippedSymlinks int64
+	skippedSymlinks atomic.Int64
 
 	// chunkIDSeq allocates globally-unique chunk IDs across batches. The chunker
 	// numbers chunks 0..k-1 within each batch, and batches are processed
 	// concurrently; without a global sequence, chunk IDs (and therefore the
 	// "chunk-{id}" S3 keys) collide across batches and later chunk objects
 	// overwrite earlier ones in S3, silently losing data on restore.
-	chunkIDSeq int64
+	chunkIDSeq atomic.Int64
 
 	// includeSet is IncludeOnlyFiles as a set, built once at construction; nil
 	// means no filter. The walk used to scan the slice for every file, which made
@@ -286,8 +286,8 @@ func (s *ScannerStage) Stats() StageStats {
 	defer s.mu.RUnlock()
 
 	stats := s.stats
-	stats.JobsProcessed = atomic.LoadInt64(&s.jobsProcessed)
-	stats.BytesProcessed = atomic.LoadInt64(&s.bytesProcessed)
+	stats.JobsProcessed = s.jobsProcessed.Load()
+	stats.BytesProcessed = s.bytesProcessed.Load()
 	stats.ActiveWorkers = s.pool.AvailableWorkers()
 
 	return stats
@@ -522,7 +522,7 @@ func scanRelPath(rootPath, path string) string {
 // skipSymlink counts the symbolic link at path the walk skips, naming it
 // with reason while few have been (#1239).
 func (s *ScannerStage) skipSymlink(path, reason string) {
-	if n := atomic.AddInt64(&s.skippedSymlinks, 1); n <= maxNamedNonRegular {
+	if n := s.skippedSymlinks.Add(1); n <= maxNamedNonRegular {
 		fmt.Fprintf(os.Stderr, "⚠️  Skipping %q: %s\n", path, reason)
 	}
 }
@@ -530,7 +530,7 @@ func (s *ScannerStage) skipSymlink(path, reason string) {
 // skipNonRegular counts the file at path, of mode, that the walk skips for
 // not being a regular file, naming it while few have been (#1010).
 func (s *ScannerStage) skipNonRegular(path string, mode os.FileMode) {
-	if n := atomic.AddInt64(&s.skippedNonRegular, 1); n <= maxNamedNonRegular {
+	if n := s.skippedNonRegular.Add(1); n <= maxNamedNonRegular {
 		fmt.Fprintf(os.Stderr, "⚠️  Skipping %q: not a regular file (%s)\n", path, mode.Type())
 	}
 }
@@ -547,12 +547,12 @@ const maxNamedNonRegular = manifest.MaxNamedSkipped
 // SkippedNonRegular returns how many FIFOs, sockets and device nodes the scan
 // skipped (#1010).
 func (s *ScannerStage) SkippedNonRegular() int64 {
-	return atomic.LoadInt64(&s.skippedNonRegular)
+	return s.skippedNonRegular.Load()
 }
 
 // SkippedSymlinks returns how many symbolic links the scan skipped (#1239).
 func (s *ScannerStage) SkippedSymlinks() int64 {
-	return atomic.LoadInt64(&s.skippedSymlinks)
+	return s.skippedSymlinks.Load()
 }
 
 // storedByScan reports whether the scan stores an entry of type mode: a regular
@@ -755,7 +755,7 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 		if err == nil && len(nonUTF8) > 0 {
 			err = &manifest.NonUTF8PathsError{Root: rootPath, Paths: nonUTF8}
 		}
-		symlinks, nonRegular := atomic.LoadInt64(&s.skippedSymlinks), atomic.LoadInt64(&s.skippedNonRegular)
+		symlinks, nonRegular := s.skippedSymlinks.Load(), s.skippedNonRegular.Load()
 		if symlinks > maxNamedNonRegular {
 			fmt.Fprintf(os.Stderr, "⚠️  Skipped %d symbolic links in all (not followed)\n", symlinks)
 		}
@@ -795,7 +795,7 @@ func (s *ScannerStage) assignGlobalChunkIDs(chunks []chunking.Chunk) {
 	if len(chunks) == 0 {
 		return
 	}
-	base := atomic.AddInt64(&s.chunkIDSeq, int64(len(chunks))) - int64(len(chunks))
+	base := s.chunkIDSeq.Add(int64(len(chunks))) - int64(len(chunks))
 	for i := range chunks {
 		chunks[i].ID = int(base) + i
 	}
@@ -879,8 +879,8 @@ func (s *ScannerStage) processBatch(ctx context.Context, files []chunking.File, 
 				EstimatedCompressed:  estimatedCompressed,  // Phase 3.3
 				StartTime:            time.Now(),
 			}:
-				atomic.AddInt64(&s.jobsProcessed, 1)
-				atomic.AddInt64(&s.bytesProcessed, chunk.TotalSize)
+				s.jobsProcessed.Add(1)
+				s.bytesProcessed.Add(chunk.TotalSize)
 			}
 		}
 	} else {
@@ -925,8 +925,8 @@ func (s *ScannerStage) processBatch(ctx context.Context, files []chunking.File, 
 				Chunk:     chunk,
 				StartTime: time.Now(),
 			}:
-				atomic.AddInt64(&s.jobsProcessed, 1)
-				atomic.AddInt64(&s.bytesProcessed, chunk.TotalSize)
+				s.jobsProcessed.Add(1)
+				s.bytesProcessed.Add(chunk.TotalSize)
 			}
 		}
 	}

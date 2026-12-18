@@ -210,9 +210,9 @@ type AccrualClose struct {
 	// zero on every other close.
 	Hand AccrualHand `json:"hand,omitzero"`
 	// Duplicate marks a reconcile's close of a count another of the
-	// upload's entries makes too (ReconcileCountedTwice, #2480): the data is
-	// still stored, and counted there, so nothing was deleted, and the close
-	// books no early deletion (timeline). A build that doesn't know it drops
+	// upload's entries makes too (ReconcileCountedTwice, #2480, #2532): the
+	// data is still stored, and counted there, so nothing was deleted, and
+	// the close books no early deletion (timeline). A build that doesn't know it drops
 	// it, and books the early deletion, as v0.53.0 did: it errs high, so a
 	// document that holds it is still format 1 (AccrualEntry.format).
 	Duplicate bool `json:"duplicate,omitempty"`

@@ -883,19 +883,57 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 	for _, k := range missing {
 		_, _ = fmt.Fprintf(w, "❌ Data object missing: s3://%s/%s: S3 has no object there, nor at any other key a read looks for it at\n", bucket, k)
 	}
-	switch {
-	case errors.Is(err, manifest.ErrManifestDowngrade):
+	switch refusal, unchecked := storageRefusal(err); {
+	case refusal != nil:
 		_, _ = fmt.Fprintf(w, "⚠️  The manifest is not trusted: %v\n"+
 			"   verify --deep refuses this manifest, and restore, download, browse and shell read no data through it.\n"+
-			"   💡 %s\n", err, manifestTrustHint(err))
+			"   💡 %s\n", refusal, manifestTrustHint(refusal))
+		if unchecked != nil {
+			_, _ = fmt.Fprintf(w, "   Manifest storage: not fully checked: %s\n   💡 %s\n", indentLines(unchecked), retryCheckHint)
+		}
 	case errors.Is(err, manifest.ErrDataObjectMissing):
 		// #2140 review: an older version's HEAD may have been refused, so
 		// only the first object looked for is known to be missing.
 		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: no data object it looked for was found (%v)\n", err)
-	case err != nil:
+	case manifest.IsAccessDenied(err):
+		// A retry doesn't get past S3's refusal of the HEAD.
 		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: %v\n", err)
+	case err != nil:
+		// #2527 review, F4: the way past it, as with a refusal.
+		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: %s\n   💡 %s\n", indentLines(err), retryCheckHint)
 	}
 	return missing
+}
+
+// indentLines is err's message with each line after the first indented as
+// warnManifestStorage's lines are, so each failed HEAD of a join is on a line
+// of its own within the block, not at column 0 (#2527 review round 2).
+func indentLines(err error) string {
+	return strings.ReplaceAll(err.Error(), "\n", "\n   ")
+}
+
+// storageRefusal splits err, CheckHead's, into the refusals it holds and the
+// rest (#2505): CheckHead joins a HEAD that failed to a refusal of the HEAD's
+// key (#2491 review), and verify printed that HEAD's error inside the
+// refusal, as a line of it, and nothing said the check was incomplete.
+// refusal is nil when err holds none.
+func storageRefusal(err error) (refusal, rest error) {
+	if !errors.Is(err, manifest.ErrManifestDowngrade) {
+		return nil, err
+	}
+	parts := []error{err}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		parts = j.Unwrap()
+	}
+	var refused, other []error
+	for _, p := range parts {
+		if errors.Is(p, manifest.ErrManifestDowngrade) {
+			refused = append(refused, p)
+		} else {
+			other = append(other, p)
+		}
+	}
+	return errors.Join(refused...), errors.Join(other...)
 }
 
 // keysRefusal prints to w the notes of judging the KMS keys the encrypted

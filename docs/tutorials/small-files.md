@@ -153,9 +153,11 @@ The `--show-comparison` block reports:
 
 💡 Key Benefits:
    🎉 Excellent! CargoShip chunking provides >75% cost savings for this workload
-   💡 Small files (<40 KB average) - chunking eliminates 4x minimum size penalty
-      on archive tiers
 ```
+
+STANDARD bills no minimum object size, so the line about small objects appears
+only with a class that does: try `--storage-class STANDARD_IA`, which bills each
+object at least 128 KB.
 
 10,000 files → ~100 chunks: **9,900 fewer PUT requests** and a 99% cost
 reduction for this workload. The same ratio holds as you scale to millions —
