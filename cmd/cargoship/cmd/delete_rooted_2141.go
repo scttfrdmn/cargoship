@@ -754,16 +754,51 @@ func rootedOrphanError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 	if key := finalManifestUnder(ctx, c, bucket, root); key != "" {
 		why := "delete couldn't read it"
 		if rr := (*manifest.RootedReadRefusedError)(nil); errors.As(read, &rr) {
-			why = fmt.Sprintf("S3 refused delete's read there (%v)", rr.Err)
+			why = rootedReadRefusal(bucket, root, rr)
 		}
 		return fmt.Errorf("refusing to delete upload %s: its manifest is at s3://%s/%s, where %s, and %s. So the upload "+
 			"is there, and a version built on it may be there too; nothing was deleted. Run delete with a role that may "+
-			"read there: s3:GetObject on arn:aws:s3:::%s/%s*",
-			uploadID, bucket, key, stored, why, bucket, rootedBaseOf(prefix, root))
+			"read there: s3:GetObject on %s", uploadID, bucket, key, stored, why, rootedReadGrants(bucket, prefix, root))
 	}
 	return fmt.Errorf("refusing to delete upload %s: it has no manifest, and objects of it are under s3://%s/%s, where "+
 		"%s. Delete doesn't remove an upload stored there with no manifest. Nothing was deleted. To remove them by hand, "+
 		"key by key, see %s", uploadID, bucket, root, stored, pipeline.StrayPrefixRemovalGuide)
+}
+
+// rootedReadRefusal says which roots S3 refused rr, the read of a manifest
+// that is under root (#2553 review, I1): "there", when root is the first.
+// The read looks under /p/uploads/ before /p//uploads/, and a refusal of the
+// first stops it, so one under the second wasn't read at all.
+func rootedReadRefusal(bucket, root string, rr *manifest.RootedReadRefusedError) string {
+	refused := rr.Roots()
+	if i := slices.Index(refused, root); i >= 0 {
+		refused = refused[:i+1] // those read after root don't matter
+	}
+	at := "s3://" + bucket + "/" + strings.Join(refused, " and s3://"+bucket+"/")
+	switch {
+	case refused[0] == root:
+		return fmt.Sprintf("S3 refused delete's read there (%v)", rr.Err)
+	case !slices.Contains(refused, root):
+		return fmt.Sprintf("S3 refused delete's read of %s, which it reads first, so it didn't read there (%v)", at, rr.Err)
+	}
+	return fmt.Sprintf("S3 refused delete's reads of %s (%v)", at, rr.Err)
+}
+
+// rootedReadGrants names the grants of s3:GetObject the read of a manifest
+// under root, a rooted root of an upload read under prefix in bucket, takes
+// (#2553 review, I1): that on its uploads prefix, and that on each the read
+// looks under first, as a refusal there stops it. Under /p//uploads/ that is
+// arn:aws:s3:::b//p/uploads/* and arn:aws:s3:::b//p//uploads/*.
+func rootedReadGrants(bucket, prefix, root string) string {
+	at := rootedBaseOf(prefix, root)
+	var arns []string
+	for _, base := range manifest.RootedUploadsPrefixes(prefix) {
+		arns = append(arns, "arn:aws:s3:::"+bucket+"/"+base+"*")
+		if base == at {
+			return strings.Join(arns, " and ")
+		}
+	}
+	return "arn:aws:s3:::" + bucket + "/" + at + "*"
 }
 
 // finalManifestUnder returns the key of a final manifest under root, the

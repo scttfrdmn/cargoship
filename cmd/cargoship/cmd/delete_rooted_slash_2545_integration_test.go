@@ -4,6 +4,8 @@ package cmd
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -196,6 +199,74 @@ func TestDelete_AbortsAMultipartUploadOpenUnderTheSlashRoot(t *testing.T) {
 				assert.Contains(t, out, "Not looked at:    s3://"+e.bucket+"/"+tc.refused+id+"/: S3 refused the listing "+
 					"of the multipart uploads there")
 			}
+		})
+	}
+}
+
+// denyRootedGets2553 answers each GET or HEAD of a key for which deny
+// reports true with AccessDenied, as S3 answers a role whose s3:GetObject
+// doesn't cover the key.
+func denyRootedGets2553(t *testing.T, bucket string, deny func(key string) bool) {
+	t.Helper()
+	proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			return false
+		}
+		key, ok := strings.CutPrefix(r.URL.Path, "/"+bucket+"/")
+		if !ok || key == "" || !deny(key) {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>` +
+			`<Message>Access Denied</Message></Error>`))
+		return true
+	})
+	cargoconfig.ClearGlobalCache() // the commands' config is cached with the endpoint
+	t.Cleanup(cargoconfig.ClearGlobalCache)
+}
+
+// TestDelete_ARefusedReadUnderTheSlashRootNamesEveryGrantTheReadTakes pins
+// I1 of the #2553 review. The manifest of an upload a sync before v0.44.0
+// stored for s3://b//x/ is under /x//uploads/<id>/, and the rooted read looks
+// under /x/uploads/ first: a refusal there stops it. delete's refusal named
+// s3:GetObject on b//x//uploads/* alone, and said S3 refused its read
+// "there", quoting the refusal under /x/uploads/, so a role given exactly
+// that grant got the same refusal back. It names the root S3 refused, and
+// both grants.
+func TestDelete_ARefusedReadUnderTheSlashRootNamesEveryGrantTheReadTakes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		deny    func(key string) bool
+		refused string // how the refusal names the roots S3 refused
+	}{
+		{"both roots refused", func(k string) bool { return strings.HasPrefix(k, "/x/") },
+			"S3 refused delete's reads of s3://%[1]s//x/uploads/%[2]s/ and s3://%[1]s//x//uploads/%[2]s/ ("},
+		{"the grant on /x//uploads/ alone", func(k string) bool {
+			return strings.HasPrefix(k, "/x/") && !strings.HasPrefix(k, "/x//uploads/")
+		}, "S3 refused delete's read of s3://%[1]s//x/uploads/%[2]s/, which it reads first, so it didn't read there ("},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newVersionedUploadEmulator(t)
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2553 a\n"})
+			_, err := e.upload(t, src, "x", "--direct-upload=false")
+			require.NoError(t, err)
+			id := e.newUploadID(t, "x")
+			e.rootSlashUpload2545(t, "x", id)
+			before := e.bucketState(t, "x")
+			denyRootedGets2553(t, e.bucket, tc.deny)
+
+			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/x/uploads/"+id, "--region", testRegion, "--yes")
+			t.Log(out)
+			require.Error(t, err, "the delete went on:\n%s", out)
+			t.Log(err)
+			msg := err.Error()
+			assert.Contains(t, msg, "refusing to delete upload "+id+": its manifest is at s3://"+e.bucket+"//x//uploads/"+
+				id+"/"+manifest.ManifestFileNameGZ+", where a sync before v0.44.0 stored one to s3://"+e.bucket+"//x/, and "+
+				fmt.Sprintf(tc.refused, e.bucket, id))
+			assert.Contains(t, msg, "Run delete with a role that may read there: s3:GetObject on arn:aws:s3:::"+e.bucket+
+				"//x/uploads/* and arn:aws:s3:::"+e.bucket+"//x//uploads/*")
+			assert.Equal(t, before, e.bucketState(t, "x"), "nothing was deleted")
 		})
 	}
 }
