@@ -1048,8 +1048,11 @@ type ManifestUncheckedError struct {
 	// Unseen is set when no data of Below was seen (#2569): none of its data
 	// objects looked for is there, or S3 refused a HEAD of one, as Err says.
 	// That shows no key either, and anyone who may delete objects in the
-	// bucket can make it so.
-	Unseen bool
+	// bucket can make it so. Denied says S3 refused it (403), which it does
+	// for a missing object to a caller without s3:ListBucket, and for one
+	// that is there to a caller without s3:GetObject on it (#2573 review
+	// round 2, N5).
+	Unseen, Denied bool
 }
 
 // Error says which manifest wasn't checked, and why. That the command is
@@ -1064,10 +1067,10 @@ func (e *ManifestUncheckedError) Error() string {
 			"plaintext ones is judged by the key of each data under a KMS key below it, down to an encrypted version, "+
 			"and nothing shows the key upload %[3]s's data is under: deleting a version's objects hides its key. No key "+
 			"trusted names a key that isn't shown, so no trust flag gets past this, and no data is read through the "+
-			"manifest until it is checked. If you deleted or lost them, store upload %[3]s's missing data objects "+
+			"manifest until it is checked. %[6]sIf you deleted or lost them, store upload %[3]s's missing data objects "+
 			"again, under the dataset's KMS key, or write a full version, which builds on none %[5]s. Otherwise "+
 			"someone deleted them: treat the dataset as tampered with", e.UploadID, e.Location, e.Below, e.Err,
-			fullVersionWays)
+			fullVersionWays, deniedWay(e.Denied, "reader"))
 	}
 	if e.Below != "" {
 		// #2541: no flag is named, as none gets past it.
@@ -1084,6 +1087,17 @@ func (e *ManifestUncheckedError) Error() string {
 	return fmt.Sprintf("upload %s's manifest %s couldn't be checked against how the data it reads is stored: %v. "+
 		"That is a failure S3 or the network may not repeat, and no data is read through the manifest until it is "+
 		"checked", e.UploadID, e.Location, e.Err)
+}
+
+// deniedWay is, for data S3 refused the HEADs of (denied), the way past it
+// when the objects are there, for who reads them (#2573 review round 2, N5);
+// "" otherwise.
+func deniedWay(denied bool, who string) string {
+	if !denied {
+		return ""
+	}
+	return "If they are there, S3 refused this " + who + ": give it s3:GetObject on them, and kms:Decrypt on their " +
+		"key, and run it again. "
 }
 
 // Unwrap returns ErrManifestUnchecked and Err.
@@ -2282,9 +2296,9 @@ func (g *ManifestStorageGuard) keysBelowPlaintext(ctx context.Context, from int,
 				failed = fmt.Errorf("%w: upload %s: its data wasn't seen (%s). A version sealed over plaintext ones is "+
 					"judged, as a read judges it, by the key of each data under a KMS key below it, and nothing shows the "+
 					"key of this data: no key trusted names it, so no flag gets past this, and every read refuses a "+
-					"version sealed over it. If you deleted or lost them, store upload %s's missing data objects again, "+
+					"version sealed over it. %sIf you deleted or lost them, store upload %s's missing data objects again, "+
 					"under the dataset's KMS key, or write a full version, which builds on none %s",
-					ErrManifestUnchecked, v.id, g.unseenOf(o).Error(), v.id, way)
+					ErrManifestUnchecked, v.id, g.unseenOf(o).Error(), deniedWay(o.denied != nil, "writer"), v.id, way)
 			}
 			past = true
 		case !o.found || !o.enc.KMS():
@@ -3658,6 +3672,7 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 	var hiddenAt string                       // #2541: the first version below whose data's key wasn't shown
 	var hiddenErr, unclaimed error            // why; a manifest HEAD below that failed (claimVerdict)
 	hiddenUnseen := false                     // #2569: hiddenAt's data wasn't seen
+	hiddenDenied := false                     // S3 refused the HEAD of it (#2573 review round 2, N5)
 	var failedBelow error                     // a HEAD below hiddenAt that failed too (walk.below)
 	var rotation string                       // a deletion-only version below whose manifest a HEAD couldn't check (rotatedTo)
 	var rotationErr error                     // that HEAD's failure
@@ -3669,7 +3684,7 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 	ended := func(verdict error, res walk) walk {
 		var hidden error
 		if hiddenAt != "" {
-			hidden = g.uncheckedBelow(sm, hiddenAt, hiddenErr, hiddenUnseen)
+			hidden = g.uncheckedBelow(sm, hiddenAt, hiddenErr, hiddenUnseen, hiddenDenied)
 		}
 		switch {
 		case verdict != nil:
@@ -3751,7 +3766,7 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 			w.found = true
 		case o.key != "" && hiddenAt == "":
 			// #2569: above a match or below it, whatever is trusted.
-			hiddenAt, hiddenErr, hiddenUnseen = below, g.unseenOf(o), true
+			hiddenAt, hiddenErr, hiddenUnseen, hiddenDenied = below, g.unseenOf(o), true, o.denied != nil
 		}
 	}
 	if matched {
@@ -3784,8 +3799,9 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 // failed or data stored over (#2541), or, unseen, why none of it was seen
 // (unseenOf, #2569), and returns it. No trust flag gets past it: none can
 // name the key that wasn't shown, and the walk judges each key below (#2515).
-func (g *ManifestStorageGuard) uncheckedBelow(sm *storedManifest, below string, err error, unseen bool) error {
-	e := &ManifestUncheckedError{UploadID: sm.uploadID, Location: sm.location, Err: err, Below: below, Unseen: unseen}
+func (g *ManifestStorageGuard) uncheckedBelow(sm *storedManifest, below string, err error, unseen, denied bool) error {
+	e := &ManifestUncheckedError{UploadID: sm.uploadID, Location: sm.location, Err: err, Below: below, Unseen: unseen,
+		Denied: denied}
 	g.refused = append(g.refused, e)
 	return e
 }
@@ -3904,12 +3920,25 @@ func (g *ManifestStorageGuard) sealedVerdict(ctx context.Context, sm *storedMani
 			owner = sm.uploadID
 		}
 	}
-	read := sealedRead{enc: enc, owner: owner, old: g.before(stored), named: named}
+	// #2559 review, R2: data left to be judged as it is read (deferredOf)
+	// that isn't this version's own is judged as the walk judges each key
+	// below (#2515): under another KMS key it is a change of key, which needs
+	// both keys trusted. Trusting the key this version is sealed under alone
+	// got past it, and the refusal said to. #2573 review round 2, R1: since
+	// #2569 a version below whose data the walk didn't see leaves this one
+	// unchecked instead, but data this version names as its own is left to
+	// it when none of its samples was seen (walk.unseen), and that may be
+	// another upload's: the pruned versions' objects a version names (#2495).
+	parent := g.sealedParentOf(sm, owner, key, enc)
+	read := sealedRead{enc: enc, owner: owner, old: g.before(stored), named: named, below: parent != ""}
 	if v, ok := sm.reads[read]; ok {
 		return v
 	}
 	refusal := &ManifestKeyError{UploadID: sm.uploadID, Location: sm.location, Key: sm.src.KeyID, Want: enc.KMSKeyID,
 		DataKey: key, DataUploadID: owner}
+	if parent != "" {
+		refusal.Parent, refusal.Below = parent, owner
+	}
 	if !enc.KMS() {
 		refusal.Want, refusal.Data = "", &enc
 	}
@@ -3928,16 +3957,34 @@ func (g *ManifestStorageGuard) sealedVerdict(ctx context.Context, sm *storedMani
 
 // sealedRead is what sealedVerdict's verdict on a data object turns on: how
 // it is stored, the version whose data it is (ownerOf), whether it was stored
-// before v0.44.0, as refuseSealedData judges it, and whether the manifest
-// judged names it as another version's. #2569: a version below whose data
-// its walk didn't see leaves it unchecked (sealedWalk), so no data of a
-// version below is left to it to judge as it is read (#2559 review, R2 judged
-// that data as a change of key).
+// before v0.44.0, as refuseSealedData judges it, whether the manifest judged
+// names it as another version's, and whether it is data left to be judged as
+// it is read that isn't the version's own (sealedParentOf).
 type sealedRead struct {
 	enc   ObjectEncryption
 	owner string
 	old   bool
 	named bool
+	below bool
+}
+
+// sealedParentOf returns the version sealed manifest sm builds on when data
+// object key, stored as enc under a KMS key, is the data of owner, not sm's
+// own, and sm's walk didn't see it and left it to be judged as it is read
+// (judgeChain, deferredOf): sealedVerdict judges it as the walk judges data
+// below (#2559 review, R2). Since #2569 a version below whose data the walk
+// didn't see leaves sm unchecked instead, so this is data sm names as its own
+// that is another upload's, such as the pruned versions' objects a version
+// names (#2495, #2573 review round 2, R1). "" otherwise: sm's own data, data
+// outside KMS, or data its walk saw.
+func (g *ManifestStorageGuard) sealedParentOf(sm *storedManifest, owner, key string, enc ObjectEncryption) string {
+	if !enc.KMS() || owner == sm.uploadID || g.chain == nil || !slices.Contains(g.deferredOf(key), sm.uploadID) {
+		return ""
+	}
+	if i, ok := g.chain.index[sm.uploadID]; ok {
+		return g.chain.versions[i].parent
+	}
+	return ""
 }
 
 // refuseSealedData is refuseKey for refusal, of an encrypted manifest judged

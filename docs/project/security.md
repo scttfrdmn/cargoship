@@ -203,7 +203,11 @@ reader then judges the key against the dataset's:
   until one of those is done. A writer sealing over such a version, or
   building on one sealed over it, refuses it the same way, whatever is trusted,
   as every read of what it would write would. The sealed version's own data,
-  when it isn't seen, is judged as each object of it is read, as before. A
+  when it isn't seen, is judged as each object of it is read, as before. For a
+  version that names pruned versions' objects as its own
+  ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)), one of those
+  read under another KMS key than the seal key is a change of key, refused
+  unless both keys are trusted. A
   chain with no version sealed over a plaintext one still reads when a
   version's objects are lost (#1634): a read of a lost object fails.
 - **Each data object read** through an encrypted manifest must be stored under the
