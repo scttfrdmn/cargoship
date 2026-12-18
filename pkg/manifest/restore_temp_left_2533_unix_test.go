@@ -1,3 +1,5 @@
+//go:build darwin || linux
+
 package manifest
 
 import (
@@ -28,16 +30,17 @@ func tempsIn2533(t *testing.T, dir string) []string {
 
 // TestRestore_NamesATemporaryFileItCouldntRemove pins #2533. A restore
 // writes each file to a temporary file beside it and renames that into
-// place. In a directory whose ACL lets a file be made and none be removed
-// (noRemoval2459), the rename fails, and so does the remove of the
-// temporary file after it: the file's bytes were left there, under a
+// place. In a directory that lets a file be made and none be removed
+// (noRemoval2490: under an ACL on macOS, append-only on Linux, which the CI
+// job that makes such directories with sudo runs it in), the rename fails,
+// and so does the remove of the temporary file after it: the file's bytes were left there, under a
 // .cargoship-restore-<hex>.tmp name, and only the file's own failure was
 // said. Its failure names the temporary file now, where it is, why it is
 // left, and when it can be deleted, as #2523 names a probe it couldn't
 // remove.
 func TestRestore_NamesATemporaryFileItCouldntRemove(t *testing.T) {
 	t.Run("a write", func(t *testing.T) {
-		dest := noRemoval2459(t)
+		dest, reason := noRemoval2490(t, "temp-write")
 		root, err := os.OpenRoot(dest)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = root.Close() })
@@ -47,8 +50,7 @@ func TestRestore_NamesATemporaryFileItCouldntRemove(t *testing.T) {
 		left := tempsIn2533(t, dest)
 		require.Len(t, left, 1, "the temporary file is left: %v", err)
 		assert.ErrorContains(t, err, fmt.Sprintf("its temporary file %q, which holds what was written of it, is left "+
-			"there, as it couldn't be removed (permission denied)", filepath.Join(dest, left[0])))
-		assert.ErrorContains(t, err, "delete it once the ACL or attributes of the directory that holds it allow it")
+			"there, as it couldn't be removed (%s): %s", filepath.Join(dest, left[0]), reason, deleteLeftOnce))
 	})
 
 	t.Run("a restore", func(t *testing.T) {
@@ -58,7 +60,7 @@ func TestRestore_NamesATemporaryFileItCouldntRemove(t *testing.T) {
 		m.ChecksumAlgorithm = ChecksumAlgorithmSHA256
 		m.Files[0].Checksum = sha256hex(a.content)
 		client := &rangeDownloader{object: plainTarZst(t, []framedFile{a}), honorRange: true}
-		dest := noRemoval2459(t)
+		dest, _ := noRemoval2490(t, "temp-restore")
 
 		stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), []string{a.name}, dest)
 		require.NoError(t, err)

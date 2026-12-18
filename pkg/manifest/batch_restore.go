@@ -1082,8 +1082,7 @@ func (a *atomicFile) discard() error {
 		return nil
 	}
 	return fmt.Errorf("its temporary file %q, which holds what was written of it, is left there, as it couldn't be "+
-		"removed (%v): delete it once the ACL or attributes of the directory that holds it allow it",
-		filepath.Join(a.root.Name(), filepath.FromSlash(a.tmp)), errOf(err))
+		"removed (%v): %s", filepath.Join(a.root.Name(), filepath.FromSlash(a.tmp)), errOf(err), deleteLeftOnce)
 }
 
 // withLeft is err, a file's failure, and then left, what discarding its
