@@ -483,43 +483,45 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 			}
 			return fmt.Sprintf(" net (%s at list prices)", costs.Dollars(least(a.ListCost, 100)))
 		}
-		// #2469: the least the savings can be, when a side is a bound.
-		atLeast := ""
-		if bounded {
-			atLeast = "at least "
-		}
+		// #2469: the least the savings can be, when a side is a bound
+		// (costs.Saving says "at least").
 		// #2488: the monthly savings' note is the rule the monitoring
 		// fees' is: a negative saving is an increase, not a "reduction".
 		// #2502's review: a saving under nothing is "-$X.XX", not "$-X.XX",
 		// and the annual savings say an increase is one; their reduction is
 		// the monthly line's.
+		// #2537: a saving under half a cent is "under $0.01", not "$0.00"
+		// (costs.Saving).
 		monthly, _ := changeNote(" ", cur.TotalMonthlyCost, cur.TotalMonthlyCost-result.Savings.MonthlySavings)
-		p("🎯 %s:  %s%s%s%s\n",
-			savingsStyle.Render("Monthly Savings"), atLeast,
-			savingsStyle.Render(costs.Dollars(least(result.Savings.MonthlySavings, 100))), atList(result.Savings.MonthlySavingsListNet),
+		p("🎯 %s:  %s%s%s\n",
+			savingsStyle.Render("Monthly Savings"),
+			savingsStyle.Render(costs.Saving(result.Savings.MonthlySavings, bounded)), atList(result.Savings.MonthlySavingsListNet),
 			monthly)
 		annual, more := changeNote(" ", cur.TotalAnnualCost, cur.TotalAnnualCost-result.Savings.AnnualSavings)
 		if !more {
 			annual = ""
 		}
-		p("📅 %s:   %s%s%s%s\n",
-			savingsStyle.Render("Annual Savings"), atLeast,
-			savingsStyle.Render(costs.Dollars(least(result.Savings.AnnualSavings, 100))), atList(result.Savings.AnnualSavingsListNet),
+		p("📅 %s:   %s%s%s\n",
+			savingsStyle.Render("Annual Savings"),
+			savingsStyle.Render(costs.Saving(result.Savings.AnnualSavings, bounded)), atList(result.Savings.AnnualSavingsListNet),
 			annual)
 		ln()
 
 		// Savings breakdown. #2502's review: each the least it can be when
-		// the savings are, as the recommendations say.
-		if result.Savings.MonitoringFeeSavings > 0 || result.Savings.MinimumSizeSavings > 0 {
+		// the savings are, as the recommendations say. #2537: one under
+		// half a cent read "$0.00/month"; it is "under $0.01/month", or
+		// under a bound "at least a fraction of a cent/month".
+		sv := result.Savings
+		if costs.Saves(sv.MonitoringFeeSavings) || costs.Saves(sv.MinimumSizeSavings) {
 			ln(headerStyle.Render("📊 Savings Breakdown:"))
-			if result.Savings.MonitoringFeeSavings > 0 {
-				p("   Monitoring fees:      %s$%.2f/month\n", atLeast, least(result.Savings.MonitoringFeeSavings, 100))
+			if costs.Saves(sv.MonitoringFeeSavings) {
+				p("   Monitoring fees:      %s/month\n", costs.Saving(sv.MonitoringFeeSavings, bounded))
 			}
-			if result.Savings.MinimumSizeSavings > 0 {
-				p("   Minimum size penalty: %s$%.2f/month\n", atLeast, least(result.Savings.MinimumSizeSavings, 100))
+			if costs.Saves(sv.MinimumSizeSavings) {
+				p("   Minimum size penalty: %s/month\n", costs.Saving(sv.MinimumSizeSavings, bounded))
 			}
-			if result.Savings.RequestCostSavings > 0 {
-				p("   Request costs:        %s$%.2f/month\n", atLeast, least(result.Savings.RequestCostSavings, 100))
+			if costs.Saves(sv.RequestCostSavings) {
+				p("   Request costs:        %s/month\n", costs.Saving(sv.RequestCostSavings, bounded))
 			}
 			ln()
 		}

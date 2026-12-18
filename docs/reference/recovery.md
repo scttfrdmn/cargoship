@@ -731,8 +731,7 @@ which it is:
   names under the dataset's key again, for example
   `aws s3 cp s3://BUCKET/KEY s3://BUCKET/KEY --sse aws:kms --sse-kms-key-id KEY_ARN`,
   or pass `--trust-plaintext-manifest`. When an encrypted version builds on
-  it, the refusal is of that version's key: pass `--trust-manifest-key` with
-  the key it is sealed under instead.
+  it, that flag isn't enough, and no other gets past it either (below).
 - **Someone stored junk over it,** to erase the evidence of the version's key
   and plant a version over it that leaves files out. `verify --deep` of the
   version stored over checks each chunk against the SHA-256 its manifest
@@ -741,6 +740,29 @@ which it is:
 
 A writer can also store a full version that doesn't build on the chain:
 `sync --force`, or an `upload` without `--incremental`.
+
+**Under an encrypted version.** A version sealed over plaintext ones is judged
+by the key of each data under a KMS key below it, down to an encrypted version
+([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). Data stored over
+there shows no key, and no flag can name a key that isn't shown. So since
+v0.54.0 ([#2541](https://github.com/scttfrdmn/cargoship/issues/2541)) the
+encrypted version is left unchecked whatever is trusted:
+
+```
+upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz couldn't be checked against how the data of upload 20261203-…, a plaintext version below it, is stored: its data was copied or re-stored outside KMS, or stored over, since its manifest was written: … No key trusted names a key that isn't shown, so no trust flag gets past this, …
+```
+
+A read refuses it, `verify` says it couldn't check the manifest, and `sync`,
+`upload --incremental` and a `ghostship` cycle sealing under that key refuse to
+build on it. A `HEAD` of that data that fails gets the same, with the failure
+in place of the date. Run the command again, as one that S3 or the network may
+not fail again clears. If it fails again, or the data was stored over, store
+the data again under the dataset's key, as above, or write a full version
+(`sync --force --kms-key-id KEY_ARN --encrypt-manifest`). Each read and write
+after a full version needs no flag. A restore that selects an older version
+still reads through the one stored over. The walk goes on below the data
+stored over, so a key below it that isn't the encrypted version's is refused
+too, and needs both keys trusted, as any change of key does.
 
 A version whose data was found outside KMS while its plaintext manifest records
 a KMS key, and is stored outside KMS since v0.44.0, gets the refusal
@@ -913,10 +935,17 @@ refusal names the key, the key it was judged against, and the version above:
   store data under it too.
 - **`the data of upload V, OBJECT, a plaintext version, is stored under KMS key
   OLD, and …`.** A version sealed over a plaintext one is judged, as a read judges
-  it, by the key of the first data under a KMS key at or below the plaintext
-  version. After `sync --kms-key-id NEW --encrypt-manifest` over a plaintext
-  dataset under OLD, pass `--trust-manifest-key OLD` on each run while the
-  plaintext versions are in the chain, or write a full version under NEW. A fleet
+  it, by the key of each data under a KMS key at or below the plaintext version,
+  down to the first encrypted version
+  ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). After `sync
+  --kms-key-id NEW --encrypt-manifest` over a plaintext dataset under OLD, pass
+  `--trust-manifest-key OLD` on each run while the plaintext versions are in the
+  chain, or write a full version under NEW. The same goes after `sync
+  --kms-key-id NEW` and then `sync --kms-key-id NEW --encrypt-manifest`: the
+  plaintext version under NEW doesn't vouch for the versions under OLD below it,
+  nor does one that only deleted files
+  ([#2501](https://github.com/scttfrdmn/cargoship/issues/2501)).
+  After two moves, the refusal names each older key. A fleet
   agent lists OLD in the signed config's `trust_manifest_keys`. Reads of the
   result need both keys, `--trust-manifest-key OLD --trust-manifest-key NEW`, as
   for any change of key.

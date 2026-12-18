@@ -97,6 +97,10 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		// failed it returns, beside any refusal (#2527 review, F3).
 		reason string
 		failed error
+		// below is, when CheckHead leaves the version unchecked for data below
+		// whose key isn't shown, which no trust flag gets past (#2541), that
+		// version; the reason is the failure's.
+		below string
 		// missing is what Missing names; unheaded, a chunk not HEADed, as
 		// the walk didn't HEAD it before.
 		missing  []string
@@ -111,9 +115,11 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		{name: "a sealed HEAD over a version refused by how its manifest is stored",
 			chain: []chainVersion{sealed("v3"), claimRefused("v2"), plain("v1")}, gone: []string{"v1"},
 			reason: claimRefusedReason, missing: []string{chunkOf("v1")}},
+		// #2541: data stored over below a sealed version shows no key, and
+		// the walk goes on below it, so it names what is missing there itself.
 		{name: "a sealed HEAD over a version whose data is stored over",
 			chain: []chainVersion{sealed("v3"), storedOver("v2"), plain("v1")}, gone: []string{"v1"},
-			reason: storedOverReason, missing: []string{chunkOf("v1")}},
+			reason: storedOverReason, below: "v2", missing: []string{chunkOf("v1")}},
 		{name: "a plaintext HEAD over a sealed version, below it data stored over",
 			chain: []chainVersion{plain("v4"), sealed("v3"), storedOver("v2"), plain("v1")}, gone: []string{"v3", "v1"},
 			reason: storedOverReason, missing: []string{chunkOf("v3"), chunkOf("v1")}},
@@ -125,7 +131,7 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		// its walk below names what is missing too.
 		{name: "an older sealed version over a version whose data is stored over",
 			chain: []chainVersion{sealed("v4"), sealed("v3"), storedOver("v2"), plain("v1")}, gone: []string{"v1"},
-			reason: storedOverReason, missing: []string{chunkOf("v1")}},
+			reason: storedOverReason, below: "v2", missing: []string{chunkOf("v1")}},
 		{name: "an older sealed version over a version refused by how its manifest is stored",
 			chain: []chainVersion{sealed("v4"), sealed("v3"), claimRefused("v2"), plain("v1")}, gone: []string{"v1"},
 			reason: claimRefusedReason, missing: []string{chunkOf("v1")}},
@@ -174,9 +180,19 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		{name: "a HEAD that failed below a sealed HEAD's refusal",
 			chain: []chainVersion{sealed("v4"), claimRefused("v3"), outside("v2"), plain("v1")}, throttled: "v2",
 			gone: []string{"v1"}, reason: claimRefusedReason, failed: slowDown, unheaded: chunkOf("v1")},
+		// #2541: v3's walk goes on past v2's data stored over, which leaves
+		// v3 unchecked whatever is trusted, naming v2, and the HEAD below
+		// that failed is a part of its own beside it.
 		{name: "a HEAD that failed below an older sealed version's refusal",
 			chain: []chainVersion{sealed("v4"), sealed("v3"), storedOver("v2"), plain("v1")}, throttled: "v1",
-			reason: storedOverReason, failed: slowDown},
+			below: "v2", reason: storedOverReason, failed: slowDown},
+		// #2559 review round 3, N1: #2527's row above, with v3 refused by how
+		// v2's manifest is stored, which ends its walk: the HEAD below that
+		// failed is sampleRest's (sealedOverPlaintextVerdict), a part of its
+		// own beside the refusal.
+		{name: "a HEAD that failed below an older sealed version's refusal by how a manifest is stored",
+			chain: []chainVersion{sealed("v4"), sealed("v3"), claimRefused("v2"), plain("v1")}, throttled: "v1",
+			reason: claimRefusedReason, failed: slowDown},
 		{name: "a HEAD that failed below data stored over, trusted on request",
 			chain: []chainVersion{storedOver("v3"), outside("v2"), plain("v1")}, throttled: "v2", gone: []string{"v1"},
 			trust: true, failed: slowDown, unheaded: chunkOf("v1")},
@@ -195,6 +211,11 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		{name: "data under another key below a sealed HEAD's refusal, only that key trusted",
 			chain: []chainVersion{sealed("v4"), claimRefused("v3"), underOther("v2"), underOther("v1")}, gone: []string{"v1"},
 			trustKeys: []string{other.KMSKeyID}, reason: claimRefusedReason, unheaded: chunkOf("v1")},
+		// #2404 review round 10, Nit C: a change of key is trusted only when
+		// both keys are, so the sealed key alone goes on past nothing.
+		{name: "data under another key below a sealed HEAD's refusal, only the sealed key trusted",
+			chain: []chainVersion{sealed("v4"), claimRefused("v3"), underOther("v2"), underOther("v1")}, gone: []string{"v1"},
+			trustKeys: []string{k.KMSKeyID}, reason: claimRefusedReason, unheaded: chunkOf("v1")},
 		{name: "data stored before v0.44.0 under another key whose version's manifest wasn't",
 			chain: []chainVersion{sealed("v4"), claimRefused("v3"),
 				{id: "v2", manifest: at(sses3, written), data: ptr(at(other, before44))}, pre44("v1")},
@@ -217,7 +238,15 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 			err := g.CheckHead(context.Background())
 
 			require.Error(t, err)
-			if tc.reason != "" {
+			var ue *ManifestUncheckedError
+			switch {
+			case tc.below != "":
+				// #2541: under a sealed version, left unchecked whatever is
+				// trusted, naming the version whose data's key wasn't shown.
+				require.ErrorAs(t, err, &ue)
+				assert.Equal(t, tc.below, ue.Below)
+				assert.Contains(t, ue.Error(), tc.reason)
+			case tc.reason != "":
 				assert.ErrorIs(t, err, ErrManifestDowngrade, "verify says the manifest is not trusted")
 				assert.Contains(t, err.Error(), tc.reason)
 			}

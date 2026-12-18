@@ -553,10 +553,11 @@ func LegacySlashedKey(readPrefix, key string) (legacy string, ok bool) {
 //     the entry that records such a key can say (cleanedFileKey). They have no
 //     other key.
 //   - A release before v0.44.0 stored an upload to s3://b//p under the prefix
-//     "/p" it recorded (IsRootedPrefix, #2132), so a manifest that records
-//     such a prefix, read from p, is read as stored (rootedKey). Its keys'
-//     other key is the one without the leading slash, and its others' the
-//     one with it (rootedTwin).
+//     "/p" it recorded (IsRootedPrefix, #2132), and its sync one to
+//     s3://b//p/ under "/p/" (#2545), so a manifest that records such a
+//     prefix, read from p, is read as stored (rootedKey). Its keys' other
+//     key is the one without the slashes, and its others' the one with them
+//     (rootedTwin).
 //   - Such a release stored a direct upload's files to s3://b//x//y with
 //     path.Join, which kept the leading slash and collapsed the "//", at
 //     "/x/y/uploads/<id>/…" (rootedCleanedPrefix, #2143). Such a key, which
@@ -565,8 +566,8 @@ func LegacySlashedKey(readPrefix, key string) (legacy string, ok bool) {
 //     prefix as path.Join cleaned it.
 type ObjectKeys struct {
 	recordedPrefix, readPrefix, bucket string
-	// rooted is the recorded prefix, "/p", when it is rooted (IsRootedPrefix)
-	// and the manifest is read from p; "" otherwise. rootedCleaned is that
+	// rooted is the recorded prefix, "/p" or "/p/", when it is rooted
+	// (IsRootedPrefix) and the manifest is read from p; "" otherwise. rootedCleaned is that
 	// prefix as path.Join cleaned it into a direct file's key, "/x/y" for
 	// "/x//y" (rootedCleanedPrefix), "" when it cleans to itself.
 	rooted, rootedCleaned string
@@ -765,7 +766,8 @@ func (k *ObjectKeys) prefixOf(s3Key string) string {
 // rootedKey returns the key a release before v0.44.0 stored the object s3Key
 // names at, for a manifest it wrote for s3://b//p, read from p (#2132): it
 // joined a relative chunk key to the prefix it recorded, "/p/uploads/<id>/…",
-// and recorded a direct file's key as it stored it, under "/p/". ok is false
+// or "/p//uploads/<id>/…" for the "/p/" its sync recorded for s3://b//p/
+// (#2545), and recorded a direct file's key as it stored it, under "/p/". ok is false
 // for any other key, which is resolved as every other manifest's is, and for
 // a manifest whose prefix isn't rooted. ResolveObjectKey drops the leading
 // slash, which names another object: such an upload couldn't be restored,
@@ -805,7 +807,10 @@ func (k *ObjectKeys) noteCleanedTwin(key, twin string) {
 // "p/…". An object that a release since v0.44.0 wrote for such a manifest,
 // as a balance or a resume does, is at the key without the slash, and a key
 // a relocated read re-roots names it without one. ok is false for a key
-// under neither, and for a manifest whose prefix isn't rooted.
+// under neither, and for a manifest whose prefix isn't rooted. For one that
+// records "/p/" (#2545), "/p//…" and "p/…" are each other's twins: the
+// key without the slashes is under the prefix as every release since
+// v0.44.0 writes it.
 //
 // #2143: a direct file's key in the prefix path.Join cleaned has its other
 // spelling there, "x/y/…" for "/x/y/…" and "/x/y/…" for "x/y/…", under
@@ -817,10 +822,11 @@ func (k *ObjectKeys) rootedTwin(key string) (twin string, ok bool) {
 	if t, found := k.cleanedTwin[key]; found {
 		return t, true
 	}
+	p := NormalizePrefix(k.rooted)
 	if rest, found := strings.CutPrefix(key, k.rooted+"/"); found && rest != "" {
-		return k.rooted[1:] + "/" + rest, true
+		return p + "/" + rest, true
 	}
-	if rest, found := strings.CutPrefix(key, k.rooted[1:]+"/"); found && rest != "" && !strings.HasPrefix(rest, "/") {
+	if rest, found := strings.CutPrefix(key, p+"/"); found && rest != "" && !strings.HasPrefix(rest, "/") {
 		return k.rooted + "/" + rest, true
 	}
 	return "", false

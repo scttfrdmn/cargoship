@@ -72,8 +72,8 @@ var extraFixtureSets = map[string][]string{
 	"v0.31.0": {"chain", "compacted"},
 	// The last release that kept the slash after the bucket in s3://b//x
 	// (rootedSet, #2132): from v0.44.0 (#1012) a prefix has no surrounding
-	// slashes.
-	"v0.43.1": {"rooted-direct", "rooted-chunked", "rooted-chain"},
+	// slashes. Its sync kept a trailing slash too (rootedSlashSet, #2545).
+	"v0.43.1": {"rooted-direct", "rooted-chunked", "rooted-chain", "rooted-slash-sync"},
 	// Direct objects under files/ (#1020), prune's backup and deletes fixed
 	// (#906, #1086), and the first chosen release whose balance keeps the
 	// chunks its files still name (#903, v0.42.0). Earlier balances fail
@@ -103,6 +103,22 @@ func rootedSet(set string) bool {
 	return strings.HasPrefix(set, "rooted-")
 }
 
+// rootedSlashSet reports whether set is a rooted set written to
+// s3://bucket//archives/, with the trailing slash (#2545). A sync before
+// v0.44.0 kept that slash too, as upload didn't: it recorded the prefix
+// "/archives/" and stored every key of the upload under
+// "/archives//uploads/<id>/". A file path can't hold the empty segment, so
+// the set's fixture.json records "/archives//" as KeyPrefix.
+func rootedSlashSet(set string) bool {
+	return strings.HasPrefix(set, "rooted-slash-")
+}
+
+// fixtureSetsEnv names the only sets a generation run captures, separated by
+// spaces, so a set added to a release's corpus is captured without
+// regenerating those committed: a run of every set rewrites each fixture
+// with new upload IDs. Empty captures every set.
+const fixtureSetsEnv = "CARGOSHIP_FIXTURE_SETS"
+
 // TestGenerateArchiveFixtures captures archives from released binaries. It skips
 // unless scripts/gen-archive-fixtures.sh has staged the binaries and named the
 // versions, so a normal `go test -tags e2e` run never runs one.
@@ -120,6 +136,12 @@ func TestGenerateArchiveFixtures(t *testing.T) {
 
 	// Every binary is checked before any runs.
 	versions := strings.Fields(versionList)
+	only := strings.Fields(os.Getenv(fixtureSetsEnv))
+	for _, set := range only {
+		if !slices.ContainsFunc(versions, func(v string) bool { return slices.Contains(fixtureSets(v), set) }) {
+			t.Fatalf("%s names %q, which the generator captures for none of %v", fixtureSetsEnv, set, versions)
+		}
+	}
 	for _, version := range versions {
 		if err := verifyReleaseBinary(filepath.Join(binDir, version), version); err != nil {
 			t.Fatalf("%s: refusing to run the binary: %v", version, err)
@@ -150,6 +172,9 @@ func TestGenerateArchiveFixtures(t *testing.T) {
 			}
 		})
 		for _, set := range fixtureSets(version) {
+			if len(only) > 0 && !slices.Contains(only, set) {
+				continue
+			}
 			t.Run(version+"/"+set, func(t *testing.T) {
 				generateFixture(t, newReleaseRun(t, version, bin, front, trap), set)
 			})
@@ -262,6 +287,11 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 		// #2132: the prefix as the release recorded it, so the readers'
 		// URL is s3://bucket//archives/uploads/<id>, as typed.
 		fm.Prefix, fm.KeyPrefix = "/"+fixturePrefix, "/"
+		if rootedSlashSet(set) {
+			// #2545: the URL as typed, s3://bucket//archives/, which the
+			// release's sync recorded as "/archives/".
+			fm.Prefix, fm.KeyPrefix = "/"+fixturePrefix+"/", "/"+fixturePrefix+"//"
+		}
 		r.prefix = fm.Prefix
 	}
 	dest := fmt.Sprintf("s3://%s/%s", bucket, fm.Prefix)
@@ -290,7 +320,10 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 	case "direct", "chunked", "rooted-direct", "rooted-chunked":
 		want = fixtureSourceFiles(t, src, fm.Layout)
 		fm.UploadIDs = []string{r.write(t, bucket, fm.Layout, upload...)}
-	case "chain", "compacted", "rooted-chain":
+	case "chain", "compacted", "rooted-chain", "rooted-slash-sync":
+		// rooted-slash-sync is the chain's three syncs, but v0.43.1 found
+		// none of its versions under "/archives//uploads/", so each is a
+		// full version of a dataset of its own (#2545).
 		want = map[string][]byte{}
 		for v := 1; v <= len(chainVersions); v++ {
 			for name, content := range writeChainVersion(t, src, v) {

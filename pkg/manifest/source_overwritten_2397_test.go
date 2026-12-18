@@ -289,22 +289,32 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 					named = chunkOf("v1") + " (and 2 more of its data objects)"
 				}
 				assert.Contains(t, err.Error(), "s3://b/"+named)
+				assert.Contains(t, err.Error(), "copied or re-stored outside KMS, or stored over, since its manifest")
+				if tc.chain[0].encrypted {
+					// #2541: under an encrypted HEAD, the key v1's data was
+					// under, which the HEAD is judged by (#2515), isn't
+					// shown, and no flag can name a key that isn't: v2 is
+					// unchecked whatever is trusted. It took --trust-manifest-key
+					// naming v2's key alone (#2404 review item 6), which got
+					// past the keys below too.
+					var ue *ManifestUncheckedError
+					require.ErrorAs(t, err, &ue)
+					assert.Equal(t, "v1", ue.Below)
+					assert.ErrorIs(t, err, ErrDataStoredOver)
+					f, chain = build()
+					g := NewManifestStorageGuard(f, "b", "p", head).Chain(chain).Trust(true).TrustKeys([]string{k2.KMSKeyID})
+					require.ErrorAs(t, g.CheckHead(ctx), &ue, "no flag gets past it")
+					break
+				}
 				// #2404 review item 7: a refusal, which plain verify reports
 				// as "not trusted", not a check that couldn't run. A refusal
 				// doesn't unwrap to its reason, so ErrDataStoredOver is in
 				// its message, not its chain.
 				assert.ErrorIs(t, err, ErrManifestDowngrade, "verify reports it as not trusted")
-				assert.Contains(t, err.Error(), "copied or re-stored outside KMS, or stored over, since its manifest")
 				// Item 6: under a plaintext HEAD --trust-plaintext-manifest
-				// gets past it; under an encrypted one it is the HEAD's key
-				// that isn't shown, so it takes --trust-manifest-key.
+				// gets past it.
 				f, chain = build()
 				g := NewManifestStorageGuard(f, "b", "p", head).Chain(chain).Trust(true)
-				if tc.chain[0].encrypted {
-					assert.ErrorIs(t, g.CheckHead(ctx), ErrManifestKeyNotTrusted)
-					f, chain = build()
-					g = NewManifestStorageGuard(f, "b", "p", head).Chain(chain).TrustKeys([]string{k2.KMSKeyID})
-				}
 				require.NoError(t, g.CheckHead(ctx))
 				require.NotEmpty(t, g.Notes())
 				assert.Contains(t, strings.Join(g.Notes(), "\n"), "or stored over, since its manifest")
@@ -493,12 +503,19 @@ func TestManifestStorageGuard_AFurtherSampleThatCantBeReadEndsTheSearch(t *testi
 			require.Error(t, err, "a restore must not read through the version")
 			assert.ErrorIs(t, err, ErrManifestDowngrade)
 
+			// #2541: the trust flags got past it, v2's key among them, and so
+			// past the key v1's data is under, K1, which the 400 hid: a change
+			// of key from K1 trusted with K2 alone. No flag gets past v2 now:
+			// none can name a key that isn't shown.
 			f, chain = build()
 			g = NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).FailReads().Trust(true).TrustKeys([]string{k2.KMSKeyID})
 			_, err = g.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(c3)})
-			require.NoError(t, err, "the trust flags get past it")
-			require.NoError(t, g.Err())
-			assert.NotEmpty(t, g.Notes())
+			require.Error(t, err, "no trust flag gets past it")
+			assert.Equal(t, []string{"unchecked v2"}, refusedVersions(g.Err()), "v1's own refusal trusted: %q", g.Notes())
+			var ue *ManifestUncheckedError
+			require.ErrorAs(t, g.Err(), &ue)
+			assert.Equal(t, "v1", ue.Below)
+			assert.ErrorIs(t, ue, sseC)
 		})
 	}
 }
@@ -639,7 +656,9 @@ func TestManifestStorageGuard_ASampleThatFailsIsJudgedByHowItFailed(t *testing.T
 			case refused:
 				assert.ErrorIs(t, err, ErrManifestDowngrade)
 				assert.Contains(t, err.Error(), tc.err.Error())
-				assert.NotErrorIs(t, err, ErrManifestUnchecked)
+				// #2541: v1's own check refuses it; v2, judged by v1's key,
+				// is left unchecked, as no flag can name a key not shown.
+				assert.ElementsMatch(t, []string{"refused v1", "unchecked v2"}, refusedVersions(g.Err()))
 			case unseen:
 				// Judged by the object read: c3, under K1, beside v1's
 				// manifest stored under the AWS managed key.
@@ -650,9 +669,27 @@ func TestManifestStorageGuard_ASampleThatFailsIsJudgedByHowItFailed(t *testing.T
 			f, chain = build()
 			g = NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).FailReads().Trust(true).TrustKeys([]string{k1.KMSKeyID})
 			_, err = g.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(c3)})
-			require.NoError(t, err, "the trust flags get past it")
+			if tc.want == unseen {
+				require.NoError(t, err, "the trust flags get past it")
+				require.NoError(t, g.Err())
+				assert.NotEmpty(t, g.Notes())
+				return
+			}
+			// #2541: they get past v1's own check, but not v2's, which is
+			// judged by the key of v1's data (#2515): the failure hid it, and
+			// no flag can name a key that isn't shown. A retry that HEADs the
+			// data reads, as the chain is genuine.
+			require.Error(t, err, "no trust flag gets past v2")
+			assert.Equal(t, []string{"unchecked v2"}, refusedVersions(g.Err()))
+			var ue *ManifestUncheckedError
+			require.ErrorAs(t, g.Err(), &ue)
+			assert.Equal(t, "v1", ue.Below)
+			assert.NotContains(t, ue.Error(), "--trust-", "no flag gets past it, so none is named")
+			f, chain = buildChain(tc.chain)
+			g = NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).FailReads()
+			_, err = g.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(c3)})
+			require.NoError(t, err, "run again, it reads")
 			require.NoError(t, g.Err())
-			assert.NotEmpty(t, g.Notes())
 		})
 	}
 }

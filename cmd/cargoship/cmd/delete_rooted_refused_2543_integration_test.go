@@ -75,7 +75,10 @@ func TestDelete_ADependentUnderTheRootedPrefixWhoseReadIsRefusedRefuses(t *testi
 	assert.NotContains(t, out, "Deletion complete!")
 	assert.Contains(t, err.Error(), "could not be read")
 	assert.Contains(t, err.Error(), v2, "it names the version it can't read")
-	assert.Contains(t, err.Error(), "S3 refused the read of s3://"+e.bucket+"//x/uploads/"+v2+"/")
+	// #2545: and of /x//uploads/<v2>/, where a sync before v0.44.0 to
+	// s3://b//x/ stored one.
+	assert.Contains(t, err.Error(), "S3 refused the reads of s3://"+e.bucket+"//x/uploads/"+v2+"/ and s3://"+e.bucket+
+		"//x//uploads/"+v2+"/")
 	assert.Equal(t, before, e.bucketState(t, prefix), "nothing was deleted")
 }
 
@@ -92,6 +95,11 @@ func TestDelete_ADependentUnderTheRootedPrefixWhoseReadIsRefusedRefuses(t *testi
 // (round 3 of the #2529 review): reached with nothing of the upload under
 // x/uploads/<id>/ (notStoredError), and with an object there too
 // (probeRootedOrphan).
+//
+// #2549 (N2, N3): with an object there too, the refusal said "delete
+// couldn't read it" of a read S3 refused, as the probe wasn't given the
+// read's error, and the load had printed "No manifest: upload … saved none"
+// before the refusal said where its manifest is.
 func TestDelete_AnUploadUnderTheRootedPrefixWhoseReadIsRefusedRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -99,7 +107,7 @@ func TestDelete_AnUploadUnderTheRootedPrefixWhoseReadIsRefusedRefuses(t *testing
 		refused string
 	}{
 		{name: "all of it under the rooted prefix", refused: "S3 refused delete's read there ("},
-		{name: "an object of it under the prefix too", current: true, refused: "delete couldn't read it"},
+		{name: "an object of it under the prefix too", current: true, refused: "S3 refused delete's read there ("},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)
@@ -133,6 +141,7 @@ func TestDelete_AnUploadUnderTheRootedPrefixWhoseReadIsRefusedRefuses(t *testing
 					"//x/uploads/*", "%v", args)
 				assert.NotContains(t, msg, "it has no manifest", "%v: it has one", args)
 				assert.NotContains(t, msg, "To remove them by hand", "%v: that removes a complete upload", args)
+				assert.NotContains(t, out, "No manifest: upload "+v1, "%v: nor is it said to have none before", args)
 			}
 		})
 	}

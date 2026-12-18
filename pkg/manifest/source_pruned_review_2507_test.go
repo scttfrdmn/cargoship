@@ -151,15 +151,17 @@ func TestManifestStorageGuard_APlaintextHeadOverACompactedVersion(t *testing.T) 
 	}
 }
 
-// TestManifestStorageGuard_ARotationPlantOverACompactedVersion documents a
-// limit the #2507 review's N1 found, #2515: a read takes a deletion-only
-// version whose manifest is stored under the key the version over it is
-// sealed under as a key change to that key (#2501), and so does it for a
-// plant of both under a key the planter can use. v3, sealed under K1 over
-// d, a planted deletion-only version stored under K1, over the compacted v2
-// under the dataset's key, is read with no word, as the same plant with d
-// naming one object of its own under K1 already was. A writer under the
-// dataset's key refuses v3. When #2515 is fixed, the reads refuse it too.
+// TestManifestStorageGuard_ARotationPlantOverACompactedVersion pins the limit
+// the #2507 review's N1 found, #2515: a read took a deletion-only version
+// whose manifest is stored under the key the version over it is sealed under
+// as a key change to that key (#2501), and so did it for a plant of both
+// under a key the planter can use. v3, sealed under K1 over d, a planted
+// deletion-only version stored under K1, over the compacted v2 under the
+// dataset's key, was read with no word, as the same plant with d naming one
+// object of its own under K1 was. With #2515, d is evidence as data under K1
+// is, and the walk goes on below it to the pruned objects under the
+// dataset's key: the reads refuse v3 too, as a writer under the dataset's
+// key does.
 func TestManifestStorageGuard_ARotationPlantOverACompactedVersion(t *testing.T) {
 	ds := sealedK2
 	chain := []chainVersion{
@@ -167,21 +169,30 @@ func TestManifestStorageGuard_ARotationPlantOverACompactedVersion(t *testing.T) 
 		{id: "d", manifest: sealedAt(sealedK1), claim: sealedK1.KMSKeyID},
 		compacted2507(ds, sealedAt(ds)),
 	}
-	require.NoError(t, verify2507(chain), "verify: #2515")
-	require.NoError(t, read2507(chain, false, chunkOf("v3"), chunkOf("v1")), "restore: #2515")
+	for what, err := range map[string]error{
+		"verify":  verify2507(chain),
+		"restore": read2507(chain, false, chunkOf("v3"), chunkOf("v1")),
+	} {
+		require.ErrorIs(t, err, ErrManifestKeyNotTrusted, what)
+		assert.Contains(t, err.Error(), "upload v3's encrypted manifest", what)
+		assert.Contains(t, err.Error(), "--trust-manifest-key "+ds.KMSKeyID, what)
+	}
 	require.ErrorIs(t, write2507(chain, ds.KMSKeyID), ErrManifestKeyNotTrusted, "a writer under the dataset's key")
 }
 
 // TestManifestStorageGuard_AFailedHEADOfARotationsManifestIsntAKeyChange pins
-// the #2507 review's N2. A HEAD of a deletion-only version's manifest that
-// failed (a throttle, a 5xx) was taken to show no key change (#2501), so a
-// genuine dataset rotated by a deletion-only sync was refused with the
-// rotation charged to the encrypted version over it, and told to trust both
-// keys, and a writer under the new key was too. A writer fails as for a
-// failed HEAD of data: the version couldn't be checked, which a retry may.
-// A read's refusal stays a key change, which needs both keys trusted (round
-// 2, M1: TestManifestStorageGuard_AFailedHEADOfARotationsManifestTrustsNoKey),
-// but it names the HEAD that failed, and says to run it again first.
+// the #2507 review's N2, as #2515 judges it. A HEAD of a deletion-only
+// version's manifest that failed (a throttle, a 5xx) was taken to show no key
+// change (#2501). A read's refusal stays a key change, which needs both keys
+// trusted (round 2, M1:
+// TestManifestStorageGuard_AFailedHEADOfARotationsManifestTrustsNoKey). The
+// HEAD shows nothing either way, and with #2515 nothing it could show passes
+// v3: v2's manifest under K2 is evidence as data under K2 is, and v1's data
+// below it, under K1, is judged whatever v2 shows. So the refusal names K1,
+// not the HEAD, nor says to run it again, as a retry is refused the same way
+// (TestManifestStorageGuard_ARotationsFailedHEADIsNamedWhereARetryCanPassIt
+// names it where one can pass). A writer under the new key refuses K1 as
+// well, beside the version's own check that couldn't HEAD v2's manifest.
 func TestManifestStorageGuard_AFailedHEADOfARotationsManifestIsntAKeyChange(t *testing.T) {
 	throttled := &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate"}
 	rotation := UploadKey("p", "v2", ManifestFileNameGZ)
@@ -194,25 +205,26 @@ func TestManifestStorageGuard_AFailedHEADOfARotationsManifestIsntAKeyChange(t *t
 		return NewManifestStorageGuard(f, "b", "p", chain[0].id).Chain(c)
 	}
 
-	retry := "But first run it again: upload v2, below it, names no data and records a KMS key for it"
+	retry := "But first run it again"
 	err := guard([]chainVersion{v3, v2, v1}).CheckHead(context.Background())
 	require.ErrorIs(t, err, ErrManifestKeyNotTrusted, "verify")
-	assert.Contains(t, err.Error(), retry, "verify")
-	assert.Contains(t, err.Error(), "a HEAD of that manifest failed: HEAD s3://b/"+rotation, "verify")
-	assert.Contains(t, err.Error(), "SlowDown", "verify")
+	assert.Contains(t, err.Error(), "--trust-manifest-key "+sealedK1.KMSKeyID, "verify")
+	assert.NotContains(t, err.Error(), retry, "verify")
 
 	g := guard([]chainVersion{v3, v2, v1}).FailReads()
 	_, err = g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"),
 		Key: aws.String(chunkOf("v3"))})
 	require.ErrorIs(t, err, ErrManifestKeyNotTrusted, "restore")
 	assert.Contains(t, err.Error(), "upload v3's encrypted manifest", "restore")
-	assert.Contains(t, err.Error(), retry, "restore")
-	assert.Contains(t, err.Error(), "SlowDown", "restore")
+	assert.Contains(t, err.Error(), "--trust-manifest-key "+sealedK1.KMSKeyID, "restore")
+	assert.NotContains(t, err.Error(), retry, "restore")
 
 	err = guard([]chainVersion{v2, v1}).WriterKeys([]string{sealedK2.KMSKeyID}).WriterSeals(true).
 		CheckChain(context.Background())
-	require.ErrorIs(t, err, ErrManifestUnchecked, "writer")
-	assert.NotErrorIs(t, err, ErrManifestKeyNotTrusted, "writer")
+	require.ErrorIs(t, err, ErrManifestKeyNotTrusted, "writer: K1, below v2")
+	assert.Contains(t, err.Error(), "the data of upload v1, "+chunkOf("v1"), "writer")
+	require.ErrorIs(t, err, ErrManifestUnchecked, "writer: v2's own check")
+	assert.Contains(t, err.Error(), "SlowDown", "writer")
 }
 
 // TestManifestStorageGuard_AFailedHEADOfARotationsManifestTrustsNoKey pins
@@ -223,7 +235,9 @@ func TestManifestStorageGuard_AFailedHEADOfARotationsManifestIsntAKeyChange(t *t
 // which it doesn't trust, and a read trusting only the new key got past a
 // key change that needs both. --trust-plaintext-manifest doesn't trust a
 // key. A HEAD that failed as for an SSE-C object stored over the manifest
-// (a 400) does as a throttle does.
+// (a 400) does as a throttle does. With #2515 the walk judges v1's key past
+// v2 whatever v2 shows, so the writer refuses K1, as it would were the HEAD
+// to pass, and the refusals don't name the HEAD, which changes nothing.
 func TestManifestStorageGuard_AFailedHEADOfARotationsManifestTrustsNoKey(t *testing.T) {
 	rotation := UploadKey("p", "v2", ManifestFileNameGZ)
 	v1 := chainVersion{id: "v1", manifest: sealedAt(sealedK1), data: sealedData(sealedK1), claim: sealedK1.KMSKeyID}
@@ -249,16 +263,16 @@ func TestManifestStorageGuard_AFailedHEADOfARotationsManifestTrustsNoKey(t *test
 		t.Run(code+"/a writer under the new key", func(t *testing.T) {
 			err := guard([]chainVersion{v2, v1}).WriterKeys([]string{sealedK2.KMSKeyID}).WriterSeals(true).
 				CheckChain(context.Background())
-			require.ErrorIs(t, err, ErrManifestUnchecked, "unchecked, which the flag doesn't note")
-			assert.Contains(t, err.Error(), code)
+			require.ErrorIs(t, err, ErrManifestKeyNotTrusted, "K1, which the flag doesn't trust")
+			assert.Contains(t, err.Error(), "the data of upload v1, "+chunkOf("v1"))
+			assert.Contains(t, err.Error(), "--trust-manifest-key "+sealedK1.KMSKeyID)
 		})
 		t.Run(code+"/a restore trusting the new key", func(t *testing.T) {
 			err := read(sealedK2.KMSKeyID)
 			require.ErrorIs(t, err, ErrManifestKeyNotTrusted, "a key change, which needs both keys")
 			msg := err.Error()
 			assert.Contains(t, msg, sealedK1.KMSKeyID, "it names the key below")
-			assert.Contains(t, msg, "upload v2", "it names the rotation it couldn't check")
-			assert.Contains(t, msg, code, "it names the failed HEAD")
+			assert.NotContains(t, msg, "But first run it again", "a retry is refused the same way")
 		})
 		t.Run(code+"/a restore trusting both keys", func(t *testing.T) {
 			require.NoError(t, read(sealedK1.KMSKeyID, sealedK2.KMSKeyID))

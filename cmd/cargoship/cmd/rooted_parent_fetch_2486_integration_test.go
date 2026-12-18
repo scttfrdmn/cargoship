@@ -190,13 +190,21 @@ func TestBuildOn_ARefusedReadOfTheRootedParentSaysWhereItMayBe(t *testing.T) {
 			require.Error(t, err, out)
 			t.Log(err)
 			msg := err.Error()
-			assert.Contains(t, msg, "S3 refused the read of s3://"+e.bucket+"//x/uploads/"+parent+"/, where it may be, as a "+
-				"release before v0.44.0 stored an upload to s3://"+e.bucket+"//x there", "it names where the parent may be")
+			// #2545: and /x//uploads/<id>/, where a sync before v0.44.0 to
+			// s3://b//x/ stored one.
+			assert.Contains(t, msg, "S3 refused the reads of s3://"+e.bucket+"//x/uploads/"+parent+"/ and s3://"+e.bucket+
+				"//x//uploads/"+parent+"/, where it may be, as a release before v0.44.0 stored an upload to s3://"+e.bucket+
+				"//x at the first, and a sync before v0.44.0 stored one to s3://"+e.bucket+"//x/ at the second",
+				"it names where the parent may be")
 			assert.Equal(t, before, e.bucketState(t, prefix), "nothing was written")
-			assert.Contains(t, msg, "To read it, allow s3:GetObject on arn:aws:s3:::"+e.bucket+"//x/uploads/* and retry; "+
-				"or, with a role that may, move that version to s3://"+e.bucket+"/x/uploads/"+parent+"/, as `aws s3 mv "+
-				"--recursive s3://"+e.bucket+"//x/uploads/"+parent+"/ s3://"+e.bucket+"/x/uploads/"+parent+"/` moves it, "+
-				"and retry; or, to back up this source now, ")
+			mv := func(from string) string {
+				return "`aws s3 mv --recursive s3://" + e.bucket + "/" + from + parent + "/ s3://" + e.bucket + "/x/uploads/" +
+					parent + "/`"
+			}
+			assert.Contains(t, msg, "To read it, allow s3:GetObject on arn:aws:s3:::"+e.bucket+"//x/uploads/* and "+
+				"arn:aws:s3:::"+e.bucket+"//x//uploads/* and retry; or, with a role that may, move that version to s3://"+
+				e.bucket+"/x/uploads/"+parent+"/ from whichever of the two holds it, as "+mv("/x/uploads/")+" or "+
+				mv("/x//uploads/")+" moves it, and retry; or, to back up this source now, ")
 			if sync {
 				assert.Contains(t, msg, "rerun with --force to upload every file as a full version of the dataset")
 				assert.NotContains(t, msg, "as a new full version", "that reads as a new dataset")

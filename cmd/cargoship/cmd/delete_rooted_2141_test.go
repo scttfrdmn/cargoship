@@ -102,22 +102,22 @@ func TestRootedOrphanProbe(t *testing.T) {
 	ctx := context.Background()
 	assert.Nil(t, rootedOrphanRoots("", "u"))
 	for _, p := range []string{"p", "/p", "p/"} {
-		assert.Equal(t, []string{"/p/uploads/u/"}, rootedOrphanRoots(p, "u"), p)
+		assert.Equal(t, []string{"/p/uploads/u/", "/p//uploads/u/"}, rootedOrphanRoots(p, "u"), p)
 	}
-	assert.Equal(t, []string{"/x//y/uploads/u/", "/x/y/uploads/u/"}, rootedOrphanRoots("x//y", "u"))
+	assert.Equal(t, []string{"/x//y/uploads/u/", "/x/y/uploads/u/", "/x//y//uploads/u/"}, rootedOrphanRoots("x//y", "u"))
 
-	probe, err := probeRootedOrphan(ctx, &fakeLister{}, "b", "p", "u", nil)
+	probe, err := probeRootedOrphan(ctx, &fakeLister{}, "b", "p", "u", nil, nil)
 	require.NoError(t, err)
 	assert.Nil(t, probe, "nothing there")
 	_, err = probeRootedOrphan(ctx, &fakeLister{pageSize: 1, objects: map[string]int64{"/p/uploads/u/" +
-		manifest.PartialManifestFileNameGZ: 1}}, "b", "p", "u", nil)
+		manifest.PartialManifestFileNameGZ: 1}}, "b", "p", "u", nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "refusing to delete upload u: it has no manifest, and objects of it are under "+
 		"s3://b//p/uploads/u/")
 	assert.Contains(t, err.Error(), pipeline.StrayPrefixRemovalGuide)
 
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
-	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u", nil)
+	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u", nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, probe)
 	var w bytes.Buffer
@@ -135,15 +135,15 @@ func TestRootedOrphanProbe(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "upload a records manifest format 2.2")
 	assert.Contains(t, err.Error(), "Allow s3:ListBucket on the prefix /p/uploads/u/")
-	err = (&rootedOrphanProbe{objects: &rootedListing{root: "/p/uploads/u/", err: errors.New("SlowDown")}}).judge(&w, "b",
+	err = (&rootedOrphanProbe{objects: []*rootedListing{{root: "/p/uploads/u/", err: errors.New("SlowDown")}}}).judge(&w, "b",
 		"p", "u", nil)
 	require.ErrorContains(t, err, "Fix the listing")
 	assert.NoError(t, (*rootedOrphanProbe)(nil).judge(&w, "b", "p", "u", nil))
 
 	// #2484: a failed listing of the multipart uploads there is judged so
 	// too, with no object there or with its listing refused as well.
-	open := &rootedListing{root: "/p/uploads/u/", err: denied}
-	probe, err = probeRootedOrphan(ctx, &fakeLister{}, "b", "p", "u", open)
+	open := []*rootedListing{{root: "/p/uploads/u/", err: denied}}
+	probe, err = probeRootedOrphan(ctx, &fakeLister{}, "b", "p", "u", open, nil)
 	require.NoError(t, err)
 	require.NotNil(t, probe, "the multipart uploads there couldn't be listed")
 	w.Reset()
@@ -156,10 +156,10 @@ func TestRootedOrphanProbe(t *testing.T) {
 	assert.Contains(t, err.Error(), "whether multipart uploads of it are open under s3://b//p/uploads/u/ too")
 	assert.Contains(t, err.Error(), "such a release may have left one open, as upload a records manifest format 2.2")
 	assert.Contains(t, err.Error(), "Allow s3:ListBucketMultipartUploads on the bucket b")
-	err = (&rootedOrphanProbe{open: &rootedListing{root: "/p/uploads/u/", err: errors.New("SlowDown")}}).judge(&w, "b",
+	err = (&rootedOrphanProbe{open: []*rootedListing{{root: "/p/uploads/u/", err: errors.New("SlowDown")}}}).judge(&w, "b",
 		"p", "u", nil)
 	require.ErrorContains(t, err, "Fix the listing")
-	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u", open)
+	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u", open, nil)
 	require.NoError(t, err)
 	w.Reset()
 	require.NoError(t, probe.judge(&w, "b", "p", "u", nil))
@@ -208,15 +208,22 @@ func TestListRootedUploadIDs(t *testing.T) {
 		"/p/uploads/b/" + manifest.PartialManifestFileNameGZ: 1,
 		"/p/uploads/c/shard-0/chunk-0.tar.zst":               1,
 		"p/uploads/d/" + manifest.ManifestFileNameGZ:         1,
+		"/p//uploads/e/" + manifest.ManifestFileNameGZ:       1,
 	}}
-	final, interrupted, err := listRootedUploadIDs(context.Background(), f, "bucket", "p")
+	final, interrupted, err := listRootedUploadIDs(context.Background(), f, "bucket", "/p/uploads/")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"a"}, final)
 	assert.Equal(t, []string{"b"}, interrupted)
 	assert.Equal(t, []string{"/p/uploads/", "/p/uploads/", "/p/uploads/"}, f.prefixes, "it lists /p/uploads/ only, page by page")
+	f.prefixes = nil
+	final, interrupted, err = listRootedUploadIDs(context.Background(), f, "bucket", "/p//uploads/")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"e"}, final, "and /p//uploads/, where a sync before v0.44.0 stored one to s3://b//p/ (#2545)")
+	assert.Empty(t, interrupted)
+	assert.Equal(t, []string{"/p//uploads/"}, f.prefixes)
 
 	f.err = errors.New("AccessDenied")
-	_, _, err = listRootedUploadIDs(context.Background(), f, "bucket", "p")
+	_, _, err = listRootedUploadIDs(context.Background(), f, "bucket", "/p/uploads/")
 	require.Error(t, err)
 	msg := rootedListingError("bucket", "/p/uploads/", "u", "upload u records manifest format 2.2", err).Error()
 	assert.Contains(t, msg, "refusing to delete upload u: a version stored under s3://bucket//p/uploads/, where a release "+
@@ -304,6 +311,8 @@ func TestRootedMultipartRoots(t *testing.T) {
 			[]string{"/x/uploads/u/"}, nil},
 		{"not the cleaned root", &manifest.Manifest{UploadID: "u", Prefix: "/x//y"}, "x//y", "u",
 			[]string{"/x//y/uploads/u/"}, []string{"/x/y/uploads/u/"}},
+		{"the slash root of one that records /x/ (#2545)", &manifest.Manifest{UploadID: "u", Prefix: "/x/"}, "x", "u",
+			[]string{"/x//uploads/u/"}, []string{"/x/uploads/u/"}},
 		{"none for a copy under another prefix", &manifest.Manifest{UploadID: "u", Prefix: "/x"}, "y", "u", nil, nil},
 		{"none for one that records p", &manifest.Manifest{UploadID: "u", Prefix: "x"}, "x", "u", nil, nil},
 	} {
@@ -314,7 +323,8 @@ func TestRootedMultipartRoots(t *testing.T) {
 		})
 	}
 	listed, skipped := orphanMultipartRoots("x//y", "u")
-	assert.Equal(t, []string{"/x//y/uploads/u/"}, listed, "an upload with no manifest's too")
+	assert.Equal(t, []string{"/x//y/uploads/u/", "/x//y//uploads/u/"}, listed, "an upload with no manifest's too, "+
+		"under both of its own roots (#2545)")
 	assert.Equal(t, []string{"/x/y/uploads/u/"}, skipped)
 	listed, skipped = orphanMultipartRoots("", "u")
 	assert.Empty(t, listed, "none at a bucket root")
