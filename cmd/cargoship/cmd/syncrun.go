@@ -1336,12 +1336,37 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		case err != nil:
 			return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, err)
 		case len(gone) > 0:
+			// #2492: a version held rooted, under /p/uploads/<id>/, isn't
+			// deleted: it gets #2141's full version, and says so.
+			rooted, rest, strays, denied, rerr := splitRooted(ctx, p, gone)
+			if rerr != nil {
+				return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, rerr)
+			}
+			if len(rest) == 0 {
+				return *fullVersionForRooted(p, cached.UploadID, rooted, false), nil
+			}
+			// The #2526 review, N2: held rooted, it would restore.
+			restores := "doesn't restore"
+			if denied != nil {
+				restores = "may not restore"
+			}
 			cause := fmt.Sprintf("upload %s, the version this source's manifest cache builds on, reads files from %s, "+
 				"which %s no longer in s3://%s/%s (deleted, as `cargoship delete --allow-dependents` deletes a version "+
-				"others build on), so the dataset as cached doesn't restore", cached.UploadID, uploadList(gone),
-				isAre(len(gone)), p.bucket, p.prefix)
+				"others build on), so the dataset as cached %s", cached.UploadID, uploadList(rest), isAre(len(rest)),
+				p.bucket, p.prefix, restores)
+			if denied != nil {
+				cause += fmt.Sprintf(". Or %s %s %s", uploadList(rest), isAre(len(rest)), rootedUnlisted(p, rest, denied))
+			}
+			if len(strays) > 0 {
+				cause += rootedStrays(p, strays)
+			}
+			kept := ""
+			if len(rooted) > 0 {
+				cause += ". It also reads files from " + heldRootedAncestors(p, rooted, false)
+				kept = rootedAncestorsKept(p, rooted)
+			}
 			return cachedParentCheck{gone: true, cause: cause, warning: cause + ". This cycle uploads every file " +
-				"again as a full version of the dataset instead of chaining to it"}, nil
+				"again as a full version of the dataset instead of chaining to it" + kept}, nil
 		}
 		// #2016 review, item 5: after #1643's check, so a listing of the
 		// chain S3 denies doesn't hide a version it found deleted.

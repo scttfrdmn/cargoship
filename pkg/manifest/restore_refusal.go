@@ -43,7 +43,10 @@ import (
 // they can't be, or in one made there. It tries as the restore does
 // (writeRefusal), leaving nothing. A refusal says which directory it made
 // is left, as it couldn't remove it, as an ACL that lets a directory be
-// made there and none be removed leaves it.
+// made there and none be removed leaves it. #2490, the #2523 review, F1:
+// where it doesn't refuse the restore, it says so on its warnings
+// (leftDir): the restore makes the directory too, but `restore jobs
+// check`, and a Glacier restore without --wait, don't restore.
 func (se *SelectiveExtractor) RestoreRefusal(ctx context.Context, targets []string, destDir string) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -54,8 +57,12 @@ func (se *SelectiveExtractor) RestoreRefusal(ctx context.Context, targets []stri
 		if rerr := removeMadeDirs(made); left == nil {
 			left = rerr
 		}
-		if err != nil && left != nil {
+		switch {
+		case left == nil:
+		case err != nil:
 			err = fmt.Errorf("%w; a directory it made to check is left there, as it couldn't be removed: %v", err, left)
+		default:
+			se.leftDir(left)
 		}
 	}()
 	if err != nil {
@@ -68,6 +75,19 @@ func (se *SelectiveExtractor) RestoreRefusal(ctx context.Context, targets []stri
 		return err
 	}
 	return ctx.Err()
+}
+
+// leftDir says on se's warnings that left, the error of a directory
+// RestoreRefusal made to check the destination and couldn't remove, left
+// it there, naming it, escaped, and why (#2490, the #2523 review, F1).
+func (se *SelectiveExtractor) leftDir(left error) {
+	path, why := "", left
+	var pe *fs.PathError
+	if errors.As(left, &pe) {
+		path, why = pe.Path, pe.Err
+	}
+	_, _ = fmt.Fprintf(se.warnings(), "⚠️  Couldn't remove %q, a directory made to check the restore's destination, so it "+
+		"is left there (%v): the restore makes it too; otherwise %s\n", path, why, deleteLeftOnce)
 }
 
 // ConditionalRefusal is a refusal of a whole restore that DryRunRefusal

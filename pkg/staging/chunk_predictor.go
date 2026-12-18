@@ -349,8 +349,9 @@ func (ec *EntropyCalculator) CalculateEntropy(data []byte) float64 {
 		return 0
 	}
 
-	// Count byte frequencies
-	freq := make(map[byte]int)
+	// Count byte frequencies. #2498: in an array, not a map, whose
+	// updates were a third of the analysis's time.
+	var freq [256]int
 	for _, b := range data {
 		freq[b]++
 	}
@@ -484,45 +485,84 @@ func (cpd *ContentPatternDetector) detectPatternsInternal(data []byte, offset in
 	return patterns
 }
 
-// detectRepetitivePatterns detects repetitive byte sequences.
+// detectRepetitivePatterns detects repetitive byte sequences: for each
+// pattern length from 16 to 256 bytes, each run of three or more copies of
+// a pattern in a row, the leftmost first, the search going on after it.
+//
+// #2498: it tried each length at each offset, comparing the pattern there
+// with what follows: about 3.9M comparisons in a 16 KiB window, and data
+// with no repeats, as a compressed archive is, made them all. A 16 MiB part
+// took 9 s to analyse. k copies of a pattern of length L at start are the
+// same as data[i] == data[i+L] at each i in [start, start+(k-1)L), so
+// three copies are 2L such matches in a row (matchRun), and the search
+// finds the same runs probing one offset in 2L.
 func (cpd *ContentPatternDetector) detectRepetitivePatterns(data []byte, offset int64) []ContentPattern {
 	patterns := make([]ContentPattern, 0)
 	minPatternLength := 16
 	minRepetitions := 3
 
 	for patternLen := minPatternLength; patternLen <= 256 && patternLen < len(data)/minRepetitions; patternLen++ {
-		for start := 0; start <= len(data)-patternLen*minRepetitions; start++ {
-			pattern := data[start : start+patternLen]
-			repetitions := 1
-
-			// Count consecutive repetitions
-			pos := start + patternLen
-			for pos+patternLen <= len(data) {
-				if bytes.Equal(data[pos:pos+patternLen], pattern) {
-					repetitions++
-					pos += patternLen
-				} else {
-					break
-				}
+		need := (minRepetitions - 1) * patternLen
+		for from := 0; ; {
+			start, end, ok := matchRun(data, patternLen, need, from)
+			if !ok {
+				break
 			}
-
-			if repetitions >= minRepetitions {
-				totalLength := int64(repetitions * patternLen)
-				patterns = append(patterns, ContentPattern{
-					Type:            PatternRepetitive,
-					Offset:          offset + int64(start),
-					Length:          totalLength,
-					Frequency:       float64(repetitions),
-					Compressibility: 0.95, // Highly compressible
-				})
-
-				// Skip past this pattern
-				start = pos - 1
-			}
+			repetitions := 1 + (end-start)/patternLen
+			patterns = append(patterns, ContentPattern{
+				Type:            PatternRepetitive,
+				Offset:          offset + int64(start),
+				Length:          int64(repetitions * patternLen),
+				Frequency:       float64(repetitions),
+				Compressibility: 0.95, // Highly compressible
+			})
+			// Search on past this pattern.
+			from = start + repetitions*patternLen
 		}
 	}
 
 	return patterns
+}
+
+// matchRun is the first run of need or more offsets i in a row, from from
+// on, at each of which data[i] == data[i+period]: [start, end), with end
+// where the run ends, or ok false if there is none. Each need offsets in a
+// row hold one of from+need-1, from+2*need-1, and so on, so only those are
+// probed, and the offsets either side of a probe only where it matches.
+func matchRun(data []byte, period, need, from int) (start, end int, ok bool) {
+	match := func(i int) bool { return i+period < len(data) && data[i] == data[i+period] }
+	for p := from + need - 1; p+period < len(data); {
+		if !match(p) {
+			p += need
+			continue
+		}
+		a := p
+		for a > from && match(a-1) {
+			a--
+		}
+		// A run of patterned data may go to the window's end: it is found
+		// a block at a time.
+		b := p + 1 + sameFor(data[p+1:], data[p+1+period:])
+		if b-a >= need {
+			return a, b, true
+		}
+		// Too short, and a longer run starts after b, which doesn't match.
+		from = b + 1
+		p = from + need - 1
+	}
+	return 0, 0, false
+}
+
+// sameFor is how many bytes x and y begin with alike.
+func sameFor(x, y []byte) int {
+	n := min(len(x), len(y))
+	i := 0
+	for ; i+64 <= n && bytes.Equal(x[i:i+64], y[i:i+64]); i += 64 {
+	}
+	for i < n && x[i] == y[i] {
+		i++
+	}
+	return i
 }
 
 // detectStructuredPatterns detects structured data patterns.

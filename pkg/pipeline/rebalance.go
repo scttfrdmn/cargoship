@@ -12,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"math/bits"
 	"slices"
 	"sort"
 	"strings"
@@ -1120,12 +1121,6 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 	// one), and store their keys relative to the manifest's prefix like every
 	// other chunk. Building them from config.Prefix put a leading "/" on every key
 	// of an upload at the bucket root.
-	nextID := 0
-	for _, c := range m.Chunks {
-		if c.ID >= nextID {
-			nextID = c.ID + 1
-		}
-	}
 	// #1791 review: and a random offset above them, so each run's keys are its
 	// own. Two balances of one upload (overlapping cron runs, a retry while the
 	// first is still going) numbered their chunks alike and wrote the same
@@ -1136,7 +1131,10 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 	if err != nil {
 		return err
 	}
-	nextID += offset
+	nextID, err := firstNewChunkID(m.Chunks, offset, len(extractedFilesByTarget))
+	if err != nil {
+		return err
+	}
 	ext := ".tar.zst"
 	if config.CompressionType == "none" || config.CompressionType == "" {
 		ext = ".tar" // restore decodes by key extension (#452)
@@ -1372,9 +1370,51 @@ func graceContext(ctx context.Context, d time.Duration) (context.Context, contex
 }
 
 // rebalanceIDSpace is the size of the space each run's first new chunk ID is
-// offset by (#1791 review). Two runs of one upload draw the same offset with
-// odds of 1 in 2^40, and the IDs stay far below the largest int.
-const rebalanceIDSpace = 1 << 40
+// offset by (#1791 review): 2^40, or 2^20 in a 32-bit build. Two runs of one
+// upload draw the same offset with odds of 1 in that. A 32-bit int can't hold
+// 2^40, and the offset was truncated there, to a negative ID as often as not
+// (#2500). Each run numbers its chunks above the last's, so an int holds at
+// least 2^23 runs' worth of IDs (2^11 in a 32-bit build), and a run past that
+// is refused (firstNewChunkID).
+const rebalanceIDSpace = 1 << (bits.UintSize / 32 * 20)
+
+// firstNewChunkID returns the ID of the first of n new chunks, numbered
+// above every ID in chunks and offset by offset (rebalanceIDOffset). It
+// refuses IDs an int doesn't hold (#2516 review): each run numbers its
+// chunks above the last's, so the IDs only climb, and past the top of an
+// int they wrapped, negative and silent, to chunk-rebalance--N keys that
+// IsRebalanceChunkKey doesn't take for a balance's, and that accrual
+// refuses. A 32-bit build gets there after about 2^11 to 2^12 runs of one
+// upload; a 64-bit one after 2^23 or more, or at once for a manifest with a
+// chunk at the int's highest ID, which only a corrupt one has.
+func firstNewChunkID(chunks []manifest.ChunkEntry, offset, n int) (int, error) {
+	next := 0
+	for _, c := range chunks {
+		if c.ID == math.MaxInt {
+			return 0, fmt.Errorf("rebalance refused, nothing was written: chunk %d has the highest ID an int holds, "+
+				"which leaves none above it for a new chunk; only a corrupt manifest has such an ID", c.ID)
+		}
+		if c.ID >= next {
+			next = c.ID + 1
+		}
+	}
+	if next > math.MaxInt-offset-n {
+		ids := "IDs"
+		if n == 1 {
+			ids = "ID"
+		}
+		why := "only a manifest whose chunk IDs are near the top of an int gets there"
+		if bits.UintSize == 32 {
+			why = "a 32-bit build numbers each run's chunks above the last run's, up to 2^20 higher, so one upload's " +
+				"IDs run out after about 2^11 runs: balance it with a 64-bit build (a 32-bit build refuses the IDs " +
+				"that one writes, which it can't hold, when it reads the manifest)"
+		}
+		return 0, fmt.Errorf("rebalance refused, nothing was written: this run's %d new chunk %s would overflow an "+
+			"int, numbered above the manifest's highest, %d, and a random offset of %d up from it; %s", n, ids,
+			next-1, offset, why)
+	}
+	return next + offset, nil
+}
 
 // rebalanceIDOffset returns a random offset in [1, rebalanceIDSpace).
 func rebalanceIDOffset() (int, error) {
