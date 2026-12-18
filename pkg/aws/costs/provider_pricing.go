@@ -96,10 +96,14 @@ func GetProviderPricing(provider StorageProvider, region string) *ProviderPricin
 	}
 }
 
-// CalculateProviderStorageCost calculates storage cost for a provider
+// CalculateProviderStorageCost calculates storage cost for a provider. The
+// product is rounded (float64), as in pricing.Rate.Cost: a caller summing it
+// otherwise had it fused into the sum on arm64, so a bucket's storage summed
+// across its classes differed in its last bits from the same storage summed
+// elsewhere, and chunking a Wasabi bucket saved 2e-16 a month (#2556).
 func (p *ProviderPricing) CalculateProviderStorageCost(sizeGB float64) float64 {
 	sizeTB := sizeGB / 1024
-	return sizeTB * p.StoragePricePerTB
+	return float64(sizeTB * p.StoragePricePerTB)
 }
 
 // CalculateProviderRequestCost calculates request costs for a provider
@@ -115,7 +119,7 @@ func (p *ProviderPricing) CalculateProviderMonitoringCost(objectCount int64) flo
 	if !p.HasMonitoringFees {
 		return 0
 	}
-	return (float64(objectCount) / 1000.0) * p.MonitoringFeePerK
+	return float64((float64(objectCount) / 1000.0) * p.MonitoringFeePerK) // rounded, as the storage cost is (#2556)
 }
 
 // Describe says how p prices a bucket (#1397): CargoShip's own flat rates for

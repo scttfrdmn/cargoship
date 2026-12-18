@@ -713,8 +713,6 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 	avgFileSize := stats.AverageSize / (1024 * 1024) // MB
 	smallFilePct := float64(stats.SmallFiles) / float64(stats.ObjectCount) * 100
 	mediumFilePct := float64(stats.MediumFiles) / float64(stats.ObjectCount) * 100
-	largeFilePct := float64(stats.LargeFiles) / float64(stats.ObjectCount) * 100
-	hugeFilePct := float64(stats.HugeFiles) / float64(stats.ObjectCount) * 100
 
 	if avgFileSize < 1.0 {
 		recommendations = append(recommendations,
@@ -728,7 +726,12 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 	} else if mediumFilePct > 50 {
 		recommendations = append(recommendations,
 			fmt.Sprintf("📦 MEDIUM FILES WORKLOAD: %.0f%% of files 1-100MB - good chunking candidate", mediumFilePct))
-	} else if largeFilePct+hugeFilePct > 50 {
+	} else if large := stats.LargeFiles + stats.HugeFiles; 2*large > stats.ObjectCount {
+		// #2556: over half is a count, and the share one division. Two
+		// percentages summed read over half of exactly half, by the
+		// rounding arm64 or amd64 gave the sum: arm64 fuses one's
+		// multiplication into it.
+		largeFilePct := float64(100*large) / float64(stats.ObjectCount)
 		// #2506: monitoring fees only when chunking saves some; STANDARD
 		// and most classes charge none.
 		gain := "the object count"
@@ -736,7 +739,7 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 			gain = "monitoring fees"
 		}
 		recommendations = append(recommendations,
-			fmt.Sprintf("📦 LARGE FILES WORKLOAD: %.0f%% of files >100MB - chunking still reduces %s", largeFilePct+hugeFilePct, gain))
+			fmt.Sprintf("📦 LARGE FILES WORKLOAD: %.0f%% of files >100MB - chunking still reduces %s", largeFilePct, gain))
 	}
 
 	// Object count recommendations

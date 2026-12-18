@@ -1,4 +1,14 @@
 // Package costs provides cost estimation and optimization for CargoShip AWS operations
+//
+// A gate on a computed float, a line printed or a figure kept for being over
+// a threshold or not 0, compares counts (integer arithmetic) or allows a
+// tolerance, never > 0 or == 0 on a difference of two costs. Go may fuse a
+// multiplication into the addition or subtraction that follows it (an FMA on
+// arm64, not on amd64), rounding once where the other architecture rounds
+// twice: a cost less itself worked out another way is then the product's
+// rounding, its last bits, not 0. Where two figures must agree to the bit,
+// round each product with an explicit float64 conversion, as
+// pricing.Rate.Cost does (#2556).
 package costs
 
 import (
