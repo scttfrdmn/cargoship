@@ -291,6 +291,20 @@ number of objects the upload stores with `--objects` (one per file for a direct
 upload, one per chunk otherwise); without it, it assumes one per 100 MiB and
 says so (`objects_assumed` in `--json`).
 
+`cost estimate` gives what the data costs each month apart from what its upload
+costs once. **Monthly Cost** is the storage and INTELLIGENT_TIERING's monitoring
+fee, a month. **One-Time Cost** is the upload's requests and its data transfer
+in, which is free. **First Month** is the two together, which is how the
+[spend recorded](#what-spend-means) after an upload is figured. In `--json` they
+are `monthly_cost`, `one_time_cost` and `total_cost`, each with its
+`_list_net`. A cost budget is charged neither figure: its gate charges the
+storage to the end of the budget's window, and the requests once (see
+[The budget gate](/guides/cost/budgets#the-budget-gate)). Before v0.54.0 the
+text gave the first month as `Total Cost: $X/month`, and so added the upload's
+requests to every month: 1 GiB in 1,048,576 objects in STANDARD read
+`$5.2659/month`, where its storage is $0.0230 a month and the $5.2429 of PUTs
+is paid once ([#2546](https://github.com/scttfrdmn/cargoship/issues/2546)).
+
 ## What spend means
 
 The spend CargoShip records is the estimate made when an upload, sync or
