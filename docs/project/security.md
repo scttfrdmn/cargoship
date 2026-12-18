@@ -231,28 +231,35 @@ reader then judges the key against the dataset's:
   judged by the key the alias names now: the read or the writer asks KMS
   (`kms:DescribeKey`, once for each alias it meets). So an alias re-pointed
   since that data was stored is a change of key too, and needs both keys
-  trusted, as a writer's re-point does (above). One that can't resolve the
-  alias, because `kms:DescribeKey` is denied or fails, notes the alias and
-  judges the version as before. Data stored since v0.51.0 outside KMS, with
-  SSE-S3 or no encryption, while its version's manifest records a KMS key for
-  it, leaves a version sealed over it unchecked for every read, whatever is
-  trusted, and a writer refuses it: no CargoShip writer since v0.51.0 stores
-  that, and data outside KMS shows nothing of the key it was stored under, so
-  trusting a key, the account's `aws/s3` key or any other, doesn't vouch for
-  it. Before, a read that trusted the seal key and plaintext manifests read
-  it. The ways out are to store that data again under the key its manifest
-  records (`aws s3 cp` with `--sse aws:kms --sse-kms-key-id KEY`, onto
-  itself), or to write a full version (`sync --force`). Older data outside
-  KMS may be a resume's (#1527, below), and is judged as before. So is a
-  manifest that records no key, and data stored, with its version's manifest,
-  before v0.44.0, as above.
+  trusted, as a writer's re-point does (above). One that may not resolve the
+  alias, because `kms:DescribeKey` is denied, the alias isn't found, or it has
+  no KMS client, notes the alias and judges the version as before. A failure
+  KMS or the network may not repeat (a throttle, a 5xx, a timeout) leaves the
+  version sealed over it unchecked instead, and a writer refuses it, until
+  the command run again resolves the alias. A writer given the alias itself,
+  as its `--kms-key-id` or a fleet config's `kms_key_id`, takes a version that
+  records it as recording its own key, with no request: a write-only fleet
+  writer may make no `kms:DescribeKey`. Data stored since v0.51.0 outside KMS,
+  with SSE-S3 or no encryption, while its version's manifest records a KMS key
+  for it, a key ARN, a key ID or an alias, resolved or not, leaves a version
+  sealed over it unchecked for every read, whatever is trusted, and a writer
+  refuses it: no CargoShip writer since v0.51.0 stores that, and data outside
+  KMS shows nothing of the key it was stored under, so trusting a key, the
+  account's `aws/s3` key or any other, doesn't vouch for it. Before, a read
+  that trusted the seal key and plaintext manifests read it. The ways out are
+  to store that data again under the key its manifest records (`aws s3 cp`
+  with `--sse aws:kms --sse-kms-key-id KEY`, onto itself), or to write a full
+  version (`sync --force`). Older data outside KMS may be a resume's (#1527,
+  below), and is judged as before. So is a manifest that records no key, and
+  data stored, with its version's manifest, before v0.44.0, as above.
   **What this can't detect:**
   - A version whose manifest records no key, its data stored again under
     someone else's key. A dataset may move into KMS partway down its chain, so
     nothing disagrees.
   - A version whose manifest records an alias, read or written by a role that
-    can't resolve it. It notes the alias and reads as before, so for that role
-    a change of key stays open. Give it `kms:DescribeKey` on the alias.
+    may not resolve it. It notes the alias and reads as before, so for that
+    role a change of key stays open. Give it `kms:DescribeKey` on the alias.
+    The check of data outside KMS (above) applies to it either way.
   - Someone who stores the data again under their key, and the version's
     manifest again with the record edited to their key (or the data outside
     KMS, and the record edited to no key), leaves nothing that disagrees. A

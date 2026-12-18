@@ -781,7 +781,7 @@ trusted, and `sync`, `upload --incremental` and a `ghostship` cycle refuse to
 build on it:
 
 ```
-upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz couldn't be checked against how the data of upload 20261203-…, a plaintext version below it, is stored: its data is stored outside KMS while its manifest records a KMS key for it: upload 20261203-…'s data object s3://my-bucket/archives/uploads/20261203-…/… is stored with SSE-S3 (AES256), on 2026-12-15T…, while its manifest records its data under arn:aws:kms:…:key/…. No CargoShip writer since v0.51.0 stores a version's data outside KMS while its manifest records a key … Trusting a key, the account's aws/s3 key or any other, doesn't vouch for data outside KMS. …
+upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz couldn't be checked against how the data of upload 20261203-…, a plaintext version below it, is stored: its data is stored outside KMS while its manifest records a KMS key for it: upload 20261203-…'s data object s3://my-bucket/archives/uploads/20261203-…/… is stored with SSE-S3 (AES256), not under a KMS key, on 2026-12-15T…, while its manifest records its data under arn:aws:kms:…:key/…. No CargoShip writer since v0.51.0 stores a version's data outside KMS while its manifest records a key … Trusting a key, the account's aws/s3 key or any other, doesn't vouch for data outside KMS. … If you stored that data outside KMS, or a release before v0.51.0 did, by a resume that added --kms-key-id, store it again under arn:aws:kms:…:key/…, the KMS key its manifest records (aws s3 cp with --sse aws:kms --sse-kms-key-id arn:aws:kms:…:key/…, onto itself), or write a full version, which builds on none …
 ```
 
 No CargoShip writer since v0.51.0 stores that, and data outside KMS shows
@@ -793,6 +793,15 @@ key its manifest records
 (`aws s3 cp s3://BUCKET/KEY s3://BUCKET/KEY --sse aws:kms --sse-kms-key-id KEY_ARN`),
 or write a full version (`sync --force --kms-key-id KEY_ARN --encrypt-manifest`).
 If nobody you know stored it outside KMS, treat it as an incident, as above.
+The manifest may record an alias, which needs no `kms:DescribeKey` here: what
+it records shows a KMS key, whichever key the alias names.
+
+The cut-off is the release of v0.51.0 (2026-12-05), not when you upgraded. A
+release before v0.51.0 that ran a resume after that date, adding
+`--kms-key-id` to an upload started without it, stored the first part of that
+upload outside KMS in just this way, and a version sealed over it is refused
+too. The ways out are the same: store that data again under the key its
+manifest records, or write a full version.
 
 #### Objects missing below an encrypted version
 
@@ -859,11 +868,16 @@ key the alias names now, which the read or writer resolves with
 arn:aws:kms:…:key/… now`, and its way out says so. An alias re-pointed since
 that data was stored names the new key, so a re-point is a change of key here
 too: trust both keys, or write a full version. A role that may not call
-`kms:DescribeKey` on the alias, or whose call fails, notes
-`… records its data under alias/my-key, an alias this reader couldn't resolve
-to the key it names (kms:DescribeKey: …)` and judges the version as before,
-which leaves the change of key unchecked for it. Give it `kms:DescribeKey` on
-the alias.
+`kms:DescribeKey` on the alias (denied, the alias not found, or no KMS client)
+notes `… records its data under alias/my-key, an alias this reader couldn't
+resolve to the key it names (kms:DescribeKey: …)` and judges the version as
+before, which leaves the change of key unchecked for it. Give it
+`kms:DescribeKey` on the alias. A failure KMS or the network may not repeat (a
+throttle, a 5xx, a timeout) leaves the encrypted version unchecked instead,
+`… and kms:DescribeKey of it failed: … That is a failure KMS or the network
+may not repeat`: run the command again. A writer given the alias itself
+(`--kms-key-id alias/my-key`, or a fleet config's `kms_key_id`) takes a
+version that records it as its own, and makes no `kms:DescribeKey` for it.
 
 - **You stored the data again under the new key** (an in-place
   `aws s3 cp --sse aws:kms --sse-kms-key-id NEW`, or S3 Batch Operations): both
