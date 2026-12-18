@@ -136,7 +136,9 @@ func printKeptUnderCleanedRoot(w io.Writer, bucket string, kept []string, upload
 // a run of a release before v0.44.0 for s3://b//p stored it, as it said
 // "nothing else is stored" of an upload stored only there (the #2472 review,
 // I1): an object there is rootedOrphanError, and a listing that fails is
-// named.
+// named. Then under its root under the prefix as path.Join cleaned it, where
+// a direct run before v0.52.0 stored its files (cleanedNotStoredError, the
+// #2572 review, (b)).
 func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID string, open *rootedListing,
 	notFound error) error {
 	root, err := rootHoldingObjects(ctx, c, bucket, rootedOrphanRoots(prefix, uploadID))
@@ -148,7 +150,11 @@ func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, pr
 			"uploads/%s/; whether anything is stored under s3://%s/%s, where a release before v0.44.0 stored an upload to "+
 			"s3://%s//%s, can't be told (%v); check the upload ID and the prefix (%w)", uploadID, bucket, prefix, uploadID,
 			bucket, root, bucket, manifest.NormalizePrefix(prefix), err, notFound)
-	case open != nil: // #2484
+	}
+	if err := cleanedNotStoredError(ctx, c, bucket, prefix, uploadID, notFound); err != nil {
+		return err
+	}
+	if open != nil { // #2484
 		return fmt.Errorf("no manifest is stored for upload %s under s3://%s/%s, and nothing else is stored under its "+
 			"uploads/%s/; whether a multipart upload of it is open under s3://%s/%s, where a release before v0.44.0 "+
 			"stored an upload to s3://%s//%s, can't be told (%v); check the upload ID and the prefix (%w)", uploadID,
@@ -156,6 +162,41 @@ func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, pr
 	}
 	return fmt.Errorf("no manifest is stored for upload %s under s3://%s/%s, and nothing else is stored under its uploads/%s/; "+
 		"check the upload ID and the prefix (%w)", uploadID, bucket, prefix, uploadID, notFound)
+}
+
+// cleanedNotStoredError is notStoredError for upload uploadID when objects
+// are stored under its root under prefix as path.Join cleaned it
+// (cleanedUploadRoot), or whether any are can't be told; nil otherwise (the
+// #2572 review, (b)). A direct run of a release before v0.52.0 to a prefix
+// with a // or a . or .. segment stores nothing under its uploads/<id>/
+// until it first saves its partial manifest, and its files there, so one
+// that stopped before that left only them; and so did a delete of such an
+// upload by an earlier release (#2568). The error said "nothing else is
+// stored" of the upload, and to check the upload ID and the prefix, which
+// were right. No manifest binds the objects to the upload, so delete names
+// them and deletes nothing.
+func cleanedNotStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID string,
+	notFound error) error {
+	root := cleanedUploadRoot(prefix, uploadID)
+	if root == "" {
+		return nil
+	}
+	at, err := rootHoldingObjects(ctx, c, bucket, []string{root})
+	switch {
+	case err != nil:
+		return fmt.Errorf("no manifest is stored for upload %s under s3://%s/%s, and nothing else is stored under its "+
+			"uploads/%s/; whether anything is stored under s3://%s/%s, where a direct upload of a release from v0.31.0 to "+
+			"v0.51.1 to s3://%s/%s stored its files, can't be told (%v); check the upload ID and the prefix (%w)", uploadID,
+			bucket, prefix, uploadID, bucket, root, bucket, prefix, err, notFound)
+	case at != "":
+		return fmt.Errorf("no manifest is stored for upload %s under s3://%s/%s, and nothing else is stored under its "+
+			"uploads/%s/, but objects are stored under s3://%s/%s, where a direct upload of a release from v0.31.0 to "+
+			"v0.51.1 to s3://%s/%s stored its files: a run of one that stopped before it first saved its partial manifest "+
+			"leaves them there, and so did a delete of such an upload by an earlier release. With no manifest to say they "+
+			"are this upload's, delete doesn't delete them; if they are, remove them by hand (%s) (%w)", uploadID, bucket,
+			prefix, uploadID, bucket, root, bucket, prefix, pipeline.StrayPrefixRemovalGuide, notFound)
+	}
+	return nil
 }
 
 // planRootedDelete returns what a delete of upload m, read under prefix in
