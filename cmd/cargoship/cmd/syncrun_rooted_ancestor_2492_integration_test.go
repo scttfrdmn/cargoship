@@ -54,8 +54,9 @@ func rootedListingRole2492(base *s3.Client, writerPrefix string) *s3.Client {
 // TestRunOneSync_ARootedAncestorIsNotCalledDeletedOrLost pins #2492. A
 // write-only writer's cycle builds on its manifest cache entry. The dataset
 // it records reads a.txt from v1, an older version, held rooted: its objects
-// are under /writers/w1/uploads/<v1>/, where a release before v0.44.0, or a
-// resume before v0.44.0, stored them. The cycle stores a full version, as
+// are under /writers/w1/uploads/<v1>/, where a release before v0.44.0 stored
+// them all, or a v0.44.0–v0.51.1 resume its data. The cycle stores a full
+// version, as
 // #2141 decided. But it said why wrongly:
 //   - with v1's manifest there too, #1643's check found nothing of v1 under
 //     the prefix, and said it was deleted;
@@ -68,12 +69,14 @@ func rootedListingRole2492(base *s3.Client, writerPrefix string) *s3.Client {
 // moved or deleted. A role that can't list there gets the old reason, which
 // now says the version may be held rooted there instead.
 //
-// The #2553 review, N3: v1 may be held rooted under /writers/w1//uploads/<v1>/
-// instead, where a sync before v0.44.0 stored an upload to s3://b//writers/w1/,
-// typed with the trailing slash, and a resume before v0.44.0 of one the data
-// it stored (#2545). The check looked under /writers/w1/uploads/<v1>/ only,
-// and called it deleted or lost. It names the root it is under, and the
-// upload a release stored there; a role that can't list names both.
+// The #2553 review, N3: the readers look under /writers/w1//uploads/<v1>/
+// too, where a sync before v0.44.0 stored an upload to s3://b//writers/w1/,
+// typed with the trailing slash (#2545), and so does this check now. It
+// looked under /writers/w1/uploads/<v1>/ only, and called a version there
+// deleted or lost. It names the root it is under, and the upload a release
+// stored there; a role that can't list names both. Round 2: no release is
+// known to leave a dataset a cycle caches reading data there (rootedRootsOf),
+// so the slash rows build that layout by hand.
 func TestRunOneSync_ARootedAncestorIsNotCalledDeletedOrLost(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -148,8 +151,8 @@ func TestRunOneSync_ARootedAncestorIsNotCalledDeletedOrLost(t *testing.T) {
 				assert.Contains(t, ss.Warning, "which this writer's role can't list", "it can't tell, and says so")
 				// The #2553 review, N3: v1 may be under either rooted root.
 				assert.Contains(t, ss.Warning, "is held rooted under s3://"+e.bucket+"/"+rootedRoot+" or s3://"+e.bucket+
-					"/"+slashRoot+", where a release before v0.44.0, or a resume before v0.44.0, stored the objects of an "+
-					"upload to "+rootedTo+" or "+slashTo+", which this writer's role can't list")
+					"/"+slashRoot+", where a release before v0.52.0 stored the objects of an upload to "+rootedTo+" or "+
+					slashTo+", which this writer's role can't list")
 				// The #2526 review, N2: held rooted, it would restore; N3:
 				// that cause is a sentence of its own.
 				assert.Contains(t, ss.Warning, "may not restore")
@@ -163,8 +166,8 @@ func TestRunOneSync_ARootedAncestorIsNotCalledDeletedOrLost(t *testing.T) {
 				assert.NotContains(t, ss.Warning, wrong, "v1 is neither deleted nor lost")
 			}
 			assert.Contains(t, ss.Warning, "held rooted")
-			assert.Contains(t, ss.Warning, " under s3://"+e.bucket+"/"+root+", where a release before v0.44.0, or a "+
-				"resume before v0.44.0, stored them for an upload to "+to, "it names the upload stored there")
+			assert.Contains(t, ss.Warning, " under s3://"+e.bucket+"/"+root+", where a release before v0.52.0 stored "+
+				"them for an upload to "+to, "it names the upload stored there")
 			if tc.slash {
 				assert.NotContains(t, ss.Warning, "s3://"+e.bucket+"//"+p.prefix+"/uploads/"+v1+"/",
 					"nor a root v1 isn't under")
@@ -370,11 +373,14 @@ func TestRunOneSync_AnAncestorPartlyLostIsntCalledHeldRooted(t *testing.T) {
 // rootSlashData2545 is rootUpload for the layout of #2545: upload id, which
 // this build stored under prefix, is one whose manifest at
 // prefix/uploads/<id>/ records the prefix "/"+prefix+"/", with its data
-// objects under /prefix//uploads/<id>/. That is what a resume before
-// v0.44.0 left of a state a release before v0.44.0 saved for
-// s3://b//prefix/, typed with the trailing slash: it stored the data at the
-// keys that prefix built, and the manifest under the prefix normalized
-// (#2132). The emulator keeps /prefix//uploads/<id>/ apart from
+// objects under /prefix//uploads/<id>/. A v0.44.0–v0.51.1 resume of a state
+// a sync before v0.44.0 saved for s3://b//prefix/, typed with the trailing
+// slash, stored the manifest under the prefix normalized (UploadKey) and
+// its chunks at the keys the prefix as saved built (objectKeyFor), so only
+// its chunks: its direct files went under /prefix/uploads/<id>/, as
+// path.Join built their keys until v0.52.0. No release is known to leave a
+// dataset a cycle caches reading data there (rootedRootsOf, the #2553
+// review, round 2), so this moves every data object there by hand. The emulator keeps /prefix//uploads/<id>/ apart from
 // prefix/uploads/<id>/ in an unversioned bucket, as it doesn't "/k" and "k"
 // (#2142), and it must find nothing at the key moved. An unversioned bucket
 // it is: in a versioned one, the emulator's delimited listing of

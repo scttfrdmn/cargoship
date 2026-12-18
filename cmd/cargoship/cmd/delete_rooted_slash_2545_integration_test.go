@@ -244,7 +244,7 @@ func TestDelete_ARefusedReadUnderTheSlashRootNamesEveryGrantTheReadTakes(t *test
 			"S3 refused delete's reads of s3://%[1]s//x/uploads/%[2]s/ and s3://%[1]s//x//uploads/%[2]s/ ("},
 		{"the grant on /x//uploads/ alone", func(k string) bool {
 			return strings.HasPrefix(k, "/x/") && !strings.HasPrefix(k, "/x//uploads/")
-		}, "S3 refused delete's read of s3://%[1]s//x/uploads/%[2]s/, which it reads first, so it didn't read there ("},
+		}, "S3 refused delete's read of s3://%[1]s//x/uploads/%[2]s/, which it reads first, so it didn't take the one there ("},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)

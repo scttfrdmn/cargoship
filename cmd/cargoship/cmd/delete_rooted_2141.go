@@ -767,8 +767,10 @@ func rootedOrphanError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 
 // rootedReadRefusal says which roots S3 refused rr, the read of a manifest
 // that is under root (#2553 review, I1): "there", when root is the first.
-// The read looks under /p/uploads/ before /p//uploads/, and a refusal of the
-// first stops it, so one under the second wasn't read at all.
+// The read looks under /p/uploads/ before /p//uploads/, and after a refusal
+// of the first it reads the second but doesn't take what it finds there
+// (manifest.RootedReadRefusedError), so as not to pass by the first (the
+// #2553 review, round 2, N1).
 func rootedReadRefusal(bucket, root string, rr *manifest.RootedReadRefusedError) string {
 	refused := rr.Roots()
 	if i := slices.Index(refused, root); i >= 0 {
@@ -779,7 +781,7 @@ func rootedReadRefusal(bucket, root string, rr *manifest.RootedReadRefusedError)
 	case refused[0] == root:
 		return fmt.Sprintf("S3 refused delete's read there (%v)", rr.Err)
 	case !slices.Contains(refused, root):
-		return fmt.Sprintf("S3 refused delete's read of %s, which it reads first, so it didn't read there (%v)", at, rr.Err)
+		return fmt.Sprintf("S3 refused delete's read of %s, which it reads first, so it didn't take the one there (%v)", at, rr.Err)
 	}
 	return fmt.Sprintf("S3 refused delete's reads of %s (%v)", at, rr.Err)
 }

@@ -12,15 +12,22 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// rootedRootsOf returns where a release before v0.44.0 stored the objects
-// of upload id for an upload to s3://b//prefix (#2132), and its sync for
-// s3://b//prefix/, typed with the trailing slash (#2545), as did a resume
-// before v0.44.0 of such an upload the data it stored: /prefix/uploads/<id>/,
-// then /prefix//uploads/<id>/, in the order the readers look there. The
-// #2553 review, N3: a resume before v0.44.0 of a state that recorded
-// "/prefix/" stored its data under the second, and a cycle since may have
-// built on that version and cached it, so a check of only the first called
-// that data lost.
+// rootedRootsOf returns the rooted roots of upload id, in the order the
+// readers look there. The first, /prefix/uploads/<id>/, is where a release
+// before v0.44.0 stored an upload to s3://b//prefix, manifest and all, and a
+// v0.44.0–v0.51.1 resume of one the data it stored, its manifest going under
+// prefix/uploads/<id>/ (#2132). The second, /prefix//uploads/<id>/, is where
+// a sync before v0.44.0 stored the manifest and chunks of one to
+// s3://b//prefix/, typed with the trailing slash (#2545), and a
+// v0.44.0–v0.51.1 resume of one its chunks. Until v0.52.0 a direct file's
+// key was built with path.Join, which put the files of either under the
+// first.
+//
+// The #2553 review, N3, round 2: no release is known to leave a dataset a
+// cycle caches that reads data under the second. Only chunks are there, and
+// from v0.44.0 a cycle doesn't build on a chunked version that records
+// "/prefix/" (legacyChunksError), so no cache entry reads them. The check
+// looks there because the readers do.
 func rootedRootsOf(prefix, id string) []string {
 	var roots []string
 	for _, base := range manifest.RootedUploadsPrefixes(prefix) {
@@ -187,11 +194,10 @@ func rootedWhere(p syncRunParams, at rootedRoots, ids []string) string {
 	return strings.Join(where, ", ")
 }
 
-// rootedUploadsTo names what a release before v0.44.0, or a resume before
-// v0.44.0, stored objects under the roots of ids that rootedWhere names for
-// at: an upload to s3://b//p under /p/uploads/<id>/ (#2132), and to
-// s3://b//p/, typed with the trailing slash, under /p//uploads/<id>/
-// (#2545). Uploads to both are joined by join: "and" for roots a listing
+// rootedUploadsTo names what a release before v0.52.0 stored objects of
+// under the roots of ids that rootedWhere names for at: an upload to
+// s3://b//p under /p/uploads/<id>/ (#2132), and to s3://b//p/, typed with
+// the trailing slash, under /p//uploads/<id>/ (#2545). Uploads to both are joined by join: "and" for roots a listing
 // found them under, "or" for where they may be.
 func rootedUploadsTo(p syncRunParams, at rootedRoots, ids []string, join string) string {
 	var under []string
@@ -236,9 +242,9 @@ func heldRootedAncestors(p syncRunParams, at rootedRoots, rooted []string, data 
 	if len(rooted) > 1 {
 		its = "their " + objects + " are"
 	}
-	return fmt.Sprintf("%s, which %s held rooted, not deleted or lost: %s under %s, where a release before v0.44.0, "+
-		"or a resume before v0.44.0, stored them for %s", uploadList(rooted), isAre(len(rooted)), its,
-		rootedWhere(p, at, rooted), rootedUploadsTo(p, at, rooted, "and"))
+	return fmt.Sprintf("%s, which %s held rooted, not deleted or lost: %s under %s, where a release before v0.52.0 "+
+		"stored them for %s", uploadList(rooted), isAre(len(rooted)), its, rootedWhere(p, at, rooted),
+		rootedUploadsTo(p, at, rooted, "and"))
 }
 
 // rootedAncestorsKept is what a cycle's full version leaves of rooted,
@@ -283,11 +289,10 @@ func rootedStrays(p syncRunParams, at rootedRoots, strays []string) string {
 }
 
 // rootedUnlisted is what a cause adds when the listing of the rooted roots
-// of ids, where a release before v0.44.0 would have stored them, was
+// of ids, where a release before v0.52.0 would have stored them, was
 // denied (#2492): they may be held rooted there, not deleted or lost. It
 // names each rooted root, as any may hold them (the #2553 review, N3).
 func rootedUnlisted(p syncRunParams, ids []string, denied error) string {
-	return fmt.Sprintf("held rooted under %s, where a release before v0.44.0, or a resume before v0.44.0, stored "+
-		"the objects of %s, which this writer's role can't list (%v)", rootedWhere(p, nil, ids),
-		rootedUploadsTo(p, nil, ids, "or"), denied)
+	return fmt.Sprintf("held rooted under %s, where a release before v0.52.0 stored the objects of %s, which this "+
+		"writer's role can't list (%v)", rootedWhere(p, nil, ids), rootedUploadsTo(p, nil, ids, "or"), denied)
 }

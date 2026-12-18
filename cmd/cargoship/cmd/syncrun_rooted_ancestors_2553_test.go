@@ -47,8 +47,7 @@ func TestRootedAncestorMessages_NameTheRootAndItsUpload(t *testing.T) {
 			assert.Equal(t, tc.where, rootedWhere(p, tc.at, tc.ids))
 			assert.Equal(t, tc.to, rootedUploadsTo(p, tc.at, tc.ids, "and"))
 			held := heldRootedAncestors(p, tc.at, tc.ids, false)
-			assert.Contains(t, held, " under "+tc.where+", where a release before v0.44.0, or a resume before "+
-				"v0.44.0, stored them for "+tc.to)
+			assert.Contains(t, held, " under "+tc.where+", where a release before v0.52.0 stored them for "+tc.to)
 		})
 	}
 
@@ -56,8 +55,8 @@ func TestRootedAncestorMessages_NameTheRootAndItsUpload(t *testing.T) {
 	// either root.
 	msg := rootedUnlisted(p, []string{"v1", "v2"}, errors.New("AccessDenied"))
 	assert.Equal(t, "held rooted under s3://b//p/uploads/v1/ or s3://b//p//uploads/v1/, s3://b//p/uploads/v2/ or "+
-		"s3://b//p//uploads/v2/, where a release before v0.44.0, or a resume before v0.44.0, stored the objects of an "+
-		"upload to s3://b//p (#2132) or s3://b//p/ (#2545), which this writer's role can't list (AccessDenied)", msg)
+		"s3://b//p//uploads/v2/, where a release before v0.52.0 stored the objects of an upload to s3://b//p (#2132) "+
+		"or s3://b//p/ (#2545), which this writer's role can't list (AccessDenied)", msg)
 
 	// Strays name the roots their objects are under.
 	assert.Contains(t, rootedStrays(p, rootedRoots{"v1": {"/p//uploads/v1/"}}, []string{"v1"}),
