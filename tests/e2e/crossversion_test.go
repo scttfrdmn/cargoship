@@ -67,7 +67,8 @@ type fixtureManifest struct {
 	Version string `json:"version"` // CargoShip release that wrote it
 	Layout  string `json:"layout"`  // "direct" or "chunked"
 	// Set names an extra set ("chain", "compacted", "balanced", "encrypted",
-	// "encrypted-direct", "rooted-direct", "rooted-chunked", "rooted-chain");
+	// "encrypted-direct", "rooted-direct", "rooted-chunked", "rooted-chain",
+	// "rooted-slash-sync");
 	// empty for the plain layouts.
 	Set         string `json:"set,omitempty"`
 	UploadID    string `json:"upload_id"`    // the upload to read: the only one, or a chain's head
@@ -76,7 +77,9 @@ type fixtureManifest struct {
 	// KeyPrefix starts the key of every object in the set: an object's key
 	// is KeyPrefix and then its path under objects/. It is "/" for a rooted
 	// set (rootedSet, #2132), whose keys start with a slash that a file path
-	// can't hold, and empty otherwise.
+	// can't hold, "/archives//" for one with the trailing slash
+	// (rootedSlashSet, #2545), whose keys hold an empty segment too, and
+	// empty otherwise.
 	KeyPrefix string `json:"key_prefix,omitempty"`
 	// UploadIDs is every upload the release wrote, oldest first, including any
 	// its prune then removed. Absent from fixtures older than #2007.
@@ -87,6 +90,14 @@ type fixtureManifest struct {
 	// bucket is read from the archive.
 	Bucket string        `json:"bucket,omitempty"`
 	Files  []fixtureFile `json:"files"`
+}
+
+// objectPath returns the file in the fixture at dir that holds the object
+// at key: its path under objects/ is the key without KeyPrefix. A path
+// joined from the whole key loses the empty segment of a key under
+// "/archives//" (rootedSlashSet, #2545).
+func (fm fixtureManifest) objectPath(dir, key string) string {
+	return filepath.Join(dir, "objects", filepath.FromSlash(strings.TrimPrefix(key, fm.KeyPrefix)))
 }
 
 // set is the fixture's set name: its directory under the version.
@@ -763,7 +774,7 @@ func fixtureArchiveBucket(t *testing.T, dir string, fm fixtureManifest) string {
 	if fm.Bucket != "" {
 		return fm.Bucket
 	}
-	path := filepath.Join(dir, "objects", filepath.FromSlash(fm.ManifestKey))
+	path := fm.objectPath(dir, fm.ManifestKey)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read archive manifest %s: %v", path, err)

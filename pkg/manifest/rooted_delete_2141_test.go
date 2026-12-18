@@ -19,9 +19,16 @@ func TestRootedDeleteKeys(t *testing.T) {
 	assert.Equal(t, "/p/uploads/", RootedUploadsPrefix("/p"))
 	assert.Empty(t, RootedUploadsPrefix(""))
 
-	assert.Equal(t, []string{"/p/uploads/u/" + ManifestFileNameGZ, "/p/uploads/u/" + ManifestFileName,
-		"/p/uploads/u/" + EncryptedManifestFileNameGZ, "/p/uploads/u/" + EncryptedManifestFileName},
-		RootedManifestObjectKeys("p", "u"))
+	// #2545: and under /p//uploads/, where a sync before v0.44.0 stored an
+	// upload to s3://b//p/, for a manifest that records "/p/".
+	assert.Equal(t, []string{"/p//uploads/u/", "/p/uploads/u/"}, RootedUploadRoots(&Manifest{UploadID: "u", Prefix: "/p/"}))
+
+	var want []string
+	for _, base := range []string{"/p/uploads/u/", "/p//uploads/u/"} {
+		want = append(want, base+ManifestFileNameGZ, base+ManifestFileName, base+EncryptedManifestFileNameGZ,
+			base+EncryptedManifestFileName)
+	}
+	assert.Equal(t, want, RootedManifestObjectKeys("p", "u"))
 	assert.Nil(t, RootedManifestObjectKeys("", "u"))
 }
 
@@ -29,8 +36,8 @@ func TestRootedDeleteKeys(t *testing.T) {
 // bucket root, whose direct files a delete can't name (#2141).
 func TestRootedCleanedAtBucketRoot(t *testing.T) {
 	for prefix, want := range map[string]bool{
-		"/x/..": true, "/x/y/../..": true,
-		"/x": false, "/x//y": false, "/x/../y": false, "x/..": false, "": false,
+		"/x/..": true, "/x/y/../..": true, "/x/../": true,
+		"/x": false, "/x//y": false, "/x/../y": false, "x/..": false, "": false, "/x/": false,
 	} {
 		assert.Equal(t, want, RootedCleanedAtBucketRoot(prefix), prefix)
 	}

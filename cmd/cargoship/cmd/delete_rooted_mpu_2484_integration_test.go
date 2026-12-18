@@ -43,6 +43,11 @@ type deny2511 struct {
 	// then is the error code each ListMultipartUploads of a rooted prefix
 	// after the first gets, with first; "" passes them.
 	then string
+	// slash refuses each ListMultipartUploads under /x//, where a sync
+	// before v0.44.0 stored an upload to s3://b//x/ (#2545). uploads
+	// without first refuses those too; with first, those are passed
+	// otherwise, and only those under /x/uploads/ are counted.
+	slash bool
 }
 
 // rootedMPUEndpoint2511 is rootedMPUEndpoint2484's proxy, refusing what d
@@ -82,6 +87,10 @@ func rootedMPUEndpoint2511(t *testing.T, d deny2511) {
 		switch {
 		case rooted && d.objects && q.Has("list-type"):
 			code = "AccessDenied"
+		case rooted && q.Has("uploads") && strings.HasPrefix(q.Get("prefix"), "/x//"):
+			if d.slash || (d.uploads && !d.first) {
+				code = "AccessDenied"
+			}
 		case rooted && q.Has("uploads"):
 			n := uploadsListed.Add(1)
 			switch {
@@ -239,8 +248,11 @@ func TestDelete_AnUploadWithNoManifestWhoseRootedMultipartListingFails(t *testin
 				require.Error(t, err, out)
 				t.Log(err)
 				assert.Contains(t, err.Error(), "no manifest is stored for upload "+id)
+				// #2545: and under /x//uploads/<id>/, where a sync before
+				// v0.44.0 to s3://b//x/ stored one, whose listing is refused too.
 				assert.Contains(t, err.Error(), "whether a multipart upload of it is open under "+root+
-					", where a release before v0.44.0 stored an upload to s3://"+e.bucket+"//x, can't be told")
+					", where a release before v0.44.0 stored an upload to s3://"+e.bucket+"//x, and s3://"+e.bucket+
+					"//x//uploads/"+id+"/, where a sync before v0.44.0 stored one to s3://"+e.bucket+"//x/, can't be told")
 			default:
 				require.NoError(t, err, out)
 				assert.Contains(t, out, "Deletion complete!")

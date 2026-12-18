@@ -42,8 +42,11 @@ func TestObjectKeys_ADirectFileStoredBeforeTheFix(t *testing.T) {
 		{name: "a ../ segment", prefix: "x/../y", path: "/src/a.txt", key: "y/uploads/u/files/a.txt", want: "y/uploads/u/files/a.txt"},
 		{name: "v0.31.0 to v0.43.x, under uploads/<id>/", prefix: "x//y", path: "/src/a.txt", key: "x/y/uploads/u/a.txt",
 			want: "x/y/uploads/u/a.txt"},
+		// #2545: "/x//y/" is rooted, as "/x//y" is (#2143), so the key is
+		// read as path.Join stored it, and its other spelling, the one
+		// without the slash, is its alternate (rootedTwin).
 		{name: "a legacy state's slashes", prefix: "/x//y/", path: "/src/a.txt", key: "/x/y/uploads/u/files/a.txt",
-			want: "x/y/uploads/u/files/a.txt"},
+			want: "/x/y/uploads/u/files/a.txt"},
 		{name: "in a directory", prefix: "x//y", path: "/src/d/b.txt", key: "x/y/uploads/u/files/d/b.txt",
 			want: "x/y/uploads/u/files/d/b.txt"},
 		{name: "outside the source root, by its base name", prefix: "x//y", path: "/elsewhere/c.txt",

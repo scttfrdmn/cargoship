@@ -24,6 +24,11 @@ import (
 // TestCrossVersionDeepVerify read every rooted set by, and as every release
 // since v0.44.0 prints it, s3://b/x/…. Each says where the upload is stored,
 // and none writes anything.
+//
+// #2545: v0.43.1's sync to s3://b//x/, typed with the trailing slash, which
+// upload trimmed and sync didn't, recorded "/x/" and stored the upload under
+// /x//uploads/<id>/ (rooted-slash-sync), where no reader looked either. It is
+// read by s3://b//x//…, as typed, too.
 func TestCrossVersionRootedUploadsAreRead(t *testing.T) {
 	ran := 0
 	for _, version := range committedFixtureVersions(t) {
@@ -38,12 +43,18 @@ func TestCrossVersionRootedUploadsAreRead(t *testing.T) {
 				bucket := "read-" + strings.ReplaceAll(version, ".", "-") + "-" + set
 				replayFixture(t, bucket, dir)
 				stored := listKeys(t, bucket, "")
-				note := fmt.Sprintf("is stored under s3://%s//%s/uploads/%s/,", bucket, fixturePrefix, fm.UploadID)
+				// The upload's root as the release keyed it from the prefix it
+				// recorded: /archives/uploads/<id>/, or /archives//uploads/<id>/.
+				note := fmt.Sprintf("is stored under s3://%s/%s/uploads/%s/,", bucket, fm.Prefix, fm.UploadID)
 
-				for _, url := range []string{
+				urls := []string{
 					fmt.Sprintf("s3://%s//%s/uploads/%s", bucket, fixturePrefix, fm.UploadID),
 					fmt.Sprintf("s3://%s/%s/uploads/%s", bucket, fixturePrefix, fm.UploadID),
-				} {
+				}
+				if rootedSlashSet(set) {
+					urls = append(urls, fmt.Sprintf("s3://%s/%s/uploads/%s", bucket, fm.Prefix, fm.UploadID))
+				}
+				for _, url := range urls {
 					for _, cmd := range [][]string{{"info"}, {"list", "--json"}, {"verify"}} {
 						out := runCargoship(t, append(cmd, url, "--region", "us-east-1")...)
 						if !strings.Contains(out, note) {

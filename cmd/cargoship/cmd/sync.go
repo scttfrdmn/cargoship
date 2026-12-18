@@ -3012,15 +3012,25 @@ func (s syncManifestStore) rootedVersionSource(ctx context.Context, id string) (
 }
 
 // rootedReadWays is how past a refusal of a chain read that S3 refused under
-// /p/uploads/<id>/ (rr, #2486): the read allowed there, or the version moved
-// to p/uploads/<id>/, where it is read as any other. The caller names the
-// third way, a full version that continues the dataset (#2529 review, M1):
-// an upload without --incremental starts a dataset of its own.
+// /p/uploads/<id>/ (rr, #2486), or /p//uploads/<id>/, or both (#2545): the
+// read allowed there, or the version moved to p/uploads/<id>/, where it is
+// read as any other. The caller names the third way, a full version that
+// continues the dataset (#2529 review, M1): an upload without --incremental
+// starts a dataset of its own.
 func rootedReadWays(rr *manifest.RootedReadRefusedError) string {
 	cur := manifest.UploadsPrefixes(rr.Prefix)[0] + rr.UploadID + "/"
-	return fmt.Sprintf("To read it, allow s3:GetObject on arn:aws:s3:::%s/%s* and retry; or, with a role that may, "+
-		"move that version to s3://%s/%s, as `aws s3 mv --recursive s3://%s/%s s3://%s/%s` moves it, and retry",
-		rr.Bucket, manifest.RootedUploadsPrefix(rr.Prefix), rr.Bucket, cur, rr.Bucket, rr.Root(), rr.Bucket, cur)
+	var grants, moves []string
+	for _, root := range rr.Roots() {
+		grants = append(grants, fmt.Sprintf("arn:aws:s3:::%s/%s*", rr.Bucket, strings.TrimSuffix(root, rr.UploadID+"/")))
+		moves = append(moves, fmt.Sprintf("`aws s3 mv --recursive s3://%s/%s s3://%s/%s`", rr.Bucket, root, rr.Bucket, cur))
+	}
+	from := ""
+	if len(moves) > 1 {
+		from = " from whichever of the two holds it"
+	}
+	return fmt.Sprintf("To read it, allow s3:GetObject on %s and retry; or, with a role that may, move that version to "+
+		"s3://%s/%s%s, as %s moves it, and retry", strings.Join(grants, " and "), rr.Bucket, cur, from,
+		strings.Join(moves, " or "))
 }
 
 // findSyncVersions lists the versions stored for root (Issue #148, #1359): the

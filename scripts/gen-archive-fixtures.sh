@@ -13,7 +13,8 @@
 #   direct/   — the direct-upload layout (files stored as individual objects)
 #   chunked/  — the sharded tar.zst layout
 # and, for the releases extraFixtureSets in tests/e2e/crossversion_gen_test.go
-# names, chain/, compacted/, balanced/, encrypted/ or encrypted-direct/.
+# names, chain/, compacted/, balanced/, encrypted/, encrypted-direct/ or a
+# rooted-*/ set (#2132, #2545).
 # Each is a verbatim copy of the S3 object tree, so the readability test can
 # serve it back from the emulator exactly as it was written.
 #
@@ -29,6 +30,13 @@
 # Usage:
 #   bash scripts/gen-archive-fixtures.sh                 # all default versions
 #   bash scripts/gen-archive-fixtures.sh v0.19.0         # just one (at release)
+#   CARGOSHIP_FIXTURE_SETS="rooted-slash-sync" \
+#     bash scripts/gen-archive-fixtures.sh v0.43.1       # just one new set
+#
+# CARGOSHIP_FIXTURE_SETS, when set, names the only sets captured, separated by
+# spaces. A run rewrites every set it captures with new upload IDs, so a set
+# added to a release's corpus is captured on its own, and the committed ones
+# stay byte for byte as they are.
 #
 # Add a call for the new version at each release; the readability test picks up
 # any directory it finds, so no test edit is needed. A release that changes the

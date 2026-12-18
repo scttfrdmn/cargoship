@@ -151,7 +151,15 @@ func DownloadPartialManifestFromS3WithDecryption(ctx context.Context, s3Client *
 // is a not-found at a bucket root, which no release stored that way.
 func DownloadRootedPartialManifest(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix,
 	uploadID string) (*Manifest, error) {
-	base := rootedUploadsPrefix(prefix)
+	return DownloadRootedPartialManifestUnder(ctx, s3Client, kmsClient, bucket, prefix, rootedUploadsPrefix(prefix), uploadID)
+}
+
+// DownloadRootedPartialManifestUnder is DownloadRootedPartialManifest under
+// base, one of RootedUploadsPrefixes(prefix): "/p//uploads/" is where a sync
+// before v0.44.0 stored the partial manifest of an upload to s3://b//p/ it
+// was interrupted in (#2545). It is a not-found for a base "".
+func DownloadRootedPartialManifestUnder(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket,
+	prefix, base, uploadID string) (*Manifest, error) {
 	if base == "" {
 		return nil, fmt.Errorf("no partial manifest of upload %s under s3://%s//: %w", uploadID, bucket,
 			&types.NoSuchKey{Message: aws.String("no rooted uploads prefix at a bucket root")})
