@@ -695,20 +695,32 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 	// when the rest costs more after migrating, the fees save more than the
 	// total, which isn't a share of it. Each part's saving is the least it
 	// can be under a bound, so what the rest costs more is the most.
+	// #2537: a saving under half a cent is "under $0.01" (Saving): the
+	// fees' share of a total shown as $0.01 read "at least $0.00/month of
+	// the savings".
 	switch rest := savings.MonitoringFeeSavings - savings.MonthlySavings; {
 	case rest > lastBits(savings.MonthlySavings, 1e-6):
 		recommendations = append(recommendations, fmt.Sprintf(
-			"📊 PRIMARY SAVINGS: INTELLIGENT_TIERING monitoring fees save %s$%.2f/month; the rest costs %s$%.2f/month more",
-			atLeast, least(savings.MonitoringFeeSavings, 100), atMost, most(rest, 100)))
+			"📊 PRIMARY SAVINGS: INTELLIGENT_TIERING monitoring fees save %s/month; the rest costs %s$%.2f/month more",
+			Saving(savings.MonitoringFeeSavings, bounded), atMost, most(rest, 100)))
 	case savings.MonitoringFeeSavings > savings.MonthlySavings*0.8:
 		recommendations = append(recommendations, fmt.Sprintf(
-			"📊 PRIMARY SAVINGS: INTELLIGENT_TIERING monitoring fees, %s$%.2f/month of the savings",
-			atLeast, least(savings.MonitoringFeeSavings, 100)))
+			"📊 PRIMARY SAVINGS: INTELLIGENT_TIERING monitoring fees, %s/month of the savings",
+			Saving(savings.MonitoringFeeSavings, bounded)))
 	}
 
-	if savings.MinimumSizeSavings > savings.MonthlySavings*0.5 {
-		recommendations = append(recommendations,
-			"📦 PRIMARY SAVINGS: Minimum object size penalty elimination (small files costing 2-4x more)")
+	// #2537: "(small files costing 2-4x more)" was written in, whatever
+	// the bucket's objects cost. The line gives the saving, the table's
+	// Minimum size penalty, as the fees' line does.
+	switch rest := savings.MinimumSizeSavings - savings.MonthlySavings; {
+	case rest > lastBits(savings.MonthlySavings, 1e-6):
+		recommendations = append(recommendations, fmt.Sprintf(
+			"📦 PRIMARY SAVINGS: the minimum size penalty saves %s/month; the rest costs %s$%.2f/month more",
+			Saving(savings.MinimumSizeSavings, bounded), atMost, most(rest, 100)))
+	case savings.MinimumSizeSavings > savings.MonthlySavings*0.5:
+		recommendations = append(recommendations, fmt.Sprintf(
+			"📦 PRIMARY SAVINGS: the minimum size penalty, %s/month of the savings",
+			Saving(savings.MinimumSizeSavings, bounded)))
 	}
 
 	// File distribution recommendations (Issue #170 Phase 2: More detailed workload analysis)
@@ -723,8 +735,14 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 
 	// Workload-specific recommendations based on file size distribution
 	if smallFilePct > 80 {
+		// #2537: the minimum size penalty only when chunking saves some.
+		// It was said of STANDARD, which bills no minimum size.
+		gain := "chunking reduces the object count"
+		if Saves(savings.MinimumSizeSavings) {
+			gain = "chunking saves " + Saving(savings.MinimumSizeSavings, bounded) + "/month of minimum size penalty"
+		}
 		recommendations = append(recommendations,
-			fmt.Sprintf("📦 SMALL FILES WORKLOAD: %.0f%% of files <1MB - chunking eliminates minimum size penalties", smallFilePct))
+			fmt.Sprintf("📦 SMALL FILES WORKLOAD: %.0f%% of files <1MB - %s", smallFilePct, gain))
 	} else if mediumFilePct > 50 {
 		recommendations = append(recommendations,
 			fmt.Sprintf("📦 MEDIUM FILES WORKLOAD: %.0f%% of files 1-100MB - good chunking candidate", mediumFilePct))
@@ -744,15 +762,21 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 			fmt.Sprintf("📦 LARGE FILES WORKLOAD: %.0f%% of files >100MB - chunking still reduces %s", largeFilePct, gain))
 	}
 
-	// Object count recommendations
-	if stats.ObjectCount > 1000000 {
-		recommendations = append(recommendations,
-			fmt.Sprintf("🎯 PERFECT FIT: Large object count (%s objects) = massive monitoring fee savings",
-				humanizeNumber(stats.ObjectCount)))
-	} else if stats.ObjectCount > 100000 {
-		recommendations = append(recommendations,
-			fmt.Sprintf("🎯 GREAT FIT: %s objects = significant monitoring fee savings",
-				humanizeNumber(stats.ObjectCount)))
+	// Object count recommendations. #2537: they promised "massive" or
+	// "significant monitoring fee savings" of any bucket of over 100,000
+	// objects, in STANDARD too, which charges no fee. They give the fees'
+	// saving, and appear only when it shows as a cent or more.
+	if fees := savings.MonitoringFeeSavings; fees > 0 && fmt.Sprintf("%.2f", least(fees, 100)) != "0.00" {
+		saved := Saving(fees, bounded) + "/month of monitoring fees"
+		if stats.ObjectCount > 1000000 {
+			recommendations = append(recommendations,
+				fmt.Sprintf("🎯 PERFECT FIT: Large object count (%s objects) - chunking saves %s",
+					humanizeNumber(stats.ObjectCount), saved))
+		} else if stats.ObjectCount > 100000 {
+			recommendations = append(recommendations,
+				fmt.Sprintf("🎯 GREAT FIT: %s objects - chunking saves %s",
+					humanizeNumber(stats.ObjectCount), saved))
+		}
 	}
 
 	// Migration strategy

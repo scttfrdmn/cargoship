@@ -213,20 +213,43 @@ func TestUnlistedObjects(t *testing.T) {
 }
 
 // TestMissingDataObjects: a data object is gone when it is at none of its keys
-// (#1310); a chunk found at its pre-#1012 key is present.
+// (#1310); a chunk found at its pre-#1012 key is present. With the roots a
+// partial manifest's objects are taken from, one with no key under them
+// isn't looked for, and is counted apart (#2567 review, I1).
 func TestMissingDataObjects(t *testing.T) {
+	gone := func(m *manifest.Manifest, present existingSet) int {
+		t.Helper()
+		n, outside := missingDataObjects(m, "p", present, nil)
+		assert.Zero(t, outside, "with no roots, every object is looked for")
+		return n
+	}
 	chunked := &manifest.Manifest{Prefix: "p", Bucket: "b", Chunks: []manifest.ChunkEntry{
 		{ID: 0, S3Key: "uploads/u/shard-0/chunk-0.tar.zst"},
 		{ID: 1, S3Key: "uploads/u/shard-0/chunk-1.tar.zst"},
 		{ID: 2, S3Key: "uploads/u/shard-1/chunk-2.tar.zst"},
 	}}
 	present := existingSet{"p/uploads/u/shard-0/chunk-0.tar.zst": 1, "p//uploads/u/shard-0/chunk-1.tar.zst": 1}
-	assert.Equal(t, 1, missingDataObjects(chunked, "p", present))
+	assert.Equal(t, 1, gone(chunked, present))
 
 	direct := &manifest.Manifest{Prefix: "p", Bucket: "b", Files: []manifest.FileEntry{
 		{Path: "a", S3Key: "p/uploads/u/files/a"}, {Path: "b", S3Key: "p/uploads/u/files/b"},
 		{Path: "c", S3Key: "p/uploads/u/files/a", IsDuplicate: true},
 	}}
-	assert.Equal(t, 1, missingDataObjects(direct, "p", existingSet{"p/uploads/u/files/a": 1}))
-	assert.Zero(t, missingDataObjects(direct, "p", existingSet{"p/uploads/u/files/a": 1, "p/uploads/u/files/b": 1}))
+	assert.Equal(t, 1, gone(direct, existingSet{"p/uploads/u/files/a": 1}))
+	assert.Zero(t, gone(direct, existingSet{"p/uploads/u/files/a": 1, "p/uploads/u/files/b": 1}))
+
+	for _, tc := range []struct {
+		name          string
+		roots         []string
+		gone, outside int
+	}{
+		{"its own roots", []string{"p/uploads/u/", "p//uploads/u/"}, 1, 0},
+		{"a copy's roots", []string{"p/uploads/v/", "p//uploads/v/"}, 0, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, outside := missingDataObjects(chunked, "p", present, tc.roots)
+			assert.Equal(t, tc.gone, n)
+			assert.Equal(t, tc.outside, outside)
+		})
+	}
 }

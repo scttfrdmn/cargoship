@@ -597,7 +597,9 @@ type SavingsBreakdown struct {
 	RequestCostSaved    float64 `json:"request_cost_saved"`
 	MonitoringCostSaved float64 `json:"monitoring_cost_saved"`
 	// TotalMonthlySavings is the saving each month: the naive layout's
-	// monthly cost less the chunked one's. It has no upload in it.
+	// monthly cost, its storage and monitoring, less the chunked one's. It
+	// has no upload in it, nor the GET and LIST savings, which are of an
+	// access pattern the comparison assumes (#2544's review, P2).
 	TotalMonthlySavings float64 `json:"total_monthly_savings"`
 	// SavingsPercentage is AnnualSavings as a percentage of the naive
 	// layout's first-year cost: 12 months and the upload.
@@ -902,11 +904,13 @@ func (c *Calculator) estimateWithComparison(
 		chunkedListRequests = 20
 	}
 
-	// Calculate GET and LIST costs
-	naiveGetCost := c.calculateGetRequestCost(ctx, naiveGetRequests, storageClass)
-	chunkedGetCost := c.calculateGetRequestCost(ctx, chunkedGetRequests, storageClass)
-	naiveListCost := c.calculateListRequestCost(ctx, naiveListRequests)
-	chunkedListCost := c.calculateListRequestCost(ctx, chunkedListRequests)
+	// The GET and LIST savings are the cost of the requests saved. #2537:
+	// they were one side's cost less the other's, and Go may fuse the
+	// multiplication into the subtraction, so on arm64 20 LISTs less 20
+	// were 6e-22 dollars, and "LIST Request Cost Savings: $0.00/month (0
+	// requests reduced)" printed.
+	getSaved := c.calculateGetRequestCost(ctx, naiveGetRequests-chunkedGetRequests, storageClass)
+	listSaved := c.calculateListRequestCost(ctx, naiveListRequests-chunkedListRequests)
 
 	// Calculate savings breakdown. #2522: a month's savings were the naive
 	// layout's monthly and one-time costs less the chunked one's, and the
@@ -929,8 +933,8 @@ func (c *Calculator) estimateWithComparison(
 		PutRequestsSaved:     int(naiveCost.UploadRequests - chunkedCost.UploadRequests), // #1529: the chunks' multipart requests too
 		GetRequestsSaved:     naiveGetRequests - chunkedGetRequests,
 		ListRequestsSaved:    naiveListRequests - chunkedListRequests,
-		GetRequestCostSaved:  naiveGetCost - chunkedGetCost,
-		ListRequestCostSaved: naiveListCost - chunkedListCost,
+		GetRequestCostSaved:  getSaved,
+		ListRequestCostSaved: listSaved,
 	}
 
 	savings.AnnualSavings = 12*savings.TotalMonthlySavings + savings.RequestCostSaved

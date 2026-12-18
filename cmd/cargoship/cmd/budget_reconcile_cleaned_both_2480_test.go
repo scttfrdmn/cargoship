@@ -422,15 +422,18 @@ func TestBudgetReconcile_ACountedTwiceCloseBooksNoEarlyDeletion(t *testing.T) {
 }
 
 // TestBudgetReconcile_ACountedTwiceCloseNeverBillsLowWhereCopiesWereDeleted
-// pins #2496 review, round 3, I-A: V's files are under s3://b/x/y, where its
-// entry E is placed, and the user copies them to the prefix as typed,
-// s3://b/x//y, which a run with --adopt adopts there, as V's own data (G).
-// Once the copies are deleted, G holds what x//y's listing holds, the
-// files, so G stands for them, and E is closed as counted twice. Round 3
-// dated that close where G began, as G holds what is listed there: from
-// then the files were counted by neither entry, and the copies' storage
-// was billed nowhere, which billed both low, for good. The close is at the
-// snapshot: both count the files till then, which errs high.
+// pins #2496 review, round 3, I-A, and #2539: V's files are under
+// s3://b/x/y, where its entry E is placed, and the user copies them to the
+// prefix as typed, s3://b/x//y, which a run with --adopt adopts there, as
+// V's own data (G). Once the copies are deleted, G holds what x//y's
+// listing holds, the files. Round 3 then took G to stand for them, closed
+// E as counted twice, and dated that close where G began: from then the
+// files were counted by neither entry, and the copies' storage was billed
+// nowhere, which billed both low, for good. #2496 closed E at the
+// snapshot instead, which billed the copies' storage, but booked their
+// deletion nowhere (#2539). The run that adopted the copies kept the files
+// at x/y, and the listing record says so, so the files stay counted there,
+// and G is closed, at the snapshot, as the copies were deleted.
 func TestBudgetReconcile_ACountedTwiceCloseNeverBillsLowWhereCopiesWereDeleted(t *testing.T) {
 	both := []string{"s3://b/x/y", "s3://b/x//y"}
 	ledger := reconcileStore(t)
@@ -450,6 +453,8 @@ func TestBudgetReconcile_ACountedTwiceCloseNeverBillsLowWhereCopiesWereDeleted(t
 	require.NoError(t, err, out)
 	require.Equal(t, map[string]int64{"s3://b/x/y STANDARD": 30, "s3://b/x//y STANDARD": 30}, openSizes2480(t),
 		"the copies are adopted at x//y, beside E, which keeps the files: %s", out)
+	g := entriesAt2480(t, "s3://b/x//y")
+	require.Len(t, g, 1)
 
 	now := time.Now().UTC()
 	startsAt2496(t, ledger, map[string]time.Time{"s3://b/x/y": now.AddDate(0, 0, -60), "s3://b/x//y": now.AddDate(0, 0, -20)})
@@ -460,18 +465,23 @@ func TestBudgetReconcile_ACountedTwiceCloseNeverBillsLowWhereCopiesWereDeleted(t
 	ran := time.Now()
 	out, err = reconcileRun(t, f, reconcileOptions{apply: true, locations: both})
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "counted_twice", "G stands for the files now")
+	assert.NotContains(t, out, "counted_twice", "G stood for the copies, not the files")
 	assert.NotContains(t, out, "as of")
-	var e cost.AccrualEntry
+	assert.Equal(t, map[string]int64{"s3://b/x/y STANDARD": 30}, openSizes2480(t), "E keeps the files: %s", out)
+	var e, closed cost.AccrualEntry
 	for _, o := range accrualEntryOf(t, "V") {
-		if o.Location == "s3://b/x/y" {
+		switch {
+		case o.ID == g[0].ID:
+			closed = o
+		case o.Location == "s3://b/x/y":
 			e = o
 		}
 	}
-	require.NotEmpty(t, e.Closes, out)
-	for _, c := range e.Closes {
-		assert.False(t, c.At.Before(ran.Add(-time.Minute)), "E counts the files till the snapshot, not from G's start: %s", c.At)
-	}
+	require.NotEmpty(t, e.ID, out)
+	assert.Empty(t, e.Closes, "E counts the files still: %s", out)
+	end, isClosed := closed.ClosedAt()
+	require.True(t, isClosed, "G is closed, as the copies were deleted: %s", out)
+	assert.False(t, end.Before(ran.Add(-time.Minute)), "at the snapshot, not from G's start: %s", end)
 	// 15 days ago, the files and the copies were stored, 60 B: E and G
 	// count them, so neither is billed low.
 	probe := now.AddDate(0, 0, -15)
@@ -486,6 +496,7 @@ func TestBudgetReconcile_ACountedTwiceCloseNeverBillsLowWhereCopiesWereDeleted(t
 	out, err = reconcileRun(t, f, reconcileOptions{apply: true, locations: both})
 	require.NoError(t, err, out)
 	assert.NotContains(t, out, "counted_twice", "a rerun changes nothing more")
+	assert.Equal(t, map[string]int64{"s3://b/x/y STANDARD": 30}, openSizes2480(t), out)
 }
 
 // startsAt2496 moves the start of V's entry recorded at each location in

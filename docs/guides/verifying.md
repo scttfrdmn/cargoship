@@ -393,11 +393,34 @@ They read how the data is stored, with HEAD requests, and warn when `--deep`
 would refuse the manifest. From the version read down its chain, they HEAD
 each version's first data object, or, when S3 has no object there, each of up
 to three of its objects, until one is there. They stop at the first one stored
-under a KMS key, and only then HEAD the manifest object too. A version that
-stores no data of its own takes no HEAD, unless `dataset prune` compacted it:
-then they HEAD the pruned versions' objects it names, as its own
-([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)), and one found
-missing fails `verify` as below. A plaintext version that builds on
+under a KMS key, and only then HEAD the manifest object too. Below a version
+sealed over a plaintext one, they go on, past data under the key it is sealed
+under, down to the first encrypted version, since each key there must be that
+key ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). That is up to
+one more HEAD for each plaintext version below the first encrypted one, until a
+full version, or a `dataset prune` that compacts those versions, shortens the
+chain. They go on past a HEAD there that fails, or data stored over, too, which
+shows no key: `verify` then says `Manifest storage: not checked`, naming the
+version below whose data's key wasn't shown, and `--deep` and every read refuse
+the manifest whatever is trusted, as no flag can name that key
+([#2541](https://github.com/scttfrdmn/cargoship/issues/2541)). A version there
+none of whose objects they look for is there, or whose HEADs S3 refuses, shows
+no key either: `--deep` and every read judge each object of it read through the
+sealed version as it is read, as the data below is judged, and refuse one under
+another KMS key unless both keys are trusted. Plain `verify` names each of
+its objects that is missing (`❌ Data object missing`). Below the version it
+reads, it says `Manifest storage: not checked` for a HEAD that S3 refused;
+below an older version sealed over plaintext ones it doesn't yet
+([#2557](https://github.com/scttfrdmn/cargoship/issues/2557)). A version there
+that names no data and records a KMS key, as a sync that only deleted files
+writes one, takes a HEAD of its manifest: stored under the key the version is
+sealed under, it counts as data under that key, and they go on below it
+([#2501](https://github.com/scttfrdmn/cargoship/issues/2501)). So a move to a new
+key by a sync that only deleted files is a change of key, which needs both keys
+trusted. A version that stores no data of its own takes no HEAD of data, unless
+`dataset prune` compacted it: then they HEAD the pruned versions' objects it
+names, as its own ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)),
+and one found missing fails `verify` as below. A plaintext version that builds on
 one whose manifest is encrypted is judged by the key that version's envelope
 is sealed under as well, as `--deep`, `dvc`, `list` and `info` judge it,
 with a HEAD of its manifest, whatever the HEADs of its data found: missing,
