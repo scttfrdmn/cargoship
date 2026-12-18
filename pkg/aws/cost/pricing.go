@@ -909,14 +909,22 @@ type ComparisonEstimate struct {
 	PerObjectBounded bool `json:"per_object_bounded,omitempty"`
 }
 
-// SavingsBreakdown shows cost savings from chunking
+// SavingsBreakdown shows cost savings from chunking. As the costs
+// package's (#2522), a month's savings are the recurring ones, and the
+// upload's requests, paid once, are saved once, in the first year.
 type SavingsBreakdown struct {
 	MinimumSizePenaltySaved float64 `json:"minimum_size_penalty_saved"`
-	RequestCostSaved        float64 `json:"request_cost_saved"`
-	MonitoringCostSaved     float64 `json:"monitoring_cost_saved"`
-	TotalMonthlySavings     float64 `json:"total_monthly_savings"`
-	SavingsPercentage       float64 `json:"savings_percentage"`
-	AnnualSavings           float64 `json:"annual_savings"`
+	// RequestCostSaved is the one-time saving on the upload's requests.
+	RequestCostSaved    float64 `json:"request_cost_saved"`
+	MonitoringCostSaved float64 `json:"monitoring_cost_saved"`
+	// TotalMonthlySavings is the saving each month, with no upload in it.
+	TotalMonthlySavings float64 `json:"total_monthly_savings"`
+	// SavingsPercentage is AnnualSavings as a percentage of the naive
+	// layout's first-year cost.
+	SavingsPercentage float64 `json:"savings_percentage"`
+	// AnnualSavings is the first year's saving: 12 months of
+	// TotalMonthlySavings and RequestCostSaved once.
+	AnnualSavings float64 `json:"annual_savings"`
 }
 
 // FileStatistics provides file count and size information
@@ -970,18 +978,22 @@ func (pm *PricingManager) EstimateWithComparison(
 		return nil, fmt.Errorf("failed to estimate chunked upload cost: %w", err)
 	}
 
-	// Calculate savings breakdown
+	// Calculate savings breakdown. #2522: TotalCost is a month's cost with
+	// the upload's requests in it, which are paid once, and the annual
+	// savings were 12 of its savings, the upload saved 12 times. A month
+	// saves the rest; the first year saves 12 months and the upload once.
+	naiveMonthly, chunkedMonthly := naiveCost.TotalCost-naiveCost.RequestCost, chunkedCost.TotalCost-chunkedCost.RequestCost
 	savings := SavingsBreakdown{
 		MinimumSizePenaltySaved: naiveCost.Breakdown.StorageBreakdown["minimum_size_penalty"],
 		RequestCostSaved:        naiveCost.RequestCost - chunkedCost.RequestCost,
 		MonitoringCostSaved:     naiveCost.Breakdown.ServiceBreakdown["monitoring"] - chunkedCost.Breakdown.ServiceBreakdown["monitoring"],
-		TotalMonthlySavings:     naiveCost.TotalCost - chunkedCost.TotalCost,
+		TotalMonthlySavings:     naiveMonthly - chunkedMonthly,
 	}
 
-	if naiveCost.TotalCost > 0 {
-		savings.SavingsPercentage = (savings.TotalMonthlySavings / naiveCost.TotalCost) * 100
+	savings.AnnualSavings = 12*savings.TotalMonthlySavings + savings.RequestCostSaved
+	if naiveFirstYear := 12*naiveMonthly + naiveCost.RequestCost; naiveFirstYear > 0 {
+		savings.SavingsPercentage = (savings.AnnualSavings / naiveFirstYear) * 100
 	}
-	savings.AnnualSavings = savings.TotalMonthlySavings * 12
 
 	// Generate recommendations
 	recommendations := pm.generateRecommendations(fileStats, storageClass, savings)
@@ -1165,13 +1177,13 @@ func (pm *PricingManager) calculateChargedSize(fileCount int, totalSizeGB float6
 func (pm *PricingManager) generateRecommendations(stats FileStatistics, storageClass config.StorageClass, savings SavingsBreakdown) []string {
 	var recommendations []string
 
-	// Savings percentage recommendations
+	// Savings percentage recommendations, of the first year's cost (#2522)
 	if savings.SavingsPercentage > 75 {
-		recommendations = append(recommendations, "🎉 Excellent! CargoShip chunking provides >75% cost savings for this workload")
+		recommendations = append(recommendations, "🎉 Excellent! CargoShip chunking saves >75% of this workload's first-year cost")
 	} else if savings.SavingsPercentage > 50 {
-		recommendations = append(recommendations, "✅ Great! CargoShip chunking provides >50% cost savings for this workload")
+		recommendations = append(recommendations, "✅ Great! CargoShip chunking saves >50% of this workload's first-year cost")
 	} else if savings.SavingsPercentage > 25 {
-		recommendations = append(recommendations, "👍 Good! CargoShip chunking provides >25% cost savings for this workload")
+		recommendations = append(recommendations, "👍 Good! CargoShip chunking saves >25% of this workload's first-year cost")
 	}
 
 	// File size recommendations
@@ -1193,11 +1205,12 @@ func (pm *PricingManager) generateRecommendations(stats FileStatistics, storageC
 		}
 	}
 
-	// Annual savings recommendations
+	// Annual savings recommendations: the first year's, the upload saved
+	// once (#2522).
 	if savings.AnnualSavings > 1000 {
-		recommendations = append(recommendations, fmt.Sprintf("💰 Annual savings: $%.2f - significant cost reduction!", savings.AnnualSavings))
+		recommendations = append(recommendations, fmt.Sprintf("💰 First-year savings: $%.2f - significant cost reduction!", savings.AnnualSavings))
 	} else if savings.AnnualSavings > 100 {
-		recommendations = append(recommendations, fmt.Sprintf("💰 Annual savings: $%.2f - meaningful cost reduction", savings.AnnualSavings))
+		recommendations = append(recommendations, fmt.Sprintf("💰 First-year savings: $%.2f - meaningful cost reduction", savings.AnnualSavings))
 	}
 
 	return recommendations
