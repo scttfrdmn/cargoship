@@ -92,4 +92,26 @@ func TestBalance_ExecuteStoresNothingWhenNothingMoves(t *testing.T) {
 		assert.NotContains(t, out, "Nothing moved")
 		assert.Equal(t, before, objectsUnder2090(t, e.s3, e.bucket, prefix), "nothing under the prefix changes")
 	})
+
+	// The #2565 review: one delivered as the handler is stopped, after the
+	// run's last look at it (signalAtStop), is said too. The run looked
+	// before it stopped the handler, so the deferred stop took it, and the
+	// run exited 0 saying nothing of it (the #2002 review's shape).
+	t.Run("signalled as its handler is stopped", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		const prefix = "balance-nothing-moved-2542-at-stop"
+		_, ids, _ := compactionRaceChain(t, e, prefix, 2)
+		id := ids[len(ids)-1]
+		balanceSettings(t)
+		balanceThreshold = 10
+		signalAtStop(t, os.Interrupt)
+		before := objectsUnder2090(t, e.s3, e.bucket, prefix)
+
+		out, err := e.balanceVia(prefix, id, &hookTransport{})
+		require.Error(t, err, out)
+		assert.Equal(t, ExitInterrupted, ExitCode(err), "%v", err)
+		assert.EqualError(t, err, "balance of "+id+" interrupted by SIGINT before it wrote anything, so the upload "+
+			"is as it was: context canceled")
+		assert.Equal(t, before, objectsUnder2090(t, e.s3, e.bucket, prefix), "nothing under the prefix changes")
+	})
 }

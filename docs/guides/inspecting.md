@@ -443,9 +443,9 @@ balanced at its `--threshold`, stores nothing. It ends with
 ([#2542](https://github.com/scttfrdmn/cargoship/issues/2542)). Before, it
 said "Uploading updated manifest", and stored the manifest it had read,
 unchanged. A manifest a release before v0.44.0 stored at the
-`<prefix>//uploads/` key was moved to the normalized one, and a `prune` it
-overlapped refused, as that manifest had changed. A signal that stops such a
-run exits `130` or `143`, as below, since it stores nothing.
+`<prefix>//uploads/` key was moved to the normalized one. It doesn't change
+the manifest, so a `prune` it overlaps isn't refused. A signal that stops
+such a run exits `130` or `143`, as below, since it stores nothing.
 
 When a step fails before the updated manifest is stored, such as writing a
 new chunk or the manifest itself, `--execute` deletes the new chunks it wrote,

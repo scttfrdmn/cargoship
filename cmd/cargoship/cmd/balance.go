@@ -586,8 +586,12 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// key, moved it to the normalized one: a write and a delete for nothing,
 	// and a prune it overlapped refused, as its manifest had changed (#2525).
 	// A signal that stopped it is still said, as it would be had it moved
-	// something.
+	// something. #2565 review: the handler is stopped first, as before the
+	// store's check (#2002 review), so a signal that lands after the check
+	// isn't drained by the deferred stop unsaid; the stop also cancels ctx,
+	// so the error ends in its cause, not "<nil>".
 	if movedNothing(result) {
+		stopSignals()
 		if sig := caught(); sig != nil {
 			return interruptedBalance(sig, uploadID, result, ctx.Err())
 		}
