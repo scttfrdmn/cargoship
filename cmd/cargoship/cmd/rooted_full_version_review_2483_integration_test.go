@@ -251,23 +251,49 @@ func TestCheckCachedParent_ARootedEntryWhoseListingFailsIsRefused(t *testing.T) 
 // destination doesn't hold, as v0.43.1's layout leaves it (under
 // /x/uploads/<id>/ only), is a usage error (#1087). The #2141 warning that
 // this upload stores a full version was printed before it.
+//
+// #2553 review, N5: so is one its sync stored for s3://b//x/, all under
+// /x//uploads/<id>/, which records "/x/" (#2545).
 func TestUpload_ARootedPrevManifestNotInTheDestinationSaysNothingOfAFullVersion(t *testing.T) {
-	e := newVersionedUploadEmulator(t)
 	const prefix = "x"
-	src := writeSourceTree(t, map[string]string{"old.txt": "cargoship-test 2483 old\n"})
-	out, err := e.upload(t, src, prefix)
-	require.NoError(t, err, out)
-	v1 := e.newUploadID(t, prefix)
-	e.rootUpload(t, prefix, v1)
-	prev := e.prevManifestFile(t, prefix, v1)                              // it records "/x"
-	e.rootObject(t, prefix+"/uploads/"+v1+"/"+manifest.ManifestFileNameGZ) // v0.43.1's layout
-	touchFile(t, src, "new.txt", "cargoship-test 2483 new\n", time.Now().Add(-time.Hour))
+	for _, tc := range []struct {
+		name     string
+		layout   func(e *uploadEmulator, t *testing.T, id string)
+		recorded string
+	}{
+		{"v0.43.1's layout for s3://b//x", func(e *uploadEmulator, t *testing.T, id string) {
+			e.rootUpload(t, prefix, id)
+			e.rootObject(t, prefix+"/uploads/"+id+"/"+manifest.ManifestFileNameGZ)
+		}, "/x"},
+		{"its sync's for s3://b//x/", func(e *uploadEmulator, t *testing.T, id string) {
+			e.rootSlashUpload2545(t, prefix, id)
+		}, "/x/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newVersionedUploadEmulator(t)
+			src := writeSourceTree(t, map[string]string{"old.txt": "cargoship-test 2483 old\n"})
+			out, err := e.upload(t, src, prefix)
+			require.NoError(t, err, out)
+			v1 := e.newUploadID(t, prefix)
+			tc.layout(e, t, v1)
+			m, _, err := manifest.DownloadFromS3WithOptions(context.Background(), e.s3, nil, e.bucket, prefix, v1,
+				manifest.DownloadOptions{RootedLocation: true})
+			require.NoError(t, err)
+			require.Equal(t, tc.recorded, m.Prefix)
+			data, err := m.ToJSON()
+			require.NoError(t, err)
+			prev := filepath.Join(t.TempDir(), v1+".json")
+			require.NoError(t, os.WriteFile(prev, data, 0o600))
+			touchFile(t, src, "new.txt", "cargoship-test 2483 new\n", time.Now().Add(-time.Hour))
 
-	out, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", prev)
-	require.ErrorIs(t, err, ErrUsage, out)
-	t.Log(err)
-	assert.Contains(t, err.Error(), "holds no manifest for it")
-	assert.NotContains(t, out, "So this upload stores a full version", "it says nothing of a full version it doesn't store")
+			out, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", prev)
+			require.ErrorIs(t, err, ErrUsage, out)
+			t.Log(err)
+			assert.Contains(t, err.Error(), "holds no manifest for it")
+			assert.NotContains(t, out, "So this upload stores a full version", "it says nothing of a full version it "+
+				"doesn't store")
+		})
+	}
 }
 
 // TestRunOneSync_ABudgetRefusalOfARootedChainsFullVersionSaysWhy pins

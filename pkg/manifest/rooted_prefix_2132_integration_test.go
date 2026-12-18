@@ -82,9 +82,11 @@ func TestDownloadFromS3WithOptions_RootedLocation(t *testing.T) {
 		assert.True(t, isNotFound(err), "%v", err)
 		assert.False(t, isAccessDenied(err), "%v", err)
 		// #2529 review, M1: a role whose policy covers only x/* gets this
-		// for every manifest missing at x/, so it says "may".
-		assert.Contains(t, err.Error(), "S3 refused the read of s3://"+bucket+"//x/uploads/"+id+"/, where it may be, as a "+
-			"release before v0.44.0 stored an upload to s3://"+bucket+"//x there: ")
+		// for every manifest missing at x/, so it says "may". #2545: and
+		// for the one a sync before v0.44.0 stored under /x//uploads/.
+		assert.Contains(t, err.Error(), "S3 refused the reads of s3://"+bucket+"//x/uploads/"+id+"/ and s3://"+bucket+
+			"//x//uploads/"+id+"/, where it may be, as a release before v0.44.0 stored an upload to s3://"+bucket+"//x at "+
+			"the first, and a sync before v0.44.0 stored one to s3://"+bucket+"//x/ at the second: ")
 		assert.Contains(t, err.Error(), "AccessDenied")
 	})
 

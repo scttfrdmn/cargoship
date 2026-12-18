@@ -359,6 +359,10 @@ func TestDelete_ARecheckThatDisagreesWithTheFirstLookRefuses(t *testing.T) {
 			want: "failed otherwise than before the prompt"},
 		{name: "listed, then refused", deny: deny2511{first: true, then: "AccessDenied"},
 			want: "where it listed them before the prompt"},
+		// #2545: /x//uploads/<id>/ is listed too, and its refusal at both
+		// looks doesn't hide one of /x/uploads/<id>/ that listed, then failed.
+		{name: "listed, then refused, past a refusal under the slash root both times",
+			deny: deny2511{first: true, then: "AccessDenied", slash: true}, want: "where it listed them before the prompt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)
@@ -435,9 +439,14 @@ func TestDelete_AnUnreadablePartialSaysTheRootedRootIsntLookedAt(t *testing.T) {
 		"--allow-unreadable")
 	t.Log(out)
 	require.NoError(t, err, out)
-	note := "Not looked at:    s3://" + e.bucket + "//x/uploads/" + id + "/, where a release before v0.44.0 " +
-		"stored an upload to s3://" + e.bucket + "//x: the partial manifest that would say whether this upload was one " +
-		"can't be read"
+	// #2545: and /x//uploads/<id>/, where a sync before v0.44.0 to s3://b//x/
+	// stored one. The #2555 review, N1: "a release before v0.52.0" for both,
+	// since a v0.44.0-v0.44.1 run to either stored its chunks there and its
+	// partial manifest under x/uploads/<id>/, as this one is.
+	note := "Not looked at:    s3://" + e.bucket + "//x/uploads/" + id + "/, where a release before v0.52.0 " +
+		"stored an upload to s3://" + e.bucket + "//x, and s3://" + e.bucket + "//x//uploads/" + id + "/, where a " +
+		"release before v0.52.0 stored an upload to s3://" + e.bucket + "//x/: the partial manifest that would say " +
+		"whether this upload was one can't be read"
 	assert.Contains(t, out, note)
 	// #2511 review 2, N-d: and beside the result, as the probe's notes are.
 	assert.Contains(t, out[strings.Index(out, "Deletion complete!"):], note)

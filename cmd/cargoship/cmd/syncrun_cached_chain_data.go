@@ -92,14 +92,14 @@ func checkCachedChainData(ctx context.Context, p syncRunParams, cached *manifest
 		return nil, rewritten, nil
 	}
 	// #2492: an object stored under its version's rooted root,
-	// /p/uploads/<id>/, isn't lost: that version gets #2141's full version,
-	// and says so.
-	lost, rootedIDs, ids, denied, err := splitRootedKeys(ctx, p, lost)
+	// /p/uploads/<id>/, or /p//uploads/<id>/ (#2545), isn't lost: that
+	// version gets #2141's full version, and says so.
+	lost, rootedIDs, ids, rootedAt, denied, err := splitRootedKeys(ctx, p, lost)
 	switch {
 	case err != nil:
 		return nil, nil, err
 	case len(lost) == 0:
-		return fullVersionForRooted(p, cached.UploadID, rootedIDs, true), nil, nil
+		return fullVersionForRooted(p, cached.UploadID, rootedAt, rootedIDs, true), nil, nil
 	}
 	// The #2526 review, N2: held rooted, they would restore.
 	restore := "don't restore"
@@ -123,7 +123,7 @@ func checkCachedChainData(ctx context.Context, p syncRunParams, cached *manifest
 		full.cause += fmt.Sprintf(". Or %s %s %s", uploadList(ids), isAre(len(ids)), rootedUnlisted(p, ids, denied))
 		full.warning = fullVersionInstead(full.cause).warning
 	case len(rootedIDs) > 0:
-		full.cause += ". It also reads files from " + heldRootedAncestors(p, rootedIDs, true)
+		full.cause += ". It also reads files from " + heldRootedAncestors(p, rootedAt, rootedIDs, true)
 		full.warning = fullVersionInstead(full.cause).warning + rootedAncestorsKept(p, rootedIDs)
 	}
 	return full, nil, nil

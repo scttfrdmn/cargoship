@@ -17,12 +17,15 @@ import (
 
 // TestIsRootedPrefix pins which prefixes a release before v0.44.0 recorded
 // for s3://b//p and stored under (#2132): "/p", with one slash before it and
-// none after. It trimmed one trailing slash, so "s3://b//" left the bucket
-// root, and "s3://b//p//" left "/p/", whose keys are "/p//uploads/…".
+// none after. Its upload trimmed one trailing slash, so "s3://b//" left the
+// bucket root. #2545: its sync trimmed none, so "s3://b//p/" left "/p/",
+// whose keys are "/p//uploads/…", and so did "s3://b//p//" for upload. Each
+// is stored under the prefix as recorded (TestRootedSlashUploadsPrefixes).
 func TestIsRootedPrefix(t *testing.T) {
 	for prefix, want := range map[string]bool{
-		"/x": true, "/x/y": true, "/x//y": true,
-		"": false, "/": false, "//": false, "x": false, "x/": false, "/x/": false, "//x": false, "x//y": false,
+		"/x": true, "/x/y": true, "/x//y": true, "/x/": true, "/x/y/": true, "/x//y/": true,
+		"": false, "/": false, "//": false, "x": false, "x/": false, "//x": false, "x//y": false, "/x//": false,
+		"//x/": false,
 	} {
 		assert.Equal(t, want, IsRootedPrefix(prefix), "%q", prefix)
 	}
@@ -65,8 +68,18 @@ func TestObjectKeys_ARootedPrefix(t *testing.T) {
 			want: "y/uploads/u/a.txt", alts: []string{"y//uploads/u/a.txt"}, direct: true},
 		// As before: no other prefix is rooted.
 		{name: "a normalized prefix", recorded: "x", read: "x", s3Key: chunk, want: "x/" + chunk, alts: []string{"x//" + chunk}},
-		{name: "a prefix with a trailing slash", recorded: "/x/", read: "x", s3Key: chunk, want: "x/" + chunk,
-			alts: []string{"x//" + chunk}},
+		// #2545: a sync before v0.44.0 recorded "/x/" for s3://b//x/, and
+		// joined the key to it, at "/x//uploads/<id>/…".
+		{name: "a prefix with a trailing slash", recorded: "/x/", read: "x", s3Key: chunk, want: "/x//" + chunk,
+			alts: []string{"x/" + chunk}},
+		{name: "a prefix with a trailing slash, read as typed", recorded: "/x/", read: "/x/", s3Key: chunk,
+			want: "/x//" + chunk, alts: []string{"x/" + chunk}},
+		{name: "a chunk with a trailing slash under a nested prefix", recorded: "/x/y/", read: "x/y", s3Key: chunk,
+			want: "/x/y//" + chunk, alts: []string{"x/y/" + chunk}},
+		{name: "a chunk with a trailing slash a release since v0.44.0 stored", recorded: "/x/", read: "x",
+			s3Key: "x/" + chunk, want: "x/" + chunk, alts: []string{"x//" + chunk, "/x//" + chunk}},
+		{name: "a chunk with a trailing slash read where it was copied", recorded: "/x/", read: "y", s3Key: chunk,
+			want: "y/" + chunk, alts: []string{"y//" + chunk}},
 		{name: "a bucket root", recorded: "/", read: "", s3Key: chunk, want: chunk},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

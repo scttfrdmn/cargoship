@@ -47,7 +47,8 @@ func TestHeldRooted(t *testing.T) {
 		objects              []string
 		err                  error
 		held, listed         bool
-		key                  string // where NewObjectKeys(m, read) reads chunk afterwards
+		asked                []string // the roots listed, when not /x/uploads/u/ alone
+		key                  string   // where NewObjectKeys(m, read) reads chunk afterwards
 	}{
 		{name: "rooted, with an object there", recorded: "/x", read: "x", objects: []string{"/x/" + chunk},
 			held: true, listed: true, key: "/x/" + chunk},
@@ -58,7 +59,15 @@ func TestHeldRooted(t *testing.T) {
 		{name: "the listing fails", recorded: "/x", read: "x", err: denied, held: true, listed: true, key: "/x/" + chunk},
 		{name: "a copy read from y", recorded: "/x", read: "y", objects: []string{"/x/" + chunk}, key: "y/" + chunk},
 		{name: "not rooted", recorded: "x", read: "x", objects: []string{"/x/" + chunk}, key: "x/" + chunk},
-		{name: "a prefix ending in /", recorded: "/x/", read: "x", objects: []string{"/x/" + chunk}, key: "x/" + chunk},
+		// #2545: "/x/", which a sync before v0.44.0 recorded for s3://b//x/,
+		// stored under /x//uploads/u/. path.Join cleans that root to
+		// /x/uploads/u/ (RootedCleanedRoot), listed after it.
+		{name: "a prefix ending in /", recorded: "/x/", read: "x", objects: []string{"/x//" + chunk}, held: true,
+			listed: true, asked: []string{"/x//uploads/u/"}, key: "/x//" + chunk},
+		{name: "a prefix ending in /, moved", recorded: "/x/", read: "x", objects: []string{"x/" + chunk}, listed: true,
+			asked: []string{"/x//uploads/u/", "/x/uploads/u/"}, key: "x/" + chunk},
+		{name: "a prefix ending in /, the listing fails", recorded: "/x/", read: "x", err: denied, held: true,
+			listed: true, asked: []string{"/x//uploads/u/"}, key: "/x//" + chunk},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &Manifest{Version: ManifestVersion, UploadID: "u", Bucket: "b", Prefix: tc.recorded,
@@ -66,14 +75,18 @@ func TestHeldRooted(t *testing.T) {
 			l := &rootedLister{objects: tc.objects, err: tc.err}
 			held, err := HeldRooted(context.Background(), l, "b", tc.read, m)
 			assert.Equal(t, tc.held, held)
+			asked := []string{"/x/uploads/u/"}
+			if tc.asked != nil {
+				asked = tc.asked
+			}
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err)
-				assert.Contains(t, err.Error(), "s3://b//x/uploads/u/")
+				assert.Contains(t, err.Error(), "s3://b/"+asked[0])
 			} else {
 				require.NoError(t, err)
 			}
 			if tc.listed {
-				assert.Equal(t, []string{"/x/uploads/u/"}, l.asked, "one listing, of its rooted root")
+				assert.Equal(t, asked, l.asked, "a listing of its rooted roots, until one holds an object")
 			} else {
 				assert.Empty(t, l.asked, "no listing")
 			}

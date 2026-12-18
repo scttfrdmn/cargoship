@@ -37,15 +37,20 @@ func heldRootedClauseAt(bucket, recorded, prefix, id, root string, listErr error
 }
 
 // rootedPrefixClause says where the prefix "/p" (manifest.IsRootedPrefix)
-// that an upload read from bucket records comes from (#2132). recorded is
-// the bucket its manifest records, the one the upload was made to, which a
-// copy read from another bucket doesn't share (#2139 review of 413e2134);
-// "" for bucket.
+// that an upload read from bucket records comes from (#2132), or "/p/", which
+// a sync of such a release saved for s3://b//p/ (#2545). recorded is the
+// bucket its manifest records, the one the upload was made to, which a copy
+// read from another bucket doesn't share (#2139 review of 413e2134); "" for
+// bucket.
 func rootedPrefixClause(bucket, recorded, prefix string) string {
 	if recorded == "" {
 		recorded = bucket
 	}
 	p := manifest.NormalizePrefix(prefix)
+	if strings.HasSuffix(prefix, "/") {
+		return fmt.Sprintf("records the prefix %q, which a sync before v0.44.0 saved for s3://%s//%s/, and `create "+
+			"upload` before v0.45.0 for --prefix /%s/ (#2545)", prefix, recorded, p, p)
+	}
 	return fmt.Sprintf("records the prefix %q, which a release before v0.44.0 saved for an upload to s3://%s//%s, "+
 		"and `create upload` before v0.45.0 for --prefix /%s (#2132)", prefix, recorded, p, p)
 }
