@@ -404,12 +404,19 @@ with a HEAD of its manifest, whatever the HEADs of its data found: missing,
 refused or failed. When the key isn't trusted, `verify` says the manifest is
 not trusted, beside any data object missing; a trusted key's note shows
 there too ([#2421](https://github.com/scttfrdmn/cargoship/issues/2421),
-[#2464](https://github.com/scttfrdmn/cargoship/issues/2464)). A version
+[#2464](https://github.com/scttfrdmn/cargoship/issues/2464)). When a HEAD
+failed as well, each such HEAD's error is on a line of its own after that,
+`Manifest storage: not fully checked:`
+([#2505](https://github.com/scttfrdmn/cargoship/issues/2505)). That line, and a
+`Manifest storage: not checked:` line for a HEAD that failed with nothing
+refused, says to run the command again where a failure S3 or the network may
+not repeat stopped the check. A HEAD S3 refused gets no such advice. A version
 refused for its data found outside KMS, as stored over or by how its manifest
 is stored ([#2397](https://github.com/scttfrdmn/cargoship/issues/2397)),
 doesn't end the HEADs: they go on below it as they would past data outside
-KMS, to name what is missing there. The
-exit code reports the
+KMS, to name what is missing there. A HEAD there that fails ends them, and is
+on the `not fully checked` line too
+([#2527](https://github.com/scttfrdmn/cargoship/pull/2527)). The exit code reports the
 manifest's consistency, and, since v0.52.0, each data object those HEADs found
 missing: S3 answered not found at its key and at every other key a read looks
 for it at, so `verify` prints `❌ Data object missing: s3://…` and fails

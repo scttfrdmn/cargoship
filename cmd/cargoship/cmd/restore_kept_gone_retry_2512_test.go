@@ -22,8 +22,10 @@ func TestKeptGoneRetry(t *testing.T) {
 	}{
 		{"no error", nil, 1, ""},
 		{"none gone", failed, 0, ""},
-		{"two gone", failed, 2, "2 file(s) --skip-existing kept when the chunks this restore reads were checked were gone " +
-			"by the time they would be read, so their chunks weren't read: run the restore again to restore them"},
+		// The #2536 review, N2 and N3: in ErrKeptGone's words.
+		{"two gone", failed, 2, "2 file(s) that --skip-existing kept when the objects this restore reads were judged had " +
+			"gone by the time they would be read, so their objects weren't read: run the restore again to restore them; it " +
+			"then judges their objects, prices their reads and requests any retrieval they need first"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := keptGoneRetry(tc.err, &manifest.RestoreStats{KeptGone: tc.keptGone}, "run the restore again")

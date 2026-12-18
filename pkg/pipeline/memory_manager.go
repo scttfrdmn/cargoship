@@ -28,8 +28,8 @@ type MemoryManager struct {
 	cancel context.CancelFunc
 
 	// Memory tracking
-	estimatedUsage int64 // Estimated memory in use by queued tasks (atomic)
-	memoryBudget   int64 // Total memory budget (atomic)
+	estimatedUsage atomic.Int64 // Estimated memory in use by queued tasks (atomic)
+	memoryBudget   atomic.Int64 // Total memory budget (atomic)
 
 	// Task queue
 	waitingTasks  int32         // Number of tasks waiting for memory (atomic)
@@ -41,10 +41,10 @@ type MemoryManager struct {
 	stopMonitor chan struct{}
 
 	// Statistics
-	totalTasksQueued   int64
-	totalTasksReleased int64
-	totalGCTriggered   int64
-	maxMemoryUsed      int64
+	totalTasksQueued   atomic.Int64
+	totalTasksReleased atomic.Int64
+	totalGCTriggered   atomic.Int64
+	maxMemoryUsed      atomic.Int64
 }
 
 // NewMemoryManager creates a new memory-aware task queueing manager
@@ -112,8 +112,8 @@ func (m *MemoryManager) EstimateMemoryUsage(chunkSize int64) int64 {
 // CanAllocate checks if there's enough memory available for a chunk
 func (m *MemoryManager) CanAllocate(chunkSize int64) bool {
 	estimatedMemory := m.EstimateMemoryUsage(chunkSize)
-	currentUsage := atomic.LoadInt64(&m.estimatedUsage)
-	budget := atomic.LoadInt64(&m.memoryBudget)
+	currentUsage := m.estimatedUsage.Load()
+	budget := m.memoryBudget.Load()
 
 	return currentUsage+estimatedMemory <= budget
 }
@@ -125,7 +125,7 @@ func (m *MemoryManager) ReserveMemory(ctx context.Context, job *Job) error {
 	// Proactive GC for large chunks
 	if job.Chunk.TotalSize > m.config.ProactiveGCThreshold {
 		runtime.GC()
-		atomic.AddInt64(&m.totalGCTriggered, 1)
+		m.totalGCTriggered.Add(1)
 	}
 
 	// Try to allocate immediately
@@ -135,7 +135,7 @@ func (m *MemoryManager) ReserveMemory(ctx context.Context, job *Job) error {
 
 	// Memory insufficient, wait for memory to become available
 	atomic.AddInt32(&m.waitingTasks, 1)
-	atomic.AddInt64(&m.totalTasksQueued, 1)
+	m.totalTasksQueued.Add(1)
 	defer atomic.AddInt32(&m.waitingTasks, -1)
 
 	// Loop until we can allocate or context is cancelled
@@ -158,23 +158,23 @@ func (m *MemoryManager) ReserveMemory(ctx context.Context, job *Job) error {
 // tryReserve attempts to reserve memory without blocking
 func (m *MemoryManager) tryReserve(estimatedMemory int64) bool {
 	for {
-		currentUsage := atomic.LoadInt64(&m.estimatedUsage)
-		budget := atomic.LoadInt64(&m.memoryBudget)
+		currentUsage := m.estimatedUsage.Load()
+		budget := m.memoryBudget.Load()
 
 		if currentUsage+estimatedMemory > budget {
 			return false
 		}
 
 		// Try to atomically increment usage
-		if atomic.CompareAndSwapInt64(&m.estimatedUsage, currentUsage, currentUsage+estimatedMemory) {
+		if m.estimatedUsage.CompareAndSwap(currentUsage, currentUsage+estimatedMemory) {
 			// Update max memory used
 			for {
-				maxUsed := atomic.LoadInt64(&m.maxMemoryUsed)
+				maxUsed := m.maxMemoryUsed.Load()
 				newUsage := currentUsage + estimatedMemory
 				if newUsage <= maxUsed {
 					break
 				}
-				if atomic.CompareAndSwapInt64(&m.maxMemoryUsed, maxUsed, newUsage) {
+				if m.maxMemoryUsed.CompareAndSwap(maxUsed, newUsage) {
 					break
 				}
 			}
@@ -187,8 +187,8 @@ func (m *MemoryManager) tryReserve(estimatedMemory int64) bool {
 // ReleaseMemory releases memory after a chunk is processed
 func (m *MemoryManager) ReleaseMemory(chunkSize int64) {
 	estimatedMemory := m.EstimateMemoryUsage(chunkSize)
-	atomic.AddInt64(&m.estimatedUsage, -estimatedMemory)
-	atomic.AddInt64(&m.totalTasksReleased, 1)
+	m.estimatedUsage.Add(-estimatedMemory)
+	m.totalTasksReleased.Add(1)
 
 	// Signal waiting tasks
 	select {
@@ -215,7 +215,7 @@ func (m *MemoryManager) updateMemoryBudget() {
 		budget = availableMemory - m.config.MinMemoryBuffer
 	}
 
-	atomic.StoreInt64(&m.memoryBudget, budget)
+	m.memoryBudget.Store(budget)
 }
 
 // getAvailableMemory returns the available system memory
@@ -289,13 +289,13 @@ func (m *MemoryManager) Stop() {
 // GetStats returns memory manager statistics
 func (m *MemoryManager) GetStats() MemoryManagerStats {
 	return MemoryManagerStats{
-		EstimatedUsage:     atomic.LoadInt64(&m.estimatedUsage),
-		MemoryBudget:       atomic.LoadInt64(&m.memoryBudget),
+		EstimatedUsage:     m.estimatedUsage.Load(),
+		MemoryBudget:       m.memoryBudget.Load(),
 		WaitingTasks:       atomic.LoadInt32(&m.waitingTasks),
-		TotalTasksQueued:   atomic.LoadInt64(&m.totalTasksQueued),
-		TotalTasksReleased: atomic.LoadInt64(&m.totalTasksReleased),
-		TotalGCTriggered:   atomic.LoadInt64(&m.totalGCTriggered),
-		MaxMemoryUsed:      atomic.LoadInt64(&m.maxMemoryUsed),
+		TotalTasksQueued:   m.totalTasksQueued.Load(),
+		TotalTasksReleased: m.totalTasksReleased.Load(),
+		TotalGCTriggered:   m.totalGCTriggered.Load(),
+		MaxMemoryUsed:      m.maxMemoryUsed.Load(),
 		BudgetPercent:      m.config.MemoryBudgetPercent,
 	}
 }

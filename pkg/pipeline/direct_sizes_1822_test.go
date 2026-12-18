@@ -80,10 +80,10 @@ func TestDirectUpload_CountsTheBytesItSent(t *testing.T) {
 	}
 	require.NoError(t, job.Error)
 	require.NoError(t, again.Error)
-	assert.Equal(t, int64(1_051_576), again.ArchiveSize)
+	assert.Equal(t, int64(1_051_576), again.ArchiveSize.Load())
 
 	assert.Equal(t, sent, b.sizes, "the manifest records the bytes sent (#1015)")
-	assert.Equal(t, want, job.ArchiveSize, "Result.TotalBytes: the bytes sent, not the scan's %d", 3*4000)
+	assert.Equal(t, want, job.ArchiveSize.Load(), "Result.TotalBytes: the bytes sent, not the scan's %d", 3*4000)
 	var ledger int64
 	for _, c := range job.storedByClass {
 		ledger += c.Bytes
