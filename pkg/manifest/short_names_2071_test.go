@@ -3,6 +3,7 @@ package manifest
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -231,7 +232,7 @@ func TestAliasedTargets_OnlyWhereShortNamesAre(t *testing.T) {
 	assert.Nil(t, se.aliasedTargets(root, dest, entries, probe(false)), "a volume that makes none")
 	assert.Equal(t, 1, asked)
 	if runtime.GOOS != "windows" {
-		assert.Nil(t, shortNamesProbe(root, dest), "only Windows probes")
+		assert.Nil(t, shortNamesProbe(root, dest, io.Discard), "only Windows probes")
 	}
 }
 

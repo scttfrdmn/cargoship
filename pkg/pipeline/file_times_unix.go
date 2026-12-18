@@ -25,8 +25,8 @@ func GetFileTimes(info os.FileInfo) (atime, mtime, ctime time.Time, err error) {
 	}
 
 	// Darwin/FreeBSD use Atimespec/Ctimespec fields (Timespec type)
-	atime = time.Unix(stat.Atimespec.Sec, stat.Atimespec.Nsec)
-	ctime = time.Unix(stat.Ctimespec.Sec, stat.Ctimespec.Nsec)
+	atime = time.Unix(stat.Atimespec.Unix())
+	ctime = time.Unix(stat.Ctimespec.Unix())
 
 	// Modification time is available via standard os.FileInfo interface
 	mtime = info.ModTime()

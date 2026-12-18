@@ -479,10 +479,11 @@ chunk that a file the restore writes needs is still retrieved. The check looks
 at the destination as it is when the retrieval is requested. If you remove a
 kept file before a saved job's download, that file fails then, since its chunk
 wasn't retrieved: run the restore again for it. The same holds for a kept file
-removed while the restore or `browse` checks the chunks it reads, after its
-chunk was left out: it isn't read from a chunk that wasn't retrieved or priced.
-It fails, and the restore says to run it again, which checks the file's chunk,
-prices its read and requests any retrieval it needs first
+whose chunk the restore's or `browse`'s pre-flight left out, removed after the
+pre-flight, before the restore reads it (as during `--wait`): it isn't read
+from a chunk that wasn't retrieved or priced. It fails, and the restore says to
+run it again, which checks the file's chunk, prices its read and requests any
+retrieval it needs first
 ([#2512](https://github.com/scttfrdmn/cargoship/issues/2512)).
 
 ### File permissions
@@ -672,7 +673,15 @@ whether it ignores case or normalization and, on Windows, when two of the files
 could share an 8.3 short name, whether it makes short names (see
 [Windows 8.3 short names](#windows-8-3-short-names)). They remove a directory
 they created only while it is still that directory, and empty. A restore whose
-chunks can all be read now makes the same checks when it starts.
+chunks can all be read now makes the same checks when it starts. A probe file
+that can't be removed is left there. That happens under a macOS ACL that allows
+making a file but not removing one, and in a Linux directory with the
+append-only attribute (`chattr +a`), which stops root too. Since v0.54.0 the
+restore names such a file on stderr, with why
+([#2490](https://github.com/scttfrdmn/cargoship/issues/2490)). The same ACL or
+attribute usually keeps you from deleting it too, until it is lifted. Before,
+the file was left without a word. A DVC export that probes its output directory
+does the same.
 
 Since v0.54.0 such a restore, and `restore jobs check` before it requests a
 retrieval again, also checks that it can write its files at the destination
@@ -692,7 +701,10 @@ for, a job saved, and its download failed every file. Files written only
 in a directory under the destination that can be written to aren't refused,
 nor are those `--skip-existing` keeps. A directory the check made and couldn't
 remove, as under an ACL that allows making a directory but not removing one,
-is named in the refusal. A restore whose chunks can all be read makes no such
+is named in the refusal. Where the restore isn't refused, it is named on stderr
+instead ([#2490](https://github.com/scttfrdmn/cargoship/issues/2490)): the restore
+makes it too, but `restore jobs check` and a Glacier restore without `--wait` don't
+restore. A restore whose chunks can all be read makes no such
 check: it pays for nothing first, and fails each file it can't write.
 
 `--dry-run` writes nothing at the destination, so it doesn't probe it. Since
@@ -895,9 +907,9 @@ those of chunks it couldn't HEAD, are the only ones that failed, the job
 stays `ready`. Run again, the download checks the file's chunk. It then
 reads the chunk, or withholds the read, as described above for a chunk
 whose read the restore didn't price. A kept file replaced by anything but a
-regular file, or one whose path a directory that changed since makes the
-download refuse or unable to look at, fails with that reason, as any such
-file does, and marks the job failed
+regular file, or one under a directory that has since become a symlink or a
+file, or lost its search permission, fails with that reason, as any such file
+does, and marks the job failed
 ([#2475](https://github.com/scttfrdmn/cargoship/issues/2475),
 [#2482](https://github.com/scttfrdmn/cargoship/issues/2482)).
 

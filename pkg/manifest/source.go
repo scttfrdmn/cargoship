@@ -493,6 +493,14 @@ type ManifestKeyError struct {
 	// (refuseSealedData). DataOn is when the data was stored.
 	Compacted           string
 	CompactedOn, DataOn time.Time
+	// Rotation is, for a read's refusal, a plaintext version below UploadID
+	// that names no data and records a KMS key for it, as a deletion-only
+	// sync writes one, whose manifest a HEAD, RotationErr, couldn't check
+	// (#2507 review round 2, M1): stored under Key, it would show that sync
+	// rotated the dataset to Key, and the version wouldn't be refused
+	// (#2501). A retry may show it.
+	Rotation    string
+	RotationErr error
 	// TrustIn is where a writer's trusted keys are listed, as its refusal
 	// names it (ManifestStorageGuard.TrustListedIn, #2430 review): "" for
 	// --trust-manifest-key.
@@ -528,7 +536,21 @@ func (e *ManifestKeyError) Error() string {
 		return fmt.Sprintf("%s, and couldn't be checked against how the data it reads is stored: %v. Nothing else shows "+
 			"that key is the dataset's, so it is not trusted; %s", head, e.Err, e.way())
 	}
-	return fmt.Sprintf("%s, but %s. %s; %s%s", head, e.judged(), sealedWhy, e.way(), e.compactedWhy())
+	return fmt.Sprintf("%s, but %s. %s; %s%s%s", head, e.judged(), sealedWhy, e.way(), e.compactedWhy(), e.rotationWhy())
+}
+
+// rotationWhy says, for a refusal whose walk passed a deletion-only version
+// whose manifest it couldn't check (Rotation, #2507 review round 2, M1), that
+// a retry may show that version rotated the dataset to Key; "" for any other
+// refusal.
+func (e *ManifestKeyError) rotationWhy() string {
+	if e.Rotation == "" {
+		return ""
+	}
+	return fmt.Sprintf(". But first run it again: upload %[1]s, below it, names no data and records a KMS key for it, "+
+		"as a sync that only deleted files writes one, and if its manifest is stored under %[2]s, that sync rotated "+
+		"this dataset to %[2]s and upload %[3]s isn't refused (#2501); a HEAD of that manifest failed: %[4]v",
+		e.Rotation, e.Key, e.UploadID, e.RotationErr)
 }
 
 // compactedWhy says, for a refusal of data a compacted version's manifest
@@ -674,11 +696,12 @@ const fleetFullVersionWay = "(the `sync --force` this refusal names in full at i
 // and its data under the bucket's default encryption: its config gets a key
 // first. #2513 review 2, N-a: sentences of their own, after the one that
 // names the full version; and a cycle that trusts the keys builds instead,
-// naming no command, so the command is a refused cycle's.
+// naming no command, so the command is a refused cycle's. The #2513 review,
+// round 3, N2: what the command stores as configured now, a plaintext
+// manifest, is the refusal's last words' (the cmd package's
+// fleetForceSync), so it isn't said here too.
 const fleetKeylessFullWay = "To store one encrypted, set s3_config.kms_key_id and `encrypt_manifest: true` in the " +
-	"config first: the `sync --force` a refused cycle then names in full stores it under that key. As configured now, " +
-	"with no key, the one this refusal names stores a plaintext manifest, the dataset's file names in the clear, and " +
-	"its data under the bucket's default encryption, outside any key of the dataset's."
+	"config first: the `sync --force` a refused cycle then names in full stores it under that key."
 
 // fullWays is fullVersionWays, or fleetFullVersionWay for an agent run with a
 // config (#2497).
@@ -1022,8 +1045,12 @@ type readVersion struct {
 	// (uploads/<id>/), resolved, or at the prefix root, where releases up to
 	// v0.30.0 stored a direct upload's (#591): for the upload read, each one
 	// there, and for an older version, each one no newer version names
-	// (#2300 review 3). Empty when it names none.
-	own []string
+	// (#2300 review 3). When it names none, it is the first ownSamples it
+	// names under the roots of uploads the chain has no version of, as a
+	// compacted version names its pruned ancestors' (#2495), and pruned is
+	// true; empty when it names none of those either.
+	own    []string
+	pruned bool
 	// foreign is the first data object it names under another version's
 	// root, resolved; "" when it names none.
 	foreign string
@@ -1049,11 +1076,24 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 	rc := &ReadChain{prefix: NormalizePrefix(prefix), index: map[string]int{}, foreign: map[string][]string{},
 		alts: map[string][]string{}, resolved: map[string]string{}, rootless: map[string]string{}}
 	named := map[string]bool{}
+	// #2507 review, I2: the oldest version of each upload the chain has, by
+	// index. A version names no data of a version written after it, so the
+	// uploads a version's pruned objects can be of are those with none at or
+	// below it: one planted over it at a pruned version's upload ID, which
+	// ResolveChain doesn't order, took its objects for that plant's, and
+	// left it none to be judged by.
+	lowest := map[string]int{}
+	for i, m := range chain {
+		if m != nil {
+			lowest[m.UploadID] = i
+		}
+	}
 	for i, m := range chain {
 		if m == nil {
 			continue
 		}
 		v := readVersion{id: m.UploadID, src: srcs[m.UploadID], parent: m.PreviousManifestID}
+		var pruned []string // what it names under the roots of uploads with no version at or below it
 		if m.Encryption != nil {
 			v.claim = m.Encryption.DataKMSKeyID
 		}
@@ -1099,7 +1139,19 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 				if !under && rc.rootless[key] == m.UploadID && len(v.own) < ownSamples {
 					v.own = append(v.own, key)
 				}
+				if j, held := lowest[id]; under && (!held || j < i) && len(pruned) < ownSamples {
+					pruned = append(pruned, key)
+				}
 			}
+		}
+		// #2495: a version that names no data of its own, as a version prune
+		// compacted after a deletion-only sync names none, is judged by the
+		// objects it names of uploads with no version at or below it, as its
+		// pruned ancestors' are: nothing else judges a version over it by
+		// them, as their manifests are gone, and an encrypted version planted
+		// over it under another key than theirs was judged by nothing.
+		if len(v.own) == 0 && len(pruned) > 0 {
+			v.own, v.pruned = pruned, true
 		}
 		rc.index[v.id] = len(rc.versions)
 		rc.versions = append(rc.versions, v)
@@ -1313,7 +1365,9 @@ func uploadOf(prefix, key string) (id string, ok bool) {
 //     objects, stored under the key they were written with.
 //   - An object whose version has no manifest (prune deleted it after
 //     compacting the version into a later one) is judged by the versions that
-//     name it, as above, and against the upload read when none does.
+//     name it, as above, and against the upload read when none does. A
+//     version that names no data of its own, as a deletion-only version
+//     prune compacted, is judged by those objects, as by its own (#2495).
 //
 // A version whose manifest is encrypted is judged by the KMS key its envelope
 // is sealed under, which the read recorded (ManifestSource.KeyID, #2300): the
@@ -2057,7 +2111,8 @@ func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refu
 // was stored before v0.44.0, as releases before v0.43.0 stored a
 // --kms-key-id upload's data under the bucket's default key (#946): that is
 // noted, and the walk goes on below it, where a HEAD that fails is err, as
-// it is a read's.
+// it is a read's. So is a HEAD of a deletion-only version's manifest that
+// fails (rotatedTo), wherever it is (#2507 review round 2, M1).
 func (g *ManifestStorageGuard) keyBelowPlaintext(ctx context.Context, from int, overKey string) (key, object, below string,
 	err error) {
 	past := false // past data a read notes, which the plaintext version's own check doesn't go below
@@ -2065,6 +2120,18 @@ func (g *ManifestStorageGuard) keyBelowPlaintext(ctx context.Context, from int, 
 		v := g.chain.versions[k]
 		if v.src.Encrypted {
 			return "", "", "", nil // checkSealedKeys judges the key it is sealed under
+		}
+		switch rotated, err := g.rotatedTo(ctx, k, overKey); {
+		case err != nil:
+			// #2507 review, N2: it shows nothing either way. Round 2, M1:
+			// it is unchecked here even where the version's own check,
+			// judgeVersion, which HEADs its manifest too, reports it, as
+			// --trust-plaintext-manifest makes that a note, and the flag
+			// trusts no key: the walk would go on to data below it, whose
+			// key this writer may not trust.
+			return "", "", "", fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, err)
+		case rotated:
+			return "", "", "", nil // #2501: it shows overKey, as a read's walk has it
 		}
 		switch o := g.ownOf(ctx, k); {
 		case o.err != nil && past:
@@ -2508,20 +2575,36 @@ func (g *ManifestStorageGuard) checkObject(ctx context.Context, key string, enc 
 }
 
 // deferredOf returns the versions judgeChain left to be judged against the
-// data of the version whose root holds data object key.
+// data of the version whose root holds data object key. An object under the
+// root of an upload with no version at or below a version that names it and
+// none of its own is that version's data too (#2495): such a version's data
+// is its pruned ancestors' objects (readVersion.own), so a version left to be
+// judged against it was judged by no object read.
 func (g *ManifestStorageGuard) deferredOf(key string) []string {
 	if g.chain == nil {
 		return nil
 	}
-	j, ok := g.chain.index[g.versionOf(key)]
-	if !ok {
-		return nil
+	ids := func(j int) []string {
+		out := make([]string, 0, len(g.deferred[j]))
+		for _, i := range g.deferred[j] {
+			out = append(out, g.chain.versions[i].id)
+		}
+		return out
 	}
-	ids := make([]string, 0, len(g.deferred[j]))
-	for _, i := range g.deferred[j] {
-		ids = append(ids, g.chain.versions[i].id)
+	// #2507 review, I2: and the versions deferred to a version judged by it
+	// as a pruned object, though the chain has a version of its upload: one
+	// planted over that version at the pruned version's ID, which decides
+	// what is read of it, and had nothing deferred to it.
+	var out []string
+	if j, ok := g.chain.index[g.versionOf(key)]; ok {
+		out = ids(j)
 	}
-	return ids
+	for _, id := range g.namersOf(key) {
+		if j, ok := g.chain.index[id]; ok && g.chain.versions[j].pruned {
+			out = append(out, ids(j)...)
+		}
+	}
+	return out
 }
 
 // vouches reports whether chain version id may name data objects under other
@@ -2533,6 +2616,9 @@ func (g *ManifestStorageGuard) deferredOf(key string) []string {
 // data of its own under a KMS key doesn't vouch, nor does one trusted only by
 // its age or on request; without a chain, none does. Nor does any vouch for
 // an object of a version whose manifest is encrypted (checkObject, #2232).
+// Nor does one judged by pruned versions' objects (#2495), which aren't its
+// own: it would vouch for all of them by the first, under its manifest's
+// key, and each of the others is judged (#2507 review, I1).
 func (g *ManifestStorageGuard) vouches(ctx context.Context, id string) bool {
 	if g.chain == nil {
 		return false
@@ -2554,7 +2640,7 @@ func (g *ManifestStorageGuard) vouches(ctx context.Context, id string) bool {
 // encrypted version's objects under another key.
 func (g *ManifestStorageGuard) vouchesAt(ctx context.Context, i int) bool {
 	sm := g.manifestOf(ctx, g.chain.versions[i].id)
-	if sm.encrypted {
+	if sm.encrypted || g.chain.versions[i].pruned {
 		return false
 	}
 	o := g.ownOf(ctx, i)
@@ -3362,6 +3448,19 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 			refusal.Want, refusal.Below, refusal.Sealed = pm.src.KeyID, below, true
 			return walk{verdict: g.refuseKey(&refusal)}
 		}
+		switch rotated, err := g.rotatedTo(ctx, k, key); {
+		case err != nil && refusal.Rotation == "":
+			// #2507 review round 2, M1: it shows nothing either way, so
+			// the walk goes on, and a refusal it reaches names it. Ending
+			// the walk here made it a refusal for the HEAD alone, which
+			// trusting the key this version is sealed under got past, and
+			// --trust-plaintext-manifest past the version's own check:
+			// a key change that needs both keys trusted was trusted with
+			// one.
+			refusal.Rotation, refusal.RotationErr = below, err
+		case rotated:
+			return walk{} // #2501
+		}
 		switch o := g.ownOf(ctx, k); {
 		case o.err != nil:
 			return g.failedAt(ctx, i, k, o.err, key)
@@ -3409,6 +3508,44 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 		}
 	}
 	return w
+}
+
+// rotatedTo reports whether chain version k, a plaintext version that names
+// no data and records a KMS key for its data, as a deletion-only sync writes
+// one, has its manifest stored under key, with no encrypted version at or
+// below it (#2501). #2194 judges such a version by how its manifest is
+// stored, as it has no data to be judged by: a sync under a new key that
+// only deleted files records the rotation so, and reads in a plaintext line.
+// An encrypted version's walk below (sealedWalk), and a writer's
+// (keyBelowPlaintext), passed over it, and charged that rotation to the
+// version sealed over it: a genuine dataset rotated by a deletion-only sync
+// and then encrypted was refused. Its manifest under the key a version over
+// it is sealed under is that walk's evidence, as its data would be: anyone
+// who may store it under that key may store data there too. Under another
+// key, or outside KMS, it shows nothing of that key, and the walk goes on
+// below it. A version over an encrypted one is judged by that one's key
+// (#2232), and so is the walk. It takes a HEAD of the manifest, once; err is
+// that HEAD's failure (#2507 review, N2), which shows nothing either way, as
+// a failed HEAD of data doesn't.
+func (g *ManifestStorageGuard) rotatedTo(ctx context.Context, k int, key string) (bool, error) {
+	v := g.chain.versions[k]
+	if len(v.own) > 0 || v.foreign != "" || v.claim == "" || v.src.Encrypted {
+		return false, nil
+	}
+	for _, below := range g.chain.versions[k+1:] {
+		if below.src.Encrypted {
+			return false, nil
+		}
+	}
+	sm := g.manifestOf(ctx, v.id)
+	if sm.encrypted {
+		return false, nil
+	}
+	g.stat(ctx, sm)
+	if sm.err != nil {
+		return false, sm.err
+	}
+	return sm.found && sm.enc.KMS() && encryption.SameKey(sm.enc.KMSKeyID, key), nil
 }
 
 // sealedLinkVerdict is the refusal of chain version i, whose manifest is
