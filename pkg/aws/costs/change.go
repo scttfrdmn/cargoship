@@ -119,6 +119,35 @@ func Dollars(x float64) string {
 	return "$" + s
 }
 
+// Saves says x, a saving worked as one cost less another, is one: above the
+// billionth of a dollar the two may differ by for being summed in different
+// orders (lastBits). Go may fuse a multiplication into the subtraction
+// that follows it, so two costs worked out alike can differ in their last
+// bits: on arm64 a LIST saving of no requests was 6e-22, and printed (#2537).
+func Saves(x float64) bool { return x > lastBits(0, 1e-6) }
+
+// Saving is x, a saving, as Dollars gives it, but a saving under half a
+// cent, which reads "$0.00", is "under $0.01", as CostChange words an
+// increase under a cent (#2537). bound says x is the least it can be: it is
+// then "at least $X.XX", rounded down, and a least under a cent says only
+// that it is "at least a fraction of a cent". A saving of nothing, or under
+// nothing, is Dollars', with "at least " for a bound.
+func Saving(x float64, bound bool) string {
+	switch {
+	case !Saves(x) && bound:
+		return "at least " + Dollars(RoundDown(x, 100))
+	case !Saves(x):
+		return Dollars(x)
+	case bound && RoundDown(x, 100) == 0:
+		return "at least a fraction of a cent"
+	case bound:
+		return "at least " + Dollars(RoundDown(x, 100))
+	case Dollars(x) == "$0.00":
+		return "under $0.01"
+	}
+	return Dollars(x)
+}
+
 func finite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
 
 // notNegativeZero is x, with -0 as 0, which prints as "-0.00".

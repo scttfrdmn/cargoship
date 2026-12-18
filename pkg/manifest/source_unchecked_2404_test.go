@@ -62,6 +62,9 @@ func refusedVersions(err error) []string {
 // one. So --trust-plaintext-manifest doesn't trust a key for this kind of
 // error either. The chain is round 5's genuine one: v2, encrypted under K1,
 // over a #1527-shaped plaintext v1 whose first chunk's HEAD gets a 503.
+// #2541: v2 isn't cleared by its key since: it is judged by the key of v1's
+// data (#2515), which the failure hid, and no flag can name a key that isn't
+// shown. A retry that HEADs the data clears it.
 func TestManifestStorageGuard_AnUncheckedVersionIsClearedByItsOwnFlag(t *testing.T) {
 	k1 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/one"}
 	sses3 := ObjectEncryption{Algorithm: "AES256"}
@@ -83,21 +86,29 @@ func TestManifestStorageGuard_AnUncheckedVersionIsClearedByItsOwnFlag(t *testing
 		trust bool     // --trust-plaintext-manifest
 		keys  []string // --trust-manifest-key
 		left  []string // what the read still refuses
+		retry bool     // the HEAD doesn't fail
 	}{
 		{name: "no flag", left: []string{"unchecked v2", "unchecked v1"}},
 		{name: "--trust-plaintext-manifest alone", trust: true, left: []string{"unchecked v2"}},
-		{name: "--trust-manifest-key K1 alone", keys: []string{k1.KMSKeyID}, left: []string{"unchecked v1"}},
-		{name: "both", trust: true, keys: []string{k1.KMSKeyID}},
+		// #2541: v2 is judged by the key of v1's data (#2515), which the 503
+		// hid, and no flag can name a key that isn't shown: --trust-manifest-key
+		// K1 got past it, and with it any key v1's data is under. A retry
+		// that HEADs the data clears it.
+		{name: "--trust-manifest-key K1 alone", keys: []string{k1.KMSKeyID}, left: []string{"unchecked v2", "unchecked v1"}},
+		{name: "both", trust: true, keys: []string{k1.KMSKeyID}, left: []string{"unchecked v2"}},
+		{name: "no flag, run again", retry: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, chain := buildChain(genuine)
-			f.headErr = map[string]error{chunkOf("v1"): unavailable}
+			if !tc.retry {
+				f.headErr = map[string]error{chunkOf("v1"): unavailable}
+			}
 			g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).FailReads().Trust(tc.trust).TrustKeys(tc.keys)
 			_, err := g.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(c3)})
 			assert.ElementsMatch(t, tc.left, refusedVersions(g.Err()))
 			if len(tc.left) == 0 {
 				require.NoError(t, err)
-				assert.Len(t, g.Notes(), 2, "each version trusted on request: %q", g.Notes())
+				assert.Empty(t, g.Notes())
 				return
 			}
 			require.ErrorIs(t, err, ErrManifestUnchecked)
