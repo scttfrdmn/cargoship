@@ -1404,8 +1404,18 @@ So it does while the upload's entries recorded at `s3://b/x//y` stand
 for what else of it is stored there alone, as one `--adopt` opens for
 it there: the files stay counted at `s3://b/x/y`, and nothing is closed
 or opened for them
-([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)). The
-upload's entries at `s3://b/x/y` stand for what else is stored in its
+([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)). A run
+with `--apply` that keeps them there says so in its [listing
+record](#a-move-made-with-s3-replication), and later runs keep them there
+while an entry of the upload at `s3://b/x/y` is open, whatever the
+entries at `s3://b/x//y` count. Otherwise an entry `--adopt` opened there
+for copies of the files, deleted since, held as much as the files, and
+was taken to stand for them: the entry at `s3://b/x/y` was closed as
+`counted_twice`, and the copies' deletion, with its early deletion, was
+booked nowhere. Now the entry of the copies is closed as `gone`, at the
+snapshot, with its early deletion, and the entry at `s3://b/x/y` keeps
+the files ([#2539](https://github.com/scttfrdmn/cargoship/issues/2539)).
+The upload's entries at `s3://b/x/y` stand for what else is stored in its
 root there too: a class none of them is in gets one (`class_opened`),
 so none of it is reported as untracked. Where an entry of the upload
 recorded at `s3://b/x//y` stands for the files too, as `--adopt` opened
@@ -2046,6 +2056,20 @@ move closes was recorded, before the upload's last absence where it is now
 Uploads it doesn't name that were moved with replication book nothing
 unless a listing bounds them, and other moves are booked from their
 listings, on the same run.
+
+For a direct upload before v0.52.0 to a prefix `path.Join` changes
+(`s3://b/x//y`), the record also says where the run counted the files it
+stored under the prefix cleaned (`files_at`, `s3://b/x/y`), where the run
+kept them counted with the upload's entry there
+([#2539](https://github.com/scttfrdmn/cargoship/issues/2539)). Each run
+decides it again, and records the upload there for it even when nothing
+else of it is stored there, so the decision holds while an entry of it
+there is open; that bounds a later move there less tightly, never wrongly.
+A record that says so is format 2, which a release before v0.54.0 can't
+read: its `budget reconcile --apply` is refused, asking for an upgrade,
+and its dry run is bounded by no listing. Nothing else reads the record,
+so its uploads and budget gates don't change. A record that says it of no
+upload is still format 1.
 
 The listing record is written after the ledger. If that write fails, the
 run prints what the ledger got and exits 1, saying the ledger was written,

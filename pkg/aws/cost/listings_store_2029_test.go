@@ -99,7 +99,7 @@ func TestListingStores_RefuseARecordTheyCantRead(t *testing.T) {
 		for doc, want := range map[string]error{
 			`{`:                ErrBudgetStoreCorrupt,
 			`{"listings": []}`: ErrBudgetStoreCorrupt,
-			`{"format": 2}`:    errAccrualNewerFormat,
+			`{"format": 3}`:    errAccrualNewerFormat,
 			`{"format": 1, "listings": [{"location": "s3://m/x/", "at": "2027-01-01T00:00:00Z"}]}`:                                               ErrBudgetStoreCorrupt,
 			`{"format": 1, "listings": [{"location": "s3://m/x", "at": "0001-01-01T00:00:00Z"}]}`:                                                ErrBudgetStoreCorrupt,
 			`{"format": 1, "listings": [{"location": "s3://m/x", "at": "2027-01-01T00:00:00Z", "uploads": ["a"]}]}`:                              ErrBudgetStoreCorrupt,

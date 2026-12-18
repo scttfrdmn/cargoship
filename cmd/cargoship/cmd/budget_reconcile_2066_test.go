@@ -85,7 +85,7 @@ func TestBudgetReconcile_ARecordANewerCargoshipWroteSaysUpgrade(t *testing.T) {
 	recordUpload(t, "p", "up-1", cargoconfig.StorageClassStandard, 1000, 2)
 	f := &fakeBuckets{pageSize: 1}
 	storeUpload(f, "up-1", 1000, s3types.ObjectStorageClassStandard)
-	require.NoError(t, os.WriteFile(listingRecordOf(sibling), []byte(`{"format": 2}`), 0o600))
+	require.NoError(t, os.WriteFile(listingRecordOf(sibling), []byte(`{"format": 3}`), 0o600))
 
 	var out, stderr bytes.Buffer
 	o := reconcileOptions{project: "p", locations: []string{"s3://b/p"}, stderr: &stderr}

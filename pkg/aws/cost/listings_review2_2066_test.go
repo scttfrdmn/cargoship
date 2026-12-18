@@ -49,7 +49,7 @@ func TestManager_AnUnreadableListingRecordSaysWhatToDo(t *testing.T) {
 		}, "moving it aside is safe", true},
 		{"a newer cargoship's", func(t *testing.T) BudgetStore {
 			s, _, write := listingStores(t)["s3"](t)
-			write([]byte(`{"format": 2}`))
+			write([]byte(`{"format": 3}`))
 			return s
 		}, "upgrade cargoship", false},
 		{"denied", func(t *testing.T) BudgetStore { return failingListingsGet(t, accessDenied()) }, "grant that access", false},

@@ -21,11 +21,19 @@ import (
 	"time"
 )
 
-// listingsFormat is the listing record's document format, its own, so a
-// change of the accrual ledger's format leaves the record readable
-// (#2066 review, N3). Format 1 is each location's latest listing, with each
-// upload stored there then and its ListingUpload times.
-const listingsFormat = 1
+// listingsFormat is the newest listing record document format this
+// cargoship reads, the record's own, so a change of the accrual ledger's
+// format leaves the record readable (#2066 review, N3). Format 1 is each
+// location's latest listing, with each upload stored there then and its
+// ListingUpload times. Format 2 adds ListingUpload.FilesAt (#2539), and a
+// document is written in it only where an upload holds one (listingsDoc
+// format): a release that reads format 1 alone drops the field, and a run
+// of it then took the upload's entries at the prefix as typed to stand for
+// the files again, which bills low. That release refuses a format 2
+// document, so its reconcile --apply is refused, and asks for an upgrade;
+// nothing else reads the record, so its uploads and budget gates don't
+// change.
+const listingsFormat = 2
 
 // ListingRecord is the latest listing of one location by a reconcile with
 // --apply: its snapshot, and each upload that stored data there, sorted.
@@ -60,6 +68,20 @@ type ListingUpload struct {
 	// of the location recorded found the upload there already, which bounds
 	// nothing.
 	LastAbsentAt time.Time `json:"last_absent_at,omitzero"`
+	// FilesAt, when it isn't "", is where the listing's run counted the
+	// files a direct upload before v0.52.0 to this location, a prefix
+	// path.Join changes, stored under the prefix cleaned: there, with the
+	// upload's entry recorded there (ListedUpload.FilesAt, #2539). The
+	// upload's entries here then stood for its own data here alone, not for
+	// the files, and a later run keeps that so while an entry of the upload
+	// is open there: an entry here, opened for copies of the files deleted
+	// since, holds as much as the files, and was taken to stand for them,
+	// so its data's deletion was booked nowhere. An upload is recorded with
+	// one though nothing else of it is stored here, so that the decision
+	// holds while an entry here stays open (listingsOf): that bounds a
+	// later move here less tightly, never wrongly. Only a format 2 document
+	// holds it (listingsFormat).
+	FilesAt string `json:"files_at,omitempty"`
 }
 
 // upload is the listing's record of upload, and whether it found its data
@@ -111,16 +133,37 @@ func (r ListingRecord) validate() error {
 			return fmt.Errorf("listing of %q: upload %q was last listed absent at %s, not before it was first listed, at %s", r.Location, u.Upload,
 				u.LastAbsentAt.UTC().Format(time.RFC3339), u.FirstListedAt.UTC().Format(time.RFC3339))
 		}
+		if u.FilesAt == "" {
+			continue
+		}
+		if at, err := canonicalLocation(u.FilesAt); err != nil || at != u.FilesAt || at == r.Location {
+			return fmt.Errorf("listing of %q: upload %q's files are counted at %q, which isn't another location in s3://bucket[/prefix] form",
+				r.Location, u.Upload, u.FilesAt)
+		}
 	}
 	return nil
 }
 
+// FilesAt is where the run that recorded the latest listing of location
+// counted upload's files under the prefix cleaned (ListingUpload.FilesAt,
+// #2539), as the record stood when s began, or "".
+func (s ReconcileStart) FilesAt(location, upload string) string {
+	key, err := canonicalLocation(location)
+	if err != nil {
+		return ""
+	}
+	u, _ := s.listed[key].upload(upload)
+	return u.FilesAt
+}
+
 // listingSeen is one location a run listed in full, at its snapshot, with
-// each upload storing data there, sorted (listingsOf): what it records.
+// each upload storing data there, sorted, and where it counted the files of
+// each of them that it counted elsewhere (listingsOf): what it records.
 type listingSeen struct {
 	location string
 	at       time.Time
 	uploads  []string
+	filesAt  map[string]string // ListingUpload.FilesAt, by upload
 }
 
 // listingsDoc is the listing record's document.
@@ -155,6 +198,9 @@ func decodeListings(data []byte) (map[string]ListingRecord, error) {
 		if err := r.validate(); err != nil {
 			return nil, err
 		}
+		if d.Format < 2 && slices.ContainsFunc(r.Uploads, func(u ListingUpload) bool { return u.FilesAt != "" }) {
+			return nil, fmt.Errorf("listing of %q holds where an upload's files are counted, which only a format 2 document does", r.Location)
+		}
 		if i > 0 && d.Listings[i-1].Location >= r.Location {
 			return nil, fmt.Errorf("its listings aren't sorted by location, each once (%q, then %q)", d.Listings[i-1].Location, r.Location)
 		}
@@ -169,11 +215,17 @@ func decodeListings(data []byte) (map[string]ListingRecord, error) {
 }
 
 // encodeListings renders records as their document, sorted by location, so
-// the same records are the same bytes.
+// the same records are the same bytes: format 2 where an upload holds
+// FilesAt, and format 1 otherwise, which a release before v0.54.0 reads
+// (listingsFormat).
 func encodeListings(records map[string]ListingRecord) ([]byte, error) {
-	d := listingsDoc{Format: listingsFormat}
+	d := listingsDoc{Format: 1}
 	for _, key := range slices.Sorted(maps.Keys(records)) {
-		d.Listings = append(d.Listings, records[key])
+		r := records[key]
+		if slices.ContainsFunc(r.Uploads, func(u ListingUpload) bool { return u.FilesAt != "" }) {
+			d.Format = listingsFormat
+		}
+		d.Listings = append(d.Listings, r)
 	}
 	return json.MarshalIndent(d, "", "  ")
 }
@@ -212,7 +264,8 @@ func unreadListings(err error) error {
 // too keeps its times; one it didn't is first listed now, and last absent
 // at the earlier record; and where there is no earlier record, it is first
 // listed now with no time it was absent, which bounds nothing. An upload
-// the later listing didn't find is dropped.
+// the later listing didn't find is dropped. Each upload's FilesAt is the
+// later listing's: the run decides it again each time (#2539).
 func mergeListings(have map[string]ListingRecord, seen []listingSeen) (map[string]ListingRecord, int) {
 	out := maps.Clone(have)
 	if out == nil {
@@ -232,6 +285,7 @@ func mergeListings(have map[string]ListingRecord, seen []listingSeen) (map[strin
 			} else if ok {
 				u.LastAbsentAt = cur.At
 			}
+			u.FilesAt = s.filesAt[id]
 			r.Uploads = append(r.Uploads, u)
 		}
 		out[s.location] = r
@@ -385,7 +439,9 @@ func (s *s3AccrualStore) recordListings(seen []listingSeen) (int, error) {
 // full, at its snapshot, with each upload storing data there, counted or
 // not (ListedUpload.Held): one it left unmeasured is stored there, and
 // recorded absent, it would bound a later run's move there from this
-// snapshot, which errs low (#2106 delta review, L1). One S3 says is missing
+// snapshot, which errs low (#2106 delta review, L1). So is each whose files
+// under the prefix cleaned it counted there, where it says (FilesAt,
+// #2539), though nothing else of it is stored here. One S3 says is missing
 // isn't recorded, since a wrong endpoint can say that of a bucket that
 // exists; its older record stands. One S3 denied listing isn't in
 // req.Listings.
@@ -401,9 +457,15 @@ func listingsOf(req ReconcileRequest) []listingSeen {
 		}
 		r := listingSeen{location: key, at: req.At.UTC()}
 		for id, u := range ls.Uploads {
-			if u.Held() {
-				r.uploads = append(r.uploads, id)
+			if at, err := canonicalLocation(u.FilesAt); err == nil && at != "" && at != key {
+				if r.filesAt == nil {
+					r.filesAt = map[string]string{}
+				}
+				r.filesAt[id] = at
+			} else if !u.Held() {
+				continue
 			}
+			r.uploads = append(r.uploads, id)
 		}
 		slices.Sort(r.uploads)
 		out = append(out, r)

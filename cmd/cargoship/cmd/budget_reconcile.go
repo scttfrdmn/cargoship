@@ -202,6 +202,11 @@ It leaves an entry as it is, and says why, when it can't tell:
                  entry of such an upload recorded where none of it is
                  stored stays open too, naming where it is: it may have
                  been moved there, and --adopt books no move it can't size.
+                 Not where the run counts such an upload's files under the
+                 prefix cleaned (s3://b/x/y for s3://b/x//y), with its entry
+                 there, as the listing record says: an entry where its
+                 manifest is, of its own data there, is gone once that data
+                 is deleted.
   not_found      it has no location, and its upload isn't under any location
                  listed, or is matched only by where its other entries are
                  recorded, which the reason names: --location with it checks
@@ -569,7 +574,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	for _, l := range listings {
 		open[l.Location] = mgr.ReconcileOpenSizes(l.Location)
 	}
-	leaveCleanedCounted(listings, counted, open) // #2110, item 2
+	leaveCleanedCounted(listings, counted, open, start.FilesAt) // #2110, item 2
 	rep, err := mgr.Reconcile(ctx, cost.ReconcileRequest{
 		Project: o.project, At: at, MinAge: o.minAge, Listings: listings, Given: given,
 		BucketsGone: o.bucketsGone, Adopt: o.adopt, Unlisted: unlisted, MovedAt: movedAt,
@@ -760,7 +765,19 @@ type cleanedCounts map[string]cost.ListedUpload
 // them twice: they are counted at x//y, and x/y's listing says so
 // (CountedAt, Counted), so its entry is closed, or cut to what else is
 // stored there, as counted twice, not as gone or deleted.
-func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCounts, open openSizes) {
+//
+// #2539: but an entry at x//y opened for V's own data there, copies of the
+// files say, holds as much as the files once that data is deleted, and it
+// was then taken to stand for them: the entry at x/y was closed as counted
+// twice, and the deletion was booked nowhere, nor its early deletion. So
+// once a run keeps the files at x/y, x//y's listing says where
+// (ListedUpload.FilesAt), which the listing record keeps; filesAt is where
+// the record says the run that made the latest listing of a location
+// counted an upload's files (cost.ReconcileStart.FilesAt), nil for none.
+// While an entry of the upload is open at x/y, a later run keeps them
+// there without asking whether the entries at x//y stand for them, so the
+// deletion of that data is booked, there.
+func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCounts, open openSizes, filesAt func(location, upload string) string) {
 	at := make(map[string]int, len(listings))
 	for i, l := range listings {
 		at[l.Location] = i
@@ -781,12 +798,14 @@ func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCount
 			}
 			rest, ok := withoutCounted(u.Data, counted.Data)
 			_, placed := open[listings[j].Location][id]
+			kept := filesAt != nil && filesAt(l.Location, id) == listings[j].Location // #2539
 			switch {
 			case !ok:
-			case placed && !standsFor(open[l.Location][id], l.Uploads[id].Data, counted.Data): // #2457, #2480
+			case placed && (kept || !standsFor(open[l.Location][id], l.Uploads[id].Data, counted.Data)): // #2457, #2480
 				own := l.Uploads[id]
 				if left, ok := withoutCounted(own.Data, counted.Data); ok {
 					own.Data, own.Small = left, withoutCountedSmall(own.Small, counted.Small, left)
+					own.FilesAt = listings[j].Location
 					l.Uploads[id] = own
 				}
 			case placed: // #2480: counted twice
