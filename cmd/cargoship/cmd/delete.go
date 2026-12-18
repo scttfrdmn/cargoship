@@ -267,7 +267,7 @@ Examples:
 							"--allow-unreadable is set, so every object under its uploads/%s/ is deleted\n", uploadID, st.unreadable, uploadID)
 						// #2511 review, N4: nor does it say whether it
 						// records "/p", so the rooted root isn't looked at.
-						// #2545: nor whether its sync was one to s3://b//p/.
+						// #2545: nor whether it was one to s3://b//p/.
 						if roots := rootedOwnRoots(prefix, uploadID); len(roots) > 0 {
 							unreadRooted = fmt.Sprintf("   Not looked at:    s3://%s/%s, where %s, and s3://%s/%s, where %s: "+
 								"the partial manifest that would say whether this upload was one can't be read, so what is "+

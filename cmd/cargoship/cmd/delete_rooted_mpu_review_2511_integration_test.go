@@ -440,11 +440,13 @@ func TestDelete_AnUnreadablePartialSaysTheRootedRootIsntLookedAt(t *testing.T) {
 	t.Log(out)
 	require.NoError(t, err, out)
 	// #2545: and /x//uploads/<id>/, where a sync before v0.44.0 to s3://b//x/
-	// stored one.
-	note := "Not looked at:    s3://" + e.bucket + "//x/uploads/" + id + "/, where a release before v0.44.0 " +
-		"stored an upload to s3://" + e.bucket + "//x, and s3://" + e.bucket + "//x//uploads/" + id + "/, where a sync " +
-		"before v0.44.0 stored one to s3://" + e.bucket + "//x/: the partial manifest that would say whether this " +
-		"upload was one can't be read"
+	// stored one. The #2555 review, N1: "a release before v0.52.0" for both,
+	// since a v0.44.0-v0.44.1 run to either stored its chunks there and its
+	// partial manifest under x/uploads/<id>/, as this one is.
+	note := "Not looked at:    s3://" + e.bucket + "//x/uploads/" + id + "/, where a release before v0.52.0 " +
+		"stored an upload to s3://" + e.bucket + "//x, and s3://" + e.bucket + "//x//uploads/" + id + "/, where a " +
+		"release before v0.52.0 stored an upload to s3://" + e.bucket + "//x/: the partial manifest that would say " +
+		"whether this upload was one can't be read"
 	assert.Contains(t, out, note)
 	// #2511 review 2, N-d: and beside the result, as the probe's notes are.
 	assert.Contains(t, out[strings.Index(out, "Deletion complete!"):], note)
