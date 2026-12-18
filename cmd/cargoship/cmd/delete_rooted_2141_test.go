@@ -369,7 +369,8 @@ func TestNamesOthersRootedRoots(t *testing.T) {
 // review, round 2: prune's refusal named `cargoship delete <copy>
 // --allow-relocated` for every partial copy, which delete refuses for one
 // whose partial manifest records "/p" (#2514). For that one it names the
-// removal by hand.
+// removal by hand. #2577: and says a release before v0.52.0 stored the
+// original's objects there, not one before v0.44.0.
 func TestUnreadablePartialsRefusal_NamesARemovalThatWorks(t *testing.T) {
 	mismatch := func(id string) error { return &manifest.UploadIDMismatchError{Requested: id, Recorded: "a"} }
 	err := unreadablePartialsRefusal("b", "p", []unreadableManifest{
@@ -384,7 +385,7 @@ func TestUnreadablePartialsRefusal_NamesARemovalThatWorks(t *testing.T) {
 	require.True(t, ok, msg)
 	assert.Contains(t, first, `c1: its partial manifest records upload a and the prefix "/p", so it is a copy of upload a, `+
 		"and its keys name that upload's objects, which may be under s3://b//p/uploads/a/, where a release before "+
-		"v0.44.0 stored them: `cargoship delete` refuses it (#2514). Remove the copy first, by hand: delete the "+
+		"v0.52.0 stored them: `cargoship delete` refuses it (#2514). Remove the copy first, by hand: delete the "+
 		"objects under s3://b/p/uploads/c1/. Until they are gone, prune under this prefix is refused, and so is the "+
 		"delete of upload a there, as the copy's partial manifest is one neither can read. Then, to remove upload a "+
 		"too, delete it by its own URL.")
