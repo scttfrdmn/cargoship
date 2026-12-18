@@ -403,14 +403,17 @@ the seal key whose manifest records another key is a change of key between the
 two, which `verify` reports as not trusted and every read refuses unless both
 keys are trusted ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)).
 A recorded alias is judged by the key it names now, resolved with one
-`kms:DescribeKey` for each alias; when that is denied or fails, `verify` notes
-the alias and judges the version as before. Data there stored outside KMS since
-v0.51.0 while its manifest records a KMS key shows no key either, and is
-`not checked` as below. Data there under the seal key is judged by its
-version's own check too, which HEADs that version's manifest. Data whose
-manifest that check refuses doesn't vouch for the seal key: the seal key then
-needs `--trust-manifest-key`, even when `--trust-plaintext-manifest` gets past
-the check ([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)). That is up to
+`kms:DescribeKey` for each alias; when that is denied, or the alias isn't
+found, `verify` notes the alias and judges the version as before, and when it
+fails for a reason KMS or the network may not repeat, the version is
+`not checked`, for a retry to get past. Data there stored outside KMS since
+v0.51.0 while its manifest records a KMS key, an alias included, resolved or
+not, shows no key either, and is `not checked` as below. Data there under the
+seal key is judged by its version's own check too, which HEADs that version's
+manifest. Data whose manifest that check refuses doesn't vouch for the seal
+key: the seal key then needs `--trust-manifest-key`, even when
+`--trust-plaintext-manifest` gets past the check
+([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)). That is up to
 two more HEADs for each plaintext version below the first encrypted one, one
 of its data and one of its manifest, until a full version, or a
 `dataset prune` that compacts those versions, shortens the chain. They go on

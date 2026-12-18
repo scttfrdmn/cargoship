@@ -276,7 +276,7 @@ func TestManifestStorageGuard_DataOutsideKMSUnderARecordedKeyShowsNothing(t *tes
 					assert.Contains(t, msg, recordedMismatch2575)
 					assert.Contains(t, msg, "no trust flag gets past this")
 					assert.Contains(t, msg, "store it again under "+tc.named+", the KMS key its manifest records (aws s3 cp "+
-						"with --sse aws:kms --sse-kms-key-id "+tc.named+")", "n2: the way out names the key v1 records")
+						"with --sse aws:kms --sse-kms-key-id "+tc.named+", onto itself)", "n2: the way out names the key v1 records")
 				})
 			}
 		}

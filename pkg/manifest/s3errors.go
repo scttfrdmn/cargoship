@@ -196,3 +196,18 @@ func isKMSAccessDenied(err error) bool {
 	var apiErr smithy.APIError
 	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "AccessDeniedException"
 }
+
+// kmsPassingFailure is passingFailure for a KMS request (#2582 review round
+// 3, N2): KMS answers one it throttles with 400 ThrottlingException, and one
+// it couldn't serve with KMSInternalException or DependencyTimeoutException,
+// which a retry may not get again.
+func kmsPassingFailure(err error) bool {
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "ThrottlingException", "KMSInternalException", "DependencyTimeoutException":
+			return true
+		}
+	}
+	return passingFailure(err)
+}

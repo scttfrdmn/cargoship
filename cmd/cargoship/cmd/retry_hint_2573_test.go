@@ -39,6 +39,11 @@ func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 	// records a key stays so too.
 	outside := &manifest.ManifestUncheckedError{UploadID: "v3", Location: loc, Below: "v1",
 		Err: fmt.Errorf("%w: upload v1's data object ...", manifest.ErrDataOutsideRecordedKey)}
+	// PR #2582 review round 3, N2: an alias KMS may not fail to resolve
+	// again, which a retry may get past.
+	aliasFailed := &manifest.ManifestUncheckedError{UploadID: "v3", Location: loc, Below: "v1",
+		Err: fmt.Errorf("%w: upload v1's manifest records its data under alias/dataset, and kms:DescribeKey of it "+
+			"failed: api error ThrottlingException", manifest.ErrAliasUnresolved)}
 	failed := &manifest.ManifestUncheckedError{UploadID: "v1", Err: errors.New("api error SlowDown")}
 	flat := errors.New("HEAD s3://b/p/uploads/v1/shard-0/chunk-1.tar.zst: api error SlowDown")
 	plain := &manifest.UnauthenticatedManifestError{UploadID: "v2"}
@@ -59,6 +64,8 @@ func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 		{name: "two such, in one join", err: errors.Join(unseen, storedOver), want: lostDataHint},
 		{name: "wrapped", err: fmt.Errorf("restore refused: %w", unseen), want: lostDataHint},
 		{name: "a HEAD below a sealed version that failed", err: failedBelow, want: retryCheckHint},
+		{name: "an alias below a sealed version KMS may not fail to resolve again", err: aliasFailed,
+			want: retryCheckHint},
 		{name: "a HEAD below a sealed version that failed, wrapped", err: fmt.Errorf("x: %w", failedBelow),
 			want: retryCheckHint},
 		{name: "a HEAD that failed", err: failed, want: retryCheckHint},

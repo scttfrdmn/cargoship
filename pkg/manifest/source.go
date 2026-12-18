@@ -1177,6 +1177,26 @@ func (e *ManifestUncheckedError) Error() string {
 			"the dataset as tampered with", e.UploadID, e.Location, e.Below, e.Err, fullVersionWays, deniedWay(e.Denied),
 			underRecorded(e.Recorded))
 	}
+	if e.Below != "" && errors.Is(e.Err, ErrDataOutsideRecordedKey) {
+		// #2582 review round 3, N6: in its own words, not a HEAD's.
+		return fmt.Sprintf("upload %[1]s's encrypted manifest %[2]s couldn't be checked against how the data of upload "+
+			"%[3]s, a plaintext version below it, is stored: %[4]v. A version sealed over plaintext ones is judged by the "+
+			"key of each data under a KMS key below it, down to an encrypted version, and data outside KMS shows none. "+
+			"No key trusted names a key that isn't shown, so no trust flag gets past this, and no data is read through "+
+			"the manifest until it is checked. If you stored that data outside KMS, or a release before v0.51.0 did, by "+
+			"a resume that added --kms-key-id, store it again %[6]s (aws s3 cp with --sse aws:kms --sse-kms-key-id "+
+			"%[7]s, onto itself), or write a full version, which builds on none %[5]s. Otherwise someone else stored it "+
+			"there, which takes no KMS key: treat the dataset as tampered with", e.UploadID, e.Location, e.Below, e.Err,
+			fullVersionWays, underRecorded(e.Recorded), e.recordedArg())
+	}
+	if e.Below != "" && errors.Is(e.Err, ErrAliasUnresolved) {
+		// #2582 review round 3, N2: a failure a retry may get past.
+		return fmt.Sprintf("upload %[1]s's encrypted manifest %[2]s couldn't be checked against how the data of upload "+
+			"%[3]s, a plaintext version below it, is stored: %[4]v. That is a failure KMS or the network may not repeat. "+
+			"A version sealed over plaintext ones is judged by the key each version below records as well as by the key "+
+			"its data is under, and an alias by the key it names now, so no data is read through the manifest until the "+
+			"alias is resolved", e.UploadID, e.Location, e.Below, e.Err)
+	}
 	if e.Below != "" {
 		// #2541: no flag is named, as none gets past it.
 		return fmt.Sprintf("upload %[1]s's encrypted manifest %[2]s couldn't be checked against how the data of upload "+
@@ -1634,10 +1654,10 @@ type ManifestStorageGuard struct {
 	writerSeals    bool     // the writer seals the version it writes (WriterSeals, #2363 review 3)
 	trustIn        string   // where the writer's trusted keys are listed (TrustListedIn, #2430 review)
 	// keys resolves an alias a version's manifest records its data under
-	// (AliasResolver), and aliases holds the key each resolved to, "" for
-	// one that couldn't be (#2582 review round 2, B1).
+	// (AliasResolver), and aliases holds what each resolved to: its key, or
+	// why it couldn't be (#2582 review round 2, B1; round 3, N2).
 	keys    KeyDescriber
-	aliases map[string]string
+	aliases map[string]aliasResolution
 
 	mu       sync.Mutex
 	versions map[string]*storedManifest
@@ -1771,8 +1791,11 @@ func (g *ManifestStorageGuard) TrustKeys(keys []string) *ManifestStorageGuard {
 // (checkSealedKeys), for no request. Only someone who may use such a key can
 // seal a version under it, and the operator names it as the dataset's. An
 // alias names no key here (see encryption.SameKey), so a caller resolves one
-// to the key it names first (encryption.ResolveKey). A read doesn't take it:
-// see TrustKeys.
+// to the key it names first (encryption.ResolveKey), and gives the key first.
+// #2582 review round 3, N1: the alias may follow the keys, as the writer is
+// given it, so a plaintext version that records it is judged as recording
+// the writer's own key (recordedKey), with no kms:DescribeKey. A read doesn't
+// take it: see TrustKeys.
 func (g *ManifestStorageGuard) WriterKeys(keys []string) *ManifestStorageGuard {
 	g.writerKeys = append([]string(nil), keys...)
 	return g
@@ -2472,7 +2495,16 @@ func (g *ManifestStorageGuard) keysBelowPlaintext(ctx context.Context, from int,
 			}
 			// #2582 review round 2, B1: an alias by the key it names now,
 			// as for data found; one that can't be resolved as before.
-			key, alias := g.recordedKey(ctx, k)
+			// Round 3, N1: the writer's own key as it is given, an alias
+			// included, is its own (recordedKey).
+			key, alias, err := g.recordedKey(ctx, k)
+			if err != nil {
+				if failed == nil {
+					failed = g.aliasUnchecked(v.id, err)
+				}
+				past = true
+				continue
+			}
 			if key == "" {
 				key, alias = v.claim, ""
 			}
@@ -2518,7 +2550,10 @@ func (g *ManifestStorageGuard) keysBelowPlaintext(ctx context.Context, from int,
 			past = true
 		default:
 			found = append(found, keyBelow{key: o.enc.KMSKeyID, object: o.key, below: v.id})
-			if recorded, alias, differs := g.recordedKeyDiffers(ctx, k, g.manifestOf(ctx, v.id), o); differs {
+			switch recorded, alias, differs, err := g.recordedKeyDiffers(ctx, k, g.manifestOf(ctx, v.id), o); {
+			case err != nil && failed == nil:
+				failed = g.aliasUnchecked(v.id, err) // #2582 review round 3, N2
+			case err == nil && differs:
 				// #2575: and the key its manifest records, as a read judges
 				// it.
 				found = append(found, keyBelow{key: recorded, alias: alias, object: o.key, below: v.id,
@@ -2528,6 +2563,17 @@ func (g *ManifestStorageGuard) keysBelowPlaintext(ctx context.Context, from int,
 		}
 	}
 	return found, failed
+}
+
+// aliasUnchecked is a writer's failure to judge upload id, whose manifest
+// records an alias that couldn't be resolved, err, for a failure KMS or the
+// network may not repeat (#2582 review round 3, N2): a read leaves a version
+// sealed over it unchecked so too.
+func (g *ManifestStorageGuard) aliasUnchecked(id string, err error) error {
+	return fmt.Errorf("%w: upload %s: %w. That is a failure KMS or the network may not repeat. A version sealed over "+
+		"plaintext ones is judged, as a read judges it, by the key each version below records as well as by the key its "+
+		"data is under, and an alias by the key it names now, so nothing is built on it until the alias is resolved: "+
+		"run the command again", ErrManifestUnchecked, id, err)
 }
 
 // writerKey reports whether key is one of WriterKeys.
@@ -3941,6 +3987,17 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 	var failedBelow error                     // a HEAD below hiddenAt that failed too (walk.below)
 	var rotation string                       // a deletion-only version below whose manifest a HEAD couldn't check (rotatedTo)
 	var rotationErr error                     // that HEAD's failure
+	// hideBelow records that err left the key of version below's data
+	// unshown: the first such is hiddenAt, and a failure below it that a
+	// retry may get past is failedBelow.
+	hideBelow := func(below string, err error) {
+		switch {
+		case hiddenAt == "":
+			hiddenAt, hiddenErr = below, err
+		case failedBelow == nil && !errors.Is(err, ErrDataStoredOver):
+			failedBelow = err
+		}
+	}
 	// ended is the walk, however it ends: refused for verdict, or passed
 	// as res. #2559 review, R1: its own data it didn't see is left to be
 	// judged as that data is read (walk.unseen), on every way it passes, a
@@ -3993,15 +4050,19 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 		}
 		switch o := g.ownOf(ctx, k); {
 		case o.err != nil:
-			switch {
-			case hiddenAt == "":
-				hiddenAt, hiddenErr = below, o.err
-			case failedBelow == nil && !errors.Is(o.err, ErrDataStoredOver):
-				failedBelow = o.err
-			}
+			hideBelow(below, o.err)
 		case o.found && o.enc.KMS():
 			if encryption.SameKey(o.enc.KMSKeyID, key) {
-				if recorded, alias, differs := g.recordedKeyDiffers(ctx, k, pm, o); differs {
+				recorded, alias, differs, err := g.recordedKeyDiffers(ctx, k, pm, o)
+				switch {
+				case err != nil:
+					// #2582 review round 3, N2: the alias its manifest
+					// records wasn't resolved, for a failure a retry may
+					// not repeat, so the key it names isn't shown.
+					hideBelow(below, err)
+					w.found = true
+					continue
+				case differs:
 					// #2575: and the key its manifest records, which isn't.
 					r := refusal
 					r.Want, r.Below, r.DataKey, r.Found, r.RecordedAs = recorded, below, o.key, o.enc.KMSKeyID, alias
@@ -4035,7 +4096,10 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 			if verdict := g.refuseSealedData(ctx, pm, &r, o.stored); verdict != nil {
 				return ended(verdict, walk{})
 			}
-			if recorded, alias, differs := g.recordedKeyDiffers(ctx, k, pm, o); differs {
+			switch recorded, alias, differs, err := g.recordedKeyDiffers(ctx, k, pm, o); {
+			case err != nil:
+				hideBelow(below, err) // #2582 review round 3, N2
+			case differs:
 				// #2575: trusted, or its age excused, and the key its
 				// manifest records, which isn't its data's either.
 				r := refusal
@@ -4130,30 +4194,56 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 // give --kms-key-id, is judged by the key the alias names now
 // (recordedKey), so an alias re-pointed since the version was stored is a
 // change of key too, as a rotation is. recorded is the key it is judged by,
-// and alias the alias, when the manifest records one.
+// and alias the alias, when the manifest records one. err is a resolution of
+// the alias that failed for a reason KMS or the network may not repeat
+// (round 3, N2): the version is then left unchecked, not judged as before.
 func (g *ManifestStorageGuard) recordedKeyDiffers(ctx context.Context, k int, pm *storedManifest,
-	o *ownData) (recorded, alias string, differs bool) {
-	recorded, alias = g.recordedKey(ctx, k)
-	if recorded == "" || encryption.SameKey(recorded, o.enc.KMSKeyID) {
-		return recorded, alias, false
+	o *ownData) (recorded, alias string, differs bool, err error) {
+	recorded, alias, err = g.recordedKey(ctx, k)
+	if err != nil || recorded == "" || encryption.SameKey(recorded, o.enc.KMSKeyID) {
+		return recorded, alias, false, err
 	}
-	return recorded, alias, !g.before(o.stored) || !g.storedBefore(ctx, pm)
+	return recorded, alias, !g.before(o.stored) || !g.storedBefore(ctx, pm), nil
 }
 
 // recordedKey returns the KMS key chain version k's manifest records its
 // data under, as one key: the key ARN or key ID it records, or, for an alias,
 // alias, the key KMS reports the alias names now (resolveAlias). It is ""
-// when the manifest records none, or an alias that couldn't be resolved.
-func (g *ManifestStorageGuard) recordedKey(ctx context.Context, k int) (key, alias string) {
+// when the manifest records none, or an alias that couldn't be resolved; err
+// is set when that was for a failure KMS or the network may not repeat.
+//
+// #2582 review round 3, N1: a writer's own key as it is given, an alias
+// included, is returned as it is, which the writer judges as its own
+// (WriterKeys): the writer resolved it itself, with the request it seals
+// under it with, and a write-only writer may make no kms:DescribeKey, as the
+// policy `ghostship init --mint` mints allows none. Such a writer was refused
+// each cycle that sealed over its own plaintext versions recording the alias.
+func (g *ManifestStorageGuard) recordedKey(ctx context.Context, k int) (key, alias string, err error) {
 	v := g.chain.versions[k]
 	switch {
-	case encryption.NamesOneKey(v.claim):
-		return v.claim, ""
+	case encryption.NamesOneKey(v.claim) || g.writerKey(v.claim):
+		return v.claim, "", nil
 	case !isKMSAlias(v.claim):
-		return "", ""
+		return "", "", nil
 	}
-	return g.resolveAlias(ctx, v.id, v.claim), v.claim
+	key, err = g.resolveAlias(ctx, v.id, v.claim)
+	return key, v.claim, err
 }
+
+// aliasResolution is what resolveAlias found of an alias: the key it names
+// now, or err, a failure KMS or the network may not repeat; neither for one
+// that couldn't be resolved otherwise, which was noted.
+type aliasResolution struct {
+	arn string
+	err error
+}
+
+// ErrAliasUnresolved marks a KMS alias a version's manifest records its data
+// under that kms:DescribeKey couldn't resolve, for a failure KMS or the
+// network may not repeat (#2582 review round 3, N2): a throttle, a 5xx, a
+// timeout. The versions sealed over it are left unchecked until a retry
+// resolves it, as for a HEAD of their data that failed so (#2541).
+var ErrAliasUnresolved = errors.New("the KMS alias its manifest records couldn't be resolved")
 
 // isKMSAlias reports whether id is a KMS alias, by name or by ARN.
 func isKMSAlias(id string) bool {
@@ -4164,28 +4254,37 @@ func isKMSAlias(id string) bool {
 // reports it, once per alias (#2582 review round 2, B1), for the version id
 // whose manifest records it; "" when it can't be resolved, which is noted
 // once: the version is then judged as before, by its data's key alone, which
-// doesn't show data stored again under another key with its manifest.
-func (g *ManifestStorageGuard) resolveAlias(ctx context.Context, id, alias string) string {
-	if arn, ok := g.aliases[alias]; ok {
-		return arn
+// doesn't show data stored again under another key with its manifest. That is
+// for a reader that may not resolve it: kms:DescribeKey denied, the alias not
+// found, or no KMS client. Round 3, N2: a failure KMS or the network may not
+// repeat (kmsPassingFailure) is err instead, an ErrAliasUnresolved, which
+// leaves the version unchecked: noting it let a read that KMS throttled pass
+// what the alias would have shown.
+func (g *ManifestStorageGuard) resolveAlias(ctx context.Context, id, alias string) (string, error) {
+	if r, ok := g.aliases[alias]; ok {
+		return r.arn, r.err
 	}
-	var arn string
+	var r aliasResolution
 	err := errors.New("no KMS client")
 	if g.keys != nil {
 		out, derr := g.keys.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(alias)})
 		switch {
+		case derr != nil && kmsPassingFailure(derr):
+			r.err = fmt.Errorf("%w: upload %s's manifest records its data under %s, and kms:DescribeKey of it failed: %w",
+				ErrAliasUnresolved, id, alias, derr)
+			err = nil
 		case derr != nil:
 			err = derr
 		case out == nil || out.KeyMetadata == nil || !encryption.NamesOneKey(aws.ToString(out.KeyMetadata.Arn)):
 			err = errors.New("KMS reported no key ARN")
 		default:
-			arn, err = aws.ToString(out.KeyMetadata.Arn), nil
+			r.arn, err = aws.ToString(out.KeyMetadata.Arn), nil
 		}
 	}
 	if g.aliases == nil {
-		g.aliases = map[string]string{}
+		g.aliases = map[string]aliasResolution{}
 	}
-	g.aliases[alias] = arn
+	g.aliases[alias] = r
 	if err != nil {
 		who := "reader"
 		if g.writing {
@@ -4197,7 +4296,7 @@ func (g *ManifestStorageGuard) resolveAlias(ctx context.Context, id, alias strin
 			"its manifest, isn't detected below a version sealed over it. Give this %s kms:DescribeKey on the alias to "+
 			"check it", id, alias, who, err, who))
 	}
-	return arn
+	return r.arn, r.err
 }
 
 // underRecorded says which key to store a version's data again under, in a
@@ -4266,9 +4365,16 @@ func (g *ManifestStorageGuard) outsideRecorded(ctx context.Context, k int, o *ow
 	if !o.found || o.enc.KMS() || o.stored.IsZero() || o.stored.Before(keyedResumesSince) {
 		return nil
 	}
-	recorded, alias := g.recordedKey(ctx, k)
+	// #2582 review round 3, R2-B1: what the manifest records shows it, alias
+	// or key, whichever key the alias names, so an alias this reader can't
+	// resolve is named as recorded: gating on the resolved key let the read
+	// of a role without kms:DescribeKey, as the docs' restore-only one is,
+	// pass the plant.
+	recorded, alias, _ := g.recordedKey(ctx, k)
 	if recorded == "" {
-		return nil
+		if recorded, alias = g.chain.versions[k].claim, ""; recorded == "" {
+			return nil
+		}
 	}
 	return fmt.Errorf("%w: upload %s's data object s3://%s/%s is stored %s, on %s, %s%s. No CargoShip writer since "+
 		"v0.51.0 stores a version's data outside KMS while its manifest records a key (before it, a resume that added "+

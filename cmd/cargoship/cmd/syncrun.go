@@ -4967,6 +4967,14 @@ func (e *unclaimedSealError) Unwrap() error { return manifest.ErrManifestDowngra
 // (--trust-manifest-key), as an ARN writer's do after a move to a new key
 // (#2363 review 2). An alias that can't be resolved stays as it is, matching
 // no key, said on notes; unresolved says so for a refusal.
+//
+// #2582 review round 3, N1: each alias resolved is kept too, after the keys,
+// as the writer gives it: a plaintext version this writer wrote records it
+// so, and the guard judges that record as this writer's own key
+// (manifest.ManifestStorageGuard.WriterKeys). A write-only writer, which S3
+// refuses each HEAD of data, is judged by that record alone, and may make no
+// kms:DescribeKey to resolve it, so one given an alias was refused each cycle
+// that sealed over its own plaintext versions.
 func (s syncManifestStore) resolveWriterKeys(ctx context.Context, notes io.Writer, latest *manifest.Manifest,
 	srcs map[string]manifest.ManifestSource) (keys []string, unresolved string) {
 	keys = s.parent.writerKeys
@@ -4975,6 +4983,7 @@ func (s syncManifestStore) resolveWriterKeys(ctx context.Context, notes io.Write
 		return keys, ""
 	}
 	keys = slices.Clone(keys)
+	var given []string // each alias resolved, as given (N1)
 	for i, k := range keys {
 		if encryption.NamesOneKey(k) {
 			continue
@@ -4987,8 +4996,9 @@ func (s syncManifestStore) resolveWriterKeys(ctx context.Context, notes io.Write
 			continue
 		}
 		keys[i] = resolved
+		given = append(given, k)
 	}
-	return keys, unresolved
+	return append(keys, given...), unresolved
 }
 
 // locateManifest finds latest's own manifest object, of the form latest
