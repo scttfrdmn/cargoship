@@ -1506,15 +1506,17 @@ func restoreOutcomeError(stats *manifest.RestoreStats) error {
 // keptGoneRetry is err, the outcome error of a restore that stats counts,
 // and, when files --skip-existing kept at its pre-flight were gone by the
 // time they would be read (RestoreStats.KeptGone, #2512), how to restore
-// them: again, as the pre-flight then checks their chunks, prices their
-// reads and requests any retrieval they need.
+// them: again, as the pre-flight then judges their objects, prices their
+// reads and requests any retrieval they need. The #2536 review, N2 and N3:
+// it says so in ErrKeptGone's words, objects judged, as a direct upload's
+// files are objects of their own, not chunks.
 func keptGoneRetry(err error, stats *manifest.RestoreStats, again string) error {
 	if err == nil || stats.KeptGone == 0 {
 		return err
 	}
-	return fmt.Errorf("%w\n%d file(s) --skip-existing kept when the chunks this restore reads were checked were gone by the "+
-		"time they would be read, so their chunks weren't read: %s to restore them, which checks their chunks, prices "+
-		"their reads and requests any retrieval they need first", err, stats.KeptGone, again)
+	return fmt.Errorf("%w\n%d file(s) that --skip-existing kept when the objects this restore reads were judged had gone "+
+		"by the time they would be read, so their objects weren't read: %s to restore them; it then judges their "+
+		"objects, prices their reads and requests any retrieval they need first", err, stats.KeptGone, again)
 }
 
 // downloadOutcomeError is restoreOutcomeError for download, whose error said

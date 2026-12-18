@@ -24,9 +24,9 @@ type UploaderStage struct {
 	stats  StageStats
 
 	// Atomic counters
-	jobsProcessed  int64
-	jobsFailed     int64
-	bytesProcessed int64
+	jobsProcessed  atomic.Int64
+	jobsFailed     atomic.Int64
+	bytesProcessed atomic.Int64
 }
 
 // NewUploaderStage creates a new uploader stage
@@ -123,7 +123,7 @@ func (s *UploaderStage) Process(ctx context.Context, job *Job) error {
 
 		if err := s.uploadToS3(ctx, job); err != nil {
 			lastErr = err
-			atomic.AddInt64(&s.jobsFailed, 1)
+			s.jobsFailed.Add(1)
 			if ok, giveUp := retryableAfter(job, err); !ok { // #901
 				lastErr = giveUp
 				break
@@ -132,8 +132,8 @@ func (s *UploaderStage) Process(ctx context.Context, job *Job) error {
 		}
 
 		// Success
-		atomic.AddInt64(&s.jobsProcessed, 1)
-		atomic.AddInt64(&s.bytesProcessed, atomic.LoadInt64(&job.ArchiveSize))
+		s.jobsProcessed.Add(1)
+		s.bytesProcessed.Add(job.ArchiveSize.Load())
 
 		s.mu.Lock()
 		s.stats.TotalTime += time.Since(startTime)
@@ -151,9 +151,9 @@ func (s *UploaderStage) Stats() StageStats {
 	defer s.mu.RUnlock()
 
 	stats := s.stats
-	stats.JobsProcessed = atomic.LoadInt64(&s.jobsProcessed)
-	stats.JobsFailed = atomic.LoadInt64(&s.jobsFailed)
-	stats.BytesProcessed = atomic.LoadInt64(&s.bytesProcessed)
+	stats.JobsProcessed = s.jobsProcessed.Load()
+	stats.JobsFailed = s.jobsFailed.Load()
+	stats.BytesProcessed = s.bytesProcessed.Load()
 	stats.ActiveWorkers = s.config.Workers - s.pool.AvailableWorkers()
 
 	if stats.JobsProcessed > 0 {
@@ -194,7 +194,7 @@ func (s *UploaderStage) worker(ctx context.Context) {
 func (s *UploaderStage) uploadToS3(ctx context.Context, job *Job) error {
 	job.trackArchiveReads() // #901: see retryableAfter
 	// Check if we should use multipart upload
-	useMultipart := atomic.LoadInt64(&job.ArchiveSize) > s.config.PartSize
+	useMultipart := job.ArchiveSize.Load() > s.config.PartSize
 
 	if useMultipart {
 		return s.multipartUpload(ctx, job)
@@ -234,7 +234,7 @@ func (s *UploaderStage) simpleUpload(ctx context.Context, job *Job) error {
 	}
 
 	// Update actual size
-	atomic.StoreInt64(&job.ArchiveSize, totalBytes)
+	job.ArchiveSize.Store(totalBytes)
 
 	return nil
 }
@@ -286,7 +286,7 @@ func (s *UploaderStage) multipartUpload(ctx context.Context, job *Job) error {
 	// In real implementation: CompleteMultipartUpload with collected ETags
 
 	// Update actual size
-	atomic.StoreInt64(&job.ArchiveSize, totalBytes)
+	job.ArchiveSize.Store(totalBytes)
 
 	return nil
 }

@@ -65,8 +65,8 @@ type S3UploaderStage struct {
 	stats  StageStats
 
 	// Atomic counters
-	jobsProcessed  int64
-	bytesProcessed int64
+	jobsProcessed  atomic.Int64
+	bytesProcessed atomic.Int64
 
 	// S3 uploader
 	uploader *transfermanager.Client
@@ -219,7 +219,7 @@ func (s *S3UploaderStage) Process(ctx context.Context, job *Job) error {
 		defer jobSpan.End()
 
 		// Add file and S3 attributes
-		tracer.AddFileAttributes(jobSpan, "", atomic.LoadInt64(&job.ArchiveSize), len(job.Chunk.Files))
+		tracer.AddFileAttributes(jobSpan, "", job.ArchiveSize.Load(), len(job.Chunk.Files))
 		tracer.AddS3Attributes(jobSpan, s.config.Bucket, job.S3Key, "")
 	}
 
@@ -242,7 +242,7 @@ func (s *S3UploaderStage) Process(ctx context.Context, job *Job) error {
 		s.pipeline.addResumed(ctx, job, s.config)
 
 		// Update statistics (but not bytes processed since we didn't actually upload)
-		atomic.AddInt64(&s.jobsProcessed, 1)
+		s.jobsProcessed.Add(1)
 
 		// Log with trace context (Issue #155)
 		tracing.InfoWithTrace(ctx, s.logger, "skipped chunk (already uploaded)",
@@ -316,12 +316,12 @@ func (s *S3UploaderStage) Process(ctx context.Context, job *Job) error {
 		// Success
 		job.EndTime = time.Now()
 		job.addSent(job.chunkClass(s.config)) // #1497, #1702
-		atomic.AddInt64(&s.jobsProcessed, 1)
-		atomic.AddInt64(&s.bytesProcessed, atomic.LoadInt64(&job.ArchiveSize))
+		s.jobsProcessed.Add(1)
+		s.bytesProcessed.Add(job.ArchiveSize.Load())
 
 		s.mu.Lock()
 		s.stats.JobsProcessed++
-		s.stats.BytesProcessed += atomic.LoadInt64(&job.ArchiveSize)
+		s.stats.BytesProcessed += job.ArchiveSize.Load()
 		s.stats.TotalTime += time.Since(startTime)
 		if s.stats.JobsProcessed > 0 {
 			s.stats.AverageTime = s.stats.TotalTime / time.Duration(s.stats.JobsProcessed)
@@ -416,7 +416,7 @@ func (s *S3UploaderStage) uploadViaTransporter(ctx context.Context, s3Key string
 	archive := s3transport.Archive{
 		Key:          s3Key,
 		Reader:       job.Archive, // io.ReadCloser
-		Size:         atomic.LoadInt64(&job.ArchiveSize),
+		Size:         job.ArchiveSize.Load(),
 		StorageClass: storageClass,
 		Metadata:     metadata,
 		Tagging:      aws.ToString(chunkTagging(s.config.TagChunks)), // #1077: opt-in lifecycle tag
@@ -508,18 +508,18 @@ func (s *S3UploaderStage) Stats() StageStats {
 	defer s.mu.RUnlock()
 
 	stats := s.stats
-	stats.JobsProcessed = atomic.LoadInt64(&s.jobsProcessed)
-	stats.BytesProcessed = atomic.LoadInt64(&s.bytesProcessed)
+	stats.JobsProcessed = s.jobsProcessed.Load()
+	stats.BytesProcessed = s.bytesProcessed.Load()
 	stats.ActiveWorkers = s.config.Workers
 	return stats
 }
 
 // GetUploadedBytes returns total bytes uploaded
 func (s *S3UploaderStage) GetUploadedBytes() int64 {
-	return atomic.LoadInt64(&s.bytesProcessed)
+	return s.bytesProcessed.Load()
 }
 
 // GetUploadedJobs returns total jobs uploaded
 func (s *S3UploaderStage) GetUploadedJobs() int64 {
-	return atomic.LoadInt64(&s.jobsProcessed)
+	return s.jobsProcessed.Load()
 }

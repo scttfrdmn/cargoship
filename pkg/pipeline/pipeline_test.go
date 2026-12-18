@@ -551,12 +551,11 @@ func TestUploaderStage_SimpleUpload(t *testing.T) {
 	require.NoError(t, err)
 
 	// Send a job
-	job := &Job{
-		ID:          1,
-		Archive:     pr,
-		ArchiveSize: 20,
-		S3Key:       "test-chunk.tar.zst",
-	}
+	job := sized(&Job{
+		ID:      1,
+		Archive: pr,
+		S3Key:   "test-chunk.tar.zst",
+	}, 20)
 
 	input <- job
 	close(input)

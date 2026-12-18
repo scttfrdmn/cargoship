@@ -144,30 +144,38 @@ The `--show-comparison` block reports:
 ```
 📊 File Statistics:
    Total Files:        10,000
-   Estimated Chunks:   100
+   Estimated Chunks:   10
 
 💵 Savings Breakdown:
-   PUT Request Cost Savings:  $0.05 (one-time, 9,900 requests reduced)
+   PUT Request Cost Savings:         $0.05 (one-time, 9,990 requests reduced)
 
-🎯 Total Monthly Savings:  $0.07 (99.0% reduction)
+🎯 Total Monthly Savings:  $0.00
+📅 Annual Savings:         $0.05 the first year (99.0% reduction), then $0.00 a year
 
 💡 Key Benefits:
-   🎉 Excellent! CargoShip chunking provides >75% cost savings for this workload
-   💡 Small files (<40 KB average) - chunking eliminates 4x minimum size penalty
-      on archive tiers
+   🎉 Excellent! CargoShip chunking saves >75% of this workload's first-year cost
 ```
 
-10,000 files → ~100 chunks: **9,900 fewer PUT requests** and a 99% cost
-reduction for this workload. The same ratio holds as you scale to millions —
-that's the whole point.
+10,000 files → 10 chunks: **9,990 fewer PUT requests**, and 99% off the first
+year's cost for this workload. The requests are paid once, so that is a
+one-time saving. STANDARD bills no minimum object size, and these 1.7 MB cost
+the same to store either way, so each year after saves nothing. The same ratio
+of requests holds as you scale to millions — that's the whole point.
+
+A class with a minimum object size saves every month too: with
+`--storage-class STANDARD_IA`, which bills each object at least 128 KB, the
+same tree saves $0.02 a month, $0.28 the first year and $0.18 each year after,
+and a Key Benefits line names the minimum. Before v0.54.0 the monthly savings
+had the one-time PUT saving in them, and the annual savings were 12 of those,
+which counted it 12 times ([#2522](https://github.com/scttfrdmn/cargoship/issues/2522)).
 
 ::: info Two models, two chunk counts
-`estimate --show-comparison` assumes 100 files per chunk, while
-`cost benchmark-compare` sizes chunks by bytes (about 300 MB each), which is why
-the two examples give different chunk counts. A real upload packs up to 1,000
-files into a chunk, so its count depends on your file count and sizes;
-`cargoship info` reports it afterwards. Either way the PUT count falls
-by orders of magnitude.
+`estimate --show-comparison` counts the chunks upload would pack the files
+into, up to 1,000 files each, while `cost benchmark-compare` sizes chunks by
+bytes (about 300 MB each), which is why the two examples give different chunk
+counts. A real upload's count depends on your file count and sizes;
+`cargoship info` reports it afterwards. Either way the PUT count falls by
+orders of magnitude.
 :::
 
 ::: tip Bonus: the per-object minimums

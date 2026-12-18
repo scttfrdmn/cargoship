@@ -33,13 +33,14 @@ func TestManifestKeyError_AnAgentRunWithAConfigIsNotToldToSyncForce(t *testing.T
 	const keyless = "set s3_config.kms_key_id and `encrypt_manifest: true` in the config first"
 	// The texts, as the agent reads them (fleetFullVersionWay,
 	// fleetKeylessFullWay). #2513 review 2, N-a: the keyless one is
-	// sentences of its own, after the one that names the full version.
+	// sentences of its own, after the one that names the full version. The
+	// #2513 review, round 3, N2: what the command stores as configured now
+	// is the refusal's last words' (the cmd package's fleetForceSync), and
+	// isn't said here too.
 	const (
 		agentWay   = "(the `sync --force` this refusal names in full at its end stores one)"
 		keylessWay = "To store one encrypted, " + keyless + ": the `sync --force` a refused cycle then names in full " +
-			"stores it under that key. As configured now, with no key, the one this refusal names stores a plaintext " +
-			"manifest, the dataset's file names in the clear, and its data under the bucket's default encryption, " +
-			"outside any key of the dataset's."
+			"stores it under that key."
 	)
 	for _, tc := range []struct {
 		name string
@@ -84,6 +85,7 @@ func TestManifestKeyError_AnAgentRunWithAConfigIsNotToldToSyncForce(t *testing.T
 			}
 			if e.Keyless {
 				assert.Contains(t, msg, keyless)
+				assert.NotContains(t, msg, "As configured now", "N2: the refusal's last words say it")
 				assert.NotContains(t, msg, "full version under "+k1, "it names no key its command doesn't pass")
 			}
 		})
@@ -106,6 +108,7 @@ func TestManifestKeyError_AnAgentRunWithAConfigIsNotToldToSyncForce(t *testing.T
 		assert.NotContains(t, err.Error(), "sync --force --kms-key-id", "an agent run with a config isn't told to run another command")
 		assert.Contains(t, err.Error(), "or write a full version, which builds on neither version: a read of it")
 		assert.Contains(t, err.Error(), "still reads both, and needs it. "+keylessWay+" If ")
+		assert.NotContains(t, err.Error(), "As configured now", "N2: the refusal's last words say it")
 		assert.NotContains(t, err.Error(), "full version under "+k.KMSKeyID, "it names no key its command doesn't pass")
 
 		f, c = buildChain(chain)

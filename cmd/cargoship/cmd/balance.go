@@ -581,6 +581,24 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		result.FinalBalance.ImbalanceRatio)
 	p("\n💡 %s\n\n", result.Recommendation)
 
+	// #2542: a balance that moved nothing has nothing to store. It stored the
+	// manifest it read, unchanged, and, of a version stored at the pre-#1012
+	// key, moved it to the normalized one: a write and a delete for nothing,
+	// and a prune it overlapped refused, as its manifest had changed (#2525).
+	// A signal that stopped it is still said, as it would be had it moved
+	// something. #2565 review: the handler is stopped first, as before the
+	// store's check (#2002 review), so a signal that lands after the check
+	// isn't drained by the deferred stop unsaid; the stop also cancels ctx,
+	// so the error ends in its cause, not "<nil>".
+	if movedNothing(result) {
+		stopSignals()
+		if sig := caught(); sig != nil {
+			return interruptedBalance(sig, uploadID, result, ctx.Err())
+		}
+		p("✅ Nothing moved, so the manifest is left as it is\n")
+		return nil
+	}
+
 	// Upload updated manifest
 	p("📤 Uploading updated manifest...\n")
 	// #1791 review: the write's requests are recorded, to tell a write S3
@@ -1072,6 +1090,13 @@ func (e *balanceInterruptedError) Error() string {
 
 // Unwrap returns the *InterruptedError and the cause.
 func (e *balanceInterruptedError) Unwrap() []error { return []error{e.InterruptedError, e.cause} }
+
+// movedNothing reports whether result, a balance --execute's, moved no file
+// and wrote and vacated no chunk, as when the shards were already balanced,
+// so the manifest it read is the one it would store (#2542).
+func movedNothing(result *pipeline.RebalanceResult) bool {
+	return result.FilesReassigned == 0 && len(result.NewChunkKeys) == 0 && len(result.ObsoleteChunkKeys) == 0
+}
 
 // interruptedBalance is the error of a balance --execute of upload id whose
 // RebalanceShards, which wrote result's new chunks (result is nil when it
