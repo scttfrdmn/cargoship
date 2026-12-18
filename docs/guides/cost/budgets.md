@@ -1187,6 +1187,18 @@ stops accruing there:
   After a `--yes` or `--force`, remove them by hand, as the warning says:
   `budget reconcile --apply` keeps the entries open until their root there
   holds nothing.
+- `delete` of an upload held rooted, whose manifest records `/p`, deletes
+  its objects under `/p/uploads/<id>/` too, where a release before v0.44.0
+  stored an upload to `s3://b//p`, and a v0.44.0–v0.51.1 resume of its
+  state stored the data. It also deletes them under `/x/y/uploads/<id>/`
+  for `s3://b//x//y`, where such a release stored a direct upload's files.
+  Its record lists those roots with the others, before the deletion and
+  after, and counts what is under them as the upload's
+  ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). So a delete
+  that S3 refuses an object of there closes only what it deleted. An object
+  it keeps there because another version's manifest names it keeps the
+  entry open on it. The record of an upload that isn't held rooted lists
+  nothing there.
 - `scuttle` deletes only under its prefix, so it leaves such an upload's
   files under the prefix cleaned. It names each upload's root there, what it
   holds and the scuttle of that root that deletes it, before it asks to

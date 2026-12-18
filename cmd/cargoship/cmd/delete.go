@@ -996,8 +996,15 @@ Examples:
 			// under the prefix cleaned, which it deletes there (#2088). #2126:
 			// and the copies of its files a resume kept there, those it
 			// leaves in a root S3 denies it listing too (#2147 review, M1).
-			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete, []uploadAt{{prefix: prefix, id: uploadID}}, objectKeys,
-				withCleanedCopies(cleanedFilesOf(prefix, m), prefix, found, m))
+			// #2141 (a): and of its objects under its rooted roots, for an
+			// upload held rooted, which it deletes there.
+			var rootedRoots map[uploadAt][]string
+			if roots := rooted.listed(); len(roots) > 0 {
+				rootedRoots = map[uploadAt][]string{{prefix: prefix, id: uploadID}: roots}
+			}
+			rec := listBeforeDeletionRooted(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete,
+				[]uploadAt{{prefix: prefix, id: uploadID}}, objectKeys,
+				withCleanedCopies(cleanedFilesOf(prefix, m), prefix, found, m), rootedRoots)
 			var confirmed []string
 			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
 
