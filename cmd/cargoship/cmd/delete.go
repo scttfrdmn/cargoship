@@ -429,9 +429,13 @@ Examples:
 			if interrupted == nil && orphan == nil {
 				allCopies = uploadCleanedCopies(m, prefix)
 			}
+			// #2567 review: these failures name the upload read, as the
+			// summary does (#2521), not the one a copy's partial manifest
+			// records.
+			named := uploadID + partialCopiedFrom(m.UploadID, uploadID)
 			found, err := listableCopies(ctx, s3Client, bucket, prefix, allCopies)
 			if err != nil {
-				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
+				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", named, err)
 			}
 			copies := found.listable
 			keysToDelete = slices.DeleteFunc(keysToDelete, func(k string) bool {
@@ -445,12 +449,12 @@ Examples:
 				"delete", "manifest")
 			present, listed, err := existingObjectsIn(ctx, s3Client, bucket, prefix, keysToDelete, priors, rooted.listed())
 			if err != nil {
-				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
+				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", named, err)
 			}
 			dataKeys, manifestKeys = present.only(dataKeys), present.only(manifestKeys)
 			dataKeys, keptPriors, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, ownObjects, present)
 			if err != nil {
-				return fmt.Errorf("unable to check the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
+				return fmt.Errorf("unable to check the objects of upload %s, so nothing was deleted: %w", named, err)
 			}
 			for _, k := range keptPriors {
 				delete(present, k) // not this upload's to count or delete
@@ -737,7 +741,8 @@ Examples:
 			// stored meanwhile is kept.
 			dataKeys, keptPriorsNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, ownObjects, present)
 			if err != nil {
-				return fmt.Errorf("unable to re-check the objects of upload %s just before the delete, so nothing was deleted: %w", m.UploadID, err)
+				return fmt.Errorf("unable to re-check the objects of upload %s just before the delete, so nothing was deleted: %w",
+					named, err)
 			}
 			keptPriors = append(keptPriors, keptPriorsNow...)
 			again, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, uploadID, guardTarget(m, interrupted, orphan),

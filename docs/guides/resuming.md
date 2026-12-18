@@ -1627,8 +1627,10 @@ manifest that records the original's ID, and `delete --allow-relocated`
 deletes only the copy's own objects. Since v0.54.0 the line names the copy,
 and the upload it was copied from:
 `Will delete interrupted upload: <copy's ID> (its partial manifest was copied or moved from upload <original's ID>, which is not touched)`
-([#2521](https://github.com/scttfrdmn/cargoship/issues/2521)). Before, it
-named only the original, as if that were the upload deleted.
+([#2521](https://github.com/scttfrdmn/cargoship/issues/2521)). So does a
+failure that stops the delete before it deletes anything, such as a listing
+of the copy's objects that S3 refuses. Before, each named only the original,
+as if that were the upload deleted.
 
 A running upload has no final manifest either, so `delete` refuses an upload
 whose partial manifest was saved less than 5 minutes ago (a running upload saves
