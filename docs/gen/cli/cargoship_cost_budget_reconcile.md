@@ -56,7 +56,7 @@ For each upload it finds one of these, each with a code that --json gives:
                  upload's record beside one reconcile opened in its class
                  (as --adopt does) while it had no location, which counts
                  all of that class stored there: it is closed, up to what
-                 that one counts (#2532).
+                 that one counts.
   located        an entry with no location (one adopted from a release before
                  v0.52.0) was matched by its upload ID to one location, where
                  its upload's other open entries are recorded or a location
@@ -138,6 +138,11 @@ It leaves an entry as it is, and says why, when it can't tell:
                  entry of such an upload recorded where none of it is
                  stored stays open too, naming where it is: it may have
                  been moved there, and --adopt books no move it can't size.
+                 Not where the run counts such an upload's files under the
+                 prefix cleaned (s3://b/x/y for s3://b/x//y), with its entry
+                 there, as the listing record says: an entry where its
+                 manifest is, of its own data there, is gone once that data
+                 is deleted.
   not_found      it has no location, and its upload isn't under any location
                  listed, or is matched only by where its other entries are
                  recorded, which the reason names: --location with it checks

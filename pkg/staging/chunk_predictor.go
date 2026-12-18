@@ -2,8 +2,7 @@ package staging
 
 import (
 	"bytes"
-	"crypto/md5"
-	"fmt"
+	"crypto/sha256"
 	"io"
 	"math"
 	"sync"
@@ -416,7 +415,7 @@ func (ec *EntropyCalculator) patternTypeEntropy(pType PatternType) float64 {
 
 // ContentPatternDetector detects patterns in content for boundary optimization.
 type ContentPatternDetector struct {
-	patternCache map[string][]ContentPattern
+	patternCache map[[sha256.Size]byte][]ContentPattern // by the hash of each window's bytes
 	cacheSize    int
 	mu           sync.RWMutex
 }
@@ -424,7 +423,7 @@ type ContentPatternDetector struct {
 // NewContentPatternDetector creates a new pattern detector.
 func NewContentPatternDetector() *ContentPatternDetector {
 	return &ContentPatternDetector{
-		patternCache: make(map[string][]ContentPattern),
+		patternCache: make(map[[sha256.Size]byte][]ContentPattern),
 		cacheSize:    100, // Cache up to 100 pattern analyses
 	}
 }
@@ -434,10 +433,10 @@ func (cpd *ContentPatternDetector) DetectPatterns(data []byte, offset int64) []C
 	cpd.mu.Lock()
 	defer cpd.mu.Unlock()
 
-	// Create cache key
-	hasher := md5.New()                          // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- in-memory cache key, not security
-	hasher.Write(data[:minInt(len(data), 1024)]) // Hash first 1KB for cache key
-	cacheKey := fmt.Sprintf("%x", hasher.Sum(nil))
+	// #2535: keyed on all the window's bytes. It was keyed on an MD5 of its
+	// first KiB, so a window that began as a cached one did was given that
+	// one's patterns.
+	cacheKey := sha256.Sum256(data)
 
 	// Check cache
 	if patterns, exists := cpd.patternCache[cacheKey]; exists {

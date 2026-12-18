@@ -99,7 +99,7 @@ func TestListingStores_RefuseARecordTheyCantRead(t *testing.T) {
 		for doc, want := range map[string]error{
 			`{`:                ErrBudgetStoreCorrupt,
 			`{"listings": []}`: ErrBudgetStoreCorrupt,
-			`{"format": 2}`:    errAccrualNewerFormat,
+			`{"format": 3}`:    errAccrualNewerFormat,
 			`{"format": 1, "listings": [{"location": "s3://m/x/", "at": "2027-01-01T00:00:00Z"}]}`:                                               ErrBudgetStoreCorrupt,
 			`{"format": 1, "listings": [{"location": "s3://m/x", "at": "0001-01-01T00:00:00Z"}]}`:                                                ErrBudgetStoreCorrupt,
 			`{"format": 1, "listings": [{"location": "s3://m/x", "at": "2027-01-01T00:00:00Z", "uploads": ["a"]}]}`:                              ErrBudgetStoreCorrupt,
@@ -325,6 +325,8 @@ func TestManager_AListingRecordThatIsntWrittenFailsTheRun(t *testing.T) {
 	require.ErrorIs(t, err, ErrListingsNotRecorded)
 	assert.Contains(t, err.Error(), "the accrual ledger was written")
 	assert.Contains(t, err.Error(), "but the listing record wasn't written, so a later move made by S3 Replication is bounded by an earlier listing, or none")
+	// #2558 review, L1: a files_at the run decided isn't kept.
+	assert.Contains(t, err.Error(), "a later run decides that from its listing alone until a run with --apply records it: run again with --apply")
 	assert.True(t, rep.Apply)
 	assert.True(t, rep.Written, "the report says what the ledger got")
 	assert.Equal(t, []ReconcileCode{ReconcileGone}, codesOf(rep))

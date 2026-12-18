@@ -431,9 +431,13 @@ Examples:
 			if interrupted == nil && orphan == nil {
 				allCopies = uploadCleanedCopies(m, prefix)
 			}
+			// #2567 review: these failures name the upload read, as the
+			// summary does (#2521), not the one a copy's partial manifest
+			// records.
+			named := uploadID + partialCopiedFrom(m.UploadID, uploadID)
 			found, err := listableCopies(ctx, s3Client, bucket, prefix, allCopies)
 			if err != nil {
-				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
+				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", named, err)
 			}
 			copies := found.listable
 			keysToDelete = slices.DeleteFunc(keysToDelete, func(k string) bool {
@@ -447,17 +451,33 @@ Examples:
 				"delete", "manifest")
 			present, listed, err := existingObjectsIn(ctx, s3Client, bucket, prefix, keysToDelete, priors, rooted.listed())
 			if err != nil {
-				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
+				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", named, err)
 			}
 			dataKeys, manifestKeys = present.only(dataKeys), present.only(manifestKeys)
 			dataKeys, keptPriors, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, ownObjects, present)
 			if err != nil {
-				return fmt.Errorf("unable to check the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
+				return fmt.Errorf("unable to check the objects of upload %s, so nothing was deleted: %w", named, err)
 			}
 			for _, k := range keptPriors {
 				delete(present, k) // not this upload's to count or delete
 			}
-			gone := missingDataObjects(m, prefix, present)
+			// #2567 review, I1: a partial manifest's objects are taken only
+			// from under the upload's own roots, so only those under a root
+			// existingObjectsIn listed whole are looked for, in what it
+			// listed. A copy's names the original's, which were counted gone.
+			// Round 2: the roots listed are its sweep roots, and, for one held
+			// rooted, the root path.Join cleaned its prefix to (#2143), where
+			// a file missing is gone, though nothing there is swept.
+			seen, listedRoots := present, []string(nil)
+			if interrupted != nil || orphan != nil {
+				seen = listed
+				for _, r := range append(rooted.sweepRoots(prefix, uploadID), rooted.listed()...) {
+					if !slices.Contains(listedRoots, r) {
+						listedRoots = append(listedRoots, r)
+					}
+				}
+			}
+			gone, outside := missingDataObjects(m, prefix, seen, listedRoots)
 			// #1432: the upload's own uploads/<id>/ can hold objects its
 			// manifest doesn't name: a partial manifest whose delete failed,
 			// the chunks of an interrupted run. They go with it, before the
@@ -494,9 +514,15 @@ Examples:
 			}
 
 			if relocated {
-				fmt.Printf("\n⚠️  Upload %s's manifest records prefix %q, but it was read from %q: it was copied or moved here.\n"+
+				// #2567 review, I2: the upload read, as the summary names it
+				// (#2521); a copy's partial manifest records another's ID.
+				records := fmt.Sprintf("manifest records prefix %q", m.Prefix)
+				if m.UploadID != uploadID {
+					records = fmt.Sprintf("partial manifest records prefix %q and upload %s", m.Prefix, m.UploadID)
+				}
+				fmt.Printf("\n⚠️  Upload %s's %s, but it was read from %q: it was copied or moved here.\n"+
 					"   Only its objects under %q are deleted; anything still under %q is not touched.\n",
-					m.UploadID, m.Prefix, prefix, prefix, m.Prefix)
+					uploadID, records, prefix, prefix, m.Prefix)
 			}
 			if note := relocatedNote(uploadID, src.RelocatedFrom); note != "" {
 				fmt.Print("\n" + note)
@@ -513,7 +539,10 @@ Examples:
 						orphan.written.Format(time.RFC3339), humanize.Time(orphan.written))
 				}
 			case interrupted != nil:
-				fmt.Printf("\n⚠️  Will delete interrupted upload: %s\n", m.UploadID)
+				// #2521: the upload deleted is the one read, uploadID. A copy's
+				// partial manifest isn't re-keyed (#2514), so m records the
+				// upload it was copied from, which was named here as deleted.
+				fmt.Printf("\n⚠️  Will delete interrupted upload: %s%s\n", uploadID, partialCopiedFrom(m.UploadID, uploadID))
 				fmt.Printf("   Final manifest:   none; its partial manifest was saved %s (%s)\n",
 					interrupted.saved.Format(time.RFC3339), humanize.Time(interrupted.saved))
 			default:
@@ -545,6 +574,14 @@ Examples:
 			fmt.Printf("   S3 Objects:       %d objects (%s)\n", len(objectKeys), humanize.Bytes(uint64(storedSize)))
 			if gone > 0 {
 				fmt.Printf("   Already gone:     %d data object(s) the manifest names are not in S3\n", gone)
+			}
+			if outside > 0 { // #2567 review round 2, D1: named by the roots, which hold uploads/<id>/ in their keys
+				at := make([]string, len(listedRoots))
+				for i, r := range listedRoots {
+					at[i] = "s3://" + bucket + "/" + r
+				}
+				fmt.Printf("   Not looked at:    %d data object(s) the partial manifest names outside the roots delete lists, "+
+					"%s; they aren't checked for, and aren't deleted\n", outside, strings.Join(at, ", "))
 			}
 			if len(unlisted) > 0 && orphan == nil && !unreadablePartial {
 				fmt.Printf("   Not in manifest:  %d object(s) under %s the manifest doesn't name "+
@@ -736,7 +773,8 @@ Examples:
 			// stored meanwhile is kept.
 			dataKeys, keptPriorsNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, ownObjects, present)
 			if err != nil {
-				return fmt.Errorf("unable to re-check the objects of upload %s just before the delete, so nothing was deleted: %w", m.UploadID, err)
+				return fmt.Errorf("unable to re-check the objects of upload %s just before the delete, so nothing was deleted: %w",
+					named, err)
 			}
 			keptPriors = append(keptPriors, keptPriorsNow...)
 			again, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, uploadID, guardTarget(m, interrupted, orphan),
@@ -1202,15 +1240,22 @@ func resolveAt(at *manifest.ObjectKeys, key string) string {
 }
 
 // missingDataObjects counts the data objects of m that are at none of their
-// keys (#1310): the manifest names them, but they are already gone.
-func missingDataObjects(m *manifest.Manifest, readPrefix string, present existingSet) int {
-	n := 0
+// keys in present (#1310): the manifest names them, but they are already
+// gone. With roots, the roots a delete of a partial manifest's upload lists
+// whole, present being what it listed, it counts only those with a key
+// under one of them, and returns how many have none, outside, which aren't
+// looked for: a copy's partial manifest names the original's, and each was
+// counted gone (#2567 review, I1).
+func missingDataObjects(m *manifest.Manifest, readPrefix string, present existingSet, roots []string) (gone, outside int) {
 	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
-		if len(present.only(g)) == 0 {
-			n++
+		switch {
+		case roots != nil && len(underRoots(g, roots)) == 0:
+			outside++
+		case len(present.only(g)) == 0:
+			gone++
 		}
 	}
-	return n
+	return gone, outside
 }
 
 // existingSet maps the key of each object that exists to its size.
@@ -2089,6 +2134,17 @@ func recordedRootedRoot(recorded, uploadID string) string {
 		return roots[0]
 	}
 	return ""
+}
+
+// partialCopiedFrom says, after the ID of upload uploadID in delete's
+// summary, that its partial manifest records upload recorded, when it
+// does: a copy's, which --allow-relocated doesn't re-key (#2514), and whose
+// delete leaves upload recorded's objects (#2521). It is "" otherwise.
+func partialCopiedFrom(recorded, uploadID string) string {
+	if recorded == uploadID {
+		return ""
+	}
+	return fmt.Sprintf(" (its partial manifest was copied or moved from upload %s, which is not touched)", recorded)
 }
 
 // namesOthersRootedRoots says whether the manifest of upload uploadID, read

@@ -173,6 +173,17 @@ type ListedUpload struct {
 	// ReconcileCountedTwice, not as data gone or deleted.
 	CountedAt string                 `json:"counted_at,omitempty"`
 	Counted   map[string]ListedClass `json:"counted,omitempty"`
+	// FilesAt, when it isn't "", is the location whose listing counts the
+	// files a direct upload before v0.52.0 to this location, a prefix
+	// path.Join changes, stored under the prefix cleaned, there, with the
+	// upload's entry recorded there; they are left out of Data, as the
+	// upload's entries here stand for its own data here alone (#2457,
+	// #2480). Its manifest here is then no sign that its data may be
+	// elsewhere (ReconcileManifestOnly): where nothing else of it is
+	// stored here, its entries here are closed as gone, as its own data
+	// was deleted (#2539). The listing record keeps it
+	// (ListingUpload.FilesAt), so a later run decides alike.
+	FilesAt string `json:"files_at,omitempty"`
 }
 
 // ListedSmall is, of one class of an upload's data a listing found
@@ -413,7 +424,9 @@ const (
 	// uploads/<id>/files/: both are listed as data.) It is also an upload a
 	// listing can't count whole (ListedUpload.Unmeasured), and an entry of it
 	// recorded where none of it is stored, which may have been moved to
-	// where the listing found it (heldUnmeasured).
+	// where the listing found it (heldUnmeasured). Not an upload whose files
+	// the run counts at another location (ListedUpload.FilesAt, #2539): its
+	// entries there are closed as gone.
 	ReconcileManifestOnly ReconcileCode = "manifest_only"
 	// ReconcileNotFound is an entry with no location whose upload no
 	// location listed holds: under none given, or recorded, by its upload's
@@ -1394,7 +1407,9 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 	}
 	switch {
 	case !listed || len(u.Data) == 0:
-		if listed && (u.Manifest || u.Other > 0 || u.Unmeasured != "") {
+		// #2539: what its manifest here would say of its files is known:
+		// they are counted where FilesAt says.
+		if listed && (u.Manifest || u.Other > 0 || u.Unmeasured != "") && (u.FilesAt == "" || u.Unmeasured != "") {
 			why := cmp.Or(u.Unmeasured, manifestOnlyAt(key, g.upload))
 			for _, i := range scoped {
 				p.skip(&p.out.Entries[i], key, ReconcileManifestOnly, why)
@@ -1425,6 +1440,10 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 			scoped = rest
 		}
 		why := fmt.Sprintf("none of its upload's objects is stored under %q", key)
+		if u.FilesAt != "" {
+			why = fmt.Sprintf("none of its upload's data is stored under %q, but its manifests: its files under %q are counted by its "+
+				"entry there, and its entries here stood for its own data here, which was deleted", key, u.FilesAt)
+		}
 		if p.heldUnmeasured(g.upload, projects, scoped, key, why) || p.heldUnlisted(scoped, key, why) {
 			return nil
 		}
@@ -4290,14 +4309,18 @@ func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply
 	}
 	// The record is written after the ledger, so a failure leaves an older
 	// one, which bounds a later move less tightly, or not at all, and never
-	// wrongly (#2029). The report says what the ledger got (L2).
+	// wrongly (#2029). The report says what the ledger got (L2). A FilesAt
+	// the run decided isn't kept (#2539): a later run decides from its
+	// listing alone until one records it, so the error says to run again.
 	n, err := ls.recordListings(records)
 	if err != nil {
 		ledger := "the accrual ledger had nothing to change"
 		if wrote {
 			ledger = "the accrual ledger was written"
 		}
-		return rep, fmt.Errorf("reconcile: %s, but %w, so a later move made by S3 Replication is bounded by an earlier listing, or none: %w",
+		return rep, fmt.Errorf("reconcile: %s, but %w, so a later move made by S3 Replication is bounded by an earlier listing, or none, "+
+			"and where this run kept a direct upload's files counted under the prefix cleaned (files_at), a later run decides that "+
+			"from its listing alone until a run with --apply records it: run again with --apply once the cause is fixed: %w",
 			ledger, ErrListingsNotRecorded, err)
 	}
 	rep.ListingsRecorded = n
