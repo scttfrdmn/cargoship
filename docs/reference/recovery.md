@@ -807,7 +807,8 @@ build on it. Find out why the objects are gone:
   in the bucket, and its CloudTrail data events.
 - **A 403 for objects that are there.** The reader lacks `s3:GetObject` on
   them, or a bucket policy denies it. Fix the permission and run the command
-  again.
+  again. When S3 refused the `HEAD`s, the refusal and its hint say so, and name
+  `s3:GetObject` on the objects and `kms:Decrypt` on their key.
 
 #### Data under another key than its manifest records
 

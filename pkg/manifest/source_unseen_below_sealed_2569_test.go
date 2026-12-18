@@ -58,6 +58,30 @@ func uncheckedBelow2569(err error, sealed string) *ManifestUncheckedError {
 	return nil
 }
 
+// deniedReader2573 and deniedWriter2573 are the way past a version below
+// whose HEAD S3 refused, for a reader and for a writer, when its objects are
+// there (#2573 review round 2, N5): the permission, then running it again.
+const (
+	deniedReader2573 = "If they are there, S3 refused this reader: give it s3:GetObject on them, and kms:Decrypt on " +
+		"their key, and run it again. If you deleted or lost them"
+	deniedWriter2573 = "If they are there, S3 refused this writer: give it s3:GetObject on them, and kms:Decrypt on " +
+		"their key, and run it again. If you deleted or lost them"
+)
+
+// assertDenied2573 checks that ue, a version left unchecked for a version
+// below, says S3 refused the HEAD when denied, with the permission to give,
+// and names no permission otherwise.
+func assertDenied2573(t *testing.T, ue *ManifestUncheckedError, denied bool) {
+	t.Helper()
+	require.NotNil(t, ue)
+	assert.Equal(t, denied, ue.Denied, "whether S3 refused the HEAD (403)")
+	if denied {
+		assert.Contains(t, ue.Error(), deniedReader2573)
+		return
+	}
+	assert.NotContains(t, ue.Error(), "s3:GetObject", "objects missing: no permission gets past it")
+}
+
 // TestManifestStorageGuard_AnUnseenVersionBelowASealedOneLeavesItUnchecked
 // pins #2569 (option 1, the project owner's decision): a version below a
 // version sealed over plaintext ones, down to the first encrypted version,
@@ -193,6 +217,7 @@ func TestManifestStorageGuard_AnUnseenVersionBelowASealedOneLeavesItUnchecked(t 
 					sealedID = "v4" // the one sealed over the plaintext versions
 				}
 				assertUnseenBelow2569(t, err, sealedID, tc.below)
+				assertDenied2573(t, uncheckedBelow2569(err, sealedID), tc.denied != "")
 				if tc.denied != "" {
 					assert.Contains(t, err.Error(), "HEAD s3://b/"+tc.denied+": ", "the HEAD S3 refused is named")
 					assert.Contains(t, err.Error(), forbidden.Error())
@@ -218,6 +243,7 @@ func TestManifestStorageGuard_PlainVerifySaysAnUnseenVersionBelowLeftItUnchecked
 		g := NewManifestStorageGuard(f, "b", "p", "v3").Chain(c).TrustKeys([]string{ka.KMSKeyID, kds.KMSKeyID})
 		err := g.CheckHead(context.Background())
 		assertUnseenBelow2569(t, err, "v3", "v1")
+		assertDenied2573(t, uncheckedBelow2569(err, "v3"), false)
 		assert.Equal(t, []string{chunkOf("v1")}, g.Missing(), "the object missing is named")
 		assert.NotErrorIs(t, err, ErrDataObjectMissing, "data was found: v3's own")
 	})
@@ -227,6 +253,7 @@ func TestManifestStorageGuard_PlainVerifySaysAnUnseenVersionBelowLeftItUnchecked
 		g := NewManifestStorageGuard(f, "b", "p", "v3").Chain(c)
 		err := g.CheckHead(context.Background())
 		assertUnseenBelow2569(t, err, "v3", "v1")
+		assertDenied2573(t, uncheckedBelow2569(err, "v3"), true)
 		assert.Contains(t, err.Error(), "HEAD s3://b/"+chunkOf("v1")+": ")
 		assert.Contains(t, err.Error(), forbidden.Error())
 		assert.False(t, IsAccessDenied(err), "the guard's refusal, not S3's: %v", err)
@@ -270,6 +297,7 @@ func TestManifestStorageGuard_PlainVerifySaysAnOlderSealedVersionOverAnUnseenOne
 			g := NewManifestStorageGuard(f, "b", "p", "v5").Chain(c).TrustKeys([]string{ka.KMSKeyID, kds.KMSKeyID})
 			err := g.CheckHead(context.Background())
 			assertUnseenBelow2569(t, err, "v4", "v2")
+			assertDenied2573(t, uncheckedBelow2569(err, "v4"), tc.denied)
 			if tc.denied {
 				assert.Contains(t, err.Error(), "HEAD s3://b/"+chunkOf("v2")+": ", "the HEAD S3 refused is named")
 				assert.Contains(t, err.Error(), forbidden.Error())
@@ -404,6 +432,9 @@ func TestManifestStorageGuard_AWriterDoesntBuildOverAnUnseenVersionBelowASealedO
 				assert.Contains(t, msg, "HEAD s3://b/"+chunkOf("v1")+": ", "the HEAD S3 refused is named")
 				assert.Contains(t, msg, forbidden.Error())
 				assert.False(t, IsAccessDenied(err), "the guard's refusal, not S3's: %v", err)
+				assert.Contains(t, msg, deniedWriter2573, "#2573 review round 2, N5: the permission, if they are there")
+			} else {
+				assert.NotContains(t, msg, "s3:GetObject", "objects missing: no permission gets past it")
 			}
 			var ke *ManifestKeyError
 			assert.False(t, errors.As(err, &ke) && strings.Contains(ke.Error(), "wasn't seen"),

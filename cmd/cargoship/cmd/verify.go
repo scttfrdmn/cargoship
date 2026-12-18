@@ -783,6 +783,18 @@ const retryCheckHint = "where a check couldn't run for a failure S3 or the netwo
 const lostDataHint = "neither a trust flag nor running the command again gets past this: store the data it names again, " +
 	"under the dataset's KMS key, or write a full version (sync --force), as it says"
 
+// deniedDataHint is lostDataHint's way first, for data whose HEADs S3
+// refused (manifest.ManifestUncheckedError.Denied, #2573 review round 2,
+// N5): objects that are there, which the reader may not read.
+const deniedDataHint = "if S3 refused the HEADs of objects that are there, give the reader s3:GetObject on them, and " +
+	"kms:Decrypt on their key, and run the command again; otherwise "
+
+// lostDataSuffix follows the flags a refusal names when it has a check
+// beside it that no flag or retry gets past (#2573 review round 2, N6): the
+// flags alone don't get the read through.
+const lostDataSuffix = "the rest is unchecked whatever is trusted: store the data it names again, under the dataset's " +
+	"KMS key, or write a full version (sync --force)"
+
 // manifestTrustHint names the opt-out for err, a guard's refusals
 // (#1560, #2300): trustPlaintextHint for a plaintext manifest's,
 // keyTrustHint's for an encrypted one's, both for both. A check that couldn't
@@ -820,7 +832,29 @@ func uncheckedHint(err error) string {
 			return retryCheckHint
 		}
 	}
+	if lost(err, true) {
+		return deniedDataHint + lostDataHint
+	}
 	return lostDataHint
+}
+
+// lost reports whether err, a guard's, holds a check that couldn't run that
+// no flag or retry gets past (retryable's exception), with denied one whose
+// HEADs S3 refused (#2573 review round 2, N5 and N6).
+func lost(err error, denied bool) bool {
+	switch e := err.(type) {
+	case *manifest.ManifestUncheckedError:
+		return !retryable(e) && (!denied || e.Denied)
+	case interface{ Unwrap() []error }:
+		for _, p := range e.Unwrap() {
+			if lost(p, denied) {
+				return true
+			}
+		}
+	case interface{ Unwrap() error }:
+		return lost(e.Unwrap(), denied)
+	}
+	return false
 }
 
 // retryable reports whether err, a guard's, holds a check that couldn't run
@@ -867,13 +901,19 @@ func uncheckedOnly(err error) bool {
 // retrySuffix is "; " and retryCheckHint when err holds a check that
 // couldn't run, to follow the flags its refusals name; "" otherwise, and
 // when running the command again gets past none of them (retryable, #2573
-// review, N2), whose own message names the ways out.
+// review, N2), whose own message names the ways out. #2573 review round 2,
+// N6: and "; " and lostDataSuffix when one is a check no flag or retry gets
+// past, which the flags alone don't get the read through.
 func retrySuffix(err error) string {
+	var suffix string
 	var unchecked *manifest.ManifestUncheckedError
 	if errors.As(err, &unchecked) && retryable(err) {
-		return "; " + retryCheckHint
+		suffix = "; " + retryCheckHint
 	}
-	return ""
+	if lost(err, false) {
+		suffix += "; " + lostDataSuffix
+	}
+	return suffix
 }
 
 // reportManifestStorage prints what storage found about the upload's
@@ -935,6 +975,14 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 	for _, k := range missing {
 		_, _ = fmt.Fprintf(w, "❌ Data object missing: s3://%s/%s: S3 has no object there, nor at any other key a read looks for it at\n", bucket, k)
 	}
+	printStorageCheck(w, err)
+	return missing
+}
+
+// printStorageCheck prints to w what plain verify says of err, CheckHead's
+// verdict on how the manifest it read is stored, after the notes and the
+// objects missing (warnManifestStorage): nothing for nil.
+func printStorageCheck(w io.Writer, err error) {
 	switch refusal, unchecked := storageRefusal(err); {
 	case refusal != nil:
 		_, _ = fmt.Fprintf(w, "⚠️  The manifest is not trusted: %v\n"+
@@ -957,7 +1005,6 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 		// wasn't seen or was stored over.
 		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: %s\n   💡 %s\n", indentLines(err), uncheckedHint(err))
 	}
-	return missing
 }
 
 // indentLines is err's message with each line after the first indented as

@@ -448,7 +448,10 @@ not repeat stopped the check. A HEAD S3 refused gets no such advice, and nor
 does a version left unchecked for data below a sealed one that wasn't seen or
 was stored over, which stays so: those lines, and the refusals of `--deep` and
 of a read, name the ways out instead, storing the data again or writing a full
-version. A version
+version. For a HEAD S3 refused, they name first what a reader needs when the
+objects are there: `s3:GetObject` on them, and `kms:Decrypt` on their key. A
+read refused for a plaintext version beside such a version says, after the flag
+it names, that the rest is unchecked whatever is trusted. A version
 refused for its data found outside KMS, as stored over or by how its manifest
 is stored ([#2397](https://github.com/scttfrdmn/cargoship/issues/2397)),
 doesn't end the HEADs: they go on below it as they would past data outside
