@@ -1622,6 +1622,60 @@ It reads the partial manifest, since there is no final one, and says so
 `uploads/<id>/`, the chunks stored after the last save included, and the partial
 manifest last. An object there that another upload's manifest names is kept.
 
+A direct upload that a release from v0.31.0 to v0.51.1 made to a prefix with
+an interior `//`, or a `.` or `..` segment (`s3://b/x//y`), stored its files
+under the prefix as `path.Join` cleaned it, under `x/y/uploads/<upload-id>/`
+(in its `files/` from v0.44.0), apart from its partial manifest under
+`x//y/uploads/<upload-id>/`. A release before v0.31.0 stored them at
+`x/y/<path>`, which `delete` doesn't take: the plan says `Not looked at:` of
+them. Since v0.54.0 `delete` deletes the files under `x/y/uploads/<upload-id>/`
+too, as it does a completed upload's:
+
+- the files the partial manifest names (`Collapsed prefix:` in the plan);
+- the copies of them a resume kept (`Copies:`);
+- the files the run stored in `x/y/uploads/<upload-id>/files/` after it last
+  saved the partial manifest, which names none of them (`Not in manifest:`),
+  by the rule a resume's sweep deletes those by. It looks there whenever the
+  partial manifest may be a direct upload's, as one saved before the run
+  stored a file names none;
+- the multipart uploads a stopped run left open where it stored the files:
+  in that `files/`, or directly in `x/y/uploads/<upload-id>/` for a release
+  before v0.44.0, which stored them there. It aborts them (`Incomplete:`).
+
+It keeps each object in an upload root that holds an upload's manifest, as
+that upload's, and each the partial manifest doesn't name in an upload root
+below `x/y/uploads/<upload-id>/`, or that another upload's manifest names. It
+leaves open each multipart upload in either kind of upload root, or anywhere
+else there, as it may be another upload's. The plan says which, and why
+(`Kept:`, and `Not aborted:` for a multipart upload). A file there written in
+the last 5 minutes, or a multipart upload there that received a part in the
+last 15, refuses the delete, as one under `x//y/uploads/<upload-id>/` does:
+the run may still be storing them. If S3 denies listing
+`x/y/uploads/<upload-id>/` while the partial manifest names a file there, it
+deletes nothing, and names that prefix: allow `s3:ListBucket` on it, and run
+`delete` again. If S3 denies it while the partial manifest names none there,
+or the partial manifest can't be read (`--allow-unreadable`), the plan says
+`Not looked at:` of that prefix, and nothing there is deleted. A run that
+stopped before it first saved the partial manifest left only its files there:
+`delete` of its ID says where they are, and deletes nothing, as no manifest
+says they are its.
+
+A delete of an upload whose manifest records `/x//y`, as a release before
+v0.44.0 recorded one it made to `s3://b//x//y`, aborts the multipart uploads
+under `/x/y/uploads/<upload-id>/` by the same rule, whether or not it was
+interrupted, and names the others `Not aborted:`. The keys the manifest
+records say where its files are there: directly under that root, as that
+release stored them, or in its `files/`, as a v0.44.0–v0.51.1 resume of one
+stored them.
+
+Before v0.54.0, `delete` deleted only what was under the upload's own roots,
+left those files stored and billed, and said `Deletion complete!`; v0.53.0
+counted the files the partial manifest names as `Already gone`
+([#2568](https://github.com/scttfrdmn/cargoship/issues/2568)). If you deleted
+such an upload before, check that `x/y/uploads/<upload-id>/` holds no
+`manifest…` object, then remove what is left there by hand, as for [the copies
+at the bucket root](#copies-at-the-bucket-root-from-before-v0-52-0).
+
 A copy of an interrupted upload under another upload ID keeps a partial
 manifest that records the original's ID, and `delete --allow-relocated`
 deletes only the copy's own objects. Since v0.54.0 the line names the copy,
