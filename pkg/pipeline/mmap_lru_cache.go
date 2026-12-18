@@ -17,7 +17,7 @@ type mmapLRUCache struct {
 	capacity  int
 	cache     map[string]*list.Element // path -> list element
 	lruList   *list.List               // LRU list (most recent at front)
-	evictions int64                    // Total number of evictions (for monitoring)
+	evictions atomic.Int64             // Total number of evictions (for monitoring)
 }
 
 // mmapLRUEntry represents an entry in the LRU cache
@@ -132,7 +132,7 @@ func (c *mmapLRUCache) evictLRU() {
 	_ = entry.reader.Close()
 	_ = entry.file.Close()
 
-	atomic.AddInt64(&c.evictions, 1)
+	c.evictions.Add(1)
 }
 
 // Clear removes all entries from the cache and closes all file descriptors.
@@ -159,5 +159,5 @@ func (c *mmapLRUCache) Len() int {
 
 // Evictions returns the total number of evictions that have occurred.
 func (c *mmapLRUCache) Evictions() int64 {
-	return atomic.LoadInt64(&c.evictions)
+	return c.evictions.Load()
 }

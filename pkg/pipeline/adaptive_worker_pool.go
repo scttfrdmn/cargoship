@@ -28,11 +28,11 @@ type AdaptiveWorkerPool struct {
 	mu        sync.RWMutex
 
 	// Throughput monitoring
-	totalBytes     int64     // Total bytes processed (atomic)
-	lastBytes      int64     // Bytes at last check
-	lastCheck      time.Time // Last monitoring check time
-	maxThroughput  int64     // Maximum throughput observed (bytes/sec)
-	plateauRetries int       // Consecutive throughput plateaus
+	totalBytes     atomic.Int64 // Total bytes processed (atomic)
+	lastBytes      int64        // Bytes at last check
+	lastCheck      time.Time    // Last monitoring check time
+	maxThroughput  int64        // Maximum throughput observed (bytes/sec)
+	plateauRetries int          // Consecutive throughput plateaus
 
 	// Adaptive scaling control
 	enableAdaptive bool          // Enable adaptive scaling
@@ -135,7 +135,7 @@ func (p *AdaptiveWorkerPool) Submit(fn func(context.Context) error) error {
 
 // AddBytes records bytes processed (for throughput monitoring)
 func (p *AdaptiveWorkerPool) AddBytes(bytes int64) {
-	atomic.AddInt64(&p.totalBytes, bytes)
+	p.totalBytes.Add(bytes)
 }
 
 // startMonitor starts the adaptive scaling monitor
@@ -166,7 +166,7 @@ func (p *AdaptiveWorkerPool) monitorThroughput() {
 // checkAndScale checks throughput and scales workers if beneficial
 func (p *AdaptiveWorkerPool) checkAndScale() {
 	// Calculate current throughput
-	currentBytes := atomic.LoadInt64(&p.totalBytes)
+	currentBytes := p.totalBytes.Load()
 	elapsed := time.Since(p.lastCheck).Seconds()
 	if elapsed == 0 {
 		return
@@ -250,7 +250,7 @@ func (p *AdaptiveWorkerPool) GetWorkerCount() int {
 
 // GetTotalBytes returns total bytes processed
 func (p *AdaptiveWorkerPool) GetTotalBytes() int64 {
-	return atomic.LoadInt64(&p.totalBytes)
+	return p.totalBytes.Load()
 }
 
 // GetThroughput returns current throughput in bytes/sec

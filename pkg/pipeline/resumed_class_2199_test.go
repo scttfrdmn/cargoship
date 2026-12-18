@@ -28,7 +28,7 @@ func TestResult_ResumedByClass(t *testing.T) {
 
 	found := &Job{Chunk: chunking.Chunk{Files: files(a, b), TotalSize: 3}}
 	p.addResumed(context.Background(), found, &S3UploaderConfig{Prefix: "p"})
-	sent := &Job{ArchiveSize: 40}
+	sent := sized(&Job{}, 40)
 	sent.addSent(types.StorageClassStandard)
 
 	var r Result

@@ -80,7 +80,7 @@ func TestS3Uploaders_RecordWhatS3Stores(t *testing.T) {
 	for _, u := range uploaders {
 		t.Run(u.name+", sent", func(t *testing.T) {
 			p := &Pipeline{config: &PipelineConfig{UseRealS3: true, S3Client: client, S3Bucket: "bkt", S3Prefix: "pfx", UploadID: "u-1702"}}
-			job := &Job{ID: 1, S3Key: "uploads/u-1702/shard-0/chunk-1.tar.zst", Archive: io.NopCloser(bytes.NewReader(body)), ArchiveSize: 4096}
+			job := sized(&Job{ID: 1, S3Key: "uploads/u-1702/shard-0/chunk-1.tar.zst", Archive: io.NopCloser(bytes.NewReader(body))}, 4096)
 			require.NoError(t, u.process(t, p, job))
 			assertStored(t, job, ClassTotal{Bytes: 4096, Stored: int64(len(body)), Objects: 1})
 		})

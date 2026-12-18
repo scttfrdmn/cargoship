@@ -55,7 +55,7 @@ func TestAssignGlobalChunkIDsUniqueAcrossConcurrentBatches(t *testing.T) {
 func TestAssignGlobalChunkIDsEmpty(t *testing.T) {
 	s := &ScannerStage{}
 	s.assignGlobalChunkIDs(nil)
-	if s.chunkIDSeq != 0 {
-		t.Fatalf("empty batch must not consume IDs, got seq=%d", s.chunkIDSeq)
+	if s.chunkIDSeq.Load() != 0 {
+		t.Fatalf("empty batch must not consume IDs, got seq=%d", s.chunkIDSeq.Load())
 	}
 }
