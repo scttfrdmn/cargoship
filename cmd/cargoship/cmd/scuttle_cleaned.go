@@ -91,7 +91,7 @@ func cleanedRootsKept(ctx context.Context, client s3.ListObjectsV2APIClient, buc
 	return kept
 }
 
-// refuseRootedCleanedSweep refuses a scuttle of prefix in bucket, before
+// refuseRootedSweep refuses a scuttle of prefix in bucket, before
 // anything is deleted, while an upload whose final manifest or control
 // object is among keys, everything under prefix, may hold files outside it
 // in the root a release before v0.44.0 stored a direct upload's files in for
@@ -110,14 +110,54 @@ func cleanedRootsKept(ctx context.Context, client s3.ListObjectsV2APIClient, buc
 // (holdCleanedRoots), so it would close the entry as gone while the files
 // there stayed billed. The way forward is to scuttle that root first.
 //
-// The root is listed for each upload whose prefix path.Join changes. One
-// whose manifest can be read and records another prefix than "/p" isn't
-// refused: what is there is another upload's. One whose manifest can't be
-// read, or has no final manifest under prefix, is, while the root holds
-// objects or S3 refuses the listing: nothing tells whose they are.
-func refuseRootedCleanedSweep(ctx context.Context, client reconcileClient, bucket, prefix string, keys iter.Seq[string]) error {
+// #2141 (c): and the root such a release stored the upload itself in,
+// /p/uploads/<id>/ (/p//uploads/<id>/ for its sync of s3://b//p/, and
+// /x//y/uploads/<id>/ for x//y), where a v0.44.0–v0.51.1 resume of its state
+// stored the data, its manifest under p/uploads/<id>/. A scuttle of p
+// deleted that manifest, left the data billed with nothing naming it, closed
+// the entry whole, and exited 0. It is refused the same way now, naming the
+// root and the objects found there.
+//
+// The roots are those of each upload with a prefix (rootedOrphanRoots),
+// each not under the prefix swept, found by a listing of each base once
+// (listRootedSweepBase). One whose manifest can be read and records another
+// prefix than "/p" isn't refused: what is there is another upload's. One
+// whose manifest can't be read, or has no final manifest under prefix, is,
+// while a root holds objects or S3 refuses the listing: nothing tells whose
+// they are (rootedSweepHeld).
+func refuseRootedSweep(ctx context.Context, client reconcileClient, bucket, prefix string, keys iter.Seq[string]) error {
+	held, first := rootedSweepHeld(ctx, client, bucket, prefix, keys)
+	if len(held) == 0 {
+		return nil
+	}
+	return fmt.Errorf("refusing to scuttle s3://%s/%s: %s. Scuttle deletes only what is under the prefix, so it would delete the "+
+		"manifest that names them, leave them billed, and close the upload's budget entry (#2141, #2143). Nothing was deleted. "+
+		"Scuttle that root first, then this prefix: %s", bucket, prefix, held, first)
+}
+
+// refuseRootedPurge is refuseRootedSweep for `ghostship scuttle
+// --purge-data`, of keys, everything under prefix, a writer's data prefix.
+// #2141 (c): the purge deleted the manifest of an upload stored there whose
+// data a rooted root holds, left the data billed with nothing naming it,
+// closed the entry whole, and exited 0, as scuttle did. done says what the
+// scuttle did before it refused.
+func refuseRootedPurge(ctx context.Context, client reconcileClient, bucket, prefix string, keys []string, done string) error {
+	held, first := rootedSweepHeld(ctx, client, bucket, prefix, slices.Values(keys))
+	if len(held) == 0 {
+		return nil
+	}
+	return fmt.Errorf("refusing to purge s3://%s/%s: %s. The purge deletes only what is under the writer's data prefix, so it "+
+		"would delete the manifest that names them, leave them billed, and close the upload's budget entry (#2141). Nothing was "+
+		"deleted, and %s. Scuttle that root first, then re-run this purge: %s", bucket, prefix, held, done, first)
+}
+
+// rootedSweepHeld returns, for refuseRootedSweep and refuseRootedPurge,
+// what holds a sweep of prefix, everything under which is keys, joined with
+// "; ", and the scuttles of the roots that hold it, to run first, or "" for
+// none.
+func rootedSweepHeld(ctx context.Context, client reconcileClient, bucket, prefix string, keys iter.Seq[string]) (held, first string) {
 	if prefix == "" {
-		return nil // the whole bucket: every root is swept
+		return "", "" // the whole bucket: every root is swept
 	}
 	listing := map[string]listedObject{}
 	uploads := map[uploadAt]bool{}
@@ -129,67 +169,167 @@ func refuseRootedCleanedSweep(ctx context.Context, client reconcileClient, bucke
 			}
 		}
 	}
-	var held, roots []string
+	var heldBy, roots []string
+	bases := map[string]rootedSweepBase{}
 	for _, u := range slices.SortedFunc(maps.Keys(uploads), compareUploadAt) {
+		if u.prefix == "" {
+			continue
+		}
 		rooted := "/" + u.prefix
-		root := manifest.RootedCleanedRoot(rooted, u.id)
-		if u.prefix == "" || root == "" || strings.HasPrefix(root, prefix) {
-			continue
+		type found struct {
+			root    string
+			objects []string // the first keys listed there
+			more    bool     // and more are there
+			listErr error
 		}
-		out, listErr := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root),
-			MaxKeys: aws.Int32(1)})
-		if listErr == nil && len(out.Contents) == 0 {
-			continue
+		var at []found
+		for _, root := range rootedOrphanRoots(u.prefix, u.id) {
+			if strings.HasPrefix(root, prefix) {
+				continue // swept with the rest
+			}
+			base := strings.TrimSuffix(root, u.id+"/")
+			l, ok := bases[base]
+			if !ok {
+				l = listRootedSweepBase(ctx, client, bucket, base)
+				bases[base] = l
+			}
+			if l.err == nil && !l.ids[u.id] {
+				continue // nothing there
+			}
+			out, listErr := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root),
+				MaxKeys: aws.Int32(rootedSweepNamed + 1)})
+			if listErr != nil {
+				at = append(at, found{root: root, listErr: fmt.Errorf("list s3://%s/%s: %w", bucket, root, listErr)})
+				continue
+			}
+			if len(out.Contents) == 0 {
+				continue
+			}
+			f := found{root: root, more: len(out.Contents) > rootedSweepNamed || aws.ToBool(out.IsTruncated)}
+			for _, o := range out.Contents[:min(len(out.Contents), rootedSweepNamed)] {
+				f.objects = append(f.objects, aws.ToString(o.Key))
+			}
+			at = append(at, f)
 		}
-		if listErr != nil {
-			listErr = fmt.Errorf("list s3://%s/%s: %w", bucket, root, listErr)
+		if len(at) == 0 {
+			continue
 		}
 		var (
-			why string
 			m   *manifest.Manifest
 			err error
 		)
 		key, ok := plaintextManifestIn(listing, u)
 		if ok {
 			m, err = readListedManifest(ctx, client, bucket, key, u.id)
+			if err == nil && (!manifest.IsRootedPrefix(m.Prefix) || manifest.NormalizePrefix(m.Prefix) != u.prefix) {
+				continue // another prefix than "/p": what is there is another upload's
+			}
 		}
-		switch {
-		case !ok:
-			why = fmt.Sprintf("upload %s, of which no final manifest under the prefix can be read to tell whether it records the "+
-				"prefix %q, %s", u.id, rooted, unreadRootedFiles(bucket, rooted, root, listErr))
-		case err != nil:
-			why = fmt.Sprintf("upload %s, whose manifest %q can't be read to tell whether it records the prefix %q (%v), %s", u.id,
-				"s3://"+bucket+"/"+key, rooted, err, unreadRootedFiles(bucket, rooted, root, listErr))
-		case manifest.IsRootedPrefix(m.Prefix) && manifest.NormalizePrefix(m.Prefix) == u.prefix:
-			why = fmt.Sprintf("upload %s, whose manifest %s", u.id, heldRootedClauseAt(bucket, m.Bucket, m.Prefix, u.id, root, listErr))
-		default:
-			continue // another prefix than "/p": what is there is another upload's
+		for _, f := range at {
+			var why string
+			switch {
+			case !ok:
+				why = fmt.Sprintf("upload %s, of which no final manifest under the prefix can be read to tell whether it records "+
+					"the prefix %q, %s", u.id, rooted, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
+			case err != nil:
+				why = fmt.Sprintf("upload %s, whose manifest %q can't be read to tell whether it records the prefix %q (%v), %s",
+					u.id, "s3://"+bucket+"/"+key, rooted, err, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
+			default:
+				why = fmt.Sprintf("upload %s, whose manifest %s", u.id, heldRootedClauseAt(bucket, m.Bucket, m.Prefix, u.id, f.root,
+					f.listErr))
+			}
+			if isAccessDenied(f.listErr) {
+				// A scuttle of the root lists it too, so the way forward
+				// is the grant.
+				why += fmt.Sprintf(" (allow s3:ListBucket on the prefix %s to tell)", f.root)
+			}
+			heldBy, roots = append(heldBy, why+rootedSweepObjects(bucket, f.objects, f.more)), append(roots, f.root)
 		}
-		held, roots = append(held, why), append(roots, root)
 	}
-	if len(held) == 0 {
-		return nil
+	scuttles := make([]string, len(roots))
+	for i, r := range roots {
+		scuttles[i] = "cargoship scuttle --bucket " + shellArg(bucket) + " --prefix " + shellArg(r)
 	}
-	var first []string
-	for _, r := range roots {
-		first = append(first, "cargoship scuttle --bucket "+shellArg(bucket)+" --prefix "+shellArg(r))
-	}
-	return fmt.Errorf("refusing to scuttle s3://%s/%s: %s. Scuttle deletes only what is under the prefix, so it would delete the "+
-		"manifest that names them, leave them billed, and close the upload's budget entry (#2141, #2143). Nothing was deleted. "+
-		"Scuttle that root first, then this prefix: %s", bucket, prefix, strings.Join(held, "; "), strings.Join(first, "; "))
+	return strings.Join(heldBy, "; "), strings.Join(scuttles, "; ")
 }
 
-// unreadRootedFiles says, for refuseRootedCleanedSweep, of an upload whose
-// manifest can't tell whether it records rooted, the prefix "/p", what root,
-// manifest.RootedCleanedRoot of it, holds: objects, or listErr, the listing
-// of it that failed.
-func unreadRootedFiles(bucket, rooted, root string, listErr error) string {
-	if listErr != nil {
-		return fmt.Sprintf("and the listing of s3://%s/%s, where a release before v0.44.0 stored a direct upload's files for "+
-			"s3://%s/%s, failed (%v), so they may be there", bucket, root, bucket, rooted, listErr)
+// rootedSweepNamed is how many of the objects under a root
+// refuseRootedSweep refuses for it names.
+const rootedSweepNamed = 10
+
+// rootedSweepBase is what a listing of one of the bases refuseRootedSweep
+// lists, /p/uploads/ or /p//uploads/, or the base path.Join cleans
+// "/p/uploads" to, found: the upload IDs with objects there, or err.
+type rootedSweepBase struct {
+	ids map[string]bool
+	err error
+}
+
+// listRootedSweepBase lists base in bucket for refuseRootedSweep, by upload
+// ID. #2141 (c): it lists each base once, for every upload at the prefix it
+// is of, rather than each root of each upload, which nearly always holds
+// nothing: a sweep of a prefix with N uploads made 2N LISTs more. Only an
+// upload found there has its root listed, to name its objects and to confirm
+// them: S3 can answer a prefix that holds only delete markers, as the
+// emulator does. A base it can't list, as under a policy whose s3:ListBucket
+// has an s3:prefix condition, has each root listed alone.
+func listRootedSweepBase(ctx context.Context, client reconcileClient, bucket, base string) rootedSweepBase {
+	l := rootedSweepBase{ids: map[string]bool{}}
+	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(base),
+		Delimiter: aws.String("/")})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return rootedSweepBase{err: fmt.Errorf("list s3://%s/%s: %w", bucket, base, err)}
+		}
+		for _, cp := range page.CommonPrefixes {
+			l.ids[strings.TrimSuffix(strings.TrimPrefix(aws.ToString(cp.Prefix), base), "/")] = true
+		}
+		for _, o := range page.Contents {
+			if id, _, ok := strings.Cut(strings.TrimPrefix(aws.ToString(o.Key), base), "/"); ok {
+				l.ids[id] = true
+			}
+		}
 	}
-	return fmt.Sprintf("and objects are under s3://%s/%s, where a release before v0.44.0 stored a direct upload's files for "+
-		"s3://%s/%s, under the prefix with its // or . or .. collapsed (#2143)", bucket, root, bucket, rooted)
+	return l
+}
+
+// rootedSweepObjects names, for refuseRootedSweep, objects, the first keys
+// listed under a root it refuses for, and says when more are there.
+func rootedSweepObjects(bucket string, objects []string, more bool) string {
+	if len(objects) == 0 {
+		return ""
+	}
+	named := make([]string, len(objects))
+	for i, k := range objects {
+		named[i] = "s3://" + bucket + "/" + k
+	}
+	s := " (" + strings.Join(named, ", ")
+	if more {
+		s += ", and more"
+	}
+	return s + ")"
+}
+
+// unreadRootedFiles says, for refuseRootedSweep, of an upload at prefix
+// whose manifest can't tell whether it records the prefix "/p", what root,
+// one of its rooted roots (rootedOrphanRoots), holds: objects, or listErr,
+// the listing of it that failed. #2141 (c): and where that root is, where a
+// release before v0.44.0 stored an upload to s3://b//p (rootedStoredAt), or
+// a direct upload's files for s3://b//x//y, under the prefix with its // or
+// . or .. collapsed (#2143).
+func unreadRootedFiles(bucket, prefix, root string, listErr error) string {
+	where := fmt.Sprintf("a release before v0.44.0 stored a direct upload's files for s3://%s//%s, under the prefix with its "+
+		"// or . or .. collapsed (#2143)", bucket, prefix)
+	for _, base := range manifest.RootedUploadsPrefixes(prefix) {
+		if strings.HasPrefix(root, base) {
+			where = rootedStoredAt(bucket, prefix, root)
+		}
+	}
+	if listErr != nil {
+		return fmt.Sprintf("and the listing of s3://%s/%s, where %s, failed (%v), so they may be there", bucket, root, where, listErr)
+	}
+	return fmt.Sprintf("and objects are under s3://%s/%s, where %s", bucket, root, where)
 }
 
 // holdsOwnManifest reports whether objects hold a final manifest or control

@@ -3424,10 +3424,10 @@ func (e *legacyChunksError) rootedChunks() string {
 	recorded := e.recordedBucket()
 	switch {
 	case e.listErr != nil:
-		return heldRootedClause(e.bucket, recorded, e.prefix, e.uploadID, e.listErr) +
+		return heldRootedClauseAt(e.bucket, recorded, e.prefix, e.uploadID, "", e.listErr) +
 			", where a restore looks for its chunks first"
 	case e.held:
-		return heldRootedClause(e.bucket, recorded, e.prefix, e.uploadID, nil) + ", where a restore reads its chunks"
+		return heldRootedClauseAt(e.bucket, recorded, e.prefix, e.uploadID, "", nil) + ", where a restore reads its chunks"
 	}
 	return fmt.Sprintf("%s, and a restore reads its chunks under s3://%s/%s%s/, with its manifest",
 		rootedPrefixClause(e.bucket, recorded, e.prefix), e.bucket, manifest.UploadsPrefix(e.readPrefix), e.uploadID)

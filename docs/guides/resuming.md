@@ -435,7 +435,12 @@ whole upload:
   `scuttle` of `x//y`. For `/x/..`, which `path.Join` joined to the bucket root,
   the files are under `/uploads/<upload-id>/files/`. Those aren't read, and
   `delete` and `dataset prune` refuse the upload while objects are there
-  ([#2143](https://github.com/scttfrdmn/cargoship/issues/2143)). One whose
+  ([#2143](https://github.com/scttfrdmn/cargoship/issues/2143)). Since
+  v0.54.0 a `scuttle` of `x`, and a `ghostship scuttle --purge-data` of a
+  writer whose data prefix holds such an upload, refuse too while objects of
+  it are under `/x/uploads/<upload-id>/` or `/x//uploads/<upload-id>/`,
+  naming them and the scuttle of that root to run first
+  ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). One whose
   prefix ends in `/`, such as `x//` or `/`, or starts with `//`, still can't
   be restored.
   `create upload --resume --upload-id` of a

@@ -74,8 +74,11 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 			stored: []string{"/x//y/uploads/V/manifest.json", root + "files/a.txt"}},
 		{name: "the whole bucket", sweep: "",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"}},
+		// #2141 (c): /x/y/uploads/V/ is the rooted root of x/y, listed now,
+		// and an upload that records x/y has nothing of its own there.
 		{name: "a prefix path.Join leaves", sweep: "x/y/",
-			stored: []string{"x/y/uploads/V/manifest.json", root + "files/a.txt"}},
+			stored: []string{"x/y/uploads/V/manifest.json", root + "files/a.txt"},
+			bodies: map[string][]byte{"x/y/uploads/V/manifest.json": manifestOf("x/y")}, gets: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeBuckets{deniedPrefixes: map[string]bool{}, bodies: map[string]map[string][]byte{"b": tc.bodies}}
@@ -88,7 +91,7 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 			if tc.denied != "" {
 				f.deniedPrefixes[tc.denied] = true
 			}
-			err = refuseRootedCleanedSweep(ctx, f, "b", tc.sweep, maps.Keys(before))
+			err = refuseRootedSweep(ctx, f, "b", tc.sweep, maps.Keys(before))
 			if tc.want == nil {
 				require.NoError(t, err)
 			} else {

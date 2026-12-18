@@ -40,11 +40,15 @@ each such upload's root there, what it holds, and the scuttle of that root
 that deletes it. Run that first: the upload's manifest under the prefix is
 what names those files, and once scuttle deletes it, nothing does.
 
-A direct upload a release before v0.44.0 made to such a prefix with the
-slash after the bucket kept (s3://b//x//y), and a v0.44.0-v0.51.1 resume of
-one, stored its files under /x/y/uploads/&lt;id&gt;/. While that root holds
-objects, scuttle refuses, in a dry run too, naming the root and the scuttle
-of it to run first, and deletes nothing.
+A release before v0.44.0 kept the slash after the bucket: it stored an
+upload to s3://b//p under /p/uploads/&lt;id&gt;/, its sync of s3://b//p/ under
+/p//uploads/&lt;id&gt;/, and a direct upload's files for s3://b//x//y under
+/x/y/uploads/&lt;id&gt;/. A v0.44.0-v0.51.1 resume of one stored its manifest under
+the prefix (p/uploads/&lt;id&gt;/) and left data in that root, which isn't under
+it. While such a root of an upload under the prefix holds objects, scuttle
+refuses, in a dry run too, naming the root, the objects there and the
+scuttle of it to run first, and deletes nothing. It refuses too when it
+can't tell, as for an encrypted manifest or a root S3 denies listing.
 
 When a budget store exists, what S3 confirms it deleted closes the accrual
 ledger's entries of the uploads under the prefix, booking the rest of a

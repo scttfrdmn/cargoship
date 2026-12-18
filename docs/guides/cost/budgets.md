@@ -1250,6 +1250,22 @@ delete it, and an upload whose manifest it can't read goes unrecorded, with
 a warning. A policy that limits `s3:ListBucket` with an `s3:prefix`
 condition on the prefix as typed gets that line for each such upload.
 
+Since v0.54.0, a `scuttle` of a prefix `p` that holds uploads, and a
+`ghostship scuttle --purge-data`, also list `/p/uploads/` and
+`/p//uploads/`, where a release before v0.44.0 stored an upload to
+`s3://b//p`, once each, and the root there of each upload found
+([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). They do in a
+dry run too, and with no budget store, so they need `s3:ListBucket` on those
+prefixes, and `s3:GetObject` on the manifest of an upload found there. Where
+S3 refuses the listing of one, each upload's root there is listed alone.
+While a root holds objects, or S3 refuses its listing, of an upload whose
+manifest records `/p` or can't be read (an encrypted manifest, or an
+interrupted upload with only a partial one), the scuttle refuses and deletes
+nothing. So
+a policy that limits `s3:ListBucket` to the prefix as typed refuses the
+scuttle of a prefix that holds an encrypted or interrupted upload: allow
+`s3:ListBucket` on `/p/uploads/` and `/p//uploads/` too.
+
 ### Balancing data opens a cohort
 
 `balance --execute` rewrites some of an upload's chunks

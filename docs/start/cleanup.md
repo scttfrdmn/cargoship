@@ -135,11 +135,16 @@ an upload kept there, the copies of its files and the objects its sweep keeps: w
 a budget store, the upload's entry stays open on them
 ([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)).
 
-A direct upload that a release before v0.44.0 made to such a prefix with the slash
-after the bucket kept (`s3://b//x//y`), and a v0.44.0 – v0.51.x resume of one, stored
-its files under `/x/y/uploads/<id>/`. While that root holds objects, scuttle
-refuses, in a dry run too, and deletes nothing. It names the root and the scuttle of
-it to run first ([#2143](https://github.com/scttfrdmn/cargoship/issues/2143)).
+A release before v0.44.0 kept the slash after the bucket. It stored an upload to
+`s3://b//p` under `/p/uploads/<id>/`, its sync of `s3://b//p/` under
+`/p//uploads/<id>/`, and a direct upload's files for `s3://b//x//y` under
+`/x/y/uploads/<id>/`. A v0.44.0 – v0.51.x resume of one stored its manifest under
+the prefix (`p/uploads/<id>/`) and left data in that root, which isn't under the
+prefix. While such a root holds objects, scuttle refuses, in a dry run too, and
+deletes nothing. It names the root, the objects there and the scuttle of the root to
+run first ([#2143](https://github.com/scttfrdmn/cargoship/issues/2143),
+[#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). It refuses too when it
+can't tell, as for an encrypted manifest or a root S3 denies listing.
 :::
 
 Other commands also remove data. `dataset prune`, `balance --execute` and
@@ -151,7 +156,9 @@ before you run them:
   config, at `writers/<id>/` in the bucket root, is only reported, not deleted:
   every fleet with that writer name shares it. Delete it with
   `cargoship scuttle --bucket BUCKET --prefix writers/<id>` once you've checked no
-  other fleet uses the name.
+  other fleet uses the name. Like scuttle, the purge refuses while an upload under
+  the writer's data prefix has data in a root outside it, as above
+  ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)).
 - `lifecycle --template compliance-retention` adds an expiration rule that deletes
   everything under the prefix after 7 years, and `lifecycle --remove` deletes
   CargoShip's lifecycle rules.

@@ -41,8 +41,13 @@ keeps its data and configs there. A purge is refused, before anything is
 changed, when any object under <base>/writers/<id>/ is under a writers/ or fleet/
 directory there, at any depth: a fleet nested at a base under the writer's data
 prefix keeps its data and configs there. The refusal names them; the identity
-can still be revoked alone, without --purge-data. The base is required, so one
-fleet's purge can't reach another's data. Data an agent wrote from a signed
+can still be revoked alone, without --purge-data. It is refused the same way
+while an upload there has data outside the data prefix, under
+/<base>/writers/<id>/uploads/<upload-id>/: a release before v0.44.0 stored an
+upload to s3://BUCKET//<base>/writers/<id> there, and a v0.44.0-v0.51.1
+resume of one stored its manifest under the data prefix. The refusal names
+the root, the objects there, and the scuttle of it to run first. The base is
+required, so one fleet's purge can't reach another's data. Data an agent wrote from a signed
 config, at writers/<id>/ in the bucket root, is shared by every fleet with that
 writer name; it is reported, not deleted. When a budget store exists, what
 S3 confirms the purge deleted closes the accrual ledger's entries of the
@@ -99,13 +104,19 @@ Examples:
 				// before anything is changed, the IAM identity included.
 				s3Client = newS3Client(awsCfg)
 				dataPrefix, control, configKeys = fleetPurgeTargets(purgeBase, id)
-				_, nested, lerr := writerPurgeKeys(cmd.Context(), s3Client, purgeBucket, dataPrefix)
+				keys, nested, lerr := writerPurgeKeys(cmd.Context(), s3Client, purgeBucket, dataPrefix)
 				if lerr != nil {
 					return fmt.Errorf("purge %s: %w", dataPrefix, lerr)
 				}
 				if len(nested) > 0 {
 					return nestedFleetRefusal(purgeBucket, dataPrefix, nested,
 						"the writer's IAM identity is still in place: re-run without --purge-data to revoke it alone")
+				}
+				// #2141 (c): and one whose upload's data a rooted root
+				// holds, outside the data prefix.
+				if err := refuseRootedPurge(cmd.Context(), s3Client, purgeBucket, strings.TrimSuffix(dataPrefix, "/")+"/", keys,
+					"the writer's IAM identity is still in place"); err != nil {
+					return err
 				}
 			}
 
@@ -123,6 +134,10 @@ Examples:
 				}
 				if len(nested) > 0 {
 					return nestedFleetRefusal(purgeBucket, dataPrefix, nested, "the writer's IAM identity was revoked")
+				}
+				if err := refuseRootedPurge(cmd.Context(), s3Client, purgeBucket, strings.TrimSuffix(dataPrefix, "/")+"/", keys,
+					"the writer's IAM identity was revoked"); err != nil {
+					return err
 				}
 				// #1699: a step that fails after objects were deleted says how
 				// many were, before its error.
