@@ -1192,11 +1192,11 @@ func (pm *PricingManager) calculateChargedSize(fileCount int, totalSizeGB float6
 }
 
 // over says x, a figure worked in floating point, is over threshold by more
-// than its last bits: a billionth of threshold, but never a millionth. The
-// first year's cost and saving are each 12 months and the upload, and Go
-// may fuse the multiplication into the sum, so a saving of exactly 75% of
-// the cost read 75.000000000000014% (#2576), as the costs package's did
-// (#2556).
+// than its last bits: a billionth of threshold, but never more than a
+// millionth. The first year's cost and saving are each 12 months and the
+// upload, and Go may fuse the multiplication into the sum, so a saving of
+// exactly 75% of the cost read 75.000000000000014% (#2576), as the costs
+// package's did (#2556).
 func over(x, threshold float64) bool {
 	return x-threshold > math.Min(1e-9*math.Max(1, math.Abs(threshold)), 1e-6)
 }
