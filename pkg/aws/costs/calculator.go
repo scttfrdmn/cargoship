@@ -1,4 +1,14 @@
 // Package costs provides cost estimation and optimization for CargoShip AWS operations
+//
+// A gate on a computed float, a line printed or a figure kept for being over
+// a threshold or not 0, compares counts (integer arithmetic) or allows a
+// tolerance, never > 0 or == 0 on a difference of two costs. Go may fuse a
+// multiplication into the addition or subtraction that follows it (an FMA on
+// arm64, not on amd64), rounding once where the other architecture rounds
+// twice: a cost less itself worked out another way is then the product's
+// rounding, its last bits, not 0. Where two figures must agree to the bit,
+// round each product with an explicit float64 conversion, as
+// pricing.Rate.Cost does (#2556).
 package costs
 
 import (
@@ -1143,6 +1153,14 @@ func (c *Calculator) listRequestRate(ctx context.Context) pricing.Rate {
 	return c.PutRequestRate(ctx, config.StorageClassStandard)
 }
 
+// over says x, a figure worked in floating point, is over threshold by more
+// than its last bits (lastBits). The first year's cost and saving are each
+// 12 months and the upload, and Go may fuse the multiplication into the
+// sum, so a saving of exactly 75% of the cost read 75.000000000000014% on
+// one architecture and 75% on the other, and one of exactly $100 read
+// $100.00000000000001 (#2556's review).
+func over(x, threshold float64) bool { return x-threshold > lastBits(threshold, 1e-6) }
+
 // generateChunkingRecommendations generates cost optimization recommendations
 // for chunking. naiveRequests is how many requests a naive upload needs, and
 // naiveMonitoring and chunkMonitoring each side's monthly monitoring fees;
@@ -1154,11 +1172,11 @@ func (c *Calculator) generateChunkingRecommendations(stats FileStatistics, stora
 
 	// Savings percentage recommendations. #2522: the percentage is of the
 	// first year's cost, the upload's requests counted once.
-	if savings.SavingsPercentage > 75 {
+	if over(savings.SavingsPercentage, 75) {
 		recommendations = append(recommendations, "🎉 Excellent! CargoShip chunking saves >75% of this workload's first-year cost")
-	} else if savings.SavingsPercentage > 50 {
+	} else if over(savings.SavingsPercentage, 50) {
 		recommendations = append(recommendations, "✅ Great! CargoShip chunking saves >50% of this workload's first-year cost")
-	} else if savings.SavingsPercentage > 25 {
+	} else if over(savings.SavingsPercentage, 25) {
 		recommendations = append(recommendations, "👍 Good! CargoShip chunking saves >25% of this workload's first-year cost")
 	}
 
@@ -1215,13 +1233,13 @@ func (c *Calculator) generateChunkingRecommendations(stats FileStatistics, stora
 	// Annual savings recommendations. #2522: AnnualSavings is the first
 	// year's, the upload saved once; it was 12 uploads' savings. With each
 	// side's per-object charges a bound, it is the least the chunks save.
-	if savings.AnnualSavings > 100 {
+	if over(savings.AnnualSavings, 100) {
 		saved := fmt.Sprintf("$%.2f", savings.AnnualSavings)
 		if bounded {
 			saved = fmt.Sprintf("at least $%.2f", RoundDown(savings.AnnualSavings, 100))
 		}
 		how := "meaningful cost reduction"
-		if savings.AnnualSavings > 1000 {
+		if over(savings.AnnualSavings, 1000) {
 			how = "significant cost reduction!"
 		}
 		recommendations = append(recommendations, fmt.Sprintf("💰 First-year savings: %s - %s", saved, how))
