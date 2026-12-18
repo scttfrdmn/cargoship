@@ -85,9 +85,10 @@ INTELLIGENT_TIERING, none paid the monitoring fee, where S3 charges it on the
 
 The upload's requests are paid once, and storage and monitoring every month,
 so the comparison keeps them apart. Each side's First-Year Cost is 12 months
-and the one-time requests. Total Monthly Savings is the saving each month,
-with no upload in it, and Annual Savings is the first year's, 12 months and
-the upload's saving once, then what each year after saves:
+and the one-time requests. Total Monthly Savings is the saving each month in
+storage and monitoring, with no upload in it, and Annual Savings is the first
+year's, 12 months and the upload's saving once, then what each year after
+saves:
 
 ```
 🎯 Total Monthly Savings:  $0.00
@@ -107,6 +108,23 @@ shows a `PUT Request Cost Increase` line. In JSON, `total_monthly_savings` is
 the monthly saving, `annual_savings` the first year's, and
 `savings_percentage` the first year's saving as a percentage of the naive
 first-year cost.
+
+The request count beside a PUT line is what the chunks save, or how many more
+they need. In DEEP_ARCHIVE a chunk's multipart create and parts are priced at
+a tenth of a PUT, so chunks can need more requests and still cost less: 100
+files of 100 MiB in 25 chunks read `under $0.01 (one-time, 125 more
+requests, at a lower price)`. Before v0.54.0 that was `-125 requests
+reduced`. The GET and LIST lines are of an access pattern the comparison
+assumes, a tenth of the objects read and each listed once a month, so the
+totals leave them out, and a line under them says so
+([#2537](https://github.com/scttfrdmn/cargoship/issues/2537)).
+
+A saving under half a cent reads `under $0.01`, on the breakdown's lines and
+the totals alike, where it read `$0.00` as if nothing were saved. When the
+sizes aren't known, and the least the chunks save is under a cent, it reads
+`at least a fraction of a cent`. When each year after the first costs under a
+cent more, the Annual Savings line ends `then an increase of under $0.01 a
+year`.
 
 Each line shows its reduction as a percentage of the naive cost it saves on,
 the month's or the first year's, as `analyze` does: `100.0%` only when the
