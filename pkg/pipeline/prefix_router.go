@@ -29,8 +29,8 @@ type PrefixRouter struct {
 	// Statistics
 	mu              sync.RWMutex
 	stats           StageStats
-	jobsRouted      int64            // Atomic counter
-	routingErrors   int64            // Atomic counter
+	jobsRouted      atomic.Int64     // Atomic counter
+	routingErrors   atomic.Int64     // Atomic counter
 	perPrefixCounts map[string]int64 // Jobs routed to each prefix
 }
 
@@ -109,7 +109,7 @@ func (r *PrefixRouter) route(ctx context.Context) {
 		prefix, err := r.extractPrefix(job.S3Key)
 		if err != nil {
 			// Routing error - try fallback to round-robin
-			atomic.AddInt64(&r.routingErrors, 1)
+			r.routingErrors.Add(1)
 			prefix = r.fallbackPrefix()
 		}
 
@@ -117,7 +117,7 @@ func (r *PrefixRouter) route(ctx context.Context) {
 		output, exists := r.outputs[prefix]
 		if !exists {
 			// Unknown prefix - use fallback
-			atomic.AddInt64(&r.routingErrors, 1)
+			r.routingErrors.Add(1)
 			prefix = r.fallbackPrefix()
 			output = r.outputs[prefix]
 		}
@@ -127,7 +127,7 @@ func (r *PrefixRouter) route(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case output <- job:
-			atomic.AddInt64(&r.jobsRouted, 1)
+			r.jobsRouted.Add(1)
 			r.mu.Lock()
 			r.perPrefixCounts[prefix]++
 			r.mu.Unlock()
@@ -155,7 +155,7 @@ func (r *PrefixRouter) extractPrefix(s3Key string) (string, error) {
 // Used when prefix extraction fails (malformed S3 key, unknown prefix, etc.)
 func (r *PrefixRouter) fallbackPrefix() string {
 	// Simple round-robin based on current job count
-	jobCount := atomic.LoadInt64(&r.jobsRouted)
+	jobCount := r.jobsRouted.Load()
 	prefixCount := len(r.outputs)
 	if prefixCount == 0 {
 		return "shard-0" // Default fallback
@@ -171,7 +171,7 @@ func (r *PrefixRouter) Stats() StageStats {
 	defer r.mu.RUnlock()
 
 	stats := r.stats
-	stats.JobsProcessed = atomic.LoadInt64(&r.jobsRouted)
+	stats.JobsProcessed = r.jobsRouted.Load()
 
 	// Add per-prefix distribution to metadata
 	prefixDist := make(map[string]interface{})
@@ -184,7 +184,7 @@ func (r *PrefixRouter) Stats() StageStats {
 
 // GetRoutingErrors returns the number of routing errors encountered
 func (r *PrefixRouter) GetRoutingErrors() int64 {
-	return atomic.LoadInt64(&r.routingErrors)
+	return r.routingErrors.Load()
 }
 
 // GetPerPrefixCounts returns the distribution of jobs across prefixes

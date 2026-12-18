@@ -870,10 +870,30 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 			fmt.Printf("   Monitoring Cost Savings:          $%.2f/month\n", comparison.SavingsBreakdown.MonitoringCostSaved)
 		}
 
-		fmt.Printf("\n🎯 Total Monthly Savings:  $%.2f (%.1f%% reduction)\n",
-			comparison.SavingsBreakdown.TotalMonthlySavings,
-			comparison.SavingsBreakdown.SavingsPercentage)
-		fmt.Printf("📅 Annual Savings:         $%.2f\n", comparison.SavingsBreakdown.AnnualSavings)
+		// #2503: the rule analyze's is (#2488). A chunked layout that costs
+		// more is an increase; it was a negative "reduction". The note is
+		// taken of the naive total, which the savings are of. With each
+		// side's per-object charges a bound (#2469), the savings are the
+		// least they can be.
+		// As analyze's (#2502's review), a lower bound rounds down, and a
+		// saving under nothing is "-$X.XX", not "$-X.XX" or "$-0.00".
+		// #2517's review: the annual savings have no note until #2522.
+		// AnnualSavings is the monthly savings times 12, which counts the
+		// one-time upload's saving 12 times, so a note taken of it would
+		// be as wrong as the figure.
+		naive := comparison.NaiveUploadCost.TotalMonthlyCost + comparison.NaiveUploadCost.TotalUploadCost
+		bounded := comparison.PerObjectBounded
+		atLeast, least := "", func(x float64) float64 { return x }
+		if bounded {
+			atLeast, least = "at least ", func(x float64) float64 { return costs.RoundDown(x, 100) }
+		}
+		monthly, annual := comparison.SavingsBreakdown.TotalMonthlySavings, comparison.SavingsBreakdown.AnnualSavings
+		note, _ := costs.CostChange(naive, naive-monthly, bounded)
+		if note != "" {
+			note = " " + note
+		}
+		fmt.Printf("\n🎯 Total Monthly Savings:  %s%s%s\n", atLeast, costs.Dollars(least(monthly)), note)
+		fmt.Printf("📅 Annual Savings:         %s%s\n", atLeast, costs.Dollars(least(annual)))
 
 		// Recommendations
 		if len(comparison.Recommendations) > 0 {

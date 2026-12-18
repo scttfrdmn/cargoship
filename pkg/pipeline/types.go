@@ -21,7 +21,7 @@ type Job struct {
 	ID          int               // Job identifier
 	Chunk       chunking.Chunk    // Chunk to process
 	Archive     io.ReadCloser     // Streamed archive (from archiver)
-	ArchiveSize int64             // Size of archive
+	ArchiveSize atomic.Int64      // Size of archive
 	S3Key       string            // S3 destination key
 	Metadata    map[string]string // Additional metadata
 	Error       error             // Error if job failed
