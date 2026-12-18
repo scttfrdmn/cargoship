@@ -24,7 +24,8 @@ import (
 
 // rootedListingRole2492 is fleetRoleS3's write-only role, with read nil,
 // that may list "/"+writerPrefix+"/" too: where a release before v0.44.0
-// stored an upload to s3://b//writerPrefix (#2132).
+// stored an upload to s3://b//writerPrefix (#2132), and its sync one to
+// s3://b//writerPrefix/, under /writerPrefix//uploads/ (#2545).
 func rootedListingRole2492(base *s3.Client, writerPrefix string) *s3.Client {
 	deny := middleware.InitializeMiddlewareFunc("rootedListingRole", func(ctx context.Context,
 		in middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput,
@@ -66,16 +67,27 @@ func rootedListingRole2492(base *s3.Client, writerPrefix string) *s3.Client {
 // it wouldn't restore, and that it stays stored and billed until it is
 // moved or deleted. A role that can't list there gets the old reason, which
 // now says the version may be held rooted there instead.
+//
+// The #2553 review, N3: v1 may be held rooted under /writers/w1//uploads/<v1>/
+// instead, where a sync before v0.44.0 stored an upload to s3://b//writers/w1/,
+// typed with the trailing slash, and a resume before v0.44.0 of one the data
+// it stored (#2545). The check looked under /writers/w1/uploads/<v1>/ only,
+// and called it deleted or lost. It names the root it is under, and the
+// upload a release stored there; a role that can't list names both.
 func TestRunOneSync_ARootedAncestorIsNotCalledDeletedOrLost(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		manifest bool // v1's manifest is held rooted too, not only its data
 		listable bool // the role may list where the release stored it
+		slash    bool // under /writers/w1//uploads/<v1>/, for s3://b//writers/w1/ (#2545)
 	}{
-		{"its manifest and data held rooted", true, true},
-		{"its data held rooted", false, true},
-		{"its manifest and data held rooted, where the role can't list", true, false},
-		{"its data held rooted, where the role can't list", false, false},
+		{"its manifest and data held rooted", true, true, false},
+		{"its data held rooted", false, true, false},
+		{"its manifest and data held rooted, where the role can't list", true, false, false},
+		{"its data held rooted, where the role can't list", false, false, false},
+		{"its manifest and data held rooted for the trailing slash", true, true, true},
+		{"its data held rooted for the trailing slash", false, true, true},
+		{"its data held rooted for the trailing slash, where the role can't list", false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -97,12 +109,28 @@ func TestRunOneSync_ARootedAncestorIsNotCalledDeletedOrLost(t *testing.T) {
 			require.False(t, res.NoChanges)
 			require.Equal(t, manifest.SyncTypeIncremental, res.SyncType, "v2 builds on v1, and reads a.txt from it")
 
-			e.rootUpload(t, p.prefix, v1)
-			if tc.manifest {
-				for _, k := range e.keys(t, p.prefix+"/uploads/"+v1) {
-					e.rootObject(t, k)
+			rootedRoot, slashRoot := "/"+p.prefix+"/uploads/"+v1+"/", "/"+p.prefix+"//uploads/"+v1+"/"
+			rootedTo, slashTo := "s3://"+e.bucket+"//"+p.prefix+" (#2132)", "s3://"+e.bucket+"//"+p.prefix+"/ (#2545)"
+			root, to := rootedRoot, rootedTo
+			switch {
+			case tc.slash && tc.manifest:
+				e.rootSlashUpload2545(t, p.prefix, v1)
+			case tc.slash:
+				e.rootSlashData2545(t, p.prefix, v1)
+			default:
+				e.rootUpload(t, p.prefix, v1)
+				if tc.manifest {
+					for _, k := range e.keys(t, p.prefix+"/uploads/"+v1) {
+						e.rootObject(t, k)
+					}
 				}
+			}
+			if tc.manifest {
 				require.Empty(t, e.keys(t, p.prefix+"/uploads/"+v1), "nothing of v1 is left under the prefix")
+			}
+			if tc.slash {
+				root, to = slashRoot, slashTo
+				require.Empty(t, e.keys(t, "/"+p.prefix+"/uploads/"+v1), "nothing of v1 is under /writers/w1/uploads/<v1>/")
 			}
 			want["c.txt"] = "cargoship-test 2492 c\n"
 			touchFile(t, src, "c.txt", want["c.txt"], time.Now().Add(-time.Hour))
@@ -114,11 +142,14 @@ func TestRunOneSync_ARootedAncestorIsNotCalledDeletedOrLost(t *testing.T) {
 			t.Log(ss.Warning)
 			assert.Equal(t, manifest.SyncTypeFull, ss.SyncType, "it stores a full version, as #2141 decided")
 			assert.Contains(t, ss.Warning, "upload "+v1)
-			assert.Contains(t, ss.Warning, "s3://"+e.bucket+"//"+p.prefix+"/uploads/"+v1+"/",
-				"it names where v1 is held rooted")
+			assert.Contains(t, ss.Warning, "s3://"+e.bucket+"/"+root, "it names where v1 is held rooted")
 			assert.Contains(t, ss.Warning, "uploads every file again as a full version")
 			if !tc.listable {
 				assert.Contains(t, ss.Warning, "which this writer's role can't list", "it can't tell, and says so")
+				// The #2553 review, N3: v1 may be under either rooted root.
+				assert.Contains(t, ss.Warning, "is held rooted under s3://"+e.bucket+"/"+rootedRoot+" or s3://"+e.bucket+
+					"/"+slashRoot+", where a release before v0.44.0, or a resume before v0.44.0, stored the objects of an "+
+					"upload to "+rootedTo+" or "+slashTo+", which this writer's role can't list")
 				// The #2526 review, N2: held rooted, it would restore; N3:
 				// that cause is a sentence of its own.
 				assert.Contains(t, ss.Warning, "may not restore")
@@ -132,6 +163,13 @@ func TestRunOneSync_ARootedAncestorIsNotCalledDeletedOrLost(t *testing.T) {
 				assert.NotContains(t, ss.Warning, wrong, "v1 is neither deleted nor lost")
 			}
 			assert.Contains(t, ss.Warning, "held rooted")
+			assert.Contains(t, ss.Warning, " under s3://"+e.bucket+"/"+root+", where a release before v0.44.0, or a "+
+				"resume before v0.44.0, stored them for an upload to "+to, "it names the upload stored there")
+			if tc.slash {
+				assert.NotContains(t, ss.Warning, "s3://"+e.bucket+"//"+p.prefix+"/uploads/"+v1+"/",
+					"nor a root v1 isn't under")
+				assert.NotContains(t, ss.Warning, "(#2132)")
+			}
 			// The #2526 review, N3: with its manifest under the prefix, only
 			// its data objects are held rooted.
 			if tc.manifest {
@@ -234,8 +272,14 @@ func TestRunOneSync_AnAncestorWithNoManifestLeftIsCalledDeleted(t *testing.T) {
 			e.rootUpload(t, prefix, v1)
 			e.deleteKeys(t, e.keys(t, prefix+"/uploads/"+v1)...)
 		}},
+		// The #2553 review, N3: under /writers/w1//uploads/<v1>/ (#2545).
+		{"a stray object under its slash root", func(t *testing.T, e *uploadEmulator, prefix, v1 string) {
+			e.deleteKeys(t, e.keys(t, prefix+"/uploads/"+v1)...)
+			e.put2141(t, "/"+prefix+"//uploads/"+v1+"/files/stray", []byte("cargoship-test 2553 stray\n"))
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			slash := strings.Contains(tc.name, "slash")
 			e := newUploadEmulator(t)
 			ctx := context.Background()
 			want := map[string]string{"a.txt": "cargoship-test 2526 a\n", "b.txt": "cargoship-test 2526 b\n"}
@@ -250,8 +294,12 @@ func TestRunOneSync_AnAncestorWithNoManifestLeftIsCalledDeleted(t *testing.T) {
 			require.Equal(t, manifest.SyncTypeIncremental, res.SyncType, "v2 builds on v1, and reads a.txt from it")
 
 			tc.leave(t, e, p.prefix, v1)
+			root := "/" + p.prefix + "/uploads/" + v1 + "/"
+			if slash {
+				root = "/" + p.prefix + "//uploads/" + v1 + "/"
+			}
 			require.Empty(t, e.keys(t, p.prefix+"/uploads/"+v1), "nothing of v1 is left under the prefix")
-			require.NotEmpty(t, e.keys(t, "/"+p.prefix+"/uploads/"+v1), "objects of it are under its rooted root")
+			require.NotEmpty(t, e.keys(t, strings.TrimSuffix(root, "/")), "objects of it are under its rooted root")
 			touchFile(t, src, "c.txt", "cargoship-test 2526 c\n", time.Now().Add(-time.Hour))
 
 			res, err = runOneSync(ctx, p)
@@ -265,8 +313,8 @@ func TestRunOneSync_AnAncestorWithNoManifestLeftIsCalledDeleted(t *testing.T) {
 			assert.Contains(t, ss.Warning, "so the dataset as cached doesn't restore")
 			assert.NotContains(t, ss.Warning, "held rooted, not deleted or lost", "no manifest of v1 is left")
 			assert.NotContains(t, ss.Warning, "until it is moved to")
-			assert.Contains(t, ss.Warning, "Objects of upload "+v1+" are still under s3://"+e.bucket+"//"+p.prefix+
-				"/uploads/"+v1+"/, with no manifest that names them: they restore nothing, and are billed")
+			assert.Contains(t, ss.Warning, "Objects of upload "+v1+" are still under s3://"+e.bucket+"/"+root+
+				", with no manifest that names them: they restore nothing, and are billed")
 		})
 	}
 }
@@ -317,4 +365,58 @@ func TestRunOneSync_AnAncestorPartlyLostIsntCalledHeldRooted(t *testing.T) {
 	assert.Contains(t, res.ParentWarning, "don't restore: "+strconv.Quote(filepath.Join(src, "c.txt")))
 	assert.NotContains(t, res.ParentWarning, "held rooted, not deleted or lost", "v1 is partly lost")
 	assert.NotContains(t, res.ParentWarning, "until it is moved to")
+}
+
+// rootSlashData2545 is rootUpload for the layout of #2545: upload id, which
+// this build stored under prefix, is one whose manifest at
+// prefix/uploads/<id>/ records the prefix "/"+prefix+"/", with its data
+// objects under /prefix//uploads/<id>/. That is what a resume before
+// v0.44.0 left of a state a release before v0.44.0 saved for
+// s3://b//prefix/, typed with the trailing slash: it stored the data at the
+// keys that prefix built, and the manifest under the prefix normalized
+// (#2132). The emulator keeps /prefix//uploads/<id>/ apart from
+// prefix/uploads/<id>/ in an unversioned bucket, as it doesn't "/k" and "k"
+// (#2142), and it must find nothing at the key moved. An unversioned bucket
+// it is: in a versioned one, the emulator's delimited listing of
+// prefix/uploads/ still names <id>/ after every object there is deleted.
+func (e *uploadEmulator) rootSlashData2545(t *testing.T, prefix, id string) {
+	t.Helper()
+	ctx := context.Background()
+	own := prefix + "/uploads/" + id + "/"
+	slashed := func(k string) string {
+		if rest, ok := strings.CutPrefix(k, own); ok {
+			return "/" + prefix + "//uploads/" + id + "/" + rest
+		}
+		return k
+	}
+	data := e.dataObjectsOf(t, prefix, id)
+	require.NotEmpty(t, data, "upload %s stored no data objects", id)
+	for _, k := range data {
+		body := e.objectBody(t, k)
+		e.deleteKeys(t, k)
+		e.put2141(t, slashed(k), body)
+		_, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k)})
+		require.True(t, manifest.IsNotFound(err), "the emulator serves %s from %s, so this test can't tell them apart: %v",
+			k, slashed(k), err)
+	}
+	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	for i := range m.Files {
+		m.Files[i].S3Key = slashed(m.Files[i].S3Key)
+	}
+	for i := range m.Chunks {
+		m.Chunks[i].S3Key = slashed(m.Chunks[i].S3Key)
+	}
+	for i := range m.Shards {
+		for j := range m.Shards[i].ChunkKeys {
+			m.Shards[i].ChunkKeys[j] = slashed(m.Shards[i].ChunkKeys[j])
+		}
+	}
+	m.Prefix = "/" + prefix + "/"
+	require.NoError(t, m.UploadToS3(ctx, e.s3, true))
+	stored, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	require.Equal(t, "/"+prefix+"/", stored.Prefix)
+	require.Empty(t, e.dataObjectsOf(t, prefix, id), "only the manifest is at the current location")
+	require.Len(t, e.keys(t, "/"+prefix+"//uploads/"+id), len(data))
 }
