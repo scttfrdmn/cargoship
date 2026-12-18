@@ -84,6 +84,10 @@ type RestoreStats struct {
 	// Copies names them, at most maxRecordedErrors, each as "path: left out
 	// for the copy written, and why".
 	Copies []string
+	// KeptGone is how many of Failed failed, unread, with ErrKeptGone: files
+	// --skip-existing kept when the objects the restore reads were judged
+	// (SetKeptTargets), and that had gone since (#2475).
+	KeptGone int64
 
 	// errorFiles[i] is how many of Failed Errors[i] is the reason for: one
 	// for a file, each file of a chunk for the chunk's (FailedUnnamed).
@@ -275,6 +279,11 @@ type SelectiveExtractor struct {
 	// (#2128 review).
 	normProbe func(root *os.Root) (bool, error)
 
+	// warn is where a restore says what it left at its destination that it
+	// couldn't undo, as a probe's file it couldn't remove (#2490): nil is
+	// os.Stderr, and a test sets it.
+	warn io.Writer
+
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
 
@@ -315,6 +324,10 @@ type SelectiveExtractor struct {
 	// version records under two spellings of its source root (#1972). Set
 	// with SetKeepCopies.
 	keepCopies []string
+
+	// kept are the targets --skip-existing kept when the caller judged the
+	// objects the restore reads (SetKeptTargets, #2475).
+	kept map[string]bool
 
 	// bucket overrides the bucket objects are fetched from. Empty means use
 	// manifest.Bucket, which is the historical behavior.
@@ -422,6 +435,32 @@ const (
 // the receiver for chaining.
 func (se *SelectiveExtractor) SetExisting(p ExistingFilePolicy) *SelectiveExtractor {
 	se.existing = p
+	return se
+}
+
+// ErrKeptGone is the reason a file fails, unread, that --skip-existing kept
+// when the objects a restore reads were judged (SetKeptTargets), and that
+// was gone from the destination by the time it would be read (#2475), or
+// that the restore can no longer see there (#2509 review, I1). One
+// replaced by anything that isn't a regular file fails with the refusal of
+// what is there instead (#2301).
+var ErrKeptGone = errors.New("not read, as --skip-existing kept the file at its path when the objects this restore " +
+	"reads were judged, and it is no longer there to keep, so its object may not have been judged")
+
+// SetKeptTargets records targets, those of a BatchRestore call that
+// --skip-existing kept (SkippedTargets) when the caller judged the objects
+// the call reads, which needn't include the objects only they need. The call
+// reads none of them: one it no longer keeps, as the file at its path has
+// gone since, fails, unread, with ErrKeptGone, as its object may not have
+// been judged (#2475), and one replaced by a symlink or a directory fails,
+// unread, with its refusal (#2301). Before, the call decided again which files it keeps,
+// and read the object of one gone since. A file at a target's path since is
+// kept, as before, and read from nothing. Returns the receiver for chaining.
+func (se *SelectiveExtractor) SetKeptTargets(targets []string) *SelectiveExtractor {
+	se.kept = make(map[string]bool, len(targets))
+	for _, t := range targets {
+		se.kept[t] = true
+	}
 	return se
 }
 
@@ -711,6 +750,30 @@ func leafRefusal(relPath string, fi os.FileInfo) error {
 	}
 	if fi.IsDir() {
 		return fmt.Errorf("refusing to restore %s: destination path is a directory", relPath)
+	}
+	return nil
+}
+
+// keptGone is nil where entry, a file the caller saw --skip-existing keep
+// (SetKeptTargets) and that the existing-file policy didn't keep now, has
+// gone from its path in root, under destDir, since (#2475). #2509 review,
+// round 2, L1: an Lstat of the path that fails otherwise, as it does once a
+// directory of it lost its search bit, doesn't say the file is gone, and a
+// retry that finds the same can't restore it, so the file fails with that
+// error, which marks a job failed. One there again by now is counted gone
+// too: it was gone when the policy looked, and a retry judges it afresh.
+func (se *SelectiveExtractor) keptGone(root *os.Root, destDir string, entry *FileEntry) error {
+	out, err := se.restorePath(destDir, entry.Path)
+	if err != nil {
+		return err
+	}
+	rel, err := destRelPath(destDir, out)
+	if err != nil {
+		return err
+	}
+	if _, err := root.Lstat(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("not read, as --skip-existing kept the file at its path when the objects this restore "+
+			"reads were judged, and whether it is still there can't be told: %w", err)
 	}
 	return nil
 }
@@ -1446,7 +1509,7 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 	// the same output path, so one can't silently replace the other. #1043: an
 	// older version's name for a newer version's file is superseded instead.
 	// #1972: of one file under two spellings of the root, one copy is written.
-	probe := shortNamesProbe
+	probe := se.shortNamesProbe
 	if se.probe != nil {
 		probe = se.probe
 	}
@@ -1538,6 +1601,22 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 		}
 		if err := aliased[i]; err != nil {
 			se.noteFailure(stats, 1, err)
+			continue
+		}
+		// #2475: a file kept when the caller judged the objects this reads
+		// (SetKeptTargets), and no longer there to keep, fails, unread, as
+		// its object may not have been judged. #2509 review, I1: after the
+		// refusals above, so a symlink or a directory there since is refused
+		// as such (#2301), as a retry can't restore it, not called gone.
+		// Round 2, L1: and one whose path can't be looked at is refused
+		// with that error (keptGone), not called gone either.
+		if se.kept[target] {
+			if err := se.keptGone(root, destDir, entry); err != nil {
+				se.noteFailure(stats, 1, fmt.Errorf("%s: %w", target, err))
+				continue
+			}
+			stats.KeptGone++
+			se.noteFailure(stats, 1, fmt.Errorf("%s: %w", target, ErrKeptGone))
 			continue
 		}
 		// #436: fetch and decode just this file's frame when the chunk carries a
@@ -1847,7 +1926,7 @@ func supersededError(superseded map[string]string) error {
 // basenames, and on a destination that ignores case D beside d/x.txt is one.
 func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) (superseded map[string]string,
 	copies []leftOutCopy, err error) {
-	return se.collisionsProbing(root, destDir, entries, shortNamesProbe(root, destDir))
+	return se.collisionsProbing(root, destDir, entries, se.shortNamesProbe(root, destDir))
 }
 
 // collisionsProbing is checkOutputCollisions with shortNames, the restore's
@@ -1860,11 +1939,12 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 // wraps ErrProbeFailed beside ErrOutputCollision (#2128 review).
 func (se *SelectiveExtractor) collisionsProbing(root *os.Root, destDir string, entries []*FileEntry,
 	shortNames func() (bool, error)) (superseded map[string]string, copies []leftOutCopy, err error) {
-	probeCase := caseInsensitive
+	warn := se.warnings()
+	probeCase := func(root *os.Root) (bool, error) { return caseInsensitive(root, warn) }
 	if se.caseProbe != nil {
 		probeCase = se.caseProbe
 	}
-	probeNorm := normalizationInsensitive
+	probeNorm := func(root *os.Root) (bool, error) { return normalizationInsensitive(root, warn) }
 	if se.normProbe != nil {
 		probeNorm = se.normProbe
 	}
@@ -1949,11 +2029,26 @@ func (e *probeFailedError) Unwrap() []error {
 // 8.3 short names (makesShortNames), asked once a restore and only when
 // asked (#2071), and why the answer is assumed, if it is. It is nil off
 // Windows, where no restore asks.
-func shortNamesProbe(root *os.Root, destDir string) func() (bool, error) {
+func shortNamesProbe(root *os.Root, destDir string, warn io.Writer) func() (bool, error) {
 	if runtime.GOOS != "windows" {
 		return nil
 	}
-	return askedOnce(func() (bool, error) { return makesShortNames(root, destDir) })
+	return askedOnce(func() (bool, error) { return makesShortNames(root, destDir, warn) })
+}
+
+// shortNamesProbe is shortNamesProbe, saying on se's warnings what its
+// probe left (#2490).
+func (se *SelectiveExtractor) shortNamesProbe(root *os.Root, destDir string) func() (bool, error) {
+	return shortNamesProbe(root, destDir, se.warnings())
+}
+
+// warnings is where se says what a restore left at its destination that it
+// couldn't undo (warn, #2490).
+func (se *SelectiveExtractor) warnings() io.Writer {
+	if se.warn == nil {
+		return os.Stderr
+	}
+	return se.warn
 }
 
 // askedOnce is probe, asked the first time it is asked and only then: its
@@ -2416,7 +2511,8 @@ func simpleUpcase(name string) string {
 // probe under the NFD form and looking it up under the NFC one. macOS's APFS
 // and HFS+ do. If the probe can't be created it assumes the platform default:
 // darwin's filesystems do, others don't. Then assumed is why (#2128 review).
-func normalizationInsensitive(root *os.Root) (insensitive bool, assumed error) {
+// A probe it can't remove is said on warn (removeProbe, #2490).
+func normalizationInsensitive(root *os.Root, warn io.Writer) (insensitive bool, assumed error) {
 	var suffix [6]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return runtime.GOOS == "darwin", fmt.Errorf("normalization probe: %w", err)
@@ -2427,7 +2523,7 @@ func normalizationInsensitive(root *os.Root) (insensitive bool, assumed error) {
 		return runtime.GOOS == "darwin", fmt.Errorf("normalization probe: %w", err)
 	}
 	_ = f.Close()
-	defer func() { _ = root.Remove(base + "e\u0301") }()
+	defer removeProbe(root, base+"e\u0301", "ignores Unicode normalization", warn)
 	_, err = root.Stat(base + "\u00e9") // NFC é
 	return err == nil, nil
 }
@@ -2435,8 +2531,9 @@ func normalizationInsensitive(root *os.Root) (insensitive bool, assumed error) {
 // caseInsensitive reports whether the filesystem holding root ignores case, by
 // creating a probe file and looking it up under a different case. If the probe
 // can't be created it assumes the platform default, and assumed is why
-// (#2128 review).
-func caseInsensitive(root *os.Root) (insensitive bool, assumed error) {
+// (#2128 review). A probe it can't remove is said on warn (removeProbe,
+// #2490).
+func caseInsensitive(root *os.Root, warn io.Writer) (insensitive bool, assumed error) {
 	var suffix [6]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return platformCaseInsensitive(), fmt.Errorf("case probe: %w", err)
@@ -2447,10 +2544,32 @@ func caseInsensitive(root *os.Root) (insensitive bool, assumed error) {
 		return platformCaseInsensitive(), fmt.Errorf("case probe: %w", err)
 	}
 	_ = f.Close()
-	defer func() { _ = root.Remove(name) }()
+	defer removeProbe(root, name, "ignores case", warn)
 	_, err = root.Stat(strings.ToLower(name))
 	return err == nil, nil
 }
+
+// removeProbe removes name, the file a probe created in the directory root
+// holds to check whether the destination does what what says (as "ignores
+// case"), and says on warn when it can't, naming the file left there,
+// escaped, and why (#2490). A directory that lets a file be made in it and
+// none be removed, as under an ACL on macOS or with the append-only
+// attribute on Linux, leaves it, and the probe left it without a word. The
+// same ACL or attribute usually stops the user too, and root on Linux, so
+// it says when the file can be deleted (the #2523 review). The answer the
+// probe found stands: it was found before the remove.
+func removeProbe(root *os.Root, name, what string, warn io.Writer) {
+	if err := root.Remove(name); err != nil {
+		_, _ = fmt.Fprintf(warn, "⚠️  Couldn't remove %q, created to check whether the destination %s, so it is left "+
+			"there (%v): %s\n", filepath.Join(root.Name(), name), what, errOf(err), deleteLeftOnce)
+	}
+}
+
+// deleteLeftOnce is when what a probe, or a check of a restore's
+// destination, left there can be deleted: the ACL or attribute that kept
+// it from being removed usually keeps the user from it too (the #2523
+// review).
+const deleteLeftOnce = "delete it once the ACL or attributes of the directory that holds it allow it"
 
 // platformCaseInsensitive is the usual default: macOS and Windows filesystems
 // ignore case, Linux ones don't.

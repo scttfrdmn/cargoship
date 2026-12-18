@@ -4007,10 +4007,9 @@ func (w incrementalWay) trust() string {
 	if w.by == "" {
 		return trustPlaintextHint
 	}
-	return fmt.Sprintf("if you know the manifest is genuine (written by a CargoShip older than v0.44.0, or rewritten by "+
-		"hand), resume upload %s with `cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental "+
-		"--trust-plaintext-manifest`, its source and destination, and the manifest of the version it builds on as "+
-		"--prev-manifest", w.resumed)
+	return fmt.Sprintf("if you know the manifest is genuine (%s), resume upload %s with `cargoship upload SOURCE "+
+		"s3://BUCKET/PREFIX --resume --incremental --trust-plaintext-manifest`, its source and destination, and the "+
+		"manifest of the version it builds on as --prev-manifest", plaintextGenuineWhy, w.resumed)
 }
 
 // trustKey is the way past the chain judgment's refusal of an encrypted

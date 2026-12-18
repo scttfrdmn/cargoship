@@ -710,6 +710,7 @@ func TestReconcileCodes_AreStable(t *testing.T) {
 		ReconcileManifestOnly: "manifest_only", ReconcileNotFound: "not_found", ReconcileAmbiguous: "ambiguous", ReconcileMoved: "moved",
 		ReconcileMixedProjects: "mixed_projects", ReconcileSharedClass: "shared_class", ReconcileEmptyObjects: "empty_objects",
 		ReconcileBadLocation: "bad_location", ReconcileUntracked: "untracked", ReconcileNoFinalManifest: "no_final_manifest",
+		ReconcileCountedTwice: "counted_twice",
 	}, map[ReconcileCode]string{
 		ReconcileGone: string(ReconcileGone), ReconcileBucketGone: string(ReconcileBucketGone), ReconcileClassClosed: string(ReconcileClassClosed),
 		ReconcileClassOpened: string(ReconcileClassOpened), ReconcileResized: string(ReconcileResized), ReconcileLocated: string(ReconcileLocated),
@@ -717,5 +718,6 @@ func TestReconcileCodes_AreStable(t *testing.T) {
 		ReconcileManifestOnly: string(ReconcileManifestOnly), ReconcileNotFound: string(ReconcileNotFound), ReconcileAmbiguous: string(ReconcileAmbiguous), ReconcileMoved: string(ReconcileMoved),
 		ReconcileMixedProjects: string(ReconcileMixedProjects), ReconcileSharedClass: string(ReconcileSharedClass), ReconcileEmptyObjects: string(ReconcileEmptyObjects),
 		ReconcileBadLocation: string(ReconcileBadLocation), ReconcileUntracked: string(ReconcileUntracked), ReconcileNoFinalManifest: string(ReconcileNoFinalManifest),
+		ReconcileCountedTwice: string(ReconcileCountedTwice),
 	})
 }

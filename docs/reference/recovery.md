@@ -942,7 +942,9 @@ refusal names the key, the key it was judged against, and the version above:
   `--trust-manifest-key OLD` on each run while the plaintext versions are in the
   chain, or write a full version under NEW. The same goes after `sync
   --kms-key-id NEW` and then `sync --kms-key-id NEW --encrypt-manifest`: the
-  plaintext version under NEW doesn't vouch for the versions under OLD below it.
+  plaintext version under NEW doesn't vouch for the versions under OLD below it,
+  nor does one that only deleted files
+  ([#2501](https://github.com/scttfrdmn/cargoship/issues/2501)).
   After two moves, the refusal names each older key. A fleet
   agent lists OLD in the signed config's `trust_manifest_keys`. Reads of the
   result need both keys, `--trust-manifest-key OLD --trust-manifest-key NEW`, as
@@ -1253,7 +1255,10 @@ the answer doesn't confirm.
   flags, to upload every file as a full version. A fleet writer's error
   names the `docker compose exec ghostship cargoship sync --force …` command
   that keeps the watch path's excludes and encryption; run it once from the
-  directory that holds the agent's `compose.yaml`. A writer whose manifest
+  directory that holds the agent's `compose.yaml`. An agent whose config sets
+  no `s3_config.kms_key_id` has no encryption to keep: its error says that
+  command stores a plaintext manifest, and that setting the key and
+  `encrypt_manifest: true` first stores it encrypted. A writer whose manifest
   cache has the version uploads a full version itself, with a warning.
   Before v0.53.0 the sync reported no changes, or recorded those files as
   unchanged, and the latest version didn't restore them.

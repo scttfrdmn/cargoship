@@ -52,7 +52,7 @@ func TestRootedRefusals_NameTheBucketTheUploadWasMadeTo(t *testing.T) {
 	// #2141: a delete removes an upload held rooted, and refuses one only
 	// when the listing of where its objects are fails.
 	t.Run("delete", func(t *testing.T) {
-		_, err := planRootedDelete(ctx, deniedLister{}, &manifest.Manifest{UploadID: "u-2132", Prefix: "/p", Bucket: "orig"}, "b", "p")
+		_, err := planRootedDelete(ctx, deniedLister{}, &manifest.Manifest{UploadID: "u-2132", Prefix: "/p", Bucket: "orig"}, "b", "p", "u-2132")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "which a release before v0.44.0 saved for an upload to s3://orig//p,")
 		assert.Contains(t, err.Error(), "s3://b//p/uploads/u-2132/")

@@ -93,7 +93,7 @@ func TestStoredOverBelowASealedVersion_NoTrustFlagGetsPastIt(t *testing.T) {
 			require.Error(t, err)
 			assert.ErrorIs(t, err, manifest.ErrManifestUnchecked)
 			assertRefused(t, err.Error(), err)
-			out, err = runOut(t, NewVerifyCmd(), url, "--region", testRegion)
+			out, _ = runOut(t, NewVerifyCmd(), url, "--region", testRegion)
 			t.Log(out)
 			assert.Contains(t, out, "couldn't be checked against how the data of upload "+v1, "plain verify says so")
 			_, err = e.syncUnder(t, src, prefix, key, "--trust-plaintext-manifest")

@@ -328,7 +328,10 @@ resolves to, and the one read above all
 ([#1615](https://github.com/scttfrdmn/cargoship/issues/1615)). Each is checked
 against the data it decides: the first of its own data objects that's found, or
 for a version that stores none (one that records only deletions), the data of the
-version before it. CargoShip looks for up to three objects of each version, each
+version before it. When `dataset prune` compacted such a version, it names the
+pruned versions' objects, and is checked against those
+([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)). CargoShip looks
+for up to three objects of each version, each
 at its `p//uploads/…` key too (an archive synced to a trailing-slash prefix before
 v0.44.0 is stored there, [#1105](https://github.com/scttfrdmn/cargoship/issues/1105)).
 A version none of whose objects is found, because they were deleted or because
@@ -346,8 +349,12 @@ objects, which are stored under the old key, and their manifests are gone. A
 version whose manifest is stored under the key of its own data, or is
 encrypted, is trusted for the objects of other versions it names. Any other
 version that names them is checked against their key, so a planted manifest
-still can't. A version linked to one that records another dataset is refused as
-well, whatever its manifest's form.
+still can't. A version whose only data is the pruned versions' objects, as a
+compacted deletion-only version's is
+([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)), isn't trusted for
+them: none of them is its own, so each one read is checked against how its
+manifest is stored. A version linked to one that records another dataset is
+refused as well, whatever its manifest's form.
 
 A version that names no data at all and records a KMS key for its data is
 checked against how its own manifest is stored, not against the data before it
@@ -358,7 +365,15 @@ manifest records the new key and is stored under it, and the data before it is
 under the old key. Before, it was checked against that old key and refused, and
 every reader and every later sync refused the dataset. A manifest that names no
 data and is stored under the bucket's SSE-S3 default, or that records no KMS key,
-is still checked against the data before it.
+is still checked against the data before it, and so is one over a version
+`dataset prune` compacted, against the pruned objects
+([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)). A genuine one
+is refused this way: a dataset synced without `--kms-key-id` stores its
+manifests under the bucket's default encryption, so once that default changes,
+a sync that only deleted files stores a version that names no data and records
+no key under the new default. If that is how the refused version was written,
+pass `--trust-plaintext-manifest`, or run the next sync with `--force` to
+upload every file as a full version that doesn't build on it.
 
 A plaintext version that builds on a version whose manifest is encrypted is
 checked against that version's data, not against its own
@@ -388,8 +403,16 @@ chain. They go on past a HEAD there that fails, or data stored over, too, which
 shows no key: `verify` then says `Manifest storage: not checked`, naming the
 version below whose data's key wasn't shown, and `--deep` and every read refuse
 the manifest whatever is trusted, as no flag can name that key
-([#2541](https://github.com/scttfrdmn/cargoship/issues/2541)). A version that
-stores no data of its own takes no HEAD. A plaintext version that builds on
+([#2541](https://github.com/scttfrdmn/cargoship/issues/2541)). A version there
+that names no data and records a KMS key, as a sync that only deleted files
+writes one, takes a HEAD of its manifest: stored under the key the version is
+sealed under, it counts as data under that key, and they go on below it
+([#2501](https://github.com/scttfrdmn/cargoship/issues/2501)). So a move to a new
+key by a sync that only deleted files is a change of key, which needs both keys
+trusted. A version that stores no data of its own takes no HEAD of data, unless
+`dataset prune` compacted it: then they HEAD the pruned versions' objects it
+names, as its own ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)),
+and one found missing fails `verify` as below. A plaintext version that builds on
 one whose manifest is encrypted is judged by the key that version's envelope
 is sealed under as well, as `--deep`, `dvc`, `list` and `info` judge it,
 with a HEAD of its manifest, whatever the HEADs of its data found: missing,
@@ -416,7 +439,8 @@ A manifest written before v0.44.0 was stored under the bucket's default
 encryption, so it can't be checked this way, and gets a warning instead. If you
 know a refused manifest is genuine, pass `--trust-plaintext-manifest`. One
 written after the v0.44.0 release by an older CargoShip, or rewritten by hand,
-is an example.
+is an example, as is one a sync without `--kms-key-id` that only deleted files
+wrote after the bucket's default encryption changed, as above.
 
 A framed chunk that records neither a whole-object checksum nor a checksum on
 every frame is reported **STRUCTURE ONLY**. `--deep` checks that its frames tile

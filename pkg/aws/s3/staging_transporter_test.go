@@ -246,8 +246,9 @@ func TestStagingTransporter_GetStagingMetrics(t *testing.T) {
 	metrics := st.GetStagingMetrics()
 	assert.Nil(t, metrics) // Should be nil when staging is disabled
 
-	// Test with staging enabled
-	config.EnableStaging = true
+	// Test with staging enabled. #2481: with a cap of a part at least; one
+	// under it, as the 0 this was, is refused.
+	config.EnableStaging, config.MaxStagingMemoryMB = true, 64
 	st, err = NewStagingTransporter(ctx, client, s3Config, config, nil)
 	assert.NoError(t, err)
 
@@ -275,8 +276,8 @@ func TestStagingTransporter_Stop(t *testing.T) {
 	err = st.Stop()
 	assert.NoError(t, err) // Should succeed even with staging disabled
 
-	// Test with staging enabled
-	config.EnableStaging = true
+	// Test with staging enabled, and a cap of a part at least (#2481)
+	config.EnableStaging, config.MaxStagingMemoryMB = true, 64
 	st, err = NewStagingTransporter(ctx, client, s3Config, config, nil)
 	assert.NoError(t, err)
 

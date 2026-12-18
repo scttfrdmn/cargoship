@@ -35,15 +35,18 @@ import (
 // --encrypt-manifest` write, and the test writes them so, with g2's manifest
 // out of the way; a planter who can't read g1's manifest without kds writes
 // the same objects by hand. d's data under ka is the evidence a read takes
-// ka by, as a rotation from kds to ka.
+// ka by, as a rotation from kds to ka. With deletionOnly, d stores no data
+// of its own, as a sync under ka that only deleted b.txt writes it: its
+// manifest under ka is that evidence (#2501).
 type plant2515 struct {
-	e         *uploadEmulator
-	prefix    string
-	src       string
-	kds, ka   string
-	g1, g2    *manifest.Manifest
-	d, v3     string
-	datasetID string
+	e            *uploadEmulator
+	prefix       string
+	src          string
+	kds, ka      string
+	g1, g2       *manifest.Manifest
+	d, v3        string
+	datasetID    string
+	deletionOnly bool
 }
 
 // url returns the URL of upload id.
@@ -94,8 +97,21 @@ func (p *plant2515) plant(t *testing.T) {
 	e.deleteKeys(t, g2Key)
 
 	require.NoError(t, os.Remove(filepath.Join(p.src, "b.txt")))
-	touchFile(t, p.src, "c.txt", "cargoship-test 2515 planted c\n", time.Now().Add(-time.Hour))
+	g2txt := filepath.Join(p.src, "g2.txt")
+	var g2body []byte
+	if p.deletionOnly {
+		// d builds on g1, which hasn't g2.txt: out of the way, d names no data.
+		var err error
+		g2body, err = os.ReadFile(g2txt)
+		require.NoError(t, err)
+		require.NoError(t, os.Remove(g2txt))
+	} else {
+		touchFile(t, p.src, "c.txt", "cargoship-test 2515 planted c\n", time.Now().Add(-time.Hour))
+	}
 	require.NoError(t, e.sync(t, p.src, p.prefix, "--kms-key-id", p.ka, "--track-deletes"))
+	if p.deletionOnly {
+		require.NoError(t, os.WriteFile(g2txt, g2body, 0o600))
+	}
 	d := p.e.newUploadID(t, p.prefix, p.g1.UploadID, p.g2.UploadID)
 	p.d = d
 	_, err := e.syncUnder(t, p.src, p.prefix, p.ka, "--track-deletes")
@@ -115,6 +131,10 @@ func (p *plant2515) plant(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, p.g1.UploadID, dm.PreviousManifestID, "d builds on g1")
 	require.Contains(t, dm.DeletedPaths, pathOf(t, p.g1, "b.txt"))
+	if p.deletionOnly {
+		require.Empty(t, dm.Chunks, "d names no data")
+		require.Empty(t, p.dataKeys(t, d), "d stores no data")
+	}
 
 	forged := *p.g2
 	forged.Files, forged.Chunks = nil, nil
@@ -132,7 +152,9 @@ func (p *plant2515) plant(t *testing.T) {
 
 	// The dataset's own source again.
 	require.NoError(t, os.WriteFile(filepath.Join(p.src, "b.txt"), []byte("cargoship-test 2515 b\n"), 0o600))
-	require.NoError(t, os.Remove(filepath.Join(p.src, "c.txt")))
+	if !p.deletionOnly {
+		require.NoError(t, os.Remove(filepath.Join(p.src, "c.txt")))
+	}
 }
 
 // assertReadRefused checks a read's refusal of the plant: the change of key
@@ -264,6 +286,55 @@ func TestReaders_RefuseARotationEvidencedOnlyUnderTheNewKey(t *testing.T) {
 		assertNoFiles(t, jobDest)
 		_, job := onlyJob(t)
 		assert.Equal(t, restore.JobStatusReady, job.Status, "the job stays ready")
+	})
+}
+
+// TestReaders_RefuseADeletionOnlyPlant is #2515's plant with d storing no
+// data of its own: a sync under ka that only deleted b.txt, whose manifest,
+// stored under ka, a read takes as evidence of ka, as it takes data under ka
+// (#2501). That ended the walk below a version sealed under ka, so on the
+// merge of #2507 into #2515's fix every read accepted the chain, and a
+// restore left b.txt out. The walk now goes on below d, to g1's data under
+// kds, and a writer under kds refuses to build on it.
+func TestReaders_RefuseADeletionOnlyPlant(t *testing.T) {
+	p := genuine2515(t)
+	e := p.e
+	p.deletionOnly = true
+	p.plant(t)
+	for _, l := range []struct {
+		name string
+		id   string
+	}{{"a new head", p.v3}, {"in place", p.g2.UploadID}} {
+		url := p.url(l.id)
+		t.Run(l.name, func(t *testing.T) {
+			out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+			t.Log(out)
+			p.assertReadRefused(t, out, err)
+			assert.NotContains(t, out, "Deep verification PASS")
+
+			out, err = runOut(t, NewVerifyCmd(), url, "--region", testRegion)
+			t.Log(out)
+			require.NoError(t, err, "plain verify's exit code is the manifest's consistency:\n%s", out)
+			assert.Contains(t, out, "The manifest is not trusted")
+
+			dest := t.TempDir()
+			out, err = runOut(t, NewRestoreCmd(), url, dest, "--all", "--region", testRegion)
+			t.Log(out)
+			t.Log("restored: ", restoredNames2515(t, dest))
+			p.assertReadRefused(t, out, err)
+			assertNoFiles(t, dest)
+		})
+	}
+	t.Run("sync --encrypt-manifest", func(t *testing.T) {
+		touchFile(t, p.src, "next.txt", "cargoship-test 2515 next\n", time.Now().Add(-time.Hour))
+		versions := len(e.keys(t, p.prefix))
+		out, err := runOut(t, NewSyncCmd(), p.src, "s3://"+e.bucket+"/"+p.prefix, "--region", testRegion,
+			"--kms-key-id", p.kds, "--encrypt-manifest", "--track-deletes")
+		t.Log(out, err)
+		require.Error(t, err, "a writer must not build on the plant:\n%s", out)
+		assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
+		assert.Contains(t, err.Error(), p.ka)
+		assert.Len(t, e.keys(t, p.prefix), versions, "nothing is written")
 	})
 }
 

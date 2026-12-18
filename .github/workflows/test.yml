@@ -111,6 +111,36 @@ jobs:
       - name: Check the quality report script
         run: bash scripts/ci/test-quality-report.sh
 
+  # #2500: the tag matrix for 32-bit linux, where int and syscall.Timespec's
+  # fields are 32 bits wide. No release or other lane builds 32-bit, so code
+  # and tests that assumed 64 bits had stopped compiling there unseen. It is a
+  # job of its own, beside Build Tags Compile rather than a fourth target in
+  # it: each target's first pass compiles the dependency graph cold (~2 min),
+  # and as a fourth target it took that job to 19m22s of its 20.
+  build-tags-32bit:
+    name: Build Tags Compile (linux/386)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Check all build tags compile for linux/386
+        env:
+          BUILD_TAGS_PLATFORMS: linux/386
+          BUILD_TAGS_HOST: '0'
+        run: bash scripts/ci/check-build-tags.sh
+
   e2e-quickstart:
     name: Quick Start E2E (emulator)
     runs-on: ubuntu-latest
@@ -300,17 +330,30 @@ jobs:
           go test -count=1 -run 'TestDialerSetsCongestionOnRealSocket' -v ./pkg/aws/config/ | tee test-cc.log
           grep -q -- '--- PASS: TestDialerSetsCongestionOnRealSocket/bbr' test-cc.log
 
-      # #2476, #2499 review I4: a GitHub Ubuntu VM has no read-only mount, so
-      # the tests that compare a dry run's reasons on one with the restore's
-      # skip unseen. Make a read-only bind mount over a writable filesystem and
-      # a filesystem mounted read-only, each holding root's directories of the
-      # modes the tests compare. CARGOSHIP_REQUIRE_RO_MOUNT=1 makes a skip for
-      # want of one a failure.
+      # #2476, #2499 review I4, #2508: the tests that compare a dry run's
+      # reasons on a read-only mount with the restore's check each one they
+      # find. The runner's own read-only mounts vary by image, and don't hold
+      # every shape the tests compare (the step lists them first, to show
+      # what else the tests found), so make a read-only bind mount over a
+      # writable filesystem and a filesystem mounted read-only, each holding
+      # root's directories of the modes the tests compare.
+      # CARGOSHIP_REQUIRE_RO_MOUNT=1 makes a skip for want of a read-only
+      # mount a failure. The step fails too if the tests didn't check its own
+      # mounts, or ran as root, for whom the rows that give permission denied
+      # skip.
       - name: Prove the dry run's reasons on read-only mounts
         run: |
           set -euo pipefail
+          if [ "$(id -u)" -eq 0 ]; then
+            echo "::error::as root the tests skip their permission denied rows: run them as a user"
+            exit 1
+          fi
+          echo "The runner's own read-only mounts:"
+          findmnt -rn -O ro -o TARGET,FSTYPE || true
           base="$RUNNER_TEMP/cargoship-ro"
+          log="$RUNNER_TEMP/cargoship-ro.log"
           sudo mkdir -p "$base/bind" "$base/fs"
+          trap 'sudo umount "$base/bind" "$base/fs" 2>/dev/null || true' EXIT
           sudo mount -t tmpfs -o size=1m tmpfs "$base/fs"
           for d in "$base/bind" "$base/fs"; do
             sudo mkdir -m 0700 "$d/nox"
@@ -321,8 +364,39 @@ jobs:
           sudo mount --bind "$base/bind" "$base/bind"
           sudo mount -o remount,bind,ro "$base/bind"
           sudo mount -o remount,ro "$base/fs"
-          CARGOSHIP_REQUIRE_RO_MOUNT=1 go test -count=1 -v -run 'TestCanMakeIn|TestDestDirRefusal|TestDryRunRetrievalRefusal' ./pkg/manifest/ | grep -E -- '^(--- |ok|FAIL|PASS)|checked'
-          sudo umount "$base/bind" "$base/fs"
+          if ! CARGOSHIP_REQUIRE_RO_MOUNT=1 go test -count=1 -v -run 'TestCanMakeIn|TestDestDirRefusal|TestDryRunRetrievalRefusal' ./pkg/manifest/ > "$log" 2>&1; then
+            cat "$log"
+            exit 1
+          fi
+          grep -E -- '^(--- |ok|PASS)|checked' "$log"
+          for d in fs/nox fs/x00 fs/rx fs/wx bind/nox bind/x00 bind/rx bind/wx; do
+            if ! grep -q -- "cargoship-ro/$d/" "$log"; then
+              echo "::error::the tests didn't check $base/$d"
+              exit 1
+            fi
+          done
+
+      # #2523 review: a directory with the append-only attribute lets a file
+      # or a directory be made in it and none be removed, even by root, so a
+      # restore's probes leave their files there. A runner's user can't set
+      # the attribute, so without this step the test that checks the probes
+      # name what they leave skips on Linux. Make a directory for each of its
+      # rows with sudo, and clear the attribute after, which the files left
+      # in them need before they can be removed. The directories are
+      # single-use: a second pass, as -count=2 would make, finds what the
+      # first left there and fails (the #2523 review, round 2, N2).
+      - name: Prove the probes name what they leave in an append-only directory
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/cargoship-append"
+          sudo mkdir -p "$base"
+          trap 'sudo chattr -R -a "$base"' EXIT
+          for r in batch refusal refusal-new dvc; do
+            sudo mkdir -m 0777 "$base/$r"
+            sudo chattr +a "$base/$r"
+          done
+          CARGOSHIP_APPEND_ONLY_DIR="$base" go test -count=1 -v -run 'TestProbes_NameWhatTheyCouldntRemove' ./pkg/manifest/ | tee test-append.log | grep -E -- '^(--- |    --- |ok|FAIL|PASS)'
+          test "$(grep -c -- '    --- PASS: TestProbes_NameWhatTheyCouldntRemove/' test-append.log)" -eq 4
 
       - name: Run tests with race detector
         run: go test ./... -short -race -timeout=15m
