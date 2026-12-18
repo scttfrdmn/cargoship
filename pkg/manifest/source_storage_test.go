@@ -235,8 +235,11 @@ func TestManifestStorageGuard_CheckHead(t *testing.T) {
 		{name: "manifest stored without the key",
 			objects: map[string]storedObject{chunk: {kms, recent}, plain: {sses3, recent}}, src: plainSrc,
 			wantRefus: true, wantHeads: 2},
+		// #2562: its data stored before it, as genuine data is. Dated after
+		// it, under a key it neither records nor is stored under, the data
+		// was stored over, and shows nothing (storedOver).
 		{name: "written before v0.44.0 is noted",
-			objects: map[string]storedObject{chunk: {kms, recent}, plain: {sses3, old}}, src: plainSrc,
+			objects: map[string]storedObject{chunk: {kms, old.Add(-time.Hour)}, plain: {sses3, old}}, src: plainSrc,
 			wantNote: "before v0.44.0", wantHeads: 2},
 		{name: "trusted on request",
 			objects: map[string]storedObject{chunk: {kms, recent}, plain: {sses3, recent}}, src: plainSrc, trust: true,

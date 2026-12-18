@@ -722,8 +722,19 @@ outside KMS too, as the first objects of a version a resume before v0.51.0
 stored outside KMS ([#1527](https://github.com/scttfrdmn/cargoship/issues/1527)),
 nothing shows how its data was stored. The version, and every version that builds on it, isn't trusted: plain
 `verify` warns, a read of data under a KMS key through it is refused, and `sync`,
-`upload --incremental` and a `ghostship` cycle refuse to build on it. Find out
-which it is:
+`upload --incremental` and a `ghostship` cycle refuse to build on it.
+
+Since v0.54.0 ([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)),
+data under a KMS key is judged the same way, unless that key is the one the
+version's manifest records or is stored under. Data under another key that S3
+dates after the manifest gets `… is stored with SSE-KMS under arn:aws:kms:…,
+and S3 dates it after its manifest …, which isn't stored under that key nor
+records it`. Anyone who may write to the bucket can store an object under a
+key they may use, so it shows nothing of the key the version's data was
+stored under. If you copied the dataset or stored its objects again under
+another key, store them all, its manifests too, under that key
+(`--sse aws:kms --sse-kms-key-id KEY`), so the manifests show the key. Find
+out which it is:
 
 - **A copy or a re-store outside KMS.** A copy to a bucket whose default
   encryption is SSE-S3 (`aws s3 sync`, S3 Batch Operations, DataSync), or the

@@ -1710,6 +1710,11 @@ type storedManifest struct {
 	claimRefusal   *UnauthenticatedManifestError
 	storedOver     error
 	storedOverDone bool
+	// refusals holds, for a plaintext manifest, what judge refused of it for
+	// data stored as each encryption, the refusal or not
+	// (--trust-plaintext-manifest notes it), for the walk of an encrypted
+	// version above it (#2562).
+	refusals map[ObjectEncryption]*UnauthenticatedManifestError
 }
 
 // ownData is what HEADs of a chain version's own data objects found: the
@@ -3325,6 +3330,17 @@ func (g *ManifestStorageGuard) overVerdict(ctx context.Context, sm *storedManife
 // the next, as one under SSE-C, which anyone who may write to the bucket can
 // store, did the same. That failure now ends the search, as a first
 // sample's does.
+//
+// #2562: and one under a KMS key, stored over since its version's manifest
+// was written under another key than that manifest is stored under or
+// records (storedOver). Found under a KMS key, it showed its key, which the
+// walk of a version sealed over it judged it by: someone who may write to
+// the bucket stored junk under their key Ka over an older version's first
+// object, and a version they sealed under Ka over it matched that junk, so a
+// read with --trust-plaintext-manifest alone, which got past the older
+// version's own check, trusted Ka. It is passed over now, as one outside KMS
+// is, and when every object found was stored over and one is under a KMS
+// key, that key is in play: nothing shows how the version's data is stored.
 func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 	if o, ok := g.own[i]; ok {
 		return o
@@ -3333,21 +3349,22 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 	g.own[i] = o
 	var over []string    // the objects found stored over
 	var first ownData    // what was found of the first of them
+	overKMS := false     // #2562: one of them is under a KMS key
 	var outside *ownData // the first found outside KMS and not stored over, when the search goes on
 	sampled := g.keySampled(i)
 	defer func() {
 		switch {
 		case o.found:
-		case outside != nil && len(over) > 0 && g.keyInPlay(ctx, i):
+		case outside != nil && len(over) > 0 && (overKMS || g.keyInPlay(ctx, i)):
 			// #2404 review 3, item 1: none found is under KMS, and some
 			// were stored over, which shows nothing of the key, though
 			// another, outside KMS, predates the manifest.
-			o.err = g.storedOverError(ctx, i, over)
+			o.err = g.storedOverError(ctx, i, over, first.enc)
 		case outside != nil && o.err == nil && o.denied == nil:
 			o.key, o.found, o.stored, o.enc = outside.key, true, outside.stored, outside.enc
 		case o.err != nil || o.denied != nil || len(over) == 0:
-		case g.keyInPlay(ctx, i):
-			o.err = g.storedOverError(ctx, i, over)
+		case overKMS || g.keyInPlay(ctx, i):
+			o.err = g.storedOverError(ctx, i, over, first.enc)
 		default:
 			o.key, o.found, o.stored, o.enc = first.key, true, first.stored, first.enc
 		}
@@ -3361,11 +3378,11 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 		case err == nil:
 			enc := ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
 			stored := aws.ToTime(out.LastModified)
-			if !enc.KMS() && g.storedOver(ctx, i, at, stored) {
+			if g.storedOver(ctx, i, at, stored, enc) {
 				if len(over) == 0 {
 					first = ownData{key: at, stored: stored, enc: enc}
 				}
-				over = append(over, at)
+				over, overKMS = append(over, at), overKMS || enc.KMS()
 				continue
 			}
 			if !enc.KMS() && sampled {
@@ -3411,16 +3428,25 @@ func (g *ManifestStorageGuard) keySampled(i int) bool {
 // release of v0.31.0.
 var prefixRootDataUntil = time.Date(2026, 9, 15, 2, 0, 0, 0, time.UTC)
 
-// storedOver reports whether chain version i's data object key, stored
-// outside KMS on date stored, was stored over since the version's manifest
-// was written (#2397): S3 dates it after the manifest. Genuine data is stored
+// storedOver reports whether chain version i's data object key, stored as
+// enc on date stored, was stored over since the version's manifest was
+// written (#2397): S3 dates it after the manifest. Genuine data is stored
 // before its manifest; a compacted version's rewritten manifest is newer
 // still. Only a plaintext version's data is judged so: an encrypted version's
 // data outside KMS is refused as it is (sealedVerdict). Nor is an object at
 // the prefix root stored before v0.31.0, when an upload of another chain
 // could store one over it. When the manifest's date isn't known, the object
 // isn't taken to be stored over.
-func (g *ManifestStorageGuard) storedOver(ctx context.Context, i int, key string, stored time.Time) bool {
+//
+// #2562: one under a KMS key is judged so too, unless that key is the one
+// the version's manifest records its data under, or the one that manifest
+// is stored under. Those show the key is the dataset's: a copy of a dataset
+// under its key (aws s3 sync with --sse-kms-key-id, or in place as recovery
+// stores a #946 upload's objects again) stores its manifests under that key
+// as well as its data, and S3 stores none under a key the caller may not
+// use. Only then does it take a request: a HEAD of the manifest, once.
+func (g *ManifestStorageGuard) storedOver(ctx context.Context, i int, key string, stored time.Time,
+	enc ObjectEncryption) bool {
 	sm := g.manifestOf(ctx, g.chain.versions[i].id)
 	if sm.encrypted {
 		return false
@@ -3428,8 +3454,18 @@ func (g *ManifestStorageGuard) storedOver(ctx context.Context, i int, key string
 	if _, under := uploadOf(g.prefix, g.resolvedOf(key)); !under && stored.Before(prefixRootDataUntil) {
 		return false
 	}
+	if enc.KMS() && encryption.SameKey(g.chain.versions[i].claim, enc.KMSKeyID) {
+		return false
+	}
 	written, ok := g.manifestWritten(ctx, sm)
-	return ok && stored.After(written)
+	if !ok || !stored.After(written) {
+		return false
+	}
+	if !enc.KMS() {
+		return true
+	}
+	g.stat(ctx, sm)
+	return sm.err != nil || !sm.found || !sm.enc.KMS() || !encryption.SameKey(sm.enc.KMSKeyID, enc.KMSKeyID)
 }
 
 // manifestWritten returns when S3 stored plaintext manifest sm: as the read
@@ -3456,13 +3492,26 @@ func (g *ManifestStorageGuard) keyInPlay(ctx context.Context, i int) bool {
 }
 
 // storedOverError is the failure to judge chain version i by its data when
-// each of its data objects found, over, was stored over (storedOver).
-func (g *ManifestStorageGuard) storedOverError(ctx context.Context, i int, over []string) error {
+// each of its data objects found, over, was stored over (storedOver), the
+// first of them stored as enc.
+func (g *ManifestStorageGuard) storedOverError(ctx context.Context, i int, over []string, enc ObjectEncryption) error {
 	sm := g.manifestOf(ctx, g.chain.versions[i].id)
 	written, _ := g.manifestWritten(ctx, sm)
 	more := ""
 	if len(over) > 1 {
 		more = fmt.Sprintf(" (and %d more of its data objects)", len(over)-1)
+	}
+	if enc.KMS() {
+		// #2562: under a key that is neither the one its manifest records
+		// nor the one it is stored under, it shows nothing of the key the
+		// upload's data was stored under either: anyone who may write to the
+		// bucket can store an object under a key they may use.
+		return fmt.Errorf("%w: upload %s's data object s3://%s/%s%s is stored %s, and S3 dates it after its "+
+			"manifest %s, stored %s, which isn't stored under that key nor records it. Genuine data is stored before "+
+			"its manifest, so this shows nothing of how the upload's data was stored. If you copied the dataset, or "+
+			"stored its objects again, store them all, its manifests too, under its KMS key (with --sse aws:kms "+
+			"--sse-kms-key-id KEY) for it to be judged by them", ErrDataStoredOver, sm.uploadID, g.bucket, over[0], more,
+			enc, sm.location, written.UTC().Format(time.RFC3339))
 	}
 	// #2404 review item 5: a dataset under a KMS key copied to a bucket whose
 	// default encryption is SSE-S3 (aws s3 sync, S3 Batch Operations,
@@ -3647,6 +3696,15 @@ func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectE
 			"so nothing shows whether it replaced an encrypted manifest", sm.uploadID, enc, sm.location, sm.enc,
 			sm.written.UTC().Format(time.DateOnly)))
 		return nil
+	}
+	if over == "" {
+		// #2562: what it refused of data stored as enc, also when Trust
+		// notes it instead, for the walk of a version sealed over it
+		// (sealedWalk).
+		if sm.refusals == nil {
+			sm.refusals = map[ObjectEncryption]*UnauthenticatedManifestError{}
+		}
+		sm.refusals[enc] = refusal
 	}
 	return g.refuse(refusal)
 }
@@ -3951,6 +4009,24 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 						return ended(verdict, walk{})
 					}
 				}
+				// #2562: unless the version's own check refuses its
+				// manifest for how that data is stored. Trusted on
+				// request, that data still shows nothing of the version's
+				// key, as data outside KMS doesn't: someone who stored
+				// junk under their key over it, and its manifest again
+				// outside KMS after the junk, made a version they sealed
+				// under that key pass a read with
+				// --trust-plaintext-manifest alone.
+				if verdict := g.verdict(ctx, pm, o.key, o.enc, o.stored); verdict != nil {
+					return ended(verdict, walk{}).cut(k, key)
+				}
+				if refused := pm.refusals[o.enc]; refused != nil {
+					if unshown == nil {
+						unshown = refused
+					}
+					w.found = true
+					continue
+				}
 				matched = true // #2515: and on below it
 				continue
 			}
@@ -4012,7 +4088,8 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 	// 2: when that is because a manifest there was refused for its data
 	// outside KMS, and trusted on request, this version's key is refused for
 	// it: --trust-plaintext-manifest trusts no key, and accepted a version
-	// planted over junk and a manifest stored again.
+	// planted over junk and a manifest stored again. #2562: so it is for one
+	// refused for its data under this version's key.
 	if unshown != nil {
 		r := refusal
 		r.Err = unshown

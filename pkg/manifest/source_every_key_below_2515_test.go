@@ -239,7 +239,10 @@ func TestManifestStorageGuard_CheckChainJudgesEveryKeyBelowAPlaintextVersion(t *
 // ones it HEADs one data object of each plaintext version, down to the first
 // encrypted version, where it stopped at the first under the seal key. A read
 // and a writer judge each version, so they HEAD those objects anyway. A
-// shorter chain, after a full version or a compaction, takes fewer.
+// shorter chain, after a full version or a compaction, takes fewer. #2562:
+// and the manifest of each whose data is under the seal key, for that
+// version's own check, which a read and a writer make anyway too: data that
+// check refuses doesn't match the seal key.
 func TestManifestStorageGuard_PlainVerifyHEADsEachPlaintextVersionBelowASealedOne(t *testing.T) {
 	k := sealedK2
 	at, data := sealedAt, sealedData
@@ -269,15 +272,13 @@ func TestManifestStorageGuard_PlainVerifyHEADsEachPlaintextVersionBelowASealedOn
 
 			want := []string{chunkOf("v0")}
 			for i := 1; i <= tc.plain; i++ {
-				want = append(want, chunkOf(fmt.Sprintf("p%d", i)))
-			}
-			if tc.below {
 				// #2421 review: the plaintext version over an encrypted one is
-				// judged by that one's key, with a HEAD of its manifest, as
-				// before; nothing below the encrypted version is HEADed.
-				want = append(want, UploadKey("p", fmt.Sprintf("p%d", tc.plain), ManifestFileNameGZ))
+				// judged by that one's key too, with that HEAD of its
+				// manifest; nothing below the encrypted version is HEADed.
+				id := fmt.Sprintf("p%d", i)
+				want = append(want, chunkOf(id), UploadKey("p", id, ManifestFileNameGZ))
 			}
-			assert.Equal(t, want, heads.keys, "one HEAD per plaintext version, and none below an encrypted one")
+			assert.Equal(t, want, heads.keys, "two HEADs per plaintext version, and none below an encrypted one")
 		})
 	}
 }

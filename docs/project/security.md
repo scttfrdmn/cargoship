@@ -663,6 +663,28 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     bucket (`aws s3 sync` copies a version's manifest before its data);
   - objects at the prefix root from before v0.31.0, since an upload of another
     chain could store one over another then.
+- **Junk under a KMS key**
+  ([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)). An object
+  under a KMS key that S3 dates after its version's plaintext manifest counts
+  as stored over too, unless that key is the one the manifest records its data
+  under, or the one the manifest is stored under. A copy of a dataset under its
+  key stores its manifests under that key as well, and S3 stores no object
+  under a key the caller may not use. Before, junk under the planter's key Ka
+  over an older version's first object showed Ka, and a version they sealed
+  under Ka over it matched that. A read with `--trust-plaintext-manifest`
+  alone, which got past the older version's own check (its manifest stored
+  under another key than its data), so trusted Ka, though no flag named it.
+  The junk is passed over now, as an object outside KMS is, and when every
+  object found was stored over, an encrypted version above it is left
+  unchecked whatever is trusted, as above. Judging such an object takes a
+  `HEAD` of its version's manifest, once. When the planter also stores the
+  version's manifest again after the junk, so the junk predates it, the
+  version's own check refuses the manifest, stored under another key than its
+  data. `--trust-plaintext-manifest` gets past that check and trusts no key,
+  so a version sealed over it is refused for its key until
+  `--trust-manifest-key` names it, as one over data outside KMS is (#2404).
+  One who stores the manifest again under Ka as well leaves nothing that
+  disagrees when the manifest records no key (#2575, above).
 - **A dataset under a KMS key copied or stored again outside KMS** is refused
   the same way. That is one copied to a bucket whose default encryption is
   SSE-S3 (`aws s3 sync`, S3 Batch Operations, DataSync), or whose objects were

@@ -23,7 +23,11 @@ import (
 // dropped out of every read. The refusal now names the date the object's
 // LastModified, which S3 can't set back, must be no later than: when v2's
 // manifest was stored. Both objects show the key the refusal names; only the
-// genuine one is dated by it.
+// genuine one is dated by it. #2562: verify and a read HEAD that object, and
+// now judge its date themselves: dated after v2's manifest, under a key that
+// manifest neither records nor is stored under, it was stored over. The
+// metadata readers, which HEAD no data, still refuse v1's key and name the
+// date.
 func TestManifestStorageGuard_AnAliasVersionsObjectStoredAgainShowsNothing(t *testing.T) {
 	const alias = "alias/mine"
 	k := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/mine"}
@@ -53,6 +57,18 @@ func TestManifestStorageGuard_AnAliasVersionsObjectStoredAgainShowsNothing(t *te
 				{id: "v1", encrypted: true, manifest: storedObject{tc.v1, now}, data: tc.v1Data, claim: tc.v1.KMSKeyID},
 			}
 			for _, r := range runPre044Judges(t, chain, chunkOf("v2"), nil) {
+				if tc.storedAgain && !r.meta {
+					// #2562: the checks that HEAD the data date it, and an
+					// object under another key than its manifest records or
+					// is stored under, dated after that manifest, was stored
+					// over: it shows nothing, and they say so themselves.
+					require.ErrorIs(t, r.err, ErrManifestDowngrade, r.what)
+					assert.NotErrorIs(t, r.err, ErrManifestKeyNotTrusted, r.what)
+					assert.Contains(t, r.err.Error(), ErrDataStoredOver.Error(), r.what)
+					assert.Contains(t, r.err.Error(), "data object s3://b/"+chunkOf("v2")+" is stored with SSE-KMS under "+
+						other.KMSKeyID+", and S3 dates it after its manifest", r.what)
+					continue
+				}
 				require.ErrorIs(t, r.err, ErrManifestKeyNotTrusted, r.what)
 				msg := r.err.Error()
 				assert.Contains(t, msg, "is sealed under KMS key "+tc.v1.KMSKeyID, r.what)
