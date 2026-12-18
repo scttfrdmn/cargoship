@@ -404,6 +404,10 @@ shows no key: `verify` then says `Manifest storage: not checked`, naming the
 version below whose data's key wasn't shown, and `--deep` and every read refuse
 the manifest whatever is trusted, as no flag can name that key
 ([#2541](https://github.com/scttfrdmn/cargoship/issues/2541)). A version there
+none of whose objects they look for is there, or whose HEADs S3 refuses, shows
+no key either: `--deep` and every read judge each object of it read through the
+sealed version as it is read, as the data below is judged, and refuse one under
+another KMS key unless both keys are trusted. A version there
 that names no data and records a KMS key, as a sync that only deleted files
 writes one, takes a HEAD of its manifest: stored under the key the version is
 sealed under, it counts as data under that key, and they go on below it

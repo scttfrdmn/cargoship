@@ -173,12 +173,14 @@ reader then judges the key against the dataset's:
   compacted version isn't trusted for the pruned objects as it is for its own
   data: each one read is checked against how its manifest is stored. A version
   there that names no data at all and records a KMS key, as a deletion-only sync
-  writes one, is evidence of the key its manifest is stored under, as it is in a
-  plaintext line ([#2194](https://github.com/scttfrdmn/cargoship/issues/2194)),
-  when no encrypted version is below it
-  ([#2501](https://github.com/scttfrdmn/cargoship/issues/2501)). Like data under
-  that key, it doesn't hide the evidence below it: anyone who may use a key can
-  store such a manifest under it, as they can store data. So a dataset rotated to
+  writes one, counts as data under the seal key when its manifest is stored under
+  that key, as it does in a plaintext line
+  ([#2194](https://github.com/scttfrdmn/cargoship/issues/2194)), and no encrypted
+  version is below it ([#2501](https://github.com/scttfrdmn/cargoship/issues/2501)).
+  Stored under another key, or outside KMS, it shows nothing of the seal key, and
+  the walk goes on below it. Like data under the seal key, it doesn't hide the
+  evidence below it: anyone who may use a key can store such a manifest under it,
+  as they can store data. So a dataset rotated to
   a new key by a sync that only deleted files, and then encrypted under that key,
   is a change of key: it reads with both keys trusted, or once a full version
   (`sync --force`) is written under the new key. A HEAD of that manifest that
@@ -186,6 +188,15 @@ reader then judges the key against the dataset's:
   it. When nothing below shows a key, and the version is refused for a manifest
   below trusted for its data outside KMS, the refusal names the failed HEAD and
   says to run the command again first.
+  A version there whose data isn't seen, as its objects the reader looks for are
+  missing or S3 refuses a `HEAD` of them, shows no key. Each object of it read
+  through the version sealed over it is judged as it is read, as the data below
+  is judged: under another KMS key than the seal key, it is a change of key,
+  refused unless both keys are trusted. Before, a match below such a version, or
+  above it, left it judged by nothing, so deleting a version's sampled objects
+  hid its key; and a read judged as it was read passed with the seal key alone
+  trusted. A writer, which reads no data, judges such a version by the key its
+  manifest records.
 - **Each data object read** through an encrypted manifest must be stored under the
   key that manifest is sealed under. An object under another key is refused, and
   so is one outside KMS, with SSE-S3 or no encryption: anyone who may write to the
@@ -378,7 +389,9 @@ says how to trust them: a change of key is trusted only when both keys are
     version it would seal over a plaintext HEAD the same way. A deletion-only
     version there whose manifest is stored under the writer's key doesn't stop
     that: the keys below it are judged too
-    ([#2501](https://github.com/scttfrdmn/cargoship/issues/2501)). Anyone who may
+    ([#2501](https://github.com/scttfrdmn/cargoship/issues/2501)). A plaintext
+    version there whose data the writer doesn't see, missing or a `HEAD` of it
+    refused, is judged by the key its manifest records. Anyone who may
     write to the bucket can store a plaintext manifest, and the data it names under a key
     they may use (the account's `aws/s3` key among them), in place of a version.
     So `sync --kms-key-id K2 --encrypt-manifest` over a plaintext dataset under K1
