@@ -91,8 +91,12 @@ func TestDelete_ACopyOfAnInterruptedRootedUploadIsRefused(t *testing.T) {
 				t.Log(err)
 				assert.Contains(t, err.Error(), "refusing to delete upload "+copyID2514+": its partial manifest records "+
 					"upload ID \""+a+"\" and the prefix \"/x\", so it is a copy of upload "+a)
+				// #2577: a release before v0.52.0, not v0.44.0. A v0.44.0-v0.44.1
+				// `create upload --prefix /x` saved a partial manifest that
+				// records "/x" under x/uploads/<id>/, and stored its chunks
+				// under /x/uploads/<id>/, and so did a resume of one until v0.51.1.
 				assert.Contains(t, err.Error(), "its keys name that upload's objects and multipart uploads, which may be "+
-					"under s3://"+e.bucket+"//x/uploads/"+a+"/, where a release before v0.44.0 stored them. Nothing was deleted")
+					"under s3://"+e.bucket+"//x/uploads/"+a+"/, where a release before v0.52.0 stored them. Nothing was deleted")
 				assert.Contains(t, err.Error(), "Remove the copy first, by hand: delete the objects under s3://"+e.bucket+
 					"/x/uploads/"+copyID2514+"/. Until they are gone, prune under this prefix is refused, and so is the "+
 					"delete of upload "+a+" there")
@@ -515,7 +519,7 @@ func TestPrune_NamesARemovalThatWorksForEachPartialCopy(t *testing.T) {
 			}
 			assert.Contains(t, msg, copyID2514+": its partial manifest records upload "+a+" and the prefix \"/x\", so it "+
 				"is a copy of upload "+a+", and its keys name that upload's objects, which may be under s3://"+e.bucket+
-				"//x/uploads/"+a+"/, where a release before v0.44.0 stored them: `cargoship delete` refuses it (#2514). "+
+				"//x/uploads/"+a+"/, where a release before v0.52.0 stored them: `cargoship delete` refuses it (#2514). "+
 				"Remove the copy first, by hand: delete the objects under s3://"+e.bucket+"/x/uploads/"+copyID2514+
 				"/. Until they are gone, prune under this prefix is refused, and so is the delete of upload "+a+" there, "+
 				"as the copy's partial manifest is one neither can read. Then, to remove upload "+a+" too, delete it by "+

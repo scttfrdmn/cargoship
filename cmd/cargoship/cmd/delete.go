@@ -2114,10 +2114,16 @@ func loadInterruptedUpload(ctx context.Context, s3Client *s3.Client, kmsClient *
 	// and aborted its multipart uploads there. Such a copy is refused, with
 	// --allow-relocated or without: without, the refusal below named that
 	// flag as the way (#2511 review 2).
+	//
+	// #2577: "a release before v0.52.0", not v0.44.0. A v0.44.0-v0.44.1
+	// `create upload --prefix /p` saved a partial manifest that records "/p"
+	// under p/uploads/<id>/, and stored its chunks, and their multipart
+	// uploads, under /p/uploads/<id>/, and so did a resume of one until
+	// v0.51.1.
 	if namesOthersRootedRoots(m.UploadID, m.Prefix, prefix, uploadID) {
 		return st, nil, refusedLoad{fmt.Errorf("refusing to delete upload %s: its partial manifest records upload ID %q "+
 			"and the prefix %q, so it is a copy of upload %s, and its keys name that upload's objects and multipart "+
-			"uploads, which may be under s3://%s/%s, where a release before v0.44.0 stored them. Nothing was deleted: "+
+			"uploads, which may be under s3://%s/%s, where a release before v0.52.0 stored them. Nothing was deleted: "+
 			"--allow-relocated deletes only a copy's own objects, and a partial manifest isn't re-keyed to the copy, as "+
 			"a final one is. %s",
 			uploadID, m.UploadID, m.Prefix, m.UploadID, bucket, recordedRootedRoot(m.Prefix, m.UploadID),
@@ -2155,7 +2161,7 @@ func partialCopiedFrom(recorded, uploadID string) string {
 // namesOthersRootedRoots says whether the manifest of upload uploadID, read
 // under prefix, records another upload ID, recorded, and the prefix "/p" of
 // p, prefix, as a copy of an interrupted upload a run of a release before
-// v0.44.0 for s3://b//p left does (#2514). Its keys name that upload's
+// v0.52.0 that recorded "/p" left does (#2514, #2577). Its keys name that upload's
 // objects and multipart uploads under /p/uploads/<recorded>/, which a delete
 // of the copy reaches from p. Read under another prefix, nothing of that
 // upload's is reached, as HeldRootedAt and rootedMultipartRoots look only
@@ -2255,8 +2261,8 @@ type orphanState struct {
 // (listOpenUploads).
 //
 // #2484: and the multipart uploads in progress under its rooted roots
-// (rootedOrphanRoots), where a run of a release before v0.44.0 for s3://b//p
-// that stopped while storing a chunk left one, billed. delete listed only
+// (rootedOrphanRoots), where a run of a release before v0.52.0 for s3://b//p
+// that stopped while storing a chunk left one, billed (#2577). delete listed only
 // uploads/<id>/, so it never aborted that one, nor named it, nor found an
 // upload that had nothing else stored. A listing there that fails is
 // st.rootedOpen, judged with the probe of the objects there
@@ -2449,7 +2455,7 @@ func (e *mpuPartsError) Unwrap() error { return e.err }
 // uploads/<id>/: those of one held rooted (rootedDelete.listed), and, for one
 // that records "/p", read under p, that isn't, as one moved to
 // p/uploads/<id>/ isn't, its rooted roots too (#2484). A run of a release
-// before v0.44.0 that stopped while storing a chunk of it left the multipart
+// before v0.52.0 that stopped while storing a chunk of it left the multipart
 // upload of that chunk open there, and a move of the upload's objects moves
 // no multipart upload. A copy read under another prefix (#1023) has none.
 //
@@ -3004,6 +3010,8 @@ func readPartialManifests(ctx context.Context, s3Client *s3.Client, kmsClient *k
 // #2511 review 2, S2: delete refuses a copy whose partial manifest records
 // this prefix with a leading slash, "/p" (namesOthersRootedRoots, #2514), so
 // for that one it names the removal by hand that delete's refusal names.
+// #2577: and says, as that refusal does, that a release before v0.52.0
+// stored the original's objects there.
 func unreadablePartialsRefusal(bucket, prefix string, unreadable []unreadableManifest) error {
 	var b strings.Builder
 	for _, u := range unreadable {
@@ -3012,7 +3020,7 @@ func unreadablePartialsRefusal(bucket, prefix string, unreadable []unreadableMan
 		if errors.As(u.Err, &mismatch) && namesOthersRootedRoots(mismatch.Recorded, u.Prefix, prefix, u.UploadID) {
 			_, _ = fmt.Fprintf(&b, "\n  - %s: its partial manifest records upload %s and the prefix %q, so it is a copy of "+
 				"upload %s, and its keys name that upload's objects, which may be under s3://%s/%s, where a release "+
-				"before v0.44.0 stored them: `cargoship delete` refuses it (#2514). %s.", u.UploadID, mismatch.Recorded, u.Prefix,
+				"before v0.52.0 stored them: `cargoship delete` refuses it (#2514). %s.", u.UploadID, mismatch.Recorded, u.Prefix,
 				mismatch.Recorded, bucket, recordedRootedRoot(u.Prefix, mismatch.Recorded),
 				rootedCopyRemedy(bucket, prefix, u.UploadID, mismatch.Recorded))
 			continue
