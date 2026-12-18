@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -76,7 +77,7 @@ func TestBatchRestore_CaseOnlyCollision(t *testing.T) {
 	dest := t.TempDir()
 	root, err := os.OpenRoot(dest)
 	require.NoError(t, err)
-	fold, _ := caseInsensitive(root)
+	fold, _ := caseInsensitive(root, io.Discard)
 	_ = root.Close()
 
 	_, err = NewSelectiveExtractor(m, client, 0).

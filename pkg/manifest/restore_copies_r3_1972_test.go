@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"testing"
@@ -35,7 +36,7 @@ func orderName1972(order [3]int) string {
 func TestBatchRestore_ACopyIsFoundWhateverCameFirst(t *testing.T) {
 	probe, err := os.OpenRoot(t.TempDir())
 	require.NoError(t, err)
-	fold, _ := caseInsensitive(probe)
+	fold, _ := caseInsensitive(probe, io.Discard)
 	require.NoError(t, probe.Close())
 	for _, c := range []struct {
 		name             string

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -498,8 +499,8 @@ func TestCheckOutputCollisions_TheHintNamesWhatMadeThePairOnePath(t *testing.T) 
 	root, err := os.OpenRoot(dest)
 	require.NoError(t, err)
 	defer func() { _ = root.Close() }()
-	fold, _ := caseInsensitive(root)
-	foldNorm, _ := normalizationInsensitive(root)
+	fold, _ := caseInsensitive(root, io.Discard)
+	foldNorm, _ := normalizationInsensitive(root, io.Discard)
 	const flat, sameCase, sameNorm = "or without --flatten", "ignores case", "ignores Unicode normalization"
 	for _, c := range []struct {
 		name, root, a, b string

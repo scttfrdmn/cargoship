@@ -21,8 +21,10 @@ import (
 // manifest under the normalized prefix and its chunks where no reader found
 // them, and reported it complete, though it couldn't be restored. Since
 // #2139 the readers find the objects of one whose prefix is "/x"
-// (manifest.IsRootedPrefix) under /x/uploads/<id>/, but delete and the
-// listers don't, so a resume of one is still refused (StrayPrefixError).
+// (manifest.IsRootedPrefix) under /x/uploads/<id>/, and since #2141 delete
+// deletes one stored there with its manifest, but the listers don't look
+// there, and a resume would store its manifest apart from its objects, so a
+// resume of one is still refused (StrayPrefixError).
 func StrayPrefix(prefix string) bool {
 	return !slices.Contains(manifest.UploadsPrefixes(prefix), objectKeyFor(prefix, "uploads/"))
 }
@@ -69,14 +71,19 @@ func (e *StrayPrefixError) Error() string {
 		"stored under %s, so a chunked upload couldn't be restored.", manifestAt, stored)
 	if manifest.IsRootedPrefix(e.Prefix) {
 		// The #2139 review's Q3: since #2139 the readers find what a release
-		// stored under /x/uploads/<id>/ for such a prefix, but delete refuses
-		// an upload with objects there, and the listers don't look (#2141).
+		// stored under /x/uploads/<id>/ for such a prefix, and the listers
+		// don't look (#2141). #2553 review, N4: delete deletes an upload
+		// stored there with its manifest (#2141), and refuses one with none
+		// (#2472); a resume's would leave it held rooted.
 		why = fmt.Sprintf("which starts with \"/\" (#2132). A release before v0.44.0 saved such a prefix for an upload "+
 			"to s3://BUCKET//PREFIX, and `create upload` before v0.45.0 saved its --prefix as typed. The readers find "+
-			"what such a release stored under %s, but `cargoship delete` refuses an upload with objects there, and "+
-			"the commands that list uploads don't look there (#2141).", stored)
+			"what such a release stored under %s, and `cargoship delete` deletes an upload stored there with its "+
+			"manifest, but refuses one with no manifest whose objects are there; the commands that list uploads don't "+
+			"look there (#2141).", stored)
 		resumed = fmt.Sprintf("A resume would store the upload's manifest under %s, apart from the objects the stopped "+
-			"run stored under %s, so the upload couldn't be deleted.", manifestAt, stored)
+			"run stored under %s, so the upload would be held rooted (#2141): a version built on it stores a full "+
+			"version, and `cargoship dataset prune` refuses its dataset, until it is moved to the prefix or deleted.",
+			manifestAt, stored)
 	}
 	return fmt.Sprintf("refusing to resume upload %[1]s: %[2]s records the prefix %[3]q, %[4]s The stopped run's "+
 		"objects are %[5]s, and, if a release since v0.44.0 saved its progress, its partial manifest is at %[6]s, or "+
