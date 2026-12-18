@@ -825,8 +825,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     takes only `s3:PutObject` when it is stored as a new version beside the
     dataset's encrypted ones. Stored at an encrypted version's upload ID, it also
     takes `s3:DeleteObject`, since a read prefers the encrypted manifest's object.
-    So a deny of `s3:DeleteObject`, or Object Lock, leaves it only a new version's
-    place. A version sealed over it is refused, as above.
+    So a deny of `s3:DeleteObject` leaves it only a new version's place. Object
+    Lock doesn't: on a versioned bucket a `DELETE` without a version ID adds a
+    delete marker, which retention and legal holds don't prevent, and a read of
+    the encrypted manifest's key then finds no object there. The locked version
+    is kept, for an audit to find and to recover from. A version sealed over it
+    is refused, as above.
 
   Neither plain `verify` nor `sync`'s check of the chain it builds on refuses a
   planted version that names an encrypted version's objects, as a compacted
