@@ -696,11 +696,12 @@ const fleetFullVersionWay = "(the `sync --force` this refusal names in full at i
 // and its data under the bucket's default encryption: its config gets a key
 // first. #2513 review 2, N-a: sentences of their own, after the one that
 // names the full version; and a cycle that trusts the keys builds instead,
-// naming no command, so the command is a refused cycle's.
+// naming no command, so the command is a refused cycle's. The #2513 review,
+// round 3, N2: what the command stores as configured now, a plaintext
+// manifest, is the refusal's last words' (the cmd package's
+// fleetForceSync), so it isn't said here too.
 const fleetKeylessFullWay = "To store one encrypted, set s3_config.kms_key_id and `encrypt_manifest: true` in the " +
-	"config first: the `sync --force` a refused cycle then names in full stores it under that key. As configured now, " +
-	"with no key, the one this refusal names stores a plaintext manifest, the dataset's file names in the clear, and " +
-	"its data under the bucket's default encryption, outside any key of the dataset's."
+	"config first: the `sync --force` a refused cycle then names in full stores it under that key."
 
 // fullWays is fullVersionWays, or fleetFullVersionWay for an agent run with a
 // config (#2497).
