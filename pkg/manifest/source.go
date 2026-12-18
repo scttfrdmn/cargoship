@@ -156,6 +156,38 @@ func checkUploadID(m *Manifest, requested, location string) error {
 	return &UploadIDMismatchError{Requested: requested, Recorded: m.UploadID, Location: location}
 }
 
+// RootedReadRefusedError is a read with DownloadOptions.RootedLocation that
+// found no manifest of upload UploadID at the current or the legacy location
+// under Prefix in Bucket, NotFound, and that S3 then refused under Root(),
+// where a release before v0.44.0 stored an upload to s3://b//p (#2486). It
+// is that not-found (Unwrap), as S3 refuses the GET of a key outside the
+// caller's policy and of a missing key without s3:ListBucket alike, so
+// nothing says the manifest is there: Err is the refusal. #2529 review, M1:
+// a refusal of the chain read names the ways out from its fields.
+type RootedReadRefusedError struct {
+	// NotFound is the not-found of the current and the legacy location.
+	NotFound error
+	// Bucket and Prefix are where the manifest was read, and UploadID the
+	// upload it was read as.
+	Bucket, Prefix, UploadID string
+	// Err is S3's refusal of the read under Root().
+	Err error
+}
+
+// Root is where S3 refused the read: "/p/uploads/<id>/".
+func (e *RootedReadRefusedError) Root() string {
+	return rootedUploadsPrefix(e.Prefix) + e.UploadID + "/"
+}
+
+func (e *RootedReadRefusedError) Error() string {
+	return fmt.Sprintf("%v (and S3 refused the read of s3://%s/%s, where it may be, as a release before v0.44.0 stored "+
+		"an upload to s3://%s//%s there: %v)", e.NotFound, e.Bucket, e.Root(), e.Bucket, NormalizePrefix(e.Prefix), e.Err)
+}
+
+// Unwrap returns NotFound: the read is a not-found, as it was before the
+// rooted location was looked at.
+func (e *RootedReadRefusedError) Unwrap() error { return e.NotFound }
+
 // DownloadOptions are the choices a manifest read takes (#1426).
 type DownloadOptions struct {
 	// AllowRelocated reads a manifest that records another upload ID than the
@@ -173,9 +205,16 @@ type DownloadOptions struct {
 	// it kept the slash after the bucket, so it recorded the prefix "/p".
 	// That is looked at last, when there is no manifest at the current or the
 	// legacy location, and ManifestSource.Rooted says the manifest was read
-	// there. A refusal there is reported as that not-found. It is for the
-	// commands that read an upload by its URL and write nothing of it; no
-	// writer looks there, and no lister.
+	// there. A refusal there is reported as that not-found, a
+	// *RootedReadRefusedError. It is for the commands that read an upload by
+	// its URL and write nothing of it, and for the chain reads of the
+	// commands that build versions (#2486). Only a manifest that records "/p"
+	// is read there, as that release stored it (#2529 review, I1): the
+	// judgment of a version held rooted (HeldRootedAt) looks at the prefix
+	// the manifest records, not where it was read, so one that records
+	// another prefix, moved or written there by hand, would be built on, and
+	// is refused. A version read there is then held rooted, and the build
+	// commands build none on it (#2141). No lister looks there.
 	RootedLocation bool
 }
 
