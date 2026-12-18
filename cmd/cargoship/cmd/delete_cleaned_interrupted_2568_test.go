@@ -252,13 +252,13 @@ func TestKeepOthersOpen_KeepsWhatIsNoFileOfTheRoot(t *testing.T) {
 	mpu := func(key string) types.MultipartUpload { return types.MultipartUpload{Key: aws.String(key)} }
 	outside, dotted, own := rooted+"big.bin", cleaned+"files/a/../big.bin", "x//y/uploads/V/shard-0/chunk-0.tar.zst"
 	open := openUploads{stale: []types.MultipartUpload{mpu(outside), mpu(dotted), mpu(own)}}
-	kept, err := keepOthersOpen(t.Context(), nil, []string{cleaned, rooted}, &open)
+	kept, err := keepOthersOpen(t.Context(), nil, &manifest.Manifest{}, []string{cleaned, rooted}, &open)
 	require.NoError(t, err)
 	assert.Equal(t, []string{outside, dotted}, mpuKeys(kept))
 	assert.Equal(t, []string{own}, mpuKeys(open.stale))
 
 	open = openUploads{stale: []types.MultipartUpload{mpu(outside)}}
-	kept, err = keepOthersOpen(t.Context(), nil, nil, &open)
+	kept, err = keepOthersOpen(t.Context(), nil, &manifest.Manifest{}, nil, &open)
 	require.NoError(t, err)
 	assert.Empty(t, kept, "one of an upload that isn't held rooted, nor takes files from there, is aborted as before")
 	assert.Equal(t, []string{outside}, mpuKeys(open.stale))
@@ -280,4 +280,36 @@ func TestPrintKeptOpen_NamesEachRoot(t *testing.T) {
 	b.Reset()
 	printKeptOpen(&b, "b", []string{cleaned, rooted}, nil)
 	assert.Empty(t, b.String())
+}
+
+// TestFilesRootOf pins where a delete takes an upload's files to be under
+// one of its roots under the prefix cleaned, to judge a multipart upload
+// there by (the #2574 review, N-b): the root itself when the manifest names
+// a file directly under it, as a release before v0.44.0 stored one, and its
+// files/ otherwise.
+func TestFilesRootOf(t *testing.T) {
+	const root = "/x/y/uploads/V/"
+	of := func(keys ...string) *manifest.Manifest {
+		m := &manifest.Manifest{}
+		for _, k := range keys {
+			m.Files = append(m.Files, manifest.FileEntry{S3Key: k})
+		}
+		return m
+	}
+	for _, tc := range []struct {
+		name string
+		m    *manifest.Manifest
+		want string
+	}{
+		{name: "a release before v0.44.0", m: of(root+"a.txt", root+"d/b.txt"), want: root},
+		{name: "a release from v0.44.0", m: of(root+"files/a.txt", root+"files/d/b.txt"), want: root + "files/"},
+		{name: "a resume of a state a release before v0.44.0 saved", m: of(root+"files/a.txt", root+"d/b.txt"), want: root},
+		{name: "files under another root", m: of("x//y/uploads/V/files/a.txt"), want: root + "files/"},
+		{name: "no file yet", m: of(), want: root + "files/"},
+		{name: "no manifest", want: root + "files/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, filesRootOf(tc.m, root))
+		})
+	}
 }

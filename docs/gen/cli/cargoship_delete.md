@@ -44,11 +44,13 @@ X/Y/uploads/&lt;id&gt;/ (in its files/ from v0.44.0). They go with it, as a
 completed upload's do, and so do the files its run stored in that files/
 after it last saved the partial manifest, by the rule a resume deletes those
 by: none in an upload root that holds an upload's manifest. A multipart
-upload a stopped run left open there is aborted with it only when it is in
-that files/, in no upload root that holds an upload's manifest or that is
-below the upload's own; the plan names any other, Not aborted, and leaves it
-open. A file there written in the last 5 minutes, or a multipart upload there
-that received a part in the last 15, refuses the delete too
+upload a stopped run left open there is aborted with it only when it is where
+the files are (in that files/, or, as its manifest records them before
+v0.44.0, directly under X/Y/uploads/&lt;id&gt;/), in no upload root that holds an
+upload's manifest or that is below the upload's own; the plan names any
+other, Not aborted, and leaves it open. A file there written in the last 5
+minutes, or a multipart upload there that received a part in the last 15,
+refuses the delete too
 (https://github.com/scttfrdmn/cargoship/issues/2568).
 
 An interrupted upload whose partial manifest can't be read (it is corrupt, or

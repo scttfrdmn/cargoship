@@ -564,26 +564,36 @@ func TestDelete_DeletesNothingOfAnInterruptedUploadWhoseCleanedRootCantBeListed(
 // of that upload's multipart upload. It aborts one there only by the rule
 // it aborts one under x/y/uploads/<id>/ by, and names the others: one in an
 // upload root that holds a manifest, one in an upload root below the
-// upload's own (N-a), and one outside its files/.
+// upload's own (N-a), and one outside its files/. The #2574 review, N-b: for
+// one a release before v0.44.0 stored, with its files directly under that
+// root, not in a files/, its own was named so too, "at a key outside its
+// files/"; it is judged by the same rule, with the root as its files'.
 func TestDelete_KeepsOpenAMultipartUploadUnderTheRootedCleanedRootThatMayBeAnotherUploads(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// at is the key of the multipart upload under the upload's root
 		// there; held stores a manifest in its upload root; aborted is
-		// whether the delete aborts it.
-		at            string
-		held, aborted bool
+		// whether the delete aborts it; before044 lays the upload out as
+		// v0.43.1 stored it, which is complete.
+		at                       string
+		held, aborted, before044 bool
 	}{
 		{name: "in another upload's root", at: "files/sub/uploads/20240101-b/big.bin", held: true},
 		{name: "in an upload root below its own", at: "files/sub/uploads/20240101-b/big.bin"},
 		{name: "outside its files/", at: "big.bin"},
 		{name: "in its files/", at: "files/big.bin", aborted: true},
+		{name: "v0.43.1, beside its files", at: "d/big.bin", aborted: true, before044: true},
+		{name: "v0.43.1, in another upload's root", at: "sub/uploads/20240101-b/big.bin", held: true, before044: true},
+		{name: "v0.43.1, in an upload root below its own", at: "sub/uploads/20240101-b/big.bin", before044: true},
 	} {
 		for _, interrupted := range []bool{false, true} {
+			if interrupted && tc.before044 {
+				continue
+			}
 			t.Run(tc.name+map[bool]string{false: "", true: ", interrupted"}[interrupted], func(t *testing.T) {
 				e := newVersionedUploadEmulator(t)
 				id := e.uploadedIDWith(t, writeSourceTree(t, files2143), "x//y", "--force-direct-upload")
-				e.rootedCleaned2143(t, id, true)
+				e.rootedCleaned2143(t, id, !tc.before044)
 				if interrupted {
 					e.interruptUpload(t, "x//y", id)
 				}

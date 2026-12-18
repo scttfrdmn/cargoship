@@ -91,11 +91,13 @@ X/Y/uploads/<id>/ (in its files/ from v0.44.0). They go with it, as a
 completed upload's do, and so do the files its run stored in that files/
 after it last saved the partial manifest, by the rule a resume deletes those
 by: none in an upload root that holds an upload's manifest. A multipart
-upload a stopped run left open there is aborted with it only when it is in
-that files/, in no upload root that holds an upload's manifest or that is
-below the upload's own; the plan names any other, Not aborted, and leaves it
-open. A file there written in the last 5 minutes, or a multipart upload there
-that received a part in the last 15, refuses the delete too
+upload a stopped run left open there is aborted with it only when it is where
+the files are (in that files/, or, as its manifest records them before
+v0.44.0, directly under X/Y/uploads/<id>/), in no upload root that holds an
+upload's manifest or that is below the upload's own; the plan names any
+other, Not aborted, and leaves it open. A file there written in the last 5
+minutes, or a multipart upload there that received a part in the last 15,
+refuses the delete too
 (https://github.com/scttfrdmn/cargoship/issues/2568).
 
 An interrupted upload whose partial manifest can't be read (it is corrupt, or
@@ -356,7 +358,7 @@ Examples:
 			// another dataset's uploads/ tree, so a stale one there is
 			// aborted only by the rule one under x/y/uploads/<id>/ is
 			// (keepOthersOpen); the others are named, and left open.
-			keptOpen, err := keepOthersOpen(ctx, manifest.NewStoredUploads(s3Client, bucket), rooted.cleanedRoots(), open)
+			keptOpen, err := keepOthersOpen(ctx, manifest.NewStoredUploads(s3Client, bucket), m, rooted.cleanedRoots(), open)
 			if err != nil {
 				return fmt.Errorf("unable to check the multipart uploads of upload %s, so nothing was deleted: %w", uploadID, err)
 			}
@@ -556,7 +558,7 @@ Examples:
 			// (keepOthersOpen).
 			var mpuCleaned string
 			if c := strings.TrimSuffix(leftRoot, "files/"); leftRoot != "" && len(underRoots(dataKeys, []string{c})) > 0 {
-				co, kept, err := cleanedOpenUploads(ctx, s3Client, manifest.NewStoredUploads(s3Client, bucket), bucket, c)
+				co, kept, err := cleanedOpenUploads(ctx, s3Client, manifest.NewStoredUploads(s3Client, bucket), m, bucket, c)
 				if err != nil {
 					return fmt.Errorf("unable to list the multipart uploads of upload %s, so nothing was deleted: %w", uploadID, err)
 				}
@@ -879,12 +881,12 @@ Examples:
 				if err != nil {
 					return fmt.Errorf("unable to re-check the multipart uploads of upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
 				}
-				keptNow, err := keepOthersOpen(ctx, manifest.NewStoredUploads(s3Client, bucket), rooted.cleanedRoots(), now) // the #2574 review, F1
+				keptNow, err := keepOthersOpen(ctx, manifest.NewStoredUploads(s3Client, bucket), m, rooted.cleanedRoots(), now) // the #2574 review, F1
 				if err != nil {
 					return fmt.Errorf("unable to re-check the multipart uploads of upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
 				}
 				if mpuCleaned != "" { // #2572 review, I1
-					co, kept, err := cleanedOpenUploads(ctx, s3Client, manifest.NewStoredUploads(s3Client, bucket), bucket, mpuCleaned)
+					co, kept, err := cleanedOpenUploads(ctx, s3Client, manifest.NewStoredUploads(s3Client, bucket), m, bucket, mpuCleaned)
 					if err != nil {
 						return fmt.Errorf("unable to re-check the multipart uploads of upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
 					}
@@ -3068,14 +3070,14 @@ func cleanedNotLookedAt(bucket, prefix, root, why string) string {
 // by multipart upload (the #2572 review, I1). One receiving parts is such a
 // run still storing it, and refuses the delete (openUploads.refusal); a
 // stale one is aborted with the upload unless it may be another upload's,
-// kept (keepOthersOpen).
-func cleanedOpenUploads(ctx context.Context, client s3MultipartAPI, stored *manifest.StoredUploads, bucket, root string) (
-	open openUploads, kept []types.MultipartUpload, err error) {
+// kept (keepOthersOpen, by m, the upload's manifest).
+func cleanedOpenUploads(ctx context.Context, client s3MultipartAPI, stored *manifest.StoredUploads, m *manifest.Manifest,
+	bucket, root string) (open openUploads, kept []types.MultipartUpload, err error) {
 	open, _, err = listOpenUploadsUnder(ctx, client, bucket, []string{root}, "")
 	if err != nil {
 		return open, nil, err
 	}
-	kept, err = keepOthersOpen(ctx, stored, []string{root}, &open)
+	kept, err = keepOthersOpen(ctx, stored, m, []string{root}, &open)
 	return open, kept, err
 }
 
@@ -3086,14 +3088,15 @@ func cleanedOpenUploads(ctx context.Context, client s3MultipartAPI, stored *mani
 // for one held rooted: each is in the uploads/ tree of the prefix it was
 // cleaned to, another dataset's. A stale one there is aborted only when a
 // resume's sweep would delete an object at its key (manifest.LeftoverFree):
-// in the root's files/, under a key with no ".", ".." or empty segment
-// there, in no upload root that holds an upload's manifest, and in none
-// below the upload's own. One in such a root below, which the sweep aborts,
-// is kept too, as the object beside it is (the #2574 review, F1 and N-a).
-// One under no root of roots stays stale. A root whose manifests can't be
-// checked is an error, as it is for an object there (deletablePriors).
-func keepOthersOpen(ctx context.Context, stored *manifest.StoredUploads, roots []string, open *openUploads) (
-	kept []types.MultipartUpload, err error) {
+// where the files of m, the upload's manifest, are stored there
+// (filesRootOf), under a key with no ".", ".." or empty segment there, in
+// no upload root that holds an upload's manifest, and in none below the
+// upload's own. One in such a root below, which the sweep aborts, is kept
+// too, as the object beside it is (the #2574 review, F1 and N-a). One under
+// no root of roots stays stale. A root whose manifests can't be checked is
+// an error, as it is for an object there (deletablePriors).
+func keepOthersOpen(ctx context.Context, stored *manifest.StoredUploads, m *manifest.Manifest, roots []string,
+	open *openUploads) (kept []types.MultipartUpload, err error) {
 	var stale []types.MultipartUpload
 	for _, u := range open.stale {
 		key := aws.ToString(u.Key)
@@ -3102,7 +3105,7 @@ func keepOthersOpen(ctx context.Context, stored *manifest.StoredUploads, roots [
 			stale = append(stale, u)
 			continue
 		}
-		fate, err := manifest.CleanedLeftoverOf(ctx, stored, roots[i]+"files/", key)
+		fate, err := manifest.CleanedLeftoverOf(ctx, stored, filesRootOf(m, roots[i]), key)
 		switch {
 		case err != nil:
 			return nil, fmt.Errorf("check whether another upload stores %s: %w", key, err)
@@ -3114,6 +3117,27 @@ func keepOthersOpen(ctx context.Context, stored *manifest.StoredUploads, roots [
 	}
 	open.stale = stale
 	return kept, nil
+}
+
+// filesRootOf returns where under root, one of its roots under its prefix as
+// path.Join cleaned it, direct upload m's files are stored, by the keys m
+// records (the #2574 review, N-b): root itself when m names a file directly
+// under it, as a release from v0.31.0 to v0.43.x stored one, at
+// x/y/uploads/<id>/<path>, and its files/ otherwise, where a release from
+// v0.44.0 to v0.51.1 stored them. A manifest that names no file there, as a
+// partial one saved before its run stored one doesn't, gets files/, which
+// takes less.
+func filesRootOf(m *manifest.Manifest, root string) string {
+	files := root + "files/"
+	if m == nil {
+		return files
+	}
+	for _, f := range m.Files {
+		if strings.HasPrefix(f.S3Key, root) && !strings.HasPrefix(f.S3Key, files) {
+			return root
+		}
+	}
+	return files
 }
 
 // printKeptOpen names on w kept, the stale multipart uploads under roots, in
