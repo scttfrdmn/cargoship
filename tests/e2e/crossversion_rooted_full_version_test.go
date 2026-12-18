@@ -30,12 +30,29 @@ import (
 // nothing, continues the dataset, names no key of the versions v0.43.1
 // stored, and passes verify --deep and a restore --all; the next version
 // builds on it.
+//
+// #2486: the same resume of a v0.43.1 child moved only the child's manifest,
+// so its parent's is still under /archives/uploads/<id>/. sync and upload read
+// a chain only at archives/uploads/, so upload refused with NoSuchKey and
+// advised a new dataset; it reads the parent there now, and stores the full
+// version.
 func TestCrossVersionRootedChain_BuildsAFullVersion(t *testing.T) {
-	for _, set := range []string{"rooted-direct", "rooted-chain"} {
-		t.Run(set, func(t *testing.T) {
+	for _, tc := range []struct {
+		set      string
+		onlyHead bool // only the head's manifest is moved (#2486)
+	}{
+		{set: "rooted-direct"},
+		{set: "rooted-chain"},
+		{set: "rooted-chain", onlyHead: true},
+	} {
+		set := tc.set
+		name, bucket := set, "full-v0-43-1-"+set
+		if tc.onlyHead {
+			name, bucket = set+", the parent's manifest under the rooted prefix", bucket+"-parent-rooted"
+		}
+		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(archivesDir, "v0.43.1", set)
 			fm := loadFixtureManifest(t, dir)
-			bucket := "full-v0-43-1-" + set
 			if err := createBucket(substrateURL, bucket); err != nil {
 				t.Fatalf("create bucket: %v", err)
 			}
@@ -52,6 +69,10 @@ func TestCrossVersionRootedChain_BuildsAFullVersion(t *testing.T) {
 			for id := fm.UploadID; id != ""; {
 				stored = append(stored, id)
 				rooted := "/" + fixturePrefix + "/uploads/" + id + "/manifest.json.gz"
+				if tc.onlyHead && len(stored) > 1 {
+					id = previousOf(t, c, bucket, rooted) // left where v0.43.1 stored it
+					continue
+				}
 				id = moveManifest2141(t, c, bucket, rooted, strings.TrimPrefix(rooted, "/"))
 			}
 			if set == "rooted-chain" && len(stored) < 2 {
@@ -76,7 +97,8 @@ func TestCrossVersionRootedChain_BuildsAFullVersion(t *testing.T) {
 			// tree finds them. The full version builds on nothing, so one
 			// that leaves out most of them is refused, as sync's is (#1639).
 			for _, id := range stored {
-				v, err := manifest.DownloadFromS3(ctx, c, bucket, fixturePrefix, id)
+				v, _, err := manifest.DownloadFromS3WithOptions(ctx, c, nil, bucket, fixturePrefix, id,
+					manifest.DownloadOptions{RootedLocation: true})
 				if err != nil {
 					t.Fatalf("read upload %s: %v", id, err)
 				}
@@ -99,6 +121,9 @@ func TestCrossVersionRootedChain_BuildsAFullVersion(t *testing.T) {
 				"--region", "us-east-1")
 			if !strings.Contains(out, "#2141") || !strings.Contains(out, "full version") {
 				t.Errorf("upload doesn't say why it stores a full version:\n%s", out)
+			}
+			if strings.Contains(out, "NoSuchKey") {
+				t.Errorf("upload says a manifest of the chain wasn't found:\n%s", out)
 			}
 			full := newUploadID2141(t, bucket, before)
 			m, err := manifest.DownloadFromS3(ctx, c, bucket, fixturePrefix, full)

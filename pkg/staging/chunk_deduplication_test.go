@@ -3,6 +3,7 @@ package staging
 import (
 	"bytes"
 	"crypto/rand"
+	"slices"
 	"testing"
 	"time"
 
@@ -201,84 +202,49 @@ func TestRollingHasher(t *testing.T) {
 	assert.NotEqual(t, hash, hash3)
 }
 
-func TestJaccardSimilarity(t *testing.T) {
-	deduplicator := NewChunkDeduplicator(nil)
+func TestShingleSketch_Similarity(t *testing.T) {
+	full := func(h ...uint64) shingleSketch { return shingleSketch{hashes: h, complete: true} }
 
 	// Test identical sets
-	set1 := map[uint64]bool{1: true, 2: true, 3: true}
-	set2 := map[uint64]bool{1: true, 2: true, 3: true}
-	similarity := deduplicator.jaccardSimilarity(set1, set2)
-	assert.Equal(t, 1.0, similarity)
+	set1 := full(1, 2, 3)
+	assert.Equal(t, 1.0, set1.similarity(full(1, 2, 3)))
 
 	// Test completely different sets
-	set3 := map[uint64]bool{4: true, 5: true, 6: true}
-	similarity = deduplicator.jaccardSimilarity(set1, set3)
-	assert.Equal(t, 0.0, similarity)
+	assert.Equal(t, 0.0, set1.similarity(full(4, 5, 6)))
 
 	// Test partially overlapping sets
-	set4 := map[uint64]bool{2: true, 3: true, 4: true}
-	similarity = deduplicator.jaccardSimilarity(set1, set4)
-	assert.Equal(t, 0.5, similarity) // 2 common / 4 total = 0.5
+	assert.Equal(t, 0.5, set1.similarity(full(2, 3, 4))) // 2 common / 4 total = 0.5
 
 	// Test empty sets
-	empty1 := map[uint64]bool{}
-	empty2 := map[uint64]bool{}
-	similarity = deduplicator.jaccardSimilarity(empty1, empty2)
-	assert.Equal(t, 1.0, similarity)
+	assert.Equal(t, 1.0, full().similarity(full()))
 }
 
-func TestGenerateShingles(t *testing.T) {
-	config := DefaultDeduplicationConfig()
-	config.RollingWindowSize = 4
-	deduplicator := NewChunkDeduplicator(config)
-
+func TestNewShingleSketch(t *testing.T) {
 	testData := []byte("abcdefgh")
-	shingles := deduplicator.generateShingles(testData)
+	sketch := newShingleSketch(testData, 4)
 
-	// Should generate shingles for each window position
-	expectedWindows := len(testData) - config.RollingWindowSize + 1
-	assert.Equal(t, expectedWindows, len(shingles))
+	// Should hold a shingle for each window position
+	assert.Equal(t, len(testData)-4+1, len(sketch.hashes))
+	assert.True(t, sketch.complete)
+	assert.True(t, slices.IsSorted(sketch.hashes))
 
 	// Test with data smaller than window
-	smallData := []byte("ab")
-	smallShingles := deduplicator.generateShingles(smallData)
-	assert.Equal(t, 0, len(smallShingles))
+	assert.Empty(t, newShingleSketch([]byte("ab"), 4).hashes)
 }
 
 func TestEstimateDeltaSize(t *testing.T) {
-	deduplicator := NewChunkDeduplicator(nil)
+	// Identical data: the delta's metadata alone
+	assert.Equal(t, int64(64), estimateDeltaSize(2048, 1.0))
+	// A content type's bonus takes a similarity over 1, which is all alike
+	assert.Equal(t, int64(64), estimateDeltaSize(2048, 1.1))
 
-	// Create larger test data (above threshold)
-	basePattern := []byte("The quick brown fox jumps")
-	baseData := make([]byte, 2048)
-	for i := range baseData {
-		baseData[i] = basePattern[i%len(basePattern)]
-	}
+	// Completely different data
+	assert.Equal(t, int64(2048+64), estimateDeltaSize(2048, 0))
 
-	// Test identical data
-	identicalData := make([]byte, 2048)
-	copy(identicalData, baseData)
-	deltaSize := deduplicator.estimateDeltaSize(identicalData, baseData)
-	assert.True(t, deltaSize < int64(len(identicalData)))
-
-	// Test completely different data
-	differentPattern := []byte("Completely different content here")
-	differentData := make([]byte, 2048)
-	for i := range differentData {
-		differentData[i] = differentPattern[i%len(differentPattern)]
-	}
-	deltaSize = deduplicator.estimateDeltaSize(differentData, baseData)
-	assert.True(t, deltaSize > 0)
-
-	// Test slightly modified data (90% same, 10% different)
-	modifiedData := make([]byte, 2048)
-	copy(modifiedData, baseData)
-	for i := 0; i < len(modifiedData); i += 10 {
-		modifiedData[i] = 'X' // Change every 10th byte
-	}
-	deltaSize = deduplicator.estimateDeltaSize(modifiedData, baseData)
-	assert.True(t, deltaSize > 0)
-	assert.True(t, deltaSize < int64(len(modifiedData)))
+	// 90% alike
+	deltaSize := estimateDeltaSize(2048, 0.9)
+	assert.Equal(t, int64(205+64), deltaSize)
+	assert.True(t, deltaSize < 2048)
 }
 
 func TestCalculateEntropy(t *testing.T) {

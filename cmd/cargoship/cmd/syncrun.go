@@ -4611,6 +4611,11 @@ func (s syncManifestStore) sourcedFetcher(head *manifest.Manifest, srcs map[stri
 	encrypted := head != nil && head.Encryption != nil && head.Encryption.ManifestEncrypted
 	return func(ctx context.Context, id string) (*manifest.Manifest, error) {
 		m, src, err := s.readVersion(ctx, id, encrypted)
+		if err != nil && manifest.IsNotFound(err) {
+			// #2486: a parent a release before v0.44.0 stored under
+			// /p/uploads/<id>/, which the chain's judgment sees held rooted.
+			m, src, err = s.rootedVersionSource(ctx, id)
+		}
 		if err == nil {
 			srcs[id] = src
 			encrypted = src.Encrypted

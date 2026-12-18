@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -92,8 +93,8 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		throttled, denied string
 		trust             bool     // --trust-plaintext-manifest
 		trustKeys         []string // --trust-manifest-key
-		// reason is what CheckHead's refusal says; failed, when it refuses
-		// nothing, the HEAD that failed it returns.
+		// reason is what CheckHead's refusal says; failed, the HEAD that
+		// failed it returns, beside any refusal (#2527 review, F3).
 		reason string
 		failed error
 		// missing is what Missing names; unheaded, a chunk not HEADed, as
@@ -160,9 +161,25 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		{name: "data under a KMS key below the refusal",
 			chain: []chainVersion{claimRefused("v3"), plain("v2"), plain("v1")}, gone: []string{"v1"},
 			reason: claimRefusedReason, unheaded: chunkOf("v1")},
+		// #2527 review, F3: the HEAD below that failed is returned beside
+		// the refusal, as the walk's lookup was before #2404, so verify
+		// says the storage was not fully checked: v1's data, below it, went
+		// unseen.
 		{name: "a HEAD below the refusal that failed",
 			chain: []chainVersion{claimRefused("v3"), plain("v2"), plain("v1")}, throttled: "v2", gone: []string{"v1"},
-			reason: claimRefusedReason, unheaded: chunkOf("v1")},
+			reason: claimRefusedReason, failed: slowDown, unheaded: chunkOf("v1")},
+		{name: "a HEAD that failed below data stored over",
+			chain: []chainVersion{storedOver("v3"), plain("v2"), plain("v1")}, throttled: "v2", gone: []string{"v1"},
+			reason: storedOverReason, failed: slowDown, unheaded: chunkOf("v1")},
+		{name: "a HEAD that failed below a sealed HEAD's refusal",
+			chain: []chainVersion{sealed("v4"), claimRefused("v3"), outside("v2"), plain("v1")}, throttled: "v2",
+			gone: []string{"v1"}, reason: claimRefusedReason, failed: slowDown, unheaded: chunkOf("v1")},
+		{name: "a HEAD that failed below an older sealed version's refusal",
+			chain: []chainVersion{sealed("v4"), sealed("v3"), storedOver("v2"), plain("v1")}, throttled: "v1",
+			reason: storedOverReason, failed: slowDown},
+		{name: "a HEAD that failed below data stored over, trusted on request",
+			chain: []chainVersion{storedOver("v3"), outside("v2"), plain("v1")}, throttled: "v2", gone: []string{"v1"},
+			trust: true, failed: slowDown, unheaded: chunkOf("v1")},
 		{name: "an encrypted version below a sealed HEAD's refusal",
 			chain: []chainVersion{sealed("v3"), claimRefused("v2"), sealed("v1")}, gone: []string{"v1"},
 			reason: claimRefusedReason, unheaded: chunkOf("v1")},
@@ -200,11 +217,14 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 			err := g.CheckHead(context.Background())
 
 			require.Error(t, err)
-			if tc.failed != nil {
-				assert.ErrorIs(t, err, tc.failed)
-			} else {
+			if tc.reason != "" {
 				assert.ErrorIs(t, err, ErrManifestDowngrade, "verify says the manifest is not trusted")
 				assert.Contains(t, err.Error(), tc.reason)
+			}
+			if tc.failed != nil {
+				assert.ErrorIs(t, err, tc.failed)
+				assert.True(t, failedApart(err, tc.failed), "the failed HEAD is a part of its own, beside any "+
+					"refusal, for verify to print on its line (#2527 review, F1): %v", err)
 			}
 			assert.Equal(t, tc.missing, g.Missing(), "the object missing below the refusal is named")
 			if tc.unheaded != "" {
@@ -212,6 +232,21 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 			}
 		})
 	}
+}
+
+// failedApart reports whether failed is err, or a part of err's join that
+// holds no refusal, as verify splits CheckHead's error (storageRefusal).
+func failedApart(err, failed error) bool {
+	j, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return errors.Is(err, failed) && !errors.Is(err, ErrManifestDowngrade)
+	}
+	for _, p := range j.Unwrap() {
+		if errors.Is(p, failed) && !errors.Is(p, ErrManifestDowngrade) {
+			return true
+		}
+	}
+	return false
 }
 
 // TestManifestStorageGuard_CheckChainJudgesTheClaimOfAVersionWhoseForeignDataPasses

@@ -53,11 +53,14 @@ func (cr *CostReporter) now() time.Time {
 // CostRecord represents a single cost record.
 //
 // Cost is the net cost: after the contract pricing (cost_control.pricing,
-// #1391), and what budgets are enforced on. OriginalCost is the cost at list
-// prices, DiscountApplied the savings (OriginalCost less Cost), and Discounts
-// the names of the discounts and price overrides applied. A record written
-// before contract pricing has DiscountApplied 0, so it reads as list = net =
-// Cost (Amount).
+// #1391), of the upload's first month, a month of storage and its requests
+// (CostEstimate.TotalCost, #2546). CheckProjectBudget enforces budgets on
+// it; the CLI's budget gate, CheckWindowBudgets, on the accrual ledger,
+// which books the storage by the day it accrues. OriginalCost is the cost at
+// list prices, DiscountApplied the savings (OriginalCost less Cost), and
+// Discounts the names of the discounts and price overrides applied. A record
+// written before contract pricing has DiscountApplied 0, so it reads as list
+// = net = Cost (Amount).
 type CostRecord struct {
 	Timestamp    time.Time `json:"timestamp"`
 	Operation    string    `json:"operation"` // "upload", "download", "storage"

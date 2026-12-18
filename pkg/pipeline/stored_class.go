@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
@@ -195,7 +194,7 @@ func (j *Job) addTotal(class types.StorageClass, o ClassTotal) {
 // the bytes archived, and what S3 stores of them (storedChunkBytes).
 func (j *Job) addSent(class types.StorageClass) {
 	stored, estimated := j.storedChunkBytes()
-	j.addTotal(class, ClassTotal{Bytes: atomic.LoadInt64(&j.ArchiveSize), Stored: stored, Objects: 1, Estimated: estimated})
+	j.addTotal(class, ClassTotal{Bytes: j.ArchiveSize.Load(), Stored: stored, Objects: 1, Estimated: estimated})
 }
 
 // addResumed counts the stored chunk a resume skips for job, in the class
@@ -235,7 +234,7 @@ func (j *Job) storedChunkBytes() (stored int64, estimated bool) {
 	if n := j.ArchiveBytesConsumed(); n > 0 {
 		return n, false
 	}
-	return atomic.LoadInt64(&j.ArchiveSize), true
+	return j.ArchiveSize.Load(), true
 }
 
 // resumedChunkBytes is what S3 stores of the chunk a resume skips for job

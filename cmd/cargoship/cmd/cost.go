@@ -90,7 +90,15 @@ Examples:
 		Short: "Estimate cost for a planned upload",
 		Long: `Estimate storage costs before uploading.
 
-Calculates monthly storage costs based on:
+Gives what the data costs each month it is kept (Monthly Cost: storage, and
+INTELLIGENT_TIERING's monitoring fee) apart from what its upload costs, once
+(One-Time Cost: the requests, and the data transfer in, which is free). First
+Month is the two together, which is how the spend recorded after an upload is
+figured. A cost budget's gate charges the storage to the end of the budget's
+window instead, and the requests once. In --json they are monthly_cost,
+one_time_cost and total_cost, each with a _list_net.
+
+Prices them on:
 - Data size (uncompressed)
 - Storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.)
 - Region-specific pricing
@@ -729,24 +737,30 @@ func runCostEstimate(ctx context.Context, region, sizeStr string, objects int64,
 
 	// #1391: each line net of the contract pricing, with its list and savings
 	// beside it when there is a contract or a saving.
+	// #2546: storage and monitoring are paid each month, the upload's
+	// requests and transfer once. The total, both, was given as a cost a
+	// month; it is the first month's.
 	v := newListNetView(cargoConfig.CostControl.Pricing.HasContract(), 4, estimate.TotalCostListNet)
-	fmt.Printf("📊 %s\n", makeHeader("Monthly Cost Breakdown"))
+	fmt.Printf("📊 %s\n", makeHeader("Cost Breakdown"))
 	fmt.Printf("   Storage Cost:     %s/month%s\n", v.usd(estimate.StorageCost), v.note(estimate.StorageCostListNet))
-	fmt.Printf("   Request Cost:     %s\n", v.text(estimate.RequestCostListNet))
 	if estimate.MonitoringCostListNet.ListCost > 0 {
 		fmt.Printf("   Monitoring:       %s/month%s\n", v.usd(estimate.MonitoringCostListNet.NetCost), v.note(estimate.MonitoringCostListNet))
 	}
-	fmt.Printf("   Data Transfer:    %s\n", v.text(estimate.DataTransferCostListNet))
+	fmt.Printf("   Request Cost:     %s one-time%s\n", v.usd(estimate.RequestCost), v.note(estimate.RequestCostListNet))
+	fmt.Printf("   Data Transfer:    %s one-time%s\n", v.usd(estimate.DataTransferCost), v.note(estimate.DataTransferCostListNet))
 	fmt.Printf("   ─────────────────────────────\n")
-	fmt.Printf("   Total Cost:       %s/month%s\n", v.usd(estimate.TotalCost), v.note(estimate.TotalCostListNet))
+	fmt.Printf("   Monthly Cost:     %s/month%s\n", v.usd(estimate.MonthlyCost), v.note(estimate.MonthlyCostListNet))
+	fmt.Printf("   One-Time Cost:    %s\n", v.text(estimate.OneTimeCostListNet))
+	fmt.Printf("   First Month:      %s\n", v.text(estimate.TotalCostListNet))
 	fmt.Println()
 
 	if v.always {
-		fmt.Printf("🎁 %s\n", makeHeader("Contract Pricing"))
+		fmt.Printf("🎁 %s\n", makeHeader("Contract Pricing, First Month"))
 		fmt.Printf("   List Cost:        $%.4f\n", estimate.TotalCostListNet.ListCost)
 		fmt.Printf("   Savings:          $%.4f\n", estimate.TotalCostListNet.Savings)
-		fmt.Printf("   Net Cost:         $%.4f (what budgets are enforced on)\n", estimate.TotalCostListNet.NetCost)
+		fmt.Printf("   Net Cost:         $%.4f\n", estimate.TotalCostListNet.NetCost)
 		fmt.Print(discountsLine("   ", estimate.DiscountsApplied))
+		fmt.Println("   Budgets are enforced on net prices: the budget gate charges the storage to the end of the budget's window, and the requests once.")
 		fmt.Println()
 	}
 

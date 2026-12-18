@@ -150,7 +150,12 @@ type CachedPrice struct {
 	fallback *pricingfallback.Fallback
 }
 
-// CostEstimate represents a cost estimate for an operation
+// CostEstimate represents a cost estimate for an operation.
+//
+// StorageCost and the monitoring fee are paid each month the data is kept,
+// and RequestCost and DataTransferCost once, when it is uploaded (#2546):
+// MonthlyCost and OneTimeCost. TotalCost is the first month's, the two
+// together, which is what an upload records as its spend.
 type CostEstimate struct {
 	StorageCost      float64           `json:"storage_cost"`
 	RequestCost      float64           `json:"request_cost"`
@@ -160,6 +165,13 @@ type CostEstimate struct {
 	EstimatedAt      time.Time         `json:"estimated_at"`
 	Discounts        DiscountBreakdown `json:"discounts"`
 	Breakdown        CostBreakdown     `json:"breakdown"`
+
+	// MonthlyCost is what the data costs each month it is kept: its storage
+	// and INTELLIGENT_TIERING's monitoring fee.
+	MonthlyCost float64 `json:"monthly_cost"`
+	// OneTimeCost is what its upload costs, once: the requests and the data
+	// transfer in.
+	OneTimeCost float64 `json:"one_time_cost"`
 
 	// PriceSources says where each price the estimate used came from (#1312,
 	// #1391): component, then price, then aws_pricing_api, fallback_pricing or
@@ -172,15 +184,19 @@ type CostEstimate struct {
 	// cost_control.require_live_pricing refuses to enforce a budget on them.
 	Fallbacks []pricingfallback.Fallback `json:"-"`
 
-	// StorageCost, RequestCost, DataTransferCost and TotalCost are net of the
-	// user's contract pricing (#1391). Each _list_net gives that figure at
-	// list prices and net, and the savings: TotalCostListNet.NetCost is
-	// TotalCost, what the budget gate enforces and what is recorded.
+	// StorageCost, RequestCost, DataTransferCost, TotalCost, MonthlyCost and
+	// OneTimeCost are net of the user's contract pricing (#1391). Each
+	// _list_net gives that figure at list prices and net, and the savings:
+	// TotalCostListNet.NetCost is TotalCost, what is recorded. The budget
+	// gate doesn't enforce TotalCost: it charges the storage to the end of
+	// the budget's window, and RequestCostListNet once (NewUploadOf).
 	StorageCostListNet      pricelist.Amount `json:"storage_cost_list_net"`
 	RequestCostListNet      pricelist.Amount `json:"request_cost_list_net"`
 	DataTransferCostListNet pricelist.Amount `json:"data_transfer_cost_list_net"`
 	MonitoringCostListNet   pricelist.Amount `json:"monitoring_cost_list_net"`
 	TotalCostListNet        pricelist.Amount `json:"total_cost_list_net"`
+	MonthlyCostListNet      pricelist.Amount `json:"monthly_cost_list_net"`
+	OneTimeCostListNet      pricelist.Amount `json:"one_time_cost_list_net"`
 	// DiscountsApplied names the discounts and price overrides that changed a
 	// price, in the order first applied.
 	DiscountsApplied []string `json:"discounts_applied,omitempty"`
@@ -501,6 +517,11 @@ func (pm *PricingManager) estimateArchival(ctx context.Context, sizeGB float64, 
 	estimate.TotalCostListNet = estimate.StorageCostListNet.Plus(estimate.RequestCostListNet).
 		Plus(estimate.DataTransferCostListNet).Plus(estimate.MonitoringCostListNet)
 	estimate.TotalCost = estimate.TotalCostListNet.NetCost
+	// #2546: storage and monitoring each month, the upload once.
+	estimate.MonthlyCostListNet = estimate.StorageCostListNet.Plus(estimate.MonitoringCostListNet)
+	estimate.MonthlyCost = estimate.MonthlyCostListNet.NetCost
+	estimate.OneTimeCostListNet = estimate.RequestCostListNet.Plus(estimate.DataTransferCostListNet)
+	estimate.OneTimeCost = estimate.OneTimeCostListNet.NetCost
 	estimate.Discounts = DiscountBreakdown{
 		OriginalCost:   estimate.TotalCostListNet.ListCost,
 		TotalDiscount:  estimate.TotalCostListNet.Savings,
@@ -1037,6 +1058,7 @@ func (pm *PricingManager) estimateNaiveUploadCost(
 	// The total includes the monitoring fee: it was added, then overwritten by
 	// this sum, so the breakdown and the total disagreed (#1276).
 	estimate.TotalCost = estimate.StorageCost + estimate.RequestCost + estimate.DataTransferCost + monitoringCost
+	estimate.MonthlyCost, estimate.OneTimeCost = estimate.StorageCost+monitoringCost, estimate.RequestCost+estimate.DataTransferCost // #2546
 
 	return estimate, nil
 }
@@ -1092,6 +1114,7 @@ func (pm *PricingManager) estimateChunkedUploadCost(
 
 	// The total includes the monitoring fee (#1276).
 	estimate.TotalCost = estimate.StorageCost + estimate.RequestCost + estimate.DataTransferCost + monitoringCost
+	estimate.MonthlyCost, estimate.OneTimeCost = estimate.StorageCost+monitoringCost, estimate.RequestCost+estimate.DataTransferCost // #2546
 
 	return estimate, nil
 }

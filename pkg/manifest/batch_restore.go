@@ -878,6 +878,9 @@ type atomicFile struct {
 	f    *os.File
 	// check is the extractor's atWrite, for a test; nil is aliasedAtWrite.
 	check func(root *os.Root, rel string) error
+	// discarded is set once discard has removed the temporary file, or said
+	// it couldn't, so a later abort says nothing again (#2533).
+	discarded bool
 }
 
 // defaultRestoreMode is the mode of a restored file when nothing records one and
@@ -973,12 +976,10 @@ func (a *atomicFile) commit() error {
 func (a *atomicFile) finish() error {
 	_ = a.f.Chmod(a.mode)
 	if err := a.f.Sync(); err != nil {
-		a.abort()
-		return fmt.Errorf("write %s: sync: %w", a.rel, err)
+		return withLeft(fmt.Errorf("write %s: sync: %w", a.rel, err), a.abort())
 	}
 	if err := a.f.Close(); err != nil {
-		_ = a.root.Remove(a.tmp)
-		return fmt.Errorf("write %s: close: %w", a.rel, err)
+		return withLeft(fmt.Errorf("write %s: close: %w", a.rel, err), a.discard())
 	}
 	return nil
 }
@@ -991,7 +992,7 @@ func (a *atomicFile) finish() error {
 func (a *atomicFile) publish() error {
 	if err := a.tryPublish(); err != nil {
 		if isWriteRefusal(err) {
-			_ = a.root.Remove(a.tmp)
+			return withLeft(err, a.discard())
 		}
 		return err
 	}
@@ -1009,11 +1010,12 @@ func (a *atomicFile) tryPublish() error {
 }
 
 // rename renames the finished temporary file over the destination. On
-// failure the temporary file is removed.
+// failure the temporary file is removed, or the failure names it as left
+// (discard, #2533): a directory that refuses the rename, as an ACL that
+// lets a file be made and none be removed does, refuses the remove too.
 func (a *atomicFile) rename() error {
 	if err := a.root.Rename(a.tmp, a.rel); err != nil {
-		_ = a.root.Remove(a.tmp)
-		return fmt.Errorf("write %s: %w", a.rel, err)
+		return withLeft(fmt.Errorf("write %s: %w", a.rel, err), a.discard())
 	}
 	return nil
 }
@@ -1041,8 +1043,7 @@ func isWriteRefusal(err error) bool {
 // was, to be committed as another name or aborted (#2105 review, L1).
 func (a *atomicFile) commitAs(rel string, mode os.FileMode) error {
 	if fi, err := a.root.Lstat(rel); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		a.abort()
-		return fmt.Errorf("refusing to restore %s: destination path is a symlink", rel)
+		return withLeft(fmt.Errorf("refusing to restore %s: destination path is a symlink", rel), a.abort())
 	}
 	if err := a.refusalAt(rel); err != nil {
 		return err
@@ -1054,10 +1055,60 @@ func (a *atomicFile) commitAs(rel string, mode os.FileMode) error {
 	return a.rename()
 }
 
-// abort discards the temporary file. The destination is never touched.
-func (a *atomicFile) abort() {
+// abort discards the temporary file, and returns nil, or what it left
+// (discard). The destination is never touched.
+func (a *atomicFile) abort() error {
 	_ = a.f.Close()
-	_ = a.root.Remove(a.tmp)
+	return a.discard()
+}
+
+// discard removes the temporary file. When it can't, it returns a
+// *tempLeft, the error that names the file as left there: where it is,
+// escaped, why, and when it can be deleted (#2533). A directory whose ACL
+// lets a file be made and none be removed (macOS), or with the append-only
+// attribute (Linux), refused the rename and then the remove, and the file's
+// bytes were left under a .cargoship-restore-<hex>.tmp name, unsaid, as a
+// probe's file was (#2490). The same ACL or attribute usually keeps the
+// user from deleting it too. One already gone, as after it was renamed into
+// place, is nothing left; so is one discard has already tried to remove, and
+// named, if it was left.
+func (a *atomicFile) discard() error {
+	if a.discarded {
+		return nil
+	}
+	a.discarded = true
+	err := a.root.Remove(a.tmp)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return &tempLeft{path: filepath.Join(a.root.Name(), filepath.FromSlash(a.tmp)), why: errOf(err)}
+}
+
+// tempLeft is what discard left: the temporary file at path, which it
+// couldn't remove, for why. Said in a file's failure, it says the file's
+// bytes are there, and not that they are the file's: discarded after a
+// checksum mismatch, they aren't (#2552 review, N2).
+type tempLeft struct {
+	path string
+	why  error
+}
+
+func (l *tempLeft) Error() string {
+	return fmt.Sprintf("its temporary file %q, holding the bytes written for it (not a restored copy), is left there, "+
+		"as it couldn't be removed (%v): %s", l.path, l.why, deleteLeftOnce)
+}
+
+// withLeft is err, a file's failure, and then left, what discarding its
+// temporary file left there (discard), when it left one; left is said, not
+// wrapped, so it doesn't change what err is.
+func withLeft(err, left error) error {
+	if left == nil {
+		return err
+	}
+	if err == nil {
+		return left
+	}
+	return fmt.Errorf("%w; %v", err, left)
 }
 
 // writeContained writes data to relPath inside root with mode's permission
@@ -1068,8 +1119,7 @@ func writeContained(root *os.Root, relPath string, data []byte, mode os.FileMode
 		return err
 	}
 	if _, err := a.Write(data); err != nil {
-		a.abort()
-		return fmt.Errorf("write %s: %w", relPath, err)
+		return withLeft(fmt.Errorf("write %s: %w", relPath, err), a.abort())
 	}
 	return a.commit()
 }
@@ -3047,9 +3097,11 @@ func (se *SelectiveExtractor) writeDirectFiles(r io.Reader, files []*FileEntry, 
 	var totalBytes int64
 	var firstRel string  // a verified copy later entries are written from
 	var kept *atomicFile // the first file, refused as it was written, when firstRel is its temporary file
+	var keptAt int       // where kept's refusal is in refused
 	defer func() {
 		if kept != nil {
-			kept.abort()
+			// #2533: its refusal says what its temporary file left.
+			(*refused)[keptAt] = withLeft((*refused)[keptAt], kept.abort())
 		}
 	}()
 	for _, entry := range files {
@@ -3075,7 +3127,7 @@ func (se *SelectiveExtractor) writeDirectFiles(r io.Reader, files []*FileEntry, 
 		if isWriteRefusal(err) {
 			*refused = append(*refused, err)
 			if f != nil {
-				kept, firstRel = f, f.tmp
+				kept, keptAt, firstRel = f, len(*refused)-1, f.tmp
 			}
 			continue
 		}
@@ -3109,23 +3161,22 @@ func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, r
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(a, h), r)
 	if err != nil {
-		a.abort()
-		return 0, nil, fmt.Errorf("read %s: %w", entry.Path, err)
+		return 0, nil, withLeft(fmt.Errorf("read %s: %w", entry.Path, err), a.abort())
 	}
 	// #270: never write corrupt bytes. If the downloaded object doesn't match
 	// the recorded checksum, discard it and let the caller count it as failed
 	// rather than restoring a bad file.
 	if se.digestMismatch(entry, h.Sum(nil)) {
-		a.abort()
-		return 0, nil, fmt.Errorf("checksum mismatch for %s: stored object does not match manifest", entry.Path)
+		return 0, nil, withLeft(fmt.Errorf("checksum mismatch for %s: stored object does not match manifest", entry.Path),
+			a.abort())
 	}
 	// #905: a direct object is the file's raw bytes, so its length must match
 	// the recorded size. Without this, a file with no recorded checksum and an
 	// empty or short object was written short and counted as restored. Part of
 	// verification: --no-verify restores the stored bytes as they are.
 	if se.verify && n != entry.Size {
-		a.abort()
-		return 0, nil, fmt.Errorf("%s: stored object is %d bytes but the manifest records %d", entry.Path, n, entry.Size)
+		return 0, nil, withLeft(fmt.Errorf("%s: stored object is %d bytes but the manifest records %d", entry.Path, n,
+			entry.Size), a.abort())
 	}
 	if err := a.finish(); err != nil {
 		return 0, nil, err
@@ -3135,7 +3186,7 @@ func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, r
 			if keep {
 				return 0, a, err
 			}
-			a.abort()
+			err = withLeft(err, a.abort())
 		}
 		return 0, nil, err
 	}
@@ -3996,7 +4047,7 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 // extractChunk is extractFromChunk, adding to refused each file refused as
 // it is published.
 func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*FileEntry, root *os.Root, destDir string,
-	refused *[]error) (int, int64, error) {
+	refused *[]error) (_ int, _ int64, err error) {
 	want := make(map[string]*FileEntry, len(files))
 	dups := make(map[string][]*FileEntry) // content hash -> duplicates to write from it
 	dupSizes := make(map[int64]bool)
@@ -4020,7 +4071,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 	var held []heldFile
 	defer func() {
 		for _, h := range held {
-			h.f.abort()
+			err = withLeft(err, h.f.abort()) // #2533: published, it left nothing
 		}
 	}()
 
@@ -4255,19 +4306,19 @@ func (se *SelectiveExtractor) streamMember(tr io.Reader, s3Key string, hdr *tar.
 		// Discard the partial copy. An absent file is a correct, loud outcome; a
 		// short one that looks complete is not. A file that already existed at
 		// this path is left untouched (#907).
-		f.abort()
+		left := f.abort()
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			return 0, nil, nil, fmt.Errorf("truncated archive: %s declares %d bytes but the stored chunk %q ended after %d",
-				entry.Path, hdr.Size, s3Key, written)
+			return 0, nil, nil, withLeft(fmt.Errorf("truncated archive: %s declares %d bytes but the stored chunk %q "+
+				"ended after %d", entry.Path, hdr.Size, s3Key, written), left)
 		}
-		return 0, nil, nil, fmt.Errorf("read %s from chunk %q: %w", entry.Path, s3Key, err) // #2366
+		return 0, nil, nil, withLeft(fmt.Errorf("read %s from chunk %q: %w", entry.Path, s3Key, err), left) // #2366
 	}
 	sum := h.Sum(nil)
 	// No algorithm pre-gate: digestMismatch fails closed on an algorithm it
 	// cannot recompute (CSH-SEC-005) rather than writing unchecked bytes.
 	if se.digestMismatch(entry, sum) {
-		f.abort()
-		return 0, nil, nil, fmt.Errorf("checksum mismatch for %s in chunk %q: stored data does not match manifest", entry.Path, s3Key)
+		return 0, nil, nil, withLeft(fmt.Errorf("checksum mismatch for %s in chunk %q: stored data does not match "+
+			"manifest", entry.Path, s3Key), f.abort())
 	}
 	if hold {
 		if err := f.finish(); err != nil {
@@ -4301,7 +4352,8 @@ func (se *SelectiveExtractor) streamMember(tr io.Reader, s3Key string, hdr *tar.
 // refused entry's temporary file until the call ends, or the scratch file,
 // which becomes the next duplicate instead.
 func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key string, hdr *tar.Header, entry *FileEntry,
-	dups map[string][]*FileEntry, root *os.Root, destDir string, hold bool, refused *[]error) (int, int64, *heldFile, error) {
+	dups map[string][]*FileEntry, root *os.Root, destDir string, hold bool, refused *[]error) (_ int, _ int64, _ *heldFile,
+	err error) {
 	var restored int
 	var written int64
 	var src string // a written copy of the member, once one exists
@@ -4323,7 +4375,10 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key strin
 			kept = &heldFile{f: f, entry: entry, n: n}
 		} else if err := f.tryPublish(); isWriteRefusal(err) {
 			*refused = append(*refused, err)
-			defer f.abort() // once the duplicates are copied from it
+			at := len(*refused) - 1
+			defer func() { // once the duplicates are copied from it; #2533: its refusal says what it left
+				(*refused)[at] = withLeft((*refused)[at], f.abort())
+			}()
 		} else if err != nil {
 			return 0, 0, nil, err
 		} else {
@@ -4333,15 +4388,16 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key strin
 			written += n
 		}
 	} else {
-		var err error
-		if scratch, sum, err = spoolMember(tr, s3Key, hdr, root); err != nil {
-			return 0, 0, nil, err
+		var serr error
+		if scratch, sum, serr = spoolMember(tr, s3Key, hdr, root); serr != nil {
+			return 0, 0, nil, serr
 		}
 		scratch.check = se.atWrite
-		// Whatever happens below, the scratch file does not outlive this call.
+		// Whatever happens below, the scratch file does not outlive this call,
+		// or the call says it is left (#2533, scratchLeft).
 		defer func() {
 			if scratch != nil {
-				scratch.abort()
+				err = se.scratchLeft(err, scratch.abort())
 			}
 		}()
 	}
@@ -4390,6 +4446,22 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key strin
 	return restored, written, kept, nil
 }
 
+// scratchLeft is err, writeMemberAndDuplicates's failure, with left, what
+// discarding its scratch file (spoolMember) left there, said in it. When the
+// call didn't fail, left is said on the restore's warnings instead, and the
+// call still doesn't: no file's failure is about the scratch file, and as the
+// chunk's error, it would end the chunk before its other files were written,
+// and be said of each of them (#2552 review, F1).
+func (se *SelectiveExtractor) scratchLeft(err, left error) error {
+	var l *tempLeft
+	if err != nil || !errors.As(left, &l) {
+		return withLeft(err, left)
+	}
+	_, _ = fmt.Fprintf(se.warnings(), "⚠️  Couldn't remove %q, a temporary file holding a chunk member the restore "+
+		"read to match a duplicate, so it is left there (%v): %s\n", l.path, l.why, deleteLeftOnce)
+	return nil
+}
+
 // spoolMember streams the tar member hdr of the chunk at s3Key from tr to an
 // uncommitted scratch file at the top of root, returning it with the member's
 // SHA-256.
@@ -4400,8 +4472,7 @@ func spoolMember(tr io.Reader, s3Key string, hdr *tar.Header, root *os.Root) (*a
 	}
 	h := sha256.New()
 	if _, err := io.CopyN(io.MultiWriter(a, h), tr, hdr.Size); err != nil {
-		a.abort()
-		return nil, nil, fmt.Errorf("read %s from chunk %q: %w", hdr.Name, s3Key, err)
+		return nil, nil, withLeft(fmt.Errorf("read %s from chunk %q: %w", hdr.Name, s3Key, err), a.abort())
 	}
 	return a, h.Sum(nil), nil
 }
@@ -4421,8 +4492,7 @@ func copyContained(root *os.Root, src, rel string, mode os.FileMode, check func(
 	}
 	a.check = check
 	if _, err := io.Copy(a, in); err != nil {
-		a.abort()
-		return fmt.Errorf("write %s: %w", rel, err)
+		return withLeft(fmt.Errorf("write %s: %w", rel, err), a.abort())
 	}
 	return a.commit()
 }

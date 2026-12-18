@@ -57,7 +57,7 @@ func skippedIn(t *testing.T, prefix, recorded string, objects []types.Object) (t
 	}}
 	class, _, err := stage.storeFile(ctx, chunking.File{Path: "/src/a", Size: 3, ModTime: t0}, types.StorageClassStandard)
 	require.NoError(t, err)
-	require.Equal(t, int64(1), stage.filesSkipped, "the resume skips the file the entry records stored")
+	require.Equal(t, int64(1), stage.filesSkipped.Load(), "the resume skips the file the entry records stored")
 	return class, lister
 }
 
