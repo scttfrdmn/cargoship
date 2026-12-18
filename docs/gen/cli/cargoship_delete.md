@@ -43,9 +43,12 @@ v0.31.0 to v0.51.1 stored to a prefix with a // or a . or .. segment
 X/Y/uploads/&lt;id&gt;/ (in its files/ from v0.44.0). They go with it, as a
 completed upload's do, and so do the files its run stored in that files/
 after it last saved the partial manifest, by the rule a resume deletes those
-by: none in an upload root that holds an upload's manifest. A file there
-written in the last 5 minutes, or a multipart upload there that received a
-part in the last 15, refuses the delete too
+by: none in an upload root that holds an upload's manifest. A multipart
+upload a stopped run left open there is aborted with it only when it is in
+that files/, in no upload root that holds an upload's manifest or that is
+below the upload's own; the plan names any other, Not aborted, and leaves it
+open. A file there written in the last 5 minutes, or a multipart upload there
+that received a part in the last 15, refuses the delete too
 (https://github.com/scttfrdmn/cargoship/issues/2568).
 
 An interrupted upload whose partial manifest can't be read (it is corrupt, or
@@ -151,6 +154,9 @@ under /PREFIX/uploads/&lt;id&gt;/ when it stopped while storing a chunk is abort
 with the upload, for one with no manifest and for one whose manifest records
 such a prefix, and one still receiving parts refuses the delete, as under
 PREFIX/uploads/&lt;id&gt;/ (https://github.com/scttfrdmn/cargoship/issues/2484).
+A stale one under /X/Y/uploads/&lt;id&gt;/, which is also where an upload to /X/Y
+was stored, is aborted only by the rule one under X/Y/uploads/&lt;id&gt;/ is: the
+plan names any other, Not aborted, and leaves it open.
 Listing its parts and aborting it take s3:ListMultipartUploadParts and
 s3:AbortMultipartUpload on arn:aws:s3:::BUCKET//PREFIX/uploads/&lt;id&gt;/*, which
 a grant on BUCKET/PREFIX/* doesn't cover; a refusal of either refuses the

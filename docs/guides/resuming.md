@@ -1638,16 +1638,17 @@ too, as it does a completed upload's:
   by the rule a resume's sweep deletes those by. It looks there whenever the
   partial manifest may be a direct upload's, as one saved before the run
   stored a file names none;
-- the multipart uploads a stopped run left open there, which it aborts
-  (`Incomplete:`).
+- the multipart uploads a stopped run left open in that `files/`, which it
+  aborts (`Incomplete:`).
 
 It keeps each object in an upload root that holds an upload's manifest, as
 that upload's, and each the partial manifest doesn't name in an upload root
-below `x/y/uploads/<upload-id>/`, or that another upload's manifest names;
-the plan says which, and why (`Kept:`, and `Not aborted:` for a multipart
-upload). A file there written in the last 5 minutes, or a multipart upload
-there that received a part in the last 15, refuses the delete, as one under
-`x//y/uploads/<upload-id>/` does: the run may still be storing them. If S3
+below `x/y/uploads/<upload-id>/`, or that another upload's manifest names. It
+leaves open each multipart upload in either kind of upload root, or outside
+`files/`, as it may be another upload's. The plan says which, and why
+(`Kept:`, and `Not aborted:` for a multipart upload). A file there written in
+the last 5 minutes, or a multipart upload there that received a part in the
+last 15, refuses the delete, as one under `x//y/uploads/<upload-id>/` does: the run may still be storing them. If S3
 denies listing `x/y/uploads/<upload-id>/` while the partial manifest names a
 file there, it deletes nothing, and names that prefix: allow `s3:ListBucket`
 on it, and run `delete` again. If S3 denies it while the partial manifest
@@ -1656,6 +1657,11 @@ names none there, or the partial manifest can't be read
 nothing there is deleted. A run that stopped before it first
 saved the partial manifest left only its files there: `delete` of its ID says
 where they are, and deletes nothing, as no manifest says they are its.
+
+A delete of an upload whose manifest records `/x//y`, as a release before
+v0.44.0 recorded one it made to `s3://b//x//y`, aborts the multipart uploads
+under `/x/y/uploads/<upload-id>/` by the same rule, whether or not it was
+interrupted, and names the others `Not aborted:`.
 
 Before v0.54.0, `delete` deleted only what was under the upload's own roots,
 left those files stored and billed, and said `Deletion complete!`; v0.53.0

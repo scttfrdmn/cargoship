@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -238,4 +240,44 @@ func TestSplitNamedByOthers_NamesAnUploadThatNamesTheCopyOfAFile(t *testing.T) {
 	assert.Equal(t, []string{"x/y/uploads/V/files/e.txt"}, free)
 	assert.Equal(t, []string{late}, kept)
 	assert.Equal(t, []string{"W"}, by)
+}
+
+// TestKeepOthersOpen_KeepsWhatIsNoFileOfTheRoot pins the multipart uploads
+// a delete keeps open under an upload's roots under the prefix cleaned
+// without asking S3 (the #2574 review, F1): one at a key outside the root's
+// files/, or with a "." or ".." segment there, may be another upload's. One
+// under no root of them stays to be aborted.
+func TestKeepOthersOpen_KeepsWhatIsNoFileOfTheRoot(t *testing.T) {
+	const cleaned, rooted = "x/y/uploads/V/", "/x/y/uploads/V/"
+	mpu := func(key string) types.MultipartUpload { return types.MultipartUpload{Key: aws.String(key)} }
+	outside, dotted, own := rooted+"big.bin", cleaned+"files/a/../big.bin", "x//y/uploads/V/shard-0/chunk-0.tar.zst"
+	open := openUploads{stale: []types.MultipartUpload{mpu(outside), mpu(dotted), mpu(own)}}
+	kept, err := keepOthersOpen(t.Context(), nil, []string{cleaned, rooted}, &open)
+	require.NoError(t, err)
+	assert.Equal(t, []string{outside, dotted}, mpuKeys(kept))
+	assert.Equal(t, []string{own}, mpuKeys(open.stale))
+
+	open = openUploads{stale: []types.MultipartUpload{mpu(outside)}}
+	kept, err = keepOthersOpen(t.Context(), nil, nil, &open)
+	require.NoError(t, err)
+	assert.Empty(t, kept, "one of an upload that isn't held rooted, nor takes files from there, is aborted as before")
+	assert.Equal(t, []string{outside}, mpuKeys(open.stale))
+}
+
+// TestPrintKeptOpen_NamesEachRoot pins the plan's "Not aborted:" line for
+// the multipart uploads a delete keeps open (the #2574 review, F1): one for
+// each root it keeps one under, and none for another.
+func TestPrintKeptOpen_NamesEachRoot(t *testing.T) {
+	const cleaned, rooted = "x/y/uploads/V/", "/x/y/uploads/V/"
+	kept := []types.MultipartUpload{{Key: aws.String(rooted + "big.bin")}, {Key: aws.String(rooted + "files/sub/uploads/B/c.bin")}}
+	var b strings.Builder
+	printKeptOpen(&b, "b", []string{cleaned, rooted}, kept)
+	assert.Equal(t, "   Not aborted:      2 multipart upload(s) under s3://b//x/y/uploads/V/ that may be another upload's: one "+
+		"in an upload root below this upload's there, or in one that holds an upload's manifest, or at a key outside its "+
+		"files/ or with a \".\", \"..\" or empty segment there; S3 bills their parts until they are aborted\n"+
+		"     - s3://b//x/y/uploads/V/big.bin\n     - s3://b//x/y/uploads/V/files/sub/uploads/B/c.bin\n", b.String())
+
+	b.Reset()
+	printKeptOpen(&b, "b", []string{cleaned, rooted}, nil)
+	assert.Empty(t, b.String())
 }

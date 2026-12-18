@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,8 +39,10 @@ import (
 // it does a final manifest's, and the files its run stored there after it
 // last saved its partial manifest, which it never names, by the rule a
 // resume's sweep deletes them by (#2111), and it aborts a multipart upload
-// a stopped run left open there under the same rule (the #2572 review, I1).
-// The plan names each, and says why it keeps one (N4). For one held rooted,
+// a stopped run left open there under the same rule (the #2572 review, I1),
+// but for one in an upload root below the upload's own there, which it keeps,
+// as the object beside it (the #2574 review, N-a). The plan names each, and
+// says why it keeps one (N4). For one held rooted,
 // the files under /x/y/uploads/<id>/ (#2143) go too, and one missing there
 // is counted gone (#2567 review, round 3).
 func TestDelete_DeletesTheFilesOfAnInterruptedUploadUnderThePrefixCleaned(t *testing.T) {
@@ -56,9 +59,9 @@ func TestDelete_DeletesTheFilesOfAnInterruptedUploadUnderThePrefixCleaned(t *tes
 		// copies is whether the files are the copies a resume kept.
 		copies bool
 		// mpu leaves in their files/ root a multipart upload a stopped run
-		// left open; below, in an upload root below the upload's own there
-		// that holds a manifest.
-		mpu, below bool
+		// left open; below, in an upload root below the upload's own there,
+		// which holds a manifest unless bare.
+		mpu, below, bare bool
 	}{
 		{name: "its files", layout: beforeTheFix2568},
 		{name: "one already gone", layout: beforeTheFix2568, gone: true},
@@ -72,6 +75,8 @@ func TestDelete_DeletesTheFilesOfAnInterruptedUploadUnderThePrefixCleaned(t *tes
 		{name: "a multipart upload in their root, which holds a manifest", layout: beforeTheFix2568, held: true, mpu: true},
 		{name: "a multipart upload in an upload root below their own, which holds a manifest", layout: beforeTheFix2568,
 			mpu: true, below: true},
+		{name: "a multipart upload in an upload root below their own", layout: beforeTheFix2568, leftover: true,
+			nested: true, mpu: true, below: true, bare: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)
@@ -87,8 +92,10 @@ func TestDelete_DeletesTheFilesOfAnInterruptedUploadUnderThePrefixCleaned(t *tes
 				if tc.below {
 					// #2125 review B1′: an upload stored at a prefix inside
 					// the files/ folder.
-					below = root + "files/wp/uploads/2024/" + manifest.ManifestFileName
-					e.putObject(t, below, "cargoship-test 2568 another upload's manifest")
+					if !tc.bare {
+						below = root + "files/wp/uploads/2024/" + manifest.ManifestFileName
+						e.putObject(t, below, "cargoship-test 2568 another upload's manifest")
+					}
 					open = root + "files/wp/uploads/2024/big.bin"
 				}
 				e.openMultipart(t, open)
@@ -168,9 +175,9 @@ func TestDelete_DeletesTheFilesOfAnInterruptedUploadUnderThePrefixCleaned(t *tes
 					assert.NotContains(t, out, "Not aborted:", "%v", args)
 				case tc.below:
 					assert.Contains(t, out, "\n   Not aborted:      1 multipart upload(s) under s3://"+e.bucket+"/"+root+
-						" that may be another upload's: one in an upload root that holds an upload's manifest, or at a key "+
-						"outside its files/ or with a \".\", \"..\" or empty segment there; S3 bills their parts until they "+
-						"are aborted\n     - s3://"+e.bucket+"/"+open+"\n", "%v", args)
+						" that may be another upload's: one in an upload root below this upload's there, or in one that "+
+						"holds an upload's manifest, or at a key outside its files/ or with a \".\", \"..\" or empty segment "+
+						"there; S3 bills their parts until they are aborted\n     - s3://"+e.bucket+"/"+open+"\n", "%v", args)
 					assert.Contains(t, out, "\n   Kept:             1 object(s) under s3://"+e.bucket+"/"+root+", each in an "+
 						"upload root below this upload's there", "%v", args)
 					assert.NotContains(t, out, "Incomplete:", "%v", args)
@@ -544,6 +551,86 @@ func TestDelete_DeletesNothingOfAnInterruptedUploadWhoseCleanedRootCantBeListed(
 		assert.Contains(t, err.Error(), "AccessDenied", "%v", args)
 	}
 	assert.ElementsMatch(t, before, e.state2143(t), "nothing is deleted")
+}
+
+// TestDelete_KeepsOpenAMultipartUploadUnderTheRootedCleanedRootThatMayBeAnotherUploads
+// pins the #2574 review, F1. A delete of an upload held rooted, whose
+// manifest records "/x//y", lists the multipart uploads under
+// /x/y/uploads/<id>/ (#2484), where a release before v0.44.0, and a
+// v0.44.0–v0.51.1 resume of a state one saved, stored its files (#2143). It
+// aborted each stale one there, though that root is in the uploads/ tree of
+// /x/y, and the plan said "Not deleted … may be another's" of the manifest
+// of an upload stored inside its files/ and "Incomplete: … aborted with it"
+// of that upload's multipart upload. It aborts one there only by the rule
+// it aborts one under x/y/uploads/<id>/ by, and names the others: one in an
+// upload root that holds a manifest, one in an upload root below the
+// upload's own (N-a), and one outside its files/.
+func TestDelete_KeepsOpenAMultipartUploadUnderTheRootedCleanedRootThatMayBeAnotherUploads(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// at is the key of the multipart upload under the upload's root
+		// there; held stores a manifest in its upload root; aborted is
+		// whether the delete aborts it.
+		at            string
+		held, aborted bool
+	}{
+		{name: "in another upload's root", at: "files/sub/uploads/20240101-b/big.bin", held: true},
+		{name: "in an upload root below its own", at: "files/sub/uploads/20240101-b/big.bin"},
+		{name: "outside its files/", at: "big.bin"},
+		{name: "in its files/", at: "files/big.bin", aborted: true},
+	} {
+		for _, interrupted := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{false: "", true: ", interrupted"}[interrupted], func(t *testing.T) {
+				e := newVersionedUploadEmulator(t)
+				id := e.uploadedIDWith(t, writeSourceTree(t, files2143), "x//y", "--force-direct-upload")
+				e.rootedCleaned2143(t, id, true)
+				if interrupted {
+					e.interruptUpload(t, "x//y", id)
+				}
+				root := "/x/y/uploads/" + id + "/"
+				open := root + tc.at
+				var left []string
+				if tc.held {
+					left = []string{path.Dir(open) + "/" + manifest.ManifestFileName}
+					e.putObject(t, left[0], "cargoship-test 2574 another upload's manifest")
+				}
+				e.openMultipart(t, open)
+				staleMultipart(t, false)
+
+				for _, args := range [][]string{{"--dry-run"}, {"--yes"}} {
+					out, err := runOut(t, NewDeleteCmd(), append([]string{"s3://" + e.bucket + "/x//y/uploads/" + id, "--region",
+						testRegion}, args...)...)
+					require.NoError(t, err, "%v:\n%s", args, out)
+					if tc.aborted {
+						assert.Contains(t, out, "\n   Incomplete:       1 multipart upload(s) under s3://"+e.bucket+"/"+root+
+							" that received no part for over 15m0s; aborted with it", "%v", args)
+						assert.NotContains(t, out, "Not aborted:", "%v", args)
+						if args[0] == "--yes" {
+							assert.Contains(t, out, "\n   Aborted:          1 multipart upload(s), and their parts\n")
+						}
+						continue
+					}
+					assert.Contains(t, out, "\n   Not aborted:      1 multipart upload(s) under s3://"+e.bucket+"/"+root+
+						" that may be another upload's: one in an upload root below this upload's there, or in one that "+
+						"holds an upload's manifest, or at a key outside its files/ or with a \".\", \"..\" or empty segment "+
+						"there; S3 bills their parts until they are aborted\n     - s3://"+e.bucket+"/"+open+"\n", "%v", args)
+					assert.NotContains(t, out, "Incomplete:", "%v", args)
+					assert.NotContains(t, out, "Aborted:", "%v", args)
+					if tc.held {
+						assert.Contains(t, out, "\n   Not deleted:      1 object(s) under s3://"+e.bucket+"/"+root+" the "+
+							"manifest doesn't name.", "%v", args)
+					}
+				}
+
+				assert.ElementsMatch(t, left, e.state2143(t), "what is left")
+				if tc.aborted {
+					assert.Empty(t, e.openMultipartKeys(t, "/x/y"), "one a stopped run left is aborted")
+				} else {
+					assert.Equal(t, []string{open}, e.openMultipartKeys(t, "/x/y"), "one that may be another upload's is left open")
+				}
+			})
+		}
+	}
 }
 
 // beforeTheFix2568 lays upload id under x//y out as a direct upload before
