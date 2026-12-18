@@ -374,8 +374,13 @@ func rootedRootStoredAt(bucket, prefix, root string) string {
 // upload was stored there, and, upload IDs being unique, that nothing of it
 // is under a rooted root, open or closed: a lifecycle class change or a move
 // closes it and opens a reconcile's entry of the same data (#2581 review,
-// I2), and the upload is still known so while the record is in the ledger,
-// until settlement drops it. A record whose location keeps the rooted
+// I2), and the upload is still known so while the record is in the ledger.
+// Settlement drops it a month or more after its close, keeping no upload ID
+// or location of it (cost.AccrualDropped), and nothing links the reconcile's
+// entry to it, so the upload is listed again from then on: under a denial,
+// with a manifest not readable in plaintext, it is held on every run, which
+// errs high and names the grant (#2581 review, round 2, R2-I1; the ledger
+// would have to carry the proof). A record whose location keeps the rooted
 // spelling (cost.IsRootedLocation), as the record of a version found stored
 // (#1934) does for one whose manifest records "/p" (foundLocation), says the
 // opposite, open or closed. An entry `balance --execute` opened

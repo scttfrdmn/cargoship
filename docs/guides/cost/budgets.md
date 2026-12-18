@@ -1588,9 +1588,10 @@ with its code and the reason:
   `cargoship budget entry close … --note "…"`. A run lists the prefixes only
   when an upload with an open entry at the location may have data under
   them. Since v0.52.0 no storing command stores under a rooted root, so an
-  upload is known to have none when a record of the command that stored it
-  is at the location, open or closed: a lifecycle class change or a move
-  closes that record and opens a reconcile's entry of the same data. It
+  upload is known to have none while a record of the command that stored it
+  is in the ledger at the location, open or closed: a lifecycle class change
+  or a move closes that record and opens a reconcile's entry of the same
+  data. It
   isn't known so when an entry of it keeps the location as `s3://b//p`, as
   a record of a version found stored whose manifest records `/p` does, or
   when an entry of it adopted from a release before v0.52.0, opened by a
@@ -1598,7 +1599,17 @@ with its code and the reason:
   know is open there. An entry of `balance --execute` stands for the chunks
   it wrote under `p/uploads/<id>/`, and says nothing of the rest. Once
   settlement drops a closed record from the ledger, a month or more after
-  its close, the upload is no longer known so.
+  its close, the upload is no longer known so, and each run lists the
+  prefixes for it again. Under a role whose `s3:ListBucket` doesn't cover
+  them, such an upload whose manifest can't be read in plaintext (an
+  encrypted one, or one a lifecycle rule moved to GLACIER or DEEP_ARCHIVE
+  with the data) is held on every run from then on, which errs high: a
+  later class change of its data, or a deletion of it outside CargoShip,
+  isn't booked until you allow `s3:ListBucket` on the prefixes the reason
+  names. Of the objects under a rooted root, those another upload's
+  manifest names are that upload's data, as `delete` says of those it keeps
+  (`Kept: … other uploads name …`): don't delete them by hand. The entry
+  stays open on them until that upload is deleted.
   It holds such an upload whose manifest is stored at `s3://b/p` too: such
   a resume stored the chunks it made under `p/uploads/<id>/`, and left the
   others under `/p/uploads/<id>/`. Before v0.54.0 reconcile counted the

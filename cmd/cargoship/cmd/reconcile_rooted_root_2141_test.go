@@ -497,6 +497,88 @@ func TestBudgetReconcile_ARecordAClassChangeReopenedIsntListed(t *testing.T) {
 	}
 }
 
+// TestBudgetReconcile_ASettledRecordsUploadIsHeldUnderADenial pins the
+// residual #2581's review, round 2, found (R2-I1), with its probe, as the
+// docs describe it. Settlement drops a record a class change closed, a month
+// or more after the close, and keeps no upload ID or location of it
+// (cost.AccrualDropped), and nothing links the reconcile entry the change
+// opened to the record. So the upload is listed again, and under a role
+// whose s3:ListBucket covers only p/*, with a manifest that can't be read in
+// plaintext, held as manifest_only on every run, naming the grant, which
+// errs high. Under no denial, the listing finds nothing of it, and it isn't
+// held. A fix needs the ledger to carry the proof through settlement.
+func TestBudgetReconcile_ASettledRecordsUploadIsHeldUnderADenial(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		t.Run(fmt.Sprintf("denied=%v", denied), func(t *testing.T) {
+			ledger := reconcileStore(t)
+			f := &fakeBuckets{pageSize: 1}
+			for _, k := range []string{"p/uploads/V/shard-0/chunk-0.tar.zst", "p/uploads/V/shard-0/chunk-1.tar.zst"} {
+				f.put("b", k, 15, s3types.ObjectStorageClassGlacierIr, time.Now().Add(-48*time.Hour))
+			}
+			storeBody2095(f, "p/uploads/V/manifest.encrypted.json.gz", []byte("an encrypted manifest"))
+			recordV2136(t, "s3://b/p")
+			out, err := reconcileRun(t, f, reconcileOptions{apply: true})
+			require.NoError(t, err, out)
+
+			backdate2141(t, ledger, 90*24*time.Hour)
+			recordAt2141(t, "W", "s3://b/p") // a save, which settles
+			var origins []cost.AccrualOrigin
+			for _, e := range accrualEntryOf(t, "V") {
+				_, closed := e.ClosedAt()
+				require.False(t, closed, "settlement drops the closed record")
+				origins = append(origins, e.Origin)
+			}
+			require.Equal(t, []cost.AccrualOrigin{cost.AccrualReconciled}, origins, "only the reconcile's entry is left")
+
+			if denied {
+				f.deniedUnder = []string{"b//"}
+			}
+			for run := range 2 {
+				f.listed = nil
+				out, err = reconcileRun(t, f, reconcileOptions{apply: true})
+				require.NoError(t, err, out)
+				assert.Equal(t, 2, rootedListings2141(f), "run %d: the upload is listed again: %v", run, f.listed)
+				if !denied {
+					assert.NotRegexp(t, `manifest_only\s+"V"`, out, "run %d", run)
+					continue
+				}
+				assert.Regexp(t, `manifest_only\s+"V"`, out, "run %d", run)
+				assert.Contains(t, out, `allow s3:ListBucket on bucket "b" for the prefixes "/p/uploads/" and "/p//uploads/"`,
+					"run %d: the hold names the grant", run)
+			}
+		})
+	}
+}
+
+// backdate2141 moves every time in ledger, the budget store's accrual
+// ledger, by d into the past, as if what it records happened then.
+func backdate2141(t *testing.T, ledger string, d time.Duration) {
+	t.Helper()
+	var doc any
+	require.NoError(t, json.Unmarshal(fileBytes(t, ledger), &doc))
+	var shift func(v any) any
+	shift = func(v any) any {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, y := range x {
+				x[k] = shift(y)
+			}
+		case []any:
+			for i, y := range x {
+				x[i] = shift(y)
+			}
+		case string:
+			if at, err := time.Parse(time.RFC3339Nano, x); err == nil {
+				return at.Add(-d).Format(time.RFC3339Nano)
+			}
+		}
+		return v
+	}
+	data, err := json.Marshal(shift(doc))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(ledger, data, 0o600))
+}
+
 // TestBudgetReconcile_ListsEachRootedUploadsPrefixOnce pins #2581's review,
 // I3, with its probe: 40 adopted uploads at s3://b/p, none of whose data is
 // left. Each run listed each one's rooted roots, one after another, 80 LISTs
