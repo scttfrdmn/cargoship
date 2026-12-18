@@ -64,12 +64,65 @@ func UploadsPrefixes(prefix string) []string {
 // "s3://b//" leaves.
 //
 // No lister walks it, as they walk UploadsPrefixes: a read of one upload by
-// its URL looks there last (DownloadOptions.RootedLocation).
+// its URL looks there last (DownloadOptions.RootedLocation). Such a release's
+// sync stored the uploads of s3://b//p/ apart from it
+// (rootedSlashUploadsPrefix, #2545).
 func rootedUploadsPrefix(prefix string) string {
 	if p := NormalizePrefix(prefix); p != "" {
 		return "/" + p + "/uploads/"
 	}
 	return ""
+}
+
+// rootedSlashUploadsPrefix is where a sync before v0.44.0 stored the uploads
+// of s3://b//p/, typed with the trailing slash: "/p//uploads/" (#2545).
+// upload trimmed that slash, and sync didn't, so sync recorded the prefix
+// "/p/" (IsRootedPrefix) and built every key of the upload from it, as
+// "%s/uploads/%s" builds "/p//uploads/<id>/". It is "" at a bucket root.
+func rootedSlashUploadsPrefix(prefix string) string {
+	if p := NormalizePrefix(prefix); p != "" {
+		return "/" + p + "//uploads/"
+	}
+	return ""
+}
+
+// rootedUploadsPrefixes returns where a release before v0.44.0 stored the
+// uploads of s3://b//p, p being prefix however it is spelled:
+// rootedUploadsPrefix, "/p/uploads/", then rootedSlashUploadsPrefix,
+// "/p//uploads/", where its sync stored those of s3://b//p/ (#2545). It is
+// nil at a bucket root.
+func rootedUploadsPrefixes(prefix string) []string {
+	if NormalizePrefix(prefix) == "" {
+		return nil
+	}
+	return []string{rootedUploadsPrefix(prefix), rootedSlashUploadsPrefix(prefix)}
+}
+
+// RootedUploadsPrefixes is rootedUploadsPrefixes, for a reader outside the
+// package: "/p/uploads/" and "/p//uploads/", nil at a bucket root. delete
+// lists both for the versions stored there that may build on the one it
+// deletes (#2141, #2545).
+func RootedUploadsPrefixes(prefix string) []string {
+	return rootedUploadsPrefixes(prefix)
+}
+
+// rootedUploadsPrefixOf returns the uploads prefix a release before v0.44.0
+// stored an upload under for recorded, the rooted prefix its manifest
+// records (IsRootedPrefix): recorded and "/uploads/", as it built the key,
+// so "/p/uploads/" for "/p" and "/p//uploads/" for "/p/" (#2545). It is ""
+// for any other prefix.
+func rootedUploadsPrefixOf(recorded string) string {
+	if !IsRootedPrefix(recorded) {
+		return ""
+	}
+	return recorded + "/" + uploadsDir
+}
+
+// RootedPrefixStoredUnder returns the prefix a manifest that a release
+// before v0.44.0 stored under base, one of RootedUploadsPrefixes, records:
+// "/p" under "/p/uploads/", and "/p/" under "/p//uploads/" (#2545).
+func RootedPrefixStoredUnder(base string) string {
+	return strings.TrimSuffix(base, "/"+uploadsDir)
 }
 
 // rootedCleanedPrefix is where a release before v0.44.0 stored the files of a
@@ -104,7 +157,7 @@ func RootedCleanedRoot(prefix, uploadID string) string {
 	if !IsRootedPrefix(prefix) || !IsUploadIDSegment(uploadID) {
 		return ""
 	}
-	if root := path.Join(prefix, uploadsDir, uploadID) + "/"; root != rootedUploadsPrefix(prefix)+uploadID+"/" {
+	if root := path.Join(prefix, uploadsDir, uploadID) + "/"; root != rootedUploadsPrefixOf(prefix)+uploadID+"/" {
 		return root
 	}
 	return ""
@@ -112,12 +165,14 @@ func RootedCleanedRoot(prefix, uploadID string) string {
 
 // rootedRoots returns the roots a release before v0.44.0 stored objects of
 // upload m in, for a manifest that records the prefix "/p"
-// (IsRootedPrefix): /p/uploads/<id>/ (rootedUploadsPrefix), then, when
+// (IsRootedPrefix): /p/uploads/<id>/ (rootedUploadsPrefixOf), then, when
 // path.Join changes p, the root it stored a direct upload's files in under
 // the prefix it joined, /x/y/uploads/<id>/ for "/x//y" and /uploads/<id>/
-// for "/x/.." (RootedCleanedRoot, #2143).
+// for "/x/.." (RootedCleanedRoot, #2143). For one that records "/p/", as
+// such a release's sync recorded for s3://b//p/, the first is
+// /p//uploads/<id>/ (#2545).
 func rootedRoots(m *Manifest) []string {
-	roots := []string{rootedUploadsPrefix(m.Prefix) + m.UploadID + "/"}
+	roots := []string{rootedUploadsPrefixOf(m.Prefix) + m.UploadID + "/"}
 	if r := RootedCleanedRoot(m.Prefix, m.UploadID); r != "" {
 		roots = append(roots, r)
 	}
@@ -142,17 +197,16 @@ func RootedUploadsPrefix(prefix string) string {
 	return rootedUploadsPrefix(prefix)
 }
 
-// RootedManifestObjectKeys is ManifestObjectKeys under
-// RootedUploadsPrefix(prefix): every key a release before v0.44.0 stored
-// upload uploadID's final manifest at for s3://b//p, nil at a bucket root.
+// RootedManifestObjectKeys is ManifestObjectKeys under each of
+// RootedUploadsPrefixes(prefix): every key a release before v0.44.0 stored
+// upload uploadID's final manifest at for s3://b//p, or its sync for
+// s3://b//p/ (#2545), nil at a bucket root.
 func RootedManifestObjectKeys(prefix, uploadID string) []string {
-	base := rootedUploadsPrefix(prefix)
-	if base == "" {
-		return nil
-	}
 	var keys []string
-	for _, name := range []string{ManifestFileNameGZ, ManifestFileName, EncryptedManifestFileNameGZ, EncryptedManifestFileName} {
-		keys = append(keys, base+uploadID+"/"+name)
+	for _, base := range rootedUploadsPrefixes(prefix) {
+		for _, name := range []string{ManifestFileNameGZ, ManifestFileName, EncryptedManifestFileNameGZ, EncryptedManifestFileName} {
+			keys = append(keys, base+uploadID+"/"+name)
+		}
 	}
 	return keys
 }
@@ -181,10 +235,14 @@ func MayPredateV044(m *Manifest) bool {
 
 // IsRootedPrefix reports whether prefix is "/p", the prefix a release before
 // v0.44.0 recorded for an upload to s3://b//p, and stored it under
-// (rootedUploadsPrefix, #2132).
+// (rootedUploadsPrefix, #2132), or "/p/", the one such a release's sync
+// recorded for s3://b//p/, typed with the trailing slash, and stored it
+// under (rootedSlashUploadsPrefix, #2545). upload trimmed one trailing slash,
+// and sync none. Either is stored under the prefix as recorded
+// (rootedUploadsPrefixOf).
 func IsRootedPrefix(prefix string) bool {
 	p := NormalizePrefix(prefix)
-	return p != "" && prefix == "/"+p
+	return p != "" && (prefix == "/"+p || prefix == "/"+p+"/")
 }
 
 // HeldRooted reports whether m, read from readPrefix in bucket, is held

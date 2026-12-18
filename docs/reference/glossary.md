@@ -194,7 +194,9 @@ health, sources and last error. `fleet status` and `fleet monitor` read it. See
 prefix that starts with `/`, such as `/p`, while objects of it are under
 `/p/uploads/<id>/` (or the listing there fails). A release before v0.44.0
 stored such an upload for `s3://b//p`, and `create upload` before v0.45.0 for
-`--prefix /p`. Since v0.52.0 the readers restore it, but `dataset prune`
+`--prefix /p`. Its `sync` stored one for `s3://b//p/` that records `/p/`,
+under `/p//uploads/<id>/`
+([#2545](https://github.com/scttfrdmn/cargoship/issues/2545)). Since v0.52.0 the readers restore it, but `dataset prune`
 refuses it, and `sync`, `upload --incremental` and a ghostship cycle refused to
 build on it ([#2132](https://github.com/scttfrdmn/cargoship/issues/2132)).
 Since v0.54.0 `delete` removes it whole, its objects under `/p/uploads/<id>/`

@@ -1,4 +1,14 @@
 // Package cost provides AWS cost calculation and pricing management for CargoShip
+//
+// A gate on a computed float, a line printed or a figure kept for being over
+// a threshold or not 0, compares counts (integer arithmetic) or allows a
+// tolerance, never > 0 or == 0 on a difference of two costs. Go may fuse a
+// multiplication into the addition or subtraction that follows it (an FMA on
+// arm64, not on amd64), rounding once where the other architecture rounds
+// twice: a cost less itself worked out another way is then the product's
+// rounding, its last bits, not 0. Where two figures must agree to the bit,
+// round each product with an explicit float64 conversion, as
+// pricing.Rate.Cost does (#2556).
 package cost
 
 import (
@@ -448,10 +458,14 @@ func (pm *PricingManager) estimateArchival(ctx context.Context, sizeGB float64, 
 	}
 	estimate.StorageCostListNet = storageCost
 	estimate.StorageCost = storageCost.NetCost
-	estimate.Breakdown.StorageBreakdown[string(storageClass)] = sizeGB * storage.Net
+	data := storage.Cost(sizeGB).NetCost
+	estimate.Breakdown.StorageBreakdown[string(storageClass)] = data
 	// The storage billed beyond the data's size: the minimum sizes, and the
-	// archive classes' overhead.
-	estimate.Breakdown.StorageBreakdown["minimum_size_penalty"] = storageCost.NetCost - sizeGB*storage.Net
+	// archive classes' overhead. #2556: the data's cost is rounded as the
+	// billed storage's is, by Rate.Cost. It was the size times the price,
+	// whose multiplication arm64 fused into this subtraction, so where S3
+	// bills only the size the penalty was the product's rounding, not 0.
+	estimate.Breakdown.StorageBreakdown["minimum_size_penalty"] = storageCost.NetCost - data
 
 	listMonitoring := pricingfallback.MonitoringCostOf(storageClass, monitored)
 	monitoring := pm.contract.Rate(storageClass, pricingfallback.ComponentMonitoring, "", pricingfallback.IntelligentTieringMonitoringFee)
@@ -509,7 +523,10 @@ func (pm *PricingManager) estimateArchival(ctx context.Context, sizeGB float64, 
 		transferPrice = 0 // Uploads are typically free
 	}
 
-	estimate.DataTransferCost = sizeGB * transferPrice
+	// Rounded (float64), as in Rate.Cost: arm64 fused the multiplication
+	// into NewAmount's list less net, so the savings of a nonzero price
+	// were the product's rounding (#2556).
+	estimate.DataTransferCost = float64(sizeGB * transferPrice)
 	estimate.DataTransferCostListNet = pricelist.NewAmount(estimate.DataTransferCost, estimate.DataTransferCost)
 	estimate.Breakdown.TransferBreakdown["upload"] = estimate.DataTransferCost
 
@@ -1138,8 +1155,9 @@ func (pm *PricingManager) listStorage(ctx context.Context, e *CostEstimate, stor
 		}
 		e.StorageCost += billed.StandardGB * standard
 	}
-	e.Breakdown.StorageBreakdown[string(storageClass)] = sizeGB * price
-	e.Breakdown.StorageBreakdown["minimum_size_penalty"] = e.StorageCost - sizeGB*price
+	data := float64(sizeGB * price) // rounded, as in estimateArchival (#2556)
+	e.Breakdown.StorageBreakdown[string(storageClass)] = data
+	e.Breakdown.StorageBreakdown["minimum_size_penalty"] = e.StorageCost - data
 	return nil
 }
 
@@ -1173,16 +1191,27 @@ func (pm *PricingManager) calculateChargedSize(fileCount int, totalSizeGB float6
 	return pricingfallback.ChargedSizeGB(storageClass, fileCount, totalSizeGB, avgFileSizeKB)
 }
 
+// over says x, a figure worked in floating point, is over threshold by more
+// than its last bits: a billionth of threshold, but never more than a
+// millionth. The first year's cost and saving are each 12 months and the
+// upload, and Go may fuse the multiplication into the sum, so a saving of
+// exactly 75% of the cost read 75.000000000000014% (#2576), as the costs
+// package's did (#2556).
+func over(x, threshold float64) bool {
+	return x-threshold > math.Min(1e-9*math.Max(1, math.Abs(threshold)), 1e-6)
+}
+
 // generateRecommendations generates cost optimization recommendations
 func (pm *PricingManager) generateRecommendations(stats FileStatistics, storageClass config.StorageClass, savings SavingsBreakdown) []string {
 	var recommendations []string
 
-	// Savings percentage recommendations, of the first year's cost (#2522)
-	if savings.SavingsPercentage > 75 {
+	// Savings percentage recommendations, of the first year's cost (#2522),
+	// for over the share by more than its last bits (#2576).
+	if over(savings.SavingsPercentage, 75) {
 		recommendations = append(recommendations, "🎉 Excellent! CargoShip chunking saves >75% of this workload's first-year cost")
-	} else if savings.SavingsPercentage > 50 {
+	} else if over(savings.SavingsPercentage, 50) {
 		recommendations = append(recommendations, "✅ Great! CargoShip chunking saves >50% of this workload's first-year cost")
-	} else if savings.SavingsPercentage > 25 {
+	} else if over(savings.SavingsPercentage, 25) {
 		recommendations = append(recommendations, "👍 Good! CargoShip chunking saves >25% of this workload's first-year cost")
 	}
 

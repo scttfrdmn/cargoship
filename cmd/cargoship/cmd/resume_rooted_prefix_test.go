@@ -72,10 +72,14 @@ func TestRefuseRootedPrefix(t *testing.T) {
 				assert.Contains(t, msg, "records the prefix "+strconv.Quote(tc.prefix)+", which starts with \"/\" (#2132). "+
 					"A release before v0.44.0 saved such a prefix for an upload to s3://BUCKET//PREFIX, and `create "+
 					"upload` before v0.45.0 saved its --prefix as typed. The readers find what such a release stored "+
-					"under "+tc.stored+", but `cargoship delete` refuses an upload with objects there, and the commands "+
-					"that list uploads don't look there (#2141).")
+					"under "+tc.stored+", and `cargoship delete` deletes an upload stored there with its manifest, but "+
+					"refuses one with no manifest whose objects are there; the commands that list uploads don't look "+
+					"there (#2141).")
 				assert.Contains(t, msg, "A resume would store the upload's manifest under "+tc.manifestAt+", apart from "+
-					"the objects the stopped run stored under "+tc.stored+", so the upload couldn't be deleted.")
+					"the objects the stopped run stored under "+tc.stored+", so the upload would be held rooted (#2141): "+
+					"a version built on it stores a full version, and `cargoship dataset prune` refuses its dataset, "+
+					"until it is moved to the prefix or deleted.")
+				assert.NotContains(t, msg, "couldn't be deleted", "#2553 review, N4: delete deletes it since #2141")
 				assert.NotContains(t, msg, "no reader looks")
 				assert.NotContains(t, msg, "couldn't be restored")
 			} else {

@@ -37,7 +37,21 @@ last. Since a running upload saves that partial manifest every 30 seconds,
 delete refuses one saved less than 5 minutes ago: the upload may still be
 running. It also refuses while anything else under uploads/&lt;id&gt;/ was written
 in the last 5 minutes, since a running upload whose partial manifest can't be
-saved shows only by the chunks it stores.
+saved shows only by the chunks it stores. A direct one that a release from
+v0.31.0 to v0.51.1 stored to a prefix with a // or a . or .. segment
+(s3://BUCKET/X//Y) has its files under that prefix with them collapsed,
+X/Y/uploads/&lt;id&gt;/ (in its files/ from v0.44.0). They go with it, as a
+completed upload's do, and so do the files its run stored in that files/
+after it last saved the partial manifest, by the rule a resume deletes those
+by: none in an upload root that holds an upload's manifest. A multipart
+upload a stopped run left open there is aborted with it only when it is where
+the files are (in that files/, or, as its manifest records them before
+v0.44.0, directly under X/Y/uploads/&lt;id&gt;/), in no upload root that holds an
+upload's manifest or that is below the upload's own; the plan names any
+other, Not aborted, and leaves it open. A file there written in the last 5
+minutes, or a multipart upload there that received a part in the last 15,
+refuses the delete too
+(https://github.com/scttfrdmn/cargoship/issues/2568).
 
 An interrupted upload whose partial manifest can't be read (it is corrupt, or
 under a KMS key you can't use) is refused, since that manifest says what the
@@ -142,6 +156,9 @@ under /PREFIX/uploads/&lt;id&gt;/ when it stopped while storing a chunk is abort
 with the upload, for one with no manifest and for one whose manifest records
 such a prefix, and one still receiving parts refuses the delete, as under
 PREFIX/uploads/&lt;id&gt;/ (https://github.com/scttfrdmn/cargoship/issues/2484).
+A stale one under /X/Y/uploads/&lt;id&gt;/, which is also where an upload to /X/Y
+was stored, is aborted only by the rule one under X/Y/uploads/&lt;id&gt;/ is: the
+plan names any other, Not aborted, and leaves it open.
 Listing its parts and aborting it take s3:ListMultipartUploadParts and
 s3:AbortMultipartUpload on arn:aws:s3:::BUCKET//PREFIX/uploads/&lt;id&gt;/*, which
 a grant on BUCKET/PREFIX/* doesn't cover; a refusal of either refuses the

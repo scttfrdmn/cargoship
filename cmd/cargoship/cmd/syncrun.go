@@ -1336,14 +1336,15 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		case err != nil:
 			return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, err)
 		case len(gone) > 0:
-			// #2492: a version held rooted, under /p/uploads/<id>/, isn't
-			// deleted: it gets #2141's full version, and says so.
-			rooted, rest, strays, denied, rerr := splitRooted(ctx, p, gone)
+			// #2492: a version held rooted, under /p/uploads/<id>/, or
+			// /p//uploads/<id>/ (#2545), isn't deleted: it gets #2141's full
+			// version, and says so.
+			rooted, rest, strays, at, denied, rerr := splitRooted(ctx, p, gone)
 			if rerr != nil {
 				return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, rerr)
 			}
 			if len(rest) == 0 {
-				return *fullVersionForRooted(p, cached.UploadID, rooted, false), nil
+				return *fullVersionForRooted(p, cached.UploadID, at, rooted, false), nil
 			}
 			// The #2526 review, N2: held rooted, it would restore.
 			restores := "doesn't restore"
@@ -1358,11 +1359,11 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 				cause += fmt.Sprintf(". Or %s %s %s", uploadList(rest), isAre(len(rest)), rootedUnlisted(p, rest, denied))
 			}
 			if len(strays) > 0 {
-				cause += rootedStrays(p, strays)
+				cause += rootedStrays(p, at, strays)
 			}
 			kept := ""
 			if len(rooted) > 0 {
-				cause += ". It also reads files from " + heldRootedAncestors(p, rooted, false)
+				cause += ". It also reads files from " + heldRootedAncestors(p, at, rooted, false)
 				kept = rootedAncestorsKept(p, rooted)
 			}
 			return cachedParentCheck{gone: true, cause: cause, warning: cause + ". This cycle uploads every file " +

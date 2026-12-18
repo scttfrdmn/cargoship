@@ -169,11 +169,13 @@ func (r strayRefusal) assertRefused(t *testing.T, e *uploadEmulator, out string,
 		", or "+manifest.UploadKey(r.prefix, r.id, manifest.PartialEncryptedManifestFileNameGZ)+" with --encrypt-manifest")
 	if manifest.IsRootedPrefix(r.prefix) {
 		// The #2139 review's Q3: the readers find a "/x" upload's objects
-		// under /x/uploads/<id>/ since #2139; delete and the listers don't.
-		assert.ErrorContains(t, err, "The readers find what such a release stored under "+root+", but `cargoship "+
-			"delete` refuses an upload with objects there")
+		// under /x/uploads/<id>/ since #2139; the listers don't. #2553
+		// review, N4: delete deletes one with its manifest (#2141).
+		assert.ErrorContains(t, err, "The readers find what such a release stored under "+root+", and `cargoship "+
+			"delete` deletes an upload stored there with its manifest, but refuses one with no manifest whose "+
+			"objects are there")
 		assert.ErrorContains(t, err, "apart from the objects the stopped run stored under "+root+", so the upload "+
-			"couldn't be deleted")
+			"would be held rooted (#2141)")
 		assert.NotContains(t, err.Error(), "no reader looks")
 	} else {
 		assert.ErrorContains(t, err, "so a chunked upload couldn't be restored")

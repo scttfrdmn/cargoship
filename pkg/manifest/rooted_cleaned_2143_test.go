@@ -182,9 +182,11 @@ func TestRootedCleanedRoot(t *testing.T) {
 		{"/x/../y", "u", "/y/uploads/u/"},
 		{"/x/..", "u", "/uploads/u/"},
 		{"/x/../..", "u", "/uploads/u/"},
-		{"/x/y", "u", ""},   // path.Join leaves it
-		{"x//y", "u", ""},   // not rooted
-		{"/x//y/", "u", ""}, // not rooted: IsRootedPrefix
+		{"/x/y", "u", ""},                  // path.Join leaves it
+		{"x//y", "u", ""},                  // not rooted
+		{"/x//y/", "u", "/x/y/uploads/u/"}, // #2545: its manifest under /x//y//uploads/u/
+		{"/x/", "u", "/x/uploads/u/"},      // #2545: its manifest under /x//uploads/u/
+		{"/x//y//", "u", ""},               // not rooted: IsRootedPrefix
 		{"/x//y", "a/b", ""},
 		{"/x//y", "..", ""},
 	} {

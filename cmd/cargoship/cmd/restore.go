@@ -850,8 +850,10 @@ func relocatedNote(uploadID, from string) string {
 
 // rootedNote says where upload uploadID is stored when its manifest src was
 // read under "/p/uploads/", where a release before v0.44.0 stored an upload to
-// s3://b//p (#2132); "" otherwise. Its objects are read there, as that release
-// stored them, though the location named before the read is the current one.
+// s3://b//p (#2132), or under "/p//uploads/", where its sync stored one to
+// s3://b//p/ (#2545); "" otherwise. Its objects are read there, as that
+// release stored them, though the location named before the read is the
+// current one.
 func rootedNote(uploadID string, src manifest.ManifestSource) string {
 	if !src.Rooted {
 		return ""
@@ -860,9 +862,12 @@ func rootedNote(uploadID string, src manifest.ManifestSource) string {
 	// upload was said to be under /x/y/.
 	root := src.Key[:max(strings.LastIndex(src.Key, "/"), 0)]
 	prefix := strings.TrimSuffix(root, "/uploads/"+uploadID)
+	kept := "it kept the slash after the bucket (#2132)"
+	if strings.HasSuffix(prefix, "/") {
+		kept = "its sync kept the slash after the bucket, and the one at the end (#2545)"
+	}
 	return fmt.Sprintf("ℹ️  Upload %s is stored under s3://%s/%s/, where a release before v0.44.0 stored an upload to "+
-		"s3://%s/%s: it kept the slash after the bucket (#2132). It is read there.\n", uploadID, src.Bucket, root,
-		src.Bucket, prefix)
+		"s3://%s/%s: %s. It is read there.\n", uploadID, src.Bucket, root, src.Bucket, prefix, kept)
 }
 
 // addAllowRelocatedFlag adds --allow-relocated, for a command that reads an
