@@ -35,6 +35,10 @@ func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 		Err: fmt.Errorf("HEAD s3://b/p/uploads/v1/shard-0/chunk-0.tar.zst: %w", manifest.ErrDataStoredOver)}
 	failedBelow := &manifest.ManifestUncheckedError{UploadID: "v3", Location: loc, Below: "v1",
 		Err: errors.New("HEAD s3://b/p/uploads/v1/shard-0/chunk-0.tar.zst: api error SlowDown")}
+	// PR #2582 review round 2, B2: data outside KMS under a manifest that
+	// records a key stays so too.
+	outside := &manifest.ManifestUncheckedError{UploadID: "v3", Location: loc, Below: "v1",
+		Err: fmt.Errorf("%w: upload v1's data object ...", manifest.ErrDataOutsideRecordedKey)}
 	failed := &manifest.ManifestUncheckedError{UploadID: "v1", Err: errors.New("api error SlowDown")}
 	flat := errors.New("HEAD s3://b/p/uploads/v1/shard-0/chunk-1.tar.zst: api error SlowDown")
 	plain := &manifest.UnauthenticatedManifestError{UploadID: "v2"}
@@ -49,6 +53,9 @@ func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 		{name: "a HEAD S3 refused, beside data unseen", err: errors.Join(unseen, denied),
 			want: deniedDataHint + lostDataHint},
 		{name: "data stored over below a sealed version", err: storedOver, want: lostDataHint},
+		{name: "data outside KMS under a recorded key below a sealed version", err: outside, want: lostDataHint},
+		{name: "a refusal and data outside KMS under a recorded key", err: errors.Join(plain, outside),
+			want: trustPlaintextHint + "; " + lostDataSuffix},
 		{name: "two such, in one join", err: errors.Join(unseen, storedOver), want: lostDataHint},
 		{name: "wrapped", err: fmt.Errorf("restore refused: %w", unseen), want: lostDataHint},
 		{name: "a HEAD below a sealed version that failed", err: failedBelow, want: retryCheckHint},
@@ -80,6 +87,8 @@ func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 	assert.Equal(t, lostDataHint, uncheckedHint(unseen))
 	assert.Equal(t, deniedDataHint+lostDataHint, uncheckedHint(denied))
 	assert.Equal(t, lostDataHint, uncheckedHint(errors.Join(unseen, storedOver)))
+	assert.Equal(t, lostDataHint, uncheckedHint(outside))
+	assert.Contains(t, lostDataHint, "under the KMS key its manifest records", "n2")
 	assert.Equal(t, retryCheckHint+"; "+lostDataSuffix, uncheckedHint(errors.Join(unseen, flat)),
 		"the flat failure may not repeat, and the rest no retry gets past")
 	assert.Equal(t, retryCheckHint, uncheckedHint(flat))

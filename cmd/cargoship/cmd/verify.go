@@ -232,7 +232,7 @@ Exit Codes:
 				if !deep {
 					// #1581: --deep checks this against every object it reads.
 					storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Chain(readChain).
-						Trust(trustPlaintext).TrustKeys(trustKeys)
+						Trust(trustPlaintext).TrustKeys(trustKeys).AliasResolver(kmsClient)
 					missing = warnManifestStorage(ctx, os.Stdout, bucket, storage)
 				}
 				fmt.Println()
@@ -346,7 +346,7 @@ Exit Codes:
 						// version's data is stored, as the data is read; #1615:
 						// each of the chain's, the one read above all.
 						storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Chain(readChain).
-							Trust(trustPlaintext).TrustKeys(trustKeys)
+							Trust(trustPlaintext).TrustKeys(trustKeys).AliasResolver(kmsClient)
 						derr := runDeepVerify(ctx, storage, storage, m, bucket, prefix, verbose)
 						if errors.Is(derr, manifest.ErrManifestDowngrade) {
 							return errors.Join(ErrSilent, derr)
@@ -777,11 +777,14 @@ const retryCheckHint = "where a check couldn't run for a failure S3 or the netwo
 
 // lostDataHint is the hint for checks that couldn't run which running the
 // command again doesn't get past, in place of retryCheckHint (#2573 review,
-// N2): a version below a sealed one whose data wasn't seen (#2569) or was
-// stored over (#2541). Objects missing, a HEAD S3 refuses and data stored over
+// N2): a version below a sealed one whose data wasn't seen (#2569), was
+// stored over (#2541), or is stored outside KMS under a manifest that records
+// a key (#2582 review round 2, B2). n2: the key to store it under is the one
+// the version's manifest records, which a read judges it by (#2575). Objects missing, a HEAD S3 refuses and data stored over
 // stay so; the refusal names the ways out, and this hint names them too.
 const lostDataHint = "neither a trust flag nor running the command again gets past this: store the data it names again, " +
-	"under the dataset's KMS key, or write a full version (sync --force), as it says"
+	"under the KMS key its manifest records (the dataset's, when it records none), or write a full version " +
+	"(sync --force), as it says"
 
 // deniedDataHint is lostDataHint's way first, for data whose HEADs S3
 // refused (manifest.ManifestUncheckedError.Denied, #2573 review round 2,
@@ -791,7 +794,8 @@ const deniedDataHint = "if S3 refused the HEADs of objects that are there, give 
 	"kms:Decrypt on their key to read them, and run the command again; otherwise "
 
 // lostWays are the ways past a check no flag or retry gets past.
-const lostWays = "store the data it names again, under the dataset's KMS key, or write a full version (sync --force)"
+const lostWays = "store the data it names again, under the KMS key its manifest records (the dataset's, when it " +
+	"records none), or write a full version (sync --force)"
 
 // lostDataSuffix follows the flags a refusal names, or retryCheckHint, when
 // it has a check beside it that no flag or retry gets past (#2573 review
@@ -882,12 +886,14 @@ func lost(err error, denied bool) bool {
 // retryable reports whether err, a guard's, holds a check that couldn't run
 // (manifest.ManifestUncheckedError) that running the command again may get
 // past: any but one that leaves a version unchecked for data below it that
-// wasn't seen (#2569) or was stored over (#2541), which stay so (#2573
-// review, N2).
+// wasn't seen (#2569) or was stored over (#2541), or stored outside KMS
+// under a manifest that records a key (#2582 review round 2, B2), which stay
+// so (#2573 review, N2).
 func retryable(err error) bool {
 	switch e := err.(type) {
 	case *manifest.ManifestUncheckedError:
-		return e.Below == "" || !e.Unseen && !errors.Is(e.Err, manifest.ErrDataStoredOver)
+		return e.Below == "" || !e.Unseen && !errors.Is(e.Err, manifest.ErrDataStoredOver) &&
+			!errors.Is(e.Err, manifest.ErrDataOutsideRecordedKey)
 	case interface{ Unwrap() []error }:
 		for _, p := range e.Unwrap() {
 			if retryable(p) {

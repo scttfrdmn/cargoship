@@ -4849,6 +4849,9 @@ func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifes
 	guard := manifest.NewManifestStorageGuard(s.s3, s.bucket, s.prefix, latest.UploadID).
 		Chain(manifest.NewReadChain(s.prefix, chain, srcs)).Trust(s.parent.trust).
 		TrustKeys(s.parent.trustKeys).TrustListedIn(s.parent.trustIn).WriterKeys(writerKeys).WriterSeals(s.parent.seals)
+	if s.kms != nil {
+		guard.AliasResolver(s.kms) // #2582 review round 2, B1
+	}
 	if err := guard.CheckChain(ctx); err != nil {
 		if unresolved != "" && errors.Is(err, manifest.ErrManifestKeyNotTrusted) {
 			// #2363 review 3: the failure leads, as trusting a key isn't its

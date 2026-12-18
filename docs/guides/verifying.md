@@ -402,7 +402,11 @@ key each version's manifest records for its data, when it names one: data under
 the seal key whose manifest records another key is a change of key between the
 two, which `verify` reports as not trusted and every read refuses unless both
 keys are trusted ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)).
-That is up to
+A recorded alias is judged by the key it names now, resolved with one
+`kms:DescribeKey` for each alias; when that is denied or fails, `verify` notes
+the alias and judges the version as before. Data there stored outside KMS since
+v0.51.0 while its manifest records a KMS key shows no key either, and is
+`not checked` as below. That is up to
 one more HEAD for each plaintext version below the first encrypted one, until a
 full version, or a `dataset prune` that compacts those versions, shortens the
 chain. They go on past a HEAD there that fails, or data stored over, too, which
@@ -416,7 +420,8 @@ no key either, and anyone who may delete objects can make a version so: since
 read refuse the sealed version whatever is trusted, and plain `verify` says
 `Manifest storage: not checked`, naming that version, beside a
 `❌ Data object missing` line for each of its objects that is missing. Store
-the missing objects again under the dataset's key, and it reads with no flag.
+the missing objects again under the KMS key their version's manifest records
+(the dataset's key, when it records none), and it reads with no flag.
 Or write a full version (`sync --force`): the new version reads with no flag,
 and the sealed version is still refused, as is a read that selects it. A HEAD
 that S3 refused of the

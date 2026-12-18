@@ -122,6 +122,11 @@ func TestManifestStorageGuard_ADataKeyThatIsntTheKeyItsManifestRecordsIsAKeyChan
 		g := NewManifestStorageGuard(f, "b", "p", "v3").Chain(c).TrustKeys([]string{ka.KMSKeyID, k3.KMSKeyID}).FailReads()
 		_, err := g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(chunkOf("v3"))})
 		assertRecordedMismatch2575(t, err, "v3", "v1", k3.KMSKeyID, kds.KMSKeyID)
+		// PR #2582 review round 2, n3: the move named is between two keys,
+		// and the third is said apart.
+		assert.Contains(t, err.Error(), "(a move from "+kds.KMSKeyID+" to "+ka.KMSKeyID+", from the key upload v1's "+
+			"manifest records to the key this version is sealed under. Its data is under a third key, "+k3.KMSKeyID+
+			", judged on its own")
 
 		f, c = buildChain(chain)
 		g = NewManifestStorageGuard(f, "b", "p", "v3").Chain(c).
