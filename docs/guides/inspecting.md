@@ -437,6 +437,16 @@ origin, with no permission beyond `s3:PutObject`: see
 `balance` also supports `--format json` for scripting.
 :::
 
+Since v0.54.0 an `--execute` that moves nothing, as of an upload already
+balanced at its `--threshold`, stores nothing. It ends with
+`✅ Nothing moved, so the manifest is left as it is` and exits `0`
+([#2542](https://github.com/scttfrdmn/cargoship/issues/2542)). Before, it
+said "Uploading updated manifest", and stored the manifest it had read,
+unchanged. A manifest a release before v0.44.0 stored at the
+`<prefix>//uploads/` key was moved to the normalized one. It doesn't change
+the manifest, so a `prune` it overlaps isn't refused. A signal that stops
+such a run exits `130` or `143`, as below, since it stores nothing.
+
 When a step fails before the updated manifest is stored, such as writing a
 new chunk or the manifest itself, `--execute` deletes the new chunks it wrote,
 and the previous manifest stays as it was. A new chunk it can't delete is
