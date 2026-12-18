@@ -6,7 +6,15 @@ Estimate cost for a planned upload
 
 Estimate storage costs before uploading.
 
-Calculates monthly storage costs based on:
+Gives what the data costs each month it is kept (Monthly Cost: storage, and
+INTELLIGENT_TIERING's monitoring fee) apart from what its upload costs, once
+(One-Time Cost: the requests, and the data transfer in, which is free). First
+Month is the two together, which is how the spend recorded after an upload is
+figured. A cost budget's gate charges the storage to the end of the budget's
+window instead, and the requests once. In --json they are monthly_cost,
+one_time_cost and total_cost, each with a _list_net.
+
+Prices them on:
 - Data size (uncompressed)
 - Storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.)
 - Region-specific pricing

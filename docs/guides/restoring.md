@@ -479,10 +479,11 @@ chunk that a file the restore writes needs is still retrieved. The check looks
 at the destination as it is when the retrieval is requested. If you remove a
 kept file before a saved job's download, that file fails then, since its chunk
 wasn't retrieved: run the restore again for it. The same holds for a kept file
-removed while the restore or `browse` checks the chunks it reads, after its
-chunk was left out: it isn't read from a chunk that wasn't retrieved or priced.
-It fails, and the restore says to run it again, which checks the file's chunk,
-prices its read and requests any retrieval it needs first
+whose chunk the restore's or `browse`'s pre-flight left out, removed after the
+pre-flight, before the restore reads it (as during `--wait`): it isn't read
+from a chunk that wasn't retrieved or priced. It fails, and the restore says to
+run it again, which checks the file's chunk, prices its read and requests any
+retrieval it needs first
 ([#2512](https://github.com/scttfrdmn/cargoship/issues/2512)).
 
 ### File permissions
@@ -704,7 +705,17 @@ is named in the refusal. Where the restore isn't refused, it is named on stderr
 instead ([#2490](https://github.com/scttfrdmn/cargoship/issues/2490)): the restore
 makes it too, but `restore jobs check` and a Glacier restore without `--wait` don't
 restore. A restore whose chunks can all be read makes no such
-check: it pays for nothing first, and fails each file it can't write.
+check: it pays for nothing first, and fails each file it can't write. Where
+it can't remove that file's temporary file either, as under an ACL that
+allows making a file but not removing one, or the append-only attribute on
+Linux, the file's failure names it, since v0.54.0:
+`its temporary file "…/.cargoship-restore-….tmp", holding the bytes written for it (not a restored copy), is left there, as it couldn't be removed (…)`
+([#2533](https://github.com/scttfrdmn/cargoship/issues/2533)). A file that
+fails its checksum names it the same way. One that held a chunk member the
+restore read only to match a duplicate against, which no file's failure is
+about, is named on stderr, and the chunk's other files are still restored:
+`⚠️  Couldn't remove "…/.cargoship-restore-….tmp", a temporary file holding a chunk member the restore read to match a duplicate, so it is left there (…)`.
+Before, each was left with the bytes in it, and nothing said so.
 
 `--dry-run` writes nothing at the destination, so it doesn't probe it. Since
 v0.54.0 it makes these checks for each answer the probes could give, and only
@@ -906,9 +917,9 @@ those of chunks it couldn't HEAD, are the only ones that failed, the job
 stays `ready`. Run again, the download checks the file's chunk. It then
 reads the chunk, or withholds the read, as described above for a chunk
 whose read the restore didn't price. A kept file replaced by anything but a
-regular file, or one whose path a directory that changed since makes the
-download refuse or unable to look at, fails with that reason, as any such
-file does, and marks the job failed
+regular file, or one under a directory that has since become a symlink or a
+file, or lost its search permission, fails with that reason, as any such file
+does, and marks the job failed
 ([#2475](https://github.com/scttfrdmn/cargoship/issues/2475),
 [#2482](https://github.com/scttfrdmn/cargoship/issues/2482)).
 

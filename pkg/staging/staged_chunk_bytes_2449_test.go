@@ -33,11 +33,16 @@ func startedTestManager(t *testing.T) *StagingBufferManager {
 // bytes, and nothing held its own. It is stored as a plain chunk is.
 func TestStagingBufferManager_ASimilarChunkHoldsItsOwnBytes(t *testing.T) {
 	sbm := startedTestManager(t)
+	// #2494: of chunks as similar, which is found most similar is now the
+	// shingle sketches' estimate's to say, so a's chain filling first, as
+	// b to f were each found most similar to a, isn't assured. With no
+	// delta chain, each chain is full.
+	sbm.deduplicator.config.MaxDeltaChainLength = 0
 	a := testParts2429(t, 1, 64<<10)[0]
 	streams := map[string][]byte{"a": a}
 	stage2025(t, sbm, "a", a)
 	similar := 0
-	for i := range 8 { // b to f delta-compress; g on, a's delta chain is full
+	for i := range 8 {
 		stream := fmt.Sprintf("%c", 'b'+i)
 		data := bytes.Clone(a)
 		_, err := rand.Read(data[:len(data)/20])
@@ -51,7 +56,7 @@ func TestStagingBufferManager_ASimilarChunkHoldsItsOwnBytes(t *testing.T) {
 			assert.Zero(t, c.BytesSaved, "%s saves nothing", stream)
 		}
 	}
-	require.Positive(t, similar, "the deduplicator finds a chunk similar, past a's delta chain")
+	require.Equal(t, 8, similar, "the deduplicator finds each chunk similar to a, whose delta chain is full")
 	for stream, want := range streams {
 		got, err := sbm.GetStagedChunk(stream)
 		require.NoError(t, err)

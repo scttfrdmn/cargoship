@@ -69,13 +69,22 @@ func TestResolvePreviousManifest_AKeylessAgentIsToldToSetAKeyFirst(t *testing.T)
 			assert.NotContains(t, msg, "stays encrypted", "the command stores a plaintext manifest")
 			assert.Contains(t, msg, "To store one encrypted, set s3_config.kms_key_id and `encrypt_manifest: true` in "+
 				"the config first")
-			assert.Contains(t, msg, "As configured now, with no key, the one this refusal names stores a plaintext "+
-				"manifest")
+			// The #2513 review, round 3, N2: the refusal's last words say what
+			// the command stores (keyless2513), and nothing before says it too.
+			assert.NotContains(t, msg, "As configured now")
+			assert.Equal(t, 1, strings.Count(msg, "stores a plaintext manifest"), "said once")
 			assert.NotContains(t, msg, "excludes and encryption", "R1: nor does its closing line say it keeps encryption")
 			assert.Contains(t, msg, keyless2513)
 		})
 	}
 }
+
+// keyOnly2513 is what fleetForceSync says the command of an agent with a key
+// and no encrypt_manifest stores (the #2513 review, round 3, N1).
+const keyOnly2513 = "it keeps this source's excludes and encryption. It passes no --encrypt-manifest, as the config " +
+	"sets no `encrypt_manifest: true`, so it stores a plaintext manifest, the dataset's file names in the clear, though " +
+	"its data is under the source's key. Where the dataset's manifests are encrypted, set `encrypt_manifest: true` in " +
+	"the config first"
 
 // TestFleetForceSync_SaysWhatAKeylessAgentsCommandStores pins R1 of the
 // #2513 review, round 2: each refusal of an agent cycle that read S3 ends
@@ -86,11 +95,21 @@ func TestResolvePreviousManifest_AKeylessAgentIsToldToSetAKeyFirst(t *testing.T)
 // clear, into a dataset whose versions may be encrypted. Each says so, and
 // how to store it encrypted; a keyed agent's keeps saying it keeps the
 // encryption.
+//
+// The #2513 review, round 3, N1: an agent with a key and no
+// encrypt_manifest keeps its source's encryption, but its command passes no
+// --encrypt-manifest either, so over a dataset whose manifests are
+// encrypted it stores a plaintext one, the file names in the clear. It says
+// so, and how to store it encrypted.
 func TestFleetForceSync_SaysWhatAKeylessAgentsCommandStores(t *testing.T) {
 	keyed := keylessAgent2513()
 	keyed.enc = syncEncryption{kmsKeyID: "arn:aws:kms:us-west-2:111122223333:key/k", encryptManifest: true}
+	keyOnly := keylessAgent2513()
+	keyOnly.enc = syncEncryption{kmsKeyID: "arn:aws:kms:us-west-2:111122223333:key/k"}
 	flagMode := keylessAgent2513()
 	flagMode.guardFlagOptIns = true
+	keyOnlyFlags := keyOnly
+	keyOnlyFlags.guardFlagOptIns = true
 	refusals := []struct {
 		name string
 		of   func(p syncRunParams) string
@@ -131,10 +150,22 @@ func TestFleetForceSync_SaysWhatAKeylessAgentsCommandStores(t *testing.T) {
 			assert.Contains(t, msg, fleetForceSyncCommand(keyed))
 			assert.Contains(t, msg, "Unlike a bare `cargoship sync --force`, it keeps this source's excludes and "+
 				"encryption", "a keyed agent's keeps its encryption")
-			assert.NotContains(t, msg, "It passes no key")
+			assert.NotContains(t, msg, "It passes no")
+
+			msg = r.of(keyOnly)
+			require.Contains(t, fleetForceSyncCommand(keyOnly), "--kms-key-id")
+			require.NotContains(t, fleetForceSyncCommand(keyOnly), "--encrypt-manifest")
+			assert.Contains(t, msg, fleetForceSyncCommand(keyOnly))
+			assert.Contains(t, msg, "Unlike a bare `cargoship sync --force`, "+keyOnly2513, "N1: a key-only agent's")
 		})
 	}
-	msg := fleetForceSync(flagMode, "for a full version of the dataset")
+	msg := fleetForceSync(keyOnlyFlags, "for a full version of the dataset")
+	assert.Contains(t, msg, "It passes no --encrypt-manifest, as ghostship run was started without --encrypt-manifest, "+
+		"so it stores a plaintext manifest", "N1: an agent in flag mode has no config")
+	assert.True(t, strings.HasSuffix(msg, "Where the dataset's manifests are encrypted, start ghostship run with "+
+		"--encrypt-manifest first"), msg)
+	assert.NotContains(t, msg, "encrypt_manifest: true")
+	msg = fleetForceSync(flagMode, "for a full version of the dataset")
 	assert.Contains(t, msg, "It passes no key, as ghostship run was started without --kms-key-id, so it stores a "+
 		"plaintext manifest", "an agent in flag mode has no config")
 	assert.True(t, strings.HasSuffix(msg, "To store it encrypted, start ghostship run with --kms-key-id and "+

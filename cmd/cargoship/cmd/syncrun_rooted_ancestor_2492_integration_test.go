@@ -55,9 +55,10 @@ func rootedListingRole2492(base *s3.Client, writerPrefix string) *s3.Client {
 // write-only writer's cycle builds on its manifest cache entry. The dataset
 // it records reads a.txt from v1, an older version, held rooted: its objects
 // are under /writers/w1/uploads/<v1>/, where a release before v0.44.0 stored
-// them all, or a v0.44.0–v0.51.1 resume its data. The cycle stores a full
-// version, as
-// #2141 decided. But it said why wrongly:
+// them all, or a v0.44.0–v0.51.1 resume, a v0.44.0–v0.44.1 `create upload
+// --prefix /writers/w1` or a v0.44.0–v0.44.1 `ghostship run SRC
+// s3://b//writers/w1` its data (rootedRootsOf). The cycle stores a full
+// version, as #2141 decided. But it said why wrongly:
 //   - with v1's manifest there too, #1643's check found nothing of v1 under
 //     the prefix, and said it was deleted;
 //   - with only its files there, #2233's check found its data missing, and
@@ -74,9 +75,11 @@ func rootedListingRole2492(base *s3.Client, writerPrefix string) *s3.Client {
 // typed with the trailing slash (#2545), and so does this check now. It
 // looked under /writers/w1/uploads/<v1>/ only, and called a version there
 // deleted or lost. It names the root it is under, and the upload a release
-// stored there; a role that can't list names both. Round 2: no release is
-// known to leave a dataset a cycle caches reading data there (rootedRootsOf),
-// so the slash rows build that layout by hand.
+// stored there; a role that can't list names both. Rounds 2 and 3: a
+// v0.44.0–v0.44.1 `ghostship run SRC s3://b//writers/w1/` cached datasets
+// that read chunks there, under the prefix as typed, but no cycle since
+// v0.45.0 is known to load one (rootedRootsOf), so the slash rows build that
+// layout by hand.
 func TestRunOneSync_ARootedAncestorIsNotCalledDeletedOrLost(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -376,11 +379,13 @@ func TestRunOneSync_AnAncestorPartlyLostIsntCalledHeldRooted(t *testing.T) {
 // objects under /prefix//uploads/<id>/. A v0.44.0–v0.51.1 resume of a state
 // a sync before v0.44.0 saved for s3://b//prefix/, typed with the trailing
 // slash, stored the manifest under the prefix normalized (UploadKey) and
-// its chunks at the keys the prefix as saved built (objectKeyFor), so only
-// its chunks: its direct files went under /prefix/uploads/<id>/, as
-// path.Join built their keys until v0.52.0. No release is known to leave a
-// dataset a cycle caches reading data there (rootedRootsOf, the #2553
-// review, round 2), so this moves every data object there by hand. The emulator keeps /prefix//uploads/<id>/ apart from
+// its chunks at the keys the prefix as saved built (objectKeyFor), as did a
+// v0.44.0–v0.44.1 `create upload --prefix /prefix/` or `ghostship run SRC
+// s3://b//prefix/`. So only its chunks: its direct files went under
+// /prefix/uploads/<id>/, as path.Join built their keys until v0.52.0. No
+// cycle since v0.45.0 is known to load a dataset that reads data there
+// (rootedRootsOf, the #2553 review, rounds 2 and 3), so this moves every
+// data object there by hand. The emulator keeps /prefix//uploads/<id>/ apart from
 // prefix/uploads/<id>/ in an unversioned bucket, as it doesn't "/k" and "k"
 // (#2142), and it must find nothing at the key moved. An unversioned bucket
 // it is: in a versioned one, the emulator's delimited listing of

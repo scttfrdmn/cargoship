@@ -18,8 +18,8 @@ import (
 // keptGone2512 is the line a restore's error ends with when files
 // --skip-existing kept at its pre-flight were gone by the time they would
 // be read (keptGoneRetry), up to how to restore them.
-const keptGone2512 = "1 file(s) --skip-existing kept when the chunks this restore reads were checked were gone by the " +
-	"time they would be read, so their chunks weren't read: "
+const keptGone2512 = "1 file(s) that --skip-existing kept when the objects this restore reads were judged had gone by " +
+	"the time they would be read, so their objects weren't read: "
 
 // a2512 is a.txt's content, of the size given.
 func a2512(size int) string {
@@ -99,15 +99,19 @@ func TestRestore_AKeptFileGoneAfterThePreflightIsntReadUnpriced(t *testing.T) {
 	p := newHeadHookProxy2475(t, substrateURL, e.bucket)
 
 	removed := p.removeOnHead(b, kept)
+	// The #2536 review, N1: with --json, the restore says how to restore
+	// a.txt too.
 	out, err := runOut(t, NewRestoreCmd(), src, dest, "--region", testRegion, "--all", "--skip-existing",
-		"--max-restore-cost", "100")
+		"--max-restore-cost", "100", "--json")
 	require.NoError(t, removed(), "the hook ran, and removed a.txt during the pre-flight")
 	assert.Error(t, err, out)
 	assert.Equal(t, 1, ExitCode(err), "%v", err)
+	assert.Contains(t, out, `"restored":1,"failed":1,`, "the --json report")
 	assert.Zero(t, p.getsOf(a), "GETs of a's chunk, whose read wasn't priced")
 	assert.Equal(t, 1, p.getsOf(b), "b's chunk, whose read was, is read")
 	assert.ErrorContains(t, err, "a.txt: "+manifest.ErrKeptGone.Error())
-	assert.ErrorContains(t, err, keptGone2512+"run the restore again to restore them")
+	assert.ErrorContains(t, err, keptGone2512+"run the restore again to restore them; it then judges their objects, "+
+		"prices their reads and requests any retrieval they need first")
 	assert.NoFileExists(t, kept)
 	assert.FileExists(t, filepath.Join(dest, "b.txt"))
 

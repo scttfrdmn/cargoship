@@ -14,20 +14,29 @@ import (
 
 // rootedRootsOf returns the rooted roots of upload id, in the order the
 // readers look there. The first, /prefix/uploads/<id>/, is where a release
-// before v0.44.0 stored an upload to s3://b//prefix, manifest and all, and a
-// v0.44.0–v0.51.1 resume of one the data it stored, its manifest going under
-// prefix/uploads/<id>/ (#2132). The second, /prefix//uploads/<id>/, is where
-// a sync before v0.44.0 stored the manifest and chunks of one to
-// s3://b//prefix/, typed with the trailing slash (#2545), and a
-// v0.44.0–v0.51.1 resume of one its chunks. Until v0.52.0 a direct file's
-// key was built with path.Join, which put the files of either under the
-// first.
+// before v0.44.0 stored an upload to s3://b//prefix, manifest and all. A
+// v0.44.0–v0.51.1 resume of one, a v0.44.0–v0.44.1 `create upload --prefix
+// /prefix`, and a v0.44.0–v0.44.1 `ghostship run SRC s3://b//prefix`, whose
+// URL parser kept the leading slash until #1118 (v0.45.0), stored only the
+// data there, the manifest going under prefix/uploads/<id>/ (#2132). The
+// second, /prefix//uploads/<id>/, is where a sync before v0.44.0 stored the
+// manifest and chunks of one to s3://b//prefix/, typed with the trailing
+// slash (#2545). A v0.44.0–v0.51.1 resume of one, a v0.44.0–v0.44.1 `create
+// upload --prefix /prefix/`, and a v0.44.0–v0.44.1 `ghostship run SRC
+// s3://b//prefix/` with no writer id stored only the chunks there. Until
+// v0.52.0 a direct file's key was built with path.Join, which put the files
+// of any of them under the first.
 //
-// The #2553 review, N3, round 2: no release is known to leave a dataset a
-// cycle caches that reads data under the second. Only chunks are there, and
-// from v0.44.0 a cycle doesn't build on a chunked version that records
-// "/prefix/" (legacyChunksError), so no cache entry reads them. The check
-// looks there because the readers do.
+// The #2553 review, N3, rounds 2 and 3: no cycle since v0.45.0 is known to
+// load a dataset that reads data under the second. A v0.44.0–v0.44.1
+// `ghostship run SRC s3://b//prefix/` did cache such datasets: when S3
+// denied the read, as it does a write-only role, its cycle built on the
+// cache entry, with no check of legacyChunksError. But it cached them under
+// the prefix as typed, and the cache key hashes that prefix, which no cycle
+// has computed since #1118 normalized it. From v0.44.0 a cycle's S3 path
+// doesn't build on a chunked version that records "/prefix/"
+// (legacyChunksError). Such datasets did exist, so the check looks there,
+// as the readers do.
 func rootedRootsOf(prefix, id string) []string {
 	var roots []string
 	for _, base := range manifest.RootedUploadsPrefixes(prefix) {

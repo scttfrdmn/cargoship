@@ -50,11 +50,11 @@ type S3MultiPrefixUploaderStage struct {
 	workersPerPrefix int
 
 	// Atomic counters
-	jobsProcessed  int64
-	bytesProcessed int64
+	jobsProcessed  atomic.Int64
+	bytesProcessed atomic.Int64
 
 	// Per-prefix statistics
-	perPrefixStats map[string]*PrefixStats
+	perPrefixStats map[string]*prefixCounters
 
 	// S3 uploader (shared across all workers)
 	uploader *transfermanager.Client
@@ -84,6 +84,15 @@ type S3MultiPrefixUploaderStage struct {
 type PrefixStats struct {
 	jobsProcessed  int64
 	bytesProcessed int64
+	activeWorkers  int
+}
+
+// prefixCounters is a prefix's PrefixStats as its workers count them:
+// atomic.Int64 is aligned for its 64-bit operations on every platform, as an
+// int64 field isn't on a 32-bit one (#2534). GetPerPrefixStats copies them.
+type prefixCounters struct {
+	jobsProcessed  atomic.Int64
+	bytesProcessed atomic.Int64
 	activeWorkers  int
 }
 
@@ -137,9 +146,9 @@ func NewS3MultiPrefixUploaderStage(
 	})
 
 	// Initialize per-prefix stats
-	perPrefixStats := make(map[string]*PrefixStats)
+	perPrefixStats := make(map[string]*prefixCounters)
 	for prefix := range inputs {
-		perPrefixStats[prefix] = &PrefixStats{
+		perPrefixStats[prefix] = &prefixCounters{
 			activeWorkers: workersPerPrefix,
 		}
 	}
@@ -291,7 +300,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 		defer jobSpan.End()
 
 		// Add file and S3 attributes
-		tracer.AddFileAttributes(jobSpan, "", atomic.LoadInt64(&job.ArchiveSize), len(job.Chunk.Files))
+		tracer.AddFileAttributes(jobSpan, "", job.ArchiveSize.Load(), len(job.Chunk.Files))
 		tracer.AddS3Attributes(jobSpan, s.config.Bucket, job.S3Key, "")
 	}
 
@@ -317,7 +326,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 		s.pipeline.addResumed(ctx, job, s.config)
 
 		// Update statistics (but not bytes processed since we didn't actually upload)
-		atomic.AddInt64(&s.jobsProcessed, 1)
+		s.jobsProcessed.Add(1)
 
 		s.pipeline.infof("⏭️  Skipped chunk %d (already uploaded)\n", job.Chunk.ID)
 
@@ -388,19 +397,19 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 		// Success - update statistics
 		job.EndTime = time.Now()
 		job.addSent(job.chunkClass(s.config)) // #1497, #1702
-		atomic.AddInt64(&s.jobsProcessed, 1)
-		atomic.AddInt64(&s.bytesProcessed, atomic.LoadInt64(&job.ArchiveSize))
+		s.jobsProcessed.Add(1)
+		s.bytesProcessed.Add(job.ArchiveSize.Load())
 
 		// Update per-prefix stats
 		if prefixStats, exists := s.perPrefixStats[prefix]; exists {
-			atomic.AddInt64(&prefixStats.jobsProcessed, 1)
-			atomic.AddInt64(&prefixStats.bytesProcessed, atomic.LoadInt64(&job.ArchiveSize))
+			prefixStats.jobsProcessed.Add(1)
+			prefixStats.bytesProcessed.Add(job.ArchiveSize.Load())
 		}
 
 		// Update global stats
 		s.mu.Lock()
 		s.stats.JobsProcessed++
-		s.stats.BytesProcessed += atomic.LoadInt64(&job.ArchiveSize)
+		s.stats.BytesProcessed += job.ArchiveSize.Load()
 		s.stats.TotalTime += time.Since(startTime)
 		if s.stats.JobsProcessed > 0 {
 			s.stats.AverageTime = s.stats.TotalTime / time.Duration(s.stats.JobsProcessed)
@@ -455,7 +464,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 			} else {
 				compressedSize = job.ArchiveCompressedSize()
 				if compressedSize == 0 {
-					compressedSize = atomic.LoadInt64(&job.ArchiveSize)
+					compressedSize = job.ArchiveSize.Load()
 				}
 				checksum = job.ArchiveChecksum()
 			}
@@ -639,7 +648,7 @@ func (s *S3MultiPrefixUploaderStage) uploadViaTransporter(ctx context.Context, s
 	archive := s3transport.Archive{
 		Key:          s3Key,
 		Reader:       job.Archive,
-		Size:         atomic.LoadInt64(&job.ArchiveSize),
+		Size:         job.ArchiveSize.Load(),
 		StorageClass: awsconfig.StorageClass(job.chunkClass(s.config)),
 		Metadata:     metadata,
 		Tagging:      aws.ToString(chunkTagging(s.config.TagChunks)), // #1077: opt-in lifecycle tag
@@ -764,7 +773,7 @@ func (s *S3MultiPrefixUploaderStage) maybeSignalThrottle(err error, job *Job) {
 	}
 	switch apiErr.ErrorCode() {
 	case "SlowDown", "RequestLimitExceeded", "ServiceUnavailable", "Throttling", "ThrottlingException":
-		s.pacer.SignalThrottle(atomic.LoadInt64(&job.ArchiveSize))
+		s.pacer.SignalThrottle(job.ArchiveSize.Load())
 	}
 }
 
@@ -820,8 +829,8 @@ func (s *S3MultiPrefixUploaderStage) Stats() StageStats {
 	defer s.mu.RUnlock()
 
 	stats := s.stats
-	stats.JobsProcessed = atomic.LoadInt64(&s.jobsProcessed)
-	stats.BytesProcessed = atomic.LoadInt64(&s.bytesProcessed)
+	stats.JobsProcessed = s.jobsProcessed.Load()
+	stats.BytesProcessed = s.bytesProcessed.Load()
 	stats.ActiveWorkers = len(s.inputs) * s.workersPerPrefix
 	return stats
 }
@@ -831,8 +840,8 @@ func (s *S3MultiPrefixUploaderStage) GetPerPrefixStats() map[string]PrefixStats 
 	result := make(map[string]PrefixStats)
 	for prefix, stats := range s.perPrefixStats {
 		result[prefix] = PrefixStats{
-			jobsProcessed:  atomic.LoadInt64(&stats.jobsProcessed),
-			bytesProcessed: atomic.LoadInt64(&stats.bytesProcessed),
+			jobsProcessed:  stats.jobsProcessed.Load(),
+			bytesProcessed: stats.bytesProcessed.Load(),
 			activeWorkers:  stats.activeWorkers,
 		}
 	}
@@ -841,12 +850,12 @@ func (s *S3MultiPrefixUploaderStage) GetPerPrefixStats() map[string]PrefixStats 
 
 // GetUploadedBytes returns total bytes uploaded
 func (s *S3MultiPrefixUploaderStage) GetUploadedBytes() int64 {
-	return atomic.LoadInt64(&s.bytesProcessed)
+	return s.bytesProcessed.Load()
 }
 
 // GetUploadedJobs returns total jobs uploaded
 func (s *S3MultiPrefixUploaderStage) GetUploadedJobs() int64 {
-	return atomic.LoadInt64(&s.jobsProcessed)
+	return s.jobsProcessed.Load()
 }
 
 // extractShardIDFromS3Key extracts shard ID from S3 key
