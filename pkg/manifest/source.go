@@ -1686,7 +1686,10 @@ func (g *ManifestStorageGuard) Notes() []string {
 // nothing shows how the data is stored. So, when no data at or below the
 // manifest was found at all, is why the first object looked for wasn't: S3's
 // refusal, or an error that wraps ErrDataObjectMissing when it isn't there.
-// Missing names each object found missing, whatever CheckHead returns: when
+// When data was found, it is the first HEAD S3 refused of a version whose
+// data went unseen, a version below a sealed version's match too (#2559
+// review round 2, M3), and nil when each was missing. Missing names each
+// object found missing, whatever CheckHead returns: when
 // a newer version is refused for its data found outside KMS, the older
 // versions' data is still HEADed as before (sampleRest, #2404 review round 8).
 //
@@ -1748,7 +1751,18 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	switch {
 	case w.lookup != nil:
 		return w.lookup
-	case w.found, len(w.unseen) == 0:
+	case len(w.unseen) == 0:
+		return nil
+	case w.found:
+		// #2559 review round 2, M3: data was found, a match below a sealed
+		// version too, so what is missing is named by Missing, not here. A
+		// HEAD S3 refused shows nothing of whether the object is there:
+		// it is that version's "not checked", as when no data was found.
+		for _, j := range w.unseen {
+			if o := g.own[j]; o.denied != nil {
+				return o.denied
+			}
+		}
 		return nil
 	}
 	o := g.own[w.unseen[0]]
@@ -2785,7 +2799,8 @@ type walk struct {
 	lookup  error // a HEAD of the data it decides that failed
 	// found is true when data at or below it was found, and unseen holds the
 	// versions at or below it whose own data wasn't, when none found is under
-	// a KMS key.
+	// a KMS key; for a sealed version's walk, whatever was found (#2559
+	// review, R1), which CheckHead reports a HEAD S3 refused of (round 2, M3).
 	found  bool
 	unseen []int
 	// rest is set when the walk ended on data found outside KMS that

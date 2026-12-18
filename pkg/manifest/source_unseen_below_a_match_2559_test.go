@@ -3,6 +3,7 @@ package manifest
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -48,6 +49,13 @@ func TestManifestStorageGuard_DataUnseenBelowASealedVersionIsJudgedAsItIsRead(t 
 	plain := func(id string, k ObjectEncryption) chainVersion {
 		return chainVersion{id: id, manifest: sealedAt(k), data: sealedData(k), claim: k.KMSKeyID}
 	}
+	// outside2559 is a plaintext version under k whose data is outside KMS,
+	// with SSE-S3: it shows no key, and is judged by how its manifest is
+	// stored (claimVerdict).
+	outside2559 := func(id string, k ObjectEncryption) chainVersion {
+		return chainVersion{id: id, manifest: sealedAt(k), data: sealedData(ObjectEncryption{Algorithm: "AES256"}),
+			claim: k.KMSKeyID}
+	}
 	v1, kept1, gone1 := samplesGone2559("v1", kds)
 	v2, kept2, gone2 := samplesGone2559("v2", kds)
 	both := []string{ka.KMSKeyID, kds.KMSKeyID}
@@ -59,8 +67,10 @@ func TestManifestStorageGuard_DataUnseenBelowASealedVersionIsJudgedAsItIsRead(t 
 		trust []string
 		// trustPlain is --trust-plaintext-manifest, which trusts no key.
 		trustPlain bool
-		// failAt is the object whose HEAD fails, "" for none.
-		failAt string
+		// failAt is the object whose HEAD fails, "" for none, with failWith,
+		// SlowDown when nil.
+		failAt   string
+		failWith error
 		// refused: the read is refused, naming Kds below the head.
 		refused bool
 	}{
@@ -101,6 +111,25 @@ func TestManifestStorageGuard_DataUnseenBelowASealedVersionIsJudgedAsItIsRead(t 
 		{name: "the sealed version's own HEAD failing, both keys trusted",
 			chain: []chainVersion{sealed("v3", ka), deletionOnly2515("d", ka), v1}, gone: gone1, read: kept1,
 			trust: both, failAt: chunkOf("v3")},
+		// #2559 review round 2, A1: a manifest HEAD below that fails, for data
+		// outside KMS (claimVerdict), trusted with --trust-plaintext-manifest,
+		// is this version's failure, which trusting its key gets past: the
+		// unseen data below it is judged as it is read then too.
+		{name: "a manifest HEAD below failing, SlowDown, the planter's key and plaintext manifests trusted",
+			chain: []chainVersion{sealed("v3", ka), outside2559("v2", ka), v1}, gone: gone1, read: kept1,
+			trust: []string{ka.KMSKeyID}, trustPlain: true, failAt: UploadKey("p", "v2", ManifestFileNameGZ),
+			refused: true},
+		{name: "a manifest HEAD below failing, SlowDown, both keys and plaintext manifests trusted",
+			chain: []chainVersion{sealed("v3", ka), outside2559("v2", ka), v1}, gone: gone1, read: kept1,
+			trust: both, trustPlain: true, failAt: UploadKey("p", "v2", ManifestFileNameGZ)},
+		{name: "a manifest HEAD below failing, 400, the planter's key and plaintext manifests trusted",
+			chain: []chainVersion{sealed("v3", ka), outside2559("v2", ka), v1}, gone: gone1, read: kept1,
+			trust: []string{ka.KMSKeyID}, trustPlain: true, failAt: UploadKey("p", "v2", ManifestFileNameGZ),
+			failWith: failedHEADs2541[1].err, refused: true},
+		{name: "a manifest HEAD below failing, 400, both keys and plaintext manifests trusted",
+			chain: []chainVersion{sealed("v3", ka), outside2559("v2", ka), v1}, gone: gone1, read: kept1,
+			trust: both, trustPlain: true, failAt: UploadKey("p", "v2", ManifestFileNameGZ),
+			failWith: failedHEADs2541[1].err},
 		// Genuine: the dataset's own data, all under its key.
 		{name: "every key below the seal key",
 			chain: []chainVersion{sealed("v3", kds), deletionOnly2515("d", kds), v1}, gone: gone1, read: kept1},
@@ -113,7 +142,11 @@ func TestManifestStorageGuard_DataUnseenBelowASealedVersionIsJudgedAsItIsRead(t 
 			f, c := buildChain(tc.chain)
 			tc.gone(f)
 			if tc.failAt != "" {
-				f.headErr = map[string]error{tc.failAt: failedHEADs2541[0].err}
+				failure := tc.failWith
+				if failure == nil {
+					failure = failedHEADs2541[0].err
+				}
+				f.headErr = map[string]error{tc.failAt: failure}
 			}
 			g := NewManifestStorageGuard(f, "b", "p", tc.chain[0].id).Chain(c).TrustKeys(tc.trust).Trust(tc.trustPlain).
 				FailReads()
@@ -173,8 +206,8 @@ func TestManifestStorageGuard_AWriterJudgesAVersionBelowWhoseDataIsUnseen(t *tes
 				"this writer builds on, whose data wasn't seen"},
 		// The key it records is the writer's.
 		{name: "v1 recording the writer's key", chain: []chainVersion{deletionOnly2515("d", ka), recordsKa}},
-		// Nothing shows a key: a manifest written before v0.44.0 records
-		// none. A read judges the data as it is read.
+		// Nothing shows a key: its manifest records none. A read judges the
+		// data as it is read (security.md, #2559 review round 2, A2).
 		{name: "v1 recording no key", chain: []chainVersion{deletionOnly2515("d", ka), recordsNone}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -235,4 +268,66 @@ func TestManifestStorageGuard_CheckHeadJoinsAnOlderVersionsHiddenPartFlat(t *tes
 	assert.Equal(t, "v4", refusal.UploadID)
 	require.NotNil(t, unchecked, "v4's walk left v3 unchecked: %v", err)
 	assert.Equal(t, "v3", unchecked.Below)
+}
+
+// TestManifestStorageGuard_CheckHeadSaysAHEADRefusedBelowAMatchWasntChecked
+// pins the #2559 review's round 2, M3. Since #2515 a sealed version's walk
+// goes on past data under the seal key, to the versions below it, and leaves
+// one whose data it doesn't see to be judged as it is read. CheckHead
+// returned nil when data was found, so plain verify said nothing of a
+// version below a match whose HEAD S3 refused, as it does for a caller
+// without s3:ListBucket: "not checked", which the docs say it reports, wasn't
+// said. It returns that HEAD's refusal now. A missing object is named by
+// Missing, and data was found, so that is still nil, not "no data object it
+// looked for was found".
+func TestManifestStorageGuard_CheckHeadSaysAHEADRefusedBelowAMatchWasntChecked(t *testing.T) {
+	ka, kds := sealedK1, sealedK2
+	forbidden := sdkHeadError(http.StatusForbidden, "Forbidden", "Forbidden")
+	sealed := func(id string, k ObjectEncryption) chainVersion {
+		return chainVersion{id: id, encrypted: true, manifest: sealedAt(k), data: sealedData(k)}
+	}
+	plain := func(id string, k ObjectEncryption) chainVersion {
+		return chainVersion{id: id, manifest: sealedAt(k), data: sealedData(k), claim: k.KMSKeyID}
+	}
+	belowAMatch := []chainVersion{sealed("v3", ka), plain("v2", ka), plain("v1", kds)}
+	overASealed := []chainVersion{sealed("v3", ka), plain("v2", ka), sealed("v1", ka)}
+	for _, tc := range []struct {
+		name   string
+		chain  []chainVersion
+		denied string   // the object whose HEAD S3 refuses
+		gone   []string // the objects deleted
+		// refused: CheckHead returns the refusal of denied's HEAD; nil
+		// otherwise.
+		refused bool
+	}{
+		{name: "below a match, refused", chain: belowAMatch, denied: chunkOf("v1"), refused: true},
+		{name: "below a match, missing", chain: belowAMatch, gone: []string{chunkOf("v1")}},
+		{name: "over a version sealed under the seal key, refused", chain: overASealed, denied: chunkOf("v2"),
+			refused: true},
+		{name: "over a version sealed under the seal key, missing", chain: overASealed, gone: []string{chunkOf("v2")}},
+		{name: "missing above a match, refused below it",
+			chain:  []chainVersion{sealed("v4", ka), plain("v3", ka), plain("v2", ka), plain("v1", kds)},
+			denied: chunkOf("v1"), gone: []string{chunkOf("v3")}, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := buildChain(tc.chain)
+			for _, k := range tc.gone {
+				delete(f.objects, k)
+			}
+			if tc.denied != "" {
+				f.headErr = map[string]error{tc.denied: forbidden}
+			}
+			g := NewManifestStorageGuard(f, "b", "p", tc.chain[0].id).Chain(c)
+			err := g.CheckHead(context.Background())
+			assert.Equal(t, tc.gone, g.Missing(), "each object found missing is named")
+			if !tc.refused {
+				require.NoError(t, err, "data was found, and what is missing is named by Missing")
+				return
+			}
+			require.Error(t, err, "the HEAD of %s that S3 refused", tc.denied)
+			assert.ErrorIs(t, err, forbidden)
+			assert.True(t, IsAccessDenied(err), "verify's \"not checked\" with no retry hint: %v", err)
+			assert.NotErrorIs(t, err, ErrDataObjectMissing, "data was found")
+		})
+	}
 }

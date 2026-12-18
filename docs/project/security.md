@@ -196,7 +196,8 @@ reader then judges the key against the dataset's:
   above it, left it judged by nothing, so deleting a version's sampled objects
   hid its key; and a read judged as it was read passed with the seal key alone
   trusted. A writer, which reads no data, judges such a version by the key its
-  manifest records.
+  manifest records. One whose manifest records no key passes the writer, and is
+  left to reads, which judge each object of it as it is read.
 - **Each data object read** through an encrypted manifest must be stored under the
   key that manifest is sealed under. An object under another key is refused, and
   so is one outside KMS, with SSE-S3 or no encryption: anyone who may write to the
@@ -391,9 +392,12 @@ says how to trust them: a change of key is trusted only when both keys are
     that: the keys below it are judged too
     ([#2501](https://github.com/scttfrdmn/cargoship/issues/2501)). A plaintext
     version there whose data the writer doesn't see, missing or a `HEAD` of it
-    refused, is judged by the key its manifest records. Anyone who may
-    write to the bucket can store a plaintext manifest, and the data it names under a key
-    they may use (the account's `aws/s3` key among them), in place of a version.
+    refused, is judged by the key its manifest records; one whose manifest
+    records none passes, and is left to reads, which judge each object of it
+    as it is read, so reads of a version written over it may be refused.
+    Anyone who may write to the bucket can store a plaintext manifest, and the
+    data it names under a key they may use (the account's `aws/s3` key among
+    them), in place of a version.
     So `sync --kms-key-id K2 --encrypt-manifest` over a plaintext dataset under K1
     is refused, and passes with `--trust-manifest-key K1` on each run while the
     plaintext versions are in the chain it builds on. Reads of what it writes need
@@ -604,10 +608,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   first object found is outside KMS takes up to two more `HEAD`s of its data.
   A `HEAD` of one of those that fails ends the search with that failure, as
   one of the first object does. Plain `verify` reports that it couldn't check
-  the version when its `HEAD`s reach it: they stop at the first data found
-  under a KMS key, so one under a version whose own data is under its key
-  isn't reached, and a read of that version's data fails as below. How the
-  `HEAD` failed decides the rest:
+  the version when its `HEAD`s reach it. Below a version sealed over a
+  plaintext one they go on, past data under the seal key, down to the first
+  encrypted version ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)).
+  Below a plaintext version they go no further than the first data under a KMS
+  key, so one under a version whose own data is under its key isn't reached,
+  and a read of that version's data fails as below. How the `HEAD` failed
+  decides the rest:
   - **S3 refused it (403).** The version is unseen, as when the first object's
     `HEAD` is refused: S3 answers 403 for a missing object to a caller without
     `s3:ListBucket`. `sync` judges it by the key its manifest records, and a

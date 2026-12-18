@@ -407,7 +407,9 @@ the manifest whatever is trusted, as no flag can name that key
 none of whose objects they look for is there, or whose HEADs S3 refuses, shows
 no key either: `--deep` and every read judge each object of it read through the
 sealed version as it is read, as the data below is judged, and refuse one under
-another KMS key unless both keys are trusted. A version there
+another KMS key unless both keys are trusted. Plain `verify` names each of
+its objects that is missing (`❌ Data object missing`), and says
+`Manifest storage: not checked` for a HEAD that S3 refused. A version there
 that names no data and records a KMS key, as a sync that only deleted files
 writes one, takes a HEAD of its manifest: stored under the key the version is
 sealed under, it counts as data under that key, and they go on below it
