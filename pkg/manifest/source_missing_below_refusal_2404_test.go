@@ -192,6 +192,13 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		{name: "a HEAD that failed below an older sealed version's refusal",
 			chain: []chainVersion{sealed("v4"), sealed("v3"), storedOver("v2"), plain("v1")}, throttled: "v1",
 			below: "v2", reason: storedOverReason, failed: slowDown},
+		// #2559 review round 3, N1: #2527's row above, with v3 refused by how
+		// v2's manifest is stored, which ends its walk: the HEAD below that
+		// failed is sampleRest's (sealedOverPlaintextVerdict), a part of its
+		// own beside the refusal.
+		{name: "a HEAD that failed below an older sealed version's refusal by how a manifest is stored",
+			chain: []chainVersion{sealed("v4"), sealed("v3"), claimRefused("v2"), plain("v1")}, throttled: "v1",
+			reason: claimRefusedReason, failed: slowDown},
 		{name: "a HEAD that failed below data stored over, trusted on request",
 			chain: []chainVersion{storedOver("v3"), outside("v2"), plain("v1")}, throttled: "v2", gone: []string{"v1"},
 			trust: true, failed: slowDown, unheaded: chunkOf("v1")},

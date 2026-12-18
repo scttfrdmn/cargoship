@@ -616,7 +616,14 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   first object found is outside KMS takes up to two more `HEAD`s of its data.
   A `HEAD` of one of those that fails ends the search with that failure, as
   one of the first object does. Plain `verify` reports that it couldn't check
-  the version when its `HEAD`s reach it. Below a version sealed over a
+  the version when its `HEAD`s reach it. A `HEAD` S3 refused (403) is the
+  exception in two places: of an older sealed version's own data, which plain
+  `verify` doesn't report yet
+  ([#2557](https://github.com/scttfrdmn/cargoship/issues/2557)), and on a
+  plaintext manifest's walk that finds data under a KMS key further down, which
+  that manifest is judged by. Below a version sealed over plaintext ones, the
+  newest or an older one, one leaves that version unchecked (#2569, above).
+  Below a version sealed over a
   plaintext one they go on, past data under the seal key, down to the first
   encrypted version ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)).
   Below a plaintext version they go no further than the first data under a KMS

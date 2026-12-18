@@ -413,7 +413,9 @@ read refuse the sealed version whatever is trusted, and plain `verify` says
 `❌ Data object missing` line for each of its objects that is missing. Store
 the missing objects again under the dataset's key, or write a full version
 (`sync --force`), and it reads with no flag. A HEAD that S3 refused of the
-sealed version's own data is `not checked` too. A version there
+sealed version's own data is `not checked` too when that version is the one
+`verify` reads; when it is an older one, `verify` doesn't say so yet
+([#2557](https://github.com/scttfrdmn/cargoship/issues/2557)). A version there
 that names no data and records a KMS key, as a sync that only deleted files
 writes one, takes a HEAD of its manifest: stored under the key the version is
 sealed under, it counts as data under that key, and they go on below it
