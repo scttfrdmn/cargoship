@@ -273,13 +273,21 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 // /p/uploads/<id>/, and the entry's location, s3://b//p, is what tells
 // `budget reconcile` to look there once that manifest is gone (#2141,
 // rootedEntries). Every comparison of locations is in cost.UploadLocation's
-// form, so the entry is matched as one at s3://b/p is.
+// form, so the entry is matched as one at s3://b/p is. #2581 review, N2: it
+// judges m by its keys too, as reconcile does (rootedKeyOf): one that
+// records a chunk or file key under a rooted root of the upload
+// (reconcileRootedRoots), whatever prefix it records, is kept at s3://b//p.
 func foundLocation(location string, m *manifest.Manifest) string {
 	bucket, prefix, err := cost.ParseLocation(location)
-	if err != nil || !manifest.IsRootedPrefix(m.Prefix) || manifest.NormalizePrefix(m.Prefix) != prefix {
+	switch {
+	case err != nil || prefix == "":
 		return location
+	case manifest.IsRootedPrefix(m.Prefix) && manifest.NormalizePrefix(m.Prefix) == prefix:
+		return "s3://" + bucket + "/" + m.Prefix
+	case rootedKeyOf(m, bucket, reconcileRootedRoots(prefix, m.UploadID)) != "":
+		return "s3://" + bucket + "//" + prefix
 	}
-	return "s3://" + bucket + "/" + m.Prefix
+	return location
 }
 
 // reconcileProject is project as the reconcile command a warning names takes

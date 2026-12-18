@@ -1570,32 +1570,48 @@ with its code and the reason:
   once that manifest is removed, nothing under `p` is left of it
   ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). Before
   v0.54.0 reconcile closed the entry as `gone` while S3 billed those
-  objects. Now it lists those roots, one page of one key each, and holds the
-  entry as it is while they hold objects, or while S3 denies listing them,
-  as it denies a role whose `s3:ListBucket` covers only `p/*`. The reason
-  names the root. Once the roots are empty, the next run closes the entry
-  as `gone`. Where S3 denies the listing, the reason says what to do: allow
-  `s3:ListBucket` on that prefix, or, once nothing of the upload is stored
-  there, close the entry by hand with `cargoship budget entry close`. A run
-  lists them only for an upload with an open entry that may stand for such
-  data. Since v0.52.0 no storing command stores under a rooted root, so it
-  doesn't list them for an upload whose open entries at the location are
-  all records of the command that stored it, or of `balance --execute`. It
-  lists them for an entry adopted from a release before v0.52.0, one a
-  reconcile or a change by hand opened, and a record of a version found
-  stored whose manifest records `/p`, which keeps the location as
-  `s3://b//p`.
-  It lists them too for such an upload whose manifest is stored at
-  `s3://b/p`: such a resume stored the chunks it made under
-  `p/uploads/<id>/`, and left the others under `/p/uploads/<id>/`. Before
-  v0.54.0 reconcile counted the first alone, and booked the rest as deleted.
-  While a rooted root holds objects, it holds the entry as it is. Where S3
-  denies listing them, it reads the manifest, and holds the entry only when
-  the manifest records `/p`, as such a resume's does, or names a chunk or
-  file under a rooted root, or isn't stored in plaintext (an encrypted one),
-  or can't be read. One that records `p` and names nothing there, as an
-  upload's since v0.44.0 does unless it resumed a rooted state, leaves the
-  upload as the listing has it.
+  objects. Now, for each location, it lists each rooted uploads prefix
+  (`/p/uploads/`, `/p//uploads/`, and `/x/y/uploads/` where it applies)
+  once, with the delimiter `/`, for the uploads stored under it: a request
+  per prefix and per 1,000 uploads there, however many entries the ledger
+  holds. It then lists the root there of each upload with an open entry at
+  the location that it found, for one key. It holds the entry as it is
+  while that root holds objects, whatever the entry's origin, since the
+  objects carry the upload's ID. It holds it too while S3 denies listing
+  the prefix, as it denies a role whose `s3:ListBucket` covers only `p/*`,
+  for an upload that may have data there. The reason names each root that
+  holds objects, or each prefix S3 denied. Once the roots are empty, the
+  next run closes the entry as `gone`. Where S3 denies the listing, the
+  reason says what to do: allow `s3:ListBucket` on the prefixes it names,
+  or, when no manifest of the upload is stored at the location, once
+  nothing of the upload is stored there, close the entry by hand with
+  `cargoship budget entry close … --note "…"`. A run lists the prefixes only
+  when an upload with an open entry at the location may have data under
+  them. Since v0.52.0 no storing command stores under a rooted root, so an
+  upload is known to have none when a record of the command that stored it
+  is at the location, open or closed: a lifecycle class change or a move
+  closes that record and opens a reconcile's entry of the same data. It
+  isn't known so when an entry of it keeps the location as `s3://b//p`, as
+  a record of a version found stored whose manifest records `/p` does, or
+  when an entry of it adopted from a release before v0.52.0, opened by a
+  change by hand, of carried totals, or of an origin this build doesn't
+  know is open there. An entry of `balance --execute` stands for the chunks
+  it wrote under `p/uploads/<id>/`, and says nothing of the rest. Once
+  settlement drops a closed record from the ledger, a month or more after
+  its close, the upload is no longer known so.
+  It holds such an upload whose manifest is stored at `s3://b/p` too: such
+  a resume stored the chunks it made under `p/uploads/<id>/`, and left the
+  others under `/p/uploads/<id>/`. Before v0.54.0 reconcile counted the
+  first alone, and booked the rest as deleted. While a rooted root holds
+  objects, it holds the entry as it is. Where S3 denies listing the
+  prefixes, it reads the manifest, under `p/uploads/<id>/` or
+  `p//uploads/<id>/`, and holds the entry only when the manifest records
+  `/p`, as such a resume's does, or names a chunk or file under a rooted
+  root, or isn't stored in plaintext (an encrypted one), or can't be read.
+  One that records `p` and names nothing there, as an upload's since
+  v0.44.0 does unless it resumed a rooted state, leaves the upload as the
+  listing has it. That is one GET for each such upload, or up to four when
+  none in plaintext is stored.
 - `not_found`, `ambiguous`: an entry with no location isn't under any
   location listed, or is matched only by where its upload's other entries
   are recorded, or is under, or its upload is recorded under, more than one
@@ -2322,11 +2338,12 @@ with files there that reconcile can't list or read is warned of and left
 unmeasured (`manifest_only`), and the run carries on (#2095). For an entry
 that may stand for data a release before v0.52.0 stored under a rooted root
 (`/p/uploads/<id>/` for `s3://b/p`, under `manifest_only` above), it lists
-those roots too, so a policy that limits `s3:ListBucket` to `p/*` must allow
-them as well. Until it does, each run holds such an entry whose upload has no
-manifest at its location, or whose manifest records `/p`, names a key
-under a rooted root, or is encrypted,
-which errs high (#2141). For the last it reads the manifest, which needs
+the rooted uploads prefixes too, `/p/uploads/` and `/p//uploads/` (and
+`/x/y/uploads/` for `s3://b/x//y`), so a policy that limits `s3:ListBucket`
+to `p/*` must allow them as well. Until it does, each run holds such an
+entry whose upload has no manifest at its location, or whose manifest
+records `/p`, names a key under a rooted root, or is encrypted, which errs
+high (#2141). For the last it reads the manifest, which needs
 `s3:GetObject` on it.
 Which buckets it must list depends on the run:
 

@@ -81,13 +81,18 @@ func TestBudgetReconcile_HoldsARootedUploadWhoseManifestIsGone(t *testing.T) {
 			assert.Regexp(t, `manifest_only\s+"`+id+`"`, out)
 			assert.Len(t, openEntriesOf(t, id), 1, "the reconcile closes none of its entry")
 			if tc.denied {
-				assert.Positive(t, refused.Load())
+				// #2581 review: each rooted uploads prefix is listed once, and
+				// each S3 denies is named (N1); the close by hand takes --note
+				// (I4).
+				assert.Equal(t, int64(2), refused.Load(), "/p/uploads/ and /p//uploads/, once each")
 				assert.Contains(t, out, fmt.Sprintf("S3 denied listing %q, where a release before v0.52.0 stored an upload to "+
-					"s3://%s//%s (", root, e.bucket, prefix))
-				assert.Contains(t, out, fmt.Sprintf("allow s3:ListBucket on bucket %q for the prefix %q", e.bucket,
-					"/"+prefix+"/uploads/"+id+"/"))
+					"s3://%s//%s and %q, where a release before v0.52.0 stored an upload to s3://%s//%s/ (",
+					"s3://"+e.bucket+"//"+prefix+"/uploads/", e.bucket, prefix, "s3://"+e.bucket+"//"+prefix+"//uploads/", e.bucket,
+					prefix))
+				assert.Contains(t, out, fmt.Sprintf("allow s3:ListBucket on bucket %q for the prefixes %q and %q", e.bucket,
+					"/"+prefix+"/uploads/", "/"+prefix+"//uploads/"))
 				assert.Contains(t, out, "`cargoship budget entry close <project-id> --upload "+id+" --location s3://"+e.bucket+"/"+
-					prefix+" --class <class> --at <time> --apply`")
+					prefix+" --class <class> --at <time> --note \"<why>\" --apply`")
 				return
 			}
 			assert.Contains(t, out, fmt.Sprintf("%q, where a release before v0.52.0 stored an upload to s3://%s//%s, holds objects",
@@ -140,7 +145,7 @@ func TestBudgetReconcile_HoldsASplitRootedUploadEmulator(t *testing.T) {
 			assert.Regexp(t, `manifest_only\s+"`+id+`"`, out)
 			root := "s3://" + e.bucket + "//" + prefix + "/uploads/" + id + "/"
 			if denied {
-				assert.Contains(t, out, fmt.Sprintf("S3 denied listing %q", root))
+				assert.Contains(t, out, fmt.Sprintf("S3 denied listing %q", "s3://"+e.bucket+"//"+prefix+"/uploads/"))
 				assert.Contains(t, out, fmt.Sprintf("its manifest records the prefix %q", "/"+prefix))
 			} else {
 				assert.Contains(t, out, fmt.Sprintf("its manifest is stored under %q, but a listing there counts none of its objects "+
