@@ -232,16 +232,22 @@ func (cd *ChunkDeduplicator) checkExactDuplicate(strongHash string, data []byte)
 	cd.mu.RUnlock()
 
 	if found {
-		cd.recordDuplicate(existing)
-		cd.touch(existing)
-		return &DeduplicationResult{
-			IsDuplicate:       true,
-			ExistingHash:      strongHash,
-			BytesSaved:        int64(len(data)),
-			RecommendedAction: ActionDuplicate,
-		}
+		return cd.duplicateOf(existing, data)
 	}
 	return nil
+}
+
+// duplicateOf is the result for data, a copy of the bytes of existing, a
+// stored chunk.
+func (cd *ChunkDeduplicator) duplicateOf(existing *ChunkHashInfo, data []byte) *DeduplicationResult {
+	cd.recordDuplicate(existing)
+	cd.touch(existing)
+	return &DeduplicationResult{
+		IsDuplicate:       true,
+		ExistingHash:      existing.StrongHash,
+		BytesSaved:        int64(len(data)),
+		RecommendedAction: ActionDuplicate,
+	}
 }
 
 // maxSimilarityCandidates is how many stored chunks a chunk is compared
@@ -311,13 +317,19 @@ func (cd *ChunkDeduplicator) analyzeSimilarity(size int64, sketch shingleSketch,
 
 // determineDeduplicationAction determines the appropriate deduplication action
 func (cd *ChunkDeduplicator) determineDeduplicationAction(data []byte, sketch shingleSketch, strongHash string, weakHash uint64, contentType string, bestCandidate *ChunkHashInfo, bestSimilarity float64) *DeduplicationResult {
+	// #2540: the chunk most like data is data, stored by a concurrent
+	// store since it was found not stored. It was made a delta of itself.
+	if bestCandidate != nil && bestCandidate.StrongHash == strongHash {
+		return cd.duplicateOf(bestCandidate, data)
+	}
+
 	result := &DeduplicationResult{
 		IsDuplicate:     false,
 		SimilarityScore: bestSimilarity,
 	}
 
 	if bestSimilarity >= cd.config.SimilarityThreshold {
-		cd.applySimilarityBasedAction(result, data, sketch, bestCandidate, bestSimilarity)
+		cd.applySimilarityBasedAction(result, data, sketch, strongHash, bestCandidate, bestSimilarity)
 	} else {
 		result.RecommendedAction = ActionStore
 	}
@@ -331,12 +343,12 @@ func (cd *ChunkDeduplicator) determineDeduplicationAction(data []byte, sketch sh
 }
 
 // applySimilarityBasedAction applies similarity-based deduplication action,
-// to data, whose shingles' sketch is sketch.
-func (cd *ChunkDeduplicator) applySimilarityBasedAction(result *DeduplicationResult, data []byte, sketch shingleSketch, bestCandidate *ChunkHashInfo, bestSimilarity float64) {
+// to data, of hash strongHash, whose shingles' sketch is sketch.
+func (cd *ChunkDeduplicator) applySimilarityBasedAction(result *DeduplicationResult, data []byte, sketch shingleSketch, strongHash string, bestCandidate *ChunkHashInfo, bestSimilarity float64) {
 	result.IsSemanticDuplicate = true
 	result.ExistingHash = bestCandidate.StrongHash
 
-	if cd.shouldUseDeltaCompression(bestCandidate) {
+	if cd.deltaChildOf(bestCandidate, strongHash) {
 		// The similarity itself, without the content type's bonus.
 		alike := computeSimilarity(int64(len(data)), bestCandidate.Size, sketch, bestCandidate.sketch)
 		deltaSize := estimateDeltaSize(len(data), alike)
@@ -353,11 +365,26 @@ func (cd *ChunkDeduplicator) applySimilarityBasedAction(result *DeduplicationRes
 	cd.touch(bestCandidate)
 }
 
-// shouldUseDeltaCompression determines if delta compression should be used
-func (cd *ChunkDeduplicator) shouldUseDeltaCompression(candidate *ChunkHashInfo) bool {
-	return cd.config.EnableDeltaCompression &&
-		candidate.DeltaChildren != nil &&
-		len(candidate.DeltaChildren) < cd.config.MaxDeltaChainLength
+// deltaChildOf says whether a chunk of hash strongHash is delta compressed
+// against candidate, the stored chunk most like it, and if so makes it one
+// of candidate's delta children, of MaxDeltaChainLength at most. #2540: in
+// one step, under cd.mu. The children were counted without it, while a
+// concurrent store added one, and added at the store, so two workers that
+// counted before either added one each did, past the cap.
+func (cd *ChunkDeduplicator) deltaChildOf(candidate *ChunkHashInfo, strongHash string) bool {
+	if !cd.config.EnableDeltaCompression {
+		return false
+	}
+	cd.mu.Lock()
+	defer cd.mu.Unlock()
+	if slices.Contains(candidate.DeltaChildren, strongHash) {
+		return true // a copy, at once, of a chunk made its child
+	}
+	if candidate.DeltaChildren == nil || len(candidate.DeltaChildren) >= cd.config.MaxDeltaChainLength {
+		return false
+	}
+	candidate.DeltaChildren = append(candidate.DeltaChildren, strongHash)
+	return true
 }
 
 // shouldStoreChunk determines if chunk should be stored. #2530's review: a
@@ -578,10 +605,20 @@ func estimateDeltaSize(size int, similarity float64) int64 {
 }
 
 // storeChunkHash stores a new chunk hash in the deduplicator, with the sketch
-// of its shingles, and no copy of its bytes (#2494).
+// of its shingles, and no copy of its bytes (#2494). deltaChildOf made it a
+// delta child of deltaParent, if it is one.
 func (cd *ChunkDeduplicator) storeChunkHash(data []byte, sketch shingleSketch, strongHash string, weakHash uint64, contentType, deltaParent string) {
 	cd.mu.Lock()
 	defer cd.mu.Unlock()
+
+	// #2540: a concurrent store of the same bytes stored them first. A
+	// second chunk for them, which the map replaced the first with, left
+	// the first in the lru and the indexes, which only the chunks the map
+	// holds were counted in for the cap.
+	if existing, ok := cd.chunkHashes[strongHash]; ok {
+		cd.touchLocked(existing)
+		return
+	}
 
 	now := time.Now()
 	cd.stored++
@@ -600,13 +637,6 @@ func (cd *ChunkDeduplicator) storeChunkHash(data []byte, sketch shingleSketch, s
 		Entropy:          cd.calculateEntropy(data),
 		sketch:           sketch,
 		seq:              cd.stored,
-	}
-
-	// Update parent's children list if this is a delta
-	if deltaParent != "" {
-		if parent, exists := cd.chunkHashes[deltaParent]; exists {
-			parent.DeltaChildren = append(parent.DeltaChildren, strongHash)
-		}
 	}
 
 	// Store in main hash map
@@ -655,7 +685,9 @@ func (cd *ChunkDeduplicator) evictDownTo(limit int) {
 }
 
 // removeLocked removes a stored chunk from the maps, the indexes and the
-// lru. cd.mu is held. The maps keep a chunk stored again under its hash.
+// lru. cd.mu is held. The maps' entries for its hash go only if they are
+// its: a hash has one chunk in the lru (#2540), but a chunk stored again
+// after its eviction is another.
 func (cd *ChunkDeduplicator) removeLocked(chunkInfo *ChunkHashInfo) {
 	cd.removeFromSizeIndex(chunkInfo)
 	cd.removeFromWeakHashMap(chunkInfo)
@@ -676,6 +708,11 @@ func (cd *ChunkDeduplicator) removeLocked(chunkInfo *ChunkHashInfo) {
 func (cd *ChunkDeduplicator) touch(chunkInfo *ChunkHashInfo) {
 	cd.mu.Lock()
 	defer cd.mu.Unlock()
+	cd.touchLocked(chunkInfo)
+}
+
+// touchLocked is touch, with cd.mu held.
+func (cd *ChunkDeduplicator) touchLocked(chunkInfo *ChunkHashInfo) {
 	now := time.Now()
 	chunkInfo.AccessCount++
 	chunkInfo.LastAccessedAt = now
