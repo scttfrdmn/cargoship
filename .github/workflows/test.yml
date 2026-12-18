@@ -141,6 +141,17 @@ jobs:
           BUILD_TAGS_HOST: '0'
         run: bash scripts/ci/check-build-tags.sh
 
+      # #2560: a linux/386 test binary runs on the runner's amd64 kernel, so
+      # a test only a 32-bit int can fail runs here, where it can: hash_based
+      # load balancing indexed its batches with a negative int on 32 bits.
+      - name: Run the tests a 32-bit int can fail, on linux/386
+        env:
+          GOARCH: '386'
+        run: |
+          set -euo pipefail
+          go test -count=1 -v -run 'TestDistributeArchives_HashBasedOn32Bit' ./pkg/aws/s3/ | tee test-386.log
+          grep -q -- '^--- PASS: TestDistributeArchives_HashBasedOn32Bit ' test-386.log
+
   e2e-quickstart:
     name: Quick Start E2E (emulator)
     runs-on: ubuntu-latest
