@@ -67,12 +67,14 @@ func TestBudgetReconcile_AnUnreadableListingRecordWarnsADryRun(t *testing.T) {
 	require.NoError(t, runBudgetReconcile(context.Background(), &out, "", o, f.lister()), out.String())
 	assert.Contains(t, out.String(), "Dry run")
 	assert.Contains(t, stderr.String(), "warning: the listing record can't be read, so no listing bounds a move made by S3 Replication on this run")
-	assert.Contains(t, stderr.String(), "moving it aside is safe")
+	assert.Contains(t, stderr.String(), "moving it aside loses what it records")
 
 	o.apply = true
 	err := runBudgetReconcile(context.Background(), &out, "", o, f.lister())
 	require.ErrorIs(t, err, cost.ErrBudgetStoreCorrupt)
-	assert.Contains(t, err.Error(), "moving it aside is safe")
+	assert.Contains(t, err.Error(), "moving it aside loses what it records")
+	// #2558 review, L1: and names what losing its files_at costs.
+	assert.Contains(t, err.Error(), "can take the upload's entry of its own data at the prefix as typed to stand for those files once that data is deleted, and book the deletion nowhere")
 }
 
 // TestBudgetReconcile_ARecordANewerCargoshipWroteSaysUpgrade (#2066 review,
@@ -85,14 +87,14 @@ func TestBudgetReconcile_ARecordANewerCargoshipWroteSaysUpgrade(t *testing.T) {
 	recordUpload(t, "p", "up-1", cargoconfig.StorageClassStandard, 1000, 2)
 	f := &fakeBuckets{pageSize: 1}
 	storeUpload(f, "up-1", 1000, s3types.ObjectStorageClassStandard)
-	require.NoError(t, os.WriteFile(listingRecordOf(sibling), []byte(`{"format": 2}`), 0o600))
+	require.NoError(t, os.WriteFile(listingRecordOf(sibling), []byte(`{"format": 3}`), 0o600))
 
 	var out, stderr bytes.Buffer
 	o := reconcileOptions{project: "p", locations: []string{"s3://b/p"}, stderr: &stderr}
 	require.NoError(t, runBudgetReconcile(context.Background(), &out, "", o, f.lister()), out.String())
 	assert.Contains(t, stderr.String(), "upgrade cargoship to a release that reads it")
 	assert.NotContains(t, stderr.String(), "moved aside")
-	assert.NotContains(t, stderr.String(), "moving it aside is safe")
+	assert.NotContains(t, stderr.String(), "moving it aside loses what it records")
 
 	o.apply = true
 	err := runBudgetReconcile(context.Background(), &out, "", o, f.lister())

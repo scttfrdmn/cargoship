@@ -46,10 +46,10 @@ func TestManager_AnUnreadableListingRecordSaysWhatToDo(t *testing.T) {
 			s, _, write := listingStores(t)["local"](t)
 			write([]byte(`{`))
 			return s
-		}, "moving it aside is safe", true},
+		}, "moving it aside loses what it records", true},
 		{"a newer cargoship's", func(t *testing.T) BudgetStore {
 			s, _, write := listingStores(t)["s3"](t)
-			write([]byte(`{"format": 2}`))
+			write([]byte(`{"format": 3}`))
 			return s
 		}, "upgrade cargoship", false},
 		{"denied", func(t *testing.T) BudgetStore { return failingListingsGet(t, accessDenied()) }, "grant that access", false},
@@ -65,7 +65,7 @@ func TestManager_AnUnreadableListingRecordSaysWhatToDo(t *testing.T) {
 			require.NoError(t, err)
 			assert.Contains(t, rep.ListingRecordUnread, tc.remedy)
 			if !tc.aside {
-				assert.NotContains(t, rep.ListingRecordUnread, "moving it aside is safe")
+				assert.NotContains(t, rep.ListingRecordUnread, "moving it aside loses what it records")
 			}
 			sk := skipOf(rep, "a")
 			require.NotNil(t, sk)

@@ -124,6 +124,14 @@ func TestPlanReconcile_ARecordsEntryBesideOneReconcileOpenedIsCountedTwice(t *te
 			listed: in(std, 30*gib, 2),
 			after:  map[string]int64{"STANDARD": 50 * gib},
 		},
+		// #2554 review, T1: one byte under is under.
+		{
+			name: "R counts one byte fewer than are listed, in as many objects",
+			entries: []AccrualEntry{entry2496("E", xxy2496, std, 30*gib, 2, ago(60), false),
+				reconciled2532(entry2496("R", xxy2496, std, 30*gib-1, 2, ago(20), false))},
+			listed: in(std, 30*gib, 2),
+			after:  map[string]int64{"STANDARD": 60*gib - 1},
+		},
 		{
 			name: "R counts fewer objects than are listed",
 			entries: []AccrualEntry{entry2496("E", xxy2496, std, 30*gib, 2, ago(60), false),
