@@ -915,7 +915,9 @@ func (c *Calculator) estimateWithComparison(
 	savings.AnnualSavings = savings.TotalMonthlySavings * 12
 
 	// Generate recommendations
-	recommendations := c.generateChunkingRecommendations(fileStats, storageClass, savings)
+	recommendations := c.generateChunkingRecommendations(fileStats, storageClass, savings, naiveCost.UploadRequests,
+		c.MonitoringAmount(storageClass, naiveMonitored).NetCost, c.MonitoringAmount(storageClass, chunkMonitored).NetCost,
+		sizes == nil)
 
 	// Issue #169 Phase 3: Generate TCO scenarios for archive tiers
 	var tcoScenarios []TCOScenario
@@ -1123,8 +1125,13 @@ func (c *Calculator) listRequestRate(ctx context.Context) pricing.Rate {
 	return c.PutRequestRate(ctx, config.StorageClassStandard)
 }
 
-// generateChunkingRecommendations generates cost optimization recommendations for chunking
-func (c *Calculator) generateChunkingRecommendations(stats FileStatistics, storageClass config.StorageClass, savings SavingsBreakdown) []string {
+// generateChunkingRecommendations generates cost optimization recommendations
+// for chunking. naiveRequests is how many requests a naive upload needs, and
+// naiveMonitoring and chunkMonitoring each side's monthly monitoring fees;
+// bounded says the files are billed the least S3 can bill them and the
+// chunks the most (#2469).
+func (c *Calculator) generateChunkingRecommendations(stats FileStatistics, storageClass config.StorageClass, savings SavingsBreakdown,
+	naiveRequests int64, naiveMonitoring, chunkMonitoring float64, bounded bool) []string {
 	var recommendations []string
 
 	// Savings percentage recommendations
@@ -1136,22 +1143,53 @@ func (c *Calculator) generateChunkingRecommendations(stats FileStatistics, stora
 		recommendations = append(recommendations, "👍 Good! CargoShip chunking provides >25% cost savings for this workload")
 	}
 
-	// File size recommendations
-	if stats.AverageFileSizeKB < 40 {
-		recommendations = append(recommendations, "💡 Small files (<40 KB average) - chunking eliminates 4x minimum size penalty on archive tiers")
-	} else if stats.AverageFileSizeKB < 128 {
-		recommendations = append(recommendations, "💡 Small files (<128 KB average) - chunking eliminates 2-4x minimum size penalty on some tiers")
+	// File size recommendations. #2503: "chunking eliminates 4x minimum size
+	// penalty on archive tiers" was said of small files in any class, and
+	// STANDARD and INTELLIGENT_TIERING bill no minimum; its "4x" and "2-4x"
+	// were written in. It names the class's own minimum, and only where
+	// chunking saves storage.
+	if minimum := pricingfallback.MinBillableObjectBytes(storageClass); minimum > 0 &&
+		stats.AverageFileSizeKB*1024 < pricingfallback.SmallObjectBytes && savings.MinimumSizePenaltySaved > 0 {
+		how := fmt.Sprintf("bills each object at least %d KB; chunking stores fewer objects", minimum/1024)
+		if minimum != pricingfallback.SmallObjectBytes {
+			how = fmt.Sprintf("adds %d KB to each object it stores; chunking adds it to fewer", minimum/1024)
+		}
+		recommendations = append(recommendations, fmt.Sprintf("💡 Small files (under %d KB average) - %s %s",
+			pricingfallback.SmallObjectBytes/1024, storageClass, how))
 	}
 
-	// Request cost recommendations
-	if stats.TotalFiles > 10000 {
-		recommendations = append(recommendations, "💡 High file count - chunking reduces PUT requests by 99%, saving on request costs")
+	// Request cost recommendations. #2503: the comparison's own figures.
+	// "reduces PUT requests by 99%" and "reduces monitoring fees by 99.9%"
+	// were written in: files packed one to a chunk need no fewer PUTs, and
+	// files under 128 KB pay no monitoring fee, where the chunks do.
+	// #2517's review: the share reads as CostChange's reductions do, all
+	// only of all and never 0.0: rounded down on its own, 9 fewer of 20,010
+	// read "0.0% fewer".
+	if stats.TotalFiles > 10000 && savings.PutRequestsSaved > 0 && naiveRequests > 0 {
+		note, _ := CostChange(float64(naiveRequests), float64(naiveRequests)-float64(savings.PutRequestsSaved), false)
+		recommendations = append(recommendations,
+			"💡 High file count - chunking needs fewer PUT requests "+note+", saving on request costs")
 	}
 
 	// INTELLIGENT_TIERING recommendations
-	if storageClass == config.StorageClassIntelligentTiering {
-		if stats.TotalFiles > 100000 {
-			recommendations = append(recommendations, "💡 INTELLIGENT_TIERING with 100k+ files - chunking reduces monitoring fees by 99.9%")
+	if storageClass == config.StorageClassIntelligentTiering && stats.TotalFiles > 100000 {
+		if note, increase := CostChange(naiveMonitoring, chunkMonitoring, bounded); note != "" && !increase {
+			// #2517's review: a saving that reads $0.00 isn't given as one.
+			// The saving itself is then under half a cent, so under $0.01;
+			// the least it can be, under a cent, says nothing of what it is.
+			diff := naiveMonitoring - chunkMonitoring
+			saved := fmt.Sprintf("$%.2f/month of monitoring fees", diff)
+			if bounded {
+				saved = fmt.Sprintf("at least $%.2f/month of monitoring fees", RoundDown(diff, 100))
+			}
+			if strings.Contains(saved, "$0.00/") {
+				saved = "under $0.01/month of monitoring fees"
+				if bounded {
+					saved = "monitoring fees"
+				}
+			}
+			recommendations = append(recommendations, fmt.Sprintf(
+				"💡 INTELLIGENT_TIERING with 100k+ files - chunking saves %s %s", saved, note))
 		}
 	}
 

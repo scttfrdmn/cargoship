@@ -264,10 +264,10 @@ type DirectUploaderStage struct {
 	sent   []string
 
 	// Atomic counters
-	jobsProcessed  int64
-	filesProcessed int64
-	filesSkipped   int64 // stored by the interrupted run this one resumes (#1318)
-	bytesProcessed int64
+	jobsProcessed  atomic.Int64
+	filesProcessed atomic.Int64
+	filesSkipped   atomic.Int64 // stored by the interrupted run this one resumes (#1318)
+	bytesProcessed atomic.Int64
 
 	// Worker pool
 	pool *AdaptiveWorkerPool
@@ -422,10 +422,10 @@ func (s *DirectUploaderStage) dispatcher(ctx context.Context) {
 			// Wait for all files in this job to complete
 			fileWg.Wait()
 			job.Error = jobErr
-			atomic.StoreInt64(&job.ArchiveSize, atomic.LoadInt64(&jobBytes))
+			job.ArchiveSize.Store(atomic.LoadInt64(&jobBytes))
 
 			// Mark job as processed and send to output
-			atomic.AddInt64(&s.jobsProcessed, 1)
+			s.jobsProcessed.Add(1)
 
 			// Send job to output (non-blocking)
 			select {
@@ -519,7 +519,7 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 			return "", 0, err
 		}
 		if stored {
-			atomic.AddInt64(&s.filesSkipped, 1)
+			s.filesSkipped.Add(1)
 			return s.storedClass(ctx, file, s3Key, class), file.Size, nil // #1497
 		}
 	}
@@ -582,8 +582,8 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 		}
 
 		// Success
-		atomic.AddInt64(&s.filesProcessed, 1)
-		atomic.AddInt64(&s.bytesProcessed, sent.size)
+		s.filesProcessed.Add(1)
+		s.bytesProcessed.Add(sent.size)
 		s.pool.AddBytes(sent.size) // For throughput monitoring
 
 		s.mu.Lock()
@@ -886,14 +886,14 @@ func (s *DirectUploaderStage) Stats() StageStats {
 	defer s.mu.RUnlock()
 
 	stats := s.stats
-	stats.JobsProcessed = atomic.LoadInt64(&s.jobsProcessed)
-	stats.BytesProcessed = atomic.LoadInt64(&s.bytesProcessed)
+	stats.JobsProcessed = s.jobsProcessed.Load()
+	stats.BytesProcessed = s.bytesProcessed.Load()
 	stats.ActiveWorkers = s.pool.GetWorkerCount()
 
 	// Add custom metadata
 	stats.Metadata = map[string]interface{}{
-		"files_uploaded":  atomic.LoadInt64(&s.filesProcessed),
-		"files_skipped":   atomic.LoadInt64(&s.filesSkipped),
+		"files_uploaded":  s.filesProcessed.Load(),
+		"files_skipped":   s.filesSkipped.Load(),
 		"worker_count":    s.pool.GetWorkerCount(),
 		"throughput_mbps": float64(s.pool.GetThroughput()) / (1024 * 1024),
 	}
@@ -903,13 +903,13 @@ func (s *DirectUploaderStage) Stats() StageStats {
 
 // GetUploadedFiles returns total files uploaded
 func (s *DirectUploaderStage) GetUploadedFiles() int64 {
-	return atomic.LoadInt64(&s.filesProcessed)
+	return s.filesProcessed.Load()
 }
 
 // GetSkippedFiles returns how many files a resumed upload didn't send because
 // the interrupted run had stored them (#1318).
 func (s *DirectUploaderStage) GetSkippedFiles() int64 {
-	return atomic.LoadInt64(&s.filesSkipped)
+	return s.filesSkipped.Load()
 }
 
 // noteSent records that this run sends a PUT for key.
@@ -930,7 +930,7 @@ func (s *DirectUploaderStage) SentKeys() []string {
 
 // GetUploadedBytes returns total bytes uploaded
 func (s *DirectUploaderStage) GetUploadedBytes() int64 {
-	return atomic.LoadInt64(&s.bytesProcessed)
+	return s.bytesProcessed.Load()
 }
 
 // GetWorkerCount returns current worker count

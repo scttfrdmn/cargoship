@@ -1,6 +1,7 @@
 package staging
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -36,49 +37,28 @@ func TestDebugSimilarityDetection(t *testing.T) {
 	t.Logf("Result2: IsDuplicate=%v, SimilarityScore=%f, Action=%d",
 		result2.IsDuplicate, result2.SimilarityScore, result2.RecommendedAction)
 
-	// Test shingles generation directly
-	shingles1 := deduplicator.generateShingles(baseData)
-	shingles2 := deduplicator.generateShingles(modifiedData)
+	// Test the shingles' sketches directly (#2494)
+	sketch1 := newShingleSketch(baseData, config.RollingWindowSize)
+	sketch2 := newShingleSketch(modifiedData, config.RollingWindowSize)
 
-	t.Logf("Shingles1 count: %d", len(shingles1))
-	t.Logf("Shingles2 count: %d", len(shingles2))
+	t.Logf("Sketch1 count: %d", len(sketch1.hashes))
+	t.Logf("Sketch2 count: %d", len(sketch2.hashes))
+	assert.True(t, sketch1.complete && sketch2.complete, "under 256 shingles each, the sketches hold them all")
 
-	if len(shingles1) > 0 && len(shingles2) > 0 {
-		// Debug shingle contents
-		t.Logf("First few shingles1: %v", getFirstFewKeys(shingles1, 5))
-		t.Logf("First few shingles2: %v", getFirstFewKeys(shingles2, 5))
-
-		// Check for common shingles
-		common := 0
-		for hash := range shingles1 {
-			if shingles2[hash] {
-				common++
-			}
-		}
-		t.Logf("Common shingles: %d", common)
-
-		similarity := deduplicator.jaccardSimilarity(shingles1, shingles2)
-		t.Logf("Direct Jaccard similarity: %f", similarity)
-
-		// More lenient test for now
-		if common > 0 {
-			assert.True(t, similarity > 0, "Expected some similarity when common shingles exist")
+	common := 0
+	for _, h := range sketch1.hashes {
+		if slices.Contains(sketch2.hashes, h) {
+			common++
 		}
 	}
-}
+	t.Logf("Common shingles: %d", common)
 
-// Helper function to get first few keys from a map
-func getFirstFewKeys(m map[uint64]bool, limit int) []uint64 {
-	keys := make([]uint64, 0, limit)
-	count := 0
-	for k := range m {
-		if count >= limit {
-			break
-		}
-		keys = append(keys, k)
-		count++
+	similarity := sketch1.similarity(sketch2)
+	t.Logf("Jaccard similarity: %f", similarity)
+	assert.InDelta(t, float64(common)/float64(len(sketch1.hashes)+len(sketch2.hashes)-common), similarity, 1e-12)
+	if common > 0 {
+		assert.True(t, similarity > 0, "Expected some similarity when common shingles exist")
 	}
-	return keys
 }
 
 func TestDebugWeakHashCollision(t *testing.T) {

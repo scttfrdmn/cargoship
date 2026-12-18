@@ -56,7 +56,7 @@ func TestJob_StoredByClass(t *testing.T) {
 // TestJob_StoredChunkBytes: an uploaded chunk is stored as the archive bytes
 // its upload read (#1702), and as its archived size when none were counted.
 func TestJob_StoredChunkBytes(t *testing.T) {
-	j := &Job{Archive: io.NopCloser(strings.NewReader("0123456789")), ArchiveSize: 40}
+	j := sized(&Job{Archive: io.NopCloser(strings.NewReader("0123456789"))}, 40)
 	stored, estimated := j.storedChunkBytes()
 	assert.Equal(t, int64(40), stored, "no bytes read: the archived size")
 	assert.True(t, estimated, "which isn't what S3 stores (#2094 review)")

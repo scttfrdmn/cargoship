@@ -522,6 +522,15 @@ func RebalanceShards(ctx context.Context, m *manifest.Manifest, config *Rebalanc
 		result.ShardsAffected = append(result.ShardsAffected, shardID)
 	}
 
+	// #2516 review, nit 2: the new chunks' IDs are checked against the
+	// highest offset a run may draw and a new chunk for each shard files move
+	// to, before a dry run returns and before the run reads anything. Checked
+	// only at step 3, the run refused after it had downloaded the source
+	// chunks, which S3 bills, and a dry run passed what the run then refused.
+	if _, err := newChunkIDs(m.Chunks, rebalanceIDSpace-1, len(dstShards), "a random offset of up to %d"); err != nil {
+		return nil, &RefusalError{Reason: err.Error() + "; nothing was read or written"}
+	}
+
 	// If dry run, return plan without executing. #1571: the shard counts were
 	// both half the shards the moves touch.
 	if config.DryRun {
@@ -1133,7 +1142,9 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 	}
 	nextID, err := firstNewChunkID(m.Chunks, offset, len(extractedFilesByTarget))
 	if err != nil {
-		return err
+		// RebalanceShards checked the plan against the highest offset, so
+		// only a target no move names gets here.
+		return fmt.Errorf("rebalance refused, nothing was written: %w", err)
 	}
 	ext := ".tar.zst"
 	if config.CompressionType == "none" || config.CompressionType == "" {
@@ -1386,32 +1397,42 @@ const rebalanceIDSpace = 1 << (bits.UintSize / 32 * 20)
 // IsRebalanceChunkKey doesn't take for a balance's, and that accrual
 // refuses. A 32-bit build gets there after about 2^11 to 2^12 runs of one
 // upload; a 64-bit one after 2^23 or more, or at once for a manifest with a
-// chunk at the int's highest ID, which only a corrupt one has.
+// chunk at the int's highest ID, which only a corrupt one has. The ID after
+// the run's last, which the next run numbers above, must fit too, so no run
+// writes a chunk at the highest ID. RebalanceShards checks a plan with the
+// highest offset a run may draw, and its caller says what was done.
 func firstNewChunkID(chunks []manifest.ChunkEntry, offset, n int) (int, error) {
+	return newChunkIDs(chunks, offset, n, "the random offset this run drew, %d,")
+}
+
+// newChunkIDs is firstNewChunkID, its refusal naming offset as what is, a
+// format for it (#2551 review): the offset the run drew, or, for a plan,
+// the highest one a run may draw.
+func newChunkIDs(chunks []manifest.ChunkEntry, offset, n int, what string) (int, error) {
 	next := 0
 	for _, c := range chunks {
 		if c.ID == math.MaxInt {
-			return 0, fmt.Errorf("rebalance refused, nothing was written: chunk %d has the highest ID an int holds, "+
-				"which leaves none above it for a new chunk; only a corrupt manifest has such an ID", c.ID)
+			return 0, fmt.Errorf("chunk %d has the highest ID an int holds, which leaves none above it for a new "+
+				"chunk; only a corrupt manifest has such an ID", c.ID)
 		}
 		if c.ID >= next {
 			next = c.ID + 1
 		}
 	}
 	if next > math.MaxInt-offset-n {
-		ids := "IDs"
+		ids, fit := "IDs", "don't"
 		if n == 1 {
-			ids = "ID"
+			ids, fit = "ID", "doesn't"
 		}
 		why := "only a manifest whose chunk IDs are near the top of an int gets there"
 		if bits.UintSize == 32 {
 			why = "a 32-bit build numbers each run's chunks above the last run's, up to 2^20 higher, so one upload's " +
-				"IDs run out after about 2^11 runs: balance it with a 64-bit build (a 32-bit build refuses the IDs " +
-				"that one writes, which it can't hold, when it reads the manifest)"
+				"IDs run out after about 2^11 runs. A 64-bit build can still balance it, but it numbers the new " +
+				"chunks past what a 32-bit int holds, so after that balance no 32-bit build can read this upload"
 		}
-		return 0, fmt.Errorf("rebalance refused, nothing was written: this run's %d new chunk %s would overflow an "+
-			"int, numbered above the manifest's highest, %d, and a random offset of %d up from it; %s", n, ids,
-			next-1, offset, why)
+		return 0, fmt.Errorf("this run's %d new chunk %s, numbered above the manifest's highest, %d, and %s above "+
+			"that, %s fit below the highest ID an int holds, %d; %s", n, ids, next-1, fmt.Sprintf(what, offset), fit,
+			math.MaxInt, why)
 	}
 	return next + offset, nil
 }

@@ -24,8 +24,10 @@ type FileDeduplicationIndex struct {
 	// This is the primary deduplication index
 	contentHash map[string]*FileLocation
 
-	// Statistics
-	stats DeduplicationStats
+	// Statistics, as GetStats copies them (#2534: atomic.Int64, aligned for
+	// its 64-bit operations on every platform, as an int64 field after a
+	// map isn't on a 32-bit one)
+	stats dedupCounters
 
 	// changeTime gives the status change time of a hashed file's stat
 	// (SetChangeTime); nil records none.
@@ -76,11 +78,16 @@ type DeduplicationStats struct {
 	HashComputations int64 // Number of hash computations performed
 }
 
+// dedupCounters are a FileDeduplicationIndex's DeduplicationStats as it
+// counts them.
+type dedupCounters struct {
+	TotalFiles, DuplicateFiles, UniqueFiles, BytesSaved, BytesProcessed, HashComputations atomic.Int64
+}
+
 // NewFileDeduplicationIndex creates a new file deduplication index
 func NewFileDeduplicationIndex() *FileDeduplicationIndex {
 	return &FileDeduplicationIndex{
 		contentHash: make(map[string]*FileLocation),
-		stats:       DeduplicationStats{},
 	}
 }
 
@@ -121,9 +128,9 @@ func (d *FileDeduplicationIndex) add(hash string, info os.FileInfo, filePath str
 	s3Key string) (bool, *FileLocation) {
 	size := info.Size()
 	// Increment hash computation counter
-	atomic.AddInt64(&d.stats.HashComputations, 1)
-	atomic.AddInt64(&d.stats.TotalFiles, 1)
-	atomic.AddInt64(&d.stats.BytesProcessed, size)
+	d.stats.HashComputations.Add(1)
+	d.stats.TotalFiles.Add(1)
+	d.stats.BytesProcessed.Add(size)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -132,8 +139,8 @@ func (d *FileDeduplicationIndex) add(hash string, info os.FileInfo, filePath str
 	if existing, found := d.contentHash[hash]; found {
 		// Duplicate found - increment reference count
 		atomic.AddInt32(&existing.RefCount, 1)
-		atomic.AddInt64(&d.stats.DuplicateFiles, 1)
-		atomic.AddInt64(&d.stats.BytesSaved, size)
+		d.stats.DuplicateFiles.Add(1)
+		d.stats.BytesSaved.Add(size)
 		return true, existing
 	}
 
@@ -154,7 +161,7 @@ func (d *FileDeduplicationIndex) add(hash string, info os.FileInfo, filePath str
 	}
 
 	d.contentHash[hash] = location
-	atomic.AddInt64(&d.stats.UniqueFiles, 1)
+	d.stats.UniqueFiles.Add(1)
 
 	return false, nil
 }
@@ -170,12 +177,12 @@ func (d *FileDeduplicationIndex) FindFile(hash string) *FileLocation {
 // GetStats returns a copy of the current deduplication statistics
 func (d *FileDeduplicationIndex) GetStats() DeduplicationStats {
 	return DeduplicationStats{
-		TotalFiles:       atomic.LoadInt64(&d.stats.TotalFiles),
-		DuplicateFiles:   atomic.LoadInt64(&d.stats.DuplicateFiles),
-		UniqueFiles:      atomic.LoadInt64(&d.stats.UniqueFiles),
-		BytesSaved:       atomic.LoadInt64(&d.stats.BytesSaved),
-		BytesProcessed:   atomic.LoadInt64(&d.stats.BytesProcessed),
-		HashComputations: atomic.LoadInt64(&d.stats.HashComputations),
+		TotalFiles:       d.stats.TotalFiles.Load(),
+		DuplicateFiles:   d.stats.DuplicateFiles.Load(),
+		UniqueFiles:      d.stats.UniqueFiles.Load(),
+		BytesSaved:       d.stats.BytesSaved.Load(),
+		BytesProcessed:   d.stats.BytesProcessed.Load(),
+		HashComputations: d.stats.HashComputations.Load(),
 	}
 }
 

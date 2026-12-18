@@ -1123,8 +1123,17 @@ func runCostUpload(ctx context.Context, stderr io.Writer, region, bucket, prefix
 		fmt.Printf("   Stored As:           %.2f GB (%.1f%% of original)\n",
 			compressedSizeGB, ratio*100)
 		fmt.Printf("   Uncompressed Cost:   $%.2f/month (if stored uncompressed)\n", uncompressedCost)
-		fmt.Printf("   Savings:             $%.2f/month (%.1f%% reduction)\n",
-			savingsPerMonth, savingsPercent)
+		// #2503: the rule analyze's is (#2488). Data larger stored than the
+		// original, as incompressible data is with its framing, is an
+		// increase, and says the data grew; it was a negative "reduction".
+		switch note, increase := costs.CostChange(uncompressedCost, monthlyCost, false); {
+		case increase:
+			fmt.Printf("   Savings:             none: the data is larger stored than the original %s\n", note)
+		case note == "":
+			fmt.Printf("   Savings:             $0.00/month\n")
+		default:
+			fmt.Printf("   Savings:             $%.2f/month %s\n", savingsPerMonth, note)
+		}
 		fmt.Printf("   Effective Cost:      $%.5f/GB (vs $%.5f/GB as stored)\n",
 			effectiveCostPerGB, pricePerGBMonth)
 		fmt.Println()
