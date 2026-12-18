@@ -1062,16 +1062,16 @@ func (a *atomicFile) abort() error {
 	return a.discard()
 }
 
-// discard removes the temporary file. When it can't, it returns the error
-// that names the file as left there, holding what was written of the file
-// it was for: where it is, escaped, why, and when it can be deleted (#2533).
-// A directory whose ACL lets a file be made and none be removed (macOS), or
-// with the append-only attribute (Linux), refused the rename and then the
-// remove, and the file's bytes were left under a .cargoship-restore-<hex>.tmp
-// name, unsaid, as a probe's file was (#2490). The same ACL or attribute
-// usually keeps the user from deleting it too. One already gone, as after
-// it was renamed into place, is nothing left; so is one discard has already
-// tried to remove.
+// discard removes the temporary file. When it can't, it returns a
+// *tempLeft, the error that names the file as left there: where it is,
+// escaped, why, and when it can be deleted (#2533). A directory whose ACL
+// lets a file be made and none be removed (macOS), or with the append-only
+// attribute (Linux), refused the rename and then the remove, and the file's
+// bytes were left under a .cargoship-restore-<hex>.tmp name, unsaid, as a
+// probe's file was (#2490). The same ACL or attribute usually keeps the
+// user from deleting it too. One already gone, as after it was renamed into
+// place, is nothing left; so is one discard has already tried to remove, and
+// named, if it was left.
 func (a *atomicFile) discard() error {
 	if a.discarded {
 		return nil
@@ -1081,8 +1081,21 @@ func (a *atomicFile) discard() error {
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	return fmt.Errorf("its temporary file %q, which holds what was written of it, is left there, as it couldn't be "+
-		"removed (%v): %s", filepath.Join(a.root.Name(), filepath.FromSlash(a.tmp)), errOf(err), deleteLeftOnce)
+	return &tempLeft{path: filepath.Join(a.root.Name(), filepath.FromSlash(a.tmp)), why: errOf(err)}
+}
+
+// tempLeft is what discard left: the temporary file at path, which it
+// couldn't remove, for why. Said in a file's failure, it says the file's
+// bytes are there, and not that they are the file's: discarded after a
+// checksum mismatch, they aren't (#2552 review, N2).
+type tempLeft struct {
+	path string
+	why  error
+}
+
+func (l *tempLeft) Error() string {
+	return fmt.Sprintf("its temporary file %q, holding the bytes written for it (not a restored copy), is left there, "+
+		"as it couldn't be removed (%v): %s", l.path, l.why, deleteLeftOnce)
 }
 
 // withLeft is err, a file's failure, and then left, what discarding its
@@ -4375,16 +4388,16 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key strin
 			written += n
 		}
 	} else {
-		var err error
-		if scratch, sum, err = spoolMember(tr, s3Key, hdr, root); err != nil {
-			return 0, 0, nil, err
+		var serr error
+		if scratch, sum, serr = spoolMember(tr, s3Key, hdr, root); serr != nil {
+			return 0, 0, nil, serr
 		}
 		scratch.check = se.atWrite
 		// Whatever happens below, the scratch file does not outlive this call,
-		// or the call says it is left (#2533).
+		// or the call says it is left (#2533, scratchLeft).
 		defer func() {
 			if scratch != nil {
-				err = withLeft(err, scratch.abort())
+				err = se.scratchLeft(err, scratch.abort())
 			}
 		}()
 	}
@@ -4431,6 +4444,22 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key strin
 	}
 	delete(dups, hash)
 	return restored, written, kept, nil
+}
+
+// scratchLeft is err, writeMemberAndDuplicates's failure, with left, what
+// discarding its scratch file (spoolMember) left there, said in it. When the
+// call didn't fail, left is said on the restore's warnings instead, and the
+// call still doesn't: no file's failure is about the scratch file, and as the
+// chunk's error, it would end the chunk before its other files were written,
+// and be said of each of them (#2552 review, F1).
+func (se *SelectiveExtractor) scratchLeft(err, left error) error {
+	var l *tempLeft
+	if err != nil || !errors.As(left, &l) {
+		return withLeft(err, left)
+	}
+	_, _ = fmt.Fprintf(se.warnings(), "⚠️  Couldn't remove %q, a temporary file holding a chunk member the restore "+
+		"read to match a duplicate, so it is left there (%v): %s\n", l.path, l.why, deleteLeftOnce)
+	return nil
 }
 
 // spoolMember streams the tar member hdr of the chunk at s3Key from tr to an

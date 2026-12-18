@@ -386,20 +386,23 @@ jobs:
       # single-use: a second pass, as -count=2 would make, finds what the
       # first left there and fails (the #2523 review, round 2, N2). #2533:
       # a restore's own temporary file, which a rename and a remove there
-      # both fail to move, is named too (temp-write, temp-restore).
+      # both fail to move, is named too, in the file's failure (temp-write,
+      # temp-once, temp-restore, temp-mismatch), or, for a chunk member read
+      # to match a duplicate, on stderr (temp-scratch) unless the chunk
+      # fails (temp-scratch-mismatch).
       - name: Prove the probes name what they leave in an append-only directory
         run: |
           set -euo pipefail
           base="$RUNNER_TEMP/cargoship-append"
           sudo mkdir -p "$base"
           trap 'sudo chattr -R -a "$base"' EXIT
-          for r in batch refusal refusal-new dvc temp-write temp-restore; do
+          for r in batch refusal refusal-new dvc temp-write temp-once temp-restore temp-mismatch temp-scratch temp-scratch-mismatch; do
             sudo mkdir -m 0777 "$base/$r"
             sudo chattr +a "$base/$r"
           done
           CARGOSHIP_APPEND_ONLY_DIR="$base" go test -count=1 -v -run 'TestProbes_NameWhatTheyCouldntRemove|TestRestore_NamesATemporaryFileItCouldntRemove' ./pkg/manifest/ | tee test-append.log | grep -E -- '^(--- |    --- |ok|FAIL|PASS)'
           test "$(grep -c -- '    --- PASS: TestProbes_NameWhatTheyCouldntRemove/' test-append.log)" -eq 4
-          test "$(grep -c -- '    --- PASS: TestRestore_NamesATemporaryFileItCouldntRemove/' test-append.log)" -eq 2
+          test "$(grep -c -- '    --- PASS: TestRestore_NamesATemporaryFileItCouldntRemove/' test-append.log)" -eq 6
 
       - name: Run tests with race detector
         run: go test ./... -short -race -timeout=15m
