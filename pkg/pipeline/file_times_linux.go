@@ -25,8 +25,8 @@ func GetFileTimes(info os.FileInfo) (atime, mtime, ctime time.Time, err error) {
 	}
 
 	// Linux uses Atim/Ctim fields (Timespec type)
-	atime = time.Unix(stat.Atim.Sec, stat.Atim.Nsec)
-	ctime = time.Unix(stat.Ctim.Sec, stat.Ctim.Nsec)
+	atime = time.Unix(stat.Atim.Unix())
+	ctime = time.Unix(stat.Ctim.Unix())
 
 	// Modification time is available via standard os.FileInfo interface
 	mtime = info.ModTime()

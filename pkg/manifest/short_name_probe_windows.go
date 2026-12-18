@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -82,8 +83,9 @@ func extendedPath(abs string) string {
 // later make them on the system drive only, by default, and the setting is
 // a volume's. It creates a file with a long name in destDir and asks Windows
 // for its short name. It fails closed: a probe that can't be made or read
-// counts as a volume that makes them, and assumed is why (#2128 review).
-func makesShortNames(root *os.Root, destDir string) (makes bool, assumed error) {
+// counts as a volume that makes them, and assumed is why (#2128 review). A
+// probe it can't remove is said on warn (removeProbe, #2490).
+func makesShortNames(root *os.Root, destDir string, warn io.Writer) (makes bool, assumed error) {
 	var suffix [12]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return true, fmt.Errorf("short-name probe: %w", err)
@@ -94,7 +96,7 @@ func makesShortNames(root *os.Root, destDir string) (makes bool, assumed error) 
 		return true, fmt.Errorf("short-name probe: %w", err)
 	}
 	_ = f.Close()
-	defer func() { _ = root.Remove(name) }()
+	defer removeProbe(root, name, "makes 8.3 short names", warn) // #2490
 	abs, err := filepath.Abs(filepath.Join(destDir, name))
 	if err != nil {
 		return true, fmt.Errorf("short-name probe: %w", err)
