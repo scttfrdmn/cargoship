@@ -95,10 +95,11 @@ func reconcileRootedRoots(prefix, id string) []string {
 // stays: grant the listing, or, for an upload with no manifest, close the
 // entry by hand once nothing of it is stored there. For an upload whose
 // manifest is stored, the manifest is read then (rootedManifestAt), and holds
-// it only when it records the rooted prefix, or can't be read: every upload
-// since v0.44.0 records the prefix without the slash, and stores nothing
-// under a rooted root, so a role whose s3:ListBucket covers only p/* isn't
-// left with each such upload held.
+// it only when it records the rooted prefix or a key under a rooted root, or
+// can't be read: an upload a release since v0.44.0 stored records the prefix
+// without the slash, and the keys under it, unless it resumed a rooted state,
+// so a role whose s3:ListBucket covers only p/* isn't left with each such
+// upload held.
 func whyHeldAtRootedRoots(ctx context.Context, c reconcileClient, bucket, prefix, id, location string, listed bool) (why string,
 	missing bool, err error) {
 	const counts = ": reconcile counts none of its data, since a count without them would book them as deleted"
@@ -152,11 +153,15 @@ func whyHeldAtRootedRoots(ctx context.Context, c reconcileClient, bucket, prefix
 }
 
 // rootedManifestAt reads the final manifest of upload id stored at prefix in
-// bucket, in plaintext, for whyHeldAtRootedRoots, and says that it records
-// the rooted prefix ("/p" or "/p/", manifest.IsRootedPrefix), which a release
-// before v0.44.0 stored the upload under, or "" when it records another. It
-// fails when none in plaintext is stored there, an encrypted one, which
-// reconcile can't read, among them, or one can't be read.
+// bucket, in plaintext, for whyHeldAtRootedRoots, and says what in it may
+// stand for objects under the upload's rooted roots (reconcileRootedRoots),
+// or "" when nothing does. A manifest that records the rooted prefix ("/p" or
+// "/p/", manifest.IsRootedPrefix) does: a v0.44.0–v0.51.1 resume of a state
+// a release before v0.44.0 saved for s3://b//p recorded it, as the state did,
+// and stored its data under /p/uploads/<id>/. So does one that records a
+// chunk or file key under a rooted root, whatever prefix it records. It fails
+// when none in plaintext is stored there, an encrypted one, which reconcile
+// can't read, among them, or one can't be read.
 func rootedManifestAt(ctx context.Context, c reconcileClient, bucket, prefix, id string) (string, error) {
 	for _, name := range []string{manifest.ManifestFileNameGZ, manifest.ManifestFileName} {
 		m, err := readListedManifest(ctx, c, bucket, manifest.UploadKey(prefix, id, name), id)
@@ -168,9 +173,37 @@ func rootedManifestAt(ctx context.Context, c reconcileClient, bucket, prefix, id
 		case manifest.IsRootedPrefix(m.Prefix):
 			return fmt.Sprintf("its manifest records the prefix %q", m.Prefix), nil
 		}
+		if k := rootedKeyOf(m, bucket, reconcileRootedRoots(prefix, id)); k != "" {
+			return fmt.Sprintf("its manifest records an object at %q, under its rooted roots", "s3://"+bucket+"/"+k), nil
+		}
 		return "", nil
 	}
 	return "", fmt.Errorf("no manifest of it in plaintext is stored under %q", cost.UploadLocation(bucket, prefix))
+}
+
+// rootedKeyOf returns the first chunk or file key m records, as recorded,
+// or bucket-qualified (s3://bucket/key), that is under one of roots, or "".
+func rootedKeyOf(m *manifest.Manifest, bucket string, roots []string) string {
+	under := func(k string) bool {
+		k = strings.TrimPrefix(k, "s3://"+bucket+"/")
+		return slices.ContainsFunc(roots, func(root string) bool { return strings.HasPrefix(k, root) })
+	}
+	var keys []string
+	for i := range m.Chunks {
+		keys = append(keys, m.Chunks[i].S3Key)
+	}
+	for i := range m.Files {
+		keys = append(keys, m.Files[i].S3Key)
+	}
+	for i := range m.Shards {
+		keys = append(keys, m.Shards[i].ChunkKeys...)
+	}
+	for _, k := range keys {
+		if under(k) {
+			return strings.TrimPrefix(k, "s3://"+bucket+"/")
+		}
+	}
+	return ""
 }
 
 // rootedRootStoredAt says where root, a rooted root of an upload with an

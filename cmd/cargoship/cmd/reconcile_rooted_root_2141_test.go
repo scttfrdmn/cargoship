@@ -311,6 +311,12 @@ func TestBudgetReconcile_HoldsASplitRootedUpload(t *testing.T) {
 		{name: "its rooted roots denied, an encrypted manifest", stored: []string{own, "p/uploads/V/shard-0/chunk-2.tar.zst"},
 			denied: true, why: deniedBy + `whether its manifest records the prefix "/p" can't be told: no manifest of it in plaintext ` +
 				`is stored under "s3://b/p"` + tail},
+		// The coordinator's #2581 row: a manifest that records "p" but names a
+		// chunk under /p/uploads/V/ is judged by that key.
+		{name: "split, its rooted roots denied, a manifest that records p", stored: []string{own, rooted},
+			m: manifestOf("p", own, rooted), denied: true,
+			why: deniedBy + `its manifest records an object at "s3://b//p/uploads/V/shard-0/chunk-1.tar.zst", under its rooted roots` +
+				tail},
 		{name: "its rooted roots denied, a manifest that records p", stored: []string{own, "p/uploads/V/shard-0/chunk-2.tar.zst"},
 			m: manifestOf("p", own, "p/uploads/V/shard-0/chunk-2.tar.zst"), denied: true, unchanged: true},
 		{name: "moved back from the rooted prefix", stored: []string{own, "p/uploads/V/shard-0/chunk-2.tar.zst"},

@@ -1591,9 +1591,11 @@ with its code and the reason:
   v0.54.0 reconcile counted the first alone, and booked the rest as deleted.
   While a rooted root holds objects, it holds the entry as it is. Where S3
   denies listing them, it reads the manifest, and holds the entry only when
-  the manifest records `/p`, or isn't stored in plaintext (an encrypted
-  one), or can't be read. One that records `p`, as every upload's does since
-  v0.44.0, leaves the upload as the listing has it.
+  the manifest records `/p`, as such a resume's does, or names a chunk or
+  file under a rooted root, or isn't stored in plaintext (an encrypted one),
+  or can't be read. One that records `p` and names nothing there, as an
+  upload's since v0.44.0 does unless it resumed a rooted state, leaves the
+  upload as the listing has it.
 - `not_found`, `ambiguous`: an entry with no location isn't under any
   location listed, or is matched only by where its upload's other entries
   are recorded, or is under, or its upload is recorded under, more than one
@@ -2322,7 +2324,8 @@ that may stand for data a release before v0.52.0 stored under a rooted root
 (`/p/uploads/<id>/` for `s3://b/p`, under `manifest_only` above), it lists
 those roots too, so a policy that limits `s3:ListBucket` to `p/*` must allow
 them as well. Until it does, each run holds such an entry whose upload has no
-manifest at its location, or whose manifest records `/p` or is encrypted,
+manifest at its location, or whose manifest records `/p`, names a key
+under a rooted root, or is encrypted,
 which errs high (#2141). For the last it reads the manifest, which needs
 `s3:GetObject` on it.
 Which buckets it must list depends on the run:
