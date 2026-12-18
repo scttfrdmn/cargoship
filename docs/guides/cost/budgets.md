@@ -1404,8 +1404,19 @@ So it does while the upload's entries recorded at `s3://b/x//y` stand
 for what else of it is stored there alone, as one `--adopt` opens for
 it there: the files stay counted at `s3://b/x/y`, and nothing is closed
 or opened for them
-([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)). The
-upload's entries at `s3://b/x/y` stand for what else is stored in its
+([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)). A run
+with `--apply` that keeps them there says so in its [listing
+record](#a-move-made-with-s3-replication), and later runs keep them there
+while an entry of the upload at `s3://b/x/y` is open, whatever the
+entries at `s3://b/x//y` count. A run that can't decide, as when the
+upload's manifest can't be read, keeps what the record says. Otherwise an entry `--adopt` opened there
+for copies of the files, deleted since, held as much as the files, and
+was taken to stand for them: the entry at `s3://b/x/y` was closed as
+`counted_twice`, and the copies' deletion, with its early deletion, was
+booked nowhere. Now the entry of the copies is closed as `gone`, at the
+snapshot, with its early deletion, and the entry at `s3://b/x/y` keeps
+the files ([#2539](https://github.com/scttfrdmn/cargoship/issues/2539)).
+The upload's entries at `s3://b/x/y` stand for what else is stored in its
 root there too: a class none of them is in gets one (`class_opened`),
 so none of it is reported as untracked. Where an entry of the upload
 recorded at `s3://b/x//y` stands for the files too, as `--adopt` opened
@@ -1432,6 +1443,18 @@ told from what they hold: one opened for copies of the files, deleted
 since, holds as much, and a close dated where it began would leave the
 files counted by neither from then
 ([#2496](https://github.com/scttfrdmn/cargoship/pull/2496)).
+The entry of the upload's record, from before v0.52.0, records no
+location. A run places it at `s3://b/x//y` by its upload ID, where the
+listing finds the upload (`located`). An entry `--adopt` opened there,
+beside it while it had no location, for all of the upload stored there,
+counts the same data. Before v0.54.0 both were left as `shared_class` on
+every run, so the two counted the upload twice for good. Since v0.54.0,
+where that entry counts at least all of their class stored there, the
+record's entry is closed as `counted_twice`, naming that entry, at the
+snapshot. The part that entry counts is closed as a count made
+twice, with no early deletion. Only what the record's entry counted beyond
+it is closed as any reconcile close is, early deletion with it
+([#2532](https://github.com/scttfrdmn/cargoship/issues/2532)).
 Under a prefix that cleans to the bucket root (`s3://b/x/..`, `s3://b/.`),
 such files aren't counted, and the upload's entry is left as booked
 (`manifest_only`). A direct upload before v0.52.0 stored them at the bucket
@@ -1466,7 +1489,7 @@ zero-width space, shows as an escape.
 |---|---|---|
 | `gone` | none of the upload's objects is stored where its entry is recorded, nor under another location listed that no other open entry of it is recorded under (`moved`) | a close of its entry at the snapshot |
 | `class_closed`, `class_opened` | the upload's data is in another class now | a close of the old class's entry, which charges the rest of that class's minimum storage duration, as S3 bills a transition, and a new entry in the class it is in now |
-| `counted_twice` | the upload's files under a prefix path.Join cleans (`s3://b/x/y` for `s3://b/x//y`) are counted by its entry where its final manifest is, which stands for them too, as `--adopt` opened one before v0.54.0 ([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)) | a close of its entry under the prefix cleaned, or a cut to what else is stored there. None of the files was deleted: where the entry counted nothing else, the close books no early deletion; where it counted more, the part counted there too is closed so, and only the rest books early deletion. Either is at the snapshot, so what the two entries counted before it stays counted twice. An entry priced on its raw size is judged by its objects, where it records them |
+| `counted_twice` | the upload's files under a prefix path.Join cleans (`s3://b/x/y` for `s3://b/x//y`) are counted by its entry where its final manifest is, which stands for them too, as `--adopt` opened one before v0.54.0 ([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)). Or an entry of the upload's record is in one class beside an entry reconcile opened (as `--adopt` does) while the record's had no location, which counts all of that class stored there, so the two count the same data ([#2532](https://github.com/scttfrdmn/cargoship/issues/2532)) | a close of its entry under the prefix cleaned, or a cut to what else is stored there; or a close of the record's entry. None of the files was deleted: where the entry counted nothing else, the close books no early deletion; where it counted more, the part counted there too is closed so, and only the rest books early deletion. Either is at the snapshot, so what the two entries counted before it stays counted twice. An entry priced on its raw size is judged by its objects, where it records them |
 | `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded |
 | `located` | an entry with no location was matched by its upload ID to one location, where its upload's other open entries are recorded or a location listed holds the upload: one that holds it, or that a `--location` names | the location, so later runs check it unasked. It is reconciled with the upload's other entries there, as one upload |
 | `adopted` | with `--adopt`, data no open entry stands for | a new entry in the project named |
@@ -1642,7 +1665,13 @@ it, the entry stays open (`ambiguous`).
 Entries in more than one project leave the upload as `mixed_projects`, as a
 deletion leaves it, and two open entries of it in one class and cohort
 leave it as `shared_class`: they are reported, not merged, since which of
-the data listed is whose can't be told. An `ambiguous` entry doesn't stop its
+the data listed is whose can't be told. The one exception is an entry of
+the upload's record beside one reconcile opened, which counts at least all
+of their class listed there. Reconcile opens an entry only in a class none
+of the upload's open entries there is in, so the record's entry was placed
+there later, by its upload ID. The two count the same data, and the
+record's entry is closed as `counted_twice`
+([#2532](https://github.com/scttfrdmn/cargoship/issues/2532)). An `ambiguous` entry doesn't stop its
 upload's other entries from being reconciled where they are recorded, and a
 class none of them is in from opening there. Each errs high: the entries
 left open accrue as before, beside any opened.
@@ -2047,10 +2076,38 @@ Uploads it doesn't name that were moved with replication book nothing
 unless a listing bounds them, and other moves are booked from their
 listings, on the same run.
 
+For a direct upload before v0.52.0 to a prefix `path.Join` changes
+(`s3://b/x//y`), the record also says where the run counted the files it
+stored under the prefix cleaned (`files_at`, `s3://b/x/y`), where the run
+kept them counted with the upload's entry there
+([#2539](https://github.com/scttfrdmn/cargoship/issues/2539)). The
+upload's entries at `s3://b/x//y` then stand for its own data there alone,
+such as copies of the files that `--adopt` adopted, so once that data is
+deleted, they are closed as `gone`, with any early deletion. Each run that
+can decide records the decision again, with the upload at `s3://b/x//y`
+even when nothing else of it is stored there, which bounds a later move
+there less tightly, never wrongly. A run that can't decide, as when the
+upload's manifest at `s3://b/x//y` can't be read or S3 denies the listing
+of `s3://b/x/y`, keeps the record's decision, and moves no data. The
+decision holds while an entry of the upload is open at `s3://b/x/y`, and
+lapses once none is. **Losing it bills low:** a run with no decision
+recorded decides from its listing alone, and once the upload's own data at
+`s3://b/x//y` is deleted, its entry there holds as much as the files, so
+the run takes it to stand for them: it closes the entry at `s3://b/x/y` as
+`counted_twice`, and books the deletion nowhere, nor its early deletion. A
+record that says so is format 2, which a release before v0.54.0 can't
+read: its `budget reconcile --apply` is refused, asking for an upgrade,
+and its dry run is bounded by no listing. Nothing else reads the record,
+so its uploads and budget gates don't change. A record that says it of no
+upload is still format 1.
+
 The listing record is written after the ledger. If that write fails, the
 run prints what the ledger got and exits 1, saying the ledger was written,
-or had nothing to change, and the record wasn't; the older record stands,
-which bounds a later move less tightly, or not at all, and never wrongly. A
+or had nothing to change, and the record wasn't; the older record stands.
+That bounds a later move less tightly, or not at all, and never wrongly,
+but it doesn't hold a `files_at` decision the run made, which is lost
+until a run with `--apply` records it, and losing it bills low (above).
+Fix the cause and run again with `--apply`. A
 run with `--apply` whose ledger has nothing to change still records its
 listings, and says so. The count it gives (`listings_recorded`) leaves out
 a location whose record is of a later listing already, another run's,
@@ -2066,8 +2123,10 @@ and the message says which:
 - S3 denied the read: grant `s3:GetObject` on the store's `accrual/*`, or
   run as an identity that has it.
 - the read failed: retry once the store can be read.
-- corrupt: move it aside, which is safe. Without it, no listing bounds a
-  move until a run with `--apply` records another.
+- corrupt: move it aside. Without it, no listing bounds a move until a run
+  with `--apply` records another, and its `files_at` decisions are lost,
+  which bills low (above): a run decides each again only while the
+  upload's own data at the prefix as typed is still stored.
 
 **A run that doesn't list where the upload is now** can't see it there, and
 closes its entries as `gone`, at its snapshot, as it closes any entry whose

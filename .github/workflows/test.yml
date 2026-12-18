@@ -141,6 +141,37 @@ jobs:
           BUILD_TAGS_HOST: '0'
         run: bash scripts/ci/check-build-tags.sh
 
+      # #2534: on 386 and 32-bit ARM, a 64-bit sync/atomic function on a word
+      # that isn't 8-byte aligned panics at run time, and Go aligns an int64
+      # field there only to 4. 66 such calls in pkg/pipeline panicked the
+      # first pipeline test on linux/386; they are atomic.Int64 fields now,
+      # which are aligned everywhere. SA1027 finds such a call only for a
+      # 32-bit GOARCH, and the Lint job's staticcheck runs for amd64. It
+      # doesn't see a field of a nested struct (&d.stats.N), which
+      # pkg/manifest's deduplication counters were, so a new counter should
+      # be an atomic.Int64 in any case. Installed at the Lint job's pin.
+      - name: Check 64-bit atomics are aligned on linux/386 (staticcheck SA1027)
+        env:
+          STATICCHECK_VERSION: v0.8.2 # staticcheck 2026.2.2; the same pin as the Lint job and .githooks/pre-commit
+        run: |
+          set -euo pipefail
+          go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"
+          sc="$(go env GOPATH)/bin/staticcheck"
+          "$sc" -version
+          GOOS=linux GOARCH=386 "$sc" -checks SA1027 ./...
+          GOOS=linux GOARCH=386 "$sc" -checks SA1027 -tags 'integration e2e' ./...
+
+      # #2560: a linux/386 test binary runs on the runner's amd64 kernel, so
+      # a test only a 32-bit int can fail runs here, where it can: hash_based
+      # load balancing indexed its batches with a negative int on 32 bits.
+      - name: Run the tests a 32-bit int can fail, on linux/386
+        env:
+          GOARCH: '386'
+        run: |
+          set -euo pipefail
+          go test -count=1 -v -run 'TestDistributeArchives_HashBasedOn32Bit' ./pkg/aws/s3/ | tee test-386.log
+          grep -q -- '^--- PASS: TestDistributeArchives_HashBasedOn32Bit ' test-386.log
+
   e2e-quickstart:
     name: Quick Start E2E (emulator)
     runs-on: ubuntu-latest
@@ -384,19 +415,25 @@ jobs:
       # rows with sudo, and clear the attribute after, which the files left
       # in them need before they can be removed. The directories are
       # single-use: a second pass, as -count=2 would make, finds what the
-      # first left there and fails (the #2523 review, round 2, N2).
+      # first left there and fails (the #2523 review, round 2, N2). #2533:
+      # a restore's own temporary file, which a rename and a remove there
+      # both fail to move, is named too, in the file's failure (temp-write,
+      # temp-once, temp-restore, temp-mismatch), or, for a chunk member read
+      # to match a duplicate, on stderr (temp-scratch) unless the chunk
+      # fails (temp-scratch-mismatch).
       - name: Prove the probes name what they leave in an append-only directory
         run: |
           set -euo pipefail
           base="$RUNNER_TEMP/cargoship-append"
           sudo mkdir -p "$base"
           trap 'sudo chattr -R -a "$base"' EXIT
-          for r in batch refusal refusal-new dvc; do
+          for r in batch refusal refusal-new dvc temp-write temp-once temp-restore temp-mismatch temp-scratch temp-scratch-mismatch; do
             sudo mkdir -m 0777 "$base/$r"
             sudo chattr +a "$base/$r"
           done
-          CARGOSHIP_APPEND_ONLY_DIR="$base" go test -count=1 -v -run 'TestProbes_NameWhatTheyCouldntRemove' ./pkg/manifest/ | tee test-append.log | grep -E -- '^(--- |    --- |ok|FAIL|PASS)'
+          CARGOSHIP_APPEND_ONLY_DIR="$base" go test -count=1 -v -run 'TestProbes_NameWhatTheyCouldntRemove|TestRestore_NamesATemporaryFileItCouldntRemove' ./pkg/manifest/ | tee test-append.log | grep -E -- '^(--- |    --- |ok|FAIL|PASS)'
           test "$(grep -c -- '    --- PASS: TestProbes_NameWhatTheyCouldntRemove/' test-append.log)" -eq 4
+          test "$(grep -c -- '    --- PASS: TestRestore_NamesATemporaryFileItCouldntRemove/' test-append.log)" -eq 6
 
       - name: Run tests with race detector
         run: go test ./... -short -race -timeout=15m

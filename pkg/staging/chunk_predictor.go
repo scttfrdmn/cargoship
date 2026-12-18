@@ -2,8 +2,7 @@ package staging
 
 import (
 	"bytes"
-	"crypto/md5"
-	"fmt"
+	"crypto/sha256"
 	"io"
 	"math"
 	"sync"
@@ -416,7 +415,7 @@ func (ec *EntropyCalculator) patternTypeEntropy(pType PatternType) float64 {
 
 // ContentPatternDetector detects patterns in content for boundary optimization.
 type ContentPatternDetector struct {
-	patternCache map[string][]ContentPattern
+	patternCache map[[sha256.Size]byte][]ContentPattern // by the hash of each window's bytes
 	cacheSize    int
 	mu           sync.RWMutex
 }
@@ -424,7 +423,7 @@ type ContentPatternDetector struct {
 // NewContentPatternDetector creates a new pattern detector.
 func NewContentPatternDetector() *ContentPatternDetector {
 	return &ContentPatternDetector{
-		patternCache: make(map[string][]ContentPattern),
+		patternCache: make(map[[sha256.Size]byte][]ContentPattern),
 		cacheSize:    100, // Cache up to 100 pattern analyses
 	}
 }
@@ -434,10 +433,10 @@ func (cpd *ContentPatternDetector) DetectPatterns(data []byte, offset int64) []C
 	cpd.mu.Lock()
 	defer cpd.mu.Unlock()
 
-	// Create cache key
-	hasher := md5.New()                          // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- in-memory cache key, not security
-	hasher.Write(data[:minInt(len(data), 1024)]) // Hash first 1KB for cache key
-	cacheKey := fmt.Sprintf("%x", hasher.Sum(nil))
+	// #2535: keyed on all the window's bytes. It was keyed on an MD5 of its
+	// first KiB, so a window that began as a cached one did was given that
+	// one's patterns.
+	cacheKey := sha256.Sum256(data)
 
 	// Check cache
 	if patterns, exists := cpd.patternCache[cacheKey]; exists {
@@ -485,9 +484,21 @@ func (cpd *ContentPatternDetector) detectPatternsInternal(data []byte, offset in
 	return patterns
 }
 
+// maxRepeatsPerWindow is how many runs detectRepetitivePatterns finds in a
+// window, at most (#2494).
+const maxRepeatsPerWindow = 64
+
 // detectRepetitivePatterns detects repetitive byte sequences: for each
 // pattern length from 16 to 256 bytes, each run of three or more copies of
-// a pattern in a row, the leftmost first, the search going on after it.
+// a pattern in a row, the leftmost first, the search going on after it;
+// less each whose bytes are all in a run found before it, and at most
+// maxRepeatsPerWindow runs.
+//
+// #2494: bytes that repeat with a period repeat with each multiple of it,
+// and a run of one byte with every period, so a patterned 16 KiB window
+// was hundreds of runs of the same bytes, and a patterned 16 MiB part's
+// profile 617,021, which took 300 MB to build. Each bytes' run is now the
+// one of their shortest period.
 //
 // #2498: it tried each length at each offset, comparing the pattern there
 // with what follows: about 3.9M comparisons in a 16 KiB window, and data
@@ -509,19 +520,35 @@ func (cpd *ContentPatternDetector) detectRepetitivePatterns(data []byte, offset 
 				break
 			}
 			repetitions := 1 + (end-start)/patternLen
-			patterns = append(patterns, ContentPattern{
+			p := ContentPattern{
 				Type:            PatternRepetitive,
 				Offset:          offset + int64(start),
 				Length:          int64(repetitions * patternLen),
 				Frequency:       float64(repetitions),
 				Compressibility: 0.95, // Highly compressible
-			})
+			}
+			if !withinAny(patterns, p) {
+				patterns = append(patterns, p)
+				if len(patterns) == maxRepeatsPerWindow {
+					return patterns
+				}
+			}
 			// Search on past this pattern.
 			from = start + repetitions*patternLen
 		}
 	}
 
 	return patterns
+}
+
+// withinAny says p's bytes are all in those of one of patterns.
+func withinAny(patterns []ContentPattern, p ContentPattern) bool {
+	for _, k := range patterns {
+		if p.Offset >= k.Offset && p.Offset+p.Length <= k.Offset+k.Length {
+			return true
+		}
+	}
+	return false
 }
 
 // matchRun is the first run of need or more offsets i in a row, from from

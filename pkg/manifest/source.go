@@ -156,6 +156,38 @@ func checkUploadID(m *Manifest, requested, location string) error {
 	return &UploadIDMismatchError{Requested: requested, Recorded: m.UploadID, Location: location}
 }
 
+// RootedReadRefusedError is a read with DownloadOptions.RootedLocation that
+// found no manifest of upload UploadID at the current or the legacy location
+// under Prefix in Bucket, NotFound, and that S3 then refused under Root(),
+// where a release before v0.44.0 stored an upload to s3://b//p (#2486). It
+// is that not-found (Unwrap), as S3 refuses the GET of a key outside the
+// caller's policy and of a missing key without s3:ListBucket alike, so
+// nothing says the manifest is there: Err is the refusal. #2529 review, M1:
+// a refusal of the chain read names the ways out from its fields.
+type RootedReadRefusedError struct {
+	// NotFound is the not-found of the current and the legacy location.
+	NotFound error
+	// Bucket and Prefix are where the manifest was read, and UploadID the
+	// upload it was read as.
+	Bucket, Prefix, UploadID string
+	// Err is S3's refusal of the read under Root().
+	Err error
+}
+
+// Root is where S3 refused the read: "/p/uploads/<id>/".
+func (e *RootedReadRefusedError) Root() string {
+	return rootedUploadsPrefix(e.Prefix) + e.UploadID + "/"
+}
+
+func (e *RootedReadRefusedError) Error() string {
+	return fmt.Sprintf("%v (and S3 refused the read of s3://%s/%s, where it may be, as a release before v0.44.0 stored "+
+		"an upload to s3://%s//%s there: %v)", e.NotFound, e.Bucket, e.Root(), e.Bucket, NormalizePrefix(e.Prefix), e.Err)
+}
+
+// Unwrap returns NotFound: the read is a not-found, as it was before the
+// rooted location was looked at.
+func (e *RootedReadRefusedError) Unwrap() error { return e.NotFound }
+
 // DownloadOptions are the choices a manifest read takes (#1426).
 type DownloadOptions struct {
 	// AllowRelocated reads a manifest that records another upload ID than the
@@ -173,9 +205,16 @@ type DownloadOptions struct {
 	// it kept the slash after the bucket, so it recorded the prefix "/p".
 	// That is looked at last, when there is no manifest at the current or the
 	// legacy location, and ManifestSource.Rooted says the manifest was read
-	// there. A refusal there is reported as that not-found. It is for the
-	// commands that read an upload by its URL and write nothing of it; no
-	// writer looks there, and no lister.
+	// there. A refusal there is reported as that not-found, a
+	// *RootedReadRefusedError. It is for the commands that read an upload by
+	// its URL and write nothing of it, and for the chain reads of the
+	// commands that build versions (#2486). Only a manifest that records "/p"
+	// is read there, as that release stored it (#2529 review, I1): the
+	// judgment of a version held rooted (HeldRootedAt) looks at the prefix
+	// the manifest records, not where it was read, so one that records
+	// another prefix, moved or written there by hand, would be built on, and
+	// is refused. A version read there is then held rooted, and the build
+	// commands build none on it (#2141). No lister looks there.
 	RootedLocation bool
 }
 
@@ -696,11 +735,12 @@ const fleetFullVersionWay = "(the `sync --force` this refusal names in full at i
 // and its data under the bucket's default encryption: its config gets a key
 // first. #2513 review 2, N-a: sentences of their own, after the one that
 // names the full version; and a cycle that trusts the keys builds instead,
-// naming no command, so the command is a refused cycle's.
+// naming no command, so the command is a refused cycle's. The #2513 review,
+// round 3, N2: what the command stores as configured now, a plaintext
+// manifest, is the refusal's last words' (the cmd package's
+// fleetForceSync), so it isn't said here too.
 const fleetKeylessFullWay = "To store one encrypted, set s3_config.kms_key_id and `encrypt_manifest: true` in the " +
-	"config first: the `sync --force` a refused cycle then names in full stores it under that key. As configured now, " +
-	"with no key, the one this refusal names stores a plaintext manifest, the dataset's file names in the clear, and " +
-	"its data under the bucket's default encryption, outside any key of the dataset's."
+	"config first: the `sync --force` a refused cycle then names in full stores it under that key."
 
 // fullWays is fullVersionWays, or fleetFullVersionWay for an agent run with a
 // config (#2497).
@@ -1641,9 +1681,13 @@ func (g *ManifestStorageGuard) Notes() []string {
 // read judges it before serving any data, but without reading data: the check
 // verify makes without --deep (#1581, #1615). It HEADs the data objects the
 // manifest decides (see ManifestStorageGuard): its own first ones, or when
-// none found is under a KMS key, the nearest older version's. Only when one
-// is under a KMS key and the manifest is plaintext does it HEAD the manifest
-// object; an encrypted manifest takes no request. It returns the refusal a
+// none found is under a KMS key, the nearest older version's. A plaintext
+// manifest's object is HEADed when one is under a KMS key; when it names no
+// data and records a KMS key for it (#2194); and, over a version whose
+// manifest is encrypted, whatever its HEADs of data found: data under no KMS
+// key at all (keyOverWalk, #2421 review), or data it didn't see, or a HEAD
+// that failed (keyOverVerdict, #2464, below). An encrypted manifest's own
+// takes no request. It returns the refusal a
 // read would get, nil when there is none; Notes has what it couldn't prove.
 // A HEAD of a data object that fails is returned as it is, not as a refusal:
 // nothing shows how the data is stored. So, when no data at or below the
@@ -1661,7 +1705,11 @@ func (g *ManifestStorageGuard) Notes() []string {
 // dvc, list and info judge it by keyOver whatever its data
 // (CheckManifestKeys); verify reported only what was missing, or that it
 // couldn't check. A refusal is joined with that failure, which it returns
-// too.
+// too, in one join with the refusals and with each older version's failed
+// HEAD (#2527 review, F1): verify lays out each part that isn't a refusal on
+// a line of its own, and a failure in a join within the join was printed as
+// part of the refusal. So is each HEAD that failed below a refusal
+// (sampleRest, F3), which ended the walk with nothing said of it.
 func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1669,10 +1717,11 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 		return errors.New("the guard was given no version chain to check")
 	}
 	w := g.judgeVersion(ctx, 0)
+	var below []error // #2527 review, F3: each HEAD below a refusal that failed
 	if w.rest > 0 {
 		// #2404 review round 8, R1: refused at data found outside KMS, it
 		// still names what is missing below, as it did before.
-		g.sampleRest(ctx, w.rest, w.restKey)
+		below = append(below, g.sampleRest(ctx, w.rest, w.restKey))
 	}
 	if w.verdict == nil && (w.lookup != nil || len(w.unseen) > 0) {
 		// #2464: the walk ended on a HEAD that failed, or left data unseen,
@@ -1687,13 +1736,19 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	// version's key, which takes a HEAD of its manifest.
 	var links []error
 	for i := 1; i < len(g.chain.versions); i++ {
-		links = append(links, g.sealedLinkVerdict(ctx, i), g.keyOverVerdict(ctx, i), g.sealedOverPlaintextVerdict(ctx, i))
+		over, failed := g.sealedOverPlaintextVerdict(ctx, i)
+		links = append(links, g.sealedLinkVerdict(ctx, i), g.keyOverVerdict(ctx, i), over)
+		below = append(below, failed)
 	}
-	if err := errors.Join(append([]error{w.verdict}, links...)...); err != nil {
-		if w.lookup != nil {
-			return errors.Join(err, w.lookup) // #2491 review: both
-		}
-		return err
+	parts := append([]error{w.verdict}, links...)
+	if errors.Join(parts...) != nil {
+		// #2491 review: both; #2527 review, F1: in one join.
+		return errors.Join(append(append(parts, w.lookup), below...)...)
+	}
+	if errors.Join(below...) != nil {
+		// Below a refusal trusted on request, as the walk's lookup was
+		// before #2404, when it went on below it.
+		return errors.Join(append([]error{w.lookup}, below...)...)
 	}
 	switch {
 	case w.lookup != nil:
@@ -1763,27 +1818,29 @@ func (g *ManifestStorageGuard) failedWalk(ctx context.Context, i int, err error)
 // one is for the HEAD: nothing shows how the data is stored. nil for any
 // other version, and for one whose key the read didn't learn, which its link
 // refuses. Refused at data found outside KMS, it HEADs on below, as the
-// HEAD's walk does (sampleRest), so Missing names what is missing there.
-func (g *ManifestStorageGuard) sealedOverPlaintextVerdict(ctx context.Context, i int) error {
+// HEAD's walk does (sampleRest), so Missing names what is missing there, and
+// returns a HEAD there that failed as below (#2527 review, F3), for CheckHead
+// to join beside the refusal, not within it.
+func (g *ManifestStorageGuard) sealedOverPlaintextVerdict(ctx context.Context, i int) (verdict, below error) {
 	v := g.chain.versions[i]
 	if _, ok := g.chain.index[v.parent]; !ok || v.parent == "" || !g.manifestOf(ctx, v.id).encrypted ||
 		g.manifestOf(ctx, v.parent).encrypted {
-		return nil
+		return nil, nil
 	}
 	// #2493 review nit 1: one whose key the read didn't learn is judged by
 	// its link (sealedLinkVerdict), and judgeSealed returns that refusal
 	// again, which CheckHead's errors.Join would hold twice.
 	if v.src.KeyID == "" {
-		return nil
+		return nil, nil
 	}
 	w := g.judgeVersion(ctx, i)
 	if w.rest > 0 {
-		g.sampleRest(ctx, w.rest, w.restKey) // #2404 review round 8, R1, as for the HEAD
+		below = g.sampleRest(ctx, w.rest, w.restKey) // #2404 review round 8, R1, as for the HEAD
 	}
 	if w.verdict != nil {
-		return w.verdict
+		return w.verdict, below
 	}
-	return w.lookup
+	return w.lookup, below
 }
 
 // ErrDataObjectMissing is wrapped by CheckHead's error when it found no data
@@ -2438,9 +2495,12 @@ type keyVerdict struct {
 // one), and builds on a version whose manifest is encrypted: the refusal, or
 // nil. It takes a HEAD of the manifest, once.
 // judgeVersion makes it for a version it judged against data without
-// overVerdict, when that refused nothing (keyOverWalk); CheckHead, which
-// judges the HEAD alone against data, makes it for each older version, as it
-// judges each link between encrypted versions.
+// overVerdict, when that refused nothing and saw all it looked for
+// (keyOverWalk). CheckHead, which judges the HEAD alone against data, makes
+// it for each older version, as it judges each link between encrypted
+// versions, and for the HEAD itself when judgeVersion's walk refused nothing
+// but ended on data it didn't see or a HEAD that failed (#2464, #2491
+// review), which keyOverWalk leaves unjudged.
 func (g *ManifestStorageGuard) keyOverVerdict(ctx context.Context, i int) error {
 	v := g.chain.versions[i]
 	sm := g.manifestOf(ctx, v.id)
@@ -2741,21 +2801,27 @@ func (g *ManifestStorageGuard) failedAt(ctx context.Context, i, j int, err error
 // Review round 9, N1: a sealed version's walk goes on past data under
 // another KMS key than key that refuseSealedData lets pass (sealedGoesOn),
 // and so does sampleRest, without the note refuseSealedData makes.
-func (g *ManifestStorageGuard) sampleRest(ctx context.Context, from int, key string) {
+//
+// #2527 review, F3: it returns the HEAD that failed where it stopped at one,
+// nil otherwise. It returned nothing, so verify said only the refusal above
+// it, though the data below went unseen: the walk's lookup, before #2404,
+// was "not checked".
+func (g *ManifestStorageGuard) sampleRest(ctx context.Context, from int, key string) error {
 	for j := from; j < len(g.chain.versions); j++ {
 		pm := g.manifestOf(ctx, g.chain.versions[j].id)
 		if key != "" && pm.encrypted && pm.src.KeyID != "" {
-			return
+			return nil
 		}
 		switch o := g.ownOf(ctx, j); {
 		case o.err != nil && !errors.Is(o.err, ErrDataStoredOver):
-			return
+			return o.err
 		case o.found && o.enc.KMS():
 			if key == "" || encryption.SameKey(o.enc.KMSKeyID, key) || !g.sealedGoesOn(ctx, key, pm, o) {
-				return
+				return nil
 			}
 		}
 	}
+	return nil
 }
 
 // sealedGoesOn reports whether a walk of a version sealed under key goes on

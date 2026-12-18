@@ -150,7 +150,12 @@ type CachedPrice struct {
 	fallback *pricingfallback.Fallback
 }
 
-// CostEstimate represents a cost estimate for an operation
+// CostEstimate represents a cost estimate for an operation.
+//
+// StorageCost and the monitoring fee are paid each month the data is kept,
+// and RequestCost and DataTransferCost once, when it is uploaded (#2546):
+// MonthlyCost and OneTimeCost. TotalCost is the first month's, the two
+// together, which is what an upload records as its spend.
 type CostEstimate struct {
 	StorageCost      float64           `json:"storage_cost"`
 	RequestCost      float64           `json:"request_cost"`
@@ -160,6 +165,13 @@ type CostEstimate struct {
 	EstimatedAt      time.Time         `json:"estimated_at"`
 	Discounts        DiscountBreakdown `json:"discounts"`
 	Breakdown        CostBreakdown     `json:"breakdown"`
+
+	// MonthlyCost is what the data costs each month it is kept: its storage
+	// and INTELLIGENT_TIERING's monitoring fee.
+	MonthlyCost float64 `json:"monthly_cost"`
+	// OneTimeCost is what its upload costs, once: the requests and the data
+	// transfer in.
+	OneTimeCost float64 `json:"one_time_cost"`
 
 	// PriceSources says where each price the estimate used came from (#1312,
 	// #1391): component, then price, then aws_pricing_api, fallback_pricing or
@@ -172,15 +184,19 @@ type CostEstimate struct {
 	// cost_control.require_live_pricing refuses to enforce a budget on them.
 	Fallbacks []pricingfallback.Fallback `json:"-"`
 
-	// StorageCost, RequestCost, DataTransferCost and TotalCost are net of the
-	// user's contract pricing (#1391). Each _list_net gives that figure at
-	// list prices and net, and the savings: TotalCostListNet.NetCost is
-	// TotalCost, what the budget gate enforces and what is recorded.
+	// StorageCost, RequestCost, DataTransferCost, TotalCost, MonthlyCost and
+	// OneTimeCost are net of the user's contract pricing (#1391). Each
+	// _list_net gives that figure at list prices and net, and the savings:
+	// TotalCostListNet.NetCost is TotalCost, what is recorded. The budget
+	// gate doesn't enforce TotalCost: it charges the storage to the end of
+	// the budget's window, and RequestCostListNet once (NewUploadOf).
 	StorageCostListNet      pricelist.Amount `json:"storage_cost_list_net"`
 	RequestCostListNet      pricelist.Amount `json:"request_cost_list_net"`
 	DataTransferCostListNet pricelist.Amount `json:"data_transfer_cost_list_net"`
 	MonitoringCostListNet   pricelist.Amount `json:"monitoring_cost_list_net"`
 	TotalCostListNet        pricelist.Amount `json:"total_cost_list_net"`
+	MonthlyCostListNet      pricelist.Amount `json:"monthly_cost_list_net"`
+	OneTimeCostListNet      pricelist.Amount `json:"one_time_cost_list_net"`
 	// DiscountsApplied names the discounts and price overrides that changed a
 	// price, in the order first applied.
 	DiscountsApplied []string `json:"discounts_applied,omitempty"`
@@ -501,6 +517,11 @@ func (pm *PricingManager) estimateArchival(ctx context.Context, sizeGB float64, 
 	estimate.TotalCostListNet = estimate.StorageCostListNet.Plus(estimate.RequestCostListNet).
 		Plus(estimate.DataTransferCostListNet).Plus(estimate.MonitoringCostListNet)
 	estimate.TotalCost = estimate.TotalCostListNet.NetCost
+	// #2546: storage and monitoring each month, the upload once.
+	estimate.MonthlyCostListNet = estimate.StorageCostListNet.Plus(estimate.MonitoringCostListNet)
+	estimate.MonthlyCost = estimate.MonthlyCostListNet.NetCost
+	estimate.OneTimeCostListNet = estimate.RequestCostListNet.Plus(estimate.DataTransferCostListNet)
+	estimate.OneTimeCost = estimate.OneTimeCostListNet.NetCost
 	estimate.Discounts = DiscountBreakdown{
 		OriginalCost:   estimate.TotalCostListNet.ListCost,
 		TotalDiscount:  estimate.TotalCostListNet.Savings,
@@ -888,14 +909,22 @@ type ComparisonEstimate struct {
 	PerObjectBounded bool `json:"per_object_bounded,omitempty"`
 }
 
-// SavingsBreakdown shows cost savings from chunking
+// SavingsBreakdown shows cost savings from chunking. As the costs
+// package's (#2522), a month's savings are the recurring ones, and the
+// upload's requests, paid once, are saved once, in the first year.
 type SavingsBreakdown struct {
 	MinimumSizePenaltySaved float64 `json:"minimum_size_penalty_saved"`
-	RequestCostSaved        float64 `json:"request_cost_saved"`
-	MonitoringCostSaved     float64 `json:"monitoring_cost_saved"`
-	TotalMonthlySavings     float64 `json:"total_monthly_savings"`
-	SavingsPercentage       float64 `json:"savings_percentage"`
-	AnnualSavings           float64 `json:"annual_savings"`
+	// RequestCostSaved is the one-time saving on the upload's requests.
+	RequestCostSaved    float64 `json:"request_cost_saved"`
+	MonitoringCostSaved float64 `json:"monitoring_cost_saved"`
+	// TotalMonthlySavings is the saving each month, with no upload in it.
+	TotalMonthlySavings float64 `json:"total_monthly_savings"`
+	// SavingsPercentage is AnnualSavings as a percentage of the naive
+	// layout's first-year cost.
+	SavingsPercentage float64 `json:"savings_percentage"`
+	// AnnualSavings is the first year's saving: 12 months of
+	// TotalMonthlySavings and RequestCostSaved once.
+	AnnualSavings float64 `json:"annual_savings"`
 }
 
 // FileStatistics provides file count and size information
@@ -949,18 +978,22 @@ func (pm *PricingManager) EstimateWithComparison(
 		return nil, fmt.Errorf("failed to estimate chunked upload cost: %w", err)
 	}
 
-	// Calculate savings breakdown
+	// Calculate savings breakdown. #2522: TotalCost is a month's cost with
+	// the upload's requests in it, which are paid once, and the annual
+	// savings were 12 of its savings, the upload saved 12 times. A month
+	// saves the rest; the first year saves 12 months and the upload once.
+	naiveMonthly, chunkedMonthly := naiveCost.TotalCost-naiveCost.RequestCost, chunkedCost.TotalCost-chunkedCost.RequestCost
 	savings := SavingsBreakdown{
 		MinimumSizePenaltySaved: naiveCost.Breakdown.StorageBreakdown["minimum_size_penalty"],
 		RequestCostSaved:        naiveCost.RequestCost - chunkedCost.RequestCost,
 		MonitoringCostSaved:     naiveCost.Breakdown.ServiceBreakdown["monitoring"] - chunkedCost.Breakdown.ServiceBreakdown["monitoring"],
-		TotalMonthlySavings:     naiveCost.TotalCost - chunkedCost.TotalCost,
+		TotalMonthlySavings:     naiveMonthly - chunkedMonthly,
 	}
 
-	if naiveCost.TotalCost > 0 {
-		savings.SavingsPercentage = (savings.TotalMonthlySavings / naiveCost.TotalCost) * 100
+	savings.AnnualSavings = 12*savings.TotalMonthlySavings + savings.RequestCostSaved
+	if naiveFirstYear := 12*naiveMonthly + naiveCost.RequestCost; naiveFirstYear > 0 {
+		savings.SavingsPercentage = (savings.AnnualSavings / naiveFirstYear) * 100
 	}
-	savings.AnnualSavings = savings.TotalMonthlySavings * 12
 
 	// Generate recommendations
 	recommendations := pm.generateRecommendations(fileStats, storageClass, savings)
@@ -1025,6 +1058,7 @@ func (pm *PricingManager) estimateNaiveUploadCost(
 	// The total includes the monitoring fee: it was added, then overwritten by
 	// this sum, so the breakdown and the total disagreed (#1276).
 	estimate.TotalCost = estimate.StorageCost + estimate.RequestCost + estimate.DataTransferCost + monitoringCost
+	estimate.MonthlyCost, estimate.OneTimeCost = estimate.StorageCost+monitoringCost, estimate.RequestCost+estimate.DataTransferCost // #2546
 
 	return estimate, nil
 }
@@ -1080,6 +1114,7 @@ func (pm *PricingManager) estimateChunkedUploadCost(
 
 	// The total includes the monitoring fee (#1276).
 	estimate.TotalCost = estimate.StorageCost + estimate.RequestCost + estimate.DataTransferCost + monitoringCost
+	estimate.MonthlyCost, estimate.OneTimeCost = estimate.StorageCost+monitoringCost, estimate.RequestCost+estimate.DataTransferCost // #2546
 
 	return estimate, nil
 }
@@ -1142,13 +1177,13 @@ func (pm *PricingManager) calculateChargedSize(fileCount int, totalSizeGB float6
 func (pm *PricingManager) generateRecommendations(stats FileStatistics, storageClass config.StorageClass, savings SavingsBreakdown) []string {
 	var recommendations []string
 
-	// Savings percentage recommendations
+	// Savings percentage recommendations, of the first year's cost (#2522)
 	if savings.SavingsPercentage > 75 {
-		recommendations = append(recommendations, "🎉 Excellent! CargoShip chunking provides >75% cost savings for this workload")
+		recommendations = append(recommendations, "🎉 Excellent! CargoShip chunking saves >75% of this workload's first-year cost")
 	} else if savings.SavingsPercentage > 50 {
-		recommendations = append(recommendations, "✅ Great! CargoShip chunking provides >50% cost savings for this workload")
+		recommendations = append(recommendations, "✅ Great! CargoShip chunking saves >50% of this workload's first-year cost")
 	} else if savings.SavingsPercentage > 25 {
-		recommendations = append(recommendations, "👍 Good! CargoShip chunking provides >25% cost savings for this workload")
+		recommendations = append(recommendations, "👍 Good! CargoShip chunking saves >25% of this workload's first-year cost")
 	}
 
 	// File size recommendations
@@ -1170,11 +1205,12 @@ func (pm *PricingManager) generateRecommendations(stats FileStatistics, storageC
 		}
 	}
 
-	// Annual savings recommendations
+	// Annual savings recommendations: the first year's, the upload saved
+	// once (#2522).
 	if savings.AnnualSavings > 1000 {
-		recommendations = append(recommendations, fmt.Sprintf("💰 Annual savings: $%.2f - significant cost reduction!", savings.AnnualSavings))
+		recommendations = append(recommendations, fmt.Sprintf("💰 First-year savings: $%.2f - significant cost reduction!", savings.AnnualSavings))
 	} else if savings.AnnualSavings > 100 {
-		recommendations = append(recommendations, fmt.Sprintf("💰 Annual savings: $%.2f - meaningful cost reduction", savings.AnnualSavings))
+		recommendations = append(recommendations, fmt.Sprintf("💰 First-year savings: $%.2f - meaningful cost reduction", savings.AnnualSavings))
 	}
 
 	return recommendations

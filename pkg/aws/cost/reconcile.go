@@ -173,6 +173,17 @@ type ListedUpload struct {
 	// ReconcileCountedTwice, not as data gone or deleted.
 	CountedAt string                 `json:"counted_at,omitempty"`
 	Counted   map[string]ListedClass `json:"counted,omitempty"`
+	// FilesAt, when it isn't "", is the location whose listing counts the
+	// files a direct upload before v0.52.0 to this location, a prefix
+	// path.Join changes, stored under the prefix cleaned, there, with the
+	// upload's entry recorded there; they are left out of Data, as the
+	// upload's entries here stand for its own data here alone (#2457,
+	// #2480). Its manifest here is then no sign that its data may be
+	// elsewhere (ReconcileManifestOnly): where nothing else of it is
+	// stored here, its entries here are closed as gone, as its own data
+	// was deleted (#2539). The listing record keeps it
+	// (ListingUpload.FilesAt), so a later run decides alike.
+	FilesAt string `json:"files_at,omitempty"`
 }
 
 // ListedSmall is, of one class of an upload's data a listing found
@@ -389,7 +400,11 @@ const (
 	// count, not data (AccrualClose.Duplicate), so it books no early
 	// deletion; only what the entry counted beyond what is counted there
 	// is closed as any reconcile close is, with its early deletion (#2496
-	// review).
+	// review). So is an entry of an upload's record beside one reconcile
+	// opened in its class, at its location, while it had no location, which
+	// counts at least all of that class listed there: the two count the
+	// same data, and it is closed up to what that one counts (countedBeside,
+	// #2532).
 	ReconcileCountedTwice ReconcileCode = "counted_twice"
 )
 
@@ -409,7 +424,9 @@ const (
 	// uploads/<id>/files/: both are listed as data.) It is also an upload a
 	// listing can't count whole (ListedUpload.Unmeasured), and an entry of it
 	// recorded where none of it is stored, which may have been moved to
-	// where the listing found it (heldUnmeasured).
+	// where the listing found it (heldUnmeasured). Not an upload whose files
+	// the run counts at another location (ListedUpload.FilesAt, #2539): its
+	// entries there are closed as gone.
 	ReconcileManifestOnly ReconcileCode = "manifest_only"
 	// ReconcileNotFound is an entry with no location whose upload no
 	// location listed holds: under none given, or recorded, by its upload's
@@ -465,7 +482,9 @@ const (
 	// review, rounds 2 and 3).
 	ReconcileMixedProjects ReconcileCode = "mixed_projects"
 	// ReconcileSharedClass is an entry with another open entry of its upload
-	// in its class: which of the data listed is whose can't be told.
+	// in its class: which of the data listed is whose can't be told. But for
+	// an entry of the upload's record beside one reconcile opened, which
+	// counts all of the class listed: it is ReconcileCountedTwice (#2532).
 	ReconcileSharedClass ReconcileCode = "shared_class"
 	// ReconcileEmptyObjects is a raw-basis entry whose upload's objects in
 	// its class are all empty, which a correction can't say.
@@ -1388,7 +1407,9 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 	}
 	switch {
 	case !listed || len(u.Data) == 0:
-		if listed && (u.Manifest || u.Other > 0 || u.Unmeasured != "") {
+		// #2539: what its manifest here would say of its files is known:
+		// they are counted where FilesAt says.
+		if listed && (u.Manifest || u.Other > 0 || u.Unmeasured != "") && (u.FilesAt == "" || u.Unmeasured != "") {
 			why := cmp.Or(u.Unmeasured, manifestOnlyAt(key, g.upload))
 			for _, i := range scoped {
 				p.skip(&p.out.Entries[i], key, ReconcileManifestOnly, why)
@@ -1408,7 +1429,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 					if only {
 						counted = sumListed(u.Counted)
 					}
-					p.countedTwice(i, key, u.CountedAt, ListedClass{}, true, counted)
+					p.countedTwice(i, ListedClass{}, true, counted, func(more bool) string { return countedTwiceDetail(key, u.CountedAt, more) })
 					continue
 				}
 				rest = append(rest, i)
@@ -1419,6 +1440,10 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 			scoped = rest
 		}
 		why := fmt.Sprintf("none of its upload's objects is stored under %q", key)
+		if u.FilesAt != "" {
+			why = fmt.Sprintf("none of its upload's data is stored under %q, but its manifests: its files under %q are counted by its "+
+				"entry there, and its entries here stood for its own data here, which was deleted", key, u.FilesAt)
+		}
 		if p.heldUnmeasured(g.upload, projects, scoped, key, why) || p.heldUnlisted(scoped, key, why) {
 			return nil
 		}
@@ -1462,10 +1487,12 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 	held := p.heldClasses(key, g.upload)
 	here := p.here[[2]string{key, g.upload}]
 	only := u.CountedAt != "" && p.countedOnly(open, u.Data, u.Counted) // #2480, #2496 review
+	beside := p.countedBeside(byGroup, data)                            // #2532
 	for _, i := range open {
 		e := &p.out.Entries[i]
 		k := classCohort{class: e.listedClass(), cohort: e.cohort()}
-		if len(byGroup[k]) > 1 {
+		pair, paired := beside[k]
+		if len(byGroup[k]) > 1 && !paired {
 			p.skip(e, key, ReconcileSharedClass, fmt.Sprintf("another open entry of its upload is in %q, so which of the data listed there is whose can't be told", k))
 			continue
 		}
@@ -1480,6 +1507,13 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 				continue
 			}
 		}
+		// #2532: what the entry reconcile opened beside it counts is a count
+		// made twice.
+		if paired && i == pair.record {
+			id := p.out.Entries[pair.reconciled].ID
+			p.countedTwice(i, ListedClass{}, true, pair.counted, func(more bool) string { return countedBesideDetail(id, k.class, more) })
+			continue
+		}
 		m, ok := data[k]
 		// #2480: what of its class is counted where the upload's other
 		// entries are, which stand for it too, wasn't deleted, nor moved to
@@ -1493,7 +1527,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 			}
 			bytes, objects, _ := e.openSize()
 			if !ok || m.Bytes < bytes || m.Objects < objects {
-				p.countedTwice(i, key, u.CountedAt, m, !ok, counted)
+				p.countedTwice(i, m, !ok, counted, func(more bool) string { return countedTwiceDetail(key, u.CountedAt, more) })
 				continue
 			}
 		}
@@ -1594,16 +1628,18 @@ func (p *reconcilePlan) closeWhole(i int, code ReconcileCode, detail string) {
 	p.closeAt(i, p.at, code, detail, false)
 }
 
-// countedTwice closes entry i, under key, whole, or cuts it to m, what is
-// listed of its class there, as ReconcileCountedTwice: its upload's entries
-// at countedAt count counted of what it counts beyond m
-// (ListedUpload.CountedAt, #2480). That share is a count made twice, not
+// countedTwice closes entry i whole, or cuts it to m, what is listed of its
+// class where it is, as ReconcileCountedTwice: its upload's entries at
+// another location count counted of what it counts beyond m
+// (ListedUpload.CountedAt, #2480), or its entry beside it there that
+// reconcile opened does (countedBeside, #2532). detail says which, and
+// whether it counted more besides. That share is a count made twice, not
 // data deleted, so it is closed as a duplicate's (AccrualClose.Duplicate),
 // which books no early deletion. What i counts beyond both may have been
 // deleted: it is closed as any close is, after the duplicate's (#2496
 // review, round 2). Both are at the snapshot, as any reconcile close is,
 // so the two entries count the data till then, which errs high (#2496
-// review, round 3: dated where the entries at countedAt began, it billed
+// review, round 3: dated where the entries at the other location began, it billed
 // the data low wherever they had stood for other data as large, as an
 // entry opened for copies of the files, deleted since, does). An entry on
 // its raw size, whose bytes a listing can't compare, is judged by its
@@ -1611,7 +1647,7 @@ func (p *reconcilePlan) closeWhole(i int, code ReconcileCode, detail string) {
 // beyond is the gap between raw and stored, not data. One that records
 // none is judged by its bytes, so that gap is closed as what may have been
 // deleted, which errs high (round 3, nit 2).
-func (p *reconcilePlan) countedTwice(i int, key, countedAt string, m ListedClass, whole bool, counted ListedClass) {
+func (p *reconcilePlan) countedTwice(i int, m ListedClass, whole bool, counted ListedClass, detail func(more bool) string) {
 	e := &p.out.Entries[i]
 	bytes, objects, _ := e.openSize()
 	if whole {
@@ -1625,21 +1661,19 @@ func (p *reconcilePlan) countedTwice(i int, key, countedAt string, m ListedClass
 	}
 	stamp := p.at.Format(time.RFC3339Nano)
 	if rest.Bytes == 0 && rest.Objects == 0 {
-		detail := countedTwiceDetail(key, countedAt, false)
 		if whole {
-			p.closeAt(i, p.at, ReconcileCountedTwice, detail, true)
+			p.closeAt(i, p.at, ReconcileCountedTwice, detail(false), true)
 			return
 		}
-		p.correct(i, m, ReconcileCountedTwice, detail, counted, true)
+		p.correct(i, m, ReconcileCountedTwice, detail(false), counted, true)
 		return
 	}
-	detail := countedTwiceDetail(key, countedAt, true)
 	if dup.Bytes == 0 && dup.Objects == 0 {
 		if whole {
-			p.closeAt(i, p.at, ReconcileCountedTwice, detail, false)
+			p.closeAt(i, p.at, ReconcileCountedTwice, detail(true), false)
 			return
 		}
-		p.correct(i, m, ReconcileCountedTwice, detail, counted, false)
+		p.correct(i, m, ReconcileCountedTwice, detail(true), counted, false)
 		return
 	}
 	seen := e.lastSeen()
@@ -1658,7 +1692,73 @@ func (p *reconcilePlan) countedTwice(i int, key, countedAt string, m ListedClass
 	p.change(e, ReconcileCountedTwice, &ReconcileChange{
 		FromBytes: bytes, FromObjects: objects, ToBytes: m.Bytes, ToObjects: m.Objects,
 		DeletedBytes: rest.Bytes, DeletedObjects: rest.Objects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionBy(c.ID), SeenAt: seen,
-	}, detail)
+	}, detail(true))
+}
+
+// besideRecord is, in one class of an upload's data under a location, the
+// upload's two open entries there (countedBeside, #2532): one of its record
+// and one reconcile opened, with what that one counts.
+type besideRecord struct {
+	record, reconciled int
+	counted            ListedClass
+}
+
+// countedBeside is, of the classes and cohorts the open entries of an
+// upload under a location are in (byGroup), each that two of them are in,
+// one of its record (standsForARecord) and one reconcile opened
+// (AccrualReconciled), which alone counts at least what data lists of it
+// there, in bytes and in objects (#2532). Reconcile opens an entry of an
+// upload only in a class none of the upload's open entries recorded there
+// is in, so the record's entry was placed there later, by its upload ID, as
+// an entry with no location is: reconcile opened the other beside it while
+// it had none, for all of the upload listed there, and said that may count
+// part of it twice, which errs high (untrackedData). A direct upload before
+// v0.52.0 to a prefix path.Join changes is such an entry: its record has no
+// location, and its upload is under two locations a run can list. Both were
+// then skipped as ReconcileSharedClass on every run, which counted the data
+// twice for good, and said nothing of it. What the record's entry counts is
+// that data, as far as the other counts it. A record's entry has no cohort
+// (validateChunks), so a balance's is left as it is.
+func (p *reconcilePlan) countedBeside(byGroup map[classCohort][]int, data map[classCohort]ListedClass) map[classCohort]besideRecord {
+	var out map[classCohort]besideRecord
+	for k, entries := range byGroup {
+		if len(entries) != 2 {
+			continue
+		}
+		r, x := entries[0], entries[1]
+		if p.out.Entries[r].Origin != AccrualReconciled {
+			r, x = x, r
+		}
+		if p.out.Entries[r].Origin != AccrualReconciled || !p.out.Entries[x].standsForARecord() {
+			continue
+		}
+		bytes, objects, _ := p.out.Entries[r].openSize()
+		if m := data[k]; bytes < m.Bytes || objects < m.Objects {
+			continue
+		}
+		if out == nil {
+			out = map[classCohort]besideRecord{}
+		}
+		out[k] = besideRecord{record: x, reconciled: r, counted: ListedClass{Bytes: bytes, Objects: objects}}
+	}
+	return out
+}
+
+// countedBesideDetail is why an entry of its upload's record is closed as
+// ReconcileCountedTwice: its upload's entry id beside it, which reconcile
+// opened, counts all of the upload's data listed there in class
+// (countedBeside, #2532). With more, it counted more than that entry does,
+// which may have been deleted. Either is at the snapshot, so what the two
+// counted before it stays counted twice.
+func countedBesideDetail(id, class string, more bool) string {
+	d := fmt.Sprintf("its upload's entry %q here, which reconcile opened while this one had no location, counts all of its upload's "+
+		"data listed here in %q, which this one stands for too, so the two counted it twice", id, class)
+	if more {
+		return d + ", but it counted more than that entry does, and that may have been deleted: the count made twice books " +
+			"no early deletion, and the rest's close is booked as any reconcile close is"
+	}
+	return d + "; none of it was deleted, so no early deletion is booked, and what the two counted before this run stays " +
+		"counted twice, as when the two began to count the same data can't be told"
 }
 
 // countedOnly reports whether entries, the open entries of an upload under
@@ -4209,14 +4309,18 @@ func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply
 	}
 	// The record is written after the ledger, so a failure leaves an older
 	// one, which bounds a later move less tightly, or not at all, and never
-	// wrongly (#2029). The report says what the ledger got (L2).
+	// wrongly (#2029). The report says what the ledger got (L2). A FilesAt
+	// the run decided isn't kept (#2539): a later run decides from its
+	// listing alone until one records it, so the error says to run again.
 	n, err := ls.recordListings(records)
 	if err != nil {
 		ledger := "the accrual ledger had nothing to change"
 		if wrote {
 			ledger = "the accrual ledger was written"
 		}
-		return rep, fmt.Errorf("reconcile: %s, but %w, so a later move made by S3 Replication is bounded by an earlier listing, or none: %w",
+		return rep, fmt.Errorf("reconcile: %s, but %w, so a later move made by S3 Replication is bounded by an earlier listing, or none, "+
+			"and where this run kept a direct upload's files counted under the prefix cleaned (files_at), a later run decides that "+
+			"from its listing alone until a run with --apply records it: run again with --apply once the cause is fixed: %w",
 			ledger, ErrListingsNotRecorded, err)
 	}
 	rep.ListingsRecorded = n

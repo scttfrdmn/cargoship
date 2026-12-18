@@ -277,7 +277,7 @@ func TestCostEstimate_ListNet(t *testing.T) {
 	text, err := runRootOut(t, "cost", "estimate", "--size", "1TB", "--storage-class", "STANDARD", "--region", "us-east-1")
 	require.NoError(t, err)
 	for _, want := range []string{"Storage Cost:     $21.1968/month net (list $23.5520, savings $2.3552)", "Contract Pricing",
-		"Discounts applied: EDP", "what budgets are enforced on"} {
+		"Discounts applied: EDP", "Budgets are enforced on net prices"} {
 		assert.Contains(t, text, want)
 	}
 }

@@ -223,7 +223,7 @@ func TestLeaveCleanedCounted(t *testing.T) {
 			if tc.counts != nil {
 				counts = tc.counts
 			}
-			leaveCleanedCounted(listings, []cleanedCounts{counts, nil}, nil)
+			leaveCleanedCounted(listings, []cleanedCounts{counts, nil}, nil, nil)
 			got, held := listings[1].Uploads["V"]
 			if tc.want == nil {
 				assert.False(t, held, "V is left out of x/y's listing: %+v", got)
@@ -264,7 +264,7 @@ func TestLeaveCleanedCounted(t *testing.T) {
 				{Location: "s3://b/x//y", Uploads: map[string]cost.ListedUpload{"V": {Manifest: true}}},
 				{Location: tc.location, Uploads: map[string]cost.ListedUpload{"V": tc.at}},
 			}
-			leaveCleanedCounted(listings, []cleanedCounts{counted, nil}, nil)
+			leaveCleanedCounted(listings, []cleanedCounts{counted, nil}, nil, nil)
 			assert.Equal(t, tc.at, listings[1].Uploads["V"])
 		})
 	}
@@ -323,7 +323,7 @@ func TestLeaveCleanedCounted_KeepsSmallPerClass(t *testing.T) {
 				counted = append(counted, counts)
 			}
 			require.NotEmpty(t, counted[0], "the listing of x//y counts V's files under x/y, or the test tests nothing")
-			leaveCleanedCounted(listings, counted, nil)
+			leaveCleanedCounted(listings, counted, nil, nil)
 			left, held := withoutSmall(t, listings[1].Uploads)["V"]
 			require.True(t, held, "V's other objects there are left")
 			got := map[string]cost.ListedClass{}
