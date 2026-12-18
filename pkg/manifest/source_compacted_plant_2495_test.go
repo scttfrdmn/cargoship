@@ -126,6 +126,10 @@ func TestManifestStorageGuard_JudgesAnEncryptedVersionOverACompactedOneByTheData
 // under their roots, not its own, so a read of one judged no version left to
 // it: one stored under another key between the check of the chain and its
 // read was served through v3.
+//
+// #2569: below a sealed version, such a version leaves the sealed version
+// unchecked for every read, whatever is trusted, so v3's own data isn't read
+// either, and the object stored under another key since is refused with it.
 func TestManifestStorageGuard_JudgesADeferredVersionByAPrunedVersionsObject(t *testing.T) {
 	other := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/bucket-default"}
 	f, chain := compactedPlant2495(storedObject{other, sealedNow}, kmsManifestsSince.Add(2*time.Hour), false)
@@ -134,10 +138,9 @@ func TestManifestStorageGuard_JudgesADeferredVersionByAPrunedVersionsObject(t *t
 	g := NewManifestStorageGuard(f, "b", "p", "v3").Chain(chain).FailReads()
 	_, err := g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"),
 		Key: aws.String(chunkOf("v3"))})
-	require.NoError(t, err, "nothing at or below v2 was seen: v3 is judged as v2's data is read")
+	assertUnseenBelow2569(t, err, "v3", "v2") // nothing at or below v2 was seen
 	f.objects[chunkOf("v1")] = orphan
 	_, err = g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"),
 		Key: aws.String(chunkOf("v1"))})
-	require.ErrorIs(t, err, ErrManifestKeyNotTrusted)
-	assert.Contains(t, err.Error(), "object "+chunkOf("v1"))
+	assertUnseenBelow2569(t, err, "v3", "v2")
 }

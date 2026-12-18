@@ -773,6 +773,41 @@ encrypted version builds on it, nothing shows that version's key either: with
 `--trust-plaintext-manifest` it is refused for its key, and takes
 `--trust-manifest-key` too.
 
+#### Objects missing below an encrypted version
+
+A version sealed over plaintext ones is judged by the key of each data under a
+KMS key below it, down to an encrypted version
+([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). A version there
+none of whose objects the check looks for is there, or whose `HEAD`s S3
+refuses (S3 answers 403 for a missing object to a caller without
+`s3:ListBucket`), shows no key, and anyone who may delete objects in the
+bucket can make a version so. So since v0.54.0
+([#2569](https://github.com/scttfrdmn/cargoship/issues/2569)) the encrypted
+version is left unchecked whatever is trusted:
+
+```
+upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz couldn't be checked against how the data of upload 20261203-…, a plaintext version below it, is stored: that data wasn't seen (none of its data objects looked for is there, the first s3://my-bucket/archives/uploads/20261203-…/…: …). … no trust flag gets past this, … If you deleted or lost them, store upload 20261203-…'s missing data objects again, under the dataset's KMS key, or write a full version, which builds on none (sync --force, or an upload without --incremental). Otherwise someone deleted them: treat the dataset as tampered with
+```
+
+A read refuses it, even of the encrypted version's own files, `verify` says it
+couldn't check the manifest and names each object missing, and `sync`,
+`upload --incremental` and a `ghostship` cycle sealing under that key refuse to
+build on it. Find out why the objects are gone:
+
+- **They were lost or deleted by you.** Store each one again, as it was stored,
+  under the dataset's key, from a copy you keep (on a versioned bucket, its
+  earlier version). Or write a full version
+  (`sync --force --kms-key-id KEY_ARN --encrypt-manifest`), after which each
+  read and write needs no flag; a restore that selects an older version still
+  reads through the one over the missing objects.
+- **Nobody you know deleted them.** Treat it as an incident: deleting a
+  version's objects is how a version planted under another key over the
+  dataset's own got its own files read (#2569). Check who may delete objects
+  in the bucket, and its CloudTrail data events.
+- **A 403 for objects that are there.** The reader lacks `s3:GetObject` on
+  them, or a bucket policy denies it. Fix the permission and run the command
+  again.
+
 #### An encrypted manifest sealed under another key
 
 ```

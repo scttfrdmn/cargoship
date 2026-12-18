@@ -135,9 +135,15 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 		{name: "an older sealed version over a version refused by how its manifest is stored",
 			chain: []chainVersion{sealed("v4"), sealed("v3"), claimRefused("v2"), plain("v1")}, gone: []string{"v1"},
 			reason: claimRefusedReason, missing: []string{chunkOf("v1")}},
+		// #2569: v1, none of whose data is seen, leaves v3 unchecked
+		// whatever is trusted, which stands for the HEAD that failed above
+		// it, as #2541's does.
 		{name: "a sealed HEAD over a version trusted on request whose manifest's HEAD S3 refuses",
 			chain: []chainVersion{sealed("v3"), claimRefused("v2"), plain("v1")}, gone: []string{"v1"}, denied: "v2",
-			trust: true, failed: forbidden, missing: []string{chunkOf("v1")}},
+			trust: true, below: "v1", reason: "that data wasn't seen", missing: []string{chunkOf("v1")}},
+		{name: "a sealed HEAD over a version trusted on request whose manifest's HEAD S3 refuses, v1 seen",
+			chain: []chainVersion{sealed("v3"), claimRefused("v2"), plain("v1")}, denied: "v2", trust: true,
+			failed: forbidden},
 		// Review round 9, N1: a sealed version's walk went on past data
 		// under another key that it only noted, stored before v0.44.0 with
 		// its version's manifest, or trusted as a change of key (both keys

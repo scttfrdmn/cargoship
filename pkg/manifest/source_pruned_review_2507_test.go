@@ -287,6 +287,9 @@ func TestManifestStorageGuard_AFailedHEADOfARotationsManifestTrustsNoKey(t *test
 // v3 had been left to the compacted version, so the read judged only the
 // plant, a plaintext manifest, which --trust-plaintext-manifest makes a
 // note, and served the object under another key than v3's through it.
+//
+// #2569: the compacted version unseen below v3 leaves v3 unchecked for
+// every read, whatever is trusted, so neither read is served.
 func TestManifestStorageGuard_APlantAtAPrunedVersionsIDDoesntHideADeferredRead(t *testing.T) {
 	ds := sealedK2
 	chain := []chainVersion{
@@ -303,12 +306,11 @@ func TestManifestStorageGuard_APlantAtAPrunedVersionsIDDoesntHideADeferredRead(t
 	g := NewManifestStorageGuard(f, "b", "p", "v3").Chain(c).FailReads().Trust(true)
 	_, err := g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"),
 		Key: aws.String(chunkOf("v3"))})
-	require.NoError(t, err, "nothing at or below v3's parent was seen: v3 is judged as the pruned objects are read")
+	assertUnseenBelow2569(t, err, "v3", "v2") // nothing at or below v3's parent was seen
 	for k, o := range pruned {
 		f.objects[k] = o
 	}
 	_, err = g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"),
 		Key: aws.String(chunkOf("v1"))})
-	require.ErrorIs(t, err, ErrManifestKeyNotTrusted)
-	assert.Contains(t, err.Error(), "upload v3's ")
+	assertUnseenBelow2569(t, err, "v3", "v2")
 }

@@ -336,7 +336,8 @@ at its `p//uploads/…` key too (an archive synced to a trailing-slash prefix be
 v0.44.0 is stored there, [#1105](https://github.com/scttfrdmn/cargoship/issues/1105)).
 A version none of whose objects is found, because they were deleted or because
 S3 refuses a HEAD of a missing object to a reader without `s3:ListBucket`,
-doesn't block the read. The check moves on to the version before it, and when no
+doesn't block the read, unless a version sealed over plaintext ones is above it
+([#2569](https://github.com/scttfrdmn/cargoship/issues/2569), below). The check moves on to the version before it, and when no
 data under a KMS key is found there either, the manifest is checked against each
 object read of that version. Before, a version was checked only against the objects under
 its own `uploads/<id>/`, so a planted manifest that named no data of its own
@@ -405,11 +406,14 @@ version below whose data's key wasn't shown, and `--deep` and every read refuse
 the manifest whatever is trusted, as no flag can name that key
 ([#2541](https://github.com/scttfrdmn/cargoship/issues/2541)). A version there
 none of whose objects they look for is there, or whose HEADs S3 refuses, shows
-no key either: `--deep` and every read judge each object of it read through the
-sealed version as it is read, as the data below is judged, and refuse one under
-another KMS key unless both keys are trusted. Plain `verify` names each of
-its objects that is missing (`❌ Data object missing`), and says
-`Manifest storage: not checked` for a HEAD that S3 refused. A version there
+no key either, and anyone who may delete objects can make a version so: since
+[#2569](https://github.com/scttfrdmn/cargoship/issues/2569) `--deep` and every
+read refuse the sealed version whatever is trusted, and plain `verify` says
+`Manifest storage: not checked`, naming that version, beside a
+`❌ Data object missing` line for each of its objects that is missing. Store
+the missing objects again under the dataset's key, or write a full version
+(`sync --force`), and it reads with no flag. A HEAD that S3 refused of the
+sealed version's own data is `not checked` too. A version there
 that names no data and records a KMS key, as a sync that only deleted files
 writes one, takes a HEAD of its manifest: stored under the key the version is
 sealed under, it counts as data under that key, and they go on below it

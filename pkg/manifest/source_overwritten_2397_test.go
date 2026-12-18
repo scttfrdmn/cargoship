@@ -537,7 +537,8 @@ func TestManifestStorageGuard_AFurtherSampleThatCantBeReadEndsTheSearch(t *testi
 //     s3:ListBucket. verify says it couldn't check the version, and a read
 //     judges each object it reads. Taken as found, the object outside KMS
 //     before it refused the version at verify, under a manifest stored again
-//     under the AWS managed key.
+//     under the AWS managed key. #2569: below v2, sealed over it, that leaves
+//     v2 unchecked for every read, whatever is trusted.
 func TestManifestStorageGuard_ASampleThatFailsIsJudgedByHowItFailed(t *testing.T) {
 	k1 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/one"}
 	sses3 := ObjectEncryption{Algorithm: "AES256"}
@@ -618,7 +619,13 @@ func TestManifestStorageGuard_ASampleThatFailsIsJudgedByHowItFailed(t *testing.T
 			f, chain := build()
 			err := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).CheckHead(ctx)
 			require.Error(t, err, "verify must not take the version as checked")
-			assert.ErrorIs(t, err, tc.err, "verify reports the HEAD that failed")
+			if tc.want == unseen {
+				// #2569: in the refusal's words, not as S3's.
+				assertUnseenBelow2569(t, err, "v2", "v1")
+				assert.Contains(t, err.Error(), tc.err.Error(), "verify reports the HEAD that failed")
+			} else {
+				assert.ErrorIs(t, err, tc.err, "verify reports the HEAD that failed")
+			}
 			assert.NotErrorIs(t, err, ErrManifestDowngrade, "as not checked, not as a refusal")
 			heads := tc.sample + 1
 			if tc.want == unseen {
@@ -670,9 +677,7 @@ func TestManifestStorageGuard_ASampleThatFailsIsJudgedByHowItFailed(t *testing.T
 			g = NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).FailReads().Trust(true).TrustKeys([]string{k1.KMSKeyID})
 			_, err = g.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(c3)})
 			if tc.want == unseen {
-				require.NoError(t, err, "the trust flags get past it")
-				require.NoError(t, g.Err())
-				assert.NotEmpty(t, g.Notes())
+				assertUnseenBelow2569(t, err, "v2", "v1") // #2569: whatever is trusted
 				return
 			}
 			// #2541: they get past v1's own check, but not v2's, which is
