@@ -798,8 +798,9 @@ build on it. Find out why the objects are gone:
   under the dataset's key, from a copy you keep (on a versioned bucket, its
   earlier version). Or write a full version
   (`sync --force --kms-key-id KEY_ARN --encrypt-manifest`), after which each
-  read and write needs no flag; a restore that selects an older version still
-  reads through the one over the missing objects.
+  read of the new version, and each write over it, needs no flag. The
+  version over the missing objects is still refused: a restore that selects
+  it, and every other read of it, fails as before.
 - **Nobody you know deleted them.** Treat it as an incident: deleting a
   version's objects is how a version planted under another key over the
   dataset's own got its own files read (#2569). Check who may delete objects

@@ -53,6 +53,9 @@ func assertUnseenRefused2569(t *testing.T, what string, err error, below string)
 	assert.Contains(t, what, "store upload "+below+"'s missing data objects again")
 	assert.Contains(t, what, "or write a full version, which builds on none")
 	assert.NotContains(t, what, "--trust-manifest-key", "no flag gets past it, so none is named")
+	// #2573 review, N2: nor does running it again, as the hint said.
+	assert.NotContains(t, what, retryCheckHint, "the objects stay missing")
+	assert.Contains(t, what, lostDataHint)
 }
 
 // TestReaders_RefuseASealedVersionOverAVersionWhoseDataIsGone pins #2569 on
@@ -141,6 +144,8 @@ func TestReaders_RefuseASealedVersionOverAVersionWhoseDataIsGone(t *testing.T) {
 				assert.Contains(t, out, "couldn't be checked against how the data of upload "+p.g1.UploadID,
 					"plain verify says so")
 				assert.Contains(t, out, "❌ Data object missing: s3://"+e.bucket+"/"+gone[0], "and names what is missing")
+				assert.NotContains(t, out, retryCheckHint, "#2573 review, N2: the objects stay missing")
+				assert.Contains(t, out, "💡 "+lostDataHint)
 			})
 			t.Run("a writer under ka", func(t *testing.T) {
 				versions := len(encryptedVersions(t, e, p.prefix))
@@ -161,8 +166,9 @@ func TestReaders_RefuseASealedVersionOverAVersionWhoseDataIsGone(t *testing.T) {
 // under one key, a plaintext version v1 and a version v2 sealed over it,
 // loses v1's objects. v2 is unchecked for every read, whatever is trusted,
 // as for a planted chain, since nothing tells the two apart, and a writer
-// doesn't build on it. Storing v1's objects again under the key, or writing a
-// full version, makes reads and writers need no flag.
+// doesn't build on it. Storing v1's objects again under the key makes reads
+// and writers need no flag; so does writing a full version, for the new
+// version, while v2 is still refused (#2573 review, N3).
 func TestReaders_AGenuineVersionWhoseObjectsAreLostBelowASealedOne(t *testing.T) {
 	for _, way := range []string{"store the objects again", "write a full version"} {
 		t.Run(way, func(t *testing.T) {
@@ -236,6 +242,12 @@ func TestReaders_AGenuineVersionWhoseObjectsAreLostBelowASealedOne(t *testing.T)
 				require.Len(t, ev, 2)
 				full := ev[len(ev)-1] // the newest: encryptedVersions sorts oldest first
 				require.Empty(t, full.PreviousManifestID, "a full version")
+				// #2573 review, N3: only the new version reads; v2 builds on
+				// v1 still, and a read that selects it is refused.
+				out, err = runOut(t, NewVerifyCmd(), append([]string{url, "--deep", "--region", testRegion},
+					trusting...)...)
+				t.Log(out)
+				assertUnseenRefused2569(t, out, err, v1)
 				url = "s3://" + e.bucket + "/" + prefix + "/uploads/" + full.UploadID
 			}
 			out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)

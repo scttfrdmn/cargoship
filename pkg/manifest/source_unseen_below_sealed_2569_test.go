@@ -327,7 +327,10 @@ func TestManifestStorageGuard_AnUnseenVersionWithNoSealedVersionOverItIsTolerate
 // key too, and a planter re-storing the version's manifest to record their
 // key got past that. It refuses now, as for a HEAD below that failed
 // (#2541), naming no flag, and the ways out: store the missing objects
-// again, or write a full version, which builds on none.
+// again, or write a full version, which builds on none. #2573's review, N1:
+// with S3 refusing the HEAD (403) as well as with the objects missing, and
+// for an agent run with a config (TrustListedIn), whose way to a full version
+// is the command its refusal names at its end.
 func TestManifestStorageGuard_AWriterDoesntBuildOverAnUnseenVersionBelowASealedOne(t *testing.T) {
 	ka, kds := sealedK1, sealedK2
 	v1, _, gone := samplesGone2559("v1", kds)
@@ -336,13 +339,31 @@ func TestManifestStorageGuard_AWriterDoesntBuildOverAnUnseenVersionBelowASealedO
 	recordsNone, _, _ := samplesGone2559("v1", kds)
 	recordsNone.claim = ""
 	sealed := chainVersion{id: "v3", encrypted: true, manifest: sealedAt(ka), data: sealedData(ka)}
+	// single is v1 with one data object, whose HEAD S3 refuses in the denied
+	// rows: nothing else of it is looked for.
+	single := chainVersion{id: "v1", manifest: sealedAt(kds), data: sealedData(kds), claim: kds.KMSKeyID}
+	forbidden := sdkHeadError(http.StatusForbidden, "Forbidden", "Forbidden")
+	const where = "the fleet config's trust_manifest_keys"
 	for _, tc := range []struct {
 		name  string
 		chain []chainVersion
 		seals bool // the writer would seal over a plaintext HEAD
 		trust []string
+		// denied: S3 refuses the HEAD of v1's object (403), as it does a
+		// missing object for a caller without s3:ListBucket, in place of
+		// v1's sampled objects being missing.
+		denied bool
+		fleet  bool // an agent run with a config (TrustListedIn)
 	}{
 		{name: "sealing over the deletion-only plant", chain: []chainVersion{deletionOnly2515("d", ka), v1}, seals: true},
+		{name: "sealing over the deletion-only plant, a HEAD S3 refused",
+			chain: []chainVersion{deletionOnly2515("d", ka), single}, seals: true, denied: true},
+		{name: "sealing over the deletion-only plant, an agent run with a config",
+			chain: []chainVersion{deletionOnly2515("d", ka), v1}, seals: true, fleet: true},
+		{name: "over a version sealed over it, a HEAD S3 refused",
+			chain: []chainVersion{sealed, deletionOnly2515("d", ka), single}, denied: true},
+		{name: "over a version sealed over it, an agent run with a config",
+			chain: []chainVersion{sealed, deletionOnly2515("d", ka), v1}, fleet: true},
 		{name: "sealing over it, the dataset's key trusted", chain: []chainVersion{deletionOnly2515("d", ka), v1},
 			seals: true, trust: []string{kds.KMSKeyID}},
 		{name: "sealing over v1 recording the writer's key", chain: []chainVersion{deletionOnly2515("d", ka), recordsKa},
@@ -355,9 +376,16 @@ func TestManifestStorageGuard_AWriterDoesntBuildOverAnUnseenVersionBelowASealedO
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, c := buildChain(tc.chain)
-			gone(f)
+			if tc.denied {
+				f.headErr = map[string]error{chunkOf("v1"): forbidden}
+			} else {
+				gone(f)
+			}
 			g := NewManifestStorageGuard(f, "b", "p", tc.chain[0].id).Chain(c).TrustKeys(tc.trust).Trust(true).
 				WriterKeys([]string{ka.KMSKeyID}).WriterSeals(tc.seals)
+			if tc.fleet {
+				g = g.TrustListedIn(where)
+			}
 			err := g.CheckChain(context.Background())
 			require.Error(t, err, "a writer doesn't build a version every read refuses")
 			assert.ErrorIs(t, err, ErrManifestUnchecked)
@@ -366,7 +394,17 @@ func TestManifestStorageGuard_AWriterDoesntBuildOverAnUnseenVersionBelowASealedO
 			assert.Contains(t, msg, "wasn't seen")
 			assert.Contains(t, msg, "no flag gets past this")
 			assert.Contains(t, msg, "store upload v1's missing data objects again")
-			assert.Contains(t, msg, "or write a full version, which builds on none "+fullVersionWays)
+			if tc.fleet {
+				assert.Contains(t, msg, "or write a full version, which builds on none "+fleetFullVersionWay)
+				assert.NotContains(t, msg, fullVersionWays, "the agent's way to a full version is the command it names")
+			} else {
+				assert.Contains(t, msg, "or write a full version, which builds on none "+fullVersionWays)
+			}
+			if tc.denied {
+				assert.Contains(t, msg, "HEAD s3://b/"+chunkOf("v1")+": ", "the HEAD S3 refused is named")
+				assert.Contains(t, msg, forbidden.Error())
+				assert.False(t, IsAccessDenied(err), "the guard's refusal, not S3's: %v", err)
+			}
 			var ke *ManifestKeyError
 			assert.False(t, errors.As(err, &ke) && strings.Contains(ke.Error(), "wasn't seen"),
 				"not a key to trust: %v", err)

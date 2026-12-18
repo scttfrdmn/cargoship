@@ -411,8 +411,10 @@ no key either, and anyone who may delete objects can make a version so: since
 read refuse the sealed version whatever is trusted, and plain `verify` says
 `Manifest storage: not checked`, naming that version, beside a
 `❌ Data object missing` line for each of its objects that is missing. Store
-the missing objects again under the dataset's key, or write a full version
-(`sync --force`), and it reads with no flag. A HEAD that S3 refused of the
+the missing objects again under the dataset's key, and it reads with no flag.
+Or write a full version (`sync --force`): the new version reads with no flag,
+and the sealed version is still refused, as is a read that selects it. A HEAD
+that S3 refused of the
 sealed version's own data is `not checked` too when that version is the one
 `verify` reads; when it is an older one, `verify` doesn't say so yet
 ([#2557](https://github.com/scttfrdmn/cargoship/issues/2557)). A version there
@@ -437,7 +439,11 @@ failed as well, each such HEAD's error is on a line of its own after that,
 ([#2505](https://github.com/scttfrdmn/cargoship/issues/2505)). That line, and a
 `Manifest storage: not checked:` line for a HEAD that failed with nothing
 refused, says to run the command again where a failure S3 or the network may
-not repeat stopped the check. A HEAD S3 refused gets no such advice. A version
+not repeat stopped the check. A HEAD S3 refused gets no such advice, and nor
+does a version left unchecked for data below a sealed one that wasn't seen or
+was stored over, which stays so: those lines, and the refusals of `--deep` and
+of a read, name the ways out instead, storing the data again or writing a full
+version. A version
 refused for its data found outside KMS, as stored over or by how its manifest
 is stored ([#2397](https://github.com/scttfrdmn/cargoship/issues/2397)),
 doesn't end the HEADs: they go on below it as they would past data outside
