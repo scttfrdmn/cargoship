@@ -96,6 +96,8 @@ func TestManifestStorageGuard_AWriterJudgesADataHEADS3RefusedByTheKeyItsManifest
 			assert.Contains(t, notes, deniedNote2573+"v1, a plaintext version it builds on: S3 refused the HEAD of "+
 				chunkOf("v1"))
 			assert.Contains(t, notes, "judged by the key its manifest records ("+tc.recorded+")")
+			assert.Contains(t, notes, "(S3 answers 403 for each HEAD of data a write-only writer makes, and for a "+
+				"missing object to one without s3:ListBucket)", "review round 4, nit a: both causes")
 			assert.Contains(t, notes, "A read of the dataset that may read its data checks it")
 			assert.NotContains(t, notes, "s3:GetObject", "a write-only writer may read no data, by design")
 			assert.Equal(t, 1, strings.Count(notes, deniedNote2573), "noted once:\n%s", notes)
@@ -176,10 +178,28 @@ func TestManifestStorageGuard_AWriterJudgesADataHEADS3RefusedByTheKeyItsManifest
 			require.Error(t, err, "a writer doesn't build a version every read refuses")
 			assert.ErrorIs(t, err, ErrManifestUnchecked)
 			assert.Contains(t, err.Error(), "upload v1: its data wasn't seen")
+			assert.Contains(t, err.Error(), "s3://b/"+chunkOf("v1"), "review round 4, nit b: the object missing, "+
+				"why it is refused, is named")
 			assert.NotContains(t, err.Error(), "give it s3:GetObject", "a writer is told no permission to give")
 			assert.NotContains(t, strings.Join(g.Notes(), "\n"), deniedNote2573)
 		})
 	}
+
+	// Review round 4, nit b: a read names the object missing before the
+	// HEAD S3 refused, as a writer does.
+	t.Run("a read, one object missing and S3 refusing the HEAD of the next", func(t *testing.T) {
+		f, c := buildChain([]chainVersion{sealed("v2"), twoObjects})
+		missing(f)
+		f.headErr = map[string]error{second: forbidden}
+		g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(c).TrustKeys([]string{ka.KMSKeyID}).Trust(true).
+			FailReads()
+		_, err := g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"),
+			Key: aws.String(chunkOf("v2"))})
+		assertUnseenBelow2569(t, err, "v2", "v1")
+		msg := uncheckedBelow2569(err, "v2").Error()
+		assert.Contains(t, msg, "s3://b/"+chunkOf("v1")+" isn't there, nor at any other key a read looks for it at, "+
+			"and S3 refused the HEAD of the next (HEAD s3://b/"+second+": ")
+	})
 
 	// Reads are unchanged: S3 refusing a reader the HEAD of v1's data leaves
 	// the version sealed over it unchecked, whatever is trusted (#2569).

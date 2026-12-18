@@ -2321,10 +2321,12 @@ func (g *ManifestStorageGuard) keysBelowPlaintext(ctx context.Context, from int,
 			}
 		case !o.found && o.key != "" && o.denied != nil && len(o.missing) == 0:
 			// #2573 review round 3, B1: and on below it, as for data found.
+			// Review round 4, nit a: both causes of a 403, as unseenOf.
 			note := fmt.Sprintf("this writer couldn't check the data of upload %s, a plaintext version it builds on: S3 "+
-				"refused the HEAD of %s, as it does a write-only writer each one, so the version is judged by the key "+
-				"its manifest records (%s). A read of the dataset that may read its data checks it: one through a "+
-				"version sealed over it is refused if that data isn't there", v.id, o.key, recordedKeyName(v.claim))
+				"refused the HEAD of %s (S3 answers 403 for each HEAD of data a write-only writer makes, and for a "+
+				"missing object to one without s3:ListBucket), so the version is judged by the key its manifest records "+
+				"(%s). A read of the dataset that may read its data checks it: one through a version sealed over it is "+
+				"refused if that data isn't there", v.id, o.key, recordedKeyName(v.claim))
 			if !slices.Contains(g.notes, note) {
 				g.notes = append(g.notes, note)
 			}
@@ -3862,8 +3864,15 @@ func (g *ManifestStorageGuard) unseenOf(o *ownData) error {
 	if o.denied != nil {
 		// #2573 review round 3: a role with s3:ListBucket on the prefix, and
 		// no s3:GetObject on the data, gets 403 for each object there.
-		return errors.New(o.denied.Error() + "; S3 answers 403 for an object the caller may not read (no s3:GetObject " +
-			"on it), and for a missing one to a caller without s3:ListBucket")
+		why := o.denied.Error() + "; S3 answers 403 for an object the caller may not read (no s3:GetObject on it), " +
+			"and for a missing one to a caller without s3:ListBucket"
+		if len(o.missing) > 0 {
+			// Review round 4, nit b: an object shown missing before it is
+			// why, for a writer, which refuses it (keysBelowPlaintext).
+			return fmt.Errorf("s3://%s/%s isn't there, nor at any other key a read looks for it at, and S3 refused the "+
+				"HEAD of the next (%s)", g.bucket, o.missing[0], why)
+		}
+		return errors.New(why)
 	}
 	return fmt.Errorf("none of its data objects looked for is there, the first s3://%s/%s: S3 has no object there, "+
 		"nor at any other key a read looks for it at", g.bucket, o.key)
