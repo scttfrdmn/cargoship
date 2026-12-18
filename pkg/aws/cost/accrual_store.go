@@ -70,6 +70,9 @@ const (
 	//     its average object size, and a resumed upload's from its record,
 	//     both erring low. Also one that holds a carried entry re-priced to
 	//     its ceiling (#2280), which a build of format 1 finds corrupt.
+	// A digest's dropped records (AccrualDigest.Recorded, #2587) bump none:
+	// a build of format 1 rewrites them away, and reconcile then holds the
+	// upload as it did before them, which errs high.
 	accrualFormat = 2
 
 	// accrualShards is how many shard objects an S3 store's ledger has.

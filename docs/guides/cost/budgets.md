@@ -1597,16 +1597,26 @@ with its code and the reason:
   when an entry of it adopted from a release before v0.52.0, opened by a
   change by hand, of carried totals, or of an origin this build doesn't
   know is open there. An entry of `balance --execute` stands for the chunks
-  it wrote under `p/uploads/<id>/`, and says nothing of the rest. Once
-  settlement drops a closed record from the ledger, a month or more after
-  its close, the upload is no longer known so, and each run lists the
-  prefixes for it again. Under a role whose `s3:ListBucket` doesn't cover
-  them, such an upload whose manifest can't be read in plaintext (an
-  encrypted one, or one a lifecycle rule moved to GLACIER or DEEP_ARCHIVE
-  with the data) is held on every run from then on, which errs high: a
-  later class change of its data, or a deletion of it outside CargoShip,
-  isn't booked until you allow `s3:ListBucket` on the prefixes the reason
-  names. Of the objects under a rooted root, those another upload's
+  it wrote under `p/uploads/<id>/`, and says nothing of the rest.
+  Settlement drops a closed record from the ledger a month or more after
+  its close. Since v0.54.0 the upload stays known so: the record's project
+  keeps the upload ID and location the record names, for as long as an
+  entry of the upload is open
+  ([#2587](https://github.com/scttfrdmn/cargoship/issues/2587)). Both must
+  match, since two datasets can share an upload ID. Two cases have no such
+  proof. A record settled before v0.54.0 kept none. And v0.53.0 doesn't
+  know the field, so one save by a v0.53.0 binary anywhere on the store
+  writes every part of the ledger again without it. The field leaves the
+  ledger's format as it was, format 1 where nothing else raised it, so
+  v0.53.0 still reads and saves the ledger. Losing the field only brings
+  back the hold described here, which errs high, and never closes an
+  entry. Without the proof, each run lists the prefixes for the upload
+  again. Under a role whose `s3:ListBucket` doesn't cover them, such an
+  upload whose manifest can't be read in plaintext (an encrypted one, or
+  one a lifecycle rule moved to GLACIER or DEEP_ARCHIVE with the data) is
+  held on every run from then on, which errs high: a later class change of
+  its data, or a deletion of it outside CargoShip, isn't booked until you
+  allow `s3:ListBucket` on the prefixes the reason names. Of the objects under a rooted root, those another upload's
   manifest names are that upload's data, as `delete` says of those it keeps
   (`Kept: … other uploads name …`): don't delete them by hand. The entry
   stays open on them until that upload is deleted.
