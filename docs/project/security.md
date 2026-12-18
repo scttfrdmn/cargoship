@@ -233,13 +233,16 @@ reader then judges the key against the dataset's:
   since that data was stored is a change of key too, and needs both keys
   trusted, as a writer's re-point does (above). One that may not resolve the
   alias, because `kms:DescribeKey` is denied, the alias isn't found, or it has
-  no KMS client, notes the alias and judges the version as before. A failure
-  KMS or the network may not repeat (a throttle, a 5xx, a timeout) leaves the
-  version sealed over it unchecked instead, and a writer refuses it, until
-  the command run again resolves the alias. A writer given the alias itself,
-  as its `--kms-key-id` or a fleet config's `kms_key_id`, takes a version that
-  records it as recording its own key, with no request: a write-only fleet
-  writer may make no `kms:DescribeKey`. Data stored since v0.51.0 outside KMS,
+  no KMS client, notes the alias and judges the version as before. Any other
+  failure leaves the version sealed over it unchecked instead, and a writer
+  refuses it, until the alias is resolved: a failure KMS or the network may
+  not repeat (a throttle, a 5xx, a timeout) by running the command again, and
+  any other (an expired token, a TLS or certificate failure, an invalid ARN,
+  an answer that names no key) once what it names is fixed. A writer given
+  the alias itself, as its `--kms-key-id` or a fleet config's `kms_key_id`,
+  takes a version that records it as recording its own key, with no request:
+  a write-only fleet writer may make no `kms:DescribeKey`. Data stored since
+  v0.51.0 outside KMS,
   with SSE-S3 or no encryption, while its version's manifest records a KMS key
   for it, a key ARN, a key ID or an alias, resolved or not, leaves a version
   sealed over it unchecked for every read, whatever is trusted, and a writer

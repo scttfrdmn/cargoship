@@ -405,8 +405,9 @@ keys are trusted ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)).
 A recorded alias is judged by the key it names now, resolved with one
 `kms:DescribeKey` for each alias; when that is denied, or the alias isn't
 found, `verify` notes the alias and judges the version as before, and when it
-fails for a reason KMS or the network may not repeat, the version is
-`not checked`, for a retry to get past. Data there stored outside KMS since
+fails for any other reason, the version is `not checked`: for a retry to get
+past when KMS or the network may not repeat the failure (a throttle, a 5xx, a
+timeout), and otherwise once what the failure names is fixed. Data there stored outside KMS since
 v0.51.0 while its manifest records a KMS key, an alias included, resolved or
 not, shows no key either, and is `not checked` as below. Data there under the
 seal key is judged by its version's own check too, which HEADs that version's

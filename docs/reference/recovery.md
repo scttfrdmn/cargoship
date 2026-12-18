@@ -886,7 +886,12 @@ before, which leaves the change of key unchecked for it. Give it
 `kms:DescribeKey` on the alias. A failure KMS or the network may not repeat (a
 throttle, a 5xx, a timeout) leaves the encrypted version unchecked instead,
 `… and kms:DescribeKey of it failed: … That is a failure KMS or the network
-may not repeat`: run the command again. A writer given the alias itself
+may not repeat`: run the command again. Any other failure (an expired token, a
+TLS or certificate failure, an invalid ARN, an answer that names no key) leaves
+it unchecked too, `… Running the command again fails the same way until what
+that failure names is fixed`: fix the credentials, or the KMS endpoint or
+region, and run the command again. If no one can resolve the alias, write a
+full version (`sync --force`). A writer given the alias itself
 (`--kms-key-id alias/my-key`, or a fleet config's `kms_key_id`) takes a
 version that records it as its own, and makes no `kms:DescribeKey` for it.
 

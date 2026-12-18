@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -24,7 +25,12 @@ import (
 // past (N6, lostDataSuffix); a retryable part wrapped once keeps the retry
 // hint (N4, h10). Round 3: that suffix names the permissions first for a
 // HEAD S3 refused (n1, deniedDataSuffix), and a retryable part beside a lost
-// one gets both hints with no refusal too, as it does beside one (n2).
+// one gets both hints with no refusal too, as it does beside one (n2). PR
+// #2582 review round 4, R3-N1: an alias that kms:DescribeKey failed to
+// resolve for a reason a retry gets again (an invalid ARN, a cancelled
+// request) took retryCheckHint, though a retry gets it again, and lostDataHint
+// would name the ways out of data lost, which it isn't. It gets aliasFixHint,
+// which says to fix what the failure names first.
 func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 	loc := "s3://b/p/uploads/v3/manifest.encrypted.json.gz"
 	unseen := &manifest.ManifestUncheckedError{UploadID: "v3", Location: loc, Below: "v1", Unseen: true,
@@ -44,6 +50,17 @@ func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 	aliasFailed := &manifest.ManifestUncheckedError{UploadID: "v3", Location: loc, Below: "v1",
 		Err: fmt.Errorf("%w: upload v1's manifest records its data under alias/dataset, and kms:DescribeKey of it "+
 			"failed: api error ThrottlingException", manifest.ErrAliasUnresolved)}
+	aliasThrottled := &manifest.ManifestUncheckedError{UploadID: "v3", Location: loc, Below: "v1",
+		Err: &manifest.AliasUnresolvedError{UploadID: "v1", Alias: "alias/dataset", Passing: true,
+			Err: errors.New("api error ThrottlingException: Rate exceeded")}}
+	// Round 4, R3-N1: one it fails to resolve for any other reason, which
+	// a retry gets again until what it names is fixed.
+	aliasRepeats := &manifest.ManifestUncheckedError{UploadID: "v3", Location: loc, Below: "v1",
+		Err: &manifest.AliasUnresolvedError{UploadID: "v1", Alias: "alias/dataset",
+			Err: errors.New("api error InvalidArnException: Invalid arn")}}
+	aliasCancelled := &manifest.ManifestUncheckedError{UploadID: "v3", Location: loc, Below: "v1",
+		Err: &manifest.AliasUnresolvedError{UploadID: "v1", Alias: "alias/dataset",
+			Err: fmt.Errorf("operation error KMS: DescribeKey: %w", context.Canceled)}}
 	failed := &manifest.ManifestUncheckedError{UploadID: "v1", Err: errors.New("api error SlowDown")}
 	flat := errors.New("HEAD s3://b/p/uploads/v1/shard-0/chunk-1.tar.zst: api error SlowDown")
 	plain := &manifest.UnauthenticatedManifestError{UploadID: "v2"}
@@ -66,6 +83,15 @@ func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 		{name: "a HEAD below a sealed version that failed", err: failedBelow, want: retryCheckHint},
 		{name: "an alias below a sealed version KMS may not fail to resolve again", err: aliasFailed,
 			want: retryCheckHint},
+		{name: "an alias KMS throttled", err: aliasThrottled, want: retryCheckHint},
+		{name: "an alias with an invalid ARN", err: aliasRepeats, want: aliasFixHint},
+		{name: "an alias whose request was cancelled", err: aliasCancelled, want: aliasFixHint},
+		{name: "a refusal and an alias with an invalid ARN", err: errors.Join(plain, aliasRepeats),
+			want: trustPlaintextHint + "; " + aliasFixHint},
+		{name: "an alias with an invalid ARN beside a HEAD that failed", err: errors.Join(aliasRepeats, failed),
+			want: retryCheckHint + "; " + aliasFixHint},
+		{name: "an alias with an invalid ARN beside data unseen", err: errors.Join(aliasRepeats, unseen),
+			want: aliasFixHint + "; " + lostDataSuffix},
 		{name: "a HEAD below a sealed version that failed, wrapped", err: fmt.Errorf("x: %w", failedBelow),
 			want: retryCheckHint},
 		{name: "a HEAD that failed", err: failed, want: retryCheckHint},
@@ -101,6 +127,10 @@ func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 	assert.Equal(t, retryCheckHint, uncheckedHint(flat))
 	assert.Equal(t, retryCheckHint, uncheckedHint(failed))
 	assert.NotContains(t, lostDataHint, "run the command again")
+	// PR #2582 review round 4, R3-N1.
+	assert.Equal(t, aliasFixHint, uncheckedHint(aliasRepeats))
+	assert.Equal(t, retryCheckHint, uncheckedHint(aliasThrottled))
+	assert.NotContains(t, aliasFixHint, "store the data", "an alias that isn't resolved is no data lost")
 }
 
 // TestPlainVerify_SaysWhatGetsPastWhatItLeftUnchecked pins #2573's review
