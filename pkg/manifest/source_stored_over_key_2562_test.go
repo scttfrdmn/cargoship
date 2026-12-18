@@ -73,8 +73,11 @@ func read2562(t *testing.T, chain []chainVersion, key string, trust trust2562) (
 // is stored under, was stored over now, and shows nothing, as data outside
 // KMS doesn't: the guard samples v1's next objects, and finds Kds, a change
 // of key that needs both keys trusted, or, finding none, leaves v3 unchecked,
-// whatever is trusted (#2541). Each is refused naming Ka. A v1 whose manifest
-// records Kds was refused by #2575 already, on what v1's manifest records.
+// whatever is trusted (#2541). Each is refused naming Ka. #2585 review, B1:
+// only when v1's manifest records no key. One that records Kds is judged by
+// what it records (#2575): data under Ka is a change of key from Kds, which
+// reads with both keys trusted, as data stored again under a new key in place
+// does. It was left unchecked, whatever is trusted.
 func TestManifestStorageGuard_DataStoredOverUnderAKeyShowsNoKey(t *testing.T) {
 	ka, kds := sealedK1, sealedK2
 	sses3 := ObjectEncryption{Algorithm: "AES256"}
@@ -85,7 +88,8 @@ func TestManifestStorageGuard_DataStoredOverUnderAKeyShowsNoKey(t *testing.T) {
 		v1   chainVersion
 		// changed: v1's other samples show Kds, a change of key from Kds to
 		// Ka, refused unless both are trusted; otherwise v3 is unchecked.
-		changed bool
+		// recorded: so does what v1's manifest records (#2575).
+		changed, recorded bool
 	}{
 		{name: "its other samples under the dataset's key, its manifest under that key",
 			v1: storedOver2562(sealedAt(kds), "", "kds"), changed: true},
@@ -96,7 +100,7 @@ func TestManifestStorageGuard_DataStoredOverUnderAKeyShowsNoKey(t *testing.T) {
 		{name: "no other sample, its manifest outside KMS", v1: storedOver2562(sealedAt(sses3), "", "")},
 		{name: "no other sample, its manifest written before v0.44.0", v1: storedOver2562(old, "", "")},
 		{name: "no other sample, its manifest recording the dataset's key",
-			v1: storedOver2562(sealedAt(kds), kds.KMSKeyID, "")},
+			v1: storedOver2562(sealedAt(kds), kds.KMSKeyID, ""), changed: true, recorded: true},
 	} {
 		chain := []chainVersion{sealed2562("v3", ka), tc.v1}
 		trusts := []trust2562{plainOnly, {name: "nothing trusted"},
@@ -115,6 +119,11 @@ func TestManifestStorageGuard_DataStoredOverUnderAKeyShowsNoKey(t *testing.T) {
 					}
 					msg := err.Error()
 					assert.Contains(t, msg, ka.KMSKeyID, "the refusal names Ka")
+					if tc.recorded {
+						assertRecordedMismatch2575(t, err, "v3", "v1", ka.KMSKeyID, kds.KMSKeyID)
+						assert.NotErrorIs(t, err, ErrDataStoredOver, "#2585 review, B1")
+						return
+					}
 					if tc.changed {
 						assert.ErrorIs(t, err, ErrManifestKeyNotTrusted)
 						assert.Contains(t, msg, "sealed under KMS key "+ka.KMSKeyID)

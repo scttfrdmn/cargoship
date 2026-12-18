@@ -241,6 +241,17 @@ func TestManifestStorageGuard_CheckHead(t *testing.T) {
 		{name: "written before v0.44.0 is noted",
 			objects: map[string]storedObject{chunk: {kms, old.Add(-time.Hour)}, plain: {sses3, old}}, src: plainSrc,
 			wantNote: "before v0.44.0", wantHeads: 2},
+		// #2585 review, N3: one that records no key, its data stored again
+		// in place since, under a KMS key (copied without --sse once the
+		// bucket's default encryption became SSE-KMS), its manifest left
+		// outside KMS. It was noted. Its data is stored over now (#2562),
+		// so it is refused unless --trust-plaintext-manifest is passed.
+		{name: "written before v0.44.0, its data stored again since under a KMS key, is refused",
+			objects: map[string]storedObject{chunk: {kms, recent}, plain: {sses3, old}}, src: plainSrc,
+			wantRefus: true, wantHeads: 2},
+		{name: "written before v0.44.0, its data stored again since under a KMS key, trusted on request",
+			objects: map[string]storedObject{chunk: {kms, recent}, plain: {sses3, old}}, src: plainSrc, trust: true,
+			wantNote: "trusted on request", wantHeads: 2},
 		{name: "trusted on request",
 			objects: map[string]storedObject{chunk: {kms, recent}, plain: {sses3, recent}}, src: plainSrc, trust: true,
 			wantNote: "trusted on request", wantHeads: 2},

@@ -958,9 +958,11 @@ func retrySuffix(err error) string {
 // for a reason running the command again gets again (#2582 review round 4,
 // R3-N1: an expired token, a TLS failure, an invalid ARN, a cancelled
 // request), in place of retryCheckHint. It is no data lost either
-// (lostDataHint).
+// (lostDataHint). PR #2585 review round 2, R4-n1: the fault may be the alias
+// itself, which only a full version gets past.
 const aliasFixHint = "where kms:DescribeKey couldn't resolve an alias for a failure that repeats, fix what it names " +
-	"(the credentials, or the KMS endpoint or region) and run the command again"
+	"(the credentials, the KMS endpoint or region, or the alias) and run the command again, or, if no one can " +
+	"resolve the alias, write a full version (sync --force)"
 
 // aliasSuffix is "; " and aliasFixHint when err holds such a check, to
 // follow retryCheckHint or the flags a refusal names; "" otherwise.

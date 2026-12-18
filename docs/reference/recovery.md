@@ -725,11 +725,12 @@ nothing shows how its data was stored. The version, and every version that build
 `upload --incremental` and a `ghostship` cycle refuse to build on it.
 
 Since v0.54.0 ([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)),
-data under a KMS key is judged the same way, unless that key is the one the
-version's manifest records or is stored under. Data under another key that S3
-dates after the manifest gets `… is stored with SSE-KMS under arn:aws:kms:…,
-and S3 dates it after its manifest …, which isn't stored under that key nor
-records it`. Anyone who may write to the bucket can store an object under a
+data under a KMS key is judged the same way when the version's manifest
+records no key, unless the manifest is stored under that key. Data under
+another key that S3 dates after the manifest gets `… is stored with SSE-KMS
+under arn:aws:kms:…, and S3 dates it after its manifest …, which records no
+key and isn't stored under that one`. A manifest that records a key is judged
+by it instead: data under another key is a change of key (below). Anyone who may write to the bucket can store an object under a
 key they may use, so it shows nothing of the key the version's data was
 stored under. If you copied the dataset or stored its objects again under
 another key, store them all, its manifests too, under that key
@@ -741,7 +742,9 @@ out which it is:
   objects stored again in place without `--sse aws:kms`. Store each object it
   names under the dataset's key again, for example
   `aws s3 cp s3://BUCKET/KEY s3://BUCKET/KEY --sse aws:kms --sse-kms-key-id KEY_ARN`,
-  or pass `--trust-plaintext-manifest`. When an encrypted version builds on
+  and, when the version's manifest records no key, its manifests too (each
+  `manifest*.json.gz` under its `uploads/ID/`), or pass
+  `--trust-plaintext-manifest`. When an encrypted version builds on
   it, that flag isn't enough, and no other gets past it either (below).
 - **Someone stored junk over it,** to erase the evidence of the version's key
   and plant a version over it that leaves files out. `verify --deep` of the
@@ -889,9 +892,10 @@ throttle, a 5xx, a timeout) leaves the encrypted version unchecked instead,
 may not repeat`: run the command again. Any other failure (an expired token, a
 TLS or certificate failure, an invalid ARN, an answer that names no key) leaves
 it unchecked too, `… Running the command again fails the same way until what
-that failure names is fixed`: fix the credentials, or the KMS endpoint or
-region, and run the command again. If no one can resolve the alias, write a
-full version (`sync --force`). A writer given the alias itself
+that failure names is fixed`: fix the credentials, the KMS endpoint or region,
+or the alias, and run the command again. If no one can resolve the alias,
+write a full version (`sync --force`). A cancelled request leaves it unchecked
+too, `… The request was cancelled`. A writer given the alias itself
 (`--kms-key-id alias/my-key`, or a fleet config's `kms_key_id`) takes a
 version that records it as its own, and makes no `kms:DescribeKey` for it.
 
@@ -900,7 +904,10 @@ version that records it as its own, and makes no `kms:DescribeKey` for it.
   keys are this dataset's. Pass `--trust-manifest-key` with each, or write a
   full version under the new key
   (`sync --force --kms-key-id NEW --encrypt-manifest`), after which a read of
-  the new version needs no flag.
+  the new version needs no flag. If you stored only the data again, the
+  version's manifests are still under the old key, which its own check
+  refuses: store them again under NEW too, or pass `--trust-plaintext-manifest`
+  as well.
 - **Nobody you know did.** Treat it as an incident: storing a version's data
   again under another key, over the dataset's own, is how a version planted
   under that key got its own files read. Don't trust the key. Check who may
@@ -1097,7 +1104,8 @@ refusal names the key, the key it was judged against, and the version above:
   S3-compatible store may for the AWS managed key. A read refuses such data
   too, and no `--trust-manifest-key` names it. If you know the data, store it
   again under the writer's key (`aws s3 cp s3://BUCKET/KEY s3://BUCKET/KEY --sse
-  aws:kms --sse-kms-key-id KEY_ARN`), or write a full version. Otherwise treat it
+  aws:kms --sse-kms-key-id KEY_ARN`), and its version's manifests too when that
+  version records no key, or write a full version. Otherwise treat it
   as an incident, as above.
 - **`… was read from its encrypted manifest …, but what it holds records no
   manifest encryption`.** CargoShip never seals such a manifest, and no flag gets

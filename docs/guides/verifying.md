@@ -419,8 +419,8 @@ two more HEADs for each plaintext version below the first encrypted one, one
 of its data and one of its manifest, until a full version, or a
 `dataset prune` that compacts those versions, shortens the chain. They go on
 past a HEAD there that fails, or data stored over, too, which shows no key,
-under a KMS key (unless it is the key its manifest records or is stored under,
-#2562) as outside one: `verify` then says `Manifest storage: not checked`,
+under a KMS key when its manifest records no key (unless the manifest is
+stored under that key, #2562) as outside one: `verify` then says `Manifest storage: not checked`,
 naming the version below whose data's key wasn't shown, and `--deep` and every read refuse
 the manifest whatever is trusted, as no flag can name that key
 ([#2541](https://github.com/scttfrdmn/cargoship/issues/2541)). A version there

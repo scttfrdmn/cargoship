@@ -1196,7 +1196,7 @@ func (e *ManifestUncheckedError) Error() string {
 		after := ""
 		if aliasRepeats(e.Err) {
 			why = ""
-			after = ". " + aliasRepeatsWay("reader")
+			after = ". " + aliasRepeatsWay("reader", fullVersionWays, e.Err)
 		}
 		return fmt.Sprintf("upload %[1]s's encrypted manifest %[2]s couldn't be checked against how the data of upload "+
 			"%[3]s, a plaintext version below it, is stored: %[4]v. %[5]sA version sealed over plaintext ones is judged by "+
@@ -2584,20 +2584,29 @@ func (g *ManifestStorageGuard) aliasUnchecked(id string, err error) error {
 			way = fleetFullVersionWay
 		}
 		why = ""
-		after = ". " + aliasRepeatsWay("writer") + ". If no one can resolve the alias, write a full version, which " +
-			"builds on none " + way
+		after = ". " + aliasRepeatsWay("writer", way, err)
 	}
 	return fmt.Errorf("%w: upload %s: %w. %sA version sealed over plaintext ones is judged, as a read judges it, by "+
 		"the key each version below records as well as by the key its data is under, and an alias by the key it names "+
 		"now, so nothing is built on it until the alias is resolved%s", ErrManifestUnchecked, id, err, why, after)
 }
 
-// aliasRepeatsWay is the way past an alias kms:DescribeKey failed to resolve
-// for this who ("reader" or "writer") for a reason a retry gets again
-// (#2582 review round 4, R3-N1).
-func aliasRepeatsWay(who string) string {
+// aliasRepeatsWay is the way past err, an alias kms:DescribeKey failed to
+// resolve for this who ("reader" or "writer") for a reason a retry gets
+// again (#2582 review round 4, R3-N1), way the way it writes a full version
+// (fullVersionWays). #2585 review round 2, R4-n1: the fault may be the alias
+// its manifest records (an invalid ARN, a ValidationException, an answer that
+// names no key ARN), which no fix of the reader's gets past either, so a
+// reader's way out names the full version too. R4-n2: a cancelled request
+// isn't one a retry gets again, nor is it the alias's fault, so it is said
+// so, and the version stays unchecked.
+func aliasRepeatsWay(who, way string, err error) string {
+	if errors.Is(err, context.Canceled) {
+		return "The request was cancelled"
+	}
 	return "Running the command again fails the same way until what that failure names is fixed: this " + who +
-		"'s credentials, or its KMS endpoint or region"
+		"'s credentials, its KMS endpoint or region, or the alias its manifest records. If no one can resolve the " +
+		"alias, write a full version, which builds on none " + way
 }
 
 // writerKey reports whether key is one of WriterKeys.
@@ -3401,9 +3410,9 @@ func (g *ManifestStorageGuard) overVerdict(ctx context.Context, sm *storedManife
 // store, did the same. That failure now ends the search, as a first
 // sample's does.
 //
-// #2562: and one under a KMS key, stored over since its version's manifest
-// was written under another key than that manifest is stored under or
-// records (storedOver). Found under a KMS key, it showed its key, which the
+// #2562: and one under a KMS key, stored over since its version's manifest,
+// which records no key, was written, under another key than that manifest is
+// stored under (storedOver). Found under a KMS key, it showed its key, which the
 // walk of a version sealed over it judged it by: someone who may write to
 // the bucket stored junk under their key Ka over an older version's first
 // object, and a version they sealed under Ka over it matched that junk, so a
@@ -3448,7 +3457,15 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 		case err == nil:
 			enc := ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
 			stored := aws.ToTime(out.LastModified)
-			if g.storedOver(ctx, i, at, stored, enc) {
+			switch isOver, serr := g.storedOver(ctx, i, at, stored, enc); {
+			case serr != nil:
+				// #2585 review, N2: the HEAD of its manifest that judges
+				// it failed. That shows nothing of whether it was stored
+				// over: it is the version's failure, as a HEAD of its data
+				// that failed is.
+				o.err = serr
+				return o
+			case isOver:
 				if len(over) == 0 {
 					first = ownData{key: at, stored: stored, enc: enc}
 				}
@@ -3508,34 +3525,45 @@ var prefixRootDataUntil = time.Date(2026, 9, 15, 2, 0, 0, 0, time.UTC)
 // could store one over it. When the manifest's date isn't known, the object
 // isn't taken to be stored over.
 //
-// #2562: one under a KMS key is judged so too, unless that key is the one
-// the version's manifest records its data under, or the one that manifest
-// is stored under. Those show the key is the dataset's: a copy of a dataset
-// under its key (aws s3 sync with --sse-kms-key-id, or in place as recovery
-// stores a #946 upload's objects again) stores its manifests under that key
-// as well as its data, and S3 stores none under a key the caller may not
-// use. Only then does it take a request: a HEAD of the manifest, once.
+// #2562: one under a KMS key is judged so too, when the version's manifest
+// records no key, unless that manifest is stored under the object's key. That
+// shows the key is the dataset's: a copy of a dataset under its key (aws s3
+// sync with --sse-kms-key-id, or in place as recovery stores a #946 upload's
+// objects again) stores its manifests under that key as well as its data,
+// and S3 stores none under a key the caller may not use. Only then does it
+// take a request: a HEAD of the manifest, once. err is that HEAD's failure
+// (#2585 review, N2), which shows nothing stored over.
+//
+// #2585 review, B1: a manifest that records a key is judged by that key
+// instead (#2575), so data under another key is a change of key, which needs
+// both keys trusted, as data stored again in place under a new key does
+// (recovery.md). Taking it as stored over left a version sealed over it
+// unchecked whatever is trusted; and an alias, recorded, never matched the
+// key ARN of data stored again under the key it names.
 func (g *ManifestStorageGuard) storedOver(ctx context.Context, i int, key string, stored time.Time,
-	enc ObjectEncryption) bool {
+	enc ObjectEncryption) (bool, error) {
 	sm := g.manifestOf(ctx, g.chain.versions[i].id)
 	if sm.encrypted {
-		return false
+		return false, nil
 	}
 	if _, under := uploadOf(g.prefix, g.resolvedOf(key)); !under && stored.Before(prefixRootDataUntil) {
-		return false
+		return false, nil
 	}
-	if enc.KMS() && encryption.SameKey(g.chain.versions[i].claim, enc.KMSKeyID) {
-		return false
+	if enc.KMS() && g.chain.versions[i].claim != "" {
+		return false, nil
 	}
 	written, ok := g.manifestWritten(ctx, sm)
 	if !ok || !stored.After(written) {
-		return false
+		return false, nil
 	}
 	if !enc.KMS() {
-		return true
+		return true, nil
 	}
 	g.stat(ctx, sm)
-	return sm.err != nil || !sm.found || !sm.enc.KMS() || !encryption.SameKey(sm.enc.KMSKeyID, enc.KMSKeyID)
+	if sm.err != nil {
+		return false, sm.err
+	}
+	return !sm.found || !sm.enc.KMS() || !encryption.SameKey(sm.enc.KMSKeyID, enc.KMSKeyID), nil
 }
 
 // manifestWritten returns when S3 stored plaintext manifest sm: as the read
@@ -3572,12 +3600,12 @@ func (g *ManifestStorageGuard) storedOverError(ctx context.Context, i int, over 
 		more = fmt.Sprintf(" (and %d more of its data objects)", len(over)-1)
 	}
 	if enc.KMS() {
-		// #2562: under a key that is neither the one its manifest records
-		// nor the one it is stored under, it shows nothing of the key the
-		// upload's data was stored under either: anyone who may write to the
-		// bucket can store an object under a key they may use.
+		// #2562: under another key than its manifest, which records none,
+		// is stored under, it shows nothing of the key the upload's data was
+		// stored under either: anyone who may write to the bucket can store
+		// an object under a key they may use.
 		return fmt.Errorf("%w: upload %s's data object s3://%s/%s%s is stored %s, and S3 dates it after its "+
-			"manifest %s, stored %s, which isn't stored under that key nor records it. Genuine data is stored before "+
+			"manifest %s, stored %s, which records no key and isn't stored under that one. Genuine data is stored before "+
 			"its manifest, so this shows nothing of how the upload's data was stored. If you copied the dataset, or "+
 			"stored its objects again, store them all, its manifests too, under its KMS key (with --sse aws:kms "+
 			"--sse-kms-key-id KEY) for it to be judged by them", ErrDataStoredOver, sm.uploadID, g.bucket, over[0], more,

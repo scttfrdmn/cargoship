@@ -27,6 +27,17 @@ func describeKeyFailed2582(err error) error {
 // says of running the command again.
 const repeatsText2582 = "Running the command again fails the same way until"
 
+// unresolvableWay2582 is the way out such a refusal gives, a reader's too
+// (PR #2585 review round 2, R4-n1): the fault may be the recorded alias
+// itself (an invalid ARN, a ValidationException, an answer that names no key
+// ARN), which no fix of the reader's gets past.
+const unresolvableWay2582 = "If no one can resolve the alias, write a full version, which builds on none " +
+	fullVersionWays
+
+// cancelledText2582 is what such a refusal says of a cancelled request
+// (R4-n2), which running the command again doesn't repeat.
+const cancelledText2582 = "The request was cancelled"
+
 // TestManifestStorageGuard_AnAliasKMSFailsToResolveForAnyOtherReasonLeavesItUnchecked
 // pins R3-N1 of PR #2582's security review, round 3, as the coordinator
 // decided it: fail closed. Round 3 noted a recorded alias that
@@ -51,6 +62,10 @@ func TestManifestStorageGuard_AnAliasKMSFailsToResolveForAnyOtherReasonLeavesItU
 		err     error // the failure, when it is DescribeKey's
 		note    bool  // noted, and judged as before
 		passing bool  // a failure KMS or the network may not repeat
+		// cancelled: the request was cancelled, which isn't the alias's
+		// fault, nor one a retry gets again (PR #2585 review round 2,
+		// R4-n2), though it is no failure KMS or the network may not repeat
+		cancelled bool
 	}{
 		{name: "kms:DescribeKey denied", r: func() KeyDescriber { return &aliases2582{err: denied2582} }, note: true},
 		{name: "the alias not found", r: func() KeyDescriber { return &aliases2582{} }, note: true},
@@ -58,6 +73,8 @@ func TestManifestStorageGuard_AnAliasKMSFailsToResolveForAnyOtherReasonLeavesItU
 		{name: "a throttle", err: sdkHeadError(http.StatusBadRequest, "ThrottlingException", "Rate exceeded"),
 			passing: true},
 		{name: "an invalid ARN", err: sdkHeadError(http.StatusBadRequest, "InvalidArnException", "Invalid arn")},
+		{name: "a name KMS rejects", err: sdkHeadError(http.StatusBadRequest, "ValidationException",
+			"1 validation error detected: Value at 'keyId' failed to satisfy constraint")},
 		{name: "an expired token", err: sdkHeadError(http.StatusBadRequest, "ExpiredTokenException",
 			"The security token included in the request is expired")},
 		{name: "an unrecognized client", err: sdkHeadError(http.StatusBadRequest, "UnrecognizedClientException",
@@ -67,7 +84,7 @@ func TestManifestStorageGuard_AnAliasKMSFailsToResolveForAnyOtherReasonLeavesItU
 		{name: "a key in an invalid state", err: sdkHeadError(http.StatusBadRequest, "KMSInvalidStateException",
 			"is pending deletion")},
 		{name: "a 501", err: sdkHeadError(http.StatusNotImplemented, "", "Not Implemented")},
-		{name: "a cancelled request", err: describeKeyFailed2582(context.Canceled)},
+		{name: "a cancelled request", err: describeKeyFailed2582(context.Canceled), cancelled: true},
 		{name: "a certificate no authority signed", err: describeKeyFailed2582(&url.Error{Op: "Post",
 			URL: "https://kms.us-east-1.amazonaws.com/", Err: x509.UnknownAuthorityError{}})},
 		{name: "a TLS alert", err: describeKeyFailed2582(&net.OpError{Op: "remote error",
@@ -107,12 +124,18 @@ func TestManifestStorageGuard_AnAliasKMSFailsToResolveForAnyOtherReasonLeavesItU
 				msg := ue.Error()
 				assert.Contains(t, msg, "upload v1's manifest records its data under "+alias2582+", and kms:DescribeKey "+
 					"of it failed")
-				if fail.passing {
+				switch {
+				case fail.passing:
 					assert.Contains(t, msg, "That is a failure KMS or the network may not repeat")
 					assert.NotContains(t, msg, repeatsText2582)
-				} else {
+				case fail.cancelled:
+					assert.Contains(t, msg, cancelledText2582)
+					assert.NotContains(t, msg, repeatsText2582, "R4-n2: a cancelled request isn't repeated")
+					assert.NotContains(t, msg, unresolvableWay2582, "nor the alias's fault")
+				default:
 					assert.Contains(t, msg, repeatsText2582)
 					assert.NotContains(t, msg, "may not repeat", "a retry gets it again")
+					assert.Contains(t, msg, unresolvableWay2582, "R4-n1: a reader's way out, too")
 				}
 				assert.NotContains(t, notes, "couldn't resolve", "not read as before")
 			})
@@ -132,9 +155,14 @@ func TestManifestStorageGuard_AnAliasKMSFailsToResolveForAnyOtherReasonLeavesItU
 				assert.Contains(t, err.Error(), "That is a failure KMS or the network may not repeat")
 				return
 			}
+			if fail.cancelled {
+				assert.Contains(t, err.Error(), cancelledText2582)
+				assert.NotContains(t, err.Error(), repeatsText2582)
+				return
+			}
 			assert.Contains(t, err.Error(), repeatsText2582)
 			assert.NotContains(t, err.Error(), "may not repeat")
-			assert.Contains(t, err.Error(), "write a full version, which builds on none "+fullVersionWays)
+			assert.Contains(t, err.Error(), unresolvableWay2582)
 		})
 	}
 }
