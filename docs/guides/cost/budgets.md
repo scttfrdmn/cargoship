@@ -1585,6 +1585,15 @@ with its code and the reason:
   reconcile or a change by hand opened, and a record of a version found
   stored whose manifest records `/p`, which keeps the location as
   `s3://b//p`.
+  It lists them too for such an upload whose manifest is stored at
+  `s3://b/p`: such a resume stored the chunks it made under
+  `p/uploads/<id>/`, and left the others under `/p/uploads/<id>/`. Before
+  v0.54.0 reconcile counted the first alone, and booked the rest as deleted.
+  While a rooted root holds objects, it holds the entry as it is. Where S3
+  denies listing them, it reads the manifest, and holds the entry only when
+  the manifest records `/p`, or isn't stored in plaintext (an encrypted
+  one), or can't be read. One that records `p`, as every upload's does since
+  v0.44.0, leaves the upload as the listing has it.
 - `not_found`, `ambiguous`: an entry with no location isn't under any
   location listed, or is matched only by where its upload's other entries
   are recorded, or is under, or its upload is recorded under, more than one
@@ -2309,11 +2318,13 @@ copies of its files there (#2149): each direct upload under such a prefix
 is left unmeasured then, whichever release stored it. An upload
 with files there that reconcile can't list or read is warned of and left
 unmeasured (`manifest_only`), and the run carries on (#2095). For an entry
-whose upload has no manifest at its location, and that may stand for data
-a release before v0.52.0 stored under a rooted root (`/p/uploads/<id>/`
-for `s3://b/p`, under `manifest_only` above), it lists those roots too, so
-a policy that limits `s3:ListBucket` to `p/*` must allow them as well.
-Until it does, each run holds such an entry, which errs high (#2141).
+that may stand for data a release before v0.52.0 stored under a rooted root
+(`/p/uploads/<id>/` for `s3://b/p`, under `manifest_only` above), it lists
+those roots too, so a policy that limits `s3:ListBucket` to `p/*` must allow
+them as well. Until it does, each run holds such an entry whose upload has no
+manifest at its location, or whose manifest records `/p` or is encrypted,
+which errs high (#2141). For the last it reads the manifest, which needs
+`s3:GetObject` on it.
 Which buckets it must list depends on the run:
 
 - **A run of every project** lists every bucket an open entry is recorded

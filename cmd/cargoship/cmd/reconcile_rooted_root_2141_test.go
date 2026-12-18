@@ -265,3 +265,99 @@ func TestRecordFoundCompleted_KeepsARootedLocation(t *testing.T) {
 		})
 	}
 }
+
+// TestBudgetReconcile_HoldsASplitRootedUpload pins the second gap #2141
+// (b) found: an upload whose manifest is stored at s3://b/p, recording the
+// prefix "/p", with its data split between p/uploads/V/ and /p/uploads/V/, as
+// a v0.44.0–v0.51.1 resume of a rooted state leaves it: the chunks it made at
+// the keys without the slash (splitUpload). A reconcile counted what is
+// under p/uploads/V/ alone, and resized the entry down, booking the chunk
+// under /p/uploads/V/ as deleted while S3 bills it, which errs low. For an
+// entry the allowlist doesn't skip (rootedEntries), it lists the rooted roots
+// of an upload whose manifest is stored too, and holds the entry as it is
+// while they hold objects. Where S3 denies listing them, it reads the
+// manifest: one that records "/p", or can't be read, holds the entry, and
+// one that records "p", as every upload's since v0.44.0 does, leaves it as
+// the listing has it, so a role whose s3:ListBucket covers only p/* isn't
+// left with every adopted entry held.
+func TestBudgetReconcile_HoldsASplitRootedUpload(t *testing.T) {
+	const (
+		own    = "p/uploads/V/shard-0/chunk-0.tar.zst"
+		rooted = "/p/uploads/V/shard-0/chunk-1.tar.zst"
+		lead   = `its manifest is stored under "s3://b/p", but a listing there counts none of its objects under its rooted roots, and `
+		tail   = `: reconcile counts none of its data, since a count without them would book them as deleted`
+	)
+	heldBy := lead + `"s3://b//p/uploads/V/", where a release before v0.52.0 stored an upload to s3://b//p, holds objects` + tail
+	deniedBy := lead + `S3 denied listing "s3://b//p/uploads/V/", where a release before v0.52.0 stored an upload to s3://b//p ` +
+		`(api error AccessDenied: Access Denied), so whether objects of it are stored there can't be told, and `
+	manifestOf := func(prefix string, keys ...string) *manifest.Manifest {
+		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: prefix, TotalChunks: len(keys)}
+		for _, k := range keys {
+			m.Chunks = append(m.Chunks, manifest.ChunkEntry{S3Key: k, CompressedSize: 15})
+		}
+		return m
+	}
+	for _, tc := range []struct {
+		name      string
+		stored    []string           // V's data objects
+		m         *manifest.Manifest // V's manifest at p/uploads/V/, nil for an encrypted one
+		denied    bool               // S3 denies listing V's rooted roots
+		why       string             // why V is held, "" for as the listing has it
+		unchanged bool               // the listing agrees with V's entry
+	}{
+		{name: "split", stored: []string{own, rooted}, m: manifestOf("/p", own, rooted), why: heldBy},
+		{name: "split, its rooted roots denied", stored: []string{own, rooted}, m: manifestOf("/p", own, rooted), denied: true,
+			why: deniedBy + `its manifest records the prefix "/p"` + tail},
+		{name: "its rooted roots denied, an encrypted manifest", stored: []string{own, "p/uploads/V/shard-0/chunk-2.tar.zst"},
+			denied: true, why: deniedBy + `whether its manifest records the prefix "/p" can't be told: no manifest of it in plaintext ` +
+				`is stored under "s3://b/p"` + tail},
+		{name: "its rooted roots denied, a manifest that records p", stored: []string{own, "p/uploads/V/shard-0/chunk-2.tar.zst"},
+			m: manifestOf("p", own, "p/uploads/V/shard-0/chunk-2.tar.zst"), denied: true, unchanged: true},
+		{name: "moved back from the rooted prefix", stored: []string{own, "p/uploads/V/shard-0/chunk-2.tar.zst"},
+			m: manifestOf("/p", own, "p/uploads/V/shard-0/chunk-2.tar.zst"), unchanged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ledger := reconcileStore(t)
+			at := time.Now().Add(-48 * time.Hour)
+			f := &fakeBuckets{pageSize: 1, deniedPrefixes: map[string]bool{}}
+			for _, k := range tc.stored {
+				f.put("b", k, 15, s3types.ObjectStorageClassStandard, at)
+			}
+			if tc.m != nil {
+				storeManifest2095(t, f, "p/uploads/V/manifest.json.gz", tc.m)
+			} else {
+				storeBody2095(f, "p/uploads/V/manifest.encrypted.json.gz", []byte("an encrypted manifest"))
+			}
+			if tc.denied {
+				f.deniedPrefixes["b//p/uploads/V/"], f.deniedPrefixes["b//p//uploads/V/"] = true, true
+			}
+			recordV2136(t, "s3://b/p")
+			originAs2141(t, ledger, "V", cost.AccrualAdopted)
+
+			out, err := reconcileRun(t, f, reconcileOptions{apply: true})
+			require.NoError(t, err, out)
+			t.Log(out)
+			e := entryV2136(t)
+			if tc.why == "" {
+				assert.NotContains(t, out, "manifest_only")
+				assert.Empty(t, e.Closes, "the listing has all of V")
+				assert.Equal(t, tc.unchanged, strings.Contains(out, "Unchanged: 1 entries agree"), out)
+				return
+			}
+			assert.Contains(t, out, tc.why)
+			assert.Regexp(t, `manifest_only\s+"V"`, out)
+			assert.NotContains(t, out, "resized", "V's objects under its rooted root are stored")
+			assert.Empty(t, e.Closes, "the reconcile books none of V as deleted")
+			assert.Equal(t, int64(2), e.Objects)
+			if tc.denied {
+				return
+			}
+
+			removeObjects(f, "b", []string{rooted})
+			out, err = reconcileRun(t, f, reconcileOptions{apply: true})
+			require.NoError(t, err, out)
+			assert.NotContains(t, out, "manifest_only", "with nothing under its rooted roots, the listing counts V")
+			assert.Regexp(t, `resized\s+"V"`, out, "the chunk under /p/uploads/V/ is gone")
+		})
+	}
+}

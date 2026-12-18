@@ -8,7 +8,10 @@ package cmd
 // that manifest is gone, deleted by hand or by a scuttle of p, a reconcile of
 // s3://b/p found nothing of the upload, and closed its entry as gone, while
 // S3 bills what is under the rooted root, which errs low. No reconcile
-// listing looked there.
+// listing looked there. Nor did one look there for an upload whose manifest
+// is stored, its data split between p/uploads/<id>/ and /p/uploads/<id>/ by
+// such a resume, so the reconcile booked what is under the rooted root as
+// deleted.
 
 import (
 	"context"
@@ -24,27 +27,32 @@ import (
 )
 
 // holdRootedRoots judges, of open, the uploads of the entries recorded open
-// at prefix in bucket, each the listing there (listReconcileLocationCounting)
-// found no final manifest of, and holdCleanedRoots didn't hold, that may have
-// data under its rooted roots (rooted). It lists the first object of each
-// rooted root of the upload (reconcileRootedRoots). When one holds objects,
-// or S3 denies listing one, the upload is held unmeasured, with a reason that
-// names the root, and none of it counted (ListedUpload.Unmeasured): with no
-// manifest, which of them are its own can't be told, and a count without them
-// would book them as deleted, so its entries stay open as they are
+// at prefix in bucket, each that holdCleanedRoots didn't hold, and that may
+// have data under its rooted roots (rooted). It lists the first object of
+// each rooted root of the upload (reconcileRootedRoots). When one holds
+// objects, or S3 denies listing one, the upload is held unmeasured, with a
+// reason that names the root, and none of it counted
+// (ListedUpload.Unmeasured), so its entries stay open as they are
 // (ReconcileManifestOnly), as holdCleanedRoots holds one for its root under
-// the prefix cleaned. Roots that are all empty leave the upload as the listing
-// has it, gone, so an entry held is closed by the first reconcile after the
-// objects there are deleted. missing is S3 answering that the bucket doesn't
-// exist; any other failure is an error.
-func holdRootedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string, open []string, rooted func(id string) bool,
+// the prefix cleaned. For an upload the listing there
+// (listReconcileLocationCounting) found no final manifest of, which of the
+// objects there are its own can't be told, and a count without them would
+// book them as deleted. For one whose manifest it found, the listing counts
+// none of them: a v0.44.0–v0.51.1 resume of a rooted state stored the chunks
+// it made at the keys without the slash, and the others stayed under the
+// rooted root, so a count of the rest would book them as deleted too.
+// Roots that are all empty leave the upload as the listing has it, gone for
+// one with no manifest, so an entry held is closed by the first reconcile
+// after the objects there are deleted. missing is S3 answering that the
+// bucket doesn't exist; any other failure is an error.
+func holdRootedRoots(ctx context.Context, c reconcileClient, bucket, prefix string, open []string, rooted func(id string) bool,
 	uploads map[string]cost.ListedUpload) (missing bool, err error) {
 	location := cost.UploadLocation(bucket, prefix)
 	for _, id := range open {
-		if u := uploads[id]; u.Manifest || u.Unmeasured != "" || !manifest.IsUploadIDSegment(id) || !rooted(id) {
+		if u := uploads[id]; u.Unmeasured != "" || !manifest.IsUploadIDSegment(id) || !rooted(id) {
 			continue
 		}
-		why, missing, err := whyHeldAtRootedRoots(ctx, c, bucket, prefix, id, location)
+		why, missing, err := whyHeldAtRootedRoots(ctx, c, bucket, prefix, id, location, uploads[id].Manifest)
 		switch {
 		case err != nil:
 			return false, err
@@ -80,13 +88,25 @@ func reconcileRootedRoots(prefix, id string) []string {
 }
 
 // whyHeldAtRootedRoots is why upload id, with an entry open at location
-// (prefix in bucket) and no manifest there, is held (holdRootedRoots), or ""
-// when it isn't: each of its rooted roots is empty. A root that holds objects
-// holds it. When none does, a root S3 denies listing holds it too, with what
-// to do: grant the listing, or close the entry by hand once nothing of the
-// upload is stored there, since until one of them the hold stays.
-func whyHeldAtRootedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, id, location string) (why string,
+// (prefix in bucket), is held (holdRootedRoots), or "" when it isn't: each of
+// its rooted roots is empty. listed is the listing there having found its
+// final manifest. A root that holds objects holds it. When none does, a root
+// S3 denies listing holds it too, with what to do, since until then the hold
+// stays: grant the listing, or, for an upload with no manifest, close the
+// entry by hand once nothing of it is stored there. For an upload whose
+// manifest is stored, the manifest is read then (rootedManifestAt), and holds
+// it only when it records the rooted prefix, or can't be read: every upload
+// since v0.44.0 records the prefix without the slash, and stores nothing
+// under a rooted root, so a role whose s3:ListBucket covers only p/* isn't
+// left with each such upload held.
+func whyHeldAtRootedRoots(ctx context.Context, c reconcileClient, bucket, prefix, id, location string, listed bool) (why string,
 	missing bool, err error) {
+	const counts = ": reconcile counts none of its data, since a count without them would book them as deleted"
+	lead := fmt.Sprintf("no manifest of it is stored under %q to name its objects, and ", location)
+	if listed {
+		lead = fmt.Sprintf("its manifest is stored under %q, but a listing there counts none of its objects under its rooted "+
+			"roots, and ", location)
+	}
 	var denied, deniedRoot string
 	for _, root := range reconcileRootedRoots(prefix, id) {
 		where := "s3://" + bucket + "/" + root
@@ -107,18 +127,50 @@ func whyHeldAtRootedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, buck
 		case len(out.Contents) == 0:
 			continue
 		}
-		return fmt.Sprintf("no manifest of it is stored under %q to name its objects, and %q, %s, holds objects: reconcile "+
-			"counts none of its data, since a count without them would book them as deleted", location, where,
-			rootedRootStoredAt(bucket, prefix, root)), false, nil
+		return fmt.Sprintf("%s%q, %s, holds objects%s", lead, where, rootedRootStoredAt(bucket, prefix, root), counts), false, nil
 	}
 	if denied == "" {
 		return "", false, nil
 	}
-	return fmt.Sprintf("no manifest of it is stored under %q to name its objects, and %s: reconcile counts none of its data, "+
-		"since a count without them would book them as deleted. It holds the entry until that listing succeeds: allow "+
-		"s3:ListBucket on bucket %q for the prefix %q, or, once nothing of the upload is stored there, close the entry by "+
-		"hand with `cargoship budget entry close <project-id> --upload %s --location %s --class <class> --at <time> --apply`",
-		location, denied, bucket, deniedRoot, shellArg(id), shellArg(location)), false, nil
+	allow := fmt.Sprintf("It holds the entry until that listing succeeds: allow s3:ListBucket on bucket %q for the prefix %q",
+		bucket, deniedRoot)
+	if !listed {
+		return fmt.Sprintf("%s%s%s. %s, or, once nothing of the upload is stored there, close the entry by hand with "+
+			"`cargoship budget entry close <project-id> --upload %s --location %s --class <class> --at <time> --apply`",
+			lead, denied, counts, allow, shellArg(id), shellArg(location)), false, nil
+	}
+	records, err := rootedManifestAt(ctx, c, bucket, prefix, id)
+	switch {
+	case isNoSuchBucket(err):
+		return "", true, nil
+	case err != nil:
+		records = fmt.Sprintf("whether its manifest records the prefix %q can't be told: %v", "/"+manifest.NormalizePrefix(prefix), err)
+	case records == "":
+		return "", false, nil // it records p: nothing of it is under a rooted root
+	}
+	return fmt.Sprintf("%s%s, and %s%s. %s", lead, denied, records, counts, allow), false, nil
+}
+
+// rootedManifestAt reads the final manifest of upload id stored at prefix in
+// bucket, in plaintext, for whyHeldAtRootedRoots, and says that it records
+// the rooted prefix ("/p" or "/p/", manifest.IsRootedPrefix), which a release
+// before v0.44.0 stored the upload under, or "" when it records another. It
+// fails when none in plaintext is stored there, an encrypted one, which
+// reconcile can't read, among them, or one can't be read.
+func rootedManifestAt(ctx context.Context, c reconcileClient, bucket, prefix, id string) (string, error) {
+	for _, name := range []string{manifest.ManifestFileNameGZ, manifest.ManifestFileName} {
+		m, err := readListedManifest(ctx, c, bucket, manifest.UploadKey(prefix, id, name), id)
+		switch {
+		case manifest.IsNotFound(err):
+			continue
+		case err != nil:
+			return "", err
+		case manifest.IsRootedPrefix(m.Prefix):
+			return fmt.Sprintf("its manifest records the prefix %q", m.Prefix), nil
+		}
+		return "", nil
+	}
+	return "", fmt.Errorf("no manifest of it in plaintext is stored under %q", cost.UploadLocation(bucket, prefix))
 }
 
 // rootedRootStoredAt says where root, a rooted root of an upload with an

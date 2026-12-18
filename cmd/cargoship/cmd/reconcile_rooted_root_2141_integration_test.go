@@ -101,3 +101,57 @@ func TestBudgetReconcile_HoldsARootedUploadWhoseManifestIsGone(t *testing.T) {
 		})
 	}
 }
+
+// TestBudgetReconcile_HoldsASplitRootedUploadEmulator pins the second gap #2141 (b)
+// found, against the emulator: upload V's manifest at p/uploads/<id>/
+// records "/p", and its data is split, one chunk under /p/uploads/<id>/ and
+// the rest under p/uploads/<id>/, as a v0.44.0–v0.51.1 resume of a rooted
+// state leaves it (splitUpload). A reconcile of s3://b/p counted the chunks
+// under p/uploads/<id>/ alone, and resized V's adopted entry down, booking
+// the one under /p/uploads/<id>/ as deleted while S3 bills it, which errs
+// low. It holds the entry as it is now, while that root holds objects, and
+// while S3 denies listing it, since the manifest records "/p".
+func TestBudgetReconcile_HoldsASplitRootedUploadEmulator(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		t.Run(fmt.Sprintf("denied=%v", denied), func(t *testing.T) {
+			e := newVersionedUploadEmulator(t)
+			deletionStore(t)
+			ledger := filepath.Join(filepath.Dir(os.Getenv("CARGOSHIP_BUDGET_STORE")), "budgets.accrual.json")
+			prefix := fmt.Sprintf("reconcile-split-2141-%d", time.Now().UnixNano())
+			id := e.uploadedIDWith(t, interruptedSource(t), prefix, "--project", "p") // over several shards: several chunks
+			entries := openEntriesOf(t, id)
+			require.Len(t, entries, 1)
+			var before cost.AccrualEntry
+			for _, en := range entries {
+				before = en
+			}
+			e.splitUpload(t, prefix, id)
+			rooted := e.keys(t, "/"+prefix+"/uploads/"+id)
+			require.Len(t, rooted, 1)
+			originAs2141(t, ledger, id, cost.AccrualAdopted)
+			if denied {
+				rootedListEndpoint2141(t)
+			}
+
+			out, err := reconcileCLI(t, "p", "--apply")
+			require.NoError(t, err, out)
+			t.Log(out)
+			assert.NotRegexp(t, `resized\s+"`+id+`"`, out, "the chunk under its rooted root is stored")
+			assert.Regexp(t, `manifest_only\s+"`+id+`"`, out)
+			root := "s3://" + e.bucket + "//" + prefix + "/uploads/" + id + "/"
+			if denied {
+				assert.Contains(t, out, fmt.Sprintf("S3 denied listing %q", root))
+				assert.Contains(t, out, fmt.Sprintf("its manifest records the prefix %q", "/"+prefix))
+			} else {
+				assert.Contains(t, out, fmt.Sprintf("its manifest is stored under %q, but a listing there counts none of its objects "+
+					"under its rooted roots, and %q, where a release before v0.52.0 stored an upload to s3://%s//%s, holds objects",
+					"s3://"+e.bucket+"/"+prefix, root, e.bucket, prefix))
+			}
+			after := accrualEntryOf(t, id)
+			require.Len(t, after, 1)
+			assert.Empty(t, after[0].Closes, "none of it is booked as deleted")
+			assert.Equal(t, []int64{before.RawBytes, before.StoredBytes, before.Objects},
+				[]int64{after[0].RawBytes, after[0].StoredBytes, after[0].Objects}, "the entry is held as it is")
+		})
+	}
+}
