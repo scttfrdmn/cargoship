@@ -234,6 +234,54 @@ func TestManifestStorageGuard_PlainVerifySaysAnUnseenVersionBelowLeftItUnchecked
 	})
 }
 
+// TestManifestStorageGuard_PlainVerifySaysAnOlderSealedVersionOverAnUnseenOneIsUnchecked
+// is #2569 for an older version sealed over plaintext ones, as plain verify
+// sees it: its walk past a match to a version whose data wasn't seen, its
+// objects missing or a HEAD of them refused, leaves it unchecked, under a
+// sealed HEAD or a plaintext one, as for the HEAD's own walk. #2559's round-3
+// review (N3) found CheckHead silent for a 403 there: it said what the HEAD's
+// walk left unseen only.
+func TestManifestStorageGuard_PlainVerifySaysAnOlderSealedVersionOverAnUnseenOneIsUnchecked(t *testing.T) {
+	ka, kds := sealedK1, sealedK2
+	forbidden := sdkHeadError(http.StatusForbidden, "Forbidden", "Forbidden")
+	sealed := func(id string) chainVersion {
+		return chainVersion{id: id, encrypted: true, manifest: sealedAt(ka), data: sealedData(ka)}
+	}
+	plain := func(id string, k ObjectEncryption) chainVersion {
+		return chainVersion{id: id, manifest: sealedAt(k), data: sealedData(k), claim: k.KMSKeyID}
+	}
+	for _, tc := range []struct {
+		name   string
+		head   chainVersion
+		denied bool // S3 refuses the HEAD of v2's object, in place of its being missing
+	}{
+		{name: "under a sealed HEAD, v2's object missing", head: sealed("v5")},
+		{name: "under a sealed HEAD, a HEAD S3 refused", head: sealed("v5"), denied: true},
+		{name: "under a plaintext HEAD, v2's object missing", head: plain("v5", ka)},
+		{name: "under a plaintext HEAD, a HEAD S3 refused", head: plain("v5", ka), denied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := buildChain([]chainVersion{tc.head, sealed("v4"), plain("v3", ka), plain("v2", kds)})
+			if tc.denied {
+				f.headErr = map[string]error{chunkOf("v2"): forbidden}
+			} else {
+				delete(f.objects, chunkOf("v2"))
+			}
+			g := NewManifestStorageGuard(f, "b", "p", "v5").Chain(c).TrustKeys([]string{ka.KMSKeyID, kds.KMSKeyID})
+			err := g.CheckHead(context.Background())
+			assertUnseenBelow2569(t, err, "v4", "v2")
+			if tc.denied {
+				assert.Contains(t, err.Error(), "HEAD s3://b/"+chunkOf("v2")+": ", "the HEAD S3 refused is named")
+				assert.Contains(t, err.Error(), forbidden.Error())
+				assert.False(t, IsAccessDenied(err), "the guard's refusal, not S3's: %v", err)
+				assert.Empty(t, g.Missing())
+				return
+			}
+			assert.Equal(t, []string{chunkOf("v2")}, g.Missing(), "the object missing is named")
+		})
+	}
+}
+
 // TestManifestStorageGuard_AnUnseenVersionWithNoSealedVersionOverItIsTolerated
 // is the other side of #2569: #1634's tolerance of lost objects holds where
 // no version is sealed over plaintext ones. A plaintext chain whose version
