@@ -79,6 +79,17 @@ func TestFirstNewChunkID_RefusesIDsAnIntDoesntHold(t *testing.T) {
 			if tc.wantErr != "" {
 				require.Error(t, err, "got first ID %d", got)
 				assert.Contains(t, err.Error(), tc.wantErr)
+				if tc.chunks[len(tc.chunks)-1].ID != math.MaxInt {
+					// #2551 review: the offset said is the one this run drew,
+					// and the verb agrees with the count.
+					assert.Contains(t, err.Error(), fmt.Sprintf("the random offset this run drew, %d, above that", tc.offset))
+					assert.NotContains(t, err.Error(), "up to")
+					fit := "don't fit"
+					if tc.n == 1 {
+						fit = "doesn't fit"
+					}
+					assert.Contains(t, err.Error(), fit)
+				}
 				if bits.UintSize == 32 && tc.chunks[len(tc.chunks)-1].ID != math.MaxInt {
 					// #2516 review, nit 2: plainly, what a 64-bit balance costs.
 					assert.Contains(t, err.Error(), "after that balance no 32-bit build can read this upload")
@@ -117,6 +128,8 @@ func TestRebalanceShards_RefusesChunkIDsBeforeItReadsAnything(t *testing.T) {
 				case tc.refused:
 					require.ErrorAs(t, err, &refused, "the plan's IDs are refused, dry run or not: %+v", res)
 					assert.Contains(t, err.Error(), "new chunk ID")
+					assert.Contains(t, err.Error(), fmt.Sprintf("a random offset of up to %d above that", rebalanceIDSpace-1),
+						"the plan is checked against the highest offset a run may draw")
 					assert.Contains(t, err.Error(), "nothing was read or written")
 				case dry:
 					require.NoError(t, err)

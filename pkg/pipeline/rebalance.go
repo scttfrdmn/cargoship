@@ -527,7 +527,7 @@ func RebalanceShards(ctx context.Context, m *manifest.Manifest, config *Rebalanc
 	// to, before a dry run returns and before the run reads anything. Checked
 	// only at step 3, the run refused after it had downloaded the source
 	// chunks, which S3 bills, and a dry run passed what the run then refused.
-	if _, err := firstNewChunkID(m.Chunks, rebalanceIDSpace-1, len(dstShards)); err != nil {
+	if _, err := newChunkIDs(m.Chunks, rebalanceIDSpace-1, len(dstShards), "a random offset of up to %d"); err != nil {
 		return nil, &RefusalError{Reason: err.Error() + "; nothing was read or written"}
 	}
 
@@ -1402,6 +1402,13 @@ const rebalanceIDSpace = 1 << (bits.UintSize / 32 * 20)
 // writes a chunk at the highest ID. RebalanceShards checks a plan with the
 // highest offset a run may draw, and its caller says what was done.
 func firstNewChunkID(chunks []manifest.ChunkEntry, offset, n int) (int, error) {
+	return newChunkIDs(chunks, offset, n, "the random offset this run drew, %d,")
+}
+
+// newChunkIDs is firstNewChunkID, its refusal naming offset as what is, a
+// format for it (#2551 review): the offset the run drew, or, for a plan,
+// the highest one a run may draw.
+func newChunkIDs(chunks []manifest.ChunkEntry, offset, n int, what string) (int, error) {
 	next := 0
 	for _, c := range chunks {
 		if c.ID == math.MaxInt {
@@ -1413,9 +1420,9 @@ func firstNewChunkID(chunks []manifest.ChunkEntry, offset, n int) (int, error) {
 		}
 	}
 	if next > math.MaxInt-offset-n {
-		ids := "IDs"
+		ids, fit := "IDs", "don't"
 		if n == 1 {
-			ids = "ID"
+			ids, fit = "ID", "doesn't"
 		}
 		why := "only a manifest whose chunk IDs are near the top of an int gets there"
 		if bits.UintSize == 32 {
@@ -1423,9 +1430,9 @@ func firstNewChunkID(chunks []manifest.ChunkEntry, offset, n int) (int, error) {
 				"IDs run out after about 2^11 runs. A 64-bit build can still balance it, but it numbers the new " +
 				"chunks past what a 32-bit int holds, so after that balance no 32-bit build can read this upload"
 		}
-		return 0, fmt.Errorf("this run's %d new chunk %s, numbered above the manifest's highest, %d, and a random "+
-			"offset of up to %d above that, don't fit below the highest ID an int holds, %d; %s", n, ids, next-1,
-			offset, math.MaxInt, why)
+		return 0, fmt.Errorf("this run's %d new chunk %s, numbered above the manifest's highest, %d, and %s above "+
+			"that, %s fit below the highest ID an int holds, %d; %s", n, ids, next-1, fmt.Sprintf(what, offset), fit,
+			math.MaxInt, why)
 	}
 	return next + offset, nil
 }
