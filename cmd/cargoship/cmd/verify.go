@@ -785,15 +785,35 @@ const lostDataHint = "neither a trust flag nor running the command again gets pa
 
 // deniedDataHint is lostDataHint's way first, for data whose HEADs S3
 // refused (manifest.ManifestUncheckedError.Denied, #2573 review round 2,
-// N5): objects that are there, which the reader may not read.
+// N5): objects that are there, which the reader may not read. The HEAD takes
+// s3:GetObject, and the read that follows kms:Decrypt (round 3, n3).
 const deniedDataHint = "if S3 refused the HEADs of objects that are there, give the reader s3:GetObject on them, and " +
-	"kms:Decrypt on their key, and run the command again; otherwise "
+	"kms:Decrypt on their key to read them, and run the command again; otherwise "
 
-// lostDataSuffix follows the flags a refusal names when it has a check
-// beside it that no flag or retry gets past (#2573 review round 2, N6): the
-// flags alone don't get the read through.
-const lostDataSuffix = "the rest is unchecked whatever is trusted: store the data it names again, under the dataset's " +
-	"KMS key, or write a full version (sync --force)"
+// lostWays are the ways past a check no flag or retry gets past.
+const lostWays = "store the data it names again, under the dataset's KMS key, or write a full version (sync --force)"
+
+// lostDataSuffix follows the flags a refusal names, or retryCheckHint, when
+// it has a check beside it that no flag or retry gets past (#2573 review
+// round 2, N6): the flags alone don't get the read through.
+// deniedDataSuffix is lostDataSuffix for one whose HEADs S3 refused, with
+// the permission way first, as uncheckedHint gives it (round 3, n1).
+const (
+	lostDataSuffix   = "the rest is unchecked whatever is trusted: " + lostWays
+	deniedDataSuffix = "the rest is unchecked whatever is trusted: " + deniedDataHint + lostWays
+)
+
+// lostSuffix is "; " and lostDataSuffix, or deniedDataSuffix, when err holds
+// a check no flag or retry gets past (lost); "" otherwise.
+func lostSuffix(err error) string {
+	switch {
+	case lost(err, true):
+		return "; " + deniedDataSuffix
+	case lost(err, false):
+		return "; " + lostDataSuffix
+	}
+	return ""
+}
 
 // manifestTrustHint names the opt-out for err, a guard's refusals
 // (#1560, #2300): trustPlaintextHint for a plaintext manifest's,
@@ -818,7 +838,9 @@ func trustHintTo(err error, to string) string {
 // refusal: retryCheckHint when running the command again may get past one of
 // them, a ManifestUncheckedError that is retryable or a HEAD that failed,
 // which plain verify's CheckHead joins flat beside them; lostDataHint when it
-// gets past none (#2573 review, N2).
+// gets past none (#2573 review, N2). Round 3, n2: with one it gets past
+// beside one it doesn't, retryCheckHint and lostSuffix, as retrySuffix gives
+// them after a refusal's flags.
 func uncheckedHint(err error) string {
 	parts := []error{err}
 	if j, ok := err.(interface{ Unwrap() []error }); ok {
@@ -829,7 +851,7 @@ func uncheckedHint(err error) string {
 	for _, p := range parts {
 		var unchecked *manifest.ManifestUncheckedError
 		if retryable(p) || !errors.As(p, &unchecked) && !errors.Is(p, manifest.ErrManifestDowngrade) {
-			return retryCheckHint
+			return retryCheckHint + lostSuffix(err)
 		}
 	}
 	if lost(err, true) {
@@ -902,18 +924,15 @@ func uncheckedOnly(err error) bool {
 // couldn't run, to follow the flags its refusals name; "" otherwise, and
 // when running the command again gets past none of them (retryable, #2573
 // review, N2), whose own message names the ways out. #2573 review round 2,
-// N6: and "; " and lostDataSuffix when one is a check no flag or retry gets
-// past, which the flags alone don't get the read through.
+// N6: and lostSuffix when one is a check no flag or retry gets past, which
+// the flags alone don't get the read through.
 func retrySuffix(err error) string {
 	var suffix string
 	var unchecked *manifest.ManifestUncheckedError
 	if errors.As(err, &unchecked) && retryable(err) {
 		suffix = "; " + retryCheckHint
 	}
-	if lost(err, false) {
-		suffix += "; " + lostDataSuffix
-	}
-	return suffix
+	return suffix + lostSuffix(err)
 }
 
 // reportManifestStorage prints what storage found about the upload's

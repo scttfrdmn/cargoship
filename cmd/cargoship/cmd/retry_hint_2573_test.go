@@ -22,7 +22,9 @@ import (
 // refused, the hint names the permissions to give first (N5, deniedDataHint),
 // and beside a refusal the flags it names are followed by what no flag gets
 // past (N6, lostDataSuffix); a retryable part wrapped once keeps the retry
-// hint (N4, h10).
+// hint (N4, h10). Round 3: that suffix names the permissions first for a
+// HEAD S3 refused (n1, deniedDataSuffix), and a retryable part beside a lost
+// one gets both hints with no refusal too, as it does beside one (n2).
 func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 	loc := "s3://b/p/uploads/v3/manifest.encrypted.json.gz"
 	unseen := &manifest.ManifestUncheckedError{UploadID: "v3", Location: loc, Below: "v1", Unseen: true,
@@ -53,11 +55,14 @@ func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 		{name: "a HEAD below a sealed version that failed, wrapped", err: fmt.Errorf("x: %w", failedBelow),
 			want: retryCheckHint},
 		{name: "a HEAD that failed", err: failed, want: retryCheckHint},
-		{name: "data unseen beside a HEAD that failed", err: errors.Join(unseen, failed), want: retryCheckHint},
+		{name: "data unseen beside a HEAD that failed", err: errors.Join(unseen, failed),
+			want: retryCheckHint + "; " + lostDataSuffix},
+		{name: "a HEAD S3 refused beside a HEAD that failed", err: errors.Join(denied, failed),
+			want: retryCheckHint + "; " + deniedDataSuffix},
 		{name: "a refusal and data unseen", err: errors.Join(plain, unseen),
 			want: trustPlaintextHint + "; " + lostDataSuffix},
 		{name: "a refusal and a HEAD S3 refused", err: errors.Join(plain, denied),
-			want: trustPlaintextHint + "; " + lostDataSuffix},
+			want: trustPlaintextHint + "; " + deniedDataSuffix},
 		{name: "a refusal, data unseen and a HEAD that failed", err: errors.Join(plain, unseen, failed),
 			want: trustPlaintextHint + "; " + retryCheckHint + "; " + lostDataSuffix},
 		{name: "a refusal and a HEAD that failed", err: errors.Join(plain, failed),
@@ -75,7 +80,8 @@ func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 	assert.Equal(t, lostDataHint, uncheckedHint(unseen))
 	assert.Equal(t, deniedDataHint+lostDataHint, uncheckedHint(denied))
 	assert.Equal(t, lostDataHint, uncheckedHint(errors.Join(unseen, storedOver)))
-	assert.Equal(t, retryCheckHint, uncheckedHint(errors.Join(unseen, flat)), "the flat failure may not repeat")
+	assert.Equal(t, retryCheckHint+"; "+lostDataSuffix, uncheckedHint(errors.Join(unseen, flat)),
+		"the flat failure may not repeat, and the rest no retry gets past")
 	assert.Equal(t, retryCheckHint, uncheckedHint(flat))
 	assert.Equal(t, retryCheckHint, uncheckedHint(failed))
 	assert.NotContains(t, lostDataHint, "run the command again")
@@ -107,6 +113,8 @@ func TestPlainVerify_SaysWhatGetsPastWhatItLeftUnchecked(t *testing.T) {
 			line: "   Manifest storage: not fully checked: ", hint: deniedDataHint + lostDataHint},
 		{name: "a refusal beside a HEAD that failed", err: errors.Join(plain, failed),
 			line: "   Manifest storage: not fully checked: ", hint: retryCheckHint},
+		{name: "a refusal beside data unseen and a HEAD that failed", err: errors.Join(plain, unseen, failed),
+			line: "   Manifest storage: not fully checked: ", hint: retryCheckHint + "; " + lostDataSuffix},
 		{name: "data unseen alone", err: unseen, line: "   Manifest storage: not checked: ", hint: lostDataHint},
 		{name: "a HEAD S3 refused alone", err: denied, line: "   Manifest storage: not checked: ",
 			hint: deniedDataHint + lostDataHint},
@@ -118,7 +126,7 @@ func TestPlainVerify_SaysWhatGetsPastWhatItLeftUnchecked(t *testing.T) {
 			_, after, ok := strings.Cut(out, tc.line)
 			require.True(t, ok, "it says what it left unchecked:\n%s", out)
 			assert.Contains(t, after, "\n   💡 "+tc.hint+"\n", "the way past it follows:\n%s", out)
-			if tc.hint != retryCheckHint {
+			if !strings.Contains(tc.hint, retryCheckHint) {
 				assert.NotContains(t, after, retryCheckHint, "running it again gets past nothing here:\n%s", out)
 			}
 		})
