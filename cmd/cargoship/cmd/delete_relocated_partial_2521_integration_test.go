@@ -44,19 +44,23 @@ func refuseListings2521(t *testing.T, refuse func(prefix string) bool) {
 // re-keys a final manifest. Delete of the copy, with --allow-relocated,
 // deletes only the copy's own objects, but its summary said "Will delete
 // interrupted upload: <the original's ID>", where the user checks what is
-// deleted, and so did a failure that stopped it before it deleted anything
-// (the #2567 review): a user it sent to fix the access to an upload's
-// objects was sent to the original's. Each names the copy, and the upload
-// its partial manifest records, which the delete doesn't touch.
+// deleted, and so did a failure to list or check the copy's objects (the
+// #2567 review): a user it sent to fix the access to an upload's objects
+// was sent to the original's. Each names the copy, and the upload its
+// partial manifest records, which the delete doesn't touch. The #2567
+// review, I1: the summary counted the original's data objects, which the
+// delete doesn't look for, as "Already gone"; they are said to be not
+// looked at. I2: a copy to another prefix was "Upload <the original's
+// ID>'s manifest records prefix …"; it names the copy, and the original.
 func TestDelete_NamesTheCopyOfAnInterruptedUploadItDeletes(t *testing.T) {
 	const copyID = "20261217-2521000000c0ffee"
 	// copyOf stores an interrupted upload under prefix and a copy of it
-	// under copyID, and returns the original's ID and both roots.
-	copyOf := func(t *testing.T, e *uploadEmulator, prefix string) (id, orig, copied string) {
+	// under copyID, under to, and returns the original's ID and both roots.
+	copyOf := func(t *testing.T, e *uploadEmulator, prefix, to string) (id, orig, copied string) {
 		t.Helper()
 		m, _ := e.uploadChunked(t, prefix)
 		e.interruptUpload(t, prefix, m.UploadID)
-		orig, copied = prefix+"/uploads/"+m.UploadID, prefix+"/uploads/"+copyID
+		orig, copied = prefix+"/uploads/"+m.UploadID, to+"/uploads/"+copyID
 		for _, k := range e.keys(t, orig) {
 			e.put2141(t, copied+strings.TrimPrefix(k, orig), e.objectBody(t, k))
 		}
@@ -67,10 +71,15 @@ func TestDelete_NamesTheCopyOfAnInterruptedUploadItDeletes(t *testing.T) {
 	named := func(id string) string {
 		return copyID + " (its partial manifest was copied or moved from upload " + id + ", which is not touched)"
 	}
+	// The data object the original's partial manifest names, its chunk,
+	// which is under the original's root.
+	const notLookedAt = "   Not looked at:    1 data object(s) the partial manifest names outside uploads/" + copyID +
+		"/; they aren't checked for, and aren't deleted\n"
 
 	t.Run("the summary", func(t *testing.T) {
 		e := newUploadEmulator(t)
-		id, orig, copied := copyOf(t, e, "delete-relocated-partial-2521")
+		const prefix = "delete-relocated-partial-2521"
+		id, orig, copied := copyOf(t, e, prefix, prefix)
 		before := e.keys(t, orig)
 
 		url := "s3://" + e.bucket + "/" + copied
@@ -79,8 +88,34 @@ func TestDelete_NamesTheCopyOfAnInterruptedUploadItDeletes(t *testing.T) {
 			require.NoError(t, err, "%v:\n%s", args, out)
 			assert.Contains(t, out, "\n⚠️  Will delete interrupted upload: "+named(id)+"\n", "%v", args)
 			assert.NotContains(t, out, "Will delete interrupted upload: "+id, "%v", args)
+			assert.NotContains(t, out, "Already gone", "%v: the original's data objects are in S3", args)
+			assert.Contains(t, out, notLookedAt, "%v", args)
+			assert.NotContains(t, out, "manifest records prefix", "%v: it is read where it records", args)
 		}
 		assert.Empty(t, e.keys(t, copied), "the copy's objects are deleted")
+		assert.Equal(t, before, e.keys(t, orig), "the original's are left")
+	})
+
+	// The #2567 review, I2: a copy under another prefix, as well as another ID.
+	t.Run("under another prefix", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		const from, to = "delete-relocated-partial-2521-p1", "delete-relocated-partial-2521-p2"
+		id, orig, copied := copyOf(t, e, from, to)
+		before := e.keys(t, orig)
+
+		url := "s3://" + e.bucket + "/" + copied
+		for _, args := range [][]string{{"--dry-run"}, {"--yes"}} {
+			out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--region", testRegion, "--allow-relocated"}, args...)...)
+			require.NoError(t, err, "%v:\n%s", args, out)
+			assert.Contains(t, out, "\n⚠️  Upload "+copyID+"'s partial manifest records prefix \""+from+"\" and upload "+id+
+				", but it was read from \""+to+"\": it was copied or moved here.\n   Only its objects under \""+to+
+				"\" are deleted; anything still under \""+from+"\" is not touched.\n", "%v", args)
+			assert.NotContains(t, out, "Upload "+id+"'s", "%v", args)
+			assert.Contains(t, out, "\n⚠️  Will delete interrupted upload: "+named(id)+"\n", "%v", args)
+			assert.NotContains(t, out, "Already gone", "%v: the original's data objects are in S3", args)
+			assert.Contains(t, out, notLookedAt, "%v", args)
+		}
+		assert.Empty(t, e.keys(t, to), "the copy's objects are deleted")
 		assert.Equal(t, before, e.keys(t, orig), "the original's are left")
 	})
 
@@ -91,7 +126,8 @@ func TestDelete_NamesTheCopyOfAnInterruptedUploadItDeletes(t *testing.T) {
 	// original's root (see the PR).
 	t.Run("a listing that fails", func(t *testing.T) {
 		e := newUploadEmulator(t)
-		id, orig, copied := copyOf(t, e, "delete-relocated-partial-2521-refused")
+		const prefix = "delete-relocated-partial-2521-refused"
+		id, orig, copied := copyOf(t, e, prefix, prefix)
 		var mu sync.Mutex
 		seen := 0
 		refuseListings2521(t, func(prefix string) bool {
