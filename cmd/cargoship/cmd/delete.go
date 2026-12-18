@@ -997,10 +997,12 @@ Examples:
 			// and the copies of its files a resume kept there, those it
 			// leaves in a root S3 denies it listing too (#2147 review, M1).
 			// #2141 (a): and of its objects under its rooted roots, for an
-			// upload held rooted, which it deletes there.
-			var rootedRoots map[uploadAt][]string
+			// upload held rooted, which it deletes there. The #2583 review,
+			// N2: a file there named like a manifest is a file, as
+			// planRootedDelete takes it (ownFileKeys).
+			var rootedRoots map[uploadAt]heldRooted
 			if roots := rooted.listed(); len(roots) > 0 {
-				rootedRoots = map[uploadAt][]string{{prefix: prefix, id: uploadID}: roots}
+				rootedRoots = map[uploadAt]heldRooted{{prefix: prefix, id: uploadID}: {roots: roots, files: ownFileKeys(m, prefix)}}
 			}
 			rec := listBeforeDeletionRooted(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete,
 				[]uploadAt{{prefix: prefix, id: uploadID}}, objectKeys,

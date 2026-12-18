@@ -1194,11 +1194,27 @@ stops accruing there:
   for `s3://b//x//y`, where such a release stored a direct upload's files.
   Its record lists those roots with the others, before the deletion and
   after, and counts what is under them as the upload's
-  ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). So a delete
-  that S3 refuses an object of there closes only what it deleted. An object
-  it keeps there because another version's manifest names it keeps the
-  entry open on it. The record of an upload that isn't held rooted lists
-  nothing there.
+  ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)):
+  - In the layout such a release left itself, the manifest is under
+    `/p/uploads/<id>/` too (for `s3://b//x//y`, under
+    `/x//y/uploads/<id>/`, with the files under `/x/y/uploads/<id>/`), and
+    nothing of the upload is under `p/uploads/<id>/`. The record found
+    nothing of it there before the deletion, so it recorded nothing, with no
+    word, even when delete deleted all of it. It closes the entry now.
+  - A delete that S3 refuses an object of there closes only what it deleted.
+  - An object it keeps there because another version's manifest names it
+    keeps the entry open on it.
+  - So does an object under `/x/y/uploads/<id>/` that the manifest doesn't
+    name (or under `/p/uploads/<id>/`, for an upload whose manifest records
+    `/p/`). delete keeps it and names it `Not deleted: … may be another's`,
+    since that tree is also where an upload to `s3://b//x/y` (or
+    `s3://b//p`) is stored. If it is a copy's, the entry errs high on it.
+    Once it is gone, the next `budget reconcile --apply` closes the entry.
+  - A source file at the top of such a direct upload's tree named like a
+    manifest, `/p/uploads/<id>/manifest.json`, counts as the upload's data,
+    as delete takes it, not as a manifest.
+
+  The record of an upload that isn't held rooted lists nothing there.
 - `scuttle` deletes only under its prefix, so it leaves such an upload's
   files under the prefix cleaned. It names each upload's root there, what it
   holds and the scuttle of that root that deletes it, before it asks to

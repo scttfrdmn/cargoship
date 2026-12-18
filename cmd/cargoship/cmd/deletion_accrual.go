@@ -144,7 +144,30 @@ type uploadOwners struct {
 	cleaned map[string]uploadAt
 	files   map[uploadAt]map[string]bool
 	// rooted is the rooted roots of each upload held rooted (withRooted).
-	rooted map[uploadAt][]string
+	rooted map[uploadAt]heldRooted
+}
+
+// heldRooted is what the record of a delete is given of an upload held
+// rooted (listBeforeDeletionRooted, #2141 (a)): roots, its rooted roots, and
+// files, the keys its manifest names its files at (ownFileKeys). A release
+// before v0.44.0 stored a direct upload's files at /p/uploads/<id>/<path>,
+// so a source file at the top of its tree named manifest.json is at a key a
+// final manifest has. It is the upload's file, a data object, as delete
+// takes it (the #2472 review, I2; the #2583 review, N2).
+type heldRooted struct {
+	roots []string
+	files map[string]bool
+}
+
+// owns reports whether key is under one of h's roots, and whether it is a
+// data object there: a file h's manifest names, or any object but a final
+// manifest or a control object.
+func (h heldRooted) owns(key string) (under, data bool) {
+	name, ok := underRootedRoot(key, h.roots)
+	if !ok {
+		return false, false
+	}
+	return true, h.files[key] || !isFinalManifestName(name) && !isUploadControlObject(name)
 }
 
 // newUploadOwners is the uploadOwners of tracked, and of the final manifests
@@ -189,8 +212,8 @@ func (o uploadOwners) of(key string) (uploadAt, bool) {
 	if u, ok := o.cleaned[key]; ok {
 		return u, true
 	}
-	for u, roots := range o.rooted {
-		if _, ok := underRootedRoot(key, roots); ok {
+	for u, h := range o.rooted {
+		if _, ok := underRootedRoot(key, h.roots); ok {
 			return u, true
 		}
 	}
@@ -207,7 +230,7 @@ func (o uploadOwners) of(key string) (uploadAt, bool) {
 // /x/y/uploads/<id>/, the rooted root of a direct upload's files for
 // s3://b//x//y, is under the uploads/ tree of x/y, so uploadsOfKey takes it
 // for upload <id> at x/y, not at x//y (#2141).
-func (o uploadOwners) withRooted(rooted map[uploadAt][]string) uploadOwners {
+func (o uploadOwners) withRooted(rooted map[uploadAt]heldRooted) uploadOwners {
 	if len(rooted) > 0 {
 		o.rooted = rooted
 	}
@@ -338,22 +361,23 @@ func listObjectsUnder(ctx context.Context, client s3.ListObjectsV2APIClient, buc
 // each a data object of u's, though under none of its roots (#2110).
 func accrualDeletionOf(bucket string, u uploadAt, reason cost.CloseReason, before, after map[string]listedObject,
 	confirmed, cleaned map[string]bool) (cost.AccrualDeletion, bool) {
-	return accrualDeletionAt(bucket, u, nil, reason, before, after, confirmed, cleaned)
+	return accrualDeletionAt(bucket, u, heldRooted{}, reason, before, after, confirmed, cleaned)
 }
 
-// accrualDeletionAt is accrualDeletionOf for u, whose rooted roots, for one
-// held rooted, are rooted (listBeforeDeletionRooted): an object under one of
-// them is u's too, a data object unless it is a final manifest or a control
-// object, as under its own roots (#2141).
-func accrualDeletionAt(bucket string, u uploadAt, rooted []string, reason cost.CloseReason, before, after map[string]listedObject,
+// accrualDeletionAt is accrualDeletionOf for u, whose rooted roots and
+// files there, for one held rooted, are rooted (listBeforeDeletionRooted):
+// an object under one of them is u's too, a data object unless it is a final
+// manifest or a control object, as under its own roots (#2141), or a file
+// u's manifest names there (heldRooted.owns).
+func accrualDeletionAt(bucket string, u uploadAt, rooted heldRooted, reason cost.CloseReason, before, after map[string]listedObject,
 	confirmed, cleaned map[string]bool) (cost.AccrualDeletion, bool) {
 	d := cost.AccrualDeletion{UploadID: u.id, Location: cost.UploadLocation(bucket, u.prefix), Reason: reason}
 	owns := func(k string) (under, data bool) {
 		if cleaned[k] {
 			return true, true
 		}
-		if name, ok := underRootedRoot(k, rooted); ok {
-			return true, !isFinalManifestName(name) && !isUploadControlObject(name)
+		if under, data := rooted.owns(k); under {
+			return true, data
 		}
 		return u.owns(k)
 	}
@@ -452,7 +476,7 @@ type deletionRecord struct {
 	// rooted is the rooted roots of each of uploads held rooted
 	// (listBeforeDeletionRooted, #2141), which roots holds: what is under
 	// them is the upload's (uploadOwners.withRooted, accrualDeletionAt).
-	rooted map[uploadAt][]string
+	rooted map[uploadAt]heldRooted
 }
 
 // listBeforeDeletion lists the roots of uploads in bucket, and of every other
@@ -493,12 +517,17 @@ func listBeforeDeletion(ctx context.Context, errW io.Writer, client s3.ListObjec
 // keeps the manifest, found nothing deleted and recorded nothing, which errs
 // high; one that kept a chunk there another version names found nothing
 // left once the manifest was deleted, and closed the entry whole while S3
-// bills the chunk, which errs low. delete lists those roots itself before it
-// deletes anything (planRootedDelete), and refuses when it can't, so their
-// listing here fails only as any listing of the record may. nil is none.
+// bills the chunk, which errs low. The #2583 review, I1: and one of an upload
+// in that release's own layout, its manifest under /p/uploads/<id>/ too (or
+// under /x//y/uploads/<id>/, its files under /x/y/uploads/<id>/), found
+// nothing of it under p before the deletion, and recorded nothing even of a
+// delete of all of it, with no word, which errs high. delete lists those
+// roots itself before it deletes anything (planRootedDelete), and refuses
+// when it can't, so their listing here fails only as any listing of the
+// record may. nil is none.
 func listBeforeDeletionRooted(ctx context.Context, errW io.Writer, client s3.ListObjectsV2APIClient, bucket string,
 	reason cost.CloseReason, uploads []uploadAt, keys []string, cleaned map[uploadAt]cleanedFiles,
-	rooted map[uploadAt][]string) *deletionRecord {
+	rooted map[uploadAt]heldRooted) *deletionRecord {
 	if len(uploads) == 0 || !budgetStoreExists() {
 		return nil
 	}
@@ -507,7 +536,7 @@ func listBeforeDeletionRooted(ctx context.Context, errW io.Writer, client s3.Lis
 	own := cleanedRoots(cleaned)
 	roots := slices.DeleteFunc(rootsOf(uploads), func(r string) bool { return slices.Contains(own, r) })
 	for _, u := range uploads {
-		for _, r := range rooted[u] {
+		for _, r := range rooted[u].roots {
 			if !slices.Contains(roots, r) && !slices.Contains(own, r) {
 				roots = append(roots, r)
 			}
@@ -526,14 +555,22 @@ func listBeforeDeletionRooted(ctx context.Context, errW io.Writer, client s3.Lis
 
 // normalizedRooted is rooted with each upload's prefix normalized, as
 // withUploadsOf normalizes the uploads it is keyed by.
-func normalizedRooted(rooted map[uploadAt][]string) map[uploadAt][]string {
+func normalizedRooted(rooted map[uploadAt]heldRooted) map[uploadAt]heldRooted {
 	if len(rooted) == 0 {
 		return nil
 	}
-	out := make(map[uploadAt][]string, len(rooted))
-	for u, roots := range rooted {
+	out := make(map[uploadAt]heldRooted, len(rooted))
+	for u, h := range rooted {
 		u.prefix = manifest.NormalizePrefix(u.prefix)
-		out[u] = append(out[u], roots...)
+		n := out[u]
+		n.roots = append(n.roots, h.roots...)
+		for k := range h.files {
+			if n.files == nil {
+				n.files = map[string]bool{}
+			}
+			n.files[k] = true
+		}
+		out[u] = n
 	}
 	return out
 }

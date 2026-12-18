@@ -29,18 +29,30 @@ import (
 // left and closed its entry whole while S3 bills that chunk, which errs low.
 // The record lists V's rooted roots now (manifest.RootedUploadRoots), before
 // the deletion and after it, and counts what is under them as V's.
+//
+// The #2583 review, I1: in the layout a release before v0.44.0 left itself,
+// V's manifest is under /p/uploads/V/ too, so the record found nothing of V
+// under p before the deletion, and recorded nothing even of a delete of all
+// of it. N2: there a direct upload's files are at /p/uploads/V/<path>, so
+// one at the top of its tree named manifest.json is at a key a final
+// manifest has; it is V's file, a data object, as delete takes it
+// (ownFileKeys, the #2472 review, I2).
 func TestDeletionRecord_CountsWhatIsUnderARootedRoot(t *testing.T) {
 	const (
 		chunk0 = "/p/uploads/V/shard-0/chunk-0.tar.zst"
 		chunk1 = "/p/uploads/V/shard-0/chunk-1.tar.zst"
 		own    = "p/uploads/V/manifest.json.gz"
+		rooted = "/p/uploads/V/manifest.json.gz"
 		file   = "/x/y/uploads/V/files/a.txt"
 		ownXY  = "x//y/uploads/V/manifest.json.gz"
+		named  = "/p/uploads/V/manifest.json" // a source file of V's, named like a manifest
+		data   = "/p/uploads/V/d/b.txt"
 	)
 	for _, tc := range []struct {
 		name             string
 		prefix, recorded string   // where V is read, and the prefix its manifest records
 		stored           []string // V's objects
+		files            []string // the keys V's manifest names its files at (ownFileKeys)
 		deletes, deleted []string // what the delete asks to delete, and what S3 deletes
 		whole            bool     // the record closes V's entry whole
 		leftObjects      int64    // what V's entry is left open on, when not whole
@@ -55,6 +67,12 @@ func TestDeletionRecord_CountsWhatIsUnderARootedRoot(t *testing.T) {
 		{name: "a direct upload's file kept under /x/y/uploads/V/", prefix: "x//y", recorded: "/x//y",
 			stored: []string{"/x//y/uploads/V/files/b.txt", file, ownXY}, deletes: []string{"/x//y/uploads/V/files/b.txt", ownXY},
 			deleted: []string{"/x//y/uploads/V/files/b.txt", ownXY}, leftObjects: 1},
+		{name: "the whole upload, its manifest under the rooted root, as v0.43.1 stored it", prefix: "p", recorded: "/p",
+			stored: []string{chunk0, chunk1, rooted}, deletes: []string{chunk0, chunk1, rooted},
+			deleted: []string{chunk0, chunk1, rooted}, whole: true},
+		{name: "a file named like a manifest S3 refused, its manifest under the rooted root", prefix: "p", recorded: "/p",
+			stored: []string{named, data, rooted}, files: []string{named, data}, deletes: []string{named, data},
+			deleted: []string{data}, leftObjects: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -73,8 +91,12 @@ func TestDeletionRecord_CountsWhatIsUnderARootedRoot(t *testing.T) {
 			roots := manifest.RootedUploadRoots(&manifest.Manifest{UploadID: "V", Prefix: tc.recorded})
 			require.NotEmpty(t, roots)
 			var errW bytes.Buffer
+			files := map[string]bool{}
+			for _, k := range tc.files {
+				files[k] = true
+			}
 			rec := listBeforeDeletionRooted(ctx, &errW, f, "b", cost.CloseDelete, []uploadAt{u}, tc.deletes, nil,
-				map[uploadAt][]string{u: roots})
+				map[uploadAt]heldRooted{u: {roots: roots, files: files}})
 			require.NotNil(t, rec, errW.String())
 			removeObjects(f, "b", tc.deleted)
 			var out bytes.Buffer
