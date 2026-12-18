@@ -1622,6 +1622,14 @@ It reads the partial manifest, since there is no final one, and says so
 `uploads/<id>/`, the chunks stored after the last save included, and the partial
 manifest last. An object there that another upload's manifest names is kept.
 
+A copy of an interrupted upload under another upload ID keeps a partial
+manifest that records the original's ID, and `delete --allow-relocated`
+deletes only the copy's own objects. Since v0.54.0 the line names the copy,
+and the upload it was copied from:
+`Will delete interrupted upload: <copy's ID> (its partial manifest was copied or moved from upload <original's ID>, which is not touched)`
+([#2521](https://github.com/scttfrdmn/cargoship/issues/2521)). Before, it
+named only the original, as if that were the upload deleted.
+
 A running upload has no final manifest either, so `delete` refuses an upload
 whose partial manifest was saved less than 5 minutes ago (a running upload saves
 it every 30 seconds): its final manifest would name chunks that are gone. Since

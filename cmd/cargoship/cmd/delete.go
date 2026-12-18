@@ -511,7 +511,10 @@ Examples:
 						orphan.written.Format(time.RFC3339), humanize.Time(orphan.written))
 				}
 			case interrupted != nil:
-				fmt.Printf("\n⚠️  Will delete interrupted upload: %s\n", m.UploadID)
+				// #2521: the upload deleted is the one read, uploadID. A copy's
+				// partial manifest isn't re-keyed (#2514), so m records the
+				// upload it was copied from, which was named here as deleted.
+				fmt.Printf("\n⚠️  Will delete interrupted upload: %s%s\n", uploadID, partialCopiedFrom(m.UploadID, uploadID))
 				fmt.Printf("   Final manifest:   none; its partial manifest was saved %s (%s)\n",
 					interrupted.saved.Format(time.RFC3339), humanize.Time(interrupted.saved))
 			default:
@@ -2076,6 +2079,17 @@ func loadInterruptedUpload(ctx context.Context, s3Client *s3.Client, kmsClient *
 			"re-run with --allow-relocated to delete only the objects under uploads/%s/", uploadID, m.UploadID, uploadID)
 	}
 	return st, m, nil
+}
+
+// partialCopiedFrom says, after the ID of upload uploadID in delete's
+// summary, that its partial manifest records upload recorded, when it
+// does: a copy's, which --allow-relocated doesn't re-key (#2514), and whose
+// delete leaves upload recorded's objects (#2521). It is "" otherwise.
+func partialCopiedFrom(recorded, uploadID string) string {
+	if recorded == uploadID {
+		return ""
+	}
+	return fmt.Sprintf(" (its partial manifest was copied or moved from upload %s, which is not touched)", recorded)
 }
 
 // namesOthersRootedRoots says whether the manifest of upload uploadID, read
