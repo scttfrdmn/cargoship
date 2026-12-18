@@ -41,10 +41,10 @@ func TestRootedOrphanError_AManifestListingThatFails(t *testing.T) {
 	require.Error(t, err)
 	msg := err.Error()
 	assert.Contains(t, msg, "refusing to delete upload u: objects of it are under s3://b/"+root+", where a release "+
-		"before v0.44.0 stored an upload to s3://b//p, and whether its manifest is there too can't be told: list "+
+		"before v0.52.0 stored an upload to s3://b//p, and whether its manifest is there too can't be told: list "+
 		"s3://b/"+root+": ")
 	assert.Contains(t, msg, "SlowDown")
-	assert.Contains(t, msg, "Nothing was deleted. Run delete again")
+	assert.Contains(t, msg, "Nothing was deleted. Fix the listing (permissions, throttling), and run delete again")
 	assert.NotContains(t, msg, "it has no manifest")
 	assert.NotContains(t, msg, "To remove them by hand")
 	assert.NotContains(t, msg, pipeline.StrayPrefixRemovalGuide)

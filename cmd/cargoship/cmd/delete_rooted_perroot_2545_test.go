@@ -47,8 +47,8 @@ func TestProbeRootedOrphan_EachFailedListingIsJudged(t *testing.T) {
 
 	err = notStoredError(ctx, newFakeLister2298(), "b", "p", "u", open[1:], errors.New("NoSuchKey"))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "whether a multipart upload of it is open under s3://b/"+r2+", where a sync "+
-		"before v0.44.0 stored one to s3://b//p/, can't be told (")
+	assert.Contains(t, err.Error(), "whether a multipart upload of it is open under s3://b/"+r2+", where a release "+
+		"before v0.52.0 stored an upload to s3://b//p/, can't be told (")
 }
 
 // TestRecheckedRootedOpen_RootByRoot pins the re-check of #2545: the

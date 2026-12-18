@@ -30,7 +30,7 @@ func TestProbeRootedOrphan_EachOwnRoot(t *testing.T) {
 		_, err := probeRootedOrphan(ctx, f, "b", "p", "u", nil, nil)
 		require.Error(t, err, "an object under %s, %s", r2, name)
 		assert.Contains(t, err.Error(), "refusing to delete upload u: it has no manifest, and objects of it are under "+
-			"s3://b/"+r2+", where a sync before v0.44.0 stored one to s3://b//p/.", name)
+			"s3://b/"+r2+", where a release before v0.52.0 stored an upload to s3://b//p/.", name)
 		err = notStoredError(ctx, f, "b", "p", "u", nil, errors.New("NoSuchKey"))
 		require.Error(t, err, name)
 		assert.Contains(t, err.Error(), "objects of it are under s3://b/"+r2, name)
@@ -40,17 +40,17 @@ func TestProbeRootedOrphan_EachOwnRoot(t *testing.T) {
 	f.deny = func(p string) bool { return strings.HasPrefix(p, "/") }
 	err := notStoredError(ctx, f, "b", "p", "u", nil, errors.New("NoSuchKey"))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "whether anything is stored under s3://b/"+r1+", where a release before v0.44.0 "+
-		"stored an upload to s3://b//p, and s3://b/"+r2+", where a sync before v0.44.0 stored one to s3://b//p/, "+
-		"can't be told (")
+	assert.Contains(t, err.Error(), "whether anything is stored under s3://b/"+r1+", where a release before v0.52.0 "+
+		"stored an upload to s3://b//p, and s3://b/"+r2+", where a release before v0.52.0 stored an upload to "+
+		"s3://b//p/, can't be told (")
 	probe, err := probeRootedOrphan(ctx, f, "b", "p", "u", nil, nil)
 	require.NoError(t, err)
 	var w bytes.Buffer
 	require.NoError(t, probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
-	assert.Contains(t, w.String(), "S3 refused the listing of s3://b/"+r1+", where a release before v0.44.0 stored an "+
+	assert.Contains(t, w.String(), "S3 refused the listing of s3://b/"+r1+", where a release before v0.52.0 stored an "+
 		"upload to s3://b//p (")
-	assert.Contains(t, w.String(), "S3 refused the listing of s3://b/"+r2+", where a sync before v0.44.0 stored one to "+
-		"s3://b//p/ (")
+	assert.Contains(t, w.String(), "S3 refused the listing of s3://b/"+r2+", where a release before v0.52.0 stored an "+
+		"upload to s3://b//p/ (")
 	w.Reset()
 	probe.notLookedAt(&w, "b")
 	assert.Contains(t, w.String(), "Not looked at:    s3://b/"+r1+": S3 refused the listing of the objects there")

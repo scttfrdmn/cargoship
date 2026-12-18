@@ -144,7 +144,7 @@ func TestDelete_AnUploadWithNoManifestStoredForTheTrailingSlashIsRefused(t *test
 	require.Error(t, err, "delete:\n%s", out)
 	t.Log(err)
 	assert.Contains(t, err.Error(), "refusing to delete upload "+id+": it has no manifest, and objects of it are under s3://"+
-		e.bucket+"/"+root+", where a sync before v0.44.0 stored one to s3://"+e.bucket+"//x/.")
+		e.bucket+"/"+root+", where a release before v0.52.0 stored an upload to s3://"+e.bucket+"//x/.")
 	assert.Equal(t, before, e.bucketState(t, "x"), "nothing was deleted")
 }
 
