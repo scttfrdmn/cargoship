@@ -61,3 +61,32 @@ func canonicalLocation(loc string) (string, error) {
 	}
 	return UploadLocation(bucket, prefix), nil
 }
+
+// IsRootedLocation reports whether loc, an upload's s3://bucket/prefix,
+// spells its prefix with the slash after the bucket that a release before
+// v0.44.0 kept for s3://b//p, as the upload's manifest records it ("/p",
+// manifest.IsRootedPrefix): s3://b//p, or s3://b//p/. Such a release, or a
+// resume of its state before v0.52.0, stored the upload's data under
+// /p/uploads/<id>/, outside the prefix's own roots. A record site keeps that
+// spelling in the entry (recordedLocation), so `budget reconcile` lists those
+// roots for it (#2141). Every comparison of locations is in UploadLocation's
+// form, so the entry is matched as one at s3://b/p is, by this build and an
+// older one alike.
+func IsRootedLocation(loc string) bool {
+	if _, err := canonicalLocation(loc); err != nil || loc == "" {
+		return false
+	}
+	_, raw, _ := strings.Cut(strings.TrimPrefix(loc, "s3://"), "/")
+	return strings.HasPrefix(raw, "/") && strings.Trim(raw, "/") != ""
+}
+
+// recordedLocation is loc as a record site's accrual entry keeps it:
+// UploadLocation's form, but loc as given when it is a rooted location
+// (IsRootedLocation, #2141). It refuses what ParseLocation refuses.
+func recordedLocation(loc string) (string, error) {
+	key, err := canonicalLocation(loc)
+	if err != nil || !IsRootedLocation(loc) {
+		return key, err
+	}
+	return loc, nil
+}

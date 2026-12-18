@@ -1559,6 +1559,32 @@ with its code and the reason:
   judges it. That is one more LIST of one page per such
   upload on each run, and one of its `manifest.` keys when that page holds
   no final manifest and more follow.
+  Or an open entry's upload has no manifest stored at the entry's location
+  `s3://b/p`, and objects are under one of its rooted roots:
+  `/p/uploads/<id>/`, where a release before v0.52.0 stored an upload to
+  `s3://b//p`, `/p//uploads/<id>/`, where one stored a sync of
+  `s3://b//p/`, or, under a prefix with an interior `//`, or a `.` or `..`
+  segment, `/x/y/uploads/<id>/`, where one stored a direct upload's files
+  for `s3://b//x//y`. A v0.44.0 to v0.51.1 resume of such a release's
+  state stored the data there and the manifest under `p/uploads/<id>/`, so
+  once that manifest is removed, nothing under `p` is left of it
+  ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). Before
+  v0.54.0 reconcile closed the entry as `gone` while S3 billed those
+  objects. Now it lists those roots, one page of one key each, and holds the
+  entry as it is while they hold objects, or while S3 denies listing them,
+  as it denies a role whose `s3:ListBucket` covers only `p/*`. The reason
+  names the root. Once the roots are empty, the next run closes the entry
+  as `gone`. Where S3 denies the listing, the reason says what to do: allow
+  `s3:ListBucket` on that prefix, or, once nothing of the upload is stored
+  there, close the entry by hand with `cargoship budget entry close`. A run
+  lists them only for an upload with an open entry that may stand for such
+  data. Since v0.52.0 no storing command stores under a rooted root, so it
+  doesn't list them for an upload whose open entries at the location are
+  all records of the command that stored it, or of `balance --execute`. It
+  lists them for an entry adopted from a release before v0.52.0, one a
+  reconcile or a change by hand opened, and a record of a version found
+  stored whose manifest records `/p`, which keeps the location as
+  `s3://b//p`.
 - `not_found`, `ambiguous`: an entry with no location isn't under any
   location listed, or is matched only by where its upload's other entries
   are recorded, or is under, or its upload is recorded under, more than one
@@ -2282,8 +2308,13 @@ listing denied, the manifest alone can't say so, as a resume may have kept
 copies of its files there (#2149): each direct upload under such a prefix
 is left unmeasured then, whichever release stored it. An upload
 with files there that reconcile can't list or read is warned of and left
-unmeasured (`manifest_only`), and the run carries on (#2095). Which buckets
-it must list depends on the run:
+unmeasured (`manifest_only`), and the run carries on (#2095). For an entry
+whose upload has no manifest at its location, and that may stand for data
+a release before v0.52.0 stored under a rooted root (`/p/uploads/<id>/`
+for `s3://b/p`, under `manifest_only` above), it lists those roots too, so
+a policy that limits `s3:ListBucket` to `p/*` must allow them as well.
+Until it does, each run holds such an entry, which errs high (#2141).
+Which buckets it must list depends on the run:
 
 - **A run of every project** lists every bucket an open entry is recorded
   in, and each `--location`'s. A listing that fails stops it before it
