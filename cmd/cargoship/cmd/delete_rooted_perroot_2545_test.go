@@ -25,7 +25,7 @@ func TestProbeRootedOrphan_EachFailedListingIsJudged(t *testing.T) {
 	f.deny = func(p string) bool { return strings.HasPrefix(p, "/") }
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 	open := []*rootedListing{{root: r1, err: denied}, {root: r2, err: denied}}
-	probe, err := probeRootedOrphan(ctx, f, "b", "p", "u", open)
+	probe, err := probeRootedOrphan(ctx, f, "b", "p", "u", open, nil)
 	require.NoError(t, err)
 	require.NotNil(t, probe)
 	require.Len(t, probe.objects, 2, "both roots' listings failed")
@@ -47,8 +47,8 @@ func TestProbeRootedOrphan_EachFailedListingIsJudged(t *testing.T) {
 
 	err = notStoredError(ctx, newFakeLister2298(), "b", "p", "u", open[1:], errors.New("NoSuchKey"))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "whether a multipart upload of it is open under s3://b/"+r2+", where a sync "+
-		"before v0.44.0 stored one to s3://b//p/, can't be told (")
+	assert.Contains(t, err.Error(), "whether a multipart upload of it is open under s3://b/"+r2+", where a release "+
+		"before v0.52.0 stored an upload to s3://b//p/, can't be told (")
 }
 
 // TestRecheckedRootedOpen_RootByRoot pins the re-check of #2545: the

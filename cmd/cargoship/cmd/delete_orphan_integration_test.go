@@ -65,6 +65,11 @@ func TestDelete_RemovesAnUploadWithNoManifest(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Empty(t, e.keysUnder(t, prefix, m.UploadID), "delete left objects of the upload:\n%s", out)
 	assert.Contains(t, out, "Deletion complete")
+	// The #2555 review, N2: #2549 moved this notice after the probe of the
+	// rooted roots, so a refusal there doesn't print it first. A delete that
+	// goes on still says it.
+	assert.Contains(t, out, "No manifest: upload "+m.UploadID+" saved none, so its objects are found by listing "+
+		"uploads/"+m.UploadID+"/")
 }
 
 // TestDelete_NoManifestKeepsWhatAnotherUploadNames: an object under the

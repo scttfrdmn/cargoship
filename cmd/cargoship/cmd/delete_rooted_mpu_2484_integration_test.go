@@ -251,8 +251,9 @@ func TestDelete_AnUploadWithNoManifestWhoseRootedMultipartListingFails(t *testin
 				// #2545: and under /x//uploads/<id>/, where a sync before
 				// v0.44.0 to s3://b//x/ stored one, whose listing is refused too.
 				assert.Contains(t, err.Error(), "whether a multipart upload of it is open under "+root+
-					", where a release before v0.44.0 stored an upload to s3://"+e.bucket+"//x, and s3://"+e.bucket+
-					"//x//uploads/"+id+"/, where a sync before v0.44.0 stored one to s3://"+e.bucket+"//x/, can't be told")
+					", where a release before v0.52.0 stored an upload to s3://"+e.bucket+"//x, and s3://"+e.bucket+
+					"//x//uploads/"+id+"/, where a release before v0.52.0 stored an upload to s3://"+e.bucket+"//x/, can't "+
+					"be told")
 			default:
 				require.NoError(t, err, out)
 				assert.Contains(t, out, "Deletion complete!")
