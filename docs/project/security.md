@@ -189,15 +189,33 @@ reader then judges the key against the dataset's:
   below trusted for its data outside KMS, the refusal names the failed HEAD and
   says to run the command again first.
   A version there whose data isn't seen, as its objects the reader looks for are
-  missing or S3 refuses a `HEAD` of them, shows no key. Each object of it read
-  through the version sealed over it is judged as it is read, as the data below
-  is judged: under another KMS key than the seal key, it is a change of key,
-  refused unless both keys are trusted. Before, a match below such a version, or
-  above it, left it judged by nothing, so deleting a version's sampled objects
-  hid its key; and a read judged as it was read passed with the seal key alone
-  trusted. A writer, which reads no data, judges such a version by the key its
-  manifest records. One whose manifest records no key passes the writer, and is
-  left to reads, which judge each object of it as it is read.
+  missing or S3 refuses a `HEAD` of them, shows no key, and anyone who may
+  delete objects in the bucket can make a version so. Since
+  [#2569](https://github.com/scttfrdmn/cargoship/issues/2569) it leaves the
+  version sealed over it unchecked for every read, whatever is trusted, as a
+  failed `HEAD` there does (#2541, below). Before, with every version below it
+  unseen the walk passed on the seal key alone, so a version planted under the
+  planter's key over the dataset's own, its objects deleted, was read for its
+  own data with no flag and no note. The ways out are to store the missing
+  objects again under the dataset's key, or to write a full version
+  (`sync --force`). That is the cost for a genuine dataset too: one that lost a
+  version's sampled objects can't be read through a version sealed over it
+  until one of those is done. A writer sealing over such a version, or
+  building on one sealed over it, refuses it the same way when it finds those
+  objects missing, whatever is trusted, as every read of what it would write
+  would. A writer that S3 refuses the `HEAD`s (403) can't tell whether they
+  are there, and S3 refuses a write-only fleet writer, which may read no data
+  ([#613](https://github.com/scttfrdmn/cargoship/issues/613)), each one: it
+  judges such a version by the key its manifest records, as before, and notes
+  that it couldn't check the data. A read that may read the data checks it,
+  and refuses a version sealed over it if the data isn't there. The sealed version's own data,
+  when it isn't seen, is judged as each object of it is read, as before. For a
+  version that names pruned versions' objects as its own
+  ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)), one of those
+  read under another KMS key than the seal key is a change of key, refused
+  unless both keys are trusted. A
+  chain with no version sealed over a plaintext one still reads when a
+  version's objects are lost (#1634): a read of a lost object fails.
 - **Each data object read** through an encrypted manifest must be stored under the
   key that manifest is sealed under. An object under another key is refused, and
   so is one outside KMS, with SSE-S3 or no encryption: anyone who may write to the
@@ -391,11 +409,13 @@ says how to trust them: a change of key is trusted only when both keys are
     version there whose manifest is stored under the writer's key doesn't stop
     that: the keys below it are judged too
     ([#2501](https://github.com/scttfrdmn/cargoship/issues/2501)). A plaintext
-    version there whose data the writer doesn't see, missing or a `HEAD` of it
-    refused, is judged by the key its manifest records; one whose manifest
-    records none passes, and is left to reads, which judge each object of it
-    as it is read, so reads of a version written over it may be refused.
-    Anyone who may write to the bucket can store a plaintext manifest, and the
+    version there whose data the writer finds missing is refused whatever is
+    trusted ([#2569](https://github.com/scttfrdmn/cargoship/issues/2569)), as
+    every read refuses a version sealed over it: store its missing objects
+    again, or write a full version. One whose `HEAD`s S3 refuses the writer
+    (403), as it refuses a write-only fleet writer each one, is judged by the
+    key its manifest records, with a note: the writer can't tell whether its
+    data is there, and a read that may read it checks it. Anyone who may write to the bucket can store a plaintext manifest, and the
     data it names under a key they may use (the account's `aws/s3` key among
     them), in place of a version.
     So `sync --kms-key-id K2 --encrypt-manifest` over a plaintext dataset under K1
@@ -609,11 +629,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   A `HEAD` of one of those that fails ends the search with that failure, as
   one of the first object does. Plain `verify` reports that it couldn't check
   the version when its `HEAD`s reach it. A `HEAD` S3 refused (403) is the
-  exception: plain `verify` reports one only on the walk of the manifest it
-  reads, not yet on an older version's
-  ([#2557](https://github.com/scttfrdmn/cargoship/issues/2557)), and not on a
+  exception in two places: of an older sealed version's own data, which plain
+  `verify` doesn't report yet
+  ([#2557](https://github.com/scttfrdmn/cargoship/issues/2557)), and on a
   plaintext manifest's walk that finds data under a KMS key further down, which
-  that manifest is judged by. Below a version sealed over a
+  that manifest is judged by. Below a version sealed over plaintext ones, the
+  newest or an older one, one leaves that version unchecked (#2569, above).
+  Below a version sealed over a
   plaintext one they go on, past data under the seal key, down to the first
   encrypted version ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)).
   Below a plaintext version they go no further than the first data under a KMS
@@ -622,8 +644,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   decides the rest:
   - **S3 refused it (403).** The version is unseen, as when the first object's
     `HEAD` is refused: S3 answers 403 for a missing object to a caller without
-    `s3:ListBucket`. `sync` judges it by the key its manifest records, and a
-    read judges each object it reads.
+    `s3:ListBucket`, and for any object to one without `s3:GetObject` on it, as
+    a write-only fleet writer is. `sync` judges it by the key its manifest records, and a
+    read judges each object it reads. Below an encrypted version it leaves
+    that version unchecked, whatever is trusted (#2569, above).
   - **S3 or the network may not fail so again.** That is a 5xx other than a
     501 or 505, a throttle the SDK's retries didn't outlast, or no answer (a
     timeout, a reset or refused connection, a DNS lookup that failed, or a
@@ -658,7 +682,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   encrypted version's own data that fails, and one of a manifest below whose
   data is outside KMS, hide no key below it: the walk goes on past them too,
   a refusal it reaches stands for them, and otherwise `--trust-manifest-key`
-  with its key gets past them, as before.
+  with its key gets past them, as before. A version there none of whose data
+  is seen is left unchecked the same way (#2569, above): store its missing
+  objects again, or write a full version.
 
   Junk over every object sampled (three, or all of a version's when it has
   fewer) still shows no key. Then a manifest that records the dataset's key
