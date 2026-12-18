@@ -640,13 +640,15 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 	// way, which can print a tenth apart at a .x5.
 	saved := least(savings.MonthlySavings, 100)
 	reduction, _ := CostChange(current, current-savings.MonthlySavings, bounded)
-	if savings.SavingsPercentage > 90 {
+	// #2556's review: over a share by more than its last bits (over); a
+	// share of exactly 90% was 90.000000000000014%.
+	if over(savings.SavingsPercentage, 90) {
 		recommendations = append(recommendations, fmt.Sprintf(
 			"⚡ CRITICAL: Migrate now. Savings: %s$%.2f/month %s", atLeast, saved, reduction))
-	} else if savings.SavingsPercentage > 50 {
+	} else if over(savings.SavingsPercentage, 50) {
 		recommendations = append(recommendations, fmt.Sprintf(
 			"💰 HIGH: Significant savings available: %s$%.2f/month %s", atLeast, saved, reduction))
-	} else if savings.SavingsPercentage > 20 {
+	} else if over(savings.SavingsPercentage, 20) {
 		recommendations = append(recommendations, fmt.Sprintf(
 			"✅ MEDIUM: Moderate savings available: %s$%.2f/month %s", atLeast, saved, reduction))
 	}

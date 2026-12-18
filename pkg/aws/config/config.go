@@ -816,8 +816,19 @@ func (bp *BudgetPeriod) WillExceedBudget(currentSpend float64, referenceTime tim
 		return false, 0, err
 	}
 
-	willExceed := projectedSpend > bp.MaxBudget
+	willExceed := ProjectionExceeds(projectedSpend, bp.MaxBudget)
 	return willExceed, projectedSpend, nil
+}
+
+// ProjectionExceeds says projected, a projection worked in floating point,
+// is over limit by more than its last bits: a billionth of limit, but never
+// a millionth of a dollar or GB (#2556's review). A projection is a rate
+// times the days ahead added to the total so far, and Go may fuse that
+// multiplication into the sum, so a projection of exactly the limit, $0.10
+// over 5 days carried 30 days on against $0.70, read 0.70000000000000007 on
+// arm64, and others read over it on amd64.
+func ProjectionExceeds(projected, limit float64) bool {
+	return projected-limit > math.Min(1e-9*math.Max(1, math.Abs(limit)), 1e-6)
 }
 
 // GetBudgetStatus returns comprehensive status information for the budget period

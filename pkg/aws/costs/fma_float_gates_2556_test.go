@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/s3"
 )
 
@@ -46,6 +48,30 @@ func TestGenerateRecommendations_LargeFilesOnlyOverHalf(t *testing.T) {
 			s := &SavingsAnalysis{MonthlySavings: 2, SavingsPercentage: 25, PaybackPeriodDays: 5}
 			recs := strings.Join(a.generateRecommendations(stats, s, &MigrationCostEstimate{TotalCost: 0.5}, 8, false), "\n")
 			assert.Equal(t, tc.want, strings.Contains(recs, "LARGE FILES WORKLOAD"), recs)
+		})
+	}
+}
+
+// TestGenerateRecommendations_GiveTheLargeFilesShareAsItIs pins the share
+// the LARGE FILES WORKLOAD line prints, one division since #2556's fix: a
+// share of exactly k.5% is printed as %.0f rounds it, half to even. The two
+// percentages' sum was a little under or over it on every architecture.
+func TestGenerateRecommendations_GiveTheLargeFilesShareAsItIs(t *testing.T) {
+	a := NewS3Analyzer(NewCalculator("us-east-1"), nil, "us-east-1")
+	for _, tc := range []struct {
+		objects, large, huge int64
+		want                 string
+	}{
+		{40, 0, 23, "58%"}, // 57.5%: it printed 57%
+		{24, 5, 10, "62%"}, // 62.5%: it printed 63%
+		{24, 2, 19, "88%"}, // 87.5%: it printed 87%
+	} {
+		t.Run(fmt.Sprintf("%d of %d", tc.large+tc.huge, tc.objects), func(t *testing.T) {
+			stats := &s3.BucketStats{ObjectCount: tc.objects, TotalSize: 1 << 30, AverageSize: 1 << 20,
+				LargeFiles: tc.large, HugeFiles: tc.huge}
+			s := &SavingsAnalysis{MonthlySavings: 2, SavingsPercentage: 25, PaybackPeriodDays: 5}
+			recs := strings.Join(a.generateRecommendations(stats, s, &MigrationCostEstimate{TotalCost: 0.5}, 8, false), "\n")
+			assert.Contains(t, recs, "LARGE FILES WORKLOAD: "+tc.want+" of files >100MB", recs)
 		})
 	}
 }
@@ -88,5 +114,105 @@ func TestAnalyzeStats_AProviderSavesNoStorageItDoesntSave(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestEstimateRecommendations_SayOverOnlyOfOver pins #2556's review (L3):
+// the comparison's recommendations say "saves >75%" (or 50 or 25) and give
+// the first-year savings over $100 (or call them significant over $1,000)
+// only of more. The first year's cost and saving are each 12 months and
+// the upload, and Go may fuse the multiplication into the sum, so a saving
+// of exactly 75% read 75.000000000000014% on arm64 and 75% on amd64, or the
+// reverse, and a saving of exactly $100 read $100.00000000000001. The
+// prices are overrides, so the figures are exact to the cent.
+func TestEstimateRecommendations_SayOverOnlyOfOver(t *testing.T) {
+	calculator := func(class config.StorageClass, storage float64, put *float64) *Calculator {
+		return NewOfflineCalculator("us-east-1").WithContract(pricing.NewContract(&config.PricingConfig{
+			PriceOverrides: map[config.StorageClass]config.PriceOverride{class: {StoragePerGBMonth: &storage, PutPer1000: put}}}))
+	}
+	t.Run("the share", func(t *testing.T) {
+		// 1 GiB in STANDARD at the override, a PUT at $0.005 a thousand.
+		for _, tc := range []struct {
+			name           string
+			files, chunks  int
+			storage, share float64
+		}{
+			{"75% of it, over on arm64", 2000, 293, 0.000115, 75},
+			{"75% of it, over on amd64", 2000, 401, 0.000055, 75},
+			{"50% of it, over on arm64", 1000, 134, 0.000305, 50},
+			{"50% of it, over on amd64", 1000, 86, 0.000345, 50},
+			{"25% of it, over on arm64", 1000, 69, 0.001135, 25},
+			{"25% of it, over on amd64", 1000, 381, 0.000615, 25},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				est, err := calculator(config.StorageClassStandard, tc.storage, nil).
+					EstimateWithComparisonForChunks(context.Background(), tc.files, tc.chunks, 1, config.StorageClassStandard)
+				require.NoError(t, err)
+				require.InDelta(t, tc.share, est.SavingsBreakdown.SavingsPercentage, 1e-9)
+				recs := strings.Join(est.Recommendations, "\n")
+				assert.NotContains(t, recs, fmt.Sprintf("saves >%.0f%%", tc.share), "a share of exactly %.0f%% isn't over it", tc.share)
+				if tc.share > 25 {
+					assert.Contains(t, recs, fmt.Sprintf("saves >%.0f%%", tc.share-25), "it is over the next one down")
+				}
+			})
+		}
+	})
+	t.Run("the first year", func(t *testing.T) {
+		// 16,384 files of 64 KiB in STANDARD_IA, billed 2 GiB, in one chunk of
+		// 1 GiB sent in 18 requests: a GiB-month and 16,366 PUTs saved. The
+		// files' sizes aren't given, so the saving is a bound: "at least".
+		for _, tc := range []struct {
+			name                 string
+			storage, put, annual float64
+		}{
+			{"$100, over on arm64", 8.3000558, 0.0244, 100},
+			{"$100, over on amd64", 8.3327878, 0.0004, 100},
+			{"$1,000, over on arm64", 83.303329, 0.022, 1000},
+			{"$1,000, over on amd64", 83.3286963, 0.0034, 1000},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				put := tc.put
+				est, err := calculator(config.StorageClassStandardIA, tc.storage, &put).
+					EstimateWithComparisonForChunks(context.Background(), 16384, 1, 1, config.StorageClassStandardIA)
+				require.NoError(t, err)
+				require.InDelta(t, tc.annual, est.SavingsBreakdown.AnnualSavings, 1e-9)
+				recs := strings.Join(est.Recommendations, "\n")
+				assert.NotContains(t, recs, "significant cost reduction", "exactly $%.0f isn't over $1,000", tc.annual)
+				if tc.annual == 100 {
+					assert.NotContains(t, recs, "First-year savings", "exactly $100 isn't over it")
+				} else {
+					assert.Contains(t, recs, "First-year savings: at least $1000.00 - meaningful cost reduction")
+				}
+			})
+		}
+	})
+}
+
+// TestGenerateRecommendations_SayAShareOverOnlyOfOver is the rule above in
+// analyze's recommendations, whose share is the monthly saving over the
+// current cost: no fused operation, but a share of exactly 90% read
+// 90.000000000000014% on every architecture, and one of exactly 20% read
+// 20.000000000000004%, so each took the tier above.
+func TestGenerateRecommendations_SayAShareOverOnlyOfOver(t *testing.T) {
+	a := NewS3Analyzer(NewCalculator("us-east-1"), nil, "us-east-1")
+	stats := &s3.BucketStats{ObjectCount: 1000, TotalSize: 1 << 30, AverageSize: 1 << 20}
+	for _, tc := range []struct {
+		name               string
+		current, projected float64
+		notWanted, wanted  string
+	}{
+		{"exactly 90%", 0.30, 0.03, "CRITICAL", "HIGH"},
+		{"exactly 20%", 0.05, 0.04, "MEDIUM", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			savings := a.calculateSavings(&CurrentCostBreakdown{TotalMonthlyCost: tc.current},
+				&ProjectedCostBreakdown{TotalMonthlyCost: tc.projected})
+			savings.PaybackPeriodDays = 5
+			recs := strings.Join(a.generateRecommendations(stats, savings, &MigrationCostEstimate{TotalCost: 0.5}, tc.current, false), "\n")
+			assert.NotContains(t, recs, tc.notWanted, recs)
+			if tc.wanted != "" {
+				assert.Contains(t, recs, tc.wanted, recs)
+			}
+		})
 	}
 }

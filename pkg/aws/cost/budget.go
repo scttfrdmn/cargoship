@@ -440,7 +440,7 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 	if projectBudget.MaxBudget > 0 {
 		budgetUsed = currentSpend / projectBudget.MaxBudget
 		remaining = projectBudget.MaxBudget - currentSpend
-		willExceed = projectedSpend > projectBudget.MaxBudget
+		willExceed = config.ProjectionExceeds(projectedSpend, projectBudget.MaxBudget) // #2556's review
 		targetDailyRate = max(remaining, 0) / projectionDays
 	}
 
@@ -463,7 +463,7 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 			dailyVolumeBurnRate = currentVolumeGB / float64(historyDays)
 		}
 		projectedVolume = currentVolumeGB + dailyVolumeBurnRate*projectionDays
-		willExceedVolume = projectedVolume > projectBudget.MaxVolumeGB
+		willExceedVolume = config.ProjectionExceeds(projectedVolume, projectBudget.MaxVolumeGB)
 	}
 
 	// A legacy budget period configured for the project, or the active global

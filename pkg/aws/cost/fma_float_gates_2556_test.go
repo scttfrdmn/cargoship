@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/stretchr/testify/assert"
@@ -92,6 +93,48 @@ func TestEstimateArchival_TransferHasNoContractSavings(t *testing.T) {
 			assert.Equal(t, e.DataTransferCost, e.DataTransferCostListNet.ListCost)
 			assert.Equal(t, e.DataTransferCost, e.DataTransferCostListNet.NetCost)
 			assert.Zero(t, e.DataTransferCostListNet.Savings)
+		})
+	}
+}
+
+// TestProjectBudgetStatus_ProjectsOverOnlyOverTheCap pins #2556's review
+// (L3): `budget status` says a project will exceed its budget, or its
+// volume quota, where the history's daily rate carried projectionDays on
+// is over it. Go may fuse that multiplication into the sum, so a
+// projection of exactly the cap, $0.10 over 5 days carried 30 days on
+// against a cap of $0.70, read 0.70000000000000007 on arm64, and others
+// read over it on amd64. Over is over by more than the figure's last bits.
+func TestProjectBudgetStatus_ProjectsOverOnlyOverTheCap(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name             string
+		spend, cap, want float64
+		days             int
+		over             bool
+	}{
+		{"$0.10 over 5 days, a cap of $0.70: over on arm64", 0.10, 0.70, 0.70, 5, false},
+		{"$0.05 over 5 days, a cap of $0.35: over on arm64", 0.05, 0.35, 0.35, 5, false},
+		{"$0.04 over 24 days, a cap of $0.09: over on arm64", 0.04, 0.09, 0.09, 24, false},
+		{"$0.11 over 3 days, a cap of $1.21: over on amd64", 0.11, 1.21, 1.21, 3, false},
+		{"$0.19 over 15 days, a cap of $0.57: over on amd64", 0.19, 0.57, 0.57, 15, false},
+		{"$0.10 over 5 days, a cap of $0.69", 0.10, 0.69, 0.70, 5, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateBudgetStore(t)
+			m, err := NewManager(testCostConfig(), aws.Config{}, nil)
+			require.NoError(t, err)
+			// The same figures as a volume quota, in GB.
+			require.NoError(t, m.SetProjectBudget("p", tc.cap, tc.cap, 0.8, 0.8))
+			m.GetReporter().RecordCost(CostRecord{ProjectID: "p", Cost: tc.spend, SizeGB: tc.spend,
+				Timestamp: now.AddDate(0, 0, 1-tc.days), Currency: "USD"})
+
+			st, err := m.projectBudgetStatusAt("p", now)
+			require.NoError(t, err)
+			require.Equal(t, tc.days, st.DaysElapsed)
+			require.InDelta(t, tc.want, st.ProjectedEOPSpend, 1e-12)
+			require.InDelta(t, tc.want, st.ProjectedEOPVolume, 1e-12)
+			assert.Equal(t, tc.over, st.WillExceedBudget, "the budget")
+			assert.Equal(t, tc.over, st.WillExceedVolume, "the volume quota")
 		})
 	}
 }
