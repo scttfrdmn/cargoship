@@ -56,7 +56,7 @@ For each upload it finds one of these, each with a code that --json gives:
                  upload's record beside one reconcile opened in its class
                  (as --adopt does) while it had no location, which counts
                  all of that class stored there: it is closed, up to what
-                 that one counts (#2532).
+                 that one counts.
   located        an entry with no location (one adopted from a release before
                  v0.52.0) was matched by its upload ID to one location, where
                  its upload's other open entries are recorded or a location
