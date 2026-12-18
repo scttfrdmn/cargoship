@@ -78,9 +78,12 @@ type ListingUpload struct {
 	// since, holds as much as the files, and was taken to stand for them,
 	// so its data's deletion was booked nowhere. An upload is recorded with
 	// one though nothing else of it is stored here, so that the decision
-	// holds while an entry here stays open (listingsOf): that bounds a
-	// later move here less tightly, never wrongly. Only a format 2 document
-	// holds it (listingsFormat).
+	// holds while an entry of it there stays open (listingsOf): that bounds
+	// a later move here by S3 Replication less tightly, never wrongly. A run
+	// that can't decide carries the decision on, moving no data (cmd's
+	// carryFilesAt, #2558 review), and a record without it, moved aside or
+	// not written, loses it: a later run decides from its listing alone.
+	// Only a format 2 document holds it (listingsFormat).
 	FilesAt string `json:"files_at,omitempty"`
 }
 
@@ -236,15 +239,17 @@ func listingsError(where string, err error) error {
 	if errors.Is(err, errAccrualNewerFormat) {
 		return fmt.Errorf("listing record %s: %w", where, err)
 	}
-	return fmt.Errorf("%w: listing record %s: %v (cargoship will not overwrite it; moving it aside is safe: without it, no listing "+
-		"bounds a move made by S3 Replication until a run with --apply records another)", ErrBudgetStoreCorrupt, where, err)
+	return fmt.Errorf("%w: listing record %s: %v (cargoship will not overwrite it; moving it aside loses what it records: no listing "+
+		"bounds a move made by S3 Replication until a run with --apply records another, and where it says a run kept a direct "+
+		"upload's files counted under the prefix cleaned (files_at), a later run can take the upload's entry of its own data at the "+
+		"prefix as typed to stand for those files once that data is deleted, and book the deletion nowhere)", ErrBudgetStoreCorrupt, where, err)
 }
 
 // unreadListings is err, why the listing record can't be read, with what
 // to do for its cause (#2066 review, round 2): upgrade, for a record a newer
 // cargoship wrote, which moving aside would lose; grant the access S3
 // denied; and retry a read that failed. A corrupt record's error says to
-// move it aside already (listingsError).
+// move it aside already, and what that loses (listingsError).
 func unreadListings(err error) error {
 	switch {
 	case errors.Is(err, ErrBudgetStoreCorrupt):
@@ -265,7 +270,8 @@ func unreadListings(err error) error {
 // at the earlier record; and where there is no earlier record, it is first
 // listed now with no time it was absent, which bounds nothing. An upload
 // the later listing didn't find is dropped. Each upload's FilesAt is the
-// later listing's: the run decides it again each time (#2539).
+// later listing's: the run decides it again each time, or carries the
+// record's on where it can't (#2539, cmd's carryFilesAt).
 func mergeListings(have map[string]ListingRecord, seen []listingSeen) (map[string]ListingRecord, int) {
 	out := maps.Clone(have)
 	if out == nil {

@@ -67,12 +67,14 @@ func TestBudgetReconcile_AnUnreadableListingRecordWarnsADryRun(t *testing.T) {
 	require.NoError(t, runBudgetReconcile(context.Background(), &out, "", o, f.lister()), out.String())
 	assert.Contains(t, out.String(), "Dry run")
 	assert.Contains(t, stderr.String(), "warning: the listing record can't be read, so no listing bounds a move made by S3 Replication on this run")
-	assert.Contains(t, stderr.String(), "moving it aside is safe")
+	assert.Contains(t, stderr.String(), "moving it aside loses what it records")
 
 	o.apply = true
 	err := runBudgetReconcile(context.Background(), &out, "", o, f.lister())
 	require.ErrorIs(t, err, cost.ErrBudgetStoreCorrupt)
-	assert.Contains(t, err.Error(), "moving it aside is safe")
+	assert.Contains(t, err.Error(), "moving it aside loses what it records")
+	// #2558 review, L1: and names what losing its files_at costs.
+	assert.Contains(t, err.Error(), "can take the upload's entry of its own data at the prefix as typed to stand for those files once that data is deleted, and book the deletion nowhere")
 }
 
 // TestBudgetReconcile_ARecordANewerCargoshipWroteSaysUpgrade (#2066 review,
@@ -92,7 +94,7 @@ func TestBudgetReconcile_ARecordANewerCargoshipWroteSaysUpgrade(t *testing.T) {
 	require.NoError(t, runBudgetReconcile(context.Background(), &out, "", o, f.lister()), out.String())
 	assert.Contains(t, stderr.String(), "upgrade cargoship to a release that reads it")
 	assert.NotContains(t, stderr.String(), "moved aside")
-	assert.NotContains(t, stderr.String(), "moving it aside is safe")
+	assert.NotContains(t, stderr.String(), "moving it aside loses what it records")
 
 	o.apply = true
 	err := runBudgetReconcile(context.Background(), &out, "", o, f.lister())

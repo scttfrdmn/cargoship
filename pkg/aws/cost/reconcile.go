@@ -4309,14 +4309,18 @@ func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply
 	}
 	// The record is written after the ledger, so a failure leaves an older
 	// one, which bounds a later move less tightly, or not at all, and never
-	// wrongly (#2029). The report says what the ledger got (L2).
+	// wrongly (#2029). The report says what the ledger got (L2). A FilesAt
+	// the run decided isn't kept (#2539): a later run decides from its
+	// listing alone until one records it, so the error says to run again.
 	n, err := ls.recordListings(records)
 	if err != nil {
 		ledger := "the accrual ledger had nothing to change"
 		if wrote {
 			ledger = "the accrual ledger was written"
 		}
-		return rep, fmt.Errorf("reconcile: %s, but %w, so a later move made by S3 Replication is bounded by an earlier listing, or none: %w",
+		return rep, fmt.Errorf("reconcile: %s, but %w, so a later move made by S3 Replication is bounded by an earlier listing, or none, "+
+			"and where this run kept a direct upload's files counted under the prefix cleaned (files_at), a later run decides that "+
+			"from its listing alone until a run with --apply records it: run again with --apply once the cause is fixed: %w",
 			ledger, ErrListingsNotRecorded, err)
 	}
 	rep.ListingsRecorded = n

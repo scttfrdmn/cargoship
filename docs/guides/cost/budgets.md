@@ -1408,7 +1408,8 @@ or opened for them
 with `--apply` that keeps them there says so in its [listing
 record](#a-move-made-with-s3-replication), and later runs keep them there
 while an entry of the upload at `s3://b/x/y` is open, whatever the
-entries at `s3://b/x//y` count. Otherwise an entry `--adopt` opened there
+entries at `s3://b/x//y` count. A run that can't decide, as when the
+upload's manifest can't be read, keeps what the record says. Otherwise an entry `--adopt` opened there
 for copies of the files, deleted since, held as much as the files, and
 was taken to stand for them: the entry at `s3://b/x/y` was closed as
 `counted_twice`, and the copies' deletion, with its early deletion, was
@@ -2079,11 +2080,22 @@ For a direct upload before v0.52.0 to a prefix `path.Join` changes
 (`s3://b/x//y`), the record also says where the run counted the files it
 stored under the prefix cleaned (`files_at`, `s3://b/x/y`), where the run
 kept them counted with the upload's entry there
-([#2539](https://github.com/scttfrdmn/cargoship/issues/2539)). Each run
-decides it again, and records the upload there for it even when nothing
-else of it is stored there, so the decision holds while an entry of it
-there is open; that bounds a later move there less tightly, never wrongly.
-A record that says so is format 2, which a release before v0.54.0 can't
+([#2539](https://github.com/scttfrdmn/cargoship/issues/2539)). The
+upload's entries at `s3://b/x//y` then stand for its own data there alone,
+such as copies of the files that `--adopt` adopted, so once that data is
+deleted, they are closed as `gone`, with any early deletion. Each run that
+can decide records the decision again, with the upload at `s3://b/x//y`
+even when nothing else of it is stored there, which bounds a later move
+there less tightly, never wrongly. A run that can't decide, as when the
+upload's manifest at `s3://b/x//y` can't be read or S3 denies the listing
+of `s3://b/x/y`, keeps the record's decision, and moves no data. The
+decision holds while an entry of the upload is open at `s3://b/x/y`, and
+lapses once none is. **Losing it bills low:** a run with no decision
+recorded decides from its listing alone, and once the upload's own data at
+`s3://b/x//y` is deleted, its entry there holds as much as the files, so
+the run takes it to stand for them: it closes the entry at `s3://b/x/y` as
+`counted_twice`, and books the deletion nowhere, nor its early deletion. A
+record that says so is format 2, which a release before v0.54.0 can't
 read: its `budget reconcile --apply` is refused, asking for an upgrade,
 and its dry run is bounded by no listing. Nothing else reads the record,
 so its uploads and budget gates don't change. A record that says it of no
@@ -2091,8 +2103,11 @@ upload is still format 1.
 
 The listing record is written after the ledger. If that write fails, the
 run prints what the ledger got and exits 1, saying the ledger was written,
-or had nothing to change, and the record wasn't; the older record stands,
-which bounds a later move less tightly, or not at all, and never wrongly. A
+or had nothing to change, and the record wasn't; the older record stands.
+That bounds a later move less tightly, or not at all, and never wrongly,
+but it doesn't hold a `files_at` decision the run made, which is lost
+until a run with `--apply` records it, and losing it bills low (above).
+Fix the cause and run again with `--apply`. A
 run with `--apply` whose ledger has nothing to change still records its
 listings, and says so. The count it gives (`listings_recorded`) leaves out
 a location whose record is of a later listing already, another run's,
@@ -2108,8 +2123,10 @@ and the message says which:
 - S3 denied the read: grant `s3:GetObject` on the store's `accrual/*`, or
   run as an identity that has it.
 - the read failed: retry once the store can be read.
-- corrupt: move it aside, which is safe. Without it, no listing bounds a
-  move until a run with `--apply` records another.
+- corrupt: move it aside. Without it, no listing bounds a move until a run
+  with `--apply` records another, and its `files_at` decisions are lost,
+  which bills low (above): a run decides each again only while the
+  upload's own data at the prefix as typed is still stored.
 
 **A run that doesn't list where the upload is now** can't see it there, and
 closes its entries as `gone`, at its snapshot, as it closes any entry whose

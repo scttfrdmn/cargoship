@@ -574,9 +574,11 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		listings = append(listings, cost.ReconcileListing{Location: loc, Region: region(), BucketMissing: missing, Uploads: uploads})
 		counted = append(counted, cleaned)
 	}
-	open := make(openSizes, len(listings)) // #2457, #2480
-	for _, l := range listings {
-		open[l.Location] = mgr.ReconcileOpenSizes(l.Location)
+	// #2457, #2480. #2558 review, M1: every location the run was to list,
+	// one S3 denied it too, where an entry may keep the record's decision.
+	open := make(openSizes, len(locations))
+	for _, loc := range locations {
+		open[loc] = mgr.ReconcileOpenSizes(loc)
 	}
 	leaveCleanedCounted(listings, counted, open, start.FilesAt) // #2110, item 2
 	rep, err := mgr.Reconcile(ctx, cost.ReconcileRequest{
@@ -780,50 +782,103 @@ type cleanedCounts map[string]cost.ListedUpload
 // counted an upload's files (cost.ReconcileStart.FilesAt), nil for none.
 // While an entry of the upload is open at x/y, a later run keeps them
 // there without asking whether the entries at x//y stand for them, so the
-// deletion of that data is booked, there.
+// deletion of that data is booked, there. A run that can't decide, as when
+// the upload's manifest at x//y can't be read, keeps the decision while
+// such an entry is open, and moves no data (carryFilesAt, #2558 review).
+// open holds every location the run was to list, one S3 denied it too.
 func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCounts, open openSizes, filesAt func(location, upload string) string) {
 	at := make(map[string]int, len(listings))
 	for i, l := range listings {
 		at[l.Location] = i
 	}
 	for i, l := range listings {
-		if len(counts[i]) == 0 || l.BucketMissing {
-			continue
+		if l.BucketMissing {
+			continue // its listing isn't recorded (cost's listingsOf): the record stands
 		}
 		bucket, prefix, _ := cost.ParseLocation(l.Location) // each is one ParseLocation made
-		j, ok := at[cost.UploadLocation(bucket, manifest.CleanedPrefix(prefix))]
-		if !ok || listings[j].BucketMissing {
+		cleaned := manifest.CleanedPrefix(prefix)
+		if cleaned == "" {
 			continue
 		}
-		for id, counted := range counts[i] {
-			u, ok := listings[j].Uploads[id]
-			if !ok || u.Manifest || u.Unmeasured != "" || len(u.Rebalance) > 0 {
-				continue
+		there := cost.UploadLocation(bucket, cleaned)
+		if j, ok := at[there]; ok && !listings[j].BucketMissing {
+			for id, counted := range counts[i] {
+				leaveCounted(l, listings[j], id, counted, open, filesAt)
 			}
-			rest, ok := withoutCounted(u.Data, counted.Data)
-			_, placed := open[listings[j].Location][id]
-			kept := filesAt != nil && filesAt(l.Location, id) == listings[j].Location // #2539
-			switch {
-			case !ok:
-			case placed && (kept || !standsFor(open[l.Location][id], l.Uploads[id].Data, counted.Data)): // #2457, #2480
-				own := l.Uploads[id]
-				if left, ok := withoutCounted(own.Data, counted.Data); ok {
-					own.Data, own.Small = left, withoutCountedSmall(own.Small, counted.Small, left)
-					own.FilesAt = listings[j].Location
-					l.Uploads[id] = own
-				}
-			case placed: // #2480: counted twice
-				u.Data, u.Small = rest, withoutCountedSmall(u.Small, counted.Small, rest)
-				u.CountedAt, u.Counted = l.Location, counted.Data
-				listings[j].Uploads[id] = u
-			case len(rest) == 0 && u.Other == 0:
-				delete(listings[j].Uploads, id)
-			default:
-				u.Data, u.Small = rest, withoutCountedSmall(u.Small, counted.Small, rest)
-				listings[j].Uploads[id] = u
+		}
+		// #2558 review, M1: the record's decision holds while an entry of
+		// the upload is open where it kept the files, on a run that
+		// couldn't make it too, which moves no data (carryFilesAt).
+		for id, u := range l.Uploads {
+			if u.FilesAt == "" && carryFilesAt(l.Location, there, id, open, filesAt) {
+				u.FilesAt = there
+				l.Uploads[id] = u
 			}
 		}
 	}
+}
+
+// leaveCounted is leaveCleanedCounted for upload id, counted of it at
+// there's location, the prefix l's location cleans to: the files are kept
+// there, with l's listing saying so (FilesAt); counted twice; or counted at
+// l, taken out of there's listing. It leaves both listings as they are
+// where there's can't count the upload (it holds a final manifest of it,
+// can't count its data, or holds a balance's chunks of it), or where
+// either holds less than was counted.
+func leaveCounted(l, there cost.ReconcileListing, id string, counted cost.ListedUpload, open openSizes,
+	filesAt func(location, upload string) string) {
+	u, ok := there.Uploads[id]
+	if !ok || u.Manifest || u.Unmeasured != "" || len(u.Rebalance) > 0 {
+		return
+	}
+	rest, ok := withoutCounted(u.Data, counted.Data)
+	_, placed := open[there.Location][id]
+	kept := filesAt != nil && filesAt(l.Location, id) == there.Location // #2539
+	switch {
+	case !ok:
+	case placed && (kept || !standsFor(open[l.Location][id], l.Uploads[id].Data, counted.Data)): // #2457, #2480
+		own := l.Uploads[id]
+		if left, ok := withoutCounted(own.Data, counted.Data); ok {
+			own.Data, own.Small = left, withoutCountedSmall(own.Small, counted.Small, left)
+			own.FilesAt = there.Location
+			l.Uploads[id] = own
+		}
+	case placed: // #2480: counted twice
+		u.Data, u.Small = rest, withoutCountedSmall(u.Small, counted.Small, rest)
+		u.CountedAt, u.Counted = l.Location, counted.Data
+		there.Uploads[id] = u
+	case len(rest) == 0 && u.Other == 0:
+		delete(there.Uploads, id)
+	default:
+		u.Data, u.Small = rest, withoutCountedSmall(u.Small, counted.Small, rest)
+		there.Uploads[id] = u
+	}
+}
+
+// carryFilesAt reports whether upload id's listing at location keeps the
+// listing record's decision that its files under there, the prefix
+// location cleans to, are counted there (#2558 review, M1): the record
+// says the run that made location's latest listing counted them there
+// (filesAt), and an entry of id is open there (open, which holds every
+// location the run was to list, listed or not). Each run's listing record
+// holds its own listing's FilesAt (cost's mergeListings), so a run that
+// couldn't decide, with id's manifest at location unreadable, or there's
+// listing denied or unable to count id, erased the decision without
+// deciding against it, and the next run took id's entries at location to
+// stand for the files again, which booked a deletion of id's own data
+// there nowhere, as before #2539. A run that decides keeps them there
+// while such an entry is open (leaveCounted), and one that doesn't keeps
+// the decision and moves no data: where location's listing left id
+// unmeasured, the planner skips its entries there as before
+// (ReconcileManifestOnly), and where it counts the files there, FilesAt
+// changes nothing this run. With no entry of id open there, the decision
+// lapses.
+func carryFilesAt(location, there, id string, open openSizes, filesAt func(location, upload string) string) bool {
+	if filesAt == nil || filesAt(location, id) != there {
+		return false
+	}
+	_, placed := open[there][id]
+	return placed
 }
 
 // openSizes is, by location listed, what the open entries recorded there
