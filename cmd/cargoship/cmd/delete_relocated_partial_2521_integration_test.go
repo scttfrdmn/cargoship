@@ -71,10 +71,14 @@ func TestDelete_NamesTheCopyOfAnInterruptedUploadItDeletes(t *testing.T) {
 	named := func(id string) string {
 		return copyID + " (its partial manifest was copied or moved from upload " + id + ", which is not touched)"
 	}
-	// The data object the original's partial manifest names, its chunk,
-	// which is under the original's root.
-	const notLookedAt = "   Not looked at:    1 data object(s) the partial manifest names outside uploads/" + copyID +
-		"/; they aren't checked for, and aren't deleted\n"
+	// notLookedAt is the plan's line for the data object the original's
+	// partial manifest names, its chunk, under the original's root, of the
+	// copy under prefix in bucket: outside the copy's roots, named.
+	notLookedAt := func(bucket, prefix string) string {
+		return "   Not looked at:    1 data object(s) the partial manifest names outside the roots delete lists, s3://" +
+			bucket + "/" + prefix + "/uploads/" + copyID + "/, s3://" + bucket + "/" + prefix + "//uploads/" + copyID +
+			"/; they aren't checked for, and aren't deleted\n"
+	}
 
 	t.Run("the summary", func(t *testing.T) {
 		e := newUploadEmulator(t)
@@ -89,7 +93,7 @@ func TestDelete_NamesTheCopyOfAnInterruptedUploadItDeletes(t *testing.T) {
 			assert.Contains(t, out, "\n⚠️  Will delete interrupted upload: "+named(id)+"\n", "%v", args)
 			assert.NotContains(t, out, "Will delete interrupted upload: "+id, "%v", args)
 			assert.NotContains(t, out, "Already gone", "%v: the original's data objects are in S3", args)
-			assert.Contains(t, out, notLookedAt, "%v", args)
+			assert.Contains(t, out, notLookedAt(e.bucket, prefix), "%v", args)
 			assert.NotContains(t, out, "manifest records prefix", "%v: it is read where it records", args)
 		}
 		assert.Empty(t, e.keys(t, copied), "the copy's objects are deleted")
@@ -113,7 +117,7 @@ func TestDelete_NamesTheCopyOfAnInterruptedUploadItDeletes(t *testing.T) {
 			assert.NotContains(t, out, "Upload "+id+"'s", "%v", args)
 			assert.Contains(t, out, "\n⚠️  Will delete interrupted upload: "+named(id)+"\n", "%v", args)
 			assert.NotContains(t, out, "Already gone", "%v: the original's data objects are in S3", args)
-			assert.Contains(t, out, notLookedAt, "%v", args)
+			assert.Contains(t, out, notLookedAt(e.bucket, to), "%v", args)
 		}
 		assert.Empty(t, e.keys(t, to), "the copy's objects are deleted")
 		assert.Equal(t, before, e.keys(t, orig), "the original's are left")
@@ -149,4 +153,26 @@ func TestDelete_NamesTheCopyOfAnInterruptedUploadItDeletes(t *testing.T) {
 		assert.Equal(t, copies, e.keys(t, copied), "nothing of the copy's is deleted")
 		assert.Equal(t, before, e.keys(t, orig), "nor of the original's")
 	})
+}
+
+// TestDelete_CountsGoneAFileOfAnInterruptedUploadUnderARootItLists pins the
+// #2567 review, round 2. Since I1, the plan of an interrupted upload's
+// delete counts as gone only the data objects under the roots it sweeps,
+// and says the others aren't looked for. An interrupted direct upload held
+// rooted under /x//y (#2143) has its files under /x/y/uploads/<id>/, which
+// the delete lists whole, though it doesn't sweep it: a file missing there
+// is gone, and was said to be not looked for.
+func TestDelete_CountsGoneAFileOfAnInterruptedUploadUnderARootItLists(t *testing.T) {
+	e := newVersionedUploadEmulator(t)
+	id := e.uploadedIDWith(t, writeSourceTree(t, files2143), "x//y", "--force-direct-upload")
+	files := e.rootedCleaned2143(t, id, true)
+	require.Len(t, files, 2)
+	e.interruptUpload(t, "x//y", id)
+	e.deleteKeys(t, files[0])
+	staleListing(t, nil)
+
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/x//y/uploads/"+id, "--region", testRegion, "--dry-run")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "\n   Already gone:     1 data object(s) the manifest names are not in S3\n", "%s is gone", files[0])
+	assert.NotContains(t, out, "Not looked at", "both files are under a root the delete lists")
 }

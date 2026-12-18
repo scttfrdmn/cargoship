@@ -460,13 +460,22 @@ Examples:
 				delete(present, k) // not this upload's to count or delete
 			}
 			// #2567 review, I1: a partial manifest's objects are taken only
-			// from under the upload's own roots, so only those are looked
-			// for. A copy's names the original's, which were counted gone.
-			var sweep []string
+			// from under the upload's own roots, so only those under a root
+			// existingObjectsIn listed whole are looked for, in what it
+			// listed. A copy's names the original's, which were counted gone.
+			// Round 2: the roots listed are its sweep roots, and, for one held
+			// rooted, the root path.Join cleaned its prefix to (#2143), where
+			// a file missing is gone, though nothing there is swept.
+			seen, listedRoots := present, []string(nil)
 			if interrupted != nil || orphan != nil {
-				sweep = rooted.sweepRoots(prefix, uploadID)
+				seen = listed
+				for _, r := range append(rooted.sweepRoots(prefix, uploadID), rooted.listed()...) {
+					if !slices.Contains(listedRoots, r) {
+						listedRoots = append(listedRoots, r)
+					}
+				}
 			}
-			gone, outside := missingDataObjects(m, prefix, present, sweep)
+			gone, outside := missingDataObjects(m, prefix, seen, listedRoots)
 			// #1432: the upload's own uploads/<id>/ can hold objects its
 			// manifest doesn't name: a partial manifest whose delete failed,
 			// the chunks of an interrupted run. They go with it, before the
@@ -564,9 +573,13 @@ Examples:
 			if gone > 0 {
 				fmt.Printf("   Already gone:     %d data object(s) the manifest names are not in S3\n", gone)
 			}
-			if outside > 0 {
-				fmt.Printf("   Not looked at:    %d data object(s) the partial manifest names outside uploads/%s/; "+
-					"they aren't checked for, and aren't deleted\n", outside, uploadID)
+			if outside > 0 { // #2567 review round 2, D1: named by the roots, which hold uploads/<id>/ in their keys
+				at := make([]string, len(listedRoots))
+				for i, r := range listedRoots {
+					at[i] = "s3://" + bucket + "/" + r
+				}
+				fmt.Printf("   Not looked at:    %d data object(s) the partial manifest names outside the roots delete lists, "+
+					"%s; they aren't checked for, and aren't deleted\n", outside, strings.Join(at, ", "))
 			}
 			if len(unlisted) > 0 && orphan == nil && !unreadablePartial {
 				fmt.Printf("   Not in manifest:  %d object(s) under %s the manifest doesn't name "+
@@ -1225,11 +1238,12 @@ func resolveAt(at *manifest.ObjectKeys, key string) string {
 }
 
 // missingDataObjects counts the data objects of m that are at none of their
-// keys (#1310): the manifest names them, but they are already gone. With
-// roots, the roots a partial manifest's objects are taken from (#1534), it
-// counts only those with a key under one of them, and returns how many
-// have none, outside, which aren't looked for: a copy's partial manifest
-// names the original's, and each was counted gone (#2567 review, I1).
+// keys in present (#1310): the manifest names them, but they are already
+// gone. With roots, the roots a delete of a partial manifest's upload lists
+// whole, present being what it listed, it counts only those with a key
+// under one of them, and returns how many have none, outside, which aren't
+// looked for: a copy's partial manifest names the original's, and each was
+// counted gone (#2567 review, I1).
 func missingDataObjects(m *manifest.Manifest, readPrefix string, present existingSet, roots []string) (gone, outside int) {
 	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
 		switch {
