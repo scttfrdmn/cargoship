@@ -83,6 +83,9 @@ func TestVerify_ADataObjectItFindsMissingFails(t *testing.T) {
 					assert.Contains(t, out, "Manifest storage: not checked: HEAD s3://"+e.bucket+"/"+key, mode)
 					assert.Contains(t, out, "✅ Validation: PASS", mode)
 					assert.NotContains(t, out, "Data object missing", mode)
+					// #2527 review round 2: a retry doesn't get past S3's
+					// refusal, so the line says none.
+					assert.NotContains(t, out, retryCheckHint, mode)
 					continue
 				}
 				require.Error(t, err, "verify %s of an upload whose data object %s is gone:\n%s", mode, key, out)

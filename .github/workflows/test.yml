@@ -141,6 +141,26 @@ jobs:
           BUILD_TAGS_HOST: '0'
         run: bash scripts/ci/check-build-tags.sh
 
+      # #2534: on 386 and 32-bit ARM, a 64-bit sync/atomic function on a word
+      # that isn't 8-byte aligned panics at run time, and Go aligns an int64
+      # field there only to 4. 66 such calls in pkg/pipeline panicked the
+      # first pipeline test on linux/386; they are atomic.Int64 fields now,
+      # which are aligned everywhere. SA1027 finds such a call only for a
+      # 32-bit GOARCH, and the Lint job's staticcheck runs for amd64. It
+      # doesn't see a field of a nested struct (&d.stats.N), which
+      # pkg/manifest's deduplication counters were, so a new counter should
+      # be an atomic.Int64 in any case. Installed at the Lint job's pin.
+      - name: Check 64-bit atomics are aligned on linux/386 (staticcheck SA1027)
+        env:
+          STATICCHECK_VERSION: v0.8.2 # staticcheck 2026.2.2; the same pin as the Lint job and .githooks/pre-commit
+        run: |
+          set -euo pipefail
+          go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"
+          sc="$(go env GOPATH)/bin/staticcheck"
+          "$sc" -version
+          GOOS=linux GOARCH=386 "$sc" -checks SA1027 ./...
+          GOOS=linux GOARCH=386 "$sc" -checks SA1027 -tags 'integration e2e' ./...
+
   e2e-quickstart:
     name: Quick Start E2E (emulator)
     runs-on: ubuntu-latest

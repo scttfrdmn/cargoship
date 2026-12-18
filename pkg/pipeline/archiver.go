@@ -298,12 +298,12 @@ type ArchiverStage struct {
 	readHook func(path string, r io.Reader) io.Reader
 
 	// Atomic counters
-	jobsProcessed        int64
-	jobsFailed           int64
-	bytesProcessed       int64
-	filesSkipped         int64 // Files skipped due to pre-compression
-	compressionTimeSaved int64 // Estimated time saved (nanoseconds)
-	paddingBytesAdded    int64 // Total padding bytes added (Phase 3.3)
+	jobsProcessed        atomic.Int64
+	jobsFailed           atomic.Int64
+	bytesProcessed       atomic.Int64
+	filesSkipped         atomic.Int64 // Files skipped due to pre-compression
+	compressionTimeSaved atomic.Int64 // Estimated time saved (nanoseconds)
+	paddingBytesAdded    atomic.Int64 // Total padding bytes added (Phase 3.3)
 }
 
 // createEncoderPools creates encoder pools for the content-aware compression
@@ -757,7 +757,7 @@ func (s *ArchiverStage) Process(ctx context.Context, job *Job) error {
 		} else {
 			preCompressedCount++
 			// Track files skipped for metrics
-			atomic.AddInt64(&s.filesSkipped, 1)
+			s.filesSkipped.Add(1)
 		}
 	}
 
@@ -862,7 +862,7 @@ func (s *ArchiverStage) Process(ctx context.Context, job *Job) error {
 			// Track time saved by skipping compression
 			// Estimate: ~1s per 100MB for zstd compression
 			estimatedTimeSaved := (job.Chunk.TotalSize / (100 * 1024 * 1024)) * int64(time.Second)
-			atomic.AddInt64(&s.compressionTimeSaved, estimatedTimeSaved)
+			s.compressionTimeSaved.Add(estimatedTimeSaved)
 		}
 
 		// Close in the correct order so the FULL stream is flushed before the
@@ -953,7 +953,7 @@ func (s *ArchiverStage) Process(ctx context.Context, job *Job) error {
 						return
 					}
 
-					atomic.AddInt64(&s.paddingBytesAdded, paddingWritten)
+					s.paddingBytesAdded.Add(paddingWritten)
 					totalSize += paddingWritten
 
 					// Store in metadata
@@ -972,7 +972,7 @@ func (s *ArchiverStage) Process(ctx context.Context, job *Job) error {
 		// padding, before tar's headers and compression. What the chunk's
 		// object stores is the archive bytes the uploader sent,
 		// job.ArchiveBytesConsumed (#1702).
-		atomic.StoreInt64(&job.ArchiveSize, totalSize)
+		job.ArchiveSize.Store(totalSize)
 	}()
 
 	// Store the reader in the job
@@ -1014,8 +1014,8 @@ func (s *ArchiverStage) Process(ctx context.Context, job *Job) error {
 		_ = pr.Close()
 		return ctx.Err()
 	case s.selectOutput(job) <- job:
-		atomic.AddInt64(&s.jobsProcessed, 1)
-		atomic.AddInt64(&s.bytesProcessed, atomic.LoadInt64(&job.ArchiveSize))
+		s.jobsProcessed.Add(1)
+		s.bytesProcessed.Add(job.ArchiveSize.Load())
 
 		s.mu.Lock()
 		s.stats.TotalTime += time.Since(startTime)
@@ -1031,9 +1031,9 @@ func (s *ArchiverStage) Stats() StageStats {
 	defer s.mu.RUnlock()
 
 	stats := s.stats
-	stats.JobsProcessed = atomic.LoadInt64(&s.jobsProcessed)
-	stats.JobsFailed = atomic.LoadInt64(&s.jobsFailed)
-	stats.BytesProcessed = atomic.LoadInt64(&s.bytesProcessed)
+	stats.JobsProcessed = s.jobsProcessed.Load()
+	stats.JobsFailed = s.jobsFailed.Load()
+	stats.BytesProcessed = s.bytesProcessed.Load()
 	stats.ActiveWorkers = s.config.Workers - s.pool.AvailableWorkers()
 
 	if stats.JobsProcessed > 0 {
@@ -1057,12 +1057,12 @@ func (s *ArchiverStage) Stats() StageStats {
 
 // GetCompressionStats returns compression optimization statistics
 func (s *ArchiverStage) GetCompressionStats() (filesSkipped int64, timeSaved time.Duration) {
-	return atomic.LoadInt64(&s.filesSkipped), time.Duration(atomic.LoadInt64(&s.compressionTimeSaved))
+	return s.filesSkipped.Load(), time.Duration(s.compressionTimeSaved.Load())
 }
 
 // GetPaddingStats returns Phase 3.3 archive padding statistics
 func (s *ArchiverStage) GetPaddingStats() int64 {
-	return atomic.LoadInt64(&s.paddingBytesAdded)
+	return s.paddingBytesAdded.Load()
 }
 
 // worker processes jobs from the input channel
@@ -1080,7 +1080,7 @@ func (s *ArchiverStage) worker(ctx context.Context) {
 
 			if err := s.Process(ctx, job); err != nil {
 				job.Error = err
-				atomic.AddInt64(&s.jobsFailed, 1)
+				s.jobsFailed.Add(1)
 
 				// Still send to output for error handling (Phase 3.2: uses selectOutput())
 				select {
