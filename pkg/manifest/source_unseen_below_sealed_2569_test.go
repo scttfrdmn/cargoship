@@ -58,15 +58,12 @@ func uncheckedBelow2569(err error, sealed string) *ManifestUncheckedError {
 	return nil
 }
 
-// deniedReader2573 and deniedWriter2573 are the way past a version below
-// whose HEAD S3 refused, for a reader and for a writer, when its objects are
-// there (#2573 review round 2, N5): the permission, then running it again.
-const (
-	deniedReader2573 = "If they are there, S3 refused this reader: give it s3:GetObject on them, and kms:Decrypt on " +
-		"their key, and run it again. If you deleted or lost them"
-	deniedWriter2573 = "If they are there, S3 refused this writer: give it s3:GetObject on them, and kms:Decrypt on " +
-		"their key, and run it again. If you deleted or lost them"
-)
+// deniedReader2573 is the way past a version below whose HEAD S3 refused a
+// reader, when its objects are there (#2573 review round 2, N5): the
+// permission, then running it again. kms:Decrypt is to read them (round 3,
+// n3); the HEAD takes s3:GetObject. A writer is told neither (round 3, B1).
+const deniedReader2573 = "If they are there, S3 refused this reader: give it s3:GetObject on them, and kms:Decrypt " +
+	"on their key to read them, and run it again. If you deleted or lost them"
 
 // assertDenied2573 checks that ue, a version left unchecked for a version
 // below, says S3 refused the HEAD when denied, with the permission to give,
@@ -356,9 +353,10 @@ func TestManifestStorageGuard_AnUnseenVersionWithNoSealedVersionOverItIsTolerate
 // key got past that. It refuses now, as for a HEAD below that failed
 // (#2541), naming no flag, and the ways out: store the missing objects
 // again, or write a full version, which builds on none. #2573's review, N1:
-// with S3 refusing the HEAD (403) as well as with the objects missing, and
 // for an agent run with a config (TrustListedIn), whose way to a full version
-// is the command its refusal names at its end.
+// is the command its refusal names at its end. A HEAD S3 refused (403) shows
+// no object missing, and is judged by the key the manifest records since
+// review round 3, B1 (AWriterJudgesADataHEADS3RefusedByTheKeyItsManifestRecords).
 func TestManifestStorageGuard_AWriterDoesntBuildOverAnUnseenVersionBelowASealedOne(t *testing.T) {
 	ka, kds := sealedK1, sealedK2
 	v1, _, gone := samplesGone2559("v1", kds)
@@ -367,29 +365,17 @@ func TestManifestStorageGuard_AWriterDoesntBuildOverAnUnseenVersionBelowASealedO
 	recordsNone, _, _ := samplesGone2559("v1", kds)
 	recordsNone.claim = ""
 	sealed := chainVersion{id: "v3", encrypted: true, manifest: sealedAt(ka), data: sealedData(ka)}
-	// single is v1 with one data object, whose HEAD S3 refuses in the denied
-	// rows: nothing else of it is looked for.
-	single := chainVersion{id: "v1", manifest: sealedAt(kds), data: sealedData(kds), claim: kds.KMSKeyID}
-	forbidden := sdkHeadError(http.StatusForbidden, "Forbidden", "Forbidden")
 	const where = "the fleet config's trust_manifest_keys"
 	for _, tc := range []struct {
 		name  string
 		chain []chainVersion
 		seals bool // the writer would seal over a plaintext HEAD
 		trust []string
-		// denied: S3 refuses the HEAD of v1's object (403), as it does a
-		// missing object for a caller without s3:ListBucket, in place of
-		// v1's sampled objects being missing.
-		denied bool
-		fleet  bool // an agent run with a config (TrustListedIn)
+		fleet bool // an agent run with a config (TrustListedIn)
 	}{
 		{name: "sealing over the deletion-only plant", chain: []chainVersion{deletionOnly2515("d", ka), v1}, seals: true},
-		{name: "sealing over the deletion-only plant, a HEAD S3 refused",
-			chain: []chainVersion{deletionOnly2515("d", ka), single}, seals: true, denied: true},
 		{name: "sealing over the deletion-only plant, an agent run with a config",
 			chain: []chainVersion{deletionOnly2515("d", ka), v1}, seals: true, fleet: true},
-		{name: "over a version sealed over it, a HEAD S3 refused",
-			chain: []chainVersion{sealed, deletionOnly2515("d", ka), single}, denied: true},
 		{name: "over a version sealed over it, an agent run with a config",
 			chain: []chainVersion{sealed, deletionOnly2515("d", ka), v1}, fleet: true},
 		{name: "sealing over it, the dataset's key trusted", chain: []chainVersion{deletionOnly2515("d", ka), v1},
@@ -404,11 +390,7 @@ func TestManifestStorageGuard_AWriterDoesntBuildOverAnUnseenVersionBelowASealedO
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, c := buildChain(tc.chain)
-			if tc.denied {
-				f.headErr = map[string]error{chunkOf("v1"): forbidden}
-			} else {
-				gone(f)
-			}
+			gone(f)
 			g := NewManifestStorageGuard(f, "b", "p", tc.chain[0].id).Chain(c).TrustKeys(tc.trust).Trust(true).
 				WriterKeys([]string{ka.KMSKeyID}).WriterSeals(tc.seals)
 			if tc.fleet {
@@ -428,14 +410,7 @@ func TestManifestStorageGuard_AWriterDoesntBuildOverAnUnseenVersionBelowASealedO
 			} else {
 				assert.Contains(t, msg, "or write a full version, which builds on none "+fullVersionWays)
 			}
-			if tc.denied {
-				assert.Contains(t, msg, "HEAD s3://b/"+chunkOf("v1")+": ", "the HEAD S3 refused is named")
-				assert.Contains(t, msg, forbidden.Error())
-				assert.False(t, IsAccessDenied(err), "the guard's refusal, not S3's: %v", err)
-				assert.Contains(t, msg, deniedWriter2573, "#2573 review round 2, N5: the permission, if they are there")
-			} else {
-				assert.NotContains(t, msg, "s3:GetObject", "objects missing: no permission gets past it")
-			}
+			assert.NotContains(t, msg, "s3:GetObject", "objects missing: no permission gets past it")
 			var ke *ManifestKeyError
 			assert.False(t, errors.As(err, &ke) && strings.Contains(ke.Error(), "wasn't seen"),
 				"not a key to trust: %v", err)

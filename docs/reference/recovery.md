@@ -780,19 +780,26 @@ KMS key below it, down to an encrypted version
 ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). A version there
 none of whose objects the check looks for is there, or whose `HEAD`s S3
 refuses (S3 answers 403 for a missing object to a caller without
-`s3:ListBucket`), shows no key, and anyone who may delete objects in the
-bucket can make a version so. So since v0.54.0
+`s3:ListBucket`, and for any object to one without `s3:GetObject` on it),
+shows no key, and anyone who may delete objects in the bucket can make a
+version so. So since v0.54.0
 ([#2569](https://github.com/scttfrdmn/cargoship/issues/2569)) the encrypted
-version is left unchecked whatever is trusted:
+version is left unchecked for a read whatever is trusted:
 
 ```
 upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz couldn't be checked against how the data of upload 20261203-…, a plaintext version below it, is stored: that data wasn't seen (none of its data objects looked for is there, the first s3://my-bucket/archives/uploads/20261203-…/…: …). … no trust flag gets past this, … If you deleted or lost them, store upload 20261203-…'s missing data objects again, under the dataset's KMS key, or write a full version, which builds on none (sync --force, or an upload without --incremental). Otherwise someone deleted them: treat the dataset as tampered with
 ```
 
-A read refuses it, even of the encrypted version's own files, `verify` says it
-couldn't check the manifest and names each object missing, and `sync`,
+A read refuses it, even of the encrypted version's own files, and `verify` says
+it couldn't check the manifest and names each object missing. `sync`,
 `upload --incremental` and a `ghostship` cycle sealing under that key refuse to
-build on it. Find out why the objects are gone:
+build on it when they find those objects missing. A writer that S3 refuses the
+`HEAD`s (403) can't tell whether they are there, and S3 refuses a write-only
+fleet writer, which may read no data, each one: such a writer builds on the
+version, judged by the key its manifest records, and notes that it couldn't
+check the data (a `ghostship` cycle's heartbeat carries the note). Don't give a
+write-only writer `s3:GetObject` for this. A read that may read the data
+checks it. Find out why the objects are gone:
 
 - **They were lost or deleted by you.** Store each one again, as it was stored,
   under the dataset's key, from a copy you keep (on a versioned bucket, its
@@ -805,10 +812,11 @@ build on it. Find out why the objects are gone:
   version's objects is how a version planted under another key over the
   dataset's own got its own files read (#2569). Check who may delete objects
   in the bucket, and its CloudTrail data events.
-- **A 403 for objects that are there.** The reader lacks `s3:GetObject` on
-  them, or a bucket policy denies it. Fix the permission and run the command
-  again. When S3 refused the `HEAD`s, the refusal and its hint say so, and name
-  `s3:GetObject` on the objects and `kms:Decrypt` on their key.
+- **A read's 403 for objects that are there.** The reader lacks
+  `s3:GetObject` on them, or a bucket policy denies it. Give the reader
+  `s3:GetObject` on them, and `kms:Decrypt` on their key to read them, and run
+  the command again. When S3 refused the `HEAD`s, the refusal and its hint say
+  so. This is for a reader: a writer isn't refused for a 403 (above).
 
 #### An encrypted manifest sealed under another key
 

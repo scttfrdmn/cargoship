@@ -482,6 +482,11 @@ type ManifestKeyError struct {
 	// Err is why how the data it reads is stored couldn't be read, when it
 	// couldn't; Want is then "".
 	Err error
+	// Denied is, for a writer's refusal of a plaintext version's data's key
+	// (DataKey), that S3 refused this writer the HEAD of that data (403), as
+	// it refuses a write-only fleet writer each one (#613), so Key is the
+	// key the version's manifest records for it (#2573 review round 3, B1).
+	Denied bool
 	// Writer is set for a writer's refusal (CheckChain, #2363 review 2): the
 	// key the writer seals what it writes under. Key is then neither it nor
 	// a key TrustKeys names. Over is the version above, which builds on it,
@@ -557,6 +562,11 @@ const sealedWhy = "An encrypted manifest's envelope shows only that its writer c
 // Error says which key the manifest is sealed under, what that key was judged
 // against, and how to trust it.
 func (e *ManifestKeyError) Error() string {
+	if e.Writer != "" && e.DataKey != "" && e.Denied {
+		return e.writerError(fmt.Sprintf("upload %s, a plaintext version, records its data under KMS key %s, and this "+
+			"writer may not read that data to see how it is stored (S3 refused the HEAD of %s)", e.UploadID, e.Key,
+			e.DataKey))
+	}
 	if e.Writer != "" && e.DataKey != "" {
 		// #2363 review 3; #2402 review 5: Key is "" for data S3 reports
 		// stored with SSE-KMS under no key ID.
@@ -1070,7 +1080,7 @@ func (e *ManifestUncheckedError) Error() string {
 			"manifest until it is checked. %[6]sIf you deleted or lost them, store upload %[3]s's missing data objects "+
 			"again, under the dataset's KMS key, or write a full version, which builds on none %[5]s. Otherwise "+
 			"someone deleted them: treat the dataset as tampered with", e.UploadID, e.Location, e.Below, e.Err,
-			fullVersionWays, deniedWay(e.Denied, "reader"))
+			fullVersionWays, deniedWay(e.Denied))
 	}
 	if e.Below != "" {
 		// #2541: no flag is named, as none gets past it.
@@ -1089,15 +1099,18 @@ func (e *ManifestUncheckedError) Error() string {
 		"checked", e.UploadID, e.Location, e.Err)
 }
 
-// deniedWay is, for data S3 refused the HEADs of (denied), the way past it
-// when the objects are there, for who reads them (#2573 review round 2, N5);
-// "" otherwise.
-func deniedWay(denied bool, who string) string {
+// deniedWay is, for data S3 refused a reader the HEADs of (denied), the
+// way past it when the objects are there (#2573 review round 2, N5): the
+// HEAD takes s3:GetObject, and the read that follows kms:Decrypt; "" otherwise.
+// A writer isn't told so: one S3 refuses is judged by the key the version's
+// manifest records (keysBelowPlaintext, review round 3, B1), and a
+// write-only one may read no data, by design (#613).
+func deniedWay(denied bool) string {
 	if !denied {
 		return ""
 	}
-	return "If they are there, S3 refused this " + who + ": give it s3:GetObject on them, and kms:Decrypt on their " +
-		"key, and run it again. "
+	return "If they are there, S3 refused this reader: give it s3:GetObject on them, and kms:Decrypt on their key " +
+		"to read them, and run it again. "
 }
 
 // Unwrap returns ErrManifestUnchecked and Err.
@@ -1952,7 +1965,11 @@ func (g *ManifestStorageGuard) Missing() []string {
 // records its data under (data_kms_key_id) instead, or when it records none,
 // the nearest older version's: CargoShip stores a manifest that records one
 // under a KMS key, so one stored under none is refused. That can't tell one
-// KMS key from another, as the data's own storage can.
+// KMS key from another, as the data's own storage can. Below a version sealed
+// over plaintext ones, or one this writer would seal, data shown gone is
+// refused instead, whatever is trusted, as every read leaves a version
+// sealed over it unchecked (#2569); a HEAD S3 refused is judged by the key
+// the manifest records, with a note (#2573 review round 3, B1).
 //
 // #2363: each encrypted version is judged by the key it is sealed under: a
 // writer skipped them, so it built each new version on one planted under
@@ -2201,12 +2218,16 @@ func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refu
 		if flag := g.trustedKey(e.key); flag != "" {
 			what := fmt.Sprintf("the data of upload %s, %s, a plaintext version this writer builds on, is stored under "+
 				"KMS key %s", e.below, e.object, e.key)
+			if e.denied {
+				what = fmt.Sprintf("upload %s, a plaintext version this writer builds on, whose data this writer may not "+
+					"read (S3 refused the HEAD of %s), records its data under KMS key %s", e.below, e.object, e.key)
+			}
 			g.notes = append(g.notes, fmt.Sprintf("trusted on request (%s): %s, not this writer's own key %s",
 				g.trustedBy(flag), what, g.writerKeys[0]))
 			return
 		}
 		refusal := &ManifestKeyError{UploadID: e.below, Location: pm.location, Key: e.key, Want: overKey, DataKey: e.object,
-			DataUploadID: e.below, Writer: g.writerKeys[0], Over: over, TrustIn: g.trustIn}
+			DataUploadID: e.below, Writer: g.writerKeys[0], Over: over, TrustIn: g.trustIn, Denied: e.denied}
 		g.refused = append(g.refused, refusal)
 		errs = append(errs, refusal)
 	}
@@ -2237,8 +2258,12 @@ func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refu
 
 // keyBelow is data under a KMS key that keysBelowPlaintext found: its key,
 // "" when S3 names none, the object, and the version whose data it is.
+// denied is set when S3 refused this writer the HEAD of that version's data
+// (403), and key is the one its manifest records (#2573 review round 3, B1),
+// object the first looked for.
 type keyBelow struct {
 	key, object, below string
+	denied             bool
 }
 
 // keysBelowPlaintext returns the data under a KMS key at or below chain
@@ -2259,12 +2284,20 @@ type keyBelow struct {
 // past a deletion-only version whose manifest is stored under overKey, which
 // a read's walk takes as data under it (rotatedTo): that shows the key it is
 // stored under, not that a key below is that one. A version none of whose
-// data was seen, missing or a HEAD of it refused, is err too, whatever is
-// trusted (#2569): a read leaves a version sealed over it unchecked, so a
+// data was seen, as its objects looked for are missing, is err too, whatever
+// is trusted (#2569): a read leaves a version sealed over it unchecked, so a
 // version this writer seals over it, or builds on above one sealed over it,
 // would be refused by every read. #2559 judged it by the key its manifest
 // records, which passed one recording the writer's key, or none, and which
-// whoever deleted its objects could store again to record theirs.
+// whoever deleted its objects could store again to record theirs. #2573
+// review round 3, B1: when S3 refused this writer the HEAD (403) and showed
+// none missing, it is judged by the key its manifest records, as before,
+// with a note. S3 refuses a write-only fleet writer, which may read its
+// manifests but no data (#613), each HEAD of data, so refusing it refused
+// every such writer that seals over its own plaintext dataset, on every
+// cycle. A writer that can't see the data accepts that limit (CheckChain):
+// a read that may see it checks it, and refuses a version sealed over it
+// when it isn't there.
 func (g *ManifestStorageGuard) keysBelowPlaintext(ctx context.Context, from int, overKey string) ([]keyBelow, error) {
 	var found []keyBelow
 	var failed error // #2541: the first data whose key wasn't shown, which no trust flag gets past
@@ -2286,6 +2319,19 @@ func (g *ManifestStorageGuard) keysBelowPlaintext(ctx context.Context, from int,
 					"it, by the key of each data under a KMS key below it, and nothing shows the key of this data: no key "+
 					"trusted names it, so no flag gets past this", ErrManifestUnchecked, v.id, o.err)
 			}
+		case !o.found && o.key != "" && o.denied != nil && len(o.missing) == 0:
+			// #2573 review round 3, B1: and on below it, as for data found.
+			note := fmt.Sprintf("this writer couldn't check the data of upload %s, a plaintext version it builds on: S3 "+
+				"refused the HEAD of %s, as it does a write-only writer each one, so the version is judged by the key "+
+				"its manifest records (%s). A read of the dataset that may read its data checks it: one through a "+
+				"version sealed over it is refused if that data isn't there", v.id, o.key, recordedKeyName(v.claim))
+			if !slices.Contains(g.notes, note) {
+				g.notes = append(g.notes, note)
+			}
+			if v.claim != "" && !encryption.SameKey(v.claim, overKey) {
+				found = append(found, keyBelow{key: v.claim, object: o.key, below: v.id, denied: true})
+			}
+			past = true
 		case !o.found && o.key != "":
 			// #2569: and on below it.
 			if failed == nil {
@@ -2296,9 +2342,9 @@ func (g *ManifestStorageGuard) keysBelowPlaintext(ctx context.Context, from int,
 				failed = fmt.Errorf("%w: upload %s: its data wasn't seen (%s). A version sealed over plaintext ones is "+
 					"judged, as a read judges it, by the key of each data under a KMS key below it, and nothing shows the "+
 					"key of this data: no key trusted names it, so no flag gets past this, and every read refuses a "+
-					"version sealed over it. %sIf you deleted or lost them, store upload %s's missing data objects again, "+
+					"version sealed over it. If you deleted or lost them, store upload %s's missing data objects again, "+
 					"under the dataset's KMS key, or write a full version, which builds on none %s",
-					ErrManifestUnchecked, v.id, g.unseenOf(o).Error(), deniedWay(o.denied != nil, "writer"), v.id, way)
+					ErrManifestUnchecked, v.id, g.unseenOf(o).Error(), v.id, way)
 			}
 			past = true
 		case !o.found || !o.enc.KMS():
@@ -3814,10 +3860,22 @@ func (g *ManifestStorageGuard) uncheckedBelow(sm *storedManifest, below string, 
 // access, nor for no data found (CheckHead).
 func (g *ManifestStorageGuard) unseenOf(o *ownData) error {
 	if o.denied != nil {
-		return errors.New(o.denied.Error() + "; S3 answers 403 for a missing object to a caller without s3:ListBucket")
+		// #2573 review round 3: a role with s3:ListBucket on the prefix, and
+		// no s3:GetObject on the data, gets 403 for each object there.
+		return errors.New(o.denied.Error() + "; S3 answers 403 for an object the caller may not read (no s3:GetObject " +
+			"on it), and for a missing one to a caller without s3:ListBucket")
 	}
 	return fmt.Errorf("none of its data objects looked for is there, the first s3://%s/%s: S3 has no object there, "+
 		"nor at any other key a read looks for it at", g.bucket, o.key)
+}
+
+// recordedKeyName names claim, the KMS key a version's manifest records its
+// data under, in a writer's note (#2573 review round 3, B1).
+func recordedKeyName(claim string) string {
+	if claim == "" {
+		return "it records none"
+	}
+	return claim
 }
 
 // rotatedTo reports whether chain version k, a plaintext version that names

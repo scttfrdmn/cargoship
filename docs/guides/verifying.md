@@ -444,7 +444,8 @@ does a version left unchecked for data below a sealed one that wasn't seen or
 was stored over, which stays so: those lines, and the refusals of `--deep` and
 of a read, name the ways out instead, storing the data again or writing a full
 version. For a HEAD S3 refused, they name first what a reader needs when the
-objects are there: `s3:GetObject` on them, and `kms:Decrypt` on their key. A
+objects are there: `s3:GetObject` on them, and `kms:Decrypt` on their key to
+read them. A
 read refused for a plaintext version beside such a version says, after the flag
 it names, that the rest is unchecked whatever is trusted. A version
 refused for its data found outside KMS, as stored over or by how its manifest
