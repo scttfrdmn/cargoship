@@ -1622,6 +1622,28 @@ It reads the partial manifest, since there is no final one, and says so
 `uploads/<id>/`, the chunks stored after the last save included, and the partial
 manifest last. An object there that another upload's manifest names is kept.
 
+A direct upload that a release before v0.52.0 made to a prefix with an
+interior `//`, or a `.` or `..` segment (`s3://b/x//y`), stored its files
+under the prefix as `path.Join` cleaned it, `x/y/uploads/<upload-id>/files/`,
+apart from its partial manifest under `x//y/uploads/<upload-id>/`. Since
+v0.54.0 `delete` deletes them there too, as it does a completed upload's: the
+files the partial manifest names (`Collapsed prefix:` in the plan), the copies
+of them a resume kept (`Copies:`), and the files the run stored there after it
+last saved the partial manifest, which names none of them (`Not in
+manifest:`), by the rule a resume's sweep deletes those by. It keeps each in an
+upload root that holds an upload's manifest, as that upload's (`Kept:`), and a
+copy, or a file the partial manifest doesn't name, in an upload root below
+`x/y/uploads/<upload-id>/`, which may be another upload's. If S3 denies listing
+`x/y/uploads/<upload-id>/files/` while the partial manifest names a file there,
+it deletes nothing, and names that prefix: allow `s3:ListBucket` on it, and run
+`delete` again. Before, it deleted only what was under the upload's own roots,
+left those files stored and billed, and said `Deletion complete!`; v0.53.0
+counted the files the partial manifest names as `Already gone`
+([#2568](https://github.com/scttfrdmn/cargoship/issues/2568)). If you deleted
+such an upload before, check that `x/y/uploads/<upload-id>/` holds no
+`manifest…` object, then remove what is left there by hand, as for [the copies
+at the bucket root](#copies-at-the-bucket-root-from-before-v0-52-0).
+
 A copy of an interrupted upload under another upload ID keeps a partial
 manifest that records the original's ID, and `delete --allow-relocated`
 deletes only the copy's own objects. Since v0.54.0 the line names the copy,

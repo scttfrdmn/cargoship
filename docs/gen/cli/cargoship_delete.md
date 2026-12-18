@@ -37,7 +37,13 @@ last. Since a running upload saves that partial manifest every 30 seconds,
 delete refuses one saved less than 5 minutes ago: the upload may still be
 running. It also refuses while anything else under uploads/&lt;id&gt;/ was written
 in the last 5 minutes, since a running upload whose partial manifest can't be
-saved shows only by the chunks it stores.
+saved shows only by the chunks it stores. A direct one that a release before
+v0.52.0 stored to a prefix with a // or a . or .. segment (s3://BUCKET/X//Y)
+has its files under that prefix with them collapsed, X/Y/uploads/&lt;id&gt;/files/.
+They go with it, as a completed upload's do, and so do the files its run
+stored there after it last saved the partial manifest, by the rule a resume
+deletes those by: none in an upload root that holds an upload's manifest
+(https://github.com/scttfrdmn/cargoship/issues/2568).
 
 An interrupted upload whose partial manifest can't be read (it is corrupt, or
 under a KMS key you can't use) is refused, since that manifest says what the
