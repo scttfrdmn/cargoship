@@ -206,6 +206,31 @@ reader then judges the key against the dataset's:
   when it isn't seen, is judged as each object of it is read, as before. A
   chain with no version sealed over a plaintext one still reads when a
   version's objects are lost (#1634): a read of a lost object fails.
+  A version there whose data is under one KMS key, while its manifest records
+  another for it, is a change of key between the two, which reads only with
+  both keys trusted, and a writer under the data's key refuses it unless the
+  recorded key is trusted too
+  ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)). Before, only
+  the data's key was judged. So someone who may store objects in the bucket
+  stored a version's data again under their key, and its manifest, as it was,
+  under that key too, which the version's own check accepts. A version sealed
+  under their key over it then passed every read with no flag: its data
+  matched the seal key. The two keys disagree, which is the evidence. A
+  manifest that records no key, or records an alias, which names no one key,
+  is judged as before. So is data stored, with its version's manifest, before
+  v0.44.0, as above.
+  **What this can't detect:** someone who stores the data again under their
+  key, and the version's manifest again with the record edited to their key
+  (or the data outside KMS, and the record edited to no key), leaves nothing
+  that disagrees. A plaintext manifest has no integrity of its own, and
+  storing it again needs only `s3:PutObject`, so nothing in the chain shows
+  that history was rewritten. Only the bucket's controls close that:
+  versioning, with each overwrite kept for an audit to find; S3 Object Lock,
+  so no version's objects can be stored over; or no `s3:PutObject` on the
+  dataset's prefix for any role you don't trust to write the dataset. Deleting
+  the objects instead (#2569, above) is refused, so this is the route left to
+  someone who may store objects, and it takes that permission and a KMS key
+  they may use, as any plant does.
 - **Each data object read** through an encrypted manifest must be stored under the
   key that manifest is sealed under. An object under another key is refused, and
   so is one outside KMS, with SSE-S3 or no encryption: anyone who may write to the
@@ -690,7 +715,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   storing an object under it takes, can write a plaintext manifest the check
   accepts. Each fleet writer is allowed that for its own prefix, so a compromised
   writer can replace its own manifests with ones that pass. Data that isn't under a
-  KMS key leaves nothing to check against. The check shows only that a plaintext
+  KMS key leaves nothing to check against. Nor does a version's data stored again
+  under another key with its manifest stored again recording that key, below an
+  encrypted version too
+  ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575), above): only
+  versioning, S3 Object Lock or no `s3:PutObject` for roles you don't trust
+  close that. The check shows only that a plaintext
   manifest was written by someone who may use the key. An encrypted manifest
   shows the same of the key it is sealed under, and that key is judged as
   [above](#encrypted-manifests-and-the-key-they-are-sealed-under).

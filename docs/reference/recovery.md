@@ -809,6 +809,33 @@ build on it. Find out why the objects are gone:
   them, or a bucket policy denies it. Fix the permission and run the command
   again.
 
+#### Data under another key than its manifest records
+
+```
+restore refused: upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz is sealed under KMS key arn:aws:kms:…:key/NEW, but the data of upload 20261203-…, the version it builds on, is stored with SSE-KMS under arn:aws:kms:…:key/NEW (object …), while its manifest records its data under arn:aws:kms:…:key/OLD. … a change of key is trusted only when both keys are. If arn:aws:kms:…:key/OLD and arn:aws:kms:…:key/NEW are both keys of this dataset (a move from …/OLD to …/NEW, as storing upload 20261203-…'s data again under …/NEW, and not its manifest, makes: if nobody you know did, someone else stored it), pass --trust-manifest-key arn:aws:kms:…:key/OLD --trust-manifest-key arn:aws:kms:…:key/NEW. …
+```
+
+Since v0.54.0 a version below an encrypted one is judged by the key its
+manifest records as well as by the key its data is stored under
+([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)). When they
+disagree, its data was stored again under another key, and its manifest
+wasn't written again. `sync`, `upload --incremental` and a `ghostship` cycle
+refuse it too, naming the recorded key, unless that key is trusted.
+
+- **You stored the data again under the new key** (an in-place
+  `aws s3 cp --sse aws:kms --sse-kms-key-id NEW`, or S3 Batch Operations): both
+  keys are this dataset's. Pass `--trust-manifest-key` with each, or write a
+  full version under the new key
+  (`sync --force --kms-key-id NEW --encrypt-manifest`), after which a read of
+  the new version needs no flag.
+- **Nobody you know did.** Treat it as an incident: storing a version's data
+  again under another key, over the dataset's own, is how a version planted
+  under that key got its own files read. Don't trust the key. Check who may
+  store objects in the bucket, and its CloudTrail data events. Someone who
+  also edited the manifest's record leaves nothing to find here
+  ([security](/project/security)): only the bucket's versioning, S3 Object
+  Lock, or no `s3:PutObject` for roles you don't trust close that.
+
 #### An encrypted manifest sealed under another key
 
 ```

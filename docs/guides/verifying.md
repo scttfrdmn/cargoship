@@ -397,7 +397,12 @@ to three of its objects, until one is there. They stop at the first one stored
 under a KMS key, and only then HEAD the manifest object too. Below a version
 sealed over a plaintext one, they go on, past data under the key it is sealed
 under, down to the first encrypted version, since each key there must be that
-key ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). That is up to
+key ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). So must the
+key each version's manifest records for its data, when it names one: data under
+the seal key whose manifest records another key is a change of key between the
+two, which `verify` reports as not trusted and every read refuses unless both
+keys are trusted ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)).
+That is up to
 one more HEAD for each plaintext version below the first encrypted one, until a
 full version, or a `dataset prune` that compacts those versions, shortens the
 chain. They go on past a HEAD there that fails, or data stored over, too, which

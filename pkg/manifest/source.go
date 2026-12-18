@@ -546,6 +546,14 @@ type ManifestKeyError struct {
 	// names it (ManifestStorageGuard.TrustListedIn, #2430 review): "" for
 	// --trust-manifest-key.
 	TrustIn string
+	// Found is, for a refusal of a plaintext version's data DataKey whose
+	// manifest records another KMS key for it than the key S3 reports the
+	// data stored under (#2575), that key: Want, or for a writer's refusal
+	// Key, is then the key the manifest records. The two disagree, as when
+	// the data was stored again under another key, and its manifest was
+	// not written again: a change of key between them, which is trusted
+	// only when both keys are.
+	Found string
 }
 
 // sealedWhy is why a manifest sealed under another key than its dataset's is
@@ -560,8 +568,12 @@ func (e *ManifestKeyError) Error() string {
 	if e.Writer != "" && e.DataKey != "" {
 		// #2363 review 3; #2402 review 5: Key is "" for data S3 reports
 		// stored with SSE-KMS under no key ID.
+		stored := dataKeyName(e.Key)
+		if e.Found != "" {
+			stored = dataKeyName(e.Found) + ", " + recordedKeyWhy + e.Key // #2575
+		}
 		return e.writerError(fmt.Sprintf("the data of upload %s, %s, a plaintext version, is stored %s", e.UploadID,
-			e.DataKey, dataKeyName(e.Key)))
+			e.DataKey, stored))
 	}
 	if e.Key == "" {
 		return fmt.Sprintf("upload %s's encrypted manifest %s was read, but KMS didn't report which key unwrapped its data "+
@@ -851,8 +863,18 @@ func (e *ManifestKeyError) judged() string {
 	if e.Data != nil {
 		return fmt.Sprintf("the data of upload %s, %s, is stored %s (object %s)", whose, where, *e.Data, e.DataKey)
 	}
+	if e.Found != "" {
+		// #2575: the key its manifest records isn't the key its data is under.
+		return fmt.Sprintf("the data of upload %s, %s, is stored with SSE-KMS under %s (object %s), %s%s", whose, where,
+			e.Found, e.DataKey, recordedKeyWhy, want)
+	}
 	return fmt.Sprintf("the data of upload %s, %s, is stored with SSE-KMS under %s (object %s)", whose, where, want, e.DataKey)
 }
+
+// recordedKeyWhy is how a refusal says that the KMS key a plaintext
+// version's manifest records for its data isn't the key the data is stored
+// under (#2575), followed by the key it records.
+const recordedKeyWhy = "while its manifest records its data under "
 
 // way says how past the refusal. Each value one of its commands gives a
 // flag is quoted for the shell the user pastes it into (shellarg.Quote,
@@ -887,6 +909,12 @@ func (e *ManifestKeyError) way() string {
 		// name.
 		from, to := e.Want, e.Key
 		how := "as a sync with --kms-key-id " + shellarg.Quote(e.Key) + " after one with " + e.Want + " makes"
+		if e.Found != "" {
+			// #2575: the data was stored again under the key it is under,
+			// and its manifest wasn't.
+			how = fmt.Sprintf("as storing upload %s's data again under %s, and not its manifest, makes: if nobody you "+
+				"know did, someone else stored it", e.Below, e.Found)
+		}
 		if e.Parent == "" {
 			from, to = e.Key, e.Want
 			before := "v0.52.0"
@@ -899,7 +927,7 @@ func (e *ManifestKeyError) way() string {
 		way := fmt.Sprintf("a change of key is trusted only when both keys are. If %s and %s are both keys of this "+
 			"dataset (a move from %s to %s, %s), %s. If either isn't a key you know, someone else sealed or stored that "+
 			"version, and the dataset was tampered with", from, to, from, to, how, e.trustArgs(from, to))
-		if !e.Sealed && !e.Recorded {
+		if !e.Sealed && !e.Recorded && e.Found == "" {
 			// #2421 review: S3 reports the ARN of the key an object is
 			// stored under, the AWS managed key's too. A recorded key is the
 			// --kms-key-id its writer passed.
@@ -2187,12 +2215,16 @@ func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refu
 		if flag := g.trustedKey(e.key); flag != "" {
 			what := fmt.Sprintf("the data of upload %s, %s, a plaintext version this writer builds on, is stored under "+
 				"KMS key %s", e.below, e.object, e.key)
+			if e.found != "" {
+				what = fmt.Sprintf("the data of upload %s, %s, a plaintext version this writer builds on, is stored under "+
+					"KMS key %s, %s%s", e.below, e.object, e.found, recordedKeyWhy, e.key) // #2575
+			}
 			g.notes = append(g.notes, fmt.Sprintf("trusted on request (%s): %s, not this writer's own key %s",
 				g.trustedBy(flag), what, g.writerKeys[0]))
 			return
 		}
 		refusal := &ManifestKeyError{UploadID: e.below, Location: pm.location, Key: e.key, Want: overKey, DataKey: e.object,
-			DataUploadID: e.below, Writer: g.writerKeys[0], Over: over, TrustIn: g.trustIn}
+			DataUploadID: e.below, Writer: g.writerKeys[0], Over: over, TrustIn: g.trustIn, Found: e.found}
 		g.refused = append(g.refused, refusal)
 		errs = append(errs, refusal)
 	}
@@ -2225,6 +2257,9 @@ func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refu
 // "" when S3 names none, the object, and the version whose data it is.
 type keyBelow struct {
 	key, object, below string
+	// found is, when key is the key below's manifest records for its data,
+	// the other key object is stored under (#2575).
+	found string
 }
 
 // keysBelowPlaintext returns the data under a KMS key at or below chain
@@ -2298,6 +2333,11 @@ func (g *ManifestStorageGuard) keysBelowPlaintext(ctx context.Context, from int,
 			past = true
 		default:
 			found = append(found, keyBelow{key: o.enc.KMSKeyID, object: o.key, below: v.id})
+			if g.recordedKeyDiffers(ctx, k, g.manifestOf(ctx, v.id), o) {
+				// #2575: and the key its manifest records, as a read judges
+				// it.
+				found = append(found, keyBelow{key: v.claim, object: o.key, below: v.id, found: o.enc.KMSKeyID})
+			}
 			past = true
 		}
 	}
@@ -3721,6 +3761,14 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 			}
 		case o.found && o.enc.KMS():
 			if encryption.SameKey(o.enc.KMSKeyID, key) {
+				if g.recordedKeyDiffers(ctx, k, pm, o) {
+					// #2575: and the key its manifest records, which isn't.
+					r := refusal
+					r.Want, r.Below, r.DataKey, r.Found = g.chain.versions[k].claim, below, o.key, o.enc.KMSKeyID
+					if verdict := g.refuseKey(&r); verdict != nil {
+						return ended(verdict, walk{})
+					}
+				}
 				matched = true // #2515: and on below it
 				continue
 			}
@@ -3728,6 +3776,15 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 			r.Want, r.Below, r.DataKey = o.enc.KMSKeyID, below, o.key
 			if verdict := g.refuseSealedData(ctx, pm, &r, o.stored); verdict != nil {
 				return ended(verdict, walk{})
+			}
+			if g.recordedKeyDiffers(ctx, k, pm, o) {
+				// #2575: trusted, or its age excused, and the key its
+				// manifest records, which isn't its data's either.
+				r := refusal
+				r.Want, r.Below, r.DataKey, r.Found = g.chain.versions[k].claim, below, o.key, o.enc.KMSKeyID
+				if verdict := g.refuseKey(&r); verdict != nil {
+					return ended(verdict, walk{})
+				}
 			}
 			w.found = true
 		case o.found:
@@ -3777,6 +3834,34 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 		}
 	}
 	return ended(nil, w)
+}
+
+// recordedKeyDiffers reports whether the KMS key chain version k's
+// plaintext manifest pm records its data under isn't the key S3 reports its
+// data object o stored under (#2575). Below a version sealed over plaintext
+// ones the walk judged each version by the key its data is under (#2515), and
+// never by the key its manifest records, so someone who may store objects
+// stored the data a version's HEAD finds again under their key, and its
+// manifest, as it was, under that key too, and a version they sealed under
+// it over the dataset's read with no flag (#2573 review, probe E2): the data
+// matched the seal key, and the version's own check passed its manifest
+// stored under the key of its data. The two keys disagree, which is the
+// evidence, and is judged as the change of key it shows, from the key the
+// manifest records to the key its data is under. A manifest that records no
+// key, or an alias, which names no one key (#2421 review 4), shows nothing
+// to compare, as before, and neither does data stored, with its version's
+// manifest, before v0.44.0, when CargoShip stored a --kms-key-id upload's
+// data under the bucket's default key (#946).
+//
+// A manifest stored again that records the key its data is stored under, or
+// no key, shows nothing either (probes E3 and J3): a plaintext manifest has no
+// integrity of its own, so only the bucket's controls close that.
+func (g *ManifestStorageGuard) recordedKeyDiffers(ctx context.Context, k int, pm *storedManifest, o *ownData) bool {
+	claim := g.chain.versions[k].claim
+	if !encryption.NamesOneKey(claim) || encryption.SameKey(claim, o.enc.KMSKeyID) {
+		return false
+	}
+	return !g.before(o.stored) || !g.storedBefore(ctx, pm)
 }
 
 // uncheckedBelow records that sealed version sm's walk below (sealedWalk)
