@@ -1191,16 +1191,27 @@ func (pm *PricingManager) calculateChargedSize(fileCount int, totalSizeGB float6
 	return pricingfallback.ChargedSizeGB(storageClass, fileCount, totalSizeGB, avgFileSizeKB)
 }
 
+// over says x, a figure worked in floating point, is over threshold by more
+// than its last bits: a billionth of threshold, but never a millionth. The
+// first year's cost and saving are each 12 months and the upload, and Go
+// may fuse the multiplication into the sum, so a saving of exactly 75% of
+// the cost read 75.000000000000014% (#2576), as the costs package's did
+// (#2556).
+func over(x, threshold float64) bool {
+	return x-threshold > math.Min(1e-9*math.Max(1, math.Abs(threshold)), 1e-6)
+}
+
 // generateRecommendations generates cost optimization recommendations
 func (pm *PricingManager) generateRecommendations(stats FileStatistics, storageClass config.StorageClass, savings SavingsBreakdown) []string {
 	var recommendations []string
 
-	// Savings percentage recommendations, of the first year's cost (#2522)
-	if savings.SavingsPercentage > 75 {
+	// Savings percentage recommendations, of the first year's cost (#2522),
+	// for over the share by more than its last bits (#2576).
+	if over(savings.SavingsPercentage, 75) {
 		recommendations = append(recommendations, "🎉 Excellent! CargoShip chunking saves >75% of this workload's first-year cost")
-	} else if savings.SavingsPercentage > 50 {
+	} else if over(savings.SavingsPercentage, 50) {
 		recommendations = append(recommendations, "✅ Great! CargoShip chunking saves >50% of this workload's first-year cost")
-	} else if savings.SavingsPercentage > 25 {
+	} else if over(savings.SavingsPercentage, 25) {
 		recommendations = append(recommendations, "👍 Good! CargoShip chunking saves >25% of this workload's first-year cost")
 	}
 
