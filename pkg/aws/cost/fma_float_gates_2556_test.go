@@ -138,3 +138,42 @@ func TestProjectBudgetStatus_ProjectsOverOnlyOverTheCap(t *testing.T) {
 		})
 	}
 }
+
+// TestPeriodVolume_ProjectsOverOnlyOverTheQuota is the rule above in a
+// budget period's volume (#2556's review, round 2): its projection is the
+// period's (BudgetPeriod.ProjectEndOfPeriodSpend), of GB, and its
+// will_exceed_volume took a projection of exactly the quota as over it,
+// where its will_exceed_budget no longer did. June 2024 has 30 days: on
+// June 6, 5 have passed and 24 remain.
+func TestPeriodVolume_ProjectsOverOnlyOverTheQuota(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		volume, quota float64
+		day           int
+		over          bool
+	}{
+		{"0.05 GB on June 6, a quota of 0.29 GB: over on arm64", 0.05, 0.29, 6, false},
+		{"0.10 GB on June 6, a quota of 0.58 GB: over on arm64", 0.10, 0.58, 6, false},
+		{"0.20 GB on June 5, a quota of 1.45 GB: over on arm64", 0.20, 1.45, 5, false},
+		{"0.01 GB on June 2, a quota of 0.29 GB: over on amd64", 0.01, 0.29, 2, false},
+		{"0.02 GB on June 3, a quota of 0.29 GB: over on amd64", 0.02, 0.29, 3, false},
+		{"0.10 GB on June 6, a quota of 0.57 GB", 0.10, 0.57, 6, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateBudgetStore(t)
+			m, err := NewManager(testCostConfig(), aws.Config{}, nil)
+			require.NoError(t, err)
+			now := time.Date(2024, 6, tc.day, 12, 0, 0, 0, time.UTC)
+			m.GetReporter().RecordCost(CostRecord{ProjectID: "p", SizeGB: tc.volume,
+				Timestamp: time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC), Currency: "USD"})
+			p := config.BudgetPeriod{Type: config.BudgetPeriodMonthly, MaxVolumeGB: tc.quota}
+			start, end, err := p.GetPeriodBounds(now)
+			require.NoError(t, err)
+
+			status := map[string]interface{}{}
+			m.addPeriodVolume(status, p, start, end, now)
+			require.InDelta(t, tc.volume*29/float64(tc.day-1), status["projected_eop_volume"], 1e-12)
+			assert.Equal(t, tc.over, status["will_exceed_volume"])
+		})
+	}
+}

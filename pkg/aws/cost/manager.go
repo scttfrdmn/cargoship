@@ -989,7 +989,7 @@ func (m *Manager) addPeriodVolume(status map[string]interface{}, p config.Budget
 	if rateErr == nil && projErr == nil {
 		status["daily_volume_burn_rate"] = rate
 		status["projected_eop_volume"] = projected
-		status["will_exceed_volume"] = projected > p.MaxVolumeGB
+		status["will_exceed_volume"] = config.ProjectionExceeds(projected, p.MaxVolumeGB) // as the cost's (#2556's review)
 	}
 }
 
