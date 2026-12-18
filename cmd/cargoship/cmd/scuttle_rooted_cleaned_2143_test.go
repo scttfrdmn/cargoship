@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"maps"
+	"strings"
 	"testing"
 
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -26,8 +27,15 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 	const root = "/x/y/uploads/V/"
 	manifestOf := func(prefix string) []byte {
 		t.Helper()
+		// #2141 (c) review: a manifest that records x//y names its file under
+		// x/y/uploads/V/, where such an upload stored it. One that named it
+		// under the rooted root would be held by what is there.
+		key := root + "files/a.txt"
+		if !manifest.IsRootedPrefix(prefix) {
+			key = strings.TrimPrefix(key, "/")
+		}
 		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: prefix, SourcePath: "/src",
-			TotalFiles: 1, Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: root + "files/a.txt", Size: 1}}}
+			TotalFiles: 1, Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: key, Size: 1}}}
 		data, err := m.ToJSON()
 		require.NoError(t, err)
 		return data
@@ -57,10 +65,19 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"}, gets: true,
 			want: []string{"upload V, whose manifest \"s3://b/x//y/uploads/V/manifest.json\" can't be read to tell whether it " +
 				"records the prefix \"/x//y\"", "and objects are under s3://b//x/y/uploads/V/"}},
-		{name: "a partial manifest alone", sweep: "x//y/",
+		// #2141 (c) review: an interrupted upload is judged by its partial
+		// manifest.
+		{name: "a partial manifest alone, which can't be read", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.partial.json.gz", root + "files/a.txt"},
-			want: []string{"upload V, of which no final manifest under the prefix can be read to tell whether it records the " +
-				"prefix \"/x//y\""}},
+			want: []string{"upload V, whose partial manifest \"s3://b/x//y/uploads/V/manifest.partial.json.gz\" can't be read " +
+				"to tell whether it records the prefix \"/x//y\""}},
+		{name: "a partial manifest alone, which records /x//y", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.partial.json.gz", root + "files/a.txt"},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.partial.json.gz": manifestOf("/x//y")},
+			want:   []string{"upload V, whose partial manifest records the prefix \"/x//y\""}},
+		{name: "a partial manifest alone, which records x//y", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.partial.json.gz", root + "files/a.txt"},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.partial.json.gz": manifestOf("x//y")}},
 		{name: "S3 denies listing that root", sweep: "x//y/", denied: "b/" + root,
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("/x//y")}, gets: true,
@@ -91,7 +108,7 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 			if tc.denied != "" {
 				f.deniedPrefixes[tc.denied] = true
 			}
-			err = refuseRootedSweep(ctx, f, "b", tc.sweep, maps.Keys(before))
+			err = refuseRootedSweep(ctx, f, fakeSweepManifests(f), "b", tc.sweep, maps.Keys(before))
 			if tc.want == nil {
 				require.NoError(t, err)
 			} else {

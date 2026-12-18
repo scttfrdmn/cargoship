@@ -47,8 +47,12 @@ upload to s3://b//p under /p/uploads/&lt;id&gt;/, its sync of s3://b//p/ under
 the prefix (p/uploads/&lt;id&gt;/) and left data in that root, which isn't under
 it. While such a root of an upload under the prefix holds objects, scuttle
 refuses, in a dry run too, naming the root, the objects there and the
-scuttle of it to run first, and deletes nothing. It refuses too when it
-can't tell, as for an encrypted manifest or a root S3 denies listing.
+scuttle of it to run first, and deletes nothing. An upload is judged by the
+manifest restore reads, an encrypted one decrypted with your own KMS access,
+or by an interrupted upload's partial manifest. When that can't be read, it
+refuses while such a root holds objects or S3 denies listing it, and names
+the grant that would tell: s3:ListBucket on /p/uploads/ or kms:Decrypt on
+the manifest's key.
 
 When a budget store exists, what S3 confirms it deleted closes the accrual
 ledger's entries of the uploads under the prefix, booking the rest of a

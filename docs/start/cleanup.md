@@ -143,8 +143,11 @@ the prefix (`p/uploads/<id>/`) and left data in that root, which isn't under the
 prefix. While such a root holds objects, scuttle refuses, in a dry run too, and
 deletes nothing. It names the root, the objects there and the scuttle of the root to
 run first ([#2143](https://github.com/scttfrdmn/cargoship/issues/2143),
-[#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). It refuses too when it
-can't tell, as for an encrypted manifest or a root S3 denies listing.
+[#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). An upload is judged by the
+manifest restore reads, an encrypted one decrypted with your own KMS access, or by an
+interrupted upload's partial manifest. When that can't be read, scuttle refuses while
+such a root holds objects or S3 denies listing it, and names the grant that would tell:
+`s3:ListBucket` on `/p/uploads/`, or `kms:Decrypt` on the manifest's key.
 :::
 
 Other commands also remove data. `dataset prune`, `balance --execute` and

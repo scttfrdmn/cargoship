@@ -3,11 +3,15 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -55,4 +59,45 @@ func TestScuttle_RefusesWhileARootedRootHoldsAnUploadsData(t *testing.T) {
 	out, err = runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", prefix, "--force", "--region", testRegion)
 	require.NoError(t, err, "then the scuttle of the prefix:\n%s", out)
 	assert.Empty(t, e.keysUnder(t, prefix, id))
+}
+
+// TestScuttle_ReadsAnEncryptedManifestToJudgeWhatARootedRootHolds pins the
+// #2141 (c) review against the emulator. Upload V, under p, has an
+// encrypted manifest that records p, and another tool's object is under
+// /p/uploads/<id>/. Nothing read of the manifest told whether it records "/p",
+// so the scuttle of p was refused. It is read now as restore reads it, with
+// the caller's own KMS access: it records p, so the object there is another's,
+// and the scuttle goes on, leaving it. While KMS won't decrypt it, the
+// scuttle is refused, naming the manifest, the root and the object, and
+// deletes nothing.
+func TestScuttle_ReadsAnEncryptedManifestToJudgeWhatARootedRootHolds(t *testing.T) {
+	e := newVersionedUploadEmulator(t)
+	ctx := context.Background()
+	prefix := fmt.Sprintf("scuttle-sealed-2141-%d", time.Now().UnixNano())
+	key := e.newKey(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": strings.Repeat("a", 64<<10)})
+	id := e.uploadedIDWith(t, src, prefix, "--project", "p", "--kms-key-id", key, "--encrypt-manifest")
+	stray := "/" + prefix + "/uploads/" + id + "/other-tool.bin"
+	_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(stray),
+		Body: strings.NewReader("x")})
+	require.NoError(t, err)
+	manifests := e.keysUnder(t, prefix, id)
+	require.NotEmpty(t, manifests)
+
+	_, err = e.kms.DisableKey(ctx, &kms.DisableKeyInput{KeyId: aws.String(key)})
+	require.NoError(t, err)
+	out, err := runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", prefix, "--dry-run", "--region", testRegion)
+	require.Error(t, err, "KMS won't decrypt it:\n%s", out)
+	assert.Contains(t, err.Error(), fmt.Sprintf("upload %s, whose manifest %q can't be read to tell whether it records the prefix %q",
+		id, "s3://"+e.bucket+"/"+prefix+"/uploads/"+id+"/manifest.encrypted.json.gz", "/"+prefix))
+	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+stray, "it names the object")
+	assert.Contains(t, err.Error(), "Nothing was deleted")
+	assert.Equal(t, manifests, e.keysUnder(t, prefix, id), "its manifest is kept")
+
+	_, err = e.kms.EnableKey(ctx, &kms.EnableKeyInput{KeyId: aws.String(key)})
+	require.NoError(t, err)
+	out, err = runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", prefix, "--force", "--region", testRegion)
+	require.NoError(t, err, "its manifest decrypts and records the prefix:\n%s", out)
+	assert.Empty(t, e.keysUnder(t, prefix, id))
+	assert.Equal(t, []string{stray}, e.keys(t, strings.TrimSuffix(stray, "/other-tool.bin")), "the other tool's object is left")
 }

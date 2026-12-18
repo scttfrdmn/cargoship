@@ -1258,13 +1258,18 @@ Since v0.54.0, a `scuttle` of a prefix `p` that holds uploads, and a
 dry run too, and with no budget store, so they need `s3:ListBucket` on those
 prefixes, and `s3:GetObject` on the manifest of an upload found there. Where
 S3 refuses the listing of one, each upload's root there is listed alone.
-While a root holds objects, or S3 refuses its listing, of an upload whose
-manifest records `/p` or can't be read (an encrypted manifest, or an
-interrupted upload with only a partial one), the scuttle refuses and deletes
-nothing. So
-a policy that limits `s3:ListBucket` to the prefix as typed refuses the
-scuttle of a prefix that holds an encrypted or interrupted upload: allow
-`s3:ListBucket` on `/p/uploads/` and `/p//uploads/` too.
+Each upload is judged by the manifest restore reads, an encrypted one
+decrypted with the caller's own KMS access, or, for an interrupted upload,
+by its partial manifest, decrypted the same way when it is encrypted. One
+that records another prefix than `/p`, and names no key under a rooted root,
+lets the scuttle go on. While a root holds objects, or S3 refuses its
+listing, of an upload whose manifest records `/p`, names a key there, or
+can't be read, the scuttle refuses and deletes nothing. So under a policy
+that limits `s3:ListBucket` to the prefix as typed, a scuttle is refused
+only for an upload whose manifest or partial manifest it can't read: one
+encrypted under a key the caller has no `kms:Decrypt` on, or one that is
+corrupt. The refusal names the grants that would tell, `s3:ListBucket` on
+`/p/uploads/` and `/p//uploads/`, or `kms:Decrypt` on the manifest's key.
 
 ### Balancing data opens a cohort
 

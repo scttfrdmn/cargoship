@@ -11,6 +11,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
@@ -19,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
 
@@ -125,8 +127,9 @@ func cleanedRootsKept(ctx context.Context, client s3.ListObjectsV2APIClient, buc
 // whose manifest can't be read, or has no final manifest under prefix, is,
 // while a root holds objects or S3 refuses the listing: nothing tells whose
 // they are (rootedSweepHeld).
-func refuseRootedSweep(ctx context.Context, client reconcileClient, bucket, prefix string, keys iter.Seq[string]) error {
-	held, first := rootedSweepHeld(ctx, client, bucket, prefix, keys)
+func refuseRootedSweep(ctx context.Context, client reconcileClient, read sweepManifests, bucket, prefix string,
+	keys iter.Seq[string]) error {
+	held, first := rootedSweepHeld(ctx, client, read, bucket, prefix, keys)
 	if len(held) == 0 {
 		return nil
 	}
@@ -141,8 +144,9 @@ func refuseRootedSweep(ctx context.Context, client reconcileClient, bucket, pref
 // data a rooted root holds, left the data billed with nothing naming it,
 // closed the entry whole, and exited 0, as scuttle did. done says what the
 // scuttle did before it refused.
-func refuseRootedPurge(ctx context.Context, client reconcileClient, bucket, prefix string, keys []string, done string) error {
-	held, first := rootedSweepHeld(ctx, client, bucket, prefix, slices.Values(keys))
+func refuseRootedPurge(ctx context.Context, client reconcileClient, read sweepManifests, bucket, prefix string, keys []string,
+	done string) error {
+	held, first := rootedSweepHeld(ctx, client, read, bucket, prefix, slices.Values(keys))
 	if len(held) == 0 {
 		return nil
 	}
@@ -155,7 +159,15 @@ func refuseRootedPurge(ctx context.Context, client reconcileClient, bucket, pref
 // what holds a sweep of prefix, everything under which is keys, joined with
 // "; ", and the scuttles of the roots that hold it, to run first, or "" for
 // none.
-func rootedSweepHeld(ctx context.Context, client reconcileClient, bucket, prefix string, keys iter.Seq[string]) (held, first string) {
+//
+// An upload is judged by the manifest restore reads, decrypted with the
+// caller's own KMS access, or, for an interrupted upload, by its partial
+// manifest (readSweptManifest). #2141 (c) review: under a policy whose
+// s3:ListBucket is limited to the prefix as typed, every root is denied, so
+// an encrypted or interrupted upload that nothing was read of was refused
+// whatever it recorded.
+func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepManifests, bucket, prefix string,
+	keys iter.Seq[string]) (held, first string) {
 	if prefix == "" {
 		return "", "" // the whole bucket: every root is swept
 	}
@@ -169,7 +181,7 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, bucket, prefix
 			}
 		}
 	}
-	var heldBy, roots []string
+	var heldBy, heldAt []string
 	bases := map[string]rootedSweepBase{}
 	for _, u := range slices.SortedFunc(maps.Keys(uploads), compareUploadAt) {
 		if u.prefix == "" {
@@ -214,40 +226,47 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, bucket, prefix
 		if len(at) == 0 {
 			continue
 		}
-		var (
-			m   *manifest.Manifest
-			err error
-		)
-		key, ok := plaintextManifestIn(listing, u)
-		if ok {
-			m, err = readListedManifest(ctx, client, bucket, key, u.id)
-			if err == nil && (!manifest.IsRootedPrefix(m.Prefix) || manifest.NormalizePrefix(m.Prefix) != u.prefix) {
-				continue // another prefix than "/p": what is there is another upload's
+		sm := readSweptManifest(ctx, client, read, bucket, listing, u)
+		var named string // a key the manifest names under a rooted root
+		if sm.m != nil {
+			named = sweptRootedKey(sm.m, bucket, rootedOrphanRoots(u.prefix, u.id))
+			if named == "" && !recordsRootedPrefix(sm.m, u.prefix) {
+				continue // another prefix than "/p", and no key there: what is there is another upload's
 			}
 		}
 		for _, f := range at {
 			var why string
 			switch {
-			case !ok:
-				why = fmt.Sprintf("upload %s, of which no final manifest under the prefix can be read to tell whether it records "+
-					"the prefix %q, %s", u.id, rooted, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
-			case err != nil:
-				why = fmt.Sprintf("upload %s, whose manifest %q can't be read to tell whether it records the prefix %q (%v), %s",
-					u.id, "s3://"+bucket+"/"+key, rooted, err, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
+			case sm.m == nil && sm.err == nil:
+				why = fmt.Sprintf("upload %s, of which no manifest or partial manifest under the prefix can be read to tell "+
+					"whether it records the prefix %q, %s", u.id, rooted, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
+			case sm.err != nil:
+				why = fmt.Sprintf("upload %s, whose %s %q can't be read to tell whether it records the prefix %q (%v), %s",
+					u.id, sm.what, "s3://"+bucket+"/"+sm.key, rooted, sm.err, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
+			case recordsRootedPrefix(sm.m, u.prefix):
+				why = fmt.Sprintf("upload %s, whose %s %s", u.id, sm.what, heldRootedClauseAt(bucket, sm.m.Bucket, sm.m.Prefix, u.id,
+					f.root, f.listErr))
 			default:
-				why = fmt.Sprintf("upload %s, whose manifest %s", u.id, heldRootedClauseAt(bucket, m.Bucket, m.Prefix, u.id, f.root,
-					f.listErr))
+				why = fmt.Sprintf("upload %s, whose %s records the prefix %q but names s3://%s/%s, %s", u.id, sm.what, sm.m.Prefix,
+					bucket, named, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
 			}
+			// A scuttle of the root lists it too, so the way forward is a
+			// grant: either tells whose the objects are.
+			var grants []string
 			if isAccessDenied(f.listErr) {
-				// A scuttle of the root lists it too, so the way forward
-				// is the grant.
-				why += fmt.Sprintf(" (allow s3:ListBucket on the prefix %s to tell)", f.root)
+				grants = append(grants, "s3:ListBucket on the prefix "+strings.TrimSuffix(f.root, u.id+"/"))
 			}
-			heldBy, roots = append(heldBy, why+rootedSweepObjects(bucket, f.objects, f.more)), append(roots, f.root)
+			if sm.sealed && isAccessDenied(sm.err) {
+				grants = append(grants, "kms:Decrypt on the KMS key its "+sm.what+" is sealed under")
+			}
+			if len(grants) > 0 {
+				why += " (allow " + strings.Join(grants, ", or ") + ", to tell)"
+			}
+			heldBy, heldAt = append(heldBy, why+rootedSweepObjects(bucket, f.objects, f.more)), append(heldAt, f.root)
 		}
 	}
-	scuttles := make([]string, len(roots))
-	for i, r := range roots {
+	scuttles := make([]string, len(heldAt))
+	for i, r := range heldAt {
 		scuttles[i] = "cargoship scuttle --bucket " + shellArg(bucket) + " --prefix " + shellArg(r)
 	}
 	return strings.Join(heldBy, "; "), strings.Join(scuttles, "; ")
@@ -256,6 +275,120 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, bucket, prefix
 // rootedSweepNamed is how many of the objects under a root
 // refuseRootedSweep refuses for it names.
 const rootedSweepNamed = 10
+
+// sweepManifests reads, for rootedSweepHeld, what a plaintext final
+// manifest in the listing doesn't tell of an upload: its final manifest as
+// restore reads it, an encrypted one decrypted (final), and an interrupted
+// upload's partial manifest, decrypted when it is encrypted (partial). A nil
+// one reads nothing.
+type sweepManifests struct {
+	final   func(ctx context.Context, bucket string, u uploadAt) (*manifest.Manifest, error)
+	partial func(ctx context.Context, bucket string, u uploadAt) (*manifest.Manifest, error)
+}
+
+// s3SweepManifests is sweepManifests through client and kmsClient: the
+// final manifest by manifest.DownloadFromS3WithOptions, as restore reads it
+// (readUploadManifest), and the partial one as delete does
+// (readPartialManifests), which must record the upload's ID.
+func s3SweepManifests(client *s3.Client, kmsClient *kms.Client) sweepManifests {
+	return sweepManifests{
+		final: func(ctx context.Context, bucket string, u uploadAt) (*manifest.Manifest, error) {
+			m, _, err := manifest.DownloadFromS3WithOptions(ctx, client, kmsClient, bucket, u.prefix, u.id, manifest.DownloadOptions{})
+			return m, err
+		},
+		partial: func(ctx context.Context, bucket string, u uploadAt) (*manifest.Manifest, error) {
+			m, err := manifest.DownloadPartialManifestFromS3WithDecryption(ctx, client, kmsClient, bucket, u.prefix, u.id)
+			if err == nil && m.UploadID != u.id {
+				return nil, &manifest.UploadIDMismatchError{Requested: u.id, Recorded: m.UploadID}
+			}
+			return m, err
+		},
+	}
+}
+
+// sweptManifest is what readSweptManifest read of an upload: m, from key,
+// its final manifest or its partial one (what), sealed when it is
+// encrypted, or err, the read of it that failed. m and err are both nil
+// when the listing holds neither.
+type sweptManifest struct {
+	m      *manifest.Manifest
+	what   string
+	key    string
+	sealed bool
+	err    error
+}
+
+// readSweptManifest reads, for rootedSweepHeld, the manifest upload u is
+// judged by: an encrypted final manifest in listing first, as restore reads
+// one, then a plaintext one, then, for an interrupted upload, its partial
+// manifest.
+func readSweptManifest(ctx context.Context, client reconcileClient, read sweepManifests, bucket string,
+	listing map[string]listedObject, u uploadAt) sweptManifest {
+	readWith := func(f func(context.Context, string, uploadAt) (*manifest.Manifest, error), sm sweptManifest) sweptManifest {
+		if f == nil {
+			sm.err = errors.New("no reader of it")
+			return sm
+		}
+		sm.m, sm.err = f(ctx, bucket, u)
+		return sm
+	}
+	if key, ok := manifestIn(listing, u, manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName); ok {
+		return readWith(read.final, sweptManifest{what: "manifest", key: key, sealed: true})
+	}
+	if key, ok := plaintextManifestIn(listing, u); ok {
+		m, err := readListedManifest(ctx, client, bucket, key, u.id)
+		return sweptManifest{m: m, what: "manifest", key: key, err: err}
+	}
+	if key, ok := manifestIn(listing, u, manifest.PartialEncryptedManifestFileNameGZ); ok {
+		return readWith(read.partial, sweptManifest{what: "partial manifest", key: key, sealed: true})
+	}
+	if key, ok := manifestIn(listing, u, manifest.PartialManifestFileNameGZ); ok {
+		return readWith(read.partial, sweptManifest{what: "partial manifest", key: key})
+	}
+	return sweptManifest{}
+}
+
+// manifestIn returns the key of the first of names listing holds in upload
+// u's root, under each of its uploads prefixes in turn.
+func manifestIn(listing map[string]listedObject, u uploadAt, names ...string) (string, bool) {
+	for _, lp := range manifest.UploadsPrefixes(u.prefix) {
+		for _, name := range names {
+			if k := lp + u.id + "/" + name; hasKey(listing, k) {
+				return k, true
+			}
+		}
+	}
+	return "", false
+}
+
+// recordsRootedPrefix reports whether m records "/p" for prefix p: one a
+// release before v0.44.0 stored under a rooted root.
+func recordsRootedPrefix(m *manifest.Manifest, prefix string) bool {
+	return manifest.IsRootedPrefix(m.Prefix) && manifest.NormalizePrefix(m.Prefix) == prefix
+}
+
+// sweptRootedKey returns the first key m names under one of roots, in
+// bucket, or "". A manifest that names one there is held by what is there,
+// whatever prefix it records, as budget reconcile judges one (#2141).
+func sweptRootedKey(m *manifest.Manifest, bucket string, roots []string) string {
+	var keys []string
+	for i := range m.Chunks {
+		keys = append(keys, m.Chunks[i].S3Key)
+	}
+	for i := range m.Files {
+		keys = append(keys, m.Files[i].S3Key)
+	}
+	for i := range m.Shards {
+		keys = append(keys, m.Shards[i].ChunkKeys...)
+	}
+	for _, k := range keys {
+		k = strings.TrimPrefix(k, "s3://"+bucket+"/")
+		if slices.ContainsFunc(roots, func(root string) bool { return strings.HasPrefix(k, root) }) {
+			return k
+		}
+	}
+	return ""
+}
 
 // rootedSweepBase is what a listing of one of the bases refuseRootedSweep
 // lists, /p/uploads/ or /p//uploads/, or the base path.Join cleans

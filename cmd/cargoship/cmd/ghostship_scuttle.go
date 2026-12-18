@@ -9,6 +9,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
@@ -97,12 +98,14 @@ Examples:
 			}
 
 			var s3Client *s3.Client
+			var sweepRead sweepManifests
 			var dataPrefix, control string
 			var configKeys []string
 			if purgeData != "" {
 				// #1699: a purge that would reach a nested fleet is refused
 				// before anything is changed, the IAM identity included.
 				s3Client = newS3Client(awsCfg)
+				sweepRead = s3SweepManifests(s3Client, kms.NewFromConfig(awsCfg))
 				dataPrefix, control, configKeys = fleetPurgeTargets(purgeBase, id)
 				keys, nested, lerr := writerPurgeKeys(cmd.Context(), s3Client, purgeBucket, dataPrefix)
 				if lerr != nil {
@@ -114,8 +117,8 @@ Examples:
 				}
 				// #2141 (c): and one whose upload's data a rooted root
 				// holds, outside the data prefix.
-				if err := refuseRootedPurge(cmd.Context(), s3Client, purgeBucket, strings.TrimSuffix(dataPrefix, "/")+"/", keys,
-					"the writer's IAM identity is still in place"); err != nil {
+				if err := refuseRootedPurge(cmd.Context(), s3Client, sweepRead, purgeBucket,
+					strings.TrimSuffix(dataPrefix, "/")+"/", keys, "the writer's IAM identity is still in place"); err != nil {
 					return err
 				}
 			}
@@ -135,8 +138,8 @@ Examples:
 				if len(nested) > 0 {
 					return nestedFleetRefusal(purgeBucket, dataPrefix, nested, "the writer's IAM identity was revoked")
 				}
-				if err := refuseRootedPurge(cmd.Context(), s3Client, purgeBucket, strings.TrimSuffix(dataPrefix, "/")+"/", keys,
-					"the writer's IAM identity was revoked"); err != nil {
+				if err := refuseRootedPurge(cmd.Context(), s3Client, sweepRead, purgeBucket,
+					strings.TrimSuffix(dataPrefix, "/")+"/", keys, "the writer's IAM identity was revoked"); err != nil {
 					return err
 				}
 				// #1699: a step that fails after objects were deleted says how
