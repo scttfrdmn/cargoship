@@ -113,7 +113,7 @@ func TestAtomicFile_AbortAndCommit(t *testing.T) {
 	require.NoError(t, err)
 	_, err = a.Write([]byte("partial"))
 	require.NoError(t, err)
-	a.abort()
+	require.NoError(t, a.abort(), "the temporary file is removed")
 	got, err := os.ReadFile(filepath.Join(dir, "f"))
 	require.NoError(t, err)
 	assert.Equal(t, "old", string(got), "abort must leave the destination untouched")

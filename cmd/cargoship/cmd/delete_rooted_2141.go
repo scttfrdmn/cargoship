@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -141,7 +142,7 @@ func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, pr
 	root, err := rootHoldingObjects(ctx, c, bucket, rootedOrphanRoots(prefix, uploadID))
 	switch {
 	case err == nil && root != "":
-		return rootedOrphanError(bucket, prefix, uploadID, root)
+		return rootedOrphanError(ctx, c, bucket, prefix, uploadID, root, notFound)
 	case err != nil:
 		return fmt.Errorf("no manifest is stored for upload %s under s3://%s/%s, and nothing else is stored under its "+
 			"uploads/%s/; whether anything is stored under s3://%s/%s, where a release before v0.44.0 stored an upload to "+
@@ -438,9 +439,9 @@ func listRootedUploadIDs(ctx context.Context, c s3.ListObjectsV2APIClient, bucke
 // the final manifest of each, read there (manifest.DownloadOptions.
 // RootedLocation), and the partial manifest of each that has none (#1625). One
 // that can't be read is unreadable, as one under prefix is (#919), and so is
-// a partial one that records another upload ID (readPartialManifests). A
-// listing that fails is rootedListingError, naming why, the
-// rootedListingTrigger.
+// a partial one that records another upload ID (readPartialManifests), and
+// one whose read S3 refused (#2543). A listing that fails is
+// rootedListingError, naming why, the rootedListingTrigger.
 func readRootedManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID, why string,
 	known []string) (finals, partials []*manifest.Manifest, unreadable []unreadableManifest, err error) {
 	final, interrupted, err := listRootedUploadIDs(ctx, s3Client, bucket, prefix)
@@ -458,6 +459,13 @@ func readRootedManifests(ctx context.Context, s3Client *s3.Client, kmsClient *km
 		m, _, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, id,
 			manifest.DownloadOptions{RootedLocation: true})
 		switch {
+		// #2543: S3's refusal of the read there is the not-found it wraps
+		// (manifest.RootedReadRefusedError), as a read by URL reports it.
+		// Here it is a version listed there that may build on the upload:
+		// taken for one that isn't there, it was stranded by a delete that
+		// went on. It is unreadable, which refuses the delete (#919).
+		case errors.As(err, new(*manifest.RootedReadRefusedError)):
+			unreadable = append(unreadable, unreadableManifest{UploadID: id, Err: err})
 		case manifest.IsNotFound(err):
 		case err != nil:
 			unreadable = append(unreadable, unreadableManifest{UploadID: id, Err: err})
@@ -557,7 +565,7 @@ func probeRootedOrphan(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 	case err != nil:
 		p.objects = &rootedListing{root: root, err: err}
 	case root != "":
-		return nil, rootedOrphanError(bucket, prefix, uploadID, root)
+		return nil, rootedOrphanError(ctx, c, bucket, prefix, uploadID, root, nil)
 	}
 	if p.objects == nil && p.open == nil {
 		return nil, nil
@@ -653,9 +661,48 @@ func (p *rootedOrphanProbe) notLookedAt(w io.Writer, bucket string) {
 // doesn't remove them, as nothing says what they are, or whether that run is
 // still storing them, as an orphan's listing says of its roots under prefix
 // (#1563). The guide says how to remove them by hand.
-func rootedOrphanError(bucket, prefix, uploadID, root string) error {
+//
+// #2529 review, round 3: a final manifest of the upload there that delete
+// couldn't read was taken for none, as S3's refusal of the read is the
+// not-found it wraps (manifest.RootedReadRefusedError), and the refusal named
+// the removal by hand, key by key, of an upload that is complete, and that
+// versions may build on. When a listing of root finds a final manifest, the
+// refusal names it, and S3's refusal of its read (read, the manifest read's
+// error, when the caller has it), and how to read it.
+func rootedOrphanError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID, root string,
+	read error) error {
+	p := manifest.NormalizePrefix(prefix)
+	if key := finalManifestUnder(ctx, c, bucket, root); key != "" {
+		why := "delete couldn't read it"
+		if rr := (*manifest.RootedReadRefusedError)(nil); errors.As(read, &rr) {
+			why = fmt.Sprintf("S3 refused delete's read there (%v)", rr.Err)
+		}
+		return fmt.Errorf("refusing to delete upload %s: its manifest is at s3://%s/%s, where a release before v0.44.0 "+
+			"stored an upload to s3://%s//%s, and %s. So the upload is there, and a version built on it may be there "+
+			"too; nothing was deleted. Run delete with a role that may read there: s3:GetObject on arn:aws:s3:::%s/%s*",
+			uploadID, bucket, key, bucket, p, why, bucket, manifest.RootedUploadsPrefix(prefix))
+	}
 	return fmt.Errorf("refusing to delete upload %s: it has no manifest, and objects of it are under s3://%s/%s, where a "+
 		"release before v0.44.0 stored an upload to s3://%s//%s. Delete doesn't remove an upload stored there with no "+
 		"manifest. Nothing was deleted. To remove them by hand, key by key, see %s",
-		uploadID, bucket, root, bucket, manifest.NormalizePrefix(prefix), pipeline.StrayPrefixRemovalGuide)
+		uploadID, bucket, root, bucket, p, pipeline.StrayPrefixRemovalGuide)
+}
+
+// finalManifestUnder returns the key of a final manifest under root, the
+// first a listing finds, and "" when it finds none or fails. A failure
+// leaves rootedOrphanError's refusal as it was, which still deletes nothing.
+func finalManifestUnder(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, root string) string {
+	pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return ""
+		}
+		for _, o := range page.Contents {
+			if k := aws.ToString(o.Key); isFinalManifestName(strings.TrimPrefix(k, root)) {
+				return k
+			}
+		}
+	}
+	return ""
 }

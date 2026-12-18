@@ -825,7 +825,9 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		fmt.Println("\n📤 Naive Upload (Individual Files):")
 		fmt.Printf("   Storage Cost:       $%.2f/month\n", comparison.NaiveUploadCost.TotalMonthlyCost)
 		fmt.Printf("   Request Cost:       $%.2f (one-time)\n", comparison.NaiveUploadCost.TotalUploadCost)
-		fmt.Printf("   Total Cost:         $%.2f/month\n", comparison.NaiveUploadCost.TotalMonthlyCost+comparison.NaiveUploadCost.TotalUploadCost)
+		// #2522: this was the month's cost and the one-time requests', as a
+		// cost a month.
+		fmt.Printf("   First-Year Cost:    $%.2f (12 months and the one-time requests)\n", firstYear(comparison.NaiveUploadCost))
 
 		// CargoShip costs, as upload would store the tree
 		if comparison.direct {
@@ -835,7 +837,7 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		}
 		fmt.Printf("   Storage Cost:       $%.2f/month\n", comparison.ChunkedUploadCost.TotalMonthlyCost)
 		fmt.Printf("   Request Cost:       $%.2f (one-time)\n", comparison.ChunkedUploadCost.TotalUploadCost)
-		fmt.Printf("   Total Cost:         $%.2f/month\n", comparison.ChunkedUploadCost.TotalMonthlyCost+comparison.ChunkedUploadCost.TotalUploadCost)
+		fmt.Printf("   First-Year Cost:    $%.2f (12 months and the one-time requests)\n", firstYear(comparison.ChunkedUploadCost))
 	}
 	if comparison != nil && comparison.direct {
 		// #1310: this promised the chunking savings for a tree upload stores
@@ -845,55 +847,66 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		fmt.Printf("   💡 upload --direct-upload=false packs the files into chunks instead: $%.2f/month storage, $%.2f one-time requests.\n",
 			comparison.packed.TotalMonthlyCost, comparison.packed.TotalUploadCost)
 	} else if comparison != nil {
-		// Savings breakdown
+		// Savings breakdown. #2537: a saving under half a cent read "$0.00",
+		// as if nothing were saved; it is "under $0.01" (costs.Saving). Each
+		// line appears for a saving costs.Saves says is one: a residue of a
+		// billionth of a cent isn't.
+		sb := comparison.SavingsBreakdown
+		bounded := comparison.PerObjectBounded
 		fmt.Println("\n💵 Savings Breakdown:")
-		if comparison.SavingsBreakdown.MinimumSizePenaltySaved > 0 {
-			fmt.Printf("   Minimum Size Penalty Eliminated: $%.2f/month\n", comparison.SavingsBreakdown.MinimumSizePenaltySaved)
+		if costs.Saves(sb.MinimumSizePenaltySaved) {
+			fmt.Printf("   Minimum Size Penalty Eliminated: %s/month\n", costs.Saving(sb.MinimumSizePenaltySaved, bounded))
 		}
-		if comparison.SavingsBreakdown.RequestCostSaved > 0 {
-			fmt.Printf("   PUT Request Cost Savings:         $%.2f (one-time, %s requests reduced)\n",
-				comparison.SavingsBreakdown.RequestCostSaved,
-				humanize.Comma(int64(comparison.SavingsBreakdown.PutRequestsSaved)))
+		if costs.Saves(sb.RequestCostSaved) {
+			fmt.Printf("   PUT Request Cost Savings:         %s (one-time, %s)\n",
+				costs.Saving(sb.RequestCostSaved, false), requestsSaved(sb.PutRequestsSaved, true))
+		} else if costs.Saves(-sb.RequestCostSaved) {
+			// #2522: the monthly savings have no upload in them, so an
+			// upload that costs more is shown here. A chunk sent in parts
+			// needs more requests than a file sent in one.
+			fmt.Printf("   PUT Request Cost Increase:        %s (one-time, %s)\n",
+				costs.Saving(-sb.RequestCostSaved, false), requestsSaved(sb.PutRequestsSaved, false))
 		}
 		// Issue #169 Phase 2: Show GET and LIST request savings
-		if comparison.SavingsBreakdown.GetRequestCostSaved > 0 {
-			fmt.Printf("   GET Request Cost Savings:         $%.2f/month (%s requests reduced)\n",
-				comparison.SavingsBreakdown.GetRequestCostSaved,
-				humanize.Comma(int64(comparison.SavingsBreakdown.GetRequestsSaved)))
+		if costs.Saves(sb.GetRequestCostSaved) {
+			fmt.Printf("   GET Request Cost Savings:         %s/month (%s requests reduced)\n",
+				costs.Saving(sb.GetRequestCostSaved, false), humanize.Comma(int64(sb.GetRequestsSaved)))
 		}
-		if comparison.SavingsBreakdown.ListRequestCostSaved > 0 {
-			fmt.Printf("   LIST Request Cost Savings:        $%.2f/month (%s requests reduced)\n",
-				comparison.SavingsBreakdown.ListRequestCostSaved,
-				humanize.Comma(int64(comparison.SavingsBreakdown.ListRequestsSaved)))
+		if costs.Saves(sb.ListRequestCostSaved) {
+			fmt.Printf("   LIST Request Cost Savings:        %s/month (%s requests reduced)\n",
+				costs.Saving(sb.ListRequestCostSaved, false), humanize.Comma(int64(sb.ListRequestsSaved)))
 		}
-		if comparison.SavingsBreakdown.MonitoringCostSaved > 0 {
-			fmt.Printf("   Monitoring Cost Savings:          $%.2f/month\n", comparison.SavingsBreakdown.MonitoringCostSaved)
+		if costs.Saves(sb.MonitoringCostSaved) {
+			fmt.Printf("   Monitoring Cost Savings:          %s/month\n", costs.Saving(sb.MonitoringCostSaved, bounded))
+		}
+		// #2544's review, P2: the GET and LIST savings are of an access
+		// pattern the comparison assumes, so the totals leave them out, and
+		// read as if they had them in.
+		if costs.Saves(sb.GetRequestCostSaved) || costs.Saves(sb.ListRequestCostSaved) {
+			fmt.Println("   GET and LIST assume a tenth of the objects read, and each listed, a month; they aren't in the totals.")
 		}
 
 		// #2503: the rule analyze's is (#2488). A chunked layout that costs
 		// more is an increase; it was a negative "reduction". The note is
-		// taken of the naive total, which the savings are of. With each
-		// side's per-object charges a bound (#2469), the savings are the
-		// least they can be.
+		// taken of the naive cost the savings are of. With each side's
+		// per-object charges a bound (#2469), the savings are the least they
+		// can be.
 		// As analyze's (#2502's review), a lower bound rounds down, and a
 		// saving under nothing is "-$X.XX", not "$-X.XX" or "$-0.00".
-		// #2517's review: the annual savings have no note until #2522.
-		// AnnualSavings is the monthly savings times 12, which counts the
-		// one-time upload's saving 12 times, so a note taken of it would
-		// be as wrong as the figure.
-		naive := comparison.NaiveUploadCost.TotalMonthlyCost + comparison.NaiveUploadCost.TotalUploadCost
-		bounded := comparison.PerObjectBounded
-		atLeast, least := "", func(x float64) float64 { return x }
-		if bounded {
-			atLeast, least = "at least ", func(x float64) float64 { return costs.RoundDown(x, 100) }
-		}
-		monthly, annual := comparison.SavingsBreakdown.TotalMonthlySavings, comparison.SavingsBreakdown.AnnualSavings
-		note, _ := costs.CostChange(naive, naive-monthly, bounded)
-		if note != "" {
-			note = " " + note
-		}
-		fmt.Printf("\n🎯 Total Monthly Savings:  %s%s%s\n", atLeast, costs.Dollars(least(monthly)), note)
-		fmt.Printf("📅 Annual Savings:         %s%s\n", atLeast, costs.Dollars(least(annual)))
+		// #2522: the monthly savings are of the monthly cost, with no
+		// upload in them, and the annual savings of the first year's cost,
+		// the upload's requests in it once. The monthly savings had the
+		// upload's in them, and the annual savings were 12 of them, so the
+		// upload was saved 12 times. Each year after the first saves 12
+		// months.
+		// #2537: a saving under half a cent is "under $0.01", as the
+		// breakdown's are: 485 files in 2 chunks of INTELLIGENT_TIERING read
+		// "$0.00 (1.2% reduction)".
+		monthly, annual := sb.TotalMonthlySavings, sb.AnnualSavings
+		naiveMonthly, naiveYear := comparison.NaiveUploadCost.TotalMonthlyCost, firstYear(comparison.NaiveUploadCost)
+		fmt.Printf("\n🎯 Total Monthly Savings:  %s%s\n", costs.Saving(monthly, bounded), changeNoteOf(naiveMonthly, monthly, bounded))
+		fmt.Printf("📅 Annual Savings:         %s the first year%s, then %s a year\n", costs.Saving(annual, bounded),
+			changeNoteOf(naiveYear, annual, bounded), afterFirstYear(12*monthly, bounded))
 
 		// Recommendations
 		if len(comparison.Recommendations) > 0 {
@@ -953,6 +966,53 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 	}
 
 	return nil
+}
+
+// firstYear is what e costs in its first year: 12 months, and its upload's
+// requests once (#2522).
+func firstYear(e *costs.CostEstimate) float64 {
+	return 12*e.TotalMonthlyCost + e.TotalUploadCost
+}
+
+// afterFirstYear is what each year after the first saves, for the Annual
+// Savings line, which gives it no note: costs.Saving's figure, but an
+// increase under half a cent, which reads "$0.00" as nothing does, is "an
+// increase of under $0.01", as CostChange words one (#2544's review, L2).
+// Under a bound the least is rounded down, so an increase shows as one.
+func afterFirstYear(saved float64, bounded bool) string {
+	if !bounded && costs.Saves(-saved) && costs.Dollars(saved) == "$0.00" {
+		return "an increase of under $0.01"
+	}
+	return costs.Saving(saved, bounded)
+}
+
+// requestsSaved is the PUT line's count of the requests saved, which can
+// run against the cost: in DEEP_ARCHIVE a chunk's multipart create and
+// parts are priced at a tenth of a PUT, so chunks can need more requests
+// and still cost less. The line said "-125 requests reduced" (#2544's
+// review, P1). cheaper says the line is a saving.
+func requestsSaved(saved int, cheaper bool) string {
+	n := humanize.Comma(int64(max(saved, -saved)))
+	switch {
+	case saved > 0 && cheaper:
+		return n + " requests reduced"
+	case saved > 0:
+		return n + " fewer requests, at a higher price"
+	case saved < 0 && cheaper:
+		return n + " more requests, at a lower price"
+	case saved < 0:
+		return n + " more requests"
+	}
+	return "as many requests"
+}
+
+// changeNoteOf is CostChange's note on a saving of saved from cost, after a
+// space, or "" when it has none.
+func changeNoteOf(cost, saved float64, bounded bool) string {
+	if note, _ := costs.CostChange(cost, cost-saved, bounded); note != "" {
+		return " " + note
+	}
+	return ""
 }
 
 func init() {

@@ -578,14 +578,27 @@ type ComparisonEstimate struct {
 	PerObjectBounded bool `json:"per_object_bounded,omitempty"`
 }
 
-// SavingsBreakdown shows cost savings from chunking
+// SavingsBreakdown shows cost savings from chunking. A month's savings are
+// the recurring ones, storage and monitoring; the upload's requests are
+// paid once, so they are saved once, in the first year (#2522).
 type SavingsBreakdown struct {
 	MinimumSizePenaltySaved float64 `json:"minimum_size_penalty_saved"`
-	RequestCostSaved        float64 `json:"request_cost_saved"`
-	MonitoringCostSaved     float64 `json:"monitoring_cost_saved"`
-	TotalMonthlySavings     float64 `json:"total_monthly_savings"`
-	SavingsPercentage       float64 `json:"savings_percentage"`
-	AnnualSavings           float64 `json:"annual_savings"`
+	// RequestCostSaved is the one-time saving on the upload's requests.
+	RequestCostSaved    float64 `json:"request_cost_saved"`
+	MonitoringCostSaved float64 `json:"monitoring_cost_saved"`
+	// TotalMonthlySavings is the saving each month: the naive layout's
+	// monthly cost, its storage and monitoring, less the chunked one's. It
+	// has no upload in it, nor the GET and LIST savings, which are of an
+	// access pattern the comparison assumes (#2544's review, P2).
+	TotalMonthlySavings float64 `json:"total_monthly_savings"`
+	// SavingsPercentage is AnnualSavings as a percentage of the naive
+	// layout's first-year cost: 12 months and the upload.
+	SavingsPercentage float64 `json:"savings_percentage"`
+	// AnnualSavings is the first year's saving: 12 months of
+	// TotalMonthlySavings and the one-time RequestCostSaved. Each year after
+	// saves 12 × TotalMonthlySavings. Before #2522 it was 12 times the
+	// monthly savings with the upload in them, counting it 12 times.
+	AnnualSavings float64 `json:"annual_savings"`
 
 	// Issue #169 Phase 2: Detailed request cost savings
 	PutRequestsSaved     int     `json:"put_requests_saved"`
@@ -881,15 +894,20 @@ func (c *Calculator) estimateWithComparison(
 		chunkedListRequests = 20
 	}
 
-	// Calculate GET and LIST costs
-	naiveGetCost := c.calculateGetRequestCost(ctx, naiveGetRequests, storageClass)
-	chunkedGetCost := c.calculateGetRequestCost(ctx, chunkedGetRequests, storageClass)
-	naiveListCost := c.calculateListRequestCost(ctx, naiveListRequests)
-	chunkedListCost := c.calculateListRequestCost(ctx, chunkedListRequests)
+	// The GET and LIST savings are the cost of the requests saved. #2537:
+	// they were one side's cost less the other's, and Go may fuse the
+	// multiplication into the subtraction, so on arm64 20 LISTs less 20
+	// were 6e-22 dollars, and "LIST Request Cost Savings: $0.00/month (0
+	// requests reduced)" printed.
+	getSaved := c.calculateGetRequestCost(ctx, naiveGetRequests-chunkedGetRequests, storageClass)
+	listSaved := c.calculateListRequestCost(ctx, naiveListRequests-chunkedListRequests)
 
-	// Calculate savings breakdown
-	naiveTotal := naiveCost.TotalMonthlyCost + naiveCost.TotalUploadCost
-	chunkedTotal := chunkedCost.TotalMonthlyCost + chunkedCost.TotalUploadCost
+	// Calculate savings breakdown. #2522: a month's savings were the naive
+	// layout's monthly and one-time costs less the chunked one's, and the
+	// annual savings 12 of them, so the upload, paid once, was saved 12
+	// times. A month saves the recurring costs; the first year saves 12
+	// months and the upload once.
+	naiveFirstYear := 12*naiveCost.TotalMonthlyCost + naiveCost.TotalUploadCost
 
 	// The monthly difference is the minimum-size penalty plus the monitoring
 	// fee; report them apart.
@@ -899,20 +917,20 @@ func (c *Calculator) estimateWithComparison(
 		MinimumSizePenaltySaved: naiveCost.TotalMonthlyCost - chunkedCost.TotalMonthlyCost - monitoringSaved,
 		RequestCostSaved:        naiveCost.TotalUploadCost - chunkedCost.TotalUploadCost,
 		MonitoringCostSaved:     monitoringSaved,
-		TotalMonthlySavings:     naiveTotal - chunkedTotal,
+		TotalMonthlySavings:     naiveCost.TotalMonthlyCost - chunkedCost.TotalMonthlyCost,
 
 		// Issue #169 Phase 2: Detailed request savings
 		PutRequestsSaved:     int(naiveCost.UploadRequests - chunkedCost.UploadRequests), // #1529: the chunks' multipart requests too
 		GetRequestsSaved:     naiveGetRequests - chunkedGetRequests,
 		ListRequestsSaved:    naiveListRequests - chunkedListRequests,
-		GetRequestCostSaved:  naiveGetCost - chunkedGetCost,
-		ListRequestCostSaved: naiveListCost - chunkedListCost,
+		GetRequestCostSaved:  getSaved,
+		ListRequestCostSaved: listSaved,
 	}
 
-	if naiveTotal > 0 {
-		savings.SavingsPercentage = (savings.TotalMonthlySavings / naiveTotal) * 100
+	savings.AnnualSavings = 12*savings.TotalMonthlySavings + savings.RequestCostSaved
+	if naiveFirstYear > 0 {
+		savings.SavingsPercentage = (savings.AnnualSavings / naiveFirstYear) * 100
 	}
-	savings.AnnualSavings = savings.TotalMonthlySavings * 12
 
 	// Generate recommendations
 	recommendations := c.generateChunkingRecommendations(fileStats, storageClass, savings, naiveCost.UploadRequests,
@@ -1134,13 +1152,14 @@ func (c *Calculator) generateChunkingRecommendations(stats FileStatistics, stora
 	naiveRequests int64, naiveMonitoring, chunkMonitoring float64, bounded bool) []string {
 	var recommendations []string
 
-	// Savings percentage recommendations
+	// Savings percentage recommendations. #2522: the percentage is of the
+	// first year's cost, the upload's requests counted once.
 	if savings.SavingsPercentage > 75 {
-		recommendations = append(recommendations, "🎉 Excellent! CargoShip chunking provides >75% cost savings for this workload")
+		recommendations = append(recommendations, "🎉 Excellent! CargoShip chunking saves >75% of this workload's first-year cost")
 	} else if savings.SavingsPercentage > 50 {
-		recommendations = append(recommendations, "✅ Great! CargoShip chunking provides >50% cost savings for this workload")
+		recommendations = append(recommendations, "✅ Great! CargoShip chunking saves >50% of this workload's first-year cost")
 	} else if savings.SavingsPercentage > 25 {
-		recommendations = append(recommendations, "👍 Good! CargoShip chunking provides >25% cost savings for this workload")
+		recommendations = append(recommendations, "👍 Good! CargoShip chunking saves >25% of this workload's first-year cost")
 	}
 
 	// File size recommendations. #2503: "chunking eliminates 4x minimum size
@@ -1193,11 +1212,19 @@ func (c *Calculator) generateChunkingRecommendations(stats FileStatistics, stora
 		}
 	}
 
-	// Annual savings recommendations
-	if savings.AnnualSavings > 1000 {
-		recommendations = append(recommendations, fmt.Sprintf("💰 Annual savings: $%.2f - significant cost reduction!", savings.AnnualSavings))
-	} else if savings.AnnualSavings > 100 {
-		recommendations = append(recommendations, fmt.Sprintf("💰 Annual savings: $%.2f - meaningful cost reduction", savings.AnnualSavings))
+	// Annual savings recommendations. #2522: AnnualSavings is the first
+	// year's, the upload saved once; it was 12 uploads' savings. With each
+	// side's per-object charges a bound, it is the least the chunks save.
+	if savings.AnnualSavings > 100 {
+		saved := fmt.Sprintf("$%.2f", savings.AnnualSavings)
+		if bounded {
+			saved = fmt.Sprintf("at least $%.2f", RoundDown(savings.AnnualSavings, 100))
+		}
+		how := "meaningful cost reduction"
+		if savings.AnnualSavings > 1000 {
+			how = "significant cost reduction!"
+		}
+		recommendations = append(recommendations, fmt.Sprintf("💰 First-year savings: %s - %s", saved, how))
 	}
 
 	return recommendations

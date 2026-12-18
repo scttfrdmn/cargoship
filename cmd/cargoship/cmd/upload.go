@@ -4132,6 +4132,13 @@ func judgeIncrementalParentRead(ctx context.Context, store syncManifestStore, pr
 	if errors.Is(err, manifest.ErrManifestDowngrade) {
 		return nil, fmt.Errorf("upload refused: %w. A version built on it wouldn't restore: %s", err, way.full())
 	}
+	// #2529 review, M1: S3 refused the read of a version under
+	// /p/uploads/<id>/ (#2486). An upload without --incremental starts a
+	// dataset of its own, which #2486 asked this refusal not to advise.
+	if rr := (*manifest.RootedReadRefusedError)(nil); errors.As(err, &rr) && way.resumed == "" {
+		return nil, fmt.Errorf("upload refused: %w. %s; or, to back up this source now, %s", err, rootedReadWays(rr),
+			rootedFullNow)
+	}
 	return nil, fmt.Errorf("upload refused: %w. Until that is fixed, a version built on it might not restore the files it "+
 		"doesn't change; fix it and retry, or %s", err, way.full())
 }

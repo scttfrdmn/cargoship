@@ -83,13 +83,55 @@ average size. Take 1,000 files of 4 KB beside 10 of 10 MB, which average about
 INTELLIGENT_TIERING, none paid the monitoring fee, where S3 charges it on the
 10.
 
-The Total Monthly Savings line shows the reduction as a percentage of the naive
-cost, as `analyze` does: `100.0%` only when the chunks cost nothing, and a
-reduction that would read `0.0%` to its first significant digit, as `0.04%`.
-When the chunks would cost more, as they can for a tree of large files, each
-chunk a multipart upload of several requests where a file is one PUT, it shows
-the increase instead, as `-$0.12 (+$0.12, an increase)`, or `(an increase of
-under $0.01)`. A tree that costs nothing either way shows no percentage. Before
+The upload's requests are paid once, and storage and monitoring every month,
+so the comparison keeps them apart. Each side's First-Year Cost is 12 months
+and the one-time requests. Total Monthly Savings is the saving each month in
+storage and monitoring, with no upload in it, and Annual Savings is the first
+year's, 12 months and the upload's saving once, then what each year after
+saves:
+
+```
+🎯 Total Monthly Savings:  $0.00
+📅 Annual Savings:         $0.25 the first year (82.5% reduction), then $0.00 a year
+```
+
+That is 50,000 files of 4 KiB in STANDARD, which bills no minimum size: the
+chunks save $0.25 of PUTs once, and nothing a month. Before v0.54.0 the
+monthly savings had the upload's saving in them, and the annual savings were
+12 of those, so the upload was saved 12 times: this tree read `$0.25 (98.2%
+reduction)` a month and `$3.00` a year
+([#2522](https://github.com/scttfrdmn/cargoship/issues/2522)). Each side's
+"Total Cost", its month and its upload, was given as a cost a month. When the
+chunks' upload costs more, as it can for a tree of large files, each chunk a
+multipart upload of several requests where a file is one PUT, the breakdown
+shows a `PUT Request Cost Increase` line. In JSON, `total_monthly_savings` is
+the monthly saving, `annual_savings` the first year's, and
+`savings_percentage` the first year's saving as a percentage of the naive
+first-year cost.
+
+The request count beside a PUT line is what the chunks save, or how many more
+they need. In DEEP_ARCHIVE a chunk's multipart create and parts are priced at
+a tenth of a PUT, so chunks can need more requests and still cost less: 100
+files of 100 MiB in 25 chunks read `under $0.01 (one-time, 125 more
+requests, at a lower price)`. Before v0.54.0 that was `-125 requests
+reduced`. The GET and LIST lines are of an access pattern the comparison
+assumes, a tenth of the objects read and each listed once a month, so the
+totals leave them out, and a line under them says so
+([#2537](https://github.com/scttfrdmn/cargoship/issues/2537)).
+
+A saving under half a cent reads `under $0.01`, on the breakdown's lines and
+the totals alike, where it read `$0.00` as if nothing were saved. When the
+sizes aren't known, and the least the chunks save is under a cent, it reads
+`at least a fraction of a cent`. When each year after the first costs under a
+cent more, the Annual Savings line ends `then an increase of under $0.01 a
+year`.
+
+Each line shows its reduction as a percentage of the naive cost it saves on,
+the month's or the first year's, as `analyze` does: `100.0%` only when the
+chunks cost nothing, and a reduction that would read `0.0%` to its first
+significant digit, as `0.04%`. When the chunks would cost more, it shows the
+increase instead, as `-$0.20 (+$0.20, an increase)`, or `(an increase of under
+$0.01)`. A tree that costs nothing either way shows no percentage. Before
 v0.54.0 it printed a negative "reduction", as `$-0.12 (-10.9% reduction)`.
 
 The Key Benefits lines about PUT requests and INTELLIGENT_TIERING monitoring
@@ -100,7 +142,11 @@ so chunks that do can raise the fees. Both percentages read as Total Monthly
 Savings' does, so 99.95% fewer PUTs shows as `99.9%`, and 9 fewer of 20,010 as
 `0.04%`. A monitoring-fee saving under half a cent a month shows as `under
 $0.01/month`; when the sizes aren't known and the least it can be is under a
-cent, the line gives no amount.
+cent, the line gives no amount. The lines that say how much of the cost
+chunking saves, as `saves >75% of this workload's first-year cost`, and the
+`First-year savings` line, are of the first year. Before v0.54.0 they said
+`cost savings` and `Annual savings`, of the figures that saved the upload 12
+times.
 
 The small-files line names the class's own charge for small objects:
 STANDARD_IA, ONEZONE_IA and GLACIER_IR bill each object at least 128 KB, and

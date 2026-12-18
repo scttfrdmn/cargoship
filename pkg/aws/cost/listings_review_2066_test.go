@@ -258,7 +258,7 @@ func TestManager_AnUnreadableListingRecordDoesntStopADryRun(t *testing.T) {
 				Listings: []ReconcileListing{listingAt(testLocation, nil), listingAt(movedTo, map[string]ListedUpload{"up-a": c.copy})}}
 			rep, err := reconcileStarted(t, s, req, false)
 			require.NoError(t, err)
-			assert.Contains(t, rep.ListingRecordUnread, "moving it aside is safe")
+			assert.Contains(t, rep.ListingRecordUnread, "moving it aside loses what it records")
 			assert.Zero(t, rep.ListingsRecorded, "--apply records nothing")
 			require.NotNil(t, skipOf(rep, "a"))
 			assert.Equal(t, ReconcileReplica, skipOf(rep, "a").Code)
@@ -267,7 +267,7 @@ func TestManager_AnUnreadableListingRecordDoesntStopADryRun(t *testing.T) {
 			_, err = reconcileStarted(t, s, req, true)
 			require.ErrorIs(t, err, ErrBudgetStoreCorrupt)
 			assert.NotErrorIs(t, err, ErrListingsNotRecorded, "refused before the ledger is written")
-			assert.Contains(t, err.Error(), "moving it aside is safe")
+			assert.Contains(t, err.Error(), "moving it aside loses what it records")
 			assert.Empty(t, storedEntry(t, s, "g").Closes, "the ledger is as it was")
 		})
 	}

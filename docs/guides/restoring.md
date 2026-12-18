@@ -705,7 +705,17 @@ is named in the refusal. Where the restore isn't refused, it is named on stderr
 instead ([#2490](https://github.com/scttfrdmn/cargoship/issues/2490)): the restore
 makes it too, but `restore jobs check` and a Glacier restore without `--wait` don't
 restore. A restore whose chunks can all be read makes no such
-check: it pays for nothing first, and fails each file it can't write.
+check: it pays for nothing first, and fails each file it can't write. Where
+it can't remove that file's temporary file either, as under an ACL that
+allows making a file but not removing one, or the append-only attribute on
+Linux, the file's failure names it, since v0.54.0:
+`its temporary file "…/.cargoship-restore-….tmp", holding the bytes written for it (not a restored copy), is left there, as it couldn't be removed (…)`
+([#2533](https://github.com/scttfrdmn/cargoship/issues/2533)). A file that
+fails its checksum names it the same way. One that held a chunk member the
+restore read only to match a duplicate against, which no file's failure is
+about, is named on stderr, and the chunk's other files are still restored:
+`⚠️  Couldn't remove "…/.cargoship-restore-….tmp", a temporary file holding a chunk member the restore read to match a duplicate, so it is left there (…)`.
+Before, each was left with the bytes in it, and nothing said so.
 
 `--dry-run` writes nothing at the destination, so it doesn't probe it. Since
 v0.54.0 it makes these checks for each answer the probes could give, and only

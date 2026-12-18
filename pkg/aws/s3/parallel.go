@@ -231,8 +231,9 @@ func (p *ParallelUploader) distributeArchives(archives []Archive, prefixes []str
 
 	case "hash_based":
 		for _, archive := range archives {
-			hash := p.hashArchiveKey(archive.Key)
-			batchIdx := int(hash) % len(batches)
+			// The modulo in uint32, then the conversion: on a 32-bit build,
+			// int(hash) is negative for half of all hashes (#2560).
+			batchIdx := int(p.hashArchiveKey(archive.Key) % uint32(len(batches)))
 			batches[batchIdx].Archives = append(batches[batchIdx].Archives, archive)
 		}
 
