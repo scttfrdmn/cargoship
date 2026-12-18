@@ -844,7 +844,10 @@ func trustHintTo(err error, to string) string {
 // which plain verify's CheckHead joins flat beside them; lostDataHint when it
 // gets past none (#2573 review, N2). Round 3, n2: with one it gets past
 // beside one it doesn't, retryCheckHint and lostSuffix, as retrySuffix gives
-// them after a refusal's flags.
+// them after a refusal's flags. PR #2582 review round 4, R3-N1: an alias
+// kms:DescribeKey failed to resolve for a reason a retry gets again is
+// neither, aliasFixHint, beside retryCheckHint when there is one it may get
+// past, and before lostSuffix.
 func uncheckedHint(err error) string {
 	parts := []error{err}
 	if j, ok := err.(interface{ Unwrap() []error }); ok {
@@ -854,9 +857,13 @@ func uncheckedHint(err error) string {
 	}
 	for _, p := range parts {
 		var unchecked *manifest.ManifestUncheckedError
-		if retryable(p) || !errors.As(p, &unchecked) && !errors.Is(p, manifest.ErrManifestDowngrade) {
-			return retryCheckHint + lostSuffix(err)
+		if retryable(p) || !errors.As(p, &unchecked) && !errors.Is(p, manifest.ErrManifestDowngrade) &&
+			!aliasFailureRepeats(p) {
+			return retryCheckHint + aliasSuffix(err) + lostSuffix(err)
 		}
+	}
+	if aliasFailureRepeats(err) {
+		return aliasFixHint + lostSuffix(err)
 	}
 	if lost(err, true) {
 		return deniedDataHint + lostDataHint
@@ -866,11 +873,13 @@ func uncheckedHint(err error) string {
 
 // lost reports whether err, a guard's, holds a check that couldn't run that
 // no flag or retry gets past (retryable's exception), with denied one whose
-// HEADs S3 refused (#2573 review round 2, N5 and N6).
+// HEADs S3 refused (#2573 review round 2, N5 and N6). PR #2582 review round
+// 4, R3-N1: an alias kms:DescribeKey failed to resolve for a reason a retry
+// gets again isn't one: it is no data lost, and its way out is aliasFixHint.
 func lost(err error, denied bool) bool {
 	switch e := err.(type) {
 	case *manifest.ManifestUncheckedError:
-		return !retryable(e) && (!denied || e.Denied)
+		return !retryable(e) && !aliasFailureRepeats(e.Err) && (!denied || e.Denied)
 	case interface{ Unwrap() []error }:
 		for _, p := range e.Unwrap() {
 			if lost(p, denied) {
@@ -888,12 +897,14 @@ func lost(err error, denied bool) bool {
 // past: any but one that leaves a version unchecked for data below it that
 // wasn't seen (#2569) or was stored over (#2541), or stored outside KMS
 // under a manifest that records a key (#2582 review round 2, B2), which stay
-// so (#2573 review, N2).
+// so (#2573 review, N2), and one for an alias kms:DescribeKey failed to
+// resolve for a reason a retry gets again (round 4, R3-N1), until what it
+// names is fixed (aliasFixHint).
 func retryable(err error) bool {
 	switch e := err.(type) {
 	case *manifest.ManifestUncheckedError:
 		return e.Below == "" || !e.Unseen && !errors.Is(e.Err, manifest.ErrDataStoredOver) &&
-			!errors.Is(e.Err, manifest.ErrDataOutsideRecordedKey)
+			!errors.Is(e.Err, manifest.ErrDataOutsideRecordedKey) && !aliasFailureRepeats(e.Err)
 	case interface{ Unwrap() []error }:
 		for _, p := range e.Unwrap() {
 			if retryable(p) {
@@ -931,14 +942,40 @@ func uncheckedOnly(err error) bool {
 // when running the command again gets past none of them (retryable, #2573
 // review, N2), whose own message names the ways out. #2573 review round 2,
 // N6: and lostSuffix when one is a check no flag or retry gets past, which
-// the flags alone don't get the read through.
+// the flags alone don't get the read through. PR #2582 review round 4,
+// R3-N1: and aliasSuffix before it.
 func retrySuffix(err error) string {
 	var suffix string
 	var unchecked *manifest.ManifestUncheckedError
 	if errors.As(err, &unchecked) && retryable(err) {
 		suffix = "; " + retryCheckHint
 	}
-	return suffix + lostSuffix(err)
+	return suffix + aliasSuffix(err) + lostSuffix(err)
+}
+
+// aliasFixHint is the way past a check that couldn't run because
+// kms:DescribeKey failed to resolve an alias a version's manifest records,
+// for a reason running the command again gets again (#2582 review round 4,
+// R3-N1: an expired token, a TLS failure, an invalid ARN, a cancelled
+// request), in place of retryCheckHint. It is no data lost either
+// (lostDataHint).
+const aliasFixHint = "where kms:DescribeKey couldn't resolve an alias for a failure that repeats, fix what it names " +
+	"(the credentials, or the KMS endpoint or region) and run the command again"
+
+// aliasSuffix is "; " and aliasFixHint when err holds such a check, to
+// follow retryCheckHint or the flags a refusal names; "" otherwise.
+func aliasSuffix(err error) string {
+	if aliasFailureRepeats(err) {
+		return "; " + aliasFixHint
+	}
+	return ""
+}
+
+// aliasFailureRepeats reports whether err holds a
+// manifest.AliasUnresolvedError whose failure a retry gets again.
+func aliasFailureRepeats(err error) bool {
+	var a *manifest.AliasUnresolvedError
+	return errors.As(err, &a) && !a.Passing
 }
 
 // reportManifestStorage prints what storage found about the upload's

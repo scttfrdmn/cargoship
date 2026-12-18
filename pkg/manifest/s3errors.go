@@ -197,6 +197,13 @@ func isKMSAccessDenied(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "AccessDeniedException"
 }
 
+// isKMSNotFound reports whether err is KMS finding no key or alias by the
+// name a request gives it (#2582 review round 4, R3-N1).
+func isKMSNotFound(err error) bool {
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "NotFoundException"
+}
+
 // kmsPassingFailure is passingFailure for a KMS request (#2582 review round
 // 3, N2): KMS answers one it throttles with 400 ThrottlingException, and one
 // it couldn't serve with KMSInternalException or DependencyTimeoutException,

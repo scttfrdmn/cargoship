@@ -225,3 +225,73 @@ func TestReaders_DataOutsideKMSUnderARecordedKeyIsUnchecked(t *testing.T) {
 		assert.Len(t, encryptedVersions(t, e, p.prefix), versions, "nothing is written")
 	})
 }
+
+// TestReaders_DataOutsideKMSUnderAnAliasTheReaderCantResolveIsUnchecked pins
+// R2-B1 of PR #2582's security review, round 2, on the emulator, as
+// TestReaders_DataOutsideKMSUnderARecordedKeyIsUnchecked pins B2: g1's
+// manifest records an alias that KMS doesn't find, so no reader resolves it.
+// Data outside KMS under such a manifest was judged so only when the alias
+// was resolved, so `restore` of v3's own file with ka and
+// --trust-plaintext-manifest wrote it. What the manifest records shows it,
+// resolved or not.
+func TestReaders_DataOutsideKMSUnderAnAliasTheReaderCantResolveIsUnchecked(t *testing.T) {
+	p := genuine2515(t)
+	e, ctx := p.e, context.Background()
+	e.deleteKeys(t, manifest.UploadKey(p.prefix, p.g2.UploadID, manifest.EncryptedManifestFileNameGZ))
+	_, err := e.syncUnder(t, p.src, p.prefix, p.ka, "--trust-manifest-key", p.kds)
+	require.NoError(t, err)
+	ev := encryptedVersions(t, e, p.prefix)
+	require.Len(t, ev, 1)
+	require.Equal(t, p.g1.UploadID, ev[0].PreviousManifestID, "v3 builds on g1")
+	p.v3 = ev[0].UploadID
+
+	alias := fmt.Sprintf("alias/cargoship-test-2582-gone-%d", time.Now().UnixNano())
+	_, err = e.kms.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(alias)})
+	require.Error(t, err, "the emulator finds no such alias")
+	require.NotNil(t, p.g1.Encryption)
+	p.g1.Encryption.DataKMSKeyID = alias
+	require.NoError(t, p.g1.UploadToS3(ctx, e.s3, true), "g1's manifest records the alias")
+	data := p.dataKeys(t, p.g1.UploadID)
+	require.NotEmpty(t, data)
+	storeOutside2582(t, e, data...)
+	storeOutside2582(t, e, finalManifests2582(t, e, p.prefix, p.g1.UploadID)...)
+
+	url := p.url(p.v3)
+	own := ownFiles2569(t, e, p.prefix, p.v3)
+	unchecked := func(t *testing.T, what string) {
+		t.Helper()
+		assert.Contains(t, what, "its data is stored outside KMS while its manifest records a KMS key for it")
+		assert.Contains(t, what, "no trust flag gets past this")
+		assert.Contains(t, what, "store it again under "+alias+", the KMS key its manifest records")
+	}
+	t.Run("restore of its own file, the seal key and plaintext manifests trusted", func(t *testing.T) {
+		dest := t.TempDir()
+		out, err := runOut(t, NewRestoreCmd(), url, dest, "--file", own[0], "--region", testRegion,
+			"--trust-manifest-key", p.ka, "--trust-plaintext-manifest")
+		t.Log(out)
+		require.Error(t, err, "g1's data is outside KMS, and its manifest records %s:\n%s", alias, out)
+		var ue *manifest.ManifestUncheckedError
+		require.ErrorAs(t, err, &ue)
+		assert.Equal(t, p.g1.UploadID, ue.Below)
+		assert.ErrorIs(t, ue.Err, manifest.ErrDataOutsideRecordedKey)
+		unchecked(t, err.Error())
+		assertNoFiles(t, dest)
+	})
+	t.Run("verify", func(t *testing.T) {
+		out, _ := runOut(t, NewVerifyCmd(), url, "--region", testRegion, "--trust-plaintext-manifest",
+			"--trust-manifest-key", p.ka)
+		t.Log(out)
+		unchecked(t, out)
+		assert.Contains(t, out, "an alias this reader couldn't resolve", "KMS finds no such alias, which is noted")
+		assert.NotContains(t, out, "run the command again")
+	})
+	t.Run("a writer under ka", func(t *testing.T) {
+		versions := len(encryptedVersions(t, e, p.prefix))
+		out, err := e.syncUnder(t, p.src, p.prefix, p.ka, "--trust-plaintext-manifest", "--trust-manifest-key", p.kds)
+		require.Error(t, err, "a writer doesn't build on it:\n%s", out)
+		assert.ErrorIs(t, err, manifest.ErrManifestUnchecked)
+		assert.ErrorIs(t, err, manifest.ErrDataOutsideRecordedKey)
+		assert.Contains(t, err.Error(), "Store upload "+p.g1.UploadID+"'s data again under "+alias)
+		assert.Len(t, encryptedVersions(t, e, p.prefix), versions, "nothing is written")
+	})
+}
