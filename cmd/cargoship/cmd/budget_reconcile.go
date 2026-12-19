@@ -565,6 +565,10 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		if err == nil && !missing && manifest.CleanedPrefix(prefix) != "" { // #2136
 			missing, err = holdCleanedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), setOf(locations), uploads)
 		}
+		if err == nil && !missing { // #2141
+			missing, err = holdRootedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), rootedEntries(mgr.AccrualLedger(), loc),
+				uploads)
+		}
 		if err != nil {
 			if denied(err) {
 				continue
@@ -1471,18 +1475,30 @@ func (p *objectPages) next(ctx context.Context) ([]s3types.Object, bool, error) 
 		}
 		return p.fail(fmt.Errorf("list %q: %w", p.where, err))
 	}
+	if err := checkPageToken(p.where, page, p.sent); err != nil {
+		return p.fail(err)
+	}
+	return page.Contents, true, nil
+}
+
+// checkPageToken fails page, of the listing of where, when it would end
+// the listing early, or never: it is truncated with no token to go on, or
+// with a token it was already asked for (in sent, the last or an earlier
+// one), or it isn't marked truncated but gives a token to go on. Otherwise
+// it adds a truncated page's token to sent.
+func checkPageToken(where string, page *s3.ListObjectsV2Output, sent map[string]bool) error {
 	next := aws.ToString(page.NextContinuationToken)
 	switch truncated := aws.ToBool(page.IsTruncated); {
 	case !truncated && next != "":
-		return p.fail(fmt.Errorf("list %q: S3 answered a page not marked truncated with a token to go on, so the listing may be cut short", p.where))
+		return fmt.Errorf("list %q: S3 answered a page not marked truncated with a token to go on, so the listing may be cut short", where)
 	case truncated && next == "":
-		return p.fail(fmt.Errorf("list %q: S3 answered a truncated page with no token to go on, so the listing would be cut short", p.where))
-	case truncated && p.sent[next]:
-		return p.fail(fmt.Errorf("list %q: S3 answered a truncated page with a token it was already asked for, so the listing would never end", p.where))
+		return fmt.Errorf("list %q: S3 answered a truncated page with no token to go on, so the listing would be cut short", where)
+	case truncated && sent[next]:
+		return fmt.Errorf("list %q: S3 answered a truncated page with a token it was already asked for, so the listing would never end", where)
 	case truncated:
-		p.sent[next] = true
+		sent[next] = true
 	}
-	return page.Contents, true, nil
+	return nil
 }
 
 // fail ends p's listing with err.

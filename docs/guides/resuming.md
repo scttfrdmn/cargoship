@@ -1873,8 +1873,12 @@ stopped run's objects can be, in bucket `b`:
   `x/uploads/<upload-id>/manifest.partial.json.gz`, or
   `manifest.partial.encrypted.json.gz` with `--encrypt-manifest`.
 
-`cargoship delete` doesn't look for them there. Remove them with
-`aws s3api`, which sends each key exactly as given. For each root the
+`cargoship delete` doesn't remove them when no manifest of the upload is
+stored under `x/uploads/<upload-id>/`: since v0.54.0 it looks under the
+upload's rooted roots, and refuses to delete one that has objects there,
+naming the root, since nothing names them
+([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). Remove them
+with `aws s3api`, which sends each key exactly as given. For each root the
 refusal names, copied from the message as printed:
 
 ```bash
