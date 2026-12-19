@@ -514,8 +514,12 @@ type ManifestKeyError struct {
 	// Below is the version whose key Want is, when that is a version below
 	// Parent; Sealed says whether Want is that version's envelope's key (its
 	// manifest is encrypted) or the key of its data object DataKey.
+	// Unchained says Below isn't a version of the chain: the version names
+	// DataKey under Below's root, as a version prune compacted names its
+	// pruned ancestors' objects (#2495; #2589 review, n4).
 	Parent, Below string
 	Sealed        bool
+	Unchained     bool
 	DataKey       string
 	// DataUploadID is the version whose root holds DataKey, when that isn't
 	// UploadID and Want is the key of data it names.
@@ -915,7 +919,10 @@ func (e *ManifestKeyError) judged() string {
 		return fmt.Sprintf("it names data stored with SSE-KMS under %s (object %s%s)", want, e.DataKey, of)
 	}
 	whose, where := e.Parent, "the version it builds on"
-	if e.Below != "" && e.Below != e.Parent {
+	switch {
+	case e.Below != "" && e.Unchained:
+		whose, where = e.Below, "which it names under that upload's root"
+	case e.Below != "" && e.Below != e.Parent:
 		whose, where = e.Below, "below the version it builds on, "+e.Parent
 	}
 	if e.Sealed {
@@ -4534,6 +4541,8 @@ func (g *ManifestStorageGuard) sealedVerdict(ctx context.Context, sm *storedMani
 		DataKey: key, DataUploadID: owner}
 	if parent != "" {
 		refusal.Parent, refusal.Below = parent, owner
+		_, inChain := g.chain.index[owner]
+		refusal.Unchained = !inChain // #2589 review, n4
 	}
 	if !enc.KMS() {
 		refusal.Want, refusal.Data = "", &enc
