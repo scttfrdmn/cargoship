@@ -1,0 +1,444 @@
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// TestRefuseRootedSweep_TheRootedRoot pins #2141 (c) at function level, on a
+// stub lister. A v0.44.0–v0.51.1 resume of a state a release before v0.44.0
+// saved for s3://b//p stored the data under /p/uploads/<id>/ and the
+// manifest, which records "/p", under p/uploads/<id>/. A scuttle of p
+// deleted the manifest, left the data billed with nothing naming it, closed
+// the entry whole, and exited 0: refuseRootedSweep looked only at the root
+// path.Join cleaned a prefix to, which a plain p has none of. It lists the
+// upload's rooted roots now, /p/uploads/<id>/ and /p//uploads/<id>/ (and
+// /x//y/uploads/<id>/ for x//y), and refuses while one holds objects or
+// can't be listed, naming the root and the objects. A manifest that records
+// p leaves what is there another upload's, as for the cleaned root.
+func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
+	manifestNaming := func(prefix, chunkKey string) []byte {
+		t.Helper()
+		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: prefix, SourcePath: "/src",
+			TotalChunks: 1, Chunks: []manifest.ChunkEntry{{S3Key: chunkKey, CompressedSize: 1}}}
+		data, err := m.ToJSON()
+		require.NoError(t, err)
+		return data
+	}
+	manifestOf := func(prefix string) []byte {
+		t.Helper()
+		return manifestNaming(prefix, "uploads/V/shard-0/chunk-0.tar.zst")
+	}
+	const (
+		chunk   = "/p/uploads/V/shard-0/chunk-0.tar.zst"
+		sealed  = "p/uploads/V/manifest.encrypted.json.gz"
+		partial = "p/uploads/V/manifest.partial.json.gz"
+		sealedP = "p/uploads/V/manifest.partial.encrypted.json.gz"
+		// bothGrants is the refusal's way out under a role whose
+		// s3:ListBucket is limited to p/*, of a manifest KMS won't decrypt.
+		bothGrants = "(allow s3:ListBucket on the prefix /p/uploads/, or kms:Decrypt on the KMS key its %s is sealed under, " +
+			"to tell)"
+		// listGrant is the refusal's way out under that role of a manifest
+		// that tells nothing, or that names a key under the rooted root.
+		listGrant = "(allow s3:ListBucket on the prefix /p/uploads/, to tell)"
+		// #2141 (c) review, N4: the delete of an upload whose manifest
+		// records "/p" deletes its objects under its rooted roots too, and
+		// records that in the budget store. The scuttle of the root records
+		// nothing.
+		deleteV   = "cargoship delete s3://b/p/uploads/V"
+		scuttleV  = "cargoship scuttle --bucket b --prefix /p/uploads/V/"
+		vManifest = "p/uploads/V/manifest.json"
+		// nested is a direct upload's file whose path in the source tree
+		// is static/uploads/2024/manifest.json: V's file, not a manifest
+		// of an upload 2024 (#2141 (c) review, I1 (a)).
+		nested = "p/uploads/V/files/static/uploads/2024/manifest.json"
+		// copied is upload V's manifest, copied into a new ID directory, W
+		// (#2141 (c) review, I1 (b)).
+		copied  = "p/uploads/W/manifest.json"
+		copiedP = "p/uploads/W/manifest.partial.json.gz"
+	)
+	manifestAs := func(id, prefix string) []byte {
+		t.Helper()
+		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: "b", Prefix: prefix, SourcePath: "/src",
+			TotalChunks: 1, Chunks: []manifest.ChunkEntry{{S3Key: "uploads/" + id + "/shard-0/chunk-0.tar.zst", CompressedSize: 1}}}
+		data, err := m.ToJSON()
+		require.NoError(t, err)
+		return data
+	}
+	// scoped is what a role whose s3:ListBucket has the condition s3:prefix
+	// p/* denies a listing of: every rooted base and root of upload V.
+	scoped := []string{"b//p/uploads/", "b//p/uploads/V/", "b//p//uploads/", "b//p//uploads/V/"}
+	for _, tc := range []struct {
+		name   string
+		sweep  string
+		stored []string
+		bodies map[string][]byte
+		denied []string // prefixes S3 denies listing
+		// scopedAll is a role whose s3:ListBucket has the condition
+		// s3:prefix p/*: S3 denies listing any prefix that starts with "/".
+		scopedAll bool
+		kms       []string // sealed manifests KMS denies the Decrypt of
+		s3        []string // sealed manifests S3 denies the GET of
+		throttled []string // prefixes S3 throttles a listing of (SlowDown)
+		want      []string
+		notWant   []string
+		notListed []string // prefixes that are never listed
+	}{
+		{name: "a resume of an upload to s3://b//p", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", chunk, "/p/uploads/V/shard-0/chunk-1.tar.zst"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("/p")},
+			want: []string{"refusing to scuttle s3://b/p/: upload V, whose manifest records the prefix \"/p\"",
+				"objects of it are under s3://b//p/uploads/V/ (s3://b//p/uploads/V/shard-0/chunk-0.tar.zst, " +
+					"s3://b//p/uploads/V/shard-0/chunk-1.tar.zst)", "Nothing was deleted", deleteV},
+			notWant: []string{scuttleV}},
+		{name: "a resume of its sync to s3://b//p/", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", "/p//uploads/V/shard-0/chunk-0.tar.zst"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("/p/")},
+			want: []string{"upload V, whose manifest records the prefix \"/p/\"", "objects of it are under s3://b//p//uploads/V/ (",
+				deleteV}, notWant: []string{"cargoship scuttle"}},
+		{name: "a manifest that records /p, and objects under /p//uploads/V/, which its delete leaves", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", chunk, "/p//uploads/V/other.bin"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("/p")},
+			want:   []string{deleteV, "cargoship scuttle --bucket b --prefix /p//uploads/V/"}, notWant: []string{scuttleV}},
+		{name: "a chunked upload to s3://b//x//y", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", "/x//y/uploads/V/shard-0/chunk-0.tar.zst"},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("/x//y")},
+			want: []string{"upload V, whose manifest records the prefix \"/x//y\"", "objects of it are under s3://b//x//y/uploads/V/ (",
+				"cargoship delete s3://b/x//y/uploads/V"}, notWant: []string{"cargoship scuttle"}},
+		{name: "an encrypted manifest KMS won't decrypt", sweep: "p/", stored: []string{sealed, chunk}, kms: []string{sealed},
+			bodies: map[string][]byte{sealed: manifestOf("p")},
+			want: []string{"upload V, whose manifest \"s3://b/" + sealed + "\" can't be read to tell whether it records the " +
+				"prefix \"/p\" (", "AccessDeniedException", "), and objects are under s3://b//p/uploads/V/, where a release before " +
+				"v0.52.0 stored an upload to s3://b//p (allow kms:Decrypt on the KMS key its manifest is sealed under, to tell) " +
+				"(s3://b//p/uploads/V/shard-0/chunk-0.tar.zst)"}},
+		{name: "an encrypted manifest that records /p", sweep: "p/", stored: []string{sealed, chunk},
+			bodies: map[string][]byte{sealed: manifestOf("/p")},
+			want:   []string{"upload V, whose manifest records the prefix \"/p\"", "objects of it are under s3://b//p/uploads/V/ ("}},
+		{name: "an encrypted manifest that records p", sweep: "p/", stored: []string{sealed, chunk},
+			bodies: map[string][]byte{sealed: manifestOf("p")}},
+		{name: "a p/*-scoped role: an encrypted manifest that records p", sweep: "p/", denied: scoped,
+			stored: []string{sealed}, bodies: map[string][]byte{sealed: manifestOf("p")}},
+		{name: "a p/*-scoped role: an encrypted manifest KMS won't decrypt", sweep: "p/", denied: scoped,
+			stored: []string{sealed}, bodies: map[string][]byte{sealed: manifestOf("p")}, kms: []string{sealed},
+			want: []string{"upload V, whose manifest \"s3://b/" + sealed + "\" can't be read", "AccessDeniedException",
+				fmt.Sprintf(bothGrants, "manifest"), "cargoship scuttle --bucket b --prefix /p/uploads/V/"}},
+		{name: "a p/*-scoped role: an interrupted upload whose partial manifest records p", sweep: "p/", denied: scoped,
+			stored: []string{partial}, bodies: map[string][]byte{partial: manifestOf("p")}},
+		{name: "a p/*-scoped role: an interrupted upload whose sealed partial manifest records p", sweep: "p/", denied: scoped,
+			stored: []string{sealedP}, bodies: map[string][]byte{sealedP: manifestOf("p")}},
+		{name: "a p/*-scoped role: an interrupted upload whose partial manifest KMS won't decrypt", sweep: "p/", denied: scoped,
+			stored: []string{sealedP}, bodies: map[string][]byte{sealedP: manifestOf("p")}, kms: []string{sealedP},
+			want: []string{"upload V, whose partial manifest \"s3://b/" + sealedP + "\" can't be read", "AccessDeniedException",
+				fmt.Sprintf(bothGrants, "partial manifest")}},
+		{name: "a p/*-scoped role: an interrupted upload whose partial manifest can't be read", sweep: "p/", denied: scoped,
+			stored: []string{partial},
+			want: []string{"upload V, whose partial manifest \"s3://b/" + partial + "\" can't be read",
+				"(allow s3:ListBucket on the prefix /p/uploads/, to tell)"}},
+		{name: "an interrupted upload whose partial manifest records /p", sweep: "p/", stored: []string{partial, chunk},
+			bodies: map[string][]byte{partial: manifestOf("/p")},
+			want:   []string{"upload V, whose partial manifest records the prefix \"/p\"", "objects of it are under s3://b//p/uploads/V/ ("}},
+		{name: "a manifest that records p and names a key under the rooted root", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", chunk},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestNaming("p", chunk)},
+			want: []string{"upload V, whose manifest records the prefix \"p\" but names s3://b/" + chunk + ", and objects are " +
+				"under s3://b//p/uploads/V/"}},
+		{name: "a p/*-scoped role: a manifest that records p and names a key under the rooted root", sweep: "p/", denied: scoped,
+			stored: []string{"p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestNaming("p", chunk)},
+			want: []string{"upload V, whose manifest records the prefix \"p\" but names s3://b/" + chunk,
+				"(allow s3:ListBucket on the prefix /p/uploads/, to tell)"}},
+		{name: "a p/*-scoped role: a manifest that records p", sweep: "p/", denied: scoped,
+			stored: []string{"p/uploads/V/manifest.json"}, bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p")}},
+		{name: "a p/*-scoped role: a direct upload's file named like another upload's manifest", sweep: "p/", scopedAll: true,
+			stored: []string{vManifest, nested}, bodies: map[string][]byte{vManifest: manifestOf("p"), nested: []byte(`{"name": "app"}`)}},
+		{name: "a direct upload's file named like another upload's manifest is the upload's", sweep: "p/",
+			stored: []string{vManifest, nested}, bodies: map[string][]byte{vManifest: manifestOf("p"), nested: []byte(`{"name": "app"}`)},
+			notListed: []string{"b//p/uploads/V/files/static/uploads/", "b//p/uploads/V/files/static//uploads/"}},
+		{name: "a p/*-scoped role: a copy of upload V's manifest into W, that records p", sweep: "p/", scopedAll: true,
+			stored: []string{copied}, bodies: map[string][]byte{copied: manifestAs("V", "p")}},
+		{name: "a p/*-scoped role: a copy of upload V's manifest into W, that records /p", sweep: "p/", scopedAll: true,
+			stored: []string{copied}, bodies: map[string][]byte{copied: manifestAs("V", "/p")},
+			want: []string{"upload W, whose manifest (copied or moved from upload V) records the prefix \"/p\"", listGrant,
+				"cargoship scuttle --bucket b --prefix /p/uploads/W/"}, notWant: []string{"cargoship delete"}},
+		// #2141 (c) review round 2, N-R2-1: a delete of W refuses a manifest
+		// copied from another upload, so W's root, listed, is named to scuttle.
+		{name: "a copy of upload V's manifest into W, that records /p, and objects under /p/uploads/W/", sweep: "p/",
+			stored: []string{copied, "/p/uploads/W/shard-0/chunk-0.tar.zst"}, bodies: map[string][]byte{copied: manifestAs("V", "/p")},
+			want: []string{"upload W, whose manifest (copied or moved from upload V) records the prefix \"/p\"",
+				"objects of it are under s3://b//p/uploads/W/ (s3://b//p/uploads/W/shard-0/chunk-0.tar.zst)",
+				"cargoship scuttle --bucket b --prefix /p/uploads/W/"}, notWant: []string{"cargoship delete"}},
+		{name: "a p/*-scoped role: a copy of upload V's partial manifest into W, that records p", sweep: "p/", scopedAll: true,
+			stored: []string{copiedP}, bodies: map[string][]byte{copiedP: manifestAs("V", "p")}},
+		{name: "a p/*-scoped role: a copy of upload V's partial manifest into W, that records /p", sweep: "p/", scopedAll: true,
+			stored: []string{copiedP}, bodies: map[string][]byte{copiedP: manifestAs("V", "/p")},
+			want: []string{"upload W, whose partial manifest (copied or moved from upload V) records the prefix \"/p\"", listGrant}},
+		// #2141 (c) review, I2: the root of the first upload under a base S3
+		// denies is listed alone; S3 denies it too, so V's is taken as
+		// denied, unlisted, and V, which nothing can be read of, is refused.
+		{name: "a p/*-scoped role: a second upload whose partial manifest can't be read", sweep: "p/", scopedAll: true,
+			stored: []string{"p/uploads/A/manifest.partial.json.gz", partial},
+			want: []string{"upload A, whose partial manifest", "upload V, whose partial manifest \"s3://b/" + partial + "\" can't be read",
+				"not listed: S3 denied listing s3://b//p/uploads/, and s3://b//p/uploads/A/ under it", listGrant},
+			notListed: []string{"b//p/uploads/V/", "b//p//uploads/V/"}},
+		{name: "a p/*-scoped role: an encrypted manifest S3 denies the GET of", sweep: "p/", scopedAll: true,
+			stored: []string{sealed}, bodies: map[string][]byte{sealed: manifestOf("p")}, s3: []string{sealed},
+			want:    []string{"upload V, whose manifest \"s3://b/" + sealed + "\" can't be read", "api error AccessDenied", listGrant},
+			notWant: []string{"kms:Decrypt"}},
+		{name: "S3 denies listing the rooted root", sweep: "p/", denied: []string{"b//p/uploads/", "b//p/uploads/V/"},
+			stored: []string{"p/uploads/V/manifest.json", chunk},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("/p")},
+			want: []string{"and the listing of where that release stored its objects failed", "AccessDenied",
+				"(allow s3:ListBucket on the prefix /p/uploads/, to tell)", scuttleV},
+			// #2141 (c) review round 2, N-R2-1: a delete of V refuses a root S3
+			// can't list, so it is named to scuttle.
+			notWant: []string{"cargoship delete"}},
+		// #2141 (c) review round 2, N-R2-1: a probe S3 throttles is no
+		// denial, so the next root under the base is listed alone, not taken
+		// as denied.
+		{name: "S3 denies listing the base and throttles the first root listed alone", sweep: "p/",
+			denied: []string{"b//p/uploads/"}, throttled: []string{"b//p/uploads/A/"},
+			stored: []string{"p/uploads/A/manifest.json", "p/uploads/V/manifest.json", chunk},
+			bodies: map[string][]byte{"p/uploads/A/manifest.json": manifestAs("A", "/p"), "p/uploads/V/manifest.json": manifestOf("/p")},
+			want: []string{"upload A, whose manifest records the prefix \"/p\"", "SlowDown",
+				"cargoship scuttle --bucket b --prefix /p/uploads/A/",
+				"objects of it are under s3://b//p/uploads/V/ (s3://b//p/uploads/V/shard-0/chunk-0.tar.zst)", deleteV},
+			notWant: []string{"not listed"}},
+		{name: "S3 denies listing the base, not the root, which is listed alone", sweep: "p/", denied: []string{"b//p/uploads/"},
+			stored: []string{"p/uploads/V/manifest.json", chunk},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("/p")},
+			want:   []string{"objects of it are under s3://b//p/uploads/V/ (s3://b//p/uploads/V/shard-0/chunk-0.tar.zst)", deleteV}},
+		{name: "S3 denies listing the base, and the root listed alone holds nothing", sweep: "p/",
+			denied: []string{"b//p/uploads/", "b//p//uploads/"}, stored: []string{"p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("/p")}},
+		{name: "another upload's objects at the base", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", "/p/uploads/W/shard-0/chunk-0.tar.zst"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("/p")}},
+		{name: "nothing under the rooted roots", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("/p")}},
+		{name: "an upload that records p: another's objects there", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", chunk},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p")}},
+		{name: "a sweep of /p/, which holds the rooted root", sweep: "/p/",
+			stored: []string{"/p/uploads/V/manifest.json", chunk}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeBuckets{pageSize: 100, deniedPrefixes: map[string]bool{}, bodies: map[string]map[string][]byte{"b": tc.bodies}}
+			for _, k := range tc.stored {
+				f.put("b", k, 1, s3types.ObjectStorageClassStandard, cleanedAt)
+			}
+			ctx := context.Background()
+			before, err := listObjectsUnder(ctx, f, "b", []string{tc.sweep})
+			require.NoError(t, err)
+			for _, d := range tc.denied {
+				f.deniedPrefixes[d] = true
+			}
+			var c reconcileClient = f
+			if tc.scopedAll {
+				c = rootedDeniedLister{f}
+			}
+			if tc.throttled != nil {
+				c = throttlingLister{f, tc.throttled}
+			}
+			err = refuseRootedSweep(ctx, c, fakeSweepManifestsDenying(f, tc.kms, tc.s3), "b", tc.sweep, maps.Keys(before))
+			for _, p := range tc.notListed {
+				assert.NotContains(t, f.listed, p, "never listed")
+			}
+			if tc.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			for _, w := range tc.want {
+				assert.Contains(t, err.Error(), w)
+			}
+			for _, w := range tc.notWant {
+				assert.NotContains(t, err.Error(), w)
+			}
+		})
+	}
+}
+
+// rootedDeniedLister is f under a role whose s3:ListBucket has the
+// condition s3:prefix p/*, as the #2141 (c) review probed it: S3 denies a
+// listing of any prefix that starts with "/", each rooted base and each
+// root under one.
+type rootedDeniedLister struct{ *fakeBuckets }
+
+func (r rootedDeniedLister) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
+	*s3.ListObjectsV2Output, error) {
+	if strings.HasPrefix(aws.ToString(in.Prefix), "/") {
+		r.listed = append(r.listed, aws.ToString(in.Bucket)+"/"+aws.ToString(in.Prefix))
+		return nil, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	}
+	return r.fakeBuckets.ListObjectsV2(ctx, in, opts...)
+}
+
+// throttlingLister is f with S3 throttling a listing of each of throttled,
+// "bucket/prefix" (SlowDown): a failure that is no denial.
+type throttlingLister struct {
+	*fakeBuckets
+	throttled []string
+}
+
+func (r throttlingLister) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
+	*s3.ListObjectsV2Output, error) {
+	if where := aws.ToString(in.Bucket) + "/" + aws.ToString(in.Prefix); slices.Contains(r.throttled, where) {
+		r.listed = append(r.listed, where)
+		return nil, &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate."}
+	}
+	return r.fakeBuckets.ListObjectsV2(ctx, in, opts...)
+}
+
+// TestRefuseRootedSweep_ABaseListingCutShortListsEachRoot pins the #2141
+// (c) review's N3. listRootedSweepBase trusted the paginator: a page of the
+// listing of /p/uploads/ truncated with no token to go on ended it, so an
+// upload whose ID was on a later page had its root never listed, and the
+// scuttle went on though that root held its data, which errs low. Such a
+// page fails the listing now (checkPageToken), and each root under that
+// base is listed alone.
+func TestRefuseRootedSweep_ABaseListingCutShortListsEachRoot(t *testing.T) {
+	f := &fakeBuckets{pageSize: 100, bodies: map[string]map[string][]byte{"b": {}}}
+	for _, id := range []string{"A", "B"} {
+		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: "b", Prefix: "/p", SourcePath: "/src"}
+		data, err := m.ToJSON()
+		require.NoError(t, err)
+		f.bodies["b"]["p/uploads/"+id+"/manifest.json"] = data
+		f.put("b", "p/uploads/"+id+"/manifest.json", 1, s3types.ObjectStorageClassStandard, cleanedAt)
+		f.put("b", "/p/uploads/"+id+"/data.bin", 1, s3types.ObjectStorageClassStandard, cleanedAt)
+	}
+	ctx := context.Background()
+	before, err := listObjectsUnder(ctx, f, "b", []string{"p/"})
+	require.NoError(t, err)
+	f.pageSize, f.pages = 1, "no-token"
+	err = refuseRootedSweep(ctx, f, fakeSweepManifests(f), "b", "p/", maps.Keys(before))
+	require.Error(t, err)
+	for _, id := range []string{"A", "B"} {
+		assert.Contains(t, err.Error(), "upload "+id+", whose manifest records the prefix \"/p\"")
+		assert.Contains(t, err.Error(), "s3://b//p/uploads/"+id+"/data.bin")
+	}
+}
+
+// TestRefuseRootedSweep_ListsEachRootedBaseOnce pins the cost of #2141 (c)'s
+// listings. Listing each upload's rooted roots, /p/uploads/<id>/ and
+// /p//uploads/<id>/, made a sweep of a prefix with N uploads 2N LISTs more,
+// for roots nearly always empty. Each base is listed once now, and only an
+// upload found there has its root listed.
+//
+// #2141 (c) review, I2: under a role whose s3:ListBucket is limited to p/*,
+// each base is denied, and each upload's root was listed alone, which the
+// same condition denies: 2N+2 LISTs, all denied, before the scuttle's
+// warning and in a dry run too. One root under a denied base is listed
+// alone now, and when S3 denies that too, every other root there is taken
+// as denied. Each upload is still judged by its manifest, one GET each.
+func TestRefuseRootedSweep_ListsEachRootedBaseOnce(t *testing.T) {
+	const n = 40
+	for _, tc := range []struct {
+		name   string
+		rooted bool // and upload U00 has an object under /p/uploads/U00/
+		scoped bool // under a role whose s3:ListBucket is limited to p/*
+		want   []string
+	}{
+		{name: "nothing rooted", want: []string{"b//p/uploads/", "b//p//uploads/"}},
+		{name: "one upload's data at its rooted root", rooted: true,
+			want: []string{"b//p/uploads/", "b//p/uploads/U00/", "b//p//uploads/"}},
+		{name: "a p/*-scoped role", scoped: true,
+			want: []string{"b//p/uploads/", "b//p/uploads/U00/", "b//p//uploads/", "b//p//uploads/U00/"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeBuckets{pageSize: 1000, bodies: map[string]map[string][]byte{"b": {}}}
+			var keys []string
+			for i := range n {
+				id := fmt.Sprintf("U%02d", i)
+				m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: "b", Prefix: "p", SourcePath: "/src"}
+				data, err := m.ToJSON()
+				require.NoError(t, err)
+				k := "p/uploads/" + id + "/manifest.json"
+				f.bodies["b"][k], keys = data, append(keys, k)
+			}
+			if tc.rooted {
+				f.put("b", "/p/uploads/U00/shard-0/chunk-0.tar.zst", 1, s3types.ObjectStorageClassStandard, cleanedAt)
+			}
+			var c reconcileClient = f
+			if tc.scoped {
+				c = rootedDeniedLister{f}
+			}
+			require.NoError(t, refuseRootedSweep(context.Background(), c, fakeSweepManifests(f), "b", "p/", slices.Values(keys)),
+				"each manifest records p: what is there is another upload's")
+			var rooted []string
+			for _, l := range f.listed {
+				if strings.HasPrefix(l, "b//") {
+					rooted = append(rooted, l)
+				}
+			}
+			assert.Equal(t, tc.want, rooted, "the listings of the rooted roots")
+			if tc.scoped {
+				assert.Len(t, f.got, n, "each upload is judged by its manifest")
+			}
+		})
+	}
+}
+
+// fakeSweepManifests is sweepManifests over f's bodies, as
+// s3SweepManifests reads S3: a manifest there under an encrypted name stands
+// for one sealed under a KMS key, and is read as the plaintext stored,
+// unless denied names it: KMS denies its Decrypt. One that isn't there is
+// S3's NoSuchKey.
+func fakeSweepManifests(f *fakeBuckets, denied ...string) sweepManifests {
+	return fakeSweepManifestsDenying(f, denied, nil)
+}
+
+// fakeSweepManifestsDenying is fakeSweepManifests, with S3 denying the GET
+// of each sealed manifest s3Denied names, as it denies one to a caller with
+// no s3:GetObject on it.
+func fakeSweepManifestsDenying(f *fakeBuckets, denied, s3Denied []string) sweepManifests {
+	read := func(names ...string) func(context.Context, string, uploadAt) (*manifest.Manifest, error) {
+		return func(_ context.Context, bucket string, u uploadAt) (*manifest.Manifest, error) {
+			for _, lp := range manifest.UploadsPrefixes(u.prefix) {
+				for _, name := range names {
+					k := lp + u.id + "/" + name
+					if slices.Contains(s3Denied, k) {
+						return nil, fmt.Errorf("download encrypted manifest s3://%s/%s: %w", bucket, k,
+							&smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"})
+					}
+					if slices.Contains(denied, k) {
+						return nil, fmt.Errorf("decrypt s3://%s/%s: %w", bucket, k, &smithy.GenericAPIError{Code: "AccessDeniedException",
+							Message: "not authorized to perform: kms:Decrypt"})
+					}
+					if body, ok := f.bodies[bucket][k]; ok {
+						return manifest.FromJSONAuto(body)
+					}
+				}
+			}
+			return nil, &s3types.NoSuchKey{Message: aws.String("The specified key does not exist.")}
+		}
+	}
+	final := read(manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName, manifest.ManifestFileNameGZ,
+		manifest.ManifestFileName)
+	return sweepManifests{
+		// As restore reads one with AllowRelocated: a copy's re-keyed.
+		final: func(ctx context.Context, bucket string, u uploadAt) (*manifest.Manifest, string, error) {
+			m, err := final(ctx, bucket, u)
+			if err != nil || m.UploadID == u.id {
+				return m, "", err
+			}
+			from := m.UploadID
+			manifest.RelocateUploadID(m, u.id)
+			return m, from, nil
+		},
+		partial: read(manifest.PartialEncryptedManifestFileNameGZ, manifest.PartialManifestFileNameGZ),
+	}
+}

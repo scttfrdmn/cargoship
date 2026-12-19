@@ -93,6 +93,12 @@ func TestCleanedRootsKept_FindsTheFilesAScuttleLeavesUnderTheCleanedPrefix(t *te
 		{name: "a file of the upload's shaped like another upload's root", sweep: "x//y/",
 			stored: with(map[string]int64{"x//y/uploads/V/files/d/uploads/B/f.txt": 1}),
 			want:   []string{"x//y V x/y/uploads/V/ 2"}, lists: true},
+		// #2141 (c) review, I1 (a): a key under an upload's root is that
+		// upload's object, whatever its name holds below it, as
+		// uploadOwners takes it, so its manifest.json is no upload B's.
+		{name: "a file of the upload's named like another upload's manifest", sweep: "x//y/",
+			stored: with(map[string]int64{"x//y/uploads/V/files/d/uploads/B/manifest.json": 1}),
+			want:   []string{"x//y V x/y/uploads/V/ 2"}, lists: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeBuckets{pageSize: 1, deniedPrefixes: map[string]bool{}}
