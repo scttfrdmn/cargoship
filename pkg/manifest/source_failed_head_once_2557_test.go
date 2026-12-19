@@ -32,9 +32,13 @@ func TestManifestStorageGuard_CheckHeadSaysEachFailedHEADOnce(t *testing.T) {
 		return chainVersion{id: id, manifest: at(k, written), data: ptr(at(k, written.Add(-time.Minute))), claim: k.KMSKeyID}
 	}
 	// claimRefused records K, but its manifest and data are under SSE-S3:
-	// refused by how its manifest is stored.
+	// refused by how its manifest is stored. #2590 review, B1: its data is
+	// stored before keyedResumesSince, as a resume's may be (#1527), so below
+	// a sealed version it is still refused as a downgrade, not left
+	// unchecked for data outside KMS under a manifest that records a key
+	// (#2582 review round 2, B2), which leaves no refusal beside the failure.
 	claimRefused := func(id string) chainVersion {
-		return chainVersion{id: id, manifest: at(sses3, written), data: ptr(at(sses3, written.Add(-time.Minute))),
+		return chainVersion{id: id, manifest: at(sses3, written), data: ptr(at(sses3, keyedResumesSince.Add(-time.Hour))),
 			claim: k.KMSKeyID}
 	}
 	// outside records no key, and it and its data are under SSE-S3.
@@ -80,4 +84,27 @@ func TestManifestStorageGuard_CheckHeadSaysEachFailedHEADOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+// structError2557 is an error of a comparable struct type whose field may
+// hold a value of a type that isn't comparable.
+type structError2557 struct{ v any }
+
+func (e structError2557) Error() string { return "struct error" }
+
+// TestDistinctParts_ComparesOnlyComparableValues pins #2590 review, n1:
+// sameError compared two values of one comparable type with ==, which
+// panics when an interface field of both holds a value of one type that
+// isn't comparable. Such parts are kept, each, and nothing panics.
+func TestDistinctParts_ComparesOnlyComparableValues(t *testing.T) {
+	a, b := structError2557{v: []int{1}}, structError2557{v: []int{1}}
+	require.NotPanics(t, func() { assert.False(t, sameError(a, b)) })
+	require.NotPanics(t, func() { assert.Len(t, distinctParts([]error{a, b}), 2) })
+	c := structError2557{v: 1}
+	assert.True(t, sameError(c, structError2557{v: 1}), "a comparable value is compared")
+	assert.Len(t, distinctParts([]error{c, c, nil}), 1)
+	failed := errors.New("HEAD failed")
+	ue := &ManifestUncheckedError{UploadID: "v1", Err: failed}
+	assert.Equal(t, []error{ue, a}, distinctParts([]error{failed, ue, a, failed}),
+		"the failure an unchecked part wraps goes, and the rest keeps its order")
 }

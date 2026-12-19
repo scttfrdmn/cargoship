@@ -2220,8 +2220,7 @@ func forWriter(err error, given map[error]bool) error {
 // says already (ManifestUncheckedError's Err) goes too. A refusal that names
 // it doesn't drop it: verify prints it on a line of its own after the
 // refusal (#2527 review, F1). Parts are compared by identity, and only where
-// their type is comparable, as == panics on two values of a type that isn't,
-// as onceEach's map would.
+// their values are comparable (sameError).
 func distinctParts(parts []error) []error {
 	var out []error
 	for _, p := range parts {
@@ -2229,19 +2228,33 @@ func distinctParts(parts []error) []error {
 			out = append(out, p)
 		}
 	}
-	return slices.DeleteFunc(out, func(p error) bool {
-		return slices.ContainsFunc(out, func(q error) bool {
+	// #2590 review, n2: what to drop is decided over out as it is, before
+	// any of it is dropped.
+	wrapped := make([]bool, len(out))
+	for i, p := range out {
+		wrapped[i] = slices.ContainsFunc(out, func(q error) bool {
 			ue, ok := q.(*ManifestUncheckedError)
 			return ok && q != p && sameError(ue.Err, p)
 		})
-	})
+	}
+	var kept []error
+	for i, p := range out {
+		if !wrapped[i] {
+			kept = append(kept, p)
+		}
+	}
+	return kept
 }
 
-// sameError reports whether a and b are the same error value: of one
-// comparable type, and equal.
+// sameError reports whether a and b are the same error value: of one type,
+// both comparable, and equal. #2590 review, n1: comparable by their values,
+// not their type, as == panics on two values of a comparable struct type
+// whose interface fields hold values of one type that isn't.
 func sameError(a, b error) bool {
-	t := reflect.TypeOf(a)
-	return t != nil && t == reflect.TypeOf(b) && t.Comparable() && a == b
+	if a == nil || b == nil || reflect.TypeOf(a) != reflect.TypeOf(b) {
+		return false
+	}
+	return reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() && a == b
 }
 
 // joinOnce is errors.Join of errs, with each refusal once (onceEach).
