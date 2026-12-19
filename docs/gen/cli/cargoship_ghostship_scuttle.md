@@ -24,9 +24,12 @@ while an upload there has data outside the data prefix, under
 upload to s3://BUCKET//&lt;base&gt;/writers/&lt;id&gt; there, and a v0.44.0-v0.51.1
 resume of one stored its manifest under the data prefix. The refusal names
 the root, the objects there, and what to run first: the delete of the
-upload when its manifest records the prefix with the leading slash, which
-deletes them too and records that in the budget store, or else the scuttle
-of the root. The base is
+upload when its manifest is its own, not one copied or moved from another
+upload ID, and records the prefix with the leading slash, and the root is
+one S3 listed and the delete deletes, as it deletes
+/&lt;base&gt;/writers/&lt;id&gt;/uploads/&lt;upload-id&gt;/ for /&lt;base&gt;/writers/&lt;id&gt;. That
+deletes them too and records that in the budget store. For any other root it
+is the scuttle of the root. The base is
 required, so one fleet's purge can't reach another's data. Data an agent wrote from a signed
 config, at writers/&lt;id&gt;/ in the bucket root, is shared by every fleet with that
 writer name; it is reported, not deleted. When a budget store exists, what

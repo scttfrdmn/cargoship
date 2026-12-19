@@ -47,10 +47,14 @@ upload to s3://b//p under /p/uploads/&lt;id&gt;/, its sync of s3://b//p/ under
 the prefix (p/uploads/&lt;id&gt;/) and left data in that root, which isn't under
 it. While such a root of an upload under the prefix holds objects, scuttle
 refuses, in a dry run too, and deletes nothing. It names the root, the
-objects there and what to run first: the delete of the upload when its
-manifest records /p, which deletes them too and records that in the budget
-store, or else the scuttle of the root. An upload is judged by the manifest
-restore reads, an encrypted one decrypted with your own KMS access, or by an
+objects there and what to run first. That is the delete of the upload when
+its manifest is its own, not one copied or moved from another upload ID,
+and records /p, and the root is one S3 listed and the delete deletes:
+/p/uploads/&lt;id&gt;/ for /p, /p//uploads/&lt;id&gt;/ for /p/, and /x//y/uploads/&lt;id&gt;/
+and /x/y/uploads/&lt;id&gt;/ for /x//y. The delete deletes them too and records
+that in the budget store. For any other root it is the scuttle of the root.
+An upload is judged by the manifest restore reads, an encrypted one
+decrypted with your own KMS access, or by an
 interrupted upload's partial manifest; one copied or moved from another
 upload ID by the prefix and keys it records. When that can't be read, it
 refuses while such a root holds objects or its listing fails, and names the

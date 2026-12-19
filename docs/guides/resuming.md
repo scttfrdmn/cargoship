@@ -440,9 +440,12 @@ whole upload:
   writer whose data prefix holds such an upload, refuse too while objects of
   it are under `/x/uploads/<upload-id>/` or `/x//uploads/<upload-id>/`,
   naming them and what to run first: `cargoship delete
-  s3://b/x/uploads/<upload-id>` for one whose manifest records `/x`, which
-  deletes them too and records that in the budget store, or else the scuttle
-  of that root
+  s3://b/x/uploads/<upload-id>`, which deletes them too and records that in
+  the budget store, for one whose manifest is its own (not one copied or
+  moved from another upload ID) and records `/x`, when S3 listed the root
+  and it is one the delete deletes (`/x/uploads/<upload-id>/`, or
+  `/x//uploads/<upload-id>/` for a manifest that records `/x/`), or else the
+  scuttle of that root
   ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). One whose
   prefix ends in `/`, such as `x//` or `/`, or starts with `//`, still can't
   be restored.

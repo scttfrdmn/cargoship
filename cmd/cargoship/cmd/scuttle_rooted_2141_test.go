@@ -92,6 +92,7 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		scopedAll bool
 		kms       []string // sealed manifests KMS denies the Decrypt of
 		s3        []string // sealed manifests S3 denies the GET of
+		throttled []string // prefixes S3 throttles a listing of (SlowDown)
 		want      []string
 		notWant   []string
 		notListed []string // prefixes that are never listed
@@ -172,6 +173,13 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			stored: []string{copied}, bodies: map[string][]byte{copied: manifestAs("V", "/p")},
 			want: []string{"upload W, whose manifest (copied or moved from upload V) records the prefix \"/p\"", listGrant,
 				"cargoship scuttle --bucket b --prefix /p/uploads/W/"}, notWant: []string{"cargoship delete"}},
+		// #2141 (c) review round 2, N-R2-1: a delete of W refuses a manifest
+		// copied from another upload, so W's root, listed, is named to scuttle.
+		{name: "a copy of upload V's manifest into W, that records /p, and objects under /p/uploads/W/", sweep: "p/",
+			stored: []string{copied, "/p/uploads/W/shard-0/chunk-0.tar.zst"}, bodies: map[string][]byte{copied: manifestAs("V", "/p")},
+			want: []string{"upload W, whose manifest (copied or moved from upload V) records the prefix \"/p\"",
+				"objects of it are under s3://b//p/uploads/W/ (s3://b//p/uploads/W/shard-0/chunk-0.tar.zst)",
+				"cargoship scuttle --bucket b --prefix /p/uploads/W/"}, notWant: []string{"cargoship delete"}},
 		{name: "a p/*-scoped role: a copy of upload V's partial manifest into W, that records p", sweep: "p/", scopedAll: true,
 			stored: []string{copiedP}, bodies: map[string][]byte{copiedP: manifestAs("V", "p")}},
 		{name: "a p/*-scoped role: a copy of upload V's partial manifest into W, that records /p", sweep: "p/", scopedAll: true,
@@ -193,7 +201,21 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			stored: []string{"p/uploads/V/manifest.json", chunk},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("/p")},
 			want: []string{"and the listing of where that release stored its objects failed", "AccessDenied",
-				"(allow s3:ListBucket on the prefix /p/uploads/, to tell)"}},
+				"(allow s3:ListBucket on the prefix /p/uploads/, to tell)", scuttleV},
+			// #2141 (c) review round 2, N-R2-1: a delete of V refuses a root S3
+			// can't list, so it is named to scuttle.
+			notWant: []string{"cargoship delete"}},
+		// #2141 (c) review round 2, N-R2-1: a probe S3 throttles is no
+		// denial, so the next root under the base is listed alone, not taken
+		// as denied.
+		{name: "S3 denies listing the base and throttles the first root listed alone", sweep: "p/",
+			denied: []string{"b//p/uploads/"}, throttled: []string{"b//p/uploads/A/"},
+			stored: []string{"p/uploads/A/manifest.json", "p/uploads/V/manifest.json", chunk},
+			bodies: map[string][]byte{"p/uploads/A/manifest.json": manifestAs("A", "/p"), "p/uploads/V/manifest.json": manifestOf("/p")},
+			want: []string{"upload A, whose manifest records the prefix \"/p\"", "SlowDown",
+				"cargoship scuttle --bucket b --prefix /p/uploads/A/",
+				"objects of it are under s3://b//p/uploads/V/ (s3://b//p/uploads/V/shard-0/chunk-0.tar.zst)", deleteV},
+			notWant: []string{"not listed"}},
 		{name: "S3 denies listing the base, not the root, which is listed alone", sweep: "p/", denied: []string{"b//p/uploads/"},
 			stored: []string{"p/uploads/V/manifest.json", chunk},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("/p")},
@@ -228,6 +250,9 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			if tc.scopedAll {
 				c = rootedDeniedLister{f}
 			}
+			if tc.throttled != nil {
+				c = throttlingLister{f, tc.throttled}
+			}
 			err = refuseRootedSweep(ctx, c, fakeSweepManifestsDenying(f, tc.kms, tc.s3), "b", tc.sweep, maps.Keys(before))
 			for _, p := range tc.notListed {
 				assert.NotContains(t, f.listed, p, "never listed")
@@ -258,6 +283,22 @@ func (r rootedDeniedLister) ListObjectsV2(ctx context.Context, in *s3.ListObject
 	if strings.HasPrefix(aws.ToString(in.Prefix), "/") {
 		r.listed = append(r.listed, aws.ToString(in.Bucket)+"/"+aws.ToString(in.Prefix))
 		return nil, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	}
+	return r.fakeBuckets.ListObjectsV2(ctx, in, opts...)
+}
+
+// throttlingLister is f with S3 throttling a listing of each of throttled,
+// "bucket/prefix" (SlowDown): a failure that is no denial.
+type throttlingLister struct {
+	*fakeBuckets
+	throttled []string
+}
+
+func (r throttlingLister) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
+	*s3.ListObjectsV2Output, error) {
+	if where := aws.ToString(in.Bucket) + "/" + aws.ToString(in.Prefix); slices.Contains(r.throttled, where) {
+		r.listed = append(r.listed, where)
+		return nil, &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate."}
 	}
 	return r.fakeBuckets.ListObjectsV2(ctx, in, opts...)
 }

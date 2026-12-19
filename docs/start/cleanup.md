@@ -143,10 +143,14 @@ the prefix (`p/uploads/<id>/`) and left data in that root, which isn't under the
 prefix. While such a root holds objects, scuttle refuses, in a dry run too, and
 deletes nothing. It names the root, the objects there and what to run first
 ([#2143](https://github.com/scttfrdmn/cargoship/issues/2143),
-[#2141](https://github.com/scttfrdmn/cargoship/issues/2141)): for an upload whose
-manifest records `/p`, `cargoship delete s3://b/p/uploads/<id>`, which deletes them too
-and records that in the budget store; otherwise the scuttle of the root, which records
-nothing until the scuttle of the prefix closes the upload's entry. An upload is judged
+[#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). That is
+`cargoship delete s3://b/p/uploads/<id>`, which deletes them too and records that in
+the budget store, when the upload's manifest is its own (not one copied or moved from
+another upload ID) and records `/p`, and the root is one S3 listed and the delete
+deletes: `/p/uploads/<id>/` for `/p`, `/p//uploads/<id>/` for `/p/`, and
+`/x//y/uploads/<id>/` and `/x/y/uploads/<id>/` for `/x//y`. Otherwise it is the scuttle
+of the root, which records nothing until the scuttle of the prefix closes the upload's
+entry. An upload is judged
 by the manifest restore reads, an encrypted one decrypted with your own KMS access, or
 by an interrupted upload's partial manifest, and one copied or moved from another
 upload ID by the prefix and keys it records. When that can't be read, scuttle refuses

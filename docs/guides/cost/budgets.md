@@ -1317,10 +1317,14 @@ for each upload whose manifest or partial manifest can't be read:
 
 The refusal names the grants that would tell: `s3:ListBucket` on
 `/p/uploads/` and `/p//uploads/`, and `kms:Decrypt` on the manifest's key
-when KMS refused the decrypt. For an upload whose manifest records `/p`, it
-names the `cargoship delete` of the upload, which deletes its objects under
-those roots too, and records that here. For any other, it names the scuttle
-of the root, which records nothing: the scuttle of the prefix, or the purge,
+when KMS refused the decrypt. It names the `cargoship delete` of the upload
+when three things hold: the manifest is the upload's own, not one copied or
+moved from another upload ID; it records `/p`; and the root is one S3 listed
+and the delete deletes (`/p/uploads/<id>/` for `/p`, `/p//uploads/<id>/` for
+`/p/`, and `/x//y/uploads/<id>/` and `/x/y/uploads/<id>/` for `/x//y`). That
+delete deletes the upload's objects there too, and records that here. For
+any other root, it names the scuttle of the root, which records nothing:
+the scuttle of the prefix, or the purge,
 closes the upload's entry after it. Until then the entry stays open on what
 the root's scuttle deleted, which errs high.
 
