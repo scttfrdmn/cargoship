@@ -1682,10 +1682,37 @@ stored them.
 Before v0.54.0, `delete` deleted only what was under the upload's own roots,
 left those files stored and billed, and said `Deletion complete!`; v0.53.0
 counted the files the partial manifest names as `Already gone`
-([#2568](https://github.com/scttfrdmn/cargoship/issues/2568)). If you deleted
-such an upload before, check that `x/y/uploads/<upload-id>/` holds no
-`manifest…` object, then remove what is left there by hand, as for [the copies
-at the bucket root](#copies-at-the-bucket-root-from-before-v0-52-0).
+([#2568](https://github.com/scttfrdmn/cargoship/issues/2568)).
+
+If you deleted such an upload before, its files are still under
+`x/y/uploads/<upload-id>/`. No manifest names them now, so a `delete` of it
+names that root and deletes nothing. They are laid out as the release that
+stored them laid them out:
+
+- in the root's `files/`, `x/y/uploads/<upload-id>/files/<path>`, for a
+  release from v0.44.0;
+- directly under the root, `x/y/uploads/<upload-id>/<path>`, for a release
+  from v0.31.0 to v0.43.x.
+
+A v0.44.0–v0.51.1 resume of an upload such a release started can leave both.
+
+Remove them key by key, with the commands in [Removing what a stopped run
+stored under a stray prefix](#removing-what-a-stopped-run-stored-under-a-stray-prefix),
+for the root `x/y/uploads/<upload-id>/`. That root is in the `uploads/` tree
+of `x/y`, another dataset's, and no manifest of an upload to `s3://b/x//y` is
+stored there: its manifests are under `x//y/uploads/<upload-id>/`. So the rule
+to stop is stricter than that section's:
+
+- If the listing shows any `manifest…` object directly in
+  `x/y/uploads/<upload-id>/`, a `manifest.partial…` one included, STOP: that
+  root holds an upload to `s3://b/x/y`. Delete nothing under it.
+- Leave each key in an upload root below it,
+  `x/y/uploads/<upload-id>/<dir>/uploads/<other-id>/…`, unless you know the
+  source had that path: it may be another upload's, as [Copies a direct upload
+  before v0.44.0 left](#copies-a-direct-upload-before-v0-44-0-left) says.
+
+The objects are the files themselves, stored as they were. If the source is
+gone, they may be your only copy, so copy out any you want first.
 
 A copy of an interrupted upload under another upload ID keeps a partial
 manifest that records the original's ID, and `delete --allow-relocated`
@@ -1917,6 +1944,16 @@ Delete a partial manifest the refusal names by its own key, the same way.
   `s3://b/x///` stopped, a `create upload --resume --upload-id` of it by a
   release before v0.52.0 stored the whole upload again there, with a final
   manifest.
+- **A root under the prefix cleaned is stricter.** For an interior `//`, `.`
+  or `..`, `delete` can name a root such as `x/y/uploads/<upload-id>/` for
+  `x//y`. No manifest of the upload is stored there: they are under
+  `x//y/uploads/<upload-id>/`.
+  - So a `manifest.partial…` object directly in that root means stop too. It
+    is an upload's to `x/y`.
+  - Leave each key in an upload root below it.
+  - Its files are in its `files/` or, for a release from v0.31.0 to v0.43.x,
+    directly under it. See [Deleting an interrupted
+    upload](#deleting-an-interrupted-upload).
 - `--output text` prints each key as stored, one per line, and `None` when
   there is none. The default JSON output escapes a key that holds `"`, `\` or
   a control character. A delete of the escaped key matches nothing, though S3
