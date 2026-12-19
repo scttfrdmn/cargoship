@@ -487,7 +487,9 @@ func (m *Manager) recordAccrual(priced []pricedRecord) {
 				e = r
 			}
 		}
-		if e.Location, err = canonicalLocation(p.location); err != nil {
+		// #2141: a rooted location, s3://b//p, is kept as given, so reconcile
+		// lists where the upload's data is (recordedLocation).
+		if e.Location, err = recordedLocation(p.location); err != nil {
 			m.logger.Warn("budget store: an upload's accrual entry is recorded without its location",
 				"job_id", p.record.JobID, "storage_class", p.record.StorageClass, "error", err)
 		} else if e.Location == "" {

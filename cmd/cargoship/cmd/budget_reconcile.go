@@ -565,6 +565,10 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		if err == nil && !missing && manifest.CleanedPrefix(prefix) != "" { // #2136
 			missing, err = holdCleanedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), setOf(locations), uploads)
 		}
+		if err == nil && !missing { // #2141
+			missing, err = holdRootedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), rootedEntries(mgr.AccrualLedger(), loc),
+				uploads)
+		}
 		if err != nil {
 			if denied(err) {
 				continue
