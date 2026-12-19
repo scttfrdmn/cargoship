@@ -354,8 +354,18 @@ still can't. A version whose only data is the pruned versions' objects, as a
 compacted deletion-only version's is
 ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)), isn't trusted for
 them: none of them is its own, so each one read is checked against how its
-manifest is stored. A version linked to one that records another dataset is
-refused as well, whatever its manifest's form.
+manifest is stored. A version that changed the KMS key, none of whose own
+data under a KMS key is seen, because its objects are missing or S3 refuses
+their HEADs (as it does for a missing object to a reader without
+`s3:ListBucket`), is checked against the older version's data, under the other
+key, and isn't trusted. The refusal says none of its own data under a KMS key
+was seen, and why ([#2570](https://github.com/scttfrdmn/cargoship/issues/2570)),
+so check those objects and the reader's permissions before passing
+`--trust-plaintext-manifest`. If they are missing, store them again under the
+key its manifest records, or write a full version (`sync --force`); if no one
+you know deleted them, treat the dataset as tampered with. A version linked to
+one that records another dataset is refused as well, whatever its manifest's
+form.
 
 A version that names no data at all and records a KMS key for its data is
 checked against how its own manifest is stored, not against the data before it
