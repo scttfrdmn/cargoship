@@ -453,7 +453,10 @@ is stored ([#2397](https://github.com/scttfrdmn/cargoship/issues/2397)),
 doesn't end the HEADs: they go on below it as they would past data outside
 KMS, to name what is missing there. A HEAD there that fails ends them, and is
 on the `not fully checked` line too
-([#2527](https://github.com/scttfrdmn/cargoship/pull/2527)). The exit code reports the
+([#2527](https://github.com/scttfrdmn/cargoship/pull/2527)), or, when the
+refusal was trusted on request, on the `not checked` line. Each HEAD that
+failed is said once, though two versions' checks stop at it
+([#2557](https://github.com/scttfrdmn/cargoship/issues/2557)). The exit code reports the
 manifest's consistency, and, since v0.52.0, each data object those HEADs found
 missing: S3 answered not found at its key and at every other key a read looks
 for it at, so `verify` prints `❌ Data object missing: s3://…` and fails
