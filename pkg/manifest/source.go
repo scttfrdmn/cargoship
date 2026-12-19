@@ -514,8 +514,12 @@ type ManifestKeyError struct {
 	// Below is the version whose key Want is, when that is a version below
 	// Parent; Sealed says whether Want is that version's envelope's key (its
 	// manifest is encrypted) or the key of its data object DataKey.
+	// Unchained says Below isn't a version of the chain: the version names
+	// DataKey under Below's root, as a version prune compacted names its
+	// pruned ancestors' objects (#2495; #2589 review, n4).
 	Parent, Below string
 	Sealed        bool
+	Unchained     bool
 	DataKey       string
 	// DataUploadID is the version whose root holds DataKey, when that isn't
 	// UploadID and Want is the key of data it names.
@@ -915,7 +919,10 @@ func (e *ManifestKeyError) judged() string {
 		return fmt.Sprintf("it names data stored with SSE-KMS under %s (object %s%s)", want, e.DataKey, of)
 	}
 	whose, where := e.Parent, "the version it builds on"
-	if e.Below != "" && e.Below != e.Parent {
+	switch {
+	case e.Below != "" && e.Unchained:
+		whose, where = e.Below, "which it names under that upload's root"
+	case e.Below != "" && e.Below != e.Parent:
 		whose, where = e.Below, "below the version it builds on, "+e.Parent
 	}
 	if e.Sealed {
@@ -4523,7 +4530,9 @@ func (g *ManifestStorageGuard) sealedVerdict(ctx context.Context, sm *storedMani
 	// unchecked instead, but data this version names as its own is left to
 	// it when none of its samples was seen (walk.unseen), and that may be
 	// another upload's: the pruned versions' objects a version names (#2495).
-	parent := g.sealedParentOf(sm, owner, key, enc)
+	// #2579: and so is data it names under another upload's root with its
+	// samples seen, which isn't its own either (#2507 review, I1).
+	parent := g.sealedParentOf(sm, owner, key, enc, named)
 	read := sealedRead{enc: enc, owner: owner, old: g.before(stored), named: named, below: parent != ""}
 	if v, ok := sm.reads[read]; ok {
 		return v
@@ -4532,6 +4541,8 @@ func (g *ManifestStorageGuard) sealedVerdict(ctx context.Context, sm *storedMani
 		DataKey: key, DataUploadID: owner}
 	if parent != "" {
 		refusal.Parent, refusal.Below = parent, owner
+		_, inChain := g.chain.index[owner]
+		refusal.Unchained = !inChain // #2589 review, n4
 	}
 	if !enc.KMS() {
 		refusal.Want, refusal.Data = "", &enc
@@ -4564,15 +4575,20 @@ type sealedRead struct {
 
 // sealedParentOf returns the version sealed manifest sm builds on when data
 // object key, stored as enc under a KMS key, is the data of owner, not sm's
-// own, and sm's walk didn't see it and left it to be judged as it is read
-// (judgeChain, deferredOf): sealedVerdict judges it as the walk judges data
-// below (#2559 review, R2). Since #2569 a version below whose data the walk
-// didn't see leaves sm unchecked instead, so this is data sm names as its own
-// that is another upload's, such as the pruned versions' objects a version
-// names (#2495, #2573 review round 2, R1). "" otherwise: sm's own data, data
-// outside KMS, or data its walk saw.
-func (g *ManifestStorageGuard) sealedParentOf(sm *storedManifest, owner, key string, enc ObjectEncryption) string {
-	if !enc.KMS() || owner == sm.uploadID || g.chain == nil || !slices.Contains(g.deferredOf(key), sm.uploadID) {
+// own, and sm names it under owner's root (named, #2579) or its walk didn't
+// see it and left it to be judged as it is read (judgeChain, deferredOf):
+// sealedVerdict judges it as the walk judges data below (#2559 review, R2).
+// Since #2569 a version below whose data the walk didn't see leaves sm
+// unchecked instead, so that is data sm names as its own that is another
+// upload's, such as the pruned versions' objects a version names (#2495,
+// #2573 review round 2, R1). Whether sm's samples were seen or not, such data
+// isn't sm's own (#2507 review, I1), and under another key it is a change of
+// key (#2579). "" otherwise: sm's own data, data outside KMS, or a version
+// that builds on none.
+func (g *ManifestStorageGuard) sealedParentOf(sm *storedManifest, owner, key string, enc ObjectEncryption,
+	named bool) string {
+	if !enc.KMS() || owner == sm.uploadID || g.chain == nil ||
+		!named && !slices.Contains(g.deferredOf(key), sm.uploadID) {
 		return ""
 	}
 	if i, ok := g.chain.index[sm.uploadID]; ok {
