@@ -629,13 +629,16 @@ func TestCheckListedManifestKeys(t *testing.T) {
 // as a plaintext one is, so plain verify checked it, and doesn't say no data
 // it looked for was found because the version it builds on lost an object.
 // That object is still reported missing: a restore would fail on it.
+//
+// #2569: and the version below, none of whose data is seen, leaves v2
+// unchecked whatever is trusted, which plain verify says, with the ways out.
 func TestManifestStorageGuard_CheckHeadDoesntBlameAnOlderVersionsMissingData(t *testing.T) {
 	f, chain := buildChain([]chainVersion{{id: "v2", encrypted: true, manifest: sealedAt(sealedK1), data: sealedData(sealedK1)},
 		{id: "v1", manifest: sealedAt(sealedK1), data: sealedData(sealedK1)}})
 	delete(f.objects, chunkOf("v1"))
 	g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain)
 	err := g.CheckHead(context.Background())
-	require.NoError(t, err)
+	assertUnseenBelow2569(t, err, "v2", "v1")
 	assert.NotErrorIs(t, err, ErrDataObjectMissing)
 	assert.Equal(t, []string{chunkOf("v1")}, g.Missing())
 }
