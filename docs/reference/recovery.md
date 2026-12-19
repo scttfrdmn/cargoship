@@ -848,7 +848,11 @@ checks it. Find out why the objects are gone:
 - **They were lost or deleted by you.** Store each one again, as it was stored,
   under the KMS key its version's manifest records (the refusal names it), from
   a copy you keep (on a versioned bucket, its
-  earlier version). Or write a full version
+  earlier version). When the manifest records no key, store them under the
+  dataset's key, and the version's manifests too unless they are stored under
+  it already: data stored again under a KMS key after a manifest that records
+  none is judged stored over unless that manifest is stored under the key
+  ([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)). Or write a full version
   (`sync --force --kms-key-id KEY_ARN --encrypt-manifest`), after which each
   read of the new version, and each write over it, needs no flag. The
   version over the missing objects is still refused: a restore that selects

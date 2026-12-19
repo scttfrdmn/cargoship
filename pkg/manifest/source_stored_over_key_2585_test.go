@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -156,5 +157,73 @@ func TestManifestStorageGuard_AManifestHEADThatFailsShowsNoDataStoredOver(t *tes
 		require.Error(t, err, "a writer doesn't build on a version it couldn't judge")
 		assert.NotErrorIs(t, err, ErrDataStoredOver)
 		assert.ErrorIs(t, err, throttled)
+	})
+}
+
+// manifestsToo2585 is the way out of data lost below a sealed version whose
+// manifest records no key: store it again under the dataset's KMS key, and
+// its manifests too.
+const manifestsToo2585 = "under the dataset's KMS key, and its manifests too unless they are stored under it already"
+
+// TestManifestStorageGuard_TheWayOutOfLostDataUnderAManifestThatRecordsNoKeyStoresItToo
+// pins a follow-up to PR #2585's security review, round 2. The ways out of a
+// version below a sealed one whose data wasn't seen (#2569), or was stored
+// over (#2541), said, for a version whose manifest records no key, to store
+// that data again "under the dataset's KMS key". Data under a KMS key that S3
+// dates after such a manifest, which isn't stored under that key, is stored
+// over (#2562): below a manifest outside KMS, that way out was refused in
+// turn, whatever is trusted. They say to store its manifests too, and that
+// reads.
+func TestManifestStorageGuard_TheWayOutOfLostDataUnderAManifestThatRecordsNoKeyStoresItToo(t *testing.T) {
+	kds := sealedK2
+	outside := storedObject{ObjectEncryption{Algorithm: "AES256"}, sealedNow}
+	lost := chainVersion{id: "v1", manifest: outside, foreign: []string{chunkOf("v1")}}
+	// v1 after the way out as it was: its data stored again under kds alone.
+	dataAgain := chainVersion{id: "v1", manifest: outside, data: &storedObject{kds, junkAt2562}}
+	// v1 after the way out as it is: its manifests stored again under kds too.
+	both := chainVersion{id: "v1", manifest: storedObject{kds, junkAt2562.Add(time.Hour)},
+		data: &storedObject{kds, junkAt2562}}
+
+	for _, tc := range []struct {
+		name   string
+		v1     chainVersion
+		stored bool
+	}{
+		{name: "its data lost", v1: lost},
+		{name: "its data stored again under the dataset's key alone", v1: dataAgain, stored: true},
+	} {
+		for _, trust := range []trust2562{{name: "nothing trusted"},
+			{name: "the key and plaintext manifests trusted", plain: true, keys: []string{kds.KMSKeyID}}} {
+			t.Run(tc.name+", "+trust.name, func(t *testing.T) {
+				g, err := read2562(t, []chainVersion{sealed2562("v3", kds), tc.v1}, chunkOf("v3"), trust)
+				require.Error(t, err)
+				var ue *ManifestUncheckedError
+				require.ErrorAs(t, g.Err(), &ue)
+				assert.Equal(t, tc.stored, errors.Is(err, ErrDataStoredOver))
+				assert.Contains(t, err.Error(), manifestsToo2585)
+			})
+		}
+	}
+	t.Run("its data lost, a writer sealing over it", func(t *testing.T) {
+		f, c := buildChain([]chainVersion{lost})
+		g := NewManifestStorageGuard(f, "b", "p", "v1").Chain(c).Trust(true).WriterKeys([]string{kds.KMSKeyID}).
+			WriterSeals(true)
+		err := g.CheckChain(context.Background())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "store upload v1's missing data objects again, "+manifestsToo2585+
+			", or write a full version")
+	})
+	t.Run("its data and manifests stored again under the dataset's key", func(t *testing.T) {
+		chain := []chainVersion{sealed2562("v3", kds), both}
+		for _, read := range []string{chunkOf("v3"), chunkOf("v1")} {
+			g, err := read2562(t, chain, read, trust2562{})
+			require.NoError(t, err, read)
+			require.NoError(t, g.Err())
+		}
+		f, c := buildChain(chain)
+		require.NoError(t, NewManifestStorageGuard(f, "b", "p", "v3").Chain(c).CheckHead(context.Background()))
+		f, c = buildChain([]chainVersion{both})
+		require.NoError(t, NewManifestStorageGuard(f, "b", "p", "v1").Chain(c).WriterKeys([]string{kds.KMSKeyID}).
+			WriterSeals(true).CheckChain(context.Background()), "a writer sealing over it")
 	})
 }

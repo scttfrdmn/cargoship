@@ -431,7 +431,8 @@ read refuse the sealed version whatever is trusted, and plain `verify` says
 `Manifest storage: not checked`, naming that version, beside a
 `❌ Data object missing` line for each of its objects that is missing. Store
 the missing objects again under the KMS key their version's manifest records
-(the dataset's key, when it records none), and it reads with no flag.
+(when it records none, under the dataset's key, and its manifests too unless
+they are stored under it already), and it reads with no flag.
 Or write a full version (`sync --force`): the new version reads with no flag,
 and the sealed version is still refused, as is a read that selects it. A HEAD
 that S3 refused of the

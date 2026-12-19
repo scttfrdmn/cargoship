@@ -197,9 +197,9 @@ reader then judges the key against the dataset's:
   unseen the walk passed on the seal key alone, so a version planted under the
   planter's key over the dataset's own, its objects deleted, was read for its
   own data with no flag and no note. The ways out are to store the missing
-  objects again under the KMS key their version's manifest records (the
-  dataset's, when it records none), or to write a full version
-  (`sync --force`). That is the cost for a genuine dataset too: one that lost a
+  objects again under the KMS key their version's manifest records (when it
+  records none, under the dataset's, and its manifests too unless they are
+  stored under it already), or to write a full version (`sync --force`). That is the cost for a genuine dataset too: one that lost a
   version's sampled objects can't be read through a version sealed over it
   until one of those is done. A writer sealing over such a version, or
   building on one sealed over it, refuses it the same way when it finds those
@@ -667,9 +667,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   below the data stored over, and refuses a key there that isn't the encrypted
   version's, beside it. A writer sealing under that key, or over the
   plaintext version, refuses it so too, whatever is trusted. The ways past are
-  to store the data again under the KMS key its manifest records (the
-  dataset's, when it records none), or to write a full version, which builds
-  on none. A refusal of the encrypted version's own key would let
+  to store the data again under the KMS key its manifest records (when it
+  records none, under the dataset's, and its manifests too unless they are
+  stored under it already), or to write a full version, which builds on none. A refusal of the encrypted version's own key would let
   `--trust-manifest-key` naming that key alone past it, and so past whatever
   key the data stored over was under: anyone who may write to the bucket could
   store over the data of a version under the old key of a move, and a read

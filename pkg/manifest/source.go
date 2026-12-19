@@ -4389,10 +4389,13 @@ func (g *ManifestStorageGuard) resolveAlias(ctx context.Context, id, alias strin
 // underRecorded says which key to store a version's data again under, in a
 // way out no flag gets past (#2582 review round 2, n2): claim, the KMS key
 // its manifest records, when it records one, which a read then judges it by
-// (#2575); the dataset's otherwise.
+// (#2575); the dataset's otherwise, and its manifests with it (#2585 review
+// round 2): below a manifest that records no key, data S3 dates after it
+// under a key it isn't stored under is stored over (#2562), so data stored
+// again alone below one outside KMS is refused in turn.
 func underRecorded(claim string) string {
 	if claim == "" {
-		return "under the dataset's KMS key"
+		return "under the dataset's KMS key, and its manifests too unless they are stored under it already"
 	}
 	return "under " + claim + ", the KMS key its manifest records"
 }

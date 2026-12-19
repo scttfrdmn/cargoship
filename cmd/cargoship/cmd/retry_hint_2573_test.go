@@ -122,6 +122,13 @@ func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 	assert.Equal(t, lostDataHint, uncheckedHint(errors.Join(unseen, storedOver)))
 	assert.Equal(t, lostDataHint, uncheckedHint(outside))
 	assert.Contains(t, lostDataHint, "under the KMS key its manifest records", "n2")
+	// PR #2585 review round 2: below a manifest that records no key, data
+	// stored again under a key the manifest isn't stored under is stored
+	// over (#2562), so the way out stores its manifests too.
+	for _, way := range []string{lostDataHint, lostDataSuffix, deniedDataSuffix} {
+		assert.Contains(t, way, "when it records none, under the dataset's, and its manifests too unless they are "+
+			"stored under it already")
+	}
 	assert.Equal(t, retryCheckHint+"; "+lostDataSuffix, uncheckedHint(errors.Join(unseen, flat)),
 		"the flat failure may not repeat, and the rest no retry gets past")
 	assert.Equal(t, retryCheckHint, uncheckedHint(flat))
