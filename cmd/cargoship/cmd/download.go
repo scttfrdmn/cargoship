@@ -165,7 +165,7 @@ Examples:
 			// #1581: as restore (#1560), a read of data whose plaintext
 			// manifest isn't stored under the data's KMS key fails; #1615: and
 			// so does one through a plaintext manifest of its chain.
-			storage := es.readGuard(s3Client, bucket, actualPrefix, uploadID, trustPlaintext, trustKeys)
+			storage := es.readGuard(s3Client, kmsClient, bucket, actualPrefix, uploadID, trustPlaintext, trustKeys)
 			extractor := oneCallExtractor(m, storage).
 				SetBucket(bucket).       // where the manifest actually came from (#335)
 				SetPrefix(actualPrefix). // and the prefix it came from (#1032)

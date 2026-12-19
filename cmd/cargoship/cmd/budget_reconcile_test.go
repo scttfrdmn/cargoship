@@ -37,8 +37,12 @@ type fakeBuckets struct {
 	// listing of (AccessDenied), as a policy whose s3:ListBucket has an
 	// s3:prefix condition does.
 	deniedPrefixes map[string]bool
-	pageSize       int
-	listed         []string // "bucket/prefix" of each request
+	// deniedUnder are the beginnings, "bucket/prefix", of the prefixes S3
+	// denies a listing of, as a policy that allows s3:ListBucket only for
+	// p/* denies one of /p/uploads/ or /p/uploads/<id>/ (#2141).
+	deniedUnder []string
+	pageSize    int
+	listed      []string // "bucket/prefix" of each request
 	// pages is how a truncated page ends: "" with the next token,
 	// "no-token" with none, "same-token" with the token it was asked for,
 	// "cycle" going back to the first token it gave (A, B, A), and
@@ -63,7 +67,8 @@ func (f *fakeBuckets) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input
 		return nil, fmt.Errorf("fakeBuckets: more than %d requests, a listing that doesn't end", maxFakeRequests)
 	case f.fail != nil:
 		return nil, f.fail
-	case f.denied[bucket], f.deniedPrefixes[bucket+"/"+prefix]:
+	case f.denied[bucket], f.deniedPrefixes[bucket+"/"+prefix],
+		slices.ContainsFunc(f.deniedUnder, func(d string) bool { return strings.HasPrefix(bucket+"/"+prefix, d) }):
 		return nil, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 	case f.missing[bucket]:
 		return nil, &s3types.NoSuchBucket{Message: aws.String("The specified bucket does not exist")}

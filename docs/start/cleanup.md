@@ -135,11 +135,28 @@ an upload kept there, the copies of its files and the objects its sweep keeps: w
 a budget store, the upload's entry stays open on them
 ([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)).
 
-A direct upload that a release before v0.44.0 made to such a prefix with the slash
-after the bucket kept (`s3://b//x//y`), and a v0.44.0 – v0.51.x resume of one, stored
-its files under `/x/y/uploads/<id>/`. While that root holds objects, scuttle
-refuses, in a dry run too, and deletes nothing. It names the root and the scuttle of
-it to run first ([#2143](https://github.com/scttfrdmn/cargoship/issues/2143)).
+A release before v0.44.0 kept the slash after the bucket. It stored an upload to
+`s3://b//p` under `/p/uploads/<id>/`, its sync of `s3://b//p/` under
+`/p//uploads/<id>/`, and a direct upload's files for `s3://b//x//y` under
+`/x/y/uploads/<id>/`. A v0.44.0 – v0.51.x resume of one stored its manifest under
+the prefix (`p/uploads/<id>/`) and left data in that root, which isn't under the
+prefix. While such a root holds objects, scuttle refuses, in a dry run too, and
+deletes nothing. It names the root, the objects there and what to run first
+([#2143](https://github.com/scttfrdmn/cargoship/issues/2143),
+[#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). That is
+`cargoship delete s3://b/p/uploads/<id>`, which deletes them too and records that in
+the budget store, when the upload's manifest is its own (not one copied or moved from
+another upload ID) and records `/p`, and the root is one S3 listed and the delete
+deletes: `/p/uploads/<id>/` for `/p`, `/p//uploads/<id>/` for `/p/`, and
+`/x//y/uploads/<id>/` and `/x/y/uploads/<id>/` for `/x//y`. Otherwise it is the scuttle
+of the root, which records nothing until the scuttle of the prefix closes the upload's
+entry. An upload is judged
+by the manifest restore reads, an encrypted one decrypted with your own KMS access, or
+by an interrupted upload's partial manifest, and one copied or moved from another
+upload ID by the prefix and keys it records. When that can't be read, scuttle refuses
+while such a root holds objects or its listing fails, and names the grant that would
+tell: `s3:ListBucket` on `/p/uploads/`, or `kms:Decrypt` on the manifest's key when KMS
+refused the decrypt.
 :::
 
 Other commands also remove data. `dataset prune`, `balance --execute` and
@@ -151,7 +168,9 @@ before you run them:
   config, at `writers/<id>/` in the bucket root, is only reported, not deleted:
   every fleet with that writer name shares it. Delete it with
   `cargoship scuttle --bucket BUCKET --prefix writers/<id>` once you've checked no
-  other fleet uses the name.
+  other fleet uses the name. Like scuttle, the purge refuses while an upload under
+  the writer's data prefix has data in a root outside it, as above
+  ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)).
 - `lifecycle --template compliance-retention` adds an expiration rule that deletes
   everything under the prefix after 7 years, and `lifecycle --remove` deletes
   CargoShip's lifecycle rules.
