@@ -164,3 +164,150 @@ func TestManifestStorageGuard_AnAliasTheReaderCantResolveBelowASealedVersionShow
 		require.NoError(t, g.Err())
 	})
 }
+
+// TestManifestStorageGuard_AMatchFurtherBelowDoesntPassDataUnderTheSealKeyThatShowsNone
+// pins R3-B1 of PR #2585's security review, round 3, and H2, as the project
+// owner decided them on #2562. A version further below whose data is under
+// the seal key ended the walk of a version sealed under that key as found,
+// before the refusal of data above it that shows no key: a dataset once
+// under Ka (v0), A10 or A11 written through alias/dataset over it, junk under
+// Ka stored over that version's data after its manifest, and v3 sealed under
+// Ka over it, read with no flag (H1, H1b) for a role that can't resolve the
+// alias, or with --trust-plaintext-manifest alone (H4). So did A2's shape over
+// v0 (H2, and H2a, its manifest recording the alias): its manifest stored
+// again outside KMS after the junk, which that flag gets past. Each is
+// refused for the seal key now, until --trust-manifest-key names it, or the
+// alias is resolved, which judges the version by the key it names. A refusal
+// for data outside KMS below is still passed by a match (#2404 review 2,
+// #2515; TestManifestStorageGuard_ARotationsFailedHEADIsNamedWhereARetryCanPassIt).
+func TestManifestStorageGuard_AMatchFurtherBelowDoesntPassDataUnderTheSealKeyThatShowsNone(t *testing.T) {
+	ka, kds := sealedK1, sealedK2
+	sses3 := ObjectEncryption{Algorithm: "AES256"}
+	pre44 := kmsManifestsSince.Add(-30 * 24 * time.Hour)
+	// v0 is the dataset's version under Ka, its manifest stored at at.
+	v0 := func(at time.Time) chainVersion {
+		return chainVersion{id: "v0", manifest: storedObject{ka, at}, data: &storedObject{ka, at.Add(-time.Hour)}}
+	}
+	// v1 is the version junk under Ka was stored over, its manifest stored
+	// as manifest, recording claim.
+	v1 := func(manifest storedObject, claim string) chainVersion {
+		return chainVersion{id: "v1", manifest: manifest, data: &storedObject{ka, junkAt2562}, claim: claim}
+	}
+	after := storedObject{sses3, junkAt2562.Add(time.Hour)} // A2: stored again after the junk
+	shapes := []struct {
+		name  string
+		chain []chainVersion
+		plain bool   // --trust-plaintext-manifest is what its own check takes
+		alias bool   // its v1 records the alias
+		says  string // what the refusal names, beside the seal key
+	}{
+		{name: "H1", chain: []chainVersion{sealed2562("v3", ka), v1(storedObject{sses3, pre44}, alias2582),
+			v0(pre44.Add(-24 * time.Hour))}, alias: true, says: "kms:DescribeKey on the alias"},
+		{name: "H1b", chain: []chainVersion{sealed2562("v3", ka), v1(storedObject{sses3, pre44}, alias2582),
+			v0(sealedNow.Add(-24 * time.Hour))}, alias: true, says: "kms:DescribeKey on the alias"},
+		{name: "H4", chain: []chainVersion{sealed2562("v3", ka), v1(storedObject{kds, sealedNow}, alias2582),
+			v0(sealedNow.Add(-24 * time.Hour))}, plain: true, alias: true, says: "kms:DescribeKey on the alias"},
+		// Its data isn't dated after its manifest, stored again after it, so
+		// the refusal is its own check's, trusted on request.
+		{name: "H2", chain: []chainVersion{sealed2562("v3", ka), v1(after, ""), v0(sealedNow.Add(-24 * time.Hour))},
+			plain: true, says: "stored with SSE-S3 (AES256)"},
+		{name: "H2a", chain: []chainVersion{sealed2562("v3", ka), v1(after, alias2582),
+			v0(sealedNow.Add(-24 * time.Hour))}, plain: true, alias: true, says: "stored with SSE-S3 (AES256)"},
+	}
+	reads := []string{chunkOf("v3"), chunkOf("v1"), chunkOf("v0")}
+	assertSealKey := func(t *testing.T, err error, says string) {
+		t.Helper()
+		require.Error(t, err, "the data under the seal key shows none")
+		assert.ErrorIs(t, err, ErrManifestKeyNotTrusted)
+		assert.NotErrorIs(t, err, ErrDataStoredOver, "the seal key named gets past it")
+		var ke *ManifestKeyError
+		require.True(t, errors.As(err, &ke), "%v", err)
+		assert.False(t, ke.keyChange(), "one key, the seal key, gets past it: %+v", ke)
+		assert.Equal(t, "v3", ke.UploadID)
+		assert.Equal(t, ka.KMSKeyID, ke.Key)
+		assert.Contains(t, err.Error(), "--trust-manifest-key "+ka.KMSKeyID)
+		assert.Contains(t, err.Error(), says)
+	}
+	verify := func(chain []chainVersion, r KeyDescriber, plain bool, keys ...string) error {
+		f, c := buildChain(chain)
+		g := NewManifestStorageGuard(f, "b", "p", "v3").Chain(c).Trust(plain).TrustKeys(keys)
+		if r != nil {
+			g.AliasResolver(r)
+		}
+		return g.CheckHead(context.Background())
+	}
+
+	for _, cant := range []struct {
+		name string
+		r    func() KeyDescriber
+	}{
+		{name: "no KMS client", r: func() KeyDescriber { return nil }},
+		{name: "kms:DescribeKey denied", r: func() KeyDescriber { return &aliases2582{err: denied2582} }},
+		{name: "the alias not found", r: func() KeyDescriber { return &aliases2582{} }},
+	} {
+		for _, sh := range shapes {
+			t.Run(cant.name+", "+sh.name, func(t *testing.T) {
+				for _, read := range reads {
+					_, err := readAlias2582(t, sh.chain, read, cant.r(), false)
+					if sh.plain {
+						require.Error(t, err, "%s: its own check refuses it", read)
+					} else {
+						assertSealKey(t, err, sh.says)
+					}
+					_, err = readAlias2582(t, sh.chain, read, cant.r(), true)
+					assertSealKey(t, err, sh.says)
+					_, err = readAlias2582(t, sh.chain, read, cant.r(), true, kds.KMSKeyID)
+					assertSealKey(t, err, sh.says)
+					g, err := readAlias2582(t, sh.chain, read, cant.r(), sh.plain, ka.KMSKeyID)
+					require.NoError(t, err, "%s: the seal key named is what reads it", read)
+					assert.Contains(t, strings.Join(g.Notes(), "\n"), "trusted on request (--trust-manifest-key "+
+						ka.KMSKeyID)
+				}
+				if !sh.plain {
+					assertSealKey(t, verify(sh.chain, cant.r(), false), sh.says)
+				}
+				assertSealKey(t, verify(sh.chain, cant.r(), true), sh.says)
+				require.NoError(t, verify(sh.chain, cant.r(), sh.plain, ka.KMSKeyID))
+			})
+		}
+	}
+
+	// A reader that resolves the alias judges each version that records it
+	// by Kds, the key it names: a change of key from Kds to Ka.
+	resolves := &aliases2582{keys: map[string]string{alias2582: kds.KMSKeyID}}
+	for _, sh := range shapes {
+		if !sh.alias {
+			continue
+		}
+		t.Run("a reader that resolves the alias, "+sh.name, func(t *testing.T) {
+			for _, read := range reads {
+				_, err := readAlias2582(t, sh.chain, read, resolves, true, ka.KMSKeyID)
+				require.Error(t, err, read)
+				var ke *ManifestKeyError
+				require.True(t, errors.As(err, &ke), "%v", err)
+				assert.True(t, ke.keyChange(), "%+v", ke)
+				_, err = readAlias2582(t, sh.chain, read, resolves, sh.plain, ka.KMSKeyID, kds.KMSKeyID)
+				require.NoError(t, err, "%s: both keys trusted", read)
+			}
+			err := verify(sh.chain, resolves, true, ka.KMSKeyID)
+			var ke *ManifestKeyError
+			require.True(t, errors.As(err, &ke), "%v", err)
+			assert.True(t, ke.keyChange(), "%+v", ke)
+			require.NoError(t, verify(sh.chain, resolves, sh.plain, ka.KMSKeyID, kds.KMSKeyID))
+		})
+	}
+
+	t.Run("a writer under Ka sealing over H1's or H4's v1", func(t *testing.T) {
+		for _, sh := range shapes[:3] {
+			check := func(keys ...string) error {
+				f, c := buildChain(sh.chain[1:])
+				return NewManifestStorageGuard(f, "b", "p", "v1").Chain(c).Trust(sh.plain).TrustKeys(keys).
+					WriterKeys([]string{ka.KMSKeyID}).WriterSeals(true).CheckChain(context.Background())
+			}
+			err := check()
+			assert.ErrorIs(t, err, ErrManifestKeyNotTrusted, sh.name)
+			assert.Contains(t, err.Error(), "kms:DescribeKey on the alias", sh.name)
+			require.NoError(t, check(ka.KMSKeyID), sh.name)
+		}
+	})
+}

@@ -407,7 +407,8 @@ A recorded alias is judged by the key it names now, resolved with one
 found, `verify` notes the alias and judges the version as before, unless S3
 dates that version's data after its manifest, which isn't stored under that
 data's key: that data then shows no key, and the seal key needs
-`--trust-manifest-key`, or the role `kms:DescribeKey` on the alias
+`--trust-manifest-key`, or the role `kms:DescribeKey` on the alias, even when
+a version further below has its data under the seal key
 ([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)). When it
 fails for any other reason, the version is `not checked`: for a retry to get
 past when KMS or the network may not repeat the failure (a throttle, a 5xx, a

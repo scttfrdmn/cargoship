@@ -3611,12 +3611,19 @@ func (g *ManifestStorageGuard) storedOverAs(ctx context.Context, i int, key stri
 // R2-B1, as the project owner decided on #2562): k's manifest records alias,
 // which this guard couldn't resolve (no KMS client, kms:DescribeKey denied,
 // the alias not found), and S3 dates o after that manifest, which isn't
-// stored under o's key, as #2562 judges data below a manifest that records no
-// key. The key the alias names isn't shown, so #2575 can't judge the version
-// by it, and its own check of a manifest written before v0.44.0 only notes
-// it: junk stored under a key over such a version, below a version sealed
-// under that key, read with no flag. nil when o isn't so; failed is a HEAD of
-// the manifest that failed, which shows nothing either way.
+// stored under o's key. The key the alias names isn't shown, so #2575 can't
+// judge the version by it, and its own check of a manifest written before
+// v0.44.0 only notes it: junk stored under a key over such a version, below a
+// version sealed under that key, read with no flag. nil when o isn't so;
+// failed is a HEAD of the manifest that failed, which shows nothing either
+// way.
+//
+// It shares #2562's condition for data below a manifest that records no key
+// (storedOverAs), not its verdict (#2585 review round 3, R3-n3): #2562 takes
+// that data as stored over, which leaves a version sealed over it unchecked
+// whatever is trusted, while this refuses the seal key, which
+// --trust-manifest-key naming it gets past, as the owner decided. Don't align
+// the two. Nor does a match further below pass it (sealedWalk, R3-B1).
 func (g *ManifestStorageGuard) aliasUnshown(ctx context.Context, k int, alias string, o *ownData) (why, failed error) {
 	over, err := g.storedOverAs(ctx, k, o.key, o.stored, o.enc, false)
 	if err != nil || !over {
@@ -4102,6 +4109,7 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 	refusal := ManifestKeyError{UploadID: sm.uploadID, Location: sm.location, Key: key, Parent: v.parent}
 	var unshown *UnauthenticatedManifestError // a manifest below refused, and trusted, for its data outside KMS
 	var aliasHidden error                     // #2585 review round 2, R2-B1: data under the seal key that shows none (aliasUnshown)
+	keyUnshown := false                       // #2562: a manifest below refused, and trusted, for its data under the seal key
 	matched := false                          // data under the seal key was found
 	var hiddenAt string                       // #2541: the first version below whose data's key wasn't shown
 	var hiddenErr, unclaimed error            // why; a manifest HEAD below that failed (claimVerdict)
@@ -4209,6 +4217,23 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 					if unshown == nil {
 						unshown = refused
 					}
+					// #2585 review round 3, M3: a match below doesn't pass it
+					// (keyUnshown), as it passes one for data outside KMS
+					// (#2404 review 2, #2515). Someone who stored junk under
+					// the seal key over it, and its manifest again outside KMS
+					// after the junk, made a version they sealed under that
+					// key, over a dataset whose older versions are under it,
+					// read with --trust-plaintext-manifest alone (H2).
+					keyUnshown = true
+					if recorded == "" && alias != "" {
+						// M1: and the alias reason, when it holds too.
+						switch why, failed := g.aliasUnshown(ctx, k, alias, o); {
+						case failed != nil:
+							hideBelow(below, failed)
+						case why != nil && aliasHidden == nil:
+							aliasHidden = why
+						}
+					}
 					w.found = true
 					continue
 				}
@@ -4287,9 +4312,13 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 			hiddenAt, hiddenErr, hiddenUnseen, hiddenDenied = below, g.unseenOf(o), true, o.denied != nil
 		}
 	}
-	if matched {
+	if matched && aliasHidden == nil && !keyUnshown {
 		// Data under the seal key was found, which CheckHead doesn't
-		// report as missing.
+		// report as missing. #2585 review round 3, R3-B1 (M1): not past data
+		// under it that shows none, which a version further below under the
+		// seal key passed with no flag (H1), as it passed data a version's own
+		// check refused, trusted on request (M3, H2). A refusal for data
+		// outside KMS below is passed, as before (#2404 review 2, #2515).
 		return ended(nil, walk{found: true})
 	}
 	// Nothing at or below the version it builds on shows a key. #2404 review
@@ -4300,8 +4329,10 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 	// refused for its data under this version's key.
 	if unshown != nil || aliasHidden != nil {
 		r := refusal
+		// #2585 review round 3, M1: the alias's reason first, which names
+		// its other way past, kms:DescribeKey on the alias.
 		r.Err = aliasHidden
-		if unshown != nil {
+		if aliasHidden == nil {
 			r.Err = unshown
 		}
 		// #2507 review round 2, M1: a retry that shows that version stored

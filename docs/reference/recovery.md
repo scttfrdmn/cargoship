@@ -895,7 +895,7 @@ manifest, which isn't stored under that data's key, shows no key: the sealed
 version is refused for its key, `… an alias this reader couldn't resolve
 (kms:DescribeKey: …) … give this reader kms:DescribeKey on the alias to judge
 the version by that key`, until `--trust-manifest-key` names it, if it is
-this dataset's key
+this dataset's key, even when a version further below has its data under it
 ([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)). Give it
 `kms:DescribeKey` on the alias. A failure KMS or the network may not repeat (a
 throttle, a 5xx, a timeout) leaves the encrypted version unchecked instead,

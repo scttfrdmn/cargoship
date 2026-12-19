@@ -696,8 +696,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   denied, the alias not found, or no KMS client) shows no key to judge by, so
   below a version sealed over plaintext ones its version is judged as one
   whose manifest records no key: such an object shows no key, and the sealed
-  version is refused for its key until `--trust-manifest-key` names it. A
-  writer sealing over it refuses it so too. Give the role `kms:DescribeKey` on
+  version is refused for its key until `--trust-manifest-key` names it, even
+  when a version further below has its data under that key. A writer sealing
+  over it refuses it so too. Give the role `kms:DescribeKey` on
   the alias to judge the version by the key the alias names instead. Outside
   such a walk, the version is judged as before (#2575, above). Before, junk
   under the planter's key Ka
@@ -714,6 +715,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   data. `--trust-plaintext-manifest` gets past that check and trusts no key,
   so a version sealed over it is refused for its key until
   `--trust-manifest-key` names it, as one over data outside KMS is (#2404).
+  Unlike that one, it is refused even when a version further below has its
+  data under the seal key: anyone who may write to the bucket can plant over
+  a dataset that was once under their key.
   One who stores the manifest again under Ka as well isn't detected when the
   manifest records no key: the read judges the version by its first sampled
   object under KMS, so that one object is enough, even when the version's
