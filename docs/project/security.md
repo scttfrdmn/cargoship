@@ -214,7 +214,11 @@ reader then judges the key against the dataset's:
   version that names pruned versions' objects as its own
   ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)), one of those
   read under another KMS key than the seal key is a change of key, refused
-  unless both keys are trusted. A
+  unless both keys are trusted. Since
+  [#2579](https://github.com/scttfrdmn/cargoship/issues/2579) that holds whether
+  or not its samples were seen, and for each object it names under another
+  upload's root: before, with its samples seen, trusting the seal key alone
+  read such an object, with a note. A
   chain with no version sealed over a plaintext one still reads when a
   version's objects are lost (#1634): a read of a lost object fails.
   A version there whose data is under one KMS key, while its manifest records
@@ -302,7 +306,9 @@ reader then judges the key against the dataset's:
   `--trust-manifest-key KEY` with the dataset's own key. A version that names
   objects under another upload's root is judged the same way, and gets no
   warning: only `dataset prune` writes such a version, and it refuses a dataset
-  with encrypted manifests. An object a release up to v0.30.0 stored at the
+  with encrypted manifests. When it builds on another version, such an object
+  under another KMS key is a change of key, and reads only with both keys
+  trusted (#2579, above). An object a release up to v0.30.0 stored at the
   prefix root is the data of the versions that name it, not of the upload read
   ([#591](https://github.com/scttfrdmn/cargoship/issues/591)): a direct upload
   then stored a file it uploaded again over that object, so each version that

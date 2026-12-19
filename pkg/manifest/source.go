@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -405,6 +406,20 @@ type UnauthenticatedManifestError struct {
 	// when there is one (#2232): the manifest is judged against the data of
 	// that version and below it, not against its own.
 	Over string
+	// Unseen is, when the manifest is judged by another version's data
+	// (DataUploadID) because none of its own was seen, why it wasn't (#2570):
+	// its objects are missing, or S3 refused their HEADs, as it does a missing
+	// object's to a caller without s3:ListBucket. Its own data may be under
+	// the key its manifest is stored under, as after a change of key between
+	// two syncs, so the refusal says to check that before trusting it.
+	Unseen error
+	// storeAgain is, with Unseen, the way out when those objects are
+	// missing: store them again, under the key its manifest records, or
+	// write a full version (#2591 review, n2).
+	storeAgain string
+	// trusted says the refusal was trusted on request, for the note that
+	// says so (#2591 review, n3).
+	trusted bool
 }
 
 // copiedOutsideKMS is the other way a Claimed refusal's manifest gets stored
@@ -448,14 +463,46 @@ func (e *UnauthenticatedManifestError) Error() string {
 	}
 	return fmt.Sprintf("%s. CargoShip has stored such an upload's manifests under its data key since v0.44.0, and "+
 		"nothing authenticates a plaintext manifest, so this one may have replaced an encrypted manifest "+
-		"(--encrypt-manifest), written by someone who can't use the key: it is not trusted", e.stored())
+		"(--encrypt-manifest), written by someone who can't use the key: it is not trusted%s", e.stored(), e.unseenWay())
+}
+
+// unseenWay is, for a refusal of a manifest judged by another version's data
+// because none of its own was seen (Unseen, #2570), what to check before
+// trusting it; "" for any other.
+func (e *UnauthenticatedManifestError) unseenWay() string {
+	if e.Unseen == nil {
+		return ""
+	}
+	check := fmt.Sprintf("check that upload %[1]s's data objects are there, and that this reader may read them "+
+		"(s3:GetObject on them, and s3:ListBucket, without which S3 answers 403 for a missing object)", e.UploadID)
+	way := fmt.Sprintf(": %s, before you trust the manifest (--trust-plaintext-manifest)", check)
+	if e.trusted {
+		// #2591 review, n3: it is, on request.
+		way = ". You trusted the manifest on request: " + check
+	}
+	missing := ""
+	if e.storeAgain != "" {
+		// n2: and when they really are missing.
+		missing = ". If they are missing, " + e.storeAgain + ", and if no one you know deleted them, treat the " +
+			"dataset as tampered with"
+	}
+	return fmt.Sprintf(". If upload %s's own data is stored under the key its manifest is, as after a change of key "+
+		"between two syncs, this check didn't see it%s%s", e.UploadID, way, missing)
 }
 
 // data says how the data object the manifest is judged against is stored.
 func (e *UnauthenticatedManifestError) data() string {
 	if e.DataUploadID != "" && e.DataUploadID != e.UploadID {
-		return fmt.Sprintf("upload %s's manifest reads data stored %s (object %s, of upload %s)",
-			e.UploadID, e.Data, e.DataKey, e.DataUploadID)
+		seen := ""
+		if e.Unseen != nil {
+			// #2570: why it is judged by another version's data. #2591
+			// review, n1: under a KMS key, as one may have been seen outside
+			// KMS before a HEAD S3 refused ended the search.
+			seen = fmt.Sprintf("none of upload %s's own data under a KMS key was seen (%v), so it is judged by the "+
+				"data its chain reads: ", e.UploadID, e.Unseen)
+		}
+		return fmt.Sprintf("%supload %s's manifest reads data stored %s (object %s, of upload %s)",
+			seen, e.UploadID, e.Data, e.DataKey, e.DataUploadID)
 	}
 	return fmt.Sprintf("upload %s's data is stored %s (object %s)", e.UploadID, e.Data, e.DataKey)
 }
@@ -514,8 +561,12 @@ type ManifestKeyError struct {
 	// Below is the version whose key Want is, when that is a version below
 	// Parent; Sealed says whether Want is that version's envelope's key (its
 	// manifest is encrypted) or the key of its data object DataKey.
+	// Unchained says Below isn't a version of the chain: the version names
+	// DataKey under Below's root, as a version prune compacted names its
+	// pruned ancestors' objects (#2495; #2589 review, n4).
 	Parent, Below string
 	Sealed        bool
+	Unchained     bool
 	DataKey       string
 	// DataUploadID is the version whose root holds DataKey, when that isn't
 	// UploadID and Want is the key of data it names.
@@ -932,7 +983,10 @@ func (e *ManifestKeyError) judged() string {
 		return fmt.Sprintf("it names data stored with SSE-KMS under %s (object %s%s)", want, e.DataKey, of)
 	}
 	whose, where := e.Parent, "the version it builds on"
-	if e.Below != "" && e.Below != e.Parent {
+	switch {
+	case e.Below != "" && e.Unchained:
+		whose, where = e.Below, "which it names under that upload's root"
+	case e.Below != "" && e.Below != e.Parent:
 		whose, where = e.Below, "below the version it builds on, "+e.Parent
 	}
 	if e.Sealed {
@@ -1990,13 +2044,14 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	// refusal, each a part of the one join (#2559 review, M1).
 	parts := append([]error{w.verdict, w.hidden}, links...)
 	if errors.Join(parts...) != nil {
-		// #2491 review: both; #2527 review, F1: in one join.
-		return errors.Join(append(append(parts, w.lookup), below...)...)
+		// #2491 review: both; #2527 review, F1: in one join; #2557: each
+		// once.
+		return errors.Join(distinctParts(append(append(parts, w.lookup), below...))...)
 	}
 	if errors.Join(below...) != nil {
 		// Below a refusal trusted on request, as the walk's lookup was
 		// before #2404, when it went on below it.
-		return errors.Join(append([]error{w.lookup}, below...)...)
+		return errors.Join(distinctParts(append([]error{w.lookup}, below...))...)
 	}
 	switch {
 	case w.lookup != nil:
@@ -2231,6 +2286,50 @@ func forWriter(err error, given map[error]bool) error {
 	}
 	given[verdict] = true
 	return fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, id, cause)
+}
+
+// distinctParts is parts, CheckHead's, without nil, and with each HEAD that
+// failed once (#2557): ownOf keeps what it found of each version, so two
+// walks that stop at the same version return the same failed HEAD, and
+// verify printed it twice. A failure that a version left unchecked for it
+// says already (ManifestUncheckedError's Err) goes too. A refusal that names
+// it doesn't drop it: verify prints it on a line of its own after the
+// refusal (#2527 review, F1). Parts are compared by identity, and only where
+// their values are comparable (sameError).
+func distinctParts(parts []error) []error {
+	var out []error
+	for _, p := range parts {
+		if p != nil && !slices.ContainsFunc(out, func(q error) bool { return sameError(p, q) }) {
+			out = append(out, p)
+		}
+	}
+	// #2590 review, n2: what to drop is decided over out as it is, before
+	// any of it is dropped.
+	wrapped := make([]bool, len(out))
+	for i, p := range out {
+		wrapped[i] = slices.ContainsFunc(out, func(q error) bool {
+			ue, ok := q.(*ManifestUncheckedError)
+			return ok && q != p && sameError(ue.Err, p)
+		})
+	}
+	var kept []error
+	for i, p := range out {
+		if !wrapped[i] {
+			kept = append(kept, p)
+		}
+	}
+	return kept
+}
+
+// sameError reports whether a and b are the same error value: of one type,
+// both comparable, and equal. #2590 review, n1: comparable by their values,
+// not their type, as == panics on two values of a comparable struct type
+// whose interface fields hold values of one type that isn't.
+func sameError(a, b error) bool {
+	if a == nil || b == nil || reflect.TypeOf(a) != reflect.TypeOf(b) {
+		return false
+	}
+	return reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() && a == b
 }
 
 // joinOnce is errors.Join of errs, with each refusal once (onceEach).
@@ -3857,6 +3956,7 @@ func (g *ManifestStorageGuard) stat(ctx context.Context, sm *storedManifest) {
 func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectEncryption, over string) error {
 	refusal := &UnauthenticatedManifestError{UploadID: sm.uploadID, Location: sm.location, Manifest: sm.enc,
 		Data: enc, DataKey: key, DataUploadID: g.versionOf(key), Err: sm.err, Over: over}
+	refusal.storeAgain, refusal.Unseen = g.ownUnseen(sm.uploadID, refusal.DataUploadID)
 	switch {
 	case sm.err != nil:
 		return g.headFailed(sm, refusal)
@@ -3893,6 +3993,31 @@ func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectE
 	return g.refuse(refusal)
 }
 
+// ownUnseen is, when chain version id is judged by data of upload of, why
+// none of id's own data under a KMS key was seen (unseenOf, #2570), and the
+// way out when it is missing (storeAgain, #2591 review, n2); why is nil when
+// of is id, when id's own data was seen or never looked for, or when a HEAD
+// of it failed otherwise, which is judged as such.
+func (g *ManifestStorageGuard) ownUnseen(id, of string) (storeAgain string, why error) {
+	if g.chain == nil || of == id {
+		return "", nil
+	}
+	i, ok := g.chain.index[id]
+	if !ok {
+		return "", nil
+	}
+	o := g.own[i]
+	if o == nil || o.found || o.key == "" || o.err != nil {
+		return "", nil
+	}
+	way := fullVersionWays
+	if g.trustIn != "" {
+		way = fleetFullVersionWay
+	}
+	return fmt.Sprintf("store them again, %s, or write a full version, which builds on none %s",
+		underRecorded(g.chain.versions[i].claim), way), g.unseenOf(o)
+}
+
 // headFailed is the verdict on sm, whose manifest object's HEAD failed
 // (sm.err), once, however many of its objects the read judges (judge), and
 // from however many walks (judgeClaim): the version's (#2404 review round 5,
@@ -3921,6 +4046,7 @@ func (g *ManifestStorageGuard) headFailed(sm *storedManifest, refusal *Unauthent
 // recorded.
 func (g *ManifestStorageGuard) refuse(refusal *UnauthenticatedManifestError) error {
 	if g.trust {
+		refusal.trusted = true // #2591 review, n3
 		g.notes = append(g.notes, "trusted on request: "+refusal.Error())
 		return nil
 	}
@@ -4771,7 +4897,9 @@ func (g *ManifestStorageGuard) sealedVerdict(ctx context.Context, sm *storedMani
 	// unchecked instead, but data this version names as its own is left to
 	// it when none of its samples was seen (walk.unseen), and that may be
 	// another upload's: the pruned versions' objects a version names (#2495).
-	parent := g.sealedParentOf(sm, owner, key, enc)
+	// #2579: and so is data it names under another upload's root with its
+	// samples seen, which isn't its own either (#2507 review, I1).
+	parent := g.sealedParentOf(sm, owner, key, enc, named)
 	read := sealedRead{enc: enc, owner: owner, old: g.before(stored), named: named, below: parent != ""}
 	if v, ok := sm.reads[read]; ok {
 		return v
@@ -4780,6 +4908,8 @@ func (g *ManifestStorageGuard) sealedVerdict(ctx context.Context, sm *storedMani
 		DataKey: key, DataUploadID: owner}
 	if parent != "" {
 		refusal.Parent, refusal.Below = parent, owner
+		_, inChain := g.chain.index[owner]
+		refusal.Unchained = !inChain // #2589 review, n4
 	}
 	if !enc.KMS() {
 		refusal.Want, refusal.Data = "", &enc
@@ -4812,15 +4942,20 @@ type sealedRead struct {
 
 // sealedParentOf returns the version sealed manifest sm builds on when data
 // object key, stored as enc under a KMS key, is the data of owner, not sm's
-// own, and sm's walk didn't see it and left it to be judged as it is read
-// (judgeChain, deferredOf): sealedVerdict judges it as the walk judges data
-// below (#2559 review, R2). Since #2569 a version below whose data the walk
-// didn't see leaves sm unchecked instead, so this is data sm names as its own
-// that is another upload's, such as the pruned versions' objects a version
-// names (#2495, #2573 review round 2, R1). "" otherwise: sm's own data, data
-// outside KMS, or data its walk saw.
-func (g *ManifestStorageGuard) sealedParentOf(sm *storedManifest, owner, key string, enc ObjectEncryption) string {
-	if !enc.KMS() || owner == sm.uploadID || g.chain == nil || !slices.Contains(g.deferredOf(key), sm.uploadID) {
+// own, and sm names it under owner's root (named, #2579) or its walk didn't
+// see it and left it to be judged as it is read (judgeChain, deferredOf):
+// sealedVerdict judges it as the walk judges data below (#2559 review, R2).
+// Since #2569 a version below whose data the walk didn't see leaves sm
+// unchecked instead, so that is data sm names as its own that is another
+// upload's, such as the pruned versions' objects a version names (#2495,
+// #2573 review round 2, R1). Whether sm's samples were seen or not, such data
+// isn't sm's own (#2507 review, I1), and under another key it is a change of
+// key (#2579). "" otherwise: sm's own data, data outside KMS, or a version
+// that builds on none.
+func (g *ManifestStorageGuard) sealedParentOf(sm *storedManifest, owner, key string, enc ObjectEncryption,
+	named bool) string {
+	if !enc.KMS() || owner == sm.uploadID || g.chain == nil ||
+		!named && !slices.Contains(g.deferredOf(key), sm.uploadID) {
 		return ""
 	}
 	if i, ok := g.chain.index[sm.uploadID]; ok {

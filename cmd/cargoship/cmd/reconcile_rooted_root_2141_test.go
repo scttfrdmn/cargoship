@@ -120,6 +120,60 @@ func TestRootedEntries(t *testing.T) {
 	}
 }
 
+// TestRootedEntries_ADroppedRecord pins #2587: settlement drops a record a
+// class change or a move closed, and the project's digest keeps its upload
+// and location (cost.AccrualDigest.Recorded). That is the same proof as the
+// record's own, but only of the upload at the location both name, in any
+// project's digest: never the upload ID alone, which two datasets can
+// share, nor another upload's at the location. One at a rooted location
+// says the opposite, and an open entry of an origin that lists the roots
+// beside a record lists them beside it too.
+func TestRootedEntries_ADroppedRecord(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	open := func(origin cost.AccrualOrigin) cost.AccrualEntry {
+		return cost.AccrualEntry{ID: "V-" + string(origin), Project: "p", UploadID: "V", Location: "s3://b/p",
+			Class: cargoconfig.StorageClassStandard, RawBytes: 10, Start: start, AccrueFrom: start, Origin: origin}
+	}
+	rec := func(upload, location string) cost.AccrualRecorded {
+		return cost.AccrualRecorded{UploadID: upload, Location: location}
+	}
+	for _, tc := range []struct {
+		name    string
+		origin  cost.AccrualOrigin
+		digests map[string][]cost.AccrualRecorded
+		lists   bool
+	}{
+		{"none", cost.AccrualReconciled, nil, true},
+		{"here", cost.AccrualReconciled, map[string][]cost.AccrualRecorded{"p": {rec("V", "s3://b/p")}}, false},
+		{"here, spelled with a slash", cost.AccrualReconciled, map[string][]cost.AccrualRecorded{"p": {rec("V", "s3://b/p/")}}, false},
+		{"in another project's digest", cost.AccrualReconciled, map[string][]cost.AccrualRecorded{"q": {rec("V", "s3://b/p")}}, false},
+		{"beside a rebalance", cost.AccrualRebalanced, map[string][]cost.AccrualRecorded{"p": {rec("V", "s3://b/p")}}, false},
+		{"elsewhere in the bucket", cost.AccrualReconciled, map[string][]cost.AccrualRecorded{"p": {rec("V", "s3://b/q")}}, true},
+		{"in another bucket", cost.AccrualReconciled, map[string][]cost.AccrualRecorded{"p": {rec("V", "s3://c/p")}}, true},
+		{"another upload's here", cost.AccrualReconciled, map[string][]cost.AccrualRecorded{"p": {rec("W", "s3://b/p")}}, true},
+		{"at a rooted location", cost.AccrualReconciled, map[string][]cost.AccrualRecorded{"p": {rec("V", "s3://b//p")}}, true},
+		{"here and at a rooted location", cost.AccrualReconciled,
+			map[string][]cost.AccrualRecorded{"p": {rec("V", "s3://b//p"), rec("V", "s3://b/p")}}, true},
+		{"here, and rooted in another project's", cost.AccrualReconciled,
+			map[string][]cost.AccrualRecorded{"p": {rec("V", "s3://b/p")}, "q": {rec("V", "s3://b//p/")}}, true},
+		{"beside an adoption", cost.AccrualAdopted, map[string][]cost.AccrualRecorded{"p": {rec("V", "s3://b/p")}}, true},
+		{"beside a change by hand", cost.AccrualByHand, map[string][]cost.AccrualRecorded{"p": {rec("V", "s3://b/p")}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := cost.AccrualLedger{Entries: []cost.AccrualEntry{open(tc.origin)}}
+			for p, recorded := range tc.digests {
+				if l.Digests == nil {
+					l.Digests = map[string]cost.AccrualDigest{}
+				}
+				l.Digests[p] = cost.AccrualDigest{SettledThrough: start, Recorded: recorded}
+			}
+			rooted := rootedEntries(l, "s3://b/p")
+			assert.Equal(t, tc.lists, rooted("V"))
+			assert.True(t, rooted("X"), "an upload with no entry here is listed")
+		})
+	}
+}
+
 // TestReconcileRootedRoots: the rooted roots of an upload with an entry at
 // a prefix, as a release before v0.44.0 stored its objects for s3://b//p,
 // for s3://b//p/, and, where path.Join changes p, a direct upload's files.
@@ -497,57 +551,144 @@ func TestBudgetReconcile_ARecordAClassChangeReopenedIsntListed(t *testing.T) {
 	}
 }
 
-// TestBudgetReconcile_ASettledRecordsUploadIsHeldUnderADenial pins the
-// residual #2581's review, round 2, found (R2-I1), with its probe, as the
-// docs describe it. Settlement drops a record a class change closed, a month
-// or more after the close, and keeps no upload ID or location of it
-// (cost.AccrualDropped), and nothing links the reconcile entry the change
-// opened to the record. So the upload is listed again, and under a role
-// whose s3:ListBucket covers only p/*, with a manifest that can't be read in
+// settledRecord2587 stores V at s3://b/p in f, its chunks of class, its
+// manifest encrypted, as #2581's review, round 2 (R2-I1), probed it with
+// GLACIER_IR: a
+// reconcile's class change closes V's record and opens its own entry, and a
+// save three months on settles the record away. It returns the budget
+// store's accrual ledger.
+func settledRecord2587(t *testing.T, f *fakeBuckets, class s3types.ObjectStorageClass) string {
+	t.Helper()
+	ledger := reconcileStore(t)
+	for _, k := range []string{"p/uploads/V/shard-0/chunk-0.tar.zst", "p/uploads/V/shard-0/chunk-1.tar.zst"} {
+		f.put("b", k, 15, class, time.Now().Add(-48*time.Hour))
+	}
+	storeBody2095(f, "p/uploads/V/manifest.encrypted.json.gz", []byte("an encrypted manifest"))
+	recordV2136(t, "s3://b/p")
+	out, err := reconcileRun(t, f, reconcileOptions{apply: true})
+	require.NoError(t, err, out)
+
+	backdate2141(t, ledger, 90*24*time.Hour)
+	recordAt2141(t, "W", "s3://b/p") // a save, which settles
+	var origins []cost.AccrualOrigin
+	for _, e := range accrualEntryOf(t, "V") {
+		_, closed := e.ClosedAt()
+		require.False(t, closed, "settlement drops the closed record")
+		origins = append(origins, e.Origin)
+	}
+	require.Equal(t, []cost.AccrualOrigin{cost.AccrualReconciled}, origins, "only the reconcile's entry is left")
+	return ledger
+}
+
+// accrualRecorded2587 is the dropped records the budget store's accrual
+// ledger keeps, of every project (cost.AccrualDigest.Recorded).
+func accrualRecorded2587(t *testing.T) []cost.AccrualRecorded {
+	t.Helper()
+	mgr, err := loadCostManager(context.Background())
+	require.NoError(t, err)
+	var out []cost.AccrualRecorded
+	for _, d := range mgr.AccrualLedger().Digests {
+		out = append(out, d.Recorded...)
+	}
+	return out
+}
+
+// TestBudgetReconcile_ASettledRecordsUploadIsntListed pins #2587, the
+// residual #2581's review, round 2, found (R2-I1), with its probe.
+// Settlement drops a record a class change closed, a month or more after
+// the close, and nothing links the reconcile's entry the change opened to
+// the record. So the upload was listed again, and under a role whose
+// s3:ListBucket covers only p/*, with a manifest that can't be read in
 // plaintext, held as manifest_only on every run, naming the grant, which
-// errs high. Under no denial, the listing finds nothing of it, and it isn't
-// held. A fix needs the ledger to carry the proof through settlement.
-func TestBudgetReconcile_ASettledRecordsUploadIsHeldUnderADenial(t *testing.T) {
+// errs high. The project's digest keeps the dropped record's upload and
+// location now, which says V was stored under p as the record did, so it
+// isn't listed, denied or not, on any run.
+func TestBudgetReconcile_ASettledRecordsUploadIsntListed(t *testing.T) {
 	for _, denied := range []bool{false, true} {
 		t.Run(fmt.Sprintf("denied=%v", denied), func(t *testing.T) {
-			ledger := reconcileStore(t)
 			f := &fakeBuckets{pageSize: 1}
-			for _, k := range []string{"p/uploads/V/shard-0/chunk-0.tar.zst", "p/uploads/V/shard-0/chunk-1.tar.zst"} {
-				f.put("b", k, 15, s3types.ObjectStorageClassGlacierIr, time.Now().Add(-48*time.Hour))
-			}
-			storeBody2095(f, "p/uploads/V/manifest.encrypted.json.gz", []byte("an encrypted manifest"))
-			recordV2136(t, "s3://b/p")
-			out, err := reconcileRun(t, f, reconcileOptions{apply: true})
-			require.NoError(t, err, out)
-
-			backdate2141(t, ledger, 90*24*time.Hour)
-			recordAt2141(t, "W", "s3://b/p") // a save, which settles
-			var origins []cost.AccrualOrigin
-			for _, e := range accrualEntryOf(t, "V") {
-				_, closed := e.ClosedAt()
-				require.False(t, closed, "settlement drops the closed record")
-				origins = append(origins, e.Origin)
-			}
-			require.Equal(t, []cost.AccrualOrigin{cost.AccrualReconciled}, origins, "only the reconcile's entry is left")
-
+			settledRecord2587(t, f, s3types.ObjectStorageClassGlacierIr)
+			require.Equal(t, []cost.AccrualRecorded{{UploadID: "V", Location: "s3://b/p"}}, accrualRecorded2587(t),
+				"V's digest keeps its record's upload and location")
 			if denied {
 				f.deniedUnder = []string{"b//"}
 			}
 			for run := range 2 {
 				f.listed = nil
-				out, err = reconcileRun(t, f, reconcileOptions{apply: true})
+				out, err := reconcileRun(t, f, reconcileOptions{apply: true})
 				require.NoError(t, err, out)
-				assert.Equal(t, 2, rootedListings2141(f), "run %d: the upload is listed again: %v", run, f.listed)
-				if !denied {
-					assert.NotRegexp(t, `manifest_only\s+"V"`, out, "run %d", run)
-					continue
-				}
-				assert.Regexp(t, `manifest_only\s+"V"`, out, "run %d", run)
-				assert.Contains(t, out, `allow s3:ListBucket on bucket "b" for the prefixes "/p/uploads/" and "/p//uploads/"`,
-					"run %d: the hold names the grant", run)
+				assert.NotRegexp(t, `manifest_only\s+"V"`, out, "run %d", run)
+				assert.Zero(t, rootedListings2141(f), "run %d: the dropped record says V was stored under p: %v", run, f.listed)
 			}
+			assert.Equal(t, []cost.AccrualRecorded{{UploadID: "V", Location: "s3://b/p"}}, accrualRecorded2587(t),
+				"while V's entry is open")
 		})
 	}
+}
+
+// digest053 is v0.53.0's cost.AccrualDigest, which has no Recorded.
+type digest053 struct {
+	SettledThrough time.Time                   `json:"settled_through"`
+	Days           map[string]cost.AccrualCost `json:"days,omitempty"`
+	Dropped        []cost.AccrualDropped       `json:"dropped,omitempty"`
+	Carried        cost.AccrualSeen            `json:"carried,omitzero"`
+	CarriedPeak    cost.AccrualSeen            `json:"carried_peak,omitzero"`
+}
+
+// save053 writes ledger, a local store's accrual ledger, again as a save by
+// v0.53.0 does: of format 1, which it reads, each digest through its own
+// AccrualDigest. Its S3 store writes every shard so, but one it finds
+// unchanged.
+func save053(t *testing.T, ledger string) {
+	t.Helper()
+	var doc map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(fileBytes(t, ledger), &doc))
+	var format int
+	require.NoError(t, json.Unmarshal(doc["format"], &format))
+	require.Equal(t, 1, format, "a ledger v0.53.0 reads")
+	var digests map[string]digest053
+	require.NoError(t, json.Unmarshal(doc["digests"], &digests))
+	raw, err := json.Marshal(digests)
+	require.NoError(t, err)
+	doc["digests"] = raw
+	data, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(ledger, data, 0o600))
+}
+
+// TestBudgetReconcile_AV053SaveGivesTheHoldAgain pins what #2587 leaves to a
+// store v0.53.0 shares. The format stays 1, since a binary that doesn't know
+// a digest's dropped records errs high without them: its save writes every
+// digest again without them, and from then on the upload is listed again,
+// and held under the denial as before #2587, naming the grant, on every
+// run. It is never closed, and the records don't come back. (GLACIER, as
+// GLACIER_IR's small objects make the ledger format 2, which v0.53.0
+// refuses, and doesn't save.)
+func TestBudgetReconcile_AV053SaveGivesTheHoldAgain(t *testing.T) {
+	f := &fakeBuckets{pageSize: 1}
+	ledger := settledRecord2587(t, f, s3types.ObjectStorageClassGlacier)
+	require.NotEmpty(t, accrualRecorded2587(t))
+	save053(t, ledger)
+	require.Empty(t, accrualRecorded2587(t), "v0.53.0's save drops them")
+
+	f.deniedUnder = []string{"b//"}
+	for run := range 2 {
+		f.listed = nil
+		out, err := reconcileRun(t, f, reconcileOptions{apply: true})
+		require.NoError(t, err, out)
+		assert.Equal(t, 2, rootedListings2141(f), "run %d: the upload is listed again: %v", run, f.listed)
+		assert.Regexp(t, `manifest_only\s+"V"`, out, "run %d", run)
+		assert.Contains(t, out, `allow s3:ListBucket on bucket "b" for the prefixes "/p/uploads/" and "/p//uploads/"`,
+			"run %d: the hold names the grant", run)
+	}
+	var origins []cost.AccrualOrigin
+	for _, e := range accrualEntryOf(t, "V") {
+		_, closed := e.ClosedAt()
+		require.False(t, closed, "the hold closes nothing")
+		origins = append(origins, e.Origin)
+	}
+	assert.Equal(t, []cost.AccrualOrigin{cost.AccrualReconciled}, origins)
+	assert.Empty(t, accrualRecorded2587(t))
 }
 
 // backdate2141 moves every time in ledger, the budget store's accrual

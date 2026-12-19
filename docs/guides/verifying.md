@@ -354,8 +354,18 @@ still can't. A version whose only data is the pruned versions' objects, as a
 compacted deletion-only version's is
 ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)), isn't trusted for
 them: none of them is its own, so each one read is checked against how its
-manifest is stored. A version linked to one that records another dataset is
-refused as well, whatever its manifest's form.
+manifest is stored. A version that changed the KMS key, none of whose own
+data under a KMS key is seen, because its objects are missing or S3 refuses
+their HEADs (as it does for a missing object to a reader without
+`s3:ListBucket`), is checked against the older version's data, under the other
+key, and isn't trusted. The refusal says none of its own data under a KMS key
+was seen, and why ([#2570](https://github.com/scttfrdmn/cargoship/issues/2570)),
+so check those objects and the reader's permissions before passing
+`--trust-plaintext-manifest`. If they are missing, store them again under the
+key its manifest records, or write a full version (`sync --force`); if no one
+you know deleted them, treat the dataset as tampered with. A version linked to
+one that records another dataset is refused as well, whatever its manifest's
+form.
 
 A version that names no data at all and records a KMS key for its data is
 checked against how its own manifest is stored, not against the data before it
@@ -479,7 +489,10 @@ is stored ([#2397](https://github.com/scttfrdmn/cargoship/issues/2397)),
 doesn't end the HEADs: they go on below it as they would past data outside
 KMS, to name what is missing there. A HEAD there that fails ends them, and is
 on the `not fully checked` line too
-([#2527](https://github.com/scttfrdmn/cargoship/pull/2527)). The exit code reports the
+([#2527](https://github.com/scttfrdmn/cargoship/pull/2527)), or, when the
+refusal was trusted on request, on the `not checked` line. Each HEAD that
+failed is said once, though two versions' checks stop at it
+([#2557](https://github.com/scttfrdmn/cargoship/issues/2557)). The exit code reports the
 manifest's consistency, and, since v0.52.0, each data object those HEADs found
 missing: S3 answered not found at its key and at every other key a read looks
 for it at, so `verify` prints `❌ Data object missing: s3://…` and fails
