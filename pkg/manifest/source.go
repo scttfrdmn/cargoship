@@ -404,6 +404,13 @@ type UnauthenticatedManifestError struct {
 	// when there is one (#2232): the manifest is judged against the data of
 	// that version and below it, not against its own.
 	Over string
+	// Unseen is, when the manifest is judged by another version's data
+	// (DataUploadID) because none of its own was seen, why it wasn't (#2570):
+	// its objects are missing, or S3 refused their HEADs, as it does a missing
+	// object's to a caller without s3:ListBucket. Its own data may be under
+	// the key its manifest is stored under, as after a change of key between
+	// two syncs, so the refusal says to check that before trusting it.
+	Unseen error
 }
 
 // copiedOutsideKMS is the other way a Claimed refusal's manifest gets stored
@@ -447,14 +454,33 @@ func (e *UnauthenticatedManifestError) Error() string {
 	}
 	return fmt.Sprintf("%s. CargoShip has stored such an upload's manifests under its data key since v0.44.0, and "+
 		"nothing authenticates a plaintext manifest, so this one may have replaced an encrypted manifest "+
-		"(--encrypt-manifest), written by someone who can't use the key: it is not trusted", e.stored())
+		"(--encrypt-manifest), written by someone who can't use the key: it is not trusted%s", e.stored(), e.unseenWay())
+}
+
+// unseenWay is, for a refusal of a manifest judged by another version's data
+// because none of its own was seen (Unseen, #2570), what to check before
+// trusting it; "" for any other.
+func (e *UnauthenticatedManifestError) unseenWay() string {
+	if e.Unseen == nil {
+		return ""
+	}
+	return fmt.Sprintf(". If upload %[1]s's own data is stored under the key its manifest is, as after a change of key "+
+		"between two syncs, this check didn't see it: check that upload %[1]s's data objects are there, and that "+
+		"this reader may read them (s3:GetObject on them, and s3:ListBucket, without which S3 answers 403 for a "+
+		"missing object), before you trust the manifest (--trust-plaintext-manifest)", e.UploadID)
 }
 
 // data says how the data object the manifest is judged against is stored.
 func (e *UnauthenticatedManifestError) data() string {
 	if e.DataUploadID != "" && e.DataUploadID != e.UploadID {
-		return fmt.Sprintf("upload %s's manifest reads data stored %s (object %s, of upload %s)",
-			e.UploadID, e.Data, e.DataKey, e.DataUploadID)
+		seen := ""
+		if e.Unseen != nil {
+			// #2570: why it is judged by another version's data.
+			seen = fmt.Sprintf("upload %s's own data wasn't seen (%v), so it is judged by the data its chain reads: ",
+				e.UploadID, e.Unseen)
+		}
+		return fmt.Sprintf("%supload %s's manifest reads data stored %s (object %s, of upload %s)",
+			seen, e.UploadID, e.Data, e.DataKey, e.DataUploadID)
 	}
 	return fmt.Sprintf("upload %s's data is stored %s (object %s)", e.UploadID, e.Data, e.DataKey)
 }
@@ -3507,6 +3533,7 @@ func (g *ManifestStorageGuard) stat(ctx context.Context, sm *storedManifest) {
 func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectEncryption, over string) error {
 	refusal := &UnauthenticatedManifestError{UploadID: sm.uploadID, Location: sm.location, Manifest: sm.enc,
 		Data: enc, DataKey: key, DataUploadID: g.versionOf(key), Err: sm.err, Over: over}
+	refusal.Unseen = g.ownUnseen(sm.uploadID, refusal.DataUploadID)
 	switch {
 	case sm.err != nil:
 		return g.headFailed(sm, refusal)
@@ -3532,6 +3559,25 @@ func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectE
 		return nil
 	}
 	return g.refuse(refusal)
+}
+
+// ownUnseen is, when chain version id is judged by data of upload of, why
+// none of id's own data was seen (unseenOf, #2570); nil when of is id, when
+// id's own data was seen or never looked for, or when a HEAD of it failed
+// otherwise, which is judged as such.
+func (g *ManifestStorageGuard) ownUnseen(id, of string) error {
+	if g.chain == nil || of == id {
+		return nil
+	}
+	i, ok := g.chain.index[id]
+	if !ok {
+		return nil
+	}
+	o := g.own[i]
+	if o == nil || o.found || o.key == "" || o.err != nil {
+		return nil
+	}
+	return g.unseenOf(o)
 }
 
 // headFailed is the verdict on sm, whose manifest object's HEAD failed
