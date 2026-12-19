@@ -126,9 +126,9 @@ func TestValidateConfig(t *testing.T) {
 // s3_config.kms_key_id, is trusted anyway, so listing it instead of the old
 // one is a slip that leaves every cycle refused. It's warned of. PR #2585
 // review round 4: not anyway. Below a version sealed over plaintext ones,
-// data under it that shows no key, as under an alias the writer can't
-// resolve, is refused until its own key is listed, which the refused cycle
-// names (R2-B1). The warning says to keep the entry then, and no longer
+// data under it that S3 dates after a manifest recording an alias the writer
+// can't resolve is refused until its own key is listed, which the refused
+// cycle names (R2-B1). The warning says to keep the entry then, and no longer
 // calls it trusted anyway, nor says not to list it.
 func TestValidateConfig_TrustManifestKeysWarnsOfTheWritersOwnKey(t *testing.T) {
 	const (
@@ -169,12 +169,14 @@ func TestValidateConfig_TrustManifestKeysWarnsOfTheWritersOwnKey(t *testing.T) {
 				t.Fatalf("expected one warning on %s, got: %+v", tt.warn, warned)
 			}
 			for _, want := range []string{"s3_config.kms_key_id", "the key before the move",
-				"keep it when a refused cycle names it"} {
+				"keep it when a refused cycle names it",
+				// Round 4 follow-up, F-n1: the one case there is.
+				"data under it that S3 dates after a manifest recording an alias this writer can't resolve"} {
 				if !strings.Contains(warned[0].Message, want) {
 					t.Errorf("warning %q doesn't say %q", warned[0].Message, want)
 				}
 			}
-			for _, not := range []string{"trusted anyway", "not the new one"} {
+			for _, not := range []string{"trusted anyway", "not the new one", "as under an alias"} {
 				if strings.Contains(warned[0].Message, not) {
 					t.Errorf("warning %q says %q, which steers off an entry a refused cycle names", warned[0].Message,
 						not)

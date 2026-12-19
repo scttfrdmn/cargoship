@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -55,6 +57,8 @@ func TestManifestStorageGuard_AnAliasTheReaderCantResolveBelowASealedVersionShow
 		assert.Contains(t, err.Error(), alias2582)
 		assert.Contains(t, err.Error(), "kms:DescribeKey on the alias")
 		assert.Contains(t, err.Error(), "--trust-manifest-key "+seal.KMSKeyID)
+		// #2585 review round 4, R4-n3: nothing below shows the seal key.
+		assert.Contains(t, err.Error(), "Nothing else shows that key is the dataset's")
 	}
 
 	for _, cant := range []struct {
@@ -227,6 +231,10 @@ func TestManifestStorageGuard_AMatchFurtherBelowDoesntPassDataUnderTheSealKeyTha
 		assert.Equal(t, ka.KMSKeyID, ke.Key)
 		assert.Contains(t, err.Error(), "--trust-manifest-key "+ka.KMSKeyID)
 		assert.Contains(t, err.Error(), says)
+		// #2585 review round 4, R4-n3: v0 shows the seal key, which doesn't
+		// vouch for v1's data.
+		assert.Contains(t, err.Error(), "A version further below under that key doesn't vouch for this data")
+		assert.NotContains(t, err.Error(), "Nothing else shows that key is the dataset's")
 	}
 	verify := func(chain []chainVersion, r KeyDescriber, plain bool, keys ...string) error {
 		f, c := buildChain(chain)
@@ -296,6 +304,35 @@ func TestManifestStorageGuard_AMatchFurtherBelowDoesntPassDataUnderTheSealKeyTha
 			require.NoError(t, verify(sh.chain, resolves, sh.plain, ka.KMSKeyID, kds.KMSKeyID))
 		})
 	}
+
+	// #2585 review round 4: a deletion-only version below whose manifest a
+	// HEAD couldn't check (#2507 review round 2, M1) isn't named as a retry
+	// that may pass the refusal: shown under the seal key, it is a match,
+	// which doesn't pass data above it that shows no key (M1).
+	t.Run("a rotation's failed HEAD isn't a way past it", func(t *testing.T) {
+		rotation := UploadKey("p", "v2", ManifestFileNameGZ)
+		chain := []chainVersion{sealed2562("v3", ka), deletionOnly2515("v2", ka),
+			{id: "v1", manifest: storedObject{sses3, pre44}, data: &storedObject{ka, junkAt2562}, claim: alias2582}}
+		for _, failed := range failedHEADs2541 {
+			for _, retry := range []bool{false, true} {
+				f, c := buildChain(chain)
+				if !retry {
+					f.headErr = map[string]error{rotation: failed.err}
+				}
+				g := NewManifestStorageGuard(f, "b", "p", "v3").Chain(c).FailReads()
+				_, err := g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"),
+					Key: aws.String(chunkOf("v3"))})
+				require.ErrorIs(t, err, ErrManifestKeyNotTrusted, "%s, retry %v", failed.name, retry)
+				assert.Contains(t, err.Error(), "kms:DescribeKey on the alias")
+				assert.NotContains(t, err.Error(), "But first run it again", "%s, retry %v", failed.name, retry)
+				says := "Nothing else shows that key is the dataset's" // the rotation unseen
+				if retry {
+					says = "A version further below under that key doesn't vouch for this data"
+				}
+				assert.Contains(t, err.Error(), says, "%s, retry %v", failed.name, retry)
+			}
+		}
+	})
 
 	t.Run("a writer under Ka sealing over H1's or H4's v1", func(t *testing.T) {
 		for _, sh := range shapes[:3] {

@@ -593,6 +593,11 @@ type ManifestKeyError struct {
 	// names none: that key is judged whatever the version shows (#2515).
 	Rotation    string
 	RotationErr error
+	// ShownBelow says, for a read's refusal for data below UploadID that
+	// shows no key (Err), that a version further below shows Key, which
+	// doesn't vouch for that data (#2585 review round 4, R4-n3): the walk
+	// doesn't pass such data on a match below (sealedWalk, R3-B1).
+	ShownBelow bool
 	// TrustIn is where a writer's trusted keys are listed, as its refusal
 	// names it (ManifestStorageGuard.TrustListedIn, #2430 review): "" for
 	// --trust-manifest-key.
@@ -654,6 +659,10 @@ func (e *ManifestKeyError) Error() string {
 	switch {
 	case e.Writer != "":
 		return e.writerError(head)
+	case e.Err != nil && e.ShownBelow:
+		return fmt.Sprintf("%s, and couldn't be checked against how the data it reads is stored: %v. A version further "+
+			"below under that key doesn't vouch for this data, so it is not trusted; %s%s", head, e.Err, e.way(),
+			e.rotationWhy())
 	case e.Err != nil:
 		return fmt.Sprintf("%s, and couldn't be checked against how the data it reads is stored: %v. Nothing else shows "+
 			"that key is the dataset's, so it is not trusted; %s%s", head, e.Err, e.way(), e.rotationWhy())
@@ -4338,8 +4347,12 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 		// #2507 review round 2, M1: a retry that shows that version stored
 		// under this version's key passes it. A key that is shown below is
 		// judged whatever that version shows (#2515), so no other refusal
-		// names it.
-		r.Rotation, r.RotationErr = rotation, rotationErr
+		// names it. #2585 review round 4: nor one a match doesn't pass (M1,
+		// M3), which that retry wouldn't pass either.
+		if aliasHidden == nil && !keyUnshown {
+			r.Rotation, r.RotationErr = rotation, rotationErr
+		}
+		r.ShownBelow = matched // R4-n3
 		if verdict := g.refuseKey(&r); verdict != nil {
 			return ended(verdict, walk{})
 		}
