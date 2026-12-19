@@ -331,6 +331,10 @@ func TestAccrualFormat_EveryFieldHasAFormatDecision(t *testing.T) {
 // AccrualEntry.resumed, small_objects and theirs. AccrualClose.duplicate
 // (#2480) stays format 1: a build that drops it books the early deletion a
 // close of a count made twice doesn't owe, which bills high, never low.
+// AccrualDigest.recorded and AccrualRecorded's (#2587) stay format 1: a
+// build that drops them bills nothing differently, and budget reconcile
+// then lists the upload's rooted roots again, and holds its entry under a
+// denial, which errs high, never closes it (TestAccrualDoc_RecordedStaysFormat1).
 const accrualDocFields = `
 accrualDoc.closing accrualDoc.digests accrualDoc.entries accrualDoc.format
 accrualDoc.global_period accrualDoc.mirror_of accrualDoc.reattributing
@@ -352,7 +356,7 @@ AccrualClosing.at AccrualClosing.close AccrualClosing.entry
 AccrualClosing.project
 AccrualCost.early_deletion AccrualCost.requests AccrualCost.storage
 AccrualDigest.carried AccrualDigest.carried_peak AccrualDigest.days
-AccrualDigest.dropped AccrualDigest.settled_through
+AccrualDigest.dropped AccrualDigest.recorded AccrualDigest.settled_through
 AccrualDropped.id AccrualDropped.origin AccrualDropped.raw_bytes
 AccrualDropped.start
 AccrualHand.at AccrualHand.entry AccrualHand.from AccrualHand.note
@@ -365,6 +369,7 @@ AccrualRate.verified_on
 AccrualReattributing.continuation AccrualReattributing.entry
 AccrualReattributing.from AccrualReattributing.project
 AccrualReattributing.to
+AccrualRecorded.location AccrualRecorded.upload_id
 AccrualRepricing.at AccrualRepricing.id AccrualRepricing.rate
 AccrualResumed.at AccrualResumed.objects AccrualResumed.stored_bytes
 AccrualSeen.bytes AccrualSeen.first AccrualSeen.last AccrualSeen.records

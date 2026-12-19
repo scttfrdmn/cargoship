@@ -1404,6 +1404,20 @@ func whyUncountable(prefix, id, root, bad string, m *manifest.Manifest) string {
 // most manifest.MaxManifestObjectBytes), and refuses one that records another
 // upload ID (#1426).
 func readListedManifest(ctx context.Context, c reconcileClient, bucket, key, id string) (*manifest.Manifest, error) {
+	m, err := readListedManifestAsRecorded(ctx, c, bucket, key)
+	if err != nil {
+		return nil, err
+	}
+	if m.UploadID != id {
+		return nil, fmt.Errorf("the manifest %q records upload %q, not %q", "s3://"+bucket+"/"+key, m.UploadID, id)
+	}
+	return m, nil
+}
+
+// readListedManifestAsRecorded is readListedManifest of a manifest
+// whatever upload ID it records: a copy's or a move's too, as a scuttle
+// judges one (#2141 (c) review, I1 (b)).
+func readListedManifestAsRecorded(ctx context.Context, c reconcileClient, bucket, key string) (*manifest.Manifest, error) {
 	where := "s3://" + bucket + "/" + key
 	got, err := c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 	if err != nil {
@@ -1420,9 +1434,6 @@ func readListedManifest(ctx context.Context, c reconcileClient, bucket, key, id 
 	m, err := manifest.FromJSONAuto(data)
 	if err != nil {
 		return nil, fmt.Errorf("the manifest %q can't be read: %w", where, err)
-	}
-	if m.UploadID != id {
-		return nil, fmt.Errorf("the manifest %q records upload %q, not %q", where, m.UploadID, id)
 	}
 	return m, nil
 }

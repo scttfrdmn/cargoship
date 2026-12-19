@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -10,18 +11,15 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// heldRootedClause says why upload id, read from bucket, whose manifest
+// heldRootedClauseAt says why upload id, read from bucket, whose manifest
 // records prefix (manifest.IsRootedPrefix) and the bucket recorded, is held
-// rooted (manifest.HeldRooted): objects of it are under /p/uploads/<id>/ in
-// bucket, or listErr is the listing there that failed.
-func heldRootedClause(bucket, recorded, prefix, id string, listErr error) string {
-	return heldRootedClauseAt(bucket, recorded, prefix, id, "", listErr)
-}
-
-// heldRootedClauseAt is heldRootedClause for upload id held rooted at root
-// (manifest.HeldRootedAt), "" for /p/uploads/<id>/. #2143: when root is the
+// rooted at root (manifest.HeldRootedAt): objects of it are under root in
+// bucket, or listErr is the listing there that failed. root "" is
+// /p/uploads/<id>/, where such a release stored it. #2143: when root is the
 // one such a release stored a direct upload's files in under the prefix
 // path.Join cleaned, /x/y/uploads/<id>/ for "/x//y", it names that root.
+// #2141 (c): one under another of the prefix's rooted uploads prefixes, as
+// /p//uploads/<id>/ is, is named as it is.
 func heldRootedClauseAt(bucket, recorded, prefix, id, root string, listErr error) string {
 	clause := rootedPrefixClause(bucket, recorded, prefix) + ", "
 	if listErr != nil {
@@ -30,6 +28,11 @@ func heldRootedClauseAt(bucket, recorded, prefix, id, root string, listErr error
 			"may be there", listErr)
 	}
 	if own := prefix + "/uploads/" + id + "/"; root != "" && root != own {
+		if slices.ContainsFunc(manifest.RootedUploadsPrefixes(manifest.NormalizePrefix(prefix)), func(base string) bool {
+			return strings.HasPrefix(root, base)
+		}) {
+			return clause + fmt.Sprintf("and objects of it are under s3://%s/%s", bucket, root)
+		}
 		return clause + fmt.Sprintf("and objects of it are under s3://%s/%s, where that release stored a direct upload's "+
 			"files, under the prefix with its // or . or .. collapsed (#2143)", bucket, root)
 	}
