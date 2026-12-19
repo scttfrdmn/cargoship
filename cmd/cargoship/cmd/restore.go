@@ -211,7 +211,7 @@ Examples:
 			// #1560: a read of data whose plaintext manifest isn't stored
 			// under the data's KMS key fails, so nothing is written from it;
 			// #1615: and so does one through a plaintext manifest of its chain.
-			storage := es.readGuard(s3Client, bucket, prefix, uploadID, trustPlaintext, trustKeys)
+			storage := es.readGuard(s3Client, kmsClient, bucket, prefix, uploadID, trustPlaintext, trustKeys)
 			se := oneCallExtractor(m, storage).
 				SetBucket(bucket).
 				SetPrefix(prefix).
@@ -808,9 +808,12 @@ func (mr mixedRoots) outsideRefusalOf(verb, uploadID, what string, sel manifest.
 // nothing is written from it (#1615); so does one through an encrypted
 // manifest sealed under a key that isn't shown to be the dataset's (#2300).
 // trust is --trust-plaintext-manifest, and keys --trust-manifest-key.
-func (es effectiveSource) readGuard(c manifest.S3ObjectReader, bucket, prefix, uploadID string, trust bool,
-	keys []string) *manifest.ManifestStorageGuard {
-	return manifest.NewManifestStorageGuard(c, bucket, prefix, uploadID).Chain(es.chain).FailReads().Trust(trust).TrustKeys(keys)
+// aliases resolves a KMS alias a version's manifest records its data under
+// (#2582 review round 2, B1): the reader's KMS client.
+func (es effectiveSource) readGuard(c manifest.S3ObjectReader, aliases manifest.KeyDescriber, bucket, prefix,
+	uploadID string, trust bool, keys []string) *manifest.ManifestStorageGuard {
+	return manifest.NewManifestStorageGuard(c, bucket, prefix, uploadID).Chain(es.chain).FailReads().Trust(trust).
+		TrustKeys(keys).AliasResolver(aliases)
 }
 
 // readUploadManifest reads upload uploadID's manifest under bucket and
