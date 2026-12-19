@@ -1,0 +1,293 @@
+package manifest
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// sample2586 is chain version id's nth sampled data object (0 is chunkOf).
+func sample2586(id string, n int) string {
+	return UploadKey("p", id, fmt.Sprintf("shard-0/chunk-%d.tar.zst", n))
+}
+
+// genuine2586 is a data object of the dataset under its key kds, stored an
+// hour before the dataset's manifests, as genuine data is.
+var genuine2586 = storedObject{sealedK2, sealedNow.Add(-time.Hour)}
+
+// sampled2586 is plaintext version v1, its manifest stored as manifest and
+// recording claim ("" for none), its first sampled object stored as first,
+// and its next sampled objects as rest: nil for one that is missing.
+func sampled2586(manifest, first storedObject, claim string, rest ...*storedObject) chainVersion {
+	v := chainVersion{id: "v1", manifest: manifest, data: &first, claim: claim, extra: map[string]storedObject{}}
+	for n, o := range rest {
+		c := sample2586("v1", n+1)
+		v.foreign = append(v.foreign, c)
+		if o != nil {
+			v.extra[c] = *o
+		}
+	}
+	return v
+}
+
+// plant2586 is #2586's v1: the planter, who may write to the bucket and use
+// their key ka, stored junk under ka over its first sampled object only, after
+// its manifest, then its manifest again under ka, after the junk, so the junk
+// predates it. Its manifest records claim, ka or no key. rest is how its next
+// sampled objects are: the dataset's, under kds, or missing (nil).
+func plant2586(claim string, rest ...*storedObject) chainVersion {
+	ka := sealedK1
+	return sampled2586(storedObject{ka, junkAt2562.Add(time.Hour)}, storedObject{ka, junkAt2562}, claim, rest...)
+}
+
+// TestManifestStorageGuard_EachSampledKeyBelowASealedVersionIsJudged pins
+// #2586. The walk of v3, sealed under ka over plaintext v1, judged v1 by the
+// first of v1's sampled objects it found under a KMS key (ownOf stops there).
+// Someone who may write to the bucket and use ka stored junk under ka over
+// that object, and v1's manifest again under ka after it: the junk matched
+// v3's key, v1's own check passed its manifest stored under the key of that
+// data, and v3 read with no flag, though v1's other samples are under the
+// dataset's key kds. A sample under another key than the one the walk takes as
+// v1's is a change of key now, as #2515 judges one: it reads only with both
+// keys trusted.
+func TestManifestStorageGuard_EachSampledKeyBelowASealedVersionIsJudged(t *testing.T) {
+	ka, kds := sealedK1, sealedK2
+	outside := storedObject{ObjectEncryption{Algorithm: "AES256"}, sealedNow.Add(-time.Hour)}
+	kdsAt := &genuine2586
+	for _, tc := range []struct {
+		name string
+		v1   chainVersion
+		at   string // the sample under kds the refusal names
+	}{
+		{name: "its manifest records no key, its other samples under kds", v1: plant2586("", kdsAt, kdsAt),
+			at: sample2586("v1", 1)},
+		{name: "its manifest records ka, its other samples under kds", v1: plant2586(ka.KMSKeyID, kdsAt, kdsAt),
+			at: sample2586("v1", 1)},
+		{name: "only its last sample under kds, the one before it missing", v1: plant2586("", nil, kdsAt),
+			at: sample2586("v1", 2)},
+		{name: "only its second sample under kds, its last outside KMS", v1: plant2586("", kdsAt, &outside),
+			at: sample2586("v1", 1)},
+	} {
+		chain := []chainVersion{sealed2562("v3", ka), tc.v1}
+		for _, trust := range []trust2562{
+			{name: "nothing trusted"},
+			{name: "--trust-plaintext-manifest", plain: true},
+			{name: "the seal key trusted", keys: []string{ka.KMSKeyID}},
+			{name: "the seal key and plaintext manifests trusted", plain: true, keys: []string{ka.KMSKeyID}},
+			{name: "kds alone trusted", keys: []string{kds.KMSKeyID}},
+		} {
+			for _, read := range []string{chunkOf("v3"), chunkOf("v1")} {
+				t.Run(tc.name+", "+trust.name+", "+read, func(t *testing.T) {
+					_, err := read2562(t, chain, read, trust)
+					require.Error(t, err, "v1's samples are under two keys: a change of key, which needs both trusted")
+					assert.ErrorIs(t, err, ErrManifestKeyNotTrusted)
+					msg := err.Error()
+					assert.Contains(t, msg, "upload v3's encrypted manifest")
+					assert.Contains(t, msg, "sealed under KMS key "+ka.KMSKeyID)
+					assert.Contains(t, msg, "the data of upload v1, the version it builds on, is stored with SSE-KMS under "+
+						kds.KMSKeyID+" (object "+tc.at+"), and its data object "+chunkOf("v1")+" under KMS key "+ka.KMSKeyID)
+					assert.Contains(t, msg, "--trust-manifest-key "+kds.KMSKeyID)
+					assertUnfinished2586(t, msg, ka.KMSKeyID)
+				})
+			}
+		}
+		t.Run(tc.name+", both keys trusted", func(t *testing.T) {
+			for _, read := range []string{chunkOf("v3"), chunkOf("v1")} {
+				g, err := read2562(t, chain, read, trust2562{keys: []string{ka.KMSKeyID, kds.KMSKeyID}})
+				require.NoError(t, err, "a change of key between two keys trusted: %s", read)
+				require.NoError(t, g.Err())
+				assert.Contains(t, strings.Join(g.Notes(), "\n"), "trusted on request (--trust-manifest-key")
+			}
+		})
+		t.Run(tc.name+", plain verify", func(t *testing.T) {
+			f, c := buildChain(chain)
+			err := NewManifestStorageGuard(f, "b", "p", "v3").Chain(c).CheckHead(context.Background())
+			require.Error(t, err, "plain verify judges each key v1's samples show")
+			assert.ErrorIs(t, err, ErrManifestKeyNotTrusted)
+			assert.Contains(t, err.Error(), kds.KMSKeyID)
+		})
+	}
+}
+
+// assertUnfinished2586 checks that msg, a refusal of v1's data under two
+// keys, says an in-place re-store of v1's objects under key that isn't
+// finished leaves them so, and how past that.
+func assertUnfinished2586(t *testing.T, msg, key string) {
+	t.Helper()
+	assert.Contains(t, msg, "Upload v1's sampled data is under two keys, as a re-store of its objects in place under a "+
+		"new key that isn't finished leaves it: if you are storing them again under "+key+", finish it, every object of "+
+		"upload v1 under "+key+", its manifest too")
+}
+
+// TestManifestStorageGuard_AGenuineVersionUnderTwoKeysNeedsBothTrusted is
+// #2586's rule for a genuine version whose data is under two keys, below a
+// version sealed under one of them: one dataset prune compacted that names
+// its pruned ancestors' objects from both sides of a key rotation (#2495), and
+// one a resume before v0.52.0 continued under another key (#1624). Each was
+// judged by its first sampled object under a KMS key, so whether it was
+// refused depended on which key that one is under. It is a change of key
+// between the two now, whichever: it reads with both keys trusted. Its objects
+// under the other key are refused as they are read, as before, since its
+// plaintext manifest is stored under one key only.
+func TestManifestStorageGuard_AGenuineVersionUnderTwoKeysNeedsBothTrusted(t *testing.T) {
+	ka, kds := sealedK1, sealedK2
+	pre := &storedObject{ka, sealedNow.Add(-time.Hour)}
+	pruned := func(objs ...*storedObject) chainVersion {
+		v := chainVersion{id: "v1", manifest: sealedAt(ka), claim: ka.KMSKeyID, extra: map[string]storedObject{}}
+		for n, o := range objs {
+			k := UploadKey("p", fmt.Sprintf("u%d", n), "shard-0/chunk-0.tar.zst")
+			v.foreign = append(v.foreign, k)
+			v.extra[k] = *o
+		}
+		return v
+	}
+	for _, tc := range []struct {
+		name string
+		v1   chainVersion
+		read string // a read of v1's data under ka
+	}{
+		{name: "a version prune compacted across a rotation", v1: pruned(pre, &genuine2586),
+			read: UploadKey("p", "u0", "shard-0/chunk-0.tar.zst")},
+		{name: "a version a resume continued under another key", v1: sampled2586(sealedAt(ka), *pre, "", &genuine2586),
+			read: chunkOf("v1")},
+	} {
+		chain := []chainVersion{sealed2562("v3", ka), tc.v1}
+		t.Run(tc.name, func(t *testing.T) {
+			for _, read := range []string{chunkOf("v3"), tc.read} {
+				for _, keys := range [][]string{nil, {ka.KMSKeyID}} {
+					_, err := read2562(t, chain, read, trust2562{keys: keys})
+					require.Error(t, err, "%s, trusting %v: its data is under two keys", read, keys)
+					assert.ErrorIs(t, err, ErrManifestKeyNotTrusted)
+					assert.Contains(t, err.Error(), "is stored with SSE-KMS under "+kds.KMSKeyID)
+				}
+				g, err := read2562(t, chain, read, trust2562{keys: []string{ka.KMSKeyID, kds.KMSKeyID}})
+				require.NoError(t, err, "%s: both keys trusted", read)
+				require.NoError(t, g.Err())
+			}
+			f, c := buildChain(chain)
+			err := NewManifestStorageGuard(f, "b", "p", "v3").Chain(c).CheckHead(context.Background())
+			assert.ErrorIs(t, err, ErrManifestKeyNotTrusted, "plain verify")
+			f, c = buildChain(chain)
+			require.NoError(t, NewManifestStorageGuard(f, "b", "p", "v3").Chain(c).
+				TrustKeys([]string{ka.KMSKeyID, kds.KMSKeyID}).CheckHead(context.Background()))
+		})
+	}
+}
+
+// TestManifestStorageGuard_AWriterJudgesEachSampledKey is #2586 for a writer
+// under ka, sealing over the plant's v1 or over v3, sealed under ka over it.
+// It judged v1 by the junk under ka, its own key, and sealed over it: a
+// version every read refuses now. It judges each key v1's samples show, as a
+// read does: kds is refused unless trusted.
+func TestManifestStorageGuard_AWriterJudgesEachSampledKey(t *testing.T) {
+	ka, kds := sealedK1, sealedK2
+	v1 := plant2586("", &genuine2586, &genuine2586)
+	for _, over := range []struct {
+		name  string
+		chain []chainVersion
+		seals bool
+	}{
+		{name: "sealing over v1", chain: []chainVersion{v1}, seals: true},
+		{name: "over v3, sealed over v1", chain: []chainVersion{sealed2562("v3", ka), v1}},
+	} {
+		t.Run(over.name, func(t *testing.T) {
+			check := func(keys []string) (*ManifestStorageGuard, error) {
+				f, c := buildChain(over.chain)
+				g := NewManifestStorageGuard(f, "b", "p", over.chain[0].id).Chain(c).TrustKeys(keys).
+					WriterKeys([]string{ka.KMSKeyID}).WriterSeals(over.seals)
+				return g, g.CheckChain(context.Background())
+			}
+			_, err := check(nil)
+			require.Error(t, err, "a writer under ka doesn't seal over data of v1 under kds")
+			assert.ErrorIs(t, err, ErrManifestKeyNotTrusted)
+			assert.Contains(t, err.Error(), "the data of upload v1, "+sample2586("v1", 1)+
+				", a plaintext version, is stored under KMS key "+kds.KMSKeyID+", and its data object "+chunkOf("v1")+
+				" under KMS key "+ka.KMSKeyID)
+			assert.Contains(t, err.Error(), "--trust-manifest-key "+kds.KMSKeyID)
+			assertUnfinished2586(t, err.Error(), ka.KMSKeyID)
+			g, err := check([]string{kds.KMSKeyID})
+			require.NoError(t, err, "kds trusted")
+			assert.Contains(t, strings.Join(g.Notes(), "\n"), "trusted on request (--trust-manifest-key "+kds.KMSKeyID+")")
+		})
+	}
+}
+
+// TestManifestStorageGuard_SamplesUnderOneKeyReadAsBefore is what #2586 keeps.
+// A version whose sampled objects found under a KMS key are all under one key
+// is judged by it, as before: a genuine in-place rotation, every object of the
+// version stored again under the new key, its manifest first, as aws s3 cp
+// --recursive copies it, reads with both keys trusted (#2575), and a dataset
+// copied under its key with no flag. Data outside KMS beside it shows no key,
+// as a resume before v0.51.0 that added --kms-key-id stored it (#1527).
+func TestManifestStorageGuard_SamplesUnderOneKeyReadAsBefore(t *testing.T) {
+	ka, kds := sealedK1, sealedK2
+	again := &storedObject{ka, junkAt2562}
+	for _, tc := range []struct {
+		name  string
+		v1    chainVersion
+		trust []string // the keys a read needs trusted; none for no flag
+		note  string   // a note the read gives, "" for none
+	}{
+		{name: "a genuine in-place rotation, every object stored again under the new key",
+			v1: sampled2586(storedObject{ka, junkAt2562.Add(-time.Minute)}, *again, kds.KMSKeyID, again,
+				again),
+			trust: []string{ka.KMSKeyID, kds.KMSKeyID}, note: "trusted on request (--trust-manifest-key"},
+		{name: "a dataset copied under its key, every sample under it",
+			v1: sampled2586(storedObject{ka, junkAt2562.Add(-time.Hour)}, *again, "", again, again)},
+		{name: "its first sample outside KMS, the rest under its key",
+			v1: sampled2586(sealedAt(ka), storedObject{ObjectEncryption{Algorithm: "AES256"}, sealedNow.Add(-time.Hour)},
+				"", &storedObject{ka, sealedNow.Add(-time.Hour)}, &storedObject{ka, sealedNow.Add(-time.Hour)})},
+	} {
+		chain := []chainVersion{sealed2562("v3", ka), tc.v1}
+		t.Run(tc.name, func(t *testing.T) {
+			for _, read := range []string{chunkOf("v3"), chunkOf("v1")} {
+				g, err := read2562(t, chain, read, trust2562{keys: tc.trust})
+				require.NoError(t, err, read)
+				require.NoError(t, g.Err())
+				if tc.note == "" {
+					assert.Empty(t, g.Notes())
+				} else {
+					assert.Contains(t, strings.Join(g.Notes(), "\n"), tc.note)
+				}
+				if tc.trust != nil {
+					_, err := read2562(t, chain, read, trust2562{})
+					require.Error(t, err, "a change of key needs both keys trusted, as before")
+					assert.ErrorIs(t, err, ErrManifestKeyNotTrusted)
+				}
+			}
+			f, c := buildChain(chain)
+			err := NewManifestStorageGuard(f, "b", "p", "v3").Chain(c).TrustKeys(tc.trust).CheckHead(context.Background())
+			require.NoError(t, err)
+		})
+	}
+}
+
+// TestManifestStorageGuard_AnOldSampleUnderAnotherKeyIsNoted is #2586's walk
+// of data under two keys that, with its version's manifest, was stored before
+// v0.44.0, when releases stored a --kms-key-id upload's data under the
+// bucket's default key (#946): the other key's sample is noted, as data under
+// another key than the seal key stored then is (refuseSealedData), and v3
+// reads with no flag, as before.
+func TestManifestStorageGuard_AnOldSampleUnderAnotherKeyIsNoted(t *testing.T) {
+	ka, kds := sealedK1, sealedK2
+	pre44 := kmsManifestsSince.Add(-30 * 24 * time.Hour)
+	v1 := sampled2586(storedObject{ka, pre44}, storedObject{ka, pre44.Add(-time.Hour)}, "",
+		&storedObject{kds, pre44.Add(-time.Hour)})
+	chain := []chainVersion{sealed2562("v3", ka), v1}
+	for _, read := range []string{chunkOf("v3"), chunkOf("v1")} {
+		g, err := read2562(t, chain, read, trust2562{})
+		require.NoError(t, err, read)
+		require.NoError(t, g.Err())
+		notes := strings.Join(g.Notes(), "\n")
+		assert.Contains(t, notes, "is sealed under KMS key "+ka.KMSKeyID)
+		assert.Contains(t, notes, kds.KMSKeyID)
+		assert.Contains(t, notes, "were stored before v0.44.0")
+	}
+	f, c := buildChain(chain)
+	require.NoError(t, NewManifestStorageGuard(f, "b", "p", "v3").Chain(c).CheckHead(context.Background()))
+}

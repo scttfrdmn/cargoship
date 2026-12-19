@@ -264,13 +264,16 @@ reader then judges the key against the dataset's:
   below), and is judged as before. So is a manifest that records no key, and
   data stored, with its version's manifest, before v0.44.0, as above.
   **What this can't detect:**
-  - A version whose manifest records no key, its manifest and one of its
-    data objects stored again under someone else's key. A dataset may move
-    into KMS partway down its chain, so no key disagrees with the one that
-    object shows. The read judges such a version by its first sampled object
-    under KMS, and doesn't compare its other samples, so one object stored
-    over is enough, even when the rest are under the dataset's key
-    ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586)).
+  - A version whose manifest records no key, its manifest and every data
+    object a read samples of it (three, or all of a version's when it has
+    fewer) stored again under someone else's key. A dataset may move into KMS
+    partway down its chain, so no key disagrees with the one those objects
+    show. One object stored over isn't enough while the version's other
+    samples are under the dataset's key: below a version sealed over
+    plaintext ones, the read compares each sampled object, and one under
+    another KMS key than the one it judges the version by is a change of
+    key, which needs both keys trusted
+    ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586), below).
   - A version whose manifest records an alias, read or written by a role that
     may not resolve it. It notes the alias and reads as before, so for that
     role a change of key stays open, except for data S3 dates after the
@@ -724,11 +727,41 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   Unlike that one, it is refused even when a version further below has its
   data under the seal key: anyone who may write to the bucket can plant over
   a dataset that was once under their key.
-  One who stores the manifest again under Ka as well isn't detected when the
-  manifest records no key: the read judges the version by its first sampled
-  object under KMS, so that one object is enough, even when the version's
-  other samples are under the dataset's key
-  ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586)).
+  One who stores the manifest again under Ka as well, and junk under Ka over
+  every object a read samples of the version, isn't detected when the
+  manifest records no key, or records Ka.
+- **A version's samples under two keys**
+  ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586)). Below a
+  version sealed over plaintext ones, the walk judged each version by the
+  first of its sampled objects it found under a KMS key. So junk under Ka
+  over that one object, and the version's manifest stored again under Ka
+  after it, matched a version sealed under Ka over it, and a read took no
+  flag, though the version's other samples are under the dataset's key. The
+  walk now compares each sampled object of such a version: one under another
+  KMS key than the one it judges the version by is a change of key between
+  the two, refused unless both keys are trusted, and a writer sealing over it
+  refuses it unless the other key is its own or trusted. Data under the
+  other key that, with its version's manifest, was stored before v0.44.0 is
+  noted instead, as above (#946). A sample that is missing, whose `HEAD` S3
+  refuses (403), outside KMS, or stored over since its manifest shows no
+  other key. A `HEAD` of one that fails otherwise leaves the version sealed
+  over it unchecked, as above (#2541): an object stored under SSE-C, which
+  anyone who may write to the bucket can store, fails a `HEAD` so. That
+  takes up to two more `HEAD`s of each such version's data, below a version
+  sealed over plaintext ones and for a writer sealing over one; a chain with
+  no encrypted manifest takes none. A genuine version whose data is under
+  two keys is refused the same way. That is a version `dataset prune`
+  compacted that names its pruned ancestors' objects from both sides of a key
+  rotation, an upload part-way through being stored again in place under a
+  new key, which the refusal says, and one a resume before v0.52.0 continued
+  under another key. Trust both keys if both are the dataset's; finish the
+  re-store, every object of the upload under the one key, its manifest too;
+  or write a full version (`sync --force --kms-key-id KEY
+  --encrypt-manifest`), which builds on none. Such a version was judged by
+  its first sampled object under a KMS key, so whether it was refused
+  depended on which key that object is under. Its objects under the other
+  key are refused as they are read either way, since its plaintext manifest
+  is stored under one key only.
 - **A dataset under a KMS key copied or stored again outside KMS** is refused
   the same way. That is one copied to a bucket whose default encryption is
   SSE-S3 (`aws s3 sync`, S3 Batch Operations, DataSync), or whose objects were
@@ -826,7 +859,11 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   under another key with its manifest stored again recording that key, below an
   encrypted version too, nor such data under a manifest that records no key, or
   an alias the role reading it can't resolve
-  ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575), above).
+  ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575), above). Below
+  an encrypted version that takes every object a read samples of the version
+  stored again so: one stored again, while the others are under the dataset's
+  key, is a change of key there
+  ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586), above).
   Versioning, with S3 Object Lock so no one can delete the versions it keeps,
   preserves each overwrite for an audit to find and to recover from. Only no
   `s3:PutObject` on the dataset's prefix for roles you don't trust prevents

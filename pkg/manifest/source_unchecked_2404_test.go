@@ -137,8 +137,11 @@ func TestManifestStorageGuard_AManifestHEADThatMayNotFailAgainLeavesTheVersionUn
 	// its manifest against each way its data is stored.
 	alone := []chainVersion{{id: "v1", manifest: at(k1, later), data: &storedObject{k1, written}, claim: k1.KMSKeyID,
 		foreign: []string{c1}, extra: map[string]storedObject{c1: at(awsS3, written)}}}
-	// under is v1 under v2, encrypted under K1.
+	// under is v1 under v2, encrypted under K1. #2586: v1's data under two
+	// keys below v2 is a change of key, which needs both trusted: that row
+	// trusts them, so it judges the HEAD alone.
 	under := append([]chainVersion{{id: "v2", encrypted: true, manifest: at(k1, later)}}, alone...)
+	bothKeys := []string{k1.KMSKeyID, awsS3.KMSKeyID}
 	unavailable := sdkHeadError(http.StatusServiceUnavailable, "ServiceUnavailable", "Service Unavailable")
 	denied := sdkHeadError(http.StatusForbidden, "Forbidden", "Forbidden")
 	manifestKey := UploadKey("p", "v1", ManifestFileNameGZ)
@@ -150,9 +153,11 @@ func TestManifestStorageGuard_AManifestHEADThatMayNotFailAgainLeavesTheVersionUn
 		head  string
 		err   error
 		left  []string
+		keys  []string // the keys trusted
 	}{
 		{name: "a 503, v1 alone", chain: alone, head: "v1", err: unavailable, left: []string{"unchecked v1"}},
-		{name: "a 503, under an encrypted v2", chain: under, head: "v2", err: unavailable, left: []string{"unchecked v1"}},
+		{name: "a 503, under an encrypted v2", chain: under, head: "v2", err: unavailable, left: []string{"unchecked v1"},
+			keys: bothKeys},
 		{name: "a 403, v1 alone", chain: alone, head: "v1", err: denied, left: []string{"refused v1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -162,7 +167,7 @@ func TestManifestStorageGuard_AManifestHEADThatMayNotFailAgainLeavesTheVersionUn
 				return f, chain
 			}
 			f, chain := build()
-			g := NewManifestStorageGuard(f, "b", "p", tc.head).Chain(chain).FailReads()
+			g := NewManifestStorageGuard(f, "b", "p", tc.head).Chain(chain).FailReads().TrustKeys(tc.keys)
 			var err error
 			for _, key := range []string{chunkOf("v1"), c1} {
 				_, err = g.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(key)})
@@ -183,7 +188,7 @@ func TestManifestStorageGuard_AManifestHEADThatMayNotFailAgainLeavesTheVersionUn
 			}
 
 			f, chain = build()
-			g = NewManifestStorageGuard(f, "b", "p", tc.head).Chain(chain).FailReads().Trust(true)
+			g = NewManifestStorageGuard(f, "b", "p", tc.head).Chain(chain).FailReads().Trust(true).TrustKeys(tc.keys)
 			_, err = g.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(chunkOf("v1"))})
 			require.NoError(t, err, "--trust-plaintext-manifest gets past it")
 			require.NoError(t, g.Err())

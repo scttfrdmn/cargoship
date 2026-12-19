@@ -1044,6 +1044,19 @@ steps
 [below](#data-uploaded-before-v0-43-0-or-v0-44-0-isn-t-stored-as-you-asked) do.
 Otherwise treat it as an incident.
 
+If the refusal names two data objects of one plaintext version, one under each
+key, and says its `sampled data is under two keys`, that version's data is
+stored under both
+([#2586](https://github.com/scttfrdmn/cargoship/issues/2586)). A re-store of its
+objects in place under a new key that isn't finished leaves it so: finish it,
+with every object of the upload under the new key, its manifest too. So does a
+version `dataset prune` compacted that names its pruned ancestors' objects from
+both sides of a key rotation, and an upload a resume before v0.52.0 continued
+under another key: trust both keys, as above, if both are the dataset's, or
+write a full version. Otherwise someone stored an object under their key over one
+of the version's, with its manifest again, and the dataset was tampered with:
+treat it as an incident.
+
 If the refusal says the manifest names data stored with SSE-S3, or with no
 server-side encryption, not under a KMS key, no CargoShip writer since v0.51.0
 stored that data. Find out which of these it is:
