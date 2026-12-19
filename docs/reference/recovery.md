@@ -722,15 +722,29 @@ outside KMS too, as the first objects of a version a resume before v0.51.0
 stored outside KMS ([#1527](https://github.com/scttfrdmn/cargoship/issues/1527)),
 nothing shows how its data was stored. The version, and every version that builds on it, isn't trusted: plain
 `verify` warns, a read of data under a KMS key through it is refused, and `sync`,
-`upload --incremental` and a `ghostship` cycle refuse to build on it. Find out
-which it is:
+`upload --incremental` and a `ghostship` cycle refuse to build on it.
+
+Since v0.54.0 ([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)),
+data under a KMS key is judged the same way when the version's manifest
+records no key, unless the manifest is stored under that key. Data under
+another key that S3 dates after the manifest gets `… is stored with SSE-KMS
+under arn:aws:kms:…, and S3 dates it after its manifest …, which records no
+key and isn't stored under that one`. A manifest that records a key is judged
+by it instead: data under another key is a change of key (below). Anyone who may write to the bucket can store an object under a
+key they may use, so it shows nothing of the key the version's data was
+stored under. If you copied the dataset or stored its objects again under
+another key, store them all, its manifests too, under that key
+(`--sse aws:kms --sse-kms-key-id KEY`), so the manifests show the key. Find
+out which it is:
 
 - **A copy or a re-store outside KMS.** A copy to a bucket whose default
   encryption is SSE-S3 (`aws s3 sync`, S3 Batch Operations, DataSync), or the
   objects stored again in place without `--sse aws:kms`. Store each object it
   names under the dataset's key again, for example
   `aws s3 cp s3://BUCKET/KEY s3://BUCKET/KEY --sse aws:kms --sse-kms-key-id KEY_ARN`,
-  or pass `--trust-plaintext-manifest`. When an encrypted version builds on
+  and, when the version's manifest records no key, its manifests too (each
+  `manifest*.json.gz` under its `uploads/ID/`), or pass
+  `--trust-plaintext-manifest`. When an encrypted version builds on
   it, that flag isn't enough, and no other gets past it either (below).
 - **Someone stored junk over it,** to erase the evidence of the version's key
   and plant a version over it that leaves files out. `verify --deep` of the
@@ -757,7 +771,8 @@ A read refuses it, `verify` says it couldn't check the manifest, and `sync`,
 build on it. A `HEAD` of that data that fails gets the same, with the failure
 in place of the date. Run the command again, as one that S3 or the network may
 not fail again clears. If it fails again, or the data was stored over, store
-the data again under the dataset's key, as above, or write a full version
+the data again under the KMS key its manifest records, which the refusal
+names, as above, or write a full version
 (`sync --force --kms-key-id KEY_ARN --encrypt-manifest`). Each read and write
 after a full version needs no flag. A restore that selects an older version
 still reads through the one stored over. The walk goes on below the data
@@ -773,6 +788,35 @@ encrypted version builds on it, nothing shows that version's key either: with
 `--trust-plaintext-manifest` it is refused for its key, and takes
 `--trust-manifest-key` too.
 
+Since v0.54.0 ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)),
+when that data was stored outside KMS since v0.51.0, no flag gets past it below
+an encrypted version: the encrypted version is left unchecked whatever is
+trusted, and `sync`, `upload --incremental` and a `ghostship` cycle refuse to
+build on it:
+
+```
+upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz couldn't be checked against how the data of upload 20261203-…, a plaintext version below it, is stored: its data is stored outside KMS while its manifest records a KMS key for it: upload 20261203-…'s data object s3://my-bucket/archives/uploads/20261203-…/… is stored with SSE-S3 (AES256), not under a KMS key, on 2026-12-15T…, while its manifest records its data under arn:aws:kms:…:key/…. No CargoShip writer since v0.51.0 stores a version's data outside KMS while its manifest records a key … Trusting a key, the account's aws/s3 key or any other, doesn't vouch for data outside KMS. … If you stored that data outside KMS, or a release before v0.51.0 did, by a resume that added --kms-key-id, store it again under arn:aws:kms:…:key/…, the KMS key its manifest records (aws s3 cp with --sse aws:kms --sse-kms-key-id arn:aws:kms:…:key/…, onto itself), or write a full version, which builds on none …
+```
+
+No CargoShip writer since v0.51.0 stores that, and data outside KMS shows
+nothing of the key it was stored under, so a trusted key, the account's
+`aws/s3` key or any other, can't vouch for it. Someone may have stored the
+version's data and its manifest again with SSE-S3, which takes no KMS key, to
+plant a version over it under their own key. Store the data again under the
+key its manifest records
+(`aws s3 cp s3://BUCKET/KEY s3://BUCKET/KEY --sse aws:kms --sse-kms-key-id KEY_ARN`),
+or write a full version (`sync --force --kms-key-id KEY_ARN --encrypt-manifest`).
+If nobody you know stored it outside KMS, treat it as an incident, as above.
+The manifest may record an alias, which needs no `kms:DescribeKey` here: what
+it records shows a KMS key, whichever key the alias names.
+
+The cut-off is the release of v0.51.0 (2026-12-05), not when you upgraded. A
+release before v0.51.0 that ran a resume after that date, adding
+`--kms-key-id` to an upload started without it, stored the first part of that
+upload outside KMS in just this way, and a version sealed over it is refused
+too. The ways out are the same: store that data again under the key its
+manifest records, or write a full version.
+
 #### Objects missing below an encrypted version
 
 A version sealed over plaintext ones is judged by the key of each data under a
@@ -787,7 +831,7 @@ version so. So since v0.54.0
 version is left unchecked for a read whatever is trusted:
 
 ```
-upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz couldn't be checked against how the data of upload 20261203-…, a plaintext version below it, is stored: that data wasn't seen (none of its data objects looked for is there, the first s3://my-bucket/archives/uploads/20261203-…/…: …). … no trust flag gets past this, … If you deleted or lost them, store upload 20261203-…'s missing data objects again, under the dataset's KMS key, or write a full version, which builds on none (sync --force, or an upload without --incremental). Otherwise someone deleted them: treat the dataset as tampered with
+upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz couldn't be checked against how the data of upload 20261203-…, a plaintext version below it, is stored: that data wasn't seen (none of its data objects looked for is there, the first s3://my-bucket/archives/uploads/20261203-…/…: …). … no trust flag gets past this, … If you deleted or lost them, store upload 20261203-…'s missing data objects again, under arn:aws:kms:…:key/…, the KMS key its manifest records, or write a full version, which builds on none (sync --force, or an upload without --incremental). Otherwise someone deleted them: treat the dataset as tampered with
 ```
 
 A read refuses it, even of the encrypted version's own files, and `verify` says
@@ -802,8 +846,13 @@ write-only writer `s3:GetObject` for this. A read that may read the data
 checks it. Find out why the objects are gone:
 
 - **They were lost or deleted by you.** Store each one again, as it was stored,
-  under the dataset's key, from a copy you keep (on a versioned bucket, its
-  earlier version). Or write a full version
+  under the KMS key its version's manifest records (the refusal names it), from
+  a copy you keep (on a versioned bucket, its
+  earlier version). When the manifest records no key, store them under the
+  dataset's key, and the version's manifests too unless they are stored under
+  it already: data stored again under a KMS key after a manifest that records
+  none is judged stored over unless that manifest is stored under the key
+  ([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)). Or write a full version
   (`sync --force --kms-key-id KEY_ARN --encrypt-manifest`), after which each
   read of the new version, and each write over it, needs no flag. The
   version over the missing objects is still refused: a restore that selects
@@ -817,6 +866,61 @@ checks it. Find out why the objects are gone:
   `s3:GetObject` on them, and `kms:Decrypt` on their key to read them, and run
   the command again. When S3 refused the `HEAD`s, the refusal and its hint say
   so. This is for a reader: a writer isn't refused for a 403 (above).
+
+#### Data under another key than its manifest records
+
+```
+restore refused: upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz is sealed under KMS key arn:aws:kms:…:key/NEW, but the data of upload 20261203-…, the version it builds on, is stored with SSE-KMS under arn:aws:kms:…:key/NEW (object …), while its manifest records its data under arn:aws:kms:…:key/OLD. … a change of key is trusted only when both keys are. If arn:aws:kms:…:key/OLD and arn:aws:kms:…:key/NEW are both keys of this dataset (a move from …/OLD to …/NEW, as storing upload 20261203-…'s data again under …/NEW, and not its manifest, makes: if nobody you know did, someone else stored it), pass --trust-manifest-key arn:aws:kms:…:key/OLD --trust-manifest-key arn:aws:kms:…:key/NEW. …
+```
+
+Since v0.54.0 a version below an encrypted one is judged by the key its
+manifest records as well as by the key its data is stored under
+([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)). When they
+disagree, its data was stored again under another key, and its manifest
+wasn't written again. `sync`, `upload --incremental` and a `ghostship` cycle
+refuse it too, naming the recorded key, unless that key is trusted.
+
+A manifest that records an alias (`--kms-key-id alias/my-key`) is judged by the
+key the alias names now, which the read or writer resolves with
+`kms:DescribeKey`. The refusal then reads `… under alias/my-key, which names
+arn:aws:kms:…:key/… now`, and its way out says so. An alias re-pointed since
+that data was stored names the new key, so a re-point is a change of key here
+too: trust both keys, or write a full version. A role that may not call
+`kms:DescribeKey` on the alias (denied, the alias not found, or no KMS client)
+notes `… records its data under alias/my-key, an alias this reader couldn't
+resolve to the key it names (kms:DescribeKey: …)` and judges the version as
+before, which leaves the change of key unchecked for it. Give it
+`kms:DescribeKey` on the alias. A failure KMS or the network may not repeat (a
+throttle, a 5xx, a timeout) leaves the encrypted version unchecked instead,
+`… and kms:DescribeKey of it failed: … That is a failure KMS or the network
+may not repeat`: run the command again. Any other failure (an expired token, a
+TLS or certificate failure, an invalid ARN, an answer that names no key) leaves
+it unchecked too, `… Running the command again fails the same way until what
+that failure names is fixed`: fix the credentials, the KMS endpoint or region,
+or the alias, and run the command again. If no one can resolve the alias,
+write a full version (`sync --force`). A cancelled request leaves it unchecked
+too, `… The request was cancelled`. A writer given the alias itself
+(`--kms-key-id alias/my-key`, or a fleet config's `kms_key_id`) takes a
+version that records it as its own, and makes no `kms:DescribeKey` for it.
+
+- **You stored the data again under the new key** (an in-place
+  `aws s3 cp --sse aws:kms --sse-kms-key-id NEW`, or S3 Batch Operations): both
+  keys are this dataset's. Pass `--trust-manifest-key` with each, or write a
+  full version under the new key
+  (`sync --force --kms-key-id NEW --encrypt-manifest`), after which a read of
+  the new version needs no flag. If you stored only the data again, the
+  version's manifests are still under the old key, which its own check
+  refuses: store them again under NEW too, or pass `--trust-plaintext-manifest`
+  as well.
+- **Nobody you know did.** Treat it as an incident: storing a version's data
+  again under another key, over the dataset's own, is how a version planted
+  under that key got its own files read. Don't trust the key. Check who may
+  store objects in the bucket, and its CloudTrail data events. Someone who
+  also edited the manifest's record leaves nothing to find here
+  ([security](/project/security)). Versioning, with S3 Object Lock so no one
+  can delete the versions it keeps, preserves each overwrite for an audit to
+  find and to recover from. Only no `s3:PutObject` on the dataset's prefix for
+  roles you don't trust prevents it.
 
 #### An encrypted manifest sealed under another key
 
@@ -1004,7 +1108,8 @@ refusal names the key, the key it was judged against, and the version above:
   S3-compatible store may for the AWS managed key. A read refuses such data
   too, and no `--trust-manifest-key` names it. If you know the data, store it
   again under the writer's key (`aws s3 cp s3://BUCKET/KEY s3://BUCKET/KEY --sse
-  aws:kms --sse-kms-key-id KEY_ARN`), or write a full version. Otherwise treat it
+  aws:kms --sse-kms-key-id KEY_ARN`), and its version's manifests too when that
+  version records no key, or write a full version. Otherwise treat it
   as an incident, as above.
 - **`… was read from its encrypted manifest …, but what it holds records no
   manifest encryption`.** CargoShip never seals such a manifest, and no flag gets

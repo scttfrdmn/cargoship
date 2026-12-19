@@ -1054,7 +1054,7 @@ again once the destination can be written, or to another destination with
 			// under the data's KMS key, or whose chain has one (#1615), unless
 			// the restore's --trust-plaintext-manifest, saved with the job
 			// (#2214), or this run's says to read it.
-			storage := es.readGuard(s3Client, bucket, actualPrefix, uploadID, job.TrustPlaintext || trustPlaintext,
+			storage := es.readGuard(s3Client, kmsClient, bucket, actualPrefix, uploadID, job.TrustPlaintext || trustPlaintext,
 				append(append([]string(nil), job.TrustManifestKeys...), trustKeys...))
 			se := oneCallExtractor(m, storage).SetBucket(bucket).SetPrefix(actualPrefix).
 				SetVerify(!job.NoVerify).
