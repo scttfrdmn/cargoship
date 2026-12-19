@@ -211,6 +211,10 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   (#2154), and doesn't compact a version another command changed since it listed it (#2470).
 - **`dataset prune` names a file/directory type change** as the cause of an unrecorded-drops
   refusal (#2299).
+- **`dataset prune`'s refusal of a dataset held rooted names the way to prune it** (#2594): move
+  each such version's objects under `PREFIX/uploads/<id>/`, or `delete` the version (newest first,
+  once a full version builds on none of them). v0.52.0 and v0.53.0 said to keep its versions until
+  #2141 was fixed, and #2141's fix doesn't change prune.
 - **`balance --execute` that moves nothing stores nothing** (#2542).
 - **`delete` deletes an upload stored under `/p/uploads/<id>/`** by a release before v0.44.0
   (#2141), where v0.53.0 refused, and records what it deletes there in the budget store (#2583). It
