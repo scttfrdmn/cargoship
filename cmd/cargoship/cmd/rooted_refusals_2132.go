@@ -166,9 +166,14 @@ func hasUnreachableLegacyChunks(chain []*manifest.Manifest) bool {
 // p/uploads/<id>/, and is pruned as it was before #2132.
 //
 // #2139 review of 374d890b, prune nit: it names every version held rooted,
-// since one kept refuses the prune as one removed does, and the way forward,
-// #2141. #2139 review of 413e2134, N1: until then a prune runs once no
-// version is held rooted, as when its objects are moved to p/uploads/<id>/.
+// since one kept refuses the prune as one removed does, and the way forward.
+// #2139 review of 413e2134, N1: a prune runs once no version is held
+// rooted, as when its objects are moved to p/uploads/<id>/. #2594: #2141
+// shipped without changing prune, so the way forward is that move, or the
+// delete of each such version, which since #2141 removes one held rooted
+// whole: newest first, once a full version builds on none of them, which
+// the next sync or upload --incremental of the dataset stores in place of
+// a version built on them.
 func refuseRootedPrune(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, datasetID string,
 	members []*manifest.Manifest) error {
 	var held []string
@@ -181,10 +186,15 @@ func refuseRootedPrune(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 	if len(held) == 0 {
 		return nil
 	}
+	uploads := "s3://" + bucket + "/" + manifest.UploadsPrefix(prefix)
 	return fmt.Errorf("refusing to prune dataset %s, whichever versions --keep-last keeps: its %s. A prune resolves "+
-		"the objects of such a version there, and a kept version built on it under s3://%s/%s, so it would delete objects "+
-		"a kept version, or another copy of the version, reads, and leave others billed. Nothing was deleted. Until "+
-		"https://github.com/scttfrdmn/cargoship/issues/2141 is fixed, prune refuses this dataset while a version of it has "+
-		"objects there, or the listing there fails; keep its versions until then",
-		datasetID, strings.Join(held, "; its "), bucket, manifest.UploadsPrefix(prefix))
+		"the objects of such a version there, and a kept version built on it under %s, so it would delete objects "+
+		"a kept version, or another copy of the version, reads, and leave others billed. Nothing was deleted. Prune "+
+		"refuses this dataset while a version of it has objects there, or the listing there fails. To prune it, first "+
+		"move the objects of each such version from there to the same keys under %s<id>/, or delete the version, "+
+		"which deletes its objects there too: cargoship delete %s<id> --dry-run, then without --dry-run. A delete "+
+		"refuses a version that a later one builds on, so once a full version builds on none of them, delete the "+
+		"versions before it newest first: the next `cargoship sync`, or `upload --incremental`, of the dataset stores "+
+		"one in place of a version built on them. Then prune again",
+		datasetID, strings.Join(held, "; its "), uploads, uploads, uploads)
 }

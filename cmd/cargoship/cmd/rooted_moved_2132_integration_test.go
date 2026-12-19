@@ -281,7 +281,10 @@ func TestPrune_AVersionThatRecordsARootedPrefix(t *testing.T) {
 				}
 				assert.Contains(t, err.Error(), "whichever versions --keep-last keeps")
 				assert.Contains(t, err.Error(), "Nothing was deleted")
-				assert.Contains(t, err.Error(), "https://github.com/scttfrdmn/cargoship/issues/2141", "it names the way forward")
+				// #2594: the ways that work, not a wait for #2141.
+				assert.Contains(t, err.Error(), "cargoship delete s3://"+e.bucket+"/x/uploads/<id> --dry-run",
+					"it names the way forward")
+				assert.NotContains(t, err.Error(), "issues/2141")
 				assert.Equal(t, before, e.bucketState(t, prefix), "nothing was deleted")
 				return
 			}
