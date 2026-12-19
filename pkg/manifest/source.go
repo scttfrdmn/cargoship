@@ -644,6 +644,11 @@ type ManifestKeyError struct {
 	// names none: that key is judged whatever the version shows (#2515).
 	Rotation    string
 	RotationErr error
+	// ShownBelow says, for a read's refusal for data below UploadID that
+	// shows no key (Err), that a version further below shows Key, which
+	// doesn't vouch for that data (#2585 review round 4, R4-n3): the walk
+	// doesn't pass such data on a match below (sealedWalk, R3-B1).
+	ShownBelow bool
 	// TrustIn is where a writer's trusted keys are listed, as its refusal
 	// names it (ManifestStorageGuard.TrustListedIn, #2430 review): "" for
 	// --trust-manifest-key.
@@ -672,6 +677,14 @@ const sealedWhy = "An encrypted manifest's envelope shows only that its writer c
 // Error says which key the manifest is sealed under, what that key was judged
 // against, and how to trust it.
 func (e *ManifestKeyError) Error() string {
+	if e.Writer != "" && e.DataKey != "" && e.Err != nil {
+		// #2585 review round 2, R2-B1: data that shows no key (aliasUnshown),
+		// the writer's own key's too.
+		return fmt.Sprintf("%v. A version sealed over plaintext ones is judged, as a read judges it, by the key of each "+
+			"data under a KMS key below it, and this data shows none, so a read of a version this writer seals over it "+
+			"under %s is refused unless that key is named: if %s is a key of this dataset, %s", e.Err, e.Want, e.Key,
+			e.trustArgs(e.Key))
+	}
 	if e.Writer != "" && e.DataKey != "" && e.Denied {
 		return e.writerError(fmt.Sprintf("upload %s, a plaintext version, records its data under KMS key %s, and this "+
 			"writer may not read that data to see how it is stored (S3 refused the HEAD of %s)", e.UploadID,
@@ -697,6 +710,10 @@ func (e *ManifestKeyError) Error() string {
 	switch {
 	case e.Writer != "":
 		return e.writerError(head)
+	case e.Err != nil && e.ShownBelow:
+		return fmt.Sprintf("%s, and couldn't be checked against how the data it reads is stored: %v. A version further "+
+			"below under that key doesn't vouch for this data, so it is not trusted; %s%s", head, e.Err, e.way(),
+			e.rotationWhy())
 	case e.Err != nil:
 		return fmt.Sprintf("%s, and couldn't be checked against how the data it reads is stored: %v. Nothing else shows "+
 			"that key is the dataset's, so it is not trusted; %s%s", head, e.Err, e.way(), e.rotationWhy())
@@ -1250,7 +1267,7 @@ func (e *ManifestUncheckedError) Error() string {
 		after := ""
 		if aliasRepeats(e.Err) {
 			why = ""
-			after = ". " + aliasRepeatsWay("reader")
+			after = ". " + aliasRepeatsWay("reader", fullVersionWays, e.Err)
 		}
 		return fmt.Sprintf("upload %[1]s's encrypted manifest %[2]s couldn't be checked against how the data of upload "+
 			"%[3]s, a plaintext version below it, is stored: %[4]v. %[5]sA version sealed over plaintext ones is judged by "+
@@ -1791,6 +1808,11 @@ type storedManifest struct {
 	claimRefusal   *UnauthenticatedManifestError
 	storedOver     error
 	storedOverDone bool
+	// refusals holds, for a plaintext manifest, what judge refused of it for
+	// data stored as each encryption, the refusal or not
+	// (--trust-plaintext-manifest notes it), for the walk of an encrypted
+	// version above it (#2562).
+	refusals map[ObjectEncryption]*UnauthenticatedManifestError
 }
 
 // ownData is what HEADs of a chain version's own data objects found: the
@@ -2454,6 +2476,9 @@ func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refu
 	keyless := false    // data under no key ID was refused
 	judgeKey := func(e keyBelow, over, overKey string) {
 		switch {
+		case e.unshown != nil:
+			// #2585 review round 2, R2-B1: shown by nothing, its own key
+			// too, as a read of what it seals over it takes it.
 		case e.key == "": // #2402 review 5: SSE-KMS under no key ID, which a read refuses and no trust names
 			if keyless {
 				return
@@ -2467,6 +2492,10 @@ func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refu
 			judged = append(judged, e.key)
 		}
 		pm := g.manifestOf(ctx, e.below)
+		if flag := g.trustedKey(e.key); flag != "" && e.unshown != nil {
+			g.notes = append(g.notes, fmt.Sprintf("trusted on request (%s): %v", g.trustedBy(flag), e.unshown))
+			return
+		}
 		if flag := g.trustedKey(e.key); flag != "" {
 			what := fmt.Sprintf("the data of upload %s, %s, a plaintext version this writer builds on, is stored under "+
 				"KMS key %s", e.below, e.object, e.key)
@@ -2485,7 +2514,7 @@ func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refu
 		}
 		refusal := &ManifestKeyError{UploadID: e.below, Location: pm.location, Key: e.key, Want: overKey, DataKey: e.object,
 			DataUploadID: e.below, Writer: g.writerKeys[0], Over: over, TrustIn: g.trustIn, Found: e.found,
-			Denied: e.denied, RecordedAs: e.alias}
+			Denied: e.denied, RecordedAs: e.alias, Err: e.unshown}
 		g.refused = append(g.refused, refusal)
 		errs = append(errs, refusal)
 	}
@@ -2528,6 +2557,10 @@ type keyBelow struct {
 	// alias is the alias the manifest records key as, when it records one
 	// (#2582 review round 2, B1).
 	alias string
+	// unshown is why the data, under key, shows no key, as a read's walk
+	// takes it (aliasUnshown, #2585 review round 2, R2-B1): it is judged even
+	// when key is this writer's own, and passes only trusted.
+	unshown error
 }
 
 // keysBelowPlaintext returns the data under a KMS key at or below chain
@@ -2659,6 +2692,17 @@ func (g *ManifestStorageGuard) keysBelowPlaintext(ctx context.Context, from int,
 				// it.
 				found = append(found, keyBelow{key: recorded, alias: alias, object: o.key, below: v.id,
 					found: o.enc.KMSKeyID})
+			case err == nil && recorded == "" && alias != "":
+				// #2585 review round 2, R2-B1: as a read's walk takes it.
+				why, serr := g.aliasUnshown(ctx, k, alias, o)
+				switch {
+				case serr != nil && failed == nil:
+					failed = fmt.Errorf("%w: upload %s: %w. A version sealed over plaintext ones is judged, as a read "+
+						"judges it, by the key of each data under a KMS key below it, and this HEAD of its manifest shows "+
+						"nothing of it: run the command again", ErrManifestUnchecked, v.id, serr)
+				case why != nil:
+					found[len(found)-1].unshown = why
+				}
 			}
 			past = true
 		}
@@ -2678,20 +2722,29 @@ func (g *ManifestStorageGuard) aliasUnchecked(id string, err error) error {
 			way = fleetFullVersionWay
 		}
 		why = ""
-		after = ". " + aliasRepeatsWay("writer") + ". If no one can resolve the alias, write a full version, which " +
-			"builds on none " + way
+		after = ". " + aliasRepeatsWay("writer", way, err)
 	}
 	return fmt.Errorf("%w: upload %s: %w. %sA version sealed over plaintext ones is judged, as a read judges it, by "+
 		"the key each version below records as well as by the key its data is under, and an alias by the key it names "+
 		"now, so nothing is built on it until the alias is resolved%s", ErrManifestUnchecked, id, err, why, after)
 }
 
-// aliasRepeatsWay is the way past an alias kms:DescribeKey failed to resolve
-// for this who ("reader" or "writer") for a reason a retry gets again
-// (#2582 review round 4, R3-N1).
-func aliasRepeatsWay(who string) string {
+// aliasRepeatsWay is the way past err, an alias kms:DescribeKey failed to
+// resolve for this who ("reader" or "writer") for a reason a retry gets
+// again (#2582 review round 4, R3-N1), way the way it writes a full version
+// (fullVersionWays). #2585 review round 2, R4-n1: the fault may be the alias
+// its manifest records (an invalid ARN, a ValidationException, an answer that
+// names no key ARN), which no fix of the reader's gets past either, so a
+// reader's way out names the full version too. R4-n2: a cancelled request
+// isn't one a retry gets again, nor is it the alias's fault, so it is said
+// so, and the version stays unchecked.
+func aliasRepeatsWay(who, way string, err error) string {
+	if errors.Is(err, context.Canceled) {
+		return "The request was cancelled"
+	}
 	return "Running the command again fails the same way until what that failure names is fixed: this " + who +
-		"'s credentials, or its KMS endpoint or region"
+		"'s credentials, its KMS endpoint or region, or the alias its manifest records. If no one can resolve the " +
+		"alias, write a full version, which builds on none " + way
 }
 
 // writerKey reports whether key is one of WriterKeys.
@@ -3494,6 +3547,17 @@ func (g *ManifestStorageGuard) overVerdict(ctx context.Context, sm *storedManife
 // the next, as one under SSE-C, which anyone who may write to the bucket can
 // store, did the same. That failure now ends the search, as a first
 // sample's does.
+//
+// #2562: and one under a KMS key, stored over since its version's manifest,
+// which records no key, was written, under another key than that manifest is
+// stored under (storedOver). Found under a KMS key, it showed its key, which the
+// walk of a version sealed over it judged it by: someone who may write to
+// the bucket stored junk under their key Ka over an older version's first
+// object, and a version they sealed under Ka over it matched that junk, so a
+// read with --trust-plaintext-manifest alone, which got past the older
+// version's own check, trusted Ka. It is passed over now, as one outside KMS
+// is, and when every object found was stored over and one is under a KMS
+// key, that key is in play: nothing shows how the version's data is stored.
 func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 	if o, ok := g.own[i]; ok {
 		return o
@@ -3502,21 +3566,22 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 	g.own[i] = o
 	var over []string    // the objects found stored over
 	var first ownData    // what was found of the first of them
+	overKMS := false     // #2562: one of them is under a KMS key
 	var outside *ownData // the first found outside KMS and not stored over, when the search goes on
 	sampled := g.keySampled(i)
 	defer func() {
 		switch {
 		case o.found:
-		case outside != nil && len(over) > 0 && g.keyInPlay(ctx, i):
+		case outside != nil && len(over) > 0 && (overKMS || g.keyInPlay(ctx, i)):
 			// #2404 review 3, item 1: none found is under KMS, and some
 			// were stored over, which shows nothing of the key, though
 			// another, outside KMS, predates the manifest.
-			o.err = g.storedOverError(ctx, i, over)
+			o.err = g.storedOverError(ctx, i, over, first.enc)
 		case outside != nil && o.err == nil && o.denied == nil:
 			o.key, o.found, o.stored, o.enc = outside.key, true, outside.stored, outside.enc
 		case o.err != nil || o.denied != nil || len(over) == 0:
-		case g.keyInPlay(ctx, i):
-			o.err = g.storedOverError(ctx, i, over)
+		case overKMS || g.keyInPlay(ctx, i):
+			o.err = g.storedOverError(ctx, i, over, first.enc)
 		default:
 			o.key, o.found, o.stored, o.enc = first.key, true, first.stored, first.enc
 		}
@@ -3530,11 +3595,19 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 		case err == nil:
 			enc := ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
 			stored := aws.ToTime(out.LastModified)
-			if !enc.KMS() && g.storedOver(ctx, i, at, stored) {
+			switch isOver, serr := g.storedOver(ctx, i, at, stored, enc); {
+			case serr != nil:
+				// #2585 review, N2: the HEAD of its manifest that judges
+				// it failed. That shows nothing of whether it was stored
+				// over: it is the version's failure, as a HEAD of its data
+				// that failed is.
+				o.err = serr
+				return o
+			case isOver:
 				if len(over) == 0 {
 					first = ownData{key: at, stored: stored, enc: enc}
 				}
-				over = append(over, at)
+				over, overKMS = append(over, at), overKMS || enc.KMS()
 				continue
 			}
 			if !enc.KMS() && sampled {
@@ -3580,25 +3653,102 @@ func (g *ManifestStorageGuard) keySampled(i int) bool {
 // release of v0.31.0.
 var prefixRootDataUntil = time.Date(2026, 9, 15, 2, 0, 0, 0, time.UTC)
 
-// storedOver reports whether chain version i's data object key, stored
-// outside KMS on date stored, was stored over since the version's manifest
-// was written (#2397): S3 dates it after the manifest. Genuine data is stored
+// storedOver reports whether chain version i's data object key, stored as
+// enc on date stored, was stored over since the version's manifest was
+// written (#2397): S3 dates it after the manifest. Genuine data is stored
 // before its manifest; a compacted version's rewritten manifest is newer
 // still. Only a plaintext version's data is judged so: an encrypted version's
 // data outside KMS is refused as it is (sealedVerdict). Nor is an object at
 // the prefix root stored before v0.31.0, when an upload of another chain
 // could store one over it. When the manifest's date isn't known, the object
 // isn't taken to be stored over.
-func (g *ManifestStorageGuard) storedOver(ctx context.Context, i int, key string, stored time.Time) bool {
+//
+// #2562: one under a KMS key is judged so too, when the version's manifest
+// records no key, unless that manifest is stored under the object's key. That
+// shows the key is the dataset's: a copy of a dataset under its key (aws s3
+// sync with --sse-kms-key-id, or in place as recovery stores a #946 upload's
+// objects again) stores its manifests under that key as well as its data,
+// and S3 stores none under a key the caller may not use. Only then does it
+// take a request: a HEAD of the manifest, once. err is that HEAD's failure
+// (#2585 review, N2), which shows nothing stored over.
+//
+// #2585 review, B1: a manifest that records a key is judged by that key
+// instead (#2575), so data under another key is a change of key, which needs
+// both keys trusted, as data stored again in place under a new key does
+// (recovery.md). Taking it as stored over left a version sealed over it
+// unchecked whatever is trusted; and an alias, recorded, never matched the
+// key ARN of data stored again under the key it names.
+func (g *ManifestStorageGuard) storedOver(ctx context.Context, i int, key string, stored time.Time,
+	enc ObjectEncryption) (bool, error) {
+	return g.storedOverAs(ctx, i, key, stored, enc, g.chain.versions[i].claim != "")
+}
+
+// storedOverAs is storedOver, for a version whose manifest records a key
+// (claimed) or none: data under a KMS key below one that records a key isn't
+// stored over (#2585 review, B1), as the key it records judges it. A walk
+// below a sealed version asks it of one whose manifest records an alias it
+// couldn't resolve as of one that records none (aliasUnshown).
+func (g *ManifestStorageGuard) storedOverAs(ctx context.Context, i int, key string, stored time.Time,
+	enc ObjectEncryption, claimed bool) (bool, error) {
 	sm := g.manifestOf(ctx, g.chain.versions[i].id)
 	if sm.encrypted {
-		return false
+		return false, nil
 	}
 	if _, under := uploadOf(g.prefix, g.resolvedOf(key)); !under && stored.Before(prefixRootDataUntil) {
-		return false
+		return false, nil
+	}
+	if enc.KMS() && claimed {
+		return false, nil
 	}
 	written, ok := g.manifestWritten(ctx, sm)
-	return ok && stored.After(written)
+	if !ok || !stored.After(written) {
+		return false, nil
+	}
+	if !enc.KMS() {
+		return true, nil
+	}
+	g.stat(ctx, sm)
+	if sm.err != nil {
+		return false, sm.err
+	}
+	return !sm.found || !sm.enc.KMS() || !encryption.SameKey(sm.enc.KMSKeyID, enc.KMSKeyID), nil
+}
+
+// aliasUnshown is why data o of chain version k, under a KMS key, shows no
+// key below a version sealed over plaintext ones (#2585 review round 2,
+// R2-B1, as the project owner decided on #2562): k's manifest records alias,
+// which this guard couldn't resolve (no KMS client, kms:DescribeKey denied,
+// the alias not found), and S3 dates o after that manifest, which isn't
+// stored under o's key. The key the alias names isn't shown, so #2575 can't
+// judge the version by it, and its own check of a manifest written before
+// v0.44.0 only notes it: junk stored under a key over such a version, below a
+// version sealed under that key, read with no flag. nil when o isn't so;
+// failed is a HEAD of the manifest that failed, which shows nothing either
+// way.
+//
+// It shares #2562's condition for data below a manifest that records no key
+// (storedOverAs), not its verdict (#2585 review round 3, R3-n3): #2562 takes
+// that data as stored over, which leaves a version sealed over it unchecked
+// whatever is trusted, while this refuses the seal key, which
+// --trust-manifest-key naming it gets past, as the owner decided. Don't align
+// the two. Nor does a match further below pass it (sealedWalk, R3-B1).
+func (g *ManifestStorageGuard) aliasUnshown(ctx context.Context, k int, alias string, o *ownData) (why, failed error) {
+	over, err := g.storedOverAs(ctx, k, o.key, o.stored, o.enc, false)
+	if err != nil || !over {
+		return nil, err
+	}
+	sm := g.manifestOf(ctx, g.chain.versions[k].id)
+	written, _ := g.manifestWritten(ctx, sm)
+	who := "reader"
+	if g.writing {
+		who = "writer"
+	}
+	return fmt.Errorf("upload %s's manifest %s records its data under %s, an alias this %s couldn't resolve "+
+		"(kms:DescribeKey: %v), and its data object s3://%s/%s is stored %s, which S3 dates after that manifest, stored "+
+		"%s, on %s. Genuine data is stored before its manifest, and anyone who may write to the bucket can store an "+
+		"object under a key they may use, so that data shows nothing of the key the alias names; give this %s "+
+		"kms:DescribeKey on the alias to judge the version by that key", sm.uploadID, sm.location, alias, who,
+		g.aliases[alias].why, g.bucket, o.key, o.enc, sm.enc, written.UTC().Format(time.RFC3339), who), nil
 }
 
 // manifestWritten returns when S3 stored plaintext manifest sm: as the read
@@ -3625,13 +3775,26 @@ func (g *ManifestStorageGuard) keyInPlay(ctx context.Context, i int) bool {
 }
 
 // storedOverError is the failure to judge chain version i by its data when
-// each of its data objects found, over, was stored over (storedOver).
-func (g *ManifestStorageGuard) storedOverError(ctx context.Context, i int, over []string) error {
+// each of its data objects found, over, was stored over (storedOver), the
+// first of them stored as enc.
+func (g *ManifestStorageGuard) storedOverError(ctx context.Context, i int, over []string, enc ObjectEncryption) error {
 	sm := g.manifestOf(ctx, g.chain.versions[i].id)
 	written, _ := g.manifestWritten(ctx, sm)
 	more := ""
 	if len(over) > 1 {
 		more = fmt.Sprintf(" (and %d more of its data objects)", len(over)-1)
+	}
+	if enc.KMS() {
+		// #2562: under another key than its manifest, which records none,
+		// is stored under, it shows nothing of the key the upload's data was
+		// stored under either: anyone who may write to the bucket can store
+		// an object under a key they may use.
+		return fmt.Errorf("%w: upload %s's data object s3://%s/%s%s is stored %s, and S3 dates it after its "+
+			"manifest %s, stored %s, which records no key and isn't stored under that one. Genuine data is stored before "+
+			"its manifest, so this shows nothing of how the upload's data was stored. If you copied the dataset, or "+
+			"stored its objects again, store them all, its manifests too, under its KMS key (with --sse aws:kms "+
+			"--sse-kms-key-id KEY) for it to be judged by them", ErrDataStoredOver, sm.uploadID, g.bucket, over[0], more,
+			enc, sm.location, written.UTC().Format(time.RFC3339))
 	}
 	// #2404 review item 5: a dataset under a KMS key copied to a bucket whose
 	// default encryption is SSE-S3 (aws s3 sync, S3 Batch Operations,
@@ -3817,6 +3980,15 @@ func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectE
 			"so nothing shows whether it replaced an encrypted manifest", sm.uploadID, enc, sm.location, sm.enc,
 			sm.written.UTC().Format(time.DateOnly)))
 		return nil
+	}
+	if over == "" {
+		// #2562: what it refused of data stored as enc, also when Trust
+		// notes it instead, for the walk of a version sealed over it
+		// (sealedWalk).
+		if sm.refusals == nil {
+			sm.refusals = map[ObjectEncryption]*UnauthenticatedManifestError{}
+		}
+		sm.refusals[enc] = refusal
 	}
 	return g.refuse(refusal)
 }
@@ -4071,6 +4243,8 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 	// unseen is its own, judged as it is read (walk.unseen), as before.
 	refusal := ManifestKeyError{UploadID: sm.uploadID, Location: sm.location, Key: key, Parent: v.parent}
 	var unshown *UnauthenticatedManifestError // a manifest below refused, and trusted, for its data outside KMS
+	var aliasHidden error                     // #2585 review round 2, R2-B1: data under the seal key that shows none (aliasUnshown)
+	keyUnshown := false                       // #2562: a manifest below refused, and trusted, for its data under the seal key
 	matched := false                          // data under the seal key was found
 	var hiddenAt string                       // #2541: the first version below whose data's key wasn't shown
 	var hiddenErr, unclaimed error            // why; a manifest HEAD below that failed (claimVerdict)
@@ -4163,6 +4337,61 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 						return ended(verdict, walk{})
 					}
 				}
+				// #2562: unless the version's own check refuses its
+				// manifest for how that data is stored. Trusted on
+				// request, that data still shows nothing of the version's
+				// key, as data outside KMS doesn't: someone who stored
+				// junk under their key over it, and its manifest again
+				// outside KMS after the junk, made a version they sealed
+				// under that key pass a read with
+				// --trust-plaintext-manifest alone.
+				if verdict := g.verdict(ctx, pm, o.key, o.enc, o.stored); verdict != nil {
+					return ended(verdict, walk{}).cut(k, key)
+				}
+				if refused := pm.refusals[o.enc]; refused != nil {
+					if unshown == nil {
+						unshown = refused
+					}
+					// #2585 review round 3, M3: a match below doesn't pass it
+					// (keyUnshown), as it passes one for data outside KMS
+					// (#2404 review 2, #2515). Someone who stored junk under
+					// the seal key over it, and its manifest again outside KMS
+					// after the junk, made a version they sealed under that
+					// key, over a dataset whose older versions are under it,
+					// read with --trust-plaintext-manifest alone (H2).
+					keyUnshown = true
+					if recorded == "" && alias != "" {
+						// M1: and the alias reason, when it holds too.
+						switch why, failed := g.aliasUnshown(ctx, k, alias, o); {
+						case failed != nil:
+							hideBelow(below, failed)
+						case why != nil && aliasHidden == nil:
+							aliasHidden = why
+						}
+					}
+					w.found = true
+					continue
+				}
+				if recorded == "" && alias != "" {
+					// #2585 review round 2, R2-B1: an alias this reader
+					// couldn't resolve, over data dated after its manifest,
+					// shows no key, as data below a manifest that records
+					// none doesn't: the seal key is named, or the alias
+					// resolved.
+					why, failed := g.aliasUnshown(ctx, k, alias, o)
+					switch {
+					case failed != nil:
+						hideBelow(below, failed)
+						w.found = true
+						continue
+					case why != nil:
+						if aliasHidden == nil {
+							aliasHidden = why
+						}
+						w.found = true
+						continue
+					}
+				}
 				matched = true // #2515: and on below it
 				continue
 			}
@@ -4218,24 +4447,38 @@ func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *stored
 			hiddenAt, hiddenErr, hiddenUnseen, hiddenDenied = below, g.unseenOf(o), true, o.denied != nil
 		}
 	}
-	if matched {
+	if matched && aliasHidden == nil && !keyUnshown {
 		// Data under the seal key was found, which CheckHead doesn't
-		// report as missing.
+		// report as missing. #2585 review round 3, R3-B1 (M1): not past data
+		// under it that shows none, which a version further below under the
+		// seal key passed with no flag (H1), as it passed data a version's own
+		// check refused, trusted on request (M3, H2). A refusal for data
+		// outside KMS below is passed, as before (#2404 review 2, #2515).
 		return ended(nil, walk{found: true})
 	}
 	// Nothing at or below the version it builds on shows a key. #2404 review
 	// 2: when that is because a manifest there was refused for its data
 	// outside KMS, and trusted on request, this version's key is refused for
 	// it: --trust-plaintext-manifest trusts no key, and accepted a version
-	// planted over junk and a manifest stored again.
-	if unshown != nil {
+	// planted over junk and a manifest stored again. #2562: so it is for one
+	// refused for its data under this version's key.
+	if unshown != nil || aliasHidden != nil {
 		r := refusal
-		r.Err = unshown
+		// #2585 review round 3, M1: the alias's reason first, which names
+		// its other way past, kms:DescribeKey on the alias.
+		r.Err = aliasHidden
+		if aliasHidden == nil {
+			r.Err = unshown
+		}
 		// #2507 review round 2, M1: a retry that shows that version stored
 		// under this version's key passes it. A key that is shown below is
 		// judged whatever that version shows (#2515), so no other refusal
-		// names it.
-		r.Rotation, r.RotationErr = rotation, rotationErr
+		// names it. #2585 review round 4: nor one a match doesn't pass (M1,
+		// M3), which that retry wouldn't pass either.
+		if aliasHidden == nil && !keyUnshown {
+			r.Rotation, r.RotationErr = rotation, rotationErr
+		}
+		r.ShownBelow = matched // R4-n3
 		if verdict := g.refuseKey(&r); verdict != nil {
 			return ended(verdict, walk{})
 		}
@@ -4308,10 +4551,11 @@ func (g *ManifestStorageGuard) recordedKey(ctx context.Context, k int) (key, ali
 
 // aliasResolution is what resolveAlias found of an alias: the key it names
 // now, or err, an AliasUnresolvedError; neither for one the reader or
-// writer may not resolve, which was noted.
+// writer may not resolve, which was noted, why (#2585 review round 2,
+// R2-B1).
 type aliasResolution struct {
-	arn string
-	err error
+	arn      string
+	err, why error
 }
 
 // ErrAliasUnresolved marks a KMS alias a version's manifest records its data
@@ -4392,6 +4636,7 @@ func (g *ManifestStorageGuard) resolveAlias(ctx context.Context, id, alias strin
 	if g.aliases == nil {
 		g.aliases = map[string]aliasResolution{}
 	}
+	r.why = err
 	g.aliases[alias] = r
 	if err != nil {
 		who := "reader"
@@ -4410,10 +4655,13 @@ func (g *ManifestStorageGuard) resolveAlias(ctx context.Context, id, alias strin
 // underRecorded says which key to store a version's data again under, in a
 // way out no flag gets past (#2582 review round 2, n2): claim, the KMS key
 // its manifest records, when it records one, which a read then judges it by
-// (#2575); the dataset's otherwise.
+// (#2575); the dataset's otherwise, and its manifests with it (#2585 review
+// round 2): below a manifest that records no key, data S3 dates after it
+// under a key it isn't stored under is stored over (#2562), so data stored
+// again alone below one outside KMS is refused in turn.
 func underRecorded(claim string) string {
 	if claim == "" {
-		return "under the dataset's KMS key"
+		return "under the dataset's KMS key, and its manifests too unless they are stored under it already"
 	}
 	return "under " + claim + ", the KMS key its manifest records"
 }

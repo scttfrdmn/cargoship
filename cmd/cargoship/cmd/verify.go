@@ -782,9 +782,7 @@ const retryCheckHint = "where a check couldn't run for a failure S3 or the netwo
 // a key (#2582 review round 2, B2). n2: the key to store it under is the one
 // the version's manifest records, which a read judges it by (#2575). Objects missing, a HEAD S3 refuses and data stored over
 // stay so; the refusal names the ways out, and this hint names them too.
-const lostDataHint = "neither a trust flag nor running the command again gets past this: store the data it names again, " +
-	"under the KMS key its manifest records (the dataset's, when it records none), or write a full version " +
-	"(sync --force), as it says"
+const lostDataHint = "neither a trust flag nor running the command again gets past this: " + lostWays + ", as it says"
 
 // deniedDataHint is lostDataHint's way first, for data whose HEADs S3
 // refused (manifest.ManifestUncheckedError.Denied, #2573 review round 2,
@@ -793,9 +791,13 @@ const lostDataHint = "neither a trust flag nor running the command again gets pa
 const deniedDataHint = "if S3 refused the HEADs of objects that are there, give the reader s3:GetObject on them, and " +
 	"kms:Decrypt on their key to read them, and run the command again; otherwise "
 
-// lostWays are the ways past a check no flag or retry gets past.
-const lostWays = "store the data it names again, under the KMS key its manifest records (the dataset's, when it " +
-	"records none), or write a full version (sync --force)"
+// lostWays are the ways past a check no flag or retry gets past. A version
+// whose manifest records no key stores its manifests again too (#2585 review
+// round 2): data stored again alone below one outside KMS is stored over
+// (#2562).
+const lostWays = "store the data it names again, under the KMS key its manifest records (when it records none, under " +
+	"the dataset's, and its manifests too unless they are stored under it already), or write a full version " +
+	"(sync --force)"
 
 // lostDataSuffix follows the flags a refusal names, or retryCheckHint, when
 // it has a check beside it that no flag or retry gets past (#2573 review
@@ -958,9 +960,11 @@ func retrySuffix(err error) string {
 // for a reason running the command again gets again (#2582 review round 4,
 // R3-N1: an expired token, a TLS failure, an invalid ARN, a cancelled
 // request), in place of retryCheckHint. It is no data lost either
-// (lostDataHint).
+// (lostDataHint). PR #2585 review round 2, R4-n1: the fault may be the alias
+// itself, which only a full version gets past.
 const aliasFixHint = "where kms:DescribeKey couldn't resolve an alias for a failure that repeats, fix what it names " +
-	"(the credentials, or the KMS endpoint or region) and run the command again"
+	"(the credentials, the KMS endpoint or region, or the alias) and run the command again, or, if no one can " +
+	"resolve the alias, write a full version (sync --force)"
 
 // aliasSuffix is "; " and aliasFixHint when err holds such a check, to
 // follow retryCheckHint or the flags a refusal names; "" otherwise.
@@ -972,10 +976,12 @@ func aliasSuffix(err error) string {
 }
 
 // aliasFailureRepeats reports whether err holds a
-// manifest.AliasUnresolvedError whose failure a retry gets again.
+// manifest.AliasUnresolvedError whose failure a retry gets again. PR #2585
+// review round 2, R2-n3: a cancelled request isn't one, though it isn't
+// Passing either, so it gets retryCheckHint, as the guard's text says.
 func aliasFailureRepeats(err error) bool {
 	var a *manifest.AliasUnresolvedError
-	return errors.As(err, &a) && !a.Passing
+	return errors.As(err, &a) && !a.Passing && !errors.Is(a.Err, context.Canceled)
 }
 
 // reportManifestStorage prints what storage found about the upload's

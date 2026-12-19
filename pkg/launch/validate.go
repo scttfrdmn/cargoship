@@ -77,11 +77,19 @@ func ValidateConfig(c *GhostShipConfig) []ConfigIssue {
 		if why := trustKeyProblem(k); why != "" {
 			add(SeverityError, fmt.Sprintf("trust_manifest_keys[%d]", i), why)
 		} else if own := c.S3Config.KMSKeyID; own != "" && encryption.SameKey(k, own) {
-			// #2430 review N6: the writer's own key is trusted anyway, so
-			// an entry of it is a slip for the key before the move.
+			// #2430 review N6: the writer's own key is trusted without it, so
+			// an entry of it may be a slip for the key before the move. PR
+			// #2585 review round 4: but not, below a version sealed over
+			// plaintext ones, for data under it that S3 dates after a manifest
+			// recording an alias the writer can't resolve (#2562 review round
+			// 2, R2-B1; aliasUnshown, the one case a writer's own key is
+			// refused), where a refused cycle names it, so the warning
+			// doesn't steer off an entry a refused cycle names.
 			add(SeverityWarn, fmt.Sprintf("trust_manifest_keys[%d]", i), fmt.Sprintf("%q is s3_config.kms_key_id, the "+
-				"writer's own key, which is trusted anyway: list the key before the move, the one a refused cycle "+
-				"names, not the new one", k))
+				"writer's own key. A cycle trusts its own key without it, except, below a version sealed over plaintext "+
+				"ones, for data under it that S3 dates after a manifest recording an alias this writer can't resolve "+
+				"(kms:DescribeKey), so keep it when a refused cycle names it. After a move to this key, list the key "+
+				"before the move too, the one a refused cycle names", k))
 		}
 	}
 	// #1493: accepted and never read, so a config that asked for S3 Transfer

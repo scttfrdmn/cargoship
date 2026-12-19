@@ -1416,15 +1416,19 @@ the full version under the new key first, and let the cycles be refused until it
 With an alias as `kms_key_id`, re-pointing the alias moves the fleet to a new key without
 a new config. Before you re-point it, sign a config that lists the alias's current target
 ARN in `trust_manifest_keys` (`aws kms describe-key --key-id ALIAS` shows it). Listing the
-writer's current key is harmless, since it is trusted anyway.
+writer's current key is harmless. A cycle trusts it without the entry, except, below a
+version sealed over plaintext ones, for data under it that S3 dates after a manifest
+recording an alias the writer can't resolve. A refused cycle then names that key, and the
+entry is what gets past the refusal.
 
 `trust_manifest_keys` takes key ARNs or key IDs. An alias is refused: it names whichever key
 it points at now, which after the move is the new one. `validate-config` and `sign-config`
 refuse a config with an alias, or with an entry that isn't a key ARN or key ID. An agent
 refuses such a pulled config too, and keeps running its last-good one. `validate-config`
-warns of an entry that is the config's own `kms_key_id`: list the key before the move, the
-one a refused cycle names. With `SOURCE_DIR S3_URL`, `ghostship run --trust-manifest-key
-OLD_KEY_ARN` does the same, on each run. With a config, `ghostship run` refuses the flag
+warns of an entry that is the config's own `kms_key_id`. Keep that entry when a refused cycle
+names it; after a move, list the key before the move too, the one a refused cycle names.
+With `SOURCE_DIR S3_URL`, `ghostship run --trust-manifest-key OLD_KEY_ARN` does the same, on
+each run. With a config, `ghostship run` refuses the flag
 (exit `2`): the config's list is the one the cycles trust, so a flag on the agent's host
 can't widen it. A minted write-only writer can't read its encrypted
 manifests, so it builds on its manifest cache and isn't refused after a move. The list

@@ -197,9 +197,9 @@ reader then judges the key against the dataset's:
   unseen the walk passed on the seal key alone, so a version planted under the
   planter's key over the dataset's own, its objects deleted, was read for its
   own data with no flag and no note. The ways out are to store the missing
-  objects again under the KMS key their version's manifest records (the
-  dataset's, when it records none), or to write a full version
-  (`sync --force`). That is the cost for a genuine dataset too: one that lost a
+  objects again under the KMS key their version's manifest records (when it
+  records none, under the dataset's, and its manifests too unless they are
+  stored under it already), or to write a full version (`sync --force`). That is the cost for a genuine dataset too: one that lost a
   version's sampled objects can't be read through a version sealed over it
   until one of those is done. A writer sealing over such a version, or
   building on one sealed over it, refuses it the same way when it finds those
@@ -237,12 +237,16 @@ reader then judges the key against the dataset's:
   since that data was stored is a change of key too, and needs both keys
   trusted, as a writer's re-point does (above). One that may not resolve the
   alias, because `kms:DescribeKey` is denied, the alias isn't found, or it has
-  no KMS client, notes the alias and judges the version as before. Any other
+  no KMS client, notes the alias and judges the version as before, except
+  below a version sealed over it, where data S3 dates after that manifest
+  shows no key (#2562, below). Any other
   failure leaves the version sealed over it unchecked instead, and a writer
   refuses it, until the alias is resolved: a failure KMS or the network may
   not repeat (a throttle, a 5xx, a timeout) by running the command again, and
   any other (an expired token, a TLS or certificate failure, an invalid ARN,
-  an answer that names no key) once what it names is fixed. A writer given
+  an answer that names no key) once what it names is fixed, or, when no one
+  can resolve the alias it records, by a full version. A cancelled request
+  leaves it unchecked too. A writer given
   the alias itself, as its `--kms-key-id` or a fleet config's `kms_key_id`,
   takes a version that records it as recording its own key, with no request:
   a write-only fleet writer may make no `kms:DescribeKey`. Data stored since
@@ -260,12 +264,18 @@ reader then judges the key against the dataset's:
   below), and is judged as before. So is a manifest that records no key, and
   data stored, with its version's manifest, before v0.44.0, as above.
   **What this can't detect:**
-  - A version whose manifest records no key, its data stored again under
-    someone else's key. A dataset may move into KMS partway down its chain, so
-    nothing disagrees.
+  - A version whose manifest records no key, its manifest and one of its
+    data objects stored again under someone else's key. A dataset may move
+    into KMS partway down its chain, so no key disagrees with the one that
+    object shows. The read judges such a version by its first sampled object
+    under KMS, and doesn't compare its other samples, so one object stored
+    over is enough, even when the rest are under the dataset's key
+    ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586)).
   - A version whose manifest records an alias, read or written by a role that
     may not resolve it. It notes the alias and reads as before, so for that
-    role a change of key stays open. Give it `kms:DescribeKey` on the alias.
+    role a change of key stays open, except for data S3 dates after the
+    manifest below a sealed version (#2562, below). Give it
+    `kms:DescribeKey` on the alias.
     The check of data outside KMS (above) applies to it either way.
   - Someone who stores the data again under their key, and the version's
     manifest again with the record edited to their key (or the data outside
@@ -667,9 +677,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   below the data stored over, and refuses a key there that isn't the encrypted
   version's, beside it. A writer sealing under that key, or over the
   plaintext version, refuses it so too, whatever is trusted. The ways past are
-  to store the data again under the KMS key its manifest records (the
-  dataset's, when it records none), or to write a full version, which builds
-  on none. A refusal of the encrypted version's own key would let
+  to store the data again under the KMS key its manifest records (when it
+  records none, under the dataset's, and its manifests too unless they are
+  stored under it already), or to write a full version, which builds on none. A refusal of the encrypted version's own key would let
   `--trust-manifest-key` naming that key alone past it, and so past whatever
   key the data stored over was under: anyone who may write to the bucket could
   store over the data of a version under the old key of a move, and a read
@@ -679,6 +689,46 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     bucket (`aws s3 sync` copies a version's manifest before its data);
   - objects at the prefix root from before v0.31.0, since an upload of another
     chain could store one over another then.
+- **Junk under a KMS key**
+  ([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)). An object
+  under a KMS key that S3 dates after its version's plaintext manifest counts
+  as stored over too, when that manifest records no key, unless it is stored
+  under the object's key. A copy of a dataset under its key stores its
+  manifests under that key as well, and S3 stores no object under a key the
+  caller may not use. A manifest that records a key is judged by that key
+  instead (#2575, above): data under another key is a change of key, which
+  needs both keys trusted, as data stored again in place under a new key
+  does. An alias the reader or writer may not resolve (`kms:DescribeKey`
+  denied, the alias not found, or no KMS client) shows no key to judge by, so
+  below a version sealed over plaintext ones its version is judged as one
+  whose manifest records no key: such an object shows no key, and the sealed
+  version is refused for its key until `--trust-manifest-key` names it, even
+  when a version further below has its data under that key. A writer sealing
+  over it refuses it so too. Give the role `kms:DescribeKey` on
+  the alias to judge the version by the key the alias names instead. Outside
+  such a walk, the version is judged as before (#2575, above). Before, junk
+  under the planter's key Ka
+  over an older version's first object showed Ka, and a version they sealed
+  under Ka over it matched that. A read with `--trust-plaintext-manifest`
+  alone, which got past the older version's own check (its manifest stored
+  under another key than its data), so trusted Ka, though no flag named it.
+  The junk is passed over now, as an object outside KMS is, and when every
+  object found was stored over, an encrypted version above it is left
+  unchecked whatever is trusted, as above. Judging such an object takes a
+  `HEAD` of its version's manifest, once. When the planter also stores the
+  version's manifest again after the junk, so the junk predates it, the
+  version's own check refuses the manifest, stored under another key than its
+  data. `--trust-plaintext-manifest` gets past that check and trusts no key,
+  so a version sealed over it is refused for its key until
+  `--trust-manifest-key` names it, as one over data outside KMS is (#2404).
+  Unlike that one, it is refused even when a version further below has its
+  data under the seal key: anyone who may write to the bucket can plant over
+  a dataset that was once under their key.
+  One who stores the manifest again under Ka as well isn't detected when the
+  manifest records no key: the read judges the version by its first sampled
+  object under KMS, so that one object is enough, even when the version's
+  other samples are under the dataset's key
+  ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586)).
 - **A dataset under a KMS key copied or stored again outside KMS** is refused
   the same way. That is one copied to a bucket whose default encryption is
   SSE-S3 (`aws s3 sync`, S3 Batch Operations, DataSync), or whose objects were
