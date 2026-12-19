@@ -89,12 +89,25 @@ func TestLegacyChunksError_NamesAnOlderVersionAsOne(t *testing.T) {
 // 413e2134: the refusal said no prune of the dataset could run until #2141
 // is fixed, though one runs once its versions' objects are moved to the
 // keys without the slash, or by a role that can list them where they are.
+//
+// #2594: it then said to keep the versions until #2141 is fixed. #2141
+// shipped and never changed prune, so it names the ways that work: move
+// each such version's objects to the keys without the slash, or delete the
+// version, dry run first, newest first once a full version builds on none
+// of them (TestPrune_AHeldRootedChainIsDeletedNewestFirstThenPruned).
 func TestRefuseRootedPrune_SaysWhenAPruneRuns(t *testing.T) {
 	err := refuseRootedPrune(context.Background(), heldLister{}, "b", "p", "ds-2132",
 		[]*manifest.Manifest{{UploadID: "u-2132", Prefix: "/p"}})
 	require.Error(t, err)
 	t.Log(err)
 	assert.NotContains(t, err.Error(), "No prune of this dataset can run")
-	assert.Contains(t, err.Error(), "Until https://github.com/scttfrdmn/cargoship/issues/2141 is fixed, prune refuses "+
-		"this dataset while a version of it has objects there, or the listing there fails; keep its versions until then")
+	assert.NotContains(t, err.Error(), "issues/2141", "it doesn't send the user to wait for #2141")
+	assert.NotContains(t, err.Error(), "until then")
+	assert.Contains(t, err.Error(), "Nothing was deleted. Prune refuses this dataset while a version of it has objects "+
+		"there, or the listing there fails. To prune it, first move the objects of each such version from there to the "+
+		"same keys under s3://b/p/uploads/<id>/, or delete the version, which deletes its objects there too: "+
+		"cargoship delete s3://b/p/uploads/<id> --dry-run, then without --dry-run. A delete refuses a version that a "+
+		"later one builds on, so once a full version builds on none of them, delete the versions before it newest first: "+
+		"the next `cargoship sync`, or `upload --incremental`, of the dataset stores one in place of a version built on "+
+		"them. Then prune again")
 }
