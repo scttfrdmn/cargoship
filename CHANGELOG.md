@@ -84,18 +84,25 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   their own key, or one `--trust-manifest-key` (or a signed config's `trust_manifest_keys`) names,
   and judge an encrypted version over a plaintext one by the data below it. They refuse a version
   read from an encrypted manifest whose content records no manifest encryption.
-- **A sealed version is judged by the plaintext versions below it** (#2515, #2541, #2569, #2575,
-  #2579). A move to a new key through plaintext versions, or through a sync that only deleted files
-  (#2501), is a change of key. A plaintext version below one whose data can't be checked, is
+- **A sealed version is judged by the plaintext versions below it** (#2515, #2541, #2562, #2569,
+  #2575, #2579). A move to a new key through plaintext versions, or through a sync that only deleted
+  files (#2501), is a change of key. A plaintext version below one whose data can't be checked, is
   missing, was stored over, is under another key than its manifest records, or is outside KMS since
   v0.51.0 under a recorded key, leaves the sealed version unchecked or refused. Where no key can
-  name that data, no trust flag gets past it. A recorded alias is resolved with `kms:DescribeKey`.
-  Data a sealed version names under another upload's root, under another key, is a change of key
-  when the version builds on another, whether or not its own data is seen (#2579).
-- **Data stored over since its manifest isn't taken as evidence of a version's key** (#2397). A
-  version's next data objects are judged when one outside KMS is dated after its manifest, and a
+  name that data, no trust flag gets past it. A recorded alias is resolved with `kms:DescribeKey`;
+  where the role can't resolve it, data S3 dates after that manifest, when the manifest isn't stored
+  under the data's key, shows no key, and the seal key is refused until it is trusted, for writers
+  under their own key too. `--trust-plaintext-manifest` trusts no key through a plaintext version
+  whose own check it gets past. Data a sealed version names under another upload's root, under
+  another key, is a change of key when the version builds on another, whether or not its own data is
+  seen (#2579).
+- **Data stored over since its manifest isn't taken as evidence of a version's key** (#2397, #2562).
+  A version's next data objects are judged when one outside KMS is dated after its manifest, and a
   `HEAD` that fails at any sample counts: a throttle, 5xx or network failure leaves the version
-  unchecked, and a read says to run it again.
+  unchecked, and a read says to run it again. Data under a KMS key that S3 dates after a manifest
+  that records no key, and isn't stored under that key, is stored over too, where v0.53.0 took that
+  key as the version's: one written before v0.44.0, which v0.53.0 read with a note, is refused
+  unless `--trust-plaintext-manifest` is passed.
 - **A version that stores no data of its own is judged by what it names** (#2495): a compacted
   deletion-only version by the pruned versions' objects, and a version naming no data by how its
   manifest is stored.
@@ -357,7 +364,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
 - **`--trust-manifest-key`** on the readers (`browse`, `dataset diff/list/versions`, `download`,
   `dvc export/stages/status`, `info`, `list`, `restore`, `restore jobs download`, `shell` and
   `verify`; #2300), and on `sync`, `upload --incremental` and `ghostship run` with
-  `SOURCE_DIR S3_URL` (#2363), and **`trust_manifest_keys`** in a signed fleet config (#2416).
+  `SOURCE_DIR S3_URL` (#2363), and **`trust_manifest_keys`** in a signed fleet config (#2416), which
+  `ghostship validate-config` warns of when an entry is the config's own `kms_key_id`, needed only
+  where a refused cycle names it (#2562).
 - **`upload --incremental --max-delete-percent`**, and `sync_type` and `full_version_reason` in
   `sync --json` and `upload --incremental --json` (#2141).
 - **`--accept-unresolved`** on `dataset prune` and `delete` (#1940), and with `balance --execute`
