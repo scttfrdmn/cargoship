@@ -441,6 +441,39 @@ type AccrualDigest struct {
 	// restored): the ledger stands for every record CarriedPeak counts, so
 	// the records carried again up to it are counted already.
 	CarriedPeak AccrualSeen `json:"carried_peak,omitzero"`
+	// Recorded is the records of the command that stored an upload
+	// (AccrualFromRecord) that settlement dropped, each as the upload and
+	// location it recorded, sorted and each once (#2587). budget reconcile
+	// takes a record of an upload at a location as proof, open or closed,
+	// that nothing of it is under a rooted root there (#2141): since v0.52.0
+	// no storing command stores under one. A class change or a move closes
+	// that record, and once settlement dropped it, nothing in the ledger said
+	// so, and the upload was listed again and, under a policy whose
+	// s3:ListBucket doesn't cover the rooted prefixes, held. One is kept for
+	// as long as an open entry of its upload is in the ledger, in any
+	// project, which is all reconcile asks of it (keepRecorded), so there are
+	// never more than the open entries' records. Records settled before this
+	// field have none.
+	//
+	// v0.53.0 reads a document that holds it as one without it, and its save
+	// writes every document it doesn't find unchanged again without it. That
+	// only makes reconcile list the upload again, and hold it as before,
+	// never close it, so the field leaves the document's format as it was
+	// (docFormat).
+	Recorded []AccrualRecorded `json:"recorded,omitempty"`
+}
+
+// AccrualRecorded is a record settlement dropped, as its project's digest
+// keeps it (AccrualDigest.Recorded): the upload it recorded and where, as
+// the entry's Location gave it.
+type AccrualRecorded struct {
+	UploadID string `json:"upload_id"`
+	Location string `json:"location"`
+}
+
+// compareRecorded orders AccrualRecorded by upload, then location.
+func compareRecorded(a, b AccrualRecorded) int {
+	return cmp.Or(strings.Compare(a.UploadID, b.UploadID), strings.Compare(a.Location, b.Location))
 }
 
 // peak is the most d's carried totals have held since they last started
@@ -555,7 +588,7 @@ func (d AccrualDigest) droppedAt(id string) (int, bool) {
 
 // clone is a copy of d that shares nothing with it.
 func (d AccrualDigest) clone() AccrualDigest {
-	d.Days, d.Dropped = maps.Clone(d.Days), slices.Clone(d.Dropped)
+	d.Days, d.Dropped, d.Recorded = maps.Clone(d.Days), slices.Clone(d.Dropped), slices.Clone(d.Recorded)
 	return d
 }
 
@@ -1578,6 +1611,15 @@ func (l AccrualLedger) Validate() error {
 				return fmt.Errorf("project %q: accrual digest's dropped ids aren't sorted, each once (%q, then %q)", p, d.Dropped[i-1].ID, x.ID)
 			}
 		}
+		for i, x := range d.Recorded {
+			if x.UploadID == "" || x.Location == "" {
+				return fmt.Errorf("project %q: accrual digest keeps a dropped record with no upload or location", p)
+			}
+			if i > 0 && compareRecorded(d.Recorded[i-1], x) >= 0 {
+				return fmt.Errorf("project %q: accrual digest's dropped records aren't sorted, each once (%+v, then %+v)", p,
+					d.Recorded[i-1], x)
+			}
+		}
 		if err := d.Carried.validate(); err != nil {
 			return fmt.Errorf("project %q: accrual digest's carried totals: %w", p, err)
 		}
@@ -1678,6 +1720,11 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 			if i, found := d.droppedAt(e.ID); !found && e.Left == "" {
 				d.Dropped = slices.Insert(d.Dropped, i, AccrualDropped{ID: e.ID, Origin: e.Origin, RawBytes: e.RawBytes, Start: e.recordedAt().UTC()})
 			}
+			// #2587: a record's upload and location are kept, whatever
+			// became of its legacy record, which adoption prunes Dropped by.
+			if e.Origin == AccrualFromRecord && e.UploadID != "" && e.Location != "" {
+				d.Recorded = append(d.Recorded, AccrualRecorded{UploadID: e.UploadID, Location: e.Location})
+			}
 		} else {
 			for j := range e.Closes {
 				if c := &e.Closes[j]; c.At.Before(boundary) && !c.Settled {
@@ -1689,6 +1736,7 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 		}
 		out.Digests[e.Project] = d
 	}
+	keepRecorded(out)
 	// A re-attribute under way is kept while its entry is open: closed, or
 	// settled away, there is nothing for it to finish; nor where its
 	// continuation is closed, or settled into its project's digest (#2058
@@ -1708,6 +1756,32 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 	}
 	out.Closing = slices.Clone(l.Closing)
 	return out
+}
+
+// keepRecorded sorts each digest's Recorded of l, each once, and keeps of it
+// only the records of an upload with an open entry in l, in any project:
+// reconcile asks it only of those (#2587), so it is never longer than the
+// open entries, however many records settlement drops.
+func keepRecorded(l AccrualLedger) {
+	open := map[string]bool{}
+	for i := range l.Entries {
+		if _, closed := l.Entries[i].ClosedAt(); !closed && l.Entries[i].UploadID != "" {
+			open[l.Entries[i].UploadID] = true
+		}
+	}
+	for p, d := range l.Digests {
+		if len(d.Recorded) == 0 {
+			continue
+		}
+		kept := slices.DeleteFunc(slices.Clone(d.Recorded), func(r AccrualRecorded) bool { return !open[r.UploadID] })
+		slices.SortFunc(kept, compareRecorded)
+		kept = slices.Compact(kept)
+		if len(kept) == 0 {
+			kept = nil
+		}
+		d.Recorded = kept
+		l.Digests[p] = d
+	}
 }
 
 // mergeClose merges other, a copy of a close, into fresh, the fresh read's
