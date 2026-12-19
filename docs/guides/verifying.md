@@ -343,7 +343,14 @@ object read of that version. Before, a version was checked only against the obje
 its own `uploads/<id>/`, so a planted manifest that named no data of its own
 passed, though it decided which of its ancestors' files were read. A version
 that changed the KMS key is checked against its own data's key, so a chain
-synced under one key and then another still reads. So does one pruned after the
+synced under one key and then another still reads. When none of its own data
+is seen, because its objects are missing or S3 refuses their HEADs (as it
+does for a missing object to a reader without `s3:ListBucket`), it is checked
+against the older version's data, under the other key, and isn't trusted:
+the refusal says its own data wasn't seen, and why
+([#2570](https://github.com/scttfrdmn/cargoship/issues/2570)), so check
+those objects and the reader's permissions before passing
+`--trust-plaintext-manifest`. So does one pruned after the
 change ([#1618](https://github.com/scttfrdmn/cargoship/issues/1618)). The
 version `dataset prune` rewrites self-contained names the pruned versions'
 objects, which are stored under the old key, and their manifests are gone. A
