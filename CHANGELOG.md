@@ -34,7 +34,12 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   After a move to a new key, pass `--trust-manifest-key OLD --trust-manifest-key NEW` to reads and
   `--trust-manifest-key OLD` to `sync` and `upload --incremental`, or list the old key in a signed
   fleet config's `trust_manifest_keys`. Or write one full version:
-  `sync --force --kms-key-id NEW --encrypt-manifest`.
+  `sync --force --kms-key-id NEW --encrypt-manifest` (for a fleet writer, the one a refused cycle
+  names in full).
+- **`delete` lists `/PREFIX/uploads/` and `/PREFIX//uploads/` for a dataset with a version a release
+  before v0.51.0 wrote** (#2141), and for one with a version that records a rooted prefix. A role
+  whose `s3:ListBucket` covers only `PREFIX/*` is refused, and nothing is deleted, with no flag past
+  it: allow those two prefixes too.
 - **New exit 2s:** a config file that sets one of the `security` keys nothing enforces
   (`allowed_regions`, `allowed_storage_classes`, `blocked_extensions`, `max_file_size`) refuses
   `upload`, `sync`, `create upload`, `resume`, `migrate` and `ghostship run`, and
@@ -44,11 +49,18 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   #2386); `create upload --shards` over 32 (#1440); `--interval` with `--once` (#2316); tracing,
   alert-channel and observability flags that do nothing (#2316); `scuttle --prefix ""` (#2315);
   `upload --git-metadata` outside a git work tree (#2317); and `dataset diff` with a selector that
-  names no version (#2319).
+  can't name a version, or that names nothing in the listing other than a version number it lacks
+  (#2319).
 - **New exit 1s:** `fleet monitor --once` for a writer that warned or a budget it couldn't check
-  (#2327, #2352); `upload --resume` when the resume states can't be read (#2385); a failed `upload
-  --dvc-stage` or git run (#2317); `migrate --delete-original` whose delete failed (#2320); `resume
-  clean` that couldn't remove everything (#2319); `balance --dry-run` of a copy (#2450); and an
+  (#2327, #2352); `upload --resume` when the resume states can't be read (#2385); a failed
+  `upload --dvc-stage` or git run (#2317); `migrate --delete-original` whose delete failed (#2320);
+  `resume clean` that couldn't remove everything (#2319); `balance --dry-run` of a copy (#2450);
+  `delete` of an upload held rooted under both roots, of one whose rooted listing fails, and of one
+  with no manifest whose objects are under a rooted root (#2141); `delete` of a copy of an
+  interrupted upload whose partial manifest records the rooted prefix (#2514), and of an upload a
+  version under `/p/uploads/` it can't read may build on (#2543), both of which v0.53.0 deleted with
+  exit 0; a `delete` that ends in `Deletion incomplete` as its role may list the cleaned prefix but
+  not delete there (#2568); `scuttle` while a rooted root holds an upload's data (#2141); and an
   error a command meets as it runs, whatever path it quotes, which exited 2 (#2319).
 - **Signals:** `sync`, `migrate` and `ghostship run --once` exit 130 or 143 on SIGINT or SIGTERM
   (#2314, #2392).
@@ -62,22 +74,24 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
 - **The key an encrypted manifest is sealed under is judged** (#2300, #2396, #2415). An encrypted
   manifest sealed under another KMS key than the version it builds on, or than its data, or whose
   data is stored outside KMS, is refused by `restore`, `restore jobs download`, `download`,
-  `browse`, the shell, `verify --deep` and the `dvc` commands, and warned of by the commands that
-  read only manifests. v0.53.0 trusted any encrypted manifest it could open. A change of key is
-  trusted only when `--trust-manifest-key` names both keys. Data stored before v0.44.0 with its
-  version gets a warning instead.
+  `browse`, the shell, `verify --deep` and the `dvc` commands, and warned of, for a change of key
+  between manifests, by the commands that read only manifests. v0.53.0 trusted any encrypted
+  manifest it could open. A change of key is trusted only when `--trust-manifest-key` names both
+  keys; an encrypted version's own data under another key needs only the key it is sealed under.
+  Data stored before v0.44.0 with its version gets a warning instead.
 - **Writers judge the encrypted versions they build on** (#2363, #2416). `sync`, `upload
   --incremental`, their resumes and `ghostship run` build only on encrypted versions sealed under
   their own key, or one `--trust-manifest-key` (or a signed config's `trust_manifest_keys`) names,
   and judge an encrypted version over a plaintext one by the data below it. They refuse a version
   read from an encrypted manifest whose content records no manifest encryption.
-- **A sealed version is judged by the plaintext versions below it** (#2515, #2541, #2569, #2575).
-  A move to a new key through plaintext versions, or through a sync that only deleted files
+- **A sealed version is judged by the plaintext versions below it** (#2515, #2541, #2569, #2575,
+  #2579). A move to a new key through plaintext versions, or through a sync that only deleted files
   (#2501), is a change of key. A plaintext version below one whose data can't be checked, is
-  missing, was stored over, is under another key than its manifest records, or is outside KMS
-  since v0.51.0 under a recorded key, leaves the sealed version unchecked or refused. Where no key
-  can name that data, no trust flag gets past it. A recorded alias is resolved with
-  `kms:DescribeKey`.
+  missing, was stored over, is under another key than its manifest records, or is outside KMS since
+  v0.51.0 under a recorded key, leaves the sealed version unchecked or refused. Where no key can
+  name that data, no trust flag gets past it. A recorded alias is resolved with `kms:DescribeKey`.
+  Data a sealed version names under another upload's root, under another key, is a change of key
+  when the version builds on another, whether or not its own data is seen (#2579).
 - **Data stored over since its manifest isn't taken as evidence of a version's key** (#2397). A
   version's next data objects are judged when one outside KMS is dated after its manifest, and a
   `HEAD` that fails at any sample counts: a throttle, 5xx or network failure leaves the version
@@ -93,14 +107,14 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   doesn't trust. A job's download HEADs each object, and doesn't read one its restore didn't price
   under `--max-restore-cost`.
 - **Every zstd decoder's window is bounded** (#2303): 8 MiB for chunks, which is the most any
-  release writes, and 128 MiB for `migrate`'s archives. A frame declaring more allocated up to 512
-  MiB per chunk.
+  release writes, and 128 MiB for `migrate`'s archives. Before, a frame declaring more made the
+  decoder allocate up to 512 MiB per chunk.
 - **A ghostship cycle reads its watch path through one handle** (#2273), so a link put on the path
   between its checks no longer has the cycle store another tree.
 - **A saved fleet config baseline keeps its one config per version** (#2408). A pulled config with
   the same version and other bytes, or unbound over a bound baseline, is no longer saved over it.
-- **Writer IDs from S3 keys are checked and made printable** (#2305). A key under `writers/` with
-  an ID no agent can have is shown unhealthy and alerted on, not listed as a writer. The alert
+- **Writer IDs from S3 keys are checked and made printable** (#2305). A key under `writers/` with an
+  ID no agent can have is shown unhealthy and alerted on, and its heartbeat isn't used. The alert
   email, the Slack project field (#2352) and `fleet status` drop characters that don't print.
 - **Printed paths and IDs drop control characters** in `delete`'s and `dataset prune`'s dropped-file
   warnings and refusals (#2387, #2299), and printed commands quote what the shell would act on
@@ -122,28 +136,29 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   changed, so a same-size rewrite whose writer set the last write time back is caught there as it
   is on Linux and macOS.
 - **A failed `--git-metadata` or `--dvc-stage` extraction is refused** before anything is stored
-  (#2317): exit 2 for a source outside a git work tree, exit 1 when git fails or a `dvc.yaml` or
-  `dvc.lock` can't be read. Each only warned, and the upload went on without the metadata.
+  (#2317): exit 2 for a source outside a git work tree, or in one with no commit, exit 1 when git
+  fails or a `dvc.yaml` or `dvc.lock` can't be read. Each only warned, and the upload went on
+  without the metadata.
 - **An upload stopped by a signal before it stored anything says so** (#2392), where it said to
   run the command with `--resume`, which found no state.
 - **`create upload --shards` is capped at 32**, as `upload --shard-count` is (#1440).
 - **`migrate`** says when its final manifest may or may not be stored, and names the upload to
   check before migrating again (#2314, #1622). `--delete-original` exits 1 when the delete of the
   original fails (#2320).
-- A self-built 32-bit binary (windows/386 from v0.52.0 to v0.53.x) numbered about half of its
-  `balance --execute` runs' new chunks with negative IDs. Accrual refuses those chunks, and their
-  keys weren't recognized as a balance's. `balance --execute` now refuses, before it writes
-  anything, a run whose chunk IDs an int can't hold. Release builds weren't affected (#2500).
+- **A 32-bit build's `hash_based` load balancing no longer panics** (#2560): `pkg/aws/s3` takes its
+  batch index in `uint32`.
 
 ### Fixed: resumes
 - **A resume re-reads what the interrupted run stored** (#2369). It skipped a stored file on its
   size and mtime, so a file rewritten at the same size with its mtime put back kept its old bytes.
   Where checksums were recorded, it now reads each stored file again and compares it, checks the
   file is still the one it read, and stores again a file that changed or that it can't read.
-- **A resume never stores over or sweeps what another upload names** (#2381, #2417, #2422). It is
-  refused when another upload's manifest names an object stored under its ID, or the upload has a
-  manifest under another spelling of its prefix. It keeps each object another manifest names, and
-  books those it keeps when the manifests can't be read.
+- **A resume sweeps the stopped run's object of a direct file it leaves out** (#2311), which no
+  manifest named and which stayed billed, uncounted.
+- **A resume doesn't store over or sweep what another upload's manifest it can read names** (#2381,
+  #2417, #2422). It is refused when another upload's manifest names an object stored under its ID,
+  or the upload has a manifest under another spelling of its prefix. It keeps each object another
+  manifest names, and books those it keeps when the manifests can't be read.
 - **A resume reports the copies a direct run before v0.44.0 left** (#2312), which no manifest
   names, without deleting them, and refuses to store at such a copy's key.
 - **A resume replaces the entry of a file that became a copy** under `--enable-dedup`, and of one
@@ -161,12 +176,12 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
 ### Fixed: sync and ghostship
 - **`sync` and `migrate` stop cleanly on SIGINT and SIGTERM** (#2314). Each keeps what it stored,
   saves its partial manifest and resume state, aborts its multipart uploads, and exits 130 or 143.
-  The signal killed them. A sync saves a partial manifest while it runs.
+  The signal killed them. A sync (without `--writer-id`) saves a partial manifest while it runs.
 - **`ghostship run --once` exits 130 or 143 on a signal** (#2392), and the heartbeat of a cycle a
   signal stopped is written. A second signal ends `ghostship run` at once (#2314).
-- **A chain with a version held rooted gets a full version** (#2141). `sync`, `upload
-  --incremental` and a ghostship cycle store a full version that continues the dataset, where
-  v0.53.0 refused. `upload --incremental` gains `--max-delete-percent`, and `--json` gains
+- **A chain with a version held rooted gets a full version** (#2141). `sync`, `upload --incremental`
+  and a ghostship cycle that reads its manifests store a full version that continues the dataset,
+  where v0.53.0 refused. `upload --incremental` gains `--max-delete-percent`, and `--json` gains
   `sync_type` and `full_version_reason`.
 - **A chain whose parent's manifest is only under the rooted prefix is read** (#2486), and a full
   version is stored, where v0.53.0 refused with NoSuchKey.
@@ -191,39 +206,43 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   refusal (#2299).
 - **`balance --execute` that moves nothing stores nothing** (#2542).
 - **`delete` deletes an upload stored under `/p/uploads/<id>/`** by a release before v0.44.0
-  (#2141), where v0.53.0 refused, and records what it deletes there in the budget store (#2583).
-  It lists there for dependents, and refuses an upload with no manifest that has objects there.
+  (#2141), where v0.53.0 refused, and records what it deletes there in the budget store (#2583). It
+  lists there for dependents, and refuses an upload with no manifest that has objects there, saying
+  what it knows: a manifest listing that failed, or a refused read (#2549).
 - **`delete` aborts a multipart upload left open under the rooted prefix** (#2484), refuses a copy
   of an interrupted upload whose partial manifest records the rooted prefix (#2514, #2577), and
   refuses when S3 refuses the read of a version there that may build on the upload (#2543).
 - **`delete` deletes an interrupted direct upload's files under the cleaned prefix** (#2568), for
   a prefix with an interior `//`, `.` or `..`, where v0.53.0 left them billed and said `Deletion
   complete!`.
-- **`delete --allow-relocated` names the copy it deletes**, not its original, and counts as
-  `Already gone` only what it looked for (#2521).
-- **The rooted refusal says what it knows** (#2549): a manifest listing that failed, or a refused
-  read.
+- **`delete --allow-relocated` names the copy it deletes**, not its original (#2521).
+- **A delete of an interrupted upload counts as `Already gone` only what it looked for** (#2521),
+  and says how many objects its partial manifest names outside the roots it lists.
 - **A root holds a manifest only by a manifest object's name** (#2169), not any `manifest.…` file.
 - **`.pre-compact.bak` is found for a version stored under `/p/uploads/`** (#2144).
 - **`scuttle` refuses while a rooted root holds an upload's data**, in `ghostship scuttle
   --purge-data` too (#2141). It deleted the manifest and left the data billed. It refuses an empty
   `--prefix`, which targeted the whole bucket (#2315).
 - **`delete` of an upload with nothing stored says so** (#2331), not `NoSuchKey` twice.
+- **A self-built 32-bit binary's `balance --execute` refuses chunk IDs an int can't hold** (#2500),
+  before it writes anything. A windows/386 build of v0.52.0 to v0.53.0 numbered about half of its
+  runs' new chunks with negative IDs: accrual refuses those chunks, and their keys weren't
+  recognized as a balance's. Release builds weren't affected.
 
 ### Fixed: restore and the other readers
 - **`--skip-existing` keeps only a regular file** (#2301). A directory or symbolic link at a file's
   path counted as kept.
-- **The shells split a command line as a POSIX shell does** (#2366), and a restore names the chunk
-  it can't decode or check.
+- **The shells split a command line as a POSIX shell does** (on Windows, as Windows programs read
+  their arguments) (#2366), and a restore names the chunk it can't decode or check.
 - **`dvc export` keeps only a regular `.dvc` file** (#2366), and refuses an export whose two files
   share one sidecar on a disk that ignores case (#2413).
 - **`restore --dry-run` says when the restore would be refused** (#2146), without writing at the
-  destination, with the restore's reason on a read-only mount (#2476, #2504, #2508).
+  destination, with the restore's reason on a read-only mount (#2476, #2504).
 - **A Glacier restore tries writing at the destination before it requests a retrieval** (#2459).
 - **A file `--skip-existing` kept, and that is gone by the read, isn't restored unpriced** (#2475,
   #2482, #2512). A job's download no longer restores one it kept when it judged the objects it
-  reads, and a restore no longer reads one its Glacier pre-flight kept. Each fails the file and
-  says to run again.
+  reads, and a restore no longer reads one its pre-flight kept, whatever the object's storage class.
+  Each fails the file and says to run again.
 - **A restore names a probe or temporary file it couldn't remove** from the destination (#2490,
   #2533).
 - **An upload a `sync` before v0.44.0 stored under `/p//uploads/` is read** by `info`, `list`,
@@ -231,16 +250,20 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
 - **A manifest under `/p/uploads/<id>/` that records another prefix is refused** (#2486).
 
 ### Fixed: verify
-- **Plain `verify` judges the key of a version whose data it didn't find** (#2464), and prints a
-  failed `HEAD` on its own line after a key refusal (#2505).
+- **Plain `verify` judges the key of a version whose data it didn't find** (#2464), and when a
+  `HEAD` of that data failed too, it says both: the key refusal, then the failed `HEAD` on a line of
+  its own (#2505).
 - **Plain `verify` HEADs a compacted deletion-only version's pruned objects** (#2495), and an
   encrypted version's own data (#2300).
 - **`verify --deep` reports the files a version's mark accepted as unresolved** (#1940).
+- **A plaintext version judged by an older version's data says its own wasn't seen** (#2570), and to
+  check that its data objects are there and readable before trusting it, where it blamed the key.
+  The verdict is unchanged.
 
 ### Fixed: budgets and cost
-- **Accrual documents with `small_objects` or `resumed` are written in format 2** (#2306). A v0.52.x
-  save erased the fields, and v0.53.0 then billed those entries low. This corrects v0.53.0's note
-  that older releases ignore them.
+- **Accrual documents with `resumed`, or with `small_objects` in STANDARD_IA, ONEZONE_IA or
+  GLACIER_IR, are written in format 2** (#2306). A v0.52.x save erased the fields, and v0.53.0 then
+  billed those entries low. This corrects v0.53.0's note that older releases ignore them.
 - **Each small object is billed at its class's minimum** in `migrate`, manifest records,
   reconcile's entries and a resume's deletions (#2275).
 - **A carried-forward entry stored above its ceiling is re-priced once, to it** (#2280).
@@ -254,7 +277,7 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
 - **A deletion of an upload's own data at `x//y` is booked** (#2539). The listing record records
   `files_at`, which makes it format 2.
 - **`budget reconcile` holds an entry whose data is under its rooted root** (#2141), and keeps a
-  settled record's upload and location so it doesn't hold it after settlement (#2587).
+  settled record's upload and location so it doesn't hold it after this release settles it (#2587).
 - **No figure is gated on a fused float's rounding** (#2556, #2576): `will_exceed_*`, the
   recommendation tiers and `PricingManager`'s shares are false or the tier below exactly at their
   threshold, on every architecture.
@@ -278,8 +301,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
 - **`fleet monitor` alerts on an unreadable heartbeat, a failed listing** (#2304), **a writer
   whose last cycle warned** (#2327) **and a budget check that failed** (#2352). `--once` exits 1 for
   the last two.
-- **A key refusal for an agent run from a config names its own way to a full version** (#2497,
-  #2518), and says the command stores a plaintext manifest.
+- **An agent's refusal says what its full-version command stores** (#2497, #2518): for an agent with
+  no KMS key, or with a key and no `encrypt_manifest`, that it stores a plaintext manifest; v0.53.0
+  said it kept the source's encryption.
 - **A cycle says an ancestor held rooted is held rooted**, not deleted or lost (#2492).
 - **`ghostship run` tightens its unfinished-uploads directory**, and warns once when it can't
   (#1440).
@@ -288,14 +312,15 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
 - **The `security` policy keys nothing enforces are refused** (#2318), and `config --validate`
   fails what the commands refuse (#2330).
 - **Flags that do nothing are refused, exit 2** (#2316): tracing flags without `--tracing`, another
-  channel's flags on `alerts configure`, `--pprof-addr` without `--pprof`, and `--interval` with
+  channel's flags on `alerts configure`, `--pprof-addr` without `--pprof`,
+  `--allow-public-observability` without `--pprof` or `--prometheus-addr`, and `--interval` with
   `--once`.
 - **Exit codes** (#2319): an error a command meets as it runs exits 1, whatever path it quotes, and
-  `dataset diff` with a bad selector exits 2 before it lists anything. `dataset diff` with an upload
-  ID goes ahead while another manifest can't be read (#2392).
+  `dataset diff` with a selector that can't name a version exits 2 before it lists anything.
+  `dataset diff` with an upload ID goes ahead while another manifest can't be read (#2392).
 - **`--json` gaps and stdout slips** (#2320): the error object for errors raised before the run,
-  `dry_run` and `direct` in `sync --json`, a document for an empty tree from `estimate --format
-  json`, and `migrate`'s and `download --files`' warnings on stderr.
+  `dry_run` and `direct` in `sync --json`, a document for an empty tree from
+  `estimate --format json`, and `migrate`'s errors and `download --files`' warning on stderr.
 - **Printed remedy commands are quoted for the platform's shell** (#2046): PowerShell on Windows.
 - **Wording:** `budget status` says `(1 day)`, `budget set --period fixed` logs `period=fixed`
   (#2331), time hints use a past date (#2391, #2328), and sync's `--exclude` help no longer says
@@ -317,17 +342,21 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
     (#2303).
   - `pkg/staging` and the staging transporter (library only; the CLI never stages): constructors
     return errors for a part or chunk size under 5 MiB (#2025); a staged part holds every byte
-    (#2439); a duplicate shares the bytes it duplicates (#2449); `MaxStagingMemoryMB` is a byte
-    cap, and a cap under one part is refused (#2477, #2481); the deduplicator compares MinHash
-    sketches, keeps no copy of a chunk's bytes, and deprecates `ChunkHashInfo.ChunkData` (#2494);
-    `EnableContentAnalysis` is honoured (#2498); patterns are cached by the whole window (#2535);
-    and concurrent analyses of the same bytes keep one entry (#2540).
-  - `PricingManager` says a share is over only over it (#2576).
-  - `pkg/aws/s3`'s `hash_based` load balancing takes its batch index in `uint32`, so 32-bit builds
-    don't panic (#2560).
+    (#2439); a duplicate shares the bytes it duplicates, and a similar chunk is staged with its own
+    bytes, as a plain store (#2449); `MaxStagingMemoryMB` is a byte cap, and a cap under one part is
+    refused (#2477, #2481); the deduplicator compares MinHash sketches, keeps no copy of a chunk's
+    bytes, and deprecates `ChunkHashInfo.ChunkData` (#2494); `EnableContentAnalysis` is honoured
+    (#2498); patterns are cached by the whole window (#2535); and concurrent analyses of the same
+    bytes keep one entry (#2540).
+  - `cost.SavingsBreakdown`, from `PricingManager.EstimateWithComparison`, takes
+    `estimate --show-comparison`'s new meanings of `TotalMonthlySavings`, `AnnualSavings` and
+    `SavingsPercentage` (#2522).
+  - `pkg/testutils` (`LeakDetector` and the goroutine snapshot helpers) is removed (#2473).
 
 ### Added
-- **`--trust-manifest-key`** on `sync`, `upload --incremental` and `ghostship run` with
+- **`--trust-manifest-key`** on the readers (`browse`, `dataset diff/list/versions`, `download`,
+  `dvc export/stages/status`, `info`, `list`, `restore`, `restore jobs download`, `shell` and
+  `verify`; #2300), and on `sync`, `upload --incremental` and `ghostship run` with
   `SOURCE_DIR S3_URL` (#2363), and **`trust_manifest_keys`** in a signed fleet config (#2416).
 - **`upload --incremental --max-delete-percent`**, and `sync_type` and `full_version_reason` in
   `sync --json` and `upload --incremental --json` (#2141).
@@ -360,7 +389,6 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   two load tests wait on the work, not a duration (#2462).
 - **32-bit builds are built and vetted in CI** (#2500), and the dry run's reasons are proved on real
   read-only mounts (#2508).
-- **The unused `pkg/testutils` is removed** (#2473).
 
 ### Dependencies
 - Go: aws-sdk-go-v2 1.49.0, config 1.33.26, s3 1.117.1, transfermanager 0.6.2, iam 1.70.0 and sts
