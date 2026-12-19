@@ -30,7 +30,9 @@ import (
 // resolve for a reason a retry gets again (an invalid ARN, a cancelled
 // request) took retryCheckHint, though a retry gets it again, and lostDataHint
 // would name the ways out of data lost, which it isn't. It gets aliasFixHint,
-// which says to fix what the failure names first.
+// which says to fix what the failure names first. PR #2585 review round 2,
+// R2-n3: a cancelled request isn't a failure that repeats, so it gets
+// retryCheckHint, not aliasFixHint.
 func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 	loc := "s3://b/p/uploads/v3/manifest.encrypted.json.gz"
 	unseen := &manifest.ManifestUncheckedError{UploadID: "v3", Location: loc, Below: "v1", Unseen: true,
@@ -85,7 +87,7 @@ func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 			want: retryCheckHint},
 		{name: "an alias KMS throttled", err: aliasThrottled, want: retryCheckHint},
 		{name: "an alias with an invalid ARN", err: aliasRepeats, want: aliasFixHint},
-		{name: "an alias whose request was cancelled", err: aliasCancelled, want: aliasFixHint},
+		{name: "an alias whose request was cancelled", err: aliasCancelled, want: retryCheckHint},
 		{name: "a refusal and an alias with an invalid ARN", err: errors.Join(plain, aliasRepeats),
 			want: trustPlaintextHint + "; " + aliasFixHint},
 		{name: "an alias with an invalid ARN beside a HEAD that failed", err: errors.Join(aliasRepeats, failed),
@@ -138,6 +140,9 @@ func TestRetryCheckHint_NotForDataBelowASealedVersionThatStaysSo(t *testing.T) {
 	assert.Equal(t, aliasFixHint, uncheckedHint(aliasRepeats))
 	assert.Equal(t, retryCheckHint, uncheckedHint(aliasThrottled))
 	assert.NotContains(t, aliasFixHint, "store the data", "an alias that isn't resolved is no data lost")
+	// PR #2585 review round 2, R2-n3.
+	assert.Equal(t, retryCheckHint, uncheckedHint(aliasCancelled))
+	assert.NotContains(t, uncheckedHint(aliasCancelled), aliasFixHint, "a cancelled request doesn't repeat")
 }
 
 // TestPlainVerify_SaysWhatGetsPastWhatItLeftUnchecked pins #2573's review

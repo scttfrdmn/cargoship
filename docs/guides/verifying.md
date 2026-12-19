@@ -404,7 +404,11 @@ two, which `verify` reports as not trusted and every read refuses unless both
 keys are trusted ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)).
 A recorded alias is judged by the key it names now, resolved with one
 `kms:DescribeKey` for each alias; when that is denied, or the alias isn't
-found, `verify` notes the alias and judges the version as before, and when it
+found, `verify` notes the alias and judges the version as before, unless S3
+dates that version's data after its manifest, which isn't stored under that
+data's key: that data then shows no key, and the seal key needs
+`--trust-manifest-key`, or the role `kms:DescribeKey` on the alias
+([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)). When it
 fails for any other reason, the version is `not checked`: for a retry to get
 past when KMS or the network may not repeat the failure (a throttle, a 5xx, a
 timeout), and otherwise once what the failure names is fixed. Data there stored outside KMS since

@@ -889,7 +889,14 @@ too: trust both keys, or write a full version. A role that may not call
 `kms:DescribeKey` on the alias (denied, the alias not found, or no KMS client)
 notes `… records its data under alias/my-key, an alias this reader couldn't
 resolve to the key it names (kms:DescribeKey: …)` and judges the version as
-before, which leaves the change of key unchecked for it. Give it
+before, which leaves the change of key unchecked for it. Below a version
+sealed over plaintext ones, that version's data that S3 dates after its
+manifest, which isn't stored under that data's key, shows no key: the sealed
+version is refused for its key, `… an alias this reader couldn't resolve
+(kms:DescribeKey: …) … give this reader kms:DescribeKey on the alias to judge
+the version by that key`, until `--trust-manifest-key` names it, if it is
+this dataset's key
+([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)). Give it
 `kms:DescribeKey` on the alias. A failure KMS or the network may not repeat (a
 throttle, a 5xx, a timeout) leaves the encrypted version unchecked instead,
 `… and kms:DescribeKey of it failed: … That is a failure KMS or the network

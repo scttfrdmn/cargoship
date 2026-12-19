@@ -233,7 +233,9 @@ reader then judges the key against the dataset's:
   since that data was stored is a change of key too, and needs both keys
   trusted, as a writer's re-point does (above). One that may not resolve the
   alias, because `kms:DescribeKey` is denied, the alias isn't found, or it has
-  no KMS client, notes the alias and judges the version as before. Any other
+  no KMS client, notes the alias and judges the version as before, except
+  below a version sealed over it, where data S3 dates after that manifest
+  shows no key (#2562, below). Any other
   failure leaves the version sealed over it unchecked instead, and a writer
   refuses it, until the alias is resolved: a failure KMS or the network may
   not repeat (a throttle, a 5xx, a timeout) by running the command again, and
@@ -267,7 +269,9 @@ reader then judges the key against the dataset's:
     ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586)).
   - A version whose manifest records an alias, read or written by a role that
     may not resolve it. It notes the alias and reads as before, so for that
-    role a change of key stays open. Give it `kms:DescribeKey` on the alias.
+    role a change of key stays open, except for data S3 dates after the
+    manifest below a sealed version (#2562, below). Give it
+    `kms:DescribeKey` on the alias.
     The check of data outside KMS (above) applies to it either way.
   - Someone who stores the data again under their key, and the version's
     manifest again with the record edited to their key (or the data outside
@@ -688,7 +692,15 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   caller may not use. A manifest that records a key is judged by that key
   instead (#2575, above): data under another key is a change of key, which
   needs both keys trusted, as data stored again in place under a new key
-  does. Before, junk under the planter's key Ka
+  does. An alias the reader or writer may not resolve (`kms:DescribeKey`
+  denied, the alias not found, or no KMS client) shows no key to judge by, so
+  below a version sealed over plaintext ones its version is judged as one
+  whose manifest records no key: such an object shows no key, and the sealed
+  version is refused for its key until `--trust-manifest-key` names it. A
+  writer sealing over it refuses it so too. Give the role `kms:DescribeKey` on
+  the alias to judge the version by the key the alias names instead. Outside
+  such a walk, the version is judged as before (#2575, above). Before, junk
+  under the planter's key Ka
   over an older version's first object showed Ka, and a version they sealed
   under Ka over it matched that. A read with `--trust-plaintext-manifest`
   alone, which got past the older version's own check (its manifest stored

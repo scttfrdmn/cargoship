@@ -976,10 +976,12 @@ func aliasSuffix(err error) string {
 }
 
 // aliasFailureRepeats reports whether err holds a
-// manifest.AliasUnresolvedError whose failure a retry gets again.
+// manifest.AliasUnresolvedError whose failure a retry gets again. PR #2585
+// review round 2, R2-n3: a cancelled request isn't one, though it isn't
+// Passing either, so it gets retryCheckHint, as the guard's text says.
 func aliasFailureRepeats(err error) bool {
 	var a *manifest.AliasUnresolvedError
-	return errors.As(err, &a) && !a.Passing
+	return errors.As(err, &a) && !a.Passing && !errors.Is(a.Err, context.Canceled)
 }
 
 // reportManifestStorage prints what storage found about the upload's

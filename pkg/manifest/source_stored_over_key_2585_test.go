@@ -21,10 +21,11 @@ import (
 // Operations), with v3 sealed under NEW over it, is #2575's change of key:
 // both keys are the dataset's, and it reads with both trusted, as recovery.md
 // says, and --trust-plaintext-manifest for v1's own check, which refuses its
-// manifest stored under another key than its data, as it did. #2562 took that data as stored over, under a key its manifest neither
-// records nor is stored under, and left v3 unchecked whatever is trusted, and
-// a writer under NEW refused it with OLD trusted. The rule is for a manifest
-// that records no key: one that records a key is judged by it.
+// manifest stored under another key than its data, as it did. #2562 took
+// that data as stored over, under a key its manifest neither records nor is
+// stored under, and left v3 unchecked whatever is trusted, and a writer under
+// NEW refused it with OLD trusted. The rule is for a manifest that records no
+// key: one that records a key is judged by it.
 func TestManifestStorageGuard_DataStoredAgainUnderANewKeyInPlaceIsAKeyChange(t *testing.T) {
 	knew, kold := sealedK1, sealedK2
 	v1 := chainVersion{id: "v1", manifest: sealedAt(kold), data: &storedObject{knew, junkAt2562}, claim: kold.KMSKeyID}
@@ -79,7 +80,10 @@ func TestManifestStorageGuard_DataStoredAgainUnderANewKeyInPlaceIsAKeyChange(t *
 // recorded alias with the data's key ARN, which never match, so took that data
 // as stored over: below v3 sealed under the key, v3 was left unchecked
 // whatever is trusted, resolved or not, and alone, the version was refused
-// unless --trust-plaintext-manifest was passed.
+// unless --trust-plaintext-manifest was passed. Round 2, R2-B1: below v3, a
+// reader that can't resolve the alias takes that data as showing no key, so
+// it reads with the seal key named (TestManifestStorageGuard_AnAliasTheReader
+// CantResolveBelowASealedVersionShowsNoKey).
 func TestManifestStorageGuard_AnAliasVersionsDataStoredAgainUnderItsKeyReadsAsBefore(t *testing.T) {
 	kds := sealedK2
 	pre44 := kmsManifestsSince.Add(-30 * 24 * time.Hour)
@@ -102,14 +106,21 @@ func TestManifestStorageGuard_AnAliasVersionsDataStoredAgainUnderItsKeyReadsAsBe
 			{name: "alone", chain: []chainVersion{v1}},
 		} {
 			t.Run(r.name+", "+tc.name, func(t *testing.T) {
+				var keys []string
+				if r.r() == nil && len(tc.chain) > 1 {
+					// Round 2, R2-B1: the seal key named.
+					keys = []string{kds.KMSKeyID}
+					_, err := readAlias2582(t, tc.chain, chunkOf(tc.chain[0].id), nil, false)
+					assert.ErrorIs(t, err, ErrManifestKeyNotTrusted, "nothing shows the key")
+				}
 				for _, read := range []string{chunkOf(tc.chain[0].id), chunkOf("v1")} {
-					g, err := readAlias2582(t, tc.chain, read, r.r(), false)
+					g, err := readAlias2582(t, tc.chain, read, r.r(), false, keys...)
 					require.NoError(t, err, read)
 					require.NoError(t, g.Err())
 					assert.Contains(t, strings.Join(g.Notes(), "\n"), "before v0.44.0")
 				}
 				f, c := buildChain(tc.chain)
-				g := NewManifestStorageGuard(f, "b", "p", tc.chain[0].id).Chain(c)
+				g := NewManifestStorageGuard(f, "b", "p", tc.chain[0].id).Chain(c).TrustKeys(keys)
 				if k := r.r(); k != nil {
 					g.AliasResolver(k)
 				}
