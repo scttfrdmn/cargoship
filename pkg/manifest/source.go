@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1857,13 +1858,14 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	// refusal, each a part of the one join (#2559 review, M1).
 	parts := append([]error{w.verdict, w.hidden}, links...)
 	if errors.Join(parts...) != nil {
-		// #2491 review: both; #2527 review, F1: in one join.
-		return errors.Join(append(append(parts, w.lookup), below...)...)
+		// #2491 review: both; #2527 review, F1: in one join; #2557: each
+		// once.
+		return errors.Join(distinctParts(append(append(parts, w.lookup), below...))...)
 	}
 	if errors.Join(below...) != nil {
 		// Below a refusal trusted on request, as the walk's lookup was
 		// before #2404, when it went on below it.
-		return errors.Join(append([]error{w.lookup}, below...)...)
+		return errors.Join(distinctParts(append([]error{w.lookup}, below...))...)
 	}
 	switch {
 	case w.lookup != nil:
@@ -2098,6 +2100,37 @@ func forWriter(err error, given map[error]bool) error {
 	}
 	given[verdict] = true
 	return fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, id, cause)
+}
+
+// distinctParts is parts, CheckHead's, without nil, and with each HEAD that
+// failed once (#2557): ownOf keeps what it found of each version, so two
+// walks that stop at the same version return the same failed HEAD, and
+// verify printed it twice. A failure that a version left unchecked for it
+// says already (ManifestUncheckedError's Err) goes too. A refusal that names
+// it doesn't drop it: verify prints it on a line of its own after the
+// refusal (#2527 review, F1). Parts are compared by identity, and only where
+// their type is comparable, as == panics on two values of a type that isn't,
+// as onceEach's map would.
+func distinctParts(parts []error) []error {
+	var out []error
+	for _, p := range parts {
+		if p != nil && !slices.ContainsFunc(out, func(q error) bool { return sameError(p, q) }) {
+			out = append(out, p)
+		}
+	}
+	return slices.DeleteFunc(out, func(p error) bool {
+		return slices.ContainsFunc(out, func(q error) bool {
+			ue, ok := q.(*ManifestUncheckedError)
+			return ok && q != p && sameError(ue.Err, p)
+		})
+	})
+}
+
+// sameError reports whether a and b are the same error value: of one
+// comparable type, and equal.
+func sameError(a, b error) bool {
+	t := reflect.TypeOf(a)
+	return t != nil && t == reflect.TypeOf(b) && t.Comparable() && a == b
 }
 
 // joinOnce is errors.Join of errs, with each refusal once (onceEach).
