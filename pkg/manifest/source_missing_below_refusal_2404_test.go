@@ -38,9 +38,12 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 	}
 	// claimRefused records K, but its manifest and its data are under
 	// SSE-S3, its data stored before its manifest: refused by how its
-	// manifest is stored.
+	// manifest is stored. #2582 review round 2, B2: its data stored before
+	// v0.51.0, as a resume then stored what it uploaded first (#1527). Stored
+	// since, it shows nothing below a sealed version, which is left
+	// unchecked (TestManifestStorageGuard_DataOutsideKMSUnderARecordedKeyShowsNothing).
 	claimRefused := func(id string) chainVersion {
-		return chainVersion{id: id, manifest: at(sses3, written), data: ptr(at(sses3, written.Add(-time.Minute))),
+		return chainVersion{id: id, manifest: at(sses3, written), data: ptr(at(sses3, keyedResumesSince.Add(-time.Hour))),
 			claim: k.KMSKeyID}
 	}
 	// storedOver's manifest is under K, its data outside KMS and stored
