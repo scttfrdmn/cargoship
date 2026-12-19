@@ -260,7 +260,34 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 	if !state.StartTime.IsZero() {
 		c.resumed = &resumedRun{since: state.StartTime, state: state, whole: true}
 	}
+	c.location = foundLocation(c.location, m)
 	recordCompletedCost(ctx, warn, mgr, c)
+}
+
+// foundLocation is location, where a run found upload m stored, as the
+// record of it (recordFoundCompleted) keeps it in its accrual entry: as m's
+// prefix spells it when m records "/p" or "/p/" (manifest.IsRootedPrefix), the
+// prefix a release before v0.44.0 recorded for s3://b//p, and location is
+// s3://b/p. Such an upload, of a v0.44.0–v0.51.1 resume of that release's
+// state whose final manifest's response was lost, has its data under
+// /p/uploads/<id>/, and the entry's location, s3://b//p, is what tells
+// `budget reconcile` to look there once that manifest is gone (#2141,
+// rootedEntries). Every comparison of locations is in cost.UploadLocation's
+// form, so the entry is matched as one at s3://b/p is. #2581 review, N2: it
+// judges m by its keys too, as reconcile does (rootedKeyOf): one that
+// records a chunk or file key under a rooted root of the upload
+// (reconcileRootedRoots), whatever prefix it records, is kept at s3://b//p.
+func foundLocation(location string, m *manifest.Manifest) string {
+	bucket, prefix, err := cost.ParseLocation(location)
+	switch {
+	case err != nil || prefix == "":
+		return location
+	case manifest.IsRootedPrefix(m.Prefix) && manifest.NormalizePrefix(m.Prefix) == prefix:
+		return "s3://" + bucket + "/" + m.Prefix
+	case rootedKeyOf(m, bucket, reconcileRootedRoots(prefix, m.UploadID)) != "":
+		return "s3://" + bucket + "//" + prefix
+	}
+	return location
 }
 
 // reconcileProject is project as the reconcile command a warning names takes

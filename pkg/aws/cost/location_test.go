@@ -146,3 +146,44 @@ func TestRecordCompletedUpload_KeepsTheLocation(t *testing.T) {
 		})
 	}
 }
+
+// TestIsRootedLocation pins the rooted spelling of a location an accrual
+// entry keeps (#2141): s3://b//p, the slash after the bucket a release
+// before v0.44.0 kept in the prefix "/p" it recorded for s3://b//p.
+func TestIsRootedLocation(t *testing.T) {
+	for loc, want := range map[string]bool{
+		"s3://b//p": true, "s3://b//p/": true, "s3://b//x//y": true, "s3://b///p": true,
+		"s3://b/p": false, "s3://b/p/": false, "s3://b/x//y": false, "s3://b": false, "s3://b/": false, "s3://b//": false,
+		"": false, "b//p": false, "s3:///p": false, "s3://b//p\n": false,
+	} {
+		assert.Equal(t, want, IsRootedLocation(loc), "%q", loc)
+	}
+}
+
+// TestRecordCompletedUpload_KeepsARootedLocation pins #2141 (b) in the
+// library: a record whose usage gives a rooted location, s3://b//p, keeps it
+// as given, through a reload, so `budget reconcile` lists the roots a
+// release before v0.52.0 stored such an upload's data in. It is matched as
+// one at s3://b/p is: reconcile lists s3://b/p for it, once, and judges its
+// upload there. Any other location is kept in UploadLocation's form.
+func TestRecordCompletedUpload_KeepsARootedLocation(t *testing.T) {
+	store, _ := localTestStore(t)
+	m := testManager(t, store, nil)
+	ctx := context.Background()
+	usage := func(loc string) []ClassUsage {
+		return []ClassUsage{{StorageClass: config.StorageClassStandard, SizeBytes: 1 << 20, Objects: 1, Location: loc}}
+	}
+	require.NoError(t, m.RecordCompletedUploadByClass(ctx, "rooted", usage("s3://b//p"), "us-east-1", "rooted", "p", nil))
+	require.NoError(t, m.RecordCompletedUploadByClass(ctx, "slash", usage("s3://b//p/"), "us-east-1", "slash", "p", nil))
+	require.NoError(t, m.RecordCompletedUploadByClass(ctx, "plain", usage("s3://b/p/"), "us-east-1", "plain", "p", nil))
+
+	reloaded := testManager(t, store, nil)
+	byUpload := map[string]string{}
+	for _, e := range reloaded.AccrualLedger().Entries {
+		byUpload[e.UploadID] = e.Location
+	}
+	assert.Equal(t, map[string]string{"rooted": "s3://b//p", "slash": "s3://b//p/", "plain": "s3://b/p"}, byUpload)
+	assert.Equal(t, []string{"s3://b/p"}, reloaded.ReconcileLocations("p"))
+	assert.Equal(t, []string{"plain", "rooted", "slash"}, reloaded.ReconcileOpenUploads("s3://b/p"))
+	assert.Equal(t, []string{"plain", "rooted", "slash"}, reloaded.ReconcileOpenUploads("s3://b//p"))
+}
