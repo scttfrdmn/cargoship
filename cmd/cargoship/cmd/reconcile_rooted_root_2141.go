@@ -371,19 +371,26 @@ func rootedRootStoredAt(bucket, prefix, root string) string {
 // rooted root: its upload, sync and create keep the prefix normalized, and a
 // resume refuses a state that records "/p" (#2132). So a record of the
 // storing command (AccrualFromRecord) at the normalized location says the
-// upload was stored there, and, upload IDs being unique, that nothing of it
-// is under a rooted root, open or closed: a lifecycle class change or a move
-// closes it and opens a reconcile's entry of the same data (#2581 review,
-// I2), and the upload is still known so while the record is in the ledger.
-// Settlement drops it a month or more after its close, keeping no upload ID
-// or location of it (cost.AccrualDropped), and nothing links the reconcile's
-// entry to it, so the upload is listed again from then on: under a denial,
-// with a manifest not readable in plaintext, it is held on every run, which
-// errs high and names the grant (#2581 review, round 2, R2-I1; the ledger
-// would have to carry the proof). A record whose location keeps the rooted
-// spelling (cost.IsRootedLocation), as the record of a version found stored
-// (#1934) does for one whose manifest records "/p" (foundLocation), says the
-// opposite, open or closed. An entry `balance --execute` opened
+// upload was stored there, and that nothing of the upload of that ID at
+// that location is under a rooted root, open or closed: a lifecycle class
+// change or a move closes it and opens a reconcile's entry of the same data
+// (#2581 review, I2). Settlement drops it a month or more after its close,
+// and nothing links the reconcile's entry to it, so its project's digest
+// keeps its upload and location (cost.AccrualDigest.Recorded, #2587), which
+// say the same, while an open entry of the upload is in the ledger (#2581
+// review, round 2, R2-I1). Each is the proof of the upload at the location
+// both name, never of the upload ID alone, which two datasets can share. A
+// record settled before this build, or whose digest a release that doesn't
+// know them (v0.53.0) wrote again, keeps none, and the upload is listed
+// again: under a denial, with a manifest not readable in plaintext, it is
+// held on every run, which errs high and names the grant. A record whose
+// location keeps the rooted spelling (cost.IsRootedLocation), as the record
+// of a version found stored (#1934) does for one whose manifest records
+// "/p" (foundLocation), says the opposite, open or closed, and so does a
+// dropped one's. v0.52.0 to v0.53.0 recorded that version at the normalized
+// location, so their record of it is a proof that may be false, as #2581's
+// residual 2 has it, and since #2587 it outlives settlement too, for as long
+// as an entry of the upload is open. An entry `balance --execute` opened
 // (AccrualRebalanced) stands for the chunks it wrote under the normalized
 // prefix, but says nothing of the rest of the upload, which it can run on
 // an upload held rooted, so it is no such record. Nor is any other origin:
@@ -408,6 +415,18 @@ func rootedEntries(l cost.AccrualLedger, location string) func(id string) bool {
 		if _, closed := e.ClosedAt(); !closed && !slices.Contains([]cost.AccrualOrigin{cost.AccrualFromRecord,
 			cost.AccrualReconciled, cost.AccrualRebalanced}, e.Origin) {
 			unsure[e.UploadID] = true
+		}
+	}
+	for _, d := range l.Digests {
+		for _, r := range d.Recorded {
+			if r.UploadID == "" || want == "" || canonicalReconcileLocation(r.Location) != want {
+				continue
+			}
+			if cost.IsRootedLocation(r.Location) {
+				unsure[r.UploadID] = true
+			} else {
+				recorded[r.UploadID] = true
+			}
 		}
 	}
 	return func(id string) bool { return !recorded[id] || unsure[id] }

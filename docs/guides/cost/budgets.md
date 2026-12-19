@@ -1278,6 +1278,56 @@ delete it, and an upload whose manifest it can't read goes unrecorded, with
 a warning. A policy that limits `s3:ListBucket` with an `s3:prefix`
 condition on the prefix as typed gets that line for each such upload.
 
+Since v0.54.0, a `scuttle` of a prefix that holds uploads, and a
+`ghostship scuttle --purge-data`, also list, for each upload prefix `p`
+under it, `/p/uploads/` and `/p//uploads/`, where a release before v0.44.0
+stored an upload to `s3://b//p`, and `/x/y/uploads/` too for a prefix such
+as `x//y` that `path.Join` changes. They list each once, then the root there
+of each upload found
+([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). They do in a
+dry run too, and with no budget store. Where S3 refuses the listing of one
+of those prefixes, the root of the first upload under it is listed alone;
+when S3 refuses that too, each other root there is taken as refused, with
+no request. Each upload is judged by the manifest restore reads, an
+encrypted one decrypted with the caller's own KMS access, or, for an
+interrupted upload, by its partial manifest, decrypted the same way when it
+is encrypted. One copied or moved from another upload ID is judged by the
+prefix and keys it records. One that records another prefix than `/p`, and
+names no key under a rooted root, lets the scuttle go on. While a root holds
+objects, or its listing fails for any reason (S3 refusing it, a throttle, an
+error of S3's, a listing cut short), of an upload whose manifest records
+`/p`, names a key there, or can't be read, the scuttle refuses and deletes
+nothing.
+
+So a caller needs `s3:ListBucket` on those prefixes. Without it, as under a
+policy that limits `s3:ListBucket` to the prefix as typed, the manifest of
+every upload under the prefix is read, one GET each, and a KMS Decrypt for
+an encrypted one: the caller needs `s3:GetObject` on all of them, and
+`kms:Decrypt` on the key of each encrypted one. A scuttle is then refused
+for each upload whose manifest or partial manifest can't be read:
+
+- one S3 refuses the GET of, or whose data key KMS won't decrypt: for want
+  of `kms:Decrypt`, or because the key is disabled or pending deletion;
+- an encrypted one copied or moved from another upload ID, which its
+  encryption binds it to, so it doesn't decrypt as this one;
+- one whose read fails otherwise: a throttle, an error of S3's or KMS's, an
+  object too large or corrupt;
+- an upload whose root under the prefix holds neither a final nor a partial
+  manifest, as one that holds only a compaction's backup of one.
+
+The refusal names the grants that would tell: `s3:ListBucket` on
+`/p/uploads/` and `/p//uploads/`, and `kms:Decrypt` on the manifest's key
+when KMS refused the decrypt. It names the `cargoship delete` of the upload
+when three things hold: the manifest is the upload's own, not one copied or
+moved from another upload ID; it records `/p`; and the root is one S3 listed
+and the delete deletes (`/p/uploads/<id>/` for `/p`, `/p//uploads/<id>/` for
+`/p/`, and `/x//y/uploads/<id>/` and `/x/y/uploads/<id>/` for `/x//y`). That
+delete deletes the upload's objects there too, and records that here. For
+any other root, it names the scuttle of the root, which records nothing:
+the scuttle of the prefix, or the purge,
+closes the upload's entry after it. Until then the entry stays open on what
+the root's scuttle deleted, which errs high.
+
 ### Balancing data opens a cohort
 
 `balance --execute` rewrites some of an upload's chunks
@@ -1625,19 +1675,30 @@ with its code and the reason:
   when an entry of it adopted from a release before v0.52.0, opened by a
   change by hand, of carried totals, or of an origin this build doesn't
   know is open there. An entry of `balance --execute` stands for the chunks
-  it wrote under `p/uploads/<id>/`, and says nothing of the rest. Once
-  settlement drops a closed record from the ledger, a month or more after
-  its close, the upload is no longer known so, and each run lists the
-  prefixes for it again. Under a role whose `s3:ListBucket` doesn't cover
-  them, such an upload whose manifest can't be read in plaintext (an
-  encrypted one, or one a lifecycle rule moved to GLACIER or DEEP_ARCHIVE
-  with the data) is held on every run from then on, which errs high: a
-  later class change of its data, or a deletion of it outside CargoShip,
-  isn't booked until you allow `s3:ListBucket` on the prefixes the reason
-  names. Of the objects under a rooted root, those another upload's
-  manifest names are that upload's data, as `delete` says of those it keeps
-  (`Kept: … other uploads name …`): don't delete them by hand. The entry
-  stays open on them until that upload is deleted.
+  it wrote under `p/uploads/<id>/`, and says nothing of the rest.
+  Settlement drops a closed record from the ledger a month or more after
+  its close. Since v0.54.0 the upload stays known so: the record's project
+  keeps the upload ID and location the record names, for as long as an
+  entry of the upload is open
+  ([#2587](https://github.com/scttfrdmn/cargoship/issues/2587)). Both must
+  match, since two datasets can share an upload ID. Two cases have no such
+  proof. A record settled before v0.54.0 kept none. And v0.53.0 doesn't
+  know the field, so one save by a v0.53.0 binary anywhere on the store
+  writes every part of the ledger again without it. The field leaves the
+  ledger's format as it was, format 1 where nothing else raised it, so
+  v0.53.0 still reads and saves the ledger. Losing the field only brings
+  back the hold described here, which errs high, and never closes an
+  entry. Without the proof, each run lists the prefixes for the upload
+  again. Under a role whose `s3:ListBucket` doesn't cover them, such an
+  upload whose manifest can't be read in plaintext (an encrypted one, or
+  one a lifecycle rule moved to GLACIER or DEEP_ARCHIVE with the data) is
+  held on every run from then on, which errs high: a later class change of
+  its data, or a deletion of it outside CargoShip, isn't booked until you
+  allow `s3:ListBucket` on the prefixes the reason names. Of the objects
+  under a rooted root, those another upload's manifest names are that
+  upload's data, as `delete` says of those it keeps (`Kept: … other uploads
+  name …`): don't delete them by hand. The entry stays open on them until
+  that upload is deleted.
   It holds such an upload whose manifest is stored at `s3://b/p` too: such
   a resume stored the chunks it made under `p/uploads/<id>/`, and left the
   others under `/p/uploads/<id>/`. Before v0.54.0 reconcile counted the

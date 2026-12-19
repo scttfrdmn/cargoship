@@ -178,7 +178,7 @@ Examples:
 			// #1581: as restore (#1560), a read of data whose plaintext
 			// manifest isn't stored under the data's KMS key fails; #1615: and
 			// so does one through a plaintext manifest of its chain.
-			storage := es.readGuard(s3Client, bucket, prefix, uploadID, trustPlaintext, trustKeys)
+			storage := es.readGuard(s3Client, kmsClient, bucket, prefix, uploadID, trustPlaintext, trustKeys)
 			se := oneCallExtractor(m, storage).SetBucket(bucket).
 				SetPrefix(prefix).
 				SetExisting(existing.policy()).
