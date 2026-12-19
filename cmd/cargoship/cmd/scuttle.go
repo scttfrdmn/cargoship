@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/dustin/go-humanize"
@@ -68,11 +69,22 @@ each such upload's root there, what it holds, and the scuttle of that root
 that deletes it. Run that first: the upload's manifest under the prefix is
 what names those files, and once scuttle deletes it, nothing does.
 
-A direct upload a release before v0.44.0 made to such a prefix with the
-slash after the bucket kept (s3://b//x//y), and a v0.44.0-v0.51.1 resume of
-one, stored its files under /x/y/uploads/<id>/. While that root holds
-objects, scuttle refuses, in a dry run too, naming the root and the scuttle
-of it to run first, and deletes nothing.
+A release before v0.44.0 kept the slash after the bucket: it stored an
+upload to s3://b//p under /p/uploads/<id>/, its sync of s3://b//p/ under
+/p//uploads/<id>/, and a direct upload's files for s3://b//x//y under
+/x/y/uploads/<id>/. A v0.44.0-v0.51.1 resume of one stored its manifest under
+the prefix (p/uploads/<id>/) and left data in that root, which isn't under
+it. While such a root of an upload under the prefix holds objects, scuttle
+refuses, in a dry run too, and deletes nothing. It names the root, the
+objects there and what to run first: the delete of the upload when its
+manifest records /p, which deletes them too and records that in the budget
+store, or else the scuttle of the root. An upload is judged by the manifest
+restore reads, an encrypted one decrypted with your own KMS access, or by an
+interrupted upload's partial manifest; one copied or moved from another
+upload ID by the prefix and keys it records. When that can't be read, it
+refuses while such a root holds objects or its listing fails, and names the
+grant that would tell: s3:ListBucket on /p/uploads/, or kms:Decrypt on the
+manifest's key when KMS denied it.
 
 When a budget store exists, what S3 confirms it deleted closes the accrual
 ledger's entries of the uploads under the prefix, booking the rest of a
@@ -184,7 +196,10 @@ Examples:
 			// #2161 review: and what a release before v0.44.0 stored of a
 			// direct upload to s3://b//x//y under /x/y/uploads/<id>/, which
 			// it refuses to leave, in a dry run too.
-			if err := refuseRootedCleanedSweep(ctx, s3Client, bucket, prefix, listed); err != nil {
+			// #2141 (c) review: an encrypted manifest is read as restore
+			// reads it, with the caller's own KMS access.
+			if err := refuseRootedSweep(ctx, s3Client, s3SweepManifests(s3Client, kms.NewFromConfig(cfg)), bucket, prefix,
+				listed); err != nil {
 				return err
 			}
 

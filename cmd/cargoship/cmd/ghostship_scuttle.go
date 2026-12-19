@@ -9,6 +9,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
@@ -41,8 +42,16 @@ keeps its data and configs there. A purge is refused, before anything is
 changed, when any object under <base>/writers/<id>/ is under a writers/ or fleet/
 directory there, at any depth: a fleet nested at a base under the writer's data
 prefix keeps its data and configs there. The refusal names them; the identity
-can still be revoked alone, without --purge-data. The base is required, so one
-fleet's purge can't reach another's data. Data an agent wrote from a signed
+can still be revoked alone, without --purge-data. It is refused the same way
+while an upload there has data outside the data prefix, under
+/<base>/writers/<id>/uploads/<upload-id>/: a release before v0.44.0 stored an
+upload to s3://BUCKET//<base>/writers/<id> there, and a v0.44.0-v0.51.1
+resume of one stored its manifest under the data prefix. The refusal names
+the root, the objects there, and what to run first: the delete of the
+upload when its manifest records the prefix with the leading slash, which
+deletes them too and records that in the budget store, or else the scuttle
+of the root. The base is
+required, so one fleet's purge can't reach another's data. Data an agent wrote from a signed
 config, at writers/<id>/ in the bucket root, is shared by every fleet with that
 writer name; it is reported, not deleted. When a budget store exists, what
 S3 confirms the purge deleted closes the accrual ledger's entries of the
@@ -92,20 +101,28 @@ Examples:
 			}
 
 			var s3Client *s3.Client
+			var sweepRead sweepManifests
 			var dataPrefix, control string
 			var configKeys []string
 			if purgeData != "" {
 				// #1699: a purge that would reach a nested fleet is refused
 				// before anything is changed, the IAM identity included.
 				s3Client = newS3Client(awsCfg)
+				sweepRead = s3SweepManifests(s3Client, kms.NewFromConfig(awsCfg))
 				dataPrefix, control, configKeys = fleetPurgeTargets(purgeBase, id)
-				_, nested, lerr := writerPurgeKeys(cmd.Context(), s3Client, purgeBucket, dataPrefix)
+				keys, nested, lerr := writerPurgeKeys(cmd.Context(), s3Client, purgeBucket, dataPrefix)
 				if lerr != nil {
 					return fmt.Errorf("purge %s: %w", dataPrefix, lerr)
 				}
 				if len(nested) > 0 {
 					return nestedFleetRefusal(purgeBucket, dataPrefix, nested,
 						"the writer's IAM identity is still in place: re-run without --purge-data to revoke it alone")
+				}
+				// #2141 (c): and one whose upload's data a rooted root
+				// holds, outside the data prefix.
+				if err := refuseRootedPurge(cmd.Context(), s3Client, sweepRead, purgeBucket,
+					strings.TrimSuffix(dataPrefix, "/")+"/", keys, "the writer's IAM identity is still in place"); err != nil {
+					return err
 				}
 			}
 
@@ -123,6 +140,10 @@ Examples:
 				}
 				if len(nested) > 0 {
 					return nestedFleetRefusal(purgeBucket, dataPrefix, nested, "the writer's IAM identity was revoked")
+				}
+				if err := refuseRootedPurge(cmd.Context(), s3Client, sweepRead, purgeBucket,
+					strings.TrimSuffix(dataPrefix, "/")+"/", keys, "the writer's IAM identity was revoked"); err != nil {
+					return err
 				}
 				// #1699: a step that fails after objects were deleted says how
 				// many were, before its error.

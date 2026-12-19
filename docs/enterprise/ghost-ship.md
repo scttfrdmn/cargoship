@@ -851,8 +851,20 @@ which `ghostship` refuses since [#1424](https://github.com/scttfrdmn/cargoship/i
 but earlier releases accepted. Run `ghostship scuttle <id>` without `--purge-data` to revoke the
 identity alone. If the objects are the writer's own, a backed-up directory named `writers`
 or `fleet`, delete them with `cargoship scuttle --bucket BUCKET --prefix <BASE>/writers/<id>`
-after checking, then re-run the purge for the config. A purge that fails after deleting
-objects says how many it deleted.
+after checking, then re-run the purge for the config. The purge is refused the same way,
+before anything is changed, while an upload under the data prefix has data outside it,
+under `/<BASE>/writers/<id>/uploads/<upload-id>/`. A release before v0.44.0 stored an upload
+to `s3://BUCKET//<BASE>/writers/<id>` there, and a v0.44.0 – v0.51.x resume of one stored its
+manifest under the data prefix
+([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). The purge would delete the
+manifest that names that data and leave the data billed. The refusal names the root, the
+objects there, and what to run first. For an upload whose manifest records the data
+prefix with its leading slash, that is the delete of the upload
+(`cargoship delete s3://BUCKET/<BASE>/writers/<id>/uploads/<upload-id>`), which deletes
+the data too and records that in the budget store. Otherwise it is the scuttle of that
+root (`cargoship scuttle --bucket BUCKET --prefix /<BASE>/writers/<id>/uploads/<upload-id>/`),
+which records nothing: the purge closes the upload's entry after it.
+Then re-run the purge. A purge that fails after deleting objects says how many it deleted.
 
 For a writer you created yourself (without `--mint`), `ghostship iam-policy` emits the
 same policy `init` does. It scopes data to `writers/<id>/` at the bucket root, where a
