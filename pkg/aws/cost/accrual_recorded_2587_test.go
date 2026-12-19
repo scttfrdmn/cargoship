@@ -74,6 +74,16 @@ func TestAccrualLedger_SettleKeepsADroppedRecordsUploadAndLocation(t *testing.T)
 	assert.NotContains(t, string(data), `"recorded"`)
 }
 
+// TestAccrualDigest_CloneCopiesRecorded: a clone of a digest shares no
+// dropped record with it, so a change to one copy of the ledger's leaves
+// the others' as they were (#2588 review, N2).
+func TestAccrualDigest_CloneCopiesRecorded(t *testing.T) {
+	d := AccrualDigest{Recorded: []AccrualRecorded{{UploadID: "V", Location: "s3://b/p"}}}
+	c := d.clone()
+	c.Recorded[0].Location = "s3://b/q"
+	assert.Equal(t, "s3://b/p", d.Recorded[0].Location)
+}
+
 // TestAccrualLedger_RecordedIsBoundedByTheOpenUploads pins #2587's bound on
 // a large ledger: the records of 5,000 uploads settle away, over twelve
 // settlements, and a digest keeps only those of the uploads with an open

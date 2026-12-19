@@ -387,7 +387,10 @@ func rootedRootStoredAt(bucket, prefix, root string) string {
 // location keeps the rooted spelling (cost.IsRootedLocation), as the record
 // of a version found stored (#1934) does for one whose manifest records
 // "/p" (foundLocation), says the opposite, open or closed, and so does a
-// dropped one's. An entry `balance --execute` opened
+// dropped one's. v0.52.0 to v0.53.0 recorded that version at the normalized
+// location, so their record of it is a proof that may be false, as #2581's
+// residual 2 has it, and since #2587 it outlives settlement too, for as long
+// as an entry of the upload is open. An entry `balance --execute` opened
 // (AccrualRebalanced) stands for the chunks it wrote under the normalized
 // prefix, but says nothing of the rest of the upload, which it can run on
 // an upload held rooted, so it is no such record. Nor is any other origin:

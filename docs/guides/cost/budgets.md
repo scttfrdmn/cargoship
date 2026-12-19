@@ -1644,10 +1644,11 @@ with its code and the reason:
   one a lifecycle rule moved to GLACIER or DEEP_ARCHIVE with the data) is
   held on every run from then on, which errs high: a later class change of
   its data, or a deletion of it outside CargoShip, isn't booked until you
-  allow `s3:ListBucket` on the prefixes the reason names. Of the objects under a rooted root, those another upload's
-  manifest names are that upload's data, as `delete` says of those it keeps
-  (`Kept: … other uploads name …`): don't delete them by hand. The entry
-  stays open on them until that upload is deleted.
+  allow `s3:ListBucket` on the prefixes the reason names. Of the objects
+  under a rooted root, those another upload's manifest names are that
+  upload's data, as `delete` says of those it keeps (`Kept: … other uploads
+  name …`): don't delete them by hand. The entry stays open on them until
+  that upload is deleted.
   It holds such an upload whose manifest is stored at `s3://b/p` too: such
   a resume stored the chunks it made under `p/uploads/<id>/`, and left the
   others under `/p/uploads/<id>/`. Before v0.54.0 reconcile counted the
