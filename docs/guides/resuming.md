@@ -439,7 +439,10 @@ whole upload:
   v0.54.0 a `scuttle` of `x`, and a `ghostship scuttle --purge-data` of a
   writer whose data prefix holds such an upload, refuse too while objects of
   it are under `/x/uploads/<upload-id>/` or `/x//uploads/<upload-id>/`,
-  naming them and the scuttle of that root to run first
+  naming them and what to run first: `cargoship delete
+  s3://b/x/uploads/<upload-id>` for one whose manifest records `/x`, which
+  deletes them too and records that in the budget store, or else the scuttle
+  of that root
   ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). One whose
   prefix ends in `/`, such as `x//` or `/`, or starts with `//`, still can't
   be restored.

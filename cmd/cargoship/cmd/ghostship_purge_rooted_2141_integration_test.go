@@ -24,8 +24,10 @@ import (
 // left the data billed with nothing naming it, closed the entry whole, and
 // exited 0, as `cargoship scuttle` did. It refuses now, before the writer's
 // IAM identity is revoked, naming the root and the objects there, and
-// deletes nothing. Once that root is scuttled first, as the refusal says,
-// the purge goes on.
+// deletes nothing. #2141 (c) review, N4: it names the delete of the upload,
+// which deletes its objects under both its roots and closes its entry
+// whole, where the scuttle of the root it named recorded nothing. Then the
+// purge goes on.
 func TestGhostshipScuttle_PurgeRefusesWhileARootedRootHoldsAnUploadsData(t *testing.T) {
 	e := newVersionedUploadEmulator(t)
 	deletionStore(t)
@@ -37,6 +39,7 @@ func TestGhostshipScuttle_PurgeRefusesWhileARootedRootHoldsAnUploadsData(t *test
 	manifests := e.keysUnder(t, data, id)
 	require.NotEmpty(t, manifests)
 	root := "/" + data + "/uploads/" + id + "/"
+	url := "s3://" + e.bucket + "/" + data + "/uploads/" + id
 
 	out, err := runGhostship(t, "scuttle", "w1", "--purge-data", "s3://"+e.bucket+"/"+base, "--yes", "--region", testRegion)
 	require.Error(t, err, out)
@@ -47,14 +50,17 @@ func TestGhostshipScuttle_PurgeRefusesWhileARootedRootHoldsAnUploadsData(t *test
 		assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+k, "it names the objects")
 	}
 	assert.Contains(t, err.Error(), "Nothing was deleted, and the writer's IAM identity is still in place")
-	assert.Contains(t, err.Error(), "cargoship scuttle --bucket "+e.bucket+" --prefix "+root)
+	assert.Contains(t, err.Error(), "cargoship delete "+url)
+	assert.NotContains(t, err.Error(), "cargoship scuttle --bucket "+e.bucket+" --prefix "+root)
 	assert.NotContains(t, out, "Revoked IAM identity", "it refuses before the identity is revoked")
 	assert.Equal(t, manifests, e.keysUnder(t, data, id), "its manifest is kept")
 	assert.ElementsMatch(t, rooted, e.keys(t, strings.TrimSuffix(root, "/")), "and its data")
 	assert.Len(t, openEntriesOf(t, id), 1, "its entry stays open")
 
-	out, err = runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", root, "--force", "--region", testRegion)
-	require.NoError(t, err, "the scuttle of the rooted root:\n%s", out)
+	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+	require.NoError(t, err, "the delete the refusal names:\n%s", out)
+	assert.Empty(t, e.keys(t, strings.TrimSuffix(root, "/")), "its data is deleted")
+	assert.Empty(t, openEntriesOf(t, id), "and its entry closed")
 	out, err = runGhostship(t, "scuttle", "w1", "--purge-data", "s3://"+e.bucket+"/"+base, "--yes", "--region", testRegion)
 	require.NoError(t, err, "then the purge:\n%s", out)
 	assert.Empty(t, e.keysUnder(t, data, id))

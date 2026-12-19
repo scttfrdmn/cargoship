@@ -858,8 +858,12 @@ to `s3://BUCKET//<BASE>/writers/<id>` there, and a v0.44.0 – v0.51.x resume of
 manifest under the data prefix
 ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). The purge would delete the
 manifest that names that data and leave the data billed. The refusal names the root, the
-objects there, and the scuttle of that root to run first
-(`cargoship scuttle --bucket BUCKET --prefix /<BASE>/writers/<id>/uploads/<upload-id>/`).
+objects there, and what to run first. For an upload whose manifest records the data
+prefix with its leading slash, that is the delete of the upload
+(`cargoship delete s3://BUCKET/<BASE>/writers/<id>/uploads/<upload-id>`), which deletes
+the data too and records that in the budget store. Otherwise it is the scuttle of that
+root (`cargoship scuttle --bucket BUCKET --prefix /<BASE>/writers/<id>/uploads/<upload-id>/`),
+which records nothing: the purge closes the upload's entry after it.
 Then re-run the purge. A purge that fails after deleting objects says how many it deleted.
 
 For a writer you created yourself (without `--mint`), `ghostship iam-policy` emits the

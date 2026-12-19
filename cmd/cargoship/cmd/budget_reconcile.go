@@ -1400,6 +1400,20 @@ func whyUncountable(prefix, id, root, bad string, m *manifest.Manifest) string {
 // most manifest.MaxManifestObjectBytes), and refuses one that records another
 // upload ID (#1426).
 func readListedManifest(ctx context.Context, c reconcileClient, bucket, key, id string) (*manifest.Manifest, error) {
+	m, err := readListedManifestAsRecorded(ctx, c, bucket, key)
+	if err != nil {
+		return nil, err
+	}
+	if m.UploadID != id {
+		return nil, fmt.Errorf("the manifest %q records upload %q, not %q", "s3://"+bucket+"/"+key, m.UploadID, id)
+	}
+	return m, nil
+}
+
+// readListedManifestAsRecorded is readListedManifest of a manifest
+// whatever upload ID it records: a copy's or a move's too, as a scuttle
+// judges one (#2141 (c) review, I1 (b)).
+func readListedManifestAsRecorded(ctx context.Context, c reconcileClient, bucket, key string) (*manifest.Manifest, error) {
 	where := "s3://" + bucket + "/" + key
 	got, err := c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 	if err != nil {
@@ -1416,9 +1430,6 @@ func readListedManifest(ctx context.Context, c reconcileClient, bucket, key, id 
 	m, err := manifest.FromJSONAuto(data)
 	if err != nil {
 		return nil, fmt.Errorf("the manifest %q can't be read: %w", where, err)
-	}
-	if m.UploadID != id {
-		return nil, fmt.Errorf("the manifest %q records upload %q, not %q", where, m.UploadID, id)
 	}
 	return m, nil
 }
@@ -1471,18 +1482,30 @@ func (p *objectPages) next(ctx context.Context) ([]s3types.Object, bool, error) 
 		}
 		return p.fail(fmt.Errorf("list %q: %w", p.where, err))
 	}
+	if err := checkPageToken(p.where, page, p.sent); err != nil {
+		return p.fail(err)
+	}
+	return page.Contents, true, nil
+}
+
+// checkPageToken fails page, of the listing of where, when it would end
+// the listing early, or never: it is truncated with no token to go on, or
+// with a token it was already asked for (in sent, the last or an earlier
+// one), or it isn't marked truncated but gives a token to go on. Otherwise
+// it adds a truncated page's token to sent.
+func checkPageToken(where string, page *s3.ListObjectsV2Output, sent map[string]bool) error {
 	next := aws.ToString(page.NextContinuationToken)
 	switch truncated := aws.ToBool(page.IsTruncated); {
 	case !truncated && next != "":
-		return p.fail(fmt.Errorf("list %q: S3 answered a page not marked truncated with a token to go on, so the listing may be cut short", p.where))
+		return fmt.Errorf("list %q: S3 answered a page not marked truncated with a token to go on, so the listing may be cut short", where)
 	case truncated && next == "":
-		return p.fail(fmt.Errorf("list %q: S3 answered a truncated page with no token to go on, so the listing would be cut short", p.where))
-	case truncated && p.sent[next]:
-		return p.fail(fmt.Errorf("list %q: S3 answered a truncated page with a token it was already asked for, so the listing would never end", p.where))
+		return fmt.Errorf("list %q: S3 answered a truncated page with no token to go on, so the listing would be cut short", where)
+	case truncated && sent[next]:
+		return fmt.Errorf("list %q: S3 answered a truncated page with a token it was already asked for, so the listing would never end", where)
 	case truncated:
-		p.sent[next] = true
+		sent[next] = true
 	}
-	return page.Contents, true, nil
+	return nil
 }
 
 // fail ends p's listing with err.

@@ -141,13 +141,18 @@ A release before v0.44.0 kept the slash after the bucket. It stored an upload to
 `/x/y/uploads/<id>/`. A v0.44.0 – v0.51.x resume of one stored its manifest under
 the prefix (`p/uploads/<id>/`) and left data in that root, which isn't under the
 prefix. While such a root holds objects, scuttle refuses, in a dry run too, and
-deletes nothing. It names the root, the objects there and the scuttle of the root to
-run first ([#2143](https://github.com/scttfrdmn/cargoship/issues/2143),
-[#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). An upload is judged by the
-manifest restore reads, an encrypted one decrypted with your own KMS access, or by an
-interrupted upload's partial manifest. When that can't be read, scuttle refuses while
-such a root holds objects or S3 denies listing it, and names the grant that would tell:
-`s3:ListBucket` on `/p/uploads/`, or `kms:Decrypt` on the manifest's key.
+deletes nothing. It names the root, the objects there and what to run first
+([#2143](https://github.com/scttfrdmn/cargoship/issues/2143),
+[#2141](https://github.com/scttfrdmn/cargoship/issues/2141)): for an upload whose
+manifest records `/p`, `cargoship delete s3://b/p/uploads/<id>`, which deletes them too
+and records that in the budget store; otherwise the scuttle of the root, which records
+nothing until the scuttle of the prefix closes the upload's entry. An upload is judged
+by the manifest restore reads, an encrypted one decrypted with your own KMS access, or
+by an interrupted upload's partial manifest, and one copied or moved from another
+upload ID by the prefix and keys it records. When that can't be read, scuttle refuses
+while such a root holds objects or its listing fails, and names the grant that would
+tell: `s3:ListBucket` on `/p/uploads/`, or `kms:Decrypt` on the manifest's key when KMS
+refused the decrypt.
 :::
 
 Other commands also remove data. `dataset prune`, `balance --execute` and

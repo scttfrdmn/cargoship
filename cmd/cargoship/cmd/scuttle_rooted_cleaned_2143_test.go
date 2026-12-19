@@ -52,9 +52,11 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 		{name: "a resume of a v0.43.1 upload to s3://b//x//y", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("/x//y")}, gets: true,
+			// #2141 (c) review, N4: its delete deletes what is there, and
+			// records that in the budget store.
 			want: []string{"refusing to scuttle s3://b/x//y/: upload V, whose manifest records the prefix \"/x//y\"",
 				"objects of it are under s3://b//x/y/uploads/V/", "Nothing was deleted",
-				"cargoship scuttle --bucket b --prefix /x/y/uploads/V/"}},
+				"cargoship delete s3://b/x//y/uploads/V"}},
 		{name: "nothing under that root", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("/x//y")}},

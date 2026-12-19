@@ -1250,26 +1250,51 @@ delete it, and an upload whose manifest it can't read goes unrecorded, with
 a warning. A policy that limits `s3:ListBucket` with an `s3:prefix`
 condition on the prefix as typed gets that line for each such upload.
 
-Since v0.54.0, a `scuttle` of a prefix `p` that holds uploads, and a
-`ghostship scuttle --purge-data`, also list `/p/uploads/` and
-`/p//uploads/`, where a release before v0.44.0 stored an upload to
-`s3://b//p`, once each, and the root there of each upload found
+Since v0.54.0, a `scuttle` of a prefix that holds uploads, and a
+`ghostship scuttle --purge-data`, also list, for each upload prefix `p`
+under it, `/p/uploads/` and `/p//uploads/`, where a release before v0.44.0
+stored an upload to `s3://b//p`, and `/x/y/uploads/` too for a prefix such
+as `x//y` that `path.Join` changes. They list each once, then the root there
+of each upload found
 ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)). They do in a
-dry run too, and with no budget store, so they need `s3:ListBucket` on those
-prefixes, and `s3:GetObject` on the manifest of an upload found there. Where
-S3 refuses the listing of one, each upload's root there is listed alone.
-Each upload is judged by the manifest restore reads, an encrypted one
-decrypted with the caller's own KMS access, or, for an interrupted upload,
-by its partial manifest, decrypted the same way when it is encrypted. One
-that records another prefix than `/p`, and names no key under a rooted root,
-lets the scuttle go on. While a root holds objects, or S3 refuses its
-listing, of an upload whose manifest records `/p`, names a key there, or
-can't be read, the scuttle refuses and deletes nothing. So under a policy
-that limits `s3:ListBucket` to the prefix as typed, a scuttle is refused
-only for an upload whose manifest or partial manifest it can't read: one
-encrypted under a key the caller has no `kms:Decrypt` on, or one that is
-corrupt. The refusal names the grants that would tell, `s3:ListBucket` on
-`/p/uploads/` and `/p//uploads/`, or `kms:Decrypt` on the manifest's key.
+dry run too, and with no budget store. Where S3 refuses the listing of one
+of those prefixes, the root of the first upload under it is listed alone;
+when S3 refuses that too, each other root there is taken as refused, with
+no request. Each upload is judged by the manifest restore reads, an
+encrypted one decrypted with the caller's own KMS access, or, for an
+interrupted upload, by its partial manifest, decrypted the same way when it
+is encrypted. One copied or moved from another upload ID is judged by the
+prefix and keys it records. One that records another prefix than `/p`, and
+names no key under a rooted root, lets the scuttle go on. While a root holds
+objects, or its listing fails for any reason (S3 refusing it, a throttle, an
+error of S3's, a listing cut short), of an upload whose manifest records
+`/p`, names a key there, or can't be read, the scuttle refuses and deletes
+nothing.
+
+So a caller needs `s3:ListBucket` on those prefixes. Without it, as under a
+policy that limits `s3:ListBucket` to the prefix as typed, the manifest of
+every upload under the prefix is read, one GET each, and a KMS Decrypt for
+an encrypted one: the caller needs `s3:GetObject` on all of them, and
+`kms:Decrypt` on the key of each encrypted one. A scuttle is then refused
+for each upload whose manifest or partial manifest can't be read:
+
+- one S3 refuses the GET of, or whose data key KMS won't decrypt: for want
+  of `kms:Decrypt`, or because the key is disabled or pending deletion;
+- an encrypted one copied or moved from another upload ID, which its
+  encryption binds it to, so it doesn't decrypt as this one;
+- one whose read fails otherwise: a throttle, an error of S3's or KMS's, an
+  object too large or corrupt;
+- an upload whose root under the prefix holds neither a final nor a partial
+  manifest, as one that holds only a compaction's backup of one.
+
+The refusal names the grants that would tell: `s3:ListBucket` on
+`/p/uploads/` and `/p//uploads/`, and `kms:Decrypt` on the manifest's key
+when KMS refused the decrypt. For an upload whose manifest records `/p`, it
+names the `cargoship delete` of the upload, which deletes its objects under
+those roots too, and records that here. For any other, it names the scuttle
+of the root, which records nothing: the scuttle of the prefix, or the purge,
+closes the upload's entry after it. Until then the entry stays open on what
+the root's scuttle deleted, which errs high.
 
 ### Balancing data opens a cohort
 

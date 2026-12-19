@@ -14,6 +14,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 )
 
 // TestScuttle_RefusesWhileARootedRootHoldsAnUploadsData pins #2141 (c)
@@ -24,8 +26,14 @@ import (
 // (rootUpload). A scuttle of p deleted the manifest, left the data billed
 // with nothing naming it, closed the entry whole, and exited 0. It refuses
 // now, in a dry run too, naming the root and the objects there, and deletes
-// nothing. Once that root is scuttled first, as the refusal says, the
-// scuttle of p goes on.
+// nothing.
+//
+// #2141 (c) review, N4: the way forward it named, the scuttle of that root,
+// deleted the data and recorded nothing, so the entry stayed open on what
+// was gone until the scuttle of p closed it, and for good when that wasn't
+// run. It names the delete of the upload now, which deletes its objects
+// under both its roots and closes its entry whole; the scuttle of p then
+// goes on.
 func TestScuttle_RefusesWhileARootedRootHoldsAnUploadsData(t *testing.T) {
 	e := newVersionedUploadEmulator(t)
 	deletionStore(t)
@@ -36,6 +44,7 @@ func TestScuttle_RefusesWhileARootedRootHoldsAnUploadsData(t *testing.T) {
 	manifests := e.keysUnder(t, prefix, id)
 	require.NotEmpty(t, manifests)
 	root := "/" + prefix + "/uploads/" + id + "/"
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
 
 	for _, args := range [][]string{{"--dry-run"}, {"--force"}} {
 		out, err := runOut(t, NewScuttleCmd(), append([]string{"--bucket", e.bucket, "--prefix", prefix, "--region", testRegion},
@@ -47,18 +56,25 @@ func TestScuttle_RefusesWhileARootedRootHoldsAnUploadsData(t *testing.T) {
 			assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+k, "%v: it names the objects", args)
 		}
 		assert.Contains(t, err.Error(), "Nothing was deleted", args)
-		assert.Contains(t, err.Error(), "cargoship scuttle --bucket "+e.bucket+" --prefix "+root, args)
+		assert.Contains(t, err.Error(), "cargoship delete "+url, args)
+		assert.NotContains(t, err.Error(), "cargoship scuttle --bucket "+e.bucket+" --prefix "+root, args)
 		assert.Equal(t, manifests, e.keysUnder(t, prefix, id), "%v: its manifest is kept", args)
 		assert.ElementsMatch(t, rooted, e.keys(t, strings.TrimSuffix(root, "/")), "%v: and its data", args)
 		assert.Len(t, openEntriesOf(t, id), 1, "%v: its entry stays open", args)
 	}
 
-	out, err := runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", root, "--force", "--region", testRegion)
-	require.NoError(t, err, "the scuttle of the rooted root:\n%s", out)
-	assert.Empty(t, e.keys(t, strings.TrimSuffix(root, "/")))
+	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+	require.NoError(t, err, "the delete the refusal names:\n%s", out)
+	assert.Empty(t, e.keys(t, strings.TrimSuffix(root, "/")), "its data is deleted")
+	assert.Empty(t, e.keysUnder(t, prefix, id), "and its manifest")
+	entries := accrualEntryOf(t, id)
+	require.Len(t, entries, 1)
+	require.Len(t, entries[0].Closes, 1, "the delete is recorded")
+	assert.True(t, entries[0].Closes[0].Whole)
+	assert.Equal(t, cost.CloseDelete, entries[0].Closes[0].Reason)
+	assert.Empty(t, openEntriesOf(t, id), "the entry is closed whole")
 	out, err = runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", prefix, "--force", "--region", testRegion)
 	require.NoError(t, err, "then the scuttle of the prefix:\n%s", out)
-	assert.Empty(t, e.keysUnder(t, prefix, id))
 }
 
 // TestScuttle_ReadsAnEncryptedManifestToJudgeWhatARootedRootHolds pins the
