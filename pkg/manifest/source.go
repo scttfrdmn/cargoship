@@ -412,6 +412,13 @@ type UnauthenticatedManifestError struct {
 	// the key its manifest is stored under, as after a change of key between
 	// two syncs, so the refusal says to check that before trusting it.
 	Unseen error
+	// storeAgain is, with Unseen, the way out when those objects are
+	// missing: store them again, under the key its manifest records, or
+	// write a full version (#2591 review, n2).
+	storeAgain string
+	// trusted says the refusal was trusted on request, for the note that
+	// says so (#2591 review, n3).
+	trusted bool
 }
 
 // copiedOutsideKMS is the other way a Claimed refusal's manifest gets stored
@@ -465,10 +472,21 @@ func (e *UnauthenticatedManifestError) unseenWay() string {
 	if e.Unseen == nil {
 		return ""
 	}
-	return fmt.Sprintf(". If upload %[1]s's own data is stored under the key its manifest is, as after a change of key "+
-		"between two syncs, this check didn't see it: check that upload %[1]s's data objects are there, and that "+
-		"this reader may read them (s3:GetObject on them, and s3:ListBucket, without which S3 answers 403 for a "+
-		"missing object), before you trust the manifest (--trust-plaintext-manifest)", e.UploadID)
+	check := fmt.Sprintf("check that upload %[1]s's data objects are there, and that this reader may read them "+
+		"(s3:GetObject on them, and s3:ListBucket, without which S3 answers 403 for a missing object)", e.UploadID)
+	way := fmt.Sprintf(": %s, before you trust the manifest (--trust-plaintext-manifest)", check)
+	if e.trusted {
+		// #2591 review, n3: it is, on request.
+		way = ". You trusted the manifest on request: " + check
+	}
+	missing := ""
+	if e.storeAgain != "" {
+		// n2: and when they really are missing.
+		missing = ". If they are missing, " + e.storeAgain + ", and if no one you know deleted them, treat the " +
+			"dataset as tampered with"
+	}
+	return fmt.Sprintf(". If upload %s's own data is stored under the key its manifest is, as after a change of key "+
+		"between two syncs, this check didn't see it%s%s", e.UploadID, way, missing)
 }
 
 // data says how the data object the manifest is judged against is stored.
@@ -476,9 +494,11 @@ func (e *UnauthenticatedManifestError) data() string {
 	if e.DataUploadID != "" && e.DataUploadID != e.UploadID {
 		seen := ""
 		if e.Unseen != nil {
-			// #2570: why it is judged by another version's data.
-			seen = fmt.Sprintf("upload %s's own data wasn't seen (%v), so it is judged by the data its chain reads: ",
-				e.UploadID, e.Unseen)
+			// #2570: why it is judged by another version's data. #2591
+			// review, n1: under a KMS key, as one may have been seen outside
+			// KMS before a HEAD S3 refused ended the search.
+			seen = fmt.Sprintf("none of upload %s's own data under a KMS key was seen (%v), so it is judged by the "+
+				"data its chain reads: ", e.UploadID, e.Unseen)
 		}
 		return fmt.Sprintf("%supload %s's manifest reads data stored %s (object %s, of upload %s)",
 			seen, e.UploadID, e.Data, e.DataKey, e.DataUploadID)
@@ -3720,7 +3740,7 @@ func (g *ManifestStorageGuard) stat(ctx context.Context, sm *storedManifest) {
 func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectEncryption, over string) error {
 	refusal := &UnauthenticatedManifestError{UploadID: sm.uploadID, Location: sm.location, Manifest: sm.enc,
 		Data: enc, DataKey: key, DataUploadID: g.versionOf(key), Err: sm.err, Over: over}
-	refusal.Unseen = g.ownUnseen(sm.uploadID, refusal.DataUploadID)
+	refusal.storeAgain, refusal.Unseen = g.ownUnseen(sm.uploadID, refusal.DataUploadID)
 	switch {
 	case sm.err != nil:
 		return g.headFailed(sm, refusal)
@@ -3749,22 +3769,28 @@ func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectE
 }
 
 // ownUnseen is, when chain version id is judged by data of upload of, why
-// none of id's own data was seen (unseenOf, #2570); nil when of is id, when
-// id's own data was seen or never looked for, or when a HEAD of it failed
-// otherwise, which is judged as such.
-func (g *ManifestStorageGuard) ownUnseen(id, of string) error {
+// none of id's own data under a KMS key was seen (unseenOf, #2570), and the
+// way out when it is missing (storeAgain, #2591 review, n2); why is nil when
+// of is id, when id's own data was seen or never looked for, or when a HEAD
+// of it failed otherwise, which is judged as such.
+func (g *ManifestStorageGuard) ownUnseen(id, of string) (storeAgain string, why error) {
 	if g.chain == nil || of == id {
-		return nil
+		return "", nil
 	}
 	i, ok := g.chain.index[id]
 	if !ok {
-		return nil
+		return "", nil
 	}
 	o := g.own[i]
 	if o == nil || o.found || o.key == "" || o.err != nil {
-		return nil
+		return "", nil
 	}
-	return g.unseenOf(o)
+	way := fullVersionWays
+	if g.trustIn != "" {
+		way = fleetFullVersionWay
+	}
+	return fmt.Sprintf("store them again, %s, or write a full version, which builds on none %s",
+		underRecorded(g.chain.versions[i].claim), way), g.unseenOf(o)
 }
 
 // headFailed is the verdict on sm, whose manifest object's HEAD failed
@@ -3795,6 +3821,7 @@ func (g *ManifestStorageGuard) headFailed(sm *storedManifest, refusal *Unauthent
 // recorded.
 func (g *ManifestStorageGuard) refuse(refusal *UnauthenticatedManifestError) error {
 	if g.trust {
+		refusal.trusted = true // #2591 review, n3
 		g.notes = append(g.notes, "trusted on request: "+refusal.Error())
 		return nil
 	}

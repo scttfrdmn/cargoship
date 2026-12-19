@@ -343,14 +343,7 @@ object read of that version. Before, a version was checked only against the obje
 its own `uploads/<id>/`, so a planted manifest that named no data of its own
 passed, though it decided which of its ancestors' files were read. A version
 that changed the KMS key is checked against its own data's key, so a chain
-synced under one key and then another still reads. When none of its own data
-is seen, because its objects are missing or S3 refuses their HEADs (as it
-does for a missing object to a reader without `s3:ListBucket`), it is checked
-against the older version's data, under the other key, and isn't trusted:
-the refusal says its own data wasn't seen, and why
-([#2570](https://github.com/scttfrdmn/cargoship/issues/2570)), so check
-those objects and the reader's permissions before passing
-`--trust-plaintext-manifest`. So does one pruned after the
+synced under one key and then another still reads. So does one pruned after the
 change ([#1618](https://github.com/scttfrdmn/cargoship/issues/1618)). The
 version `dataset prune` rewrites self-contained names the pruned versions'
 objects, which are stored under the old key, and their manifests are gone. A
@@ -361,8 +354,18 @@ still can't. A version whose only data is the pruned versions' objects, as a
 compacted deletion-only version's is
 ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)), isn't trusted for
 them: none of them is its own, so each one read is checked against how its
-manifest is stored. A version linked to one that records another dataset is
-refused as well, whatever its manifest's form.
+manifest is stored. A version that changed the KMS key, none of whose own
+data under a KMS key is seen, because its objects are missing or S3 refuses
+their HEADs (as it does for a missing object to a reader without
+`s3:ListBucket`), is checked against the older version's data, under the other
+key, and isn't trusted. The refusal says none of its own data under a KMS key
+was seen, and why ([#2570](https://github.com/scttfrdmn/cargoship/issues/2570)),
+so check those objects and the reader's permissions before passing
+`--trust-plaintext-manifest`. If they are missing, store them again under the
+key its manifest records, or write a full version (`sync --force`); if no one
+you know deleted them, treat the dataset as tampered with. A version linked to
+one that records another dataset is refused as well, whatever its manifest's
+form.
 
 A version that names no data at all and records a KMS key for its data is
 checked against how its own manifest is stored, not against the data before it

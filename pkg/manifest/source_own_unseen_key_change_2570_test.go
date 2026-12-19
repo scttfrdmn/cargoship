@@ -23,7 +23,12 @@ import (
 // nothing of v2's own data. It says now that v2's own data wasn't seen, and
 // why, and to check that before trusting the manifest. It still fails closed:
 // whether such a version is judged by the key its manifest records is #2570's
-// design question, and isn't changed here.
+// design question, and isn't changed here. #2591 review: it says none of
+// v2's own data under a KMS key was seen, as one object may have been seen
+// outside KMS before a HEAD S3 refused (n1, U3); what to do when those
+// objects really are missing (n2); and, under --trust-plaintext-manifest,
+// that the manifest was trusted on request, not to check before trusting it
+// (n3).
 func TestManifestStorageGuard_AVersionJudgedByOlderDataSaysItsOwnWasntSeen(t *testing.T) {
 	ka, kds := sealedK1, sealedK2
 	v1 := chainVersion{id: "v1", manifest: sealedAt(ka), data: sealedData(ka), claim: ka.KMSKeyID}
@@ -31,21 +36,33 @@ func TestManifestStorageGuard_AVersionJudgedByOlderDataSaysItsOwnWasntSeen(t *te
 	v2 := chainVersion{id: "v2", manifest: sealedAt(kds), foreign: []string{chunkOf("v2"), chunkOf("v1")},
 		claim: kds.KMSKeyID}
 	forbidden := sdkHeadError(http.StatusForbidden, "Forbidden", "Forbidden")
-	const unseen = "upload v2's own data wasn't seen ("
+	const unseen = "none of upload v2's own data under a KMS key was seen ("
+	second := UploadKey("p", "v2", "shard-0/chunk-1.tar.zst")
 	for _, tc := range []struct {
-		name string
-		head error  // the HEAD of v2's chunk fails so; nil when it isn't there
-		why  string // what the refusal says of why
+		name    string
+		head    error  // the HEAD of v2's chunk fails so; nil when it isn't there
+		outside bool   // v2's chunk is stored outside KMS, and the HEAD of its second fails so
+		why     string // what the refusal says of why
 	}{
 		{name: "its own data missing",
 			why: "none of its data objects looked for is there, the first s3://b/" + chunkOf("v2")},
 		{name: "S3 refusing its HEADs", head: forbidden,
 			why: "S3 answers 403 for an object the caller may not read (no s3:GetObject on it), and for a missing one " +
 				"to a caller without s3:ListBucket"},
+		{name: "one seen outside KMS, then S3 refusing a HEAD", head: forbidden, outside: true,
+			why: "HEAD s3://b/" + second},
 	} {
 		build := func() (*storageFakeS3, *ReadChain) {
-			f, c := buildChain([]chainVersion{v2, v1})
-			if tc.head != nil {
+			chain := v2
+			if tc.outside {
+				chain.foreign = []string{chunkOf("v2"), second, chunkOf("v1")}
+				chain.extra = map[string]storedObject{chunkOf("v2"): {ObjectEncryption{Algorithm: "AES256"}, sealedNow}}
+			}
+			f, c := buildChain([]chainVersion{chain, v1})
+			switch {
+			case tc.outside:
+				f.headErr = map[string]error{second: tc.head}
+			case tc.head != nil:
 				f.headErr = map[string]error{chunkOf("v2"): tc.head}
 			}
 			return f, c
@@ -61,6 +78,11 @@ func TestManifestStorageGuard_AVersionJudgedByOlderDataSaysItsOwnWasntSeen(t *te
 			assert.Contains(t, err.Error(), unseen, "the refusal says v2's own data wasn't seen")
 			assert.Contains(t, err.Error(), tc.why, "and why")
 			assert.Contains(t, err.Error(), "check that upload v2's data objects are there")
+			assert.NotContains(t, err.Error(), "upload v2's own data wasn't seen", "n1: one may have been seen")
+			// n2: and what to do when they really are missing.
+			assert.Contains(t, err.Error(), "If they are missing, store them again, under "+kds.KMSKeyID+
+				", the KMS key its manifest records, or write a full version")
+			assert.Contains(t, err.Error(), "treat the dataset as tampered with")
 		}
 		t.Run(tc.name+", plain verify", func(t *testing.T) {
 			f, c := build()
@@ -79,7 +101,12 @@ func TestManifestStorageGuard_AVersionJudgedByOlderDataSaysItsOwnWasntSeen(t *te
 			_, err := g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"),
 				Key: aws.String(chunkOf("v1"))})
 			require.NoError(t, err)
-			assert.Contains(t, strings.Join(g.Notes(), "\n"), unseen, "the note says it too")
+			notes := strings.Join(g.Notes(), "\n")
+			assert.Contains(t, notes, unseen, "the note says it too")
+			// n3: it was trusted, so the note doesn't say to check before.
+			assert.NotContains(t, notes, "before you trust the manifest")
+			assert.Contains(t, notes, "You trusted the manifest on request: check that upload v2's data objects are "+
+				"there")
 		})
 	}
 	t.Run("its own data seen under Kds reads, as before", func(t *testing.T) {
