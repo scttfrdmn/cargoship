@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -210,7 +211,7 @@ func TestReaders_StopOnASignal(t *testing.T) {
 
 		out, err = runOut(t, NewRestoreCmd(), s3URL, dest, "--region", testRegion, "--all", "--skip-existing")
 		require.NoError(t, err, out)
-		assert.Contains(t, out, stale, "the rerun names it")
+		assert.Contains(t, out, fmt.Sprintf("%q", stale), "the rerun names it")
 		assert.FileExists(t, stale, "and leaves it")
 	})
 }

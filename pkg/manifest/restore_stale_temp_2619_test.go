@@ -59,7 +59,7 @@ func TestBatchRestore_NamesTheTemporaryFilesAStoppedRunLeft(t *testing.T) {
 	assert.Contains(t, said, "2 temporary file(s) of a restore or download")
 	for _, rel := range stale {
 		p := filepath.Join(dest, filepath.FromSlash(rel))
-		assert.Contains(t, said, `"`+p+`"`, "named")
+		assert.Contains(t, said, fmt.Sprintf("%q", p), "named")
 		assert.FileExists(t, p, "and left as it is")
 	}
 	for _, rel := range others {
