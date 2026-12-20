@@ -25,9 +25,15 @@ import (
 // storedThenRefused is an http.RoundTripper that rewrites the file at path in
 // place, to the same size with a newer modification time, around each PUT
 // of the direct object whose key ends in suffix: after S3 answered the first,
-// so S3 stores it and the file then changed, and before each later one is
-// sent, so S3 refuses its body, which no longer matches the checksum the SDK
-// took of it (#2311).
+// so S3 stores it and the file then changed, and before each later one, which
+// it refuses as S3 refuses a body that no longer matches the checksum the SDK
+// sent with it (#2311).
+//
+// The refusal is the transport's (badDigest): each later PUT isn't sent.
+// Real S3 over TLS stores a body that changes as it is sent, since the SDK
+// sends a trailing checksum taken of the bytes as they go, so only the
+// emulator, over plain HTTP, refused them itself (#2602). The test needs the
+// shape on both: the first PUT stored, then each later one refused.
 type storedThenRefused struct {
 	t      *testing.T
 	next   http.RoundTripper
@@ -35,10 +41,11 @@ type storedThenRefused struct {
 	path   string
 	size   int
 
-	mu    sync.Mutex
-	puts  int
-	codes []int // each PUT's status
-	mtime time.Time
+	mu      sync.Mutex
+	puts    int
+	codes   []int // the status of each PUT sent to S3
+	refused int   // the PUTs it refused, which it didn't send
+	mtime   time.Time
 }
 
 func (r *storedThenRefused) rewrite() {
@@ -56,30 +63,33 @@ func (r *storedThenRefused) RoundTrip(req *http.Request) (*http.Response, error)
 	r.mu.Lock()
 	r.puts++
 	first := r.puts == 1
+	if !first {
+		r.refused++
+	}
 	r.mu.Unlock()
 	if !first {
 		r.rewrite()
+		return badDigest(req)
 	}
 	resp, err := r.next.RoundTrip(req)
-	r.mu.Lock()
 	if err == nil {
+		r.mu.Lock()
 		r.codes = append(r.codes, resp.StatusCode)
+		r.mu.Unlock()
 	}
-	r.mu.Unlock()
-	if first {
-		r.rewrite()
-	}
+	r.rewrite()
 	return resp, err
 }
 
 // TestUpload_DeletesOrCountsTheObjectAnEarlierPUTOfALeftOutFileStored is
 // #2311's end to end check. A direct file's first PUT is stored and the file
-// then changes; S3 refuses each later PUT, as the file changes while it is
-// sent. The file is left out (#1766), but the run took whether an object was
-// stored from the last PUT alone, so the first one's 2 MiB torn object,
-// which no manifest names, was neither deleted nor counted in Undeleted. It
-// is deleted once the manifest is stored, and a run that doesn't delete it
-// counts it.
+// then changes; each later PUT is refused (BadDigest), as the file changes
+// while it is sent. The transport refuses them, on the emulator and on real
+// S3 alike (storedThenRefused, #2602). The file is left out (#1766), but the
+// run took whether an object was stored from the last PUT alone, so the
+// first one's 2 MiB torn object, which no manifest names, was neither
+// deleted nor counted in Undeleted. It is deleted once the manifest is
+// stored, and a run that doesn't delete it counts it.
 func TestUpload_DeletesOrCountsTheObjectAnEarlierPUTOfALeftOutFileStored(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -112,12 +122,8 @@ func TestUpload_DeletesOrCountsTheObjectAnEarlierPUTOfALeftOutFileStored(t *test
 			require.True(t, result.Success, "a run that leaves a file out stores the rest: %v", result.Errors)
 			assert.Equal(t, map[string]SkipReason{"torn.img": SkipChanged}, skippedReasons(result.SkippedFiles))
 			require.Equal(t, 3, puts.puts, "the torn file was sent three times")
-			require.Len(t, puts.codes, 3)
-			assert.Equal(t, http.StatusOK, puts.codes[0], "S3 stored the first PUT")
-			for _, code := range puts.codes[1:] {
-				assert.GreaterOrEqual(t, code, 400, "S3 refused each later PUT")
-				assert.Less(t, code, 500, "S3 refused each later PUT")
-			}
+			assert.Equal(t, []int{http.StatusOK}, puts.codes, "S3 stored the first PUT, the only one sent to it")
+			assert.Equal(t, 2, puts.refused, "each later PUT was refused")
 
 			m, err := manifest.DownloadFromS3(context.Background(), client, bucket, prefix, result.UploadID)
 			require.NoError(t, err, "the run writes its manifest")

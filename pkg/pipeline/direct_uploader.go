@@ -709,7 +709,10 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 		!statusChangeTime(after).Equal(statusChangeTime(before)) {
 		// #1766: and a PUT that failed, too. S3 refuses a body that changed
 		// as it was sent when its checksum no longer matches (BadDigest),
-		// so the change is what failed it.
+		// so the change is what failed it. That is over plain HTTP, where
+		// the SDK takes the checksum before it sends the body. Over TLS it
+		// sends a trailing checksum of the bytes as they are sent, so S3
+		// stores the changed body: only this check catches it (#2602).
 		return sentFile{}, left, &sentChangedError{msg: fmt.Sprintf(
 			"%s changed while it was being uploaded (%s, became %s)", file.Path, describeStat(before), describeStat(after))}
 	}

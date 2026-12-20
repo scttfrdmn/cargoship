@@ -38,8 +38,12 @@ type rewriteOnPut struct {
 
 	// answered rewrites the file once S3 has answered the PUT, so S3
 	// stores the bytes sent: the file changed as the PUT ended. Otherwise
-	// it is rewritten before the body is sent, and S3 refuses a body that
-	// no longer matches the checksum the SDK took of it (BadDigest).
+	// it is rewritten before the body is sent, and the PUT is refused as
+	// S3 refuses a body that no longer matches the checksum the SDK sent
+	// with it (BadDigest). That refusal is the transport's (badDigest),
+	// not S3's: over TLS the SDK sends a trailing checksum, taken of the
+	// bytes as they are sent, so real S3 stores a body that changes as it
+	// is sent (#2602).
 	answered bool
 
 	mu    sync.Mutex
@@ -61,11 +65,44 @@ func (r *rewriteOnPut) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	if !r.answered {
 		rewrite()
-		return r.next.RoundTrip(req)
+		return badDigest(req)
 	}
 	resp, err := r.next.RoundTrip(req)
 	rewrite()
 	return resp, err
+}
+
+// badDigest answers req, without sending it, as S3 refuses a PUT whose body
+// doesn't match the checksum sent with it: 400 BadDigest. The SDK makes of it
+// what it makes of S3's or the emulator's refusal, an API error BadDigest in
+// a ResponseError of status 400, which WriteRefused takes as storing
+// nothing. The body is read in full first, as S3 reads it, and closed.
+//
+// #2602: a test whose file changes before its PUT is sent can't rely on S3
+// to refuse it. Over plain HTTP, the emulator's, the SDK reads the body for
+// a checksum header before it sends it, so the changed body doesn't match.
+// Over TLS it sends a trailing checksum taken of the bytes as they are sent
+// (service/internal/checksum, ComputeInputPayloadChecksum), so real S3
+// stores the changed body with a 200.
+func badDigest(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		_, err := io.Copy(io.Discard, req.Body)
+		if cerr := req.Body.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read the body of the PUT it refuses: %w", err)
+		}
+	}
+	const id = "CARGOSHIPTESTREFUSAL"
+	body := `<?xml version="1.0" encoding="UTF-8"?>` + "\n" +
+		`<Error><Code>BadDigest</Code><Message>The Content-MD5 or checksum value that you specified did not match what the server received.</Message>` +
+		`<RequestId>` + id + `</RequestId><HostId>` + id + `</HostId></Error>`
+	return &http.Response{StatusCode: http.StatusBadRequest, Status: "400 Bad Request",
+		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Request: req,
+		Header: http.Header{"Content-Type": []string{"application/xml"},
+			"X-Amz-Request-Id": []string{id}, "X-Amz-Id-2": []string{id}},
+		Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}, nil
 }
 
 // skipped1766 is the S3 client, bucket and region the #1766 tests upload
@@ -187,7 +224,7 @@ func TestUpload_LeavesOutFilesThatChangeOrVanishAndRecordsTheRest(t *testing.T) 
 		// the chunk size (5 MiB, the least) is chunked alone.
 		{"a chunk of only files left out", tree{torn: "torn.img", big: 6 << 20,
 			files: []string{"keep1.dat", "keep2.dat", "keep3.dat", "torn.img"}}, false, false},
-		{"direct mode, S3 refuses each torn PUT", tree{torn: "torn.img", gone: "gone.dat", swap: "swap.dat",
+		{"direct mode, each torn PUT is refused", tree{torn: "torn.img", gone: "gone.dat", swap: "swap.dat",
 			files: []string{"torn.img", "gone.dat", "swap.dat", "keep1.dat", "keep2.dat", "keep3.dat", "keep4.dat"}}, true, false},
 		{"direct mode, S3 stores each PUT", tree{torn: "torn.img", gone: "gone.dat", swap: "swap.dat",
 			files: []string{"torn.img", "gone.dat", "swap.dat", "keep1.dat", "keep2.dat", "keep3.dat", "keep4.dat"}}, true, true},

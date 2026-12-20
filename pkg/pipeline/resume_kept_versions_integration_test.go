@@ -36,19 +36,20 @@ func directManifest2381(t *testing.T, f *modeFixture, prefix, id string, keys ..
 	return b
 }
 
-// getCounter2381 records the key of each GetObject it passes on.
+// getCounter2381 records the key of each GetObject of bucket it passes on,
+// in either addressing style (requestObjectKey): taken as path-style alone,
+// real S3's virtual-hosted keys lost their first segment (#2602).
 type getCounter2381 struct {
-	next http.RoundTripper
-	mu   sync.Mutex
-	got  []string
+	next   http.RoundTripper
+	bucket string
+	mu     sync.Mutex
+	got    []string
 }
 
 func (g *getCounter2381) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "" {
 		g.mu.Lock()
-		// Path style: /<bucket>/<key>.
-		_, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-		g.got = append(g.got, key)
+		g.got = append(g.got, requestObjectKey(r, g.bucket))
 		g.mu.Unlock()
 	}
 	return g.next.RoundTrip(r)
@@ -107,11 +108,25 @@ func TestReadDatasetNames(t *testing.T) {
 
 	// Review: each manifest is read in the form its listing found it in, one
 	// GET each, not after GETs of the four encrypted names.
-	gets := &getCounter2381{next: http.DefaultTransport}
+	wantGets := []string{manifest.UploadKey(prefix, b, manifest.ManifestFileNameGZ),
+		manifest.UploadKey(prefix, c, manifest.PartialManifestFileNameGZ)}
+	gets := &getCounter2381{next: http.DefaultTransport, bucket: f.bucket}
 	_, err = readDatasetNames(f.ctx, f.client(gets), nil, f.bucket, prefix, a)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{manifest.UploadKey(prefix, b, manifest.ManifestFileNameGZ),
-		manifest.UploadKey(prefix, c, manifest.PartialManifestFileNameGZ)}, gets.keys())
+	assert.ElementsMatch(t, wantGets, gets.keys())
+	if substrateURL != "" {
+		// #2602: and on the emulator in real S3's style, virtual-hosted,
+		// whose keys the counter took the first segment off.
+		endpoint, dial := virtualHostedEmulator(t)
+		gets = &getCounter2381{next: dial, bucket: f.bucket}
+		vh := s3.NewFromConfig(f.cfg, func(o *s3.Options) {
+			o.BaseEndpoint, o.UsePathStyle = aws.String(endpoint), false
+			o.HTTPClient = &http.Client{Transport: gets}
+		})
+		_, err = readDatasetNames(f.ctx, vh, nil, f.bucket, prefix, a)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, wantGets, gets.keys(), "virtual-hosted")
+	}
 
 	t.Run("a manifest it can't read", func(t *testing.T) {
 		bad := "20261214-00000000000000dd"

@@ -24,13 +24,18 @@ import (
 // TestResume_RemovesTheStoppedRunsObjectOfAFileItLeavesOut is #2311's
 // sibling in a resume. A direct file the stopped run stored, and that
 // changed before the resume, is sent again. When it changes during each of
-// those PUTs, and S3 refuses each (BadDigest), it is left out (#1766), and
+// those PUTs, and each is refused (BadDigest), it is left out (#1766), and
 // its entry, carried over from the partial manifest, is dropped from the
 // final manifest. The stopped run's object at its key is then named by no
 // manifest. The sweep kept it, as a key this run sent (sweepKeeps), and
 // deleteSkippedObjects had nothing to delete, as no PUT of this run stored
 // one: it stayed, neither deleted nor counted. The sweep now removes it, as
 // it removes any object a stopped run left that no manifest names.
+//
+// The transport refuses the resume's PUTs (rewriteOnPut), on the emulator
+// and on real S3 alike, so the sweep is what removes it on both. Left to S3,
+// real S3 over TLS, which stores a body that changes as it is sent, stored
+// them, and deleteSkippedObjects removed the object, not the sweep (#2602).
 func TestResume_RemovesTheStoppedRunsObjectOfAFileItLeavesOut(t *testing.T) {
 	const files, storedFirst, size = 6, 3, 8 * 1024
 	f := newModeFixture(t)
@@ -92,7 +97,7 @@ func TestResume_RemovesTheStoppedRunsObjectOfAFileItLeavesOut(t *testing.T) {
 		}
 	}
 	// It changed after the stop, so the resume sends it again, and it
-	// changes as each PUT is sent, so S3 refuses each.
+	// changes as each PUT is sent, each of which is refused.
 	at := time.Now().Add(-30 * time.Minute)
 	require.NoError(t, os.Chtimes(path, at, at))
 	suffix := "/" + DirectFilesSegment + "/" + filepath.Base(path)
