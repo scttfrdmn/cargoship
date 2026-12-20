@@ -471,16 +471,57 @@ func (s SmallObjects) Validate(objects, bytes int64) error {
 // too.
 func (s SmallObjects) Bound(setObjects, setBytes, objects, bytes int64) (shortfall, monitored int64) {
 	objects, bytes = max(objects, 0), max(bytes, 0)
-	small, extra, added := s.Objects, s.Shortfall(), max(objects-setObjects, 0)
+	small, added := s.mostAmong(setObjects, setBytes, objects, bytes)
+	extra := s.Shortfall() + added*SmallObjectBytes
+	shortfall = min(extra, min(objects, small)*SmallObjectBytes)
+	monitored = min(objects, max(setObjects-s.Objects, 0)+added, bytes/IntelligentTieringMonitoredBytes)
+	return shortfall, monitored
+}
+
+// mostAmong is, for objects objects totalling bytes (neither negative) that
+// are part of a set of setObjects objects totalling setBytes whose small
+// objects s is, the most of s's small objects that can be among them, with
+// each object they hold beyond the set's (added) counted as small too
+// (Bound): all of s's but those the rest of the set can't be without, its
+// objects too few bytes to be 128 KB each.
+func (s SmallObjects) mostAmong(setObjects, setBytes, objects, bytes int64) (small, added int64) {
+	small, added = s.Objects, max(objects-setObjects, 0)
 	if added == 0 && bytes <= setBytes {
 		rest, restBytes := setObjects-objects, setBytes-bytes
 		small -= min(max(rest-restBytes/SmallObjectBytes, 0), small)
 	}
-	small += added
-	extra += added * SmallObjectBytes
-	shortfall = min(extra, min(objects, small)*SmallObjectBytes)
-	monitored = min(objects, max(setObjects-s.Objects, 0)+added, bytes/IntelligentTieringMonitoredBytes)
-	return shortfall, monitored
+	return small + added, added
+}
+
+// Part is small objects of their own for objects objects totalling bytes
+// that are part of a set of setObjects objects totalling setBytes whose
+// small objects s is (#2608), for an entry that stands for that part alone,
+// such as a re-attribute's continuation of what is left of an entry. Billed
+// as their own set (BilledObjects), they bill the part in storageClass as
+// Bound bills it as part of the set, and any part of it no lower than S3
+// can. Which objects are among them isn't known, so they are a bound, not
+// a count:
+//   - in a class that bills each object at 128 KB (MinBillableObjectBytes),
+//     as many of s's small objects as can be among them (Bound), holding as
+//     few bytes as leaves the most the minimum can add to them;
+//   - in INTELLIGENT_TIERING, which bills no minimum, as few as can be, of
+//     no bytes, so that as many objects are monitored as can be;
+//   - in any other class, which bills no object by its size, the first.
+//
+// For the whole set they are s. A valid s gives a part valid small objects
+// (Validate), and the part's own, when they are known, are better.
+func (s SmallObjects) Part(storageClass config.StorageClass, setObjects, setBytes, objects, bytes int64) SmallObjects {
+	objects, bytes = max(objects, 0), max(bytes, 0)
+	if objects == setObjects && bytes == setBytes {
+		return s
+	}
+	shortfall, monitored := s.Bound(setObjects, setBytes, objects, bytes)
+	if storageClass == config.StorageClassIntelligentTiering {
+		return SmallObjects{Objects: objects - monitored}
+	}
+	small, _ := s.mostAmong(setObjects, setBytes, objects, bytes)
+	n := min(objects, small)
+	return SmallObjects{Objects: n, Bytes: min(n*SmallObjectBytes-shortfall, bytes)}
 }
 
 // MonitoredAtMost is the most of objects objects totalling bytes, their
