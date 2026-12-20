@@ -1296,9 +1296,10 @@ func (e *ManifestUncheckedError) Error() string {
 			"%[3]s, a plaintext version below it, is stored: %[4]v. A version sealed over plaintext ones is judged by the "+
 			"key of each data under a KMS key below it, down to an encrypted version, and data outside KMS shows none. "+
 			"No key trusted names a key that isn't shown, so no trust flag gets past this, and no data is read through "+
-			"the manifest until it is checked. If you stored that data outside KMS, or a release before v0.52.0 did, by "+
-			"a create upload --resume without the upload's --kms-key-id (#1624) or, before v0.51.0, a resume that "+
-			"added --kms-key-id (#1527), store it again %[6]s (aws s3 cp with --sse aws:kms --sse-kms-key-id "+
+			"the manifest until it is checked. If you stored that data outside KMS, or a release before v0.52.0 did, run "+
+			"since v0.52.0 shipped (2026-12-12), by a create upload --resume without the upload's --kms-key-id (#1624) "+
+			"or, before v0.51.0, a resume that added --kms-key-id (#1527), store it again %[6]s (aws s3 cp with --sse "+
+			"aws:kms --sse-kms-key-id "+
 			"%[7]s, onto itself), or write a full version, which builds on none %[5]s. Otherwise someone else stored it "+
 			"there, which takes no KMS key: treat the dataset as tampered with", e.UploadID, e.Location, e.Below, e.Err,
 			fullVersionWays, underRecorded(e.Recorded), e.recordedArg())
@@ -3768,8 +3769,10 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 // What is left: the version's manifest stored again, one of its samples
 // under the planter's key, and each other one under that key, deleted, or
 // refused with a 403; or, under a manifest that records no key, stored again
-// under any key or outside KMS. That is as much as storing over each sample,
-// and only the bucket's controls close it (#2569).
+// under any key or outside KMS; or, for a compacted version judged by its
+// pruned ancestors' objects, which outsideRecorded doesn't judge (#2598
+// review round 3, R3-B1), outside KMS. That is as much as storing over each
+// sample, and only the bucket's controls close it (#2569).
 func (g *ManifestStorageGuard) otherKeysOf(ctx context.Context, k int, o *ownData) ([]ownData, error) {
 	var others []ownData
 	sameKey := func(a, b string) bool { return encryption.SameKey(a, b) || a == "" && b == "" }
@@ -4907,8 +4910,8 @@ func recordedName(key, alias string) string {
 // sealed over it, whatever is trusted.
 var keyedResumesSince = time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
 
-// ErrDataOutsideRecordedKey marks a plaintext version's data stored outside
-// KMS, since v0.52.0, while its manifest records a KMS key for its data
+// ErrDataOutsideRecordedKey marks a plaintext version's own data stored
+// outside KMS, since v0.52.0, while its manifest records a KMS key for its data
 // (#2582 review round 2, B2): no CargoShip writer since stores that, so it
 // was stored again, and shows nothing of the key the version's data was
 // stored under.
@@ -4925,8 +4928,18 @@ var ErrDataOutsideRecordedKey = errors.New("its data is stored outside KMS while
 // disagrees with how its data is stored, as #2575 judges data under another
 // key. No key trusted names data outside KMS, the account's aws/s3 key no
 // more than any other, so nothing gets past it.
+//
+// #2598 review round 3, R3-B1: it judges a version's own data. A version
+// that names none of its own, as dataset prune compacts a deletion-only
+// sync's, is judged by its pruned ancestors' objects (readVersion.pruned),
+// and those may be outside KMS genuinely: written by versions before the
+// dataset moved to a key, whose manifests are gone, while the compacted one
+// records the newest version's key (MergeChain). They show no key, as data
+// outside KMS under a manifest that records no key doesn't: a dataset that
+// moved from no key to one, compacted, was left unchecked whatever was
+// trusted, and called tampered with.
 func (g *ManifestStorageGuard) outsideRecorded(ctx context.Context, k int, o *ownData) error {
-	if !o.found || o.enc.KMS() || o.stored.IsZero() || o.stored.Before(keyedResumesSince) {
+	if !o.found || o.enc.KMS() || o.stored.IsZero() || o.stored.Before(keyedResumesSince) || g.chain.versions[k].pruned {
 		return nil
 	}
 	// #2582 review round 3, R2-B1: what the manifest records shows it, alias
@@ -4941,10 +4954,10 @@ func (g *ManifestStorageGuard) outsideRecorded(ctx context.Context, k int, o *ow
 		}
 	}
 	return fmt.Errorf("%w: upload %s's data object s3://%s/%s is stored %s, on %s, %s%s. No CargoShip writer since "+
-		"v0.52.0 stores a version's data outside KMS while its manifest records a key (before it, a resume that added "+
-		"--kms-key-id did, #1527, and a create upload --resume without the upload's --kms-key-id, #1624), so it was "+
-		"stored again since, and shows nothing of the key the version's data was stored under. Trusting a key, the "+
-		"account's aws/s3 key or any other, doesn't vouch for data outside KMS",
+		"v0.52.0 stores a version's own data outside KMS while its manifest records a key (before it, a resume that "+
+		"added --kms-key-id did, #1527, and a create upload --resume without the upload's --kms-key-id, #1624), so it "+
+		"was stored again since, or by such a release run since then, and shows nothing of the key the version's data "+
+		"was stored under. Trusting a key, the account's aws/s3 key or any other, doesn't vouch for data outside KMS",
 		ErrDataOutsideRecordedKey, g.chain.versions[k].id, g.bucket, o.key, o.enc, o.stored.UTC().Format(time.RFC3339),
 		recordedKeyWhy, recordedName(recorded, alias))
 }

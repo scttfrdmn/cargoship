@@ -795,7 +795,7 @@ trusted, and `sync`, `upload --incremental` and a `ghostship` cycle refuse to
 build on it:
 
 ```
-upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz couldn't be checked against how the data of upload 20261203-…, a plaintext version below it, is stored: its data is stored outside KMS while its manifest records a KMS key for it: upload 20261203-…'s data object s3://my-bucket/archives/uploads/20261203-…/… is stored with SSE-S3 (AES256), not under a KMS key, on 2026-12-15T…, while its manifest records its data under arn:aws:kms:…:key/…. No CargoShip writer since v0.52.0 stores a version's data outside KMS while its manifest records a key … Trusting a key, the account's aws/s3 key or any other, doesn't vouch for data outside KMS. … If you stored that data outside KMS, or a release before v0.52.0 did, by a create upload --resume without the upload's --kms-key-id (#1624) or, before v0.51.0, a resume that added --kms-key-id (#1527), store it again under arn:aws:kms:…:key/…, the KMS key its manifest records (aws s3 cp with --sse aws:kms --sse-kms-key-id arn:aws:kms:…:key/…, onto itself), or write a full version, which builds on none …
+upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz couldn't be checked against how the data of upload 20261203-…, a plaintext version below it, is stored: its data is stored outside KMS while its manifest records a KMS key for it: upload 20261203-…'s data object s3://my-bucket/archives/uploads/20261203-…/… is stored with SSE-S3 (AES256), not under a KMS key, on 2026-12-15T…, while its manifest records its data under arn:aws:kms:…:key/…. No CargoShip writer since v0.52.0 stores a version's own data outside KMS while its manifest records a key … Trusting a key, the account's aws/s3 key or any other, doesn't vouch for data outside KMS. … If you stored that data outside KMS, or a release before v0.52.0 did, run since v0.52.0 shipped (2026-12-12), by a create upload --resume without the upload's --kms-key-id (#1624) or, before v0.51.0, a resume that added --kms-key-id (#1527), store it again under arn:aws:kms:…:key/…, the KMS key its manifest records (aws s3 cp with --sse aws:kms --sse-kms-key-id arn:aws:kms:…:key/…, onto itself), or write a full version, which builds on none …
 ```
 
 No CargoShip writer since v0.52.0 stores that, and data outside KMS shows
@@ -824,6 +824,16 @@ Data they stored before the cut-off is judged as before. Data one of them stored
 after it leaves a version sealed over it unchecked too. The ways out are the
 same: store that data again under the key its manifest records, or write a full
 version.
+
+This judges a version's own data. A version `dataset prune` compacted that names
+none of its own, as after a deletion-only sync, is judged by the objects it names
+of its pruned ancestors, and those are outside KMS genuinely when the dataset
+moved from no key to one: its first versions were written without
+`--kms-key-id`, and the compacted version records the newest version's key.
+Such an object shows no key, as data outside KMS under a manifest that records
+none doesn't, and the dataset reads as before
+([#2598](https://github.com/scttfrdmn/cargoship/pull/2598)). One under another
+KMS key is a change of key still, as above.
 
 #### Objects missing below an encrypted version
 
@@ -1065,7 +1075,8 @@ a version so:
   ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)), and it reads
   with both keys trusted, as above, or after a full version.
 - A version `dataset prune` compacted that names its pruned ancestors' objects
-  from both sides of a key rotation.
+  from both sides of a key rotation. (Across a move from no key to a key, its
+  pruned objects outside KMS show no key, and it reads as before.)
 - An upload a resume before v0.52.0 continued under another key.
 - An upload whose `--kms-key-id` alias was re-pointed to another key while it
   ran.

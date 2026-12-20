@@ -5,6 +5,8 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -171,4 +173,64 @@ func TestReaders_OneSampleStoredOverUnderTheSealKeyIsAChangeOfKey(t *testing.T) 
 		t.Log(out)
 		require.NoError(t, err, "a change of key between two keys trusted:\n%s", out)
 	})
+}
+
+// TestSync_ACompactedDatasetThatMovedFromNoKeyToOneSealsAndReads pins R3-B1
+// of PR #2598's security review, round 3, on the emulator. A dataset synced
+// with no key, then with --kms-key-id k, then by a deletion-only sync under
+// k, then pruned to its last version: that version, compacted, records k
+// and names only its pruned ancestors' objects, some stored with no KMS key.
+// #2582's B2, judging each sample since #2586, took those for data stored
+// again: a sync with --encrypt-manifest under k over it was refused, no flag
+// getting past it, and so was every read of a version sealed over it. B2
+// judges a version's own data; pruned objects outside KMS show no key.
+func TestSync_ACompactedDatasetThatMovedFromNoKeyToOneSealsAndReads(t *testing.T) {
+	e := newUploadEmulator(t)
+	k := e.newKey(t)
+	const prefix = "compacted-no-key-2586"
+	src := writeSourceTree(t, map[string]string{
+		"a.txt": "cargoship-test 2586 a\n",
+		"b.txt": "cargoship-test 2586 b\n",
+		"c.txt": "cargoship-test 2586 c\n",
+	})
+	require.NoError(t, e.sync(t, src, prefix), "v1, with no key")
+	touchFile(t, src, "a.txt", "cargoship-test 2586 a, again\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k), "v2, under k")
+	require.NoError(t, os.Remove(filepath.Join(src, "b.txt")))
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k, "--track-deletes"), "v3, deletion-only")
+	vs := deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 3)
+	head := vs[2]
+	require.Empty(t, head.Files, "a deletion-only version")
+	e.pruneKeepLast(t, prefix, head.DatasetID, "1")
+	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, head.UploadID)
+	require.NoError(t, err)
+	require.Empty(t, m.PreviousManifestID, "the kept version is compacted")
+	require.NotNil(t, m.Encryption)
+	require.Equal(t, k, m.Encryption.DataKMSKeyID, "it records k, as the deletion-only sync did")
+	outside := false
+	for _, f := range m.Files {
+		require.NotContains(t, f.S3Key, "/uploads/"+head.UploadID+"/", "it names only its pruned ancestors' objects")
+		h, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
+			Key: aws.String(manifest.NewObjectKeys(m, prefix).Key(f.S3Key))})
+		require.NoError(t, err)
+		outside = outside || h.SSEKMSKeyId == nil
+	}
+	require.True(t, outside, "some of them are stored with no KMS key, as v1 stored them")
+
+	touchFile(t, src, "d.txt", "cargoship-test 2586 d\n", time.Now().Add(-time.Hour))
+	out, err := runOut(t, NewSyncCmd(), src, "s3://"+e.bucket+"/"+prefix, "--region", testRegion, "--kms-key-id", k,
+		"--encrypt-manifest", "--track-deletes")
+	t.Log(out)
+	require.NoError(t, err, "a writer under k seals over it:\n%s", out)
+	ev := encryptedVersions(t, e, prefix)
+	require.Len(t, ev, 1)
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + ev[0].UploadID
+	out, err = runOut(t, NewVerifyCmd(), url, "--region", testRegion)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "not trusted")
+	assert.NotContains(t, out, "not checked")
+	assert.Equal(t, map[string]string{"a.txt": "cargoship-test 2586 a, again\n", "c.txt": "cargoship-test 2586 c\n",
+		"d.txt": "cargoship-test 2586 d\n"}, restoredTree(t, e, prefix, ev[0].UploadID))
 }

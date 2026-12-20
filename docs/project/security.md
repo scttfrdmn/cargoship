@@ -265,14 +265,22 @@ reader then judges the key against the dataset's:
   upload started without it (#1527, below), and until v0.52.0 a `create upload
   --resume` without the upload's `--kms-key-id` stored the rest of its chunks
   with SSE-S3 ([#1624](https://github.com/scttfrdmn/cargoship/issues/1624)).
-  The cut-off is v0.52.0's release, not when you upgraded: a release before
-  it run after then is judged as data stored since. So is a manifest that records no key, and
-  data stored, with its version's manifest, before v0.44.0, as above.
+  So is a manifest that records no key, and data stored, with its version's
+  manifest, before v0.44.0, as above. So are the objects a version `dataset
+  prune` compacted names of its pruned ancestors, when it names none of its
+  own, as after a deletion-only sync: this judges a version's own data, and a
+  dataset that moved from no key to one keeps its older objects outside KMS,
+  while the compacted version records the newest key
+  ([#2598](https://github.com/scttfrdmn/cargoship/pull/2598)). The cut-off is
+  v0.52.0's release, not when you upgraded: a release before it run after
+  then is judged as data stored since.
   **What this can't detect:**
   - A version whose manifest records no key, its manifest stored again under
     someone else's key, one of its sampled objects under that key, and each
     of the others stored again, deleted, refused with a 403, or outside KMS.
-    The samples are the first three objects its manifest names (all of them
+    The same holds for a compacted version judged by its pruned ancestors'
+    objects whose manifest records that key: each of the others under it,
+    deleted, refused with a 403, or outside KMS. The samples are the first three objects its manifest names (all of them
     when it names fewer), so whoever may read the manifest knows which they
     are. A dataset may move into KMS partway down its chain, so no key
     disagrees with the one that object shows. That is as much work as storing
@@ -555,7 +563,8 @@ says how to trust them: a change of key is trusted only when both keys are
   other version, and names only data of its own stored under the key it is sealed
   under: nothing else is read to compare it with. It also accepts one over versions
   whose data shows no key (data outside KMS whose manifest records no key, or was
-  stored before v0.52.0, or data that a warning above covers), or whose manifests
+  stored before v0.52.0, or that a compacted version names of its pruned
+  ancestors, or data that a warning above covers), or whose manifests
   record an alias it can't resolve
   ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575), above).
   That is the same gap a plaintext manifest has, below. A writer refuses both,
@@ -746,7 +755,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   stored again under any key after the manifest, or outside KMS. While it
   records a key, Ka too, a sample outside KMS stored since v0.52.0 leaves a
   version sealed over it unchecked, before the manifest or after it (#2582,
-  above), and one under another key is a change of key. That is the limit
+  above), unless it is a compacted version's pruned ancestors' object, which
+  shows no key, as under a manifest that records none (#2598); and one under
+  another key is a change of key. That is the limit
   [#2569](https://github.com/scttfrdmn/cargoship/issues/2569) documents for a
   plaintext manifest stored again, which only the bucket's controls close
   (#2586, below).
@@ -767,10 +778,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   dates since v0.52.0, while the version's manifest records a key, leaves
   the version sealed over it unchecked, as when it is the first sample
   (#2582, above), wherever it is among the samples, and whether S3 dates it
-  before the manifest or after it. A sample that is missing, or whose `HEAD`
-  S3 refuses (403), shows no other key: a version that lost some of its
-  objects reads as before (#1634). Under a manifest that records no key, so
-  does one outside KMS, or stored over since the manifest. A `HEAD`
+  before the manifest or after it. That judges a version's own data: a
+  version `dataset prune` compacted, judged by its pruned ancestors' objects,
+  shows no key in one of them outside KMS, as a dataset that moved from no
+  key to one keeps its older objects so (#2598). A sample that is missing, or
+  whose `HEAD` S3 refuses (403), shows no other key: a version that lost some
+  of its objects reads as before (#1634). Under a manifest that records no
+  key, so does one outside KMS, or stored over since the manifest. A `HEAD`
   of one that fails otherwise leaves the version sealed over it unchecked,
   as above (#2541): an object stored under SSE-C, which anyone who may write
   to the bucket can store, fails a `HEAD` so, and so does a 503 that a retry
@@ -783,7 +797,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   takes none. A genuine version whose data is under two keys is refused the
   same way:
   - a version `dataset prune` compacted that names its pruned ancestors'
-    objects from both sides of a key rotation;
+    objects from both sides of a key rotation (across a move from no key to
+    a key, its pruned objects outside KMS show no key, as above);
   - an upload part-way through being stored again in place under a new key,
     which the refusal may say;
   - an upload a resume before v0.52.0 continued under another key;
@@ -906,7 +921,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   a manifest that records no key, each of the others may also be stored again
   under any key after the manifest, or outside KMS; under one that records a
   key, one outside KMS since v0.52.0 leaves the encrypted version unchecked
-  (#2582). That is the limit
+  (#2582), unless it is a compacted version's pruned ancestors' object, which
+  shows no key either (#2598). That is the limit
   [#2569](https://github.com/scttfrdmn/cargoship/issues/2569) documents for a
   plaintext manifest stored again.
   Versioning, with S3 Object Lock so no one can delete the versions it keeps,

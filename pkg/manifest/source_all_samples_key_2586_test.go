@@ -360,9 +360,12 @@ func TestManifestStorageGuard_EachSampleOutsideKMSUnderARecordedKeyShowsNoKey(t 
 					assert.Contains(t, msg, "no trust flag gets past this")
 					// R2-B2: the cut-off, and the releases before it that
 					// stored such data.
-					assert.Contains(t, msg, "No CargoShip writer since v0.52.0 stores a version's data outside KMS")
-					assert.Contains(t, msg, "or a release before v0.52.0 did, by a create upload --resume without the "+
-						"upload's --kms-key-id (#1624)")
+					assert.Contains(t, msg, "No CargoShip writer since v0.52.0 stores a version's own data outside KMS")
+					// R3-B1: and a release before v0.52.0 run since, before
+					// tampering.
+					assert.Contains(t, msg, "or a release before v0.52.0 did, run since v0.52.0 shipped (2026-12-12), by a "+
+						"create upload --resume without the upload's --kms-key-id (#1624)")
+					assert.Less(t, strings.Index(msg, "a release before v0.52.0 did"), strings.Index(msg, "tampered with"))
 				})
 			}
 		}
@@ -417,7 +420,9 @@ func TestManifestStorageGuard_AV051ResumeWithoutItsKeyReadsAsBefore(t *testing.T
 			{name: "[K, SSE-S3, SSE-S3]", first: keyed, rest: []*storedObject{&outside, &outside}},
 			{name: "[SSE-S3, K, K]", first: outside, rest: []*storedObject{&keyed, &keyed}},
 			{name: "[K, SSE-S3, K]", first: keyed, rest: []*storedObject{&outside, &keyed}},
-			// Interrupted before its first chunk: the resume stored them all.
+			// The first three objects its final manifest names all come from
+			// the resumed run. (One interrupted before its first partial
+			// manifest records no key: v0.51.x's resume started a new one.)
 			{name: "[SSE-S3, SSE-S3, SSE-S3]", first: outside, rest: []*storedObject{&outside, &outside}, noKey: true},
 		} {
 			for _, rec := range []struct {
@@ -462,6 +467,162 @@ func TestManifestStorageGuard_AV051ResumeWithoutItsKeyReadsAsBefore(t *testing.T
 			}
 		}
 	}
+}
+
+// compacted2586 is R3-B1's dataset of PR #2598's security review, round 3,
+// as dataset prune leaves it: its first versions written with no key, its
+// later ones with sync --kms-key-id K, then a deletion-only sync, v3, which
+// records K, and a prune that compacted v3 (MergeChain). Each pruned version
+// stored one chunk, under its own upload ID, which a compacted version's
+// chunks are sorted by; encs is how those chunks are stored, in that order,
+// so the first three are v3's samples, which it names of uploads the chain
+// has no version of (readVersion.pruned). Every object is stored after B2's
+// cut-off, v3's compacted manifest under K after them. It returns v3, and v4
+// sealed under K over it.
+func compacted2586(t *testing.T, encs ...ObjectEncryption) (v3 *Manifest, objects map[string]storedObject) {
+	t.Helper()
+	k := sealedK1
+	at := keyedResumesSince.Add(24 * time.Hour)
+	objects = map[string]storedObject{}
+	var keyed, outside []*Manifest // newest first, as a chain is
+	for i, e := range encs {
+		id := fmt.Sprintf("20261213-%016x", i+1) // sorted as prune sorts the chunks
+		key := UploadKey("p", id, "shard-0/chunk-0.tar.zst")
+		m := &Manifest{UploadID: id, Prefix: "p", Files: []FileEntry{{Path: fmt.Sprintf("f%d", i), S3Key: key}},
+			Chunks: []ChunkEntry{{S3Key: key}}}
+		objects[key] = storedObject{e, at.Add(time.Duration(i) * time.Minute)}
+		if e.KMS() {
+			m.Encryption = &EncryptionMetadata{DataKMSKeyID: e.KMSKeyID}
+			keyed = append([]*Manifest{m}, keyed...)
+		} else {
+			outside = append([]*Manifest{m}, outside...)
+		}
+	}
+	deletes := &Manifest{UploadID: "v3", Prefix: "p", DeletedPaths: []string{"gone"},
+		Encryption: &EncryptionMetadata{DataKMSKeyID: k.KMSKeyID}}
+	chain := append(append([]*Manifest{deletes}, keyed...), outside...) // the move from no key to K
+	for i := range chain[:len(chain)-1] {
+		chain[i].PreviousManifestID = chain[i+1].UploadID
+	}
+	v3 = MergeChain(chain)
+	v3.PreviousManifestID = "" // as compactVersion writes it
+	require.Equal(t, k.KMSKeyID, v3.Encryption.DataKMSKeyID, "it records K, as v3 did")
+	require.Len(t, v3.Chunks, len(encs))
+	for i, c := range v3.Chunks {
+		require.Equal(t, encs[i], objects[c.S3Key].enc, "chunk %d", i)
+	}
+	objects[UploadKey("p", "v3", ManifestFileNameGZ)] = storedObject{k, at.Add(time.Hour)}
+	objects[chunkOf("v4")] = storedObject{k, at.Add(2 * time.Hour)}
+	objects[UploadKey("p", "v4", EncryptedManifestFileNameGZ)] = storedObject{k, at.Add(2 * time.Hour)}
+	return v3, objects
+}
+
+// readChain2586 is the guard of a read of upload top, whose chain is v4
+// sealed under K over v3 when top is v4, and v3 alone when it is v3.
+func readChain2586(v3 *Manifest, objects map[string]storedObject, top string) *ManifestStorageGuard {
+	k := sealedK1
+	f := &storageFakeS3{objects: map[string]storedObject{}}
+	for key, o := range objects {
+		f.objects[key] = o
+	}
+	srcs := map[string]ManifestSource{"v3": {Bucket: "b", Key: UploadKey("p", "v3", ManifestFileNameGZ)}}
+	chain := []*Manifest{v3}
+	if top == "v4" {
+		v4 := &Manifest{UploadID: "v4", Prefix: "p", PreviousManifestID: "v3",
+			Encryption: &EncryptionMetadata{DataKMSKeyID: k.KMSKeyID}, Chunks: []ChunkEntry{{S3Key: chunkOf("v4")}}}
+		srcs["v4"] = ManifestSource{Bucket: "b", Key: UploadKey("p", "v4", EncryptedManifestFileNameGZ), Encrypted: true,
+			KeyID: k.KMSKeyID}
+		chain = []*Manifest{v4, v3}
+	}
+	return NewManifestStorageGuard(f, "b", "p", top).Chain(NewReadChain("p", chain, srcs))
+}
+
+// TestManifestStorageGuard_ACompactedVersionsPrunedDataOutsideKMSShowsNoKey
+// pins R3-B1 of PR #2598's security review, round 3. A dataset that moved
+// from no key to K, then a deletion-only sync recording K, compacted by
+// dataset prune: the compacted version, v3, records K, and names no data of
+// its own, so its samples are its pruned ancestors' chunks, some outside KMS.
+// B2 (#2582 review round 2), for each sample since M1, left a version sealed
+// over it unchecked whatever is trusted, and called it tampering; so was a
+// sync --encrypt-manifest over it. B2 judges a version's own data: no
+// CargoShip writer since v0.52.0 stores that outside KMS while its manifest
+// records a key. Pruned objects were stored by older versions, whose
+// records are gone, so they show no key outside KMS, as under a manifest
+// that records no key, and the dataset reads as before.
+func TestManifestStorageGuard_ACompactedVersionsPrunedDataOutsideKMSShowsNoKey(t *testing.T) {
+	k := sealedK1
+	sses3 := ObjectEncryption{Algorithm: "AES256"}
+	for _, tc := range []struct {
+		name string
+		encs []ObjectEncryption
+	}{
+		{name: "[SSE-S3, K, K]", encs: []ObjectEncryption{sses3, k, k}},
+		{name: "[K, SSE-S3, K]", encs: []ObjectEncryption{k, sses3, k}},
+		{name: "[K, K, SSE-S3]", encs: []ObjectEncryption{k, k, sses3}},
+		{name: "[SSE-S3, SSE-S3, K]", encs: []ObjectEncryption{sses3, sses3, k}},
+		{name: "[SSE-S3, SSE-S3, SSE-S3], K's chunks after them", encs: []ObjectEncryption{sses3, sses3, sses3, k}},
+	} {
+		v3, objects := compacted2586(t, tc.encs...)
+		t.Run(tc.name, func(t *testing.T) {
+			for _, key := range []string{chunkOf("v4"), v3.Chunks[0].S3Key} {
+				g := readChain2586(v3, objects, "v4").FailReads()
+				_, err := g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(key)})
+				require.NoError(t, err, "%s: a compacted version's pruned data outside KMS shows no key", key)
+				require.NoError(t, g.Err())
+			}
+			require.NoError(t, readChain2586(v3, objects, "v4").CheckHead(context.Background()), "plain verify")
+			require.NoError(t, readChain2586(v3, objects, "v3").WriterKeys([]string{k.KMSKeyID}).WriterSeals(true).
+				CheckChain(context.Background()), "sync --encrypt-manifest --kms-key-id K over it")
+			require.NoError(t, readChain2586(v3, objects, "v4").WriterKeys([]string{k.KMSKeyID}).
+				CheckChain(context.Background()), "a writer under K over v4")
+		})
+	}
+	// Only B2's judgement of data outside KMS is exempted: a pruned object
+	// under another KMS key beside it is a change of key still.
+	t.Run("[K, SSE-S3, Kc]", func(t *testing.T) {
+		assertPrunedKeyChange2586(t, k, sealedK2, sses3, sealedK2)
+	})
+}
+
+// TestManifestStorageGuard_OnlyB2ExemptsPrunedData is the controls of R3-B1:
+// a version's own data outside KMS under a manifest that records a key, since
+// B2's cut-off, still leaves a version sealed over it unchecked; and a
+// compacted version's pruned object under another KMS key than the seal key
+// is still a change of key, which needs both trusted (#2586).
+func TestManifestStorageGuard_OnlyB2ExemptsPrunedData(t *testing.T) {
+	k, kc := sealedK1, sealedK2
+	sses3 := ObjectEncryption{Algorithm: "AES256"}
+	t.Run("a version's own data outside KMS", func(t *testing.T) {
+		at := keyedResumesSince.Add(24 * time.Hour)
+		v1 := sampled2586(storedObject{k, at.Add(time.Hour)}, storedObject{sses3, at}, k.KMSKeyID,
+			&storedObject{k, at}, &storedObject{k, at})
+		_, err := read2562(t, []chainVersion{sealed2562("v3", k), v1}, chunkOf("v3"), trust2562{keys: []string{k.KMSKeyID}})
+		require.Error(t, err)
+		var ue *ManifestUncheckedError
+		require.ErrorAs(t, err, &ue)
+		assert.ErrorIs(t, ue.Err, ErrDataOutsideRecordedKey)
+	})
+	t.Run("a pruned object under another key", func(t *testing.T) {
+		assertPrunedKeyChange2586(t, k, kc, kc)
+	})
+}
+
+// assertPrunedKeyChange2586 asserts that v4, sealed under k over v3,
+// compacted with pruned chunks stored as encs, is refused for kc, a change
+// of key, with only k trusted, and reads with k and kc trusted (#2586).
+func assertPrunedKeyChange2586(t *testing.T, k, kc ObjectEncryption, encs ...ObjectEncryption) {
+	t.Helper()
+	v3, objects := compacted2586(t, append([]ObjectEncryption{k}, encs...)...)
+	read := func(keys ...string) error {
+		g := readChain2586(v3, objects, "v4").TrustKeys(keys).FailReads()
+		_, err := g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(chunkOf("v4"))})
+		return err
+	}
+	err := read(k.KMSKeyID)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrManifestKeyNotTrusted)
+	assert.Contains(t, err.Error(), "is stored with SSE-KMS under "+kc.KMSKeyID)
+	require.NoError(t, read(k.KMSKeyID, kc.KMSKeyID), "both keys trusted")
 }
 
 // TestManifestStorageGuard_AnUnfinishedReStoreUnderTheOldRecordedKeyTakesBothKeys
