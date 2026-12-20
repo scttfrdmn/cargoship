@@ -10,6 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -102,7 +103,7 @@ func treeObjectsStored(ctx context.Context, client s3ListObjectsAPI, bucket, pre
 	last := roots[len(roots)-1]
 	in := &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(tree),
 		StartAfter: aws.String(strings.TrimSuffix(roots[0], "/"))}
-	pages := s3.NewListObjectsV2Paginator(client, in)
+	pages := s3list.NewListObjectsV2Paginator(client, in)
 	var at string // the last key listed
 	for n := 0; pages.HasMorePages(); n++ {
 		if n == len(roots) {
@@ -139,7 +140,7 @@ func rootsFrom(ctx context.Context, client s3ListObjectsAPI, bucket string, root
 		case at > root:
 			continue // passed
 		}
-		pages := s3.NewListObjectsV2Paginator(client, in)
+		pages := s3list.NewListObjectsV2Paginator(client, in)
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {

@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -299,7 +300,7 @@ func rootHoldingObjects(ctx context.Context, c s3.ListObjectsV2APIClient, bucket
 	[]*rootedListing) {
 	var failed []*rootedListing
 	for _, root := range roots {
-		out, err := c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root),
+		out, err := s3list.ListObjectsV2(ctx, c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root),
 			MaxKeys: aws.Int32(1)})
 		if err != nil {
 			failed = append(failed, &rootedListing{root: root, err: fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)})
@@ -343,7 +344,7 @@ func ownFileKeys(m *manifest.Manifest, prefix string) map[string]bool {
 func finalManifestRoot(ctx context.Context, c s3.ListObjectsV2APIClient, bucket string, roots []string,
 	files map[string]bool) (string, error) {
 	for _, root := range roots {
-		pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+		pages := s3list.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
 			Prefix: aws.String(root + "manifest")})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
@@ -458,7 +459,7 @@ func listRootedUploadIDs(ctx context.Context, c s3.ListObjectsV2APIClient, bucke
 	err error) {
 	seen, partial := map[string]bool{}, map[string]bool{}
 	var partialOrder []string
-	pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(base)})
+	pages := s3list.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(base)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
@@ -870,7 +871,7 @@ func rootedReadGrants(bucket, prefix, root string) string {
 // the error (#2549): rootedOrphanError then says whether a manifest is there
 // can't be told, not that there is none.
 func finalManifestUnder(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, root string) (string, error) {
-	pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+	pages := s3list.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {

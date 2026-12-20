@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
@@ -2563,7 +2564,7 @@ func autoDetectResumeUploadID(ctx context.Context, lister s3.ListObjectsV2APICli
 	partials := map[string]*partial{}
 	completed := map[string]bool{}
 	for _, listPrefix := range manifest.UploadsPrefixes(prefix) {
-		pager := s3.NewListObjectsV2Paginator(lister, &s3.ListObjectsV2Input{
+		pager := s3list.NewListObjectsV2Paginator(lister, &s3.ListObjectsV2Input{
 			Bucket: aws.String(bucket), Prefix: aws.String(listPrefix),
 		})
 		for pager.HasMorePages() {
