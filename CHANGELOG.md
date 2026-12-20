@@ -37,9 +37,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   `sync --force --kms-key-id NEW --encrypt-manifest` (for a fleet writer, the one a refused cycle
   names in full).
 - **`delete` lists `/PREFIX/uploads/` and `/PREFIX//uploads/` for a dataset with a version a release
-  before v0.51.0 wrote** (#2141), and for one with a version that records a rooted prefix. A role
-  whose `s3:ListBucket` covers only `PREFIX/*` is refused, and nothing is deleted, with no flag past
-  it: allow those two prefixes too.
+  before v0.51.0 wrote** (#2141, #2545), and for one with a version that records a rooted prefix. A
+  role whose `s3:ListBucket` covers only `PREFIX/*` is refused, and nothing is deleted, with no flag
+  past it: allow those two prefixes too.
 - **New exit 2s:** a config file that sets one of the `security` keys nothing enforces
   (`allowed_regions`, `allowed_storage_classes`, `blocked_extensions`, `max_file_size`) refuses
   `upload`, `sync`, `create upload`, `resume`, `migrate` and `ghostship run`, and
@@ -49,19 +49,20 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   #2386); `create upload --shards` over 32 (#1440); `--interval` with `--once` (#2316); tracing,
   alert-channel and observability flags that do nothing (#2316); `scuttle --prefix ""` (#2315);
   `upload --git-metadata` outside a git work tree (#2317); and `dataset diff` with a selector that
-  can't name a version, or that names nothing in the listing other than a version number it lacks
-  (#2319).
+  can't name a version, or that names nothing in the listing, though one naming a version number the
+  listing lacks (`v99`) still exits 1 (#2319).
 - **New exit 1s:** `fleet monitor --once` for a writer that warned or a budget it couldn't check
   (#2327, #2352); `upload --resume` when the resume states can't be read (#2385); a failed
   `upload --dvc-stage` or git run (#2317); `migrate --delete-original` whose delete failed (#2320);
   `resume clean` that couldn't remove everything (#2319); `balance --dry-run` of a copy (#2450);
-  `delete` of an upload held rooted under both roots, of one whose rooted listing fails, and of one
-  with no manifest whose objects are under a rooted root (#2141); `delete` of a copy of an
-  interrupted upload whose partial manifest records the rooted prefix (#2514), and of an upload a
-  version under `/p/uploads/` it can't read may build on (#2543), both of which v0.53.0 deleted with
-  exit 0; a `delete` that ends in `Deletion incomplete` as its role may list the cleaned prefix but
-  not delete there (#2568); `scuttle` while a rooted root holds an upload's data (#2141); and an
-  error a command meets as it runs, whatever path it quotes, which exited 2 (#2319).
+  `delete` whose listing of `/p/uploads/` or `/p//uploads/`, for the versions that depend on the
+  upload, fails, and of an upload with no manifest whose objects are under a rooted root (#2141,
+  #2545); `delete` of a copy of an interrupted upload whose partial manifest records the rooted
+  prefix (#2514), and of an upload a version under `/p/uploads/` it can't read may build on (#2543),
+  both of which v0.53.0 deleted with exit 0; a `delete` that ends in `Deletion incomplete` as its
+  role may list the cleaned prefix but not delete there (#2568); `scuttle` while a rooted root holds
+  an upload's data (#2141); and an error a command meets as it runs, whatever path it quotes, which
+  exited 2 (#2319).
 - **Signals:** `sync`, `migrate` and `ghostship run --once` exit 130 or 143 on SIGINT or SIGTERM
   (#2314, #2392).
 - **Output:** warnings from uploads, syncs and resumes are on stderr (#2420, #1440). On Windows,
@@ -152,8 +153,8 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
 - **`migrate`** says when its final manifest may or may not be stored, and names the upload to
   check before migrating again (#2314, #1622). `--delete-original` exits 1 when the delete of the
   original fails (#2320).
-- **A 32-bit build's `hash_based` load balancing no longer panics** (#2560): `pkg/aws/s3` takes its
-  batch index in `uint32`.
+- **A 32-bit build's `hash_based` load balancing no longer panics** (#2560, library only):
+  `pkg/aws/s3` takes its batch index in `uint32`.
 
 ### Fixed: resumes
 - **A resume re-reads what the interrupted run stored** (#2369). It skipped a stored file on its
@@ -212,9 +213,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
 - **`dataset prune` names a file/directory type change** as the cause of an unrecorded-drops
   refusal (#2299).
 - **`dataset prune`'s refusal of a dataset held rooted names the way to prune it** (#2594): move
-  each such version's objects under `PREFIX/uploads/<id>/`, or `delete` the version (newest first,
-  once a full version builds on none of them). v0.52.0 and v0.53.0 said to keep its versions until
-  #2141 was fixed, and #2141's fix doesn't change prune.
+  each such version's objects under `PREFIX/uploads/<id>/`, or `delete` the version (once a full
+  version builds on none of them, deleting the versions before it newest first). v0.52.0 and v0.53.0
+  said to keep its versions until #2141 was fixed, and #2141's fix doesn't change prune.
 - **`balance --execute` that moves nothing stores nothing** (#2542).
 - **`delete` deletes an upload stored under `/p/uploads/<id>/`** by a release before v0.44.0
   (#2141), where v0.53.0 refused, and records what it deletes there in the budget store (#2583). It
@@ -267,9 +268,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
 - **Plain `verify` HEADs a compacted deletion-only version's pruned objects** (#2495), and an
   encrypted version's own data (#2300).
 - **`verify --deep` reports the files a version's mark accepted as unresolved** (#1940).
-- **A plaintext version judged by an older version's data says its own wasn't seen** (#2570), and to
-  check that its data objects are there and readable before trusting it, where it blamed the key.
-  The verdict is unchanged.
+- **A plaintext version judged by an older version's data says its own wasn't seen** (#2570), in
+  every reader's refusal and in plain `verify`, and to check that its data objects are there and
+  readable before trusting it, where it blamed the key. The verdict is unchanged.
 
 ### Fixed: budgets and cost
 - **Accrual documents with `resumed`, or with `small_objects` in STANDARD_IA, ONEZONE_IA or
@@ -394,8 +395,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   P2 items (#2329).
 - **Fleet monitor's new conditions** on the alerts and exit-codes pages (#2304, #2327).
 - **v0.53.0's real-AWS report row** in the verification report (#2190).
-- **Where `allow_scope_expansion` goes, and removing the stray-prefix copies a v0.31.0–v0.43.x
-  direct upload left**, in the resuming guide and a troubleshooting row (#2596).
+- **Where `allow_scope_expansion` goes, and removing what an interrupted v0.31.0–v0.43.x direct
+  upload to a prefix such as `x//y` left under `x/y/uploads/<id>/`**, in the resuming guide and a
+  troubleshooting row (#2596).
 
 ### Testing
 - **Date-dependent tests fixed** (#2350, #2445, #2446): budget gate and adoption tests used the
