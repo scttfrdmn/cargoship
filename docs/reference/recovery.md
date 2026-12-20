@@ -1045,15 +1045,26 @@ steps
 Otherwise treat it as an incident.
 
 If the refusal names two data objects of one plaintext version, one under each
-key, and says its `sampled data is under two keys`, that version's data is
-stored under both
-([#2586](https://github.com/scttfrdmn/cargoship/issues/2586)). A re-store of its
-objects in place under a new key that isn't finished leaves it so: finish it,
-with every object of the upload under the new key, its manifest too. So does a
-version `dataset prune` compacted that names its pruned ancestors' objects from
-both sides of a key rotation, and an upload a resume before v0.52.0 continued
-under another key: trust both keys, as above, if both are the dataset's, or
-write a full version. Otherwise someone stored an object under their key over one
+key (`…, and its data object … under KMS key …`), that version's data is stored
+under both ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586)). The
+read compares the first three objects the version's manifest names. These leave
+a version so:
+- A re-store of its objects in place under a new key that isn't finished, which
+  the refusal may say (`sampled data is under two keys`). Finish it, with every
+  object of the upload under the new key, its manifest too. When its manifest
+  records the old key (`--kms-key-id OLD`), that isn't enough: the data then
+  disagrees with what the manifest records, a change of key
+  ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)), and it reads
+  with both keys trusted, as above, or after a full version.
+- A version `dataset prune` compacted that names its pruned ancestors' objects
+  from both sides of a key rotation.
+- An upload a resume before v0.52.0 continued under another key.
+- An upload whose `--kms-key-id` alias was re-pointed to another key while it
+  ran.
+
+For the last three, trust every key the refusal names, as above, if each is the
+dataset's, or write a full version (`sync --force --kms-key-id KEY
+--encrypt-manifest`). Otherwise someone stored an object under their key over one
 of the version's, with its manifest again, and the dataset was tampered with:
 treat it as an incident.
 
