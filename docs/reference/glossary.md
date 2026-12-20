@@ -301,7 +301,7 @@ restores those bytes. `cargoship balance <version> --repair`, then the same with
 `--execute`, points it back at its original chunk when that chunk still holds
 its own bytes. Since v0.54.0 `dataset prune`, `delete` and `balance --execute`
 refuse a version with one until it is repaired
-([#2450](https://github.com/scttfrdmn/cargoship/issues/2450)). See [verifying](/guides/verifying#files-an-old-balance-moved).
+([#1940](https://github.com/scttfrdmn/cargoship/issues/1940), [#2450](https://github.com/scttfrdmn/cargoship/issues/2450)). See [verifying](/guides/verifying#files-an-old-balance-moved).
 
 <a id="mixed-roots"></a>**Mixed roots** — A version chain whose versions record
 different [source roots](#source-root), as an `upload --incremental` of a parent
@@ -508,7 +508,11 @@ data (the objects are missing, or S3 refuses their `HEAD`s), a `HEAD` there
 fails (a throttle or 5xx the retries didn't outlast, or a network failure), or
 the data there was [stored over](#stored-over). No flag can name a key that
 isn't shown, so reads refuse it whatever is [trusted](#trusted-key), and the
-writers refuse to build on it ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515), [#2541](https://github.com/scttfrdmn/cargoship/issues/2541), [#2569](https://github.com/scttfrdmn/cargoship/issues/2569)). After a failure S3 may not repeat, run the command again.
+writers refuse to build on it ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515), [#2541](https://github.com/scttfrdmn/cargoship/issues/2541), [#2569](https://github.com/scttfrdmn/cargoship/issues/2569)).
+A writer that S3 refuses those `HEAD`s (403), as it refuses a write-only fleet
+writer, can't tell whether the data is there: it builds on the version, judged
+by the key its manifest records, and notes that it couldn't check the data
+([#2569](https://github.com/scttfrdmn/cargoship/issues/2569)). After a failure S3 may not repeat, run the command again.
 
 <a id="unresolved"></a>**UNRESOLVED** — A `verify --deep` result for a file a
 balance of v0.31.0 to v0.51.1 moved that nothing vouches for: it has no

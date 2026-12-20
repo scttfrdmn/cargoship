@@ -1371,7 +1371,8 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
 - Since v0.54.0 a sync builds only on encrypted versions sealed under its own
   `--kms-key-id`, or a key `--trust-manifest-key` names, and judges a version it
   seals over a plaintext one by the key of the data below
-  ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). So after a move
+  ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363),
+  [#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). So after a move
   to a new key, including an alias re-pointed at one, pass
   `--trust-manifest-key OLD_KEY_ARN` on each run while a version under the old
   key is in the chain, or write one full version under the new key with `sync

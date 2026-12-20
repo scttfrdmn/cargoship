@@ -142,12 +142,16 @@ bucket's default encryption stores objects under.
   signed fleet config's `trust_manifest_keys`. Or write one full version under
   the new key: `sync --force --kms-key-id NEW --encrypt-manifest`. A key you
   don't know means someone else stored the version.
-- **Still not caught.** Below a sealed version, a version's manifest stored
-  again under someone else's key, with one of its sampled data objects under
-  that key, and each of the others under it too, deleted, or refused with a
-  403. Only the bucket's controls close that:
-  versioning with S3 Object Lock, and no `s3:PutObject` on the prefix for roles
-  you don't trust ([#2569](https://github.com/scttfrdmn/cargoship/issues/2569),
+- **Still not caught.** Anyone who may use one of the dataset's keys can seal a
+  manifest the check accepts, and a plaintext manifest that names no data can
+  replace a version with no key at all (see **What it can't detect**, below).
+  Below a sealed version, a version's manifest stored again under someone
+  else's key, with one of its sampled data objects under that key and each of
+  the others under it too, deleted, or refused with a 403, isn't caught
+  either. Only denying `s3:PutObject` on the prefix to roles you don't trust
+  prevents these. Versioning with S3 Object Lock keeps each overwrite for an
+  audit to find and recover from
+  ([#2569](https://github.com/scttfrdmn/cargoship/issues/2569),
   [#2586](https://github.com/scttfrdmn/cargoship/issues/2586)).
 :::
 
