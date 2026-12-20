@@ -612,6 +612,22 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   leaves behind when they replace an encrypted manifest with a plaintext one, say
   one that leaves files out. A manifest written before the v0.44.0 release gets a
   warning instead, since CargoShip stored them that way then.
+- **What `dataset prune` does with one.** Since v0.55.0, before it plans
+  anything, in a dry run too, prune judges each version it keeps, and the
+  versions each builds on, as `sync` judges the chain it builds on. It refuses
+  one a read refuses: exit `1`, nothing changed
+  ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). Before, a
+  plaintext version planted at a dataset's head with `s3:PutObject` alone,
+  recording files deleted, was kept and compacted. Prune stored the compaction
+  under the dataset's key, with the operator's credentials, and deleted those
+  files' data for good. Readers then trusted the compaction, so `verify --deep`
+  passed. The compaction judges the chain again as it reads it, before it stores
+  anything. It is stored under the KMS key its data was found under, or, when
+  none of it is under one, the key its manifest is stored under. The key the
+  manifest's content records isn't used: whoever wrote the manifest chose it.
+  `--trust-plaintext-manifest` prunes such a chain anyway. The compaction it
+  then stores is under its data's key, so readers trust it without the flag.
+  Pass the flag only once you know the manifest is genuine.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
   version that builds on a version whose manifest is encrypted is judged against

@@ -13,6 +13,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 )
 
@@ -44,6 +45,18 @@ type writeOptions struct {
 	createOnly bool
 	unchanged  *ManifestSource
 	sent       *SentObject
+	under      *string // StoredUnder's KMS key
+}
+
+// StoredUnder stores the manifest object under KMS key kmsKeyID, or, for "",
+// under the bucket's default encryption, whatever KMS key the manifest
+// records for its data, which UploadToS3 stores it under otherwise
+// (#1016). A writer that stores a manifest of content it didn't write, as
+// dataset prune stores a version's compaction, stores it under the key its
+// data was found under, which a read judges it by (#2614): that the content
+// records a key shows only that whoever wrote it chose that one.
+func StoredUnder(kmsKeyID string) WriteOption {
+	return func(o *writeOptions) { o.under = &kmsKeyID }
 }
 
 // IfUnchanged stores the manifest only if the object at its key is the one
@@ -235,6 +248,12 @@ func putManifestObject(ctx context.Context, client *s3.Client, in *s3.PutObjectI
 	var o writeOptions
 	for _, opt := range opts {
 		opt(&o)
+	}
+	if o.under != nil {
+		in.ServerSideEncryption, in.SSEKMSKeyId = "", nil
+		if *o.under != "" {
+			in.ServerSideEncryption, in.SSEKMSKeyId = types.ServerSideEncryptionAwsKms, aws.String(*o.under)
+		}
 	}
 	// #2090: a condition that can't apply fails the write before anything
 	// is sent, so RecordSent records nothing.

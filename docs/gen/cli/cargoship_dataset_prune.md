@@ -88,6 +88,21 @@ GLACIER_IR). A prune that keeps being refused, on a schedule, pays them each
 run. The compaction's own check reuses these reads. A release before v0.54.0
 doesn't check.
 
+Before it plans anything, in a dry run too, prune judges each version it
+keeps, and the versions each builds on, as a read of it does and as sync
+judges the chain it builds on, by how their manifests and data are stored
+(https://github.com/scttfrdmn/cargoship/issues/2614): a plaintext manifest
+of data under a KMS key must be stored under that key, as CargoShip has
+stored one since v0.44.0. When a version isn't trusted, prune changes
+nothing and exits 1: someone who may write to the bucket but not use the key
+may have planted it, to have prune delete the data of the files it records
+deleted. --trust-plaintext-manifest prunes it anyway, as readers read it with
+that flag. Each version costs a HEAD or two. The compaction judges the chain
+again as it reads it, before it stores anything, and is stored, with its
+backup, under the KMS key the version's data was found under, or, when none
+of it is under one, the key its manifest is stored under: not the key the
+manifest's content records, which whoever wrote it chose.
+
 Before it changes anything, in a dry run too, prune checks that every object
 the kept versions name, as each will be once compacted, is stored. When one
 isn't, it changes nothing, exits 1, and names the version and the objects,
@@ -198,15 +213,16 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
 ### Options
 
 ```
-      --accept-unresolved      Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, and verify --deep keeps reporting them. It accepts MISBALANCED and UNRESOLVED files only in a copy, which balance --repair refuses; balance --repair repairs or accepts them in any other version
-      --allow-dropping-files   Prune a dataset whose kept versions don't track deletes even though files that only the pruned versions hold leave the backup
-      --allow-mixed-roots      Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
-      --dataset-id string      Dataset ID to prune (from 'cargoship dataset list')
-      --dry-run                Preview what would be pruned without deleting
-      --force                  Skip the confirmation prompt
-  -h, --help                   help for prune
-      --keep-last int          Keep the newest N versions; delete older ones (required, >= 1)
-  -r, --region string          AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --accept-unresolved          Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, and verify --deep keeps reporting them. It accepts MISBALANCED and UNRESOLVED files only in a copy, which balance --repair refuses; balance --repair repairs or accepts them in any other version
+      --allow-dropping-files       Prune a dataset whose kept versions don't track deletes even though files that only the pruned versions hold leave the backup
+      --allow-mixed-roots          Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
+      --dataset-id string          Dataset ID to prune (from 'cargoship dataset list')
+      --dry-run                    Preview what would be pruned without deleting
+      --force                      Skip the confirmation prompt
+  -h, --help                       help for prune
+      --keep-last int              Keep the newest N versions; delete older ones (required, >= 1)
+  -r, --region string              AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --trust-plaintext-manifest   Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
 ```
 
 ### Options inherited from parent commands
