@@ -6,11 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os/signal"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"text/tabwriter"
 	"time"
 	"unicode"
@@ -502,8 +501,11 @@ Examples:
 				return fmt.Errorf("load cost manager (needed for alerting): %w", mErr)
 			}
 
-			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
-			defer stop()
+			// #2613: signalHandler, as the uploads catch signals, reports the
+			// one that stopped it, so a --once check it stopped exits 130 or
+			// 143 (fleetMonitorStopped).
+			ctx, caught, stopSignals := signalHandler(cmd.Context())
+			defer stopSignals()
 
 			// #1613: each writer's instance ids, across this monitor's passes.
 			instances := newInstanceTracker()
@@ -703,7 +705,9 @@ Examples:
 			if !once {
 				logger.Info("fleet monitor started", "threshold", threshold.String(), "interval", interval.String())
 			}
-			return runLoop(ctx, interval, once, check)
+			err = runLoop(ctx, interval, once, check)
+			stopSignals() // a signal delivered before this is caught too
+			return fleetMonitorStopped(logger, caught(), once, err)
 		},
 	}
 	cmd.Flags().DurationVar(&threshold, "threshold", fleet.DefaultStaleThreshold, "Age since last check-in after which a writer is considered stale, or twice the cycle its heartbeat reports when that is longer")
@@ -717,6 +721,44 @@ Examples:
 	_ = cmd.Flags().MarkHidden("min-interval")
 	return cmd
 }
+
+// fleetMonitorStopped is the error of a fleet monitor that caught sig (nil if
+// none) and ended with err (#2613). A --once check the signal stopped, as its
+// listing failed with the cancellation (stoppedBySignal), exits 130 or 143, as
+// `ghostship run --once` does (#2392). It exited 1, the code of an unhealthy
+// fleet, so cron couldn't tell an interrupted check from a failed one. A
+// --once check that judged the fleet before the stop reports what it found,
+// with a warning that the signal arrived. The interval loop exits 0 on a
+// signal, as the agent does: a stop is how a daemon ends.
+func fleetMonitorStopped(logger *slog.Logger, sig os.Signal, once bool, err error) error {
+	switch {
+	case sig == nil || !once:
+		return err
+	case stoppedBySignal(sig, err):
+		return &fleetMonitorInterruptedError{InterruptedError: &InterruptedError{Signal: sig}}
+	case err != nil:
+		logger.Warn("a signal arrived as the check failed on its own; its error is reported, not an interruption",
+			"signal", signalName(sig))
+	}
+	return err
+}
+
+// fleetMonitorInterruptedError is a `fleet monitor --once` whose check SIGINT
+// or SIGTERM stopped (#2613). It unwraps to the *InterruptedError, so it exits
+// 130 or 143.
+type fleetMonitorInterruptedError struct {
+	*InterruptedError
+}
+
+// Error names the signal, and that the check didn't complete.
+func (e *fleetMonitorInterruptedError) Error() string {
+	return fmt.Sprintf("fleet monitor --once interrupted by %s before its check completed; run it again",
+		signalName(e.Signal))
+}
+
+// Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and
+// 143 for SIGTERM.
+func (e *fleetMonitorInterruptedError) Unwrap() error { return e.InterruptedError }
 
 func newFleetLockStatusCmd() *cobra.Command {
 	var (
