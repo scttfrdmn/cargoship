@@ -696,6 +696,16 @@ manifest key (or remove the delete marker over the encrypted manifest), then run
 `verify --deep` again. Rotate the credentials that wrote it, and review who can
 write to the bucket. See the [security model](/project/security#plaintext-manifests-over-kms-encrypted-data).
 
+Since v0.55.0 `balance --execute`, its dry run and `--repair` make this check
+of the upload's version chain before they plan or write anything.
+`--execute` and `--repair --execute` refuse such a manifest, exit `1`, and
+change nothing. A dry run says the run would be refused, and exits `1`
+([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). Before, a
+balance rewrote the files such a manifest names into new chunks outside KMS
+and deleted the chunks under the key, and `--repair --execute` stored it again
+under the key its content records, after which readers trusted it. For a
+genuine manifest, pass `balance --trust-plaintext-manifest`.
+
 `sync`, `upload --incremental` and a `ghostship` cycle make the same check of
 the version chain they build on, and refuse such a manifest too: `sync` and
 `upload --incremental` exit `1`, and a cycle fails with the refusal as the

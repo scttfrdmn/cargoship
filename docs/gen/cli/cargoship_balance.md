@@ -118,6 +118,21 @@ would be refused, exit 1, as it does of a copied or moved upload, which
 encrypted manifest whose content records no manifest encryption: CargoShip
 seals only a manifest that records it, so another writer stored it (#2463).
 
+Since v0.55.0, --execute, --dry-run and --repair also judge the upload's
+version chain as a read of it does, and as sync judges the chain it builds
+on, by how its manifests and data are stored, before anything is planned or
+written (https://github.com/scttfrdmn/cargoship/issues/2614): a plaintext
+manifest of data under a KMS key must be stored under that key, as
+CargoShip has stored one since v0.44.0. --execute and --repair --execute
+refuse one that isn't, exit 1, with nothing changed: someone who may write
+to the bucket but not use the key may have stored it, with its encryption
+left out, to have balance rewrite the upload's chunks outside KMS and delete
+the ones under the key. A dry run shows its plan, or its report, and says
+the run would be refused, exit 1. --trust-plaintext-manifest balances it
+anyway, as readers read it with that flag. A version whose chain can't be
+read is refused too. This costs a GET of each manifest the version builds
+on, and a HEAD or two of each version's data.
+
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
 of it, as --execute does, and reads it back to check it. Run on a version
@@ -156,17 +171,18 @@ cargoship balance <s3://bucket/prefix/uploads/upload-id> [flags]
 ### Options
 
 ```
-      --accept-unresolved   With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved; the mark also lets dataset prune and delete remove the version, and balance rebalance it. With --execute or --dry-run, rebalance an upload with moved files whose order can't be told (ORDER UNKNOWN)
-      --dry-run             Show rebalancing plan without executing
-      --execute             Execute rebalancing (modifies data)
-  -f, --format string       Output format (table, json); json reports the analysis, or --repair's report, not --dry-run or --execute (default "table")
-  -h, --help                help for balance
-      --profile string      AWS profile to use
-      --region string       AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --repair              Repair the files a balance before v0.52.0 moved that hold another version's bytes, pointing each back at its original chunk (#1940); a dry run unless --execute
-      --tag-chunks          Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)
-      --threshold float     Imbalance threshold: the largest shard over the average (max/avg ratio), 1 or more (default 2)
-      --yes                 With --execute, don't ask before deleting chunks younger than their storage class's minimum storage duration, which S3 bills as an early deletion
+      --accept-unresolved          With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved; the mark also lets dataset prune and delete remove the version, and balance rebalance it. With --execute or --dry-run, rebalance an upload with moved files whose order can't be told (ORDER UNKNOWN)
+      --dry-run                    Show rebalancing plan without executing
+      --execute                    Execute rebalancing (modifies data)
+  -f, --format string              Output format (table, json); json reports the analysis, or --repair's report, not --dry-run or --execute (default "table")
+  -h, --help                       help for balance
+      --profile string             AWS profile to use
+      --region string              AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --repair                     Repair the files a balance before v0.52.0 moved that hold another version's bytes, pointing each back at its original chunk (#1940); a dry run unless --execute
+      --tag-chunks                 Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)
+      --threshold float            Imbalance threshold: the largest shard over the average (max/avg ratio), 1 or more (default 2)
+      --trust-plaintext-manifest   Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
+      --yes                        With --execute, don't ask before deleting chunks younger than their storage class's minimum storage duration, which S3 bills as an early deletion
 ```
 
 ### Options inherited from parent commands

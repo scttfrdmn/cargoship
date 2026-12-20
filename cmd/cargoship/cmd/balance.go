@@ -38,6 +38,7 @@ var (
 	balanceYes       bool
 	balanceRepair    bool
 	balanceAccept    bool
+	balanceTrust     bool // --trust-plaintext-manifest (#2614)
 )
 
 // NewBalanceCmd creates the balance command for analyzing shard balance
@@ -159,6 +160,21 @@ would be refused, exit 1, as it does of a copied or moved upload, which
 encrypted manifest whose content records no manifest encryption: CargoShip
 seals only a manifest that records it, so another writer stored it (#2463).
 
+Since v0.55.0, --execute, --dry-run and --repair also judge the upload's
+version chain as a read of it does, and as sync judges the chain it builds
+on, by how its manifests and data are stored, before anything is planned or
+written (https://github.com/scttfrdmn/cargoship/issues/2614): a plaintext
+manifest of data under a KMS key must be stored under that key, as
+CargoShip has stored one since v0.44.0. --execute and --repair --execute
+refuse one that isn't, exit 1, with nothing changed: someone who may write
+to the bucket but not use the key may have stored it, with its encryption
+left out, to have balance rewrite the upload's chunks outside KMS and delete
+the ones under the key. A dry run shows its plan, or its report, and says
+the run would be refused, exit 1. --trust-plaintext-manifest balances it
+anyway, as readers read it with that flag. A version whose chain can't be
+read is refused too. This costs a GET of each manifest the version builds
+on, and a HEAD or two of each version's data.
+
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
 of it, as --execute does, and reads it back to check it. Run on a version
@@ -203,6 +219,7 @@ Examples:
 	cmd.Flags().BoolVar(&balanceTagChunks, "tag-chunks", false, tagChunksFlagHelp) // #1077
 	cmd.Flags().BoolVar(&balanceYes, "yes", false, "With --execute, don't ask before deleting chunks younger than their storage class's minimum storage duration, which S3 bills as an early deletion")
 	cmd.Flags().BoolVar(&balanceRepair, "repair", false, "Repair the files a balance before v0.52.0 moved that hold another version's bytes, pointing each back at its original chunk (#1940); a dry run unless --execute")
+	addTrustPlaintextManifestFlag(cmd, &balanceTrust) // #2614
 	cmd.Flags().BoolVar(&balanceAccept, "accept-unresolved", false, "With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved; the mark also lets dataset prune and delete remove the version, and balance rebalance it. With --execute or --dry-run, rebalance an upload with moved files whose order can't be told (ORDER UNKNOWN)")
 
 	// Mark execute and dry-run as mutually exclusive
@@ -325,9 +342,29 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// #2614: and the version's chain is one a read trusts, before anything
+	// is planned or written. --execute and --repair --execute refuse; a dry
+	// run says the run would be refused.
+	var untrusted error
+	if balanceExecute || balanceDryRun || balanceRepair {
+		if untrusted = judgeBalanceChain(ctx, cmd.ErrOrStderr(), s3Client, kmsClient, bucket, prefix, m, src,
+			balanceTrust); untrusted != nil && balanceExecute {
+			return untrusted
+		}
+	}
+
 	if balanceRepair {
-		return runBalanceRepair(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix,
+		err := runBalanceRepair(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix,
 			balanceRepairOptions{execute: balanceExecute, accept: balanceAccept, json: balanceFormat == "json"})
+		if untrusted == nil || (err != nil && !errors.Is(err, ErrSilent)) {
+			return err
+		}
+		text := cmd.OutOrStdout()
+		if balanceFormat == "json" {
+			text = cmd.ErrOrStderr() // #894: stdout is the JSON report alone
+		}
+		_, _ = fmt.Fprintf(text, "\n⛔ This balance --repair --execute would be REFUSED: %v\n", untrusted)
+		return ErrSilent
 	}
 
 	// If execute or dry-run, perform rebalancing
@@ -347,10 +384,10 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun); err != nil {
 			return err
 		}
-		if relocated == nil && refusal == nil {
+		if relocated == nil && refusal == nil && untrusted == nil {
 			return nil
 		}
-		for _, why := range []error{relocated, refusal} {
+		for _, why := range []error{relocated, refusal, untrusted} {
 			if why != nil {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n⛔ This balance --execute would be REFUSED: %v\n", why)
 			}
@@ -374,6 +411,55 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	default:
 		return fmt.Errorf("unsupported format: %s", balanceFormat)
 	}
+}
+
+// judgeBalanceChain refuses the balance of m, the manifest of the upload a
+// balance reads, read from src in bucket under prefix, when its version
+// chain isn't one a read of it trusts (#2614): judged as sync judges the
+// chain it builds on (CheckChain), by how its manifests and data are stored,
+// which reads no data. Balance --execute rewrites the files m names into new
+// chunks, deletes the chunks it vacates, and stores m again, and --repair
+// --execute stores m again, all on m's word, and refused an upload under a
+// KMS key only by what m's content records (#903). So a manifest stored
+// again by anyone who may PutObject, with its encryption left out, had the
+// upload's chunks rewritten outside KMS and those under the key deleted. The
+// chain is read as a read of the version resolves it, each manifest m builds
+// on with a GET, decrypted with kmsClient, which also resolves an alias a
+// version records its data key by. trust is --trust-plaintext-manifest.
+// warn gets the guard's notes.
+func judgeBalanceChain(ctx context.Context, warn io.Writer, s3Client *s3.Client, kmsClient *kms.Client, bucket,
+	prefix string, m *manifest.Manifest, src manifest.ManifestSource, trust bool) error {
+	srcs := map[string]manifest.ManifestSource{m.UploadID: src}
+	chain := []*manifest.Manifest{m}
+	if m.PreviousManifestID != "" {
+		resolved, err := manifest.ResolveChain(ctx, m, func(ctx context.Context, id string) (*manifest.Manifest, error) {
+			pm, psrc, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, id,
+				manifest.DownloadOptions{})
+			if err == nil {
+				srcs[id] = psrc
+			}
+			return pm, err
+		})
+		if err != nil {
+			return fmt.Errorf("refusing to balance %s, so nothing was changed: its version chain, which balance "+
+				"judges as a read does before it writes, can't be read: %w", m.UploadID, err)
+		}
+		chain = resolved
+	}
+	g := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, m.UploadID).
+		Chain(manifest.NewReadChain(prefix, chain, srcs)).Trust(trust)
+	if kmsClient != nil {
+		g.AliasResolver(kmsClient)
+	}
+	if err := g.CheckChain(ctx); err != nil {
+		return fmt.Errorf("refusing to balance %s, so nothing was changed: its version chain isn't one a read trusts, "+
+			"and balance would rewrite the files it names into new chunks, delete the chunks it vacates, and store "+
+			"its manifest again, on its word: %w", m.UploadID, err)
+	}
+	for _, n := range g.Notes() {
+		_, _ = fmt.Fprintf(warn, "⚠️  %s\n", n)
+	}
+	return nil
 }
 
 // balanceReads names the upload a balance reads in refuseUnclaimedSeal's

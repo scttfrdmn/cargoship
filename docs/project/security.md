@@ -666,6 +666,20 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   days). Then pass it to `--trust-manifest-key`. If it
   is no key the alias named, someone else stored the encrypted version again
   ([recovery](/reference/recovery#an-encrypted-manifest-sealed-under-another-key)).
+- **What `balance` does with one.** Since v0.55.0 `balance --execute`, its dry
+  run and `--repair` judge the upload's version chain as `sync` judges the chain
+  it builds on, before they plan or write anything
+  ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). `--execute`
+  and `--repair --execute` refuse a chain a read refuses: exit `1`, nothing
+  changed. A dry run shows its plan or report, says the run would be refused,
+  and exits `1`. Before, balance refused an upload under a KMS key only by what
+  its manifest's content records (#903). So a manifest stored again with
+  `s3:PutObject` alone, its encryption left out, had balance rewrite the files
+  it names into new chunks outside KMS and delete the chunks under the key. One
+  stored outside KMS that kept its encryption had `--repair --execute` store it
+  again under the key it records, with the operator's credentials, and readers
+  then trusted it. `--trust-plaintext-manifest` balances such a chain anyway.
+  Pass it only once you know the manifest is genuine.
 - **Data stored over since its manifest.** A version is judged by the first of
   its data objects found (of up to three it samples). One outside KMS shows no
   key. So someone who can write

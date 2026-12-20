@@ -41,8 +41,9 @@ type balanceRepairReport struct {
 // it writes no chunk and deletes none, and it doesn't rebalance, so they
 // would be accepted and ignored. Without --repair, it refuses --yes and
 // --tag-chunks without --execute (#2213), for the same reason, and
-// --accept-unresolved without --execute or --dry-run, which check the
-// upload (#2450): the analysis checks nothing.
+// --accept-unresolved and --trust-plaintext-manifest without --execute or
+// --dry-run, which check the upload (#2450, #2614): the analysis checks
+// nothing.
 func refuseBalanceRepairFlags(cmd *cobra.Command) error {
 	repair, _ := cmd.Flags().GetBool("repair")
 	if !repair {
@@ -50,6 +51,10 @@ func refuseBalanceRepairFlags(cmd *cobra.Command) error {
 		dryRun, _ := cmd.Flags().GetBool("dry-run")
 		if cmd.Flags().Changed("accept-unresolved") && !execute && !dryRun {
 			return fmt.Errorf("%w: --accept-unresolved goes with --repair, --execute or --dry-run", ErrUsage)
+		}
+		if cmd.Flags().Changed("trust-plaintext-manifest") && !execute && !dryRun {
+			return fmt.Errorf("%w: --trust-plaintext-manifest goes with --repair, --execute or --dry-run, which judge "+
+				"the upload's manifests; the analysis judges none", ErrUsage)
 		}
 		// #2213: they are --execute's. The analysis and a dry run write no
 		// chunk and delete none, so `balance URL --yes --tag-chunks` did
