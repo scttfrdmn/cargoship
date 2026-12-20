@@ -1296,8 +1296,9 @@ func (e *ManifestUncheckedError) Error() string {
 			"%[3]s, a plaintext version below it, is stored: %[4]v. A version sealed over plaintext ones is judged by the "+
 			"key of each data under a KMS key below it, down to an encrypted version, and data outside KMS shows none. "+
 			"No key trusted names a key that isn't shown, so no trust flag gets past this, and no data is read through "+
-			"the manifest until it is checked. If you stored that data outside KMS, or a release before v0.51.0 did, by "+
-			"a resume that added --kms-key-id, store it again %[6]s (aws s3 cp with --sse aws:kms --sse-kms-key-id "+
+			"the manifest until it is checked. If you stored that data outside KMS, or a release before v0.52.0 did, by "+
+			"a create upload --resume without the upload's --kms-key-id (#1624) or, before v0.51.0, a resume that "+
+			"added --kms-key-id (#1527), store it again %[6]s (aws s3 cp with --sse aws:kms --sse-kms-key-id "+
 			"%[7]s, onto itself), or write a full version, which builds on none %[5]s. Otherwise someone else stored it "+
 			"there, which takes no KMS key: treat the dataset as tampered with", e.UploadID, e.Location, e.Below, e.Err,
 			fullVersionWays, underRecorded(e.Recorded), e.recordedArg())
@@ -3650,6 +3651,13 @@ func (g *ManifestStorageGuard) overVerdict(ctx context.Context, sm *storedManife
 // version's own check, trusted Ka. It is passed over now, as one outside KMS
 // is, and when every object found was stored over and one is under a KMS
 // key, that key is in play: nothing shows how the version's data is stored.
+//
+// #2598 review round 2, R2-B1: below a version sealed over plaintext ones,
+// an object outside KMS it passes over, stored over or not, before it finds
+// one under KMS, is judged by otherKeysOf, which asks outsideRecorded of it
+// before storedOver. When it finds none under KMS, one stored over leaves
+// the version unchecked already (keyInPlay holds for a manifest that records
+// a key), and the first found outside KMS is judged as found.
 func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 	if o, ok := g.own[i]; ok {
 		return o
@@ -3740,23 +3748,28 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 // first found, up to ownSamples-1 of them, once each (headData): the first
 // ownSamples objects its manifest names (readVersion.own). One missing, or
 // whose HEAD S3 refused (403, as it answers for a missing object without
-// s3:ListBucket), or stored over since its version's manifest (storedOver),
-// shows no other key; #1634 tolerates a version's lost objects. So does one
-// outside KMS, unless the version's manifest records a key and S3 dates it
-// since v0.51.0 (outsideRecorded, #2582 review round 2, B2; #2598 review, M1):
-// no CargoShip writer since stores that, so it was stored again, and shows
-// nothing of the version's key, which err says. ownOf passes over one found
-// before o, so this judges each of those too. Two under SSE-KMS with no key ID,
-// as an S3-compatible store may report, are one key (#2598 review, n1). One
-// whose HEAD fails otherwise is err: nothing shows which key that object is
-// under, and junk over one sample with an object S3 won't HEAD at the next, as
-// one under SSE-C, would hide it (#2404 review 3), so the version's key isn't
-// shown.
+// s3:ListBucket), shows no other key; #1634 tolerates a version's lost
+// objects. So does one outside KMS, unless the version's manifest records a
+// key and S3 dates it since v0.52.0 (outsideRecorded, #2582 review round 2,
+// B2; #2598 review, M1): no CargoShip writer since stores that, so it was
+// stored again, and shows nothing of the version's key, which err says. That
+// holds whether or not S3 dates it after the manifest (#2598 review round 2,
+// R2-B1): asked only of one not stored over, a planter who stored the
+// manifest again first, and the junk after it, passed. ownOf passes over one
+// found before o, stored over or outside KMS, so this judges each of those
+// too. One under a KMS key stored over since its version's manifest
+// (storedOver), which only a manifest that records no key takes it to be,
+// shows no other key. Two under SSE-KMS with no key ID, as an S3-compatible
+// store may report, are one key (#2598 review, n1). One whose HEAD fails
+// otherwise is err: nothing shows which key that object is under, and junk
+// over one sample with an object S3 won't HEAD at the next, as one under
+// SSE-C, would hide it (#2404 review 3), so the version's key isn't shown.
 //
-// What is left: the version's manifest stored again, one of its samples under
-// the planter's key, and each other one stored again, deleted, refused, or
-// outside KMS under a manifest that records no key. That is as much as
-// storing over each sample, and only the bucket's controls close it (#2569).
+// What is left: the version's manifest stored again, one of its samples
+// under the planter's key, and each other one under that key, deleted, or
+// refused with a 403; or, under a manifest that records no key, stored again
+// under any key or outside KMS. That is as much as storing over each sample,
+// and only the bucket's controls close it (#2569).
 func (g *ManifestStorageGuard) otherKeysOf(ctx context.Context, k int, o *ownData) ([]ownData, error) {
 	var others []ownData
 	sameKey := func(a, b string) bool { return encryption.SameKey(a, b) || a == "" && b == "" }
@@ -3773,25 +3786,27 @@ func (g *ManifestStorageGuard) otherKeysOf(ctx context.Context, k int, o *ownDat
 			continue
 		}
 		enc := ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
-		if enc.KMS() && (sameKey(enc.KMSKeyID, o.enc.KMSKeyID) ||
-			slices.ContainsFunc(others, func(x ownData) bool { return sameKey(x.enc.KMSKeyID, enc.KMSKeyID) })) {
+		stored := aws.ToTime(out.LastModified)
+		if !enc.KMS() {
+			// #2598 review round 2, R2-B1: whether or not it was stored over
+			// since its manifest. Asked after storedOver, a planter who
+			// stored the manifest again first, and the junk after it, passed.
+			if why := g.outsideRecorded(ctx, k, &ownData{key: at, found: true, stored: stored, enc: enc}); why != nil {
+				return others, why
+			}
 			continue
 		}
-		stored := aws.ToTime(out.LastModified)
+		if sameKey(enc.KMSKeyID, o.enc.KMSKeyID) ||
+			slices.ContainsFunc(others, func(x ownData) bool { return sameKey(x.enc.KMSKeyID, enc.KMSKeyID) }) {
+			continue
+		}
 		switch over, err := g.storedOver(ctx, k, at, stored, enc); {
 		case err != nil:
 			return others, err
 		case over:
 			continue
 		}
-		x := ownData{key: at, found: true, stored: stored, enc: enc}
-		if !enc.KMS() {
-			if why := g.outsideRecorded(ctx, k, &x); why != nil {
-				return others, why
-			}
-			continue
-		}
-		others = append(others, x)
+		others = append(others, ownData{key: at, found: true, stored: stored, enc: enc})
 	}
 	return others, nil
 }
@@ -4879,14 +4894,21 @@ func recordedName(key, alias string) string {
 
 // keyedResumesSince is when CargoShip stopped storing a version's data
 // outside KMS while its manifest records a KMS key for it: the release of
-// v0.51.0, since which a resume refuses to add --kms-key-id to an upload
-// started without it (#1527). Before it, such a resume stored what it
-// uploaded first outside KMS. Releases before v0.43.0 stored a --kms-key-id
-// upload's data under the bucket's default encryption (#946).
-var keyedResumesSince = time.Date(2026, 12, 5, 3, 0, 0, 0, time.UTC)
+// v0.52.0, the instant plaintextOverEncryptedSince is. Since v0.51.0 upload
+// --resume refuses to add --kms-key-id to an upload started without it
+// (#1527); before it, such a resume stored what it uploaded first outside
+// KMS. And until v0.52.0 create upload --resume, run without the upload's
+// --kms-key-id, stored the rest of its chunks with SSE-S3 while the final
+// manifest records the key (#1624). Releases before v0.43.0 stored a
+// --kms-key-id upload's data under the bucket's default encryption (#946).
+//
+// #2598 review round 2, R2-B2: it was v0.51.0's release, which left a
+// genuine v0.51.x upload that #1624 stored so unchecked below a version
+// sealed over it, whatever is trusted.
+var keyedResumesSince = time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
 
 // ErrDataOutsideRecordedKey marks a plaintext version's data stored outside
-// KMS, since v0.51.0, while its manifest records a KMS key for its data
+// KMS, since v0.52.0, while its manifest records a KMS key for its data
 // (#2582 review round 2, B2): no CargoShip writer since stores that, so it
 // was stored again, and shows nothing of the key the version's data was
 // stored under.
@@ -4894,8 +4916,8 @@ var ErrDataOutsideRecordedKey = errors.New("its data is stored outside KMS while
 
 // outsideRecorded is, for chain version k's data o, found outside KMS, why
 // it shows nothing of the version's key when its manifest records one KMS
-// key for its data (recordedKey) and S3 dates o since v0.51.0 (#2582 review
-// round 2, B2); nil otherwise. Someone who may write to the bucket, and use
+// key for its data (recordedKey) and S3 dates o since v0.52.0
+// (keyedResumesSince; #2582 review round 2, B2); nil otherwise. Someone who may write to the bucket, and use
 // no KMS key, stored the version's data and its manifest, unedited, again
 // with SSE-S3, so the data predates the manifest (#2397), and sealed a
 // version under their key over it: a read trusting their key and
@@ -4919,9 +4941,10 @@ func (g *ManifestStorageGuard) outsideRecorded(ctx context.Context, k int, o *ow
 		}
 	}
 	return fmt.Errorf("%w: upload %s's data object s3://%s/%s is stored %s, on %s, %s%s. No CargoShip writer since "+
-		"v0.51.0 stores a version's data outside KMS while its manifest records a key (before it, a resume that added "+
-		"--kms-key-id did, #1527), so it was stored again since, and shows nothing of the key the version's data was "+
-		"stored under. Trusting a key, the account's aws/s3 key or any other, doesn't vouch for data outside KMS",
+		"v0.52.0 stores a version's data outside KMS while its manifest records a key (before it, a resume that added "+
+		"--kms-key-id did, #1527, and a create upload --resume without the upload's --kms-key-id, #1624), so it was "+
+		"stored again since, and shows nothing of the key the version's data was stored under. Trusting a key, the "+
+		"account's aws/s3 key or any other, doesn't vouch for data outside KMS",
 		ErrDataOutsideRecordedKey, g.chain.versions[k].id, g.bucket, o.key, o.enc, o.stored.UTC().Format(time.RFC3339),
 		recordedKeyWhy, recordedName(recorded, alias))
 }

@@ -39,7 +39,7 @@ func TestManifestStorageGuard_CheckHeadNamesWhatIsMissingBelowARefusal(t *testin
 	// claimRefused records K, but its manifest and its data are under
 	// SSE-S3, its data stored before its manifest: refused by how its
 	// manifest is stored. #2582 review round 2, B2: its data stored before
-	// v0.51.0, as a resume then stored what it uploaded first (#1527). Stored
+	// v0.52.0 (keyedResumesSince), as a resume then may have (#1527, #1624). Stored
 	// since, it shows nothing below a sealed version, which is left
 	// unchecked (TestManifestStorageGuard_DataOutsideKMSUnderARecordedKeyShowsNothing).
 	claimRefused := func(id string) chainVersion {

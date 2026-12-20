@@ -250,18 +250,23 @@ reader then judges the key against the dataset's:
   the alias itself, as its `--kms-key-id` or a fleet config's `kms_key_id`,
   takes a version that records it as recording its own key, with no request:
   a write-only fleet writer may make no `kms:DescribeKey`. Data stored since
-  v0.51.0 outside KMS,
+  v0.52.0 outside KMS,
   with SSE-S3 or no encryption, while its version's manifest records a KMS key
   for it, a key ARN, a key ID or an alias, resolved or not, leaves a version
   sealed over it unchecked for every read, whatever is trusted, and a writer
-  refuses it: no CargoShip writer since v0.51.0 stores that, and data outside
+  refuses it: no CargoShip writer since v0.52.0 stores that, and data outside
   KMS shows nothing of the key it was stored under, so trusting a key, the
   account's `aws/s3` key or any other, doesn't vouch for it. Before, a read
   that trusted the seal key and plaintext manifests read it. The ways out are
   to store that data again under the key its manifest records (`aws s3 cp`
   with `--sse aws:kms --sse-kms-key-id KEY`, onto itself), or to write a full
-  version (`sync --force`). Older data outside KMS may be a resume's (#1527,
-  below), and is judged as before. So is a manifest that records no key, and
+  version (`sync --force`). Older data outside KMS may be a resume's, and is
+  judged as before: before v0.51.0 a `resume` could add `--kms-key-id` to an
+  upload started without it (#1527, below), and until v0.52.0 a `create upload
+  --resume` without the upload's `--kms-key-id` stored the rest of its chunks
+  with SSE-S3 ([#1624](https://github.com/scttfrdmn/cargoship/issues/1624)).
+  The cut-off is v0.52.0's release, not when you upgraded: a release before
+  it run after then is judged as data stored since. So is a manifest that records no key, and
   data stored, with its version's manifest, before v0.44.0, as above.
   **What this can't detect:**
   - A version whose manifest records no key, its manifest stored again under
@@ -550,7 +555,7 @@ says how to trust them: a change of key is trusted only when both keys are
   other version, and names only data of its own stored under the key it is sealed
   under: nothing else is read to compare it with. It also accepts one over versions
   whose data shows no key (data outside KMS whose manifest records no key, or was
-  stored before v0.51.0, or data that a warning above covers), or whose manifests
+  stored before v0.52.0, or data that a warning above covers), or whose manifests
   record an alias it can't resolve
   ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575), above).
   That is the same gap a plaintext manifest has, below. A writer refuses both,
@@ -736,11 +741,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   a dataset that was once under their key.
   One who stores the manifest again under Ka as well isn't detected when one
   of the version's samples, the first three objects its manifest names, is
-  under Ka and each of the others is stored again, deleted or refused with a
-  403, whether the manifest records no key or Ka, or is outside KMS while it
-  records no key. While it records a key, Ka too, a sample outside KMS stored
-  since v0.51.0 leaves a version sealed over it unchecked (#2582, above).
-  That is the limit
+  under Ka and each of the others is under Ka too, deleted, or refused with a
+  403. While the manifest records no key, each of the others may also be
+  stored again under any key after the manifest, or outside KMS. While it
+  records a key, Ka too, a sample outside KMS stored since v0.52.0 leaves a
+  version sealed over it unchecked, before the manifest or after it (#2582,
+  above), and one under another key is a change of key. That is the limit
   [#2569](https://github.com/scttfrdmn/cargoship/issues/2569) documents for a
   plaintext manifest stored again, which only the bucket's controls close
   (#2586, below).
@@ -758,12 +764,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   sealing over it refuses it unless each other key is its own or trusted.
   Data under another key that, with its version's manifest, was stored
   before v0.44.0 is noted instead, as above (#946). One outside KMS that S3
-  dates since v0.51.0, while the version's manifest records a key, leaves
+  dates since v0.52.0, while the version's manifest records a key, leaves
   the version sealed over it unchecked, as when it is the first sample
-  (#2582, above), wherever it is among the samples. A sample that is
-  missing, whose `HEAD` S3 refuses (403), outside KMS under a manifest that
-  records no key, or stored over since its manifest shows no other key: a
-  version that lost some of its objects reads as before (#1634). A `HEAD`
+  (#2582, above), wherever it is among the samples, and whether S3 dates it
+  before the manifest or after it. A sample that is missing, or whose `HEAD`
+  S3 refuses (403), shows no other key: a version that lost some of its
+  objects reads as before (#1634). Under a manifest that records no key, so
+  does one outside KMS, or stored over since the manifest. A `HEAD`
   of one that fails otherwise leaves the version sealed over it unchecked,
   as above (#2541): an object stored under SSE-C, which anyone who may write
   to the bucket can store, fails a `HEAD` so, and so does a 503 that a retry
@@ -892,14 +899,16 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   an alias the role reading it can't resolve
   ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575), above). Below
   an encrypted version it takes one of the version's samples, the first three
-  objects its manifest names, stored again so, and each of the others stored
-  again, deleted, refused with a 403, or outside KMS under a manifest that
-  records no key: one outside KMS since v0.51.0 under a manifest that records
-  a key leaves the encrypted version unchecked (#2582), and one under the
-  dataset's key is a change of key there
-  ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586), above). That
-  is the limit [#2569](https://github.com/scttfrdmn/cargoship/issues/2569)
-  documents for a plaintext manifest stored again.
+  objects its manifest names, stored again so, and each of the others under
+  that key too, deleted, or refused with a 403: one under the dataset's key is
+  a change of key there
+  ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586), above). Under
+  a manifest that records no key, each of the others may also be stored again
+  under any key after the manifest, or outside KMS; under one that records a
+  key, one outside KMS since v0.52.0 leaves the encrypted version unchecked
+  (#2582). That is the limit
+  [#2569](https://github.com/scttfrdmn/cargoship/issues/2569) documents for a
+  plaintext manifest stored again.
   Versioning, with S3 Object Lock so no one can delete the versions it keeps,
   preserves each overwrite for an audit to find and to recover from. Only no
   `s3:PutObject` on the dataset's prefix for roles you don't trust prevents

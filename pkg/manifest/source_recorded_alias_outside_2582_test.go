@@ -228,11 +228,15 @@ func outside2582(claim string, dataAt time.Time, manifest ObjectEncryption) chai
 // KMS while it records a key, which --trust-plaintext-manifest got past: v3
 // was refused for its key alone, and read with Ka and that flag. Its manifest
 // stored again under Ka took no flag at all. No CargoShip writer since
-// v0.51.0 stores a version's data outside KMS while its manifest records a
+// v0.52.0 stores a version's data outside KMS while its manifest records a
 // key, so that data was stored again, and shows nothing: v3 is left
 // unchecked, whatever is trusted, as for data stored over (#2541). Data
-// stored before v0.51.0, as a resume that added --kms-key-id stored what it
-// uploaded first (#1527), and a version that records no key, read as before.
+// stored before v0.52.0, as a resume that added --kms-key-id stored what it
+// uploaded first (#1527), and a v0.51.x create upload --resume without the
+// upload's --kms-key-id the rest (#1624), and a version that records no key,
+// read as before. #2598 review round 2, R2-B2: the cut-off was v0.51.0's
+// release; the rows dated at plaintextOverEncryptedSince are at the cut-off
+// now, which B2 takes in, and the row before it moved with it.
 func TestManifestStorageGuard_DataOutsideKMSUnderARecordedKeyShowsNothing(t *testing.T) {
 	ka, kds := sealedK1, sealedK2
 	sses3 := ObjectEncryption{Algorithm: "AES256"}
@@ -298,7 +302,7 @@ func TestManifestStorageGuard_DataOutsideKMSUnderARecordedKeyShowsNothing(t *tes
 		v1    chainVersion
 		plain bool // v1's own check refuses its manifest, which this flag gets past
 	}{
-		{name: "data stored before v0.51.0, as a resume that added --kms-key-id stored it",
+		{name: "data stored before v0.52.0, as a v0.51.x create upload --resume without its --kms-key-id stored it",
 			v1: outside2582(kds.KMSKeyID, keyedResumesSince.Add(-24*time.Hour), kds)},
 		{name: "a version that records no key", v1: outside2582("", since, sses3)},
 	} {

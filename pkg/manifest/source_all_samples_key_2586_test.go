@@ -303,19 +303,27 @@ func TestManifestStorageGuard_AnOldSampleUnderAnotherKeyIsNoted(t *testing.T) {
 
 // TestManifestStorageGuard_EachSampleOutsideKMSUnderARecordedKeyShowsNoKey
 // pins M1 of PR #2598's security review: #2582's B2 for each sample, not the
-// first only. Data outside KMS that S3 dates since v0.51.0, under a manifest
+// first only. Data outside KMS that S3 dates since v0.52.0, under a manifest
 // that records a KMS key, was stored again: no CargoShip writer since stores
 // it so, and it shows nothing of the version's key. It left a version sealed
 // over it unchecked only when the version was judged by it, none of its
 // samples under KMS: one sample under the planter's key ka beside it, the
 // junk, after or before it, read with no flag. Each sample so leaves it
 // unchecked now, whatever is trusted.
+//
+// Round 2, R2-B1: and one stored after v1's manifest too. otherKeysOf passed
+// over a sample stored over since its manifest (storedOver) before it asked
+// outsideRecorded, so a planter who stored v1's manifest again first, and the
+// junk outside KMS after it, read with no flag, though the work is the same.
 func TestManifestStorageGuard_EachSampleOutsideKMSUnderARecordedKeyShowsNoKey(t *testing.T) {
 	ka := sealedK1
 	after := keyedResumesSince.Add(24 * time.Hour)
 	outside := &storedObject{ObjectEncryption{Algorithm: "AES256"}, after}
 	junk := storedObject{ka, after.Add(time.Hour)}
 	again := storedObject{ka, after.Add(2 * time.Hour)} // v1's manifest, stored again under ka after the junk
+	// R2-B1: junk stored after v1's manifest was stored again.
+	late := &storedObject{ObjectEncryption{Algorithm: "AES256"}, after.Add(3 * time.Hour)}
+	lateKa := storedObject{ka, after.Add(3 * time.Hour)}
 	for _, tc := range []struct {
 		name string
 		v1   chainVersion
@@ -324,11 +332,17 @@ func TestManifestStorageGuard_EachSampleOutsideKMSUnderARecordedKeyShowsNoKey(t 
 		{name: "[ka, SSE-S3, SSE-S3]", v1: sampled2586(again, junk, ka.KMSKeyID, outside, outside), junk: chunkOf("v1")},
 		{name: "[SSE-S3, ka, SSE-S3]", v1: sampled2586(again, *outside, ka.KMSKeyID, &junk, outside),
 			junk: sample2586("v1", 1)},
+		{name: "[ka, SSE-S3 after its manifest, SSE-S3 after it]", v1: sampled2586(again, junk, ka.KMSKeyID, late, late),
+			junk: chunkOf("v1")},
+		{name: "[ka after its manifest, SSE-S3 after it, SSE-S3 after it]",
+			v1: sampled2586(again, lateKa, ka.KMSKeyID, late, late), junk: chunkOf("v1")},
+		{name: "[SSE-S3 after its manifest, ka, SSE-S3 after it]", v1: sampled2586(again, *late, ka.KMSKeyID, &junk, late),
+			junk: sample2586("v1", 1)},
 	} {
 		chain := []chainVersion{sealed2562("v3", ka), tc.v1}
 		unchecked := func(t *testing.T, err error) {
 			t.Helper()
-			require.Error(t, err, "v1's data outside KMS since v0.51.0 under a recorded key shows no key")
+			require.Error(t, err, "v1's data outside KMS since v0.52.0 under a recorded key shows no key")
 			var ue *ManifestUncheckedError
 			require.ErrorAs(t, err, &ue)
 			assert.Equal(t, "v1", ue.Below)
@@ -342,7 +356,13 @@ func TestManifestStorageGuard_EachSampleOutsideKMSUnderARecordedKeyShowsNoKey(t 
 					g, err := read2562(t, chain, read, trust)
 					unchecked(t, err)
 					unchecked(t, g.Err())
-					assert.Contains(t, err.Error(), "no trust flag gets past this")
+					msg := err.Error()
+					assert.Contains(t, msg, "no trust flag gets past this")
+					// R2-B2: the cut-off, and the releases before it that
+					// stored such data.
+					assert.Contains(t, msg, "No CargoShip writer since v0.52.0 stores a version's data outside KMS")
+					assert.Contains(t, msg, "or a release before v0.52.0 did, by a create upload --resume without the "+
+						"upload's --kms-key-id (#1624)")
 				})
 			}
 		}
@@ -368,6 +388,78 @@ func TestManifestStorageGuard_EachSampleOutsideKMSUnderARecordedKeyShowsNoKey(t 
 				assert.ErrorIs(t, err, ErrDataOutsideRecordedKey)
 				assert.Contains(t, err.Error(), "no flag gets past this")
 			})
+		}
+	}
+}
+
+// TestManifestStorageGuard_AV051ResumeWithoutItsKeyReadsAsBefore pins R2-B2 of
+// PR #2598's security review, round 2. v0.51.x's create upload --resume, run
+// without the upload's --kms-key-id, stored the rest of its chunks with
+// SSE-S3, while the final manifest, stored under the key, still records it
+// (#1624, fixed in v0.52.0). So #2582's B2 cut-off, v0.51.0's release, left a
+// genuine v0.51.x upload unchecked, whatever is trusted, below a version
+// sealed under its key, once M1 judged each of its samples. The cut-off is
+// v0.52.0's release now: such data, stored before it, reads as it did before
+// B2, an alias its manifest records that the reader can't resolve noted.
+func TestManifestStorageGuard_AV051ResumeWithoutItsKeyReadsAsBefore(t *testing.T) {
+	k := sealedK1
+	v051 := time.Date(2026, 12, 5, 3, 0, 0, 0, time.UTC) // v0.51.0's release
+	for _, at := range []time.Time{v051.Add(time.Hour), plaintextOverEncryptedSince.Add(-2 * time.Hour)} {
+		keyed := storedObject{k, at}
+		outside := storedObject{ObjectEncryption{Algorithm: "AES256"}, at}
+		manifest := storedObject{k, at.Add(time.Hour)} // under the key, as v0.51.x stored it (applyManifestSSE)
+		for _, shape := range []struct {
+			name  string
+			first storedObject
+			rest  []*storedObject
+			noKey bool // no sample is under K, so none is judged against the alias
+		}{
+			{name: "[K, SSE-S3, SSE-S3]", first: keyed, rest: []*storedObject{&outside, &outside}},
+			{name: "[SSE-S3, K, K]", first: outside, rest: []*storedObject{&keyed, &keyed}},
+			{name: "[K, SSE-S3, K]", first: keyed, rest: []*storedObject{&outside, &keyed}},
+			// Interrupted before its first chunk: the resume stored them all.
+			{name: "[SSE-S3, SSE-S3, SSE-S3]", first: outside, rest: []*storedObject{&outside, &outside}, noKey: true},
+		} {
+			for _, rec := range []struct {
+				name  string
+				claim string
+				r     KeyDescriber
+				note  string // a note the read gives, "" for none
+			}{
+				{name: "its manifest recording K", claim: k.KMSKeyID},
+				{name: "its manifest recording an alias of K", claim: alias2582,
+					r: &aliases2582{keys: map[string]string{alias2582: k.KMSKeyID}}},
+				{name: "its manifest recording an alias the reader can't resolve", claim: alias2582,
+					r: &aliases2582{err: denied2582}, note: alias2582},
+			} {
+				v1 := sampled2586(manifest, shape.first, rec.claim, shape.rest...)
+				chain := []chainVersion{sealed2562("v3", k), v1}
+				name := fmt.Sprintf("%s, %s, stored %s", shape.name, rec.name, at.Format(time.RFC3339))
+				t.Run(name, func(t *testing.T) {
+					for _, read := range []string{chunkOf("v3"), chunkOf("v1")} {
+						g, err := readAlias2582(t, chain, read, rec.r, false)
+						require.NoError(t, err, "%s: a v0.51.x resume without its key (#1624) reads as before", read)
+						require.NoError(t, g.Err())
+						if rec.note == "" || shape.noKey {
+							assert.Empty(t, g.Notes(), read)
+						} else {
+							assert.Contains(t, strings.Join(g.Notes(), "\n"), rec.note, read)
+						}
+					}
+					f, c := buildChain(chain)
+					g := NewManifestStorageGuard(f, "b", "p", "v3").Chain(c)
+					if rec.r != nil {
+						g.AliasResolver(rec.r)
+					}
+					require.NoError(t, g.CheckHead(context.Background()), "plain verify")
+					f, c = buildChain([]chainVersion{v1})
+					g = NewManifestStorageGuard(f, "b", "p", "v1").Chain(c).WriterKeys([]string{k.KMSKeyID}).WriterSeals(true)
+					if rec.r != nil {
+						g.AliasResolver(rec.r)
+					}
+					require.NoError(t, g.CheckChain(context.Background()), "a writer under K sealing over it")
+				})
+			}
 		}
 	}
 }
