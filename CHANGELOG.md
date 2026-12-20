@@ -85,17 +85,17 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   and judge an encrypted version over a plaintext one by the data below it. They refuse a version
   read from an encrypted manifest whose content records no manifest encryption.
 - **A sealed version is judged by the plaintext versions below it** (#2515, #2541, #2562, #2569,
-  #2575, #2579). A move to a new key through plaintext versions, or through a sync that only deleted
-  files (#2501), is a change of key. A plaintext version below one whose data can't be checked, is
-  missing, was stored over, is under another key than its manifest records, or is outside KMS since
-  v0.51.0 under a recorded key, leaves the sealed version unchecked or refused. Where no key can
-  name that data, no trust flag gets past it. A recorded alias is resolved with `kms:DescribeKey`;
-  where the role can't resolve it, data S3 dates after that manifest, when the manifest isn't stored
-  under the data's key, shows no key, and the seal key is refused until it is trusted, for writers
-  under their own key too. `--trust-plaintext-manifest` trusts no key through a plaintext version
-  whose own check it gets past. Data a sealed version names under another upload's root, under
-  another key, is a change of key when the version builds on another, whether or not its own data is
-  seen (#2579).
+  #2575, #2579, #2586). A move to a new key through plaintext versions, or through a sync that only
+  deleted files (#2501), is a change of key. A plaintext version below one whose data can't be
+  checked, is missing, was stored over, is under another key than its manifest records, has sampled
+  objects under two or more KMS keys, or has its own data outside KMS since v0.52.0 under a recorded
+  key, leaves the sealed version unchecked or refused. Where no key can name that data, no trust
+  flag gets past it. A recorded alias is resolved with `kms:DescribeKey`; where the role can't
+  resolve it, data S3 dates after that manifest, when the manifest isn't stored under the data's
+  key, shows no key, and the seal key is refused until it is trusted, for writers under their own
+  key too. `--trust-plaintext-manifest` trusts no key through a plaintext version whose own check it
+  gets past. Data a sealed version names under another upload's root, under another key, is a change
+  of key when the version builds on another, whether or not its own data is seen (#2579).
 - **Data stored over since its manifest isn't taken as evidence of a version's key** (#2397, #2562).
   A version's next data objects are judged when one outside KMS is dated after its manifest, and a
   `HEAD` that fails at any sample counts: a throttle, 5xx or network failure leaves the version
@@ -394,12 +394,15 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   P2 items (#2329).
 - **Fleet monitor's new conditions** on the alerts and exit-codes pages (#2304, #2327).
 - **v0.53.0's real-AWS report row** in the verification report (#2190).
+- **Where `allow_scope_expansion` goes, and removing the stray-prefix copies a v0.31.0–v0.43.x
+  direct upload left**, in the resuming guide and a troubleshooting row (#2596).
 
 ### Testing
 - **Date-dependent tests fixed** (#2350, #2445, #2446): budget gate and adoption tests used the
   wall clock, so they failed on some days of the month.
-- **Flaky tests fixed:** the held-chunks restore's heap is read after each collection (#2436), and
-  two load tests wait on the work, not a duration (#2462).
+- **Flaky tests fixed:** the held-chunks restore's heap is read after each collection (#2436), two
+  load tests wait on the work, not a duration (#2462), and an interrupt test counts only the held
+  save as abandoned (#2599).
 - **32-bit builds are built and vetted in CI** (#2500), and the dry run's reasons are proved on real
   read-only mounts (#2508).
 
