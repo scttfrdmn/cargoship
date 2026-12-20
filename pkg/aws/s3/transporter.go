@@ -162,6 +162,12 @@ func (t *Transporter) Upload(ctx context.Context, archive Archive) (*UploadResul
 		t.tracer.AddStorageClass(span, string(storageClass))
 	}
 
+	// #2611: the figures below are of the bytes the body sent. A streamed
+	// body, such as a pipeline chunk's, has no size until it is sent, and the
+	// one the pipeline gave was the bytes before compression, or 0.
+	var sent *sentCounter
+	archive.Reader, sent = countSent(archive.Reader)
+
 	// Prepare upload input (extracted for unit testing — see putObjectInput).
 	input := t.putObjectInput(archive, storageClass)
 
@@ -172,17 +178,20 @@ func (t *Transporter) Upload(ctx context.Context, archive Archive) (*UploadResul
 		if span != nil && t.tracer != nil {
 			t.tracer.RecordError(span, err)
 		}
-		return nil, fmt.Errorf("failed to upload archive to s3://%s/%s (size: %d bytes, storage class: %s): %w",
-			t.config.Bucket, archive.Key, archive.Size, storageClass, err)
+		return nil, fmt.Errorf("failed to upload archive to s3://%s/%s (%d bytes read, storage class: %s): %w",
+			t.config.Bucket, archive.Key, sent.n, storageClass, err)
 	}
 
 	duration := time.Since(startTime)
-	throughput := float64(archive.Size) / duration.Seconds() / (1024 * 1024) // MB/s
+	throughput := float64(sent.n) / duration.Seconds() / (1024 * 1024) // MB/s
 
 	// Record success and metrics in span
 	if span != nil && t.tracer != nil {
 		t.tracer.RecordSuccess(span)
-		t.tracer.AddUploadMetrics(span, archive.Size, duration.Milliseconds(), throughput)
+		// #2611: the span started with archive.Size, which a streamed body
+		// doesn't have; it is the bytes sent once they are known.
+		span.SetAttributes(tracing.AttrFileSize.Int64(sent.n))
+		t.tracer.AddUploadMetrics(span, sent.n, duration.Milliseconds(), throughput)
 	}
 
 	return &UploadResult{
@@ -195,6 +204,40 @@ func (t *Transporter) Upload(ctx context.Context, archive Archive) (*UploadResul
 		Throughput:   throughput,
 		StorageClass: storageClass,
 	}, nil
+}
+
+// sentCounter counts the bytes read from an upload's body (#2611). The
+// transfer manager reads the body once, in order, so they are the bytes the
+// upload sent.
+type sentCounter struct {
+	r io.Reader
+	n int64
+}
+
+func (c *sentCounter) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// seekingSentCounter is the sentCounter of a body that can seek, which it
+// still can: the transfer manager seeks such a body to learn its length.
+type seekingSentCounter struct {
+	*sentCounter
+	io.Seeker
+}
+
+// countSent returns r as a body whose reads c counts, and c. A nil r is
+// returned as it is, with a counter of none.
+func countSent(r io.Reader) (io.Reader, *sentCounter) {
+	c := &sentCounter{r: r}
+	switch s := r.(type) {
+	case nil:
+		return nil, c
+	case io.Seeker:
+		return seekingSentCounter{c, s}, c
+	}
+	return c, c
 }
 
 // optimizeStorageClass selects the optimal storage class based on archive characteristics
