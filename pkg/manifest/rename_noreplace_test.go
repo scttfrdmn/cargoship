@@ -43,14 +43,14 @@ func assertRenameNoReplace(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			write("sub/x.txt", "there\n")
 			write(tc.from, "restored\n")
-			err := renameNoReplace(root, tc.from, tc.to)
+			err := renameNoReplace(root, nil, tc.from, tc.to)
 			require.Error(t, err)
 			assert.ErrorIs(t, err, fs.ErrExist)
 			assert.Equal(t, "there\n", read(tc.to), "what is there is left")
 			assert.Equal(t, "restored\n", read(tc.from), "and so is the file")
 
 			free := path.Join(path.Dir(tc.to), "y.txt")
-			require.NoError(t, renameNoReplace(root, tc.from, free))
+			require.NoError(t, renameNoReplace(root, nil, tc.from, free))
 			assert.Equal(t, "restored\n", read(free))
 			_, err = root.Lstat(tc.from)
 			assert.ErrorIs(t, err, fs.ErrNotExist, "renamed, not copied")
@@ -66,7 +66,7 @@ func assertRenameNoReplace(t *testing.T) {
 		}
 		write("sub/case.txt", "there\n")
 		write("sub/.cargoship-restore-3.tmp", "restored\n")
-		err = renameNoReplace(root, "sub/.cargoship-restore-3.tmp", "sub/CASE.TXT")
+		err = renameNoReplace(root, nil, "sub/.cargoship-restore-3.tmp", "sub/CASE.TXT")
 		assert.ErrorIs(t, err, fs.ErrExist)
 		got, err := os.ReadFile(filepath.Join(dir, "sub", "case.txt"))
 		require.NoError(t, err)

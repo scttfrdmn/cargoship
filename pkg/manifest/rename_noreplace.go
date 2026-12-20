@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"sync"
 )
 
 // errNoExclusiveRename is renameExclusive's error where it can't rename
@@ -25,16 +26,24 @@ var errNoExclusiveRename = errors.New("the filesystem has no rename that refuses
 // On Linux and macOS the rename itself refuses (renameExclusive), so nothing
 // written meanwhile is replaced either. Where it can't, on a filesystem or a
 // kernel without that rename (errNoExclusiveRename), and on Windows, it
-// renames only when an Lstat finds nothing at newname. That finds the file of
-// the restore that took the name, and leaves open only a file written in the
-// moment between the two. On Windows the rename stays root's, which keeps it
-// inside the destination: MoveFileEx without MOVEFILE_REPLACE_EXISTING takes
-// paths, which a junction planted under the destination meanwhile could lead
-// outside it.
-func renameNoReplace(root *os.Root, oldname, newname string) error {
+// renames only when an Lstat finds nothing at newname, holding mu, when it
+// isn't nil, from the Lstat to the rename. A restore's publishes share one
+// mu, so they look and rename one at a time, and the second of a pair finds
+// the first: each frame group and each direct object's file is published
+// by a goroutine of its own, and without it both of a pair could pass the
+// Lstat before either renamed, so the second replaced the first. What is
+// left open is a file another process writes in the moment between the two.
+// On Windows the rename stays root's, which keeps it inside the destination:
+// MoveFileEx without MOVEFILE_REPLACE_EXISTING takes paths, which a junction
+// planted under the destination meanwhile could lead outside it.
+func renameNoReplace(root *os.Root, mu *sync.Mutex, oldname, newname string) error {
 	err := renameExclusive(root, oldname, newname)
 	if !errors.Is(err, errNoExclusiveRename) {
 		return err
+	}
+	if mu != nil {
+		mu.Lock()
+		defer mu.Unlock()
 	}
 	if _, err := root.Lstat(newname); err == nil {
 		return &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: fs.ErrExist}

@@ -163,37 +163,47 @@ func foldingSubdir(t *testing.T) (dest string, forced bool) {
 // exited 0. Each layout's publish refuses to replace the file now, under the
 // policies that keep what is at the destination, so the second fails.
 func TestBatchRestore_ACaseInsensitiveSubdirectoryDoesntMergeTwoFiles(t *testing.T) {
+	for _, layout := range []string{"chunked", "framed", "direct"} {
+		for policy, name := range map[ExistingFilePolicy]string{ExistingRefuse: "refuse", ExistingSkip: "skip-existing"} {
+			t.Run(layout+"/"+name, func(t *testing.T) {
+				assertNoMerge2615(t, layout, policy, nil)
+			})
+		}
+	}
+}
+
+// assertNoMerge2615 checks that a restore under policy of sub/A.txt and
+// sub/a.txt, stored as layout says, to a directory sub that ignores case
+// (foldingSubdir), restores one and refuses the other, and doesn't merge
+// them. atWrite, when set, is the extractor's write-time check.
+func assertNoMerge2615(t *testing.T, layout string, policy ExistingFilePolicy, atWrite func(*os.Root, string) error) {
+	t.Helper()
 	files := []file2615{
 		{"sub/A.txt", []byte("cargoship-test 2615 upper-case A\n")},
 		{"sub/a.txt", []byte("cargoship-test 2615 lower-case a, longer\n")},
 	}
 	byName := map[string][]byte{"A.txt": files[0].content, "a.txt": files[1].content}
-	for _, layout := range []string{"chunked", "framed", "direct"} {
-		for policy, name := range map[ExistingFilePolicy]string{ExistingRefuse: "refuse", ExistingSkip: "skip-existing"} {
-			t.Run(layout+"/"+name, func(t *testing.T) {
-				dest, forced := foldingSubdir(t)
-				m, client := fixture2615(t, layout, files)
-				se := NewSelectiveExtractor(m, client, 0).SetExisting(policy)
-				if forced {
-					keeps := func(*os.Root) (bool, error) { return false, nil }
-					se.caseProbe, se.normProbe = keeps, keeps
-				}
-				stats, err := se.BatchRestore(restoreCtx(t), paths2615(files), dest)
-				require.NoError(t, err)
-				assert.Equal(t, int64(1), stats.Restored, "reasons: %v", stats.Errors)
-				assert.Equal(t, int64(1), stats.Failed, "one of the two is refused, not merged into the other")
-				require.Len(t, stats.Errors, 1)
-				assert.Contains(t, stats.Errors[0], "refusing to restore sub/")
-				entries, err := os.ReadDir(filepath.Join(dest, "sub"))
-				require.NoError(t, err)
-				require.Len(t, entries, 1, "one file, and no temporary file left")
-				name := entries[0].Name()
-				got, err := os.ReadFile(filepath.Join(dest, "sub", name))
-				require.NoError(t, err)
-				assert.Equal(t, string(byName[name]), string(got), "the file restored keeps its own bytes")
-			})
-		}
+	dest, forced := foldingSubdir(t)
+	m, client := fixture2615(t, layout, files)
+	se := NewSelectiveExtractor(m, client, 0).SetExisting(policy)
+	se.atWrite = atWrite
+	if forced {
+		keeps := func(*os.Root) (bool, error) { return false, nil }
+		se.caseProbe, se.normProbe = keeps, keeps
 	}
+	stats, err := se.BatchRestore(restoreCtx(t), paths2615(files), dest)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), stats.Restored, "reasons: %v", stats.Errors)
+	assert.Equal(t, int64(1), stats.Failed, "one of the two is refused, not merged into the other")
+	require.Len(t, stats.Errors, 1)
+	assert.Contains(t, stats.Errors[0], "refusing to restore sub/")
+	entries, err := os.ReadDir(filepath.Join(dest, "sub"))
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "one file, and no temporary file left")
+	name := entries[0].Name()
+	got, err := os.ReadFile(filepath.Join(dest, "sub", name))
+	require.NoError(t, err)
+	assert.Equal(t, string(byName[name]), string(got), "the file restored keeps its own bytes")
 }
 
 // TestBatchRestore_ADuplicateWhoseNameIsTakenFailsAlone is #2615 for the

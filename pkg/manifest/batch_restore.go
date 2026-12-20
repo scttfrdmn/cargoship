@@ -287,6 +287,11 @@ type SelectiveExtractor struct {
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
 
+	// publishMu is the lock of the restore's publishes that renameNoReplace
+	// takes where the kernel can't refuse to replace (atomicFile.published,
+	// #2615).
+	publishMu sync.Mutex
+
 	// keys is where the manifest's objects are (objectKeys), built on first
 	// use; keysMu guards it.
 	keysMu sync.Mutex
@@ -882,6 +887,11 @@ type atomicFile struct {
 	// destination (renameNoReplace, #2615): set for a restore whose policy
 	// keeps what is there (SelectiveExtractor.restoring).
 	noReplace bool
+	// published is the extractor's lock that a publish without the
+	// kernel's no-replace rename holds from its look at the name to its
+	// rename (renameNoReplace), so the restore's publishes take that path
+	// one at a time.
+	published *sync.Mutex
 	// finished is set once finish has closed the temporary file, so a file
 	// a publish refused can be committed as another name (commitAs).
 	finished bool
@@ -1040,7 +1050,7 @@ func (a *atomicFile) rename() error {
 		}
 		return nil
 	}
-	err := renameNoReplace(a.root, a.tmp, a.rel)
+	err := renameNoReplace(a.root, a.published, a.tmp, a.rel)
 	switch {
 	case err == nil:
 		return nil
@@ -1181,6 +1191,7 @@ func (a *atomicFile) writeAll(data []byte) error {
 func (se *SelectiveExtractor) restoring(a *atomicFile) *atomicFile {
 	a.check = se.atWrite
 	a.noReplace = se.existing != ExistingOverwrite
+	a.published = &se.publishMu
 	return a
 }
 
