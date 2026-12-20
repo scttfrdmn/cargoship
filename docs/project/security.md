@@ -736,10 +736,11 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   a dataset that was once under their key.
   One who stores the manifest again under Ka as well isn't detected when one
   of the version's samples, the first three objects its manifest names, is
-  under Ka and each of the others is stored again, deleted, refused with a
-  403, or outside KMS while the manifest records no key. One that records a
-  key, Ka too, leaves a version sealed over it unchecked for data outside KMS
-  stored since v0.51.0 (#2582, above). That is the limit
+  under Ka and each of the others is stored again, deleted or refused with a
+  403, whether the manifest records no key or Ka, or is outside KMS while it
+  records no key. While it records a key, Ka too, a sample outside KMS stored
+  since v0.51.0 leaves a version sealed over it unchecked (#2582, above).
+  That is the limit
   [#2569](https://github.com/scttfrdmn/cargoship/issues/2569) documents for a
   plaintext manifest stored again, which only the bucket's controls close
   (#2586, below).
@@ -892,10 +893,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575), above). Below
   an encrypted version it takes one of the version's samples, the first three
   objects its manifest names, stored again so, and each of the others stored
-  again, deleted or refused with a 403: one outside KMS since v0.51.0 leaves
-  the encrypted version unchecked (#2582), and one under the dataset's key is
-  a change of key there
-  ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586), above).
+  again, deleted, refused with a 403, or outside KMS under a manifest that
+  records no key: one outside KMS since v0.51.0 under a manifest that records
+  a key leaves the encrypted version unchecked (#2582), and one under the
+  dataset's key is a change of key there
+  ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586), above). That
+  is the limit [#2569](https://github.com/scttfrdmn/cargoship/issues/2569)
+  documents for a plaintext manifest stored again.
   Versioning, with S3 Object Lock so no one can delete the versions it keeps,
   preserves each overwrite for an audit to find and to recover from. Only no
   `s3:PutObject` on the dataset's prefix for roles you don't trust prevents
