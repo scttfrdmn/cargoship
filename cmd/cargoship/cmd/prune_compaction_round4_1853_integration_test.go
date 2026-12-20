@@ -31,7 +31,14 @@ import (
 // prefix as "<prefix>/".
 func legacyChain(t *testing.T, e *uploadEmulator, prefix string, n int) (want map[string]string, ids []string, dataset string) {
 	t.Helper()
-	want, ids, dataset = compactionRaceChain(t, e, prefix, n)
+	return legacyChangingChain(t, e, prefix, n, 1)
+}
+
+// legacyChangingChain is legacyChain of changingChain's versions, whose later
+// versions each change changed files.
+func legacyChangingChain(t *testing.T, e *uploadEmulator, prefix string, n, changed int) (want map[string]string, ids []string, dataset string) {
+	t.Helper()
+	want, ids, dataset = changingChain(t, e, prefix, n, changed)
 	ctx := context.Background()
 	from, to := prefix+"/uploads/", prefix+"//uploads/"
 	for _, key := range e.keys(t, prefix) {

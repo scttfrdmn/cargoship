@@ -81,9 +81,11 @@ func TestRunOneSync_ABalanceOfTheCompactedVersionIsNoLoss(t *testing.T) {
 	require.Len(t, vs, 1)
 	v2 := vs[0].UploadID
 	// The first balance may move v2's own chunk: balance until one moved
-	// v1's.
+	// v1's. #2629: v2 is made imbalanced first, so the balance moves a.dat
+	// and c.dat, and b.dat stays under v1's root.
 	var moved []string
 	for i := 0; i < 4 && len(moved) == 0; i++ {
+		e.reimbalance(t, p.prefix, v2, map[string]int{"a.dat": 0, "b.dat": 1, "c.dat": 0})
 		out, err := e.balance(t, p.prefix, v2, nil, "--execute", "--yes", "--threshold", "1")
 		require.NoError(t, err, out)
 		moved = goneKeys(t, e, p.prefix, v1, kept)

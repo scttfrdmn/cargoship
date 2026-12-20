@@ -63,10 +63,12 @@ func measure(t *testing.T) {
 }
 
 // balanceOnce runs `balance --execute --yes --threshold 1.01` on the upload,
-// which rebalances it again and again, and returns what it printed and the
-// keys of the chunks it wrote.
+// made imbalanced again first (reimbalance), so it rebalances it again and
+// again (#2629), and returns what it printed and the keys of the chunks it
+// wrote.
 func (e *uploadEmulator) balanceOnce(t *testing.T, prefix, id string) (string, []string) {
 	t.Helper()
+	e.reimbalance(t, prefix, id, nil)
 	before := rebalanceChunks(e.keys(t, prefix))
 	out, err := e.balance(t, prefix, id, nil, "--execute", "--yes", "--threshold", "1.01")
 	require.NoError(t, err, out)
@@ -362,7 +364,8 @@ func TestBalance_ClosesTheAncestorsChunksItVacates(t *testing.T) {
 	require.NotEmpty(t, e.keysUnder(t, "ds", v1), "v1's b.dat chunk is stored")
 	assertReconciledClean(t, "pruned")
 
-	// The first balance moves one of the two files, the second the other.
+	// Balance, v2 made imbalanced again each time (balanceOnce, #2629),
+	// until one has vacated v1's chunk.
 	var out string
 	for run := 0; run < 3 && len(e.keysUnder(t, "ds", v1)) > 0; run++ {
 		out, _ = e.balanceOnce(t, "ds", v2)

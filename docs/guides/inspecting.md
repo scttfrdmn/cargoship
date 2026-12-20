@@ -448,7 +448,7 @@ the manifest, so a `prune` it overlaps isn't refused. A signal that stops
 such a run exits `130` or `143`, as below, since it stores nothing.
 
 Since v0.55.0 a balance moves a file only to a shard it leaves no larger
-than the shard the file left, and `--execute` and `--dry-run` move nothing
+than the shard it moves from was, and `--execute` and `--dry-run` move nothing
 when the plan's moves wouldn't lower the imbalance ratio. Such a run says
 `No rebalancing possible - moving whole files can't lower the imbalance`
 and, with `--execute`, stores nothing, as above
