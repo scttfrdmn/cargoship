@@ -110,6 +110,12 @@ For a small direct upload, that prints:
 Total: 3 files, 19 B
 ```
 
+A version whose manifests the download doesn't trust, such as a plaintext
+manifest over KMS-encrypted data, is refused by the dry run too, since v0.55.0
+([#2617](https://github.com/scttfrdmn/cargoship/issues/2617)). It prints the
+plan, then exits `1` with the download's refusal, `dry run: download refused:
+…`, and the flag that gets past it. It used to exit `0`.
+
 Files land under `OUTPUT_DIR` at their paths relative to the uploaded directory.
 `--verbose` lists each selected file before downloading, and every recorded
 failure after. `--workers` sets how many chunks (or direct-mode objects) download

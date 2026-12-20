@@ -81,7 +81,7 @@ func TestRestore_DoesntReadABilledChunkWhoseReadIsRefused(t *testing.T) {
 		c.SilenceUsage = true
 		var err error
 		stdout := captureStdout(t, func() { err = c.Execute() })
-		require.NoError(t, err, stdout)
+		requireReadRefused(t, err, stdout) // #2617: and exits 1, as the restore does
 		var got struct {
 			Chunks        int     `json:"chunks"`
 			RetrievalCost float64 `json:"retrieval_cost_usd"`
@@ -134,7 +134,8 @@ func TestRestore_DoesntReadABilledChunkWhoseReadIsRefused(t *testing.T) {
 }
 
 // dryRunCost2458 is the retrieval cost a --json dry run of the restore of
-// url, with args, estimates.
+// url, with args, estimates. One some of whose reads are refused exits 1, as
+// the restore does, with the plan (#2617).
 func dryRunCost2458(t *testing.T, url string, args ...string) float64 {
 	t.Helper()
 	c := NewRestoreCmd()
@@ -144,11 +145,16 @@ func dryRunCost2458(t *testing.T, url string, args ...string) float64 {
 	c.SilenceUsage = true
 	var err error
 	stdout := captureStdout(t, func() { err = c.Execute() })
-	require.NoError(t, err, stdout)
 	var got struct {
 		RetrievalCost float64 `json:"retrieval_cost_usd"`
+		ReadRefused   string  `json:"read_refused"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(stdout), &got), stdout)
+	if got.ReadRefused != "" {
+		requireReadRefused(t, err, stdout)
+	} else {
+		require.NoError(t, err, stdout)
+	}
 	return got.RetrievalCost
 }
 

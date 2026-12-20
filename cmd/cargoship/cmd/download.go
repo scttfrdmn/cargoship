@@ -277,7 +277,12 @@ Examples:
 				copies.print(cmd.ErrOrStderr())
 				printDownloadPlan(m, bucket, chunkFiles, directFiles)
 				fmt.Printf("\nTotal: %d files, %s\n", len(filesToDownload), humanize.Bytes(uint64(totalSize)))
-				return nil
+				// #2617: and exits 1 with the refusal of its reads, as the
+				// download does. One that reads nothing refuses none.
+				if len(extractor.ChunkKeysForPaths(targets)) == 0 {
+					return nil
+				}
+				return dryRunExit(dryRunReadRefusal(ctx, os.Stdout, storage, "download"))
 			}
 			if copies.refusal != nil {
 				return copies.refusal

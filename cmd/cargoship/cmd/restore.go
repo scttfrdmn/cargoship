@@ -306,6 +306,13 @@ Examples:
 				copies.print(cmd.ErrOrStderr())
 				refusal := planRefusal(se, copies, targetPaths, outputDir, !report.AllAccessible())
 				refusal.print(cmd.ErrOrStderr())
+				// #2617: the refusal of the reads the restore would make, with
+				// which it exits 1, as the restore does. One that reads nothing
+				// refuses none.
+				var readRefused error
+				if len(chunkKeys) > 0 || len(report.Refused) > 0 {
+					readRefused = dryRunReadRefusal(ctx, progress, storage, "restore")
+				}
 				// #1119: chunkKeys are resolved keys; StoredBytes resolves the
 				// manifest's own keys to match, and counts direct objects too.
 				totalBytes := se.StoredBytes(chunkKeys)
@@ -331,7 +338,13 @@ Examples:
 					copies.addTo(out)
 					refusal.addTo(out) // #2146
 					plan.addTo(out)    // #2108 review, Low 3
-					return json.NewEncoder(os.Stdout).Encode(out)
+					if readRefused != nil {
+						out["read_refused"] = readRefused.Error() // #2617
+					}
+					if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+						return err
+					}
+					return dryRunExit(readRefused)
 				}
 				fmt.Printf("\n📊 Dry-run summary:\n")
 				if m.IsDirectUpload() {
@@ -345,7 +358,7 @@ Examples:
 				fmt.Print(retrievalCostLines(report, fmt.Sprintf(" (%s tier)", restoreTier)))
 				fmt.Print(egressLines(egress, cargoconfig.ClientBucketRegion(s3Client, bucket)))
 				fmt.Print(dryRunUnchecked)
-				return nil
+				return dryRunExit(readRefused)
 			}
 
 			// If objects are not yet accessible, either wait or advise the user.
@@ -1096,6 +1109,36 @@ const dryRunUnchecked = "   Not checked:       whether the destination ignores c
 	"8.3 short names\n" +
 	"                      or can be created when it isn't there, or written in;\n" +
 	"                      the restore probes it with files before it requests a retrieval or writes anything\n"
+
+// dryRunReadRefusal is, for a dry run of verb ("restore", "download") that
+// would read data, the refusal the run would end with, as readRefusal gives
+// it, and nil when there is none (#2617). The guard the run reads through
+// refused nothing in a dry run, as it judges the manifests as the data is
+// read: the dry run exited 0 with a full plan for a version the run refuses.
+// It judges them now as plain verify does, reading no data (CheckHead),
+// beside what a restore's pre-flight judged of each object it HEADed
+// (JudgeStored). It prints on w the guard's notes, and what it couldn't
+// check, which isn't a refusal: the run judges that as it reads.
+func dryRunReadRefusal(ctx context.Context, w io.Writer, storage *manifest.ManifestStorageGuard, verb string) error {
+	refused, unchecked := storageRefusal(storage.CheckHead(ctx))
+	err := readRefusal(w, storage, verb, 0, "")
+	if err == nil && refused != nil {
+		// The guard records each refusal it returns; should one not be, it
+		// is still the run's.
+		err = fmt.Errorf("%s refused: %w; %s", verb, refused, manifestTrustHint(refused))
+	}
+	printStorageCheck(w, unchecked)
+	return err
+}
+
+// dryRunExit is a dry run's error for refused, dryRunReadRefusal's: it
+// exits 1, as the run would (#2617).
+func dryRunExit(refused error) error {
+	if refused == nil {
+		return nil
+	}
+	return fmt.Errorf("dry run: %w", refused)
+}
 
 // dryRunRefusal is what a dry run says of a restore's refusal as a whole,
 // past its copies' (copiesPlan, #2146): refused, the refusal the restore
