@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/dustin/go-humanize"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/spf13/cobra"
@@ -129,19 +130,21 @@ func runConfig(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("%w: unsupported --format %q (use yaml or json)", ErrUsage, configFormat)
 	}
 
-	// Load configuration if file is specified or for validation/show
-	if configFile != "" || configValidate || configValidateDetailed || configShow { // #1464: -detailed too
+	// Handle validate flags. #2616: they read the file as the commands do, so
+	// they don't load it here: LoadConfig's own decode and checks refused
+	// files the commands take and passed ones they refuse.
+	if configValidate || configValidateDetailed {
+		return validateConfig(manager, configValidateDetailed)
+	}
+
+	// Load configuration if file is specified or for show
+	if configFile != "" || configShow {
 		if err := manager.LoadConfig(configFile); err != nil {
 			if errors.Is(err, config.ErrUnsupportedConfigFormat) {
 				return fmt.Errorf("%w: %w", ErrUsage, err)
 			}
 			return fmt.Errorf("failed to load config: %w", err)
 		}
-	}
-
-	// Handle validate flags
-	if configValidate || configValidateDetailed {
-		return validateConfig(manager, configValidateDetailed)
 	}
 
 	// Handle show flag
@@ -209,38 +212,65 @@ func generateConfig() error {
 	return nil
 }
 
+// validateConfig is config --validate: it checks the config file as the
+// commands check it, and refuses, exit 2, exactly the files one of them
+// refuses to run with (#2616). It used LoadConfig's own decode and checks,
+// which passed a magika.timeout of 0s that every command refuses, failed
+// with no report, exit 1, on a security.require_encryption: yes that they
+// read and enforce, and failed values of keys no command reads.
 func validateConfig(manager *config.Manager, detailed bool) error {
 	slog.Debug("Starting configuration validation", "detailed", detailed)
-
-	cfg := manager.GetConfig()
 
 	fmt.Println("╔══════════════════════════════════════════════════════════════╗")
 	fmt.Println("║             Configuration Validation                         ║")
 	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
 	fmt.Println()
 
+	// #2616: first, the check every other command makes of the file
+	// (refuseUnreadableConfig): the settings, as ReadFileSettings reads them,
+	// and the magika section, as the upload commands read it.
+	if err := config.CheckConfigFile(configFile); err != nil {
+		fmt.Printf("❌ %v\n\n", err)
+		printValidationSummary([]string{err.Error()}, nil)
+		return fmt.Errorf("%w: configuration validation failed: %w; every command but config refuses to run with it", ErrUsage, err)
+	}
+	settings, settingsErr := config.LoadFileSettings(configFile)
+	if settingsErr != nil { // CheckConfigFile read it; only a file changed since can fail
+		fmt.Printf("❌ %v\n\n", settingsErr)
+		printValidationSummary([]string{settingsErr.Error()}, nil)
+		return fmt.Errorf("%w: configuration validation failed: %w", ErrUsage, settingsErr)
+	}
+
 	// Track validation errors and warnings
 	var errors []string
 	var warnings []string
 
+	// The values shown of keys no command reads. #2616: a value that can't be
+	// decoded keeps its default and is a warning; the keys the commands read
+	// were decoded above, as they decode them.
+	if err := manager.ReadConfig(configFile); err != nil {
+		warnings = append(warnings, fmt.Sprintf("%v; no command reads the keys named, so their values have no effect", err))
+	}
+	cfg := manager.GetConfig()
+
 	// Validate AWS Configuration
 	fmt.Println("AWS Configuration:")
-	if cfg.AWS.Region == "" {
+	if settings.Region == "" {
 		// #989: optional; commands use AWS_REGION / the profile, else the
 		// bucket's own region.
 		fmt.Println("  ℹ️  Region: Not set (commands use AWS_REGION / your profile, else the bucket's region)")
 	} else {
-		fmt.Printf("  ✅ Region: %s\n", cfg.AWS.Region)
+		fmt.Printf("  ✅ Region: %s\n", settings.Region)
 	}
 
-	if cfg.AWS.Profile != "" {
-		fmt.Printf("  ℹ️  Profile: %s\n", cfg.AWS.Profile)
+	if settings.Profile != "" {
+		fmt.Printf("  ℹ️  Profile: %s\n", settings.Profile)
 	}
 
 	// Detailed validation: check AWS credentials
 	if detailed {
 		fmt.Print("  Testing AWS credentials... ")
-		if err := verifyAWSConfig(cfg.AWS.Region, cfg.AWS.Profile); err != nil {
+		if err := verifyAWSConfig(settings.Region, settings.Profile); err != nil {
 			errors = append(errors, fmt.Sprintf("AWS credentials validation failed: %v", err))
 			fmt.Println("❌")
 		} else {
@@ -259,7 +289,7 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		// Detailed validation: check bucket access
 		if detailed {
 			fmt.Print("  Testing bucket access... ")
-			if err := verifyS3BucketAccess(cfg.AWS.Region, cfg.AWS.Profile, cfg.Storage.DefaultBucket); err != nil {
+			if err := verifyS3BucketAccess(settings.Region, settings.Profile, cfg.Storage.DefaultBucket); err != nil {
 				errors = append(errors, fmt.Sprintf("S3 bucket access validation failed: %v", err))
 				fmt.Println("❌")
 			} else {
@@ -268,30 +298,42 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		}
 	}
 
-	// #1651: LoadConfig has refused a class the writers refuse
-	// (validateStorageClassFlag) before this runs, so the class is shown as
-	// the writers use it. This had its own list, with REDUCED_REDUNDANCY,
-	// which every writer refuses.
-	if sc := cfg.Storage.DefaultStorageClass; sc != "" {
-		if class := cargoconfig.NormalizeStorageClass(sc); string(class) != sc {
+	// #1651: the class as the writers read it (validateStorageClassFlag).
+	// This had its own list, with REDUCED_REDUNDANCY, which every writer
+	// refuses. #2616: and one they refuse is refused here, exit 2, as they
+	// refuse it (writerStorageClass); LoadConfig refused it, exit 1, before
+	// the report.
+	refused := 0
+	if sc := cfg.Storage.DefaultStorageClass; settings.StorageClass != "" {
+		if sc == "" {
+			sc = settings.StorageClass
+		}
+		if class, err := validateStorageClassFlag(sc); err != nil {
+			errors = append(errors, fmt.Sprintf("storage.default_storage_class %q is not a storage class (STANDARD, STANDARD_IA, "+
+				"ONEZONE_IA, INTELLIGENT_TIERING, GLACIER, GLACIER_IR or DEEP_ARCHIVE), so upload, sync, create upload, "+
+				"migrate and ghostship run refuse to run with it unless given --storage-class: fix it", sc))
+			refused++
+			fmt.Printf("  ❌ Storage Class: %s (invalid)\n", sc)
+		} else if class != sc {
 			fmt.Printf("  ✅ Storage Class: %s (%s)\n", sc, class)
 		} else {
 			fmt.Printf("  ✅ Storage Class: %s\n", sc)
 		}
 	}
 
-	fmt.Printf("  ✅ SSE Encryption: %t\n", cfg.Storage.SSEEncryption)
+	fmt.Printf("  ✅ SSE Encryption: %t\n", !settings.SSEDisabled)
 	fmt.Println()
 
 	// Validate Upload Configuration. #1630: no command reads the upload,
 	// metrics, logging or cargohold keys, so their lines are ℹ️ "(not read)",
 	// not ✅, though their values are still checked. #2217: and each is
 	// listed only when the file sets it. Every one was listed, defaults the
-	// file never set included, each "(not read)". When the file's keys can't
-	// be listed, every one is, so its value is still checked.
-	settings, settingsErr := config.LoadFileSettings(configFile)
-	sets := func(key string) bool {
-		return settingsErr != nil || slices.Contains(settings.Unread, key)
+	// file never set included, each "(not read)". #2616: a value that isn't
+	// valid is a warning, ⚠️, not an error: no command reads it, so none
+	// refuses it.
+	sets := func(key string) bool { return slices.Contains(settings.Unread, key) }
+	unreadInvalid := func(key, msg string) {
+		warnings = append(warnings, msg+" ("+key+" is not read, so it has no effect)")
 	}
 	var lines []string
 	line := func(format string, a ...any) { lines = append(lines, fmt.Sprintf(format, a...)) }
@@ -310,8 +352,8 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	if sets("upload.max_concurrency") {
 		switch mc := cfg.Upload.MaxConcurrency; {
 		case mc <= 0:
-			errors = append(errors, "Max concurrency must be positive")
-			line("  ❌ Max Concurrency: %d (invalid)", mc)
+			unreadInvalid("upload.max_concurrency", "Max concurrency must be positive")
+			line("  ⚠️  Max Concurrency: %d (invalid, not read)", mc)
 		case mc > 100:
 			warnings = append(warnings, fmt.Sprintf("Max concurrency is very high (%d), may cause resource issues", mc))
 			line("  ⚠️  Max Concurrency: %d (high)", mc)
@@ -325,8 +367,8 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		if chunkSize != "" {
 			bytes, err := humanize.ParseBytes(chunkSize)
 			if err != nil {
-				errors = append(errors, fmt.Sprintf("Invalid chunk size: %s", chunkSize))
-				line("  ❌ Chunk Size: %s (invalid)", chunkSize)
+				unreadInvalid("upload.chunk_size", fmt.Sprintf("Invalid chunk size: %s", chunkSize))
+				line("  ⚠️  Chunk Size: %s (invalid, not read)", chunkSize)
 			} else if bytes < 5*1024*1024 {
 				warnings = append(warnings, "Chunk size below S3 minimum (5MB) for multipart uploads")
 				line("  ⚠️  Chunk Size: %s (below 5MB minimum)", chunkSize)
@@ -343,8 +385,8 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	if cfg.Upload.CompressionType != "" && sets("upload.compression_type") {
 		validCompressions := []string{"gzip", "zstd", "none", "lz4", "brotli"}
 		if !slices.Contains(validCompressions, cfg.Upload.CompressionType) {
-			errors = append(errors, fmt.Sprintf("Invalid compression type: %s", cfg.Upload.CompressionType))
-			line("  ❌ Compression: %s (invalid)", cfg.Upload.CompressionType)
+			unreadInvalid("upload.compression_type", fmt.Sprintf("Invalid compression type: %s", cfg.Upload.CompressionType))
+			line("  ⚠️  Compression: %s (invalid, not read)", cfg.Upload.CompressionType)
 		} else {
 			line("  ℹ️  Compression: %s (not read)", cfg.Upload.CompressionType)
 		}
@@ -376,8 +418,8 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		case level == "":
 			line("  ℹ️  Level: Not set (will use default)")
 		case !slices.Contains(validLogLevels, level):
-			errors = append(errors, fmt.Sprintf("Invalid log level: %s", level))
-			line("  ❌ Level: %s (invalid)", level)
+			unreadInvalid("logging.level", fmt.Sprintf("Invalid log level: %s", level))
+			line("  ⚠️  Level: %s (invalid, not read)", level)
 		default:
 			line("  ℹ️  Level: %s (not read)", level)
 		}
@@ -391,8 +433,8 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 
 	if sets("cargohold.shard_count") {
 		if cfg.CargoHold.ShardCount < 1 || cfg.CargoHold.ShardCount > 100 {
-			errors = append(errors, fmt.Sprintf("Invalid shard count: %d (must be 1-100)", cfg.CargoHold.ShardCount))
-			line("  ❌ Shard Count: %d (invalid)", cfg.CargoHold.ShardCount)
+			unreadInvalid("cargohold.shard_count", fmt.Sprintf("Invalid shard count: %d (must be 1-100)", cfg.CargoHold.ShardCount))
+			line("  ⚠️  Shard Count: %d (invalid, not read)", cfg.CargoHold.ShardCount)
 		} else {
 			line("  ℹ️  Shard Count: %d (not read)", cfg.CargoHold.ShardCount)
 		}
@@ -402,8 +444,8 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	// --shard-strategy flag on upload and sync.
 	if sets("cargohold.shard_strategy") {
 		if pipeline.ValidateShardStrategy(cfg.CargoHold.ShardStrategy) != nil {
-			errors = append(errors, fmt.Sprintf("Invalid shard strategy: %s", cfg.CargoHold.ShardStrategy))
-			line("  ❌ Shard Strategy: %s (invalid)", cfg.CargoHold.ShardStrategy)
+			unreadInvalid("cargohold.shard_strategy", fmt.Sprintf("Invalid shard strategy: %s", cfg.CargoHold.ShardStrategy))
+			line("  ⚠️  Shard Strategy: %s (invalid, not read)", cfg.CargoHold.ShardStrategy)
 		} else {
 			line("  ℹ️  Shard Strategy: %s (not read)", cfg.CargoHold.ShardStrategy)
 		}
@@ -411,8 +453,8 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 
 	if sets("cargohold.compression_level") {
 		if cfg.CargoHold.CompressionLevel < 1 || cfg.CargoHold.CompressionLevel > 22 {
-			errors = append(errors, fmt.Sprintf("Invalid compression level: %d (must be 1-22)", cfg.CargoHold.CompressionLevel))
-			line("  ❌ Compression Level: %d (invalid)", cfg.CargoHold.CompressionLevel)
+			unreadInvalid("cargohold.compression_level", fmt.Sprintf("Invalid compression level: %d (must be 1-22)", cfg.CargoHold.CompressionLevel))
+			line("  ⚠️  Compression Level: %d (invalid, not read)", cfg.CargoHold.CompressionLevel)
 		} else {
 			line("  ℹ️  Compression Level: %d (not read)", cfg.CargoHold.CompressionLevel)
 		}
@@ -427,11 +469,10 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	// #2330: a key every writer refuses, a budget (#1694) or a security policy
 	// nothing enforces (#2318), is an error, exit 2. Each was a warning, and
 	// the file validated.
-	refused := 0
-	if settingsErr == nil {
+	{
 		printConfigKeyReport(os.Stdout, settings)
 		budgets, policies := fileBudgetKeys(settings), filePolicyKeys(settings)
-		refused = len(budgets) + len(policies)
+		refused += len(budgets) + len(policies)
 		// #1630: each one is a warning, counted in the summary. They were
 		// listed, then summed up as "Warnings: 0".
 		for _, k := range settings.Unread {
@@ -491,40 +532,27 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 				}
 			}
 		}
-	} else {
-		errors = append(errors, settingsErr.Error())
-		fmt.Printf("❌ %v\n\n", settingsErr)
+		// #2618: and the upload history's path, by the rule of the commands
+		// that use it (uploadHistoryLocation): cost history refuses a
+		// relative one, and upload records no history. It was never checked.
+		if _, err := uploadHistoryLocation(settings); err != nil {
+			msg := err.Error() + " (cost history refuses to run with it, and upload records no history)"
+			if os.Getenv(cost.UploadHistoryEnv) != "" {
+				warnings = append(warnings, err.Error()+" ("+cost.UploadHistoryEnv+" is set, so the commands use it instead)")
+			} else {
+				errors = append(errors, msg)
+				refused++
+			}
+		}
 	}
 
-	// Summary
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println("Validation Summary:")
-	fmt.Printf("  Errors: %d\n", len(errors))
-	fmt.Printf("  Warnings: %d\n", len(warnings))
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println()
-
-	// Print errors
+	printValidationSummary(errors, warnings)
 	if len(errors) > 0 {
-		fmt.Println("❌ Errors:")
-		for _, err := range errors {
-			fmt.Printf("   • %s\n", err)
-		}
-		fmt.Println()
-		if refused > 0 { // #2330: what the writers refuse with exit 2
+		if refused > 0 { // #2330: what the commands refuse with exit 2
 			return fmt.Errorf("%w: configuration validation failed with %d error(s): %s has %d setting(s) that "+
-				writerCommands+" refuse", ErrUsage, len(errors), settings.Path, refused)
+				"commands refuse to run with", ErrUsage, len(errors), settings.Path, refused)
 		}
 		return fmt.Errorf("configuration validation failed with %d error(s)", len(errors))
-	}
-
-	// Print warnings
-	if len(warnings) > 0 {
-		fmt.Println("⚠️  Warnings:")
-		for _, warn := range warnings {
-			fmt.Printf("   • %s\n", warn)
-		}
-		fmt.Println()
 	}
 
 	fmt.Println("✅ Configuration is valid!")
@@ -536,6 +564,30 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	}
 
 	return nil
+}
+
+// printValidationSummary prints config --validate's summary: the count of
+// errors and warnings, then each error, or each warning when there is none.
+func printValidationSummary(errors, warnings []string) {
+	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+	fmt.Println("Validation Summary:")
+	fmt.Printf("  Errors: %d\n", len(errors))
+	fmt.Printf("  Warnings: %d\n", len(warnings))
+	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+	fmt.Println()
+
+	title, list := "⚠️  Warnings:", warnings
+	if len(errors) > 0 {
+		title, list = "❌ Errors:", errors
+	}
+	if len(list) == 0 {
+		return
+	}
+	fmt.Println(title)
+	for _, s := range list {
+		fmt.Printf("   • %s\n", s)
+	}
+	fmt.Println()
 }
 
 func verifyAWSConfig(region, profile string) error {
@@ -719,9 +771,10 @@ func editConfig() error {
 		return fmt.Errorf("editor failed: %w", err)
 	}
 
-	// Validate the edited configuration
-	manager := config.NewManager()
-	if err := manager.LoadConfig(configPath); err != nil {
+	// Validate the edited configuration. #2616: as the commands check it
+	// (refuseUnreadableConfig), not by LoadConfig's own checks, which passed a
+	// magika.timeout of 0s that every command refuses.
+	if err := config.CheckConfigFile(configPath); err != nil {
 		// #1045: this used to print the failure and exit 0, so a script (or a
 		// user who missed the line) carried on with a config that can't load.
 		return fmt.Errorf("the edited configuration %s is not valid, and was left as saved: %w (fix it, then run 'cargoship config --edit' or 'cargoship config --validate')",
