@@ -84,6 +84,12 @@ exits 1 ("download incomplete: 1 of 2 file(s) failed"), as `restore --file`
 does. Before v0.53.0 it said "Download complete!" and exited 0. A `--dry-run`
 gives the warning and exits 0.
 
+Ctrl-C (`SIGINT`) or `SIGTERM` stops a download since v0.55.0, as it stops a
+restore ([Stopping a restore](/guides/restoring#stopping-a-restore)): the files
+it finished are kept, the temporary files of those it was writing are removed,
+and it exits `130` or `143`. Before, the signal killed it, and left the file it
+was writing as a `.cargoship-restore-<hex>.tmp` file.
+
 ## Preview with --dry-run
 
 Always safe to run first: `--dry-run` resolves your selection against the

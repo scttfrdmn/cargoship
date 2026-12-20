@@ -486,6 +486,28 @@ run it again, which checks the file's chunk, prices its read and requests any
 retrieval it needs first
 ([#2512](https://github.com/scttfrdmn/cargoship/issues/2512)).
 
+### Stopping a restore
+
+Ctrl-C (`SIGINT`) or `SIGTERM` stops a restore or a download, which exits
+`130` or `143`, since v0.55.0
+([#2619](https://github.com/scttfrdmn/cargoship/issues/2619)). The files it
+finished are kept. Each file is written to a temporary file,
+`.cargoship-restore-<hex>.tmp`, beside where it goes, and the temporary files
+of the files it was still writing are removed. The error says how to finish:
+run the same command again with `--skip-existing`, which keeps the files
+already restored. With `--overwrite` or `--skip-existing` already given, run the
+same command again. A second signal ends the command at once. Before v0.55.0
+the signal killed the command, and the file it was writing was left as a
+temporary file, whole or part-written, which nothing removed and a later
+`upload` or `sync` of the directory stored.
+
+A restore or download names on stderr the temporary files already in the
+directories it writes to, as such a run left them, and leaves them as they
+are, since a restore running there now may be writing one:
+`⚠️  1 temporary file(s) of a restore or download are already in the directories this one writes to: "…/.cargoship-restore-….tmp". …`.
+It names up to five and counts the rest. None of them is a restored file.
+Delete them once no restore or download into that directory is running.
+
 ### File permissions
 
 A restored file gets the permission bits it was archived with, so a `0600` key

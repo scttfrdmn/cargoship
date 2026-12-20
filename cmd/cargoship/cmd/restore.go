@@ -123,10 +123,14 @@ Examples:
     --dvc-stage train --dry-run
 `,
 		Args: cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := context.Background()
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
+			// #2619: SIGINT and SIGTERM stop the restore, which removes the
+			// temporary files of the files it was writing, and exit 130 or 143.
+			ctx, signals := catchReadSignals("restore", "restored")
+			defer func() { err = signals.outcome(cmd.ErrOrStderr(), err) }()
 			s3URL := args[0]
 			outputDir := args[1]
+			signals.at(outputDir, &existing)
 
 			// #1238: an upload's URL, parsed as info parses it; with
 			// --dataset-id, the dataset's bucket and prefix.
@@ -439,6 +443,7 @@ Examples:
 				_, _ = fmt.Fprintf(progress, "🔍 Restoring %d file(s) by path\n", len(filePaths))
 				stats, err = se.BatchRestore(ctx, filePaths, outputDir)
 			}
+			signals.read(stats)
 
 			if err != nil {
 				return fmt.Errorf("restore failed: %w", err)
@@ -1521,6 +1526,106 @@ func keptGoneRetry(err error, stats *manifest.RestoreStats, again string) error 
 		"by the time they would be read, so their objects weren't read: %s to restore them; it then judges their "+
 		"objects, prices their reads and requests any retrieval they need first", err, stats.KeptGone, again)
 }
+
+// readSignals is how restore and download catch SIGINT and SIGTERM (#2619).
+// Neither caught them, so a Ctrl-C killed the process as it wrote a file,
+// and left that file's temporary file at the destination, which nothing
+// removed and a later sync stored. The signal cancels the run now, which
+// removes the temporary files of the files it was writing, and the command
+// exits 130 or 143 (readInterruptedError). After the first signal the
+// default handling is back, so a second ends the command at once.
+type readSignals struct {
+	verb, done string // the command's verb ("restore"), and what a file it read is ("restored")
+	ctx        context.Context
+	caught     func() os.Signal
+	stop       func()
+	// dir is the destination, and again how to finish the run there.
+	dir, again string
+	// stats is the run's read of its files, once it ran, and stopped is
+	// whether it ended with the signal's cancellation: then its files that
+	// failed failed for it, though what it returned says so only in them.
+	stats   *manifest.RestoreStats
+	stopped bool
+}
+
+// catchReadSignals starts catching SIGINT and SIGTERM for a run of verb,
+// whose files are done when read ("restored"), and returns the context the
+// signal cancels.
+func catchReadSignals(verb, done string) (context.Context, *readSignals) {
+	ctx, caught, stop := signalHandler(context.Background())
+	return ctx, &readSignals{verb: verb, done: done, ctx: ctx, caught: caught, stop: stop}
+}
+
+// at records the run's destination, dir, and how a run of the same command
+// there under existing finishes what a stopped one began.
+func (s *readSignals) at(dir string, existing *existingFileFlags) {
+	s.dir = dir
+	switch {
+	case existing.overwrite:
+		s.again = "run the same command again, which writes them all again"
+	case existing.skip:
+		s.again = "run the same command again to " + s.verb + " the rest"
+	default:
+		s.again = "run the same command again with --skip-existing, which keeps them, to " + s.verb + " the rest"
+	}
+}
+
+// read records stats, of the run's read of its files, as the read returns.
+func (s *readSignals) read(stats *manifest.RestoreStats) {
+	s.stats = stats
+	s.stopped = s.ctx.Err() != nil
+}
+
+// outcome stops catching the signals and returns the run's error, err: a
+// *readInterruptedError when the signal stopped the run. A signal that
+// arrived too late to stop it, or as it failed on its own, is said on w
+// (#2038 review), and err is returned as it is.
+func (s *readSignals) outcome(w io.Writer, err error) error {
+	s.stop()
+	sig := s.caught()
+	switch {
+	case sig == nil:
+		return err
+	case err != nil && (s.stopped || stoppedBySignal(sig, err)):
+		return &readInterruptedError{InterruptedError: &InterruptedError{Signal: sig}, signals: s, cause: err}
+	case err == nil || errors.Is(err, ErrPending):
+		_, _ = fmt.Fprintf(w, "⚠️  %s arrived as the %s finished, too late to stop it; what it reported stands\n",
+			signalName(sig), s.verb)
+	default:
+		warnSignalOnFailure(w, sig, "the "+s.verb)
+	}
+	return err
+}
+
+// readInterruptedError is a restore or a download that SIGINT or SIGTERM
+// stopped (#2619). It unwraps to the *InterruptedError, so it exits 130 or
+// 143, and to cause, the run's own error.
+type readInterruptedError struct {
+	*InterruptedError
+	signals *readSignals
+	cause   error
+}
+
+// Error names the signal, what the run kept and removed, and how to finish
+// it.
+func (e *readInterruptedError) Error() string {
+	s, name := e.signals, signalName(e.Signal)
+	switch {
+	case s.stats == nil:
+		return fmt.Sprintf("%s interrupted by %s before it %s a file; run the same command again: %v",
+			s.verb, name, s.done, e.cause)
+	case s.stats.Restored == 0:
+		return fmt.Sprintf("%s interrupted by %s before it %s a file to %s, and the temporary files of those it "+
+			"was writing are removed (a failure below names any it couldn't remove); run the same command again: %v",
+			s.verb, name, s.done, s.dir, e.cause)
+	}
+	return fmt.Sprintf("%s interrupted by %s: the %d file(s) it %s to %s are kept, and the temporary files of "+
+		"those it was still writing are removed (a failure below names any it couldn't remove); %s: %v",
+		s.verb, name, s.stats.Restored, s.done, s.dir, s.again, e.cause)
+}
+
+// Unwrap is the *InterruptedError, for the exit code, and the run's error.
+func (e *readInterruptedError) Unwrap() []error { return []error{e.InterruptedError, e.cause} }
 
 // downloadOutcomeError is restoreOutcomeError for download, whose error said
 // "restore failed" (#2047).

@@ -916,6 +916,109 @@ func restoreMode(root *os.Root, relPath string, mode int64, recorded bool) os.Fi
 // restoreTempPrefix starts every restore temporary file's name.
 const restoreTempPrefix = ".cargoship-restore-"
 
+// isRestoreTemp is whether name is a restore temporary file's, as
+// createAtomic names one: restoreTempPrefix, 24 lower-case hex digits and
+// ".tmp".
+func isRestoreTemp(name string) bool {
+	hexPart, ok := strings.CutPrefix(name, restoreTempPrefix)
+	if !ok {
+		return false
+	}
+	hexPart, ok = strings.CutSuffix(hexPart, ".tmp")
+	if !ok || len(hexPart) != 24 {
+		return false
+	}
+	for _, c := range hexPart {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// maxStaleTempsNamed is how many stale temporary files warnStaleTemps names;
+// it counts the rest.
+const maxStaleTempsNamed = 5
+
+// warnStaleTemps names, on se's warnings, the restore temporary files
+// already in the directories that the restore of entries writes to, before
+// it writes any (#2619). A restore or download stopped as it wrote a file,
+// as a Ctrl-C ended one before v0.55.0, left that file's temporary file, its
+// bytes part-written or whole, and a rerun said nothing of it, so a later
+// upload or sync of the destination stored it. Each is left as it is: a
+// restore running into the same directory now may be writing it.
+//
+// It looks in the directory of each file restored and at the top of the
+// destination, where a duplicate's scratch file is written, and not in
+// others: a restore of other files there left those.
+func (se *SelectiveExtractor) warnStaleTemps(root *os.Root, destDir string, entries []*FileEntry) {
+	dirs := []string{"."}
+	seen := map[string]bool{".": true}
+	for _, e := range entries {
+		if e == nil {
+			continue
+		}
+		out, err := se.restorePath(destDir, e.Path)
+		if err != nil {
+			continue
+		}
+		rel, err := destRelPath(destDir, out)
+		if err != nil {
+			continue
+		}
+		if d := path.Dir(rel); !seen[d] {
+			seen[d] = true
+			dirs = append(dirs, d)
+		}
+	}
+	var named []string
+	n := 0
+	for _, d := range dirs {
+		for _, name := range restoreTempsIn(root, d) {
+			n++
+			if len(named) < maxStaleTempsNamed {
+				named = append(named, fmt.Sprintf("%q", filepath.Join(root.Name(), filepath.FromSlash(path.Join(d, name)))))
+			}
+		}
+	}
+	if n == 0 {
+		return
+	}
+	list := strings.Join(named, ", ")
+	if n > len(named) {
+		list += fmt.Sprintf(" and %d more", n-len(named))
+	}
+	_, _ = fmt.Fprintf(se.warnings(), "⚠️  %d temporary file(s) of a restore or download are already in the "+
+		"directories this one writes to: %s. A restore or download stopped as it wrote a file leaves one, holding that "+
+		"file's bytes, whole or part-written; none is a restored file, and this one leaves them as they are. Delete "+
+		"them once no restore or download into %s is running, so that an upload or sync of the directory doesn't "+
+		"store them\n", n, list, destDir)
+}
+
+// restoreTempsIn is the names of the restore temporary files in dir, inside
+// root (isRestoreTemp). A directory that isn't there, or can't be read, has
+// none: the restore says why it can't write there as it writes.
+func restoreTempsIn(root *os.Root, dir string) []string {
+	f, err := root.Open(dir)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	var temps []string
+	for {
+		names, err := f.Readdirnames(1024)
+		for _, name := range names {
+			if isRestoreTemp(name) {
+				temps = append(temps, name)
+			}
+		}
+		if err != nil {
+			sort.Strings(temps)
+			return temps
+		}
+	}
+}
+
 // createAtomic starts writing relPath inside root, refusing to write through a
 // symlink at the leaf, or over a directory there (leafRefusal, #2193). The
 // file gets mode's permission bits when it is committed.
@@ -1616,6 +1719,7 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 	if refusalOnly {
 		return stats, nil // #2128: the restore isn't refused
 	}
+	se.warnStaleTemps(root, destDir, active)
 
 	for i, target := range targets {
 		entry := entries[i]
