@@ -375,7 +375,11 @@ tree grew past a direct-mode threshold, or with a chunk-only flag, mixed the
 dataset's modes.
 
 An interrupted `--incremental` upload resumes with the same `--incremental
---prev-manifest` and `--resume`, or with `cargoship resume <upload-id>`. Since
+--prev-manifest` and `--resume`, or with `cargoship resume <upload-id>`. Either
+resume judges the version it builds on again, and the resume state records no
+trust, so pass again the `--trust-manifest-key` or `--trust-plaintext-manifest`
+the upload was started with: `cargoship resume` takes both since v0.55.0
+([#2620](https://github.com/scttfrdmn/cargoship/issues/2620)). Since
 v0.52.0 a resume whose `--incremental` or `--prev-manifest` disagrees with the
 upload's exits `2`; see
 [What a resume keeps](/guides/resuming#what-a-resume-keeps). A resume also
