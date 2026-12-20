@@ -158,9 +158,9 @@ func TestReaders_JudgeARecordedAliasByTheKeyItNames(t *testing.T) {
 // kds, are stored again with SSE-S3, which takes no KMS key. `restore` of
 // v3's own file with ka and --trust-plaintext-manifest wrote it: data outside
 // KMS showed no key, and the flag got past g1's own check. No CargoShip
-// writer since v0.51.0 stores data outside KMS while its manifest records a
-// key, so that data shows nothing: v3 is left unchecked, whatever is
-// trusted, and a writer refuses it.
+// writer since v0.52.0 stores data outside KMS while its manifest records a
+// key (#2598 review round 2, R2-B2), so that data shows nothing: v3 is left
+// unchecked, whatever is trusted, and a writer refuses it.
 func TestReaders_DataOutsideKMSUnderARecordedKeyIsUnchecked(t *testing.T) {
 	p := genuine2515(t)
 	e := p.e

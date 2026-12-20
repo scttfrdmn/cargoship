@@ -233,10 +233,12 @@ func TestManifestStorageGuard_DataStoredOverSinceItsManifestShowsNoKey(t *testin
 		// second under K1, one more than the search took when it stopped at
 		// the first. #2562: and v1's manifest, for its own check of that
 		// chunk, which data under the seal key matches only when it passes.
+		// #2586: and v1's third chunk, which the walk of a version sealed
+		// over v1 compares with the second, the one it judges v1 by.
 		{name: "a chunk outside KMS stored before its manifest, under an encrypted HEAD under its key",
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1, later)},
 				v1(at(sses3, written.Add(-time.Hour)), at(k1, written), at(k1, written))},
-			wantHeads: 3},
+			wantHeads: 4},
 		{name: "a compacted version's chunk outside KMS",
 			chain: []chainVersion{{id: "v2", manifest: at(k1, later)},
 				v1(at(sses3, written), at(k1, written), at(k1, later))},

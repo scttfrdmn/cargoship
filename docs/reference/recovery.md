@@ -789,16 +789,16 @@ encrypted version builds on it, nothing shows that version's key either: with
 `--trust-manifest-key` too.
 
 Since v0.54.0 ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)),
-when that data was stored outside KMS since v0.51.0, no flag gets past it below
+when that data was stored outside KMS since v0.52.0, no flag gets past it below
 an encrypted version: the encrypted version is left unchecked whatever is
 trusted, and `sync`, `upload --incremental` and a `ghostship` cycle refuse to
 build on it:
 
 ```
-upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz couldn't be checked against how the data of upload 20261203-…, a plaintext version below it, is stored: its data is stored outside KMS while its manifest records a KMS key for it: upload 20261203-…'s data object s3://my-bucket/archives/uploads/20261203-…/… is stored with SSE-S3 (AES256), not under a KMS key, on 2026-12-15T…, while its manifest records its data under arn:aws:kms:…:key/…. No CargoShip writer since v0.51.0 stores a version's data outside KMS while its manifest records a key … Trusting a key, the account's aws/s3 key or any other, doesn't vouch for data outside KMS. … If you stored that data outside KMS, or a release before v0.51.0 did, by a resume that added --kms-key-id, store it again under arn:aws:kms:…:key/…, the KMS key its manifest records (aws s3 cp with --sse aws:kms --sse-kms-key-id arn:aws:kms:…:key/…, onto itself), or write a full version, which builds on none …
+upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz couldn't be checked against how the data of upload 20261203-…, a plaintext version below it, is stored: its data is stored outside KMS while its manifest records a KMS key for it: upload 20261203-…'s data object s3://my-bucket/archives/uploads/20261203-…/… is stored with SSE-S3 (AES256), not under a KMS key, on 2026-12-15T…, while its manifest records its data under arn:aws:kms:…:key/…. No CargoShip writer since v0.52.0 stores a version's own data outside KMS while its manifest records a key … Trusting a key, the account's aws/s3 key or any other, doesn't vouch for data outside KMS. … If you stored that data outside KMS, or a release before v0.52.0 did, run since v0.52.0 shipped (2026-12-12), by a create upload --resume without the upload's --kms-key-id (#1624) or, before v0.51.0, a resume that added --kms-key-id (#1527), store it again under arn:aws:kms:…:key/…, the KMS key its manifest records (aws s3 cp with --sse aws:kms --sse-kms-key-id arn:aws:kms:…:key/…, onto itself), or write a full version, which builds on none …
 ```
 
-No CargoShip writer since v0.51.0 stores that, and data outside KMS shows
+No CargoShip writer since v0.52.0 stores that, and data outside KMS shows
 nothing of the key it was stored under, so a trusted key, the account's
 `aws/s3` key or any other, can't vouch for it. Someone may have stored the
 version's data and its manifest again with SSE-S3, which takes no KMS key, to
@@ -810,12 +810,30 @@ If nobody you know stored it outside KMS, treat it as an incident, as above.
 The manifest may record an alias, which needs no `kms:DescribeKey` here: what
 it records shows a KMS key, whichever key the alias names.
 
-The cut-off is the release of v0.51.0 (2026-12-05), not when you upgraded. A
-release before v0.51.0 that ran a resume after that date, adding
-`--kms-key-id` to an upload started without it, stored the first part of that
-upload outside KMS in just this way, and a version sealed over it is refused
-too. The ways out are the same: store that data again under the key its
-manifest records, or write a full version.
+The cut-off is the release of v0.52.0 (2026-12-12), not when you upgraded. Two
+older releases stored part of an upload outside KMS in just this way:
+- a `create upload --resume` of v0.51.x, run without the upload's
+  `--kms-key-id`, stored the rest of its chunks with SSE-S3 while the final
+  manifest records the key
+  ([#1624](https://github.com/scttfrdmn/cargoship/issues/1624));
+- a resume of a release before v0.51.0, adding `--kms-key-id` to an upload
+  started without it, stored the first part of the upload outside KMS
+  ([#1527](https://github.com/scttfrdmn/cargoship/issues/1527)).
+
+Data they stored before the cut-off is judged as before. Data one of them stored
+after it leaves a version sealed over it unchecked too. The ways out are the
+same: store that data again under the key its manifest records, or write a full
+version.
+
+This judges a version's own data. A version `dataset prune` compacted that names
+none of its own, as after a deletion-only sync, is judged by the objects it names
+of its pruned ancestors, and those are outside KMS genuinely when the dataset
+moved from no key to one: its first versions were written without
+`--kms-key-id`, and the compacted version records the newest version's key.
+Such an object shows no key, as data outside KMS under a manifest that records
+none doesn't, and the dataset reads as before
+([#2598](https://github.com/scttfrdmn/cargoship/pull/2598)). One under another
+KMS key is a change of key still, as above.
 
 #### Objects missing below an encrypted version
 
@@ -1043,6 +1061,31 @@ keys as above, or store its data again under the dataset's key, as the #946
 steps
 [below](#data-uploaded-before-v0-43-0-or-v0-44-0-isn-t-stored-as-you-asked) do.
 Otherwise treat it as an incident.
+
+If the refusal names two data objects of one plaintext version, one under each
+key (`…, and its data object … under KMS key …`), that version's data is stored
+under both ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586)). The
+read compares the first three objects the version's manifest names. These leave
+a version so:
+- A re-store of its objects in place under a new key that isn't finished, which
+  the refusal may say (`sampled data is under two keys`). Finish it, with every
+  object of the upload under the new key, its manifest too. When its manifest
+  records the old key (`--kms-key-id OLD`), that isn't enough: the data then
+  disagrees with what the manifest records, a change of key
+  ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)), and it reads
+  with both keys trusted, as above, or after a full version.
+- A version `dataset prune` compacted that names its pruned ancestors' objects
+  from both sides of a key rotation. (Across a move from no key to a key, its
+  pruned objects outside KMS show no key, and it reads as before.)
+- An upload a resume before v0.52.0 continued under another key.
+- An upload whose `--kms-key-id` alias was re-pointed to another key while it
+  ran.
+
+For the last three, trust every key the refusal names, as above, if each is the
+dataset's, or write a full version (`sync --force --kms-key-id KEY
+--encrypt-manifest`). Otherwise someone stored an object under their key over one
+of the version's, with its manifest again, and the dataset was tampered with:
+treat it as an incident.
 
 If the refusal says the manifest names data stored with SSE-S3, or with no
 server-side encryption, not under a KMS key, no CargoShip writer since v0.51.0
