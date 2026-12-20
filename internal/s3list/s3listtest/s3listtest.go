@@ -100,9 +100,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/xml")
 	switch {
 	case r.Method == http.MethodGet && q.Get("list-type") == "2":
-		_, _ = w.Write([]byte(s.listObjects(q)))
+		_, _ = w.Write([]byte(s.listObjects(q))) // nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter -- test helper: S3's XML listing, not HTML
 	case r.Method == http.MethodGet && q.Has("uploads"):
-		_, _ = w.Write([]byte(s.listUploads(q)))
+		_, _ = w.Write([]byte(s.listUploads(q))) // nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter -- test helper: S3's XML listing, not HTML
 	default:
 		w.WriteHeader(http.StatusNotImplemented)
 		_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>NotImplemented</Code>`+
