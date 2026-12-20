@@ -27,6 +27,11 @@ import (
 // NewResumeCmd creates the 'resume' command for managing resumable uploads
 func NewResumeCmd() *cobra.Command {
 	var ignoreBudget bool // #991
+	// #2620: the trust the version an incremental upload builds on needs,
+	// given again, as upload --resume takes it (prevFile). An interrupted
+	// sync run with either said to run `cargoship resume`, which refused.
+	var trustPlaintext bool
+	var trustKeys manifestKeys
 	cmd := &cobra.Command{
 		Use:   "resume [upload-id]",
 		Short: "Manage resumable uploads",
@@ -85,6 +90,9 @@ Each state file contains upload progress, configuration, and file hashes.
 			state, err := resume.LoadState(uploadID)
 			if err != nil {
 				return fmt.Errorf("failed to load upload state: %w", err)
+			}
+			if err := resumeTrustApplies(cmd, state); err != nil {
+				return err
 			}
 
 			// Display upload info
@@ -174,7 +182,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			role := parentRole{resumed: state.UploadID, cycle: cycleOf(state),
 				again: fmt.Sprintf("run `cargoship resume %s` again", shellArg(state.UploadID))}
 			parent, numbered, judged, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, role,
-				incrementalWay{resumed: state.UploadID, by: resumeByCommand}, prevFile{})
+				incrementalWay{resumed: state.UploadID, by: resumeByCommand}, prevFile{trust: trustPlaintext, trustKeys: trustKeys})
 			if err != nil {
 				// #1786 review round 2: resumeGuards' first check found the
 				// upload completed (refuseCompletedResume), so there is nothing
@@ -278,6 +286,8 @@ Each state file contains upload progress, configuration, and file hashes.
 	}
 	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false,
 		"Skip the pre-resume budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)")
+	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #2620: the version an incremental upload builds on
+	addTrustManifestKeyFlag(cmd, &trustKeys)            // #2620: and an encrypted one
 
 	// Add subcommands
 	cmd.AddCommand(newResumeListCmd())
@@ -759,11 +769,25 @@ func beforeRefusal(err error, state *resume.UploadState) error {
 	return err
 }
 
+// resumeTrustApplies refuses, as a usage error, `cargoship resume`'s
+// --trust-plaintext-manifest and --trust-manifest-key for an upload, state's,
+// that builds on no version (#2620): they judge only the version an
+// incremental upload builds on, so either would be taken and do nothing, as
+// upload refuses them without --incremental.
+func resumeTrustApplies(cmd *cobra.Command, state *resume.UploadState) error {
+	if state.Settings != nil && state.Settings.PreviousUploadID != "" {
+		return nil
+	}
+	return flagsApplyOnly(cmd, "for an upload that builds on a version (an incremental upload, or a sync's), and upload "+
+		state.UploadID+" builds on none", askingFlags(cmd, "trust-plaintext-manifest", "trust-manifest-key")...)
+}
+
 // prevFile is what `upload --resume` takes of the version the upload builds
-// on, and the other resumes take none of (#1795 review round 2): its
-// --prev-manifest file, m, --trust-plaintext-manifest, trust, and
-// --allow-mixed-roots, allowMixed (#1827), and --trust-manifest-key,
-// trustKeys (#2363). The zero value is theirs.
+// on (#1795 review round 2): its --prev-manifest file, m,
+// --trust-plaintext-manifest, trust, and --allow-mixed-roots, allowMixed
+// (#1827), and --trust-manifest-key, trustKeys (#2363). `cargoship resume`
+// takes trust and trustKeys (#2620), and `create upload --resume` none of it:
+// the zero value is its.
 type prevFile struct {
 	m          *manifest.Manifest
 	trust      bool

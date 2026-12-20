@@ -282,9 +282,11 @@ func TestRunOneSync_SaysWhatItTrusted(t *testing.T) {
 
 // TestResumes_NameTheCommandThatTrustsAManifestKey pins the #2363 review's
 // sixth finding: `cargoship resume` and `create upload --resume` judge the
-// chain they build on, but take no --trust-manifest-key, while the refusal
-// said to pass it. Their refusal now names the `cargoship upload --resume
-// --incremental` that takes it, as it does for --trust-plaintext-manifest.
+// chain they build on, but took no --trust-manifest-key, while the refusal
+// said to pass it. create upload --resume's refusal names the `cargoship
+// upload --resume --incremental` that takes it, as it does for
+// --trust-plaintext-manifest. #2620: `cargoship resume` takes it, and its
+// refusal names it.
 func TestResumes_NameTheCommandThatTrustsAManifestKey(t *testing.T) {
 	e := newUploadEmulator(t)
 	key, other := e.newKey(t), e.newKey(t)
@@ -299,6 +301,10 @@ func TestResumes_NameTheCommandThatTrustsAManifestKey(t *testing.T) {
 			err := judgeParent(context.Background(), store, &forged, incrementalWay{resumed: "U", by: by})
 			require.Error(t, err)
 			assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
+			if by == resumeByCommand {
+				assert.ErrorContains(t, err, "run `cargoship resume U --trust-manifest-key "+other+"`")
+				return
+			}
 			assert.ErrorContains(t, err, by+" takes no --trust-manifest-key")
 			assert.ErrorContains(t, err, "--resume --incremental --trust-manifest-key "+other)
 		})

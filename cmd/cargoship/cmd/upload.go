@@ -4001,11 +4001,15 @@ func (w incrementalWay) chain() chainRole {
 
 // trust is the way past the chain judgment's refusal of a plaintext manifest
 // it can't authenticate, when the manifest is known to be genuine:
-// --trust-plaintext-manifest, which only upload takes, with --incremental
-// (#1740).
+// --trust-plaintext-manifest, which upload takes with --incremental (#1740),
+// and `cargoship resume` (#2620); create upload --resume names upload's.
 func (w incrementalWay) trust() string {
-	if w.by == "" {
+	switch w.by {
+	case "":
 		return trustPlaintextHint
+	case resumeByCommand: // #2620: it takes the flag
+		return fmt.Sprintf("if you know the manifest is genuine (%s), run `cargoship resume %s --trust-plaintext-manifest`",
+			plaintextGenuineWhy, shellArg(w.resumed))
 	}
 	return fmt.Sprintf("if you know the manifest is genuine (%s), resume upload %s with `cargoship upload SOURCE "+
 		"s3://BUCKET/PREFIX --resume --incremental --trust-plaintext-manifest`, its source and destination, and the "+
@@ -4013,14 +4017,18 @@ func (w incrementalWay) trust() string {
 }
 
 // trustKey is the way past the chain judgment's refusal of an encrypted
-// manifest sealed under key, for a resume that takes no --trust-manifest-key
-// (#2363 review): the refusal names the flag, which only upload takes, with
-// --incremental. "" for upload, whose refusal names it as it is, and for a
-// manifest whose key KMS didn't report, which the flag can't name (#2363
-// review 2).
+// manifest sealed under key, for a resume (#2363 review): `cargoship resume`
+// with --trust-manifest-key, which it takes since #2620, and for create
+// upload --resume, which takes none, upload's, with --incremental. "" for
+// upload, whose refusal names it as it is, and for a manifest whose key KMS
+// didn't report, which the flag can't name (#2363 review 2).
 func (w incrementalWay) trustKey(key string) string {
 	if w.by == "" || key == "" {
 		return ""
+	}
+	if w.by == resumeByCommand { // #2620: it takes the flag
+		return fmt.Sprintf("if %s is a key of this dataset, run `cargoship resume %s --trust-manifest-key %s`", key,
+			shellArg(w.resumed), shellArg(key))
 	}
 	return fmt.Sprintf("%s takes no --trust-manifest-key: if %s is a key of this dataset, resume upload %s with "+
 		"`cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-manifest-key %s`, its source and "+

@@ -822,7 +822,7 @@ version instead.
 				// ID check's listing) saved none.
 				return &syncInterruptedError{InterruptedError: &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID},
 					partial: pipelineConfig.EnablePartialManifest, saved: resumableState(pipelineConfig.UploadID),
-					started: result != nil}
+					started: result != nil, trust: resumeTrustFlags(pipelineConfig.PreviousUploadID, trustPlaintext, trustKeys)}
 			} else if sig != nil {
 				// After the sync completed, or as it failed on its own (#2038
 				// review), as upload says it.
@@ -3816,10 +3816,33 @@ func syncResultError(result *pipeline.Result) error {
 // when the sync saves a partial manifest (syncPipelineParams.partialManifest),
 // saved when it saved a resume state `cargoship resume` takes up, and started
 // when the pipeline reached its stages, which a run stopped before its first
-// write didn't.
+// write didn't. trust is the trust flags the resume needs again
+// (resumeTrustFlags, #2620).
 type syncInterruptedError struct {
 	*InterruptedError
 	partial, saved, started bool
+	trust                   string
+}
+
+// resumeTrustFlags are the flags `cargoship resume` needs again to resume a
+// sync run with --trust-plaintext-manifest, trustPlaintext, or
+// --trust-manifest-key, keys, that builds on the version previousUploadID
+// (#2620), each with a leading space; "" for a sync that builds on none,
+// whose resume judges no version, or was run with neither. The sync's
+// message said to run `cargoship resume <id>`, which refused the version
+// the sync was told to trust.
+func resumeTrustFlags(previousUploadID string, trustPlaintext bool, keys []string) string {
+	if previousUploadID == "" {
+		return ""
+	}
+	var b strings.Builder
+	if trustPlaintext {
+		b.WriteString(" --trust-plaintext-manifest")
+	}
+	for _, k := range keys {
+		b.WriteString(" --trust-manifest-key " + shellArg(k))
+	}
+	return b.String()
 }
 
 // Error names the signal, what is kept, and the command that continues the
@@ -3841,9 +3864,9 @@ func (e *syncInterruptedError) Error() string {
 		kept = "what it stored so far and the resume state are kept, but a sync with --writer-id saves no partial manifest"
 		resume = "finish it, uploading its changes again"
 	}
-	return fmt.Sprintf("sync upload %s interrupted by %s: %s; run `cargoship resume %s` to %s. Running the sync "+
+	return fmt.Sprintf("sync upload %s interrupted by %s: %s; run `cargoship resume %s%s` to %s. Running the sync "+
 		"again instead uploads the changes as a new upload, and leaves this one's objects stored until "+
-		"`cargoship delete` removes them", e.UploadID, name, kept, shellArg(e.UploadID), resume)
+		"`cargoship delete` removes them", e.UploadID, name, kept, shellArg(e.UploadID), e.trust, resume)
 }
 
 // Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and

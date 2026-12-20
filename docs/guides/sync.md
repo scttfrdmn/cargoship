@@ -766,7 +766,9 @@ shutdown) stops a sync as it stops an upload
 ([#2314](https://github.com/scttfrdmn/cargoship/issues/2314)): it keeps what
 it stored, saves its partial manifest and its local resume state, aborts its
 open multipart uploads, and exits `130` or `143` naming
-`cargoship resume <upload-id>`. A signal before its first write stores and
+`cargoship resume <upload-id>`, with the `--trust-manifest-key` and
+`--trust-plaintext-manifest` the sync was run with when it builds on a version
+([#2620](https://github.com/scttfrdmn/cargoship/issues/2620)). A signal before its first write stores and
 saves nothing, and says to run the sync again. Before, the signal killed it: nothing was
 saved, a chunk's open multipart upload kept billing its parts, and the resume
 uploaded everything again. A sync now saves its partial manifest beside its
@@ -776,7 +778,15 @@ sync with `--writer-id` saves none, since a fleet writer's role can't delete
 it, so the resume of one uploads its changes again.
 
 An interrupted sync can also be resumed, with `cargoship resume <upload-id>`
-([Resuming](/guides/resuming)). A file it stored that is deleted from the
+([Resuming](/guides/resuming)). The resume judges the version the sync builds
+on again, and its local state records no trust, so a sync that needed
+`--trust-manifest-key OLD_KEY_ARN` (after a change of KMS key) or
+`--trust-plaintext-manifest` needs it on the resume too:
+`cargoship resume <upload-id> --trust-manifest-key OLD_KEY_ARN`. Since v0.55.0
+`cargoship resume` takes both flags, and the sync's interruption message names
+them ([#2620](https://github.com/scttfrdmn/cargoship/issues/2620)). Before, it
+took neither, so such a sync couldn't be resumed: run it again instead, which
+uploads its changes as a new upload. A file it stored that is deleted from the
 source before the resume is left out of the version. With `--track-deletes`
 the version records the file deleted, as a sync would, so the dataset no
 longer has it. Without, the previous version's copy stands, as it does for any

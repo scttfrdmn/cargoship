@@ -66,9 +66,10 @@ func TestIncrementalWay_NamesTheResumingCommand(t *testing.T) {
 		{"upload --incremental", incrementalWay{}, "(--prev-manifest)", "upload without --incremental", "pass --trust-plaintext-manifest", ""},
 		{"upload --resume", incrementalWay{resumed: "U"}, "(--prev-manifest)", "use --force-restart without --incremental",
 			"pass --trust-plaintext-manifest", ""},
+		// #2620: cargoship resume takes both trust flags.
 		{"cargoship resume", incrementalWay{resumed: "U", by: resumeByCommand}, "the version upload U builds on",
-			"`cargoship upload --force-restart`, without --incremental", "resume upload U with `cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-plaintext-manifest`",
-			"cargoship resume takes no --trust-manifest-key: if " + key + " is a key of this dataset, resume upload U with `cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-manifest-key " + key + "`"},
+			"`cargoship upload --force-restart`, without --incremental", "run `cargoship resume U --trust-plaintext-manifest`",
+			"if " + key + " is a key of this dataset, run `cargoship resume U --trust-manifest-key " + key + "`"},
 		{"create upload --resume", incrementalWay{resumed: "U", by: resumeByCreate}, "the version upload U builds on",
 			"run the same command without --resume", "resume upload U with `cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-plaintext-manifest`",
 			"create upload --resume takes no --trust-manifest-key: if " + key + " is a key of this dataset, resume upload U with `cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-manifest-key " + key + "`"},

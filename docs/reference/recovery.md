@@ -1166,9 +1166,11 @@ refusal names the key, the key it was judged against, and the version above:
   past it. Treat it as an incident, as above.
 
 Either way, `sync --force` (or an `upload` without `--incremental`) stores a full
-version that doesn't build on it. `cargoship resume` and `create upload --resume`
-take no `--trust-manifest-key`: their refusal names the `cargoship upload --resume
---incremental` that does.
+version that doesn't build on it. `cargoship resume` takes `--trust-manifest-key`
+since v0.55.0, and its refusal names it
+([#2620](https://github.com/scttfrdmn/cargoship/issues/2620)).
+`create upload --resume` takes none: its refusal names the
+`cargoship upload --resume --incremental` that does.
 
 ### A chunk fails verification / looks damaged
 
