@@ -2230,35 +2230,37 @@ func (g *ManifestStorageGuard) Missing() []string {
 	return keys
 }
 
-// DataKey returns the KMS key the data the chain's newest version decides
-// is stored under, as the guard finds it (#2614): the key of the first data
-// object under a KMS key among the version's own, then each older version's,
-// as judgeVersion looks for them. It is "" when none found is under a KMS
-// key, and for a sealed version, whose key is its envelope's. err is a HEAD
-// that failed, S3's refusal included, before one was found: nothing shows the
-// key then. It HEADs what CheckChain or CheckHead didn't.
+// DataKey returns how the data the chain's newest version decides is
+// stored, as the guard finds it (#2614): object, the first data object
+// under a KMS key among the version's own, then each older version's, as
+// judgeVersion looks for them, and enc, how S3 reported it stored. object is
+// "" when none found is under a KMS key, and for a sealed version, whose key
+// is its envelope's. err is a HEAD that failed, S3's refusal included, or
+// data found stored over, before one was found: nothing shows the key then.
+// It HEADs what CheckChain or CheckHead didn't.
 //
 // A writer that stores the chain again as one version, as dataset prune
-// compacts one, stores it under this key, which a read judges it by: not
+// compacts one, stores it under that key, which a read judges it by: not
 // under the key its manifest's content records, which whoever wrote that
-// manifest chose.
-func (g *ManifestStorageGuard) DataKey(ctx context.Context) (key string, err error) {
+// manifest chose. It HEADs object again for what enc doesn't hold, its
+// Bucket Key setting.
+func (g *ManifestStorageGuard) DataKey(ctx context.Context) (object string, enc ObjectEncryption, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.chain == nil || len(g.chain.versions) == 0 || g.manifestOf(ctx, g.chain.versions[0].id).encrypted {
-		return "", nil
+		return "", ObjectEncryption{}, nil
 	}
 	for j := range g.chain.versions {
 		switch o := g.ownOf(ctx, j); {
 		case o.err != nil:
-			return "", o.err
+			return "", ObjectEncryption{}, o.err
 		case o.denied != nil && !o.found:
-			return "", o.denied
+			return "", ObjectEncryption{}, o.denied
 		case o.found && o.enc.KMS():
-			return o.enc.KMSKeyID, nil
+			return o.key, o.enc, nil
 		}
 	}
-	return "", nil
+	return "", ObjectEncryption{}, nil
 }
 
 // CheckChain judges the chain as a read of all of its data would, but reads

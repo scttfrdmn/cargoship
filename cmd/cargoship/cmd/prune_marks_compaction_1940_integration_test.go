@@ -142,7 +142,7 @@ func TestCompactVersion_ACheckThatCouldntRunWarnsAndLeavesTheMergeUnmarked(t *te
 	client := s3.New(e.s3.Options(), func(o *s3.Options) { o.HTTPClient = &http.Client{Transport: deny} })
 
 	var warn strings.Builder
-	compacted, err := compactVersion(context.Background(), &warn, client, e.bucket, prefix, v3, dataset, nil, nil, pruneTrust{})
+	compacted, err := compactVersion(context.Background(), &warn, client, e.bucket, prefix, v3, dataset, nil, nil, newPruneTrust(client, nil, e.bucket, prefix, false))
 	require.NoError(t, err, warn.String())
 	require.True(t, compacted)
 	deny.mu.Lock()

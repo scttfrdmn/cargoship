@@ -19,15 +19,24 @@ import (
 // its .pre-compact.bak, the manifest's encryption (#1086). A copy without SSE
 // fields gets the bucket default, not the source's, so the backup of a
 // manifest stored SSE-KMS under the upload's --kms-key-id landed under SSE-S3.
-// It uses kmsKey, the key the compaction is stored under (compactionKey),
-// when there is one, else the source object's own KMS key; a manifest with
-// neither keeps the bucket default. #2614: kmsKey is the key the version's
-// data was found under, not the one its content records, which whoever
-// wrote it chose.
-func setBackupSSE(ctx context.Context, s3Client *s3.Client, bucket, key, kmsKey string, in *s3.CopyObjectInput) error {
-	if kmsKey != "" {
-		in.ServerSideEncryption = types.ServerSideEncryptionAwsKms
-		in.SSEKMSKeyId = aws.String(kmsKey)
+// It uses sse, how the compaction is stored, when that is under a KMS key,
+// else the source object's own KMS key; a manifest with neither keeps the
+// bucket default. #2614: sse is how the version's data was found stored, not
+// the key its content records, which whoever wrote it chose, with its
+// algorithm and Bucket Key setting (#2614 review: a dataset stored with
+// aws:kms:dsse or a Bucket Key had its backup stored with neither).
+func setBackupSSE(ctx context.Context, s3Client *s3.Client, bucket, key string, sse manifest.StoredSSE,
+	in *s3.CopyObjectInput) error {
+	if sse.KMS() {
+		in.ServerSideEncryption = sse.Algorithm
+		in.SSEKMSKeyId = nil
+		if sse.KMSKeyID != "" {
+			in.SSEKMSKeyId = aws.String(sse.KMSKeyID)
+		}
+		in.BucketKeyEnabled = nil
+		if sse.BucketKey {
+			in.BucketKeyEnabled = aws.Bool(true)
+		}
 		return nil
 	}
 	head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
@@ -61,10 +70,11 @@ const (
 // markCompactionChecked records on the backup at bakKey that its compaction
 // is checked, and won't be undone (compactionMetaKey), by a copy of the
 // backup onto itself with that metadata, the headers of the manifest it is a
-// copy of, and its encryption (setBackupSSE, of kmsKey, the key the
-// compaction is stored under). etag is the backup's, as the compaction made
-// it. warn gets the warning when it can't.
-func markCompactionChecked(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, bakKey, etag, kmsKey string) {
+// copy of, and its encryption (setBackupSSE, of sse, how the compaction is
+// stored). etag is the backup's, as the compaction made it. warn gets the
+// warning when it can't.
+func markCompactionChecked(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, bakKey, etag string,
+	sse manifest.StoredSSE) {
 	in := &s3.CopyObjectInput{
 		Bucket:            aws.String(bucket),
 		Key:               aws.String(bakKey),
@@ -77,7 +87,7 @@ func markCompactionChecked(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	if etag != "" {
 		in.CopySourceIfMatch = aws.String(etag)
 	}
-	err := setBackupSSE(ctx, s3Client, bucket, bakKey, kmsKey, in)
+	err := setBackupSSE(ctx, s3Client, bucket, bakKey, sse, in)
 	if err == nil {
 		_, err = s3Client.CopyObject(ctx, in)
 	}

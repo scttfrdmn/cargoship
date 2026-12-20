@@ -45,18 +45,44 @@ type writeOptions struct {
 	createOnly bool
 	unchanged  *ManifestSource
 	sent       *SentObject
-	under      *string // StoredUnder's KMS key
+	under      *StoredSSE // StoredUnder's encryption
 }
 
-// StoredUnder stores the manifest object under KMS key kmsKeyID, or, for "",
-// under the bucket's default encryption, whatever KMS key the manifest
-// records for its data, which UploadToS3 stores it under otherwise
+// StoredSSE is how StoredUnder stores a manifest object: under the KMS key
+// KMSKeyID, with Algorithm, aws:kms or aws:kms:dsse, and an S3 Bucket Key
+// when BucketKey (#2614 review). The zero StoredSSE is the bucket's default
+// encryption.
+type StoredSSE struct {
+	Algorithm types.ServerSideEncryption
+	KMSKeyID  string
+	BucketKey bool
+}
+
+// KMS reports whether s stores an object under a KMS key.
+func (s StoredSSE) KMS() bool {
+	return s.Algorithm == types.ServerSideEncryptionAwsKms || s.Algorithm == types.ServerSideEncryptionAwsKmsDsse
+}
+
+// StoredSSEOf returns how head, a HEAD of an object, reports it stored: the
+// zero StoredSSE unless it is under a KMS key.
+func StoredSSEOf(head *s3.HeadObjectOutput) StoredSSE {
+	s := StoredSSE{Algorithm: head.ServerSideEncryption, KMSKeyID: aws.ToString(head.SSEKMSKeyId),
+		BucketKey: aws.ToBool(head.BucketKeyEnabled)}
+	if !s.KMS() {
+		return StoredSSE{}
+	}
+	return s
+}
+
+// StoredUnder stores the manifest object as sse says, or, for the zero
+// StoredSSE, under the bucket's default encryption, whatever KMS key the
+// manifest records for its data, which UploadToS3 stores it under otherwise
 // (#1016). A writer that stores a manifest of content it didn't write, as
-// dataset prune stores a version's compaction, stores it under the key its
-// data was found under, which a read judges it by (#2614): that the content
-// records a key shows only that whoever wrote it chose that one.
-func StoredUnder(kmsKeyID string) WriteOption {
-	return func(o *writeOptions) { o.under = &kmsKeyID }
+// dataset prune stores a version's compaction, stores it as its data was
+// found stored, which a read judges it by (#2614): that the content records
+// a key shows only that whoever wrote it chose that one.
+func StoredUnder(sse StoredSSE) WriteOption {
+	return func(o *writeOptions) { o.under = &sse }
 }
 
 // IfUnchanged stores the manifest only if the object at its key is the one
@@ -250,9 +276,15 @@ func putManifestObject(ctx context.Context, client *s3.Client, in *s3.PutObjectI
 		opt(&o)
 	}
 	if o.under != nil {
-		in.ServerSideEncryption, in.SSEKMSKeyId = "", nil
-		if *o.under != "" {
-			in.ServerSideEncryption, in.SSEKMSKeyId = types.ServerSideEncryptionAwsKms, aws.String(*o.under)
+		in.ServerSideEncryption, in.SSEKMSKeyId, in.BucketKeyEnabled = "", nil, nil
+		if o.under.KMS() {
+			in.ServerSideEncryption = o.under.Algorithm
+			if o.under.KMSKeyID != "" {
+				in.SSEKMSKeyId = aws.String(o.under.KMSKeyID)
+			}
+			if o.under.BucketKey {
+				in.BucketKeyEnabled = aws.Bool(true)
+			}
 		}
 	}
 	// #2090: a condition that can't apply fails the write before anything

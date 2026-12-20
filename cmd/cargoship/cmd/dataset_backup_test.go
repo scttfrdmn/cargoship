@@ -10,6 +10,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // headOnlyS3 returns an S3 client whose every request gets status and headers
@@ -35,15 +37,30 @@ func TestSetBackupSSE(t *testing.T) {
 	ctx := context.Background()
 	const key = "arn:aws:kms:us-east-1:123456789012:key/test"
 
-	t.Run("the compaction's key, no lookup", func(t *testing.T) {
-		in := &s3.CopyObjectInput{}
-		if err := setBackupSSE(ctx, nil, "b", "k", key, in); err != nil {
-			t.Fatal(err)
-		}
-		if in.ServerSideEncryption != types.ServerSideEncryptionAwsKms || aws.ToString(in.SSEKMSKeyId) != key {
-			t.Errorf("copy SSE = %q %q, want aws:kms under the data key", in.ServerSideEncryption, aws.ToString(in.SSEKMSKeyId))
-		}
-	})
+	for _, tc := range []struct {
+		name string
+		sse  manifest.StoredSSE
+	}{
+		{name: "the compaction's key, no lookup", sse: manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKms,
+			KMSKeyID: key}},
+		// #2614 review: the algorithm and Bucket Key are the compaction's too.
+		{name: "the compaction's dual-layer key, no lookup",
+			sse: manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKmsDsse, KMSKeyID: key}},
+		{name: "the compaction's key with a Bucket Key, no lookup",
+			sse: manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKms, KMSKeyID: key, BucketKey: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := &s3.CopyObjectInput{}
+			if err := setBackupSSE(ctx, nil, "b", "k", tc.sse, in); err != nil {
+				t.Fatal(err)
+			}
+			if in.ServerSideEncryption != tc.sse.Algorithm || aws.ToString(in.SSEKMSKeyId) != key ||
+				aws.ToBool(in.BucketKeyEnabled) != tc.sse.BucketKey {
+				t.Errorf("copy SSE = %q %q bucket-key %v, want %+v", in.ServerSideEncryption, aws.ToString(in.SSEKMSKeyId),
+					aws.ToBool(in.BucketKeyEnabled), tc.sse)
+			}
+		})
+	}
 
 	t.Run("source object's KMS key", func(t *testing.T) {
 		client := headOnlyS3(t, http.StatusOK, map[string]string{
@@ -52,7 +69,7 @@ func TestSetBackupSSE(t *testing.T) {
 			"x-amz-server-side-encryption-bucket-key-enabled": "true",
 		})
 		in := &s3.CopyObjectInput{}
-		if err := setBackupSSE(ctx, client, "b", "k", "", in); err != nil {
+		if err := setBackupSSE(ctx, client, "b", "k", manifest.StoredSSE{}, in); err != nil {
 			t.Fatal(err)
 		}
 		if in.ServerSideEncryption != types.ServerSideEncryptionAwsKms || aws.ToString(in.SSEKMSKeyId) != key ||
@@ -64,7 +81,7 @@ func TestSetBackupSSE(t *testing.T) {
 	t.Run("bucket default stays the default", func(t *testing.T) {
 		client := headOnlyS3(t, http.StatusOK, map[string]string{"x-amz-server-side-encryption": "AES256"})
 		in := &s3.CopyObjectInput{}
-		if err := setBackupSSE(ctx, client, "b", "k", "", in); err != nil {
+		if err := setBackupSSE(ctx, client, "b", "k", manifest.StoredSSE{}, in); err != nil {
 			t.Fatal(err)
 		}
 		if in.ServerSideEncryption != "" || in.SSEKMSKeyId != nil {
@@ -74,7 +91,7 @@ func TestSetBackupSSE(t *testing.T) {
 
 	t.Run("an unreadable source is an error", func(t *testing.T) {
 		client := headOnlyS3(t, http.StatusForbidden, nil)
-		if err := setBackupSSE(ctx, client, "b", "k", "", &s3.CopyObjectInput{}); err == nil {
+		if err := setBackupSSE(ctx, client, "b", "k", manifest.StoredSSE{}, &s3.CopyObjectInput{}); err == nil {
 			t.Error("a failed HeadObject must stop the backup, not copy it under the default")
 		}
 	})

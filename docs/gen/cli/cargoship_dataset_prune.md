@@ -100,8 +100,12 @@ deleted. --trust-plaintext-manifest prunes it anyway, as readers read it with
 that flag. Each version costs a HEAD or two. The compaction judges the chain
 again as it reads it, before it stores anything, and is stored, with its
 backup, under the KMS key the version's data was found under, or, when none
-of it is under one, the key its manifest is stored under: not the key the
-manifest's content records, which whoever wrote it chose.
+of it is under one, the key its manifest is stored under, with that object's
+algorithm and Bucket Key setting: not the key the manifest's content
+records, which whoever wrote it chose. So is an undo of a compaction. A prune
+that can't tell how to store a compaction, as when the data that shows its
+key was stored over since its manifest, refuses before it stores anything,
+in a dry run too, exit 1.
 
 Before it changes anything, in a dry run too, prune checks that every object
 the kept versions name, as each will be once compacted, is stored. When one
