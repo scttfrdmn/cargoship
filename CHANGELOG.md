@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-12-20
+
 The fixes from audit 6 (#2295). Reads now judge the KMS key an encrypted manifest is sealed under,
 and the data below it, and the writers judge the versions they build on: a change of key is trusted
 only when both keys are, or after a full version under the new key (#2300, #2363, #2415, #2416,
