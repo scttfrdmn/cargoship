@@ -245,7 +245,17 @@ func AnalyzeShardBalance(m *manifest.Manifest, threshold float64) (*ShardBalance
 			ChunkCount:       shard.ChunkCount,
 		}
 	}
-	return summarizeShardStats(shardStats, threshold), nil
+	b := summarizeShardStats(shardStats, threshold)
+	// #2629: an imbalance no move of a whole file lowers, such as a one-file
+	// upload's over four shards, isn't one to rebalance: RebalanceShards
+	// would move nothing.
+	if !b.IsBalanced {
+		if plan, err := createRebalancePlan(m, b, threshold); err == nil && !plan.lowers(b) {
+			b.Recommendation = fmt.Sprintf("Largest shard is %.2fx average (threshold: %.2fx), but moving whole "+
+				"files can't lower that, so a rebalance would move nothing", b.ImbalanceRatio, threshold)
+		}
+	}
+	return b, nil
 }
 
 // summarizeShardStats is the balance of shards whose stats are shardStats
@@ -412,9 +422,17 @@ func createRebalancePlan(m *manifest.Manifest, balance *ShardBalance, threshold 
 			}
 
 			if targetShard == -1 {
-				// No suitable target found, try any underloaded shard
+				// No deficit fits the file, so it goes to the first
+				// underloaded shard it leaves no larger than its source is
+				// now (#2629), which never makes the largest shard larger.
+				// Any underloaded shard smaller than the source took it,
+				// which could leave the target larger than the source had
+				// been: "2.50x → 2.75x". A move that leaves the target as
+				// large as the source was gains nothing by itself, so
+				// RebalanceShards carries out a plan only when its moves
+				// together lower the imbalance.
 				for _, tgtShard := range underloaded {
-					if shardSizes[tgtShard] < shardSizes[srcShard] {
+					if shardSizes[tgtShard]+file.Size <= shardSizes[srcShard] {
 						targetShard = tgtShard
 						break
 					}
@@ -473,6 +491,13 @@ func createRebalancePlan(m *manifest.Manifest, balance *ShardBalance, threshold 
 	return plan, nil
 }
 
+// lowers reports whether p's moves leave a lower imbalance than initial, the
+// balance it was planned from (#2629). A plan with no moves leaves it as it
+// is.
+func (p *RebalancePlan) lowers(initial *ShardBalance) bool {
+	return len(p.Moves) > 0 && p.TargetBalance.ImbalanceRatio < initial.ImbalanceRatio
+}
+
 // RebalanceShards analyzes and rebalances shard distribution
 // Returns a RebalanceResult with before/after state and modified manifest.
 // It returns an error whenever the result isn't a success: a nil error means
@@ -504,6 +529,20 @@ func RebalanceShards(ctx context.Context, m *manifest.Manifest, config *Rebalanc
 	plan, err := createRebalancePlan(m, initialBalance, config.ImbalanceThreshold)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create rebalance plan: %w", err)
+	}
+
+	// #2629: a plan that doesn't lower the imbalance is nothing to move, and
+	// nothing is read or written, as for a balanced upload. One was carried
+	// out whatever it did: a one-file upload's chunk was rewritten into
+	// another shard, "4.00x → 4.00x", and the vacated one deleted, on every
+	// run.
+	if !plan.lowers(initialBalance) {
+		result.Success = true
+		result.FinalBalance = *initialBalance
+		result.Recommendation = fmt.Sprintf(
+			"No rebalancing possible - moving whole files can't lower the imbalance (%.2fx max/avg), so nothing is moved",
+			initialBalance.ImbalanceRatio)
+		return result, nil
 	}
 
 	result.Plan = plan
