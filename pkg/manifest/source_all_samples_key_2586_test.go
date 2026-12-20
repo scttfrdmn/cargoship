@@ -607,6 +607,69 @@ func TestManifestStorageGuard_OnlyB2ExemptsPrunedData(t *testing.T) {
 	})
 }
 
+// TestManifestStorageGuard_B2ExemptsOnlyPrunedSamples is n1 and n2 of PR
+// #2598's security review, round 4: the exemption of a compacted version's
+// pruned objects from B2 reaches no version's own data.
+func TestManifestStorageGuard_B2ExemptsOnlyPrunedSamples(t *testing.T) {
+	k := sealedK1
+	sses3 := ObjectEncryption{Algorithm: "AES256"}
+	at := keyedResumesSince.Add(24 * time.Hour)
+	unchecked := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		var ue *ManifestUncheckedError
+		require.ErrorAs(t, err, &ue)
+		assert.ErrorIs(t, ue.Err, ErrDataOutsideRecordedKey)
+	}
+	// n2: a kept version prune compacted that names data of its own, under
+	// its root, outside KMS under its record of K: own [SSE-S3], pruned
+	// [K, K]. It is judged by its own data, which B2 judges.
+	t.Run("a compacted version's own data outside KMS", func(t *testing.T) {
+		objects := map[string]storedObject{}
+		var chain []*Manifest
+		for i := range 2 {
+			id := fmt.Sprintf("20261213-%016x", i+1)
+			key := UploadKey("p", id, "shard-0/chunk-0.tar.zst")
+			objects[key] = storedObject{k, at.Add(time.Duration(i) * time.Minute)}
+			chain = append([]*Manifest{{UploadID: id, Prefix: "p", Encryption: &EncryptionMetadata{DataKMSKeyID: k.KMSKeyID},
+				Files: []FileEntry{{Path: fmt.Sprintf("f%d", i), S3Key: key}}, Chunks: []ChunkEntry{{S3Key: key}}}}, chain...)
+		}
+		objects[chunkOf("v3")] = storedObject{sses3, at.Add(30 * time.Minute)}
+		chain = append([]*Manifest{{UploadID: "v3", Prefix: "p", Encryption: &EncryptionMetadata{DataKMSKeyID: k.KMSKeyID},
+			Files: []FileEntry{{Path: "f3", S3Key: chunkOf("v3")}}, Chunks: []ChunkEntry{{S3Key: chunkOf("v3")}}}}, chain...)
+		for i := range chain[:len(chain)-1] {
+			chain[i].PreviousManifestID = chain[i+1].UploadID
+		}
+		v3 := MergeChain(chain)
+		v3.PreviousManifestID = ""
+		require.Len(t, v3.Chunks, 3, "it names its own chunk and its pruned ancestors'")
+		objects[UploadKey("p", "v3", ManifestFileNameGZ)] = storedObject{k, at.Add(time.Hour)}
+		objects[chunkOf("v4")] = storedObject{k, at.Add(2 * time.Hour)}
+		objects[UploadKey("p", "v4", EncryptedManifestFileNameGZ)] = storedObject{k, at.Add(2 * time.Hour)}
+
+		g := readChain2586(v3, objects, "v4").TrustKeys([]string{k.KMSKeyID}).FailReads()
+		require.False(t, g.chain.versions[g.chain.index["v3"]].pruned, "judged by its own data")
+		_, err := g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(chunkOf("v4"))})
+		unchecked(t, err)
+		unchecked(t, readChain2586(v3, objects, "v4").CheckHead(context.Background()))
+		err = readChain2586(v3, objects, "v3").WriterKeys([]string{k.KMSKeyID}).WriterSeals(true).
+			CheckChain(context.Background())
+		require.Error(t, err, "sync --encrypt-manifest over it")
+		assert.ErrorIs(t, err, ErrDataOutsideRecordedKey)
+	})
+	// n1: per object, not by the version's flag alone. A version's own
+	// data, were its samples ever taken for pruned ones, is still judged.
+	t.Run("a version's own data, its version marked pruned", func(t *testing.T) {
+		v1 := sampled2586(storedObject{k, at.Add(time.Hour)}, storedObject{sses3, at}, k.KMSKeyID,
+			&storedObject{k, at}, &storedObject{k, at})
+		f, c := buildChain([]chainVersion{sealed2562("v3", k), v1})
+		c.versions[c.index["v1"]].pruned = true
+		g := NewManifestStorageGuard(f, "b", "p", "v3").Chain(c).TrustKeys([]string{k.KMSKeyID}).FailReads()
+		_, err := g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(chunkOf("v3"))})
+		unchecked(t, err)
+	})
+}
+
 // assertPrunedKeyChange2586 asserts that v4, sealed under k over v3,
 // compacted with pruned chunks stored as encs, is refused for kc, a change
 // of key, with only k trusted, and reads with k and kc trusted (#2586).

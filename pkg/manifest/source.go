@@ -1400,7 +1400,10 @@ type readVersion struct {
 	// (#2300 review 3). When it names none, it is the first ownSamples it
 	// names under the roots of uploads the chain has no version of, as a
 	// compacted version names its pruned ancestors' (#2495), and pruned is
-	// true; empty when it names none of those either.
+	// true; empty when it names none of those either. The two are never
+	// mixed: #2598 review round 3's exemption of pruned samples from B2
+	// (outsideRecorded, prunedSample) relies on a version's own data never
+	// being sampled beside its pruned ancestors'.
 	own    []string
 	pruned bool
 	// foreign is the first data object it names under another version's
@@ -4939,7 +4942,7 @@ var ErrDataOutsideRecordedKey = errors.New("its data is stored outside KMS while
 // moved from no key to one, compacted, was left unchecked whatever was
 // trusted, and called tampered with.
 func (g *ManifestStorageGuard) outsideRecorded(ctx context.Context, k int, o *ownData) error {
-	if !o.found || o.enc.KMS() || o.stored.IsZero() || o.stored.Before(keyedResumesSince) || g.chain.versions[k].pruned {
+	if !o.found || o.enc.KMS() || o.stored.IsZero() || o.stored.Before(keyedResumesSince) || g.prunedSample(k, o.key) {
 		return nil
 	}
 	// #2582 review round 3, R2-B1: what the manifest records shows it, alias
@@ -4960,6 +4963,20 @@ func (g *ManifestStorageGuard) outsideRecorded(ctx context.Context, k int, o *ow
 		"was stored under. Trusting a key, the account's aws/s3 key or any other, doesn't vouch for data outside KMS",
 		ErrDataOutsideRecordedKey, g.chain.versions[k].id, g.bucket, o.key, o.enc, o.stored.UTC().Format(time.RFC3339),
 		recordedKeyWhy, recordedName(recorded, alias))
+}
+
+// prunedSample reports whether data object key, a sample of chain version
+// k, is one of its pruned ancestors' objects (#2495): k is judged by them
+// (readVersion.pruned), and key is under another upload's root than k's.
+// #2598 review round 4, n1: judged per object, so B2 (outsideRecorded) still
+// judges a version's own data should a version's samples ever mix the two.
+func (g *ManifestStorageGuard) prunedSample(k int, key string) bool {
+	v := g.chain.versions[k]
+	if !v.pruned {
+		return false
+	}
+	id, under := uploadOf(g.chain.prefix, g.resolvedOf(key))
+	return under && id != v.id
 }
 
 // uncheckedBelow records that sealed version sm's walk below (sealedWalk)
