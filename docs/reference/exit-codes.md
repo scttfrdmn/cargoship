@@ -127,9 +127,11 @@ restore again later. See
   `resume clean` does, where it printed `Resuming upload: ../../victim` and
   exited `1`. `dataset diff --from` or `--to` with a date that isn't one
   (`2026-13-45`), a version below 1 (`0`, `v0`, `-1`), or a selector with a
-  path in it exits `2` before it lists anything, and one that names no version
-  or upload in the listing exits `2` after it. Each listed every manifest
-  under the prefix, then exited `1`; a version below 1 was taken for HEAD.
+  path in it exits `2` before it lists anything; one that names no upload or
+  version in the listing (`abc`) exits `2` after it; a version number it
+  doesn't have (`v99`) still exits `1`. Those that exit `2` listed every
+  manifest under the prefix, then exited `1`; a version below 1 was taken for
+  HEAD.
 - **An upload that left files out exits `1`** (since v0.53.0): `upload`,
   `sync`, `create upload`, `migrate`, `cargoship resume` and `ghostship run
   --once`, when files vanished, were replaced or changed while the run read
@@ -380,10 +382,11 @@ or with a value it can't use. It now exits `2` before anything runs:
 - `cargoship resume` with an upload ID that can't name a state
   (`../../victim`) exits `2` before it prints anything. `dataset diff --from`
   or `--to` with a date that isn't one, a version below 1 or a selector with a
-  path in it exits `2` before it lists anything, and one that names no version
-  or upload in the listing exits `2` after it
+  path in it exits `2` before it lists anything; one that names no upload or
+  version in the listing (`abc`) exits `2` after it
   ([#2392](https://github.com/scttfrdmn/cargoship/issues/2392) for an upload
-  ID). Each exited `1`, except a version below 1, which was taken for HEAD.
+  ID); a version number it doesn't have (`v99`) still exits `1`. Those that
+  exit `2` exited `1`, except a version below 1, which was taken for HEAD.
 - An error a command meets as it runs exits `1`, whatever text it quotes. One
   with `accepts `, `unknown command `, `required flag(s) ` or `requires at
   least` in it exited `2`.
