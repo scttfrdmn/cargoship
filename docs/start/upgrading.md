@@ -276,6 +276,18 @@ counts the overstatement, either:
   set the budgets again. A new store has no recorded spend, so it counts nothing
   of what is already stored.
 
+## Next release (unreleased)
+
+These changes are on `main` and ship in the next release. Each row says what
+changed from v0.54.0, the last release.
+
+### Corrections {#unreleased-corrections}
+
+| Change | What to do |
+|--------|------------|
+| Correction to v0.54.0's [Uploads](#v0-54-0-uploads) row for [#2311](https://github.com/scttfrdmn/cargoship/issues/2311), which says a left-out direct file's object is deleted "if an **earlier** upload of it stored one and S3 refused the later ones" ([#2602](https://github.com/scttfrdmn/cargoship/issues/2602)). Over HTTPS, aws-sdk-go-v2 sends a PUT's checksum as a trailer, computed from the bytes as they are sent, so S3 stores a file that changed while it was read, and answers `200`. Only CargoShip's own checks of the file's size, modification time and status change time find the change. The object is deleted when any of the file's uploads stored one, or may have, whichever upload that was. | Nothing. |
+| Correction to v0.54.0's [Resumes](#v0-54-0-resumes) row for [#2311](https://github.com/scttfrdmn/cargoship/issues/2311), which says the resume leaves the file out "because the file changed during each of the resume's uploads and S3 refused them all" ([#2602](https://github.com/scttfrdmn/cargoship/issues/2602)). Over HTTPS, S3 refuses none of them (row above). The resume leaves the file out because CargoShip's own checks found it changed during each upload. The stopped run's object of it, which no manifest names, doesn't stay either way. Over HTTPS the resume's uploads store over it, and that object is deleted once the manifest is stored, as an upload's is, with no line or count of its own. Only where S3 refused each of the resume's uploads, as it can over plain HTTP, where the SDK sends the checksum in a header it computes before the body, does the sweep remove it and count it in the "🧹 Removed …" line and `Swept`. A fleet cycle names the object and counts it in the budget, as that row says. | Nothing. |
+
 ## v0.54.0
 
 Each row says what changed from v0.53.0.
