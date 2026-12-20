@@ -314,9 +314,9 @@ result, or with less checked:
   multipart uploads there
   ([#2568](https://github.com/scttfrdmn/cargoship/issues/2568)). It deleted,
   leaving data billed or a version unrestorable.
-- `cargoship scuttle --prefix p` and `ghostship scuttle --purge-data` for an
-  upload with objects under `/p/uploads/<id>/` or `/p//uploads/<id>/`. They
-  deleted the manifest and left the data billed
+- `cargoship scuttle --bucket BUCKET --prefix p` and `ghostship scuttle
+  --purge-data` for an upload with objects under `/p/uploads/<id>/` or
+  `/p//uploads/<id>/`. They deleted the manifest and left the data billed
   ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141);
   [Prefixes with doubled slashes or dot segments](/start/upgrading#v0-54-0-prefixes-with-doubled-slashes-or-dot-segments)).
 
