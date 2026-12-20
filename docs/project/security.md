@@ -678,8 +678,11 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   it names into new chunks outside KMS and delete the chunks under the key. One
   stored outside KMS that kept its encryption had `--repair --execute` store it
   again under the key it records, with the operator's credentials, and readers
-  then trusted it. `--trust-plaintext-manifest` balances such a chain anyway.
-  Pass it only once you know the manifest is genuine.
+  then trusted it. `--trust-plaintext-manifest` balances such a chain anyway,
+  and `--trust-manifest-key` trusts a change of key, as readers take them. Pass
+  either only once you know the manifest is genuine. A version the upload
+  builds on is read as `sync` reads it, under the rooted prefix too (#2486),
+  and one that can't be read is refused, as `sync` refuses it.
 - **Data stored over since its manifest.** A version is judged by the first of
   its data objects found (of up to three it samples). One outside KMS shows no
   key. So someone who can write
