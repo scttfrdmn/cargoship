@@ -5,7 +5,9 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -73,6 +75,36 @@ func objectKeyFromPath(urlPath, bucket string, pathStyle bool) string {
 		return strings.TrimPrefix(urlPath, "/"+bucket+"/")
 	}
 	return strings.TrimPrefix(urlPath, "/")
+}
+
+// requestObjectKey returns the object key of bucket that req addresses, in
+// either style, told by its host: a virtual-hosted request (real S3) is
+// sent to "<bucket>.<endpoint>", and its path is the key; a path-style one
+// (the emulator) to the endpoint, with the bucket the path's first segment
+// (#2602). The key is URL.Path's, which is decoded.
+func requestObjectKey(req *http.Request, bucket string) string {
+	host := req.Host
+	if host == "" {
+		host = req.URL.Host
+	}
+	return objectKeyFromPath(req.URL.Path, bucket, !strings.HasPrefix(host, bucket+"."))
+}
+
+// virtualHostedEmulator is the endpoint and transport a client uses to
+// address the emulator as real S3 is addressed, virtual-hosted, so that a
+// transport that takes a request's key runs in real S3's style on the
+// emulator too (#2602). Without path style, the SDK sends each request to
+// "<bucket>.localhost:<port>", which the emulator takes the bucket of; the
+// transport dials every host at the emulator's address.
+func virtualHostedEmulator(t *testing.T) (string, http.RoundTripper) {
+	t.Helper()
+	u, err := url.Parse(substrateURL)
+	require.NoError(t, err)
+	dial := http.DefaultTransport.(*http.Transport).Clone()
+	dial.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, u.Host)
+	}
+	return "http://localhost:" + u.Port(), dial
 }
 
 // TestUpload_InterruptKeepsResumeState pins #1244. The local resume state and
@@ -323,6 +355,33 @@ func TestObjectKeyFromPath(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, objectKeyFromPath(tt.path, "b", tt.pathStyle))
+		})
+	}
+}
+
+// TestRequestObjectKey pins #2602: a transport takes the key a request
+// addresses in either style, told by its host. Taking it as path-style
+// alone cut real S3's first key segment, the dataset prefix, off.
+func TestRequestObjectKey(t *testing.T) {
+	const bucket = "cargoship-test-bucket"
+	const key = "dataset-names-2381-1/uploads/u/manifest.json.gz"
+	tests := []struct {
+		name string
+		url  string
+		want string
+	}{
+		{"path style (emulator)", "http://127.0.0.1:4566/" + bucket + "/" + key, key},
+		{"path style, a named endpoint", "https://s3.us-west-2.amazonaws.com/" + bucket + "/" + key, key},
+		{"virtual hosted (real S3)", "https://" + bucket + ".s3.us-west-2.amazonaws.com/" + key, key},
+		{"virtual hosted, a custom endpoint", "http://" + bucket + ".localhost:4566/" + key, key},
+		{"an encoded key, decoded", "https://" + bucket + ".s3.us-west-2.amazonaws.com/p/a%20b%2Bc.txt", "p/a b+c.txt"},
+		{"an encoded key, path style", "http://127.0.0.1:4566/" + bucket + "/p/a%20b%2Bc.txt", "p/a b+c.txt"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, tt.url, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, requestObjectKey(req, bucket))
 		})
 	}
 }
