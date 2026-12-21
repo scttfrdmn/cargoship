@@ -9,6 +9,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 )
 
 // uploadIDRandomBytes is the random part of an upload ID: 8 bytes, 64 bits
@@ -45,7 +47,7 @@ func NewUploadID(now time.Time) (string, error) {
 // negligible. Any other error refuses the upload.
 func RefuseUsedUploadID(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix, id string) error {
 	for _, base := range UploadsPrefixes(prefix) {
-		out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		out, err := s3list.ListObjectsV2(ctx, client, &s3.ListObjectsV2Input{
 			Bucket: aws.String(bucket), Prefix: aws.String(base + id + "/"), MaxKeys: aws.Int32(1),
 		})
 		if isAccessDenied(err) {

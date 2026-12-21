@@ -177,7 +177,15 @@ See [live pricing](/guides/cost/estimate#live-pricing).
   which that writer can write
   ([#1424](https://github.com/scttfrdmn/cargoship/issues/1424)).
 - **File names** must be valid UTF-8; an upload that finds one that isn't fails,
-  naming it ([#1003](https://github.com/scttfrdmn/cargoship/issues/1003)).
+  naming it ([#1003](https://github.com/scttfrdmn/cargoship/issues/1003)). A
+  name with a control character or a carriage return, such as the `Icon\r`
+  file macOS stores a folder's custom icon in, is stored under its own name.
+  Since v0.55.0 every listing CargoShip makes asks S3 for the keys URL-encoded,
+  because XML can't carry such a name: a plain listing fails on a control
+  character, and reads a carriage return as a line feed
+  ([#2610](https://github.com/scttfrdmn/cargoship/issues/2610)). An
+  S3-compatible store must encode the keys when a listing asks for it, or
+  ignore the request.
 - **Upload ID:** the UTC date and 16 random hex digits, such as
   `20261203-9f3a6c2e1b0d4f57`. An upload made before v0.51.0 has 8, such as
   `20260721-a1b2c3d4`; both forms stay valid. A new upload refuses an ID already

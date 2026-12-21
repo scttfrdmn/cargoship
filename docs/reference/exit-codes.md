@@ -127,9 +127,11 @@ restore again later. See
   `resume clean` does, where it printed `Resuming upload: ../../victim` and
   exited `1`. `dataset diff --from` or `--to` with a date that isn't one
   (`2026-13-45`), a version below 1 (`0`, `v0`, `-1`), or a selector with a
-  path in it exits `2` before it lists anything, and one that names no version
-  or upload in the listing exits `2` after it. Each listed every manifest
-  under the prefix, then exited `1`; a version below 1 was taken for HEAD.
+  path in it exits `2` before it lists anything; one that names no upload or
+  version in the listing (`abc`) exits `2` after it; a version number it
+  doesn't have (`v99`) still exits `1`. Those that exit `2` listed every
+  manifest under the prefix, then exited `1`; a version below 1 was taken for
+  HEAD.
 - **An upload that left files out exits `1`** (since v0.53.0): `upload`,
   `sync`, `create upload`, `migrate`, `cargoship resume` and `ghostship run
   --once`, when files vanished, were replaced or changed while the run read
@@ -143,15 +145,26 @@ restore again later. See
   fleet** (since v0.51.0): a writer that checks in but reports a refused config,
   a source with no recent successful backup, no sources, or a clock ahead of
   S3's; or a pass that finds no writers at all (`no writers found`), unless
-  `--allow-empty` is passed. Since v0.54.0 it exits `1` too for a writer whose
-  heartbeat exists but can't be read (no `s3:GetObject`, no `kms:Decrypt`, or
-  another error), for a pass whose listing of the writers fails
-  ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)), and for a
-  writer that checks in healthy but whose source's last cycle warned, such as
-  one that left files out
-  ([#2327](https://github.com/scttfrdmn/cargoship/issues/2327)).
+  `--allow-empty` is passed. It exits `1` too for a writer whose heartbeat
+  exists but can't be read (no `s3:GetObject`, no `kms:Decrypt`, or another
+  error) and for a pass whose listing of the writers fails, and since v0.54.0
+  it alerts on both as well
+  ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)). Since
+  v0.54.0 it also exits `1` for a writer that checks in healthy but whose
+  source's last cycle warned, such as one that left files out
+  ([#2327](https://github.com/scttfrdmn/cargoship/issues/2327)), and for a
+  budget alert that fails to send or a budget it can't check
+  ([#2352](https://github.com/scttfrdmn/cargoship/issues/2352)).
   `fleet status` exits `1` only for a heartbeat it can't read: an unhealthy writer shows `HEALTHY NO` and leaves the exit code
   `0`.
+- **`config --validate` exits `2` for a setting the writers refuse** (since
+  v0.54.0, [#2330](https://github.com/scttfrdmn/cargoship/issues/2330)): a
+  `security` policy key nothing enforces, a budget under `cost_control`, and
+  the others that stop `upload`, `sync`, `create upload`, `resume`, `migrate`
+  and `ghostship run` with exit `2`. The error ends `FILE has N setting(s)
+  that upload, sync, create upload, resume, migrate and ghostship run
+  refuse`. Any other validation error exits `1`, and a file with warnings
+  only exits `0`.
 - **A declined prompt exits `1`** (since v0.51.0): `delete`, `scuttle`,
   `dataset prune` and `upload --auto-tier` did nothing, and say so. So does a
   `delete --dry-run` that reports the delete would be refused. The first three,
@@ -181,7 +194,15 @@ restore again later. See
   ([#2392](https://github.com/scttfrdmn/cargoship/issues/2392)), so cron or a
   timer sees an interrupted backup; it exited `1`, as a failed cycle does. A
   `--once` cycle that failed on its own as the signal came still exits `1`,
-  with a warning that the signal arrived. Other commands are simply ended by
+  with a warning that the signal arrived. `fleet monitor` catches both too.
+  Without `--once` it stops and exits `0`, as the agent does. With `--once`,
+  since v0.55.0, a check the signal stopped exits `130` or `143`
+  ([#2613](https://github.com/scttfrdmn/cargoship/issues/2613)), saying
+  `fleet monitor --once interrupted by SIGTERM before its check completed`;
+  it exited `1`, the code of an unhealthy fleet, so cron couldn't tell the
+  two apart. A `--once` check whose listing of the writers completed before
+  the signal still judges and alerts on them, and exits as it found the
+  fleet, with a warning when it failed. Other commands are simply ended by
   the signal. A second
   signal, or systemd's `SIGKILL` after its stop timeout,
   ends the command at once; for `ghostship run` since v0.54.0, which swallowed
@@ -191,18 +212,206 @@ restore again later. See
   runs as a service.
 
 ::: warning Changed in v0.54.0
-`upload --git-metadata` and `upload --dvc-stage` are refused, before anything
-is stored, when they can't record what they ask for. They used to warn and
-exit `0`, with no git or DVC metadata in the manifest
-([#2317](https://github.com/scttfrdmn/cargoship/issues/2317)):
+Each change below links to its group in [Upgrading](/start/upgrading#v0-54-0),
+whose row says what to do.
 
-- Exit `2` for a `--git-metadata` source that isn't in a git repository with
-  a commit.
-- Exit `1` for a `dvc.yaml` or `dvc.lock` that can't be read or parsed, and
-  for `--git-metadata` with no git installed or any other git failure, with
-  git's message: its "detected dubious ownership" refusal of a repository
-  another user owns, as when running as root on a NAS share, or git running
-  past 15 seconds.
+**New exit `1`s.** Each of these exited `0` before:
+
+- `upload --dvc-stage` with a `dvc.yaml` or `dvc.lock` that can't be read or
+  parsed, and `upload --git-metadata` with no git installed or any other git
+  failure, with git's message: its "detected dubious ownership" refusal of a
+  repository another user owns, as when running as root on a NAS share, or git
+  running past 15 seconds. Nothing is stored. They warned, and stored no git or
+  DVC metadata ([#2317](https://github.com/scttfrdmn/cargoship/issues/2317);
+  [Uploads](/start/upgrading#v0-54-0-uploads)).
+- `migrate --delete-original` when the delete of the original fails
+  ([#2320](https://github.com/scttfrdmn/cargoship/issues/2320);
+  [Uploads](/start/upgrading#v0-54-0-uploads)).
+- `upload --resume` when the resume states, or a state file that may be the
+  upload's, can't be read. It started a new upload
+  ([#2385](https://github.com/scttfrdmn/cargoship/issues/2385);
+  [Resumes](/start/upgrading#v0-54-0-resumes)).
+- `resume clean` when it couldn't remove a resume state or a parent snapshot
+  ([#2319](https://github.com/scttfrdmn/cargoship/issues/2319);
+  [Resumes](/start/upgrading#v0-54-0-resumes)).
+- `fleet monitor --once` for a writer that checks in healthy but whose last
+  cycle warned (`N of M writer(s) warned`,
+  [#2327](https://github.com/scttfrdmn/cargoship/issues/2327)), and for a
+  budget alert that fails to send or a budget it can't check
+  ([#2352](https://github.com/scttfrdmn/cargoship/issues/2352);
+  [Fleet](/start/upgrading#v0-54-0-fleet)).
+- `restore jobs download --skip-existing` of a file that was at its path when
+  the download judged the objects it reads, and is gone when it would be
+  restored ([#2475](https://github.com/scttfrdmn/cargoship/issues/2475),
+  [#2482](https://github.com/scttfrdmn/cargoship/issues/2482);
+  [Restore and the other readers](/start/upgrading#v0-54-0-restore-and-the-other-readers)).
+- `balance --dry-run` of a copied or moved upload, which `--execute` refuses
+  ([#2450](https://github.com/scttfrdmn/cargoship/issues/2450);
+  [Delete, prune, balance and scuttle](/start/upgrading#v0-54-0-delete-prune-balance-and-scuttle)).
+
+These refusals exit `1` where the run used to report success with a wrong
+result, or with less checked:
+
+- **A change of KMS key**, the most likely new failure after an upgrade
+  ([#2300](https://github.com/scttfrdmn/cargoship/issues/2300),
+  [#2363](https://github.com/scttfrdmn/cargoship/issues/2363),
+  [#2415](https://github.com/scttfrdmn/cargoship/issues/2415)). `restore`,
+  `restore jobs download`, `download`, `browse`, the shell, `verify --deep` and
+  the `dvc` commands refuse an encrypted version sealed under another key than
+  the version it builds on, or the data below it, naming both keys. `sync`,
+  `upload --incremental`, their resumes and `ghostship run` refuse to build on
+  one. v0.53.0 trusted any encrypted manifest it could open. Trust the keys
+  with `--trust-manifest-key`, or write a full version under the new key
+  ([Encrypted manifests and KMS keys](/start/upgrading#v0-54-0-encrypted-manifests-and-kms-keys)).
+- An `--enable-dedup` upload in which a file changed after the scan hashed it.
+  It leaves that file's copies out, as `changed`, and stores its manifest; the
+  copies didn't restore
+  ([#2309](https://github.com/scttfrdmn/cargoship/issues/2309);
+  [Uploads](/start/upgrading#v0-54-0-uploads)).
+- A resume that can't re-read a file the stopped run stored, and whose own read
+  of it fails too. It trusted the file on its size and time
+  ([#2369](https://github.com/scttfrdmn/cargoship/issues/2369);
+  [Resumes](/start/upgrading#v0-54-0-resumes)).
+- A resume of an upload whose local resume state records no
+  `--encrypt-manifest`, beside an encrypted partial manifest stored for it,
+  which resumed it from its plaintext partial manifest; and `create upload
+  --resume`, on a host without
+  the upload's resume state, when it can't check how the upload's objects are
+  encrypted and has no `--kms-key-id`, or one that is an alias it must resolve
+  ([#2364](https://github.com/scttfrdmn/cargoship/issues/2364);
+  [Resumes](/start/upgrading#v0-54-0-resumes)).
+- A `--skip-existing` restore (`restore`, `download`, `browse`, `restore jobs
+  download`) where a directory, a symbolic link or another file that isn't a
+  regular file is at a file's path. It counted the file as kept
+  ([#2301](https://github.com/scttfrdmn/cargoship/issues/2301)).
+- `browse` of a selection that holds a file outside the version's source root,
+  in a chain uploaded from more than one directory. It restored the older
+  directory's files under their whole path
+  ([#2302](https://github.com/scttfrdmn/cargoship/issues/2302);
+  [Restore and the other readers](/start/upgrading#v0-54-0-restore-and-the-other-readers)).
+- `dvc export` and `upload --generate-dvc-files` with a directory, FIFO or
+  other file that isn't a regular file at a sidecar's path
+  ([#2366](https://github.com/scttfrdmn/cargoship/issues/2366)), or with two
+  files whose sidecars would be one file, as on a directory that ignores case
+  ([#2413](https://github.com/scttfrdmn/cargoship/issues/2413)). The file had
+  no sidecar
+  ([Restore and the other readers](/start/upgrading#v0-54-0-restore-and-the-other-readers)).
+- `dataset prune`, `delete` and `balance` (`--execute` and `--dry-run`) of a
+  version with a file a v0.31.0–v0.51.1 balance misplaced, which `verify
+  --deep` fails, until `balance --repair`
+  ([#1940](https://github.com/scttfrdmn/cargoship/issues/1940),
+  [#2450](https://github.com/scttfrdmn/cargoship/issues/2450)). `verify
+  --deep` finds such files in a version stored under `s3://b//p` too
+  ([#2144](https://github.com/scttfrdmn/cargoship/issues/2144)).
+- `dataset prune` and `balance` of a version read from its encrypted manifest
+  that records no manifest encryption
+  ([#2452](https://github.com/scttfrdmn/cargoship/issues/2452)), and `dataset
+  prune` when another command rewrote a version's manifest after prune checked
+  it ([#2470](https://github.com/scttfrdmn/cargoship/issues/2470);
+  [Delete, prune, balance and scuttle](/start/upgrading#v0-54-0-delete-prune-balance-and-scuttle)).
+- `restore`, `verify`, `delete`, `info`, `list` and `dvc` of a manifest under
+  `/p/uploads/<id>/` that records another prefix than `/p`
+  ([#2486](https://github.com/scttfrdmn/cargoship/issues/2486)).
+- `delete` when its listing of `/PREFIX/uploads/` and `/PREFIX//uploads/`
+  fails, for a dataset with a version a release before v0.51.0 wrote ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141),
+  [#2545](https://github.com/scttfrdmn/cargoship/issues/2545)), or its read of
+  a version there ([#2543](https://github.com/scttfrdmn/cargoship/issues/2543));
+  `delete --allow-relocated` of a copy of an interrupted upload whose partial
+  manifest records `"/p"`
+  ([#2514](https://github.com/scttfrdmn/cargoship/issues/2514)); and `delete`
+  of an interrupted direct upload to `x//y` when S3 denies the listing of
+  `x/y/uploads/<id>/` where its partial manifest names a file, or of the
+  multipart uploads there
+  ([#2568](https://github.com/scttfrdmn/cargoship/issues/2568)). It deleted,
+  leaving data billed or a version unrestorable.
+- `cargoship scuttle --bucket BUCKET --prefix p` and `ghostship scuttle
+  --purge-data` for an upload with objects under `/p/uploads/<id>/` or
+  `/p//uploads/<id>/`. They deleted the manifest and left the data billed
+  ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141);
+  [Prefixes with doubled slashes or dot segments](/start/upgrading#v0-54-0-prefixes-with-doubled-slashes-or-dot-segments)).
+
+**Interrupted, `130` or `143`.** These now exit as `upload` does on `SIGINT`
+or `SIGTERM` (see [Notes](#notes)):
+
+- `sync` and `migrate`, which save their resume state first. The signal killed
+  them, saving nothing
+  ([#2314](https://github.com/scttfrdmn/cargoship/issues/2314);
+  [Sync and ghostship](/start/upgrading#v0-54-0-sync-and-ghostship)).
+- `ghostship run --once`, which exited `1`, as a failed cycle does
+  ([#2392](https://github.com/scttfrdmn/cargoship/issues/2392)).
+- `balance --execute` that moves nothing, which exited `0`
+  ([#2542](https://github.com/scttfrdmn/cargoship/issues/2542)).
+
+**New exit `2`s.** Each of these used to run with a flag or setting ignored,
+or with a value it can't use. It now exits `2` before anything runs:
+
+- `upload`, `sync`, `create upload`, `resume`, `migrate` and `ghostship run`
+  with a config file that sets `security.allowed_regions`,
+  `security.allowed_storage_classes`, `security.blocked_extensions` or
+  `security.max_file_size`, which nothing enforces. The run went ahead with
+  nothing blocked or limited
+  ([#2318](https://github.com/scttfrdmn/cargoship/issues/2318)). The six-class
+  `allowed_storage_classes` list an older `cargoship setup` wrote is only
+  warned of, but a write to `GLACIER_IR` is refused while it is in the file.
+- `config --validate` of such a file, of one with a budget under
+  `cost_control`, and of one with another setting those commands refuse with
+  exit `2`: `security.require_encryption: true` with `storage.sse_encryption:
+  false`, a relative `cost_control.budget_store_location`, or a
+  `storage.default_storage_class` of `GLACIER_IR` beside that six-class list.
+  It exited `0`. Other validation errors still exit `1`
+  ([#2330](https://github.com/scttfrdmn/cargoship/issues/2330);
+  [Configuration and the command line](/start/upgrading#v0-54-0-configuration-and-the-command-line)).
+- `upload --git-metadata` of a source that isn't in a git repository with a
+  commit ([#2317](https://github.com/scttfrdmn/cargoship/issues/2317)).
+- `upload --resume` with a `--tag-chunks`, `--enable-dedup` or
+  `--no-file-checksums` that asks for another value than the upload started
+  with ([#2313](https://github.com/scttfrdmn/cargoship/issues/2313)), or a
+  `--compression-level`, `--shard-strategy` or `--frame-size` that differs
+  ([#2386](https://github.com/scttfrdmn/cargoship/issues/2386)); and `create
+  upload --resume`, on a host without the upload's resume state, when an
+  object the upload stored is under another KMS key than the run would store
+  the rest under ([#2364](https://github.com/scttfrdmn/cargoship/issues/2364);
+  [Resumes](/start/upgrading#v0-54-0-resumes)).
+- `create upload --shards` above 32
+  ([#1440](https://github.com/scttfrdmn/cargoship/issues/1440)).
+- `cargoship scuttle` with an empty `--prefix`, which targeted the whole bucket
+  ([#2315](https://github.com/scttfrdmn/cargoship/issues/2315)).
+- `fleet monitor --once` and `ghostship run --once` with `--interval`; `upload
+  --tracing-exporter`, `--tracing-endpoint` or `--tracing-sample-rate` without
+  `--tracing`; `alerts configure <channel>` with a flag of another channel; and
+  `--pprof-addr` without `--pprof`, or `--allow-public-observability` without
+  `--pprof` or `upload --prometheus-addr`, on any command
+  ([#2316](https://github.com/scttfrdmn/cargoship/issues/2316)).
+
+**From `1` to `2`, and back**
+([#2319](https://github.com/scttfrdmn/cargoship/issues/2319);
+[Configuration and the command line](/start/upgrading#v0-54-0-configuration-and-the-command-line)):
+
+- `cargoship resume` with an upload ID that can't name a state
+  (`../../victim`) exits `2` before it prints anything. `dataset diff --from`
+  or `--to` with a date that isn't one, a version below 1 or a selector with a
+  path in it exits `2` before it lists anything; one that names no upload or
+  version in the listing (`abc`) exits `2` after it
+  ([#2392](https://github.com/scttfrdmn/cargoship/issues/2392) for an upload
+  ID); a version number it doesn't have (`v99`) still exits `1`. Those that
+  exit `2` exited `1`, except a version below 1, which was taken for HEAD.
+- An error a command meets as it runs exits `1`, whatever text it quotes. One
+  with `accepts `, `unknown command `, `required flag(s) ` or `requires at
+  least` in it exited `2`.
+
+**Now exit `0`** where v0.53.0 refused, exit `1`:
+
+- `sync`, `upload --incremental` and a ghostship cycle on a chain with a
+  version [held rooted](/reference/glossary#held-rooted), or whose parent's
+  manifest is only under `/p/uploads/<id>/`. Each stores a full version that
+  continues the dataset
+  ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141),
+  [#2486](https://github.com/scttfrdmn/cargoship/issues/2486)).
+- `delete` of an upload stored under `/PREFIX/uploads/<id>/`, which it now
+  deletes whole ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141);
+  [Prefixes with doubled slashes or dot segments](/start/upgrading#v0-54-0-prefixes-with-doubled-slashes-or-dot-segments)).
+- `dataset diff --from` or `--to` with an upload ID while another manifest
+  can't be read ([#2392](https://github.com/scttfrdmn/cargoship/issues/2392)).
 :::
 
 ::: warning Changed in v0.53.0
