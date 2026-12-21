@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -102,7 +103,7 @@ func whyHeldAtCleanedRoot(ctx context.Context, c s3.ListObjectsV2APIClient, buck
 	}
 	own := finalManifestAmong(root, first)
 	if !own && pages.pages.HasMorePages() {
-		out, err := c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root + "manifest.")})
+		out, err := s3list.ListObjectsV2(ctx, c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root + "manifest.")})
 		switch {
 		case isAccessDenied(err):
 			return denied(fmt.Errorf("list %q: %w", where+"manifest.", err)), false, nil

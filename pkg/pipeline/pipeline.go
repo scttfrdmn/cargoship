@@ -23,6 +23,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithy "github.com/aws/smithy-go"
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	s3transport "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
@@ -566,6 +567,7 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	result.UploadID = p.config.UploadID
 	p.uploadedKeysMu.Unlock()
 	result.DirectUpload = p.UsedDirectUpload() // #1294
+	result.StoredData = p.storedData()         // #2627
 
 	// #1439: a run cancelled once its outcome was known is interrupted too, and
 	// nothing is cleaned up on a cancelled context: every delete would fail,
@@ -2046,6 +2048,20 @@ func (p *Pipeline) markFirstStored() {
 	p.firstStoredOnce.Do(func() { close(p.firstStored) })
 }
 
+// storedData reports whether the run stored a chunk or a direct file: whether
+// markFirstStored has run (#2627).
+func (p *Pipeline) storedData() bool {
+	if p.firstStored == nil {
+		return false
+	}
+	select {
+	case <-p.firstStored:
+		return true
+	default:
+		return false
+	}
+}
+
 // haltSavers stops the resume-state savers and waits for a save in flight
 // (#1244). The final manifest deletes the partial manifest and the local state,
 // and a first-chunk save that was still running then put them back, so the next
@@ -3016,7 +3032,7 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 func (p *Pipeline) heldKeys(ctx context.Context, client s3.ListObjectsV2APIClient) func(string) bool {
 	base := manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, "")
 	listed := map[string]bool{}
-	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(p.config.S3Bucket),
+	pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(p.config.S3Bucket),
 		Prefix: aws.String(base)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)

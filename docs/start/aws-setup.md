@@ -122,6 +122,17 @@ Add these only if you use the matching features:
   on your key. `kms:DescribeKey` resolves an alias for the check above, so grant
   it on the AWS managed `aws/s3` key too if the bucket's default encryption is
   SSE-KMS with no key named, as the check resolves that key the same way.
+  Since v0.54.0 every read and writer also resolves with it an alias that a
+  version's manifest records (`--kms-key-id alias/…`), below an encrypted
+  version ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)). A
+  role that may not resolve the alias notes it, and judges the version by the
+  key its data is under, so it doesn't see the alias re-pointed since. Below a
+  version sealed over plaintext ones, data S3 dates after such a manifest,
+  when the manifest isn't stored under that data's key, then leaves the seal
+  key refused until `--trust-manifest-key` names it
+  ([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)). Any other
+  failure of the request, such as a throttle, leaves the version sealed over
+  it unchecked (exit `1`) until a retry, or a fix of what the error names.
 - **Lifecycle policies** — `s3:PutLifecycleConfiguration`,
   `s3:GetLifecycleConfiguration`.
 - **Chunk tags for lifecycle tiering** — `s3:PutObjectTagging` if you upload with
@@ -164,6 +175,47 @@ check is skipped. Since v0.53.0 two more commands use it:
   `s3:ListBucket` on the root, not only on the prefix you scuttle. Without it
   the scuttle warns, and the upload's accrual entry stays open at its old size
   until `budget reconcile --apply`.
+
+Since v0.54.0 more commands look outside `PREFIX/` itself, where older
+releases stored some uploads
+([#2141](https://github.com/scttfrdmn/cargoship/issues/2141),
+[#2545](https://github.com/scttfrdmn/cargoship/issues/2545),
+[#2568](https://github.com/scttfrdmn/cargoship/issues/2568)):
+
+- **`delete`, `scuttle --prefix`, `ghostship scuttle --purge-data` and
+  `budget reconcile`** list `/PREFIX/uploads/` and `/PREFIX//uploads/`, the
+  key prefixes with a leading slash, where a release before v0.44.0 stored an
+  upload to `s3://BUCKET//PREFIX`. Under a prefix such as `x//y`, the scuttles
+  and `budget reconcile` list `/x/y/uploads/` too. A role whose
+  `s3:ListBucket` covers only `PREFIX/*` is then refused, and nothing is
+  deleted: by `delete`, in a dataset with a version a release before v0.51.0
+  wrote, or one [held rooted](/reference/glossary#held-rooted), with no flag
+  past it; and by a scuttle, for an upload under the prefix whose manifest it
+  can't read, or that records `/PREFIX`. `budget reconcile` can hold an
+  upload's entry open on every run instead, when the upload's manifest isn't
+  readable in plaintext.
+- **`delete` of an interrupted direct upload to a prefix such as `x//y`**,
+  made by a release from v0.31.0 to v0.51.1, lists and deletes its files
+  under the prefix cleaned, `x/y/uploads/<upload-id>/`, where that release
+  stored them.
+
+For such a role, add:
+
+- `s3:ListBucket` on the bucket for the prefixes `/PREFIX/uploads/` and
+  `/PREFIX//uploads/` (an `s3:prefix` condition of `/PREFIX/uploads/*` and
+  `/PREFIX//uploads/*`);
+- `s3:GetObject`, `s3:DeleteObject`, `s3:ListMultipartUploadParts` and
+  `s3:AbortMultipartUpload` on `arn:aws:s3:::BUCKET//PREFIX/uploads/*` and
+  `arn:aws:s3:::BUCKET//PREFIX//uploads/*`, which a grant on
+  `arn:aws:s3:::BUCKET/PREFIX/*` doesn't cover;
+- under a prefix such as `x//y`, also `s3:ListBucket` for `x/y/uploads/` and
+  `/x/y/uploads/`, and `s3:DeleteObject`, `s3:ListMultipartUploadParts` and
+  `s3:AbortMultipartUpload` on `arn:aws:s3:::BUCKET/x/y/uploads/*` and
+  `arn:aws:s3:::BUCKET//x/y/uploads/*`.
+
+The rows in [Prefixes with doubled slashes or dot
+segments](/start/upgrading#v0-54-0-prefixes-with-doubled-slashes-or-dot-segments)
+say what each command does without them.
 :::
 
 ### An S3 budget store

@@ -232,6 +232,42 @@ func WatchScopeWidenings(prev, next *GhostShipConfig) []string {
 	return w
 }
 
+// KeyMoveIssues returns the warnings of next, a config to deploy, against
+// prev, the config the writer runs (#2612): a move of s3_config.kms_key_id
+// with encrypt_manifest on that no trust_manifest_keys entry covers. A cycle
+// builds only on versions sealed under its own key or one it is told to
+// trust (#2363), and seals over plaintext versions only when it trusts the
+// key their data is under (#2515), so every cycle of next would refuse the
+// chain prev's cycles wrote, store nothing, and report the refusal as the
+// source's last_error. A move from or to an alias isn't judged: an alias
+// names whichever key it points at when the cycle runs, which the configs
+// don't show, so KeyMoveIssues returns a note of it in notes instead.
+func KeyMoveIssues(prev, next *GhostShipConfig) (issues []ConfigIssue, notes []string) {
+	old, cur := strings.TrimSpace(prev.S3Config.KMSKeyID), strings.TrimSpace(next.S3Config.KMSKeyID)
+	if old == "" || cur == "" || !next.EncryptManifest || encryption.SameKey(old, cur) {
+		return nil, nil
+	}
+	for _, k := range next.TrustManifestKeys {
+		if encryption.SameKey(k, old) {
+			return nil, nil
+		}
+	}
+	refused := fmt.Sprintf("every cycle refuses to build on the versions sealed or stored under %q (#2363), stores "+
+		"nothing, and reports the refusal as the source's last_error", old)
+	if !encryption.NamesOneKey(old) || !encryption.NamesOneKey(cur) {
+		return nil, []string{fmt.Sprintf("s3_config.kms_key_id: moves from %q, the baseline's, to %q with "+
+			"encrypt_manifest; an alias names whichever key it points at when a cycle runs, so this can't tell "+
+			"whether they are one key. If they aren't, %s: list the key ARN of the baseline's key in "+
+			"trust_manifest_keys ('aws kms describe-key --key-id ALIAS' shows it), or store a full version under "+
+			"the new key first", old, cur, refused)}
+	}
+	return []ConfigIssue{{Severity: SeverityWarn, Field: "s3_config.kms_key_id", Message: fmt.Sprintf("moves "+
+		"from %q, the baseline's key, to %q with encrypt_manifest, and trust_manifest_keys doesn't list %q: %s. "+
+		"List %q in trust_manifest_keys, in this config, until a full version under the new key exists, or "+
+		"store that full version first (the `cargoship sync --force` a refused cycle names)",
+		old, cur, old, refused, old)}}, nil
+}
+
 // validGlob reports whether p is a syntactically valid filepath glob. An empty
 // pattern is valid ("no constraint"). filepath.Match reports ErrBadPattern for a
 // malformed pattern.

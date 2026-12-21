@@ -41,7 +41,9 @@ import (
 // so a change to the MaxKeys of either, such as dropping the mode listing's,
 // which S3 takes as its default anyway, must change this filter too: with
 // none, the stored-object checks' listings are counted and failed as the
-// mode listing's.
+// mode listing's. Since #2610 every listing asks for its keys URL-encoded,
+// so any other listing of the root at S3's default, such as the sweep's,
+// is taken for one of theirs too.
 func failModeListings(t *testing.T, prefix, id string, n int, status int, code string) *atomic.Int64 {
 	t.Helper()
 	var listed, all atomic.Int64
