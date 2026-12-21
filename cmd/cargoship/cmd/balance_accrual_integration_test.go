@@ -179,6 +179,13 @@ func TestCountRequests_ByTheClassOfTheObject(t *testing.T) {
 // none of the volume quota, and closes the chunks it vacated against the
 // entry they are in: the upload's own for the first, the previous balance's
 // after it, each booking its own early deletion.
+//
+// #2629: the first balance spreads the upload's two files, in one chunk,
+// over two shards, and vacates that chunk. Each later one finds both in one
+// shard again (reimbalance), each alone in its chunk, and moves one: moving
+// the other too would only swap two shards. So the second balance vacates one
+// of the first's two chunks, a partial close of its entry, and the third the
+// second's one chunk, which closes that entry whole.
 func TestBalance_RecordsEachRunsCohort(t *testing.T) {
 	e := newUploadEmulator(t)
 	deletionStore(t)
@@ -190,8 +197,13 @@ func TestBalance_RecordsEachRunsCohort(t *testing.T) {
 	for run := 1; run <= 3; run++ {
 		started := time.Now().Add(-time.Second)
 		out, written := e.balanceOnce(t, prefix, id)
-		require.Len(t, written, 2, "two files over two shards")
-		assert.Contains(t, out, "Budget store: opened an accrual entry for the 2 new chunks", "run %d", run)
+		want := 1
+		if run == 1 {
+			want = 2 // two files over two shards
+		}
+		require.Len(t, written, want, "run %d", run)
+		assert.Contains(t, out, fmt.Sprintf("Budget store: opened an accrual entry for the %d new %s", want,
+			plural(want, "chunk", "chunks")), "run %d", run)
 		assert.Contains(t, out, "whose 30-day minimum storage duration starts now", "run %d", run)
 		assert.Contains(t, out, "Budget store: closed 1 accrual entry of the chunks it vacated, booking $", "run %d", run)
 
@@ -199,22 +211,37 @@ func TestBalance_RecordsEachRunsCohort(t *testing.T) {
 		assert.Equal(t, cost.AccrualRebalanced, c.Origin)
 		assert.Equal(t, "p", c.Project)
 		assert.Equal(t, cargoconfig.StorageClassStandardIA, c.Class)
-		assert.Equal(t, e.sizeOf(t, written[0])+e.sizeOf(t, written[1]), c.StoredBytes)
-		assert.Equal(t, int64(2), c.Objects)
+		var stored int64
+		for _, k := range written {
+			stored += e.sizeOf(t, k)
+		}
+		assert.Equal(t, stored, c.StoredBytes)
+		assert.Equal(t, int64(want), c.Objects)
 		assert.Zero(t, c.RawBytes)
 		assert.Equal(t, 30, c.MinDays)
 		assert.WithinRange(t, c.Start, started, time.Now(), "a fresh minimum, from this balance")
 		assert.Positive(t, c.OneTime.ListCost, "the balance's requests")
 		assert.Equal(t, raw, rawOf(t, id), "run %d: the volume quota is as the upload left it", run)
 
-		// The chunk it vacated was the previous entry's, all of it.
+		// The chunks it vacated were the previous entry's: all of it, but
+		// for the second balance, which vacates one of the first's two.
 		was := cohortOrOwn(t, id, prev)
-		end, closed := was.ClosedAt()
-		require.True(t, closed, "run %d closes the entry it vacated", run)
-		assert.WithinRange(t, end, started, time.Now())
+		require.NotEmpty(t, was.Closes, "run %d closes the entry it vacated", run)
 		last := was.Closes[len(was.Closes)-1]
 		assert.Equal(t, cost.CloseRebalance, last.Reason)
-		assert.Positive(t, was.Cost(was.Start, end.Add(time.Second)).EarlyDeletion.ListCost, "run %d: inside its own 30 days", run)
+		assert.WithinRange(t, last.At, started, time.Now())
+		end, closed := was.ClosedAt()
+		if run == 2 {
+			assert.False(t, closed, "run 2 closes part of the entry it vacated")
+			assert.False(t, last.Whole)
+			assert.Equal(t, int64(1), last.Objects, "the chunk it vacated")
+			assert.Equal(t, int64(1), last.RemainingObjects, "the chunk it left")
+		} else {
+			require.True(t, closed, "run %d closes the entry it vacated", run)
+			assert.WithinRange(t, end, started, time.Now())
+		}
+		assert.Positive(t, was.Cost(was.Start, time.Now().Add(time.Second)).EarlyDeletion.ListCost,
+			"run %d: inside its own 30 days", run)
 
 		assertReconciledClean(t, fmt.Sprintf("after %d balances", run))
 		prev = c
