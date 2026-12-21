@@ -391,12 +391,16 @@ func TestChunkKeys1637_DeleteRemovesPriorLocations(t *testing.T) {
 
 		// #2653: a full key, <prefix>/<path>, is outside every upload's
 		// root, where a planted manifest names any object it likes, so
-		// delete names it and leaves it to be deleted by hand.
+		// delete refuses, naming it, and deletes it with consent.
+		before := e.keys(t, prior1637)
 		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+		require.Error(t, err, out)
+		assert.Equal(t, ExitError, ExitCode(err))
+		assert.ErrorContains(t, err, "- s3://"+e.bucket+"/"+at)
+		assert.Equal(t, before, e.keys(t, prior1637), "nothing deleted")
+		out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-outside-objects")
 		require.NoError(t, err, out)
-		assert.Equal(t, []string{at}, e.keys(t, prior1637), "delete left more than %s behind:\n%s", at, out)
-		assert.Contains(t, out, "Not deleted:      1 data object(s) the manifest names outside this upload's uploads/<id>/")
-		assert.Contains(t, out, "- s3://"+e.bucket+"/"+at)
+		assert.Empty(t, e.keys(t, prior1637), "delete left %s behind:\n%s", at, out)
 	})
 
 	t.Run("the same upload at the bucket root is kept", func(t *testing.T) {
@@ -467,14 +471,17 @@ func TestChunkKeys1637_DirectBefore031FullKeys(t *testing.T) {
 	out, err := runOut(t, NewVerifyCmd(), url, "--region", testRegion, "--deep")
 	require.NoError(t, err, out)
 
-	// #2653: the file at a full key outside every upload's root is named,
-	// and left to be deleted by hand; the one in an upload root of the
-	// dataset that holds no manifest goes.
+	// #2653: the file at a full key outside every upload's root refuses
+	// the delete, which names it, and goes with consent.
+	before := e.keys(t, prior1637)
 	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+	require.Error(t, err, out)
+	assert.ErrorContains(t, err, "- s3://"+e.bucket+"/"+prior1637+"/"+chunkShapedFile)
+	assert.Equal(t, before, e.keys(t, prior1637), "nothing deleted")
+	staleListing(t, nil) // the other's root, which holds no manifest, is quiet
+	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-outside-objects")
 	require.NoError(t, err, out)
-	outside := prior1637 + "/" + chunkShapedFile
-	assert.Equal(t, []string{outside}, e.keys(t, prior1637), "delete left more of %v behind:\n%s", full, out)
-	assert.Contains(t, out, "- s3://"+e.bucket+"/"+outside)
+	assert.Empty(t, e.keys(t, prior1637), "delete left part of %v behind:\n%s", full, out)
 }
 
 // copyToRoot copies every object of upload id under the prefix prior1637 to

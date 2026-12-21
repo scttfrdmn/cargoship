@@ -53,8 +53,10 @@ func TestRunOneSync_APruneAfterACutIsNoFullVersion(t *testing.T) {
 					e.deleteKeys(t, key+preCompactBackupSuffix)
 				}
 			} else {
+				// #2653: v3, compacted, names v1's chunk, put back with v1's
+				// manifest, which --allow-outside-objects leaves in place.
 				out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+p.prefix+"/uploads/"+v3, "--yes",
-					"--allow-dependents", "--allow-dropping-files", "--region", testRegion)
+					"--allow-dependents", "--allow-dropping-files", "--allow-outside-objects", "--region", testRegion)
 				require.NoError(t, err, out)
 				require.Empty(t, e.keysUnder(t, p.prefix, v3))
 			}

@@ -219,7 +219,7 @@ func TestUnlistedObjects(t *testing.T) {
 func TestMissingDataObjects(t *testing.T) {
 	gone := func(m *manifest.Manifest, present existingSet) int {
 		t.Helper()
-		n, outside := missingDataObjects(m, "p", present, nil, nil)
+		n, outside := missingDataObjects(m, "p", present, nil)
 		assert.Zero(t, outside, "with no roots, every object is looked for")
 		return n
 	}
@@ -247,7 +247,7 @@ func TestMissingDataObjects(t *testing.T) {
 		{"a copy's roots", []string{"p/uploads/v/", "p//uploads/v/"}, 0, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			n, outside := missingDataObjects(chunked, "p", present, tc.roots, nil)
+			n, outside := missingDataObjects(chunked, "p", present, tc.roots)
 			assert.Equal(t, tc.gone, n)
 			assert.Equal(t, tc.outside, outside)
 		})

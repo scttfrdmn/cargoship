@@ -13,9 +13,8 @@ The delete command removes an entire upload from S3:
    that stopped while storing a chunk, whose parts S3 bills until then
 4. Deletes its data objects: the chunk archives across all shards, or a
    direct upload's one object per file, from its own uploads/&lt;id&gt;/ (and,
-   for a version prune compacted, from those of the versions it merged,
-   which hold no manifest now); any other object its manifest names is
-   kept, and named
+   for a version prune compacted, its chunks and files in those of the
+   versions it merged, which hold no manifest now)
 5. Deletes every other object under the upload's own uploads/&lt;id&gt;/ that the
    manifest doesn't name (a partial manifest, chunks of an interrupted run),
    except one another upload's manifest names: that is kept, and reported
@@ -82,19 +81,29 @@ delete judges it as a read does before it plans anything, and refuses (exit
 1, in a dry run too) one a read doesn't trust: a plaintext manifest of data
 stored under a KMS key that isn't stored under that key, or one sealed under
 another key than its data's or its parent's. --trust-plaintext-manifest and
---trust-manifest-key accept one, as for restore. A version whose chain can't
-be read is judged on its own, with a warning. And whatever its manifest
-names, delete takes no object outside the upload's own uploads/&lt;id&gt;/
-(current and pre-#1012, under /PREFIX/ for one held rooted, and under the
-prefix with // or . or .. collapsed, as above), but for an object of a
-version that prune deleted, in the uploads/&lt;id&gt;/ of the same prefix that
-holds no manifest, as a version prune compacted names. One in another
-upload's uploads/&lt;id&gt;/ that holds its manifest is that upload's, and one
-anywhere else isn't any upload's that CargoShip stored since v0.31.0. The
-plan names each, Not deleted, and leaves it. A direct upload before v0.31.0
-stored each file at PREFIX/&lt;path&gt;: delete those by hand
-(https://github.com/scttfrdmn/cargoship/issues/2653). Each check of another
-upload's uploads/&lt;id&gt;/ runs again just before deleting.
+--trust-manifest-key accept one, as for restore. A version whose parent isn't
+stored, or that links into another dataset, is judged on its own, with a
+warning; one whose chain can't be read for any other reason is refused,
+whatever the flags: fix the read and retry.
+
+It refuses too (exit 1, in a dry run too, and deletes nothing, its manifest
+neither) when the manifest names a data object outside the upload's own
+uploads/&lt;id&gt;/ (current and pre-#1012, under /PREFIX/ for one held rooted,
+and under the prefix with // or . or .. collapsed, as above), and names
+each. CargoShip has stored every upload's objects there since v0.31.0, and a
+manifest planted under the prefix can name any object of the bucket
+(https://github.com/scttfrdmn/cargoship/issues/2653). A direct upload before
+v0.31.0 stored each file at PREFIX/&lt;path&gt;: once you have checked that the
+manifest is genuine, --allow-outside-objects deletes them with the upload.
+One object outside them is taken without it: a chunk or file a version
+prune compacted names in the uploads/&lt;id&gt;/ of a version prune deleted, which
+holds no manifest under any spelling of the prefix, and where nothing was
+written in the last 15 minutes and no multipart upload received a part in
+them. Otherwise a run may still be storing it before its first manifest, and
+delete refuses whatever the flags: run it again later. An object in the
+uploads/&lt;id&gt;/ of another upload whose manifest is stored there is that
+upload's: it refuses the delete, and --allow-outside-objects leaves it in
+place. These checks run again just before deleting.
 
 Before deleting, it refuses if the upload is still needed: if a newer
 version chains through it or another upload names its objects (a compacted
@@ -221,6 +230,7 @@ cargoship delete [s3://bucket/prefix/uploads/upload-id] [flags]
       --accept-unresolved            Delete though the version holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are. It doesn't accept MISBALANCED or UNRESOLVED files; balance --repair does
       --allow-dependents             Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable, and keep none of its files: when the dataset's syncs don't track deletes, a delete that drops files no other version holds also needs --allow-dropping-files)
       --allow-dropping-files         Delete the last version of its dataset that holds some files though the dataset's syncs don't track deletes, so the files leave the backup with it
+      --allow-outside-objects        Also delete the objects the manifest names outside the upload's own uploads/<id>/, which delete otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>. Check the manifest is genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root: those are left in place
       --allow-relocated              Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed
       --allow-unreadable             Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/
   -b, --bucket string                S3 bucket name (or provide S3 URL as argument)

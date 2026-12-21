@@ -1032,19 +1032,27 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   of the upload it deletes as a read does, before it plans anything, in a dry
   run too. It refuses one a read refuses: exit `1`, nothing deleted. It takes
   `--trust-plaintext-manifest` and `--trust-manifest-key`, as `restore` does.
+  A version whose chain can't be read is refused too, unless its parent isn't
+  stored or it links into another dataset: it is then judged on its own.
   That alone can't stop a plant in a dataset outside KMS, since nothing tells a
-  plaintext manifest written there from a genuine one. So whatever the manifest
-  names, `delete` only deletes objects in the upload's own `uploads/<id>/`, and
-  objects in the `uploads/<id>/` of a version that `dataset prune` deleted. A
-  version prune compacted names those, and that root holds no final or partial
-  manifest. It keeps anything else and names it in its plan as **Not deleted**:
-  an object in the `uploads/<id>/` of another upload that holds its manifest, or
-  one anywhere else in the bucket
+  plaintext manifest written there from a genuine one. So `delete` takes, of
+  what the manifest names, only the objects in the upload's own
+  `uploads/<id>/`, and those in the `uploads/<id>/` of a version that
+  `dataset prune` deleted, which a version prune compacted names. Such a root
+  holds no final or partial manifest under any spelling of the prefix, and
+  nothing was written there in the last 15 minutes. When the manifest names any
+  other object, `delete` refuses: exit `1`, nothing deleted, the manifest
+  neither, and the error names each object
   ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). Before, a
   manifest planted with `s3:PutObject` alone could name any object of the
   bucket, and the operator's `delete` removed it. A direct upload before v0.31.0
-  stored each file at `PREFIX/<path>`, outside every upload's root, so its
-  files are named, and left for you to delete by hand.
+  stored each file at `PREFIX/<path>`, outside every upload's root. Once you
+  have checked that its manifest is genuine, `--allow-outside-objects` deletes
+  those files with it. That flag never deletes an object in the `uploads/<id>/`
+  of another upload that holds its manifest: it leaves it in place, and names it
+  as **Not deleted**. Nor does it take one in a root with no manifest where
+  something was written in the last 15 minutes, which may be an upload still
+  storing its first chunks. Run `delete` again later.
 
 To make a manifest's contents tamper-evident, use `--encrypt-manifest`. A change
 to the stored envelope then fails to open, and a manifest sealed under another key

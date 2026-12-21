@@ -53,7 +53,14 @@ var lastModifiedRE = regexp.MustCompile(`<LastModified>[^<]*</LastModified>`)
 // forwarded.
 func staleListing(t *testing.T, onList func(prefix string)) {
 	t.Helper()
-	target, err := url.Parse(substrateURL)
+	staleListingTo(t, substrateURL, onList)
+}
+
+// staleListingTo is staleListing in front of the endpoint to, such as a
+// proxy a test set before it (proxyEndpoint).
+func staleListingTo(t *testing.T, to string, onList func(prefix string)) {
+	t.Helper()
+	target, err := url.Parse(to)
 	require.NoError(t, err)
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.ModifyResponse = func(resp *http.Response) error {
