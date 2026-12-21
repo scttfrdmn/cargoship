@@ -204,11 +204,9 @@ Examples:
 			}
 			fmt.Printf("   Total Size:       %s (uncompressed)\n", humanize.Bytes(uint64(m.TotalBytes)))
 
-			// Calculate total compressed size
-			var totalCompressedSize int64
-			for _, shard := range m.Shards {
-				totalCompressedSize += shard.CompressedSize
-			}
+			// The compressed size of the chunks m names, as list reports it
+			// (#2679): a compacted version's shards count its own chunks only.
+			totalCompressedSize := compressedSizeOf(m, false)
 			fmt.Printf("   Compressed Size:  %s (%s)\n",
 				humanize.Bytes(uint64(totalCompressedSize)), compressionShareText(m))
 
