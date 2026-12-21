@@ -176,9 +176,21 @@ func (v *Validator) validateShardConsistency(result *ValidationResult) {
 		valid = false
 	}
 
+	// The review of #2665, finding B: a shard counts the manifest's own
+	// chunks (EntryOwners.Own), as the statistics a compaction copies from
+	// its newest version do and as a balance or a repair recounts them
+	// (RecomputeShardStats, #2659), so only those are data in it. Another
+	// upload's chunk, as a compacted manifest lists the chunks of each
+	// version it merged with their own shard IDs (#1451), is in that upload's
+	// shard: counted here by its shard ID, it made each compacted version's
+	// shard that holds no chunk of its own one "with no chunks, though the
+	// manifest records data in it".
+	owners := v.entryOwners()
 	chunksIn := make(map[int]int, len(v.manifest.Shards))
 	for _, c := range v.manifest.Chunks {
-		chunksIn[c.ShardID]++
+		if owners.Own(c.S3Key) {
+			chunksIn[c.ShardID]++
+		}
 	}
 
 	// Validate each shard
