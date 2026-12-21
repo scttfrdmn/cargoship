@@ -496,7 +496,11 @@ finished are kept. Each file is written to a temporary file,
 of the files it was still writing are removed. The error says how to finish:
 run the same command again with `--skip-existing`, which keeps the files
 already restored. With `--overwrite` or `--skip-existing` already given, run the
-same command again. A second signal ends the command at once. Before v0.55.0
+same command again. A second signal ends the command at once. It exits `130`
+or `143` only when every file that failed was stopped by the signal. A restore
+that failed on its own, as a checksum mismatch does, keeps exit `1` and its
+error when a signal lands as it ends. A warning says so and counts any files the
+signal stopped. Before v0.55.0
 the signal killed the command, and the file it was writing was left as a
 temporary file, whole or part-written, which nothing removed and a later
 `upload` or `sync` of the directory stored.
@@ -505,8 +509,10 @@ A restore or download names on stderr the temporary files already in the
 directories it writes to, as such a run left them, and leaves them as they
 are, since a restore running there now may be writing one:
 `⚠️  1 temporary file(s) of a restore or download are already in the directories this one writes to: "…/.cargoship-restore-….tmp". …`.
-It names up to five and counts the rest. None of them is a restored file.
-Delete them once no restore or download into that directory is running.
+It names up to five and counts the rest. It leaves out any name the upload
+holds a file under: before v0.55.0 a `sync` could store such a file, and a
+restore of that upload writes it back. Unless one is a file of yours, delete
+them once no restore or download into that directory is running.
 
 ### File permissions
 

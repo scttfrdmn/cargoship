@@ -94,6 +94,72 @@ func TestBatchRestore_NamesTheTemporaryFilesAStoppedRunLeft(t *testing.T) {
 	})
 }
 
+// TestBatchRestore_DoesntNameAFileTheManifestHolds pins #2646's review,
+// item 1. The warning named every restore temporary file in the directories
+// a restore writes to, as one a stopped run left, said none was a restored
+// file, and told the user to delete it. #2619 let a sync store such a file,
+// so the manifest of an upload made before the fix can hold one, and a
+// restore of it put it at its path, under its name. The warning then named
+// the user's own file. Any name the manifest holds is left out, wherever it
+// holds it: the 24 hex digits are random, so one under that name elsewhere
+// holds the same bytes.
+func TestBatchRestore_DoesntNameAFileTheManifestHolds(t *testing.T) {
+	const key = "backups/uploads/20260909-frame/shard-0/chunk-0.tar.zst"
+	held := restoreTempPrefix + "0123456789abcdef01234567.tmp"           // a file of the upload, at the top
+	moved := restoreTempPrefix + "89abcdef0123456789abcdef.tmp"          // one it holds in old/
+	stale := "sub/" + restoreTempPrefix + "fedcba9876543210fedcba98.tmp" // one it doesn't hold
+	files := []framedFile{
+		{"a.txt", []byte("cargoship-test 2646 a\n")},
+		{"sub/b.txt", []byte("cargoship-test 2646 b\n")},
+		{held, []byte("cargoship-test 2646: an upload stored a stopped restore's temporary file\n")},
+		{"old/" + moved, []byte("cargoship-test 2646: and another\n")},
+	}
+	m := framedManifest(key, files, nil, nil)
+
+	tests := []struct {
+		name     string
+		targets  []string
+		existing ExistingFilePolicy
+	}{
+		// A rerun that keeps what an earlier restore wrote, the held file
+		// among them.
+		{"its file is restored", []string{"a.txt", "sub/b.txt", held}, ExistingSkip},
+		// One of other files, into a destination an earlier restore of the
+		// whole upload wrote to.
+		{"its file isn't restored", []string{"a.txt", "sub/b.txt"}, ExistingRefuse},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dest := t.TempDir()
+			there := map[string][]byte{held: files[2].content, moved: files[3].content, stale: []byte("cargoship-test 2646")}
+			for rel, b := range there {
+				p := filepath.Join(dest, filepath.FromSlash(rel))
+				require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+				require.NoError(t, os.WriteFile(p, b, 0o600))
+			}
+			var warned bytes.Buffer
+			se := NewSelectiveExtractor(m, &rangeDownloader{object: plainTarZst(t, files), honorRange: true}, 0)
+			se.SetExisting(tt.existing)
+			se.warn = &warned
+
+			stats, err := se.BatchRestore(restoreCtx(t), tt.targets, dest)
+			require.NoError(t, err)
+			assert.Zero(t, stats.Failed, "%v", stats.Errors)
+			said := warned.String()
+			assert.Contains(t, said, "1 temporary file(s) of a restore or download", "only the one it doesn't hold")
+			assert.Contains(t, said, fmt.Sprintf("%q", filepath.Join(dest, filepath.FromSlash(stale))))
+			assert.NotContains(t, said, held, "a file the manifest holds isn't named")
+			assert.NotContains(t, said, moved, "nor one it holds under the same name elsewhere")
+			assert.NotContains(t, said, "none is a restored file")
+			for rel, b := range there {
+				got, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(rel)))
+				require.NoError(t, err)
+				assert.Equal(t, b, got, "%s is left as it is", rel)
+			}
+		})
+	}
+}
+
 // heldBody serves the first half of object, then holds the read until ctx
 // ends, and fails it with ctx's error, as a GET cancelled mid-body does.
 type heldBody struct {
@@ -158,9 +224,24 @@ func TestBatchRestore_ACancelledRestoreLeavesNoTemporaryFile(t *testing.T) {
 
 	require.NoError(t, res.err)
 	assert.Equal(t, int64(1), res.stats.Failed)
+	assert.Equal(t, int64(1), res.stats.Canceled, "it failed for the cancellation (#2646 review)")
 	assert.Contains(t, strings.Join(res.stats.Errors, "\n"), context.Canceled.Error())
 	assert.Empty(t, tempsIn2619(t, dest), "its temporary file is removed")
 	assert.NoFileExists(t, filepath.Join(dest, a.name))
+}
+
+// TestNoteFailure_CountsTheCancellations pins RestoreStats.Canceled (#2646
+// review): the files that failed with context.Canceled, however wrapped,
+// and no others.
+func TestNoteFailure_CountsTheCancellations(t *testing.T) {
+	se := NewSelectiveExtractor(&Manifest{}, nil, 0)
+	stats := &RestoreStats{}
+	se.noteFailure(stats, 2, fmt.Errorf("chunk-0: %w", fmt.Errorf("get: %w", context.Canceled)))
+	se.noteFailure(stats, 1, errors.New("c.txt: checksum mismatch (cargoship-test 2646)"))
+	se.noteFailure(stats, 1, fmt.Errorf("d.txt: %w", context.DeadlineExceeded))
+	se.noteFailure(stats, 1, nil)
+	assert.Equal(t, int64(5), stats.Failed)
+	assert.Equal(t, int64(2), stats.Canceled)
 }
 
 // tempsIn2619 is the restore temporary files in dir.

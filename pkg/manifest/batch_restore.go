@@ -88,6 +88,12 @@ type RestoreStats struct {
 	// --skip-existing kept when the objects the restore reads were judged
 	// (SetKeptTargets), and that had gone since (#2475).
 	KeptGone int64
+	// Canceled is how many of Failed failed with context.Canceled: those a
+	// restore's cancellation stopped, as a signal stops restore and download
+	// (#2619). A command takes the restore for stopped by the signal only
+	// when every file it failed failed so (#2646 review): one that failed on
+	// its own, as a checksum mismatch, keeps its exit code.
+	Canceled int64
 
 	// errorFiles[i] is how many of Failed Errors[i] is the reason for: one
 	// for a file, each file of a chunk for the chunk's (FailedUnnamed).
@@ -951,6 +957,11 @@ const maxStaleTempsNamed = 5
 // It looks in the directory of each file restored and at the top of the
 // destination, where a duplicate's scratch file is written, and not in
 // others: a restore of other files there left those.
+//
+// #2646 review: it leaves out every name the manifest holds a file under,
+// wherever it holds it (heldTempNames). #2619 let a sync store a temporary
+// file, so an upload made before the fix can hold one, which a restore wrote
+// at its path; the warning named that, the user's file, as one to delete.
 func (se *SelectiveExtractor) warnStaleTemps(root *os.Root, destDir string, entries []*FileEntry) {
 	dirs := []string{"."}
 	seen := map[string]bool{".": true}
@@ -972,9 +983,16 @@ func (se *SelectiveExtractor) warnStaleTemps(root *os.Root, destDir string, entr
 		}
 	}
 	var named []string
+	var held map[string]bool
 	n := 0
 	for _, d := range dirs {
 		for _, name := range restoreTempsIn(root, d) {
+			if held == nil {
+				held = se.heldTempNames()
+			}
+			if held[name] {
+				continue
+			}
 			n++
 			if len(named) < maxStaleTempsNamed {
 				named = append(named, fmt.Sprintf("%q", filepath.Join(root.Name(), filepath.FromSlash(path.Join(d, name)))))
@@ -990,9 +1008,27 @@ func (se *SelectiveExtractor) warnStaleTemps(root *os.Root, destDir string, entr
 	}
 	_, _ = fmt.Fprintf(se.warnings(), "⚠️  %d temporary file(s) of a restore or download are already in the "+
 		"directories this one writes to: %s. A restore or download stopped as it wrote a file leaves one, holding that "+
-		"file's bytes, whole or part-written; none is a restored file, and this one leaves them as they are. Delete "+
-		"them once no restore or download into %s is running, so that an upload or sync of the directory doesn't "+
-		"store them\n", n, list, destDir)
+		"file's bytes, whole or part-written. The upload holds no file under these names, and this one leaves them as "+
+		"they are. Unless one is a file of yours, delete them once no restore or download into %s is running, so "+
+		"that an upload or sync of the directory doesn't store them\n", n, list, destDir)
+}
+
+// heldTempNames is the names, in restore temporary files' form
+// (isRestoreTemp), that the manifest holds a file under, in any directory
+// (#2646 review). A name is a path's last element after either separator, so
+// that one whose `\` the restore takes for a separator is held too.
+func (se *SelectiveExtractor) heldTempNames() map[string]bool {
+	held := map[string]bool{}
+	for i := range se.manifest.Files {
+		name := se.manifest.Files[i].Path
+		if j := strings.LastIndexAny(name, `/\`); j >= 0 {
+			name = name[j+1:]
+		}
+		if isRestoreTemp(name) {
+			held[name] = true
+		}
+	}
+	return held
 }
 
 // restoreTempsIn is the names of the restore temporary files in dir, inside
@@ -2747,6 +2783,9 @@ func (se *SelectiveExtractor) noteFailure(stats *RestoreStats, n int64, err erro
 	atomic.AddInt64(&stats.Failed, n)
 	if err == nil {
 		return
+	}
+	if errors.Is(err, context.Canceled) {
+		atomic.AddInt64(&stats.Canceled, n)
 	}
 	se.errMu.Lock()
 	if len(stats.Errors) < maxRecordedErrors {

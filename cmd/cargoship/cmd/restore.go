@@ -1536,16 +1536,12 @@ func keptGoneRetry(err error, stats *manifest.RestoreStats, again string) error 
 // default handling is back, so a second ends the command at once.
 type readSignals struct {
 	verb, done string // the command's verb ("restore"), and what a file it read is ("restored")
-	ctx        context.Context
 	caught     func() os.Signal
 	stop       func()
 	// dir is the destination, and again how to finish the run there.
 	dir, again string
-	// stats is the run's read of its files, once it ran, and stopped is
-	// whether it ended with the signal's cancellation: then its files that
-	// failed failed for it, though what it returned says so only in them.
-	stats   *manifest.RestoreStats
-	stopped bool
+	// stats is the run's read of its files, once it ran.
+	stats *manifest.RestoreStats
 }
 
 // catchReadSignals starts catching SIGINT and SIGTERM for a run of verb,
@@ -1553,7 +1549,7 @@ type readSignals struct {
 // signal cancels.
 func catchReadSignals(verb, done string) (context.Context, *readSignals) {
 	ctx, caught, stop := signalHandler(context.Background())
-	return ctx, &readSignals{verb: verb, done: done, ctx: ctx, caught: caught, stop: stop}
+	return ctx, &readSignals{verb: verb, done: done, caught: caught, stop: stop}
 }
 
 // at records the run's destination, dir, and how a run of the same command
@@ -1573,7 +1569,19 @@ func (s *readSignals) at(dir string, existing *existingFileFlags) {
 // read records stats, of the run's read of its files, as the read returns.
 func (s *readSignals) read(stats *manifest.RestoreStats) {
 	s.stats = stats
-	s.stopped = s.ctx.Err() != nil
+}
+
+// stopped is whether the signal's cancellation stopped the run's read of
+// its files: every file it failed failed with the cancellation
+// (RestoreStats.Canceled), though the error the run makes of them says so
+// only in their reasons. It is judged as the run returns, so a failure
+// counted after the read, as download counts a path it didn't find, is one.
+// #2646 review: it was whether the context was cancelled when the read
+// returned, so a read that failed on its own, as a checksum mismatch, with a
+// signal just after, exited 130 or 143, and its error read as an
+// interruption, to finish with a rerun that keeps the files there.
+func (s *readSignals) stopped() bool {
+	return s.stats != nil && s.stats.Failed > 0 && s.stats.Canceled == s.stats.Failed
 }
 
 // outcome stops catching the signals and returns the run's error, err: a
@@ -1586,13 +1594,18 @@ func (s *readSignals) outcome(w io.Writer, err error) error {
 	switch {
 	case sig == nil:
 		return err
-	case err != nil && (s.stopped || stoppedBySignal(sig, err)):
+	case err != nil && (s.stopped() || stoppedBySignal(sig, err)):
 		return &readInterruptedError{InterruptedError: &InterruptedError{Signal: sig}, signals: s, cause: err}
 	case err == nil || errors.Is(err, ErrPending):
 		_, _ = fmt.Fprintf(w, "⚠️  %s arrived as the %s finished, too late to stop it; what it reported stands\n",
 			signalName(sig), s.verb)
 	default:
 		warnSignalOnFailure(w, sig, "the "+s.verb)
+		if s.stats != nil && s.stats.Canceled > 0 {
+			_, _ = fmt.Fprintf(w, "⚠️  %d of the %d file(s) it failed were stopped by %s, and their temporary files "+
+				"removed; the %d file(s) it %s to %s are kept. Once the other failures are dealt with, %s\n",
+				s.stats.Canceled, s.stats.Failed, signalName(sig), s.stats.Restored, s.done, s.dir, s.again)
+		}
 	}
 	return err
 }
