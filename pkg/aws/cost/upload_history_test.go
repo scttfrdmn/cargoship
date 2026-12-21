@@ -289,3 +289,30 @@ func TestNewUploadHistoryStore_EnvBooleanSpellings(t *testing.T) {
 		})
 	}
 }
+
+// TestNewUploadHistoryStore_ConfigLocationIsTakenAsResolved pins #2664's
+// review: the boolean spellings are CARGOSHIP_UPLOAD_HISTORY's. The config
+// location arrives as its reader (#2618) resolved it: "" when off, "true" when
+// on, else a path. A quoted upload_history_location: "off" is the path "off",
+// which the commands refuse as relative; it turned the history off here, and a
+// quoted "yes" wrote the default file instead of the path the user named.
+func TestNewUploadHistoryStore_ConfigLocationIsTakenAsResolved(t *testing.T) {
+	data := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", data)
+	t.Setenv(UploadHistoryEnv, "")
+	def := filepath.Join(data, "cargoship", "upload_history.json")
+	abs := filepath.Join(t.TempDir(), "off")
+
+	for _, tc := range []struct {
+		config, want string // want is the path, "" for off
+	}{
+		{"off", "off"}, {"yes", "yes"}, {"no", "no"}, {"True", "True"}, {"false", "false"}, {"0", "0"},
+		{"", ""}, {"true", def}, {"1", def}, {abs, abs},
+	} {
+		t.Run(tc.config, func(t *testing.T) {
+			store := NewUploadHistoryStore(tc.config)
+			assert.Equal(t, tc.want != "", store.Enabled(), "config location %q", tc.config)
+			assert.Equal(t, tc.want, store.path, "config location %q", tc.config)
+		})
+	}
+}

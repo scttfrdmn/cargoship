@@ -91,32 +91,22 @@ type UploadHistoryStore struct {
 // NewUploadHistoryStore resolves the opt-in state. Precedence, matching the
 // #246 budget-store convention: the CARGOSHIP_UPLOAD_HISTORY env override
 // first, then the provided config location (CostControl.UploadHistoryLocation).
-// This is telemetry — default OFF. A "1" or true spec enables the default
-// state path, and "0" or false is off; any other non-empty spec is treated as
-// an explicit file path.
+// This is telemetry — default OFF. A "1" or "true" spec enables the default
+// state path, and "" is off; any other spec is treated as an explicit file
+// path. The env override also takes "0" and the spellings below.
 //
-// #2664: true and false in any spelling the config file's boolean keys take
-// (config.ParseBool), as cost_control.upload_history_location reads them
-// since #2618. CARGOSHIP_UPLOAD_HISTORY=True was the relative path "True", a
-// file in whatever directory the command ran in, and =false turned the
-// history on, at ./false.
+// #2664: CARGOSHIP_UPLOAD_HISTORY takes true and false in any spelling the
+// config file's boolean keys take (config.ParseBool), as
+// cost_control.upload_history_location reads them since #2618.
+// CARGOSHIP_UPLOAD_HISTORY=True was the relative path "True", a file in
+// whatever directory the command ran in, and =false turned the history on, at
+// ./false. configLocation is taken as its reader resolved it: a boolean is ""
+// or "true" by then, so any other word is a path (#2664 review: a quoted
+// "off" is the path "off", not the history turned off).
 func NewUploadHistoryStore(configLocation string) *UploadHistoryStore {
-	spec := os.Getenv(UploadHistoryEnv)
-	if spec == "" {
-		spec = configLocation
-	}
-	switch word := strings.TrimSpace(spec); word {
-	case "0":
-		spec = ""
-	case "1":
-		spec = word
-	default:
-		if on, ok := config.ParseBool(word); ok {
-			spec = ""
-			if on {
-				spec = "true"
-			}
-		}
+	spec := configLocation
+	if env := os.Getenv(UploadHistoryEnv); env != "" {
+		spec = uploadHistoryEnvSpec(env)
 	}
 	switch spec {
 	case "":
@@ -130,6 +120,26 @@ func NewUploadHistoryStore(configLocation string) *UploadHistoryStore {
 	default:
 		return &UploadHistoryStore{enabled: true, path: spec, max: defaultUploadHistoryMax}
 	}
+}
+
+// uploadHistoryEnvSpec reads a CARGOSHIP_UPLOAD_HISTORY value as
+// NewUploadHistoryStore's spec: "" for 0 or a false spelling, "true" for a
+// true one, "1" for 1, else env itself, a path.
+func uploadHistoryEnvSpec(env string) string {
+	switch word := strings.TrimSpace(env); word {
+	case "0":
+		return ""
+	case "1":
+		return word
+	default:
+		if on, ok := config.ParseBool(word); ok {
+			if on {
+				return "true"
+			}
+			return ""
+		}
+	}
+	return env
 }
 
 // Enabled reports whether the history is being persisted.
