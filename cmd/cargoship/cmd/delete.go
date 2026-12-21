@@ -1789,6 +1789,13 @@ type outsideJudgment struct {
 	// busy are the merged objects in the root of an upload that has no
 	// manifest and that a run may still be storing (rootStates.busy).
 	busy [][]string
+	// unjudged are the objects in the root of an upload that has no
+	// manifest under the prefix, whose rooted root (rootedRootsOfRoot) S3
+	// wouldn't list, so whether that upload's manifest is stored there
+	// can't be told (#2663 review, finding 4); unlisted is the first such
+	// listing that failed.
+	unjudged [][]string
+	unlisted *unlistedRootedRoot
 }
 
 // judgeOutside judges the objects of cont that aren't in the upload's own
@@ -1816,6 +1823,9 @@ func judgeOutside(ctx context.Context, c outsideAPI, bucket, prefix, uploadID st
 	var j outsideJudgment
 	for _, g := range cont.merged {
 		live, err := roots.live(ctx, trees, g)
+		if j.unlistedRooted(ctx, g, err) {
+			continue
+		}
 		if err != nil {
 			return j, err
 		}
@@ -1836,6 +1846,7 @@ func judgeOutside(ctx context.Context, c outsideAPI, bucket, prefix, uploadID st
 	for _, g := range cont.outside {
 		live, err := roots.live(ctx, trees, g)
 		switch {
+		case allowOutside && j.unlistedRooted(ctx, g, err):
 		case err != nil && allowOutside:
 			return j, err
 		case err == nil && live:
@@ -1849,6 +1860,21 @@ func judgeOutside(ctx context.Context, c outsideAPI, bucket, prefix, uploadID st
 		}
 	}
 	return j, nil
+}
+
+// unlistedRooted records g as unjudged, and reports true, when err, live's
+// of g, is the failure of a rooted root's listing (unlistedRootedRoot),
+// and ctx isn't done.
+func (j *outsideJudgment) unlistedRooted(ctx context.Context, g []string, err error) bool {
+	var ru *unlistedRootedRoot
+	if err == nil || ctx.Err() != nil || !errors.As(err, &ru) {
+		return false
+	}
+	j.unjudged = append(j.unjudged, g)
+	if j.unlisted == nil {
+		j.unlisted = ru
+	}
+	return true
 }
 
 // another records g, an object in the root of another upload whose
@@ -1892,7 +1918,7 @@ func (j outsideJudgment) printKept(w io.Writer, bucket string) {
 // refusal is the refusal of the delete of upload uploadID that j says, or
 // nil when it says none.
 func (j outsideJudgment) refusal(bucket, uploadID string) error {
-	if len(j.refused) == 0 && len(j.live) == 0 && len(j.busy) == 0 {
+	if len(j.refused) == 0 && len(j.live) == 0 && len(j.busy) == 0 && len(j.unjudged) == 0 {
 		return nil
 	}
 	var b strings.Builder
@@ -1928,7 +1954,28 @@ func (j outsideJudgment) refusal(bucket, uploadID string) error {
 			n, orphanQuietPeriod, orphanQuietPeriod)
 		list(j.busy)
 	}
+	if n := len(j.unjudged); n > 0 {
+		u := j.unlisted
+		fmt.Fprintf(&b, ".\n%d of them in the uploads/<id>/ of an upload that has no manifest under the prefix. A release "+
+			"before v0.44.0 stored the manifest of an upload to s3://%s//%s under %s instead, and the listing of "+
+			"s3://%s/%s failed (%v), so whether they are that upload's can't be told. No flag deletes them without "+
+			"that listing: allow s3:ListBucket on bucket %q for the prefixes %s, then delete again:", n, bucket,
+			u.prefix, quotedList(u.bases), bucket, u.root, u.err, bucket, quotedList(u.bases))
+		list(j.unjudged)
+	}
 	return errors.New(b.String())
+}
+
+// quotedList is items, each quoted, joined with commas and a final "and".
+func quotedList(items []string) string {
+	q := make([]string, len(items))
+	for i, s := range items {
+		q[i] = fmt.Sprintf("%q", s)
+	}
+	if len(q) < 2 {
+		return strings.Join(q, "")
+	}
+	return strings.Join(q[:len(q)-1], ", ") + " and " + q[len(q)-1]
 }
 
 // outsideAPI is the calls judgeOutside makes; *s3.Client satisfies it.
@@ -1955,6 +2002,13 @@ func newRootStates(c outsideAPI, bucket string) *rootStates {
 // its upload's manifest: each of manifest.UploadRootsOf, and, for one in
 // trees, the upload's root under each of trees, the other spellings of the
 // prefix, where its manifest may be stored instead.
+//
+// #2663 review, finding 4: and, last, each of those roots' rooted roots
+// (rootedRootsOfRoot), where a release before v0.44.0 stored the manifest of an
+// upload to s3://b//p. An upload held rooted keeps its manifest there with
+// its data under p/uploads/<id>/, so a delete that judged only the roots
+// under p took that data as a pruned version's. A failed listing of one is
+// a *unlistedRootedRoot: whether the upload is live can't be told without it.
 func (s *rootStates) live(ctx context.Context, trees []string, g []string) (bool, error) {
 	var roots []string
 	for _, k := range g {
@@ -1966,14 +2020,71 @@ func (s *rootStates) live(ctx context.Context, trees []string, g []string) (bool
 		}
 	}
 	slices.Sort(roots)
-	for _, r := range slices.Compact(roots) {
+	roots = slices.Compact(roots)
+	var rooted []string
+	for _, r := range roots {
+		rooted = append(rooted, rootedRootsOfRoot(r)...)
+	}
+	slices.Sort(rooted)
+	rooted = slices.DeleteFunc(slices.Compact(rooted), func(r string) bool { return slices.Contains(roots, r) })
+	for _, r := range roots {
 		live, err := s.holds(ctx, r)
 		if err != nil || live {
 			return live, err
 		}
 	}
+	for _, r := range rooted {
+		live, err := s.holds(ctx, r)
+		if err != nil {
+			return false, newUnlistedRootedRoot(r, err)
+		}
+		if live {
+			return true, nil
+		}
+	}
 	return false, nil
 }
+
+// rootedRootsOfRoot returns the roots a release before v0.44.0 stored the
+// upload of root, an upload root under a prefix as typed, at for s3://b//p
+// (rootedRootsOf): /p/uploads/<id>/ and /p//uploads/<id>/ for
+// p/uploads/<id>/. It is nil for a root that is rooted itself, and for one
+// at the bucket root, which no release stored that way.
+func rootedRootsOfRoot(root string) []string {
+	if strings.HasPrefix(root, "/") {
+		return nil
+	}
+	base, id := path.Split(strings.TrimSuffix(root, "/"))
+	prefix, ok := strings.CutSuffix(base, "uploads/")
+	if !ok || id == "" {
+		return nil
+	}
+	return rootedRootsOf(prefix, id)
+}
+
+// unlistedRootedRoot is a failed listing of root, a rooted root of an upload
+// (rootedRootsOfRoot), that rootStates.live needs: prefix is the prefix the
+// release that stored it was given, as typed after "s3://b//", and bases are
+// the rooted uploads prefixes of it, the grant that lists them.
+type unlistedRootedRoot struct {
+	root, prefix string
+	bases        []string
+	err          error
+}
+
+// newUnlistedRootedRoot returns the unlistedRootedRoot of root's listing
+// failing with err.
+func newUnlistedRootedRoot(root string, err error) *unlistedRootedRoot {
+	base, _ := path.Split(strings.TrimSuffix(root, "/"))
+	prefix := manifest.NormalizePrefix(strings.TrimSuffix(base, "/uploads/"))
+	return &unlistedRootedRoot{root: root, prefix: prefix, bases: manifest.RootedUploadsPrefixes(prefix), err: err}
+}
+
+// Error says which listing failed.
+func (e *unlistedRootedRoot) Error() string { return e.err.Error() }
+
+// Unwrap returns the listing's error.
+func (e *unlistedRootedRoot) Unwrap() error { return e.err }
 
 // busy reports whether a root of trees that a key of g is in, one with no
 // manifest, may be a run's still storing it, as delete judges an upload

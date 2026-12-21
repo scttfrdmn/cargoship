@@ -190,6 +190,21 @@ func TestDelete_TakesNothingOfAnotherUploadsRoot(t *testing.T) {
 			staleListing(t, nil) // its chunk was stored long ago
 			return "uploads/" + id + "/shard-0/chunk-0.tar.zst"
 		}, refused, "a run may still be storing that upload"},
+		// #2663 review, finding 4: an upload held rooted, whose manifest is
+		// under /p/uploads/<id>/ and its chunk under p/uploads/<id>/, is
+		// live: the delete took its chunk as a pruned version's.
+		{"a chunk of an upload held rooted, whose manifest is under /p/uploads/", func(t *testing.T, e *uploadEmulator, prefix, _ string) string {
+			const id = "20261201-dddddddddddddddd"
+			e.heldRooted2663(t, prefix, id)
+			staleListing(t, nil) // its chunk was stored long ago
+			return "uploads/" + id + "/shard-0/chunk-0.tar.zst"
+		}, kept, "another upload whose manifest is stored there"},
+		{"a chunk of an upload held rooted, where S3 denies listing /p/uploads/", func(t *testing.T, e *uploadEmulator, prefix, _ string) string {
+			const id = "20261201-eeeeeeeeeeeeeeee"
+			e.heldRooted2663(t, prefix, id)
+			agedRootedListEndpoint2472(t, true) // stored long ago, and a role whose policy covers only p/*
+			return "uploads/" + id + "/shard-0/chunk-0.tar.zst"
+		}, refused, `for the prefixes "/held2653/uploads/" and "/held2653//uploads/", then delete again`},
 		{"an object in no upload's root", func(t *testing.T, e *uploadEmulator, prefix, _ string) string {
 			e.putObject(t, prefix+"/uploads/notes.txt", "cargoship-test 2653 not the target's\n")
 			return "uploads/notes.txt"
@@ -247,6 +262,127 @@ func TestDelete_TakesNothingOfAnotherUploadsRoot(t *testing.T) {
 			out, err = runOut(t, NewRestoreCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+other, t.TempDir(), "--all",
 				"--region", testRegion)
 			require.NoError(t, err, "the other upload is whole:\n%s", out)
+		})
+	}
+}
+
+// heldRooted2663 lays out upload id as one a release before v0.44.0 left
+// held rooted for s3://b//prefix (#2141): its manifest under
+// /prefix/uploads/<id>/, recording the prefix "/"+prefix, and a chunk under
+// prefix/uploads/<id>/, beside no manifest.
+func (e *uploadEmulator) heldRooted2663(t *testing.T, prefix, id string) {
+	t.Helper()
+	b, err := manifest.NewBuilder(id, "/src", e.bucket, prefix, testRegion)
+	require.NoError(t, err)
+	m := b.Finalize()
+	m.Prefix = "/" + prefix
+	body, err := m.ToJSONCompressed()
+	require.NoError(t, err)
+	e.putObject(t, "/"+prefix+"/uploads/"+id+"/"+manifest.ManifestFileNameGZ, string(body))
+	e.putObject(t, prefix+"/uploads/"+id+"/shard-0/chunk-0.tar.zst", "cargoship-test 2663 a chunk of an upload held rooted")
+}
+
+// TestDelete_ACompactedVersionListsItsAncestorsRootedRoots pins what the
+// #2663 review's fourth point costs: the delete of a version prune
+// compacted takes the objects it names in its pruned ancestors' roots only
+// once it has listed the rooted roots of each, /p/uploads/<id>/ and
+// /p//uploads/<id>/, for the manifest of an upload held rooted. A role
+// whose policy covers only p/* is refused, exit 1, naming the grant, with
+// nothing deleted; given the listing, the delete takes the version whole.
+func TestDelete_ACompactedVersionListsItsAncestorsRootedRoots(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "compacted2663"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2663 compacted a\n"})
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "b.txt", "cargoship-test 2663 compacted b\n", time.Now().Add(time.Minute))
+	require.NoError(t, e.sync(t, src, prefix))
+	vs := deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 2)
+	out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+prefix, "--dataset-id", vs[0].DatasetID,
+		"--keep-last", "1", "--force", "--region", testRegion)
+	require.NoError(t, err, out)
+	vs = deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 1)
+	require.Empty(t, vs[0].PreviousManifestID, "the version is compacted")
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + vs[0].UploadID
+	before := e.keys(t, prefix)
+
+	denied := agedRootedListEndpoint2472(t, true)
+	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+	t.Log(out)
+	require.Error(t, err, "a role that may not list /p/uploads/:\n%s", out)
+	assert.Equal(t, ExitError, ExitCode(err))
+	assert.ErrorContains(t, err, `allow s3:ListBucket on bucket "`+e.bucket+`" for the prefixes "/compacted2663/uploads/" `+
+		`and "/compacted2663//uploads/", then delete again`)
+	assert.Positive(t, denied.Load())
+	assert.Equal(t, before, e.keys(t, prefix), "nothing deleted")
+
+	agedRootedListEndpoint2472(t, false)
+	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Empty(t, e.keys(t, prefix), "the version, and what it names in its pruned ancestors' roots")
+}
+
+// TestDelete_JudgesAVersionWithNoParentByItsDataKey answers the #2663
+// review's sixth point. A version whose parent isn't stored, or that links
+// into another dataset, is judged by its own data alone, with a warning, and
+// that judgment still compares the key its manifest is stored under with
+// the key its data is (manifest.ManifestStorageGuard.CheckChain of the
+// version alone, whose data is all its own). So a manifest of data under a
+// KMS key, stored again outside KMS with a made-up parent, or a link into
+// another dataset, is refused as a read refuses it, exit 1, with nothing
+// deleted, and --trust-plaintext-manifest deletes it.
+func TestDelete_JudgesAVersionWithNoParentByItsDataKey(t *testing.T) {
+	for _, tc := range []struct{ name, says string }{
+		{"a made-up parent", "isn't stored"},
+		{"a parent in another dataset", "links into another dataset"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			ctx := context.Background()
+			const prefix = "alone2663"
+			key := e.newKey(t)
+			store := func(name string) *manifest.Manifest {
+				t.Helper()
+				known := uploadIDs(e.keys(t, prefix), prefix)
+				out, err := e.upload(t, writeSourceTree(t, map[string]string{name: "cargoship-test 2663 alone " + name + "\n"}),
+					prefix, "--direct-upload=false", "--kms-key-id", key)
+				require.NoError(t, err, out)
+				m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, e.newUploadID(t, prefix, known...))
+				require.NoError(t, err)
+				return m
+			}
+			m := store("a.txt")
+			m.PreviousManifestID, m.VersionOrdinal = "20261201-ffffffffffffffff", m.VersionOrdinal+1
+			if tc.name == "a parent in another dataset" {
+				other := store("b.txt")
+				require.NotEqual(t, m.DatasetID, other.DatasetID)
+				m.PreviousManifestID = other.UploadID
+			}
+			body, err := m.ToJSONCompressed()
+			require.NoError(t, err)
+			// Stored again with no SSE requested, so outside KMS, as anyone
+			// who may PutObject can.
+			_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+				Key: aws.String(manifest.UploadKey(prefix, m.UploadID, manifest.ManifestFileNameGZ)), Body: bytes.NewReader(body)})
+			require.NoError(t, err)
+			before := e.keys(t, prefix)
+			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + m.UploadID
+
+			for _, args := range [][]string{{"--dry-run"}, {"--yes"}} {
+				out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--region", testRegion}, args...)...)
+				t.Log(out)
+				require.Error(t, err, "%v: the manifest isn't stored under its data's key:\n%s", args, out)
+				assert.ErrorIs(t, err, manifest.ErrManifestDowngrade, "%v", args)
+				assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
+				assert.Contains(t, out, tc.says, "%v: it says the version was judged alone", args)
+				assert.Equal(t, before, e.keys(t, prefix), "%v: nothing deleted", args)
+			}
+			out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--trust-plaintext-manifest")
+			t.Log(out)
+			require.NoError(t, err, out)
+			assert.Empty(t, e.keys(t, prefix+"/uploads/"+m.UploadID), "deleted with the flag")
 		})
 	}
 }
