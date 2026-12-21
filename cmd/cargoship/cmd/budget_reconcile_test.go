@@ -53,6 +53,9 @@ type fakeBuckets struct {
 	// GET of any other answers NoSuchKey, and got is each key asked for.
 	bodies map[string]map[string][]byte
 	got    []string
+	// kms is the KMS key ARN an object is stored under, by "bucket/key",
+	// as a HEAD of it answers (#2656); outside KMS when it has none.
+	kms map[string]string
 }
 
 // maxFakeRequests is how many requests a fakeBuckets answers: a listing
@@ -114,6 +117,25 @@ func (f *fakeBuckets) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...f
 		return nil, &s3types.NoSuchKey{Message: aws.String("The specified key does not exist.")}
 	}
 	return &s3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(body)), ContentLength: aws.Int64(int64(len(body)))}, nil
+}
+
+// HeadObject answers for an object f.objects holds, as stored under the KMS
+// key kms gives it, and NotFound for any other: the guard's HEADs of a
+// manifest and its data (#2656).
+func (f *fakeBuckets) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+	bucket, key := aws.ToString(in.Bucket), aws.ToString(in.Key)
+	for _, o := range f.objects[bucket] {
+		if aws.ToString(o.Key) != key {
+			continue
+		}
+		out := &s3.HeadObjectOutput{ContentLength: o.Size, LastModified: o.LastModified,
+			StorageClass: s3types.StorageClass(o.StorageClass)}
+		if k := f.kms[bucket+"/"+key]; k != "" {
+			out.ServerSideEncryption, out.SSEKMSKeyId = s3types.ServerSideEncryptionAwsKms, aws.String(k)
+		}
+		return out, nil
+	}
+	return nil, &smithy.GenericAPIError{Code: "NotFound", Message: "Not Found"}
 }
 
 // put stores key in bucket, size bytes in class, modified at at.

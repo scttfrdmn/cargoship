@@ -191,9 +191,12 @@ releases stored some uploads
   deleted: by `delete`, in a dataset with a version a release before v0.51.0
   wrote, or one [held rooted](/reference/glossary#held-rooted), with no flag
   past it; and by a scuttle, for an upload under the prefix whose manifest it
-  can't read, or that records `/PREFIX`. `budget reconcile` can hold an
-  upload's entry open on every run instead, when the upload's manifest isn't
-  readable in plaintext.
+  can't read, or that records `/PREFIX`, or whose manifest a read wouldn't
+  trust or names no object stored in its root under the prefix
+  ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)). `budget
+  reconcile` can hold an upload's entry open on every run instead, when the
+  upload's manifest isn't readable in plaintext, isn't one a read trusts, or
+  names no object stored in its root under the prefix.
 - **`delete` of an interrupted direct upload to a prefix such as `x//y`**,
   made by a release from v0.31.0 to v0.51.1, lists and deletes its files
   under the prefix cleaned, `x/y/uploads/<upload-id>/`, where that release

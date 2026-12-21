@@ -300,6 +300,11 @@ func whyHeldDenied(ctx context.Context, c reconcileClient, bucket, prefix, id, l
 // chunk or file key under a rooted root, whatever prefix it records. It fails
 // when none in plaintext is stored there, an encrypted one, which reconcile
 // can't read, among them, or one can't be read.
+//
+// #2656: and one that records the prefix as typed, and no key there, stands
+// for nothing there only when it is one a read trusts and names an object
+// stored in its root under the prefix (unrootedUnshown): anyone who may
+// PutObject under the prefix can store one that records it.
 func rootedManifestAt(ctx context.Context, c reconcileClient, bucket, prefix, id string) (string, error) {
 	for _, base := range manifest.UploadsPrefixes(prefix) {
 		for _, name := range []string{manifest.ManifestFileNameGZ, manifest.ManifestFileName} {
@@ -315,7 +320,7 @@ func rootedManifestAt(ctx context.Context, c reconcileClient, bucket, prefix, id
 			if k := rootedKeyOf(m, bucket, reconcileRootedRoots(prefix, id)); k != "" {
 				return fmt.Sprintf("its manifest records an object at %q, under its rooted roots", "s3://"+bucket+"/"+k), nil
 			}
-			return "", nil
+			return unrootedUnshown(ctx, c, bucket, prefix, base+id+"/"+name, m) // #2656
 		}
 	}
 	return "", fmt.Errorf("no manifest of it in plaintext is stored under %q", cost.UploadLocation(bucket, prefix))

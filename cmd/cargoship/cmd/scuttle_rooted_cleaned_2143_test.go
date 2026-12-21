@@ -25,6 +25,9 @@ import (
 // bucket, isn't refused.
 func TestRefuseRootedCleanedSweep(t *testing.T) {
 	const root = "/x/y/uploads/V/"
+	// ownFile is where an upload that records x//y or x/y stored the file
+	// manifestOf names.
+	const ownFile = "x/y/uploads/V/files/a.txt"
 	manifestOf := func(prefix string) []byte {
 		t.Helper()
 		// #2141 (c) review: a manifest that records x//y names its file under
@@ -46,6 +49,7 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 		stored []string
 		bodies map[string][]byte
 		denied string // a prefix S3 denies listing
+		kms    bool   // ownFile is stored under kms2656, and the manifest outside KMS
 		want   []string
 		gets   bool // whether a manifest is read
 	}{
@@ -60,9 +64,21 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 		{name: "nothing under that root", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("/x//y")}},
+		// #2656: a manifest that records x//y shows that none of it is under
+		// /x/y/uploads/V/ only by naming an object stored in its root.
 		{name: "an upload that records x//y: another's objects there", sweep: "x//y/",
-			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"},
+			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt", ownFile},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y")}, gets: true},
+		{name: "an upload that records x//y and names nothing stored", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y")}, gets: true,
+			want: []string{"upload V, whose manifest records the prefix \"x//y\", but its manifest names no object stored " +
+				"in its root under \"s3://b/x//y\"", "Nothing was deleted"}},
+		{name: "an upload that records x//y, its file under a KMS key its manifest isn't", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt", ownFile}, kms: true,
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y")}, gets: true,
+			want: []string{"upload V, whose manifest records the prefix \"x//y\", but its manifest " +
+				"\"s3://b/x//y/uploads/V/manifest.json\" isn't one a read trusts", "Nothing was deleted"}},
 		{name: "a manifest that can't be read", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"}, gets: true,
 			want: []string{"upload V, whose manifest \"s3://b/x//y/uploads/V/manifest.json\" can't be read to tell whether it " +
@@ -78,7 +94,7 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.partial.json.gz": manifestOf("/x//y")},
 			want:   []string{"upload V, whose partial manifest records the prefix \"/x//y\""}},
 		{name: "a partial manifest alone, which records x//y", sweep: "x//y/",
-			stored: []string{"x//y/uploads/V/manifest.partial.json.gz", root + "files/a.txt"},
+			stored: []string{"x//y/uploads/V/manifest.partial.json.gz", root + "files/a.txt", ownFile},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.partial.json.gz": manifestOf("x//y")}},
 		{name: "S3 denies listing that root", sweep: "x//y/", denied: "b/" + root,
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"},
@@ -96,13 +112,16 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 		// #2141 (c): /x/y/uploads/V/ is the rooted root of x/y, listed now,
 		// and an upload that records x/y has nothing of its own there.
 		{name: "a prefix path.Join leaves", sweep: "x/y/",
-			stored: []string{"x/y/uploads/V/manifest.json", root + "files/a.txt"},
+			stored: []string{"x/y/uploads/V/manifest.json", root + "files/a.txt", ownFile},
 			bodies: map[string][]byte{"x/y/uploads/V/manifest.json": manifestOf("x/y")}, gets: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeBuckets{deniedPrefixes: map[string]bool{}, bodies: map[string]map[string][]byte{"b": tc.bodies}}
 			for _, k := range tc.stored {
 				f.put("b", k, 1, s3types.ObjectStorageClassStandard, cleanedAt)
+			}
+			if tc.kms {
+				underKMS2656(f, ownFile)
 			}
 			ctx := context.Background()
 			before, err := listObjectsUnder(ctx, f, "b", []string{tc.sweep})

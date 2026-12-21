@@ -310,11 +310,24 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 			continue
 		}
 		sm := readSweptManifest(ctx, client, read, bucket, listing, u)
-		var named string // a key the manifest names under a rooted root
+		var named string   // a key the manifest names under a rooted root
+		var unshown string // #2656: why its word that none of it is there isn't taken
 		if sm.m != nil {
 			named = sweptRootedKey(sm.m, bucket, rootedOrphanRoots(u.prefix, u.id))
 			if named == "" && !recordsRootedPrefix(sm.m, u.prefix) {
-				continue // another prefix than "/p", and no key there: what is there is another upload's
+				// Another prefix than "/p", and no key there: what is there
+				// is another upload's, when a plaintext manifest is one a
+				// read trusts and names its own objects (unrootedUnshown).
+				if sm.sealed {
+					continue
+				}
+				var err error
+				if unshown, err = unrootedUnshown(ctx, client, bucket, u.prefix, sm.key, sm.m); err != nil {
+					unshown = fmt.Sprintf("whether its %s stands for its objects can't be told (%v)", sm.what, err)
+				}
+				if unshown == "" {
+					continue
+				}
 			}
 		}
 		whose := fmt.Sprintf("upload %s, whose %s%s", u.id, sm.what, sm.copied())
@@ -329,6 +342,9 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 					u.id, sm.what, "s3://"+bucket+"/"+sm.key, rooted, sm.err, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
 			case recordsRootedPrefix(sm.m, u.prefix):
 				why = whose + " " + heldRootedClauseAt(bucket, sm.m.Bucket, sm.m.Prefix, u.id, f.root, f.listErr)
+			case unshown != "":
+				why = fmt.Sprintf("upload %s, whose %s%s records the prefix %q, but %s, %s", u.id, sm.what, sm.copied(),
+					sm.m.Prefix, unshown, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
 			default:
 				why = fmt.Sprintf("%s records the prefix %q but names s3://%s/%s, %s", whose, sm.m.Prefix,
 					bucket, named, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
@@ -753,8 +769,27 @@ func bindKeptCleaned(ctx context.Context, client reconcileClient, bucket string,
 				held, "s3://"+bucket+"/"+key, bad, whyUncountable(u.prefix, u.id, k.root, bad, m)))
 			continue
 		}
-		if len(files) == 0 && len(m.Chunks) > 0 {
-			continue // none of its own there, and none of a chunked upload's copies (uploadCleanedCopies), as for a delete
+		// #2656: a chunked upload's manifest that records no file there
+		// stood for none of the upload being there, so the scuttle closed
+		// its entry whole, though anyone who may PutObject under the prefix
+		// can store one again that names no file of a direct upload's,
+		// stored there and left billed. Now what is left in its root there
+		// is counted as its own (deletionRecord.sweptKept), as for a direct
+		// upload, and where S3 denied listing it, its manifest's word is
+		// taken only when it is one a read trusts and names an object stored
+		// in its root under the prefix (unrootedUnshown).
+		if len(files) == 0 && len(m.Chunks) > 0 && k.err != nil {
+			switch why, err := unrootedUnshown(ctx, client, bucket, u.prefix, key, m); {
+			case err != nil:
+				exclude(u, fmt.Sprintf("%s, and whether its manifest %q, which records no file there, is the upload's own "+
+					"can't be told (%v)", held, "s3://"+bucket+"/"+key, err))
+				continue
+			case why == "":
+				continue // none of its own there, and none of a chunked upload's copies (uploadCleanedCopies), as for a delete
+			default:
+				exclude(u, fmt.Sprintf("%s, and its manifest %q records no file there, but %s", held, "s3://"+bucket+"/"+key, why))
+				continue
+			}
 		}
 		// #2165: with the copies of its files a resume kept there, which it
 		// booked (#2126), as a delete counts them (withCleanedCopies).
