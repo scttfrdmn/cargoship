@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
@@ -88,6 +89,7 @@ func TestRebalanceOf(t *testing.T) {
 	assert.Equal(t, ia, rb.Class)
 	assert.Equal(t, int64(60), rb.Bytes)
 	assert.Equal(t, int64(3), rb.Objects)
+	assert.Equal(t, &pricingfallback.SmallObjects{Objects: 3, Bytes: 60}, rb.Small, "each new chunk's size, so it is billed as S3 bills it (#2608)")
 	assert.Equal(t, "s3://b/p", rb.Location)
 	assert.Equal(t, "us-west-2", rb.Region)
 	assert.Equal(t, cost.AccrualRequests{Puts: 3, Gets: 2, RetrievedBytes: 150}, rb.Requests)
@@ -102,6 +104,7 @@ func TestRebalanceOf(t *testing.T) {
 	assert.Empty(t, why)
 	assert.Equal(t, cost.ChunkRange{From: 5, To: 7}, rb.Chunks)
 	assert.Equal(t, int64(2), rb.Objects)
+	assert.Equal(t, &pricingfallback.SmallObjects{Objects: 2, Bytes: 40}, rb.Small, "of the chunks listed")
 	assert.Nil(t, rb.Vacated, "nothing confirmed deleted")
 
 	for name, tc := range map[string]struct {
