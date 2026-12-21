@@ -586,7 +586,8 @@ type ShardEntry struct {
 ```
 
 The statistics count the manifest's own entries: the files and chunks under
-its own `uploads/<id>/`. A version `dataset prune` compacted also lists the
+its own `uploads/<id>/`, as its upload recorded them when it stored each
+chunk. A version `dataset prune` compacted also lists the
 entries of the versions it merged, each with the shard ID of the upload that
 stored it, and they count in none of its shards. The compaction keeps the
 newest version's statistics, which count its own entries, and since v0.55.0 a
@@ -594,7 +595,10 @@ newest version's statistics, which count its own entries, and since v0.55.0 a
 ([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)). A balance before v0.55.0 counted a merged entry in the shard
 with its shard ID, and none past the shard count. An entry whose key names no
 upload under the manifest's prefix, or that has no key (never stored), counts
-in none either.
+in none either: the upload counted a file a failed run listed with no key
+([#902](https://github.com/scttfrdmn/cargoship/issues/902)) in no shard, and
+`balance` and `balance --repair` refuse a manifest with an entry whose key
+names no upload.
 
 ## Provenance blocks (v2.0, optional)
 

@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -412,6 +413,55 @@ func (o *EntryOwners) Own(key string) bool {
 func (o *EntryOwners) Unattributed(key string) bool {
 	_, ok := o.Owner(key)
 	return key != "" && !ok
+}
+
+// UnattributedEntries returns how many of m's file and chunk entries name an
+// object whose upload can't be told from its key (EntryOwners.Unattributed),
+// and their keys, sorted, each once. A direct upload's are none: it stores
+// each file as its own object, which a balance never moves, and a release
+// before v0.31.0 keyed those under no upload. A balance and a repair refuse
+// a manifest with any (the review of #2665): each recounts the shards from
+// the manifest's own entries (RecomputeShardStats), which counts none of
+// those, and a balance deletes the chunks it vacates.
+func UnattributedEntries(m *Manifest) (n int, keys []string) {
+	if m.IsDirectUpload() {
+		return 0, nil
+	}
+	owners := NewEntryOwners(m)
+	seen := map[string]bool{}
+	note := func(key string) {
+		if !owners.Unattributed(key) {
+			return
+		}
+		n++
+		if !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	}
+	for i := range m.Files {
+		note(m.Files[i].S3Key)
+	}
+	for i := range m.Chunks {
+		note(m.Chunks[i].S3Key)
+	}
+	sort.Strings(keys)
+	return n, keys
+}
+
+// DescribeUnattributed says that n entries of a manifest name objects whose
+// keys, keys, name no upload under its prefix (UnattributedEntries), naming
+// up to five of them.
+func DescribeUnattributed(n int, keys []string) string {
+	shown, more := keys, ""
+	if len(shown) > 5 {
+		shown, more = shown[:5], fmt.Sprintf(" and %d more", len(shown)-5)
+	}
+	entries := "entries of the manifest name objects whose keys name"
+	if n == 1 {
+		entries = "entry of the manifest names an object whose key names"
+	}
+	return fmt.Sprintf("%d %s no upload under its prefix (uploads/<id>/): %s%s", n, entries, strings.Join(shown, ", "), more)
 }
 
 // compressedSizeUnusual reports whether a compressed chunk/shard is

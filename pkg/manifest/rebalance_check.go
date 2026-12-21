@@ -205,17 +205,7 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 		return r, nil, nil
 	}
 	r.cleared, r.unknown, r.failed = map[entryKey]bool{}, map[entryKey]bool{}, map[entryKey]bool{}
-	var entries []*FileEntry
-	for i := range m.Files {
-		f := &m.Files[i]
-		if f.RebalancedFrom != "" || !IsRebalanceChunkKey(m.Prefix, m.Bucket, f.S3Key) {
-			continue
-		}
-		if ck.only != nil && !slices.Contains(ck.only, uploadOfKey(m.Prefix, m.Bucket, f.S3Key)) {
-			continue
-		}
-		entries = append(entries, f)
-	}
+	entries := ck.moved()
 	r.Unrecorded = len(entries)
 	if len(entries) == 0 {
 		return r, nil, nil
@@ -302,6 +292,25 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 		}
 	}
 	return r, left, nil
+}
+
+// moved is the entries of m the check checks: those that name a rebalance
+// chunk and record no original (RebalancedFrom), of ck.only's uploads when
+// it is set. Nothing is read to tell them.
+func (ck *rebalanceChecker) moved() []*FileEntry {
+	m := ck.m
+	var entries []*FileEntry
+	for i := range m.Files {
+		f := &m.Files[i]
+		if f.RebalancedFrom != "" || !IsRebalanceChunkKey(m.Prefix, m.Bucket, f.S3Key) {
+			continue
+		}
+		if ck.only != nil && !slices.Contains(ck.only, uploadOfKey(m.Prefix, m.Bucket, f.S3Key)) {
+			continue
+		}
+		entries = append(entries, f)
+	}
+	return entries
 }
 
 // rebalanceChecker holds what CheckRebalancedFiles has read of m's bucket.

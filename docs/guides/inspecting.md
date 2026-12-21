@@ -757,6 +757,15 @@ and the prune deletes nothing.
 A release before v0.54.0 doesn't check, so don't run its prune or delete on
 such a dataset.
 
+Since v0.55.0 `--repair` refuses, before it reads anything, as a dry run and
+with `--execute`, a version with a file to check whose manifest names an object
+whose key names no upload under its prefix: `balance --repair of <id>: refusing
+to repair: 1 entry of the manifest names an object whose key names no upload
+under its prefix (uploads/<id>/): …`. A repair recounts the shard statistics
+from the version's own entries, as a balance does, and can't count that
+object in any of them. A version with no file to check, or one already marked,
+it leaves as it is, as before.
+
 `--repair` records nothing in the budget store. It writes no data object and
 deletes none. The pre-#1012 manifest copy it removes is a manifest, and no
 accrual entry counts manifests: `delete` and `dataset prune` close entries only
