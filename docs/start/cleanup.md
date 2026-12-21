@@ -145,7 +145,7 @@ tell: `s3:ListBucket` on `/p/uploads/`, or `kms:Decrypt` on the manifest's key w
 refused the decrypt. Since v0.55.0 a root whose listing S3 denies refuses the scuttle
 whatever the upload's manifest records, and so does an upload's root under the prefix
 with its `//` or `.` or `..` collapsed (`x/y/uploads/<id>/` for `x//y`). A listed root
-that holds objects shaped as an upload's own (chunks, `files/`, manifests) refuses it
+that holds objects shaped as an upload's own (chunks or `files/`) refuses it
 too when the upload's plaintext manifest records `p`, unless the root holds another
 upload's manifest: anyone who may store objects under `p` can store a manifest again
 that records `p` ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)).

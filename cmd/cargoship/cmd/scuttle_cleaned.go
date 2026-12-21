@@ -467,9 +467,9 @@ func rootedRootUnclaimed(ctx context.Context, client s3.ListObjectsV2APIClient, 
 }
 
 // rootedOwnShaped reports whether key, under root, has the shape of an
-// upload's own object there: a chunk, under a shard-... directory or a
-// balance's chunk-..., a direct upload's file, under files/, or a manifest
-// object (manifest.IsManifestObjectName).
+// upload's own data object there: a chunk, under a shard-... directory or a
+// balance's chunk-..., or a direct upload's file, under files/. A manifest
+// object directly in root is another upload's (rootedRootUnclaimed).
 func rootedOwnShaped(root, key string) bool {
 	rel, ok := strings.CutPrefix(key, root)
 	if !ok {
@@ -478,7 +478,7 @@ func rootedOwnShaped(root, key string) bool {
 	if dir, _, nested := strings.Cut(rel, "/"); nested {
 		return strings.HasPrefix(dir, "shard-") || dir == "files"
 	}
-	return strings.HasPrefix(rel, "chunk-") || manifest.IsManifestObjectName(rel)
+	return strings.HasPrefix(rel, "chunk-")
 }
 
 // sweepManifests reads, for rootedSweepHeld, what a plaintext final
