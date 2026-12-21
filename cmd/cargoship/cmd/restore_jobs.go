@@ -1131,6 +1131,11 @@ again once the destination can be written, or to another destination with
 				signals.read(stats)
 			}
 
+			// #2683 review, seventh round: BatchRestore returns its stats or
+			// its error, never both, so an error here comes with no files
+			// the signal stopped (stats.Canceled), and the signal's warning
+			// says nothing of the job staying ready that downloadFailed
+			// would save failed.
 			if err != nil {
 				return downloadFailed(store, job, err)
 			}

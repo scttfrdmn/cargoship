@@ -1732,6 +1732,9 @@ func (s *readSignals) outcome(w io.Writer, err error) error {
 			signalName(sig), s.verb)
 	default:
 		warnSignalOnFailure(w, sig, "the "+s.verb)
+		// The read's stats are its outcome's, and none came with an error
+		// (manifest.SelectiveExtractor.BatchRestore): a job's download
+		// keeps its job ready by the same count, so again is true of it.
 		if s.stats != nil && s.stats.Canceled > 0 && !s.temp {
 			_, _ = fmt.Fprintf(w, "⚠️  %d of the %d file(s) it failed were stopped by %s, and their temporary files "+
 				"removed; the %d file(s) it %s to %s are kept. Once the other failures are dealt with, %s\n",
