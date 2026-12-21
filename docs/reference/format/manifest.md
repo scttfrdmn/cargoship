@@ -585,6 +585,15 @@ type ShardEntry struct {
 }
 ```
 
+The statistics count the manifest's own entries: the files and chunks under
+its own `uploads/<id>/`. A version `dataset prune` compacted also lists the
+entries of the versions it merged, each with the shard ID of the upload that
+stored it, and they count in none of its shards. The compaction keeps the
+newest version's statistics, which count its own entries, and since v0.55.0 a
+`balance` recounts them the same way
+([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)). A balance before v0.55.0 counted a merged entry in the shard
+with its shard ID, and none past the shard count.
+
 ## Provenance blocks (v2.0, optional)
 
 These pointer fields are `omitempty` and appear only when the corresponding
@@ -768,9 +777,11 @@ A well-formed manifest satisfies:
 - `total_files == len(files)` (counting parts of split files as entries),
   `total_chunks == len(chunks)`, `shard_count == len(shards)`.
 - Every `FileEntry.chunk_id` refers to a chunk in `chunks`; every
-  `chunk.shard_id` refers to a shard in `shards`.
+  `chunk.shard_id` of the manifest's own refers to a shard in `shards` (a
+  compacted version's merged chunk is in a shard of the upload that stored
+  it).
 - Each `FileEntry.s3_key` equals the `s3_key` of its chunk, and each shard's
-  `chunk_keys` lists exactly the chunks with that `shard_id`.
+  `chunk_keys` lists exactly the manifest's own chunks with that `shard_id`.
 - `compression_ratio` is at least `0.0`. It is the sum of the chunks'
   `compressed_size` over the sum of their `uncompressed_size` (`1.0` with no
   chunks), so it is at most about `1.0`: a little over when nothing compressed,

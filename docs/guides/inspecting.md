@@ -401,6 +401,24 @@ cargoship balance s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57
    💡 Shards are well balanced. No rebalancing needed.
 ```
 
+Since v0.55.0 the analysis counts, and a balance moves, only the upload's own
+files ([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)). A version `dataset prune` compacted lists the files of the
+versions it merged too, each in a shard of the upload that stored it, whose
+shard IDs number that upload's shards, not this one's. `balance` leaves them
+where they are and says how many, with the uploads that stored them:
+`🔗 3 files of other upload (20261201-a1b2c3d4e5f60718) left where they are`
+(`OtherUploadsFiles` and `OtherUploads` in `--format json`). A compacted
+version so balances as it did before the prune, and the shard statistics a
+balance stores count its own files. Before, a balance took a merged file's
+shard ID for one of the version's own. It counted and moved a file in another
+upload's shard 0 as one in the version's shard 0, wrote its bytes again under
+the version's `uploads/<id>/`, and, once it had vacated that upload's chunk,
+deleted it and booked the early deletion against the pruned version's budget
+entry. It never counted or moved a merged file in a shard past the version's
+shard count, and said nothing of it. The analysis of a version a balance
+before v0.55.0 balanced counts its own files, not the statistics that
+balance stored.
+
 To plan a redistribution without touching data, use `--dry-run`; to actually
 rewrite chunk placement, use `--execute`:
 

@@ -2149,26 +2149,42 @@ func ParseS3URL(s3URL string) (bucket, prefix string, err error) {
 	return bucket, NormalizePrefix(prefix), nil
 }
 
-// RecomputeShardStats recounts each shard's statistics from m's entries: its
-// files (not counting duplicates, whose bytes are another file's) and their
-// sizes, by FileEntry.ShardID, and its chunks, their keys and their compressed
-// sizes, by ChunkEntry.ShardID. A balance moves entries between shards
-// (pipeline.RebalanceShards), and a repair of what an old one moved moves
-// them back (RepairRebalancedFiles, #1940).
+// RecomputeShardStats recounts each shard's statistics from m's own entries
+// (EntryOwners): its files (not counting duplicates, whose bytes are another
+// file's) and their sizes, by FileEntry.ShardID, and its chunks, their keys
+// and their compressed sizes, by ChunkEntry.ShardID. A balance moves entries
+// between shards (pipeline.RebalanceShards), and a repair of what an old one
+// moved moves them back (RepairRebalancedFiles, #1940).
+//
+// #2659: the entries of another upload, which a manifest dataset prune
+// compacted lists for each version it merged, are in that upload's shards,
+// so they count in none of m's. They were counted by their shard IDs, in the
+// shards of m with the same IDs, and not at all past m's shard count. A
+// compaction copies its newest version's statistics (MergeChain), which
+// count that version's own files, as these do.
 func (m *Manifest) RecomputeShardStats() {
+	owners := NewEntryOwners(m)
+	ownFile := make([]bool, len(m.Files))
+	for i := range m.Files {
+		ownFile[i] = owners.Own(m.Files[i].S3Key)
+	}
+	ownChunk := make([]bool, len(m.Chunks))
+	for i := range m.Chunks {
+		ownChunk[i] = owners.Own(m.Chunks[i].S3Key)
+	}
 	for i := range m.Shards {
 		s := &m.Shards[i]
 		s.FileCount, s.UncompressedSize, s.CompressedSize, s.ChunkCount = 0, 0, 0, 0
-		for _, f := range m.Files {
-			if f.ShardID == s.ID && !f.IsDuplicate {
+		for j, f := range m.Files {
+			if f.ShardID == s.ID && !f.IsDuplicate && ownFile[j] {
 				s.FileCount++
 				s.UncompressedSize += f.Size
 			}
 		}
 		seen := map[string]bool{}
 		keys := make([]string, 0, len(s.ChunkKeys))
-		for _, c := range m.Chunks {
-			if c.ShardID != s.ID {
+		for j, c := range m.Chunks {
+			if c.ShardID != s.ID || !ownChunk[j] {
 				continue
 			}
 			s.ChunkCount++
