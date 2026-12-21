@@ -696,9 +696,11 @@ func TestRunConfigLoadConfigError(t *testing.T) {
 
 	err = cmd.RunE(cmd, []string{})
 
-	// Should return error when config loading fails
+	// Should return error when config loading fails, as the commands refuse
+	// a file they can't read, exit 2 (#2616)
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to load config")
+	assert.Contains(t, err.Error(), "the config file can't be read")
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
 }
 
 func TestRunConfigShowWithInvalidFile(t *testing.T) {
@@ -711,9 +713,11 @@ func TestRunConfigShowWithInvalidFile(t *testing.T) {
 
 	err = cmd.RunE(cmd, []string{})
 
-	// Should return error when config loading fails for show
+	// Should return error when config loading fails for show, as --validate
+	// refuses it, exit 2 (#2616 review)
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to load config")
+	assert.Contains(t, err.Error(), "the config file can't be read")
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
 }
 
 func TestRunConfigWithValidFileLoad(t *testing.T) {

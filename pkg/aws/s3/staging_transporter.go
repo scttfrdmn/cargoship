@@ -333,7 +333,9 @@ func (st *StagingTransporter) uploadLargeFileWithStaging(ctx context.Context, up
 	}
 
 	duration := time.Since(uploadCtx.StartTime)
-	throughput := float64(uploadCtx.TotalSize) / duration.Seconds() / (1024 * 1024) // MB/s
+	// #2611: of the bytes the parts sent; TotalSize is archive.Size, which a
+	// streamed body doesn't have.
+	throughput := float64(uploadCtx.UploadedSize) / duration.Seconds() / (1024 * 1024) // MB/s
 
 	return &UploadResult{
 		Location:     aws.ToString(completeResp.Location),

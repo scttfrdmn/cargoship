@@ -277,7 +277,19 @@ Examples:
 				copies.print(cmd.ErrOrStderr())
 				printDownloadPlan(m, bucket, chunkFiles, directFiles)
 				fmt.Printf("\nTotal: %d files, %s\n", len(filesToDownload), humanize.Bytes(uint64(totalSize)))
-				return nil
+				// #2617: and exits 1 with the refusal of its reads, as the
+				// download does: of the objects it would read, by their
+				// HEADs, which leave out those of files --skip-existing keeps
+				// (the #2634 review). One that reads nothing refuses none.
+				report, err := dryRunObjects(ctx, chunkRestorer(s3Client, 0, extractor, storage), bucket, extractor,
+					targets, outputDir)
+				if err != nil {
+					return fmt.Errorf("dry run: %w", err)
+				}
+				if len(report.Objects) == 0 && len(report.Refused) == 0 {
+					return nil
+				}
+				return dryRunExit(dryRunReadRefusal(ctx, os.Stdout, storage, "download", report.Objects, report.Refused))
 			}
 			if copies.refusal != nil {
 				return copies.refusal

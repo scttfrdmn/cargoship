@@ -43,7 +43,7 @@ names under `cost_control.pricing.price_overrides` (storage classes) and
 
 A mapping that sets a key CargoShip reads twice in two cases (`aws:` and `AWS:`,
 or `kms_key_id` and `KMS_Key_ID`) stops every command with exit `2`, and
-`config --validate` reports it with exit `1`. That includes keys a `<<` merge
+`config --validate` reports it with exit `2` too (before v0.55.0, exit `1`). That includes keys a `<<` merge
 brings in, so `aws: {<<: *base, region: eu-west-1}` is refused when `base` spells
 the key `Region`. Two such keys that nothing reads are listed among the unread
 keys as you wrote them. Before v0.52.0 the commands read keys only in lower case, while
@@ -60,21 +60,24 @@ Only these keys change what a command does; a command-line flag wins over each:
 | `aws.profile` | The AWS profile when `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none, and, on the few commands with an AWS `--profile NAME` flag (such as `analyze` and `balance`), when that isn't given. The global `--profile` flag is CPU profiling, not an AWS profile. |
 | `storage.default_storage_class` | The default `--storage-class` of `upload`, `sync`, `create upload`, `migrate` and `ghostship run` (for `ghostship run`, a ghostship config's `s3_config.storage_class` or a watch path's `storage_class` wins over it). A class S3 doesn't have stops each of them with exit `2`, and the error names the key and the file. So does `GLACIER_IR` beside the six-class `security.allowed_storage_classes` an older setup wrote (see [`security`](#security)). Before v0.51.0, `create upload`, `migrate` and `ghostship run` ignored it. |
 | `storage.kms_key_id` | The default `--kms-key-id` of `upload`, `sync`, `create upload`, `migrate` and `ghostship run` (for `ghostship run`, its `--kms-key-id` or a ghostship config's `s3_config.kms_key_id` wins over it). Before v0.51.0, `create upload`, `migrate` and `ghostship run` ignored it. |
-| `security.require_encryption` | When `true`, `upload`, `sync`, `create upload`, `migrate` and `ghostship run` refuse to run without a KMS key (exit `2`), and `resume` refuses an upload that was started without one. The key can come from `--kms-key-id` or `storage.kms_key_id`, and for `ghostship run` also from its config's `s3_config.kms_key_id`. Before v0.51.0, `create upload`, `migrate`, `resume` and `ghostship run` ignored it. `true` or `false`, unquoted: any other value (a quoted `"true"`, `1`, an empty value) stops every other command with exit `2`, and `config --validate` reports it with exit `1`. |
-| `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses (exit `2`), and `config --validate` reports the pair as an error, exit `2`. `true` or `false`, unquoted; any other value stops every other command with exit `2`, and `config --validate` reports it with exit `1`. |
-| `magika.*` | [Magika file-type detection](/guides/features/magika) (see [`magika`](#magika)): `enabled`, `binary_path`, `batch_size`, `timeout`, `enable_cache`, `use_mime_type` and `include_scores`, in any case (`Magika:` / `Enabled:` is read; before v0.52.0 it was applied but listed as unread). Any other key under `magika:` is unread. A value of the wrong type stops every command with exit `2`. |
-| `cost_control.upload_history_location` | Turns on the per-upload outcome history (`cargoship cost history`) and says where it's kept, when `CARGOSHIP_UPLOAD_HISTORY` is unset: `true` for the default file, or an absolute or `~/` path. A relative path is a usage error (exit `2`). Before v0.51.0 it was documented but not read. |
+| `security.require_encryption` | When `true`, `upload`, `sync`, `create upload`, `migrate` and `ghostship run` refuse to run without a KMS key (exit `2`), and `resume` refuses an upload that was started without one. The key can come from `--kms-key-id` or `storage.kms_key_id`, and for `ghostship run` also from its config's `s3_config.kms_key_id`. Before v0.51.0, `create upload`, `migrate`, `resume` and `ghostship run` ignored it. `true` or `false`, unquoted (`yes`/`no` and `on`/`off` read the same): any other value (a quoted `"true"`, `1`, an empty value) stops every other command with exit `2`, and `config --validate` reports it with exit `2` too. Before v0.55.0 `config --validate` exited `1` on it, and also on `yes` or `on`, which the commands read and enforce. |
+| `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses (exit `2`), and `config --validate` reports the pair as an error, exit `2`. `true` or `false`, unquoted (`yes`/`no` and `on`/`off` read the same); any other value stops every other command with exit `2`, and `config --validate` reports it with exit `2` too. |
+| `magika.*` | [Magika file-type detection](/guides/features/magika) (see [`magika`](#magika)): `enabled`, `binary_path`, `batch_size`, `timeout`, `enable_cache`, `use_mime_type` and `include_scores`, in any case (`Magika:` / `Enabled:` is read; before v0.52.0 it was applied but listed as unread). Any other key under `magika:` is unread. A value of the wrong type, or a `timeout` that isn't a duration above zero, stops every command with exit `2`, whether or not `enabled` is set, and `config --validate` reports it with exit `2` too. Before v0.55.0 `config --validate` passed a `timeout` of `0s`, or one that isn't a duration when `enabled` was off, and refused a `batch_size` below 1, which the detector takes as the default. |
+| `cost_control.upload_history_location` | Turns on the per-upload outcome history (`cargoship cost history`) and says where it's kept, when `CARGOSHIP_UPLOAD_HISTORY` is unset: `true` for the default file, `false` for none, or an absolute or `~/` path. A boolean is read in any spelling the boolean keys take (`True`, `yes`, `on`); before v0.55.0 only `true` was, and `True` was read as a relative path. A quoted value is a path. A relative path stops `cost history` with exit `2`, and `upload` records no history and warns; `config --validate` reports it as an error, exit `2`, or as a warning when `CARGOSHIP_UPLOAD_HISTORY` is set (before v0.55.0 it didn't check it). Before v0.51.0 the key was documented but not read. |
 | `cost_control.budget_store_location` | The budget store that `upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run` enforce budgets from, and that `budget` (without `--store`), `alerts`, the `cost` reports, `dashboard` and `fleet monitor` use. `CARGOSHIP_BUDGET_STORE` overrides it. An absolute path, `~/path`, or `s3://bucket/prefix`; anything else is a usage error (exit `2`), and `config --validate` reports it as an error, exit `2`, or as a warning when `CARGOSHIP_BUDGET_STORE` is set. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
 | `cost_control.pricing.discounts` | Contract discounts, such as an EDP or a PPA: a list of `{name, percent, storage_classes, components}` taken off list prices one after another. Every cost estimate, cost record and budget check is net of them, with the list and savings beside. See [`cost_control.pricing`](#cost-control-pricing). |
 | `cost_control.pricing.price_overrides` | Fixed negotiated rates per storage class, which replace the list price and take no discount on top. See [`cost_control.pricing`](#cost-control-pricing). |
 | `cost_control.pricing.egress_waiver` | `{program: gdew, percent: 100}`: AWS's Global Data Egress Waiver, applied at your payer account. The restore and browse estimate of data transfer out is then net of it. See [`cost_control.pricing`](#cost-control-pricing). |
-| `cost_control.require_live_pricing` | `true` or `false` (default `false`). When `true` and a cost budget applies, the budget gate of those same commands refuses an upload whose cost estimate takes a price from CargoShip's built-in table, or fails, instead of enforcing the budget on it. Any other value stops every other command with exit `2`, and `config --validate` reports it with exit `1`. See [where the cost estimate's prices come from](/guides/cost/budgets#where-the-cost-estimate-s-prices-come-from). |
+| `cost_control.require_live_pricing` | `true` or `false` (default `false`). When `true` and a cost budget applies, the budget gate of those same commands refuses an upload whose cost estimate takes a price from CargoShip's built-in table, or fails, instead of enforcing the budget on it. Any other value stops every other command with exit `2`, and `config --validate` reports it with exit `2` too. See [where the cost estimate's prices come from](/guides/cost/budgets#where-the-cost-estimate-s-prices-come-from). |
 
-Every other key below is accepted and validated but has **no effect**. Each run
+Every other key below is accepted but has **no effect**. Each run
 names a file's unread keys on stderr, and `cargoship config --validate` lists them
 and counts each as a warning (it still exits 0), except the keys the commands
 refuse, which it reports as errors, exit `2`: a budget, and the
-[`security` policy keys](#security) nothing enforces. The rest of `cost_control` isn't read: budgets live in the
+[`security` policy keys](#security) nothing enforces. A value of an unread key
+that isn't valid (an `upload.max_concurrency` of `0`, a `logging.level` of
+`loud`, a section set to a value) is a warning too, since no command refuses it;
+before v0.55.0 `config --validate` failed on it, exit `1`, while the commands ran. The rest of `cost_control` isn't read: budgets live in the
 budget store (`cargoship budget set`). A file that sets a budget there
 (`cost_control.project_budgets`, `global_budget`, `budget_periods`,
 `max_monthly_budget` or `alert_threshold`) is refused by every budget-checked
@@ -92,7 +95,7 @@ v0.52.0 a key reached through either was silently not read
 mapping where one of these keys takes one value (`kms_key_id: [alias/lab]`), or a
 section set to a value (`security: true`), now stops every command with exit `2`,
 naming the key and its line, as a file that can't be parsed does; `config --validate`
-reports it with exit `1`. So does an alias of a mapping it's inside (`a: &a {b: *a}`),
+reports it with exit `2` too. So does an alias of a mapping it's inside (`a: &a {b: *a}`),
 which YAML readers refuse too, and a file that expands to more than 10,000 keys,
 merged mappings and list items, counting what an alias names at each use. An
 anchor's key that a read key uses through an alias (`common.require_encryption`
@@ -215,7 +218,10 @@ exit `2`. `upload --auto-tier` never picks `GLACIER_IR`, so it isn't refused.
 Every other command only warns about the refused keys: those that write nothing
 (`list`, `verify`, `restore`, a `sync --dry-run` or `migrate --dry-run`), and
 `balance --execute` and `dataset prune`, which repack or rewrite what is already
-stored. `config --validate` reports each refused key as an error, exit `2`, and
+stored. Every run's warning names each refused key as a policy nothing enforces,
+which the writers refuse to run with; before v0.55.0 it listed them among the keys
+that "have no effect", and then a writer refused
+([#2628](https://github.com/scttfrdmn/cargoship/issues/2628)). `config --validate` reports each refused key as an error, exit `2`, and
 each warned one as a warning. Before v0.54.0 they only drew the warning of keys nothing
 reads, and the run went ahead
 ([#2318](https://github.com/scttfrdmn/cargoship/issues/2318)). To choose the
@@ -247,8 +253,8 @@ AI file-type detection — see [Magika AI file detection](/guides/features/magik
 |-----|------|------|---------|-------|
 | `enabled` | **Yes** | bool | `false` | Opt-in; requires `pip install magika`. |
 | `binary_path` | **Yes** | string | — | Auto-discovered on `PATH` if empty. |
-| `batch_size` | **Yes** | int | `100` | Files per Magika run (1–10000): the scanner's batches, of up to 1,000 files, are split into runs of this many. |
-| `timeout` | **Yes** | duration | `30s` | Per-batch timeout. |
+| `batch_size` | **Yes** | int | `100` | Files per Magika run: the scanner's batches, of up to 1,000 files, are split into runs of this many. Below 1, the default. |
+| `timeout` | **Yes** | duration | `30s` | Per-batch timeout, above zero. Any other value stops every command with exit `2`. |
 | `enable_cache` | **Yes** | bool | `true` | Cache detection results. |
 | `use_mime_type` | **Yes** | bool | `false` | Also record the MIME type Magika reports (`magika_mime`), beside the content label. |
 | `include_scores` | **Yes** | bool | `false` | Include confidence scores. |
@@ -302,16 +308,29 @@ discounts, and aren't modelled.
 
 ## Validation
 
-`cargoship config --validate` enforces: `storage.default_storage_class`, when set,
-is one of the seven valid classes, read as the writers read it, in any case and with
-`-` for `_` (`aws.region` is optional). Before v0.52.0 `--validate` and `--show`
-refused `standard`, which every writer takes;
-`upload.max_concurrency` is positive (above 100 is a warning);
-`metrics.namespace` is set when metrics are enabled (a warning);
-`logging.level` is one of debug/info/warn/error; `cargohold.shard_count`
-is 1–100 and `shard_strategy` is one of round-robin/hash/size/type/directory;
-`cargohold.compression_level` is 1–22; `magika.batch_size` is 1–10000 and
-`magika.timeout` parses as a duration.
+`cargoship config --validate` reads the file as the other commands read it, and
+refuses, exit `2`, exactly what one of them refuses to run with: a file that
+can't be parsed, a value a read key can't take (a boolean that isn't one, a
+`magika.timeout` that isn't a duration above zero, a bad contract price), a
+`storage.default_storage_class` S3 doesn't have (read as the writers read it, in
+any case and with `-` for `_`), a relative `cost_control.upload_history_location`
+or `budget_store_location`, and the keys the writers refuse (a budget, a
+[`security` policy](#security) nothing enforces). Before v0.55.0 it decoded the
+file its own way: it passed a `magika.timeout` of `0s`, which every command
+refuses, and failed with exit `1`, before its report, on a
+`security.require_encryption: yes` the commands read and enforce
+([#2616](https://github.com/scttfrdmn/cargoship/issues/2616)). Before v0.52.0
+`--validate` and `--show` refused `standard`, which every writer takes.
+
+It checks the values of the keys no command reads as well, and reports each
+that isn't valid as a warning: `upload.max_concurrency` is positive (above 100
+is a warning too), `upload.chunk_size` is a size, `metrics.namespace` is set when
+metrics are enabled, `logging.level` is one of debug/info/warn/error,
+`cargohold.shard_count` is 1–100, `shard_strategy` is one of
+round-robin/hash/size/type/directory and `cargohold.compression_level` is 1–22.
+Before v0.55.0 each of those was an error, exit `1`, though no command refuses
+it. `--validate-detailed` adds the AWS credential and bucket access checks; a
+failure of either is an error, exit `1`.
 
 It ticks ✅ only beside a key from [Which keys are read](#which-keys-are-read).
 The `upload`, `metrics`, `logging` and `cargohold` keys the file sets are
@@ -319,7 +338,10 @@ checked but shown with ℹ️ and "(not read)", since no command reads them; a
 section the file sets none of says "None set". Before v0.53.0 every one of their
 defaults was listed too, set or not
 ([#2217](https://github.com/scttfrdmn/cargoship/issues/2217)). Then it
-lists the file's keys that have no effect, and its "Warnings: N" counts each of
+lists the file's keys that have no effect, and apart from them the
+[`security` policy keys](#security) the writers refuse (before v0.55.0 those were
+among the keys with no effect,
+[#2628](https://github.com/scttfrdmn/cargoship/issues/2628)), and its "Warnings: N" counts each of
 them as well as each ⚠️ check. Before v0.52.0 those keys weren't counted, so a
 file of unread keys could validate with "Warnings: 0" under the list of them, and
 the defaults nothing reads were ticked

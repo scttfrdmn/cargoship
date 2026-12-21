@@ -76,7 +76,7 @@ func TestWriters_ReadTheKeyCaseConfigValidateReads(t *testing.T) {
 		configHome(t, twice)
 		_, vErr := runWithConfig(t, "config", "--validate")
 		require.Error(t, vErr)
-		assert.Equal(t, ExitError, ExitCode(vErr), "%v", vErr)
+		assert.Equal(t, ExitUsage, ExitCode(vErr), "refused as the writers refuse it (#2616): %v", vErr)
 
 		fake := configHome(t, twice)
 		_, err := runWithConfig(t, upload...)
