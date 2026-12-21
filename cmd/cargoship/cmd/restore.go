@@ -1629,6 +1629,9 @@ type readSignals struct {
 	// it kept files; rerun is how before it did, "" for "run the same
 	// command again".
 	dir, again, rerun string
+	// temp is whether the run reads into a temporary directory of its own,
+	// which it removes, as the shell's cat and head do (#2661).
+	temp bool
 	// stats is the run's read of its files, once it ran.
 	stats *manifest.RestoreStats
 }
@@ -1659,6 +1662,13 @@ func (s *readSignals) at(dir string, existing *existingFileFlags) {
 // (#2661), as browse, a job's download and the shell's get say each.
 func (s *readSignals) finishBy(dir, again, rerun string) {
 	s.dir, s.again, s.rerun = dir, again, rerun
+}
+
+// scratch records that the run reads into a temporary directory of its own,
+// which it removes, as the shell's cat and head do (#2661), and rerun, how
+// to run it again.
+func (s *readSignals) scratch(rerun string) {
+	s.temp, s.rerun = true, rerun
 }
 
 // againUnder is how a run of the same command, run, under existing, the
@@ -1722,7 +1732,7 @@ func (s *readSignals) outcome(w io.Writer, err error) error {
 			signalName(sig), s.verb)
 	default:
 		warnSignalOnFailure(w, sig, "the "+s.verb)
-		if s.stats != nil && s.stats.Canceled > 0 {
+		if s.stats != nil && s.stats.Canceled > 0 && !s.temp {
 			_, _ = fmt.Fprintf(w, "⚠️  %d of the %d file(s) it failed were stopped by %s, and their temporary files "+
 				"removed; the %d file(s) it %s to %s are kept. Once the other failures are dealt with, %s\n",
 				s.stats.Canceled, s.stats.Failed, signalName(sig), s.stats.Restored, s.done, s.dir, s.again)
@@ -1770,6 +1780,9 @@ func (e *readInterruptedError) Error() string {
 		rerun = "run the same command again"
 	}
 	switch {
+	case s.temp:
+		return fmt.Sprintf("%s interrupted by %s, and the temporary directory it read the file into is removed; %s: %v",
+			s.verb, name, rerun, e.cause)
 	case s.stats == nil:
 		return fmt.Sprintf("%s interrupted by %s before it %s a file; %s: %v", s.verb, name, s.done, rerun, e.cause)
 	case s.stats.Restored == 0:

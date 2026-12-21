@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -157,4 +160,132 @@ func TestReadInterruptedError_SaysTheRerun(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.want)
 		})
 	}
+}
+
+// tempRoot2661 points the system's temporary directory at a new one of the
+// test's, and returns it.
+func tempRoot2661(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, v := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(v, dir)
+	}
+	return dir
+}
+
+// scratchIn2661 is the temporary directories a cat or a head, verb, made in
+// dir.
+func scratchIn2661(t *testing.T, dir, verb string) []string {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(dir, "cargoship-"+verb+"-*"))
+	require.NoError(t, err)
+	return matches
+}
+
+// TestShell_ASignalStopsTheReadOfACatOrAHead pins #2661 for the shell's cat
+// and head. Neither caught a signal, so a Ctrl-C killed the shell as it read
+// the file into a temporary directory, cargoship-cat-* or cargoship-head-*,
+// which was left in the system's temporary directory. The signal stops the
+// read now, the directory is removed, and the shell ends there, exiting 130,
+// as a get does.
+func TestShell_ASignalStopsTheReadOfACatOrAHead(t *testing.T) {
+	for _, verb := range []string{"cat", "head"} {
+		t.Run(verb, func(t *testing.T) {
+			tmp := tempRoot2661(t)
+			deliver := signalOnRead2661(t, syscall.SIGINT)
+			sh, out := newTestShell(t, verb+" README.md\nls\n")
+			sh.se = manifest.NewSelectiveExtractor(buildShellManifest(), &heldRead2661{deliver: deliver}, 0)
+
+			err := sh.run(context.Background())
+			require.Error(t, err, out.String())
+			assert.Equal(t, ExitInterrupted, ExitCode(err), "%v\n%s", err, out)
+			assert.ErrorContains(t, err, verb+" interrupted by SIGINT, and the temporary directory it read the file "+
+				"into is removed; open the shell again and run the same "+verb+": ")
+			assert.ErrorContains(t, err, verb+": README.md: failed to restore: ", "its own error is kept")
+			assert.Equal(t, 1, strings.Count(out.String(), "archive:/> "), "the shell ends there: %s", out)
+			assert.Empty(t, scratchIn2661(t, tmp, verb), "its temporary directory is removed")
+		})
+	}
+}
+
+// signalNow2661 swaps the commands' signal handler for one whose signal,
+// sig, the test lands with deliver, which has cancelled the run's context
+// when it returns. deliver does nothing when no handler was installed.
+func signalNow2661(t *testing.T, sig os.Signal) (deliver func()) {
+	t.Helper()
+	prev := signalHandler
+	t.Cleanup(func() { signalHandler = prev })
+	var cancel atomic.Pointer[context.CancelFunc]
+	var landed atomic.Bool
+	signalHandler = func(parent context.Context) (context.Context, func() os.Signal, func()) {
+		ctx, c := context.WithCancel(parent)
+		cancel.Store(&c)
+		return ctx, func() os.Signal {
+			if landed.Load() {
+				return sig
+			}
+			return nil
+		}, func() {}
+	}
+	return func() {
+		if c := cancel.Load(); c != nil {
+			landed.Store(true)
+			(*c)()
+		}
+	}
+}
+
+// servesFile2661 is an S3 client that answers every read with body.
+type servesFile2661 struct{ body []byte }
+
+func (s *servesFile2661) GetObject(context.Context, *s3.GetObjectInput, ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	return &s3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(s.body)), ContentLength: aws.Int64(int64(len(s.body)))}, nil
+}
+
+// signalOnOutput2661 is a shell's output that lands the signal as marker is
+// written to it. It is an io.Writer alone, so a copy to it writes.
+type signalOnOutput2661 struct {
+	buf     bytes.Buffer
+	marker  []byte
+	deliver func()
+}
+
+func (w *signalOnOutput2661) Write(p []byte) (int, error) {
+	n, err := w.buf.Write(p)
+	if bytes.Contains(p, w.marker) {
+		w.deliver()
+	}
+	return n, err
+}
+
+func (w *signalOnOutput2661) String() string { return w.buf.String() }
+
+// TestShell_ASignalStopsACatAsItWrites is the rest of #2661 for cat: a
+// signal as cat writes the file out stops it there, as a Ctrl-C of a cat of
+// a large file did, and the temporary directory the file was read into is
+// removed. The shell ends, exiting 130.
+func TestShell_ASignalStopsACatAsItWrites(t *testing.T) {
+	tmp := tempRoot2661(t)
+	deliver := signalNow2661(t, syscall.SIGINT)
+	m := buildShellManifest()
+	marker := []byte("cargoship-test 2661: the file's first bytes|")
+	var readme []byte
+	for i := range m.Files {
+		if m.Files[i].Path == "README.md" {
+			readme = append(bytes.Clone(marker), bytes.Repeat([]byte("x"), int(m.Files[i].Size)-len(marker))...)
+		}
+	}
+	require.NotEmpty(t, readme)
+	sh, _ := newTestShell(t, "cat README.md\nls\n")
+	sh.se = manifest.NewSelectiveExtractor(m, &servesFile2661{body: readme}, 0)
+	out := &signalOnOutput2661{marker: marker, deliver: deliver}
+	sh.out = out
+
+	err := sh.run(context.Background())
+	require.Error(t, err, out.String())
+	assert.Equal(t, ExitInterrupted, ExitCode(err), "%v\n%s", err, out)
+	assert.ErrorContains(t, err, "cat interrupted by SIGINT, and the temporary directory it read the file into is removed")
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, strings.Count(out.String(), "archive:/> "), "the shell ends there: %s", out)
+	assert.Empty(t, scratchIn2661(t, tmp, "cat"), "its temporary directory is removed")
 }

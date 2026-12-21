@@ -563,7 +563,7 @@ the signal killed the command, and the file it was writing was left as a
 temporary file, whole or part-written, which nothing removed and a later
 `upload` or `sync` of the directory stored.
 
-Since v0.55.0 three more commands stop this way, with the same exit codes
+Since v0.55.0 these other commands stop this way, with the same exit codes
 ([#2661](https://github.com/scttfrdmn/cargoship/issues/2661)):
 - `browse`, once its files are chosen. Until then, in the terminal UI, Ctrl-C
   quits it without restoring. To finish, run the same `browse` command again
@@ -578,6 +578,11 @@ Since v0.55.0 three more commands stop this way, with the same exit codes
   temporary file, and ends the shell, which exits as the `get` did: `130` or
   `143` when the signal stopped it, `1` when it failed on its own, `0` when it
   had finished. Open the shell again and run the same `get`.
+- The archive shell's `cat` and `head`, as they read the file or print it.
+  The shell ends as it does for a `get`, and the `cargoship-cat-*` or
+  `cargoship-head-*` directory the file was read into is removed. Before, the
+  signal killed the shell and left that directory, in the system's temporary
+  directory, with the file in it.
 
 A restore or download names on stderr the temporary files already in the
 directories it writes to, as such a run left them, and leaves them as they

@@ -353,8 +353,10 @@ func (sh *archiveShell) dispatch(ctx context.Context, line string) (exit bool) {
 		sh.cmdStat(args)
 	case "cat":
 		sh.cmdCat(ctx, args)
+		return sh.ended
 	case "head":
 		sh.cmdHead(ctx, args)
+		return sh.ended
 	case "find":
 		sh.cmdFind(args)
 	case "stage":
@@ -495,8 +497,9 @@ func (sh *archiveShell) cmdCat(ctx context.Context, args []string) {
 	if sh.refuseOutsideRoot("cat", "read", p, allowMixed) {
 		return
 	}
-	sh.streamFile(ctx, "cat", p, func(f *os.File) {
-		_, _ = io.Copy(sh.out, f)
+	sh.streamFile(ctx, "cat", p, func(r io.Reader) error {
+		_, err := io.Copy(sh.out, r)
+		return err
 	})
 }
 
@@ -520,11 +523,12 @@ func (sh *archiveShell) cmdHead(ctx context.Context, args []string) {
 	if sh.refuseOutsideRoot("head", "read", p, allowMixed) {
 		return
 	}
-	sh.streamFile(ctx, "head", p, func(f *os.File) {
-		sc := bufio.NewScanner(f)
+	sh.streamFile(ctx, "head", p, func(r io.Reader) error {
+		sc := bufio.NewScanner(r)
 		for i := 0; i < n && sc.Scan(); i++ {
 			sh.writeln(sc.Text())
 		}
+		return sc.Err()
 	})
 }
 
@@ -628,7 +632,9 @@ func (sh *archiveShell) cmdGet(ctx context.Context, args []string) {
 
 // reportGet says what a get of the file the shell names name, at shell path
 // p, to dest did: stats, or err, BatchRestore's. It returns the get's
-// failure, nil when it restored or kept the file.
+// failure, nil when it restored or kept the file: the read's outcome error
+// (readOutcome) when the file failed, which a signal that stopped the read
+// replaces (readSignals.interrupts).
 func (sh *archiveShell) reportGet(name, p, dest string, stats *manifest.RestoreStats, err error) error {
 	if err != nil {
 		sh.writef("get: restore failed: %v\n", err)
@@ -646,7 +652,7 @@ func (sh *archiveShell) reportGet(name, p, dest string, stats *manifest.RestoreS
 	}
 	sh.reportStorage(stats.Failed > 0)
 	if stats.Failed > 0 {
-		return fmt.Errorf("get: %s: failed to restore: %s", name, failureReasons(stats))
+		return &readOutcome{fmt.Errorf("get: %s: failed to restore: %s", name, failureReasons(stats))}
 	}
 	return nil
 }
@@ -704,33 +710,71 @@ func failureReasons(stats *manifest.RestoreStats) string {
 // Helpers
 // ---------------------------------------------------------------------------
 
-// streamFile extracts p to a temp directory, opens it, calls fn, then cleans up.
-func (sh *archiveShell) streamFile(ctx context.Context, cmdName, p string, fn func(*os.File)) {
+// streamFile extracts p to a temp directory, opens it, calls fn with a
+// reader of it, then cleans up.
+//
+// #2661: SIGINT and SIGTERM stop a cat or a head as they stop a get: the
+// read stops, or fn's, the temporary directory is removed, and the shell
+// ends there, exiting 130 or 143. A Ctrl-C killed the shell, and left the
+// directory, cargoship-cat-* or cargoship-head-*, in the system's temporary
+// directory, with the file whole or part-written in it.
+func (sh *archiveShell) streamFile(ctx context.Context, cmdName, p string, fn func(io.Reader) error) {
+	sctx, signals := catchReadSignalsFrom(ctx, cmdName, "read")
+	signals.scratch("open the shell again and run the same " + cmdName)
+	var failed error
+	defer func() {
+		if out := signals.outcome(sh.out, failed); signals.caught() != nil {
+			sh.ended, sh.endErr = true, out
+		}
+	}()
+
 	tmpDir, err := os.MkdirTemp("", "cargoship-"+cmdName+"-*")
 	if err != nil {
 		sh.writef("%s: failed to create temp dir: %v\n", cmdName, err)
+		failed = fmt.Errorf("%s: failed to create temp dir: %w", cmdName, err)
 		return
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	stats, err := sh.se.BatchRestore(ctx, []string{sh.manifestPath(p)}, tmpDir)
+	stats, err := sh.se.BatchRestore(sctx, []string{sh.manifestPath(p)}, tmpDir)
+	signals.read(stats)
 	if err != nil {
 		sh.writef("%s: restore failed: %v\n", cmdName, err)
+		failed = fmt.Errorf("%s: restore failed: %w", cmdName, err)
 		return
 	}
 	if stats.Failed > 0 {
 		sh.writef("%s: %s: failed to restore: %s\n", cmdName, p, failureReasons(stats))
 		sh.reportStorage(true)
+		failed = &readOutcome{fmt.Errorf("%s: %s: failed to restore: %s", cmdName, p, failureReasons(stats))}
 		return
 	}
 	sh.reportStorage(false)
 	f, err := os.Open(filepath.Join(tmpDir, filepath.FromSlash(p)))
 	if err != nil {
 		sh.writef("%s: open failed: %v\n", cmdName, err)
+		failed = fmt.Errorf("%s: open failed: %w", cmdName, err)
 		return
 	}
 	defer func() { _ = f.Close() }()
-	fn(f)
+	if err := fn(&untilDone{ctx: sctx, r: f}); err != nil {
+		failed = fmt.Errorf("%s: %s: %w", cmdName, p, err)
+	}
+}
+
+// untilDone reads r until ctx is done, and then fails with ctx's error: a
+// cat or a head of a large file stops at the signal (#2661).
+type untilDone struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+// Read implements io.Reader.
+func (u *untilDone) Read(p []byte) (int, error) {
+	if err := u.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return u.r.Read(p)
 }
 
 // printFileEntry prints a formatted line for a file entry.

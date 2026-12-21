@@ -90,8 +90,13 @@ temporary file of the file it was writing is removed, and the shell ends.
 stopped it, `1` when it failed on its own (the warning says the signal came),
 and `0` when it had finished. To finish, open the shell again and run the same
 `get`. Before, the signal killed the shell and left the file `get` was writing
-as a `.cargoship-restore-<hex>.tmp` file at its destination. Elsewhere in the
-shell, a signal ends it at once, as before.
+as a `.cargoship-restore-<hex>.tmp` file at its destination. A signal during a
+`cat` or a `head` stops it the same way, as it reads the file or as it prints
+it, and the shell exits `130` or `143`. The `cargoship-cat-*` or
+`cargoship-head-*` directory it read the file into, in the system's
+temporary directory, is removed. Before, the signal killed the shell and left
+that directory with the file in it. Elsewhere in the shell, a signal ends it
+at once, as before.
 
 The shell splits a command line into words as a POSIX shell does, so a path
 with a space can be named (since v0.54.0,
