@@ -303,17 +303,17 @@ func TestNoteGroupFailure_CountsEachRefusalAlone(t *testing.T) {
 	one, two, rest := errors.New("refused one"), errors.New("refused two"), errors.New("the chunk's end")
 
 	stats := &RestoreStats{}
-	se.noteGroupFailure(stats, 5, &writeRefusals{refused: []error{one, two}, rest: rest}, false)
+	se.noteGroupFailure(stats, 5, &writeRefusals{refused: []error{one, two}, rest: rest})
 	assert.Equal(t, int64(5), stats.Failed)
 	assert.Equal(t, []string{"refused one", "refused two", "the chunk's end"}, stats.Errors)
 
 	stats = &RestoreStats{}
-	se.noteGroupFailure(stats, 1, &writeRefusals{refused: []error{one}}, false)
+	se.noteGroupFailure(stats, 1, &writeRefusals{refused: []error{one}})
 	assert.Equal(t, int64(1), stats.Failed)
 	assert.Equal(t, []string{"refused one"}, stats.Errors, "nothing else failed")
 
 	stats = &RestoreStats{}
-	se.noteGroupFailure(stats, 3, rest, false)
+	se.noteGroupFailure(stats, 3, rest)
 	assert.Equal(t, int64(3), stats.Failed)
 	assert.Equal(t, []string{"the chunk's end"}, stats.Errors)
 }

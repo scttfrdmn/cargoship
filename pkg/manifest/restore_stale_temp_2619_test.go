@@ -277,10 +277,11 @@ func TestBatchRestore_ACancelledRestoreLeavesNoTemporaryFile(t *testing.T) {
 // TestNoteFailure_CountsTheCancellations pins RestoreStats.Canceled (#2646
 // review). A failure counts as the cancellation's only when both hold: the
 // restore's context was cancelled as it was recorded, and the files' read
-// didn't arrive in full: it was cut (cutReadError, as the body records,
-// s3Body), or the cancellation stopped them before it (the fifth round).
-// Every other failure is the files' own, whenever it is recorded, whatever
-// its error's shape: the body decides, not the error.
+// didn't arrive in full: it was cut (cutReadError, which the body fails
+// the read with, s3Body, and the readers pass up), or the cancellation
+// stopped them before it (the fifth round). Every other failure is the
+// files' own, whenever it is recorded, whatever its error's shape: the cut,
+// where it reached the failure, decides (the sixth round).
 func TestNoteFailure_CountsTheCancellations(t *testing.T) {
 	se := NewSelectiveExtractor(&Manifest{}, nil, 0)
 	var cancelled atomic.Bool
@@ -391,7 +392,8 @@ func TestNoteFailure_CountsTheCancellations(t *testing.T) {
 // shortBody2646 is what a read of a chunk whose body ends, cleanly, short of
 // the size the manifest records gives (openChunkStream's limitedBody), as a
 // GET a cancellation cut can: read as it is, decoded, and read as a tar,
-// each marked cut when its body says so, as restoreGroup marks it.
+// each holding the body's cut, as the decoder and tar pass it up (s3Body,
+// the sixth round).
 type shortBody2646 struct{ body, decoded, tarred error }
 
 // cutShortBody2646 reads a chunk whose body ends halfway, cleanly, through
@@ -411,7 +413,7 @@ func cutShortBody2646(t *testing.T) shortBody2646 {
 		defer func() { _ = body.Close() }()
 		_, err = io.ReadAll(as(body))
 		require.Error(t, err)
-		return cutIfCut(err, body.cut())
+		return err
 	}
 	var s shortBody2646
 	s.body = read(func(r io.Reader) io.Reader { return r })

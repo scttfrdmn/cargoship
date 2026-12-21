@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -43,6 +44,9 @@ const (
 	noLength2646     length2646 = iota // none
 	answerLength2646                   // the answer's, the whole object or the range asked
 	servedLength2646                   // of what it serves: the object stored is that long
+	// servedRange2646 reports none, and the range served as the answer's
+	// Content-Range: the object stored ends there.
+	servedRange2646
 )
 
 // cutAs2646 is a ChunkDownloader that cancels the restore's context as it is
@@ -62,13 +66,13 @@ func (d *cutAs2646) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...fun
 	}
 	out := &s3.GetObjectOutput{}
 	answer := bytes.Clone(d.object)
+	var start int64
 	if in.Range != nil {
-		var start, end int64
+		var end int64
 		if _, err := fmt.Sscanf(*in.Range, "bytes=%d-%d", &start, &end); err != nil {
 			return nil, fmt.Errorf("bad range %q: %w", *in.Range, err)
 		}
 		answer = answer[start : end+1]
-		out.ContentRange = aws.String(fmt.Sprintf("bytes %d-%d/%d", start, end, len(d.object)))
 	}
 	if d.body.corrupt {
 		answer[len(answer)/2] ^= 0xff
@@ -76,6 +80,13 @@ func (d *cutAs2646) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...fun
 	served := answer
 	if d.body.half {
 		served = answer[:len(answer)/2]
+	}
+	if in.Range != nil {
+		n := len(answer)
+		if d.body.length == servedRange2646 {
+			n = len(served)
+		}
+		out.ContentRange = aws.String(fmt.Sprintf("bytes %d-%d/%d", start, start+int64(n)-1, len(d.object)))
 	}
 	switch d.body.length {
 	case answerLength2646:
@@ -205,13 +216,18 @@ func TestBatchRestore_TheSignalsFailuresAreReadsCutShort(t *testing.T) {
 		{"its body timed out", body2646{half: true, end: timeout, length: answerLength2646}, [4]int64{0, 0, 0, 0}},
 		{"its body ended short of its length", body2646{half: true, length: answerLength2646}, [4]int64{1, 1, 1, 1}},
 		// With no length declared, the size the manifest records is the
-		// one: a chunk's, when it records it, or a direct object's file's.
-		{"its body ended short, with no length", body2646{half: true}, [4]int64{0, 1, 1, 0}},
+		// one: a chunk's, when it records it, or a direct object's file's;
+		// a frame's is the range its answer says it holds.
+		{"its body ended short, with no length", body2646{half: true}, [4]int64{0, 1, 1, 1}},
 		// The SDK checks a body's checksum as it ends, so a body with no
 		// length declared, cut cleanly, ends with its check failing.
 		{"its body ended short, with no length, its checksum check failing", body2646{half: true, end: mismatch},
-			[4]int64{0, 1, 1, 0}},
+			[4]int64{0, 1, 1, 1}},
 		{"the object stored short, read in full", body2646{half: true, length: servedLength2646}, [4]int64{0, 0, 0, 0}},
+		// A frame's answer says the range it holds, so a frame whose
+		// object is stored short is told from one cut.
+		{"the object stored short, read in full, with no length", body2646{half: true, length: servedRange2646},
+			[4]int64{0, 1, 1, 0}},
 		{"the object stored corrupt, read in full", body2646{corrupt: true, length: answerLength2646}, [4]int64{0, 0, 0, 0}},
 		{"the object stored corrupt, read in full, its checksum check failing", body2646{corrupt: true, end: mismatch,
 			length: answerLength2646}, [4]int64{0, 0, 0, 0}},
@@ -239,7 +255,9 @@ func TestBatchRestore_TheSignalsFailuresAreReadsCutShort(t *testing.T) {
 // through (s3Body, the #2646 review's fifth round): it arrived in full when
 // it ended at io.EOF after exactly the length declared, or any length when
 // none is known, and was cut when it ended at a cut, or, cleanly, short of
-// the length declared. A timeout is neither.
+// the length declared. A timeout is neither. The sixth round: a cut fails
+// the read, and every one after it, with a cutReadError, which the
+// readers on the way pass up to the failure it causes.
 func TestS3Body_SaysHowItEnded(t *testing.T) {
 	object := []byte("cargoship-test 2646: an object of a known length")
 	mismatch := errors.New("checksum did not match: algorithm CRC32, expect uS2UBQ==, actual kPQfSA==")
@@ -271,10 +289,23 @@ func TestS3Body_SaysHowItEnded(t *testing.T) {
 			b := newS3Body(&endsWith2646{r: bytes.NewReader(tt.served), end: tt.end}, tt.declared, nil)
 			got, err := io.ReadAll(b)
 			assert.Equal(t, tt.served, got)
-			if tt.end == io.EOF {
+			var cut *cutReadError
+			switch {
+			case tt.cut:
+				require.ErrorAs(t, err, &cut, "a cut fails the read with a cutReadError")
+				if tt.end == io.EOF {
+					assert.ErrorIs(t, err, io.ErrUnexpectedEOF, "a clean end short of the length is an unexpected EOF")
+				} else {
+					assert.ErrorIs(t, err, tt.end, "the cut's error is in it")
+				}
+				n, again := b.Read(make([]byte, 1))
+				assert.Zero(t, n)
+				assert.Same(t, cut, again, "and every read after it")
+			case tt.end == io.EOF:
 				assert.NoError(t, err)
-			} else {
+			default:
 				assert.ErrorIs(t, err, tt.end, "the error passes through as it is")
+				assert.False(t, errors.As(err, &cut), "and isn't a cut")
 			}
 			assert.Equal(t, tt.complete, b.complete, "arrived in full")
 			assert.Equal(t, tt.cut, b.cut(), "was cut")
@@ -322,4 +353,72 @@ func TestCutShaped(t *testing.T) {
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, cutShaped(tt.err), tt.name)
 	}
+}
+
+// readsOn2646 is a ChunkDownloader that answers a GET with object, with no
+// length, as a chunked answer is, whose end hasn't come as the reader asks
+// past the object: the read is held until the restore's context is done,
+// and fails with its error, as a signal cuts it. reading is closed as the
+// read past the object starts.
+type readsOn2646 struct {
+	object  []byte
+	reading chan struct{}
+	once    sync.Once
+}
+
+func (d *readsOn2646) GetObject(ctx context.Context, _ *s3.GetObjectInput, _ ...func(*s3.Options)) (*s3.GetObjectOutput,
+	error) {
+	return &s3.GetObjectOutput{Body: io.NopCloser(&heldEnd2646{ctx: ctx, r: bytes.NewReader(d.object), d: d})}, nil
+}
+
+// heldEnd2646 is a readsOn2646's body.
+type heldEnd2646 struct {
+	ctx context.Context
+	r   *bytes.Reader
+	d   *readsOn2646
+}
+
+func (h *heldEnd2646) Read(p []byte) (int, error) {
+	if n, err := h.r.Read(p); n > 0 || err != io.EOF {
+		return n, err
+	}
+	h.d.once.Do(func() { close(h.d.reading) })
+	<-h.ctx.Done()
+	return 0, h.ctx.Err()
+}
+
+// TestBatchRestore_AFailureBeforeACutIsItsOwn pins the #2646 review's sixth
+// round, item 2. A chunk's zstd decoder reads the chunk ahead of the
+// extraction, and goes on reading until it is stopped, after a member has
+// failed; a signal landing then cut that read, and the restore, judging by
+// whether the body was cut once the extraction had returned, counted the
+// member's checksum failure as the cancellation's: the command exited 130,
+// to be run again, for a file the stored data fails. A failure is the
+// cancellation's only when the cut reached it: here the member's bytes
+// arrived, and fail its checksum, before the signal.
+func TestBatchRestore_AFailureBeforeACutIsItsOwn(t *testing.T) {
+	const key = "backups/uploads/20260909-frame/shard-0/chunk-0.tar.zst"
+	a := framedFile{"a.txt", []byte("cargoship-test 2646: a member that fails its checksum")}
+	m := framedManifest(key, []framedFile{a}, nil, nil)
+	other := sha256.Sum256([]byte("cargoship-test 2646: other bytes"))
+	m.ChecksumAlgorithm, m.Files[0].Checksum = ChecksumAlgorithmSHA256, hex.EncodeToString(other[:])
+	d := &readsOn2646{object: plainTarZst(t, []framedFile{a}), reading: make(chan struct{})}
+
+	ctx, cancel := context.WithCancel(restoreCtx(t))
+	defer cancel()
+	se := NewSelectiveExtractor(m, d, 0)
+	se.bufferCap = 1 // streamed, so the decoder reads the body as the member is extracted
+	se.failing = func() {
+		select {
+		case <-d.reading: // the decoder reads ahead, past the chunk's end
+		case <-time.After(2 * time.Second): // one that doesn't, on a single CPU
+		}
+		cancel() // the signal, after the failure
+	}
+	stats, err := se.BatchRestore(ctx, []string{a.name}, t.TempDir())
+	require.NoError(t, err)
+	require.Equal(t, int64(1), stats.Failed, "the file fails: %v", stats.Errors)
+	require.Len(t, stats.Errors, 1)
+	assert.Contains(t, stats.Errors[0], "checksum mismatch")
+	assert.Equal(t, int64(0), stats.Canceled, "the failure is the file's own, so the command exits 1: %v", stats.Errors)
 }
