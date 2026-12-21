@@ -3981,7 +3981,11 @@ var incrementalRole = chainRole{name: "the version this upload builds on (--prev
 // and none of upload's flags, `cargoship resume` (resumeByCommand) or `create
 // upload --resume` (resumeByCreate), so its refusals name that command's way
 // past; "" for upload.
-type incrementalWay struct{ resumed, by string }
+//
+// #2620 review: flags are the trust flags a `cargoship resume` was given
+// (resumeTrustFlags), which each `cargoship resume` command its refusals name
+// repeats: without them, that command refuses the version the flags trusted.
+type incrementalWay struct{ resumed, by, flags string }
 
 // The resumes that take no --prev-manifest, as incrementalWay.by (#1740).
 const (
@@ -4008,8 +4012,8 @@ func (w incrementalWay) trust() string {
 	case "":
 		return trustPlaintextHint
 	case resumeByCommand: // #2620: it takes the flag
-		return fmt.Sprintf("if you know the manifest is genuine (%s), run `cargoship resume %s --trust-plaintext-manifest`",
-			plaintextGenuineWhy, shellArg(w.resumed))
+		return fmt.Sprintf("if you know the manifest is genuine (%s), run `cargoship resume %s%s --trust-plaintext-manifest`",
+			plaintextGenuineWhy, shellArg(w.resumed), w.flags)
 	}
 	return fmt.Sprintf("if you know the manifest is genuine (%s), resume upload %s with `cargoship upload SOURCE "+
 		"s3://BUCKET/PREFIX --resume --incremental --trust-plaintext-manifest`, its source and destination, and the "+
@@ -4027,8 +4031,8 @@ func (w incrementalWay) trustKey(key string) string {
 		return ""
 	}
 	if w.by == resumeByCommand { // #2620: it takes the flag
-		return fmt.Sprintf("if %s is a key of this dataset, run `cargoship resume %s --trust-manifest-key %s`", key,
-			shellArg(w.resumed), shellArg(key))
+		return fmt.Sprintf("if %s is a key of this dataset, run `cargoship resume %s%s --trust-manifest-key %s`", key,
+			shellArg(w.resumed), w.flags, shellArg(key))
 	}
 	return fmt.Sprintf("%s takes no --trust-manifest-key: if %s is a key of this dataset, resume upload %s with "+
 		"`cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-manifest-key %s`, its source and "+

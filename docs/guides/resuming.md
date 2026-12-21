@@ -1322,7 +1322,10 @@ another key, needs the trust given again, since the resume state records none.
 `upload --resume --incremental` takes `--trust-plaintext-manifest` and
 `--trust-manifest-key`, and since v0.55.0 so does `cargoship resume`, whose
 refusal names them
-([#2620](https://github.com/scttfrdmn/cargoship/issues/2620)). For an upload
+([#2620](https://github.com/scttfrdmn/cargoship/issues/2620)). The trust
+covers the whole chain the resume works its change set out on, not only the
+version it builds on. Each `cargoship resume` command a resume names, when it
+is interrupted, fails or is refused, repeats the trust flags it was given. For an upload
 that builds on no version, `cargoship resume` refuses either flag (exit `2`).
 `create upload --resume` takes neither, and its refusal names the
 `cargoship upload --resume --incremental` that does. Before v0.55.0,

@@ -65,7 +65,10 @@ func TestRemedies_ReadBackThroughTheShell_2046(t *testing.T) {
 		msg  func() string
 		want [][]string
 	}{
-		{"an interrupted resume (#1628)", (&resumeInterruptedError{interrupted}).Error, [][]string{{"resume", id}}},
+		{"an interrupted resume (#1628)", (&resumeInterruptedError{InterruptedError: interrupted}).Error, [][]string{{"resume", id}}},
+		{"an interrupted resume given trust (#2620 review)", (&resumeInterruptedError{InterruptedError: interrupted,
+			flags: resumeTrustFlags("p", true, []string{"arn:aws:kms:us-east-1:1:key/it's"})}).Error,
+			[][]string{{"resume", id, "--trust-plaintext-manifest", "--trust-manifest-key", "arn:aws:kms:us-east-1:1:key/it's"}}},
 		{"an interrupted sync", (&syncInterruptedError{InterruptedError: interrupted, saved: true, partial: true}).Error,
 			[][]string{{"resume", id}, {"delete"}}},
 		{"a create upload of an --encrypt-manifest upload", func() string {

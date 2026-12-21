@@ -1,11 +1,16 @@
 package cmd
 
 import (
+	"errors"
+	"io"
 	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // TestResume_TrustFlagsNeedAVersion: `cargoship resume` takes
@@ -66,4 +71,33 @@ func TestSyncInterrupted_NamesTheTrustToResumeWith(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestResume_NamesItselfWithItsTrust pins #2620 review finding 2: each
+// `cargoship resume` command a resume names, to run again after a refusal,
+// a failure or an interrupt, repeats the trust flags it was given. Without
+// them that command refuses the version they trust; and a refusal of a key
+// deeper in the chain named the new key alone, whose run then refused the
+// first.
+func TestResume_NamesItselfWithItsTrust(t *testing.T) {
+	const k1, k0 = "arn:aws:kms:us-east-1:111122223333:key/k1", "arn:aws:kms:us-east-1:111122223333:key/k0"
+	on := &resume.UploadState{UploadID: "U", Settings: &resume.UploadSettings{PreviousUploadID: "P"}}
+	flags := resumeTrust(on, prevFile{trustKeys: []string{k1}})
+	assert.Equal(t, " --trust-manifest-key "+k1, flags)
+	assert.Equal(t, " --trust-plaintext-manifest", resumeTrust(on, prevFile{trust: true}))
+	assert.Empty(t, resumeTrust(&resume.UploadState{UploadID: "U"}, prevFile{trustKeys: []string{k1}}),
+		"an upload that builds on no version takes none")
+	assert.Empty(t, resumeTrust(on, prevFile{}))
+
+	way := incrementalWay{resumed: "U", by: resumeByCommand, flags: flags}
+	assert.Equal(t, "`cargoship resume U --trust-manifest-key "+k1+"`", way.again("U"))
+	assert.Contains(t, way.trustKey(k0), "run `cargoship resume U --trust-manifest-key "+k1+" --trust-manifest-key "+k0+"`")
+	assert.Contains(t, way.trust(), "run `cargoship resume U --trust-manifest-key "+k1+" --trust-plaintext-manifest`")
+	assert.Equal(t, "`cargoship resume U`", incrementalWay{resumed: "U", by: resumeByCommand}.again("U"))
+
+	err := resumeFailure(io.Discard, "U", flags, &pipeline.Result{Errors: []error{errors.New("boom")}})
+	assert.ErrorContains(t, err, "run `cargoship resume U --trust-manifest-key "+k1+"` again")
+	err = &resumeInterruptedError{InterruptedError: &InterruptedError{Signal: syscall.SIGTERM, UploadID: "U"}, flags: flags}
+	assert.ErrorContains(t, err, "run `cargoship resume U --trust-manifest-key "+k1+"` to continue it")
+	assert.Equal(t, ExitTerminated, ExitCode(err))
 }
