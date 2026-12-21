@@ -645,10 +645,13 @@ func (s *S3MultiPrefixUploaderStage) uploadViaTransporter(ctx context.Context, s
 	// #1000: the archive carries the chunk's storage class. It was left empty, so
 	// the transporter fell back to its own config's class (unset by the CLI) and
 	// every chunk on the default --transporter staging path was stored STANDARD.
+	// #2611: no Size. The chunk is streamed, so its length isn't known until
+	// it is sent; job.ArchiveSize is the bytes the archiver read, before
+	// compression, or 0 while it runs, never the object's length. The
+	// transporter reports the bytes the body sent.
 	archive := s3transport.Archive{
 		Key:          s3Key,
 		Reader:       job.Archive,
-		Size:         job.ArchiveSize.Load(),
 		StorageClass: awsconfig.StorageClass(job.chunkClass(s.config)),
 		Metadata:     metadata,
 		Tagging:      aws.ToString(chunkTagging(s.config.TagChunks)), // #1077: opt-in lifecycle tag

@@ -92,8 +92,9 @@ type FileSettings struct {
 	RequireLivePricing bool
 
 	// UploadHistory is cost_control.upload_history_location: "1" or "true"
-	// for the default history file, or a file path (#1464). The
-	// CARGOSHIP_UPLOAD_HISTORY variable beats it.
+	// for the default history file, or a file path (#1464). A boolean in the
+	// file is "true", or "" for false (#2618). The CARGOSHIP_UPLOAD_HISTORY
+	// variable beats it.
 	UploadHistory string
 
 	// Pricing is cost_control.pricing's contract pricing (#1391): its
@@ -287,6 +288,12 @@ func checkMagika(v *viper.Viper) error {
 	if err := v.UnmarshalKey("magika", &m); err != nil {
 		return fmt.Errorf("magika: %w", err)
 	}
+	return m.check()
+}
+
+// check refuses what the upload commands can't use of m (#1464). A
+// batch_size below 1 isn't refused: the detector uses the default (#2616).
+func (m MagikaConfig) check() error {
 	if d, err := time.ParseDuration(m.Timeout); err != nil || d <= 0 {
 		return fmt.Errorf("magika.timeout must be a duration above zero, such as 30s, not %q", m.Timeout)
 	}
@@ -352,6 +359,18 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 			return s, fmt.Errorf("%s: %s takes one value, not %s (%s)", path, sk.key, nodeKind(n), lv.where(sk.key, n))
 		default:
 			*sk.dst = strings.TrimSpace(n.Value)
+		}
+	}
+	// #2618: upload_history_location is a boolean or a path. A boolean, in
+	// any spelling the boolean keys take (True, yes, off), is read as one: it
+	// was read as the relative path "True", which every command that uses the
+	// history refuses. false turns the history off. A quoted value is a path.
+	if n := leaves[uploadHistoryKey]; n != nil && n.Kind == yaml.ScalarNode && (n.Style == 0 || n.Tag == "!!bool") {
+		if on, err := decodeBool(n); err == nil {
+			s.UploadHistory = ""
+			if on {
+				s.UploadHistory = "true"
+			}
 		}
 	}
 	s.StorageClass = strings.ToUpper(s.StorageClass)

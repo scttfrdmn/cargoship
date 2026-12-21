@@ -70,7 +70,7 @@ func TestResumeFailure(t *testing.T) {
 	for i := range errs {
 		errs[i] = fmt.Errorf("chunk %d: refused", i)
 	}
-	err := resumeFailure(&warn, "u", &pipeline.Result{Errors: errs})
+	err := resumeFailure(&warn, "u", "", &pipeline.Result{Errors: errs})
 	assert.ErrorIs(t, err, errs[0])
 	assert.ErrorContains(t, err, "7 error(s)")
 	assert.ErrorContains(t, err, "`cargoship resume u`")
@@ -78,14 +78,14 @@ func TestResumeFailure(t *testing.T) {
 	assert.NotContains(t, warn.String(), "chunk 5: refused")
 	assert.Contains(t, warn.String(), "and 2 more errors")
 
-	err = resumeFailure(&warn, "u", &pipeline.Result{})
+	err = resumeFailure(&warn, "u", "", &pipeline.Result{})
 	assert.ErrorContains(t, err, "reported no error")
 }
 
 // TestResumeInterruptedError: a stopped resume exits as a stopped upload does,
 // and names the command that continues it.
 func TestResumeInterruptedError(t *testing.T) {
-	err := error(&resumeInterruptedError{&InterruptedError{Signal: syscall.SIGINT, UploadID: "u"}})
+	err := error(&resumeInterruptedError{InterruptedError: &InterruptedError{Signal: syscall.SIGINT, UploadID: "u"}})
 	var interrupted *InterruptedError
 	require.True(t, errors.As(err, &interrupted))
 	assert.Equal(t, ExitInterrupted, ExitCode(err))
