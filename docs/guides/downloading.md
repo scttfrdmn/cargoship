@@ -114,7 +114,11 @@ A version whose manifests the download doesn't trust, such as a plaintext
 manifest over KMS-encrypted data, is refused by the dry run too, since v0.55.0
 ([#2617](https://github.com/scttfrdmn/cargoship/issues/2617)). It prints the
 plan, then exits `1` with the download's refusal, `dry run: download refused:
-…`, and the flag that gets past it. It used to exit `0`.
+…`, and the flag that gets past it. It used to exit `0`. To judge the objects
+the download would read, the dry run sends a `HEAD` of each, and judges it as
+the download's read would, without reading data. That leaves out the files
+`--skip-existing` keeps, and a file whose object is stored outside KMS, which
+the download reads, isn't refused.
 
 Files land under `OUTPUT_DIR` at their paths relative to the uploaded directory.
 `--verbose` lists each selected file before downloading, and every recorded

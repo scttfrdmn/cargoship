@@ -307,11 +307,12 @@ Examples:
 				refusal := planRefusal(se, copies, targetPaths, outputDir, !report.AllAccessible())
 				refusal.print(cmd.ErrOrStderr())
 				// #2617: the refusal of the reads the restore would make, with
-				// which it exits 1, as the restore does. One that reads nothing
-				// refuses none.
+				// which it exits 1, as the restore does: of the objects the
+				// pre-flight HEADed, which are those it reads (the #2634
+				// review). One that reads nothing refuses none.
 				var readRefused error
 				if len(chunkKeys) > 0 || len(report.Refused) > 0 {
-					readRefused = dryRunReadRefusal(ctx, progress, storage, "restore")
+					readRefused = dryRunReadRefusal(ctx, progress, storage, "restore", report.Objects, report.Refused)
 				}
 				// #1119: chunkKeys are resolved keys; StoredBytes resolves the
 				// manifest's own keys to match, and counts direct objects too.
@@ -1110,25 +1111,67 @@ const dryRunUnchecked = "   Not checked:       whether the destination ignores c
 	"                      or can be created when it isn't there, or written in;\n" +
 	"                      the restore probes it with files before it requests a retrieval or writes anything\n"
 
-// dryRunReadRefusal is, for a dry run of verb ("restore", "download") that
-// would read data, the refusal the run would end with, as readRefusal gives
-// it, and nil when there is none (#2617). The guard the run reads through
-// refused nothing in a dry run, as it judges the manifests as the data is
-// read: the dry run exited 0 with a full plan for a version the run refuses.
-// It judges them now as plain verify does, reading no data (CheckHead),
-// beside what a restore's pre-flight judged of each object it HEADed
-// (JudgeStored). It prints on w the guard's notes, and what it couldn't
-// check, which isn't a refusal: the run judges that as it reads.
-func dryRunReadRefusal(ctx context.Context, w io.Writer, storage *manifest.ManifestStorageGuard, verb string) error {
-	refused, unchecked := storageRefusal(storage.CheckHead(ctx))
-	err := readRefusal(w, storage, verb, 0, "")
-	if err == nil && refused != nil {
-		// The guard records each refusal it returns; should one not be, it
-		// is still the run's.
-		err = fmt.Errorf("%s refused: %w; %s", verb, refused, manifestTrustHint(refused))
+// dryRunReadRefusal is, for a dry run of verb ("restore", "download"), what
+// the run's reads would end it with, and nil when they would read
+// everything (#2617). The guard the run reads through refused nothing in a
+// dry run, as it judges the manifests as the data is read: the dry run
+// exited 0 with a full plan for a version the run refuses.
+//
+// It judges each object the run would read, objects, as their HEADs found
+// them, as the run's read of each judges it (JudgeStored), and no other
+// (the #2634 review). It judged the whole chain, as plain verify does
+// (CheckHead), but the run judges each read: through a version refused for
+// its data under a KMS key it reads the data outside KMS, which shows
+// nothing of a plaintext manifest, so a run of only such files exits 0 and
+// its dry run exited 1. prejudged are the objects a restore's pre-flight
+// judged already, and refused (glacierPreflight).
+//
+// It is the run's refusal, as readRefusal gives it, after printing on w the
+// guard's notes. Else, when a check failed without a refusal (a HEAD of a
+// manifest that failed), it is that failure: the run fails the read of
+// such an object, and the files in it, and exits 1 too.
+func dryRunReadRefusal(ctx context.Context, w io.Writer, storage *manifest.ManifestStorageGuard, verb string,
+	objects []s3pkg.GlacierObjectInfo, prejudged []s3pkg.RefusedObject) error {
+	var failed []error
+	for _, r := range prejudged {
+		failed = append(failed, r.Err)
 	}
-	printStorageCheck(w, unchecked)
-	return err
+	for _, o := range objects {
+		enc := manifest.ObjectEncryption{Algorithm: o.ServerSideEncryption, KMSKeyID: o.SSEKMSKeyID}
+		if err := storage.JudgeStored(ctx, o.Key, enc, o.LastModified); err != nil {
+			failed = append(failed, err)
+		}
+	}
+	if err := readRefusal(w, storage, verb, 0, ""); err != nil {
+		return err
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("%s would fail its reads of %d object(s), which couldn't be checked: %w", verb, len(failed),
+			errors.Join(failed...))
+	}
+	return nil
+}
+
+// dryRunObjects is the HEADs, through gr, of the objects in bucket a dry run
+// of a read of targets of se to destDir would read: none of the files the
+// destination refuses, nor of those --skip-existing keeps (keysPast, the
+// #2634 review). A destDir of "" refuses and keeps nothing.
+func dryRunObjects(ctx context.Context, gr *s3pkg.GlacierRestorer, bucket string, se restoreTargets, targets []string,
+	destDir string) (*s3pkg.AccessibilityReport, error) {
+	var refused []manifest.RefusedTarget
+	var kept []string
+	if destDir != "" {
+		refused, kept = se.UnwritableTargets(targets, destDir), se.SkippedTargets(targets, destDir)
+	}
+	keys := keysPast(se, targets, refused, kept)
+	if len(keys) == 0 {
+		return &s3pkg.AccessibilityReport{}, nil
+	}
+	report, err := gr.Check(ctx, bucket, keys, "")
+	if err != nil {
+		return nil, fmt.Errorf("look at the objects the run would read: %w", err)
+	}
+	return report, nil
 }
 
 // dryRunExit is a dry run's error for refused, dryRunReadRefusal's: it

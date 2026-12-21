@@ -438,9 +438,13 @@ A `--dry-run` of a version whose manifests the restore doesn't trust exits
 ([#2617](https://github.com/scttfrdmn/cargoship/issues/2617)). Such a version
 is a plaintext manifest over KMS-encrypted data, or an encrypted manifest
 sealed under another KMS key than the version it builds on. The dry run judges
-the manifests as plain `verify` does, which reads no data. It prints its plan,
-then the restore's refusal, `dry run: restore refused: …`, with the flag that
-gets past it. With `--json` the plan is still on stdout, with the refusal as
+each object the restore would read, as the pre-flight's `HEAD` found it, the
+way the restore's read of that object judges it, and reads no data. The
+restore judges each read, not the version: through a version refused for its
+data under a KMS key, it reads a file whose object is stored outside KMS,
+which shows nothing of the manifest. So a dry run of only such files exits
+`0`, as the restore does. It prints its plan, then the restore's refusal,
+`dry run: restore refused: …`, with the flag that gets past it. With `--json` the plan is still on stdout, with the refusal as
 `read_refused`. `download --dry-run` does the same, with `download refused: …`.
 A dry run that would read no data, such as one whose files `--skip-existing`
 all keeps, refuses nothing, as the restore reads nothing. Before, the dry run

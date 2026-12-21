@@ -161,8 +161,11 @@ restore again later. See
   [#2617](https://github.com/scttfrdmn/cargoship/issues/2617)). Such a version
   is a plaintext manifest over KMS-encrypted data, or an encrypted manifest
   sealed under another KMS key than the version it builds on. The dry run
-  judges the manifests as plain `verify` does, reading no data, prints its
-  plan, then exits with the run's refusal: `dry run: restore refused: …` or
+  judges each object the run would read, by its `HEAD` and as the run's read
+  of it judges it, without reading any data. So it exits `1` exactly when the
+  run would: not for a file whose object is stored outside KMS, which the run
+  reads, nor for files `--skip-existing` keeps. It prints its plan, then exits
+  with the run's refusal: `dry run: restore refused: …` or
   `dry run: download refused: …`. With `--json` the plan is still on stdout,
   with the refusal as `read_refused`. It used to exit `0` and say nothing of
   it. A dry run's refusals of the destination (`⚠️  Would refuse: …`,
