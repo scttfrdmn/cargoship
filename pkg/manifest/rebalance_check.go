@@ -410,6 +410,14 @@ func (ck *rebalanceChecker) namesOtherUploads() bool {
 	return *ck.e1
 }
 
+// NamesOtherUploads reports whether m names, by a file's or a chunk's key, a
+// chunk under another upload's uploads/<id>/, as a version dataset prune
+// compacted does: it lists the chunks of the versions it merged. Such a
+// manifest's shard statistics count only its own version's chunks
+// (MergeChain doesn't recompute them), so list and info sum its chunks for
+// its compressed size (#2679).
+func NamesOtherUploads(m *Manifest) bool { return namesOtherUploads(m) }
+
 // namesOtherUploads reports whether m names, by Files[].S3Key or
 // Chunks[].S3Key, a chunk under another upload's uploads/<id>/: a compaction
 // does, merging its versions. The deduplication index isn't read
