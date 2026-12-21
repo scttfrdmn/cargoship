@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -420,7 +421,7 @@ func WriteStatus(ctx context.Context, api s3PutAPI, bucket, writerPrefix string,
 // with pipeline.SanitizeWriterID, which this package can't import.
 func ListWriterStatuses(ctx context.Context, api s3ReadAPI, bucket, basePrefix string) ([]WriterStatus, []SilentWriter, error) {
 	listPrefix := path.Join(basePrefix, "writers") + "/"
-	pager := s3.NewListObjectsV2Paginator(api, &s3.ListObjectsV2Input{
+	pager := s3list.NewListObjectsV2Paginator(api, &s3.ListObjectsV2Input{
 		Bucket:    aws.String(bucket),
 		Prefix:    aws.String(listPrefix),
 		Delimiter: aws.String("/"),
@@ -487,7 +488,7 @@ func describeSilentWriter(ctx context.Context, api s3ReadAPI, bucket, writerPref
 	s := SilentWriter{WriterID: path.Base(writerPrefix), Unparseable: unparseable}
 	uploads := manifest.UploadsPrefixes(writerPrefix)
 	finished := map[string]bool{} // upload id -> has a final manifest
-	pager := s3.NewListObjectsV2Paginator(api, &s3.ListObjectsV2Input{
+	pager := s3list.NewListObjectsV2Paginator(api, &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucket),
 		Prefix: aws.String(writerPrefix + "/"),
 	})

@@ -19,6 +19,7 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithy "github.com/aws/smithy-go"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
@@ -729,7 +730,7 @@ func (s *s3Store) listKeys() ([]string, error) {
 	var keys []string
 	var token *string
 	for {
-		out, err := s.client.ListObjectsV2(s.ctx, &s3.ListObjectsV2Input{
+		out, err := s3list.ListObjectsV2(s.ctx, s.client, &s3.ListObjectsV2Input{
 			Bucket:            aws.String(s.bucket),
 			Prefix:            aws.String(s.prefix),
 			ContinuationToken: token,

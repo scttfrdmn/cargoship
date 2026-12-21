@@ -8,7 +8,9 @@ command manages those saved states. The full flag list lives in the
 
 This page is about `cargoship upload`. A `sync` that fails has nothing to resume:
 it writes no version, and the next `sync` compares against the last good version
-and uploads whatever is still missing.
+and uploads whatever is still missing. Since v0.54.0, a `sync` stopped by a
+signal is different: its error says how to continue, most often with
+`cargoship resume <upload-id>` (see [How it works](#how-it-works)).
 
 ## In short
 
@@ -115,7 +117,13 @@ its open multipart uploads, and exits `130` or `143`. Neither takes
 `--resume`, so the error names the way on:
 
 - **`sync`**: `cargoship resume <upload-id>` continues it, skipping what it
-  stored. A sync with `--writer-id`, the fleet's layout, saves no partial
+  stored. A sync stopped once it started, but before it stored anything in
+  S3, keeps only its local resume state, and its error says so:
+  `cargoship resume <upload-id>` starts the upload over, as running the sync
+  again does, and `cargoship resume clean <upload-id>` removes the state.
+  Before v0.55.0 that error said it kept what it stored and its partial
+  manifest, which `cargoship delete` removes
+  ([#2627](https://github.com/scttfrdmn/cargoship/issues/2627)). A sync with `--writer-id`, the fleet's layout, saves no partial
   manifest, since a writer's role can't delete one, so its resume uploads the
   changes again. Running the sync again instead uploads the changes as a new
   upload, and leaves the interrupted one's objects until `cargoship delete`

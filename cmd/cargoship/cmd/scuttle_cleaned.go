@@ -25,6 +25,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/dustin/go-humanize"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -289,7 +290,7 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 				at = append(at, found{root: root, listErr: l.rootsDenied})
 				continue
 			}
-			out, listErr := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root),
+			out, listErr := s3list.ListObjectsV2(ctx, client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root),
 				MaxKeys: aws.Int32(rootedSweepNamed + 1)})
 			l.probe(bucket, base, root, listErr)
 			if listErr != nil {
@@ -607,7 +608,7 @@ func (e *unlistedRootError) Unwrap() error { return e.err }
 func listRootedSweepBase(ctx context.Context, client reconcileClient, bucket, base string) *rootedSweepBase {
 	l := &rootedSweepBase{ids: map[string]bool{}}
 	where := "s3://" + bucket + "/" + base
-	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(base),
+	pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(base),
 		Delimiter: aws.String("/")})
 	sent := map[string]bool{}
 	for pages.HasMorePages() {
