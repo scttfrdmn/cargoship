@@ -549,7 +549,8 @@ else, including a timeout or a corrupt stored object, is reported as the
 file's own failure, whenever it happens:
 - a checksum or size that doesn't match the manifest, or data that doesn't
   decode, such as a corrupt zstd frame or a bad tar header, for data that
-  arrived in full;
+  arrived in full, even while the rest of the chunk holding it was still
+  downloading;
 - a timeout, of the request or of its data, or a failure to connect;
 - a refusal of its path, of what is at its name, or of how its data is stored;
 - an error S3 answered with, such as `AccessDenied`, `NoSuchKey` or

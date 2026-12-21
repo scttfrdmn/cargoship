@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -16,13 +17,18 @@ import (
 )
 
 // Which failure of a restore is the signal's (#2619, the #2646 review's
-// fifth round). A file's failure counts as the cancellation's
+// fifth and sixth rounds). A file's failure counts as the cancellation's
 // (RestoreStats.Canceled) only when the restore's context was cancelled and
-// the file's S3 body read didn't arrive in full: its GET or its body was cut
-// (s3Body), or the cancellation stopped the file before its read. The body
-// decides, not the error a failure ends with: tar, zstd or a digest rewrite
-// a cut body's error, and a body that arrived in full can still fail as a
-// truncation, which is the stored object's own.
+// the failure derives from an S3 read that didn't arrive in full, or the
+// cancellation stopped the file before its read. A GET cut, or a body cut
+// (s3Body), fails the read with a cutReadError, which the decoder, tar and
+// the writers pass up in the failure's error: the failure is the cut's when
+// the cut reached it, not when the body was cut by the time the failure was
+// judged. A decoder reads a chunk ahead of its extraction, and goes on
+// reading after a member fails, so a cut can land after a failure of the
+// stored data's own, which it didn't cause. Nor does the error's shape
+// decide: a body read in full can still fail as a truncation, which is the
+// stored object's own.
 
 // errShortBody is what a shortBodyError is (errors.Is): a body that ended,
 // cleanly, short of the size the manifest records for its object.
@@ -102,9 +108,11 @@ func connectFailed(err error) bool {
 }
 
 // cutReadError is a failure that derives from an S3 read that didn't
-// arrive in full: its GET failed as a cut request does (cutShaped), or its
-// body was cut (s3Body.cut). Whatever a decoder, tar or a digest made of the
-// cut, the failure is the cancellation's once the context is cancelled.
+// arrive in full: its GET failed as a cut request does (cutGet), or its body
+// was cut, as s3Body fails the read. It is not an io.EOF or an
+// io.ErrUnexpectedEOF, so no decoder or tar takes it for the end of its
+// stream, and each passes it up as it is: the failure it ends in holds it,
+// and is the cancellation's once the context is cancelled.
 type cutReadError struct{ error }
 
 // Unwrap returns the failure.
@@ -129,22 +137,25 @@ func cutGet(err error) error {
 	return cutIfCut(err, cutShaped(err))
 }
 
-// s3Body is the body of one S3 GET a restore reads (#2646 review, fifth
-// round): chunks', frames' and direct objects'. It records how the body
-// ended: in full, at io.EOF after exactly the length its answer declared, or
-// cut, at a cut-shaped error or at its end short of that length, io.EOF or
-// the SDK's checksum check made there (endedMismatched). declared is the
-// Content-Length, or, when the answer reports none, the size the manifest
-// records, or -1 when neither is known: then io.EOF is taken for in full,
-// as in doubt a failure is the file's own. Safe for a cut's report from
-// another goroutine than the reader's, as a concurrent decoder reads.
+// s3Body is the body of one S3 GET a restore reads (#2646 review, fifth and
+// sixth rounds): chunks', frames' and direct objects'. It records how the
+// body ended: in full, at io.EOF after exactly the length its answer
+// declared, or cut, at a cut-shaped error or at its end short of that
+// length, io.EOF or the SDK's checksum check made there (endedMismatched).
+// A cut fails the read with a cutReadError, and every read after it with
+// the same: a clean end short of the length is an io.ErrUnexpectedEOF, as
+// net/http makes one of a body short of its Content-Length. declared is the
+// Content-Length, or, when the answer reports none, the length it says
+// otherwise, or the size the manifest records, or -1 when none is known:
+// then io.EOF is taken for in full, as in doubt a failure is the file's own.
+// Safe for a cut's report from another goroutine than the reader's.
 type s3Body struct {
 	r        io.Reader
 	declared int64
 	n        int64 // read so far; the reader's alone
 	mu       sync.Mutex
 	complete bool
-	cutErr   error
+	cutErr   *cutReadError
 	closer   io.Closer
 }
 
@@ -154,28 +165,46 @@ func newS3Body(r io.Reader, declared int64, closer io.Closer) *s3Body {
 	return &s3Body{r: r, declared: declared, closer: closer}
 }
 
-// Read implements io.Reader, and records how the body ended.
+// Read implements io.Reader, records how the body ended, and fails a read
+// the body was cut at, and every one after it, with a cutReadError.
 func (b *s3Body) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	cut := b.cutErr
+	b.mu.Unlock()
+	if cut != nil {
+		return 0, cut
+	}
 	n, err := b.r.Read(p)
 	b.n += int64(n)
 	switch {
 	case err == nil:
 	case err == io.EOF || endedMismatched(err):
-		b.mu.Lock()
 		if b.declared >= 0 && b.n < b.declared {
-			b.cutErr = fmt.Errorf("the body ended after %d of the %d bytes declared", b.n, b.declared)
-		} else if err == io.EOF {
+			end := err
+			if end == io.EOF {
+				end = io.ErrUnexpectedEOF
+			}
+			return n, b.cutBy(fmt.Errorf("the body ended after %d of the %d bytes declared: %w", b.n, b.declared, end))
+		}
+		if err == io.EOF {
+			b.mu.Lock()
 			b.complete = true
+			b.mu.Unlock()
 		}
-		b.mu.Unlock()
 	case cutShaped(err):
-		b.mu.Lock()
-		if b.cutErr == nil {
-			b.cutErr = err
-		}
-		b.mu.Unlock()
+		return n, b.cutBy(err)
 	}
 	return n, err
+}
+
+// cutBy records the body as cut by err, and returns the cutReadError every
+// read of it fails with from now on.
+func (b *s3Body) cutBy(err error) error {
+	cut := &cutReadError{err}
+	b.mu.Lock()
+	b.cutErr = cut
+	b.mu.Unlock()
+	return cut
 }
 
 // endedMismatched is whether err is the SDK's check of a body's checksum,
@@ -237,4 +266,28 @@ func signalsFailure(err error) bool {
 // outcome reports such an error as it is, not as an interruption.
 func IsOwnFailure(err error) bool {
 	return err != nil && ownFailure(err)
+}
+
+// answerRange is the length of the range a ranged GET's answer holds, as
+// its Content-Range, contentRange, says ("bytes 100-199/1000"), or asked,
+// the length the GET asked for, when it says none that parses.
+func answerRange(contentRange string, asked int64) int64 {
+	spec, ok := strings.CutPrefix(contentRange, "bytes ")
+	if !ok {
+		return asked
+	}
+	spec, _, _ = strings.Cut(spec, "/")
+	from, to, ok := strings.Cut(spec, "-")
+	if !ok {
+		return asked
+	}
+	first, err := strconv.ParseInt(from, 10, 64)
+	if err != nil {
+		return asked
+	}
+	last, err := strconv.ParseInt(to, 10, 64)
+	if err != nil || first < 0 || last < first {
+		return asked
+	}
+	return last - first + 1
 }
