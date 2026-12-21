@@ -100,6 +100,22 @@ folds these rows into it. Write "None" if nothing is visible to users.
 |--------|------------|
 |        |            |
 
+### Check once
+
+<!--
+Does this fix leave wrong data that earlier releases already stored in place:
+objects in S3, a manifest, a budget record, or files a restore wrote? If so,
+add one row per case: the releases that could have left it, how a user finds
+it (a `verify --deep`, a listing, a `head-object`, a restore compared with the
+source), and what to do. The maintainer folds these rows into "Check your
+existing data once" in docs/start/upgrading.md. Write "None" if the fix
+repairs everything, or nothing earlier was wrong.
+-->
+
+| If you uploaded before | Check | Fix |
+|------------------------|-------|-----|
+|                        |       |     |
+
 ## Screenshots/Logs
 
 <!-- If applicable, add screenshots or log output to demonstrate changes -->
@@ -124,6 +140,7 @@ folds these rows into it. Write "None" if nothing is visible to users.
 
 - [ ] I have updated the documentation accordingly
 - [ ] I have filled in the Upgrading note above (or written "None")
+- [ ] I have filled in Check once above for wrong data earlier releases left in place (or written "None")
 - [ ] Each new refusal or error has a row in `docs/reference/troubleshooting.md`
 - [ ] A change that can leave data stranded (in S3, in a local store, or unrestorable) has a scenario in `docs/reference/recovery.md`
 - [ ] After any cobra command, flag or help-text change, I ran `bash docs/scripts/gen-cli.sh` and committed `docs/gen/cli`
