@@ -460,6 +460,23 @@ The manifest is checked too, before anything is written. Since v0.51.0:
     One saved without it, as every job before v0.52.0 was, is refused and stays
     ready for a run with the flag.
 
+A `--dry-run` of a version whose manifests the restore doesn't trust exits
+`1`, as the restore does, since v0.55.0
+([#2617](https://github.com/scttfrdmn/cargoship/issues/2617)). Such a version
+is a plaintext manifest over KMS-encrypted data, or an encrypted manifest
+sealed under another KMS key than the version it builds on. The dry run judges
+each object the restore would read, as the pre-flight's `HEAD` found it, the
+way the restore's read of that object judges it, and reads no data. The
+restore judges each read, not the version: through a version refused for its
+data under a KMS key, it reads a file whose object is stored outside KMS,
+which shows nothing of the manifest. So a dry run of only such files exits
+`0`, as the restore does. It prints its plan, then the restore's refusal,
+`dry run: restore refused: …`, with the flag that gets past it. With `--json` the plan is still on stdout, with the refusal as
+`read_refused`. `download --dry-run` does the same, with `download refused: …`.
+A dry run that would read no data, such as one whose files `--skip-existing`
+all keeps, refuses nothing, as the restore reads nothing. Before, the dry run
+exited `0` with the plan and said nothing of the refusal.
+
 For the guarantee this backs and how to audit it yourself, see the
 [Integrity model](/project/integrity).
 
@@ -906,6 +923,9 @@ chunk is stored shows nothing about the manifest.
 A `--dry-run` says which chunks it `wouldn't` retrieve. With `--json`, it
 lists each under `refused_chunks`, with its `key` and `reason`, and leaves them
 out of `chunks`, `bytes` and the cost. The list is `[]` when there are none.
+Since v0.55.0 a dry run that lists any exits `1`, as the restore does, with
+the refusal as `read_refused`
+([#2617](https://github.com/scttfrdmn/cargoship/issues/2617)).
 With `--trust-plaintext-manifest`, or `--trust-manifest-key` with each key the
 refusal names (both keys, for a change of key), the chunk is trusted, so it is
 retrieved and read as before.

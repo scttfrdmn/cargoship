@@ -232,7 +232,7 @@ func TestOldSetupDefaultStorageClasses_AreWarnedNotRefused(t *testing.T) {
 			}
 			assert.Equal(t, "Warning: "+path+" sets security.allowed_storage_classes to the six-class default that "+
 				"cargoship setup before v0.42.0 (or config --show before v0.41.1) wrote into the file. Nothing enforces "+
-				"it, so it has no effect, and it can be removed. It doesn't list GLACIER_IR, so until it is removed, "+
+				"it as a policy, and it can be removed. It doesn't list GLACIER_IR, so until it is removed, "+
 				"a write to GLACIER_IR is refused.\n", warned.String(),
 				"said once, as what it is, not also among the keys nothing reads")
 			require.NoError(t, err, "config --validate passes the default list, with a warning: %s", out)
