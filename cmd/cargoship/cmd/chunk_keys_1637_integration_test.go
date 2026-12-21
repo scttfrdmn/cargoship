@@ -389,9 +389,14 @@ func TestChunkKeys1637_DeleteRemovesPriorLocations(t *testing.T) {
 		at := e.directBefore031(t, m, chunkShapedFile)
 		restoresAll(t, url, files)
 
+		// #2653: a full key, <prefix>/<path>, is outside every upload's
+		// root, where a planted manifest names any object it likes, so
+		// delete names it and leaves it to be deleted by hand.
 		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
 		require.NoError(t, err, out)
-		assert.Empty(t, e.keys(t, prior1637), "delete left %s behind:\n%s", at, out)
+		assert.Equal(t, []string{at}, e.keys(t, prior1637), "delete left more than %s behind:\n%s", at, out)
+		assert.Contains(t, out, "Not deleted:      1 data object(s) the manifest names outside this upload's uploads/<id>/")
+		assert.Contains(t, out, "- s3://"+e.bucket+"/"+at)
 	})
 
 	t.Run("the same upload at the bucket root is kept", func(t *testing.T) {
@@ -462,9 +467,14 @@ func TestChunkKeys1637_DirectBefore031FullKeys(t *testing.T) {
 	out, err := runOut(t, NewVerifyCmd(), url, "--region", testRegion, "--deep")
 	require.NoError(t, err, out)
 
+	// #2653: the file at a full key outside every upload's root is named,
+	// and left to be deleted by hand; the one in an upload root of the
+	// dataset that holds no manifest goes.
 	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
 	require.NoError(t, err, out)
-	assert.Empty(t, e.keys(t, prior1637), "delete left part of %v behind:\n%s", full, out)
+	outside := prior1637 + "/" + chunkShapedFile
+	assert.Equal(t, []string{outside}, e.keys(t, prior1637), "delete left more of %v behind:\n%s", full, out)
+	assert.Contains(t, out, "- s3://"+e.bucket+"/"+outside)
 }
 
 // copyToRoot copies every object of upload id under the prefix prior1637 to

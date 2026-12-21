@@ -12,7 +12,10 @@ The delete command removes an entire upload from S3:
 3. Aborts the multipart uploads left open under its uploads/&lt;id&gt;/ by a run
    that stopped while storing a chunk, whose parts S3 bills until then
 4. Deletes its data objects: the chunk archives across all shards, or a
-   direct upload's one object per file
+   direct upload's one object per file, from its own uploads/&lt;id&gt;/ (and,
+   for a version prune compacted, from those of the versions it merged,
+   which hold no manifest now); any other object its manifest names is
+   kept, and named
 5. Deletes every other object under the upload's own uploads/&lt;id&gt;/ that the
    manifest doesn't name (a partial manifest, chunks of an interrupted run),
    except one another upload's manifest names: that is kept, and reported
@@ -73,6 +76,25 @@ listing that prefix, and refuses while anything there was written in the
 last 15 minutes.
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
+
+Anyone who may PutObject under the prefix may have written the manifest, so
+delete judges it as a read does before it plans anything, and refuses (exit
+1, in a dry run too) one a read doesn't trust: a plaintext manifest of data
+stored under a KMS key that isn't stored under that key, or one sealed under
+another key than its data's or its parent's. --trust-plaintext-manifest and
+--trust-manifest-key accept one, as for restore. A version whose chain can't
+be read is judged on its own, with a warning. And whatever its manifest
+names, delete takes no object outside the upload's own uploads/&lt;id&gt;/
+(current and pre-#1012, under /PREFIX/ for one held rooted, and under the
+prefix with // or . or .. collapsed, as above), but for an object of a
+version that prune deleted, in the uploads/&lt;id&gt;/ of the same prefix that
+holds no manifest, as a version prune compacted names. One in another
+upload's uploads/&lt;id&gt;/ that holds its manifest is that upload's, and one
+anywhere else isn't any upload's that CargoShip stored since v0.31.0. The
+plan names each, Not deleted, and leaves it. A direct upload before v0.31.0
+stored each file at PREFIX/&lt;path&gt;: delete those by hand
+(https://github.com/scttfrdmn/cargoship/issues/2653). Each check of another
+upload's uploads/&lt;id&gt;/ runs again just before deleting.
 
 Before deleting, it refuses if the upload is still needed: if a newer
 version chains through it or another upload names its objects (a compacted
@@ -196,18 +218,20 @@ cargoship delete [s3://bucket/prefix/uploads/upload-id] [flags]
 ### Options
 
 ```
-      --accept-unresolved      Delete though the version holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are. It doesn't accept MISBALANCED or UNRESOLVED files; balance --repair does
-      --allow-dependents       Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable, and keep none of its files: when the dataset's syncs don't track deletes, a delete that drops files no other version holds also needs --allow-dropping-files)
-      --allow-dropping-files   Delete the last version of its dataset that holds some files though the dataset's syncs don't track deletes, so the files leave the backup with it
-      --allow-relocated        Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed
-      --allow-unreadable       Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/
-  -b, --bucket string          S3 bucket name (or provide S3 URL as argument)
-      --dry-run                Show what would be deleted without actually deleting
-  -h, --help                   help for delete
-  -p, --prefix string          S3 prefix for upload (default: empty)
-  -r, --region string          AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-  -u, --upload-id string       Upload ID to delete (or provide S3 URL as argument)
-  -y, --yes                    Skip the confirmation prompt (for automation); overrides none of the safety checks
+      --accept-unresolved            Delete though the version holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are. It doesn't accept MISBALANCED or UNRESOLVED files; balance --repair does
+      --allow-dependents             Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable, and keep none of its files: when the dataset's syncs don't track deletes, a delete that drops files no other version holds also needs --allow-dropping-files)
+      --allow-dropping-files         Delete the last version of its dataset that holds some files though the dataset's syncs don't track deletes, so the files leave the backup with it
+      --allow-relocated              Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed
+      --allow-unreadable             Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/
+  -b, --bucket string                S3 bucket name (or provide S3 URL as argument)
+      --dry-run                      Show what would be deleted without actually deleting
+  -h, --help                         help for delete
+  -p, --prefix string                S3 prefix for upload (default: empty)
+  -r, --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable, or a comma list) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
+      --trust-plaintext-manifest     Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
+  -u, --upload-id string             Upload ID to delete (or provide S3 URL as argument)
+  -y, --yes                          Skip the confirmation prompt (for automation); overrides none of the safety checks
 ```
 
 ### Options inherited from parent commands

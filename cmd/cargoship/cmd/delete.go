@@ -45,6 +45,11 @@ func NewDeleteCmd() *cobra.Command {
 		// acceptUnresolved is --accept-unresolved (#2432).
 		acceptUnresolved bool
 		allowDropping    bool // #1891
+		// trustPlaintext and trustKeys are --trust-plaintext-manifest and
+		// --trust-manifest-key, which the judgment of the manifest delete
+		// reads takes, as a read's does (#2653).
+		trustPlaintext bool
+		trustKeys      manifestKeys
 	)
 
 	cmd := &cobra.Command{
@@ -59,7 +64,10 @@ The delete command removes an entire upload from S3:
 3. Aborts the multipart uploads left open under its uploads/<id>/ by a run
    that stopped while storing a chunk, whose parts S3 bills until then
 4. Deletes its data objects: the chunk archives across all shards, or a
-   direct upload's one object per file
+   direct upload's one object per file, from its own uploads/<id>/ (and,
+   for a version prune compacted, from those of the versions it merged,
+   which hold no manifest now); any other object its manifest names is
+   kept, and named
 5. Deletes every other object under the upload's own uploads/<id>/ that the
    manifest doesn't name (a partial manifest, chunks of an interrupted run),
    except one another upload's manifest names: that is kept, and reported
@@ -120,6 +128,25 @@ listing that prefix, and refuses while anything there was written in the
 last 15 minutes.
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
+
+Anyone who may PutObject under the prefix may have written the manifest, so
+delete judges it as a read does before it plans anything, and refuses (exit
+1, in a dry run too) one a read doesn't trust: a plaintext manifest of data
+stored under a KMS key that isn't stored under that key, or one sealed under
+another key than its data's or its parent's. --trust-plaintext-manifest and
+--trust-manifest-key accept one, as for restore. A version whose chain can't
+be read is judged on its own, with a warning. And whatever its manifest
+names, delete takes no object outside the upload's own uploads/<id>/
+(current and pre-#1012, under /PREFIX/ for one held rooted, and under the
+prefix with // or . or .. collapsed, as above), but for an object of a
+version that prune deleted, in the uploads/<id>/ of the same prefix that
+holds no manifest, as a version prune compacted names. One in another
+upload's uploads/<id>/ that holds its manifest is that upload's, and one
+anywhere else isn't any upload's that CargoShip stored since v0.31.0. The
+plan names each, Not deleted, and leaves it. A direct upload before v0.31.0
+stored each file at PREFIX/<path>: delete those by hand
+(https://github.com/scttfrdmn/cargoship/issues/2653). Each check of another
+upload's uploads/<id>/ runs again just before deleting.
 
 Before deleting, it refuses if the upload is still needed: if a newer
 version chains through it or another upload names its objects (a compacted
@@ -377,10 +404,37 @@ Examples:
 			// --allow-relocated.
 			relocated := strings.Trim(m.Prefix, "/") != strings.Trim(prefix, "/")
 
+			// #2653: the final manifest delete reads is one a read trusts,
+			// as readers judge it, before anything is planned.
+			if interrupted == nil && orphan == nil {
+				if err := judgeDeleteTarget(ctx, cmd.ErrOrStderr(), s3Client, kmsClient, bucket, prefix, m, src,
+					trustPlaintext, trustKeys); err != nil {
+					return err
+				}
+			}
+
 			// Build list of all S3 keys to delete: the upload's data objects
 			// (chunk objects, or one object per file for a direct upload — #487),
 			// then the manifest object(s).
 			dataKeys := uploadObjectKeys(m, prefix)
+			// #2653: of a final manifest, only those in the upload's own
+			// roots, and in a root of its dataset no manifest holds,
+			// whatever the manifest names (containedKeys). A partial one's
+			// are taken from its own roots alone (partialDataKeys). The
+			// guard is given every key it names (uncontained), so it still
+			// refuses a delete of one another upload names.
+			var uncontained, outsideKeys []string
+			var heldTaken, heldKept [][]string
+			trees := uploadTrees(prefix, uploadID, rooted)
+			if interrupted == nil && orphan == nil {
+				own, held, outside := containedKeys(m, prefix, uploadID, rooted)
+				heldTaken, heldKept, err = heldKeys(ctx, s3Client, bucket, trees, held)
+				if err != nil {
+					return fmt.Errorf("unable to check the objects of upload %s, so nothing was deleted: %w", uploadID, err)
+				}
+				uncontained = slices.Concat(append([][]string{outside}, heldKept...)...)
+				outsideKeys, dataKeys = outside, slices.Concat(append([][]string{own}, heldTaken...)...)
+			}
 
 			// Add the manifest object(s): every key a final manifest of this
 			// upload may have, plaintext and encrypted (#479), compressed or not,
@@ -413,7 +467,7 @@ Examples:
 			// The same check runs again just before deleting (#1025). It is
 			// given every key the upload may have, so it guards them all.
 			guard, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, uploadID, guardTarget(m, interrupted, orphan),
-				keysToDelete)
+				slices.Concat(keysToDelete, uncontained))
 			if err != nil {
 				return err
 			}
@@ -596,7 +650,7 @@ Examples:
 					}
 				}
 			}
-			gone, outside := missingDataObjects(m, prefix, seen, listedRoots)
+			gone, outside := missingDataObjects(m, prefix, seen, listedRoots, uncontained)
 			// #1432: the upload's own uploads/<id>/ can hold objects its
 			// manifest doesn't name: a partial manifest whose delete failed,
 			// the chunks of an interrupted run. They go with it, before the
@@ -702,6 +756,7 @@ Examples:
 				fmt.Printf("   Not looked at:    %d data object(s) the partial manifest names outside the roots delete lists, "+
 					"%s; they aren't checked for, and aren't deleted\n", outside, strings.Join(at, ", "))
 			}
+			printUncontained(os.Stdout, bucket, outsideKeys, heldKept) // #2653
 			if len(unlisted) > 0 && orphan == nil && !unreadablePartial {
 				fmt.Printf("   Not in manifest:  %d object(s) under %s the manifest doesn't name "+
 					"(a partial manifest, chunks of an interrupted run); deleted with it\n", len(unlisted),
@@ -921,8 +976,20 @@ Examples:
 					named, err)
 			}
 			keptPriors = append(keptPriors, keptPriorsNow...)
+			// #2653: and an object in another upload's root that a manifest
+			// was stored in meanwhile.
+			_, heldNow, err := heldKeys(ctx, s3Client, bucket, trees, heldTaken)
+			if err != nil {
+				return fmt.Errorf("unable to re-check the objects of upload %s just before the delete, so nothing was deleted: %w",
+					named, err)
+			}
+			if len(heldNow) > 0 {
+				now := slices.Concat(heldNow...)
+				dataKeys = slices.DeleteFunc(dataKeys, func(k string) bool { return slices.Contains(now, k) })
+				heldKept, uncontained = append(heldKept, heldNow...), append(uncontained, now...)
+			}
 			again, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, uploadID, guardTarget(m, interrupted, orphan),
-				keysToDelete)
+				slices.Concat(keysToDelete, uncontained))
 			if err != nil {
 				return err
 			}
@@ -1060,6 +1127,7 @@ Examples:
 			fmt.Print(cleanedNotLooked) // #2572 review, N3
 			mpus.notListed(os.Stdout)
 			printKeptOpen(os.Stdout, bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
+			printUncontained(os.Stdout, bucket, outsideKeys, heldKept) // #2653
 			printKept(uploadID, kept, keptBy)
 			printKeptAt(os.Stdout, bucket, leftRoot, keptLeft, keptLeftBy)
 			printCleanedCopies(os.Stdout, bucket, copies, nil, printKeptUnderCleanedRoots(os.Stdout, bucket, cleanedRoots,
@@ -1087,6 +1155,8 @@ Examples:
 	cmd.Flags().BoolVar(&allowUnreadable, "allow-unreadable", false,
 		"Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); "+
 			"for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/")
+	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #2653
+	addTrustManifestKeyFlag(cmd, &trustKeys)            // #2653
 	cmd.Flags().BoolVar(&allowRelocated, "allow-relocated", false,
 		"Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed")
 	cmd.Flags().BoolVar(&allowDropping, "allow-dropping-files", false,
@@ -1418,10 +1488,13 @@ func resolveAt(at *manifest.ObjectKeys, key string) string {
 // whole, present being what it listed, it counts only those with a key
 // under one of them, and returns how many have none, outside, which aren't
 // looked for: a copy's partial manifest names the original's, and each was
-// counted gone (#2567 review, I1).
-func missingDataObjects(m *manifest.Manifest, readPrefix string, present existingSet, roots []string) (gone, outside int) {
+// counted gone (#2567 review, I1). An object whose key is among not, which
+// delete doesn't take (containedKeys, #2653), isn't looked for either.
+func missingDataObjects(m *manifest.Manifest, readPrefix string, present existingSet, roots, not []string) (gone, outside int) {
 	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
 		switch {
+		case slices.Contains(not, g[0]):
+			// #2653: not looked for, as delete doesn't take it.
 		case roots != nil && len(underRoots(g, roots)) == 0:
 			outside++
 		case len(present.only(g)) == 0:
@@ -1590,6 +1663,196 @@ func listObjectURLs(w io.Writer, bucket string, keys []string) {
 		}
 		_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, k)
 	}
+}
+
+// containedKeys returns the data objects of m, read under prefix as upload
+// uploadID (uploadObjectKeys), split by where each is (#2653). A manifest's
+// keys are whatever its writer wrote, and one planted by anyone who may
+// PutObject under the prefix named other objects of the bucket, which the
+// operator's delete then removed. So delete takes an object only from:
+//   - own, the upload's own roots: its uploads/<id>/, current and pre-#1012
+//     (uploadRoots), for one held rooted those under /p/ (rootedDelete), and
+//     those under the prefix as path.Join cleaned it (cleanedUploadRoots);
+//   - held, the root of another upload in the same uploads/ trees, where a
+//     version prune compacted names its former ancestors' objects (#1022),
+//     but only when that root holds no manifest (heldKeys).
+//
+// Each object is placed by its key; the other keys it may be stored at
+// (uploadObjectKeyGroups), and the copy of a direct file a resume kept
+// (uploadCleanedCopies), go with it, as each is derived from it and guarded
+// as before (deletablePriors). held has an object's keys in a group, its key
+// first. outside are the keys of the objects in neither, which delete
+// doesn't take: a direct upload before v0.31.0 recorded each file's full
+// key, <prefix>/<path>, and a planted manifest names whatever it likes.
+func containedKeys(m *manifest.Manifest, prefix, uploadID string, rooted *rootedDelete) (own []string, held [][]string,
+	outside []string) {
+	ownRoots := slices.Concat(rooted.sweepRoots(prefix, uploadID), rooted.listed(), cleanedUploadRoots(prefix, uploadID, rooted))
+	trees := uploadTrees(prefix, uploadID, rooted)
+	inTree := func(k string) bool { return len(treeRootsOf(trees, k)) > 0 }
+	copies := uploadCleanedCopies(m, prefix)
+	var ownCopies []string
+	for _, g := range uploadObjectKeyGroups(m, prefix) {
+		c, _, ok := manifest.CleanedCopyKey(prefix, g[0])
+		_, copied := copies[c]
+		copied = ok && copied
+		switch {
+		case len(underRoots(g[:1], ownRoots)) > 0:
+			own = append(own, g...)
+			if copied {
+				ownCopies = append(ownCopies, c)
+			}
+		case inTree(g[0]):
+			if copied {
+				g = append(slices.Clip(g), c)
+			}
+			held = append(held, g)
+		default:
+			outside = append(outside, g[0])
+		}
+	}
+	slices.Sort(ownCopies)
+	return append(own, slices.Compact(ownCopies)...), held, outside
+}
+
+// uploadTrees returns the uploads/ trees upload uploadID, read under prefix,
+// is in, which the uploads of its dataset are in too: "<prefix>/uploads/",
+// its pre-#1012 form, and, for one held rooted, "/<prefix>/uploads/" (the
+// roots of rootedDelete.sweepRoots, less the upload's ID).
+func uploadTrees(prefix, uploadID string, rooted *rootedDelete) []string {
+	var trees []string
+	for _, r := range rooted.sweepRoots(prefix, uploadID) {
+		if t, ok := strings.CutSuffix(r, uploadID+"/"); ok && !slices.Contains(trees, t) {
+			trees = append(trees, t)
+		}
+	}
+	return trees
+}
+
+// treeRootsOf returns the upload roots key is in under trees (uploadTrees),
+// "<tree><id>/".
+func treeRootsOf(trees []string, key string) []string {
+	var roots []string
+	for _, t := range trees {
+		if id, _, ok := manifest.UploadIDFromKey(t, key); ok && manifest.IsUploadIDSegment(id) {
+			roots = append(roots, t+id+"/")
+		}
+	}
+	return roots
+}
+
+// heldKeys splits held, the objects containedKeys found in the root of
+// another upload in trees, each its keys, into taken, those delete takes,
+// and kept (#2653). One is kept when one of its keys is in the root of an
+// upload whose final or partial manifest is stored there (liveRoot): that
+// upload's object, which no other upload's delete takes, whether its
+// manifest names it or not. The others are in the root of a version prune
+// deleted, which a version it compacted names (#1022): a root it left
+// holds the backup of a manifest it compacted, if any, which isn't one.
+func heldKeys(ctx context.Context, c s3ListObjectsAPI, bucket string, trees []string, held [][]string) (taken,
+	kept [][]string, err error) {
+	live := map[string]bool{}
+	for _, g := range held {
+		holds := false
+		for _, k := range g {
+			for _, root := range treeRootsOf(trees, k) {
+				is, seen := live[root]
+				if !seen {
+					if is, err = liveRoot(ctx, c, bucket, root); err != nil {
+						return nil, nil, err
+					}
+					live[root] = is
+				}
+				holds = holds || is
+			}
+		}
+		if holds {
+			kept = append(kept, g)
+		} else {
+			taken = append(taken, g)
+		}
+	}
+	return taken, kept, nil
+}
+
+// liveRoot reports whether root, an upload root, holds a manifest object of
+// its upload (manifest.IsManifestObjectName) other than the backup a prune
+// keeps of one it compacts (preCompactBackupSuffix): its final or partial
+// manifest, in any form, or one a later release names so.
+func liveRoot(ctx context.Context, c s3ListObjectsAPI, bucket, root string) (bool, error) {
+	p := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+		Prefix: aws.String(root + "manifest."), Delimiter: aws.String("/")})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return false, fmt.Errorf("list s3://%s/%smanifest.: %w", bucket, root, err)
+		}
+		for _, o := range page.Contents {
+			name := strings.TrimPrefix(aws.ToString(o.Key), root)
+			if manifest.IsManifestObjectName(name) && !strings.HasSuffix(name, preCompactBackupSuffix) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// printUncontained says on w which data objects the manifest names delete
+// doesn't take (#2653): outside, those outside the upload's own roots and
+// its dataset's uploads/ trees, and kept, by their keys, those in the root
+// of another upload whose manifest is stored there (heldKeys).
+func printUncontained(w io.Writer, bucket string, outside []string, kept [][]string) {
+	if n := len(outside); n > 0 {
+		_, _ = fmt.Fprintf(w, "   Not deleted:      %d data object(s) the manifest names outside this upload's uploads/<id>/ "+
+			"and its dataset's uploads/ folder. CargoShip has stored every upload's objects there since v0.31.0; a direct "+
+			"upload before it stored each file at <prefix>/<path>, and a manifest planted under the prefix can name any "+
+			"object of the bucket (https://github.com/scttfrdmn/cargoship/issues/2653). If they are this upload's, "+
+			"delete them by hand:\n", n)
+		listObjectURLs(w, bucket, outside)
+	}
+	if n := len(kept); n > 0 {
+		keys := make([]string, n)
+		for i, g := range kept {
+			keys[i] = g[0]
+		}
+		_, _ = fmt.Fprintf(w, "   Not deleted:      %d data object(s) the manifest names in the uploads/<id>/ of another "+
+			"upload whose manifest is stored there; they are that upload's (#2653):\n", n)
+		listObjectURLs(w, bucket, keys)
+	}
+}
+
+// deleteReads names the upload delete reads in a refusal of its chain.
+var deleteReads = chainRole{name: "the upload this delete removes"}
+
+// judgeDeleteTarget refuses the delete of upload m, read from src in bucket
+// under prefix, when its manifest isn't one a read of it trusts (#2653),
+// judged by chainJudge as balance and prune judge theirs: delete deletes the
+// objects m names on its word. trust is --trust-plaintext-manifest, and
+// trustKeys --trust-manifest-key. A version whose chain can't be read, as
+// one a delete --allow-dependents of its parent left, is judged by its own
+// data alone, with a note on warn: delete removes only what is in its own
+// roots (containedKeys), so it can't be had to remove another upload's.
+func judgeDeleteTarget(ctx context.Context, warn io.Writer, s3Client *s3.Client, kmsClient *kms.Client, bucket,
+	prefix string, m *manifest.Manifest, src manifest.ManifestSource, trust bool, trustKeys []string) error {
+	j := newChainJudge(s3Client, kmsClient, bucket, prefix, trust, trustKeys)
+	srcs := map[string]manifest.ManifestSource{m.UploadID: src}
+	chain, err := j.resolve(ctx, m, srcs, nil)
+	if err != nil {
+		_, _ = fmt.Fprintf(warn, "⚠️  the version chain of upload %s can't be read (%v), so its manifest is judged by "+
+			"its own data alone\n", m.UploadID, err)
+		chain = []*manifest.Manifest{m}
+	}
+	if _, err := j.judge(ctx, warn, chain, srcs, deleteReads); err != nil {
+		// A refusal of a sealed manifest's key names the keys to trust.
+		hint := "; if you know it is genuine, --trust-plaintext-manifest deletes it"
+		if errors.Is(err, manifest.ErrManifestKeyNotTrusted) {
+			hint = ""
+		}
+		return fmt.Errorf("refusing to delete upload %s, so nothing was deleted: delete removes the objects its "+
+			"manifest names on the manifest's word, and it isn't one a read trusts. Find out where it came from first "+
+			"(https://cargoship.app/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)%s: %w",
+			m.UploadID, hint, err)
+	}
+	return nil
 }
 
 // uploadRoots returns the key prefixes upload uploadID's objects live in under

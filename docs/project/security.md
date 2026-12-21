@@ -1025,6 +1025,23 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   command that does the same for its watch path. See
   [A restore refuses the manifest as not trusted](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted).
   The DVC remote can't pass it (see [the DVC plugin](/guides/dvc/plugin#a-plaintext-manifest-is-refused)).
+- **What `delete` does with one.** Since v0.55.0, `delete` judges the manifest
+  of the upload it deletes as a read does, before it plans anything, in a dry
+  run too. It refuses one a read refuses: exit `1`, nothing deleted. It takes
+  `--trust-plaintext-manifest` and `--trust-manifest-key`, as `restore` does.
+  That alone can't stop a plant in a dataset outside KMS, since nothing tells a
+  plaintext manifest written there from a genuine one. So whatever the manifest
+  names, `delete` only deletes objects in the upload's own `uploads/<id>/`, and
+  objects in the `uploads/<id>/` of a version that `dataset prune` deleted. A
+  version prune compacted names those, and that root holds no final or partial
+  manifest. It keeps anything else and names it in its plan as **Not deleted**:
+  an object in the `uploads/<id>/` of another upload that holds its manifest, or
+  one anywhere else in the bucket
+  ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). Before, a
+  manifest planted with `s3:PutObject` alone could name any object of the
+  bucket, and the operator's `delete` removed it. A direct upload before v0.31.0
+  stored each file at `PREFIX/<path>`, outside every upload's root, so its
+  files are named, and left for you to delete by hand.
 
 To make a manifest's contents tamper-evident, use `--encrypt-manifest`. A change
 to the stored envelope then fails to open, and a manifest sealed under another key
