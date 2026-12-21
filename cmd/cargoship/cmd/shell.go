@@ -255,6 +255,11 @@ type archiveShell struct {
 	cwd      string // current virtual directory ("" = root)
 	in       *bufio.Scanner
 	out      io.Writer
+	// ended is set when SIGINT or SIGTERM reached a get, which ends the
+	// shell once the get returns (#2661), and endErr is what the shell's
+	// run then returns: the get's outcome, as restore's would be.
+	ended  bool
+	endErr error
 }
 
 // reportStorage prints the notes storage made since the last command, and
@@ -314,7 +319,7 @@ func (sh *archiveShell) run(ctx context.Context) error {
 			continue
 		}
 		if done := sh.dispatch(ctx, line); done {
-			return nil
+			return sh.endErr
 		}
 	}
 }
@@ -356,6 +361,7 @@ func (sh *archiveShell) dispatch(ctx context.Context, line string) (exit bool) {
 		sh.cmdStage(args)
 	case "get":
 		sh.cmdGet(ctx, args)
+		return sh.ended
 	default:
 		sh.writef("unknown command %q — type 'help' for available commands\n", verb)
 	}
@@ -604,22 +610,45 @@ func (sh *archiveShell) cmdGet(ctx context.Context, args []string) {
 	if sh.refuseOutsideRoot("get", "get", p, allowMixed) {
 		return
 	}
-	stats, err := sh.se.BatchRestore(ctx, []string{target}, dest)
+	// #2661: SIGINT and SIGTERM stop the get, as they stop restore (#2619),
+	// which removes the temporary file of the file it was writing. A Ctrl-C
+	// killed the shell as it wrote it, and left that file at dest. The shell
+	// ends once the get returns, exiting as restore would: 130 or 143 when
+	// the signal stopped it.
+	gctx, signals := catchReadSignalsFrom(ctx, "get", "restored")
+	const again = "open the shell again and run the same get"
+	signals.finishBy(dest, again, again)
+	stats, err := sh.se.BatchRestore(gctx, []string{target}, dest)
+	signals.read(stats)
+	failed := sh.reportGet(args[0], p, dest, stats, err)
+	if out := signals.outcome(sh.out, failed); signals.caught() != nil {
+		sh.ended, sh.endErr = true, out
+	}
+}
+
+// reportGet says what a get of the file the shell names name, at shell path
+// p, to dest did: stats, or err, BatchRestore's. It returns the get's
+// failure, nil when it restored or kept the file.
+func (sh *archiveShell) reportGet(name, p, dest string, stats *manifest.RestoreStats, err error) error {
 	if err != nil {
 		sh.writef("get: restore failed: %v\n", err)
-		return
+		return fmt.Errorf("get: restore failed: %w", err)
 	}
 	// #983: a file that failed to restore used to print nothing at all.
 	switch {
 	case stats.Failed > 0:
-		sh.writef("get: %s: failed to restore: %s\n", args[0], failureReasons(stats))
+		sh.writef("get: %s: failed to restore: %s\n", name, failureReasons(stats))
 	case stats.Skipped > 0:
-		sh.writef("get: %s: kept the existing local file (get -f replaces it)\n", args[0])
+		sh.writef("get: %s: kept the existing local file (get -f replaces it)\n", name)
 	case stats.Restored > 0:
 		local := filepath.Join(dest, filepath.FromSlash(p))
 		sh.writef("✅ Restored → %s\n", local)
 	}
 	sh.reportStorage(stats.Failed > 0)
+	if stats.Failed > 0 {
+		return fmt.Errorf("get: %s: failed to restore: %s", name, failureReasons(stats))
+	}
+	return nil
 }
 
 // refuseOutsideRoot reports, after saying why, that cmdName refuses the shell

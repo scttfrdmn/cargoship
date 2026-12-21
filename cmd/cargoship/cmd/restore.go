@@ -1613,19 +1613,22 @@ func keptGoneRetry(err error, stats *manifest.RestoreStats, again string) error 
 		"objects, prices their reads and requests any retrieval they need first", err, stats.KeptGone, again)
 }
 
-// readSignals is how restore and download catch SIGINT and SIGTERM (#2619).
-// Neither caught them, so a Ctrl-C killed the process as it wrote a file,
-// and left that file's temporary file at the destination, which nothing
-// removed and a later sync stored. The signal cancels the run now, which
-// removes the temporary files of the files it was writing, and the command
-// exits 130 or 143 (readInterruptedError). After the first signal the
-// default handling is back, so a second ends the command at once.
+// readSignals is how restore and download catch SIGINT and SIGTERM (#2619),
+// and browse, restore jobs download and the shell's get (#2661). None caught
+// them, so a Ctrl-C killed the process as it wrote a file, and left that
+// file's temporary file at the destination, which nothing removed and a
+// later sync stored. The signal cancels the run now, which removes the
+// temporary files of the files it was writing, and the command exits 130 or
+// 143 (readInterruptedError). After the first signal the default handling
+// is back, so a second ends the command at once.
 type readSignals struct {
 	verb, done string // the command's verb ("restore"), and what a file it read is ("restored")
 	caught     func() os.Signal
 	stop       func()
-	// dir is the destination, and again how to finish the run there.
-	dir, again string
+	// dir is the destination, and again how to finish the run there once
+	// it kept files; rerun is how before it did, "" for "run the same
+	// command again".
+	dir, again, rerun string
 	// stats is the run's read of its files, once it ran.
 	stats *manifest.RestoreStats
 }
@@ -1634,7 +1637,13 @@ type readSignals struct {
 // whose files are done when read ("restored"), and returns the context the
 // signal cancels.
 func catchReadSignals(verb, done string) (context.Context, *readSignals) {
-	ctx, caught, stop := signalHandler(context.Background())
+	return catchReadSignalsFrom(context.Background(), verb, done)
+}
+
+// catchReadSignalsFrom is catchReadSignals, with the context the signal
+// cancels made from parent: the shell's, for a get (#2661).
+func catchReadSignalsFrom(parent context.Context, verb, done string) (context.Context, *readSignals) {
+	ctx, caught, stop := signalHandler(parent)
 	return ctx, &readSignals{verb: verb, done: done, caught: caught, stop: stop}
 }
 
@@ -1642,14 +1651,29 @@ func catchReadSignals(verb, done string) (context.Context, *readSignals) {
 // there under existing finishes what a stopped one began.
 func (s *readSignals) at(dir string, existing *existingFileFlags) {
 	s.dir = dir
+	s.again = againUnder(existing, "run the same command again", "", s.verb+" the rest")
+}
+
+// finishBy records the run's destination, dir, and how to finish there what
+// a stopped run began: again, once it kept files, and rerun, before it did
+// (#2661), as browse, a job's download and the shell's get say each.
+func (s *readSignals) finishBy(dir, again, rerun string) {
+	s.dir, s.again, s.rerun = dir, again, rerun
+}
+
+// againUnder is how a run of the same command, run, under existing, the
+// stopped one's flags, finishes what it began: rest, by keeping the files it
+// kept, or by writing them all again under --overwrite. then follows the
+// flag a run without one needs, --skip-existing, and comes before what it
+// does (" and select the files again", for browse's).
+func againUnder(existing *existingFileFlags, run, then, rest string) string {
 	switch {
 	case existing.overwrite:
-		s.again = "run the same command again, which writes them all again"
+		return run + then + ", which writes them all again"
 	case existing.skip:
-		s.again = "run the same command again to " + s.verb + " the rest"
-	default:
-		s.again = "run the same command again with --skip-existing, which keeps them, to " + s.verb + " the rest"
+		return run + then + " to " + rest
 	}
+	return run + " with --skip-existing, which keeps them," + then + " to " + rest
 }
 
 // read records stats, of the run's read of its files, as the read returns.
@@ -1722,14 +1746,17 @@ type readInterruptedError struct {
 // it.
 func (e *readInterruptedError) Error() string {
 	s, name := e.signals, signalName(e.Signal)
+	rerun := s.rerun
+	if rerun == "" {
+		rerun = "run the same command again"
+	}
 	switch {
 	case s.stats == nil:
-		return fmt.Sprintf("%s interrupted by %s before it %s a file; run the same command again: %v",
-			s.verb, name, s.done, e.cause)
+		return fmt.Sprintf("%s interrupted by %s before it %s a file; %s: %v", s.verb, name, s.done, rerun, e.cause)
 	case s.stats.Restored == 0:
 		return fmt.Sprintf("%s interrupted by %s before it %s a file to %s, and the temporary files of those it "+
-			"was writing are removed (a failure below names any it couldn't remove); run the same command again: %v",
-			s.verb, name, s.done, s.dir, e.cause)
+			"was writing are removed (a failure below names any it couldn't remove); %s: %v",
+			s.verb, name, s.done, s.dir, rerun, e.cause)
 	}
 	return fmt.Sprintf("%s interrupted by %s: the %d file(s) it %s to %s are kept, and the temporary files of "+
 		"those it was still writing are removed (a failure below names any it couldn't remove); %s: %v",

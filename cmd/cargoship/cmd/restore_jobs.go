@@ -950,19 +950,36 @@ the job ready instead: the error names the probe's, and says to download it
 again once the destination can be written, or to another destination with
 --output, as some probes fail on a destination however often they are made.`,
 		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			jobID := args[0]
-			ctx := context.Background()
+			// #2661: SIGINT and SIGTERM stop the download, as they stop
+			// restore's (#2619): it removes the temporary files of the files
+			// it was writing, and exits 130 or 143. The job is set back to
+			// ready, not left "downloading", which its next download refused.
+			ctx, signals := catchReadSignals("download of job "+jobID, "restored")
+			var store *restore.Store
+			var job *restore.Job
+			downloading := false // job is marked downloading
+			defer func() {
+				err = signals.outcome(cmd.ErrOrStderr(), err)
+				var stopped *readInterruptedError
+				if !downloading || !errors.As(err, &stopped) {
+					return
+				}
+				job.Status, job.Error, job.CompletedAt = restore.JobStatusReady, "", nil
+				job.FilesRestored, job.BytesWritten = 0, 0
+				if serr := store.Save(job); serr != nil {
+					err = fmt.Errorf("%w (and the job couldn't be set back to ready: %v)", err, serr)
+				}
+			}()
 			if err := checkCacheGB(cmd, cacheGB); err != nil { // #1651: before the job is looked up
 				return err
 			}
 
-			store, err := restore.NewDefaultStore()
-			if err != nil {
+			if store, err = restore.NewDefaultStore(); err != nil {
 				return err
 			}
-			job, err := store.Load(jobID)
-			if err != nil {
+			if job, err = store.Load(jobID); err != nil {
 				return err
 			}
 
@@ -996,12 +1013,18 @@ again once the destination can be written, or to another destination with
 				job.Overwrite, job.SkipExisting = false, false
 			}
 			job.OutputDir = dest
+			// #2661: the same command again applies the same policy: the
+			// job's, as it is saved, or the flags it passes again.
+			applied := existingFileFlags{overwrite: policy == manifest.ExistingOverwrite, skip: policy == manifest.ExistingSkip}
+			signals.finishBy(dest, "the job stays ready: "+againUnder(&applied, "run the same command again", "", "download the rest"),
+				"the job stays ready: run the same command again")
 
 			// Mark downloading.
 			job.Status = restore.JobStatusDownloading
 			if err := store.Save(job); err != nil {
 				return err
 			}
+			downloading = true
 
 			cfg, err := loadAWSConfig(ctx, job.Region, job.Bucket)
 			if err != nil {
@@ -1085,6 +1108,7 @@ again once the destination can be written, or to another destination with
 					job, keysPast(se, targets, nil, skipped))
 				retryable = filesReading(se, targets, skipped, judged.unchecked)
 				stats, err = se.SetKeptTargets(skipped).BatchRestore(ctx, targets, job.OutputDir)
+				signals.read(stats)
 			}
 
 			if err != nil {
