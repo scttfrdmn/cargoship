@@ -150,15 +150,22 @@ manifest planted under the prefix can name any object of the bucket
 (https://github.com/scttfrdmn/cargoship/issues/2653). A direct upload before
 v0.31.0 stored each file at PREFIX/<path>: once you have checked that the
 manifest is genuine, --allow-outside-objects deletes them with the upload.
-One object outside them is taken without it: a chunk or file a version
+The flag also deletes an object at the key a balance --execute from v0.42.0
+until #1637 stored a chunk at, under the prefix "uploads" or in a bucket
+named "uploads", outside every upload root of the prefix, which delete
+refuses when it would delete the object there: a manifest planted under the
+prefix places that key by the prefix and bucket it records. One object
+outside them is taken without it: a chunk or file a version
 prune compacted names in the uploads/<id>/ of a version prune deleted, which
 holds no manifest under any spelling of the prefix, and where nothing was
 written in the last 15 minutes and no multipart upload received a part in
 them. Otherwise a run may still be storing it before its first manifest, and
 delete refuses whatever the flags: run it again later. An object in the
 uploads/<id>/ of another upload whose manifest is stored there is that
-upload's: it refuses the delete, and --allow-outside-objects leaves it in
-place. These checks run again just before deleting.
+upload's, as a file under x/y/uploads/<id>/ is under x//y when that upload's
+manifest is under x//y/uploads/<id>/: it refuses the delete, and
+--allow-outside-objects leaves it in place. These checks run again just
+before deleting.
 
 Before deleting, it refuses if the upload is still needed: if a newer
 version chains through it or another upload names its objects (a compacted
@@ -625,6 +632,12 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("unable to check the objects of upload %s, so nothing was deleted: %w", named, err)
 			}
+			// #2653 review round 4, finding 5: nor, without consent, one at
+			// another key of an object it names that is in no upload root
+			// of the prefix, as a planted manifest places a chunk's prior key.
+			if err := cont.derivedRefusal(bucket, uploadID, dataKeys, allowOutside); err != nil {
+				return err
+			}
 			for _, k := range keptPriors {
 				delete(present, k) // not this upload's to count or delete
 			}
@@ -991,6 +1004,9 @@ Examples:
 					named, err)
 			}
 			keptPriors = append(keptPriors, keptPriorsNow...)
+			if err := cont.derivedRefusal(bucket, uploadID, dataKeys, allowOutside); err != nil { // #2653 review round 4, finding 5
+				return fmt.Errorf("%w (found re-checking just before the delete)", err)
+			}
 			// #2653: and an object outside its own roots in the root of
 			// another upload that stored its manifest meanwhile.
 			if interrupted == nil && orphan == nil {
@@ -1180,7 +1196,8 @@ Examples:
 	addTrustManifestKeyFlag(cmd, &trustKeys)            // #2653
 	cmd.Flags().BoolVar(&allowOutside, "allow-outside-objects", false,
 		"Also delete the objects the manifest names outside the upload's own uploads/<id>/, which delete otherwise refuses: "+
-			"the files of a direct upload before v0.31.0, at PREFIX/<path>. Check the manifest is genuine first: a planted "+
+			"the files of a direct upload before v0.31.0, at PREFIX/<path>, and a chunk at the key a balance before #1637 "+
+			"stored it at. Check the manifest is genuine first: a planted "+
 			"one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root: "+
 			"those are left in place")
 	cmd.Flags().BoolVar(&allowRelocated, "allow-relocated", false,
@@ -1695,7 +1712,8 @@ func listObjectURLs(w io.Writer, bucket string, keys []string) {
 // delete then removed. Each object is placed by its key, its first;
 // its other keys (uploadObjectKeyGroups) and the copy of a direct file a
 // resume kept (uploadCleanedCopies) go with it, as each is derived from it
-// and guarded as before (deletablePriors).
+// and guarded as before (deletablePriors), but one that is outside the
+// roots it is placed in (derived).
 type containment struct {
 	// own are the keys of the objects in the upload's own roots: its
 	// uploads/<id>/, current and pre-#1012 (uploadRoots), for one held
@@ -1712,22 +1730,57 @@ type containment struct {
 	// upload's manifest object, which no manifest names. Delete takes them
 	// only with --allow-outside-objects.
 	outside [][]string
+	// derived are the other keys of an object in the upload's own roots
+	// that aren't in them, and of an object in another upload's root
+	// (merged) that are in no upload root of the prefix, as typed or as
+	// path.Join cleaned it (#2653 review round 4, finding 5): a chunk's
+	// PriorObjectKey, which a manifest's recorded prefix and bucket place,
+	// so a planted one places it at any object of the bucket shaped like a
+	// chunk balance made. Delete takes one only with --allow-outside-objects
+	// (derivedRefusal), which judges it once the delete has listed what is
+	// stored: one that isn't, or that deletablePriors keeps, doesn't refuse
+	// the delete, so an upload whose objects are at their keys deletes as
+	// before.
+	derived map[string]bool
 }
 
 // containedKeys returns the containment of the data objects of m, read
 // under prefix as upload uploadID.
+//
+// #2653 review round 4, finding 5: each key of an object is placed by where
+// it is, not by the object's first key alone. An object's other keys follow
+// from its first (uploadObjectKeyGroups), all but a chunk's PriorObjectKey
+// in the same root: that one the recorded prefix and bucket place, as
+// "p/<id>/shard-0/chunk-rebalance-0.tar.zst" for a manifest under p that
+// records the bucket "uploads", and deletablePriors deleted it when no
+// upload's manifest is in a root it's in, as none is there. So another key
+// of an object in the upload's own roots that isn't in them, or of a merged
+// object that is in no upload root of the prefix, is derived.
 func containedKeys(m *manifest.Manifest, prefix, uploadID string, rooted *rootedDelete) containment {
 	ownRoots := slices.Concat(rooted.sweepRoots(prefix, uploadID), rooted.listed(), cleanedUploadRoots(prefix, uploadID, rooted))
 	trees := uploadTrees(prefix, uploadID, rooted)
 	copies := uploadCleanedCopies(m, prefix)
-	var c containment
+	inTree := func(k string, cleaned bool) bool {
+		_, _, name, in := treeRootOf(trees, k)
+		if !in && cleaned {
+			_, name, in = cleanedTreeRootOf(prefix, k)
+		}
+		return in && !manifest.IsManifestObjectName(name)
+	}
+	isOwn := func(k string) bool { return len(underRoots([]string{k}, ownRoots)) > 0 }
+	c := containment{derived: map[string]bool{}}
 	var ownCopies []string
 	for _, g := range uploadObjectKeyGroups(m, prefix) {
 		cp, _, ok := manifest.CleanedCopyKey(prefix, g[0])
 		_, copied := copies[cp]
 		copied = ok && copied
-		if len(underRoots(g[:1], ownRoots)) > 0 {
+		if isOwn(g[0]) {
 			c.own = append(c.own, g...)
+			for _, k := range g[1:] {
+				if !isOwn(k) {
+					c.derived[k] = true
+				}
+			}
 			if copied {
 				ownCopies = append(ownCopies, cp)
 			}
@@ -1736,7 +1789,15 @@ func containedKeys(m *manifest.Manifest, prefix, uploadID string, rooted *rooted
 		if copied {
 			g = append(slices.Clip(g), cp)
 		}
-		if _, _, name, in := treeRootOf(trees, g[0]); in && !manifest.IsManifestObjectName(name) {
+		if inTree(g[0], false) {
+			// The copy of a direct file a resume kept is in its upload's
+			// root under the prefix cleaned (cleanedTreeRootOf), where live
+			// looks for that upload's manifest under the prefix as typed.
+			for _, k := range g[1:] {
+				if !isOwn(k) && !inTree(k, true) {
+					c.derived[k] = true
+				}
+			}
 			c.merged = append(c.merged, g)
 		} else {
 			c.outside = append(c.outside, g)
@@ -1745,6 +1806,58 @@ func containedKeys(m *manifest.Manifest, prefix, uploadID string, rooted *rooted
 	slices.Sort(ownCopies)
 	c.own = append(c.own, slices.Compact(ownCopies)...)
 	return c
+}
+
+// derivedRefusal is the refusal of the delete of upload uploadID when keys,
+// the objects it is to delete, hold one of c.derived and allowOutside is
+// false; nil otherwise (#2653 review round 4, finding 5). keys are those
+// that are stored, less those deletablePriors keeps, so only an object the
+// delete would remove refuses it.
+func (c containment) derivedRefusal(bucket, uploadID string, keys []string, allowOutside bool) error {
+	if allowOutside || len(c.derived) == 0 {
+		return nil
+	}
+	var found []string
+	for _, k := range keys {
+		if c.derived[k] {
+			found = append(found, k)
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "refusing to delete upload %s, so nothing was deleted, its manifest neither: %d object(s) it would "+
+		"delete are at the key an earlier release stored a chunk the manifest names at, outside every root this upload, "+
+		"or a version prune deleted, stores its objects in. A balance --execute from v0.42.0 until #1637 stored the "+
+		"chunks it made so under the prefix \"uploads\", or in a bucket named \"uploads\", and a manifest planted under "+
+		"the prefix places that key by the prefix and bucket it records, at any object of the bucket shaped like such a "+
+		"chunk (https://github.com/scttfrdmn/cargoship/issues/2653). If you have checked that the manifest is genuine, "+
+		"--allow-outside-objects deletes them with the upload:", uploadID, len(found))
+	for i, k := range found {
+		if i == 10 {
+			fmt.Fprintf(&b, "\n  ... and %d more", len(found)-10)
+			break
+		}
+		fmt.Fprintf(&b, "\n  - s3://%s/%s", bucket, k)
+	}
+	return errors.New(b.String())
+}
+
+// cleanedTreeRootOf returns the ID of the upload whose root under prefix as
+// path.Join cleaned it (cleanedUploadRoot) key is in, and key's name in it:
+// x/y/uploads/<id>/ under x//y, where a direct upload before v0.52.0 stored
+// its files and that upload's manifest is under the prefix as typed.
+func cleanedTreeRootOf(prefix, key string) (id, name string, ok bool) {
+	c := manifest.CleanedPrefix(prefix)
+	if c == "" {
+		return "", "", false
+	}
+	id, name, ok = manifest.UploadIDFromKey(manifest.UploadsPrefix(c), key)
+	if r := cleanedUploadRoot(prefix, id); !ok || r == "" || !strings.HasPrefix(key, r) {
+		return "", "", false
+	}
+	return id, name, true
 }
 
 // uploadTrees returns the uploads/ trees the uploads of a prefix are in that
@@ -1822,7 +1935,7 @@ func judgeOutside(ctx context.Context, c outsideAPI, bucket, prefix, uploadID st
 	roots := newRootStates(c, bucket)
 	var j outsideJudgment
 	for _, g := range cont.merged {
-		live, err := roots.live(ctx, trees, g)
+		live, err := roots.live(ctx, prefix, trees, g)
 		if j.unlistedRooted(ctx, g, err) {
 			continue
 		}
@@ -1844,7 +1957,7 @@ func judgeOutside(ctx context.Context, c outsideAPI, bucket, prefix, uploadID st
 		}
 	}
 	for _, g := range cont.outside {
-		live, err := roots.live(ctx, trees, g)
+		live, err := roots.live(ctx, prefix, trees, g)
 		switch {
 		case allowOutside && j.unlistedRooted(ctx, g, err):
 		case err != nil && allowOutside:
@@ -1958,9 +2071,11 @@ func (j outsideJudgment) refusal(bucket, uploadID string) error {
 		u := j.unlisted
 		fmt.Fprintf(&b, ".\n%d of them in the uploads/<id>/ of an upload that has no manifest under the prefix. A release "+
 			"before v0.44.0 stored the manifest of an upload to s3://%s//%s under %s instead, and the listing of "+
-			"s3://%s/%s failed (%v), so whether they are that upload's can't be told. No flag deletes them without "+
-			"that listing: allow s3:ListBucket on bucket %q for the prefixes %s, then delete again:", n, bucket,
-			u.prefix, quotedList(u.bases), bucket, u.root, u.err, bucket, quotedList(u.bases))
+			"s3://%s/%s failed (%v), so whether they are that upload's can't be told. That listing is the only way "+
+			"past this refusal, and a role scoped to %q needs it granted to delete a version dataset prune "+
+			"compacted; no flag deletes them without it: allow s3:ListBucket on bucket %q for the prefixes %s, then "+
+			"delete again:", n, bucket, u.prefix, quotedList(u.bases), bucket, u.root, u.err, u.prefix+"/*", bucket,
+			quotedList(u.bases))
 		list(j.unjudged)
 	}
 	return errors.New(b.String())
@@ -2009,11 +2124,22 @@ func newRootStates(c outsideAPI, bucket string) *rootStates {
 // its data under p/uploads/<id>/, so a delete that judged only the roots
 // under p took that data as a pruned version's. A failed listing of one is
 // a *unlistedRootedRoot: whether the upload is live can't be told without it.
-func (s *rootStates) live(ctx context.Context, trees []string, g []string) (bool, error) {
+//
+// #2663 review round 4, finding 6: and, for one in an upload's root under the
+// prefix as path.Join cleaned it (cleanedTreeRootOf), x/y/uploads/<id>/ under
+// x//y, that upload's root under each of trees. A direct upload before
+// v0.52.0 stored its files there and its manifest under the prefix as
+// typed, x//y/uploads/<id>/, so with --allow-outside-objects a delete that
+// listed only the roots of the key took a live upload's files.
+func (s *rootStates) live(ctx context.Context, prefix string, trees []string, g []string) (bool, error) {
 	var roots []string
 	for _, k := range g {
 		roots = append(roots, manifest.UploadRootsOf(k)...)
-		if id, _, _, ok := treeRootOf(trees, k); ok {
+		id, _, _, ok := treeRootOf(trees, k)
+		if !ok {
+			id, _, ok = cleanedTreeRootOf(prefix, k)
+		}
+		if ok {
 			for _, t := range trees {
 				roots = append(roots, t+id+"/")
 			}

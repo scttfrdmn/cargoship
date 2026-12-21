@@ -190,11 +190,14 @@ releases stored some uploads
   `s3:ListBucket` covers only `PREFIX/*` is then refused, and nothing is
   deleted: by `delete`, in a dataset with a version a release before v0.51.0
   wrote, or one [held rooted](/reference/glossary#held-rooted), with no flag
-  past it, and since v0.55.0 of a version `dataset prune` compacted, whose
-  objects in its pruned ancestors' `uploads/<id>/` may be those of an upload
-  held rooted there
-  ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)); and by a scuttle, for an upload under the prefix whose manifest it
-  can't read, or that records `/PREFIX`. `budget reconcile` can hold an
+  past it; and by a scuttle, for an upload under the prefix whose manifest it
+  can't read, or that records `/PREFIX`. **Since v0.55.0, a role scoped to
+  `PREFIX/*` needs this grant to delete a version `dataset prune`
+  compacted:** its objects in its pruned ancestors' `uploads/<id>/` may be
+  those of an upload held rooted there, and `delete` refuses them until it
+  can list the rooted roots. The grant is the only way past that refusal; no
+  flag deletes them without it
+  ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). `budget reconcile` can hold an
   upload's entry open on every run instead, when the upload's manifest isn't
   readable in plaintext.
 - **`delete` of an interrupted direct upload to a prefix such as `x//y`**,

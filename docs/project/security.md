@@ -1076,8 +1076,18 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   bucket, and the operator's `delete` removed it. A direct upload before v0.31.0
   stored each file at `PREFIX/<path>`, outside every upload's root. Once you
   have checked that its manifest is genuine, `--allow-outside-objects` deletes
-  those files with it. That flag never deletes an object in the `uploads/<id>/`
-  of another upload that holds its manifest: it leaves it in place, and names it
+  those files with it. Each key of an object is judged where it is, not only
+  its first: a chunk's earlier key, where a `balance --execute` from v0.42.0
+  until [#1637](https://github.com/scttfrdmn/cargoship/issues/1637) stored it
+  under the prefix `uploads` or in a bucket named `uploads`, follows from the
+  prefix and bucket the manifest records. A planted one places it at any
+  object shaped like such a chunk outside the prefix's upload roots, such as
+  one in the root of a version of another dataset that `dataset prune`
+  compacted. `delete` refuses to delete an object there without
+  `--allow-outside-objects`. That flag never deletes an object in the `uploads/<id>/`
+  of another upload that holds its manifest, under any spelling of the prefix
+  (a file under `x/y/uploads/<id>/` of an upload to `x//y` whose manifest is
+  under `x//y/uploads/<id>/`): it leaves it in place, and names it
   as **Not deleted**. Nor does it take one in a root with no manifest where
   something was written in the last 15 minutes, which may be an upload still
   storing its first chunks. Run `delete` again later.

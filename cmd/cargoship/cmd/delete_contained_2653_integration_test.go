@@ -314,6 +314,10 @@ func TestDelete_ACompactedVersionListsItsAncestorsRootedRoots(t *testing.T) {
 	assert.Equal(t, ExitError, ExitCode(err))
 	assert.ErrorContains(t, err, `allow s3:ListBucket on bucket "`+e.bucket+`" for the prefixes "/compacted2663/uploads/" `+
 		`and "/compacted2663//uploads/", then delete again`)
+	// #2663 review round 4, finding 7: and says that grant is the only way
+	// past it, which a role scoped to the prefix needs.
+	assert.ErrorContains(t, err, `That listing is the only way past this refusal, and a role scoped to "compacted2663/*" `+
+		`needs it granted to delete a version dataset prune compacted; no flag deletes them without it`)
 	assert.Positive(t, denied.Load())
 	assert.Equal(t, before, e.keys(t, prefix), "nothing deleted")
 
@@ -510,4 +514,57 @@ func TestDelete_TrustsAChangeOfKeyItIsToldTo(t *testing.T) {
 	t.Log(out)
 	require.NoError(t, err, "both keys trusted:\n%s", out)
 	assert.Empty(t, e.keys(t, prefix+"/uploads/"+child), "the upload is deleted")
+}
+
+// TestDelete_PlacesEachKeyOfAnObjectByItsOwnLocation pins finding 5 of the
+// #2663 review, round 4: delete placed an object by its first key alone, and
+// took its other keys with it. A chunk's prior key (#1637) is placed by the
+// prefix and bucket the manifest records, so one planted under the prefix
+// that records the bucket "uploads", naming a chunk balance made, placed it
+// at p/<id>/shard-0/chunk-rebalance-0.tar.zst, in no upload's root, and the
+// operator's delete removed the object there, exit 0. It refuses now, in a
+// dry run too, naming it, and deletes nothing; --allow-outside-objects
+// deletes it with the upload.
+func TestDelete_PlacesEachKeyOfAnObjectByItsOwnLocation(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "contained2653-prior"
+	src := t.TempDir()
+	for i := range 4 {
+		buf := make([]byte, 4096)
+		_, err := rand.Read(buf)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(src, fmt.Sprintf("f%03d.dat", i)), buf, 0o600))
+	}
+	out, err := e.upload(t, src, prefix, "--direct-upload=false", "--shard-count", "2")
+	require.NoError(t, err, out)
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 1)
+	m := ms[0]
+	rel := "uploads/" + m.UploadID + "/shard-0/chunk-rebalance-0.tar.zst"
+	victim := prefix + "/" + m.UploadID + "/shard-0/chunk-rebalance-0.tar.zst"
+	e.putObject(t, victim, "not cargoship's")
+	m.Bucket = "uploads"
+	e.plantKey2653(t, m, rel)
+	at := manifest.NewObjectKeys(m, prefix)
+	prior, ok := at.PriorObjectKey(at.Key(rel))
+	require.True(t, ok, "the planted chunk has a prior key")
+	require.Equal(t, victim, prior, "the planted manifest places it at the object")
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + m.UploadID
+	before := e.keys(t, prefix)
+
+	for _, args := range [][]string{{"--dry-run"}, {"--yes"}} {
+		out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--region", testRegion}, args...)...)
+		t.Log(out)
+		require.Error(t, err, "%v: the manifest places a chunk's prior key outside every upload root:\n%s", args, out)
+		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
+		assert.ErrorContains(t, err, "refusing to delete upload "+m.UploadID+", so nothing was deleted, its manifest neither")
+		assert.ErrorContains(t, err, "- s3://"+e.bucket+"/"+victim, "%v: it names the object", args)
+		assert.ErrorContains(t, err, "--allow-outside-objects")
+		assert.Equal(t, before, e.keys(t, prefix), "%v: nothing deleted", args)
+	}
+
+	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-outside-objects")
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Empty(t, e.keys(t, prefix), "the upload and the object its manifest names, with consent")
 }
