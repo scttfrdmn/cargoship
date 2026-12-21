@@ -480,8 +480,11 @@ func judgeBalanceChain(ctx context.Context, warn io.Writer, s3Client *s3.Client,
 // and deletes the ones they replace: under the key, from a manifest a read
 // took as genuine only on request. --repair --execute stores m as its content
 // records (manifest.Manifest.UploadToS3), so it is refused unless m records
-// its data under that key: it then stores m under it. Data under the AWS
-// managed key, which no manifest names, is refused for --execute alone.
+// its data under that key: it then stores m under it. Data S3 reports under
+// SSE-KMS with no key ID, as the AWS managed key, passes only for an m that
+// records that key (isAWSManagedS3Key), and for --repair --execute alone: an
+// m that records none, or another, would be stored with no SSE or under
+// another key, over data under KMS (the #2641 review, round 3).
 func balanceKMSRefusal(ctx context.Context, g *manifest.ManifestStorageGuard, kmsClient *kms.Client, bucket string,
 	m *manifest.Manifest, repair bool) error {
 	object, enc, err := g.DataKey(ctx)
@@ -504,7 +507,7 @@ func balanceKMSRefusal(ctx context.Context, g *manifest.ManifestStorageGuard, km
 				"and the key its manifest records it under, %s, couldn't be resolved to compare: %w",
 				m.UploadID, enc, bucket, object, recorded, err)
 		}
-		if same || enc.KMSKeyID == "" {
+		if same || enc.KMSKeyID == "" && isAWSManagedS3Key(recorded) {
 			return nil
 		}
 	}
@@ -517,6 +520,13 @@ func balanceKMSRefusal(ctx context.Context, g *manifest.ManifestStorageGuard, km
 		"--trust-plaintext-manifest takes its manifest, which a read refuses, as genuine for reading only. Balance "+
 		"%s. Write a version stored under the key first (sync --force writes a full one), then balance it without "+
 		"the flag", m.UploadID, manifest.ErrManifestDowngrade, enc, bucket, object, what)
+}
+
+// isAWSManagedS3Key reports whether key names awsManagedS3Key, the AWS
+// managed key S3 stores an object under for SSE-KMS that names no key, by
+// its alias or an alias ARN.
+func isAWSManagedS3Key(key string) bool {
+	return key == awsManagedS3Key || strings.HasSuffix(key, ":"+awsManagedS3Key)
 }
 
 // recordsKey reports whether recorded, the KMS key a manifest records its
