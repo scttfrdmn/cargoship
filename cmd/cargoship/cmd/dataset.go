@@ -150,20 +150,20 @@ nothing and exits 1: someone who may write to the bucket but not use the key
 may have planted it, to have prune delete the data of the files it records
 deleted. --trust-plaintext-manifest prunes it anyway, as readers read it with
 that flag. Each version costs a HEAD or two. The compaction judges the chain
-again as it reads it, before it stores anything, and is stored, with its
-backup, under the KMS key of the data a read of it judges it by, or, when
-none of its data is under one, the key its manifest is stored under, with
-that object's algorithm and Bucket Key setting: not the key the manifest's
-content records, which whoever wrote it chose. That data is the
-compaction's own, under its upload's root, which vouches for the older
-versions' data under another key. A compaction with no data of its own under
-a KMS key, as one of a version a deletion-only sync wrote, vouches for none,
-and a read judges each object by the key it is stored under, so prune
-refuses one over data under more than one key, as after a change of key:
-write a full version (sync --force) first. An undo of a compaction stores
-the version's manifest as it was stored when prune read it. A prune that
-can't tell how to store a compaction, as when the data that shows its key
-was stored over since its manifest, or can't store it under one key, refuses
+again as it reads it, before it stores anything, and is stored under the KMS
+key of the data a read of it judges it by, or, when none of its data is
+under one, the key its manifest is stored under, with that object's
+algorithm and Bucket Key setting: not the key the manifest's content
+records, which whoever wrote it chose. That data is the compaction's own,
+under its upload's root, which vouches for the older versions' data under
+another key. A compaction with no data of its own under a KMS key, as one of
+a version a deletion-only sync wrote, vouches for none, and a read judges
+each object by the key it is stored under, so prune refuses one over data
+under more than one key, as after a change of key: write a full version
+(sync --force) first. The backup of the version's manifest, and an undo of a
+compaction, store it as it was stored when prune read it. A prune that can't
+tell how to store a compaction, as when the data that shows its key was
+stored over since its manifest, or can't store it under one key, refuses
 before it stores anything, in a dry run too, exit 1.
 
 Before it changes anything, in a dry run too, prune checks that every object
@@ -1307,7 +1307,10 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	}
 	storedUnder := manifest.StoredUnder(sse)
 	// #2638 review: and how the manifest read is stored, which an undo of
-	// the compaction stores it as again.
+	// the compaction stores it as again, and its backup, and the backup's
+	// checked copy, are stored as (the #2638 review, round 3): stored as
+	// the compaction is, under its data's KMS key, a backup of a manifest a
+	// read refuses, put back in its place, read as genuine.
 	asRead, err := manifestStoredAs(ctx, s3Client, bucket, uploadID, origKey, src)
 	if err != nil {
 		return false, err
@@ -1318,11 +1321,11 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	// that lands second fails, whichever it is. The backup is beside it.
 	current := manifest.UploadKey(prefix, uploadID, manifest.ManifestFileNameGZ)
 	bakKey := current + preCompactBackupSuffix
-	bakETag, err := storeCompactionBackup(ctx, warn, s3Client, bucket, uploadID, origKey, bakKey, src, sse)
+	bakETag, err := storeCompactionBackup(ctx, warn, s3Client, bucket, uploadID, origKey, bakKey, src, asRead)
 	if err != nil {
 		return false, err
 	}
-	checked := func() { markCompactionChecked(ctx, warn, s3Client, bucket, bakKey, bakETag, sse) }
+	checked := func() { markCompactionChecked(ctx, warn, s3Client, bucket, bakKey, bakETag, asRead) }
 	var sent manifest.SentObject
 	if err := merged.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(src), manifest.RecordSent(&sent),
 		storedUnder); err != nil {
@@ -1439,7 +1442,8 @@ const compactionRunMetaKey = "cargoship-compaction-run"
 // storeCompactionBackup copies the manifest of upload id at origKey, which
 // prune read as src, to bakKey, its backup beside the compaction, and
 // returns the backup's ETag. The copy is of the manifest read, or there is
-// none (#1853), and is stored as the compaction is (setBackupSSE, of sse).
+// none (#1853), and is stored as that manifest is (setBackupSSE, of sse,
+// manifestStoredAs: the #2638 review, round 3).
 //
 // #1905: it is stored only where there is no backup now (If-None-Match),
 // and records which compaction stored it (compactionRunMetaKey). Two prunes

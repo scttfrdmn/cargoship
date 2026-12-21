@@ -665,8 +665,11 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   whoever wrote the manifest chose it. Nor is it when a compaction is undone,
   or stored again over its undo
   ([#2655](https://github.com/scttfrdmn/cargoship/issues/2655)). The undo
-  stores the version's manifest as it was stored when prune read it, and the
-  compaction stored again is stored as it was first. A prune that can't tell
+  stores the version's manifest as it was stored when prune read it, and so
+  do its `.pre-compact.bak` backup and the copy that records the compaction
+  checked: stored under the data's key, the backup of a manifest a read
+  refuses would read as genuine once put back. The compaction stored again
+  is stored as it was first. A prune that can't tell
   how to store a compaction, as when the data that shows its key was stored
   over since its manifest, refuses before it stores anything, in a dry run
   too.

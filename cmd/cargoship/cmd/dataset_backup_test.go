@@ -31,8 +31,8 @@ func headOnlyS3(t *testing.T, status int, headers map[string]string) *s3.Client 
 }
 
 // TestSetBackupSSE pins #1086: prune's .pre-compact.bak copy carries the
-// manifest's SSE-KMS, from the key the compaction is stored under (#2614:
-// its data's) or else the source object.
+// manifest's SSE-KMS, from how the manifest was stored when prune read it
+// (the #2638 review, round 3), or else the source object.
 func TestSetBackupSSE(t *testing.T) {
 	ctx := context.Background()
 	const key = "arn:aws:kms:us-east-1:123456789012:key/test"
@@ -41,12 +41,12 @@ func TestSetBackupSSE(t *testing.T) {
 		name string
 		sse  manifest.StoredSSE
 	}{
-		{name: "the compaction's key, no lookup", sse: manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKms,
+		{name: "the manifest's key, no lookup", sse: manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKms,
 			KMSKeyID: key}},
-		// #2614 review: the algorithm and Bucket Key are the compaction's too.
-		{name: "the compaction's dual-layer key, no lookup",
+		// #2614 review: the algorithm and Bucket Key are the manifest's too.
+		{name: "the manifest's dual-layer key, no lookup",
 			sse: manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKmsDsse, KMSKeyID: key}},
-		{name: "the compaction's key with a Bucket Key, no lookup",
+		{name: "the manifest's key with a Bucket Key, no lookup",
 			sse: manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKms, KMSKeyID: key, BucketKey: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,6 +75,19 @@ func TestSetBackupSSE(t *testing.T) {
 		if in.ServerSideEncryption != types.ServerSideEncryptionAwsKms || aws.ToString(in.SSEKMSKeyId) != key ||
 			!aws.ToBool(in.BucketKeyEnabled) {
 			t.Errorf("copy SSE = %q %q bucket-key %v, want the source's", in.ServerSideEncryption, aws.ToString(in.SSEKMSKeyId), aws.ToBool(in.BucketKeyEnabled))
+		}
+	})
+
+	// The #2638 review, round 3: a manifest stored under SSE-S3 has its
+	// backup stored so, not under the bucket default, which may be a KMS key.
+	t.Run("the manifest's SSE-S3, no lookup", func(t *testing.T) {
+		in := &s3.CopyObjectInput{SSEKMSKeyId: aws.String(key), BucketKeyEnabled: aws.Bool(true)}
+		if err := setBackupSSE(ctx, nil, "b", "k", manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAes256}, in); err != nil {
+			t.Fatal(err)
+		}
+		if in.ServerSideEncryption != types.ServerSideEncryptionAes256 || in.SSEKMSKeyId != nil || in.BucketKeyEnabled != nil {
+			t.Errorf("copy SSE = %q %v bucket-key %v, want AES256 alone", in.ServerSideEncryption, in.SSEKMSKeyId,
+				in.BucketKeyEnabled)
 		}
 	})
 

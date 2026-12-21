@@ -111,6 +111,39 @@ func TestPrune_CompactsAChainAcrossAKeyChangeWhoseVersionHoldsData(t *testing.T)
 		"c.txt": "cargoship-test 2638 c\n"})
 }
 
+// TestPrune_StoresTheBackupAsTheVersionWasStored pins the #2638 review's
+// round 3: the .pre-compact.bak of a version, and the copy that records its
+// compaction checked, were stored as the compaction is, under the KMS key
+// its data was found under. A version whose manifest was stored outside KMS,
+// which a read refuses and --trust-plaintext-manifest let prune compact, got
+// a backup under that key, copied with the operator's credentials, which,
+// put back in the manifest's place, read as genuine with no flag. Each is
+// stored as the version's manifest was when prune read it.
+func TestPrune_StoresTheBackupAsTheVersionWasStored(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	key := e.newKey(t)
+	const prefix = "backup-as-stored-2638"
+	v1, v2 := e.keyedDataset2614(t, prefix, key)
+	// v2's manifest stored again, as it is, under SSE-S3: as one planted.
+	current := manifest.UploadKey(prefix, v2.UploadID, manifest.ManifestFileNameGZ)
+	body := e.objectBody(t, current)
+	_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(current),
+		Body: bytes.NewReader(body), ServerSideEncryption: types.ServerSideEncryptionAes256})
+	require.NoError(t, err)
+
+	out, err := e.prune2614(t, prefix, v1.DatasetID, "--trust-plaintext-manifest")
+	t.Log(out)
+	require.NoError(t, err, out)
+	head, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(current + preCompactBackupSuffix)})
+	require.NoError(t, err)
+	assert.Equal(t, compactionChecked, head.Metadata[compactionMetaKey], "the copy that records the check")
+	assert.Equal(t, types.ServerSideEncryptionAes256, head.ServerSideEncryption,
+		"as the version was stored, not as the compaction is (under %s)", aws.ToString(head.SSEKMSKeyId))
+	assert.Empty(t, aws.ToString(head.SSEKMSKeyId))
+}
+
 // TestPrune_UndoesACompactionAsTheVersionWasStored pins the #2638 review's
 // eighth point: the undo of a compaction stored the version's manifest
 // again as the compaction is stored, under the KMS key its data was found

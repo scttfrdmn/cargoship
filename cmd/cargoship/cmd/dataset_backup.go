@@ -19,14 +19,22 @@ import (
 // its .pre-compact.bak, the manifest's encryption (#1086). A copy without SSE
 // fields gets the bucket default, not the source's, so the backup of a
 // manifest stored SSE-KMS under the upload's --kms-key-id landed under SSE-S3.
-// It uses sse, how the compaction is stored, when that is under a KMS key,
-// else the source object's own KMS key; a manifest with neither keeps the
-// bucket default. #2614: sse is how the version's data was found stored, not
-// the key its content records, which whoever wrote it chose, with its
+// It uses sse, how the manifest was stored when prune read it, with its
 // algorithm and Bucket Key setting (#2614 review: a dataset stored with
-// aws:kms:dsse or a Bucket Key had its backup stored with neither).
+// aws:kms:dsse or a Bucket Key had its backup stored with neither), SSE-S3
+// as well (the #2638 review, round 3): the backup was stored as the
+// compaction is, under the key its data was found under, so a manifest a
+// read refuses, stored outside KMS and compacted with
+// --trust-plaintext-manifest, had a backup that read as genuine with no
+// flag once put back in its place. A zero sse takes the source object's own
+// KMS key, and a source with none keeps the bucket default.
 func setBackupSSE(ctx context.Context, s3Client *s3.Client, bucket, key string, sse manifest.StoredSSE,
 	in *s3.CopyObjectInput) error {
+	if sse.Algorithm == types.ServerSideEncryptionAes256 {
+		in.ServerSideEncryption = types.ServerSideEncryptionAes256
+		in.SSEKMSKeyId, in.BucketKeyEnabled = nil, nil
+		return nil
+	}
 	if sse.KMS() {
 		in.ServerSideEncryption = sse.Algorithm
 		in.SSEKMSKeyId = nil
@@ -70,8 +78,8 @@ const (
 // markCompactionChecked records on the backup at bakKey that its compaction
 // is checked, and won't be undone (compactionMetaKey), by a copy of the
 // backup onto itself with that metadata, the headers of the manifest it is a
-// copy of, and its encryption (setBackupSSE, of sse, how the compaction is
-// stored). etag is the backup's, as the compaction made it. warn gets the
+// copy of, and its encryption (setBackupSSE, of sse, how that manifest was
+// stored when prune read it: the #2638 review, round 3). etag is the backup's, as the compaction made it. warn gets the
 // warning when it can't.
 func markCompactionChecked(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, bakKey, etag string,
 	sse manifest.StoredSSE) {
