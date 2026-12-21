@@ -1706,18 +1706,16 @@ func (s *readSignals) failedNothingOfItsOwn() bool {
 }
 
 // outcome stops catching the signals and returns the run's error, err: a
-// *readInterruptedError when the signal stopped the run. A signal that
-// arrived too late to stop it, or as it failed on its own, is said on w
-// (#2038 review), and err is returned as it is. An err that wraps the
-// cancellation is the signal's only when the read failed nothing of its own
-// (failedNothingOfItsOwn).
+// *readInterruptedError when the signal stopped the run (interrupts). A
+// signal that arrived too late to stop it, or as it failed on its own, is
+// said on w (#2038 review), and err is returned as it is.
 func (s *readSignals) outcome(w io.Writer, err error) error {
 	s.stop()
 	sig := s.caught()
 	switch {
 	case sig == nil:
 		return err
-	case err != nil && (s.stopped() || s.failedNothingOfItsOwn() && stoppedBySignal(sig, err)):
+	case err != nil && s.interrupts(sig, err):
 		return &readInterruptedError{InterruptedError: &InterruptedError{Signal: sig}, signals: s, cause: err}
 	case err == nil || errors.Is(err, ErrPending):
 		_, _ = fmt.Fprintf(w, "⚠️  %s arrived as the %s finished, too late to stop it; what it reported stands\n",
@@ -1731,6 +1729,27 @@ func (s *readSignals) outcome(w io.Writer, err error) error {
 		}
 	}
 	return err
+}
+
+// interrupts is whether err, the run's error, is the signal's, sig, for
+// the interruption to replace: the read's outcome error itself
+// (readOutcome) when the signal stopped the read (stopped), or an error that
+// wraps the cancellation when the read failed nothing of its own
+// (failedNothingOfItsOwn). An error that holds a failure of the run's own
+// never is, whatever the read showed (manifest.IsOwnFailure). The #2646
+// review's fifth round, item 4: any error was the signal's once it stopped
+// the read, so the guard's refusal after it, of a manifest downgrade or the
+// data stored over, or the files --skip-existing kept that had gone
+// (keptGoneRetry), exited 130 or 143, the refusal only in the cause.
+func (s *readSignals) interrupts(sig os.Signal, err error) bool {
+	if manifest.IsOwnFailure(err) {
+		return false
+	}
+	// The outcome error itself, not one that wraps it, as keptGoneRetry does.
+	if _, outcome := err.(*readOutcome); outcome && s.stopped() {
+		return true
+	}
+	return s.failedNothingOfItsOwn() && stoppedBySignal(sig, err)
 }
 
 // readInterruptedError is a restore or a download that SIGINT or SIGTERM
@@ -1772,6 +1791,13 @@ func downloadOutcomeError(stats *manifest.RestoreStats) error {
 	return readOutcomeError(stats, "download", "downloaded")
 }
 
+// readOutcome is readOutcomeError's error, which a signal that stopped the
+// read replaces (readSignals.interrupts).
+type readOutcome struct{ error }
+
+// Unwrap returns the error.
+func (e *readOutcome) Unwrap() error { return e.error }
+
 // readOutcomeError is the outcome error of a command that reads files out of
 // an upload: what is the command's verb ("restore"), and done says what a
 // file it read is ("restored").
@@ -1797,7 +1823,7 @@ func readOutcomeError(stats *manifest.RestoreStats, what, done string) error {
 		}
 		err = fmt.Errorf("%w:\n  %s%s", err, strings.Join(reasons, "\n  "), more)
 	}
-	return err
+	return &readOutcome{err}
 }
 
 // outcomeReasons is how many reasons a restore's error lists

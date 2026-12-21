@@ -256,6 +256,29 @@ func TestReaders_StopOnASignal(t *testing.T) {
 		assert.Empty(t, temps)
 	})
 
+	// The #2646 review's fifth round, item 3: a direct object's body that the
+	// cancellation ends cleanly, short, with no length declared, as HTTP/1
+	// through a proxy can, is the signal's: it ended short of the size the
+	// manifest records for its file. It failed as an integrity failure, a
+	// checksum mismatch, so the restore exited 1 for a Ctrl-C.
+	t.Run("restore whose objects are cut cleanly as a signal comes", func(t *testing.T) {
+		require.Empty(t, m.Chunks, "the upload stores each file as its own object")
+		answered := signalAsAnswered2646(t, os.Interrupt)
+		heldReads2619(t, e.bucket, data, func(w http.ResponseWriter, r *http.Request, forward http.Handler) {
+			answered()
+			forward.ServeHTTP(&cleanCut2646{ResponseWriter: w, at: 256}, r)
+		})
+		dest := t.TempDir()
+
+		out, err := runOut(t, NewRestoreCmd(), s3URL, dest, "--region", testRegion, "--all")
+		require.Error(t, err, out)
+		assert.Equal(t, ExitInterrupted, ExitCode(err), "%v\n%s", err, out)
+		assert.ErrorContains(t, err, "restore interrupted by SIGINT")
+		temps, files := leftIn2619(t, dest)
+		assert.Empty(t, temps, "no temporary file is left")
+		assert.Empty(t, files, "nothing was restored: each read was cut")
+	})
+
 	// A temporary file a stopped run left, in a directory the restore writes
 	// to, is named, and left as it is: a restore running there now may be
 	// writing it.
@@ -274,6 +297,34 @@ func TestReaders_StopOnASignal(t *testing.T) {
 		assert.Contains(t, out, fmt.Sprintf("%q", stale), "the rerun names it")
 		assert.FileExists(t, stale, "and leaves it")
 	})
+}
+
+// cleanCut2646 passes the first at bytes of a response's body through, with
+// no length declared, flushed, so the server sends no length of its own, and
+// drops the rest, so the body ends cleanly, short.
+type cleanCut2646 struct {
+	http.ResponseWriter
+	at, n int
+}
+
+func (c *cleanCut2646) WriteHeader(code int) {
+	c.Header().Del("Content-Length")
+	c.ResponseWriter.WriteHeader(code)
+}
+
+func (c *cleanCut2646) Write(p []byte) (int, error) {
+	if c.n >= c.at {
+		return len(p), nil
+	}
+	n, err := c.ResponseWriter.Write(p[:min(len(p), c.at-c.n)])
+	c.n += n
+	if err != nil {
+		return n, err
+	}
+	if f, ok := c.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+	return len(p), nil
 }
 
 // errCut2646 is what the proxy's write of a body fails with once it has cut

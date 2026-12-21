@@ -156,6 +156,33 @@ lower-cased. Two files such as `ſ.txt` and `s.txt` were restored into one file
 on macOS, and the restore counted both restored and exited 0. Two names that
 both keep apart, such as `İ.txt` and `i.txt`, were refused.
 
+The restore asks the destination itself whether it ignores case or
+normalization, not each directory under it. A directory under it can still
+ignore case where the destination doesn't. Examples are an ext4 casefold
+directory (`chattr +F`), a FAT, exFAT, SMB or case-insensitive APFS volume
+mounted under the destination, and a Windows directory with case sensitivity
+turned off. There, `sub/A.txt` and `sub/a.txt` aren't refused before anything
+is written. Since v0.55.0, under the default policy and `--skip-existing`, the
+restore writes each file without replacing anything already at its name
+([#2615](https://github.com/scttfrdmn/cargoship/issues/2615)). It uses
+`renameat2` with `RENAME_NOREPLACE` on Linux and `renameatx_np` with
+`RENAME_EXCL` on macOS. Elsewhere, on a filesystem without them (NFS, some
+FUSE filesystems), and under a seccomp profile that refuses `renameat2` (as
+Docker's default does), it checks the name just before the rename. It does
+that for one file of a directory at a time, while other directories' files go
+on. It falls back only on the filesystem that lacks the rename, so other
+filesystems mounted under the destination still use it. A check that fails,
+as a stale NFS handle or a timeout does, fails that file alone and renames
+nothing. The files after it are still restored.
+So the second file of the pair fails, and the first is kept:
+`refusing to restore sub/a.txt: something is at that name now, which wasn't when the restore checked the destination: …`.
+The restore restores the rest and exits `1`. A file written at a name
+after the restore checked the destination is kept the same way. Before, the
+second file replaced the first, both counted as restored, and the restore
+exited `0`. Under `--overwrite`, which replaces what is at a file's name, the
+second file still replaces the first. Don't pass `--overwrite` to a
+destination with such a directory under it.
+
 A Linux or macOS source can also hold a name Windows can't create at all:
 - a name with `<`, `>`, `:`, `"`, `|`, `?`, `*` or a control character;
 - a name with a backslash (`a\b.txt`), which Windows reads as a separator
@@ -515,20 +542,22 @@ run the same command again with `--skip-existing`, which keeps the files
 already restored. With `--overwrite` or `--skip-existing` already given, run the
 same command again. A second signal ends the command at once. It exits `130`
 or `143` only when the signal stopped every file that failed. A file counts as
-stopped by the signal only when it failed after the signal came, and failed
-the way a cut-off read fails: cancelled, cut short (an unexpected end of its
-data, or data that ended short of the size the manifest records), or with the
-connection closed or reset under it. A cut-off read can look like a truncated
-object. Running the command again settles it, since a truncated object then
-fails on its own. Any other failure is the file's own, whenever it happens:
-- a checksum or size that doesn't match the manifest, for data read in full;
+stopped by the signal only if its download was cut short: the signal came
+before the file's data arrived in full, and its download ended cancelled, with
+the connection closed or reset under it, or short of its length. Anything
+else, including a timeout or a corrupt stored object, is reported as the
+file's own failure, whenever it happens:
+- a checksum or size that doesn't match the manifest, or data that doesn't
+  decode, such as a corrupt zstd frame or a bad tar header, for data that
+  arrived in full;
+- a timeout, of the request or of its data, or a failure to connect;
 - a refusal of its path, of what is at its name, or of how its data is stored;
 - an error S3 answered with, such as `AccessDenied`, `NoSuchKey` or
-  `InvalidObjectState`;
-- data that doesn't decode, such as a corrupt zstd frame or a bad tar header.
+  `InvalidObjectState`.
 
-A restore with such a failure keeps exit `1` and its error. A warning says the
-signal came and counts any files it stopped.
+A restore with such a failure keeps exit `1` and its error, and so does one
+whose read the signal stopped when its manifest or its data's storage is then
+refused. A warning says the signal came and counts any files it stopped.
 Before v0.55.0
 the signal killed the command, and the file it was writing was left as a
 temporary file, whole or part-written, which nothing removed and a later

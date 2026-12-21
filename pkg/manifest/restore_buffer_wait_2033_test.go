@@ -66,7 +66,7 @@ func TestWaitBuffer_IsWokenByAnObjectGivenBack(t *testing.T) {
 	se := NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket").SetPrefix("p")
 	size := m.Chunks[0].CompressedSize
 	se.bufferCap = size
-	_, release, err := se.objectReader(context.Background(), m.Chunks[0].S3Key, &RestoreStats{})
+	_, release, _, err := se.objectReader(context.Background(), m.Chunks[0].S3Key, &RestoreStats{})
 	require.NoError(t, err)
 	require.Equal(t, size, se.buffered.Load(), "the object is read whole")
 
