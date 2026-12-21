@@ -35,35 +35,37 @@ func withUnattributedD(m *Manifest) *Manifest {
 	return m
 }
 
-// TestRepairRebalancedFiles_RefusesAnEntryWhoseUploadItCantTell pins the
-// review of #2665, round 2, finding 1. A repair recounts each shard from the
-// manifest's own entries (RecomputeShardStats), and an entry whose key names
-// no upload under the manifest's prefix is no one's it can tell, so it
-// stored shard 1 with no file and no chunk of d.txt's, which d.txt's chunk
-// is in. It refuses such a manifest, as a balance does, before it reads
-// anything, when it has a moved file to check.
-func TestRepairRebalancedFiles_RefusesAnEntryWhoseUploadItCantTell(t *testing.T) {
+// TestRepairRebalancedFiles_KeepsTheShardsOfAnEntryWhoseUploadItCantTell
+// pins the review of #2665, rounds 2 and 3, finding 1. A repair recounts
+// each shard from the manifest's own entries (RecomputeShardStats), and an
+// entry of a compacted version whose key names no upload under the
+// manifest's prefix is no one's it can tell, so it stored shard 1 with no
+// file and no chunk of d.txt's, which d.txt's chunk is in. Round 2 refused
+// such a manifest, before reading anything, whenever it had a moved file to
+// check, though it recounts only when it repairs one: a repair that only
+// vouched for its moved files, or cleared them, was refused for nothing, and
+// the version stayed unmarked, so prune and delete kept refusing it. It
+// repairs and marks the version, and keeps the shard statistics it records,
+// saying why.
+func TestRepairRebalancedFiles_KeepsTheShardsOfAnEntryWhoseUploadItCantTell(t *testing.T) {
 	s := newCheckStore()
 	storeChunks(t, s, v2Rebal, aV1)
 	storeV2Chunk(t, s, member{aV2, v2Time})
 	storeBackup(t, s, backupV2, plainV2(false), compactedAt)
 	s.put("p/"+legacyD, chunkTar(t, map[string]member{"d.txt": {"d\n", v2Time}}), v2Time)
 	m := withUnattributedD(repairable(v2Rebal, compactedAt.Add(time.Hour)))
-	before, err := m.ToJSON()
-	require.NoError(t, err)
+	shards := slices.Clone(m.Shards)
 
 	r, err := RepairRebalancedFiles(context.Background(), s, m, "b", "p", RebalanceRepairOptions{Version: "0.55.0", Now: repairedAt})
 
-	after, jerr := m.ToJSON()
-	require.NoError(t, jerr)
-	t.Logf("result %+v; shard 1 now %+v", r, m.Shards[1])
-	require.ErrorIs(t, err, ErrRepairRefused)
-	assert.Contains(t, err.Error(), "2 entries of the manifest name objects whose keys name no upload under its prefix "+
-		"(uploads/<id>/): "+legacyD+".") // d.txt's file and chunk entries
-	assert.Contains(t, err.Error(), "nothing was read or written")
-	assert.Empty(t, s.gets, "nothing is read")
-	assert.Empty(t, s.heads, "nothing is read")
-	assert.JSONEq(t, string(before), string(after), "the manifest is as it was")
+	require.NoError(t, err)
+	require.Len(t, r.Repaired, 1, "a.txt is pointed back at its original chunk")
+	assert.Equal(t, v2Chunk, m.Files[0].S3Key)
+	assert.True(t, r.Marked, "marked")
+	require.NotNil(t, m.RebalanceCheck)
+	assert.Equal(t, shards, m.Shards, "the shards as the manifest recorded them")
+	assert.Equal(t, "2 entries of the manifest name objects whose keys name no upload under its prefix "+
+		"(uploads/<id>/): "+legacyD, r.ShardStatsKept) // d.txt's file and chunk entries
 
 	for _, tc := range []struct {
 		name string
@@ -88,6 +90,36 @@ func TestRepairRebalancedFiles_RefusesAnEntryWhoseUploadItCantTell(t *testing.T)
 			assert.Equal(t, shards, tc.m.Shards)
 		})
 	}
+}
+
+// TestRepairRebalancedFiles_MarksACompactedVersionItOnlyVouchesFor pins the
+// review of #2665, round 3, finding 1. A compacted version that lists a
+// direct file a release before v0.31.0 stored at <prefix>/<name>, whose
+// upload its key can't tell, and a file an old balance moved that its
+// original chunk vouches for: a repair recounts nothing, as it repairs
+// nothing, but round 2 refused it before reading anything, so the version
+// stayed unmarked. It records the origin and marks the version.
+func TestRepairRebalancedFiles_MarksACompactedVersionItOnlyVouchesFor(t *testing.T) {
+	s := newCheckStore()
+	storeChunks(t, s, v2Rebal, aV2)
+	storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+	m := repairable(v2Rebal, compactedAt.Add(time.Hour))
+	m.Files = append(m.Files, FileEntry{Path: "notes.txt", Size: 5, ModTime: v1Time, S3Key: "p/notes.txt"})
+	n, _ := UnattributedEntries(m)
+	require.Equal(t, 1, n, "the test needs an entry whose upload can't be told")
+	shards := slices.Clone(m.Shards)
+
+	r, err := RepairRebalancedFiles(context.Background(), s, m, "b", "p", RebalanceRepairOptions{Version: "0.55.0", Now: repairedAt})
+
+	require.NoError(t, err)
+	assert.Empty(t, r.Repaired)
+	assert.Equal(t, 1, r.Origins, "a.txt records its original chunk")
+	assert.Equal(t, v2Chunk, m.Files[0].RebalancedFrom)
+	assert.True(t, r.Marked, "marked")
+	require.NotNil(t, m.RebalanceCheck)
+	assert.Equal(t, RebalanceCheck{CheckedAt: repairedAt, CargoshipVersion: "0.55.0"}, *m.RebalanceCheck)
+	assert.Equal(t, shards, m.Shards, "nothing repaired, so nothing recounted")
+	assert.Empty(t, r.ShardStatsKept)
 }
 
 // TestRecomputeShardStats_CountsAFileAsItsUploadRecordedIt pins what a

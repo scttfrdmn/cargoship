@@ -117,11 +117,14 @@ type ShardBalance struct {
 
 	// UnattributedEntries is how many of the manifest's file and chunk
 	// entries name an object whose key names no upload under its prefix
-	// (manifest.EntryOwners.Owner), so whether the manifest's own upload
-	// stored it or another one did can't be told. The shards' statistics
-	// don't count them, and a balance refuses the manifest
-	// (RebalanceShards): it counts and moves only the manifest's own files,
-	// and deletes the chunks it vacates (the review of #2665).
+	// (manifest.EntryOwners.Owner), in a manifest that may list another
+	// upload's entries, as a version dataset prune compacted does, so
+	// whether the manifest's own upload stored it or another one did can't
+	// be told. The shards' statistics don't count them, and a balance
+	// refuses the manifest (RebalanceShards): it counts and moves only the
+	// manifest's own files, and deletes the chunks it vacates (the review of
+	// #2665). Of a manifest no merge wrote, every entry is its own, whatever
+	// its key (the review of #2665, round 3).
 	// UnattributedKeys are their keys, sorted, each once.
 	UnattributedEntries int
 	UnattributedKeys    []string
@@ -347,8 +350,7 @@ type entryOwnership struct {
 // ownershipOf returns the entryOwnership of m's entries. A direct upload's
 // is none: it stores each file as its own object, which a balance never
 // moves, and a release before v0.31.0 keyed those under no upload. Its
-// unattributed entries are those manifest.UnattributedEntries tells, which
-// a repair refuses too.
+// unattributed entries are those manifest.UnattributedEntries tells.
 func ownershipOf(m *manifest.Manifest) entryOwnership {
 	var own entryOwnership
 	if m.IsDirectUpload() {
@@ -707,11 +709,12 @@ func RebalanceShards(ctx context.Context, m *manifest.Manifest, config *Rebalanc
 		return nil, fmt.Errorf("failed to analyze shard balance: %w", err)
 	}
 
-	// The review of #2665, finding A: an entry whose upload can't be told
-	// was counted and moved as the manifest's own, and the chunk it vacated
-	// deleted, which can be another upload's. Refused before anything is
-	// read or written, as a dry run too: whether the shards are balanced
-	// depends on whose those entries are.
+	// The review of #2665, finding A: an entry whose upload can't be told,
+	// of a manifest that may list another upload's entries, was counted and
+	// moved as the manifest's own, and the chunk it vacated deleted, which
+	// can be another upload's. Refused before anything is read or written,
+	// as a dry run too: whether the shards are balanced depends on whose
+	// those entries are. A manifest no merge wrote has none (round 3).
 	if note := initialBalance.UnattributedNote(); note != "" {
 		return nil, &RefusalError{Reason: note + "; nothing was read or written"}
 	}

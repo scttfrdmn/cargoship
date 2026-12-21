@@ -2171,9 +2171,9 @@ func ParseS3URL(s3URL string) (bucket, prefix string, err error) {
 // the shard. A file a failed run of a release before v0.42.0 listed with no
 // key (#902) was never stored, so its upload counted it in no shard, and a
 // recount doesn't either; one by a release before v0.55.0 counted it in the
-// shard its entry records. A balance and a repair refuse a manifest with an
-// entry whose upload can't be told (UnattributedEntries), whose object this
-// counts in no shard.
+// shard its entry records. A balance refuses a manifest with an entry whose
+// upload can't be told (UnattributedEntries), whose object this counts in no
+// shard, and a repair of one keeps the statistics it records instead.
 func (m *Manifest) RecomputeShardStats() {
 	owners := NewEntryOwners(m)
 	ownFile := make([]bool, len(m.Files))

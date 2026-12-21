@@ -61,10 +61,11 @@ the analysis says how many (#2659). Before, it took their shard IDs for the
 version's own, moved some of them, writing their bytes again under the
 version's root and deleting the other upload's chunks it vacated, and never
 counted one in a shard past the version's shard count. It refuses, before
-reading or writing anything, an upload whose manifest names an object whose key
-names no upload under its prefix (uploads/<id>/): it can't tell whether that
-entry is the upload's own or a merged version's, and it deletes the chunks it
-vacates.
+reading or writing anything, a compacted version whose manifest names an object
+whose key names no upload under its prefix (uploads/<id>/): it can't tell
+whether that entry is the version's own or a merged version's, and it deletes
+the chunks it vacates. Every entry of an upload no merge wrote is its own,
+whatever its key.
 
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are
@@ -171,10 +172,10 @@ would be refused, exit 1, as it does of a copied or moved upload, which
 --execute, --dry-run and --repair refuse, exit 1, an upload read from its
 encrypted manifest whose content records no manifest encryption: CargoShip
 seals only a manifest that records it, so another writer stored it (#2463).
-Since v0.55.0 --repair, as --execute does, refuses before reading anything an
-upload with a file to check whose manifest names an object whose key names
-no upload under its prefix: it recounts the shard statistics from the
-upload's own entries, which can't count that object.
+Since v0.55.0 --repair of a compacted version whose manifest names an object
+whose key names no upload under its prefix keeps the shard statistics the
+manifest records, and says so, rather than recount them from the version's own
+entries, which can't count that object. It still repairs and marks it.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy

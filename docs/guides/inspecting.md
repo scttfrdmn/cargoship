@@ -424,15 +424,17 @@ repair before v0.55.0 counted that file in shard 0, though no move can take
 it out of there.
 
 `balance` tells whose an entry is from its key: the `<id>` of its
-`uploads/<id>/`. Since v0.55.0 it refuses, before reading or writing
-anything, as `--execute` and as a dry run, an upload whose manifest names an
-object whose key names no upload under its prefix: `refusing to rebalance: 1
-entry of the manifest names an object whose key names no upload under its
-prefix (uploads/<id>/): …` (`UnattributedEntries` and `UnattributedKeys` in
-`--format json`). It can't tell whether such an entry is the upload's own or
-a merged version's, and it deletes the chunks it vacates. A direct upload is
-not refused: a balance moves none of its files. Every chunk key CargoShip
-wrote from v0.14.0 on is under `uploads/<id>/`.
+`uploads/<id>/`. Only a compacted version lists another upload's entries,
+so every entry of an upload no merge wrote is its own, whatever its key.
+Since v0.55.0 `balance` refuses, before reading or writing anything, as
+`--execute` and as a dry run, a compacted version, or any manifest that lists
+another upload's entries, that names an object whose key names no upload
+under its prefix: `refusing to rebalance: 1 entry of the manifest names an
+object whose key names no upload under its prefix (uploads/<id>/): …`
+(`UnattributedEntries` and `UnattributedKeys` in `--format json`). It can't
+tell whether such an entry is the version's own or a merged version's, and it
+deletes the chunks it vacates. A direct upload is not refused: a balance moves
+none of its files.
 
 To plan a redistribution without touching data, use `--dry-run`; to actually
 rewrite chunk placement, use `--execute`:
@@ -765,14 +767,15 @@ and the prune deletes nothing.
 A release before v0.54.0 doesn't check, so don't run its prune or delete on
 such a dataset.
 
-Since v0.55.0 `--repair` refuses, before it reads anything, as a dry run and
-with `--execute`, a version with a file to check whose manifest names an object
-whose key names no upload under its prefix: `balance --repair of <id>: refusing
-to repair: 1 entry of the manifest names an object whose key names no upload
-under its prefix (uploads/<id>/): …`. A repair recounts the shard statistics
-from the version's own entries, as a balance does, and can't count that
-object in any of them. A version with no file to check, or one already marked,
-it leaves as it is, as before.
+A repair that points a file back at its original chunk recounts the shard
+statistics from the version's own entries, as a balance does. Since v0.55.0,
+of a compacted version whose manifest names an object whose key names no
+upload under its prefix, which a recount can't count in any shard, it keeps
+the statistics the manifest records instead, and says so: `⚠ The shard
+statistics are kept as the manifest records them, not recounted: 1 entry of
+the manifest names an object whose key names no upload under its prefix
+(uploads/<id>/): …` (`shard_stats_kept` in `--format json`). It still
+repairs and marks the version.
 
 `--repair` records nothing in the budget store. It writes no data object and
 deletes none. The pre-#1012 manifest copy it removes is a manifest, and no

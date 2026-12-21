@@ -36,7 +36,9 @@ func unattributedKeys(m *Manifest, id string) {
 // (#2659). Own is true only of an entry whose key names the manifest's own
 // upload; the validator still checks one it can't tell as the manifest's.
 func TestEntryOwners_OwnIsOnlyAnEntryItsKeyNamesTheUploadOf(t *testing.T) {
-	m := chunkedVersion("v2", "v1", 2, "/s/a")
+	// A version dataset prune compacted: of one no merge wrote, every entry
+	// is its own (TestEntryOwners_AManifestNoMergeWroteOwnsItsEntries).
+	m := compactedAs(chunkedVersion("v2", "v1", 2, "/s/a"))
 	owners := NewEntryOwners(m)
 	for _, tc := range []struct {
 		key string

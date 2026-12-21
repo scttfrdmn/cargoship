@@ -183,6 +183,12 @@ type Manifest struct {
 	// version, whose prefix the merged view records, only when every version
 	// that records that prefix has it. Not serialized.
 	readUnrooted bool
+
+	// merged is whether MergeChain merged the manifest from a chain whose
+	// older versions it holds an entry of, so it lists another upload's
+	// entries (EntryOwners). Not serialized: a compaction stored of it
+	// records what the compaction records instead (compactedIdentity).
+	merged bool
 }
 
 // VersionInfo holds dataset version and experiment tracking metadata (Issue #172).
