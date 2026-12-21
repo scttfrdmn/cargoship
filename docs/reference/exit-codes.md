@@ -169,6 +169,20 @@ restore again later. See
   `dataset prune` and `upload --auto-tier` did nothing, and say so. So does a
   `delete --dry-run` that reports the delete would be refused. The first three,
   and the dry run, used to exit `0`.
+- **A `restore` or `download` `--dry-run` of a version the run refuses as not
+  trusted exits `1`** (since v0.55.0,
+  [#2617](https://github.com/scttfrdmn/cargoship/issues/2617)). Such a version
+  is a plaintext manifest over KMS-encrypted data, or an encrypted manifest
+  sealed under another KMS key than the version it builds on. The dry run
+  judges each object the run would read, by its `HEAD` and as the run's read
+  of it judges it, without reading any data. So it exits `1` exactly when the
+  run would: not for a file whose object is stored outside KMS, which the run
+  reads, nor for files `--skip-existing` keeps. It prints its plan, then exits
+  with the run's refusal: `dry run: restore refused: …` or
+  `dry run: download refused: …`. With `--json` the plan is still on stdout,
+  with the refusal as `read_refused`. It used to exit `0` and say nothing of
+  it. A dry run's refusals of the destination (`⚠️  Would refuse: …`,
+  `would_refuse` and `may_refuse`) still exit `0`.
 - **A flag that doesn't apply is a usage error** (since v0.51.0), rather than
   being ignored: for example `upload --tier-max` without `--auto-tier`,
   `upload --fail-on` without `--check-access`, `cost report --period` with

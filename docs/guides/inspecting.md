@@ -447,6 +447,24 @@ unchanged. A manifest a release before v0.44.0 stored at the
 the manifest, so a `prune` it overlaps isn't refused. A signal that stops
 such a run exits `130` or `143`, as below, since it stores nothing.
 
+Since v0.55.0 a balance moves a file only to a shard it leaves smaller than
+the shard it moves from was. A move that leaves the two the same size only
+swaps them, so a balance makes one only to move the last file out of a chunk
+it has already moved others out of: that frees the chunk, and the bytes moved
+out of it stop being stored twice. `--execute` and `--dry-run` move nothing
+when the plan's moves wouldn't lower the imbalance ratio. Such a run says
+`No rebalancing possible - moving whole files can't lower the imbalance`
+and, with `--execute`, stores nothing, as above
+([#2629](https://github.com/scttfrdmn/cargoship/issues/2629)). A file isn't
+split across shards, so an upload of one file, or a version of a dataset
+that changed one file, is as imbalanced after any balance, and the
+analysis says so rather than recommend one. Before, such a run rewrote the
+file's chunk into another shard and deleted the original, `4.00x → 4.00x`,
+again on every run, or carried out a plan that raised the ratio, such as
+`2.50x → 2.75x`. Each run uploaded the moved bytes again and deleted a chunk
+early, which in a class with a minimum storage duration is billed as
+early deletion.
+
 When a step fails before the updated manifest is stored, such as writing a
 new chunk or the manifest itself, `--execute` deletes the new chunks it wrote,
 and the previous manifest stays as it was. A new chunk it can't delete is

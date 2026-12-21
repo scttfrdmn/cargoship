@@ -823,7 +823,7 @@ version instead.
 				// ID check's listing) saved none.
 				return &syncInterruptedError{InterruptedError: &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID},
 					partial: pipelineConfig.EnablePartialManifest, saved: resumableState(pipelineConfig.UploadID),
-					started: syncStored(result)}
+					started: syncStored(result), trust: resumeTrustFlags(pipelineConfig.PreviousUploadID, trustPlaintext, trustKeys)}
 			} else if sig != nil {
 				// After the sync completed, or as it failed on its own (#2038
 				// review), as upload says it.
@@ -3819,10 +3819,33 @@ func syncResultError(result *pipeline.Result) error {
 // when the run stored anything in S3 (syncStored). #2627: started was set
 // once the pipeline reached its stages, so a run stopped before its first
 // store said it kept stored objects, which `cargoship delete` removes, when S3
-// held nothing of it.
+// held nothing of it. trust is the trust flags the resume needs again
+// (resumeTrustFlags, #2620).
 type syncInterruptedError struct {
 	*InterruptedError
 	partial, saved, started bool
+	trust                   string
+}
+
+// resumeTrustFlags are the flags `cargoship resume` needs again to resume a
+// sync run with --trust-plaintext-manifest, trustPlaintext, or
+// --trust-manifest-key, keys, that builds on the version previousUploadID
+// (#2620), each with a leading space; "" for a sync that builds on none,
+// whose resume judges no version, or was run with neither. The sync's
+// message said to run `cargoship resume <id>`, which refused the version
+// the sync was told to trust.
+func resumeTrustFlags(previousUploadID string, trustPlaintext bool, keys []string) string {
+	if previousUploadID == "" {
+		return ""
+	}
+	var b strings.Builder
+	if trustPlaintext {
+		b.WriteString(" --trust-plaintext-manifest")
+	}
+	for _, k := range keys {
+		b.WriteString(" --trust-manifest-key " + shellArg(k))
+	}
+	return b.String()
 }
 
 // syncStored reports whether an interrupted sync's run, result, stored
@@ -3843,10 +3866,13 @@ func (e *syncInterruptedError) Error() string {
 		return fmt.Sprintf("sync upload %s interrupted by %s before it stored anything: nothing is kept and no resume "+
 			"state was saved, so running the sync again is all it takes", e.UploadID, name)
 	case !e.started:
-		// #2627: only the local state, which a resume starts over from.
+		// #2627: only the local state, which a resume starts over from. Its
+		// resume judges the version the sync builds on, so it takes the trust
+		// flags the sync was run with (#2620).
 		return fmt.Sprintf("sync upload %s interrupted by %s before it stored anything in S3: only its local resume "+
-			"state is kept, so `cargoship resume %s` starts the upload over, as running the sync again does. "+
-			"`cargoship resume clean %s` removes the state", e.UploadID, name, shellArg(e.UploadID), shellArg(e.UploadID))
+			"state is kept, so `cargoship resume %s%s` starts the upload over, as running the sync again does. "+
+			"`cargoship resume clean %s` removes the state", e.UploadID, name, shellArg(e.UploadID), e.trust,
+			shellArg(e.UploadID))
 	case !e.saved:
 		return fmt.Sprintf("sync upload %s interrupted by %s: what it stored so far is kept, but no resume state was "+
 			"saved, so `cargoship resume` can't continue it. Run the sync again, which uploads the changes as a new "+
@@ -3857,9 +3883,9 @@ func (e *syncInterruptedError) Error() string {
 		kept = "what it stored so far and the resume state are kept, but a sync with --writer-id saves no partial manifest"
 		resume = "finish it, uploading its changes again"
 	}
-	return fmt.Sprintf("sync upload %s interrupted by %s: %s; run `cargoship resume %s` to %s. Running the sync "+
+	return fmt.Sprintf("sync upload %s interrupted by %s: %s; run `cargoship resume %s%s` to %s. Running the sync "+
 		"again instead uploads the changes as a new upload, and leaves this one's objects stored until "+
-		"`cargoship delete` removes them", e.UploadID, name, kept, shellArg(e.UploadID), resume)
+		"`cargoship delete` removes them", e.UploadID, name, kept, shellArg(e.UploadID), e.trust, resume)
 }
 
 // Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and

@@ -219,6 +219,25 @@ func NewManager() *Manager {
 // AutomaticEnv() used to let a variable such as "CARGOSHIP_AWS.REGION" beat the
 // file, which the docs say nothing can.
 func (m *Manager) LoadConfig(configPath string) error {
+	if err := m.ReadConfig(configPath); err != nil {
+		return err
+	}
+
+	// Validate configuration
+	if err := m.validateConfig(); err != nil {
+		return fmt.Errorf("config validation failed: %w", err)
+	}
+
+	return nil
+}
+
+// ReadConfig reads the configuration from the config file over the defaults,
+// as LoadConfig does, but doesn't validate it (#2616): config --validate
+// checks the file as the commands check it, key by key, and reports each
+// value they don't read rather than stop at the first. A key whose value
+// can't be decoded into Config is named in the error and keeps its default;
+// the others are still read.
+func (m *Manager) ReadConfig(configPath string) error {
 	m.configPath = configPath
 
 	// Set up viper
@@ -239,18 +258,31 @@ func (m *Manager) LoadConfig(configPath string) error {
 			return fmt.Errorf("failed to read config file %s: %w", resolved, err) // #1349: name it
 		}
 	}
+	m.readBoolsAsTheCommands()
 
 	// Unmarshal into struct
 	if err := m.viper.Unmarshal(m.config); err != nil {
 		return fmt.Errorf("failed to unmarshal config: %w", err)
 	}
-
-	// Validate configuration
-	if err := m.validateConfig(); err != nil {
-		return fmt.Errorf("config validation failed: %w", err)
-	}
-
 	return nil
+}
+
+// readBoolsAsTheCommands sets each boolean key the commands read
+// (ReadFileSettings) that the file gives as a string, a YAML 1.1 boolean such
+// as yes or off, to the boolean decodeBool reads it as (#2616). The commands
+// read and enforce security.require_encryption: yes, and the struct decode
+// refused it, so config --validate, --show and --edit failed on a file every
+// other command took.
+func (m *Manager) readBoolsAsTheCommands() {
+	for _, key := range []string{requireEncryptionKey, sseEncryptionKey} {
+		s, ok := m.viper.Get(key).(string)
+		if !ok {
+			continue
+		}
+		if b, err := decodeBool(&yaml.Node{Kind: yaml.ScalarNode, Value: s}); err == nil {
+			m.viper.Set(key, b)
+		}
+	}
 }
 
 // setDefaults sets default values in viper
@@ -359,18 +391,11 @@ func (m *Manager) validateConfig() error {
 		return fmt.Errorf("cargohold.compression_level must be between 1 and 22 (zstd range)")
 	}
 
-	// Validate Magika settings if enabled (Issue #30)
-	if m.config.Magika.Enabled {
-		if m.config.Magika.BatchSize < 1 || m.config.Magika.BatchSize > 10000 {
-			return fmt.Errorf("magika.batch_size must be between 1 and 10000")
-		}
-
-		if _, err := time.ParseDuration(m.config.Magika.Timeout); err != nil {
-			return fmt.Errorf("invalid magika.timeout: %w", err)
-		}
-	}
-
-	return nil
+	// Validate Magika settings (Issue #30) as the commands do (#2616): a
+	// timeout that isn't above zero, enabled or not, and any batch_size,
+	// which the detector defaults below 1. This refused a batch_size of 0
+	// and passed a timeout of 0s, which every command refuses.
+	return m.config.Magika.check()
 }
 
 // GetConfig returns the current configuration

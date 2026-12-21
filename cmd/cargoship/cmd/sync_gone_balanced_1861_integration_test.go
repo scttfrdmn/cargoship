@@ -55,8 +55,10 @@ func emptiedRootWriter(t *testing.T, e *uploadEmulator, older bool) (p syncRunPa
 	// Which chunk a balance moves depends on the shard layout: balance until
 	// v1's root is empty. #1976 review round 3: a balance chunk in the
 	// second of v2's backup isn't taken for one, so they list after it.
+	// #2629: v2 is made imbalanced again first, so each balance moves files.
 	nextListedSecond(t)
 	for i := 0; i < 4 && len(e.keysUnder(t, p.prefix, v1)) > 0; i++ {
+		e.reimbalance(t, p.prefix, v2, nil)
 		out, err := e.balance(t, p.prefix, v2, nil, "--execute", "--yes", "--threshold", "1")
 		require.NoError(t, err, out)
 	}

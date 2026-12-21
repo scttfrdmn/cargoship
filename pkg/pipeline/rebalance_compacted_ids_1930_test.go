@@ -225,14 +225,23 @@ func TestInspectSourceChunks_ACompactedManifestsChunksByKey(t *testing.T) {
 // TestCreateRebalancePlan_CountsACompactedManifestsChunksByKey: the plan of a
 // balance that moves a file from each of a compacted manifest's two chunks 0
 // of shard 0 affects two chunks. It counted one, by ID.
+//
+// #2629: with a.txt and c.txt alone over four shards, a.txt is the only file
+// of its chunk and the larger one, so once c.txt moves, moving a.txt to an
+// empty shard only swaps the two and isn't planned. A third file in shard 0
+// and one in shard 1 raise the average, so a.txt fits an empty shard's
+// deficit and both move.
 func TestCreateRebalancePlan_CountsACompactedManifestsChunksByKey(t *testing.T) {
 	m, _, _ := compactedPair(t)
-	var size int64
-	for _, f := range m.Files {
-		size += f.Size
-	}
+	m.Files = append(m.Files,
+		manifest.FileEntry{Path: "d.txt", Size: 40, ShardID: 0, S3Key: "uploads/v2/shard-0/chunk-1.tar"},
+		manifest.FileEntry{Path: "e.txt", Size: 64, ShardID: 1, S3Key: "uploads/v2/shard-1/chunk-0.tar"})
 	m.ShardCount = 4
-	m.Shards = []manifest.ShardEntry{{ID: 0, UncompressedSize: size, FileCount: 2}, {ID: 1}, {ID: 2}, {ID: 3}}
+	m.Shards = []manifest.ShardEntry{{ID: 0}, {ID: 1}, {ID: 2}, {ID: 3}}
+	for _, f := range m.Files {
+		m.Shards[f.ShardID].UncompressedSize += f.Size
+		m.Shards[f.ShardID].FileCount++
+	}
 	balance, err := AnalyzeShardBalance(m, 1.0)
 	require.NoError(t, err)
 	plan, err := createRebalancePlan(m, balance, 1.0)

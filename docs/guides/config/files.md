@@ -17,7 +17,8 @@ list, with what each key does and which commands read it, is
 [Which keys are read](/reference/configuration#which-keys-are-read) in the
 configuration reference.
 
-Every other key is accepted, and `config --validate` checks its value, but it has
+Every other key is accepted, and `config --validate` checks its value (a value
+that isn't valid is a warning, since no command refuses it), but it has
 **no effect**: no command reads it. So that a setting you rely on isn't silently
 ignored, each run names the file's unread keys on stderr, and
 `cargoship config --validate` lists them all and counts each as a warning (it
@@ -31,6 +32,29 @@ six-class list an older setup wrote (see below). `config --validate` reports eac
 as an error and exits `2`, as the commands do. Before v0.54.0 it passed such a
 file, with a warning or none
 ([#2330](https://github.com/scttfrdmn/cargoship/issues/2330)).
+
+`config --validate` reads the file as the other commands read it, so it refuses,
+exit `2`, exactly the files one of them refuses to run with, and passes the rest.
+Before v0.55.0 it decoded the file its own way
+([#2616](https://github.com/scttfrdmn/cargoship/issues/2616)): it called a file
+with a `magika.timeout` of `0s` valid while every command refused it, failed with
+exit `1` and no report on a `security.require_encryption: yes` that the commands
+read and enforce, and failed on values of keys no command reads. It now also
+checks `cost_control.upload_history_location` as `cost history` does: a relative
+path is an error.
+
+`config --show` and `config --edit` agree with it. `--show` prints a file that
+every command can read, a value of a key no command reads included (one that
+doesn't decode is shown as its default, with a warning on stderr). It refuses a
+file the commands can't read, exit `2`, as `--validate` does. `--edit` opens the
+editor on any file, one that doesn't load included, and checks the result as the
+commands do. Before v0.55.0 both loaded the file with checks of their own first
+([#2616](https://github.com/scttfrdmn/cargoship/issues/2616)). `--show` failed,
+exit `1`, on a value `--validate` only warned of, such as a `logging.level` of
+`loud` or an `upload.max_concurrency` of `0`. It printed a file the commands
+refuse, such as one with a quoted `"true"`, with a warning. `--edit --file`
+failed on such a value too, or on a file that didn't parse, and never opened
+the editor.
 
 The rest of `cost_control` is not read either. Budgets live in the budget store: set them with
 `cargoship budget set <project> --cost USD --volume GB`, or `budget set --global`
@@ -55,7 +79,10 @@ them: no file is left out for its extension or size, and no region or storage
 class is refused. A file that sets any of them is refused, exit `2`, by those
 same commands, with `--ignore-budget` too, since they aren't budgets
 ([#2318](https://github.com/scttfrdmn/cargoship/issues/2318)). Remove them from
-the file; `security.require_encryption` is enforced and can stay. Every other
+the file; `security.require_encryption` is enforced and can stay. Every run's
+warning names them as policies the writers refuse, not among the keys with no
+effect (before v0.55.0 it said they had none,
+[#2628](https://github.com/scttfrdmn/cargoship/issues/2628)). Every other
 command only warns about them, a dry run included, and so do `balance --execute`
 and `dataset prune`, which repack or rewrite what is already stored. A key set to
 a value that restricts nothing (no value, an empty list, or a `max_file_size` of
@@ -106,7 +133,8 @@ If a YAML config exists but can't be read or parsed, every command refuses to
 run (exit `2`), naming the file and the parse error. Running without it would
 drop every key in it, `security.require_encryption` and the budget store
 included. `cargoship config --validate` and `config --edit` still run, so you
-can find and fix the problem; help and shell completion work too. With no
+can find and fix the problem (`config --show` refuses the file as the commands
+do, exit `2`); help and shell completion work too. With no
 config file at all, commands use their defaults.
 
 ::: warning Changed in v0.47.0
@@ -165,15 +193,16 @@ cargoship config --validate --file ~/.cargoship.yaml
 cargoship config --validate-detailed
 ```
 
-`--validate` checks the file parses and its values are valid, and lists which of
-its keys CargoShip reads and which have no effect. `--validate-detailed` does the
+`--validate` checks the file as the other commands do, refusing (exit `2`) what
+they refuse, and lists which of its keys CargoShip reads and which have no effect. `--validate-detailed` does the
 same and also tests your AWS credentials (before v0.51.0 it didn't read the
 file on its own, so it reported a region the file sets as not set). It tests
 bucket access only for a `storage.default_bucket` in the file, a key nothing
 else reads; use `cargoship access-check s3://BUCKET/PREFIX` to check a bucket you
 actually use. A key no command reads (`storage.default_bucket`, and every
 `upload`, `metrics`, `logging` and `cargohold` key, defaults included) is shown
-with ℹ️ rather than ✅, and says it isn't read; its value is still checked. The summary's warning count
+with ℹ️ rather than ✅, and says it isn't read; its value is still checked, and
+one that isn't valid is a ⚠️ warning (before v0.55.0, an error, exit `1`). The summary's warning count
 is the ⚠️ check lines above it plus each key listed as set and not read. Before
 v0.52.0 it left those keys out, so a file whose keys were all unread could report
 `Warnings: 0` under the list of them, and it ticked ✅ beside defaults nothing reads

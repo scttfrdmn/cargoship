@@ -82,7 +82,8 @@ func TestConfigCommand_StorageClassAsTheWritersRead(t *testing.T) {
 	configHome(t, "storage:\n  default_storage_class: REDUCED_REDUNDANCY\n")
 	out, err = runRootAll(t, "config", "--validate")
 	require.Error(t, err, "REDUCED_REDUNDANCY is refused by every writer:\n%s", out)
-	assert.Contains(t, err.Error(), "invalid storage class")
+	assert.Equal(t, ExitUsage, ExitCode(err), "as the writers refuse it (#2616): %v", err)
+	assert.Contains(t, out, `storage.default_storage_class "REDUCED_REDUNDANCY" is not a storage class`)
 }
 
 // TestConfigGenerate_RefusesTheOtherModes pins #1651 item 8: config

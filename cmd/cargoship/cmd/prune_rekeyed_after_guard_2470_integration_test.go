@@ -85,7 +85,7 @@ func TestPrune_RefusesAVersionABalanceRekeyedAfterItsGuard(t *testing.T) {
 			if tc.legacy {
 				prefix += "-legacy"
 				balanceSettings(t)
-				_, ids, dataset = legacyChain(t, e, prefix, 3)
+				_, ids, dataset = legacyChangingChain(t, e, prefix, 3, 2) // #2629: two files to move
 				rekey = func(id string) (string, error) { return e.balanceVia(prefix, id, http.DefaultTransport) }
 			} else {
 				src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2470 a, v1\n",
@@ -129,6 +129,7 @@ func TestPrune_RefusesAVersionABalanceRekeyedAfterItsGuard(t *testing.T) {
 			require.NoError(t, rekeyErr, "the balance: %s", rekeyOut)
 			mu.Unlock()
 			if tc.legacy {
+				requireMovedFiles(t, rekeyOut)
 				require.Contains(t, rekeyOut, "Removed the pre-#1012 manifest", "the balance moved the manifest")
 			}
 			require.Error(t, err, out)
