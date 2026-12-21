@@ -67,14 +67,23 @@ func cutShaped(err error) bool {
 		return false
 	}
 	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, errShortBody) || errors.Is(err, net.ErrClosed) ||
-		errors.Is(err, syscall.ECONNRESET) {
+		connReset(err) {
 		return true
 	}
-	// Said, not wrapped: http2's error isn't exported, and a %v keeps only
-	// the words.
+	// Said, not wrapped, where there is no error to match: http2's isn't
+	// exported, and a %v of net.ErrClosed keeps only its words. A reset has
+	// its errno, and is matched by it (connReset).
 	msg := err.Error()
-	return strings.Contains(msg, "http2: response body closed") || strings.Contains(msg, net.ErrClosed.Error()) ||
-		strings.Contains(msg, "connection reset by peer")
+	return strings.Contains(msg, "http2: response body closed") || strings.Contains(msg, net.ErrClosed.Error())
+}
+
+// connReset is whether err holds a connection reset's errno: ECONNRESET,
+// or, on Windows, WSAECONNRESET (wsaReset), which a reset gives there, as
+// "An existing connection was forcibly closed by the remote host" (#2646
+// review, seventh round). It was matched by Unix's words, "connection reset
+// by peer", so a reset a Ctrl-C caused on Windows was the file's own.
+func connReset(err error) bool {
+	return errors.Is(err, syscall.ECONNRESET) || wsaReset(err)
 }
 
 // s3Answered is whether err holds an S3 error with a service code, as

@@ -316,11 +316,14 @@ func TestS3Body_SaysHowItEnded(t *testing.T) {
 
 // TestCutShaped pins the classifier of the error a GET or its body's read
 // fails with (the #2646 review's fifth round): what cutting the request
-// gives, and not a timeout, a failure to connect or an S3 error.
+// gives, and not a timeout, a failure to connect or an S3 error. The seventh
+// round: a reset is matched by its errno, ECONNRESET, or WSAECONNRESET on
+// Windows, which Unix's words, "connection reset by peer", missed there.
 func TestCutShaped(t *testing.T) {
 	opErr := func(err error) error {
 		return &smithy.OperationError{ServiceID: "S3", OperationName: "GetObject", Err: err}
 	}
+	wsaReset, onWindows := wsaReset2646()
 	tests := []struct {
 		name string
 		err  error
@@ -333,7 +336,10 @@ func TestCutShaped(t *testing.T) {
 		{"a closed connection", fmt.Errorf("read: %w", net.ErrClosed), true},
 		{"a closed connection, said", fmt.Errorf("read: %v", net.ErrClosed), true},
 		{"a reset", &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}, true},
-		{"a reset, said", errors.New("read tcp 127.0.0.1:1->127.0.0.1:2: read: connection reset by peer"), true},
+		{"a reset on Windows", &net.OpError{Op: "wsarecv", Net: "tcp", Err: os.NewSyscallError("wsarecv", wsaReset)},
+			onWindows},
+		{"a reset on Windows, from S3's read", opErr(fmt.Errorf("read body: %w", &net.OpError{Op: "wsarecv", Net: "tcp",
+			Err: os.NewSyscallError("wsarecv", wsaReset)})), onWindows},
 		{"an HTTP/2 body closed", errors.New("http2: response body closed"), true},
 		{"nothing", nil, false},
 		{"a deadline", opErr(fmt.Errorf("operation error: %w", context.DeadlineExceeded)), false},
@@ -349,6 +355,10 @@ func TestCutShaped(t *testing.T) {
 		{"an S3 AccessDenied beside the cancellation", errors.Join(opErr(&smithy.GenericAPIError{Code: "AccessDenied"}),
 			context.Canceled), false},
 		{"anything else", errors.New("cargoship-test 2646: something else"), false},
+		// A reset has an errno to match, so its words alone aren't one.
+		{"a reset, said", errors.New("read tcp 127.0.0.1:1->127.0.0.1:2: read: connection reset by peer"), false},
+		{"a reset on Windows, said", errors.New("read tcp 127.0.0.1:1->127.0.0.1:2: wsarecv: An existing connection was " +
+			"forcibly closed by the remote host."), false},
 	}
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, cutShaped(tt.err), tt.name)
