@@ -9,6 +9,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -68,7 +69,7 @@ func rootedKeysOf(ctx context.Context, c s3ListObjectsAPI, bucket, prefix string
 	keys, manifests = make(map[string]bool), make(rootedRoots)
 	for _, id := range ids {
 		for _, root := range rootedRootsOf(prefix, id) {
-			pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+			pages := s3list.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
 				Prefix: aws.String(root)})
 			for pages.HasMorePages() {
 				page, lerr := pages.NextPage(ctx)

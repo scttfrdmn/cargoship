@@ -98,14 +98,25 @@ credentials the cron user sees are the ones you configured in
 [AWS setup](/start/aws-setup) (cron has a minimal environment — `AWS_PROFILE` may
 need setting in the crontab).
 
-Alert on a non-zero exit, but tell the two kinds of exit `1` apart:
+Alert on a non-zero exit, but tell these three apart:
 
-- **A failed sync** writes no version. There's nothing to resume after one: the
-  next run compares against the last good version and uploads what's still
-  missing.
-- **A sync that left files out** (since v0.53.0) wrote its version, without the
-  files that changed while it read them. See
+- **A failed sync** (exit `1`) writes no version. There's nothing to resume
+  after one: the next run compares against the last good version and uploads
+  what's still missing.
+- **A sync that left files out** (exit `1`, since v0.53.0) wrote its version,
+  without the files that changed while it read them. See
   [When a sync leaves files out](#when-a-sync-leaves-files-out) below.
+- **An interrupted sync** (exit `130` or `143`, since v0.54.0) was stopped by
+  `SIGINT` or `SIGTERM`, as a `systemctl stop`, a shutdown or a timeout sends
+  it (`timeout` itself exits `124` then, unless given `--preserve-status`). It
+  wrote no version, but it keeps what it stored, its partial manifest and its
+  resume state, and its error names the way on: `cargoship resume <upload-id>`
+  continues it. The next scheduled run doesn't: it uploads the changes as a new
+  upload, and leaves the interrupted one's objects stored, and billed, until
+  `cargoship delete` removes them (see
+  [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload)).
+  A sync stopped before its first write stored nothing, and says that running
+  it again is all it takes.
 
 ::: warning When a scheduled sync fails
 Since v0.51.0 these refusals stop a scheduled `sync` with exit `1`, every run, until
@@ -128,6 +139,19 @@ you deal with them (see [An empty or shrinking source is refused](/guides/sync#a
   objects that are missing, and names the objects and the files that don't
   restore. Run `cargoship sync --force` once, to upload every file as a full
   version. A file the source no longer holds can't be uploaded again.
+- **A change of KMS key** (since v0.54.0,
+  [#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). A sync builds
+  only on encrypted manifests (`--encrypt-manifest`) sealed under its own
+  `--kms-key-id` or a key it is told to trust, and judges a version it seals
+  over a plaintext one by the key of the data below. So where manifests are
+  encrypted, or a sync starts encrypting them, a move to a new key, with
+  `--kms-key-id NEW` or an alias re-pointed at a new key, is refused on each
+  run, naming both keys. Pass `--trust-manifest-key OLD_KEY_ARN` on each
+  run while a version under the old key is in the chain, or run `cargoship sync
+  --force --kms-key-id NEW --encrypt-manifest` once: later runs build on that
+  full version and need no flag. If the old key is the account's `aws/s3` key,
+  write the full version rather than trust it. See
+  [Envelope-encrypt the manifest](/guides/features/encryption#envelope-encrypt-the-manifest).
 
 A failed sync also deletes the objects it stored, so the role cron runs it as needs
 `s3:DeleteObject` on the prefix. Without it the objects stay, billed, under

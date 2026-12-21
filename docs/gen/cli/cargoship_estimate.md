@@ -68,7 +68,7 @@ cargoship estimate <path> [flags]
       --bandwidth float            Network bandwidth in MB/s for the upload-time estimate (0 = not set: the estimate assumes 5 MB/s)
   -f, --format string              Output format (table, json) (default "table")
   -h, --help                       help for estimate
-      --max-prefixes int           Maximum prefixes for parallel upload analysis (0 = auto)
+      --max-prefixes int           Cap on the prefix count the parallel upload analysis recommends (0 = no cap)
       --offline-pricing            Price from the built-in table, without calling the AWS Price List API (no credentials needed)
       --region string              AWS region for cost calculation (default: AWS_REGION / profile, else the config file's aws.region, else us-east-1)
       --show-comparison            Show cost comparison: naive upload vs CargoShip, as upload would store the tree (chunks, or one object per file for a small tree)
