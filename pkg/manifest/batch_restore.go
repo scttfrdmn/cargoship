@@ -1052,7 +1052,8 @@ func (a *atomicFile) tryPublish() error {
 // directory takes as the same one, refuses the rename, and that file alone
 // fails, as one the write-time check refuses does (aliasedWriteError): it
 // is left finished, for the caller to read another file's bytes from and
-// then abort (tryPublish), or to commit as another name (commitAs).
+// then abort (tryPublish), or to commit as another name (commitAs). So
+// does a look at the name that failed (errLookFailed).
 func (a *atomicFile) rename() error {
 	if !a.noReplace {
 		if err := a.root.Rename(a.tmp, a.rel); err != nil {
@@ -1066,6 +1067,12 @@ func (a *atomicFile) rename() error {
 		return nil
 	case errors.Is(err, fs.ErrExist):
 		return &aliasedWriteError{takenRefusal(a.rel)}
+	case errors.Is(err, errLookFailed):
+		// The #2640 review's third round, item 2: a look at the name that
+		// failed, as an ESTALE or a timeout on NFS or SMB, fails this file
+		// alone, as a refusal does, so a chunk's files after it are still
+		// written. It failed them all.
+		return &aliasedWriteError{fmt.Errorf("write %s: %w", a.rel, err)}
 	}
 	return withLeft(fmt.Errorf("write %s: %w", a.rel, err), a.discard())
 }

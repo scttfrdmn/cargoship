@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"io/fs"
 	"os"
@@ -21,6 +22,11 @@ var errNoExclusiveRename = errors.New("the filesystem has no rename that refuses
 // sticky or an immutable one does. The rename that replaces tells them apart
 // (renameNoReplace).
 var errExclusiveRenameRefused = errors.New("the kernel refused the rename that refuses to replace")
+
+// errLookFailed is renameAfterLook's error where its look at newname failed
+// with something other than nothing there. The publish renames nothing, and
+// the file fails alone, as a refusal does (atomicFile.rename).
+var errLookFailed = errors.New("couldn't look for a file at the name")
 
 // device is the filesystem a restore's temporary file is on (deviceOf), when
 // known.
@@ -96,7 +102,7 @@ func renameNoReplace(root *os.Root, p *publishes, dev device, oldname, newname s
 // Only an Lstat that finds nothing renames (the #2640 review's second round,
 // item 1). Any failure was taken for nothing there, so on NFS or SMB an
 // ESTALE, an EIO or a timeout while sub/A.txt was there merged sub/a.txt
-// into it. Any other failure is the publish's.
+// into it. Any other failure is the publish's, and wraps errLookFailed.
 func (p *publishes) renameAfterLook(root *os.Root, oldname, newname string) error {
 	l := p.dirLock(path.Dir(newname))
 	l.Lock()
@@ -113,7 +119,7 @@ func (p *publishes) renameAfterLook(root *os.Root, oldname, newname string) erro
 	case err == nil:
 		return &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: fs.ErrExist}
 	case !errors.Is(err, fs.ErrNotExist):
-		return &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: err}
+		return &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: fmt.Errorf("%w: %w", errLookFailed, err)}
 	}
 	return root.Rename(oldname, newname)
 }

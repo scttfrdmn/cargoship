@@ -69,13 +69,17 @@ func TestRenameNoReplace_ALookThatFailsRenamesNothing(t *testing.T) {
 
 // TestBatchRestore_ALookThatFailsFailsTheFile is item 1 in a restore: the
 // file whose look failed fails with that reason, its temporary file is
-// removed, and what is at its name is left. It fails as a publish whose
-// rename fails does, so in a chunk the files after it fail with it; here it
-// is the chunk's last.
+// removed, and what is at its name is left. The review's third round, item
+// 2: it fails alone, as a refusal does, and the files after it in its chunk
+// are restored. It failed as a publish whose rename fails does, so one
+// ESTALE or timeout on the third file of a chunk of a thousand failed the
+// rest of the chunk too.
 func TestBatchRestore_ALookThatFailsFailsTheFile(t *testing.T) {
 	files := []file2615{
 		{"sub/b.txt", []byte("cargoship-test 2640 b\n")},
 		{"sub/A.txt", []byte("cargoship-test 2640 upper-case A\n")},
+		{"sub/c.txt", []byte("cargoship-test 2640 c\n")},
+		{"sub/d.txt", []byte("cargoship-test 2640 d\n")},
 	}
 	for _, layout := range []string{"chunked", "framed", "direct"} {
 		t.Run(layout, func(t *testing.T) {
@@ -98,12 +102,19 @@ func TestBatchRestore_ALookThatFailsFailsTheFile(t *testing.T) {
 
 			stats, err := se.BatchRestore(restoreCtx(t), paths2615(files), dest)
 			require.NoError(t, err)
-			assert.Equal(t, int64(1), stats.Restored, "reasons: %v", stats.Errors)
+			assert.Equal(t, int64(3), stats.Restored, "the others are restored; reasons: %v", stats.Errors)
 			assert.Equal(t, int64(1), stats.Failed)
-			assert.Contains(t, strings.Join(stats.Errors, "\n"), errStale2640.Error())
+			require.Len(t, stats.Errors, 1)
+			assert.Contains(t, stats.Errors[0], "sub/A.txt")
+			assert.Contains(t, stats.Errors[0], errStale2640.Error())
 			got, err := os.ReadFile(filepath.Join(dest, "sub", "A.txt"))
 			require.NoError(t, err)
 			assert.Equal(t, "cargoship-test 2640: there since\n", string(got), "what is there is left")
+			for _, f := range []file2615{files[0], files[2], files[3]} {
+				got, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(f.path)))
+				require.NoError(t, err)
+				assert.Equal(t, string(f.content), string(got), "%s is restored", f.path)
+			}
 			entries, err := os.ReadDir(filepath.Join(dest, "sub"))
 			require.NoError(t, err)
 			for _, e := range entries {
