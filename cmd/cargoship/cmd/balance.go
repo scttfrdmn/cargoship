@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -23,6 +24,7 @@ import (
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
+	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -173,13 +175,18 @@ refuse one that isn't, exit 1, with nothing changed: someone who may write
 to the bucket but not use the key may have stored it, with its encryption
 left out, to have balance rewrite the upload's chunks outside KMS and delete
 the ones under the key. A dry run shows its plan, or its report, and says
-the run would be refused, exit 1. --trust-plaintext-manifest balances it
-anyway, as readers read it with that flag, and --trust-manifest-key trusts a
-change of key, as readers do. A version the upload builds on that a release
-before v0.44.0 stored under /PREFIX/uploads/ is read there, as sync reads
-it; one that can't be read at all is refused, as sync refuses it. This costs
-a GET of each manifest the version builds on, and a HEAD or two of each
-version's data.
+the run would be refused, exit 1. --trust-plaintext-manifest takes such a
+manifest as genuine, as readers read it with that flag, for reading only:
+--execute still refuses an upload whose data is stored under a KMS key, as
+it would write its new chunks as the bucket stores objects by default, and
+--repair --execute one whose manifest doesn't record the key its data is
+stored under, as it stores the manifest as that records. --trust-manifest-key
+trusts a change of key, as readers do. A version the upload builds on that a
+release before v0.44.0 stored under /PREFIX/uploads/ is read there, as sync
+reads it; one that can't be read at all is refused, as sync refuses it, and
+no flag gets past that: store that version's manifest again, or write a full
+version (sync --force). This costs a GET of each manifest the version builds
+on, and a HEAD or two of each version's data.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
@@ -356,7 +363,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	var untrusted error
 	if balanceExecute || balanceDryRun || balanceRepair {
 		if untrusted = judgeBalanceChain(ctx, cmd.ErrOrStderr(), s3Client, kmsClient, bucket, prefix, m, src,
-			balanceTrust, balanceTrustKeys); untrusted != nil && balanceExecute {
+			balanceTrust, balanceTrustKeys, balanceRepair); untrusted != nil && balanceExecute {
 			return untrusted
 		}
 	}
@@ -434,25 +441,103 @@ func runBalance(cmd *cobra.Command, args []string) error {
 // each manifest m builds on with a GET, decrypted with kmsClient, which also
 // resolves an alias a version records its data key by; one a release before
 // v0.44.0 stored under the rooted prefix is read there (#2486). A version of
-// it that can't be read is refused, as sync refuses it: the versions below a
-// version with no data of its own are what it is judged by. trust is
-// --trust-plaintext-manifest, trustKeys --trust-manifest-key. warn gets the
-// guard's notes.
+// it that can't be read is refused, as sync refuses it, and no flag gets
+// past that: the versions below a version with no data of its own are what
+// it is judged by. trust is --trust-plaintext-manifest, trustKeys
+// --trust-manifest-key. warn gets the guard's notes.
+//
+// The #2641 review: trust takes a plaintext manifest as genuine for what a
+// read of it does, and balance doesn't write on that word over data under a
+// KMS key, as the guard finds it stored (ManifestStorageGuard.DataKey),
+// whatever the manifest's content records (balanceKMSRefusal).
 func judgeBalanceChain(ctx context.Context, warn io.Writer, s3Client *s3.Client, kmsClient *kms.Client, bucket,
-	prefix string, m *manifest.Manifest, src manifest.ManifestSource, trust bool, trustKeys []string) error {
+	prefix string, m *manifest.Manifest, src manifest.ManifestSource, trust bool, trustKeys []string, repair bool) error {
 	j := newChainJudge(s3Client, kmsClient, bucket, prefix, trust, trustKeys)
 	srcs := map[string]manifest.ManifestSource{m.UploadID: src}
 	chain, err := j.resolve(ctx, m, srcs, nil)
 	if err != nil {
 		return fmt.Errorf("refusing to balance %s, so nothing was changed: its version chain, which balance "+
-			"judges as a read does before it writes, can't be read: %w", m.UploadID, err)
+			"judges as a read does before it writes, can't be read: %w. No flag gets past this: store that "+
+			"version's manifest again where it was, or write a full version of the dataset (sync --force), which "+
+			"builds on none, and balance that", m.UploadID, err)
 	}
-	if _, err := j.judge(ctx, warn, chain, srcs, balanceReads); err != nil {
+	g, err := j.judge(ctx, warn, chain, srcs, balanceReads)
+	if err != nil {
 		return fmt.Errorf("refusing to balance %s, so nothing was changed: its version chain isn't one a read trusts, "+
 			"and balance would rewrite the files it names into new chunks, delete the chunks it vacates, and store "+
 			"its manifest again, on its word: %w", m.UploadID, err)
 	}
-	return nil
+	if !trust {
+		return nil
+	}
+	return balanceKMSRefusal(ctx, g, kmsClient, bucket, m, repair)
+}
+
+// balanceKMSRefusal refuses, with --trust-plaintext-manifest, the balance of
+// m when g, the guard that judged its chain, finds the data it decides
+// stored under a KMS key (DataKey), or can't tell how it is stored. Balance
+// --execute writes its new chunks as the bucket stores objects by default,
+// and deletes the ones they replace: under the key, from a manifest a read
+// took as genuine only on request. --repair --execute stores m as its content
+// records (manifest.Manifest.UploadToS3), so it is refused unless m records
+// its data under that key: it then stores m under it. Data under the AWS
+// managed key, which no manifest names, is refused for --execute alone.
+func balanceKMSRefusal(ctx context.Context, g *manifest.ManifestStorageGuard, kmsClient *kms.Client, bucket string,
+	m *manifest.Manifest, repair bool) error {
+	object, enc, err := g.DataKey(ctx)
+	if err != nil {
+		return fmt.Errorf("refusing to balance %s, so nothing was changed: --trust-plaintext-manifest takes its manifest "+
+			"as genuine for reading, and balance writes only on data it sees stored, which it couldn't: %w",
+			m.UploadID, err)
+	}
+	if object == "" || !enc.KMS() {
+		return nil
+	}
+	if repair {
+		recorded := ""
+		if m.Encryption != nil {
+			recorded = m.Encryption.DataKMSKeyID
+		}
+		same, err := recordsKey(ctx, kmsClient, recorded, enc.KMSKeyID)
+		if err != nil {
+			return fmt.Errorf("refusing to balance %s, so nothing was changed: its data is stored %s (s3://%s/%s), "+
+				"and the key its manifest records it under, %s, couldn't be resolved to compare: %w",
+				m.UploadID, enc, bucket, object, recorded, err)
+		}
+		if same || enc.KMSKeyID == "" {
+			return nil
+		}
+	}
+	what := "--execute would write its new chunks as the bucket stores objects by default, and delete the ones " +
+		"they replace"
+	if repair {
+		what = "--repair --execute would store the manifest as its content records, which isn't under that key"
+	}
+	return fmt.Errorf("refusing to balance %s, so nothing was changed: %w: its data is stored %s (s3://%s/%s), and "+
+		"--trust-plaintext-manifest takes its manifest, which a read refuses, as genuine for reading only. Balance "+
+		"%s. Write a version stored under the key first (sync --force writes a full one), then balance it without "+
+		"the flag", m.UploadID, manifest.ErrManifestDowngrade, enc, bucket, object, what)
+}
+
+// recordsKey reports whether recorded, the KMS key a manifest records its
+// data under, is key, the key S3 reports the data stored under: by
+// encryption.SameKey, or for an alias, by the key kmsClient resolves it to.
+func recordsKey(ctx context.Context, kmsClient *kms.Client, recorded, key string) (bool, error) {
+	switch {
+	case recorded == "" || key == "":
+		return false, nil
+	case encryption.SameKey(recorded, key):
+		return true, nil
+	case !strings.HasPrefix(recorded, "alias/") && !strings.Contains(recorded, ":alias/"):
+		return false, nil
+	case kmsClient == nil:
+		return false, fmt.Errorf("no KMS client to resolve %s", recorded)
+	}
+	out, err := kmsClient.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(recorded)})
+	if err != nil {
+		return false, fmt.Errorf("describe KMS key %s: %w", recorded, err)
+	}
+	return out.KeyMetadata != nil && encryption.SameKey(aws.ToString(out.KeyMetadata.Arn), key), nil
 }
 
 // balanceReads names the upload a balance reads in refuseUnclaimedSeal's

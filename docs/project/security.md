@@ -680,11 +680,15 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   it names into new chunks outside KMS and delete the chunks under the key. One
   stored outside KMS that kept its encryption had `--repair --execute` store it
   again under the key it records, with the operator's credentials, and readers
-  then trusted it. `--trust-plaintext-manifest` balances such a chain anyway,
-  and `--trust-manifest-key` trusts a change of key, as readers take them. Pass
-  either only once you know the manifest is genuine. A version the upload
-  builds on is read as `sync` reads it, under the rooted prefix too (#2486),
-  and one that can't be read is refused, as `sync` refuses it.
+  then trusted it. `--trust-plaintext-manifest` and `--trust-manifest-key`
+  take such a chain as readers take it. Pass either only once you know the
+  manifest is genuine. Even then, balance doesn't write on data stored under a
+  KMS key on a manifest a read refuses: `--execute` refuses it, since it writes
+  its new chunks as the bucket stores objects by default, and so does
+  `--repair --execute`, unless the manifest records the key its data is stored
+  under. A version the upload builds on is read as `sync` reads it, under the
+  rooted prefix too (#2486). One that can't be read is refused, as `sync`
+  refuses it, and no flag gets past that.
 - **Data stored over since its manifest.** A version is judged by the first of
   its data objects found (of up to three it samples). One outside KMS shows no
   key. So someone who can write

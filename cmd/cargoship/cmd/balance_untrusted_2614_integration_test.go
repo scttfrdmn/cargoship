@@ -98,12 +98,15 @@ func TestBalance_RefusesAPlantedManifest(t *testing.T) {
 		assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
 		assert.ElementsMatch(t, before, e.keys(t, prefix))
 	})
-	t.Run("--trust-plaintext-manifest takes it as genuine", func(t *testing.T) {
+	t.Run("--trust-plaintext-manifest takes it as genuine, for reading only", func(t *testing.T) {
+		// The #2641 review, 9: balance doesn't write on that word over data
+		// under a KMS key (TestBalance_TrustDoesNotRewriteDataUnderAKey).
 		out, err := e.balance(t, prefix, m.UploadID, nil, "--dry-run", "--threshold", "1.01",
 			"--trust-plaintext-manifest")
 		t.Log(out)
-		require.NoError(t, err, out)
+		require.Error(t, err, out)
 		assert.Contains(t, out, "trusted on request")
+		assert.Contains(t, out, "as genuine for reading only")
 	})
 	t.Run("the flag applies only where balance judges the chain", func(t *testing.T) {
 		out, err := e.balance(t, prefix, m.UploadID, nil, "--trust-plaintext-manifest")

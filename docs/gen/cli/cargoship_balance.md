@@ -128,13 +128,18 @@ refuse one that isn't, exit 1, with nothing changed: someone who may write
 to the bucket but not use the key may have stored it, with its encryption
 left out, to have balance rewrite the upload's chunks outside KMS and delete
 the ones under the key. A dry run shows its plan, or its report, and says
-the run would be refused, exit 1. --trust-plaintext-manifest balances it
-anyway, as readers read it with that flag, and --trust-manifest-key trusts a
-change of key, as readers do. A version the upload builds on that a release
-before v0.44.0 stored under /PREFIX/uploads/ is read there, as sync reads
-it; one that can't be read at all is refused, as sync refuses it. This costs
-a GET of each manifest the version builds on, and a HEAD or two of each
-version's data.
+the run would be refused, exit 1. --trust-plaintext-manifest takes such a
+manifest as genuine, as readers read it with that flag, for reading only:
+--execute still refuses an upload whose data is stored under a KMS key, as
+it would write its new chunks as the bucket stores objects by default, and
+--repair --execute one whose manifest doesn't record the key its data is
+stored under, as it stores the manifest as that records. --trust-manifest-key
+trusts a change of key, as readers do. A version the upload builds on that a
+release before v0.44.0 stored under /PREFIX/uploads/ is read there, as sync
+reads it; one that can't be read at all is refused, as sync refuses it, and
+no flag gets past that: store that version's manifest again, or write a full
+version (sync --force). This costs a GET of each manifest the version builds
+on, and a HEAD or two of each version's data.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
