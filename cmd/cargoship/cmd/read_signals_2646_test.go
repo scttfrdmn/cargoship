@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"syscall"
@@ -163,6 +164,81 @@ func TestReadSignals_ACancelledCallKeepsAFailureOfItsOwn(t *testing.T) {
 				var w bytes.Buffer
 				err := signals.outcome(&w, cancelled)
 				assert.Equal(t, rd.code, ExitCode(err), "the cancelled call is the signal's: %v", err)
+			})
+		}
+	}
+}
+
+// TestReadSignals_ARefusalAfterTheReadIsItsOwn pins the #2646 review's fifth
+// round, item 4. A run whose read the signal stopped took any error it
+// returned for the interruption, so the guard's refusal reported after the
+// read, as a manifest downgrade or the data stored over (storage.Err(),
+// download's readRefusal), or the files --skip-existing kept that had gone
+// (keptGoneRetry), exited 130 or 143, to finish with a rerun, the refusal
+// only in the cause. It is the run's own error now, exit 1, with the signal
+// in a warning. The interruption replaces the read's outcome error alone,
+// or an error that wraps the cancellation and holds no failure of its own.
+func TestReadSignals_ARefusalAfterTheReadIsItsOwn(t *testing.T) {
+	stopped := func() *manifest.RestoreStats {
+		return &manifest.RestoreStats{Restored: 1, Failed: 2, Canceled: 2,
+			Errors: []string{"b.txt: " + context.Canceled.Error(), "c.txt: " + context.Canceled.Error()}}
+	}
+	for _, rd := range readers2646 {
+		refusals := map[string]func(*manifest.RestoreStats) error{
+			"a manifest downgrade": func(*manifest.RestoreStats) error {
+				return fmt.Errorf("%s refused: %w (1 file(s) whose reads weren't refused were restored to /dest)", rd.verb,
+					manifest.ErrManifestDowngrade)
+			},
+			"the data stored over": func(*manifest.RestoreStats) error {
+				return fmt.Errorf("%s refused: %w", rd.verb, manifest.ErrDataStoredOver)
+			},
+			"a downgrade beside the cancellation": func(*manifest.RestoreStats) error {
+				return fmt.Errorf("%s refused: %w", rd.verb, errors.Join(manifest.ErrManifestDowngrade, context.Canceled))
+			},
+			"files kept that had gone": func(stats *manifest.RestoreStats) error {
+				stats.KeptGone = 1
+				return keptGoneRetry(readOutcomeError(stats, rd.verb, rd.done), stats, "run the "+rd.verb+" again")
+			},
+		}
+		for name, refusal := range refusals {
+			t.Run(rd.verb+"/"+name, func(t *testing.T) {
+				signalledAfterRead2646(t, rd.sig)
+				_, signals := catchReadSignals(rd.verb, rd.done)
+				signals.at("/dest", &existingFileFlags{})
+				stats := stopped()
+				signals.read(stats)
+				refused := refusal(stats)
+
+				var w bytes.Buffer
+				err := signals.outcome(&w, refused)
+				require.Error(t, err)
+				assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+				assert.NotContains(t, err.Error(), "interrupted")
+				assert.Same(t, refused, err, "the run's own error")
+				assert.Contains(t, w.String(), signalName(rd.sig)+" arrived as the "+rd.verb+" failed on its own")
+			})
+		}
+		interrupted := map[string]func(*manifest.RestoreStats) error{
+			"the read's outcome": func(stats *manifest.RestoreStats) error {
+				return readOutcomeError(stats, rd.verb, rd.done)
+			},
+			"the read's cancellation": func(*manifest.RestoreStats) error {
+				return fmt.Errorf("%s failed: %w", rd.verb, context.Canceled)
+			},
+		}
+		for name, outcome := range interrupted {
+			t.Run(rd.verb+"/"+name, func(t *testing.T) {
+				signalledAfterRead2646(t, rd.sig)
+				_, signals := catchReadSignals(rd.verb, rd.done)
+				signals.at("/dest", &existingFileFlags{})
+				stats := stopped()
+				signals.read(stats)
+
+				var w bytes.Buffer
+				err := signals.outcome(&w, outcome(stats))
+				assert.Equal(t, rd.code, ExitCode(err), "the signal stopped the read: %v", err)
+				assert.ErrorContains(t, err, rd.verb+" interrupted by "+signalName(rd.sig))
+				assert.Empty(t, w.String())
 			})
 		}
 	}

@@ -71,7 +71,7 @@ func (m *clMock) GetObject(_ context.Context, _ *s3.GetObjectInput, _ ...func(*s
 
 // readObject reads the object at key the way a restore does, all of it.
 func readObject(se *SelectiveExtractor, key string) ([]byte, error) {
-	r, done, err := se.objectReader(context.Background(), key, &RestoreStats{})
+	r, done, _, err := se.objectReader(context.Background(), key, &RestoreStats{})
 	if err != nil {
 		return nil, err
 	}

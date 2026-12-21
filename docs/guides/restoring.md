@@ -515,20 +515,22 @@ run the same command again with `--skip-existing`, which keeps the files
 already restored. With `--overwrite` or `--skip-existing` already given, run the
 same command again. A second signal ends the command at once. It exits `130`
 or `143` only when the signal stopped every file that failed. A file counts as
-stopped by the signal only when it failed after the signal came, and failed
-the way a cut-off read fails: cancelled, cut short (an unexpected end of its
-data, or data that ended short of the size the manifest records), or with the
-connection closed or reset under it. A cut-off read can look like a truncated
-object. Running the command again settles it, since a truncated object then
-fails on its own. Any other failure is the file's own, whenever it happens:
-- a checksum or size that doesn't match the manifest, for data read in full;
+stopped by the signal only if its download was cut short: the signal came
+before the file's data arrived in full, and its download ended cancelled, with
+the connection closed or reset under it, or short of its length. Anything
+else, including a timeout or a corrupt stored object, is reported as the
+file's own failure, whenever it happens:
+- a checksum or size that doesn't match the manifest, or data that doesn't
+  decode, such as a corrupt zstd frame or a bad tar header, for data that
+  arrived in full;
+- a timeout, of the request or of its data, or a failure to connect;
 - a refusal of its path, of what is at its name, or of how its data is stored;
 - an error S3 answered with, such as `AccessDenied`, `NoSuchKey` or
-  `InvalidObjectState`;
-- data that doesn't decode, such as a corrupt zstd frame or a bad tar header.
+  `InvalidObjectState`.
 
-A restore with such a failure keeps exit `1` and its error. A warning says the
-signal came and counts any files it stopped.
+A restore with such a failure keeps exit `1` and its error, and so does one
+whose read the signal stopped when its manifest or its data's storage is then
+refused. A warning says the signal came and counts any files it stopped.
 Before v0.55.0
 the signal killed the command, and the file it was writing was left as a
 temporary file, whole or part-written, which nothing removed and a later

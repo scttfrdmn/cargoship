@@ -16,7 +16,6 @@ import (
 	"io"
 	"io/fs"
 	"maps"
-	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -32,7 +31,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/smithy-go"
 	"github.com/klauspost/compress/zstd"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
@@ -92,18 +90,19 @@ type RestoreStats struct {
 	KeptGone int64
 	// Canceled is how many of Failed a restore's cancellation stopped, as a
 	// signal stops restore and download (#2619): those that failed, once
-	// the restore's context was cancelled (canceled), with what a cut
-	// request or body gives (cutShaped). That is the cancellation, an
-	// unexpected EOF, a body that ended short of its object's recorded
-	// size, a decoder's or tar's truncation above them, or the transport's
-	// failure, as "http2: response body closed". A command takes the
+	// the restore's context was cancelled (canceled), because their S3 read
+	// didn't arrive in full. Their GET or its body was cut (s3Body): it
+	// ended at the cancellation, a closed or reset connection, an
+	// unexpected EOF, or a clean end short of the length the answer
+	// declared, or, when it declared none, the size the manifest records;
+	// whatever a decoder, tar or a digest made of that cut. Or the
+	// cancellation stopped them before their read. A command takes the
 	// restore for stopped by the signal only when every file it failed
 	// failed so (#2646 review): one that failed on its own keeps its exit
-	// code. A failure of the file's own never counts, whenever it is
-	// recorded (the review's third and fourth rounds): a checksum or a size
-	// of data read in full that doesn't match, a refusal (ownFailure), an
-	// S3 error with a service code, as AccessDenied, or a decoder's or
-	// tar's error that isn't a truncation.
+	// code. The #2646 review's fifth round: a failure of a read that
+	// arrived in full never counts, whenever it is recorded, nor a timeout
+	// of any kind, an S3 error, a refusal, or the guard's verdict on the
+	// data's storage. In doubt, a failure is the file's own.
 	Canceled int64
 	// canceled is whether the restore's context is cancelled (batchRestore):
 	// nil for a RestoreStats a caller built.
@@ -2838,69 +2837,25 @@ func trustRefusal(err error) bool {
 	return (errors.Is(err, ErrManifestUnchecked) || errors.Is(err, ErrAliasUnresolved)) && !errors.Is(err, context.Canceled)
 }
 
-// errShortBody is what a shortBodyError is (errors.Is): a body that ended,
-// cleanly, short of the size the manifest records for its object.
-var errShortBody = errors.New("the body ended short of its object's recorded size")
-
-// shortBodyError is a body that ended, cleanly, short of the size the
-// manifest records for its object, as it streamed (openChunkStream). A GET a
-// cancellation cut can end so, as HTTP/1 through a proxy may, so it is
-// cut-shaped (cutShaped), unlike an object whose reported size is short,
-// which is the object's own (truncatedObjectError, the #2646 review's
-// fourth round, item 3). Run again, a really truncated object fails again,
-// on its own.
-type shortBodyError struct{ error }
-
-// Unwrap returns the failure.
-func (e *shortBodyError) Unwrap() error { return e.error }
-
-// Is reports whether target is errShortBody.
-func (e *shortBodyError) Is(target error) bool { return target == errShortBody }
-
-// cutShaped is whether err is what a cut request or body gives (the #2646
-// review's fourth round): the cancellation or a deadline, an unexpected EOF,
-// a body that ended short of its object's recorded size (shortBodyError),
-// which a decoder or tar above it passes on, or the transport's failure: a
-// network error, a closed connection, an HTTP/2 body closed under its read.
-// An S3 error with a service code (AccessDenied, NoSuchKey,
-// InvalidObjectState) never is: S3 answered.
-func cutShaped(err error) bool {
-	if err == nil {
-		return false
-	}
-	var api smithy.APIError
-	if errors.As(err, &api) && api.ErrorCode() != "" {
-		return false
-	}
-	var netErr net.Error
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, errShortBody) || errors.Is(err, net.ErrClosed) ||
-		errors.As(err, &netErr) {
-		return true
-	}
-	// Said, not wrapped: http2's error isn't exported, and a %v keeps only
-	// the words.
-	msg := err.Error()
-	return strings.Contains(msg, "http2: response body closed") || strings.Contains(msg, net.ErrClosed.Error())
-}
-
 // noteFailure counts n files as failed and records why. Every failure path goes
 // through here so Failed and its reasons can't drift apart. Safe for concurrent
 // use.
 //
 // The files count as the cancellation's (RestoreStats.Canceled) only when
-// both hold: the restore's context was cancelled as the failure is
-// recorded, and err is what a cut request or body gives (cutShaped), and
-// isn't a failure of the files' own (ownFailure). The #2646 review's fourth
-// round: any failure recorded once the context was cancelled counted, so an
-// S3 AccessDenied, a corrupt zstd frame or a bad tar header found just after
-// a Ctrl-C made the command exit 130, to be run again with --skip-existing.
+// the restore's context was cancelled as the failure is recorded, and their
+// read didn't arrive in full (signalsFailure): their S3 read was cut
+// (cutReadError, which the body records, s3Body), or the cancellation
+// stopped them before it. The #2646 review's fifth round: the error's shape
+// decided, so a timeout, or a stored object truncated whose size the
+// manifest doesn't record, found just after a Ctrl-C, made the command exit
+// 130, and a direct object whose body a cancellation ended cleanly, short,
+// exited 1 as an integrity failure.
 func (se *SelectiveExtractor) noteFailure(stats *RestoreStats, n int64, err error) {
 	if n <= 0 {
 		return
 	}
 	atomic.AddInt64(&stats.Failed, n)
-	if stats.canceled != nil && stats.canceled() && cutShaped(err) && !ownFailure(err) {
+	if stats.canceled != nil && stats.canceled() && signalsFailure(err) {
 		atomic.AddInt64(&stats.Canceled, n)
 	}
 	if err == nil {
@@ -2920,7 +2875,7 @@ func (se *SelectiveExtractor) noteFailure(stats *RestoreStats, n int64, err erro
 // restoreGroup downloads one chunk group (unless cached) and writes its files,
 // updating stats atomically. Safe to call concurrently across distinct groups.
 func (se *SelectiveExtractor) restoreGroup(ctx context.Context, grp *chunkGroup, root *os.Root, destDir string, stats *RestoreStats) {
-	r, done, err := se.objectReader(ctx, grp.s3Key, stats)
+	r, done, body, err := se.objectReader(ctx, grp.s3Key, stats)
 	if err != nil {
 		se.noteFailure(stats, int64(len(grp.files)), err)
 		return
@@ -2943,24 +2898,25 @@ func (se *SelectiveExtractor) restoreGroup(ctx context.Context, grp *chunkGroup,
 	atomic.AddInt64(&stats.Restored, int64(restored))
 	atomic.AddInt64(&stats.Bytes, written)
 	if err != nil {
-		se.noteGroupFailure(stats, int64(len(grp.files))-int64(restored), err)
+		se.noteGroupFailure(stats, int64(len(grp.files))-int64(restored), err, body.cut())
 	}
 }
 
 // noteGroupFailure counts n files of a group, those it didn't restore, as
 // failed with err. The files it refused one by one as they were written
 // (writeRefusals, #2105 item 4) are counted one by one, each with its own
-// reason, and the rest with what failed them.
-func (se *SelectiveExtractor) noteGroupFailure(stats *RestoreStats, n int64, err error) {
+// reason, and the rest with what failed them, derived from a read that was
+// cut when cut is set (cutReadError, the #2646 review's fifth round).
+func (se *SelectiveExtractor) noteGroupFailure(stats *RestoreStats, n int64, err error, cut bool) {
 	var refusals *writeRefusals
 	if !errors.As(err, &refusals) {
-		se.noteFailure(stats, n, err)
+		se.noteFailure(stats, n, cutIfCut(err, cut))
 		return
 	}
 	for _, r := range refusals.refused {
 		se.noteFailure(stats, 1, r)
 	}
-	se.noteFailure(stats, n-int64(len(refusals.refused)), refusals.rest)
+	se.noteFailure(stats, n-int64(len(refusals.refused)), cutIfCut(refusals.rest, cut))
 }
 
 // maxBufferedObject is the largest object restore reads into memory, and so
@@ -3084,8 +3040,10 @@ func (se *SelectiveExtractor) releaseBuffer(n int64) {
 	se.bufMu.Unlock()
 }
 
-// objectReader returns a reader over the object at s3Key and a func to call
-// when done with it (#1034). The bytes come from the cache, when the
+// objectReader returns a reader over the object at s3Key, a func to call
+// when done with it, and the S3 body it reads, which says whether the read
+// was cut (s3Body), or nil when it reads the cache (#1034). The bytes come
+// from the cache, when the
 // extractor keeps one; or from a download held in memory (and cached, by an
 // extractor that keeps a cache), when the object turns out to be at most
 // maxBufferedObject and the restore's groups hold less than maxBufferedBytes
@@ -3093,13 +3051,14 @@ func (se *SelectiveExtractor) releaseBuffer(n int64) {
 // bounded and checked as openChunkStream describes, so a body that is cut
 // short or runs past its bound fails the read in progress and the file being
 // written is discarded.
-func (se *SelectiveExtractor) objectReader(ctx context.Context, s3Key string, stats *RestoreStats) (io.Reader, func(), error) {
+func (se *SelectiveExtractor) objectReader(ctx context.Context, s3Key string, stats *RestoreStats) (io.Reader, func(),
+	*s3Body, error) {
 	if data := se.cache.get(s3Key); data != nil {
-		return bytes.NewReader(data), func() {}, nil
+		return bytes.NewReader(data), func() {}, nil, nil
 	}
 	body, size, err := se.openChunkStream(ctx, s3Key)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	// #2024: an object of unreported size reserves the most it can buffer.
 	reserve := size
@@ -3108,7 +3067,7 @@ func (se *SelectiveExtractor) objectReader(ctx context.Context, s3Key string, st
 	}
 	if size > maxBufferedObject || !se.reserveBuffer(reserve) {
 		atomic.AddInt64(&stats.ChunksDownloaded, 1)
-		return body, func() { _ = body.Close() }, nil
+		return body, func() { _ = body.Close() }, body, nil
 	}
 	release := func() { se.releaseBuffer(reserve) }
 	// Small, or of unreported size: read up to the buffering limit, and keep
@@ -3117,15 +3076,15 @@ func (se *SelectiveExtractor) objectReader(ctx context.Context, s3Key string, st
 	if err != nil {
 		_ = body.Close()
 		release()
-		return nil, nil, fmt.Errorf("read S3 body %q: %w", s3Key, err)
+		return nil, nil, nil, cutIfCut(fmt.Errorf("read S3 body %q: %w", s3Key, err), body.cut())
 	}
 	atomic.AddInt64(&stats.ChunksDownloaded, 1)
 	if int64(len(head)) <= maxBufferedObject {
 		_ = body.Close()
 		se.cache.put(s3Key, head)
-		return bytes.NewReader(head), release, nil
+		return bytes.NewReader(head), release, body, nil
 	}
-	return io.MultiReader(bytes.NewReader(head), body), func() { _ = body.Close(); release() }, nil
+	return io.MultiReader(bytes.NewReader(head), body), func() { _ = body.Close(); release() }, body, nil
 }
 
 // readHead reads body, an object of size bytes (-1 when unreported), up to
@@ -3152,7 +3111,10 @@ func readHead(body io.Reader, size int64) ([]byte, error) {
 }
 
 // openChunkStream opens the object at s3Key and returns its body and reported
-// size (-1 when unreported).
+// size (-1 when unreported). The body records whether it arrived in full or
+// was cut (s3Body), against its reported size or, when it reports none, the
+// size the manifest records for the object (recordedObjectSize); a GET that
+// fails as a cut one does is a cutReadError (the #2646 review's fifth round).
 //
 // CSH-SEC-003: the read is bounded as readLimit says. #905: an object SHORTER than the manifest's
 // trusted size is refused too: a truncated or empty object (e.g. an upload
@@ -3160,14 +3122,14 @@ func readHead(body io.Reader, size int64) ([]byte, error) {
 // entries than the manifest promises. A reported size outside those bounds is
 // refused before any byte is read, and the body itself fails a read that
 // passes the limit, or a clean end short of the trusted size.
-func (se *SelectiveExtractor) openChunkStream(ctx context.Context, s3Key string) (io.ReadCloser, int64, error) {
+func (se *SelectiveExtractor) openChunkStream(ctx context.Context, s3Key string) (*s3Body, int64, error) {
 	// Normalize the stored key: some upload paths record ChunkEntry/FileEntry
 	// S3Key as a full URL or a bucket-qualified path (#273), which can't be used
 	// as an object key verbatim. getObject resolves every shape to the real
 	// object key relative to the bucket.
 	out, err := se.getObject(ctx, s3Key, nil)
 	if err != nil {
-		return nil, 0, fmt.Errorf("S3 GetObject %q: %w", s3Key, err)
+		return nil, 0, cutGet(fmt.Errorf("S3 GetObject %q: %w", s3Key, err))
 	}
 	what := "chunk object " + s3Key
 	limit := se.readLimit(s3Key, out.ContentLength)
@@ -3184,8 +3146,34 @@ func (se *SelectiveExtractor) openChunkStream(ctx context.Context, s3Key string)
 		_ = out.Body.Close()
 		return nil, 0, truncatedObjectError(s3Key, size, want)
 	}
-	return &limitedBody{r: out.Body, max: limit, min: want, what: what,
-		short: func(got int64) error { return shortBody(s3Key, got, want) }}, size, nil
+	declared := size
+	if declared < 0 {
+		declared = se.recordedObjectSize(s3Key)
+	}
+	limited := &limitedBody{r: out.Body, max: limit, min: want, what: what,
+		short: func(got int64) error { return shortBody(s3Key, got, want) }}
+	return newS3Body(limited, declared, limited), size, nil
+}
+
+// recordedObjectSize is the size the manifest records for the object at
+// s3Key, as a body that reports none is judged by (s3Body): a chunk's
+// trusted size (trustedChunkSize), or a direct object's file's size, or -1
+// when it records none it vouches for.
+func (se *SelectiveExtractor) recordedObjectSize(s3Key string) int64 {
+	for i := range se.manifest.Chunks {
+		if se.manifest.Chunks[i].S3Key == s3Key {
+			if want := se.trustedChunkSize(s3Key); want > 0 {
+				return want
+			}
+			return -1
+		}
+	}
+	for i := range se.manifest.Files {
+		if se.manifest.Files[i].S3Key == s3Key {
+			return se.manifest.Files[i].Size
+		}
+	}
+	return -1
 }
 
 // truncatedObjectError reports an object shorter than the manifest's record of
@@ -3197,7 +3185,8 @@ func truncatedObjectError(s3Key string, got, want int64) error {
 
 // shortBody reports a body that ended, cleanly, after got bytes of an object
 // the manifest records as want: a truncated object, or a GET a cancellation
-// cut (shortBodyError, the #2646 review's fourth round, item 3).
+// cut (shortBodyError, the #2646 review's fourth round, item 3), as the
+// length its answer declared tells (s3Body).
 func shortBody(s3Key string, got, want int64) error {
 	return &shortBodyError{fmt.Errorf("object %q ended after %d bytes but the manifest records %d: truncated or "+
 		"incomplete upload, or a read cut short", s3Key, got, want)}
@@ -3619,7 +3608,7 @@ func (se *SelectiveExtractor) downloadChunkRange(ctx context.Context, s3Key stri
 	rng := fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)
 	out, err := se.getObject(ctx, s3Key, aws.String(rng))
 	if err != nil {
-		return nil, false, fmt.Errorf("S3 GetObject %q range %s: %w", s3Key, rng, err)
+		return nil, false, cutGet(fmt.Errorf("S3 GetObject %q range %s: %w", s3Key, rng, err))
 	}
 	defer func() { _ = out.Body.Close() }()
 	// CSH-SEC-003: a backend that ignores the Range returns the whole object, so
@@ -3643,16 +3632,17 @@ func (se *SelectiveExtractor) downloadChunkRange(ctx context.Context, s3Key stri
 			return nil, false, fmt.Errorf("read S3 body %q range %s: %w", s3Key, rng, err)
 		}
 	}
-	body, err := readSized(out.Body, size, limit, "chunk object "+s3Key)
+	// #2646 review, fifth round: the body says whether it arrived in full,
+	// against the length its answer reported, or was cut (s3Body). An answer
+	// whose reported length is short is the object's own, and frameBytes
+	// refuses it by its length.
+	read := newS3Body(out.Body, size, nil)
+	body, err := readSized(read, size, limit, "chunk object "+s3Key)
 	if err != nil {
-		return nil, false, fmt.Errorf("read S3 body %q range %s: %w", s3Key, rng, err)
+		return nil, false, cutIfCut(fmt.Errorf("read S3 body %q range %s: %w", s3Key, rng, err), read.cut())
 	}
-	if size >= 0 && int64(len(body)) < size {
-		// #2646 review, fourth round: the body ended before the length the
-		// answer reported, as one a cancellation cuts does (shortBodyError).
-		// One whose reported length is short is the object's own, and
-		// frameBytes refuses it by its length.
-		return nil, false, &shortBodyError{fmt.Errorf("read S3 body %q range %s: it ended after %d of the %d bytes "+
+	if read.cut() {
+		return nil, false, &cutReadError{fmt.Errorf("read S3 body %q range %s: it ended after %d of the %d bytes "+
 			"its answer reported", s3Key, rng, len(body), size)}
 	}
 	return body, out.ContentRange != nil, nil
@@ -4593,10 +4583,8 @@ func (se *SelectiveExtractor) streamMember(tr io.Reader, s3Key string, hdr *tar.
 		// this path is left untouched (#907).
 		left := f.abort()
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			// #2646 review, fourth round: err is kept, as a chunk cut short
-			// as the restore is cancelled ends so (cutShaped).
 			return 0, nil, nil, withLeft(fmt.Errorf("truncated archive: %s declares %d bytes but the stored chunk %q "+
-				"ended after %d: %w", entry.Path, hdr.Size, s3Key, written, err), left)
+				"ended after %d", entry.Path, hdr.Size, s3Key, written), left)
 		}
 		return 0, nil, nil, withLeft(fmt.Errorf("read %s from chunk %q: %w", entry.Path, s3Key, err), left) // #2366
 	}
