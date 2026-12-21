@@ -115,8 +115,16 @@ Alert on a non-zero exit, but tell these three apart:
   upload, and leaves the interrupted one's objects stored, and billed, until
   `cargoship delete` removes them (see
   [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload)).
+  A sync run with `--trust-manifest-key` or `--trust-plaintext-manifest` needs
+  them on the resume too, and its error names them:
+  `cargoship resume <upload-id> --trust-manifest-key OLD_KEY_ARN` (since
+  v0.55.0, [#2620](https://github.com/scttfrdmn/cargoship/issues/2620)).
   A sync stopped before its first write stored nothing, and says that running
-  it again is all it takes.
+  it again is all it takes. One stopped after it saved its resume state but
+  before it stored anything says so too: its `cargoship resume <upload-id>`
+  starts the upload over, as running it again does, and
+  `cargoship resume clean <upload-id>` removes the state (since v0.55.0,
+  [#2627](https://github.com/scttfrdmn/cargoship/issues/2627)).
 
 ::: warning When a scheduled sync fails
 Since v0.51.0 these refusals stop a scheduled `sync` with exit `1`, every run, until
@@ -147,7 +155,8 @@ you deal with them (see [An empty or shrinking source is refused](/guides/sync#a
   encrypted, or a sync starts encrypting them, a move to a new key, with
   `--kms-key-id NEW` or an alias re-pointed at a new key, is refused on each
   run, naming both keys. Pass `--trust-manifest-key OLD_KEY_ARN` on each
-  run while a version under the old key is in the chain, or run `cargoship sync
+  run, and on the `cargoship resume <upload-id>` of an interrupted one, while
+  a version under the old key is in the chain, or run `cargoship sync
   --force --kms-key-id NEW --encrypt-manifest` once: later runs build on that
   full version and need no flag. If the old key is the account's `aws/s3` key,
   write the full version rather than trust it. See

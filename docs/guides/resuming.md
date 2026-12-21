@@ -10,7 +10,9 @@ This page is about `cargoship upload`. A `sync` that fails has nothing to resume
 it writes no version, and the next `sync` compares against the last good version
 and uploads whatever is still missing. Since v0.54.0, a `sync` stopped by a
 signal is different: its error says how to continue, most often with
-`cargoship resume <upload-id>` (see [How it works](#how-it-works)).
+`cargoship resume <upload-id>`, plus any `--trust-manifest-key` or
+`--trust-plaintext-manifest` the sync was run with (see
+[How it works](#how-it-works)).
 
 ## In short
 
@@ -131,7 +133,7 @@ its open multipart uploads, and exits `130` or `143`. Neither takes
   upload ID is unused, stores nothing and saves no resume state, and the error
   says that running the sync again is all it takes. A sync run with
   `--trust-manifest-key` or `--trust-plaintext-manifest` that builds on a
-  version names them in that command, as
+  version names them in each `cargoship resume` command its error gives, as
   `cargoship resume <upload-id> --trust-manifest-key OLD_KEY_ARN`: the resume
   judges that version again, and the resume state records no trust, so pass
   the flags again

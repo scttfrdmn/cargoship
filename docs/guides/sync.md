@@ -778,8 +778,8 @@ sync with `--writer-id` saves none, since a fleet writer's role can't delete
 it, so the resume of one uploads its changes again.
 
 A signal once the sync started, but before it stored anything in S3, leaves only
-its local resume state, and the error says so: `cargoship resume <upload-id>`
-starts the upload over, as running the sync again does, and
+its local resume state, and the error says so: `cargoship resume <upload-id>`,
+with the sync's trust flags, starts the upload over, as running the sync again does, and
 `cargoship resume clean <upload-id>` removes the state. Before v0.55.0 it said
 the sync kept what it stored and its partial manifest, which `cargoship delete`
 removes, though S3 held nothing of it
