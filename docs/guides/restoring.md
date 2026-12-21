@@ -760,6 +760,11 @@ restore read only to match a duplicate against, which no file's failure is
 about, is named on stderr, and the chunk's other files are still restored:
 `⚠️  Couldn't remove "…/.cargoship-restore-….tmp", a temporary file holding a chunk member the restore read to match a duplicate, so it is left there (…)`.
 Before, each was left with the bytes in it, and nothing said so.
+Since v0.55.0 an `upload` or `sync` of the directory doesn't back up a file
+left there with such a name, and names it on stderr
+([#2660](https://github.com/scttfrdmn/cargoship/issues/2660)); before, it
+stored it as a source file. See
+[A stopped restore's temporary files](/intro/data-safety#a-stopped-restore-s-temporary-files).
 
 `--dry-run` writes nothing at the destination, so it doesn't probe it. Since
 v0.54.0 it makes these checks for each answer the probes could give, and only
