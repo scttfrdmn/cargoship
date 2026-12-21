@@ -71,6 +71,18 @@ See [where the prices come from](/guides/cost/pricing#where-the-prices-come-from
 into one total per project (spend, volume, record count, first and last date).
 Totals and burn rates stay the same; only the per-record detail is gone.
 
+<a id="change-of-key"></a>**Change of key** — Since v0.54.0, an encrypted version
+sealed under another KMS key than the version it builds on, or than the data at
+or below it, down to the next encrypted version
+([#2300](https://github.com/scttfrdmn/cargoship/issues/2300), [#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). A move to a new key (`sync --kms-key-id
+NEW --encrypt-manifest`, or an alias re-pointed at a new key) looks the same as a
+version someone else sealed under their own key. So reads refuse it, naming both
+keys, and the writers refuse to build on it, until both keys are
+[trusted](#trusted-key) (a writer's own key is) or a [full version](#full-version)
+is written under the new key. AWS KMS automatic rotation keeps the key, so it is
+no change of key. See
+[Encrypted manifests and the key they are sealed under](/project/security#encrypted-manifests-and-the-key-they-are-sealed-under).
+
 **Chunk** — The unit that becomes one S3 object in a chunked upload. The chunker
 groups source files into chunks (targeting a size range) and the archiver writes
 each as a `tar.zst` object, or a plain `.tar` when most of its files are already
@@ -79,6 +91,15 @@ size gets a chunk of its own. (The format can also split a file across chunks,
 as [split-file records](/reference/format/split-files), and readers handle them,
 but today's upload commands don't split files.) Chunk IDs are unique within an
 upload but not necessarily contiguous.
+
+<a id="cleaned-prefix"></a>**Cleaned prefix** — A prefix with an interior `//`,
+or a `.` or `..` segment, as `path.Join` cleans it: `x/y` for `x//y`. A direct
+upload that a release from v0.31.0 to v0.51.1 made to `s3://b/x//y` stored its
+files under `x/y/uploads/<id>/` (in its `files/` from v0.44.0), beside its
+manifest under `x//y/uploads/<id>/`. Since v0.52.0 a resume of such an upload
+can keep objects there too, and since v0.54.0 a `delete` of one that was
+interrupted deletes its files there ([#2568](https://github.com/scttfrdmn/cargoship/issues/2568)). See
+[Prefixes with doubled slashes or dot segments](/start/upgrading#v0-54-0-prefixes-with-doubled-slashes-or-dot-segments).
 
 <a id="committed"></a>**Committed** — In a cost budget's refusal, the part of a
 term that is storage inside a [minimum storage duration](#minimum-storage-duration).
@@ -224,6 +245,15 @@ that finds more and lowered by the deletions versions record. A full version
 more than `max_delete_percent` (50% by default) below it is refused. See
 [a full version is checked against the writer's last count](/enterprise/ghost-ship#a-full-version-is-checked-against-the-writer-s-last-count).
 
+<a id="ledger-format-2"></a>**Ledger format 2** — The format v0.54.0 writes an
+[accrual ledger](#accrual-ledger) file in once it holds a resumed upload's entry,
+an entry in `STANDARD_IA`, `ONEZONE_IA` or `GLACIER_IR` that records its small
+objects, or a carried-forward entry re-priced to its ceiling
+([#2306](https://github.com/scttfrdmn/cargoship/issues/2306)). Any other file stays format 1. v0.52.0 through v0.53.0
+refuse a format-2 file, and every upload a cost budget applies to, so upgrade
+every machine that shares a [budget store](#budget-store) together. See
+[the accrual ledger](/guides/cost/budgets#the-accrual-ledger).
+
 <a id="left-out"></a>**Left out** — Since v0.53.0, a file the scan found that a
 run couldn't store as it was: it vanished, was replaced, or changed on each of
 its reads
@@ -269,7 +299,9 @@ its original chunk
 ([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)). Restoring it
 restores those bytes. `cargoship balance <version> --repair`, then the same with
 `--execute`, points it back at its original chunk when that chunk still holds
-its own bytes. See [verifying](/guides/verifying).
+its own bytes. Since v0.54.0 `dataset prune`, `delete` and `balance --execute`
+refuse a version with one until it is repaired
+([#1940](https://github.com/scttfrdmn/cargoship/issues/1940), [#2450](https://github.com/scttfrdmn/cargoship/issues/2450)). See [verifying](/guides/verifying#files-an-old-balance-moved).
 
 <a id="mixed-roots"></a>**Mixed roots** — A version chain whose versions record
 different [source roots](#source-root), as an `upload --incremental` of a parent
@@ -289,6 +321,13 @@ scan ran. `--json` counts the links and special files under `skipped`. On its
 own, an entry not scanned doesn't change the exit code. Not the same as
 [left out](#left-out). See
 [What an upload records](/intro/data-safety#what-an-upload-records).
+
+<a id="order-unknown"></a>**ORDER UNKNOWN** — A `verify --deep` warning, exit `0`,
+for a file a balance of v0.31.0 to v0.51.1 moved whose balance can't be ordered
+against its version's compaction, and that nothing vouches for. Since v0.54.0
+`dataset prune`, `delete` and `balance --execute` refuse its version until given
+`--accept-unresolved` ([#2432](https://github.com/scttfrdmn/cargoship/issues/2432), [#2450](https://github.com/scttfrdmn/cargoship/issues/2450)). See
+[MISBALANCED](#misbalanced).
 
 <a id="orphaned-objects"></a>**Orphaned objects** — Objects under an upload's
 `uploads/<id>/` that no manifest describes, left by an upload that failed and
@@ -368,6 +407,15 @@ retrieval (a thaw step with retrieval cost) and selection by path (`--file`),
 hash, Git commit, DVC stage, or everything (`--all`)
 ([`cargoship restore`](/guides/restoring)). Contrast with *download*.
 
+<a id="rooted-root"></a>**Rooted root** — An upload's root under a prefix that
+starts with `/`: `/PREFIX/uploads/<id>/`, where a release before v0.44.0 stored
+an upload to `s3://BUCKET//PREFIX`, or `/PREFIX//uploads/<id>/`, where its `sync`
+stored one to `s3://BUCKET//PREFIX/`. For a prefix such as `x//y` it is also
+`/x/y/uploads/<id>/`, the root `path.Join` cleans such a prefix to. An upload
+whose objects are there is [held rooted](#held-rooted). Since v0.54.0 `delete`
+and `scuttle` look there too ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141), [#2545](https://github.com/scttfrdmn/cargoship/issues/2545)), so a role
+whose `s3:ListBucket` covers only `PREFIX/*` can be refused.
+
 <a id="savings"></a>**Savings** — [List](#list-price) less [net](#net): what
 your contract pricing is worth on a figure.
 
@@ -377,6 +425,24 @@ excludes, following a link, enabling `delete_after_archive`, or dropping
 encryption. An agent refuses such a config unless it sets
 `allow_scope_expansion: true`; `validate-config --baseline` reports each one as
 `WIDENS-SCOPE`.
+
+<a id="seal-key"></a>**Seal key, sealed manifest** — An encrypted manifest
+(`--encrypt-manifest`) is sealed: encrypted and authenticated with AES-256-GCM
+under a data key that KMS wraps, bound to its upload ID. Its seal key is the KMS
+key that unwraps that data key, as KMS reports it. Opening the manifest shows
+only that its writer could use that key, so since v0.54.0 readers and writers
+judge the seal key against the dataset's (see [change of key](#change-of-key)),
+and `info` and `verify` name it: `encrypted (KMS envelope, authenticated as
+sealed under arn:aws:kms:…)`. See
+[Encrypted manifests and the key they are sealed under](/project/security#encrypted-manifests-and-the-key-they-are-sealed-under).
+
+<a id="settlement"></a>**Settlement** — How the [accrual ledger](#accrual-ledger)
+stays bounded. A save of the ledger folds the accrual from before the start of
+the previous month (1 March, on 15 April) into each project's digest, day by
+day, and drops each entry that was closed in full before then. Totals over
+whole UTC days don't change. Since v0.54.0 the project keeps the upload ID and
+location of a record it drops, for as long as an entry of that upload is open
+([#2587](https://github.com/scttfrdmn/cargoship/issues/2587)).
 
 **Shard** — An S3 key prefix (`shard-0`, `shard-1`, …) that chunks are spread
 across. Each shard gets its own upload workers, so the **shard count** mainly sets
@@ -418,8 +484,44 @@ since v0.53.0 `fleet status` shows it as HEALTHY `NO (stale)`, with
 classes per chunk based on file age with
 [tier-aware storage](/guides/features/tiering).
 
+<a id="stored-over"></a>**Stored over** — Since v0.54.0, a plaintext version's
+data object that S3 dates after the version's manifest, and that is outside KMS
+([#2397](https://github.com/scttfrdmn/cargoship/issues/2397)) or, where the manifest records no KMS key, under a key
+the manifest isn't stored under ([#2562](https://github.com/scttfrdmn/cargoship/issues/2562)). Genuine data is stored
+before its manifest, so such an object shows nothing of how the version was
+stored, and is never taken as evidence of its key. Plain `verify` reports it,
+and below an encrypted version it leaves that version [unchecked](#unchecked).
+
 **Transporter** — The component that sends chunks to S3 (`--transporter basic`,
 the default, `optimized`, or `none`).
+
+<a id="trusted-key"></a>**Trusted key** — A KMS key a read or a writer is told to
+accept as a [seal key](#seal-key) of its dataset: with `--trust-manifest-key` (a
+key ARN or key ID, not an alias), or, for a fleet agent, in its signed config's
+`trust_manifest_keys`. A writer's own `--kms-key-id` counts as trusted. A
+[change of key](#change-of-key) is trusted only when both keys are
+([#2363](https://github.com/scttfrdmn/cargoship/issues/2363), [#2415](https://github.com/scttfrdmn/cargoship/issues/2415), [#2416](https://github.com/scttfrdmn/cargoship/issues/2416)).
+
+<a id="unchecked"></a>**Unchecked** — Since v0.54.0, an encrypted version sealed
+over data that can't be checked: a plaintext version below it shows none of its
+data (the objects are missing, or S3 refuses their `HEAD`s), a `HEAD` there
+fails (a throttle or 5xx the retries didn't outlast, or a network failure), or
+the data there was [stored over](#stored-over). No flag can name a key that
+isn't shown, so reads refuse it whatever is [trusted](#trusted-key), and the
+writers refuse to build on it ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515), [#2541](https://github.com/scttfrdmn/cargoship/issues/2541), [#2569](https://github.com/scttfrdmn/cargoship/issues/2569)).
+A writer that S3 refuses those `HEAD`s (403), as it refuses a write-only fleet
+writer, can't tell whether the data is there: it builds on the version, judged
+by the key its manifest records, and notes that it couldn't check the data
+([#2569](https://github.com/scttfrdmn/cargoship/issues/2569)). After a failure S3 may not repeat, run the command again.
+
+<a id="unresolved"></a>**UNRESOLVED** — A `verify --deep` result for a file a
+balance of v0.31.0 to v0.51.1 moved that nothing vouches for: it has no
+checksum, and no stored chunk holds it with its size and mtime, or two hold it
+with different bytes, or a chunk it needs is archived and not restored. It fails
+`--deep`, exit `1`, as [MISBALANCED](#misbalanced) does. Since v0.54.0
+`dataset prune`, `delete` and `balance --execute` refuse its version until
+`balance <version> --repair --execute --accept-unresolved` marks it checked
+([#2450](https://github.com/scttfrdmn/cargoship/issues/2450)).
 
 **Upload** — A single run of `cargoship upload` (or one `sync` run). One upload
 produces one set of objects and one manifest, grouped under a unique upload ID.

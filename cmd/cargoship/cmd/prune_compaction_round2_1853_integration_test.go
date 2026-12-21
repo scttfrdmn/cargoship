@@ -112,21 +112,49 @@ func isManifestHead(id string) func(*http.Request) bool {
 // Each sync is also given args.
 func compactionRaceChain(t *testing.T, e *uploadEmulator, prefix string, n int, args ...string) (want map[string]string, ids []string, dataset string) {
 	t.Helper()
-	body := func(tag string) string {
-		b := make([]byte, 16*1024)
+	return changingChain(t, e, prefix, n, 1, args...)
+}
+
+// changingChain is compactionRaceChain with changed+1 files, f000 to
+// f<changed>, each later version changing f000 to f<changed-1>: a later
+// version lists changed files of its own, so a balance of it, from
+// changed >= 2, moves some (#2629), and the last file stays in the first
+// version's chunk.
+func changingChain(t *testing.T, e *uploadEmulator, prefix string, n, changed int, args ...string) (want map[string]string, ids []string, dataset string) {
+	t.Helper()
+	sizes := make([]int, changed+1)
+	for i := range sizes {
+		sizes[i] = 16 * 1024
+	}
+	return sizedChain(t, e, prefix, n, sizes, args...)
+}
+
+// sizedChain is changingChain with len(sizes) files, f<i> holding sizes[i]
+// random bytes after its version's tag, so changed is len(sizes)-1.
+func sizedChain(t *testing.T, e *uploadEmulator, prefix string, n int, sizes []int, args ...string) (want map[string]string, ids []string, dataset string) {
+	t.Helper()
+	body := func(tag string, size int) string {
+		b := make([]byte, size)
 		_, err := rand.Read(b)
 		require.NoError(t, err)
 		return tag + string(b)
 	}
-	want = map[string]string{"f000.dat": body("v1"), "f001.dat": body("v1")}
+	changed := len(sizes) - 1
+	want = map[string]string{}
+	for i := 0; i <= changed; i++ {
+		want[fmt.Sprintf("f%03d.dat", i)] = body("v1", sizes[i])
+	}
 	src := writeSourceTree(t, want)
 	require.NoError(t, e.sync(t, src, prefix, append([]string{"--shard-count", "4"}, args...)...))
 	for v := 2; v <= n; v++ {
-		want["f000.dat"] = body(fmt.Sprintf("v%d", v))
-		p := filepath.Join(src, "f000.dat")
-		require.NoError(t, os.WriteFile(p, []byte(want["f000.dat"]), 0o600))
 		mt := time.Now().Add(time.Duration(v) * 5 * time.Minute)
-		require.NoError(t, os.Chtimes(p, mt, mt))
+		for i := range changed {
+			name := fmt.Sprintf("f%03d.dat", i)
+			want[name] = body(fmt.Sprintf("v%d", v), sizes[i])
+			p := filepath.Join(src, name)
+			require.NoError(t, os.WriteFile(p, []byte(want[name]), 0o600))
+			require.NoError(t, os.Chtimes(p, mt, mt))
+		}
 		require.NoError(t, e.sync(t, src, prefix, append([]string{"--shard-count", "4"}, args...)...))
 	}
 	vs := deletionTestVersions(t, e, prefix)

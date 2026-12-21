@@ -35,8 +35,10 @@ cargoship resume [upload-id] [flags]
 ### Options
 
 ```
-  -h, --help            help for resume
-      --ignore-budget   Skip the pre-resume budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)
+  -h, --help                         help for resume
+      --ignore-budget                Skip the pre-resume budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)
+      --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable, or a comma list) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
+      --trust-plaintext-manifest     Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
 ```
 
 ### Options inherited from parent commands

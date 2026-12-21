@@ -72,13 +72,18 @@ func TestRebalanceStorageClass(t *testing.T) {
 	}
 }
 
-// imbalancedManifest is one file in shard 0 of four: imbalanced at 2.0.
+// imbalancedManifest is two 8 GiB files in shard 0 of four, the others 2 GiB
+// each: imbalanced at 2.0 (2.91x). The plan moves one file, to one shard,
+// which leaves 1.82x. #2629: it was one file in shard 0 and the rest empty,
+// whose only move leaves the imbalance as it is, which is nothing to move.
 func imbalancedManifest() *manifest.Manifest {
+	const key = "uploads/u/shard-0/chunk-0.tar.zst"
 	return &manifest.Manifest{
 		UploadID: "u", ShardCount: 4,
-		Shards: []manifest.ShardEntry{{ID: 0, FileCount: 1, UncompressedSize: 8 << 30}, {ID: 1}, {ID: 2}, {ID: 3}},
-		Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}},
-		Files:  []manifest.FileEntry{{Path: "big", Size: 8 << 30, S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}},
+		Shards: []manifest.ShardEntry{{ID: 0, FileCount: 2, UncompressedSize: 16 << 30},
+			{ID: 1, UncompressedSize: 2 << 30}, {ID: 2, UncompressedSize: 2 << 30}, {ID: 3, UncompressedSize: 2 << 30}},
+		Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: key}},
+		Files:  []manifest.FileEntry{{Path: "big", Size: 8 << 30, S3Key: key}, {Path: "big2", Size: 8 << 30, S3Key: key}},
 	}
 }
 

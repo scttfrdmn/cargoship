@@ -17,9 +17,9 @@ import (
 )
 
 // twoVersionsWriter1976 is a write-only writer with v1, of a.dat and b.dat
-// packed into chunks, and v2, which replaces b.dat. The dataset reads a.dat
-// from under v1's root.
-func twoVersionsWriter1976(t *testing.T, e *uploadEmulator) (p syncRunParams, src, v1, v2 string,
+// packed into chunks, and v2, which replaces b.dat and adds the files extra
+// names. The dataset reads a.dat from under v1's root.
+func twoVersionsWriter1976(t *testing.T, e *uploadEmulator, extra ...string) (p syncRunParams, src, v1, v2 string,
 	want map[string]string) {
 	t.Helper()
 	ctx := context.Background()
@@ -30,8 +30,10 @@ func twoVersionsWriter1976(t *testing.T, e *uploadEmulator) (p syncRunParams, sr
 	first, err := runOneSync(ctx, p)
 	require.NoError(t, err)
 	v1 = first.Result.UploadID
-	want["b.dat"] = randomText(t, 5<<20+1<<19)
-	touchFile(t, src, "b.dat", want["b.dat"], time.Now().Add(-time.Hour))
+	for _, name := range append([]string{"b.dat"}, extra...) {
+		want[name] = randomText(t, 5<<20+1<<19)
+		touchFile(t, src, name, want[name], time.Now().Add(-time.Hour))
+	}
 	res, err := runOneSync(ctx, p)
 	require.NoError(t, err)
 	require.False(t, res.NoChanges)
@@ -94,7 +96,7 @@ func TestRunOneSync_AnOrphanBalanceChunkHidesNoDelete(t *testing.T) {
 func TestRunOneSync_AFinishedBalanceOfAnUnprunedDatasetHidesNoDelete(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
-	p, _, v1, v2, want := twoVersionsWriter1976(t, e)
+	p, _, v1, v2, want := twoVersionsWriter1976(t, e, "d.dat") // #2629: v2's two files to move
 	out, err := e.balance(t, p.prefix, v2, nil, "--execute", "--yes", "--threshold", "1")
 	require.NoError(t, err, out)
 	require.NotEmpty(t, balanceChunks(t, e, p.prefix, v2), "the balance stored chunks of its own:\n%s", out)
@@ -105,12 +107,12 @@ func TestRunOneSync_AFinishedBalanceOfAnUnprunedDatasetHidesNoDelete(t *testing.
 	assertTakenForADelete(t, e, p, res, v1, 2, want)
 }
 
-// threeVersionsWriter1976 is twoVersionsWriter1976 with v3, which adds
-// c.dat.
-func threeVersionsWriter1976(t *testing.T, e *uploadEmulator) (p syncRunParams, src, v1, v2 string,
+// threeVersionsWriter1976 is twoVersionsWriter1976, given extra, with v3,
+// which adds c.dat.
+func threeVersionsWriter1976(t *testing.T, e *uploadEmulator, extra ...string) (p syncRunParams, src, v1, v2 string,
 	want map[string]string) {
 	t.Helper()
-	p, src, v1, v2, want = twoVersionsWriter1976(t, e)
+	p, src, v1, v2, want = twoVersionsWriter1976(t, e, extra...)
 	want["c.dat"] = randomText(t, 5<<20+1<<19)
 	touchFile(t, src, "c.dat", want["c.dat"], time.Now().Add(-time.Hour))
 	res, err := runOneSync(context.Background(), p)
@@ -251,7 +253,7 @@ func TestRunOneSync_NoCompactionFollowsAChunkStoredAfterItsBackup(t *testing.T) 
 func TestRunOneSync_AUserFileNamedAsABackupIsNoPrunes(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
-	p, _, v1, v2, want := threeVersionsWriter1976(t, e)
+	p, _, v1, v2, want := threeVersionsWriter1976(t, e, "d.dat") // #2629: v2's two files to move
 	e.putObject(t, p.prefix+"/uploads/"+v2+"/files/"+manifest.ManifestFileNameGZ+preCompactBackupSuffix,
 		"cargoship-test 1976 a user's file")
 	nextListedSecond(t) // the balance's chunks list as stored after the file

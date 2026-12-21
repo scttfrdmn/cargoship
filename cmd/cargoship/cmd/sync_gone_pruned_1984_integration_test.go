@@ -111,6 +111,7 @@ func compactedUnreadWriter(t *testing.T, e *uploadEmulator, cycleBetween bool) (
 	}
 	nextListedSecond(t) // the balance's chunks list after v2's backup
 	for i := 0; i < 4 && len(e.keysUnder(t, p.prefix, v1)) > 0; i++ {
+		e.reimbalance(t, p.prefix, v2, nil) // #2629: so the balance moves files
 		out, err := e.balance(t, p.prefix, v2, nil, "--execute", "--yes", "--threshold", "1")
 		require.NoError(t, err, out)
 	}
@@ -135,6 +136,8 @@ func TestRunOneSync_ABalanceThenADeleteOfAVersionWithItsManifestIsADelete(t *tes
 	v3 := vs[1].UploadID
 	addFile(t, p, src, "d.dat", want)
 	nextListedSecond(t) // the balance's chunks list after v2's backup and the entry
+	// #2629: v2 made imbalanced, so the balance moves files.
+	e.reimbalance(t, p.prefix, v2, nil)
 	out, err := e.balance(t, p.prefix, v2, nil, "--execute", "--yes", "--threshold", "1")
 	require.NoError(t, err, out)
 	require.NotEmpty(t, balanceChunks(t, e, p.prefix, v2), "the balance stored chunks of its own:\n%s", out)
@@ -244,6 +247,7 @@ func TestRunOneSync_APrunedRecordOutlivesASave(t *testing.T) {
 	assert.Equal(t, []string{v1}, prunedOf(t, p), "the entry saved keeps v1 pruned")
 	nextListedSecond(t) // the balance's chunks list after v2's backup
 	for i := 0; i < 4 && len(e.keysUnder(t, p.prefix, v1)) > 0; i++ {
+		e.reimbalance(t, p.prefix, v2, nil) // #2629: so the balance moves files
 		out, err := e.balance(t, p.prefix, v2, nil, "--execute", "--yes", "--threshold", "1")
 		require.NoError(t, err, out)
 	}
