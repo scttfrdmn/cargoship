@@ -124,10 +124,11 @@ func inertPolicyNote(path string, keys []string) string {
 
 // oldDefaultStorageClassesNote is what every command says of a config file,
 // path, whose security.allowed_storage_classes is the default an older setup
-// wrote (#2318 review).
+// wrote (#2318 review). #2628: it doesn't say the list has no effect, since
+// it refuses GLACIER_IR.
 func oldDefaultStorageClassesNote(path string) string {
 	return fmt.Sprintf("%s sets %s to the six-class default that cargoship setup before v0.42.0 (or config --show "+
-		"before v0.41.1) wrote into the file. Nothing enforces it, so it has no effect, and it can be removed. "+
+		"before v0.41.1) wrote into the file. Nothing enforces it as a policy, and it can be removed. "+
 		"It doesn't list GLACIER_IR, so until it is removed, a write to GLACIER_IR is refused",
 		path, oldSetupPolicyKey)
 }
