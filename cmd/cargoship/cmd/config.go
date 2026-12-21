@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -137,22 +136,18 @@ func runConfig(cmd *cobra.Command, args []string) error {
 		return validateConfig(manager, configValidateDetailed)
 	}
 
-	// Load configuration if file is specified or for show
-	if configFile != "" || configShow {
-		if err := manager.LoadConfig(configFile); err != nil {
-			if errors.Is(err, config.ErrUnsupportedConfigFormat) {
-				return fmt.Errorf("%w: %w", ErrUsage, err)
-			}
-			return fmt.Errorf("failed to load config: %w", err)
-		}
-	}
-
-	// Handle show flag
+	// #2616 review: --show reads the file as --validate does
+	// (readShownConfig), and --edit reads nothing before the editor opens.
+	// Both loaded it with LoadConfig, whose checks of keys no command reads
+	// (Manager.validateConfig) failed them, exit 1, on a value --validate
+	// warned of: a logging.level of loud. --edit then never opened the
+	// editor on the file it was run to fix.
 	if configShow {
+		if err := readShownConfig(manager); err != nil {
+			return err
+		}
 		return showConfig(manager)
 	}
-
-	// Handle edit flag
 	if configEdit {
 		return editConfig()
 	}
@@ -632,14 +627,29 @@ func verifyS3BucketAccess(region, profile, bucket string) error {
 	return nil
 }
 
+// readShownConfig reads the file in use (or --file) into manager for --show,
+// as --validate reads it (#2616 review). A file every other command refuses
+// (CheckConfigFile) is refused, exit 2, as --validate refuses it; #1460
+// showed such a file with a warning that the commands refuse it, and
+// LoadConfig failed on some, exit 1. A value of a key no command reads that
+// doesn't decode is a warning on stderr, and shown as its default, as
+// --validate warns of it.
+func readShownConfig(manager *config.Manager) error {
+	if err := config.CheckConfigFile(configFile); err != nil {
+		return fmt.Errorf("%w: %w; every command but config refuses to run with it: fix it, and see "+
+			"'cargoship config --validate'", ErrUsage, err)
+	}
+	if err := manager.ReadConfig(configFile); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "Warning: %v; no command reads the keys named, so their values have no "+
+			"effect, and their defaults are shown\n", err)
+	}
+	return nil
+}
+
+// showConfig prints manager's configuration, with its secrets redacted, in
+// --format.
 func showConfig(manager *config.Manager) error {
 	cfg := redactedConfig(manager.GetConfig())
-
-	// #1460: this view coerces values (a quoted "true" prints as true) that
-	// every other command refuses, so say so rather than look valid.
-	if _, err := config.LoadFileSettings(configFile); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "Warning: other commands refuse this config file: %v\n", err)
-	}
 
 	switch configFormat {
 	case "json":

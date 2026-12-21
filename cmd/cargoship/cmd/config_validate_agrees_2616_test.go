@@ -3,6 +3,7 @@ package cmd
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/config"
 )
 
 // validateAgreementConfigs are config files, each with whether the commands
@@ -101,6 +103,72 @@ func TestConfigValidate_AgreesWithTheCommands(t *testing.T) {
 			assert.Equal(t, commandsRefused, !validated,
 				"config --validate must refuse the file exactly when a command does: --validate: %v\n%s\nupload: %v\ncost history: %v",
 				err, out, uploadErr, historyErr)
+
+			// #2616 review: and config --show and --edit agree with it. Each
+			// takes a file every command reads, and --show refuses one none
+			// does, exit 2, as --validate does. Both loaded the file with
+			// LoadConfig, whose checks of keys no command reads failed them,
+			// exit 1, on a value --validate warned of (a logging.level of
+			// loud); --edit then didn't open the editor.
+			read := config.CheckConfigFile(path) == nil
+			assert.True(t, read || !validated, "a file --validate passes is one the commands read")
+			for _, args := range [][]string{{"config", "--show"}, {"config", "--show", "--file", path}} {
+				showOut, showErr := runRootAll(t, args...)
+				if read {
+					assert.NoError(t, showErr, "%v shows a file the commands read:\n%s", args, showOut)
+				} else {
+					assert.Equal(t, ExitUsage, ExitCode(showErr), "%v refuses a file the commands refuse, as --validate "+
+						"does: %v\n%s", args, showErr, showOut)
+				}
+			}
+			if editor := keptEditor(t); editor != "" {
+				t.Setenv("EDITOR", editor)
+				t.Setenv("VISUAL", "")
+				editOut, editErr := runRootAll(t, "config", "--edit", "--file", path)
+				assert.Equal(t, read, editErr == nil, "config --edit, which changes nothing here, takes the file "+
+					"exactly when the commands read it: %v\n%s", editErr, editOut)
+			}
+		})
+	}
+}
+
+// keptEditor is a stand-in $EDITOR that leaves the file it is given as it
+// is, or "" on Windows, where it is a POSIX shell script.
+func keptEditor(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	p := filepath.Join(t.TempDir(), "editor.sh")
+	require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o700))
+	return p
+}
+
+// TestConfigEdit_OpensABrokenFile pins the #2616 review's --edit finding:
+// `config --edit --file F` loaded F before it opened the editor, so a file
+// that didn't load, the file a user runs --edit to fix, failed with "failed
+// to load config", exit 1, and the editor never opened.
+func TestConfigEdit_OpensABrokenFile(t *testing.T) {
+	for name, broken := range map[string]string{
+		"YAML syntax error":   brokenConfig,
+		"magika.timeout 0s":   "magika:\n  timeout: 0s\n",
+		"logging.level loud":  "logging:\n  level: loud\n",
+		"max_concurrency 500": "upload:\n  max_concurrency: 500\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			path := filepath.Join(t.TempDir(), "cargoship.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(broken), 0o600))
+			t.Setenv("EDITOR", writeEditor(t, "aws:\n  region: eu-west-1\n"))
+			t.Setenv("VISUAL", "")
+
+			out, err := runRootAll(t, "config", "--edit", "--file", path)
+			require.NoError(t, err, "the editor opens on the file, and its fix is taken:\n%s", out)
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, "aws:\n  region: eu-west-1\n", string(got), "the editor ran")
 		})
 	}
 }

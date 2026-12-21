@@ -43,6 +43,19 @@ read and enforce, and failed on values of keys no command reads. It now also
 checks `cost_control.upload_history_location` as `cost history` does: a relative
 path is an error.
 
+`config --show` and `config --edit` agree with it. `--show` prints a file that
+every command can read, a value of a key no command reads included (one that
+doesn't decode is shown as its default, with a warning on stderr). It refuses a
+file the commands can't read, exit `2`, as `--validate` does. `--edit` opens the
+editor on any file, one that doesn't load included, and checks the result as the
+commands do. Before v0.55.0 both loaded the file with checks of their own first
+([#2616](https://github.com/scttfrdmn/cargoship/issues/2616)). `--show` failed,
+exit `1`, on a value `--validate` only warned of, such as a `logging.level` of
+`loud` or an `upload.max_concurrency` of `0`. It printed a file the commands
+refuse, such as one with a quoted `"true"`, with a warning. `--edit --file`
+failed on such a value too, or on a file that didn't parse, and never opened
+the editor.
+
 The rest of `cost_control` is not read either. Budgets live in the budget store: set them with
 `cargoship budget set <project> --cost USD --volume GB`, or `budget set --global`
 for the org-wide ceiling. See [Budgets & volume quotas](/guides/cost/budgets).
@@ -120,7 +133,8 @@ If a YAML config exists but can't be read or parsed, every command refuses to
 run (exit `2`), naming the file and the parse error. Running without it would
 drop every key in it, `security.require_encryption` and the budget store
 included. `cargoship config --validate` and `config --edit` still run, so you
-can find and fix the problem; help and shell completion work too. With no
+can find and fix the problem (`config --show` refuses the file as the commands
+do, exit `2`); help and shell completion work too. With no
 config file at all, commands use their defaults.
 
 ::: warning Changed in v0.47.0
