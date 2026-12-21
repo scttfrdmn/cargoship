@@ -471,6 +471,14 @@ func decodeBool(n *yaml.Node) (bool, error) {
 		return false, errors.New("must be true or false")
 	case n.Tag == "!!null":
 		return false, errors.New("must be true or false, not an empty value")
+	case n.Style&yaml.TaggedStyle != 0 && n.ShortTag() == "!!bool":
+		// #2664 review: an explicit !!bool says the value is a boolean, quoted
+		// or not, so it is read by its spelling, as a plain value is. The
+		// quoted-value check, made first, refused !!bool "true", valid YAML
+		// for true that v0.54.0 read so, and upload_history_location took a
+		// tagged quoted false for the path "false". yaml.v3 reads only true
+		// and false under the tag, so !!bool off was refused as well.
+		return spelledBool(n.Value)
 	case n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0:
 		return false, fmt.Errorf("must be true or false, not %q: a quoted value is a string, so remove the quotes", n.Value)
 	case n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0:
@@ -487,6 +495,18 @@ func decodeBool(n *yaml.Node) (bool, error) {
 	return *b, nil
 }
 
+// spelledBool reads value as a plain boolean key's value is read: true,
+// yes, on and the rest, in their capitalizations, and their false ones.
+// Anything else, an empty or null value included, is an error that
+// completes "<key> must be true or false, not ...".
+func spelledBool(value string) (bool, error) {
+	var b *bool
+	if err := (&yaml.Node{Kind: yaml.ScalarNode, Value: value}).Decode(&b); err != nil || b == nil {
+		return false, fmt.Errorf("must be true or false, not %q", value)
+	}
+	return *b, nil
+}
+
 // ParseBool reads s as a boolean key of the config file reads a plain
 // value: true for true, True, TRUE, yes, on, y and their capitalizations,
 // false for false, no, off, n and theirs (decodeBool). ok is false for
@@ -494,7 +514,7 @@ func decodeBool(n *yaml.Node) (bool, error) {
 // takes these spellings, as cost_control.upload_history_location does
 // (#2664).
 func ParseBool(s string) (value, ok bool) {
-	b, err := decodeBool(&yaml.Node{Kind: yaml.ScalarNode, Value: s})
+	b, err := spelledBool(s)
 	return b, err == nil
 }
 

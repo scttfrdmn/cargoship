@@ -12,6 +12,13 @@ import (
 // read as a boolean, by yaml.v3's YAML 1.1 compatibility, while a quoted
 // "true" was refused (#1460), so whether quotes were refused hung on the
 // word inside them. Values that are no boolean are refused in any form.
+//
+// #2664 review: an explicit !!bool tag says the value is a boolean, quoted or
+// not, so each spelling under it is read as its value: !!bool "true" is
+// valid YAML that v0.54.0 read as true, and the quoted-value check, made
+// before any tag's, refused it. upload_history_location, which reads a
+// boolean or a path, reads each form as the boolean keys do: a boolean, or
+// for a quoted or !!str value, the path it spells (#2618).
 func TestReadFileSettings_BooleanSpellingsQuotedAndPlain(t *testing.T) {
 	spellings := []struct {
 		word string
@@ -36,11 +43,28 @@ func TestReadFileSettings_BooleanSpellingsQuotedAndPlain(t *testing.T) {
 		{name: "double-quoted", format: `"%s"`, why: "a quoted value is a string, so remove the quotes"},
 		{name: "single-quoted", format: `'%s'`, why: "a quoted value is a string, so remove the quotes"},
 		{name: "tagged !!str", format: "!!str %s", why: "a value tagged !!str is a string, so remove the tag"},
+		{name: "tagged !!bool", format: "!!bool %s", plain: true},
+		{name: "tagged !!bool, double-quoted", format: `!!bool "%s"`, plain: true},
+		{name: "tagged !!bool, single-quoted", format: `!!bool '%s'`, plain: true},
 	}
 	for _, sp := range spellings {
 		for _, f := range forms {
 			value := strings.Replace(f.format, "%s", sp.word, 1)
 			t.Run(f.name+" "+sp.word, func(t *testing.T) {
+				// The boolean-or-path key reads a boolean as "true" or "",
+				// and a value that isn't one as the path it spells.
+				h, err := ReadFileSettings(writeSettingsFile(t, "cost_control:\n  upload_history_location: "+value+"\n"))
+				if err != nil {
+					t.Fatalf("upload_history_location: %s refused: %v", value, err)
+				}
+				wantHistory := sp.word
+				if f.plain {
+					wantHistory = map[bool]string{true: "true", false: ""}[sp.want]
+				}
+				if h.UploadHistory != wantHistory {
+					t.Errorf("upload_history_location: %s read as %q, want %q", value, h.UploadHistory, wantHistory)
+				}
+
 				s, err := ReadFileSettings(writeSettingsFile(t, "security:\n  require_encryption: "+value+"\n"))
 				if f.plain {
 					if err != nil {
