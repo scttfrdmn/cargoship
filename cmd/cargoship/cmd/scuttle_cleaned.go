@@ -16,6 +16,7 @@ import (
 	"io"
 	"iter"
 	"maps"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -357,14 +358,15 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 				// shows it (rootedRootUnclaimed). Anyone who may PutObject
 				// under the prefix can store a manifest again that records
 				// it, over an upload a v0.44.0-v0.51.1 resume split.
-				// An encrypted one, decrypted with the caller's own KMS
-				// access, is one a read trusts: it is taken at its word for a
-				// root that was listed, as before.
+				// #2667 review round 4, finding 9: an encrypted one too,
+				// decrypted with the caller's own KMS access. A read trusts
+				// it, but what it records says nothing of what is under a
+				// root it names nothing in, and budget reconcile holds such
+				// an upload's entry open whatever its manifest is
+				// (holdRootedRoots), so the scuttle that closes it judges
+				// the listing alike.
 				unclaimed = map[string]string{}
 				at = slices.DeleteFunc(at, func(f found) bool {
-					if sm.sealed && f.listErr == nil {
-						return true
-					}
 					why := rootedRootUnclaimed(ctx, client, bucket, f.root, f.objects, f.more, f.listErr)
 					unclaimed[f.root] = why
 					return why == ""
@@ -434,14 +436,24 @@ const rootedSweepNamed = 10
 
 // rootedRootUnclaimed says why the objects listed in root, a rooted root of
 // an upload whose manifest records the prefix as typed and names nothing
-// there, are taken as that upload's own, or "" when the listing shows they
-// aren't (#2656): the root holds another upload's manifest, directly in it,
-// or none of them is shaped as an upload's own object (rootedOwnShaped), as
-// another tool's isn't. objects are the first keys listed there, and more is
-// whether more are there, which it lists. listErr is S3 failing that
-// listing, which no manifest stands for (maintainer decision D1): such a
-// root is held whatever the manifest records.
-func rootedRootUnclaimed(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, root string, objects []string, more bool,
+// there, are taken as that upload's own, or "" when the
+// listing shows they aren't (#2656): the root holds another upload's
+// manifest, directly in it, or none of them is shaped as an upload's own
+// object (rootedOwnShaped), as another tool's isn't. objects are the first
+// keys listed there, and more is whether more are there, which it lists.
+// listErr is S3 failing that listing, which no manifest stands for
+// (maintainer decision D1): such a root is held whatever the manifest
+// records.
+//
+// #2667 review round 4, finding 8: another upload's manifest is a final
+// one, manifest.json or manifest.json.gz, that can be read and records the
+// rooted prefix whose root root is (recordsRootedRoot): "/p" for
+// /p/uploads/<id>/, and "/x/y" for /x/y/uploads/<id>/, the root under x//y
+// cleaned, as the release before v0.44.0 that stored an upload to s3://b//p
+// wrote it there. Any other name IsManifestObjectName takes, a partial
+// manifest or a prune's backup of one, an encrypted one this can't read, or
+// one that records another prefix, shows nothing of whose the objects are.
+func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, root string, objects []string, more bool,
 	listErr error) string {
 	if listErr != nil {
 		return "no manifest shows what that listing would: anyone who may store objects under the prefix can store one again"
@@ -453,17 +465,32 @@ func rootedRootUnclaimed(ctx context.Context, client s3.ListObjectsV2APIClient, 
 		}
 		objects = slices.Sorted(maps.Keys(all))
 	}
-	// A manifest object directly in root is another upload's, the one
-	// stored there; Holding would find this upload's own under the prefix.
+	// A final manifest directly in root that records the prefix rooted is
+	// another upload's, the one stored there; Holding would find this
+	// upload's own under the prefix.
 	another := func(k string) bool {
 		rel, ok := strings.CutPrefix(k, root)
-		return ok && !strings.Contains(rel, "/") && manifest.IsManifestObjectName(rel)
+		if !ok || rel != manifest.ManifestFileName && rel != manifest.ManifestFileNameGZ {
+			return false
+		}
+		m, err := readListedManifestAsRecorded(ctx, client, bucket, k)
+		return err == nil && recordsRootedRoot(m, root)
 	}
 	if slices.ContainsFunc(objects, another) || !slices.ContainsFunc(objects, func(k string) bool { return rootedOwnShaped(root, k) }) {
 		return ""
 	}
-	return "objects there are shaped as an upload's own, and no other upload's manifest is stored there, so they are taken " +
-		"as its own: anyone who may store objects under the prefix can store its manifest again to record it"
+	return "objects there are shaped as an upload's own, and no other upload's manifest that records its rooted prefix is " +
+		"stored there, so they are taken as its own: anyone who may store objects under the prefix can store its manifest " +
+		"again to record it"
+}
+
+// recordsRootedRoot reports whether m, a manifest stored directly in root,
+// an upload root that starts with "/", records the rooted prefix root is the
+// root of an upload under (rootedRootsOf, by root's upload ID): the prefix a
+// release before v0.44.0 was given for an upload it stored there.
+func recordsRootedRoot(m *manifest.Manifest, root string) bool {
+	_, id := path.Split(strings.TrimSuffix(root, "/"))
+	return manifest.IsRootedPrefix(m.Prefix) && slices.Contains(rootedRootsOf(manifest.NormalizePrefix(m.Prefix), id), root)
 }
 
 // rootedOwnShaped reports whether key, under root, has the shape of an

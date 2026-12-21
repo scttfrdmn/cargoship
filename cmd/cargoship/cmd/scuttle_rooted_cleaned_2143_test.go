@@ -63,9 +63,22 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 		{name: "nothing under that root", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("/x//y")}},
+		// #2667 review round 4, finding 8: another upload's is a final
+		// manifest there that can be read and records the rooted prefix
+		// whose root it is, "/x/y" for /x/y/uploads/V/.
 		{name: "an upload that records x//y: another's objects there", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt", another},
-			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y")}, gets: true},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), another: manifestOf("/x/y")}, gets: true},
+		{name: "an upload that records x//y, and a manifest there that records /x//y", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt", another},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), another: manifestOf("/x//y")}, gets: true,
+			want: []string{"upload V, whose manifest records the prefix \"x//y\" and names nothing under its rooted roots, but " +
+				"objects there are shaped as an upload's own", "Nothing was deleted"}},
+		{name: "an upload that records x//y, and a partial manifest there", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt", root + manifest.PartialManifestFileNameGZ},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y")}, gets: true,
+			want: []string{"upload V, whose manifest records the prefix \"x//y\" and names nothing under its rooted roots, but " +
+				"objects there are shaped as an upload's own", "Nothing was deleted"}},
 		// #2656: anyone who may PutObject under x//y can store a manifest
 		// again that records it, so the listing tells whose a file there is.
 		{name: "an upload that records x//y, and no other upload's manifest there", sweep: "x//y/",
@@ -109,7 +122,7 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 		// and an upload that records x/y has nothing of its own there.
 		{name: "a prefix path.Join leaves", sweep: "x/y/",
 			stored: []string{"x/y/uploads/V/manifest.json", root + "files/a.txt", another},
-			bodies: map[string][]byte{"x/y/uploads/V/manifest.json": manifestOf("x/y")}, gets: true},
+			bodies: map[string][]byte{"x/y/uploads/V/manifest.json": manifestOf("x/y"), another: manifestOf("/x/y")}, gets: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeBuckets{deniedPrefixes: map[string]bool{}, bodies: map[string]map[string][]byte{"b": tc.bodies}}

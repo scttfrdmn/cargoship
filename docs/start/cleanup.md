@@ -146,9 +146,13 @@ refused the decrypt. Since v0.55.0 a root whose listing S3 denies refuses the sc
 whatever the upload's manifest records, and so does an upload's root under the prefix
 with its `//` or `.` or `..` collapsed (`x/y/uploads/<id>/` for `x//y`). A listed root
 that holds objects shaped as an upload's own (chunks or `files/`) refuses it
-too when the upload's plaintext manifest records `p`, unless the root holds another
-upload's manifest: anyone who may store objects under `p` can store a manifest again
-that records `p` ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)).
+too when the upload's manifest, plaintext or encrypted, records `p`. It doesn't
+when the root holds another upload's final manifest (`manifest.json` or
+`manifest.json.gz`) that can be read and records the rooted prefix whose root it
+is: `/p` in `/p/uploads/<id>/`, or `/x/y` in `/x/y/uploads/<id>/` under `x//y`. A
+partial manifest or a prune's backup there shows nothing. Anyone who may store
+objects under `p` can store a manifest again that records `p`
+([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)).
 :::
 
 Other commands also remove data. `dataset prune`, `balance --execute` and
