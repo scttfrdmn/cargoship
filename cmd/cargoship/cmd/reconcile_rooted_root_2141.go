@@ -124,11 +124,7 @@ func holdRootedRoots(ctx context.Context, c reconcileClient, bucket, prefix stri
 		case len(found[id]) > 0:
 			why = heldAtRootedRoots(bucket, prefix, location, u.Manifest, found[id])
 		case len(denied)+len(deniedRoots[id]) > 0 && rooted(id):
-			var missing bool
-			if why, missing, err = whyHeldDenied(ctx, c, bucket, prefix, id, location, u.Manifest,
-				slices.Concat(denied, deniedRoots[id])); err != nil || missing {
-				return missing, err
-			}
+			why = whyHeldDenied(bucket, prefix, id, location, u.Manifest, slices.Concat(denied, deniedRoots[id]))
 		}
 		if why == "" {
 			continue
@@ -244,18 +240,20 @@ func namedRootedRoots(bucket, prefix string, roots []string) string {
 
 // whyHeldDenied is why upload id, with an entry open at location (prefix in
 // bucket), is held while S3 denies the listings of denied, rooted uploads
-// prefixes of prefix, or "" when it isn't. Each such prefix is named (#2581
-// review, N1), with what to do, since until then the hold stays: grant the
-// listings, or, for an upload with no manifest, close the entry by hand once
-// nothing of it is stored there. listed is the listing at location having
-// found its final manifest. For an upload whose manifest is stored, the
-// manifest is read (rootedManifestAt), and holds it only when it records the
-// rooted prefix or a key under a rooted root, or can't be read: an upload a
-// release since v0.44.0 stored records the prefix without the slash, and the
-// keys under it, unless it resumed a rooted state, so a role whose
-// s3:ListBucket covers only p/* isn't left with each such upload held.
-func whyHeldDenied(ctx context.Context, c reconcileClient, bucket, prefix, id, location string, listed bool,
-	denied []rootedDenial) (why string, missing bool, err error) {
+// prefixes of prefix. Each such prefix is named (#2581 review, N1), with what
+// to do, since until then the hold stays: grant the listings, or, for an
+// upload with no manifest, close the entry by hand once nothing of it is
+// stored there. listed is the listing at location having found its final
+// manifest.
+//
+// #2656 (maintainer decision D1): the hold stands whatever the upload's
+// manifest records. v0.54.0 read it, and let one that records the prefix as
+// typed and no key under a rooted root stand for nothing there, but anyone
+// who may PutObject under the prefix can store one again that does, over an
+// upload whose data a v0.44.0-v0.51.1 resume left under /p/uploads/<id>/,
+// and --apply then booked that data deleted while it stays billed. No
+// manifest shows what a listing S3 denied would.
+func whyHeldDenied(bucket, prefix, id, location string, listed bool, denied []rootedDenial) string {
 	var bases, quoted []string
 	for _, d := range denied {
 		bases, quoted = append(bases, d.base), append(quoted, strconv.Quote(d.base))
@@ -273,57 +271,10 @@ func whyHeldDenied(ctx context.Context, c reconcileClient, bucket, prefix, id, l
 		// #2581 review, I4: --note is required (HandRequest.validate).
 		return fmt.Sprintf("%s%s%s. %s, or, once nothing of the upload is stored there, close the entry by hand with "+
 			"`cargoship budget entry close <project-id> --upload %s --location %s --class <class> --at <time> "+
-			"--note \"<why>\" --apply`", lead, refused, rootedCounts, allow, shellArg(id), shellArg(location)), false, nil
+			"--note \"<why>\" --apply`", lead, refused, rootedCounts, allow, shellArg(id), shellArg(location))
 	}
-	records, err := rootedManifestAt(ctx, c, bucket, prefix, id)
-	switch {
-	case isNoSuchBucket(err):
-		return "", true, nil
-	case err != nil:
-		records = fmt.Sprintf("whether its manifest records the prefix %q can't be told: %v", "/"+manifest.NormalizePrefix(prefix), err)
-	case records == "":
-		return "", false, nil // it records p: nothing of it is under a rooted root
-	}
-	return fmt.Sprintf("%s%s, and %s%s. %s", lead, refused, records, rootedCounts, allow), false, nil
-}
-
-// rootedManifestAt reads the final manifest of upload id stored at prefix in
-// bucket, in plaintext, for whyHeldDenied, and says what in it may stand for
-// objects under the upload's rooted roots (reconcileRootedRoots), or "" when
-// nothing does. It reads the first it finds under each of the upload's
-// roots there (manifest.UploadsPrefixes): p/uploads/<id>/, then
-// p//uploads/<id>/, where a writer before #1012 stored a sync of s3://b/p/'s
-// (#2581 review, I1). A manifest that records the rooted prefix ("/p" or
-// "/p/", manifest.IsRootedPrefix) does: a v0.44.0–v0.51.1 resume of a state
-// a release before v0.44.0 saved for s3://b//p recorded it, as the state did,
-// and stored its data under /p/uploads/<id>/. So does one that records a
-// chunk or file key under a rooted root, whatever prefix it records. It fails
-// when none in plaintext is stored there, an encrypted one, which reconcile
-// can't read, among them, or one can't be read.
-//
-// #2656: and one that records the prefix as typed, and no key there, stands
-// for nothing there only when it is one a read trusts and names an object
-// stored in its root under the prefix (unrootedUnshown): anyone who may
-// PutObject under the prefix can store one that records it.
-func rootedManifestAt(ctx context.Context, c reconcileClient, bucket, prefix, id string) (string, error) {
-	for _, base := range manifest.UploadsPrefixes(prefix) {
-		for _, name := range []string{manifest.ManifestFileNameGZ, manifest.ManifestFileName} {
-			m, err := readListedManifest(ctx, c, bucket, base+id+"/"+name, id)
-			switch {
-			case manifest.IsNotFound(err):
-				continue
-			case err != nil:
-				return "", err
-			case manifest.IsRootedPrefix(m.Prefix):
-				return fmt.Sprintf("its manifest records the prefix %q", m.Prefix), nil
-			}
-			if k := rootedKeyOf(m, bucket, reconcileRootedRoots(prefix, id)); k != "" {
-				return fmt.Sprintf("its manifest records an object at %q, under its rooted roots", "s3://"+bucket+"/"+k), nil
-			}
-			return unrootedUnshown(ctx, c, bucket, prefix, base+id+"/"+name, m) // #2656
-		}
-	}
-	return "", fmt.Errorf("no manifest of it in plaintext is stored under %q", cost.UploadLocation(bucket, prefix))
+	return fmt.Sprintf("%s%s, and its manifest doesn't tell, as anyone who may store objects under the prefix can "+
+		"store one again (#2656)%s. %s", lead, refused, rootedCounts, allow)
 }
 
 // rootedKeyOf returns the first chunk or file key m records, as recorded,

@@ -56,13 +56,10 @@ type reconcileOptions struct {
 
 // reconcileClient is what `budget reconcile` reads a bucket with: a listing
 // of it, and the GET of a manifest, which it reads only under a prefix
-// path.Join changes (cleanedFiles, #2095), or where S3 denies listing an
-// upload's rooted roots (rootedManifestAt), and the HEADs that judge that one
-// as a read does (unrootedUnshown, #2656).
+// path.Join changes (cleanedFiles, #2095).
 type reconcileClient interface {
 	s3.ListObjectsV2APIClient
 	GetObject(ctx context.Context, in *s3.GetObjectInput, optFns ...func(*s3.Options)) (*s3.GetObjectOutput, error)
-	HeadObject(ctx context.Context, in *s3.HeadObjectInput, optFns ...func(*s3.Options)) (*s3.HeadObjectOutput, error)
 }
 
 // reconcileLister makes the client bucket is read with, and says the
@@ -1153,7 +1150,8 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 		where := "s3://" + bucket + "/" + manifests[id].key
 		root := manifest.UploadKey(cleaned, id, "")
 		deniedRoot := func(err error) string {
-			return fmt.Sprintf("S3 denied listing the upload's root under the prefix cleaned, %q (%v)", "s3://"+bucket+"/"+root, err)
+			return fmt.Sprintf("S3 denied listing the upload's root under the prefix cleaned, %q (%v; allow s3:ListBucket on "+
+				"bucket %q for the prefix %q to measure it)", "s3://"+bucket+"/"+root, err, bucket, manifest.UploadsPrefix(cleaned))
 		}
 		pages := newObjectPages(c, bucket, root)
 		first, listErr := pages.firstObjects(ctx)
@@ -1162,7 +1160,16 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			return false, listErr
 		case pages.missing:
 			return true, nil
-		case listErr == nil && len(first) == 0:
+		case listErr != nil:
+			// #2656 (maintainer decision D1): held whatever its manifest
+			// records. v0.54.0 took one that records no file there at its
+			// word, but anyone who may PutObject under the prefix can store
+			// one again that records none, over a direct upload's files
+			// there, and --apply then booked them deleted while they stay
+			// billed. No manifest shows what the listing S3 denied would.
+			refuse(deniedRoot(listErr), id)
+			continue
+		case len(first) == 0:
 			continue // nothing stored under cleaned: the listing has it all
 		}
 		m, err := readListedManifest(ctx, c, bucket, manifests[id].key, id)
@@ -1175,26 +1182,8 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 		_, _ = manifest.HeldRooted(ctx, c, bucket, prefix, m)
 		files, bad := cleanedFileKeys(m, prefix, id, root)
 		copies := cleanedCopyKeys(m, prefix, root) // #2149
-		switch {
-		case bad != "":
+		if bad != "" {
 			refuse(fmt.Sprintf("the manifest %q records a file at %q, which %s", where, bad, whyUncountable(prefix, id, root, bad, m)), id)
-			continue
-		case len(files) == 0 && len(copies) == 0 && listErr != nil:
-			// None recorded under cleaned, and S3 denied listing it: only
-			// the manifest says none of the upload is there, and anyone who
-			// may PutObject under the prefix can store one again that names
-			// none (#2656). Its word is taken when it is one a read trusts
-			// and names an object stored in its root (unrootedUnshown).
-			why, err := unrootedUnshown(ctx, c, bucket, prefix, manifests[id].key, m)
-			if err != nil {
-				return false, err
-			}
-			if why != "" {
-				refuse(fmt.Sprintf("%s, and the manifest %q records no file there, but %s", deniedRoot(listErr), where, why), id)
-			}
-			continue
-		case listErr != nil:
-			refuse(deniedRoot(listErr), id)
 			continue
 		}
 		// #2656: one that records no file under cleaned, where the root holds

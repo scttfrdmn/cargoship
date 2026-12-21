@@ -142,11 +142,13 @@ by an interrupted upload's partial manifest, and one copied or moved from anothe
 upload ID by the prefix and keys it records. When that can't be read, scuttle refuses
 while such a root holds objects or its listing fails, and names the grant that would
 tell: `s3:ListBucket` on `/p/uploads/`, or `kms:Decrypt` on the manifest's key when KMS
-refused the decrypt. A plaintext manifest that records `p` shows the upload has nothing
-under such a root only when it is one a read trusts (stored under the KMS key of the
-data it names) and names an object stored in the upload's root under `p`. One that
-doesn't is refused as one that records `/p` is
-([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)).
+refused the decrypt. Since v0.55.0 a root whose listing S3 denies refuses the scuttle
+whatever the upload's manifest records, and so does an upload's root under the prefix
+with its `//` or `.` or `..` collapsed (`x/y/uploads/<id>/` for `x//y`). A listed root
+that holds objects shaped as an upload's own (chunks, `files/`, manifests) refuses it
+too when the upload's plaintext manifest records `p`, unless the root holds another
+upload's manifest: anyone who may store objects under `p` can store a manifest again
+that records `p` ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)).
 :::
 
 Other commands also remove data. `dataset prune`, `balance --execute` and
