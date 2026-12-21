@@ -20,6 +20,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
@@ -822,7 +823,7 @@ version instead.
 				// ID check's listing) saved none.
 				return &syncInterruptedError{InterruptedError: &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID},
 					partial: pipelineConfig.EnablePartialManifest, saved: resumableState(pipelineConfig.UploadID),
-					started: result != nil}
+					started: syncStored(result)}
 			} else if sig != nil {
 				// After the sync completed, or as it failed on its own (#2038
 				// review), as upload says it.
@@ -2559,7 +2560,7 @@ func uploadRootListingSized(ctx context.Context, client s3ListObjectsAPI, bucket
 	objects map[string]string, modified map[string]time.Time, sizes map[string]int64, err error) {
 	objects, modified, sizes = make(map[string]string), make(map[string]time.Time), make(map[string]int64)
 	for _, root := range uploadRoots(prefix, uploadID) {
-		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
@@ -2862,7 +2863,7 @@ func uploadRootHeld(ctx context.Context, client s3ListObjectsAPI, bucket, prefix
 	var held []rootObject
 	seen := map[string]bool{}
 	for _, root := range uploadRoots(prefix, uploadID) {
-		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
@@ -3815,11 +3816,21 @@ func syncResultError(result *pipeline.Result) error {
 // names the command that continues it: sync has no --resume. partial is set
 // when the sync saves a partial manifest (syncPipelineParams.partialManifest),
 // saved when it saved a resume state `cargoship resume` takes up, and started
-// when the pipeline reached its stages, which a run stopped before its first
-// write didn't.
+// when the run stored anything in S3 (syncStored). #2627: started was set
+// once the pipeline reached its stages, so a run stopped before its first
+// store said it kept stored objects, which `cargoship delete` removes, when S3
+// held nothing of it.
 type syncInterruptedError struct {
 	*InterruptedError
 	partial, saved, started bool
+}
+
+// syncStored reports whether an interrupted sync's run, result, stored
+// anything in S3 (#2627): a chunk (Result.UploadedKeys, recorded as each is
+// stored), a direct file (Result.StoredData) or its partial manifest
+// (Result.PartialManifestStored). Its open multipart uploads are aborted.
+func syncStored(result *pipeline.Result) bool {
+	return result != nil && (len(result.UploadedKeys) > 0 || result.StoredData || result.PartialManifestStored)
 }
 
 // Error names the signal, what is kept, and the command that continues the
@@ -3831,6 +3842,11 @@ func (e *syncInterruptedError) Error() string {
 	case !e.saved && !e.started:
 		return fmt.Sprintf("sync upload %s interrupted by %s before it stored anything: nothing is kept and no resume "+
 			"state was saved, so running the sync again is all it takes", e.UploadID, name)
+	case !e.started:
+		// #2627: only the local state, which a resume starts over from.
+		return fmt.Sprintf("sync upload %s interrupted by %s before it stored anything in S3: only its local resume "+
+			"state is kept, so `cargoship resume %s` starts the upload over, as running the sync again does. "+
+			"`cargoship resume clean %s` removes the state", e.UploadID, name, shellArg(e.UploadID), shellArg(e.UploadID))
 	case !e.saved:
 		return fmt.Sprintf("sync upload %s interrupted by %s: what it stored so far is kept, but no resume state was "+
 			"saved, so `cargoship resume` can't continue it. Run the sync again, which uploads the changes as a new "+

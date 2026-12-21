@@ -69,7 +69,11 @@ minutes. The aborts come before any object is deleted, so if S3 refuses one,
 `delete` stops with nothing deleted and exits `1`. That takes
 `s3:ListBucketMultipartUploads`, `s3:ListMultipartUploadParts` and
 `s3:AbortMultipartUpload`, which the [minimal IAM policy](/start/aws-setup#minimal-iam-policy)
-grants.
+grants. Since v0.54.0 `delete` also lists where older releases stored some
+uploads, `/PREFIX/uploads/` and `/PREFIX//uploads/`, so it can refuse a role
+scoped to `PREFIX/*`, deleting nothing. The "Least privilege" tip under the
+[minimal IAM policy](/start/aws-setup#minimal-iam-policy) lists the grants to
+add.
 
 Under a prefix with an interior `//`, or a `.` or `..` segment (`s3://b/x//y`), a
 v0.52.0 resume of a direct upload stopped by an earlier release can keep objects

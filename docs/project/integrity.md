@@ -194,7 +194,16 @@ Being explicit about the boundaries is part of the model:
   own prefix included, can still write a plaintext manifest the check accepts
   (see [Plaintext manifests over KMS-encrypted data](/project/security#plaintext-manifests-over-kms-encrypted-data)).
   For confidentiality and authenticated metadata, use
-  [manifest encryption](/project/security); for immutability, use S3 Object
+  [manifest encryption](/project/security). An encrypted manifest shows that
+  it hasn't changed since it was sealed, and the KMS key it was sealed under,
+  not that the key is your dataset's. Since v0.54.0 reads and writers judge
+  that key against the keys of the versions and data below it, and against
+  the keys `--trust-manifest-key` names, so the metadata is authenticated
+  only as far as the keys trusted are. Anyone who may use one of them can
+  still seal a manifest the check accepts, and some plants only the bucket's
+  controls close (see "What it can't detect" in
+  [Encrypted manifests and the key they are sealed under](/project/security#encrypted-manifests-and-the-key-they-are-sealed-under)).
+  For immutability, use S3 Object
   Lock — and audit that it's actually enabled with
   [`cargoship fleet lock-status`](/enterprise/ghost-ship), which reports bucket
   versioning + Object Lock + the abort-incomplete-MPU lifecycle rule.
@@ -218,6 +227,12 @@ Being explicit about the boundaries is part of the model:
   as it is at that moment. Since v0.53.0 a file that changed while a run read
   it is left out of the run, which exits `1`, rather than stored torn
   ([Files that change during the upload](/intro/data-safety#files-that-change-during-the-upload)).
+  S3's own checksum doesn't catch such a file: over HTTPS, aws-sdk-go-v2
+  computes it from the bytes as they are sent and sends it after them, so S3
+  stores the changed bytes and answers `200`
+  ([#2602](https://github.com/scttfrdmn/cargoship/issues/2602)). CargoShip's
+  own checks of each file's size, modification time and status change time are
+  what find the change.
   To back such files up, upload from a filesystem snapshot or an application's
   dump, or pause the writers
   ([Backing up live data](/guides/backing-up-live-data)).
@@ -227,7 +242,17 @@ Being explicit about the boundaries is part of the model:
   ([#2200](https://github.com/scttfrdmn/cargoship/issues/2200)), so `verify --deep` passes it: deep verify proves the bytes
   match the manifest, not that the file was whole. Restore such a file, such as
   a database or VM image that was being written during its upload, and check it
-  with the application's own tools.
+  with the application's own tools. Before v0.54.0, two more cases kept bytes
+  that `verify --deep` passes: a resume skipped a stored file whose size and
+  modification time were unchanged without reading it again, so a file
+  rewritten in place at its size with its time put back kept the bytes the
+  interrupted run stored
+  ([#2369](https://github.com/scttfrdmn/cargoship/issues/2369)); and on
+  Windows each check of whether a file changed compared only its size and last
+  write time, so such a rewrite could be stored torn
+  ([#2418](https://github.com/scttfrdmn/cargoship/issues/2418)).
+  [Check your existing data once](/start/upgrading#check-your-existing-data-once)
+  says how to find them.
 - **Standalone auditing is not automatic.** Restore verifies as it writes (see
   above), so the recovery path is guarded by default. But the proactive
   `verify --deep` audit — re-downloading data to catch bitrot *before* you need

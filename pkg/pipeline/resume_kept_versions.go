@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -163,7 +164,7 @@ func manifestIDs(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, 
 		return list
 	}
 	for _, lp := range manifest.UploadsPrefixes(prefix) {
-		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
+		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
@@ -457,7 +458,7 @@ func manifestUnder(ctx context.Context, client s3.ListObjectsV2APIClient, bucket
 	partial := ""
 	for _, lp := range manifest.UploadsPrefixes(prefix) {
 		root := lp + id + "/"
-		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
 			Prefix: aws.String(root + "manifest.")})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)

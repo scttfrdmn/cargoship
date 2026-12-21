@@ -25,6 +25,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -1466,7 +1467,7 @@ type objectPages struct {
 func newObjectPages(c s3.ListObjectsV2APIClient, bucket, prefix string) *objectPages {
 	return &objectPages{
 		where: "s3://" + bucket + "/" + prefix,
-		pages: s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix)}),
+		pages: s3list.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix)}),
 		sent:  map[string]bool{},
 	}
 }

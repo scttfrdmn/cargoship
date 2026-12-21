@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go/middleware"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -458,7 +459,7 @@ func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2AP
 	l := sweepListing{seen: map[string]bool{}}
 	preFiles := p.preFilesRoot(roots[0])
 	for _, base := range roots {
-		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(p.config.S3Bucket),
+		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(p.config.S3Bucket),
 			Prefix: aws.String(base)})
 		for pages.HasMorePages() {
 			page, perr := pages.NextPage(ctx)
@@ -683,7 +684,7 @@ func (p *Pipeline) cleanedLeftovers(ctx context.Context, client s3.ListObjectsV2
 	if root == "" {
 		return nil, nil, nil, nil, nil
 	}
-	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(p.config.S3Bucket),
+	pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(p.config.S3Bucket),
 		Prefix: aws.String(root)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
@@ -1077,7 +1078,7 @@ func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []st
 		listed = append(slices.Clip(roots), cleaned)
 	}
 	for _, base := range listed {
-		pages := s3.NewListMultipartUploadsPaginator(client, &s3.ListMultipartUploadsInput{
+		pages := s3list.NewListMultipartUploadsPaginator(client, &s3.ListMultipartUploadsInput{
 			Bucket: aws.String(p.config.S3Bucket), Prefix: aws.String(base)})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)

@@ -308,7 +308,14 @@ which a JSON reader fails on.
   negative `--max-prefixes`, is a usage error (exit `2`); they read as not set.
 - `--show-recommendations` / `--show-parallel` / `--show-upload-optimization` — on by
   default; each adds an advisory section (storage-class picks, parallel-upload
-  tuning, chunk sizing). Disable any you don't want in scripted output.
+  tuning, chunk sizing). Disable any you don't want in scripted output. With
+  `--format json`, `--show-recommendations=false` leaves `cost_estimate.recommendations`
+  empty (`[]`), as the table leaves out its section; before v0.55.0 the JSON held them
+  ([#2621](https://github.com/scttfrdmn/cargoship/issues/2621)).
+- `--max-prefixes` — a cap on the prefix count the parallel upload analysis
+  recommends (`recommended_prefixes` in JSON), and on the concurrency it recommends
+  with it; `0`, the default, is no cap. Before v0.55.0 it was ignored
+  ([#2621](https://github.com/scttfrdmn/cargoship/issues/2621)).
 
 ## Best practices
 

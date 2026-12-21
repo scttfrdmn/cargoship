@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
@@ -236,7 +237,7 @@ var nestedFleetSegments = map[string]bool{"writers": true, "fleet": true}
 // by then, so a nested fleet's chunks aren't all listed.
 func writerPurgeKeys(ctx context.Context, client *s3.Client, bucket, prefix string) (keys, nested []string, err error) {
 	top := strings.TrimSuffix(prefix, "/") + "/"
-	pager := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{
+	pager := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucket),
 		Prefix: aws.String(top),
 	})
@@ -282,7 +283,7 @@ func nestedFleetRefusal(bucket, prefix string, nested []string, done string) err
 func purgeS3Keys(ctx context.Context, client *s3.Client, bucket, prefix string, keys []string) (int, []string, error) {
 	var del []string
 	for _, k := range keys {
-		out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		out, err := s3list.ListObjectsV2(ctx, client, &s3.ListObjectsV2Input{
 			Bucket:  aws.String(bucket),
 			Prefix:  aws.String(k),
 			MaxKeys: aws.Int32(1),
@@ -309,7 +310,7 @@ func purgeS3Keys(ctx context.Context, client *s3.Client, bucket, prefix string, 
 // bucket/<prefix>/.
 func sampleS3Prefix(ctx context.Context, client *s3.Client, bucket, prefix string) ([]string, error) {
 	p := strings.TrimSuffix(prefix, "/") + "/"
-	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+	out, err := s3list.ListObjectsV2(ctx, client, &s3.ListObjectsV2Input{
 		Bucket:  aws.String(bucket),
 		Prefix:  aws.String(p),
 		MaxKeys: aws.Int32(leftSample + 1),
@@ -365,7 +366,7 @@ func quoteSome(keys []string, limit int) string {
 // countS3Prefix reports how many objects sit under bucket/<prefix>/, as a
 // string capped at "1000+" (one listing page).
 func countS3Prefix(ctx context.Context, client *s3.Client, bucket, prefix string) (string, error) {
-	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+	out, err := s3list.ListObjectsV2(ctx, client, &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucket),
 		Prefix: aws.String(strings.TrimSuffix(prefix, "/") + "/"),
 	})
