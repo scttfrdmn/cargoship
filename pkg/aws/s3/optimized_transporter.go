@@ -149,11 +149,12 @@ func (t *OptimizedTransporter) Upload(ctx context.Context, archive *Archive) (*U
 	}
 
 	duration := time.Since(startTime)
+	size := storedSize(result, sent)
 
 	// Calculate throughput
 	var throughput float64
-	if sent.n > 0 && duration.Seconds() > 0 {
-		bytesPerSecond := float64(sent.n) / duration.Seconds()
+	if size > 0 && duration.Seconds() > 0 {
+		bytesPerSecond := float64(size) / duration.Seconds()
 		throughput = bytesPerSecond / (1024 * 1024) // Convert to MB/s
 	}
 
@@ -170,7 +171,7 @@ func (t *OptimizedTransporter) Upload(ctx context.Context, archive *Archive) (*U
 
 	t.logger.Info("optimized upload completed",
 		"key", archive.Key,
-		"size", sent.n,
+		"size", size,
 		"duration", duration,
 		"throughput_mbps", throughput,
 		"storage_class", archive.StorageClass)
