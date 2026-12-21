@@ -374,8 +374,9 @@ func aliasRefusal(rel, name, opened string, isDir bool) error {
 }
 
 // aliasedWriteError is a refusal of one file found as it is written
-// (aliasedAtWrite, #2105 item 4): only that file fails, and the rest of its
-// chunk is written.
+// (aliasedAtWrite, #2105 item 4), or as it is published over a name taken
+// since the restore checked the destination (takenRefusal, #2615): only that
+// file fails, and the rest of its chunk is written.
 type aliasedWriteError struct{ error }
 
 // Unwrap returns the refusal.

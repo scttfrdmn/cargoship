@@ -156,6 +156,33 @@ lower-cased. Two files such as `ſ.txt` and `s.txt` were restored into one file
 on macOS, and the restore counted both restored and exited 0. Two names that
 both keep apart, such as `İ.txt` and `i.txt`, were refused.
 
+The restore asks the destination itself whether it ignores case or
+normalization, not each directory under it. A directory under it can still
+ignore case where the destination doesn't. Examples are an ext4 casefold
+directory (`chattr +F`), a FAT, exFAT, SMB or case-insensitive APFS volume
+mounted under the destination, and a Windows directory with case sensitivity
+turned off. There, `sub/A.txt` and `sub/a.txt` aren't refused before anything
+is written. Since v0.55.0, under the default policy and `--skip-existing`, the
+restore writes each file without replacing anything already at its name
+([#2615](https://github.com/scttfrdmn/cargoship/issues/2615)). It uses
+`renameat2` with `RENAME_NOREPLACE` on Linux and `renameatx_np` with
+`RENAME_EXCL` on macOS. Elsewhere, on a filesystem without them (NFS, some
+FUSE filesystems), and under a seccomp profile that refuses `renameat2` (as
+Docker's default does), it checks the name just before the rename. It does
+that for one file of a directory at a time, while other directories' files go
+on. It falls back only on the filesystem that lacks the rename, so other
+filesystems mounted under the destination still use it. A check that fails,
+as a stale NFS handle or a timeout does, fails that file alone and renames
+nothing. The files after it are still restored.
+So the second file of the pair fails, and the first is kept:
+`refusing to restore sub/a.txt: something is at that name now, which wasn't when the restore checked the destination: …`.
+The restore restores the rest and exits `1`. A file written at a name
+after the restore checked the destination is kept the same way. Before, the
+second file replaced the first, both counted as restored, and the restore
+exited `0`. Under `--overwrite`, which replaces what is at a file's name, the
+second file still replaces the first. Don't pass `--overwrite` to a
+destination with such a directory under it.
+
 A Linux or macOS source can also hold a name Windows can't create at all:
 - a name with `<`, `>`, `:`, `"`, `|`, `?`, `*` or a control character;
 - a name with a backslash (`a\b.txt`), which Windows reads as a separator
