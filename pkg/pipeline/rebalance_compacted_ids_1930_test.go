@@ -223,20 +223,32 @@ func TestInspectSourceChunks_ACompactedManifestsChunksByKey(t *testing.T) {
 }
 
 // TestCreateRebalancePlan_CountsACompactedManifestsChunksByKey: the plan of a
-// balance that moves a file from each of a compacted manifest's two chunks 0
-// of shard 0 affects two chunks. It counted one, by ID.
+// balance that moves a file from each of two chunks 0 of a compacted
+// manifest affects two chunks. It counted one, by ID.
+//
+// #2659: a balance moves only the version's own files, so c.txt, in v1's
+// chunk, stays, and the two are v2's own chunks 0 of shards 0 and 1, whose
+// IDs are alike as those of two versions are: an upload numbers its chunks
+// from 0 in each shard (#455). a.txt and e.txt move, one from each: d.txt
+// and g.txt, in chunks 1 of those shards, and h.txt, in shard 2, shape the
+// shards so that no other file does.
 func TestCreateRebalancePlan_CountsACompactedManifestsChunksByKey(t *testing.T) {
 	m, _, _ := compactedPair(t)
-	var size int64
-	for _, f := range m.Files {
-		size += f.Size
-	}
+	m.Files = append(m.Files,
+		manifest.FileEntry{Path: "d.txt", Size: 40, ShardID: 0, ChunkID: 1, S3Key: "uploads/v2/shard-0/chunk-1.tar"},
+		manifest.FileEntry{Path: "e.txt", Size: 37, ShardID: 1, S3Key: "uploads/v2/shard-1/chunk-0.tar"},
+		manifest.FileEntry{Path: "g.txt", Size: 44, ShardID: 1, ChunkID: 1, S3Key: "uploads/v2/shard-1/chunk-1.tar"},
+		manifest.FileEntry{Path: "h.txt", Size: 35, ShardID: 2, S3Key: "uploads/v2/shard-2/chunk-0.tar"})
 	m.ShardCount = 4
-	m.Shards = []manifest.ShardEntry{{ID: 0, UncompressedSize: size, FileCount: 2}, {ID: 1}, {ID: 2}, {ID: 3}}
+	m.Shards = []manifest.ShardEntry{{ID: 0}, {ID: 1}, {ID: 2}, {ID: 3}}
+	for _, f := range m.Files {
+		m.Shards[f.ShardID].UncompressedSize += f.Size
+		m.Shards[f.ShardID].FileCount++
+	}
 	balance, err := AnalyzeShardBalance(m, 1.0)
 	require.NoError(t, err)
 	plan, err := createRebalancePlan(m, balance, 1.0)
 	require.NoError(t, err)
 	require.Len(t, plan.Moves, 2, "both files move: %+v", plan.Moves)
-	assert.Equal(t, 2, plan.ChunksAffected, "v1's chunk and v2's")
+	assert.Equal(t, 2, plan.ChunksAffected, "v2's chunks 0 of shards 0 and 1")
 }

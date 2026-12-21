@@ -54,6 +54,14 @@ rebalance them by redistributing files.
 An upload is considered imbalanced if the largest shard is more than 2x the average
 shard size (configurable with --threshold).
 
+Since v0.55.0 balance counts and moves only the upload's own files. A version
+dataset prune compacted lists the files of the versions it merged, each in a
+shard of the upload that stored it: balance leaves them where they are, and
+the analysis says how many (#2659). Before, it took their shard IDs for the
+version's own, moved some of them, writing their bytes again under the
+version's root and deleting the other upload's chunks it vacated, and never
+counted one in a shard past the version's shard count.
+
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are
 in GLACIER, DEEP_ARCHIVE or an INTELLIGENT_TIERING archive tier (restore them
@@ -68,8 +76,7 @@ is stored. The new chunks open an accrual entry of their own, named by their
 chunk IDs, at the current price, with a fresh minimum storage duration and
 the balance's requests. What S3 confirms deleted of the chunks it vacated
 closes the entry each was in, booking any early deletion: the upload's own,
-an earlier balance's, or the entry of a pruned version whose chunk a
-compacted manifest names. It warns when that takes or keeps a cost budget
+or an earlier balance's. It warns when that takes or keeps a cost budget
 over its limit, and never refuses. A balance whose manifest isn't stored
 records nothing, and budget reconcile counts any new chunks it kept in the
 upload's own entry, reported as unattributed.

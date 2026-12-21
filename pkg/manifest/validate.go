@@ -88,10 +88,8 @@ func (vr *ValidationResult) Summary() string {
 type Validator struct {
 	manifest *Manifest
 
-	// uploadsPrefixes are where the manifest's uploads live, and keys where
-	// its objects are, for entryOwner.
-	uploadsPrefixes []string
-	keys            *ObjectKeys
+	// owners tells, for entryOwner, which upload wrote each entry's object.
+	owners *EntryOwners
 }
 
 // NewValidator creates a new manifest validator
@@ -318,35 +316,61 @@ func (v *Validator) validateChunkConsistency(result *ValidationResult) {
 }
 
 // entryOwner returns the upload that wrote the object a chunk or file entry
-// names: the <id> of its key's uploads/<id>/ segment under the manifest's
-// prefix (#1451). A key that names none, such as an empty one or one in a
-// layout this doesn't recognize, is taken to be the manifest's own upload, so
-// it keeps every check a single upload's entry gets.
-//
-// A manifest that dataset prune compacted carries the entries of every
-// version it merged, each with its own upload's key, shard and chunk IDs,
-// under the compacted version's upload ID and shard count.
+// names (EntryOwners.Owner, #1451).
 func (v *Validator) entryOwner(key string) string {
-	m := v.manifest
+	if v.owners == nil {
+		v.owners = NewEntryOwners(v.manifest)
+	}
+	return v.owners.Owner(key)
+}
+
+// EntryOwners tells which upload wrote the object each entry of a manifest
+// names (#1451). A manifest that dataset prune compacted carries the entries
+// of every version it merged, each with its own upload's key, shard and chunk
+// IDs, under the compacted version's upload ID and shard count, so a shard or
+// chunk ID means something only together with the upload that wrote the
+// entry. The validator bounds only the manifest's own entries' shard IDs by
+// its shard count, and a balance counts and moves only them (#2659).
+type EntryOwners struct {
+	m *Manifest
+	// prefixes are where the manifest's uploads live, and keys where its
+	// objects are.
+	prefixes []string
+	keys     *ObjectKeys
+}
+
+// NewEntryOwners returns the EntryOwners of m's entries, as m is now: an
+// entry added or changed later is resolved as ObjectKeys resolves one.
+func NewEntryOwners(m *Manifest) *EntryOwners {
+	o := &EntryOwners{m: m, prefixes: UploadsPrefixes(m.Prefix), keys: NewObjectKeys(m, m.Prefix)}
+	if IsRootedPrefix(m.Prefix) && !m.readUnrooted {
+		// #2132: its keys are where its release stored them (ObjectKeys).
+		o.prefixes = append(o.prefixes, rootedUploadsPrefixOf(m.Prefix))
+	}
+	return o
+}
+
+// Owner returns the upload that wrote the object key, a chunk or file
+// entry's S3Key, names: the <id> of its key's uploads/<id>/ segment under the
+// manifest's prefix. A key that names none, such as an empty one or one in a
+// layout this doesn't recognize, is taken to be the manifest's own upload's,
+// so it keeps every check a single upload's entry gets.
+func (o *EntryOwners) Owner(key string) string {
 	if key == "" {
-		return m.UploadID
+		return o.m.UploadID
 	}
-	if v.keys == nil {
-		v.uploadsPrefixes = UploadsPrefixes(m.Prefix)
-		if IsRootedPrefix(m.Prefix) && !m.readUnrooted {
-			// #2132: its keys are where its release stored them (ObjectKeys).
-			v.uploadsPrefixes = append(v.uploadsPrefixes, rootedUploadsPrefixOf(m.Prefix))
-		}
-		v.keys = NewObjectKeys(m, m.Prefix)
-	}
-	full := v.keys.Key(key)
-	for _, lp := range v.uploadsPrefixes {
+	full := o.keys.Key(key)
+	for _, lp := range o.prefixes {
 		if id, _, ok := UploadIDFromKey(lp, full); ok {
 			return id
 		}
 	}
-	return m.UploadID
+	return o.m.UploadID
 }
+
+// Own reports whether the manifest's own upload wrote the object key names
+// (Owner).
+func (o *EntryOwners) Own(key string) bool { return o.Owner(key) == o.m.UploadID }
 
 // compressedSizeUnusual reports whether a compressed chunk/shard is
 // MEANINGFULLY larger than its raw content. A small excess is expected and not
