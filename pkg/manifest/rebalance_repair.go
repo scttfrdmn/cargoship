@@ -2,16 +2,11 @@ package manifest
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 )
-
-// ErrRepairRefused is what RepairRebalancedFiles returns, wrapped with why,
-// for a manifest it refuses to repair.
-var ErrRepairRefused = errors.New("refusing to repair")
 
 // RebalanceRepairOptions are how RepairRebalancedFiles marks a manifest.
 type RebalanceRepairOptions struct {
@@ -62,6 +57,12 @@ type RebalanceRepairResult struct {
 	Marked bool `json:"marked"`
 	// Accepted are the paths the mark records as unresolved.
 	Accepted []string `json:"accepted,omitempty"`
+	// ShardStatsKept says, of a repair that repaired files of a manifest with
+	// entries whose upload can't be told from their keys
+	// (UnattributedEntries), why it kept the shard statistics the manifest
+	// records rather than recount them (DescribeUnattributed). "" when it
+	// recounted them, or repaired nothing.
+	ShardStatsKept string `json:"shard_stats_kept,omitempty"`
 }
 
 // Changed reports whether the repair changed the manifest.
@@ -93,27 +94,14 @@ func (r *RebalanceRepairResult) Changed() bool {
 //     mark records as unresolved.
 //
 // The rebalance chunk a repaired entry named stays listed, so prune and
-// delete reclaim it, and the shard statistics are recomputed. A manifest
-// already marked, or with no file such a balance moved, is left as it is.
-// One with such a file and an entry whose upload can't be told from its key
-// (UnattributedEntries) is refused (ErrRepairRefused), before anything is
-// read. The caller stores m when the result Changed.
+// delete reclaim it, and the shard statistics are recomputed, unless m has
+// an entry whose upload can't be told from its key (UnattributedEntries):
+// then they are kept as m records them (ShardStatsKept). A manifest already
+// marked, or with no file such a balance moved, is left as it is. The caller
+// stores m when the result Changed.
 func RepairRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manifest, bucket, readPrefix string,
 	opts RebalanceRepairOptions) (*RebalanceRepairResult, error) {
 	ck := newRebalanceChecker(c, m, bucket, readPrefix, true)
-	// The review of #2665, round 2: a repair recounts the shards from m's own
-	// entries (RecomputeShardStats), which counts none whose upload can't be
-	// told from its key (UnattributedEntries). It stored statistics that
-	// left them out of the shards that hold them. It refuses m, as a balance
-	// does, before reading anything, when it has a moved file to check; with
-	// none, or marked, it changes nothing.
-	if m.RebalanceCheck == nil && len(ck.moved()) > 0 {
-		if n, keys := UnattributedEntries(m); n > 0 {
-			return nil, fmt.Errorf("%w: %s. A repair recounts each shard's statistics from this upload's own files and "+
-				"chunks, and can't tell whether this upload stored those objects or another one did, so it would store "+
-				"statistics that leave them out; nothing was read or written", ErrRepairRefused, DescribeUnattributed(n, keys))
-		}
-	}
 	checked, left, err := ck.check(ctx)
 	if err != nil {
 		return nil, err
@@ -166,7 +154,21 @@ func RepairRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manif
 		}
 	}
 	if len(r.Repaired) > 0 {
-		m.RecomputeShardStats()
+		// The review of #2665, rounds 2 and 3: a recount counts m's own
+		// entries (RecomputeShardStats), and none whose upload can't be told
+		// from its key, which only a compacted version can list. It stored
+		// statistics that left them out of the shards that hold them, so
+		// they are kept as m records them. A balance refuses such a version
+		// (pipeline.RebalanceShards), and its analysis counts the files, not
+		// the statistics. The repair goes ahead: a repaired entry names its
+		// own bytes again, and the version is marked, which prune and delete
+		// wait for. Round 2 refused it, before reading anything, whenever it
+		// had a moved file to check, though only a repair recounts.
+		if n, keys := UnattributedEntries(m); n > 0 {
+			r.ShardStatsKept = DescribeUnattributed(n, keys)
+		} else {
+			m.RecomputeShardStats()
+		}
 	}
 	if len(rest) == 0 || opts.AcceptUnresolved {
 		r.Accepted = uniqueSorted(rest)

@@ -176,6 +176,11 @@ func printRepairFindings(w io.Writer, r *manifest.RebalanceRepairResult, state r
 				"original chunk\n", f.Path, f.Key, f.Original)
 		}
 	}
+	if len(r.Repaired) > 0 && r.ShardStatsKept != "" {
+		// The review of #2665, round 3: a recount would count those in no shard.
+		p("   ⚠ The shard statistics are kept as the manifest records them, not recounted: %s, which a recount "+
+			"counts in no shard\n", r.ShardStatsKept)
+	}
 	for _, f := range r.Unrepaired {
 		p("   ✗ %s MISBALANCED, and can't be repaired: %s (%s)\n", f.Path, f.Why, f.Key)
 	}

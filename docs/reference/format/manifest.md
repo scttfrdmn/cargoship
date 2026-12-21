@@ -595,7 +595,8 @@ newest version's statistics, which count its own entries, and since v0.55.0 a
 ([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)). A balance before v0.55.0 counted a merged entry in the shard
 with its shard ID, and none past the shard count. In a compacted version, an
 entry whose key names no upload under the manifest's prefix counts in none
-either, and `balance` and `balance --repair` refuse such a version. Only a
+either: `balance` refuses such a version, and `balance --repair` keeps the
+statistics it records rather than recount them. Only a
 compacted version lists another upload's entries, so in a manifest no merge
 wrote, every entry with a key is its own. An entry that has no key (never
 stored) counts in none: the upload counted a file a failed run listed with no

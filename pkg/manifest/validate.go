@@ -495,10 +495,11 @@ func (o *EntryOwners) Unattributed(key string) bool {
 // before v0.31.0 keyed those under no upload. So are those of a manifest
 // wholly its own upload's, which no merge wrote (the review of #2665, round
 // 3): only one a merge may have written, as dataset prune's compaction is,
-// can have any. A balance and a repair refuse a manifest with any (the
-// review of #2665): each recounts the shards from the manifest's own entries
-// (RecomputeShardStats), which counts none of those, and a balance deletes
-// the chunks it vacates.
+// can have any. A balance refuses a manifest with any (the review of #2665):
+// it recounts the shards from the manifest's own entries
+// (RecomputeShardStats), which counts none of those, and deletes the chunks
+// it vacates. A repair of one keeps the statistics the manifest records
+// (RepairRebalancedFiles).
 func UnattributedEntries(m *Manifest) (n int, keys []string) {
 	if m.IsDirectUpload() {
 		return 0, nil

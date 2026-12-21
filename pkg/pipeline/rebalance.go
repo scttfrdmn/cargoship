@@ -342,8 +342,7 @@ type entryOwnership struct {
 // ownershipOf returns the entryOwnership of m's entries. A direct upload's
 // is none: it stores each file as its own object, which a balance never
 // moves, and a release before v0.31.0 keyed those under no upload. Its
-// unattributed entries are those manifest.UnattributedEntries tells, which
-// a repair refuses too.
+// unattributed entries are those manifest.UnattributedEntries tells.
 func ownershipOf(m *manifest.Manifest) entryOwnership {
 	var own entryOwnership
 	if m.IsDirectUpload() {
