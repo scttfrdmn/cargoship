@@ -210,7 +210,9 @@ allow_scope_expansion. It fails on what the agent refuses outright: a version
 below the baseline's, a different config under the baseline's version, and a
 signature in the old, unbound format after a bound one. The signature formats
 are compared when both sidecars exist: CONFIG_FILE.sig (or --signature) and
-BASELINE.sig.
+BASELINE.sig. It warns of a move of s3_config.kms_key_id, with
+encrypt_manifest, that trust_manifest_keys doesn't cover: every cycle would
+refuse the chain sealed under the baseline's key (--strict fails on it).
 
 Read-only: no AWS calls, no network.
 
@@ -279,6 +281,15 @@ Examples:
 				for _, wd := range widenings {
 					_, _ = fmt.Fprintf(out, "WIDENS-SCOPE: %s\n", wd)
 				}
+				// #2612: a move of the fleet key that every cycle of cfg refuses.
+				moves, notes := launch.KeyMoveIssues(base, cfg)
+				for _, is := range moves {
+					warnCount++
+					_, _ = fmt.Fprintf(out, "%s: %s: %s\n", strings.ToUpper(string(is.Severity)), is.Field, is.Message)
+				}
+				for _, n := range notes {
+					_, _ = fmt.Fprintf(out, "NOTE: %s\n", n)
+				}
 				// #1354: what an agent running the baseline refuses outright.
 				baseSig, baseSigned, err := readSignatureSidecar(baseline + ".sig")
 				if err != nil {
@@ -333,7 +344,7 @@ Examples:
 		},
 	}
 	cmd.Flags().StringVar(&baseline, "baseline", "",
-		"Path to the currently-deployed config; report how CONFIG_FILE widens watch scope vs it, and fail on a rollback, a reused version or an unbound signature")
+		"Path to the currently-deployed config; report how CONFIG_FILE widens watch scope vs it, fail on a rollback, a reused version or an unbound signature, and warn of a KMS key move trust_manifest_keys doesn't cover")
 	cmd.Flags().BoolVar(&strict, "strict", false, "Treat unknown keys, warnings and scope-widenings as failures (non-zero exit)")
 	cmd.Flags().StringVar(&publicKey, "public-key", "", "Verify the config's detached signature against this PEM ed25519 public key (fails if invalid)")
 	cmd.Flags().StringVar(&sigPath, "signature", "", "Path to the signature sidecar (default CONFIG_FILE.sig)")
