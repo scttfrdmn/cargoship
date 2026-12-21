@@ -3866,10 +3866,13 @@ func (e *syncInterruptedError) Error() string {
 		return fmt.Sprintf("sync upload %s interrupted by %s before it stored anything: nothing is kept and no resume "+
 			"state was saved, so running the sync again is all it takes", e.UploadID, name)
 	case !e.started:
-		// #2627: only the local state, which a resume starts over from.
+		// #2627: only the local state, which a resume starts over from. Its
+		// resume judges the version the sync builds on, so it takes the trust
+		// flags the sync was run with (#2620).
 		return fmt.Sprintf("sync upload %s interrupted by %s before it stored anything in S3: only its local resume "+
-			"state is kept, so `cargoship resume %s` starts the upload over, as running the sync again does. "+
-			"`cargoship resume clean %s` removes the state", e.UploadID, name, shellArg(e.UploadID), shellArg(e.UploadID))
+			"state is kept, so `cargoship resume %s%s` starts the upload over, as running the sync again does. "+
+			"`cargoship resume clean %s` removes the state", e.UploadID, name, shellArg(e.UploadID), e.trust,
+			shellArg(e.UploadID))
 	case !e.saved:
 		return fmt.Sprintf("sync upload %s interrupted by %s: what it stored so far is kept, but no resume state was "+
 			"saved, so `cargoship resume` can't continue it. Run the sync again, which uploads the changes as a new "+

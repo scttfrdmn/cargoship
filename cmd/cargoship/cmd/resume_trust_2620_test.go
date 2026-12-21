@@ -101,3 +101,19 @@ func TestResume_NamesItselfWithItsTrust(t *testing.T) {
 	assert.ErrorContains(t, err, "run `cargoship resume U --trust-manifest-key "+k1+"` to continue it")
 	assert.Equal(t, ExitTerminated, ExitCode(err))
 }
+
+// TestSyncInterrupted_StoredNothingNamesTheTrust pins the merge of #2620 and
+// #2627: a sync that saved its resume state but stored nothing names
+// `cargoship resume U`, which starts the upload over (#2627). For a sync run
+// with --trust-manifest-key, that command refuses the version the sync was
+// told to trust, so it names the flags too, as the other cases do (#2620).
+func TestSyncInterrupted_StoredNothingNamesTheTrust(t *testing.T) {
+	const k1 = "arn:aws:kms:us-east-1:111122223333:key/k1"
+	err := &syncInterruptedError{InterruptedError: &InterruptedError{Signal: syscall.SIGINT, UploadID: "u2"},
+		partial: true, saved: true, trust: resumeTrustFlags("u1", false, []string{k1})}
+	assert.ErrorContains(t, err, "so `cargoship resume u2 --trust-manifest-key "+k1+"` starts the upload over")
+	assert.ErrorContains(t, err, "`cargoship resume clean u2` removes the state", "the clean takes no trust")
+
+	err.trust = ""
+	assert.ErrorContains(t, err, "so `cargoship resume u2` starts the upload over")
+}
