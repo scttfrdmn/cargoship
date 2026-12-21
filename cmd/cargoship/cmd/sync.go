@@ -20,6 +20,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
@@ -2559,7 +2560,7 @@ func uploadRootListingSized(ctx context.Context, client s3ListObjectsAPI, bucket
 	objects map[string]string, modified map[string]time.Time, sizes map[string]int64, err error) {
 	objects, modified, sizes = make(map[string]string), make(map[string]time.Time), make(map[string]int64)
 	for _, root := range uploadRoots(prefix, uploadID) {
-		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
@@ -2862,7 +2863,7 @@ func uploadRootHeld(ctx context.Context, client s3ListObjectsAPI, bucket, prefix
 	var held []rootObject
 	seen := map[string]bool{}
 	for _, root := range uploadRoots(prefix, uploadID) {
-		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {

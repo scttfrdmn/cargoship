@@ -8,6 +8,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 )
 
 // Encrypted final-manifest object names (--encrypt-manifest, #163).
@@ -282,7 +284,7 @@ func HeldRootedAt(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, read
 		return "", nil
 	}
 	for _, r := range rootedRoots(m) {
-		out, lerr := c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(r),
+		out, lerr := s3list.ListObjectsV2(ctx, c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(r),
 			MaxKeys: aws.Int32(1)})
 		if lerr != nil {
 			return r, fmt.Errorf("list s3://%s/%s: %w", bucket, r, lerr)

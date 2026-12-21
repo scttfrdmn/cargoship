@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
@@ -917,7 +918,7 @@ func listAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 	encrypted := make(map[string]bool)
 	listPrefixes := UploadsPrefixes(prefix)
 	for _, listPrefix := range listPrefixes {
-		paginator := s3.NewListObjectsV2Paginator(s3Client, &s3.ListObjectsV2Input{
+		paginator := s3list.NewListObjectsV2Paginator(s3Client, &s3.ListObjectsV2Input{
 			Bucket: aws.String(bucket),
 			Prefix: aws.String(listPrefix),
 		})

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -366,16 +366,16 @@ func keepListedMode(config *PipelineConfig, uploadID, mode string) {
 // file named with a character XML 1.0 can't carry, such as U+0001, failed a
 // plain listing, as the SDK can't parse S3's answer: `create upload
 // --resume` with chunk flags then exited 1, and the pipeline chose the mode
-// afresh. A key that doesn't decode is taken as it is (listedKeys). The page
+// afresh. A key that doesn't decode is taken as it is (#2403 review round 6,
+// nit 2), as s3list takes every listing's since #2610. The page
 // is asked for at S3's default of 1000 keys, by name, so it reads as the one
 // page it is. #1856's harness (failModeListings, in
 // create_resume_listed_direct_1856_integration_test.go) tells this listing
 // from the stored-object checks' by that MaxKeys: change it there too.
 func ListedTransferMode(ctx context.Context, client listObjectsAPI, bucket, prefix, uploadID string) (string, error) {
 	base := manifest.UploadKey(prefix, uploadID, "")
-	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+	out, err := s3list.ListObjectsV2(ctx, client, &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucket), Prefix: aws.String(base), MaxKeys: aws.Int32(1000),
-		EncodingType: types.EncodingTypeUrl,
 	})
 	if err != nil {
 		return "", err
@@ -391,9 +391,8 @@ func ListedTransferMode(ctx context.Context, client listObjectsAPI, bucket, pref
 		}
 	}
 	if cleaned := manifest.CleanedFilesRoot(prefix, uploadID); cleaned != "" && !direct && !chunked {
-		out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		out, err := s3list.ListObjectsV2(ctx, client, &s3.ListObjectsV2Input{
 			Bucket: aws.String(bucket), Prefix: aws.String(cleaned), MaxKeys: aws.Int32(1),
-			EncodingType: types.EncodingTypeUrl,
 		})
 		if err != nil {
 			return "", fmt.Errorf("list s3://%s/%s: %w", bucket, cleaned, err)
@@ -409,22 +408,16 @@ func ListedTransferMode(ctx context.Context, client listObjectsAPI, bucket, pref
 	return "", nil
 }
 
-// listedKeys are the keys of out, a page of a ListObjectsV2, decoded when S3
-// encoded them (EncodingType url). #2403 review round 6, nit 2: S3 encodes
-// "%" as "%25", so a key that doesn't decode is one a store that echoes the
-// encoding didn't encode, and is taken as it is, with its files/ or shard-
+// listedKeys are the keys of out, a page of a ListObjectsV2 s3list made,
+// which decoded them. #2403 review round 6, nit 2: S3 encodes "%" as "%25",
+// so a key that doesn't decode is one a store that echoes the encoding
+// didn't encode, and s3list takes it as it is, with its files/ or shard-
 // marker. Passed over, it lost the only sign of a direct upload, or took an
 // upload that shows both kinds for a chunked one.
 func listedKeys(out *s3.ListObjectsV2Output) []string {
 	keys := make([]string, 0, len(out.Contents))
 	for _, o := range out.Contents {
-		k := aws.ToString(o.Key)
-		if out.EncodingType == types.EncodingTypeUrl {
-			if d, err := url.QueryUnescape(k); err == nil {
-				k = d
-			}
-		}
-		keys = append(keys, k)
+		keys = append(keys, aws.ToString(o.Key))
 	}
 	return keys
 }

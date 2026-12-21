@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
@@ -182,7 +183,7 @@ func manifestsListed(ctx context.Context, client s3ListObjectsAPI, bucket, tree 
 	in := &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(tree),
 		StartAfter: aws.String(roots[0] + from)}
 	for i := 0; ; {
-		page, err := client.ListObjectsV2(ctx, in)
+		page, err := s3list.ListObjectsV2(ctx, client, in)
 		if err != nil {
 			return fmt.Errorf("list s3://%s/%s: %w", bucket, tree, err)
 		}
@@ -259,7 +260,7 @@ func manifestNamesThrough() string {
 func isPruned(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, id string) (bool, error) {
 	held := false
 	for _, root := range uploadRoots(prefix, id) {
-		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
 			Prefix: aws.String(root), Delimiter: aws.String("/")})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)

@@ -24,6 +24,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -97,7 +98,7 @@ func holdRootedRoots(ctx context.Context, c reconcileClient, bucket, prefix stri
 			// can give a common prefix that holds no object, as an emulator
 			// gives one that holds only delete markers.
 			root := base + id + "/"
-			out, err := c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root),
+			out, err := s3list.ListObjectsV2(ctx, c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root),
 				MaxKeys: aws.Int32(1)})
 			switch {
 			case isAccessDenied(err):
@@ -180,7 +181,7 @@ func reconcileRootedRoots(prefix, id string) []string {
 func listRootedIDs(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, base string) (ids map[string]bool, missing bool,
 	err error) {
 	where := "s3://" + bucket + "/" + base
-	pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(base),
+	pages := s3list.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(base),
 		Delimiter: aws.String("/")})
 	ids, sent := map[string]bool{}, map[string]bool{}
 	add := func(key string) {
