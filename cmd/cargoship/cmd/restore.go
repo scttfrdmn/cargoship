@@ -1584,17 +1584,30 @@ func (s *readSignals) stopped() bool {
 	return s.stats != nil && s.stats.Failed > 0 && s.stats.Canceled == s.stats.Failed
 }
 
+// failedNothingOfItsOwn is whether the run's read of its files, if it ran,
+// failed no file but for the cancellation: then an error the run returned
+// that wraps the cancellation is the signal's (stoppedBySignal). The #2646
+// review's third round, item 4: it was the signal's whatever the read
+// showed, so a restore with a checksum failure before the signal, whose
+// later call took the cancelled context (storage.Err(), download's
+// readRefusal), exited 130.
+func (s *readSignals) failedNothingOfItsOwn() bool {
+	return s.stats == nil || s.stats.Canceled == s.stats.Failed
+}
+
 // outcome stops catching the signals and returns the run's error, err: a
 // *readInterruptedError when the signal stopped the run. A signal that
 // arrived too late to stop it, or as it failed on its own, is said on w
-// (#2038 review), and err is returned as it is.
+// (#2038 review), and err is returned as it is. An err that wraps the
+// cancellation is the signal's only when the read failed nothing of its own
+// (failedNothingOfItsOwn).
 func (s *readSignals) outcome(w io.Writer, err error) error {
 	s.stop()
 	sig := s.caught()
 	switch {
 	case sig == nil:
 		return err
-	case err != nil && (s.stopped() || stoppedBySignal(sig, err)):
+	case err != nil && (s.stopped() || s.failedNothingOfItsOwn() && stoppedBySignal(sig, err)):
 		return &readInterruptedError{InterruptedError: &InterruptedError{Signal: sig}, signals: s, cause: err}
 	case err == nil || errors.Is(err, ErrPending):
 		_, _ = fmt.Fprintf(w, "⚠️  %s arrived as the %s finished, too late to stop it; what it reported stands\n",

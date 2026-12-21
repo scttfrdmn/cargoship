@@ -97,7 +97,9 @@ type RestoreStats struct {
 	// that review: a body cut as the context is cancelled can fail with
 	// another error, as io.ErrUnexpectedEOF, "http2: response body closed",
 	// or a decoder's or tar's above them, so one recorded once the context
-	// is cancelled counts too (canceled).
+	// is cancelled counts too (canceled). A failure of the file's own, as a
+	// checksum mismatch or a refusal, never counts (ownFailure, the third
+	// round).
 	Canceled int64
 	// canceled is whether the restore's context is cancelled (batchRestore):
 	// nil for a RestoreStats a caller built.
@@ -579,7 +581,7 @@ func (se *SelectiveExtractor) restorePath(destDir, entryPath string) (string, er
 		return "", err
 	}
 	if absOut != absDest && !strings.HasPrefix(absOut, absDest+string(filepath.Separator)) {
-		return "", fmt.Errorf("refusing to restore %q: path escapes destination", entryPath)
+		return "", fmt.Errorf("%w %q: path escapes destination", errRefusingToRestore, entryPath)
 	}
 	// #2072: a name this destination can't create is refused before anything
 	// is written for it, with the reason.
@@ -638,7 +640,7 @@ func (se *SelectiveExtractor) restoreSegments(entryPath string) ([]string, error
 		clean = append(clean, seg)
 	}
 	if len(clean) == 0 {
-		return nil, fmt.Errorf("refusing to restore %q: no safe path components", entryPath)
+		return nil, fmt.Errorf("%w %q: no safe path components", errRefusingToRestore, entryPath)
 	}
 	return clean, nil
 }
@@ -697,7 +699,7 @@ func destRelPath(destDir, outPath string) (string, error) {
 		return "", fmt.Errorf("relativize %q against %q: %w", outPath, destDir, err)
 	}
 	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("refusing to restore %q: path escapes destination", outPath)
+		return "", fmt.Errorf("%w %q: path escapes destination", errRefusingToRestore, outPath)
 	}
 	return filepath.ToSlash(rel), nil
 }
@@ -746,10 +748,10 @@ func prepareParents(root *os.Root, relPath string) error {
 // there, is a symlink or isn't a directory, or nil.
 func componentRefusal(cur string, fi os.FileInfo) error {
 	if fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing to restore under %s: path component is a symlink", cur)
+		return fmt.Errorf("%w under %s: path component is a symlink", errRefusingToRestore, cur)
 	}
 	if !fi.IsDir() {
-		return fmt.Errorf("refusing to restore under %s: path component is not a directory", cur)
+		return fmt.Errorf("%w under %s: path component is not a directory", errRefusingToRestore, cur)
 	}
 	return nil
 }
@@ -760,10 +762,10 @@ func componentRefusal(cur string, fi os.FileInfo) error {
 // fails once the whole file is written (#2193).
 func leafRefusal(relPath string, fi os.FileInfo) error {
 	if fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing to restore %s: destination path is a symlink", relPath)
+		return fmt.Errorf("%w %s: destination path is a symlink", errRefusingToRestore, relPath)
 	}
 	if fi.IsDir() {
-		return fmt.Errorf("refusing to restore %s: destination path is a directory", relPath)
+		return fmt.Errorf("%w %s: destination path is a directory", errRefusingToRestore, relPath)
 	}
 	return nil
 }
@@ -803,7 +805,7 @@ func keptRefusal(relPath string, fi os.FileInfo) error {
 		return err
 	}
 	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("refusing to restore %s: destination path is not a regular file", relPath)
+		return fmt.Errorf("%w %s: destination path is not a regular file", errRefusingToRestore, relPath)
 	}
 	return nil
 }
@@ -1190,7 +1192,7 @@ func isWriteRefusal(err error) bool {
 // was, to be committed as another name or aborted (#2105 review, L1).
 func (a *atomicFile) commitAs(rel string, mode os.FileMode) error {
 	if fi, err := a.root.Lstat(rel); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return withLeft(fmt.Errorf("refusing to restore %s: destination path is a symlink", rel), a.abort())
+		return withLeft(fmt.Errorf("%w %s: destination path is a symlink", errRefusingToRestore, rel), a.abort())
 	}
 	if err := a.refusalAt(rel); err != nil {
 		return err
@@ -2781,6 +2783,57 @@ func platformCaseInsensitive() bool {
 // decompressed chunks in memory at once.
 const DefaultRestoreConcurrency = 16
 
+// errIntegrity is what an integrityError is (errors.Is): a failure of the
+// bytes a restore read against what the manifest records.
+var errIntegrity = errors.New("the stored data doesn't match the manifest")
+
+// integrityError is a failure of the bytes a restore read against what the
+// manifest records: a checksum or a size that doesn't match, or a checksum it
+// can't recompute. Its message is the failure's own.
+type integrityError struct{ error }
+
+// Unwrap returns the failure.
+func (e *integrityError) Unwrap() error { return e.error }
+
+// Is reports whether target is errIntegrity.
+func (e *integrityError) Is(target error) bool { return target == errIntegrity }
+
+// errRefusingToRestore starts each refusal of a file for its path or for
+// what is at its name at the destination: one that escapes the destination,
+// a symlink, a directory or another file where the file goes, a name Windows
+// would open as another's.
+var errRefusingToRestore = errors.New("refusing to restore")
+
+// ownFailure is whether err fails a file on its own, whatever else is going
+// on, and so is never the cancellation's (RestoreStats.Canceled, the #2646
+// review's third round, item 3): the bytes read don't match the manifest
+// (errIntegrity, errNotInFrame), the restore refused the file's path or what
+// is at its name (errRefusingToRestore, a refusal as it is written, a name
+// Windows can't create), or the guard refused the data's storage
+// (trustRefusal). A failure recorded just after a Ctrl-C counted as the
+// cancellation's whatever its error, so a checksum mismatch made restore
+// exit 130, to be run again with --skip-existing, the integrity failure only
+// in the cause.
+func ownFailure(err error) bool {
+	var unwritable *unwritableError
+	return errors.Is(err, errIntegrity) || errors.Is(err, errNotInFrame) || errors.Is(err, errRefusingToRestore) ||
+		isWriteRefusal(err) || errors.As(err, &unwritable) || trustRefusal(err)
+}
+
+// trustRefusal is whether err holds the guard's refusal of the data a read
+// wrote (ManifestStorageGuard.FailReads): a verdict on the manifest or the
+// data's storage, or a check that couldn't run for a reason other than the
+// cancellation, which stopped it.
+func trustRefusal(err error) bool {
+	for _, verdict := range []error{ErrManifestDowngrade, ErrManifestKeyNotTrusted, ErrUploadIDMismatch, ErrEncryptedManifest,
+		ErrDataStoredOver, ErrDataOutsideRecordedKey, ErrDataObjectMissing} {
+		if errors.Is(err, verdict) {
+			return true
+		}
+	}
+	return (errors.Is(err, ErrManifestUnchecked) || errors.Is(err, ErrAliasUnresolved)) && !errors.Is(err, context.Canceled)
+}
+
 // noteFailure counts n files as failed and records why. Every failure path goes
 // through here so Failed and its reasons can't drift apart. Safe for concurrent
 // use.
@@ -2789,7 +2842,7 @@ func (se *SelectiveExtractor) noteFailure(stats *RestoreStats, n int64, err erro
 		return
 	}
 	atomic.AddInt64(&stats.Failed, n)
-	if errors.Is(err, context.Canceled) || (stats.canceled != nil && stats.canceled()) {
+	if !ownFailure(err) && (errors.Is(err, context.Canceled) || (stats.canceled != nil && stats.canceled())) {
 		atomic.AddInt64(&stats.Canceled, n)
 	}
 	if err == nil {
@@ -3080,7 +3133,8 @@ func (se *SelectiveExtractor) openChunkStream(ctx context.Context, s3Key string)
 // truncatedObjectError reports an object shorter than the manifest's record of
 // it (#905).
 func truncatedObjectError(s3Key string, got, want int64) error {
-	return fmt.Errorf("object %q is %d bytes but the manifest records %d: truncated or incomplete upload", s3Key, got, want)
+	return &integrityError{fmt.Errorf("object %q is %d bytes but the manifest records %d: truncated or incomplete upload",
+		s3Key, got, want)}
 }
 
 // resolveEntry finds the manifest entry for a restore target. It tries an exact
@@ -3318,7 +3372,7 @@ func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, r
 	// the recorded checksum, discard it and let the caller count it as failed
 	// rather than restoring a bad file.
 	if se.digestMismatch(entry, h.Sum(nil)) {
-		return 0, nil, withLeft(fmt.Errorf("checksum mismatch for %s: stored object does not match manifest", entry.Path),
+		return 0, nil, withLeft(&integrityError{fmt.Errorf("checksum mismatch for %s: stored object does not match manifest", entry.Path)},
 			a.abort())
 	}
 	// #905: a direct object is the file's raw bytes, so its length must match
@@ -3965,12 +4019,13 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 	if fr.Checksum != "" {
 		if !canRecomputeChecksum(se.manifest.ChecksumAlgorithm) {
 			// CSH-SEC-005: unverifiable frame witness, fail closed
-			se.noteFailure(stats, all, fmt.Errorf("%s: frame checksum algorithm %q cannot be verified", label, se.manifest.ChecksumAlgorithm))
+			se.noteFailure(stats, all, &integrityError{fmt.Errorf("%s: frame checksum algorithm %q cannot be verified", label,
+				se.manifest.ChecksumAlgorithm)})
 			return
 		}
 		got := sha256.Sum256(comp)
 		if hex.EncodeToString(got[:]) != fr.Checksum {
-			se.noteFailure(stats, all, fmt.Errorf("%s: frame checksum mismatch in %q", label, key))
+			se.noteFailure(stats, all, &integrityError{fmt.Errorf("%s: frame checksum mismatch in %q", label, key)})
 			return
 		}
 	}
@@ -4050,7 +4105,8 @@ func (se *SelectiveExtractor) writeFrameFile(raw []byte, decodedStart int64, ent
 	// recorded checksum. No algorithm pre-gate: checksumMismatch fails closed on
 	// an unverifiable algorithm (CSH-SEC-005).
 	if se.checksumMismatch(entry, content) {
-		return 0, fmt.Errorf("checksum mismatch for %s in chunk %q: stored data does not match manifest", entry.Path, entry.S3Key)
+		return 0, &integrityError{fmt.Errorf("checksum mismatch for %s in chunk %q: stored data does not match manifest",
+			entry.Path, entry.S3Key)}
 	}
 
 	outPath, err := se.restorePath(destDir, entry.Path)
@@ -4322,8 +4378,8 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 			return restored, totalBytes, fmt.Errorf("read %q: %w", s3Key, err)
 		}
 		if !proof.proven() {
-			return restored, totalBytes, fmt.Errorf("chunk checksum mismatch in %q: the stored chunk does not match the manifest, "+
-				"so its %d file(s) with no checksum of their own were not restored", s3Key, len(held))
+			return restored, totalBytes, &integrityError{fmt.Errorf("chunk checksum mismatch in %q: the stored chunk does not "+
+				"match the manifest, so its %d file(s) with no checksum of their own were not restored", s3Key, len(held))}
 		}
 		for len(held) > 0 {
 			h := held[0]
@@ -4468,8 +4524,8 @@ func (se *SelectiveExtractor) streamMember(tr io.Reader, s3Key string, hdr *tar.
 	// No algorithm pre-gate: digestMismatch fails closed on an algorithm it
 	// cannot recompute (CSH-SEC-005) rather than writing unchecked bytes.
 	if se.digestMismatch(entry, sum) {
-		return 0, nil, nil, withLeft(fmt.Errorf("checksum mismatch for %s in chunk %q: stored data does not match "+
-			"manifest", entry.Path, s3Key), f.abort())
+		return 0, nil, nil, withLeft(&integrityError{fmt.Errorf("checksum mismatch for %s in chunk %q: stored data does not "+
+			"match manifest", entry.Path, s3Key)}, f.abort())
 	}
 	if hold {
 		if err := f.finish(); err != nil {
@@ -4558,7 +4614,8 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key strin
 		// The content hash just matched, so this only fails for a duplicate whose
 		// recorded checksum disagrees with its own content hash.
 		if se.digestMismatch(d, sum) {
-			return restored, written, kept, fmt.Errorf("checksum mismatch for %s in chunk %q: stored data does not match manifest", d.Path, s3Key)
+			return restored, written, kept, &integrityError{fmt.Errorf("checksum mismatch for %s in chunk %q: stored data does "+
+				"not match manifest", d.Path, s3Key)}
 		}
 		rel, err := se.prepareRestore(root, destDir, d)
 		if err != nil {
@@ -4684,7 +4741,7 @@ func openRestored(root *os.Root, src string) (*os.File, error) {
 // way. --no-verify restores the archived bytes as they are, without buffering.
 func checkMemberSize(hdr *tar.Header, entry *FileEntry, s3Key string) error {
 	if detail := memberSizeMismatch(hdr.Size, entry); detail != "" {
-		return fmt.Errorf("%s in chunk %q: %s", entry.Path, s3Key, detail)
+		return &integrityError{fmt.Errorf("%s in chunk %q: %s", entry.Path, s3Key, detail)}
 	}
 	return nil
 }

@@ -497,11 +497,13 @@ of the files it was still writing are removed. The error says how to finish:
 run the same command again with `--skip-existing`, which keeps the files
 already restored. With `--overwrite` or `--skip-existing` already given, run the
 same command again. A second signal ends the command at once. It exits `130`
-or `143` only when every file that failed was stopped by the signal: it failed
-once the signal came, whatever its error. A file cut off mid-read can fail as a
-truncated read rather than as a cancellation. A restore with a file that failed
-on its own before the signal, as a checksum mismatch does, keeps exit `1` and
-its error. A warning says the signal came and counts any files it stopped.
+or `143` only when every file that failed was stopped by the signal, failing
+once the signal came. A file cut off mid-read can fail as a truncated read
+rather than as a cancellation, and still counts. A file that fails on its own
+never counts, whenever it fails. That covers a checksum or size that doesn't
+match the manifest, and a refusal of its path, of what is at its name, or of
+how its data is stored. A restore with such a failure keeps exit `1` and its
+error. A warning says the signal came and counts any files it stopped.
 Before v0.55.0
 the signal killed the command, and the file it was writing was left as a
 temporary file, whole or part-written, which nothing removed and a later

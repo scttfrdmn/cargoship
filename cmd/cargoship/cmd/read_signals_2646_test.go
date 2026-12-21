@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"syscall"
 	"testing"
@@ -118,6 +119,50 @@ func TestReadSignals_StoppedOnlyWhenTheSignalFailedEveryFile(t *testing.T) {
 				for _, s := range tt.warned {
 					assert.Contains(t, w.String(), s)
 				}
+			})
+		}
+	}
+}
+
+// TestReadSignals_ACancelledCallKeepsAFailureOfItsOwn pins the #2646
+// review's third round, item 4. An error that wraps context.Canceled was
+// taken for the signal's whatever the run's read showed, so a restore with a
+// checksum failure before the signal, whose later call took the cancelled
+// context (storage.Err(), download's readRefusal), exited 130. With the
+// read's stats, the error decides only when the read failed nothing of its
+// own; without them, it still does.
+func TestReadSignals_ACancelledCallKeepsAFailureOfItsOwn(t *testing.T) {
+	cancelled := fmt.Errorf("refused: couldn't check its storage: %w", context.Canceled)
+	for _, rd := range readers2646 {
+		t.Run(rd.verb+"/a failure of its own", func(t *testing.T) {
+			signalledAfterRead2646(t, rd.sig)
+			_, signals := catchReadSignals(rd.verb, rd.done)
+			signals.at("/dest", &existingFileFlags{})
+			signals.read(&manifest.RestoreStats{Restored: 1, Failed: 1,
+				Errors: []string{"b.txt: checksum mismatch (cargoship-test 2646)"}})
+
+			var w bytes.Buffer
+			err := signals.outcome(&w, cancelled)
+			require.Error(t, err)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+			assert.Same(t, cancelled, err, "the run's own error")
+			assert.Contains(t, w.String(), signalName(rd.sig)+" arrived as the "+rd.verb+" failed on its own")
+		})
+		for name, stats := range map[string]*manifest.RestoreStats{
+			"no failure":            {Restored: 2},
+			"every failure its":     {Restored: 1, Failed: 1, Canceled: 1},
+			"before the read's end": nil,
+		} {
+			t.Run(rd.verb+"/"+name, func(t *testing.T) {
+				signalledAfterRead2646(t, rd.sig)
+				_, signals := catchReadSignals(rd.verb, rd.done)
+				signals.at("/dest", &existingFileFlags{})
+				if stats != nil {
+					signals.read(stats)
+				}
+				var w bytes.Buffer
+				err := signals.outcome(&w, cancelled)
+				assert.Equal(t, rd.code, ExitCode(err), "the cancelled call is the signal's: %v", err)
 			})
 		}
 	}

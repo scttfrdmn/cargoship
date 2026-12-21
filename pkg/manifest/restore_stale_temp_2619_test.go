@@ -1,8 +1,11 @@
 package manifest
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -279,6 +282,37 @@ func TestNoteFailure_CountsTheCancellations(t *testing.T) {
 	se.noteFailure(stats, 1, nil)
 	assert.Equal(t, int64(4), stats.Failed)
 	assert.Equal(t, int64(3), stats.Canceled)
+
+	// The third round, item 3: a failure of the file's own never counts,
+	// however the context stands, and whatever it is joined or wrapped with.
+	own := map[string]error{
+		"a checksum mismatch": &integrityError{errors.New("checksum mismatch for a.txt: stored object does not match manifest")},
+		"a size mismatch":     checkMemberSize(&tar.Header{Size: 1}, &FileEntry{Path: "a.txt", Size: 2}, "chunk-0"),
+		"a truncated object":  truncatedObjectError("chunk-0", 1, 2),
+		"not in its frame":    fmt.Errorf("a.txt: %w in chunk-0 (truncated or mismatched chunk)", errNotInFrame),
+		"a path refused":      fmt.Errorf("%w %q: path escapes destination", errRefusingToRestore, "../a.txt"),
+		"a refusal as it is written": &aliasedWriteError{fmt.Errorf("%w a.txt: Windows opens that name as the 8.3 "+
+			"short name of b.txt", errRefusingToRestore)},
+		"a downgrade refused": fmt.Errorf("read chunk-0: %w", ErrManifestDowngrade),
+		"its storage refused": fmt.Errorf("read chunk-0: %w", ErrDataStoredOver),
+		"a check that failed": &ManifestUncheckedError{Err: errors.New("cargoship-test 2646: HEAD 503")},
+		"one beside the cancellation": errors.Join(&integrityError{errors.New("frame checksum mismatch")},
+			context.Canceled),
+	}
+	for name, err := range own {
+		t.Run(name, func(t *testing.T) {
+			require.True(t, ownFailure(err), "%v", err)
+			stats := &RestoreStats{canceled: func() bool { return true }}
+			se.noteFailure(stats, 1, err)
+			assert.Equal(t, int64(1), stats.Failed)
+			assert.Zero(t, stats.Canceled, "%v is never the cancellation's", err)
+		})
+	}
+	// A check the cancellation stopped is the cancellation's.
+	stopped := &ManifestUncheckedError{Err: fmt.Errorf("HEAD chunk-0: %w", context.Canceled)}
+	stats = &RestoreStats{canceled: func() bool { return true }}
+	se.noteFailure(stats, 1, stopped)
+	assert.Equal(t, int64(1), stats.Canceled, "%v", stopped)
 }
 
 // tempsIn2619 is the restore temporary files in dir.
@@ -314,4 +348,45 @@ func TestIsRestoreTemp(t *testing.T) {
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, isRestoreTemp(tt.name), tt.name)
 	}
+}
+
+// cancelsAsItServes is a ChunkDownloader that cancels the restore's context
+// as it serves each object, then serves it whole, as a GET answered just as
+// the signal lands is.
+type cancelsAsItServes struct {
+	*rangeDownloader
+	cancel context.CancelFunc
+}
+
+func (d *cancelsAsItServes) GetObject(ctx context.Context, in *s3.GetObjectInput, opts ...func(*s3.Options)) (*s3.GetObjectOutput,
+	error) {
+	d.cancel()
+	return d.rangeDownloader.GetObject(ctx, in, opts...)
+}
+
+// TestBatchRestore_AnIntegrityFailureIsNeverTheSignals pins the #2646
+// review's third round, item 3. A failure recorded once the restore's
+// context was cancelled counted as the cancellation's, whatever its error, so
+// a checksum mismatch found just after a Ctrl-C made restore exit 130, to be
+// run again with --skip-existing, the integrity failure only in the cause.
+// An integrity failure, a refusal of what is at the destination or of the
+// data's storage, never counts as the cancellation's.
+func TestBatchRestore_AnIntegrityFailureIsNeverTheSignals(t *testing.T) {
+	const key = "backups/uploads/20260909-frame/shard-0/chunk-0.tar.zst"
+	a := framedFile{"a.txt", []byte("cargoship-test 2646 the stored bytes\n")}
+	m := framedManifest(key, []framedFile{a}, nil, nil)
+	m.ChecksumAlgorithm = ChecksumAlgorithmSHA256
+	other := sha256.Sum256([]byte("cargoship-test 2646 the bytes the manifest records\n"))
+	m.Files[0].Checksum = hex.EncodeToString(other[:])
+	ctx, cancel := context.WithCancel(restoreCtx(t))
+	defer cancel()
+	d := &cancelsAsItServes{rangeDownloader: &rangeDownloader{object: plainTarZst(t, []framedFile{a}), honorRange: true},
+		cancel: cancel}
+
+	stats, err := NewSelectiveExtractor(m, d, 0).BatchRestore(ctx, []string{a.name}, t.TempDir())
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), stats.Failed)
+	require.NotEmpty(t, stats.Errors)
+	assert.Contains(t, stats.Errors[0], "checksum mismatch", "the restore read the object and found it doesn't match")
+	assert.Zero(t, stats.Canceled, "a checksum mismatch is never the cancellation's")
 }
