@@ -1572,8 +1572,8 @@ func (s *readSignals) read(stats *manifest.RestoreStats) {
 }
 
 // stopped is whether the signal's cancellation stopped the run's read of
-// its files: every file it failed failed with the cancellation
-// (RestoreStats.Canceled), though the error the run makes of them says so
+// its files: every file it failed failed with the cancellation, or once it
+// came (RestoreStats.Canceled), though the error the run makes of them says so
 // only in their reasons. It is judged as the run returns, so a failure
 // counted after the read, as download counts a path it didn't find, is one.
 // #2646 review: it was whether the context was cancelled when the read

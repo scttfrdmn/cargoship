@@ -88,12 +88,20 @@ type RestoreStats struct {
 	// --skip-existing kept when the objects the restore reads were judged
 	// (SetKeptTargets), and that had gone since (#2475).
 	KeptGone int64
-	// Canceled is how many of Failed failed with context.Canceled: those a
-	// restore's cancellation stopped, as a signal stops restore and download
-	// (#2619). A command takes the restore for stopped by the signal only
-	// when every file it failed failed so (#2646 review): one that failed on
-	// its own, as a checksum mismatch, keeps its exit code.
+	// Canceled is how many of Failed failed with context.Canceled, or once
+	// the restore's context was cancelled: those a restore's cancellation
+	// stopped, as a signal stops restore and download (#2619). A command
+	// takes the restore for stopped by the signal only when every file it
+	// failed failed so (#2646 review): one that failed on its own before
+	// it, as a checksum mismatch, keeps its exit code. The second round of
+	// that review: a body cut as the context is cancelled can fail with
+	// another error, as io.ErrUnexpectedEOF, "http2: response body closed",
+	// or a decoder's or tar's above them, so one recorded once the context
+	// is cancelled counts too (canceled).
 	Canceled int64
+	// canceled is whether the restore's context is cancelled (batchRestore):
+	// nil for a RestoreStats a caller built.
+	canceled func() bool
 
 	// errorFiles[i] is how many of Failed Errors[i] is the reason for: one
 	// for a file, each file of a chunk for the chunk's (FailedUnnamed).
@@ -1651,7 +1659,7 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 // refusal of the whole restore, if any (RestoreRefusal, #2128).
 func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string, destDir string,
 	refusalOnly bool) (*RestoreStats, error) {
-	stats := &RestoreStats{}
+	stats := &RestoreStats{canceled: func() bool { return errors.Is(ctx.Err(), context.Canceled) }}
 	if len(targets) == 0 {
 		return stats, nil
 	}
@@ -2781,11 +2789,11 @@ func (se *SelectiveExtractor) noteFailure(stats *RestoreStats, n int64, err erro
 		return
 	}
 	atomic.AddInt64(&stats.Failed, n)
+	if errors.Is(err, context.Canceled) || (stats.canceled != nil && stats.canceled()) {
+		atomic.AddInt64(&stats.Canceled, n)
+	}
 	if err == nil {
 		return
-	}
-	if errors.Is(err, context.Canceled) {
-		atomic.AddInt64(&stats.Canceled, n)
 	}
 	se.errMu.Lock()
 	if len(stats.Errors) < maxRecordedErrors {

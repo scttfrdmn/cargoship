@@ -4,6 +4,8 @@ package cmd
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -214,4 +216,107 @@ func TestReaders_StopOnASignal(t *testing.T) {
 		assert.Contains(t, out, fmt.Sprintf("%q", stale), "the rerun names it")
 		assert.FileExists(t, stale, "and leaves it")
 	})
+}
+
+// errCut2646 is what the proxy's write of a body fails with once it has cut
+// it (cutWriter2646).
+var errCut2646 = errors.New("cargoship-test 2646: the body is cut")
+
+// cutWriter2646 passes the first at bytes of a response through, flushed,
+// then calls cut, and refuses the rest.
+type cutWriter2646 struct {
+	http.ResponseWriter
+	at, n int
+	cut   func()
+}
+
+func (c *cutWriter2646) Write(p []byte) (int, error) {
+	if c.n >= c.at {
+		return 0, errCut2646
+	}
+	k := min(len(p), c.at-c.n)
+	n, err := c.ResponseWriter.Write(p[:k])
+	c.n += n
+	if err != nil || c.n < c.at {
+		return n, err
+	}
+	if f, ok := c.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+	c.cut()
+	if n < len(p) {
+		return n, errCut2646
+	}
+	return n, nil
+}
+
+// TestReaders_StopAsTheBodyStreams pins the #2646 review's second round,
+// item 5, in a run: the signal comes as a large chunk's body streams in, not
+// before its headers, and the run stops with exit 130 or 143, keeping no
+// temporary file. A body cut so can fail with an error that isn't
+// context.Canceled (io.ErrUnexpectedEOF, "http2: response body closed", a
+// decoder's or tar's), and such a file wasn't counted as the signal's, so
+// the run exited 1, saying it failed on its own.
+func TestReaders_StopAsTheBodyStreams(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "readers-streaming-2646"
+	big := make([]byte, 6<<20)
+	_, err := rand.Read(big) // incompressible, so the chunk is large too
+	require.NoError(t, err)
+	src := writeSourceTree(t, map[string]string{
+		"big.bin":   "cargoship-test 2646 big|" + string(big),
+		"small.txt": strings.Repeat("cargoship-test 2646 small|", 64),
+	})
+	out, err := runOut(t, NewUploadCmd(), src, "s3://"+e.bucket+"/"+prefix, "--region", testRegion, "--ignore-budget")
+	require.NoError(t, err, out)
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 1)
+	m := ms[0]
+	s3URL := "s3://" + e.bucket + "/" + prefix + "/uploads/" + m.UploadID
+	data := map[string]bool{}
+	for _, f := range m.Files {
+		data[f.S3Key] = true
+	}
+
+	readers := []struct {
+		name, verb string
+		sig        os.Signal
+		code       int
+		run        func(t *testing.T, dest string) (string, error)
+	}{
+		{"restore", "restore", syscall.SIGINT, ExitInterrupted, func(t *testing.T, dest string) (string, error) {
+			return runOut(t, NewRestoreCmd(), s3URL, dest, "--region", testRegion, "--all")
+		}},
+		{"download", "download", syscall.SIGTERM, ExitTerminated, func(t *testing.T, dest string) (string, error) {
+			return runOut(t, NewDownloadCmd(), s3URL, dest, "--region", testRegion)
+		}},
+	}
+	for _, rd := range readers {
+		t.Run(rd.name, func(t *testing.T) {
+			deliver := signalOnDemand2619(t)
+			var cuts atomic.Int32
+			heldReads2619(t, e.bucket, data, func(w http.ResponseWriter, r *http.Request, forward http.Handler) {
+				forward.ServeHTTP(&cutWriter2646{ResponseWriter: w, at: 1 << 20, cut: func() {
+					cuts.Add(1)
+					if !deliver(rd.sig) {
+						return
+					}
+					select {
+					case <-r.Context().Done():
+					case <-time.After(30 * time.Second):
+						t.Errorf("the read of %s went on after %v", r.URL.Path, rd.sig)
+					}
+				}}, r)
+			})
+			dest := t.TempDir()
+
+			out, err := rd.run(t, dest)
+			require.Error(t, err, out)
+			require.NotZero(t, cuts.Load(), "a body was cut as it streamed")
+			assert.Equal(t, rd.code, ExitCode(err), "%v\n%s", err, out)
+			assert.ErrorContains(t, err, rd.verb+" interrupted by "+signalName(rd.sig))
+			temps, _ := leftIn2619(t, dest)
+			assert.Empty(t, temps, "no temporary file is left")
+		})
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -161,10 +162,12 @@ func TestBatchRestore_DoesntNameAFileTheManifestHolds(t *testing.T) {
 }
 
 // heldBody serves the first half of object, then holds the read until ctx
-// ends, and fails it with ctx's error, as a GET cancelled mid-body does.
+// ends, and fails it with cut, or ctx's error when cut is nil, as a GET
+// cancelled mid-body does.
 type heldBody struct {
 	ctx     context.Context
 	r       io.Reader
+	cut     error
 	once    sync.Once
 	blocked chan struct{}
 }
@@ -176,6 +179,9 @@ func (b *heldBody) Read(p []byte) (int, error) {
 	}
 	b.once.Do(func() { close(b.blocked) })
 	<-b.ctx.Done()
+	if b.cut != nil {
+		return 0, b.cut
+	}
 	return 0, b.ctx.Err()
 }
 
@@ -184,50 +190,69 @@ func (b *heldBody) Close() error { return nil }
 // heldDownloader is a ChunkDownloader whose body is a heldBody.
 type heldDownloader struct {
 	object  []byte
+	cut     error
 	blocked chan struct{}
 }
 
 func (d *heldDownloader) GetObject(ctx context.Context, _ *s3.GetObjectInput, _ ...func(*s3.Options)) (*s3.GetObjectOutput,
 	error) {
-	return &s3.GetObjectOutput{Body: &heldBody{ctx: ctx, r: bytes.NewReader(d.object[:len(d.object)/2]),
+	return &s3.GetObjectOutput{Body: &heldBody{ctx: ctx, r: bytes.NewReader(d.object[:len(d.object)/2]), cut: d.cut,
 		blocked: d.blocked}}, nil
 }
 
 // TestBatchRestore_ACancelledRestoreLeavesNoTemporaryFile guards what #2619's
 // signal handling relies on: a restore whose context is cancelled as it
-// writes a file removes that file's temporary file.
+// writes a file removes that file's temporary file, and counts the file as
+// the cancellation's (RestoreStats.Canceled, #2646 review).
+//
+// The second round of that review, item 5: a body cut as the context is
+// cancelled can fail with an error that isn't context.Canceled, as
+// io.ErrUnexpectedEOF, "http2: response body closed", or a decoder's or
+// tar's above them. The file wasn't counted, so restore exited 1 and said it
+// failed on its own, for a Ctrl-C. A failure recorded once the context is
+// cancelled counts as the cancellation's now.
 func TestBatchRestore_ACancelledRestoreLeavesNoTemporaryFile(t *testing.T) {
 	const key = "backups/uploads/20260909-frame/shard-0/chunk-0.tar.zst"
 	a := framedFile{"a.txt", bytes.Repeat([]byte("cargoship-test 2619 cancelled|"), 64<<10)}
 	m := framedManifest(key, []framedFile{a}, nil, nil)
-	d := &heldDownloader{object: plainTarZst(t, []framedFile{a}), blocked: make(chan struct{})}
-	se := NewSelectiveExtractor(m, d, 0)
-	se.bufferCap = 1 // the chunk streams, so its file is written as it is read
-	dest := t.TempDir()
-	ctx, cancel := context.WithCancel(restoreCtx(t))
-	defer cancel()
+	for _, tc := range []struct {
+		name string
+		cut  error
+	}{
+		{"with the cancellation", nil},
+		{"cut short", io.ErrUnexpectedEOF},
+		{"closed", errors.New("http2: response body closed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &heldDownloader{object: plainTarZst(t, []framedFile{a}), cut: tc.cut, blocked: make(chan struct{})}
+			se := NewSelectiveExtractor(m, d, 0)
+			se.bufferCap = 1 // the chunk streams, so its file is written as it is read
+			dest := t.TempDir()
+			ctx, cancel := context.WithCancel(restoreCtx(t))
+			defer cancel()
 
-	type result struct {
-		stats *RestoreStats
-		err   error
+			type result struct {
+				stats *RestoreStats
+				err   error
+			}
+			done := make(chan result, 1)
+			go func() {
+				stats, err := se.BatchRestore(ctx, []string{a.name}, dest)
+				done <- result{stats, err}
+			}()
+			<-d.blocked
+			require.Eventually(t, func() bool { return len(tempsIn2619(t, dest)) == 1 }, restoreDeadline/2,
+				10*time.Millisecond, "the file is being written")
+			cancel()
+			res := <-done
+
+			require.NoError(t, res.err)
+			assert.Equal(t, int64(1), res.stats.Failed)
+			assert.Equal(t, int64(1), res.stats.Canceled, "it failed for the cancellation: %v", res.stats.Errors)
+			assert.Empty(t, tempsIn2619(t, dest), "its temporary file is removed")
+			assert.NoFileExists(t, filepath.Join(dest, a.name))
+		})
 	}
-	done := make(chan result, 1)
-	go func() {
-		stats, err := se.BatchRestore(ctx, []string{a.name}, dest)
-		done <- result{stats, err}
-	}()
-	<-d.blocked
-	require.Eventually(t, func() bool { return len(tempsIn2619(t, dest)) == 1 }, restoreDeadline/2, 10*time.Millisecond,
-		"the file is being written")
-	cancel()
-	res := <-done
-
-	require.NoError(t, res.err)
-	assert.Equal(t, int64(1), res.stats.Failed)
-	assert.Equal(t, int64(1), res.stats.Canceled, "it failed for the cancellation (#2646 review)")
-	assert.Contains(t, strings.Join(res.stats.Errors, "\n"), context.Canceled.Error())
-	assert.Empty(t, tempsIn2619(t, dest), "its temporary file is removed")
-	assert.NoFileExists(t, filepath.Join(dest, a.name))
 }
 
 // TestNoteFailure_CountsTheCancellations pins RestoreStats.Canceled (#2646
@@ -242,6 +267,18 @@ func TestNoteFailure_CountsTheCancellations(t *testing.T) {
 	se.noteFailure(stats, 1, nil)
 	assert.Equal(t, int64(5), stats.Failed)
 	assert.Equal(t, int64(2), stats.Canceled)
+
+	// The second round of the review: once the restore's context is
+	// cancelled, any failure counts, whatever its error, and none before it
+	// does, so a failure of its own before the signal keeps exit 1.
+	var cancelled atomic.Bool
+	stats = &RestoreStats{canceled: cancelled.Load}
+	se.noteFailure(stats, 1, errors.New("c.txt: checksum mismatch (cargoship-test 2646)"))
+	cancelled.Store(true)
+	se.noteFailure(stats, 2, fmt.Errorf("chunk-0: %w", io.ErrUnexpectedEOF))
+	se.noteFailure(stats, 1, nil)
+	assert.Equal(t, int64(4), stats.Failed)
+	assert.Equal(t, int64(3), stats.Canceled)
 }
 
 // tempsIn2619 is the restore temporary files in dir.
