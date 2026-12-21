@@ -66,8 +66,11 @@ func TestRemedies_ReadBackThroughTheShell_2046(t *testing.T) {
 		want [][]string
 	}{
 		{"an interrupted resume (#1628)", (&resumeInterruptedError{interrupted}).Error, [][]string{{"resume", id}}},
-		{"an interrupted sync", (&syncInterruptedError{InterruptedError: interrupted, saved: true, partial: true}).Error,
-			[][]string{{"resume", id}, {"delete"}}},
+		{"an interrupted sync", (&syncInterruptedError{InterruptedError: interrupted, saved: true, partial: true,
+			started: true}).Error, [][]string{{"resume", id}, {"delete"}}},
+		// #2627: one that stored nothing names the resume and the state's removal.
+		{"an interrupted sync that stored nothing", (&syncInterruptedError{InterruptedError: interrupted, saved: true,
+			partial: true}).Error, [][]string{{"resume", id}, {"resume", "clean", id}}},
 		{"a create upload of an --encrypt-manifest upload", func() string {
 			was := &resume.UploadState{UploadID: id, Bucket: "b", Prefix: "my data/it’s", KMSKeyID: "alias/it's",
 				EncryptManifest: true}

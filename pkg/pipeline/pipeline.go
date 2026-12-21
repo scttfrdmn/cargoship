@@ -567,6 +567,7 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	result.UploadID = p.config.UploadID
 	p.uploadedKeysMu.Unlock()
 	result.DirectUpload = p.UsedDirectUpload() // #1294
+	result.StoredData = p.storedData()         // #2627
 
 	// #1439: a run cancelled once its outcome was known is interrupted too, and
 	// nothing is cleaned up on a cancelled context: every delete would fail,
@@ -2045,6 +2046,20 @@ func (p *Pipeline) markFirstStored() {
 		return
 	}
 	p.firstStoredOnce.Do(func() { close(p.firstStored) })
+}
+
+// storedData reports whether the run stored a chunk or a direct file: whether
+// markFirstStored has run (#2627).
+func (p *Pipeline) storedData() bool {
+	if p.firstStored == nil {
+		return false
+	}
+	select {
+	case <-p.firstStored:
+		return true
+	default:
+		return false
+	}
 }
 
 // haltSavers stops the resume-state savers and waits for a save in flight
