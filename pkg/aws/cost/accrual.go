@@ -1077,6 +1077,33 @@ func (e *AccrualEntry) validateSmall() error {
 	return nil
 }
 
+// openSmall is the small objects (Small, #2198) of what is open of e, for
+// an entry that stands for it alone, a re-attribute's continuation (#2608):
+// e's own where all of it is open, and otherwise small objects bounded from
+// them (pricingfallback.SmallObjects.Part), which bill it as e bills it,
+// and any part of it later deleted no lower than S3 bills that. nil where e
+// records none, where none of it, or no object count, is open, and in
+// INTELLIGENT_TIERING where what is open is what a partial close's listing
+// found (accrualSpan.listed): e then charges its fee on as many objects as
+// the bytes can hold, as an entry without them does. Without them the
+// continuation was billed on its average object size, which bills a mix of
+// sizes low in a class with a 128 KB minimum.
+func (e *AccrualEntry) openSmall() *pricingfallback.SmallObjects {
+	if e.Small == nil {
+		return nil
+	}
+	spans, _ := e.timeline()
+	if len(spans) == 0 {
+		return nil
+	}
+	last := spans[len(spans)-1]
+	if !last.to.IsZero() || last.objects <= 0 || last.listed && e.Class == config.StorageClassIntelligentTiering {
+		return nil
+	}
+	s := e.Small.Part(e.Class, e.Objects, e.PricedBytes(), last.objects, last.bytes)
+	return &s
+}
+
 // monthly is a calendar month of bytes stored as objects objects in e's
 // class at e's rate, as S3 bills it and as EstimateArchivalCost prices it:
 // the billed size (pricingfallback.BilledObjects) at the class's price, the
