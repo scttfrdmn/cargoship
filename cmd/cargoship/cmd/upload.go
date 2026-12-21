@@ -1220,6 +1220,9 @@ Examples:
 					}
 				}
 				planSkipped = noteNotRegular(cmd.ErrOrStderr(), plan.notRegular)
+				// #2660: and the restore's temporary files the plan left out,
+				// which the scan of the change set doesn't see.
+				planSkipped.RestoreTemps = noteRestoreTemps(cmd.ErrOrStderr(), plan.restoreTemps)
 
 				if !quiet && plan.full {
 					fmt.Printf("📊 Full version: %d files (#2141)\n\n", len(plan.files))
@@ -1931,6 +1934,7 @@ Examples:
 			jsonRes.setFromPipeline(pipe, result, encryptManifest)
 			jsonRes.Skipped.Symlinks += planSkipped.Symlinks // #1818 review round 3
 			jsonRes.Skipped.Special += planSkipped.Special
+			jsonRes.Skipped.RestoreTemps += planSkipped.RestoreTemps // #2660
 			jsonRes.PreviousUploadID = prevUploadID
 			// #1766: the files it left out, and #2213: a DVC step that failed.
 			// Either exits 1, with the upload stored.
@@ -2668,6 +2672,9 @@ type incrementalPlan struct {
 	// excludes are the exclude patterns the scan left out (#2197), so a
 	// plan made again against prev's own files leaves them out too.
 	excludes []string
+	// restoreTemps are the paths of the files kept out of files for their
+	// names, those of a stopped restore's temporary files (#2660).
+	restoreTemps []string
 }
 
 // noteNotRegular names on w the entries an incremental plan kept out of its
@@ -2693,6 +2700,18 @@ func noteNotRegular(w io.Writer, entries []pipeline.NotRegularEntry) skippedEntr
 			"none is stored, and where the previous version has a file, its copy stands\n", len(entries))
 	}
 	return skipped
+}
+
+// noteRestoreTemps names on w each of paths, the files a scan left out for
+// their names, those of a stopped restore's temporary files (#2660), with
+// the line every scan writes for one, and returns how many there are, as the
+// JSON result counts them. Each is named, with no cap: a stopped restore
+// leaves at most one for each file it was writing.
+func noteRestoreTemps(w io.Writer, paths []string) int64 {
+	for _, p := range paths {
+		_, _ = fmt.Fprint(w, manifest.RestoreTempNote(p))
+	}
+	return int64(len(paths))
 }
 
 // planIncremental compares the source tree at absPath with the previous
@@ -2925,6 +2944,7 @@ func planWith(ctx context.Context, sc *pipeline.IncrementalScanner, prev *manife
 		stats:          sc.Stats(),
 		notRegular:     sc.NotRegular(),
 		excludes:       excludes,
+		restoreTemps:   sc.RestoreTemps(),
 	}
 	if chained {
 		plan.effective = sc.Previous()

@@ -132,6 +132,10 @@ type skippedEntries struct {
 	Symlinks int64 `json:"symlinks"`
 	// Special counts FIFOs, sockets and device nodes.
 	Special int64 `json:"special"`
+	// RestoreTemps counts the regular files left out for their names, those
+	// of a stopped restore's temporary files, each of which the run named on
+	// stderr (manifest.IsRestoreTempName, #2660).
+	RestoreTemps int64 `json:"restore_temp_files"`
 }
 
 // uploadErrorResult is what `upload --json` and `sync --json` print on stdout
@@ -153,6 +157,7 @@ func (r *uploadResult) setFromPipeline(pipe *pipeline.Pipeline, result *pipeline
 	}
 	r.Direct = pipe.UsedDirectUpload()
 	r.Skipped.Symlinks, r.Skipped.Special = pipe.SkippedEntries()
+	r.Skipped.RestoreTemps = pipe.SkippedRestoreTemps() // #2660
 	r.ManifestKey = finalManifestKey(r.Prefix, r.UploadID, encryptManifest)
 	r.LegacyKept = legacyKeptOf(result.LegacyKept) // #2312
 }

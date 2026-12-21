@@ -57,6 +57,10 @@ type ScannerStage struct {
 	// skippedSymlinks counts the symbolic links the walk skipped (#1239).
 	skippedSymlinks atomic.Int64
 
+	// skippedRestoreTemps counts the regular files the walk left out for
+	// their names, those of a stopped restore's temporary files (#2660).
+	skippedRestoreTemps atomic.Int64
+
 	// chunkIDSeq allocates globally-unique chunk IDs across batches. The chunker
 	// numbers chunks 0..k-1 within each batch, and batches are processed
 	// concurrently; without a global sequence, chunk IDs (and therefore the
@@ -535,6 +539,15 @@ func (s *ScannerStage) skipNonRegular(path string, mode os.FileMode) {
 	}
 }
 
+// skipRestoreTemp counts the file at path the walk leaves out for its name,
+// that of a stopped restore's temporary file, and names it (#2660). Each is
+// named, with no cap: a stopped restore leaves at most one for each file it
+// was writing.
+func (s *ScannerStage) skipRestoreTemp(path string) {
+	s.skippedRestoreTemps.Add(1)
+	fmt.Fprint(os.Stderr, manifest.RestoreTempNote(path))
+}
+
 // maxNamedNonUTF8 caps how many names that aren't valid UTF-8 the scan prints one
 // by one; the final error counts them all (#1003).
 const maxNamedNonUTF8 = 20
@@ -555,15 +568,28 @@ func (s *ScannerStage) SkippedSymlinks() int64 {
 	return s.skippedSymlinks.Load()
 }
 
+// SkippedRestoreTemps returns how many regular files the scan left out for
+// their names, those of a stopped restore's temporary files (#2660).
+func (s *ScannerStage) SkippedRestoreTemps() int64 {
+	return s.skippedRestoreTemps.Load()
+}
+
 // storedByScan reports whether the scan stores an entry of type mode: a regular
-// file, whatever its name, so dotfiles and the files under .git or .cache are
-// stored. Symlinks are not followed, and FIFOs, sockets and device nodes can't
-// be archived (#1010, #1239). The operator's exclusions apply on top, in the
-// walk. EstimateWorkload and the shard calculator's sampler decide with this
-// same rule, so their counts describe what the scan stores, and the sampler
-// never opens a FIFO (#1283).
+// file, so dotfiles and the files under .git or .cache are stored. Symlinks are
+// not followed, and FIFOs, sockets and device nodes can't be archived (#1010,
+// #1239). The operator's exclusions apply on top, in the walk, and so does the
+// name of a stopped restore's temporary file (scanStores).
 func storedByScan(mode fs.FileMode) bool {
 	return mode.IsRegular()
+}
+
+// scanStores reports whether the scan stores an entry named name, a base
+// name, of type mode: storedByScan, and not a stopped restore's temporary file
+// (#2660). EstimateWorkload and the shard calculator's sampler decide with
+// this rule, so their counts describe what the scan stores, and the sampler
+// never opens a FIFO (#1283).
+func scanStores(name string, mode fs.FileMode) bool {
+	return storedByScan(mode) && !manifest.IsRestoreTempName(name)
 }
 
 // streamFiles streams files from the root path via a channel instead of loading all into memory
@@ -654,6 +680,16 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			// enforces separately. #1283: storedByScan is the rule the estimate shares.
 			if info.Mode()&os.ModeSymlink == 0 && !storedByScan(info.Mode()) {
 				s.skipNonRegular(path, info.Mode())
+				return nil
+			}
+
+			// #2660: a temporary file a stopped restore or download left in a
+			// directory that is now a source isn't backed up: the exact name only
+			// (manifest.IsRestoreTempName), named and counted, after the
+			// exclusions and the include list as a skipped link is. The delta
+			// scan has the same rule. A followed link isn't one.
+			if info.Mode().IsRegular() && manifest.IsRestoreTempName(info.Name()) {
+				s.skipRestoreTemp(path)
 				return nil
 			}
 

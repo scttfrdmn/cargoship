@@ -581,6 +581,9 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// or special files, whose copies stand, each once. A full version, above,
 	// builds on none.
 	parentWarning = joinWarnings(parentWarning, notRegularWarning(tree, delta.NotRegular))
+	// #2660: and the temporary files of a stopped restore the scan left out,
+	// each by name, each cycle, as sync names them.
+	parentWarning = joinWarnings(parentWarning, restoreTempWarning(tree.RestoreTemps))
 	// #1639 round 4: the anchor rises before the version is written, so an
 	// agent that dies after writing it doesn't lose the rise.
 	if !p.dryRun {

@@ -52,6 +52,13 @@ type LocalTree struct {
 	// under a path that is now a link or a special file isn't taken for a
 	// deleted one. Abs gives an entry's absolute path.
 	SkippedPaths map[string]fs.FileMode
+	// RestoreTemps holds the absolute path of every regular file the scan
+	// left out for its name, that of a temporary file a stopped restore or
+	// download left (IsRestoreTempName, #2660), in the order it found them.
+	// A caller names each (RestoreTempNote). With delete tracking, a file of
+	// that name a version before v0.55.0 stored is recorded deleted, as a
+	// file an exclude pattern now matches is.
+	RestoreTemps []string
 	// Root is the absolute source root the scan walked.
 	Root string
 
