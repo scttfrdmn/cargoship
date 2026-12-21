@@ -19,7 +19,11 @@ shard of the upload that stored it: balance leaves them where they are, and
 the analysis says how many (#2659). Before, it took their shard IDs for the
 version's own, moved some of them, writing their bytes again under the
 version's root and deleting the other upload's chunks it vacated, and never
-counted one in a shard past the version's shard count.
+counted one in a shard past the version's shard count. It refuses, before
+reading or writing anything, an upload whose manifest names an object whose key
+names no upload under its prefix (uploads/&lt;id&gt;/): it can't tell whether that
+entry is the upload's own or a merged version's, and it deletes the chunks it
+vacates.
 
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are

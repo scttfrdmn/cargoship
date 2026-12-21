@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
+	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -162,6 +165,12 @@ func (t *Transporter) Upload(ctx context.Context, archive Archive) (*UploadResul
 		t.tracer.AddStorageClass(span, string(storageClass))
 	}
 
+	// #2611: the figures below are of the bytes the body sent. A streamed
+	// body, such as a pipeline chunk's, has no size until it is sent, and the
+	// one the pipeline gave was the bytes before compression, or 0.
+	var sent *sentCounter
+	archive.Reader, sent = countSent(archive.Reader)
+
 	// Prepare upload input (extracted for unit testing — see putObjectInput).
 	input := t.putObjectInput(archive, storageClass)
 
@@ -172,17 +181,21 @@ func (t *Transporter) Upload(ctx context.Context, archive Archive) (*UploadResul
 		if span != nil && t.tracer != nil {
 			t.tracer.RecordError(span, err)
 		}
-		return nil, fmt.Errorf("failed to upload archive to s3://%s/%s (size: %d bytes, storage class: %s): %w",
-			t.config.Bucket, archive.Key, archive.Size, storageClass, err)
+		return nil, fmt.Errorf("failed to upload archive to s3://%s/%s (%d bytes read, storage class: %s): %w",
+			t.config.Bucket, archive.Key, sent.sent(), storageClass, err)
 	}
 
 	duration := time.Since(startTime)
-	throughput := float64(archive.Size) / duration.Seconds() / (1024 * 1024) // MB/s
+	size := storedSize(result, sent)
+	throughput := float64(size) / duration.Seconds() / (1024 * 1024) // MB/s
 
 	// Record success and metrics in span
 	if span != nil && t.tracer != nil {
 		t.tracer.RecordSuccess(span)
-		t.tracer.AddUploadMetrics(span, archive.Size, duration.Milliseconds(), throughput)
+		// #2611: the span started with archive.Size, which a streamed body
+		// doesn't have; it is the bytes sent once they are known.
+		span.SetAttributes(tracing.AttrFileSize.Int64(size))
+		t.tracer.AddUploadMetrics(span, size, duration.Milliseconds(), throughput)
 	}
 
 	return &UploadResult{
@@ -195,6 +208,154 @@ func (t *Transporter) Upload(ctx context.Context, archive Archive) (*UploadResul
 		Throughput:   throughput,
 		StorageClass: storageClass,
 	}, nil
+}
+
+// sentCounter counts the bytes of an upload's body that were read (#2611),
+// each once, however often they are read: a seek back and a read again, as
+// a retry of a part could do, counts nothing again, and nor does a ReadAt of
+// a range already read. The transfer manager of aws-sdk-go-v2's
+// feature/s3/transfermanager v0.6.2 reads the body once, in order, into the
+// parts it sends, and seeks it only to learn its length, so this is the size
+// of the object it stored.
+type sentCounter struct {
+	r io.Reader
+
+	mu sync.Mutex
+	at int64      // the offset of the next Read
+	rs [][2]int64 // the ranges read, sorted, none overlapping or touching
+	n  int64      // the bytes rs covers
+}
+
+// read reads the body, at the offset its last Read or Seek left.
+func (c *sentCounter) read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.add(c.at, c.at+int64(n))
+	c.at += int64(n)
+	return n, err
+}
+
+// seek seeks s, the body, and follows where it leaves the next Read.
+func (c *sentCounter) seek(s io.Seeker, offset int64, whence int) (int64, error) {
+	at, err := s.Seek(offset, whence)
+	if err == nil {
+		c.mu.Lock()
+		c.at = at
+		c.mu.Unlock()
+	}
+	return at, err
+}
+
+// readAt reads ra, the body, at off, as a body read in parts at once is.
+func (c *sentCounter) readAt(ra io.ReaderAt, p []byte, off int64) (int, error) {
+	n, err := ra.ReadAt(p, off)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.add(off, off+int64(n))
+	return n, err
+}
+
+// add records the range [from, to) as read. c.mu is held.
+func (c *sentCounter) add(from, to int64) {
+	if to <= from {
+		return
+	}
+	// The first range that ends at or after from: a body read in order
+	// extends the last one.
+	i := sort.Search(len(c.rs), func(i int) bool { return c.rs[i][1] >= from })
+	j := i
+	for ; j < len(c.rs) && c.rs[j][0] <= to; j++ {
+		// Compared by hand: this package's max (adaptive.go) is of ints,
+		// and hides the builtin.
+		if c.rs[j][0] < from {
+			from = c.rs[j][0]
+		}
+		if c.rs[j][1] > to {
+			to = c.rs[j][1]
+		}
+		c.n -= c.rs[j][1] - c.rs[j][0]
+	}
+	c.rs = slices.Replace(c.rs, i, j, [2]int64{from, to})
+	c.n += to - from
+}
+
+// sent is the bytes of the body read, each once.
+func (c *sentCounter) sent() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n
+}
+
+// The bodies countSent returns, one for each of the interfaces the body
+// has of io.Seeker and io.ReaderAt, so a caller, such as the transfer
+// manager, finds the ones it has and no others.
+type (
+	sentReader        struct{ c *sentCounter }
+	seekingSentReader struct {
+		sentReader
+		s io.Seeker
+	}
+	sentReaderAt struct {
+		sentReader
+		ra io.ReaderAt
+	}
+	seekingSentReaderAt struct {
+		seekingSentReader
+		ra io.ReaderAt
+	}
+)
+
+func (r sentReader) Read(p []byte) (int, error) { return r.c.read(p) }
+
+func (r seekingSentReader) Seek(offset int64, whence int) (int64, error) {
+	return r.c.seek(r.s, offset, whence)
+}
+
+func (r sentReaderAt) ReadAt(p []byte, off int64) (int, error) { return r.c.readAt(r.ra, p, off) }
+
+func (r seekingSentReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	return r.c.readAt(r.ra, p, off)
+}
+
+// countSent returns r as a body whose reads c counts, and c. It can seek or
+// read at an offset if r can (#2611's review): the transfer manager seeks a
+// body to learn its length, and a body that can't be read at an offset isn't
+// made to seem to be. A nil r is returned as it is, with a counter of none.
+func countSent(r io.Reader) (io.Reader, *sentCounter) {
+	c := &sentCounter{r: r}
+	if r == nil {
+		return nil, c
+	}
+	base := sentReader{c}
+	s, seeks := r.(io.Seeker)
+	ra, readsAt := r.(io.ReaderAt)
+	if seeks {
+		// The offsets of a Seek and a ReadAt are the body's, so a Read is
+		// counted at the one it starts at. One that can't say reads from 0.
+		if at, err := s.Seek(0, io.SeekCurrent); err == nil {
+			c.at = at
+		}
+	}
+	switch {
+	case seeks && readsAt:
+		return seekingSentReaderAt{seekingSentReader{base, s}, ra}, c
+	case seeks:
+		return seekingSentReader{base, s}, c
+	case readsAt:
+		return sentReaderAt{base, ra}, c
+	}
+	return base, c
+}
+
+// storedSize is the size of the object an upload that succeeded stored: the
+// transfer manager's, the bytes its single PUT or its parts sent, or, if it
+// gives none, the bytes read of the body, each once (#2611's review).
+func storedSize(out *transfermanager.UploadObjectOutput, c *sentCounter) int64 {
+	if out != nil && out.ContentLength != nil {
+		return *out.ContentLength
+	}
+	return c.sent()
 }
 
 // optimizeStorageClass selects the optimal storage class based on archive characteristics

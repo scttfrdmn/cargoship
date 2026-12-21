@@ -176,9 +176,21 @@ func (v *Validator) validateShardConsistency(result *ValidationResult) {
 		valid = false
 	}
 
+	// The review of #2665, finding B: a shard counts the manifest's own
+	// chunks (EntryOwners.Own), as the statistics a compaction copies from
+	// its newest version do and as a balance or a repair recounts them
+	// (RecomputeShardStats, #2659), so only those are data in it. Another
+	// upload's chunk, as a compacted manifest lists the chunks of each
+	// version it merged with their own shard IDs (#1451), is in that upload's
+	// shard: counted here by its shard ID, it made each compacted version's
+	// shard that holds no chunk of its own one "with no chunks, though the
+	// manifest records data in it".
+	owners := v.entryOwners()
 	chunksIn := make(map[int]int, len(v.manifest.Shards))
 	for _, c := range v.manifest.Chunks {
-		chunksIn[c.ShardID]++
+		if owners.Own(c.S3Key) {
+			chunksIn[c.ShardID]++
+		}
 	}
 
 	// Validate each shard
@@ -316,12 +328,25 @@ func (v *Validator) validateChunkConsistency(result *ValidationResult) {
 }
 
 // entryOwner returns the upload that wrote the object a chunk or file entry
-// names (EntryOwners.Owner, #1451).
+// names (EntryOwners.Owner, #1451), or, of one whose key names none, the
+// manifest's own: the validator checks an entry it can't attribute as one of
+// the manifest's own, so the entry keeps every check a single upload's
+// entry gets. This lenient answer is the validator's alone. What counts,
+// moves or deletes an entry as the manifest's own asks EntryOwners.Own,
+// which is false of one it can't attribute (the review of #2665).
 func (v *Validator) entryOwner(key string) string {
+	if id, ok := v.entryOwners().Owner(key); ok {
+		return id
+	}
+	return v.manifest.UploadID
+}
+
+// entryOwners returns the EntryOwners of the manifest's entries.
+func (v *Validator) entryOwners() *EntryOwners {
 	if v.owners == nil {
 		v.owners = NewEntryOwners(v.manifest)
 	}
-	return v.owners.Owner(key)
+	return v.owners
 }
 
 // EntryOwners tells which upload wrote the object each entry of a manifest
@@ -352,25 +377,42 @@ func NewEntryOwners(m *Manifest) *EntryOwners {
 
 // Owner returns the upload that wrote the object key, a chunk or file
 // entry's S3Key, names: the <id> of its key's uploads/<id>/ segment under the
-// manifest's prefix. A key that names none, such as an empty one or one in a
-// layout this doesn't recognize, is taken to be the manifest's own upload's,
-// so it keeps every check a single upload's entry gets.
-func (o *EntryOwners) Owner(key string) string {
+// manifest's prefix, and true. Of a key that names none, it returns "" and
+// false: an empty one, of an entry never stored (#902), or one in a layout
+// this doesn't recognize, such as a direct file a release before v0.31.0
+// stored at <prefix>/<name>. Whether the manifest's own upload wrote that
+// object or another one did can't be told from its key.
+func (o *EntryOwners) Owner(key string) (string, bool) {
 	if key == "" {
-		return o.m.UploadID
+		return "", false
 	}
 	full := o.keys.Key(key)
 	for _, lp := range o.prefixes {
 		if id, _, ok := UploadIDFromKey(lp, full); ok {
-			return id
+			return id, true
 		}
 	}
-	return o.m.UploadID
+	return "", false
 }
 
-// Own reports whether the manifest's own upload wrote the object key names
-// (Owner).
-func (o *EntryOwners) Own(key string) bool { return o.Owner(key) == o.m.UploadID }
+// Own reports whether the manifest's own upload wrote the object key names:
+// whether Owner tells the upload, and tells the manifest's. It is false of a
+// key Owner can't attribute. The review of #2665, finding A: such a key was
+// taken to be the manifest's own, so a balance, which counts and moves only
+// the manifest's own files and deletes the chunks it vacates (#2659), moved
+// a file a compacted manifest lists for a version it merged, and deleted
+// that version's chunk.
+func (o *EntryOwners) Own(key string) bool {
+	id, ok := o.Owner(key)
+	return ok && id == o.m.UploadID
+}
+
+// Unattributed reports whether key names an object, as an empty key names
+// none (#902), whose upload Owner can't tell.
+func (o *EntryOwners) Unattributed(key string) bool {
+	_, ok := o.Owner(key)
+	return key != "" && !ok
+}
 
 // compressedSizeUnusual reports whether a compressed chunk/shard is
 // MEANINGFULLY larger than its raw content. A small excess is expected and not

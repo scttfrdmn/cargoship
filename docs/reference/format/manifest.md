@@ -592,7 +592,9 @@ stored it, and they count in none of its shards. The compaction keeps the
 newest version's statistics, which count its own entries, and since v0.55.0 a
 `balance` recounts them the same way
 ([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)). A balance before v0.55.0 counted a merged entry in the shard
-with its shard ID, and none past the shard count.
+with its shard ID, and none past the shard count. An entry whose key names no
+upload under the manifest's prefix, or that has no key (never stored), counts
+in none either.
 
 ## Provenance blocks (v2.0, optional)
 

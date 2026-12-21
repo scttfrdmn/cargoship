@@ -258,7 +258,7 @@ func TestReplanResume_RefusedWhenTheParentCantBeRead(t *testing.T) {
 	cfg := &pipeline.PipelineConfig{IncludeOnlyFiles: []string{"a.dat"}}
 	var warn strings.Builder
 	err := replanResume(context.Background(), &warn, headClient(t, headStatus{}), nil, st, cfg, t.TempDir(),
-		incrementalWay{resumed: st.UploadID, by: resumeByCommand}, judgedVersion{})
+		incrementalWay{resumed: st.UploadID, by: resumeByCommand}, judgedVersion{}, prevFile{})
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "resume refused: upload 20261207-id is a version of upload 20261207-prev")
 	assert.ErrorContains(t, err, "upload 20261207-prev's manifest can't be read")
@@ -273,11 +273,11 @@ func TestReplanResume_RefusedWhenTheParentCantBeRead(t *testing.T) {
 func TestReplanResume_AFullVersionScansTheWholeTree(t *testing.T) {
 	cfg := &pipeline.PipelineConfig{IncludeOnlyFiles: []string{"a.dat"}}
 	require.NoError(t, replanResume(context.Background(), nil, nil, nil, &resume.UploadState{}, cfg, "", incrementalWay{},
-		judgedVersion{}))
+		judgedVersion{}, prevFile{}))
 	assert.Equal(t, []string{"a.dat"}, cfg.IncludeOnlyFiles)
 	require.NoError(t, replanResume(context.Background(), nil, nil, nil,
 		&resume.UploadState{Settings: &resume.UploadSettings{IncludeOnlyFiles: []string{"a.dat"}}}, cfg, "", incrementalWay{},
-		judgedVersion{}))
+		judgedVersion{}, prevFile{}))
 	assert.Nil(t, cfg.IncludeOnlyFiles)
 	assert.False(t, cfg.ResumeReplanned, "a full version records no deletions")
 }

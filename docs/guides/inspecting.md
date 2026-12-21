@@ -419,6 +419,17 @@ shard count, and said nothing of it. The analysis of a version a balance
 before v0.55.0 balanced counts its own files, not the statistics that
 balance stored.
 
+`balance` tells whose an entry is from its key: the `<id>` of its
+`uploads/<id>/`. Since v0.55.0 it refuses, before reading or writing
+anything, as `--execute` and as a dry run, an upload whose manifest names an
+object whose key names no upload under its prefix: `refusing to rebalance: 1
+entry of the manifest names an object whose key names no upload under its
+prefix (uploads/<id>/): …` (`UnattributedEntries` and `UnattributedKeys` in
+`--format json`). It can't tell whether such an entry is the upload's own or
+a merged version's, and it deletes the chunks it vacates. A direct upload is
+not refused: a balance moves none of its files. Every chunk key CargoShip
+wrote from v0.14.0 on is under `uploads/<id>/`.
+
 To plan a redistribution without touching data, use `--dry-run`; to actually
 rewrite chunk placement, use `--execute`:
 

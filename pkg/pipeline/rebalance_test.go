@@ -319,16 +319,19 @@ func TestCreateRebalancePlan_WithImbalance(t *testing.T) {
 			{ID: 2, UncompressedSize: 1 * 1024 * 1024 * 1024},
 			{ID: 3, UncompressedSize: 1 * 1024 * 1024 * 1024},
 		},
+		// Each file in its upload's chunk: a balance moves no file that was
+		// never stored (#902) or that it can't tell is the upload's own (the
+		// review of #2665).
 		Files: []manifest.FileEntry{
 			// Shard 0 has large files
-			{Path: "file1.dat", Size: 2 * 1024 * 1024 * 1024, ShardID: 0, ChunkID: 0},
-			{Path: "file2.dat", Size: 2 * 1024 * 1024 * 1024, ShardID: 0, ChunkID: 0},
-			{Path: "file3.dat", Size: 2 * 1024 * 1024 * 1024, ShardID: 0, ChunkID: 0},
-			{Path: "file4.dat", Size: 2 * 1024 * 1024 * 1024, ShardID: 0, ChunkID: 0},
+			{Path: "file1.dat", Size: 2 * 1024 * 1024 * 1024, ShardID: 0, ChunkID: 0, S3Key: "uploads/test-upload/shard-0/chunk-0.tar"},
+			{Path: "file2.dat", Size: 2 * 1024 * 1024 * 1024, ShardID: 0, ChunkID: 0, S3Key: "uploads/test-upload/shard-0/chunk-0.tar"},
+			{Path: "file3.dat", Size: 2 * 1024 * 1024 * 1024, ShardID: 0, ChunkID: 0, S3Key: "uploads/test-upload/shard-0/chunk-0.tar"},
+			{Path: "file4.dat", Size: 2 * 1024 * 1024 * 1024, ShardID: 0, ChunkID: 0, S3Key: "uploads/test-upload/shard-0/chunk-0.tar"},
 			// Other shards have smaller files
-			{Path: "file5.dat", Size: 1 * 1024 * 1024 * 1024, ShardID: 1, ChunkID: 1},
-			{Path: "file6.dat", Size: 1 * 1024 * 1024 * 1024, ShardID: 2, ChunkID: 2},
-			{Path: "file7.dat", Size: 1 * 1024 * 1024 * 1024, ShardID: 3, ChunkID: 3},
+			{Path: "file5.dat", Size: 1 * 1024 * 1024 * 1024, ShardID: 1, ChunkID: 1, S3Key: "uploads/test-upload/shard-1/chunk-1.tar"},
+			{Path: "file6.dat", Size: 1 * 1024 * 1024 * 1024, ShardID: 2, ChunkID: 2, S3Key: "uploads/test-upload/shard-2/chunk-2.tar"},
+			{Path: "file7.dat", Size: 1 * 1024 * 1024 * 1024, ShardID: 3, ChunkID: 3, S3Key: "uploads/test-upload/shard-3/chunk-3.tar"},
 		},
 	}
 

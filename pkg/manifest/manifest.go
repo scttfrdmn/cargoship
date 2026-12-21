@@ -2161,7 +2161,9 @@ func ParseS3URL(s3URL string) (bucket, prefix string, err error) {
 // so they count in none of m's. They were counted by their shard IDs, in the
 // shards of m with the same IDs, and not at all past m's shard count. A
 // compaction copies its newest version's statistics (MergeChain), which
-// count that version's own files, as these do.
+// count that version's own files, as these do. An entry whose upload can't
+// be told from its key, or that was never stored (EntryOwners.Owner), isn't
+// counted as m's own either (the review of #2665).
 func (m *Manifest) RecomputeShardStats() {
 	owners := NewEntryOwners(m)
 	ownFile := make([]bool, len(m.Files))

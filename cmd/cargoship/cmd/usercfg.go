@@ -22,21 +22,32 @@ func uploadHistoryStore() (*cost.UploadHistoryStore, error) {
 	if os.Getenv(cost.UploadHistoryEnv) != "" {
 		return cost.NewUploadHistoryStore(""), nil
 	}
-	s := userSettings()
+	loc, err := uploadHistoryLocation(userSettings())
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUsage, err)
+	}
+	return cost.NewUploadHistoryStore(loc), nil
+}
+
+// uploadHistoryLocation is the config file s's
+// cost_control.upload_history_location as uploadHistoryStore uses it: "",
+// "1" or "true", or an absolute path, a ~/path expanded. Any other path is
+// relative, and an error (config --validate reports it too, #2618).
+func uploadHistoryLocation(s *config.FileSettings) (string, error) {
 	loc := s.UploadHistory
 	switch {
 	case loc == "", loc == "1", loc == "true", filepath.IsAbs(loc):
 	case strings.HasPrefix(filepath.ToSlash(loc), "~/"):
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, fmt.Errorf("cost_control.upload_history_location in %s: expand %q: %w", s.Path, loc, err)
+			return "", fmt.Errorf("cost_control.upload_history_location in %s: expand %q: %w", s.Path, loc, err)
 		}
 		loc = filepath.Join(home, filepath.FromSlash(loc[2:]))
 	default:
-		return nil, fmt.Errorf("%w: cost_control.upload_history_location in %s: %q is a relative path; use an absolute path, ~/path, or true for the default file",
-			ErrUsage, s.Path, loc)
+		return "", fmt.Errorf("cost_control.upload_history_location in %s: %q is a relative path; use an absolute path, ~/path, or true for the default file",
+			s.Path, loc)
 	}
-	return cost.NewUploadHistoryStore(loc), nil
+	return loc, nil
 }
 
 // userSettings returns what the config file in use sets that CargoShip reads
@@ -94,7 +105,12 @@ func warnUnreadConfigKeys(w io.Writer, s *config.FileSettings) {
 	if len(s.InertPolicyKeys) > 0 {
 		_, _ = fmt.Fprintf(w, "Warning: %s.\n", inertPolicyNote(s.Path, s.InertPolicyKeys))
 	}
-	unread := slices.DeleteFunc(slices.Clone(s.Unread), func(k string) bool { return warnedPolicyKey(s, k) })
+	// #2628: and a policy key the writers refuse is said to be one; it was
+	// among the keys said to have no effect, and then the run refused it.
+	if refused := filePolicyKeys(s); len(refused) > 0 {
+		_, _ = fmt.Fprintf(w, "Warning: %s.\n", refusedPolicyNote(s.Path, refused))
+	}
+	unread := slices.DeleteFunc(inertUnreadKeys(s), func(k string) bool { return slices.Contains(s.InertPolicyKeys, k) })
 	if len(unread) > 0 {
 		_, _ = fmt.Fprintf(w, "Warning: %s sets %d key(s) CargoShip doesn't read, so they have no effect: %s. "+
 			"'cargoship config --validate' lists them.\n", s.Path, len(unread), summarizeKeys(unread))
@@ -105,6 +121,29 @@ func warnUnreadConfigKeys(w io.Writer, s *config.FileSettings) {
 	if legacy := config.LegacyPricingKeys(s.CostControl); len(legacy) > 0 {
 		_, _ = fmt.Fprintf(w, "Warning: %s sets %s: %s\n", s.Path, summarizeKeys(legacy), legacyPricingNote)
 	}
+}
+
+// inertUnreadKeys are the keys of s that nothing reads and that have no
+// effect: Unread less the security policy keys the writers refuse, and less
+// the six-class default an older setup wrote, which refuses GLACIER_IR
+// (#2628). Each of those is warned of as what it is.
+func inertUnreadKeys(s *config.FileSettings) []string {
+	refused := filePolicyKeys(s)
+	return slices.DeleteFunc(slices.Clone(s.Unread), func(k string) bool {
+		return slices.Contains(refused, k) || (k == oldSetupPolicyKey && s.OldDefaultStorageClasses)
+	})
+}
+
+// refusedPolicyNote is what every run says of a config file, path, that sets
+// keys, security policy keys the writers refuse (filePolicyKeys, #2628).
+func refusedPolicyNote(path string, keys []string) string {
+	what, it := "a security policy", "it"
+	if len(keys) > 1 {
+		what, it = "security policies", "them"
+	}
+	return fmt.Sprintf("%s sets %s, %s nothing enforces: %s refuse to run with %s, and the other commands "+
+		"run without %s. Remove %s from the file; 'cargoship config --validate' checks the file",
+		path, summarizeKeys(keys), what, writerCommands, it, it, it)
 }
 
 // costControlNote says where budgets are set, for a file with cost_control keys
@@ -138,9 +177,19 @@ func printConfigKeyReport(w io.Writer, s *config.FileSettings) {
 	}
 	_, _ = fmt.Fprintln(w, "Keys CargoShip reads from this file:")
 	_, _ = fmt.Fprintf(w, "  %s\n", strings.Join(config.ReadKeys(), ", "))
-	if len(s.Unread) > 0 {
+	// #2628: the policy keys the writers refuse are listed as what they are,
+	// not among the keys with no effect; the six-class default an older setup
+	// wrote, which refuses GLACIER_IR, is in the warnings config --validate
+	// prints.
+	if unread := inertUnreadKeys(s); len(unread) > 0 {
 		_, _ = fmt.Fprintf(w, "⚠️  Keys set here that CargoShip doesn't read (no effect):\n")
-		for _, k := range s.Unread {
+		for _, k := range unread {
+			_, _ = fmt.Fprintf(w, "  - %s\n", k)
+		}
+	}
+	if refused := filePolicyKeys(s); len(refused) > 0 {
+		_, _ = fmt.Fprintf(w, "❌ Security policy keys nothing enforces, which %s refuse to run with:\n", writerCommands)
+		for _, k := range refused {
 			_, _ = fmt.Fprintf(w, "  - %s\n", k)
 		}
 	}

@@ -114,6 +114,17 @@ type ShardBalance struct {
 	// doesn't check such a version, as a rebalance writes and deletes
 	// nothing (#2658).
 	NoGain bool
+
+	// UnattributedEntries is how many of the manifest's file and chunk
+	// entries name an object whose key names no upload under its prefix
+	// (manifest.EntryOwners.Owner), so whether the manifest's own upload
+	// stored it or another one did can't be told. The shards' statistics
+	// don't count them, and a balance refuses the manifest
+	// (RebalanceShards): it counts and moves only the manifest's own files,
+	// and deletes the chunks it vacates (the review of #2665).
+	// UnattributedKeys are their keys, sorted, each once.
+	UnattributedEntries int
+	UnattributedKeys    []string
 }
 
 // ShardStats contains statistics for a single shard
@@ -242,7 +253,8 @@ type extractedFile struct {
 }
 
 // AnalyzeShardBalance analyzes the current shard distribution for imbalance.
-// It counts only the manifest's own files (ShardBalance.OtherUploadsFiles).
+// It counts only the manifest's own files (ShardBalance.OtherUploadsFiles,
+// ShardBalance.UnattributedEntries).
 func AnalyzeShardBalance(m *manifest.Manifest, threshold float64) (*ShardBalance, error) {
 	if m == nil {
 		return nil, fmt.Errorf("manifest cannot be nil")
@@ -252,18 +264,27 @@ func AnalyzeShardBalance(m *manifest.Manifest, threshold float64) (*ShardBalance
 		return nil, fmt.Errorf("manifest has no shards")
 	}
 
-	// #2659: a manifest that lists another upload's files has its shards
-	// counted from its own entries, as a balance leaves them
+	// #2659: a manifest that lists an entry that isn't its own has its
+	// shards counted from its own entries, as a balance leaves them
 	// (manifest.RecomputeShardStats). A balance by a release before v0.55.0
-	// stored statistics that counted the other uploads' files with the same
-	// shard IDs as the manifest's.
+	// stored statistics that counted the other uploads' entries with the same
+	// shard IDs as the manifest's. The review of #2665, finding C: any such
+	// entry, a duplicate file or a chunk entry too. Only a file that isn't a
+	// duplicate decided it, so a compacted version whose merged files are all
+	// duplicates, or that keeps only a merged version's chunk entry, was
+	// judged, planned and called one nothing would be gained on by the
+	// statistics it stored. A manifest that lists only its own entries
+	// keeps the statistics it stores, which its upload wrote or a balance
+	// since recounted the same way. Recounted, a direct upload's, which
+	// count no file because a balance moves none of its files, would count
+	// each of its files in shard 0, as files to move.
 	shards := m.Shards
-	others, uploads := otherUploadsFiles(m)
-	if others > 0 {
-		own := *m
-		own.Shards = slices.Clone(m.Shards)
-		own.RecomputeShardStats()
-		shards = own.Shards
+	own := ownershipOf(m)
+	if own.notOwn {
+		recounted := *m
+		recounted.Shards = slices.Clone(m.Shards)
+		recounted.RecomputeShardStats()
+		shards = recounted.Shards
 	}
 
 	// Gather per-shard stats
@@ -278,7 +299,13 @@ func AnalyzeShardBalance(m *manifest.Manifest, threshold float64) (*ShardBalance
 		}
 	}
 	b := summarizeShardStats(shardStats, threshold)
-	b.OtherUploadsFiles, b.OtherUploads = others, uploads
+	b.OtherUploadsFiles, b.OtherUploads = own.otherFiles, own.others
+	b.UnattributedEntries, b.UnattributedKeys = own.unattributed, own.unattributedKeys
+	if b.UnattributedEntries > 0 {
+		b.Recommendation = "A balance refuses this upload: it can't tell which upload stored some of the objects " +
+			"its manifest names (below)"
+		return b, nil
+	}
 	// #2629: an imbalance no move of a whole file lowers, such as a one-file
 	// upload's over four shards, isn't one to rebalance: RebalanceShards
 	// would move nothing.
@@ -292,22 +319,79 @@ func AnalyzeShardBalance(m *manifest.Manifest, threshold float64) (*ShardBalance
 	return b, nil
 }
 
-// otherUploadsFiles counts m's files, not counting duplicates, that another
-// upload stored (manifest.EntryOwners), and returns the IDs of the uploads
-// that stored them, sorted.
-func otherUploadsFiles(m *manifest.Manifest) (int, []string) {
+// entryOwnership is what manifest.EntryOwners tells of a manifest's
+// entries, those with a key: an entry never stored (#902) names no object.
+type entryOwnership struct {
+	// otherFiles counts the files, not counting duplicates, another upload
+	// stored, and others are those uploads' IDs, sorted.
+	otherFiles int
+	others     []string
+	// unattributed counts the file and chunk entries whose upload can't be
+	// told, and unattributedKeys are their keys, sorted, each once.
+	unattributed     int
+	unattributedKeys []string
+	// notOwn is whether any file or chunk entry, a duplicate too, is
+	// another upload's or one whose upload can't be told.
+	notOwn bool
+}
+
+// ownershipOf returns the entryOwnership of m's entries. A direct upload's
+// is none: it stores each file as its own object, which a balance never
+// moves, and a release before v0.31.0 keyed those under no upload.
+func ownershipOf(m *manifest.Manifest) entryOwnership {
+	var own entryOwnership
+	if m.IsDirectUpload() {
+		return own
+	}
 	owners := manifest.NewEntryOwners(m)
-	n, ids := 0, map[string]bool{}
-	for i := range m.Files {
-		if m.Files[i].IsDuplicate {
-			continue
+	ids, untold := map[string]bool{}, map[string]bool{}
+	note := func(key string, file *manifest.FileEntry) {
+		if key == "" {
+			return
 		}
-		if id := owners.Owner(m.Files[i].S3Key); id != m.UploadID {
-			n++
-			ids[id] = true
+		id, ok := owners.Owner(key)
+		switch {
+		case !ok:
+			own.unattributed++
+			untold[key] = true
+			own.notOwn = true
+		case id != m.UploadID:
+			own.notOwn = true
+			if file != nil && !file.IsDuplicate {
+				own.otherFiles++
+				ids[id] = true
+			}
 		}
 	}
-	return n, slices.Sorted(maps.Keys(ids))
+	for i := range m.Files {
+		note(m.Files[i].S3Key, &m.Files[i])
+	}
+	for i := range m.Chunks {
+		note(m.Chunks[i].S3Key, nil)
+	}
+	own.others, own.unattributedKeys = slices.Sorted(maps.Keys(ids)), slices.Sorted(maps.Keys(untold))
+	return own
+}
+
+// UnattributedNote says, of a balance b with entries whose upload can't be
+// told (UnattributedEntries), why a balance refuses it, naming up to five of
+// their keys. It is "" for one with none.
+func (b *ShardBalance) UnattributedNote() string {
+	if b.UnattributedEntries == 0 {
+		return ""
+	}
+	keys, more := b.UnattributedKeys, ""
+	if len(keys) > 5 {
+		keys, more = keys[:5], fmt.Sprintf(" and %d more", len(keys)-5)
+	}
+	entries := "entries of the manifest name objects whose keys name"
+	if b.UnattributedEntries == 1 {
+		entries = "entry of the manifest names an object whose key names"
+	}
+	return fmt.Sprintf("%d %s no upload under its prefix (uploads/<id>/): %s%s. A balance counts and moves "+
+		"only this upload's own files, and deletes the chunks it vacates, but can't tell whether this upload "+
+		"stored those objects or another one did, as a version dataset prune compacted lists the entries of each "+
+		"version it merged, so it doesn't guess", b.UnattributedEntries, entries, strings.Join(keys, ", "), more)
 }
 
 // OtherUploadsNote says, of a balance b with files of other uploads
@@ -437,6 +521,8 @@ func createRebalancePlan(m *manifest.Manifest, balance *ShardBalance, threshold 
 	// once it was vacated; one with an ID past this upload's shard count was
 	// never counted or moved, and nothing said so. It stays where it is, and
 	// the analysis says how many there are (ShardBalance.OtherUploadsFiles).
+	// Nor is a file moved that was never stored (#902), or whose upload
+	// can't be told, which RebalanceShards refuses (the review of #2665).
 	owners := manifest.NewEntryOwners(m)
 	filesByShard := make(map[int][]manifest.FileEntry)
 	for _, file := range m.Files {
@@ -621,6 +707,15 @@ func RebalanceShards(ctx context.Context, m *manifest.Manifest, config *Rebalanc
 		return nil, fmt.Errorf("failed to analyze shard balance: %w", err)
 	}
 
+	// The review of #2665, finding A: an entry whose upload can't be told
+	// was counted and moved as the manifest's own, and the chunk it vacated
+	// deleted, which can be another upload's. Refused before anything is
+	// read or written, as a dry run too: whether the shards are balanced
+	// depends on whose those entries are.
+	if note := initialBalance.UnattributedNote(); note != "" {
+		return nil, &RefusalError{Reason: note + "; nothing was read or written"}
+	}
+
 	result := &RebalanceResult{
 		InitialBalance: *initialBalance,
 	}
@@ -795,6 +890,9 @@ func PrintShardBalance(balance *ShardBalance) {
 	fmt.Printf("\n💡 %s\n\n", balance.Recommendation)
 	if note := balance.OtherUploadsNote(); note != "" {
 		fmt.Printf("🔗 %s\n\n", note)
+	}
+	if note := balance.UnattributedNote(); note != "" {
+		fmt.Printf("⛔ %s\n\n", note)
 	}
 
 	fmt.Printf("Per-Shard Breakdown:\n")
