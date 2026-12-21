@@ -10,7 +10,9 @@ This page is about `cargoship upload`. A `sync` that fails has nothing to resume
 it writes no version, and the next `sync` compares against the last good version
 and uploads whatever is still missing. Since v0.54.0, a `sync` stopped by a
 signal is different: its error says how to continue, most often with
-`cargoship resume <upload-id>` (see [How it works](#how-it-works)).
+`cargoship resume <upload-id>`, plus any `--trust-manifest-key` or
+`--trust-plaintext-manifest` the sync was run with (see
+[How it works](#how-it-works)).
 
 ## In short
 
@@ -129,7 +131,15 @@ its open multipart uploads, and exits `130` or `143`. Neither takes
   upload, and leaves the interrupted one's objects until `cargoship delete`
   removes them. A signal before the sync's first write, as it checks that its
   upload ID is unused, stores nothing and saves no resume state, and the error
-  says that running the sync again is all it takes.
+  says that running the sync again is all it takes. A sync run with
+  `--trust-manifest-key` or `--trust-plaintext-manifest` that builds on a
+  version names them in each `cargoship resume` command its error gives, as
+  `cargoship resume <upload-id> --trust-manifest-key OLD_KEY_ARN`: the resume
+  judges that version again, and the resume state records no trust, so pass
+  the flags again
+  ([#2620](https://github.com/scttfrdmn/cargoship/issues/2620)). Before, the
+  error named `cargoship resume <upload-id>` alone, which refused the version
+  the sync was told to trust, and said it took no `--trust-manifest-key`.
 - **`migrate`**: the extracted files it uploads from are removed, so the
   upload can't be resumed, and its local resume state is removed with them,
   so `cargoship resume list` doesn't offer it. Run the migration again, and
@@ -1316,7 +1326,21 @@ checks that version as the upload did. Since v0.52.0 that includes
 `cargoship resume <upload-id>` and `create upload --resume`, and all three
 resumes check it the same way
 ([#1625](https://github.com/scttfrdmn/cargoship/issues/1625),
-[#1740](https://github.com/scttfrdmn/cargoship/issues/1740)):
+[#1740](https://github.com/scttfrdmn/cargoship/issues/1740)). A version the
+check refuses unless it is trusted, a plaintext manifest or one sealed under
+another key, needs the trust given again, since the resume state records none.
+`upload --resume --incremental` takes `--trust-plaintext-manifest` and
+`--trust-manifest-key`, and since v0.55.0 so does `cargoship resume`, whose
+refusal names them
+([#2620](https://github.com/scttfrdmn/cargoship/issues/2620)). The trust
+covers the whole chain the resume works its change set out on, not only the
+version it builds on. Each `cargoship resume` command a resume names, when it
+is interrupted, fails or is refused, repeats the trust flags it was given. For an upload
+that builds on no version, `cargoship resume` refuses either flag (exit `2`).
+`create upload --resume` takes neither, and its refusal names the
+`cargoship upload --resume --incremental` that does. Before v0.55.0,
+`cargoship resume` took neither, and its refusal named that `upload` form
+too. The resume checks the version:
 
 - **Compared with the version as the upload found it.** When it starts, the
   upload saves a snapshot of that version (its manifest and data objects, by

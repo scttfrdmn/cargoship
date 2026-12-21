@@ -86,7 +86,9 @@ versions under the old one), until you pass both keys:
 key is trusted only when both keys are. The syncs under the new key need the old
 one: `sync --trust-manifest-key OLD_KEY_ARN` on each run while a version sealed
 under it is in the chain, as a writer builds only on versions sealed under its own
-key or one it is told to trust.
+key or one it is told to trust. So does the resume of an interrupted one,
+`cargoship resume <upload-id> --trust-manifest-key OLD_KEY_ARN`, which the
+interruption names ([#2620](https://github.com/scttfrdmn/cargoship/issues/2620)).
 To skip the flag, rotate with a full version (`sync --force`). AWS KMS automatic
 rotation keeps the key, so it needs neither. See
 [Encrypted manifests and the key they are sealed under](/project/security#encrypted-manifests-and-the-key-they-are-sealed-under).

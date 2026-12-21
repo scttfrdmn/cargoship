@@ -798,8 +798,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				pipelineConfig.S3Client = incrementalGuard(parent, s3Client, role, numbered)
 				// #1959 review round 1 (F1): what the source holds now, as
 				// `cargoship resume` stores it.
+				// #2620 review: with the trust resumeGuards judged with, none,
+				// since create upload --resume takes no trust flag.
 				if err := replanResume(ctx, cmd.ErrOrStderr(), s3Client, readKMS, resumed, pipelineConfig, sourceDirs[0],
-					incrementalWay{resumed: id, by: resumeByCreate}, judged); err != nil {
+					incrementalWay{resumed: id, by: resumeByCreate}, judged, prevFile{}); err != nil {
 					return err
 				}
 			}
