@@ -424,15 +424,17 @@ repair before v0.55.0 counted that file in shard 0, though no move can take
 it out of there.
 
 `balance` tells whose an entry is from its key: the `<id>` of its
-`uploads/<id>/`. Since v0.55.0 it refuses, before reading or writing
-anything, as `--execute` and as a dry run, an upload whose manifest names an
-object whose key names no upload under its prefix: `refusing to rebalance: 1
-entry of the manifest names an object whose key names no upload under its
-prefix (uploads/<id>/): …` (`UnattributedEntries` and `UnattributedKeys` in
-`--format json`). It can't tell whether such an entry is the upload's own or
-a merged version's, and it deletes the chunks it vacates. A direct upload is
-not refused: a balance moves none of its files. Every chunk key CargoShip
-wrote from v0.14.0 on is under `uploads/<id>/`.
+`uploads/<id>/`. Only a compacted version lists another upload's entries,
+so every entry of an upload no merge wrote is its own, whatever its key.
+Since v0.55.0 `balance` refuses, before reading or writing anything, as
+`--execute` and as a dry run, a compacted version, or any manifest that lists
+another upload's entries, that names an object whose key names no upload
+under its prefix: `refusing to rebalance: 1 entry of the manifest names an
+object whose key names no upload under its prefix (uploads/<id>/): …`
+(`UnattributedEntries` and `UnattributedKeys` in `--format json`). It can't
+tell whether such an entry is the version's own or a merged version's, and it
+deletes the chunks it vacates. A direct upload is not refused: a balance moves
+none of its files.
 
 To plan a redistribution without touching data, use `--dry-run`; to actually
 rewrite chunk placement, use `--execute`:

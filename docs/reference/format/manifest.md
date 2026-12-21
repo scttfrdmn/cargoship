@@ -593,12 +593,13 @@ stored it, and they count in none of its shards. The compaction keeps the
 newest version's statistics, which count its own entries, and since v0.55.0 a
 `balance` recounts them the same way
 ([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)). A balance before v0.55.0 counted a merged entry in the shard
-with its shard ID, and none past the shard count. An entry whose key names no
-upload under the manifest's prefix, or that has no key (never stored), counts
-in none either: the upload counted a file a failed run listed with no key
-([#902](https://github.com/scttfrdmn/cargoship/issues/902)) in no shard, and
-`balance` and `balance --repair` refuse a manifest with an entry whose key
-names no upload.
+with its shard ID, and none past the shard count. In a compacted version, an
+entry whose key names no upload under the manifest's prefix counts in none
+either, and `balance` and `balance --repair` refuse such a version. Only a
+compacted version lists another upload's entries, so in a manifest no merge
+wrote, every entry with a key is its own. An entry that has no key (never
+stored) counts in none: the upload counted a file a failed run listed with no
+key ([#902](https://github.com/scttfrdmn/cargoship/issues/902)) in no shard.
 
 ## Provenance blocks (v2.0, optional)
 
