@@ -90,3 +90,30 @@ func TestIsRestoreTempName(t *testing.T) {
 	require.NoError(t, a.f.Close())
 	assert.True(t, IsRestoreTempName(restoreTempName), restoreTempName)
 }
+
+// TestLocalTree_RestoreTempOnlyTreeHasNothingToUpload pins #2660 review for
+// the delta scan: a source holding only a stopped restore's temporary files
+// has nothing to upload, as a tree of links has (#1239), and sync and a
+// fleet cycle refuse it. They read it as an empty source: "no changes", or
+// with an empty source allowed and delete tracking, every file deleted.
+func TestLocalTree_RestoreTempOnlyTreeHasNothingToUpload(t *testing.T) {
+	root := t.TempDir()
+	for _, n := range []string{".cargoship-restore-0123456789abcdef01234567.tmp", "sub/.cargoship-restore-89abcdef0123456789abcdef.tmp"} {
+		p := filepath.Join(root, filepath.FromSlash(n))
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		require.NoError(t, os.WriteFile(p, []byte("cargoship-test 2660\n"), 0o600))
+	}
+	tree, err := ScanLocalTree(root, nil)
+	require.NoError(t, err)
+	err = tree.NothingToUpload(root)
+	var nothing *NothingToUploadError
+	require.ErrorAs(t, err, &nothing)
+	assert.Equal(t, int64(2), nothing.RestoreTemps)
+	assert.Contains(t, err.Error(), "nothing to upload: 2 temporary files of a stopped restore or download skipped, and "+
+		root+" holds nothing else")
+
+	// Excluded, they are an empty tree, as an excluded link is.
+	tree, err = ScanLocalTree(root, []string{".cargoship-restore-*"})
+	require.NoError(t, err)
+	assert.NoError(t, tree.NothingToUpload(root))
+}

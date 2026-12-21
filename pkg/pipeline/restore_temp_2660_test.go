@@ -165,3 +165,54 @@ func TestOversizeDirectFile_SkipsARestoresTemporaryFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, found, "the restore's temporary file isn't stored, so its size doesn't count")
 }
+
+// TestScanner_RestoreTempOnlyTreeHasNothingToUpload pins #2660 review: a
+// source whose every entry is a stopped restore's temporary file was named,
+// and scanned as an empty success, so upload wrote a manifest of no files
+// and exited 0, the shape #1239 refuses for a tree of links. It fails with a
+// nothing-to-upload error now that counts them, alone or beside a link, and
+// a full walk only, as #1239's: a change set's walk says nothing of the
+// tree's other files.
+func TestScanner_RestoreTempOnlyTreeHasNothingToUpload(t *testing.T) {
+	root := writeTree2660(t, restoreTemps2660)
+	var got []string
+	var scanErr error
+	var s *ScannerStage
+	stderr := captureStderr(t, func() {
+		got, scanErr = scanTree(t, &ScannerConfig{RootPath: root, Workers: 2}, &s)
+	})
+	assert.Empty(t, got)
+	require.Error(t, scanErr, "a tree of a restore's temporary files only must not scan as an empty success")
+	var nothing *manifest.NothingToUploadError
+	require.ErrorAs(t, scanErr, &nothing)
+	assert.Equal(t, int64(2), nothing.RestoreTemps)
+	assert.Zero(t, nothing.Symlinks+nothing.NonRegular)
+	assert.Contains(t, scanErr.Error(), "nothing to upload: 2 temporary files of a stopped restore or download skipped")
+	assert.Contains(t, scanErr.Error(), "rename one that is yours to back it up")
+	assert.NotContains(t, scanErr.Error(), "holds no regular files", "they are regular files")
+	for _, n := range restoreTemps2660 {
+		assert.Contains(t, stderr, filepath.Base(n), "each is named")
+	}
+
+	t.Run("beside a link", func(t *testing.T) {
+		skipWithoutSymlinks(t)
+		root := writeTree2660(t, restoreTemps2660[:1])
+		require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "elsewhere"), filepath.Join(root, "link")))
+		var scanErr error
+		_ = captureStderr(t, func() { _, scanErr = scanTree(t, &ScannerConfig{RootPath: root, Workers: 2}) })
+		require.ErrorAs(t, scanErr, &nothing)
+		assert.Contains(t, scanErr.Error(),
+			"nothing to upload: 1 symbolic link and 1 temporary file of a stopped restore or download skipped")
+		assert.Contains(t, scanErr.Error(), "does not follow symbolic links")
+	})
+
+	t.Run("a change set's walk", func(t *testing.T) {
+		root := writeTree2660(t, restoreTemps2660, []string{"keep.txt"})
+		var scanErr error
+		_ = captureStderr(t, func() {
+			_, scanErr = scanTree(t, &ScannerConfig{RootPath: root, Workers: 2,
+				IncludeOnlyFiles: []string{filepath.FromSlash(restoreTemps2660[0])}})
+		})
+		assert.NoError(t, scanErr, "the walk of a change set sees only the set")
+	})
+}

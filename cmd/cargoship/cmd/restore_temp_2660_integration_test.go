@@ -143,3 +143,80 @@ func TestUploadAndSync_LeaveOutAStoppedRestoresTemporaryFiles(t *testing.T) {
 		}
 	})
 }
+
+// TestRestoreTempOnlyTree_NothingToUpload pins #2660 review: a source whose
+// every entry is a stopped restore's temporary file is refused as #1239
+// refuses a tree of links. upload warned, wrote a manifest of no files and
+// exited 0; sync and a fleet cycle read it as an empty source. Each now fails,
+// exit 1, naming the files, and writes nothing. upload --incremental, whose
+// change set's walk says nothing of the rest of the tree, is "No changes"
+// when they are all that changed, as it is for a new link (#1818).
+func TestRestoreTempOnlyTree_NothingToUpload(t *testing.T) {
+	e := newUploadEmulator(t)
+	tempsOnly := func(t *testing.T) string {
+		t.Helper()
+		return writeSourceTree(t, map[string]string{
+			temp2660:             "cargoship-test 2660 a stopped restore's temporary file\n",
+			"sub/" + subTemp2660: "cargoship-test 2660 another\n",
+		})
+	}
+	refused := func(t *testing.T, err error, stderr, prefix string) {
+		t.Helper()
+		require.Error(t, err, "a source of a restore's temporary files only must not be backed up as empty")
+		assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+		assert.ErrorContains(t, err, "nothing to upload: 2 temporary files of a stopped restore or download skipped")
+		for _, name := range []string{temp2660, subTemp2660} {
+			assert.Contains(t, stderr, name, "each is named")
+		}
+		assert.Empty(t, e.keys(t, prefix), "no manifest or object is written")
+	}
+
+	for _, args := range [][]string{{"--force-direct-upload"}, {"--direct-upload=false"}} {
+		t.Run("upload "+args[0], func(t *testing.T) {
+			prefix := "rt2660-only-" + strings.TrimLeft(strings.SplitN(args[0], "=", 2)[0], "-")
+			var out string
+			var err error
+			stderr := captureStderr(t, func() { out, err = e.upload(t, tempsOnly(t), prefix, args...) })
+			refused(t, err, stderr+out, prefix)
+		})
+	}
+
+	t.Run("sync", func(t *testing.T) {
+		var err error
+		stderr := captureStderr(t, func() { err = e.sync(t, tempsOnly(t), "rt2660-only-sync") })
+		refused(t, err, stderr, "rt2660-only-sync")
+	})
+
+	// The source isn't empty, so allowing an empty one doesn't let it by,
+	// as it doesn't a tree of links.
+	t.Run("sync --allow-empty-source", func(t *testing.T) {
+		var err error
+		stderr := captureStderr(t, func() { err = e.sync(t, tempsOnly(t), "rt2660-only-sync-empty", "--allow-empty-source") })
+		refused(t, err, stderr, "rt2660-only-sync-empty")
+	})
+
+	t.Run("ghostship cycle", func(t *testing.T) {
+		p := fleetCycleParams(t, e, tempsOnly(t), e.s3)
+		p.prefix = "rt2660-only-fleet"
+		_, err := runOneSync(context.Background(), p)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "scan local files: nothing to upload: 2 temporary files of a stopped restore or download skipped")
+		assert.Empty(t, e.keys(t, p.prefix))
+	})
+
+	t.Run("upload --incremental, the temporary files the only change", func(t *testing.T) {
+		const prefix = "rt2660-only-incremental"
+		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2660 a\n"})
+		r, _ := jsonRun2660(t, NewUploadCmd(), src, "s3://"+e.bucket+"/"+prefix)
+		v1, _ := r["upload_id"].(string)
+		require.NotEmpty(t, v1)
+		require.NoError(t, os.WriteFile(filepath.Join(src, temp2660), []byte("cargoship-test 2660 temp\n"), 0o600))
+		require.NoError(t, os.MkdirAll(filepath.Join(src, "sub"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(src, "sub", subTemp2660), []byte("cargoship-test 2660 temp\n"), 0o600))
+		r, stderr := jsonRun2660(t, NewUploadCmd(), src, "s3://"+e.bucket+"/"+prefix,
+			"--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, v1))
+		assert.Equal(t, true, r["unchanged"], "no changes: no version is written")
+		assertNamedAndCounted2660(t, r, stderr)
+		assert.Equal(t, []string{v1}, uploadIDs(e.keys(t, prefix), prefix))
+	})
+}

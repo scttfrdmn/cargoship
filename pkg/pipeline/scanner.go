@@ -806,8 +806,13 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 		// refusal said the tree "holds no regular files" when it did. The
 		// incremental scan leaves entries that aren't regular files out of the
 		// set (IncrementalScanner.NotRegular).
-		if err == nil && emitted == 0 && symlinks+nonRegular > 0 && s.includeSet == nil {
-			err = &manifest.NothingToUploadError{Root: rootPath, Symlinks: symlinks, NonRegular: nonRegular, RootTarget: rootTarget}
+		// #2660 review: a stopped restore's temporary files, which the walk
+		// leaves out, count as skipped entries too: a tree of nothing else
+		// wrote a manifest of no files and exited 0.
+		temps := s.skippedRestoreTemps.Load()
+		if err == nil && emitted == 0 && symlinks+nonRegular+temps > 0 && s.includeSet == nil {
+			err = &manifest.NothingToUploadError{Root: rootPath, Symlinks: symlinks, NonRegular: nonRegular,
+				RestoreTemps: temps, RootTarget: rootTarget}
 		}
 
 		// #1005: the error goes out before either channel closes, and errChan closes

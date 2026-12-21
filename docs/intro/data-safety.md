@@ -214,6 +214,14 @@ no leading dot is any file's and is backed up, as is a directory of that name
 and what is in it. No flag turns the rule off. A file of yours with such a name
 is backed up once you rename it, and only a file of that exact name is left out.
 
+A source that holds nothing but such files, alone or with links and special
+files, is refused as a source of links is: `upload`, `sync` and a fleet cycle
+fail with `nothing to upload: N temporary files of a stopped restore or download
+skipped, and … holds nothing else`, exit 1, and write nothing. `sync` and a
+fleet cycle refuse it even with `--allow-empty-source` (`allow_empty_source`),
+since the source isn't empty. An `upload --incremental` whose only changes are
+such files has no changes, exit 0, as for a new link.
+
 A version an earlier release stored may hold such a file. A `sync
 --track-deletes` after v0.55.0 records it deleted, as it records a file an
 exclude pattern now matches. Without `--track-deletes` the dataset keeps it.
