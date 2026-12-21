@@ -170,7 +170,14 @@ direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or
 `..` segment, stored its files under the prefix cleaned
 (`x/y/uploads/{upload-id}/files/…` for `s3://b/x//y`, or
 `x/y/uploads/{upload-id}/…` from v0.31.0 to v0.43.x), apart from its manifest
-(#2052). Those commands treat such a file as one at an earlier release's key,
+(#2052). A version that a `dataset prune` before v0.52.0 compacted under such a
+prefix names the files of its dataset's first version there too, under that
+version's upload ID, which it records as its dataset ID. Since v0.55.0 they are
+read there when no upload's manifest is stored under the cleaned prefix, and
+under the prefix as typed otherwise, where nothing was stored, so a manifest
+written under `x//y` can't name the files of a dataset stored at `x/y`
+([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). Those commands
+treat such a file as one at an earlier release's key,
 and never remove or tag one there whose key has the shape of an upload's chunk
 (`shard-{n}/…`) or manifest (`manifest.…`): it may be the object of an upload
 stored at the cleaned prefix that hasn't stored its first manifest yet. A

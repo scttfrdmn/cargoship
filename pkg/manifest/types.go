@@ -411,6 +411,14 @@ type FileEntry struct {
 	// while holding older versions' files. Not serialized.
 	cleanedKey bool
 
+	// ancestorKey is whether S3Key is where a direct upload before #2052
+	// stored a file of the dataset's root, which a version a dataset prune
+	// before v0.52.0 compacted names, and the read that loaded that version
+	// found no dataset at the prefix as path.Join cleaned it that could own
+	// the key (markCompactedAncestors, #2689). MergeChain keeps it, as it
+	// keeps the version's other fields of the entry. Not serialized.
+	ancestorKey bool
+
 	// recordedIn is the prefix and bucket the version that recorded this
 	// entry records, when they aren't those of the manifest the entry is read
 	// through (#2151). MergeChain sets it, as it sets fullKey: the merged

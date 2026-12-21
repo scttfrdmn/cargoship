@@ -1,8 +1,14 @@
 package manifest
 
 import (
+	"context"
 	"path"
 	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 )
 
 // directFilesDir is the directory a direct upload's files sit in under its
@@ -126,9 +132,16 @@ func plainPath(rel string) bool {
 // another upload's ID and path, so delete, prune and lifecycle act on such a
 // key only when no manifest is stored in its root (ObjectKeys.InCleanedPrefix).
 func cleanedFileKey(m *Manifest, f *FileEntry) bool {
+	return cleanedFileKeyOf(m, f, m.UploadID)
+}
+
+// cleanedFileKeyOf reports whether f, an entry of m, records the key the
+// direct uploader before #2052 stored a file of upload id at under m's
+// prefix as path.Join cleaned it (cleanedFileKey, for m's own upload ID).
+func cleanedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 	// Before v0.31.0 (format 2.1) the key was "<cleaned>/<path>" (fullKeys).
 	c := cleanedPrefix(m.Prefix)
-	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || fullKeys(m) || !IsUploadIDSegment(m.UploadID) {
+	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || fullKeys(m) || !IsUploadIDSegment(id) {
 		return false
 	}
 	rel, ok := uploaderPath(m.SourcePath, f.Path)
@@ -136,8 +149,79 @@ func cleanedFileKey(m *Manifest, f *FileEntry) bool {
 		return false
 	}
 	key := strings.TrimLeft(f.S3Key, "/")
-	root := c + "/" + uploadsDir + m.UploadID + "/"
+	root := c + "/" + uploadsDir + id + "/"
 	return key == root+directFilesDir+rel || key == root+rel
+}
+
+// compactedAncestorKey reports whether f, an entry of m, records the key the
+// direct uploader before #2052 stored a file of m's dataset root at, under
+// m's prefix as path.Join cleaned it (cleanedFileKeyOf), and m is a version
+// a dataset prune compacted: a full version of a dataset whose root is
+// another upload, with no parent (#2689). A prune before v0.52.0 merged the
+// root's entries into the version it compacted, keys and all, and removed
+// the root's manifest, so only the compacted version names the root's files.
+// It records no other version it merged: the dataset ID is the root's.
+func compactedAncestorKey(m *Manifest, f *FileEntry) bool {
+	return m.DatasetID != m.UploadID && m.PreviousManifestID == "" && IsUploadIDSegment(m.UploadID) &&
+		cleanedFileKeyOf(m, f, m.DatasetID)
+}
+
+// markCompactedAncestors marks each entry of m that records its dataset
+// root's file where a direct upload before #2052 stored it
+// (compactedAncestorKey), so it is read there (ObjectKeys), when no upload's
+// manifest is stored under the prefix as path.Join cleaned m's
+// (cleanedPrefixHoldsUpload). #2088 review H1 reads such a key only for m's
+// own upload ID: a manifest's upload ID and dataset ID aren't bound to where
+// it is read from, and the cleaned prefix's uploads/ tree is that of the
+// dataset stored there, whose compacted version names its pruned root's
+// files, in a root that holds no manifest any more. A manifest planted under
+// the prefix as typed could claim that root as its own dataset's. A real
+// dataset under x//y stored before v0.52.0 has only files under x/y.
+//
+// A LIST that fails leaves the entries unmarked: they are read as every other
+// key of m is, under the prefix as typed, where a read fails loudly.
+func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket string, m *Manifest) {
+	var marked []int
+	for i := range m.Files {
+		if compactedAncestorKey(m, &m.Files[i]) {
+			marked = append(marked, i)
+		}
+	}
+	if len(marked) == 0 {
+		return
+	}
+	if held, err := cleanedPrefixHoldsUpload(ctx, c, bucket, cleanedPrefix(m.Prefix)); err != nil || held {
+		return
+	}
+	for _, i := range marked {
+		m.Files[i].ancestorKey = true
+	}
+}
+
+// cleanedPrefixHoldsUpload reports whether an upload's manifest, final or
+// partial, plaintext or encrypted, is stored in an upload root directly
+// under prefix's uploads/ tree, at the current location or where a writer
+// before #1012 put it (UploadsPrefixes): whether a dataset is stored at
+// prefix whose manifests can name a key in that tree (#2689).
+func cleanedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (bool, error) {
+	stored := NewStoredUploads(c, bucket)
+	for _, base := range UploadsPrefixes(prefix) {
+		pages := s3list.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+			Prefix: aws.String(base), Delimiter: aws.String("/")})
+		for pages.HasMorePages() {
+			out, err := pages.NextPage(ctx)
+			if err != nil {
+				return false, err
+			}
+			for _, cp := range out.CommonPrefixes {
+				held, err := stored.holds(ctx, aws.ToString(cp.Prefix))
+				if err != nil || held {
+					return held, err
+				}
+			}
+		}
+	}
+	return false, nil
 }
 
 // ownObjectShaped reports whether key, a direct file's key in the prefix as
@@ -189,12 +273,21 @@ func uploaderPath(sourcePath, p string) (rel string, ok bool) {
 // file of an older version, which has its own upload ID. A manifest written
 // from the chain, as prune's compaction writes one, must not record these, or
 // it names objects it can't read, and that nothing deletes.
+//
+// #2689: a file of the dataset's root that a version a prune before v0.52.0
+// compacted names (compactedAncestorKey) is read through a compaction of
+// the dataset as written, which records the same root, so it isn't one.
 func UnrecordableCleanedKeys(m *Manifest) []string {
 	var paths []string
 	for i := range m.Files {
-		if f := &m.Files[i]; f.cleanedKey && !cleanedFileKey(m, f) {
-			paths = append(paths, f.Path)
+		f := &m.Files[i]
+		switch {
+		case f.cleanedKey && !cleanedFileKey(m, f):
+		case f.ancestorKey && (m.DatasetID == m.UploadID || !cleanedFileKeyOf(m, f, m.DatasetID)):
+		default:
+			continue
 		}
+		paths = append(paths, f.Path)
 	}
 	return paths
 }

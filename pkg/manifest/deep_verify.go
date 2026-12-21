@@ -639,7 +639,8 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 			k.full[f.S3Key] = true
 		}
 		// #2052, #2088 review H1: judged by the version that recorded it.
-		if f.cleanedKey || cleanedFileKey(m, f) {
+		// #2689: or a compacted version's of its root, as its read judged.
+		if f.cleanedKey || f.ancestorKey || cleanedFileKey(m, f) {
 			if k.cleaned == nil {
 				k.cleaned, k.outside, k.ownShaped = map[string]bool{}, map[string]bool{}, map[string]bool{}
 			}
