@@ -1441,6 +1441,26 @@ the answer doesn't confirm.
 
 - **A chunk failed.** No new version was written, so nothing claims the failed
   files are backed up. Fix the cause and run `sync` again.
+- **Exit `130` or `143`: the sync was interrupted** (since v0.54.0,
+  [#2314](https://github.com/scttfrdmn/cargoship/issues/2314)), by Ctrl-C or
+  `SIGTERM`, as a `systemctl stop` or a shutdown sends. No version was written,
+  but the sync keeps what it stored, its partial manifest and its resume state,
+  and its error names the way on: `cargoship resume <upload-id>` continues it.
+  Running the sync again instead uploads the changes as a new upload, and
+  leaves the interrupted one's objects stored until `cargoship delete
+  s3://BUCKET/PREFIX/uploads/<upload-id>` removes them. A sync stopped before
+  its first write stored nothing, and says that running it again is all it
+  takes. See [Resuming interrupted uploads](/guides/resuming#how-it-works).
+- **"upload …'s encrypted manifest … is sealed under KMS key …, and this writer
+  would seal the version it writes over it under …"** (since v0.54.0,
+  [#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). The version
+  the sync builds on is sealed under another KMS key than the sync's own, as
+  after a move to a new key. If both keys are your dataset's, pass
+  `--trust-manifest-key OLD_KEY_ARN` on each run while a version under the old
+  key is in the chain, or write one full version under the new key (`sync
+  --force --kms-key-id NEW --encrypt-manifest`). A key you don't know means
+  someone else stored that version: see
+  [An encrypted manifest sealed under another key](#an-encrypted-manifest-sealed-under-another-key).
 - **"left out N files that vanished, were replaced or changed while they were
   read"** (since v0.53.0). The version was written, with every other file.
   Run `sync` again once those files hold still, or back them up from a

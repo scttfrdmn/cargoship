@@ -78,10 +78,12 @@ func pathOf(t *testing.T, m *manifest.Manifest, base string) string {
 
 // assertEveryReaderRefuses runs each reader of url and checks that it refuses
 // the manifest as not trusted: verify --deep fails, plain verify warns,
-// restore, download and browse write nothing, and the shell's get says why.
-// file is a file the manifest resolves to, as the shell names it.
+// restore, download and browse write nothing, and the shell's get says why;
+// a dry run of restore or download exits 1 as they do (#2617). file is a
+// file the manifest resolves to, as the shell names it.
 func assertEveryReaderRefuses(t *testing.T, url, file string) {
 	t.Helper()
+	assertDryRunsRefuse(t, url)
 	t.Run("verify --deep", func(t *testing.T) {
 		out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
 		t.Log(out)

@@ -72,6 +72,30 @@ same script.
   An object there that another upload's manifest names is that upload's data, so
   `delete` never removes it. It lists that object as `Kept`, with the upload that
   names it. Releases before v0.51.0 deleted only the keys the manifest names.
+- <a id="copies-under-the-cleaned-prefix"></a>**Copies under the cleaned
+  prefix.** Under a prefix with an interior `//`, or a `.` or `..` segment
+  (`s3://b/x//y`), a v0.52.0 resume of a direct upload stopped by an earlier
+  release can keep objects under the prefix with those collapsed
+  (`x/y/uploads/<id>/files/`). `delete` and `dataset prune` remove the copies of
+  the upload's files there, except a copy in an upload root below the upload's
+  own, which may be another upload's, and, for a prune, a copy a version it
+  keeps reads. They keep the rest: anything that is no copy of a file the
+  manifest records. What they keep stays billed, and nothing names it once the
+  upload's manifest is deleted. With a budget store, the upload's entry stays
+  open on the copies they keep, and on what else a resume's sweep keeps and
+  books there: an object in an upload root below the upload's own that holds no
+  manifest, and one that is neither a file the manifest records nor a copy of
+  one. Of what the manifest doesn't record there, an object in an upload root
+  that holds a manifest, a copy included, is that upload's, and one with a `.`
+  or `..` segment in its key is none a sweep keeps, so neither of those is
+  counted ([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)). The
+  command names what the entry stays open on, and, when that is more than
+  copies, what else the upload's root there, `x/y/uploads/<id>/`, holds that it
+  doesn't count ([#2163](https://github.com/scttfrdmn/cargoship/issues/2163)).
+  Remove them once you know they are no other upload's: `budget reconcile
+  --apply` closes the entry once nothing is left in that root. A `scuttle` of
+  `x//y` deletes nothing there, and the entry stays open on what the resume kept
+  there the same way, so scuttle that root, as `scuttle` says, and reconcile.
 - **Open multipart uploads are aborted** (since v0.52.0). A run that stopped
   while storing a chunk leaves its multipart upload open under `uploads/<id>/`,
   and S3 bills its parts until it is aborted. `delete` aborts every one there

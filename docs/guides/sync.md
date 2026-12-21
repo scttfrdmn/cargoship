@@ -1386,6 +1386,16 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
   an encrypted one warns of it on stderr, even under `--quiet`, a sync that records
   only deletions and a `--force` full version too
   ([#1888](https://github.com/scttfrdmn/cargoship/issues/1888)).
+- Since v0.54.0 a sync builds only on encrypted versions sealed under its own
+  `--kms-key-id`, or a key `--trust-manifest-key` names, and judges a version it
+  seals over a plaintext one by the key of the data below
+  ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363),
+  [#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). So after a move
+  to a new key, including an alias re-pointed at one, pass
+  `--trust-manifest-key OLD_KEY_ARN` on each run while a version under the old
+  key is in the chain, or write one full version under the new key with `sync
+  --force --kms-key-id NEW --encrypt-manifest`, after which no run needs it. See
+  [Envelope-encrypt the manifest](/guides/features/encryption#envelope-encrypt-the-manifest).
 - Once a dataset is encrypted, a sync without the same options fails rather than writing
   the next version under weaker encryption. `--force` writes a full version instead. It
   continues the dataset ([#1454](https://github.com/scttfrdmn/cargoship/issues/1454)),
