@@ -280,9 +280,15 @@ func incrementalLabel(m *manifest.Manifest) string {
 // compressedSizeOf returns the compressed size of m's chunks. An upload's
 // shards record it; the effective manifest of an incremental version
 // (chained) keeps only the newest version's shards, so its chunks are summed.
+//
+// #2679: so are those of a version dataset prune compacted, which names the
+// chunks of the versions it merged (manifest.NamesOtherUploads) and keeps its
+// own version's shards, as MergeChain writes it. list and info gave the own
+// version's chunks alone, with every file's bytes for the uncompressed
+// total, so info claimed a saving for data that didn't compress.
 func compressedSizeOf(m *manifest.Manifest, chained bool) int64 {
 	var n int64
-	if !chained {
+	if !chained && !manifest.NamesOtherUploads(m) {
 		for _, shard := range m.Shards {
 			n += shard.CompressedSize
 		}

@@ -9,11 +9,17 @@ name: Released-Binary Compatibility
 # and runs them against the in-process Substrate emulator and a local file
 # store. No real AWS.
 #
-# NOT a required check, and path-filtered on purpose: it runs only when the
-# budget store's code, the budget commands or the lane itself change. A
-# path-filtered required check never reports on a PR outside its paths, which
-# blocks that PR forever (see cross-platform-smoke.yml), so making this
-# required means dropping the filter first.
+# NOT a required check, and path-filtered on purpose: it runs when the code
+# the build under test is made from (cmd/cargoship, pkg, internal, go.mod and
+# go.sum) or the lane itself changes, and not for a change only to docs or to
+# another workflow. #2678: it ran only for the budget store's code, the budget
+# commands and the lane, but the lane also runs this build's upload, sync and
+# balance against the releases' (TestOldBinaryBalanceIsTheUploadsOwn), so a
+# change to balance's move rule (#2648) never ran it, and CI was green while
+# the lane failed. A path-filtered required check never reports on a PR
+# outside its paths, which blocks that PR forever (see
+# cross-platform-smoke.yml), so making this required means dropping the
+# filter first.
 #
 # A release that can't be downloaded is skipped with a warning annotation, not
 # silently; set CARGOSHIP_COMPAT_REQUIRE to fail instead.
@@ -21,15 +27,21 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - 'pkg/aws/cost/**'
-      - 'cmd/cargoship/cmd/budget*.go'
+      - 'cmd/cargoship/**'
+      - 'pkg/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
       - 'tests/compat/**'
       - '.github/workflows/compat.yml'
   push:
     branches: [main]
     paths:
-      - 'pkg/aws/cost/**'
-      - 'cmd/cargoship/cmd/budget*.go'
+      - 'cmd/cargoship/**'
+      - 'pkg/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
       - 'tests/compat/**'
       - '.github/workflows/compat.yml'
   workflow_dispatch:

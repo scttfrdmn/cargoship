@@ -287,6 +287,16 @@ type SelectiveExtractor struct {
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
 
+	// pubs is what the publishes into each destination, by its root's
+	// name, share (publishes, #2615, the #2640 review), while a restore
+	// there runs (holdPublishes); pubsMu guards it.
+	pubsMu sync.Mutex
+	pubs   map[string]*heldPublishes
+	// publish, when a test sets it, is what the publishes do in place of the
+	// kernel and the filesystem (publishHooks), as atWrite stands in for the
+	// write-time check.
+	publish publishHooks
+
 	// keys is where the manifest's objects are (objectKeys), built on first
 	// use; keysMu guards it.
 	keysMu sync.Mutex
@@ -878,6 +888,23 @@ type atomicFile struct {
 	f    *os.File
 	// check is the extractor's atWrite, for a test; nil is aliasedAtWrite.
 	check func(root *os.Root, rel string) error
+	// noReplace makes the publish refuse to replace what is at the
+	// destination (renameNoReplace, #2615): set for a restore whose policy
+	// keeps what is there (SelectiveExtractor.restoring).
+	noReplace bool
+	// published is what the restore's publishes into a's root share
+	// (renameNoReplace): the locks a publish without the kernel's no-replace
+	// rename holds from its look at the name to its rename, so the
+	// publishes into one directory take that path one at a time, and the
+	// filesystems there that have no such rename.
+	published *publishes
+	// dev is the filesystem the temporary file is on (deviceOf), which a
+	// publish without the kernel's no-replace rename records that
+	// filesystem's answer by (publishes).
+	dev device
+	// finished is set once finish has closed the temporary file, so a file
+	// a publish refused can be committed as another name (commitAs).
+	finished bool
 	// discarded is set once discard has removed the temporary file, or said
 	// it couldn't, so a later abort says nothing again (#2533).
 	discarded bool
@@ -950,7 +977,7 @@ func createAtomic(root *os.Root, relPath string, mode os.FileMode) (*atomicFile,
 	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", relPath, err)
 	}
-	return &atomicFile{root: root, rel: relPath, tmp: tmp, mode: mode & os.ModePerm, f: f}, nil
+	return &atomicFile{root: root, rel: relPath, tmp: tmp, mode: mode & os.ModePerm, f: f, dev: deviceOf(f)}, nil
 }
 
 // Write implements io.Writer.
@@ -974,6 +1001,12 @@ func (a *atomicFile) commit() error {
 // the temporary file, so the file can wait, holding no descriptor, to be
 // published or aborted (#978). On failure the temporary file is removed.
 func (a *atomicFile) finish() error {
+	if a.finished {
+		// #2615: refused as it was published, it is committed as another
+		// name, with that one's mode.
+		_ = a.root.Chmod(a.tmp, a.mode)
+		return nil
+	}
 	_ = a.f.Chmod(a.mode)
 	if err := a.f.Sync(); err != nil {
 		return withLeft(fmt.Errorf("write %s: sync: %w", a.rel, err), a.abort())
@@ -981,6 +1014,7 @@ func (a *atomicFile) finish() error {
 	if err := a.f.Close(); err != nil {
 		return withLeft(fmt.Errorf("write %s: close: %w", a.rel, err), a.discard())
 	}
+	a.finished = true
 	return nil
 }
 
@@ -1013,11 +1047,45 @@ func (a *atomicFile) tryPublish() error {
 // failure the temporary file is removed, or the failure names it as left
 // (discard, #2533): a directory that refuses the rename, as an ACL that
 // lets a file be made and none be removed does, refuses the remove too.
+//
+// #2615: with noReplace, something at the destination, or at a name its
+// directory takes as the same one, refuses the rename, and that file alone
+// fails, as one the write-time check refuses does (aliasedWriteError): it
+// is left finished, for the caller to read another file's bytes from and
+// then abort (tryPublish), or to commit as another name (commitAs). So
+// does a look at the name that failed (errLookFailed).
 func (a *atomicFile) rename() error {
-	if err := a.root.Rename(a.tmp, a.rel); err != nil {
-		return withLeft(fmt.Errorf("write %s: %w", a.rel, err), a.discard())
+	if !a.noReplace {
+		if err := a.root.Rename(a.tmp, a.rel); err != nil {
+			return withLeft(fmt.Errorf("write %s: %w", a.rel, err), a.discard())
+		}
+		return nil
 	}
-	return nil
+	err := renameNoReplace(a.root, a.published, a.dev, a.tmp, a.rel)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fs.ErrExist):
+		return &aliasedWriteError{takenRefusal(a.rel)}
+	case errors.Is(err, errLookFailed):
+		// The #2640 review's third round, item 2: a look at the name that
+		// failed, as an ESTALE or a timeout on NFS or SMB, fails this file
+		// alone, as a refusal does, so a chunk's files after it are still
+		// written. It failed them all.
+		return &aliasedWriteError{fmt.Errorf("write %s: %w", a.rel, err)}
+	}
+	return withLeft(fmt.Errorf("write %s: %w", a.rel, err), a.discard())
+}
+
+// takenRefusal is the refusal of a write of rel, as its file is published,
+// over what is at its name then, which the restore didn't find there when it
+// checked the destination (#2615).
+func takenRefusal(rel string) error {
+	return fmt.Errorf("refusing to restore %s: something is at that name now, which wasn't when the restore checked "+
+		"the destination: another file of the restore whose name the directory takes as the same one, as a directory "+
+		"or volume under the destination that ignores case or Unicode normalization does, or one written there since; "+
+		"it is left as it is. Restore the files to a new directory on a filesystem that keeps both names, or "+
+		"restore each with --file to a directory of its own", rel)
 }
 
 // refusalAt is the write-time check of rel, inside a's root (aliasedAtWrite,
@@ -1118,10 +1186,75 @@ func writeContained(root *os.Root, relPath string, data []byte, mode os.FileMode
 	if err != nil {
 		return err
 	}
+	return a.writeAll(data)
+}
+
+// writeAll writes data to a, then commits it.
+func (a *atomicFile) writeAll(data []byte) error {
 	if _, err := a.Write(data); err != nil {
-		return withLeft(fmt.Errorf("write %s: %w", relPath, err), a.abort())
+		return withLeft(fmt.Errorf("write %s: %w", a.rel, err), a.abort())
 	}
 	return a.commit()
+}
+
+// restoring returns a, a file of se's restore, with the checks its publish
+// takes: the write-time check (atWrite, #2105 item 4), and, unless se
+// replaces what is at the destination (--overwrite), a rename that replaces
+// nothing there (noReplace, #2615). The policy's check of the destination
+// runs once, before anything is written (checkExisting), so a file at the
+// name since, as another file of the restore whose name a directory under
+// the destination takes as the same one, was replaced, and both counted as
+// restored.
+func (se *SelectiveExtractor) restoring(a *atomicFile) *atomicFile {
+	a.check = se.atWrite
+	a.noReplace = se.existing != ExistingOverwrite
+	a.published = se.publishesOf(a.root)
+	return a
+}
+
+// heldPublishes is what the publishes into a destination share, and how
+// many restores there hold it.
+type heldPublishes struct {
+	*publishes
+	restores int
+}
+
+// holdPublishes makes what se's publishes into root share (publishes), or
+// holds what another restore there made, for a restore into root, and
+// returns the func that lets go of it as the restore returns. The last to
+// let go drops it (the #2640 review's second round, item 3): the extractor
+// kept it for its life, a long `cargoship shell` session's.
+func (se *SelectiveExtractor) holdPublishes(root *os.Root) (release func()) {
+	name := root.Name()
+	se.pubsMu.Lock()
+	defer se.pubsMu.Unlock()
+	if se.pubs == nil {
+		se.pubs = map[string]*heldPublishes{}
+	}
+	h := se.pubs[name]
+	if h == nil {
+		h = &heldPublishes{publishes: &publishes{publishHooks: se.publish}}
+		se.pubs[name] = h
+	}
+	h.restores++
+	return func() {
+		se.pubsMu.Lock()
+		defer se.pubsMu.Unlock()
+		if h.restores--; h.restores == 0 {
+			delete(se.pubs, name)
+		}
+	}
+}
+
+// publishesOf is what se's publishes into root share (holdPublishes). A
+// write outside a restore that holds it shares nothing.
+func (se *SelectiveExtractor) publishesOf(root *os.Root) *publishes {
+	se.pubsMu.Lock()
+	defer se.pubsMu.Unlock()
+	if h := se.pubs[root.Name()]; h != nil {
+		return h.publishes
+	}
+	return &publishes{publishHooks: se.publish}
 }
 
 // relativeEntryPath returns entryPath, in slash form, relative to the
@@ -1531,6 +1664,7 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
+	defer se.holdPublishes(root)()
 
 	// Chunks by S3Key. A file whose S3Key is a chunk's lives in that chunk, and
 	// the chunk's frame index serves random access (#436). Any other file was
@@ -3157,7 +3291,7 @@ func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, r
 	if err != nil {
 		return 0, nil, err
 	}
-	a.check = se.atWrite
+	se.restoring(a)
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(a, h), r)
 	if err != nil {
@@ -3913,7 +4047,11 @@ func (se *SelectiveExtractor) writeFrameFile(raw []byte, decodedStart int64, ent
 	if err := prepareParents(root, rel); err != nil {
 		return 0, fmt.Errorf("%s: %w", entry.Path, err)
 	}
-	if err := writeContained(root, rel, content, restoreMode(root, rel, hdrMode, hdrOK)); err != nil {
+	a, err := createAtomic(root, rel, restoreMode(root, rel, hdrMode, hdrOK))
+	if err == nil {
+		err = se.restoring(a).writeAll(content)
+	}
+	if err != nil {
 		return 0, fmt.Errorf("%s: %w", entry.Path, err)
 	}
 	restoreModTime(root, rel, entry.ModTime)
@@ -4290,7 +4428,7 @@ func (se *SelectiveExtractor) streamMember(tr io.Reader, s3Key string, hdr *tar.
 	if err != nil {
 		return 0, nil, nil, err
 	}
-	f.check = se.atWrite
+	se.restoring(f)
 	h := sha256.New()
 	// #337: CopyN, not Copy. A tar entry cut short mid-stream is
 	// indistinguishable from EOF to io.Copy, which returns nil having written a
@@ -4392,7 +4530,7 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key strin
 		if scratch, sum, serr = spoolMember(tr, s3Key, hdr, root); serr != nil {
 			return 0, 0, nil, serr
 		}
-		scratch.check = se.atWrite
+		se.restoring(scratch)
 		// Whatever happens below, the scratch file does not outlive this call,
 		// or the call says it is left (#2533, scratchLeft).
 		defer func() {
@@ -4426,7 +4564,7 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key strin
 				scratch = nil // committed, or removed
 			}
 		} else {
-			err = copyContained(root, src, rel, mode, se.atWrite)
+			err = se.copyContained(root, src, rel, mode)
 		}
 		if isWriteRefusal(err) {
 			*refused = append(*refused, err)
@@ -4478,9 +4616,9 @@ func spoolMember(tr io.Reader, s3Key string, hdr *tar.Header, root *os.Root) (*a
 }
 
 // copyContained writes a copy of the file at src to rel with mode's permission
-// bits, atomically, both inside root. check is the write-time check
-// (atomicFile.check).
-func copyContained(root *os.Root, src, rel string, mode os.FileMode, check func(*os.Root, string) error) error {
+// bits, atomically, both inside root, with the checks of a file of se's
+// restore (restoring).
+func (se *SelectiveExtractor) copyContained(root *os.Root, src, rel string, mode os.FileMode) error {
 	in, err := openRestored(root, src)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", src, err)
@@ -4490,7 +4628,7 @@ func copyContained(root *os.Root, src, rel string, mode os.FileMode, check func(
 	if err != nil {
 		return err
 	}
-	a.check = check
+	se.restoring(a)
 	if _, err := io.Copy(a, in); err != nil {
 		return withLeft(fmt.Errorf("write %s: %w", rel, err), a.abort())
 	}
