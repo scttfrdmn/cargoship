@@ -32,12 +32,23 @@ const balancedPrefix = "bal"
 // chunkedUpload uploads six random files with bin over four shards in
 // STANDARD_IA for project p, always chunked, so a balance at a threshold of
 // 1.01 moves some of them, and returns the upload's ID.
+//
+// The first file is 8 KiB and the others 16 KiB, so a balance of this build
+// after the release's still lowers the imbalance: the release's leaves the
+// 8 KiB file and two others in one shard (1.82x), and this build's moves the
+// 8 KiB file (1.45x). Six 16 KiB files the release leaves two to a shard
+// (1.33x), which no move of a whole file lowers, so since #2629 this build's
+// balance moves nothing there.
 func (s *budgetStore) chunkedUpload(t *testing.T, bin string) string {
 	t.Helper()
 	src := filepath.Join(s.work, "balance-src")
 	require.NoError(t, os.MkdirAll(src, 0o755))
 	for i := range 6 {
-		buf := make([]byte, 16<<10)
+		size := 16 << 10
+		if i == 0 {
+			size = 8 << 10
+		}
+		buf := make([]byte, size)
 		_, err := rand.Read(buf)
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(src, fmt.Sprintf("f%03d.dat", i)), buf, 0o600))

@@ -56,8 +56,16 @@ import (
 // and the deletions are worked out on: read again, the version planned on
 // was one no guard judged. It is read here only when the role couldn't read
 // it there, which resumeGuards warned of.
+//
+// #2620 review: given is the trust resumeGuards was given, which the chain
+// below that version is judged with here too (resumedParentCheck). Without
+// it, `cargoship resume --trust-manifest-key K1` judged v1, sealed under K1,
+// as trusted, and then refused v0 below it, also sealed under K1: the plan
+// fell back to v1's own files, with a warning, and stored again the files
+// unchanged since v0.
 func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
-	state *resume.UploadState, cfg *pipeline.PipelineConfig, root string, way incrementalWay, judged judgedVersion) error {
+	state *resume.UploadState, cfg *pipeline.PipelineConfig, root string, way incrementalWay, judged judgedVersion,
+	given prevFile) error {
 	s := state.Settings
 	if s == nil {
 		return nil
@@ -68,7 +76,7 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	}
 	id := s.PreviousUploadID
 	store := syncManifestStore{s3: client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix,
-		parent: parentCheck{notes: warn, writerKeys: writerKeysOf(state.KMSKeyID), seals: state.EncryptManifest}} // #2363
+		parent: resumedParentCheck(warn, state, given)} // #2363, #2620 review
 	prev, read := judged.m, judged.src
 	if prev == nil || prev.UploadID != id {
 		var err error
@@ -335,11 +343,12 @@ func (e *deletionsOverCapError) Error() string {
 func (e *deletionsOverCapError) Unwrap() error { return e.err }
 
 // again is the command to run again past a refusal of the resume of upload
-// id that putting the source right lifts.
+// id that putting the source right lifts: for `cargoship resume`, with the
+// trust flags it was given (#2620 review).
 func (w incrementalWay) again(id string) string {
 	switch w.by {
 	case resumeByCommand:
-		return "`cargoship resume " + shellArg(id) + "`"
+		return "`cargoship resume " + shellArg(id) + w.flags + "`"
 	case resumeByCreate:
 		return "the same `cargoship create upload --resume` command"
 	}

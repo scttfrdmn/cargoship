@@ -27,6 +27,11 @@ import (
 // NewResumeCmd creates the 'resume' command for managing resumable uploads
 func NewResumeCmd() *cobra.Command {
 	var ignoreBudget bool // #991
+	// #2620: the trust the version an incremental upload builds on needs,
+	// given again, as upload --resume takes it (prevFile). An interrupted
+	// sync run with either said to run `cargoship resume`, which refused.
+	var trustPlaintext bool
+	var trustKeys manifestKeys
 	cmd := &cobra.Command{
 		Use:   "resume [upload-id]",
 		Short: "Manage resumable uploads",
@@ -85,6 +90,9 @@ Each state file contains upload progress, configuration, and file hashes.
 			state, err := resume.LoadState(uploadID)
 			if err != nil {
 				return fmt.Errorf("failed to load upload state: %w", err)
+			}
+			if err := resumeTrustApplies(cmd, state); err != nil {
+				return err
 			}
 
 			// Display upload info
@@ -171,10 +179,16 @@ Each state file contains upload progress, configuration, and file hashes.
 			// have taken its number since.
 			// #1740: and the version chain it builds on is judged, as upload
 			// --resume judges its --prev-manifest's (#1652).
+			// #2620 review: each `cargoship resume` this one names repeats the
+			// trust flags it was given; without them, that command refuses the
+			// version they trust.
+			trusted := prevFile{trust: trustPlaintext, trustKeys: trustKeys}
+			flags := resumeTrust(state, trusted)
+			way := incrementalWay{resumed: state.UploadID, by: resumeByCommand, flags: flags}
 			role := parentRole{resumed: state.UploadID, cycle: cycleOf(state),
-				again: fmt.Sprintf("run `cargoship resume %s` again", shellArg(state.UploadID))}
+				again: fmt.Sprintf("run `cargoship resume %s%s` again", shellArg(state.UploadID), flags)}
 			parent, numbered, judged, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, role,
-				incrementalWay{resumed: state.UploadID, by: resumeByCommand}, prevFile{})
+				way, trusted)
 			if err != nil {
 				// #1786 review round 2: resumeGuards' first check found the
 				// upload completed (refuseCompletedResume), so there is nothing
@@ -202,7 +216,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			cfg := newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient, &frameWarn)
 			cfg.ReadKMSClient = readKMS // #2381 review: the other uploads' manifests, encrypted ones too
 			if err := replanResume(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, cfg, state.SourceDir,
-				incrementalWay{resumed: state.UploadID, by: resumeByCommand}, judged); err != nil {
+				way, judged, trusted); err != nil {
 				return err
 			}
 			fmt.Printf("\n🔄 Resuming — already-uploaded chunks will be skipped.\n\n")
@@ -222,7 +236,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			stopSignals()
 			sig := caughtSignal()
 			if interruptedRun(sig, result, err) {
-				return &resumeInterruptedError{&InterruptedError{Signal: sig, UploadID: state.UploadID}}
+				return &resumeInterruptedError{&InterruptedError{Signal: sig, UploadID: state.UploadID}, flags}
 			}
 			if sig != nil {
 				// After the upload completed, or as the run failed on its own
@@ -249,10 +263,10 @@ Each state file contains upload progress, configuration, and file hashes.
 				// #1622: the pipeline doesn't print an unconfirmed manifest's
 				// error, so this one isn't hidden behind the line below.
 				if u := unconfirmedManifest(result); u != nil {
-					return fmt.Errorf("%w. Run cargoship resume %s again: it writes the manifest if it isn't stored, "+
-						"and if it is, says the upload already completed, which it then is", u, shellArg(uploadID))
+					return fmt.Errorf("%w. Run cargoship resume %s%s again: it writes the manifest if it isn't stored, "+
+						"and if it is, says the upload already completed, which it then is", u, shellArg(uploadID), flags)
 				}
-				return resumeFailure(cmd.ErrOrStderr(), uploadID, result) // #1628
+				return resumeFailure(cmd.ErrOrStderr(), uploadID, flags, result) // #1628
 			}
 			// #991: an interrupted upload records no cost, so the completed upload
 			// is recorded whole, as upload would have. #1607: per class, as upload
@@ -278,6 +292,8 @@ Each state file contains upload progress, configuration, and file hashes.
 	}
 	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false,
 		"Skip the pre-resume budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)")
+	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #2620: the version an incremental upload builds on
+	addTrustManifestKeyFlag(cmd, &trustKeys)            // #2620: and an encrypted one
 
 	// Add subcommands
 	cmd.AddCommand(newResumeListCmd())
@@ -463,8 +479,9 @@ func cleanUploadState(w, warn io.Writer, id string, filtered bool) error {
 // only "resume did not complete successfully", and dropped the errors that
 // said why. The first five are listed on warn, as upload lists them, and the
 // error carries the first. A failed resume keeps what it stored and its
-// state, so running it again continues it.
-func resumeFailure(warn io.Writer, uploadID string, result *pipeline.Result) error {
+// state, so running it again continues it, with flags, the trust flags it
+// was given (resumeTrust, #2620 review).
+func resumeFailure(warn io.Writer, uploadID, flags string, result *pipeline.Result) error {
 	if len(result.Errors) == 0 {
 		return fmt.Errorf("resume of upload %s did not complete, and reported no error", uploadID)
 	}
@@ -477,19 +494,24 @@ func resumeFailure(warn io.Writer, uploadID string, result *pipeline.Result) err
 		_, _ = fmt.Fprintf(warn, "   • %v\n", err)
 	}
 	return fmt.Errorf("resume of upload %s failed with %d error(s), the first: %w. What it stored and its state are kept: "+
-		"fix the cause and run `cargoship resume %s` again", uploadID, len(result.Errors), result.Errors[0],
-		shellArg(uploadID))
+		"fix the cause and run `cargoship resume %s%s` again", uploadID, len(result.Errors), result.Errors[0],
+		shellArg(uploadID), flags)
 }
 
 // resumeInterruptedError is a `cargoship resume` that SIGINT or SIGTERM
 // stopped (#1628). It unwraps to the *InterruptedError, so it exits 130 or
-// 143, and names the command that continues it.
-type resumeInterruptedError struct{ *InterruptedError }
+// 143, and names the command that continues it. #2620 review: flags are the
+// trust flags the resume was given (resumeTrust), which that command repeats.
+// It named `cargoship resume U` alone, which refuses the version they trust.
+type resumeInterruptedError struct {
+	*InterruptedError
+	flags string
+}
 
 // Error names the signal, and the command that continues the resume.
 func (e *resumeInterruptedError) Error() string {
 	return fmt.Sprintf("resume of upload %s interrupted by %s: the chunks stored so far and the resume state are kept; "+
-		"run `cargoship resume %s` to continue it", e.UploadID, signalName(e.Signal), shellArg(e.UploadID))
+		"run `cargoship resume %s%s` to continue it", e.UploadID, signalName(e.Signal), shellArg(e.UploadID), e.flags)
 }
 
 // Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and
@@ -759,11 +781,25 @@ func beforeRefusal(err error, state *resume.UploadState) error {
 	return err
 }
 
+// resumeTrustApplies refuses, as a usage error, `cargoship resume`'s
+// --trust-plaintext-manifest and --trust-manifest-key for an upload, state's,
+// that builds on no version (#2620): they judge only the version an
+// incremental upload builds on, so either would be taken and do nothing, as
+// upload refuses them without --incremental.
+func resumeTrustApplies(cmd *cobra.Command, state *resume.UploadState) error {
+	if state.Settings != nil && state.Settings.PreviousUploadID != "" {
+		return nil
+	}
+	return flagsApplyOnly(cmd, "for an upload that builds on a version (an incremental upload, or a sync's), and upload "+
+		state.UploadID+" builds on none", askingFlags(cmd, "trust-plaintext-manifest", "trust-manifest-key")...)
+}
+
 // prevFile is what `upload --resume` takes of the version the upload builds
-// on, and the other resumes take none of (#1795 review round 2): its
-// --prev-manifest file, m, --trust-plaintext-manifest, trust, and
-// --allow-mixed-roots, allowMixed (#1827), and --trust-manifest-key,
-// trustKeys (#2363). The zero value is theirs.
+// on (#1795 review round 2): its --prev-manifest file, m,
+// --trust-plaintext-manifest, trust, and --allow-mixed-roots, allowMixed
+// (#1827), and --trust-manifest-key, trustKeys (#2363). `cargoship resume`
+// takes trust and trustKeys (#2620), and `create upload --resume` none of it:
+// the zero value is its.
 type prevFile struct {
 	m          *manifest.Manifest
 	trust      bool
@@ -825,6 +861,29 @@ func resumeGuards(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	return parent, numbered, judged, nil
 }
 
+// resumeTrust is the trust flags given, the --trust-plaintext-manifest and
+// --trust-manifest-key of a `cargoship resume` of state's upload, as that
+// command takes them (resumeTrustFlags): none for an upload that builds on no
+// version, which refuses them (resumeTrustApplies).
+func resumeTrust(state *resume.UploadState, given prevFile) string {
+	prev := ""
+	if state.Settings != nil {
+		prev = state.Settings.PreviousUploadID
+	}
+	return resumeTrustFlags(prev, given.trust, given.trustKeys)
+}
+
+// resumedParentCheck is the check a resume of state makes of the version the
+// upload builds on, and of that version's chain: under the key the upload
+// seals with, and the trust given, the resume's --trust-plaintext-manifest
+// and --trust-manifest-key. judgeResumedVersion and replanResume judge with
+// the one check (#2620 review), so the chain the plan takes files from is
+// trusted as the version was.
+func resumedParentCheck(warn io.Writer, state *resume.UploadState, given prevFile) parentCheck {
+	return parentCheck{trust: given.trust, notes: warn, trustKeys: given.trustKeys,
+		writerKeys: writerKeysOf(state.KMSKeyID), seals: state.EncryptManifest}
+}
+
 // judgedVersion is the version a resume builds on as judgeResumedVersion
 // judged it (#2363 review 2): m, read from src, its manifest object, or
 // given as upload's --prev-manifest (the zero src). Its zero value is none:
@@ -855,8 +914,7 @@ func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client,
 	}
 	id, role := state.Settings.PreviousUploadID, way.chain()
 	store := syncManifestStore{s3: client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix,
-		parent: parentCheck{trust: given.trust, notes: warn, trustKeys: given.trustKeys,
-			writerKeys: writerKeysOf(state.KMSKeyID), seals: state.EncryptManifest}} // #2363
+		parent: resumedParentCheck(warn, state, given)} // #2363
 	prev := given.m
 	var read manifest.ManifestSource // #2363 review: judged as read, not read again
 	if prev == nil || prev.UploadID != id {

@@ -514,13 +514,21 @@ of the files it was still writing are removed. The error says how to finish:
 run the same command again with `--skip-existing`, which keeps the files
 already restored. With `--overwrite` or `--skip-existing` already given, run the
 same command again. A second signal ends the command at once. It exits `130`
-or `143` only when every file that failed was stopped by the signal, failing
-once the signal came. A file cut off mid-read can fail as a truncated read
-rather than as a cancellation, and still counts. A file that fails on its own
-never counts, whenever it fails. That covers a checksum or size that doesn't
-match the manifest, and a refusal of its path, of what is at its name, or of
-how its data is stored. A restore with such a failure keeps exit `1` and its
-error. A warning says the signal came and counts any files it stopped.
+or `143` only when the signal stopped every file that failed. A file counts as
+stopped by the signal only when it failed after the signal came, and failed
+the way a cut-off read fails: cancelled, cut short (an unexpected end of its
+data, or data that ended short of the size the manifest records), or with the
+connection closed or reset under it. A cut-off read can look like a truncated
+object. Running the command again settles it, since a truncated object then
+fails on its own. Any other failure is the file's own, whenever it happens:
+- a checksum or size that doesn't match the manifest, for data read in full;
+- a refusal of its path, of what is at its name, or of how its data is stored;
+- an error S3 answered with, such as `AccessDenied`, `NoSuchKey` or
+  `InvalidObjectState`;
+- data that doesn't decode, such as a corrupt zstd frame or a bad tar header.
+
+A restore with such a failure keeps exit `1` and its error. A warning says the
+signal came and counts any files it stopped.
 Before v0.55.0
 the signal killed the command, and the file it was writing was left as a
 temporary file, whole or part-written, which nothing removed and a later
