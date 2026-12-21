@@ -27,7 +27,9 @@ allow_scope_expansion. It fails on what the agent refuses outright: a version
 below the baseline's, a different config under the baseline's version, and a
 signature in the old, unbound format after a bound one. The signature formats
 are compared when both sidecars exist: CONFIG_FILE.sig (or --signature) and
-BASELINE.sig.
+BASELINE.sig. It warns of a move of s3_config.kms_key_id, with
+encrypt_manifest, that trust_manifest_keys doesn't cover: every cycle would
+refuse the chain sealed under the baseline's key (--strict fails on it).
 
 Read-only: no AWS calls, no network.
 
@@ -42,7 +44,7 @@ cargoship ghostship validate-config CONFIG_FILE [flags]
 ### Options
 
 ```
-      --baseline string     Path to the currently-deployed config; report how CONFIG_FILE widens watch scope vs it, and fail on a rollback, a reused version or an unbound signature
+      --baseline string     Path to the currently-deployed config; report how CONFIG_FILE widens watch scope vs it, fail on a rollback, a reused version or an unbound signature, and warn of a KMS key move trust_manifest_keys doesn't cover
   -h, --help                help for validate-config
       --public-key string   Verify the config's detached signature against this PEM ed25519 public key (fails if invalid)
       --signature string    Path to the signature sidecar (default CONFIG_FILE.sig)
