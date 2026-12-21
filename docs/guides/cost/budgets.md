@@ -737,12 +737,21 @@ What each one checks, and records once it has stored its data:
 
 | Command | Checked against | Size checked | Recorded |
 |---|---|---|---|
-| `upload --project P` | `P`, then the global ceiling | the source | with `--project`, or whenever a budget store exists |
-| `create upload --project P` | `P`, then the global ceiling | all the `SOURCE_DIR`s together, before the first | each directory's upload, under the same rule as `upload` |
+| `upload --project P` | `P`, then the global ceiling | the source; with `--incremental`, the new and changed files the version stores | with `--project`, or whenever a budget store exists |
+| `create upload --project P` | `P`, then the global ceiling | all the `SOURCE_DIR`s together, before the first; with `--resume`, the files the resumed upload stores (an interrupted `--incremental` run's change set) | each directory's upload, under the same rule as `upload` |
 | `migrate --project P` | `P`, then the global ceiling | the files extracted from the archive | under the same rule as `upload` |
 | `sync --project P` | `P`, then the global ceiling | the new and changed files | with `--project`, or whenever a budget store exists |
 | `resume ID` | the project the upload's state records (its `--project`; a `ghostship run` cycle's writer id, when a budget store exists), then the global ceiling | the whole upload: what is left to upload, and what the interrupted runs stored (below) | the whole upload, under the same rule as `sync` |
 | `ghostship run` | the writer id, then the global ceiling | each cycle's changes | each cycle, when a budget store exists, so a per-writer quota fills |
+
+Before v0.55.0, `upload --incremental`, and `create upload --resume` of an
+interrupted `--incremental` run, checked the whole source, though they store
+only the files that changed and record what they stored. A small change to
+a large source was refused by a cost budget or a volume quota that the
+change was well under
+([#2609](https://github.com/scttfrdmn/cargoship/issues/2609)). Whether the
+files are priced as one object each (a direct upload) or packed into chunks
+is the choice the upload makes for the files it stores.
 
 Since v0.53.0 `resume` checks what the interrupted runs stored as well as
 what is left to upload, since it records the whole upload
@@ -826,7 +835,10 @@ Since v0.54.0, a file is format 2 when it holds any of these entries:
   upload recorded from its manifest record them too, and so does an entry
   `budget reconcile` opens for an upload's whole data in such a class, with
   `--adopt` or for a class none of its entries is in
-  ([#2275](https://github.com/scttfrdmn/cargoship/issues/2275));
+  ([#2275](https://github.com/scttfrdmn/cargoship/issues/2275)). Since
+  v0.55.0, so do the continuation `budget entry reattribute` opens of such
+  an entry, and the entry `balance --execute` opens for its new chunks in
+  such a class ([#2608](https://github.com/scttfrdmn/cargoship/issues/2608));
 - a carried-forward entry re-priced to its ceiling (below,
   [#2280](https://github.com/scttfrdmn/cargoship/issues/2280)). An older
   build would refuse that re-pricing and take the file for a damaged one.
@@ -1341,7 +1353,11 @@ v0.52.0, once the balance's manifest is stored, the ledger records both
   in, a cohort of the upload's data named by the range of their chunk IDs
   (M). It is priced at the current price, its minimum starts at the balance,
   and it books the S3 requests the balance made and the bytes it read of an
-  infrequent-access class. Each request is priced at the tier of the class
+  infrequent-access class. Since v0.55.0 it records the new chunks' sizes
+  under 128 KB (its small objects), so in `STANDARD_IA`, `ONEZONE_IA` and
+  `GLACIER_IR` a small last chunk is billed at 128 KB, as S3 bills it, not
+  on the chunks' average size
+  ([#2608](https://github.com/scttfrdmn/cargoship/issues/2608)). Each request is priced at the tier of the class
   of the object it touched: the chunks' class, or STANDARD for the
   manifests it writes and reads. It adds nothing to the volume quota: the
   upload's data is no larger.
@@ -2581,7 +2597,13 @@ to run twice.
   keeps the entry's start, so its minimum still counts from the upload, and
   its class, region, location, size and the rate in force at `--at`, with
   its later re-pricings. It accrues from `--at` and books no requests, since
-  the entry did. So the two projects count what the entry counted alone:
+  the entry did. Since v0.55.0 it also keeps the entry's small objects (its
+  objects under 128 KB), so it bills each object as the entry did
+  ([#2608](https://github.com/scttfrdmn/cargoship/issues/2608)). Where part
+  of the entry was deleted before `--at`, which objects are left isn't
+  known. The continuation then records a bound worked out from the entry's
+  small objects, which bills what is left as the entry billed it and errs
+  high. So the two projects count what the entry counted alone:
   PROJECT to `--at`, and OTHER from it. OTHER needs no budget set. The
   continuation is an open entry like any other, which reconcile moves,
   corrects, re-prices and closes; whichever project's it is when its data is

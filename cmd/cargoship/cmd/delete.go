@@ -22,6 +22,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -1523,7 +1524,7 @@ func existingObjectsIn(ctx context.Context, client s3ListObjectsAPI, bucket, pre
 	}
 	found, listed = make(existingSet), make(existingSet)
 	for _, root := range rootOrder {
-		p := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		p := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 		for p.HasMorePages() {
 			page, err := p.NextPage(ctx)
 			if err != nil {
@@ -1540,7 +1541,7 @@ func existingObjectsIn(ctx context.Context, client s3ListObjectsAPI, bucket, pre
 	}
 	for _, k := range loose {
 		// The key itself sorts first among the keys it prefixes.
-		out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(k), MaxKeys: aws.Int32(1)})
+		out, err := s3list.ListObjectsV2(ctx, client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(k), MaxKeys: aws.Int32(1)})
 		if err != nil {
 			return nil, nil, fmt.Errorf("list s3://%s/%s: %w", bucket, k, err)
 		}
@@ -1752,7 +1753,7 @@ func listableCopies(ctx context.Context, client s3ListObjectsAPI, bucket, prefix
 		}
 		holds, asked := stored[root]
 		if !asked {
-			out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root),
+			out, err := s3list.ListObjectsV2(ctx, client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root),
 				MaxKeys: aws.Int32(1)})
 			switch {
 			case isAccessDenied(err):
@@ -2234,7 +2235,7 @@ func (st *uploadManifestState) date(bucket, root string, newest time.Time) {
 // bucket, zero when it holds none.
 func newestUnder(ctx context.Context, client s3ListObjectsAPI, bucket, root string) (time.Time, error) {
 	var newest time.Time
-	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+	pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
@@ -2257,7 +2258,7 @@ func newestUnder(ctx context.Context, client s3ListObjectsAPI, bucket, root stri
 func listUploadManifestState(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) (uploadManifestState, error) {
 	var st uploadManifestState
 	for _, root := range uploadRoots(prefix, uploadID) {
-		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
@@ -2526,7 +2527,7 @@ type orphanState struct {
 func listOrphanState(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string) (orphanState, error) {
 	var st orphanState
 	for _, root := range uploadRoots(prefix, uploadID) {
-		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
@@ -2626,7 +2627,7 @@ func listOpenUploadsUnder(ctx context.Context, client s3MultipartAPI, bucket str
 	var mpus []types.MultipartUpload
 	var under []string // the root each of mpus is under
 	for _, root := range roots {
-		pages := s3.NewListMultipartUploadsPaginator(client, &s3.ListMultipartUploadsInput{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		pages := s3list.NewListMultipartUploadsPaginator(client, &s3.ListMultipartUploadsInput{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
@@ -3473,7 +3474,7 @@ func listUploadIDs(ctx context.Context, s3Client *s3.Client, bucket, prefix stri
 	partial := make(map[string]bool)
 	var partialOrder []string
 	for _, listPrefix := range manifest.UploadsPrefixes(prefix) {
-		paginator := s3.NewListObjectsV2Paginator(s3Client, &s3.ListObjectsV2Input{
+		paginator := s3list.NewListObjectsV2Paginator(s3Client, &s3.ListObjectsV2Input{
 			Bucket: aws.String(bucket),
 			Prefix: aws.String(listPrefix),
 		})

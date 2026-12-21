@@ -923,7 +923,8 @@ func handTimeFits(e *AccrualEntry, req HandRequest, at time.Time) error {
 // #2199), so its minimum still counts from the upload's record; its upload,
 // location, class, region and cohort; what it stores at at, on x's basis
 // (stored bytes where x was measured, raw bytes where x was priced on them,
-// so it is priced, and reconciled, as x was); the rate in force at at, and
+// so it is priced, and reconciled, as x was), with the small objects that
+// bill it as x bills it (openSmall, #2608); the rate in force at at, and
 // x's re-pricings after it; accruing from at, and booking no requests,
 // which x booked.
 func continuation(x AccrualEntry, req HandRequest, id string, at, now time.Time) AccrualEntry {
@@ -950,6 +951,7 @@ func continuation(x AccrualEntry, req HandRequest, id string, at, now time.Time)
 		c := *x.Chunks
 		y.Chunks = &c
 	}
+	y.Small = x.openSmall()
 	for _, r := range x.orderedRepricings() {
 		if r.At.After(at) {
 			r.ID = handID("reprice", id, r.At)

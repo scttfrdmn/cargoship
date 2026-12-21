@@ -14,13 +14,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// nextListedSecond waits until the clock is in the second after the one it
-// reads now. S3 lists an object's time to the second, so an object stored
-// after it lists as stored after every object stored before. The emulator's
-// clock is this one.
+// nextListedSecond waits until S3's clock and this machine's are both in a
+// later second than either reads now. S3 lists an object's time to the
+// second, so an object stored after it lists as stored after every object
+// stored, or entry recorded, before. The emulator's clock is not this one:
+// it can fall behind it over a long run (#2604).
 func nextListedSecond(t *testing.T) {
 	t.Helper()
-	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + 50*time.Millisecond)))
+	newS3Clock(t).nextSecond(t)
 }
 
 // goneKeys returns those of keys no longer stored under upload id.

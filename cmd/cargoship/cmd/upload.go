@@ -1617,7 +1617,12 @@ Examples:
 				}
 				if mgr != nil {
 					var srcBytes int64
-					sf, sErr := manifest.ScanLocalFiles(absPath)
+					// #2609: the files the pipeline stores, an incremental's
+					// changed files (IncludeOnlyFiles) and not the whole
+					// source, as a resume's gate scans them (#2097). Its
+					// direct-or-chunked choice (gateObjects) is the
+					// pipeline's for those files too.
+					sf, sErr := gateScan(absPath, pipelineConfig)
 					if sErr != nil {
 						return gateScanError("upload", absPath, sErr) // #1682
 					}

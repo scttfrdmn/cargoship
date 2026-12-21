@@ -97,18 +97,16 @@ func epochListings2081(base *s3.Client) *s3.Client {
 	})
 }
 
-// inALaterSecond2081 waits until the clock is in a later second than the
+// inALaterSecond2081 waits until S3's clock is in a later second than the
 // one the object at key was last modified in, so an object written over it
 // is listed as last modified after it, on a store that keeps times to the
-// second.
+// second. It waits by S3's clock, not this machine's (#2604).
 func inALaterSecond2081(t *testing.T, e *uploadEmulator, key string) {
 	t.Helper()
 	head, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
 		Key: aws.String(key)})
 	require.NoError(t, err)
-	at := aws.ToTime(head.LastModified).Truncate(time.Second)
-	require.Eventually(t, func() bool { return time.Now().Truncate(time.Second).After(at) }, 5*time.Second,
-		20*time.Millisecond)
+	newS3Clock(t).past(t, aws.ToTime(head.LastModified))
 }
 
 // deniedManifests2081 is client as a role that may neither read nor HEAD

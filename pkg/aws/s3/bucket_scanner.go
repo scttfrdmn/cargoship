@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
@@ -190,7 +191,7 @@ func (bs *BucketScanner) Scan(ctx context.Context) (*BucketStats, error) {
 
 // scanFull performs a complete bucket scan
 func (bs *BucketScanner) scanFull(ctx context.Context) error {
-	paginator := s3.NewListObjectsV2Paginator(bs.client, &s3.ListObjectsV2Input{
+	paginator := s3list.NewListObjectsV2Paginator(bs.client, &s3.ListObjectsV2Input{
 		Bucket: aws.String(bs.config.Bucket),
 		Prefix: aws.String(bs.config.Prefix),
 	})
@@ -232,7 +233,7 @@ func (bs *BucketScanner) scanSampled(ctx context.Context) error {
 		MaxKeys: aws.Int32(int32(bs.config.SampleSize)),
 	}
 
-	resp, err := bs.client.ListObjectsV2(ctx, input)
+	resp, err := s3list.ListObjectsV2(ctx, bs.client, input)
 	if err != nil {
 		return fmt.Errorf("failed to list objects: %w", err)
 	}
@@ -265,7 +266,7 @@ func (bs *BucketScanner) scanSampled(ctx context.Context) error {
 func (bs *BucketScanner) estimateTotalCount(ctx context.Context) (int64, error) {
 	var count int64
 
-	paginator := s3.NewListObjectsV2Paginator(bs.client, &s3.ListObjectsV2Input{
+	paginator := s3list.NewListObjectsV2Paginator(bs.client, &s3.ListObjectsV2Input{
 		Bucket: aws.String(bs.config.Bucket),
 		Prefix: aws.String(bs.config.Prefix),
 	})
