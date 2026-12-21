@@ -417,7 +417,11 @@ deleted it and booked the early deletion against the pruned version's budget
 entry. It never counted or moved a merged file in a shard past the version's
 shard count, and said nothing of it. The analysis of a version a balance
 before v0.55.0 balanced counts its own files, not the statistics that
-balance stored.
+balance stored. So does the analysis of an upload whose manifest lists a file
+a failed run of a release before v0.42.0 never stored
+([#902](https://github.com/scttfrdmn/cargoship/issues/902)): a balance or a
+repair before v0.55.0 counted that file in shard 0, though no move can take
+it out of there.
 
 `balance` tells whose an entry is from its key: the `<id>` of its
 `uploads/<id>/`. Since v0.55.0 it refuses, before reading or writing
