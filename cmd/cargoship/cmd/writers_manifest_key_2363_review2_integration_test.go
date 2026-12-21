@@ -277,7 +277,7 @@ func TestResumes_PlanOnTheVersionTheyJudged(t *testing.T) {
 
 	reads.Store(0)
 	cfg := &pipeline.PipelineConfig{}
-	require.NoError(t, replanResume(ctx, io.Discard, client, e.kms, state, cfg, abs, way, judged))
+	require.NoError(t, replanResume(ctx, io.Discard, client, e.kms, state, cfg, abs, way, judged, prevFile{}))
 	assert.Zero(t, reads.Load(), "the plan is worked out on the version judged, not on another read of it")
 	assert.True(t, cfg.ResumeReplanned)
 }

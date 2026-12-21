@@ -32,7 +32,11 @@ func TestBalance_TwoBalancesOfALegacyUploadKeepTheSecondsManifest(t *testing.T) 
 	e := newUploadEmulator(t)
 	balanceSettings(t)
 	const prefix = "legacy-two-balances"
-	want, ids, _ := legacyChain(t, e, prefix, 2)
+	// #2629: v2 changes three files, one of them half the size of the
+	// others. B moves them, the smaller and one larger to one shard, and B2
+	// has those two left to move, out of that shard's chunk: three of one
+	// size B spreads one to a shard, which B2 can't improve on.
+	want, ids, _ := legacySizedChain(t, e, prefix, 2, []int{8 << 10, 16 << 10, 16 << 10, 16 << 10})
 	kept := ids[1]
 
 	atWrite, removed, second := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -100,7 +104,7 @@ func TestBalance_AManifestDeletedDuringTheLegacyRemovalIsSaidToBe(t *testing.T) 
 	e := newUploadEmulator(t)
 	balanceSettings(t)
 	const prefix = "legacy-balance-deleted"
-	_, ids, _ := legacyChain(t, e, prefix, 2)
+	_, ids, _ := legacyChangingChain(t, e, prefix, 2, 2) // #2629: v2's two files to move
 	kept := ids[1]
 	current := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)
 	var deleted atomic.Bool
@@ -117,6 +121,7 @@ func TestBalance_AManifestDeletedDuringTheLegacyRemovalIsSaidToBe(t *testing.T) 
 	require.True(t, deleted.Load(), "balance deleted the legacy manifest: %v\n%s", err, out)
 	require.NoError(t, derr)
 	require.Error(t, err, out)
+	requireMovedFiles(t, out)
 	assert.ErrorIs(t, err, manifest.ErrManifestChanged)
 	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+current+", was deleted while this run removed its pre-#1012 copy")
 	assert.NotContains(t, err.Error(), "stored a manifest of")
@@ -133,11 +138,12 @@ func TestBalance_ALegacyUploadBalancesAlone(t *testing.T) {
 	e := newUploadEmulator(t)
 	balanceSettings(t)
 	const prefix = "legacy-balance-alone"
-	want, ids, _ := legacyChain(t, e, prefix, 2)
+	want, ids, _ := legacyChangingChain(t, e, prefix, 2, 2) // #2629: v2's two files to move
 	kept := ids[1]
 
 	out, err := e.balanceVia(prefix, kept, &hookTransport{})
 	require.NoError(t, err, out)
+	requireMovedFiles(t, out)
 	assert.Contains(t, out, "Removed the pre-#1012 manifest")
 	e.requireChunksStored(t, prefix, kept)
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
