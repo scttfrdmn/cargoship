@@ -18,10 +18,11 @@ import (
 // stored a.dat and b.dat in chunk-rebalance-N chunks of their own, is built
 // on by a cycle that records it, and v2 replaces b.dat. With older, v3 adds
 // c.dat on v2. A `dataset prune` then removes v1's manifest and compacts v2,
-// so v1's root keeps only a.dat's chunk, and balances of v2 run until one
-// moved that chunk into v2's root, which leaves v1's root empty. The dataset
-// restores. The cached dataset still reads a.dat from v1's root, and nothing
-// is left under it.
+// so v1's root keeps only a.dat's chunk, and a balance of v2 by a release
+// before v0.55.0 moved that chunk into v2's root (mergedBalance), which
+// leaves v1's root empty. The dataset restores. The cached dataset still
+// reads a.dat from v1's root, and nothing is left under it. #2659: a balance
+// moves only a version's own files now, so it no longer leaves this.
 func emptiedRootWriter(t *testing.T, e *uploadEmulator, older bool) (p syncRunParams, src, v1 string,
 	want map[string]string) {
 	t.Helper()
@@ -52,14 +53,10 @@ func emptiedRootWriter(t *testing.T, e *uploadEmulator, older bool) (p syncRunPa
 	require.True(t, res.NoChanges, "v1's root still holds a.dat's chunk")
 	require.Empty(t, res.ParentWarning)
 
-	// Which chunk a balance moves depends on the shard layout: balance until
-	// v1's root is empty. #1976 review round 3: a balance chunk in the
-	// second of v2's backup isn't taken for one, so they list after it.
+	// #1976 review round 3: a balance chunk in the second of v2's backup
+	// isn't taken for one, so they list after it.
 	nextListedSecond(t)
-	for i := 0; i < 4 && len(e.keysUnder(t, p.prefix, v1)) > 0; i++ {
-		out, err := e.balance(t, p.prefix, v2, nil, "--execute", "--yes", "--threshold", "1")
-		require.NoError(t, err, out)
-	}
+	e.mergedBalance(t, p.prefix, v2, e.keysUnder(t, p.prefix, v1)...)
 	require.Empty(t, e.keysUnder(t, p.prefix, v1), "a balance of v2 moved v1's last chunk into v2's root")
 	require.NotEmpty(t, balanceChunks(t, e, p.prefix, v2))
 	assertDatasetRestores(t, e, p.prefix, want)

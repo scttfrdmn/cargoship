@@ -336,12 +336,16 @@ func TestBalance_APruneAfterBalancesClosesTheCohort(t *testing.T) {
 	}
 }
 
-// TestBalance_ClosesTheAncestorsChunksItVacates: a version whose manifest a
-// prune compacted names its pruned parent's chunk, under the parent's root;
-// a balance of it that vacates that chunk deletes it, and closes it against
-// the parent's entry, as a prune or delete through the manifest does (#1941
-// review, F2).
-func TestBalance_ClosesTheAncestorsChunksItVacates(t *testing.T) {
+// TestBalance_LeavesTheAncestorsChunksAndTheirEntry: a version whose manifest
+// a prune compacted names its pruned parent's chunk, under the parent's root.
+// #2659: a balance moves only the version's own files, so it leaves that
+// chunk where it is, and the parent's entry open, however often it runs. A
+// balance moved the parent's file too, writing its bytes again under the
+// version's root, and once it vacated the chunk, deleted it and closed it
+// against the parent's entry (#1941 review, F2), booking an early deletion.
+// That a balance by an earlier release left is still in buckets; delete and
+// prune close what they delete of it.
+func TestBalance_LeavesTheAncestorsChunksAndTheirEntry(t *testing.T) {
 	e := newUploadEmulator(t)
 	deletionStore(t)
 	src := writeSourceTree(t, map[string]string{"a.dat": randomText(t, 5<<20+1<<19), "b.dat": randomText(t, 5<<20+1<<19)})
@@ -361,20 +365,20 @@ func TestBalance_ClosesTheAncestorsChunksItVacates(t *testing.T) {
 	require.Len(t, openEntriesOf(t, v1), 1, "v1's b.dat, which v2 names, is left")
 	require.NotEmpty(t, e.keysUnder(t, "ds", v1), "v1's b.dat chunk is stored")
 	assertReconciledClean(t, "pruned")
+	entry, keys := openEntriesOf(t, v1), e.keysUnder(t, "ds", v1)
 
-	// The first balance moves one of the two files, the second the other.
-	var out string
-	for run := 0; run < 3 && len(e.keysUnder(t, "ds", v1)) > 0; run++ {
-		out, _ = e.balanceOnce(t, "ds", v2)
+	url := "s3://" + e.bucket + "/ds/uploads/" + v2
+	for range 3 {
+		out, err := runOut(t, NewBalanceCmd(), url, "--execute", "--yes", "--threshold", "1.01", "--region", testRegion)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "1 file of other upload ("+v1+") left where they are")
 	}
-	require.Empty(t, e.keysUnder(t, "ds", v1), "a balance vacated v1's b.dat chunk:\n%s", out)
-	assert.Empty(t, openEntriesOf(t, v1), "the balance deleted the last of v1:\n%s", out)
-	closes := closesOf(t, v1)[cargoconfig.StorageClassStandardIA]
-	require.NotEmpty(t, closes)
-	last := closes[len(closes)-1]
-	assert.True(t, last.Whole)
-	assert.Equal(t, cost.CloseRebalance, last.Reason)
-	assertReconciledClean(t, "after the balance")
+	assert.Equal(t, keys, e.keysUnder(t, "ds", v1), "v1's b.dat chunk is where it was")
+	assert.Equal(t, entry, openEntriesOf(t, v1), "v1's entry is as the prune left it")
+	for _, c := range closesOf(t, v1)[cargoconfig.StorageClassStandardIA] {
+		assert.NotEqual(t, cost.CloseRebalance, c.Reason, "no balance closed v1's entry")
+	}
+	assertReconciledClean(t, "after the balances")
 }
 
 // TestBalance_AnOrphanIsCountedInTheUploadsOwnEntry: a balance whose

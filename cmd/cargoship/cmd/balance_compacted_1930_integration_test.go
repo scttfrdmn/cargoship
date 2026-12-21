@@ -25,10 +25,16 @@ import (
 // file: a file of v2 with v1's bytes where v1's chunk holds the file at the
 // same size, or a balance that failed where it doesn't. A chunk is the object
 // its key names, as restore and verify --deep find it, so balance reads each
-// file from the chunk its own key names. Of four files, v2 changes the two
-// larger, so the compaction names two in each version's chunk, and balance
-// moves the smaller two and one of the larger, from both: by ID, it reads
-// all three from one of the two chunks.
+// file from the chunk its own key names. Of four files, v2 changes three, so
+// the compaction names three in v2's chunk and one in v1's, and balance
+// moves v2's three: by ID, it reads them from the first chunk 0 of shard 0.
+//
+// #2659: a balance moves only the version's own files, so v1's f003.dat
+// stays in v1's chunk. v2 changed the two larger, and balance moved three
+// files, from both chunks. Now the by-ID read misreads v2's files only when
+// v1's chunk is the first (its upload ID sorts first, as it does about half
+// the time); TestExecuteRebalancing_ReadsEachFileFromTheChunkItsKeyNames
+// pins it every time.
 func TestBalance_ACompactedVersionRestoresByteIdentical(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -55,7 +61,7 @@ func TestBalance_ACompactedVersionRestoresByteIdentical(t *testing.T) {
 			src := writeSourceTree(t, want)
 			args := append([]string{"--shard-count", "4"}, tc.sync...)
 			require.NoError(t, e.sync(t, src, prefix, args...))
-			for _, name := range []string{"f000.dat", "f001.dat"} {
+			for _, name := range []string{"f000.dat", "f001.dat", "f002.dat"} {
 				want[name] = body("v2", 16*1024)
 				p := filepath.Join(src, name)
 				require.NoError(t, os.WriteFile(p, []byte(want[name]), 0o600))

@@ -31,19 +31,15 @@ func dataKeysUnder(t *testing.T, e *uploadEmulator, prefix, id string) []string 
 	return keys
 }
 
-// balanceUntilMoved runs `cargoship balance --execute` of upload id, up to
-// four times, until one of kept, the data objects under from's root, is
-// gone: which chunks a balance moves depends on the shard layout. It
-// requires that one moved and that from's root still holds one, so #1643
-// sees from stored.
+// balanceUntilMoved stores what a balance of upload id by a release before
+// v0.55.0 left when it moved the first of kept, the data objects under
+// from's root, into id's root (mergedBalance): a balance since moves only
+// id's own files (#2659). It requires that one moved and that from's root
+// still holds one, so #1643 sees from stored.
 func balanceUntilMoved(t *testing.T, e *uploadEmulator, prefix, id, from string, kept []string) {
 	t.Helper()
-	var moved []string
-	for i := 0; i < 4 && len(moved) == 0; i++ {
-		out, err := e.balance(t, prefix, id, nil, "--execute", "--yes", "--threshold", "1")
-		require.NoError(t, err, out)
-		moved = goneKeys(t, e, prefix, from, kept)
-	}
+	e.mergedBalance(t, prefix, id, kept[0])
+	moved := goneKeys(t, e, prefix, from, kept)
 	require.NotEmpty(t, moved, "a balance of %s moved a chunk of %s's", id, from)
 	require.Less(t, len(moved), len(kept), "%s's root still holds an object, so #1643 sees it stored", from)
 	require.NotEmpty(t, balanceChunks(t, e, prefix, id), "into %s's root", id)

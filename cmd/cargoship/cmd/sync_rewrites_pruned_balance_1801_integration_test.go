@@ -64,7 +64,9 @@ func stripRecordTimes(t *testing.T, p syncRunParams) {
 // count of files the dataset read from under it. v2 added c.dat, and `dataset
 // prune --keep-last 1` removed v1's manifest and compacted v2, keeping v1's
 // objects. A balance of v2 then moved one of v1's chunks into v2's root, and
-// the dataset still restored. The next cycle found that chunk gone from v1's
+// the dataset still restored. #2659: a balance moves only a version's own
+// files now, so the balance is one by a release before v0.55.0
+// (mergedBalance), which moved v1's. The next cycle found that chunk gone from v1's
 // root while the dataset still read as many files from under it, warned that
 // it was lost, and uploaded a full version. The balance's chunk under v2's
 // root, which the cache doesn't name, was stored after v1 was recorded: a
@@ -81,14 +83,8 @@ func TestRunOneSync_ABalanceOfTheCompactedVersionIsNoLoss(t *testing.T) {
 	vs := deletionTestVersions(t, e, p.prefix)
 	require.Len(t, vs, 1)
 	v2 := vs[0].UploadID
-	// The first balance may move v2's own chunk: balance until one moved
-	// v1's.
-	var moved []string
-	for i := 0; i < 4 && len(moved) == 0; i++ {
-		out, err := e.balance(t, p.prefix, v2, nil, "--execute", "--yes", "--threshold", "1")
-		require.NoError(t, err, out)
-		moved = goneKeys(t, e, p.prefix, v1, kept)
-	}
+	e.mergedBalance(t, p.prefix, v2, kept[0])
+	moved := goneKeys(t, e, p.prefix, v1, kept)
 	require.NotEmpty(t, moved, "a balance moved a chunk of v1's")
 	require.Less(t, len(moved), len(kept), "v1's root still holds an object, so #1643 sees it stored")
 	require.NotEmpty(t, balanceChunks(t, e, p.prefix, v2), "into v2's root")

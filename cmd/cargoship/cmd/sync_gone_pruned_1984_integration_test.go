@@ -90,9 +90,10 @@ func quietCycle(t *testing.T, p syncRunParams) {
 // again, so the dataset reads nothing of v2's own, and a `dataset prune
 // --keep-last 2` removed v1's manifest and compacted v2, which still names
 // a.dat's chunk under v1. cycleBetween runs a cycle with nothing to upload
-// after the prune, which records v1 pruned (#1984). A balance of v2 then
-// moves that chunk into v2's root, so v1's root is empty, and the balance's
-// chunk is under a root the cached dataset doesn't read.
+// after the prune, which records v1 pruned (#1984). A balance of v2 by a
+// release before v0.55.0 then moved that chunk into v2's root
+// (mergedBalance), so v1's root is empty, and the balance's chunk is under
+// a root the cached dataset doesn't read.
 func compactedUnreadWriter(t *testing.T, e *uploadEmulator, cycleBetween bool) (p syncRunParams, v1, v2 string,
 	want map[string]string) {
 	t.Helper()
@@ -110,10 +111,7 @@ func compactedUnreadWriter(t *testing.T, e *uploadEmulator, cycleBetween bool) (
 		require.Equal(t, []string{v1}, prunedOf(t, p), "the cycle after the prune records v1 pruned")
 	}
 	nextListedSecond(t) // the balance's chunks list after v2's backup
-	for i := 0; i < 4 && len(e.keysUnder(t, p.prefix, v1)) > 0; i++ {
-		out, err := e.balance(t, p.prefix, v2, nil, "--execute", "--yes", "--threshold", "1")
-		require.NoError(t, err, out)
-	}
+	e.mergedBalance(t, p.prefix, v2, e.keysUnder(t, p.prefix, v1)...)
 	require.Empty(t, e.keysUnder(t, p.prefix, v1), "a balance of v2 moved v1's last chunk into v2's root")
 	assertDatasetRestores(t, e, p.prefix, want)
 	return p, v1, v2, want
@@ -236,17 +234,15 @@ func TestRunOneSync_APruneAndABalanceWithNoCycleBetweenAreTakenForADelete(t *tes
 
 // TestRunOneSync_APrunedRecordOutlivesASave pins that the entry a cycle with
 // a change saves keeps the versions recorded pruned (#1984): a balance that
-// empties v1's root after it is no delete.
+// empties v1's root after it is no delete. The balance is one by a release
+// before v0.55.0 (mergedBalance): one since moves only v2's own files (#2659).
 func TestRunOneSync_APrunedRecordOutlivesASave(t *testing.T) {
 	e := newUploadEmulator(t)
 	p, src, v1, v2, want := prunedThreeVersions1976(t, e, nil)
 	addFile(t, p, src, "d.dat", want)
 	assert.Equal(t, []string{v1}, prunedOf(t, p), "the entry saved keeps v1 pruned")
 	nextListedSecond(t) // the balance's chunks list after v2's backup
-	for i := 0; i < 4 && len(e.keysUnder(t, p.prefix, v1)) > 0; i++ {
-		out, err := e.balance(t, p.prefix, v2, nil, "--execute", "--yes", "--threshold", "1")
-		require.NoError(t, err, out)
-	}
+	e.mergedBalance(t, p.prefix, v2, e.keysUnder(t, p.prefix, v1)...)
 	require.Empty(t, e.keysUnder(t, p.prefix, v1), "a balance of v2 moved v1's last chunk into v2's root")
 	n := len(deletionTestVersions(t, e, p.prefix))
 
