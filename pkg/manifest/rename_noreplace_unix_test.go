@@ -8,16 +8,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
 
 // TestRenameNoReplace_WithoutTheKernelsRename pins renameNoReplace where the
 // kernel or the filesystem has no rename that refuses to replace (#2615):
 // renameat2 answers EINVAL on NFS and ENOSYS on a kernel before 3.15, and
-// renameatx_np ENOTSUP on a filesystem without RENAME_EXCL. An Lstat then a
-// rename makes the same refusals.
+// renameatx_np ENOTSUP on a filesystem without RENAME_EXCL. Docker's default
+// seccomp profile, and older ones, answer a syscall they don't know with
+// EPERM (the #2640 review): every publish failed there, where renameat
+// worked. An Lstat then a rename makes the same refusals.
 func TestRenameNoReplace_WithoutTheKernelsRename(t *testing.T) {
-	for _, errno := range []unix.Errno{unix.EINVAL, unix.ENOSYS, unix.ENOTSUP} {
+	for _, errno := range []unix.Errno{unix.EINVAL, unix.ENOSYS, unix.ENOTSUP, unix.EPERM} {
 		t.Run(errno.Error(), func(t *testing.T) {
 			was := renameatExcl
 			t.Cleanup(func() { renameatExcl = was })
@@ -60,4 +64,39 @@ func TestBatchRestore_ACaseInsensitiveSubdirectoryWithoutTheKernelsRename(t *tes
 			})
 		}
 	}
+}
+
+// forceNoExclusiveRename makes the kernel's rename that refuses to replace
+// answer EINVAL, as NFS's does, for the rest of the test, and returns how
+// many times it was asked.
+func forceNoExclusiveRename(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	was := renameatExcl
+	t.Cleanup(func() { renameatExcl = was })
+	var asked atomic.Int32
+	renameatExcl = func(int, string, int, string) error {
+		asked.Add(1)
+		return unix.EINVAL
+	}
+	return &asked
+}
+
+// TestBatchRestore_AsksForTheKernelsRenameOnce pins the #2640 review's
+// item 5: where the destination's filesystem has no rename that refuses to
+// replace, as NFS and some FUSE filesystems don't, each publish asked for it
+// again, and opened its directories to, before it looked with Lstat. A
+// restore asks once, and then publishes by the Lstat and the rename alone.
+// The files of one chunk are published one after another.
+func TestBatchRestore_AsksForTheKernelsRenameOnce(t *testing.T) {
+	asked := forceNoExclusiveRename(t)
+	files := []file2615{
+		{"d1/a.txt", []byte("cargoship-test 2640 a\n")},
+		{"d2/b.txt", []byte("cargoship-test 2640 b\n")},
+		{"d3/c.txt", []byte("cargoship-test 2640 c\n")},
+	}
+	m, client := fixture2615(t, "chunked", files)
+	stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), paths2615(files), t.TempDir())
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), stats.Restored, "%v", stats.Errors)
+	assert.Equal(t, int32(1), asked.Load(), "the kernel's rename is asked for once")
 }

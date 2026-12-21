@@ -166,9 +166,11 @@ is written. Since v0.55.0, under the default policy and `--skip-existing`, the
 restore writes each file without replacing anything already at its name
 ([#2615](https://github.com/scttfrdmn/cargoship/issues/2615)). It uses
 `renameat2` with `RENAME_NOREPLACE` on Linux and `renameatx_np` with
-`RENAME_EXCL` on macOS. Elsewhere, and on a filesystem without them (NFS, some
-FUSE filesystems), it checks the name just before the rename, one file at a
-time. So the second file of the pair fails, and the first is kept:
+`RENAME_EXCL` on macOS. Elsewhere, on a filesystem without them (NFS, some
+FUSE filesystems), and under a seccomp profile that refuses `renameat2` (as
+Docker's default does), it checks the name just before the rename. It does
+that for one file of a directory at a time, while other directories' files go
+on. So the second file of the pair fails, and the first is kept:
 `refusing to restore sub/a.txt: something is at that name now, which wasn't when the restore checked the destination: …`.
 The restore restores the rest and exits `1`. A file written at a name
 after the restore checked the destination is kept the same way. Before, the

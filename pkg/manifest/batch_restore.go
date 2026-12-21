@@ -287,10 +287,10 @@ type SelectiveExtractor struct {
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
 
-	// publishMu is the lock of the restore's publishes that renameNoReplace
-	// takes where the kernel can't refuse to replace (atomicFile.published,
-	// #2615).
-	publishMu sync.Mutex
+	// pubs is what the publishes into each destination, by its root's
+	// name, share (publishes, #2615, the #2640 review); pubsMu guards it.
+	pubsMu sync.Mutex
+	pubs   map[string]*publishes
 
 	// keys is where the manifest's objects are (objectKeys), built on first
 	// use; keysMu guards it.
@@ -887,11 +887,12 @@ type atomicFile struct {
 	// destination (renameNoReplace, #2615): set for a restore whose policy
 	// keeps what is there (SelectiveExtractor.restoring).
 	noReplace bool
-	// published is the extractor's lock that a publish without the
-	// kernel's no-replace rename holds from its look at the name to its
-	// rename (renameNoReplace), so the restore's publishes take that path
-	// one at a time.
-	published *sync.Mutex
+	// published is what the restore's publishes into a's root share
+	// (renameNoReplace): the locks a publish without the kernel's no-replace
+	// rename holds from its look at the name to its rename, so the
+	// publishes into one directory take that path one at a time, and
+	// whether the destination has that rename.
+	published *publishes
 	// finished is set once finish has closed the temporary file, so a file
 	// a publish refused can be committed as another name (commitAs).
 	finished bool
@@ -1191,8 +1192,23 @@ func (a *atomicFile) writeAll(data []byte) error {
 func (se *SelectiveExtractor) restoring(a *atomicFile) *atomicFile {
 	a.check = se.atWrite
 	a.noReplace = se.existing != ExistingOverwrite
-	a.published = &se.publishMu
+	a.published = se.publishesOf(a.root)
 	return a
+}
+
+// publishesOf is what se's publishes into root share (publishes).
+func (se *SelectiveExtractor) publishesOf(root *os.Root) *publishes {
+	se.pubsMu.Lock()
+	defer se.pubsMu.Unlock()
+	if se.pubs == nil {
+		se.pubs = map[string]*publishes{}
+	}
+	p := se.pubs[root.Name()]
+	if p == nil {
+		p = &publishes{}
+		se.pubs[root.Name()] = p
+	}
+	return p
 }
 
 // relativeEntryPath returns entryPath, in slash form, relative to the
