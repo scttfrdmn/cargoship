@@ -1392,7 +1392,9 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
   ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363),
   [#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). So after a move
   to a new key, including an alias re-pointed at one, pass
-  `--trust-manifest-key OLD_KEY_ARN` on each run while a version under the old
+  `--trust-manifest-key OLD_KEY_ARN` on each run, and on the
+  `cargoship resume <upload-id>` of an interrupted one (since v0.55.0,
+  [#2620](https://github.com/scttfrdmn/cargoship/issues/2620)), while a version under the old
   key is in the chain, or write one full version under the new key with `sync
   --force --kms-key-id NEW --encrypt-manifest`, after which no run needs it. See
   [Envelope-encrypt the manifest](/guides/features/encryption#envelope-encrypt-the-manifest).

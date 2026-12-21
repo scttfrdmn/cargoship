@@ -1448,15 +1448,25 @@ the answer doesn't confirm.
   and its error names the way on: `cargoship resume <upload-id>` continues it.
   Running the sync again instead uploads the changes as a new upload, and
   leaves the interrupted one's objects stored until `cargoship delete
-  s3://BUCKET/PREFIX/uploads/<upload-id>` removes them. A sync stopped before
+  s3://BUCKET/PREFIX/uploads/<upload-id>` removes them. A sync run with
+  `--trust-manifest-key` or `--trust-plaintext-manifest` that builds on a
+  version needs them on the resume too, and its error names them:
+  `cargoship resume <upload-id> --trust-manifest-key OLD_KEY_ARN` (since
+  v0.55.0, [#2620](https://github.com/scttfrdmn/cargoship/issues/2620)). A sync stopped before
   its first write stored nothing, and says that running it again is all it
-  takes. See [Resuming interrupted uploads](/guides/resuming#how-it-works).
+  takes. One stopped after it saved its resume state but before it stored
+  anything says so too: its `cargoship resume <upload-id>` starts the upload
+  over, as running it again does, and `cargoship resume clean <upload-id>`
+  removes the state (since v0.55.0, [#2627](https://github.com/scttfrdmn/cargoship/issues/2627)). See
+  [Resuming interrupted uploads](/guides/resuming#how-it-works).
 - **"upload …'s encrypted manifest … is sealed under KMS key …, and this writer
   would seal the version it writes over it under …"** (since v0.54.0,
   [#2363](https://github.com/scttfrdmn/cargoship/issues/2363)). The version
   the sync builds on is sealed under another KMS key than the sync's own, as
   after a move to a new key. If both keys are your dataset's, pass
-  `--trust-manifest-key OLD_KEY_ARN` on each run while a version under the old
+  `--trust-manifest-key OLD_KEY_ARN` on each run, and on the
+  `cargoship resume <upload-id>` of an interrupted one (since v0.55.0,
+  [#2620](https://github.com/scttfrdmn/cargoship/issues/2620)), while a version under the old
   key is in the chain, or write one full version under the new key (`sync
   --force --kms-key-id NEW --encrypt-manifest`). A key you don't know means
   someone else stored that version: see

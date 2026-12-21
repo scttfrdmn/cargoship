@@ -138,7 +138,9 @@ bucket's default encryption stores objects under.
   or a [trusted](/reference/glossary#trusted-key) one.
 - **After a change of key.** It is refused until both keys are trusted. Pass
   `--trust-manifest-key OLD_KEY_ARN --trust-manifest-key NEW_KEY_ARN` to reads
-  and `--trust-manifest-key OLD_KEY_ARN` to `sync`, or list the old key in a
+  and `--trust-manifest-key OLD_KEY_ARN` to `sync`, and, since v0.55.0, to
+  the `cargoship resume <upload-id>` of an interrupted one
+  ([#2620](https://github.com/scttfrdmn/cargoship/issues/2620)), or list the old key in a
   signed fleet config's `trust_manifest_keys`. Or write one full version under
   the new key: `sync --force --kms-key-id NEW --encrypt-manifest`. A key you
   don't know means someone else stored the version.

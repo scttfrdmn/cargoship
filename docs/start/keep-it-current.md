@@ -115,8 +115,8 @@ Alert on a non-zero exit, but tell these three apart:
   upload, and leaves the interrupted one's objects stored, and billed, until
   `cargoship delete` removes them (see
   [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload)).
-  A sync run with `--trust-manifest-key` or `--trust-plaintext-manifest` needs
-  them on the resume too, and its error names them:
+  A sync run with `--trust-manifest-key` or `--trust-plaintext-manifest` that
+  builds on a version needs them on the resume too, and its error names them:
   `cargoship resume <upload-id> --trust-manifest-key OLD_KEY_ARN` (since
   v0.55.0, [#2620](https://github.com/scttfrdmn/cargoship/issues/2620)).
   A sync stopped before its first write stored nothing, and says that running
