@@ -84,7 +84,7 @@ func TestPrune_ABalanceOfALegacyVersionThatStoresFirstStopsTheCompaction(t *test
 	e := newUploadEmulator(t)
 	balanceSettings(t)
 	const prefix = "legacy-balance-first"
-	want, ids, dataset := legacyChain(t, e, prefix, 2)
+	want, ids, dataset := legacyChangingChain(t, e, prefix, 2, 2) // #2629: v2's two files to move
 	pruned, kept := ids[0], ids[1]
 
 	wrote, pruneDone, balanced := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -125,6 +125,7 @@ func TestPrune_ABalanceOfALegacyVersionThatStoresFirstStopsTheCompaction(t *test
 	<-balanced
 	require.True(t, stored.Load(), "the balance stored its manifest: %v\n%s", balanceErr, balanceOut)
 	require.NoError(t, balanceErr, balanceOut)
+	requireMovedFiles(t, balanceOut)
 
 	require.Error(t, err, "the compaction lands second, so it fails:\n%s", out)
 	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
@@ -147,7 +148,7 @@ func TestPrune_ACompactionOfALegacyVersionThatStoresFirstStopsTheBalance(t *test
 	e := newUploadEmulator(t)
 	balanceSettings(t)
 	const prefix = "legacy-prune-first"
-	want, ids, dataset := legacyChain(t, e, prefix, 2)
+	want, ids, dataset := legacyChangingChain(t, e, prefix, 2, 2) // #2629: v2's two files to move
 	kept := ids[1]
 
 	var pruneOut string
@@ -160,6 +161,7 @@ func TestPrune_ACompactionOfALegacyVersionThatStoresFirstStopsTheBalance(t *test
 	}}
 	balanceOut, balanceErr := e.balanceVia(prefix, kept, first)
 	require.True(t, ran.Load(), "the balance reached its write: %v\n%s", balanceErr, balanceOut)
+	requireMovedFiles(t, balanceOut)
 
 	require.NoError(t, pruneErr, pruneOut)
 	assert.Contains(t, pruneOut, "Pruned 1 version(s)")
@@ -193,7 +195,7 @@ func TestPrune_TheUndoOfALegacyCompactionAndABalanceOfItSerialize(t *testing.T) 
 			ctx := context.Background()
 			balanceSettings(t)
 			const prefix = "legacy-undo-balance"
-			want, ids, dataset := legacyChain(t, e, prefix, 2)
+			want, ids, dataset := legacyChangingChain(t, e, prefix, 2, 2) // #2629: v2's two files to move
 			pruned, kept := ids[0], ids[1]
 
 			atWrite, release, balanced := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -252,6 +254,7 @@ func TestPrune_TheUndoOfALegacyCompactionAndABalanceOfItSerialize(t *testing.T) 
 			default:
 				t.Fatalf("the balance of the compaction didn't reach its write: %v\n%s", balanceErr, balanceOut)
 			}
+			requireMovedFiles(t, balanceOut)
 			require.True(t, restore.fired.Load(), "the prune stored its compaction again:\n%s", out)
 			require.True(t, undo.fired.Load(), "the prune wrote its undo:\n%s", out)
 			require.Error(t, err, out)

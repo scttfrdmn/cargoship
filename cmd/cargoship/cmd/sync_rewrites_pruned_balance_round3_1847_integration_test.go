@@ -33,13 +33,15 @@ func dataKeysUnder(t *testing.T, e *uploadEmulator, prefix, id string) []string 
 
 // balanceUntilMoved runs `cargoship balance --execute` of upload id, up to
 // four times, until one of kept, the data objects under from's root, is
-// gone: which chunks a balance moves depends on the shard layout. It
-// requires that one moved and that from's root still holds one, so #1643
-// sees from stored.
-func balanceUntilMoved(t *testing.T, e *uploadEmulator, prefix, id, from string, kept []string) {
+// gone: which chunks a balance moves depends on the shard layout. Each is of
+// id made imbalanced, its files in the shards layout gives them
+// (reimbalance), so it moves files (#2629). It requires that one moved and
+// that from's root still holds one, so #1643 sees from stored.
+func balanceUntilMoved(t *testing.T, e *uploadEmulator, prefix, id, from string, kept []string, layout map[string]int) {
 	t.Helper()
 	var moved []string
 	for i := 0; i < 4 && len(moved) == 0; i++ {
+		e.reimbalance(t, prefix, id, layout)
 		out, err := e.balance(t, prefix, id, nil, "--execute", "--yes", "--threshold", "1")
 		require.NoError(t, err, out)
 		moved = goneKeys(t, e, prefix, from, kept)
@@ -122,7 +124,9 @@ func keptTwoBalancedWriter(t *testing.T, e *uploadEmulator) (p syncRunParams, v1
 	require.Len(t, deletionTestVersions(t, e, p.prefix), 2)
 	kept := dataKeysUnder(t, e, p.prefix, v1)
 	require.NotEmpty(t, kept)
-	balanceUntilMoved(t, e, p.prefix, v2, v1, kept)
+	// #2629: the balance moves a.dat and c.dat, and b.dat stays under v1's
+	// root.
+	balanceUntilMoved(t, e, p.prefix, v2, v1, kept, map[string]int{"a.dat": 0, "b.dat": 1, "c.dat": 0})
 	assertDatasetRestores(t, e, p.prefix, want)
 	return p, v1, v2, want
 }

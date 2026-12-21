@@ -63,10 +63,19 @@ func measure(t *testing.T) {
 }
 
 // balanceOnce runs `balance --execute --yes --threshold 1.01` on the upload,
-// which rebalances it again and again, and returns what it printed and the
-// keys of the chunks it wrote.
+// made imbalanced again first (reimbalance), so it rebalances it again and
+// again (#2629), and returns what it printed and the keys of the chunks it
+// wrote.
 func (e *uploadEmulator) balanceOnce(t *testing.T, prefix, id string) (string, []string) {
 	t.Helper()
+	return e.balanceOnceTo(t, prefix, id, nil)
+}
+
+// balanceOnceTo is balanceOnce with the files of layout recorded in its
+// shards first, as reimbalance does.
+func (e *uploadEmulator) balanceOnceTo(t *testing.T, prefix, id string, layout map[string]int) (string, []string) {
+	t.Helper()
+	e.reimbalance(t, prefix, id, layout)
 	before := rebalanceChunks(e.keys(t, prefix))
 	out, err := e.balance(t, prefix, id, nil, "--execute", "--yes", "--threshold", "1.01")
 	require.NoError(t, err, out)
@@ -170,6 +179,13 @@ func TestCountRequests_ByTheClassOfTheObject(t *testing.T) {
 // none of the volume quota, and closes the chunks it vacated against the
 // entry they are in: the upload's own for the first, the previous balance's
 // after it, each booking its own early deletion.
+//
+// #2629: the first balance spreads the upload's two files, in one chunk,
+// over two shards, and vacates that chunk. Each later one finds both in one
+// shard again (reimbalance), each alone in its chunk, and moves one: moving
+// the other too would only swap two shards. So the second balance vacates one
+// of the first's two chunks, a partial close of its entry, and the third the
+// second's one chunk, which closes that entry whole.
 func TestBalance_RecordsEachRunsCohort(t *testing.T) {
 	e := newUploadEmulator(t)
 	deletionStore(t)
@@ -181,8 +197,13 @@ func TestBalance_RecordsEachRunsCohort(t *testing.T) {
 	for run := 1; run <= 3; run++ {
 		started := time.Now().Add(-time.Second)
 		out, written := e.balanceOnce(t, prefix, id)
-		require.Len(t, written, 2, "two files over two shards")
-		assert.Contains(t, out, "Budget store: opened an accrual entry for the 2 new chunks", "run %d", run)
+		want := 1
+		if run == 1 {
+			want = 2 // two files over two shards
+		}
+		require.Len(t, written, want, "run %d", run)
+		assert.Contains(t, out, fmt.Sprintf("Budget store: opened an accrual entry for the %d new %s", want,
+			plural(want, "chunk", "chunks")), "run %d", run)
 		assert.Contains(t, out, "whose 30-day minimum storage duration starts now", "run %d", run)
 		assert.Contains(t, out, "Budget store: closed 1 accrual entry of the chunks it vacated, booking $", "run %d", run)
 
@@ -190,22 +211,37 @@ func TestBalance_RecordsEachRunsCohort(t *testing.T) {
 		assert.Equal(t, cost.AccrualRebalanced, c.Origin)
 		assert.Equal(t, "p", c.Project)
 		assert.Equal(t, cargoconfig.StorageClassStandardIA, c.Class)
-		assert.Equal(t, e.sizeOf(t, written[0])+e.sizeOf(t, written[1]), c.StoredBytes)
-		assert.Equal(t, int64(2), c.Objects)
+		var stored int64
+		for _, k := range written {
+			stored += e.sizeOf(t, k)
+		}
+		assert.Equal(t, stored, c.StoredBytes)
+		assert.Equal(t, int64(want), c.Objects)
 		assert.Zero(t, c.RawBytes)
 		assert.Equal(t, 30, c.MinDays)
 		assert.WithinRange(t, c.Start, started, time.Now(), "a fresh minimum, from this balance")
 		assert.Positive(t, c.OneTime.ListCost, "the balance's requests")
 		assert.Equal(t, raw, rawOf(t, id), "run %d: the volume quota is as the upload left it", run)
 
-		// The chunk it vacated was the previous entry's, all of it.
+		// The chunks it vacated were the previous entry's: all of it, but
+		// for the second balance, which vacates one of the first's two.
 		was := cohortOrOwn(t, id, prev)
-		end, closed := was.ClosedAt()
-		require.True(t, closed, "run %d closes the entry it vacated", run)
-		assert.WithinRange(t, end, started, time.Now())
+		require.NotEmpty(t, was.Closes, "run %d closes the entry it vacated", run)
 		last := was.Closes[len(was.Closes)-1]
 		assert.Equal(t, cost.CloseRebalance, last.Reason)
-		assert.Positive(t, was.Cost(was.Start, end.Add(time.Second)).EarlyDeletion.ListCost, "run %d: inside its own 30 days", run)
+		assert.WithinRange(t, last.At, started, time.Now())
+		end, closed := was.ClosedAt()
+		if run == 2 {
+			assert.False(t, closed, "run 2 closes part of the entry it vacated")
+			assert.False(t, last.Whole)
+			assert.Equal(t, int64(1), last.Objects, "the chunk it vacated")
+			assert.Equal(t, int64(1), last.RemainingObjects, "the chunk it left")
+		} else {
+			require.True(t, closed, "run %d closes the entry it vacated", run)
+			assert.WithinRange(t, end, started, time.Now())
+		}
+		assert.Positive(t, was.Cost(was.Start, time.Now().Add(time.Second)).EarlyDeletion.ListCost,
+			"run %d: inside its own 30 days", run)
 
 		assertReconciledClean(t, fmt.Sprintf("after %d balances", run))
 		prev = c
@@ -295,14 +331,24 @@ func ownedBy(t *testing.T, en cost.AccrualEntry, key string) bool {
 
 // TestBalance_APruneAfterBalancesClosesTheCohort: a version a balance
 // rewrote one, two or three times, whose newer version keeps one of its
-// files: `dataset prune` deletes the chunk of the file the newer version
+// files: `dataset prune` deletes the chunk of the files the newer version
 // changed, and closes it against the last balance's cohort.
 func TestBalance_APruneAfterBalancesClosesTheCohort(t *testing.T) {
 	for n := 1; n <= 3; n++ {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			e := newUploadEmulator(t)
 			deletionStore(t)
-			want := map[string]string{"a.dat": randomText(t, 5<<20+1<<19), "b.dat": randomText(t, 5<<20+1<<19)}
+			// #2629: a balance moves only what lowers the imbalance, and
+			// moves a file that is the last of its shard, larger than the
+			// rest, only to finish emptying a chunk it took from. So c.dat
+			// is smaller than a.dat and b.dat, and each balance but the
+			// last has c.dat recorded in another shard: it moves a.dat
+			// alone, leaving b.dat and c.dat in the chunk the sync wrote.
+			// The last has all three in one shard, and moves c.dat and
+			// a.dat to one new chunk and b.dat, emptying that chunk, to
+			// another.
+			want := map[string]string{"a.dat": randomText(t, 5<<20+1<<19), "b.dat": randomText(t, 5<<20+1<<19),
+				"c.dat": randomText(t, 3<<20+1<<19)}
 			src := writeSourceTree(t, want)
 			args := []string{"--project", "p", "--shard-count", "4", "--storage-class", "STANDARD_IA"}
 			require.NoError(t, e.sync(t, src, "ds", args...))
@@ -311,12 +357,17 @@ func TestBalance_APruneAfterBalancesClosesTheCohort(t *testing.T) {
 			require.Len(t, ms, 1)
 			v1 := ms[0].UploadID
 			var written []string
-			for range n {
-				_, written = e.balanceOnce(t, "ds", v1)
+			for run := 1; run <= n; run++ {
+				layout := map[string]int{"a.dat": 0, "b.dat": 0, "c.dat": 1}
+				if run == n {
+					layout["c.dat"] = 0
+				}
+				_, written = e.balanceOnceTo(t, "ds", v1, layout)
 			}
 			last := cohortOf(t, v1, rangeOfKeys(t, written))
 			assertReconciledClean(t, "balanced")
 			touchFile(t, src, "a.dat", randomText(t, 5<<20+1<<19), time.Now().Add(time.Minute))
+			touchFile(t, src, "c.dat", randomText(t, 3<<20+1<<19), time.Now().Add(time.Minute))
 			require.NoError(t, e.sync(t, src, "ds", args...))
 			measure(t)
 
@@ -344,7 +395,10 @@ func TestBalance_APruneAfterBalancesClosesTheCohort(t *testing.T) {
 func TestBalance_ClosesTheAncestorsChunksItVacates(t *testing.T) {
 	e := newUploadEmulator(t)
 	deletionStore(t)
-	src := writeSourceTree(t, map[string]string{"a.dat": randomText(t, 5<<20+1<<19), "b.dat": randomText(t, 5<<20+1<<19)})
+	// #2629: b.dat is the smaller, so once v2 lists both in one shard, each
+	// alone in its chunk, a balance moves b.dat: moving the larger, the
+	// shard's last file, to an empty shard only swaps the two.
+	src := writeSourceTree(t, map[string]string{"a.dat": randomText(t, 5<<20+1<<19), "b.dat": randomText(t, 5<<20+1<<18)})
 	args := []string{"--project", "p", "--shard-count", "4", "--storage-class", "STANDARD_IA"}
 	require.NoError(t, e.sync(t, src, "ds", args...))
 	measure(t)
@@ -362,7 +416,8 @@ func TestBalance_ClosesTheAncestorsChunksItVacates(t *testing.T) {
 	require.NotEmpty(t, e.keysUnder(t, "ds", v1), "v1's b.dat chunk is stored")
 	assertReconciledClean(t, "pruned")
 
-	// The first balance moves one of the two files, the second the other.
+	// Balance, v2 made imbalanced again each time (balanceOnce, #2629),
+	// until one has vacated v1's chunk.
 	var out string
 	for run := 0; run < 3 && len(e.keysUnder(t, "ds", v1)) > 0; run++ {
 		out, _ = e.balanceOnce(t, "ds", v2)

@@ -27,7 +27,7 @@ import (
 func TestBalance_ARestoreThatFailsOnceTheLegacyCopyIsRemovedSaysSo(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "legacy-restore-fails-2096"
-	_, ids, _ := legacyChain(t, e, prefix, 2)
+	_, ids, _ := legacyChangingChain(t, e, prefix, 2, 2) // #2629: v2's two files to move
 	kept := ids[1]
 	key := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)
 	// The first write, the rebalanced manifest's, is stored; S3 refuses the
@@ -36,6 +36,7 @@ func TestBalance_ARestoreThatFailsOnceTheLegacyCopyIsRemovedSaysSo(t *testing.T)
 
 	out, err := e.rebalanceThrough(t, f, prefix, kept)
 	require.Error(t, err, out)
+	requireMovedFiles(t, out)
 	assert.Contains(t, out, "🧹 Removed the pre-#1012 manifest s3://"+e.bucket+"/"+prefix+"//uploads/"+kept+"/")
 	assert.NotContains(t, err.Error(), "could not be removed", "the copy is removed: storing the manifest again failed")
 	assert.Contains(t, err.Error(), "rebalanced, but storing the manifest of "+kept+" again, once this run removed its "+
