@@ -125,14 +125,21 @@ func compactedUnreadWriter(t *testing.T, e *uploadEmulator, cycleBetween bool) (
 // emptying v3's root: the cycle chained on, the entry recorded v3 as
 // emptied, and the dataset didn't restore. A balance never removes a
 // manifest, and v3's was stored when the cycle before listed it.
+//
+// v2 adds e.dat, so it lists two files of its own, b.dat and e.dat, for the
+// balance to move: a balance moves only the version's own files (#2659),
+// and nothing that doesn't lower the imbalance (#2629), which no move of
+// b.dat alone does.
 func TestRunOneSync_ABalanceThenADeleteOfAVersionWithItsManifestIsADelete(t *testing.T) {
 	e := newUploadEmulator(t)
-	p, src, v1, v2, want := prunedThreeVersions1976(t, e, nil)
+	p, src, v1, v2, want := prunedThreeVersions1976(t, e, nil, "e.dat")
 	vs := deletionTestVersions(t, e, p.prefix)
 	require.Len(t, vs, 2)
 	v3 := vs[1].UploadID
 	addFile(t, p, src, "d.dat", want)
 	nextListedSecond(t) // the balance's chunks list after v2's backup and the entry
+	// #2629: v2 made imbalanced, so the balance moves files.
+	e.reimbalance(t, p.prefix, v2, nil)
 	out, err := e.balance(t, p.prefix, v2, nil, "--execute", "--yes", "--threshold", "1")
 	require.NoError(t, err, out)
 	require.NotEmpty(t, balanceChunks(t, e, p.prefix, v2), "the balance stored chunks of its own:\n%s", out)

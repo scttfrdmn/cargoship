@@ -87,7 +87,9 @@ func TestBalance_AMovedFileOfACompactedVersionRestoresWithItsMode(t *testing.T) 
 	modes := map[string]os.FileMode{"f000.dat": 0o600, "f001.dat": 0o755, "f002.dat": 0o640, "f003.dat": 0o700}
 	want := map[string]string{}
 	for i := range 4 {
-		want[fmt.Sprintf("f%03d.dat", i)] = body("v1", (2-i/2)*8*1024)
+		// #2629: the smaller two of 4 KiB, so that moving one of the larger,
+		// from v2's chunk, still lowers the imbalance.
+		want[fmt.Sprintf("f%03d.dat", i)] = body("v1", []int{16, 16, 4, 4}[i]*1024)
 	}
 	src := writeSourceTree(t, want)
 	for name, mode := range modes {

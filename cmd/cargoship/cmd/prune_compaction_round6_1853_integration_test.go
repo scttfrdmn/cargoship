@@ -35,7 +35,7 @@ func TestPrune_ABalanceDuringTheLegacyRemovalIsntOverwritten(t *testing.T) {
 	e := newUploadEmulator(t)
 	balanceSettings(t)
 	const prefix = "legacy-removal-balance"
-	_, ids, dataset := legacyChain(t, e, prefix, 2)
+	_, ids, dataset := legacyChangingChain(t, e, prefix, 2, 2) // #2629: v2's two files to move
 	pruned, kept := ids[0], ids[1]
 
 	atWrite, release, balanced := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -125,7 +125,7 @@ func TestPrune_AFailedRestoreAfterTheLegacyRemovalDoesntSayToStoreTheBackup(t *t
 	e := newUploadEmulator(t)
 	balanceSettings(t)
 	const prefix = "legacy-removal-unread"
-	_, ids, dataset := legacyChain(t, e, prefix, 2)
+	_, ids, dataset := legacyChangingChain(t, e, prefix, 2, 2) // #2629: v2's two files to move
 	pruned, kept := ids[0], ids[1]
 
 	atWrite, release, balanced := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -162,6 +162,7 @@ func TestPrune_AFailedRestoreAfterTheLegacyRemovalDoesntSayToStoreTheBackup(t *t
 	require.True(t, race.fired.Load(), "the prune stored its compaction:\n%s", out)
 	<-balanced
 	require.NoError(t, balanceErr, balanceOut)
+	requireMovedFiles(t, balanceOut)
 	require.True(t, unread.fired.Load(), "the restore's read-back was refused:\n%s", out)
 
 	require.Error(t, err, out)

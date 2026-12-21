@@ -766,7 +766,9 @@ shutdown) stops a sync as it stops an upload
 ([#2314](https://github.com/scttfrdmn/cargoship/issues/2314)): it keeps what
 it stored, saves its partial manifest and its local resume state, aborts its
 open multipart uploads, and exits `130` or `143` naming
-`cargoship resume <upload-id>`. A signal before its first write stores and
+`cargoship resume <upload-id>`, with the `--trust-manifest-key` and
+`--trust-plaintext-manifest` the sync was run with when it builds on a version
+([#2620](https://github.com/scttfrdmn/cargoship/issues/2620)). A signal before its first write stores and
 saves nothing, and says to run the sync again. Before, the signal killed it: nothing was
 saved, a chunk's open multipart upload kept billing its parts, and the resume
 uploaded everything again. A sync now saves its partial manifest beside its
@@ -776,15 +778,23 @@ sync with `--writer-id` saves none, since a fleet writer's role can't delete
 it, so the resume of one uploads its changes again.
 
 A signal once the sync started, but before it stored anything in S3, leaves only
-its local resume state, and the error says so: `cargoship resume <upload-id>`
-starts the upload over, as running the sync again does, and
+its local resume state, and the error says so: `cargoship resume <upload-id>`,
+with the sync's trust flags, starts the upload over, as running the sync again does, and
 `cargoship resume clean <upload-id>` removes the state. Before v0.55.0 it said
 the sync kept what it stored and its partial manifest, which `cargoship delete`
 removes, though S3 held nothing of it
 ([#2627](https://github.com/scttfrdmn/cargoship/issues/2627)).
 
 An interrupted sync can also be resumed, with `cargoship resume <upload-id>`
-([Resuming](/guides/resuming)). A file it stored that is deleted from the
+([Resuming](/guides/resuming)). The resume judges the version the sync builds
+on again, and its local state records no trust, so a sync that needed
+`--trust-manifest-key OLD_KEY_ARN` (after a change of KMS key) or
+`--trust-plaintext-manifest` needs it on the resume too:
+`cargoship resume <upload-id> --trust-manifest-key OLD_KEY_ARN`. Since v0.55.0
+`cargoship resume` takes both flags, and the sync's interruption message names
+them ([#2620](https://github.com/scttfrdmn/cargoship/issues/2620)). Before, it
+took neither, so such a sync couldn't be resumed: run it again instead, which
+uploads its changes as a new upload. A file it stored that is deleted from the
 source before the resume is left out of the version. With `--track-deletes`
 the version records the file deleted, as a sync would, so the dataset no
 longer has it. Without, the previous version's copy stands, as it does for any
@@ -1381,6 +1391,18 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
   an encrypted one warns of it on stderr, even under `--quiet`, a sync that records
   only deletions and a `--force` full version too
   ([#1888](https://github.com/scttfrdmn/cargoship/issues/1888)).
+- Since v0.54.0 a sync builds only on encrypted versions sealed under its own
+  `--kms-key-id`, or a key `--trust-manifest-key` names, and judges a version it
+  seals over a plaintext one by the key of the data below
+  ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363),
+  [#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). So after a move
+  to a new key, including an alias re-pointed at one, pass
+  `--trust-manifest-key OLD_KEY_ARN` on each run, and on the
+  `cargoship resume <upload-id>` of an interrupted one (since v0.55.0,
+  [#2620](https://github.com/scttfrdmn/cargoship/issues/2620)), while a version under the old
+  key is in the chain, or write one full version under the new key with `sync
+  --force --kms-key-id NEW --encrypt-manifest`, after which no run needs it. See
+  [Envelope-encrypt the manifest](/guides/features/encryption#envelope-encrypt-the-manifest).
 - Once a dataset is encrypted, a sync without the same options fails rather than writing
   the next version under weaker encryption. `--force` writes a full version instead. It
   continues the dataset ([#1454](https://github.com/scttfrdmn/cargoship/issues/1454)),
