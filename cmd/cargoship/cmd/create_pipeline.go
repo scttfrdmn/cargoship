@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
@@ -817,7 +818,12 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	if costMgr != nil {
 		loads := make([]budgetLoad, 0, len(sourceDirs))
 		for _, dir := range sourceDirs {
-			files, sErr := manifest.ScanLocalFiles(dir)
+			dirConfig := *pipelineConfig
+			dirConfig.SourcePath = dir
+			// #2609: the files the pipeline stores, a resumed incremental's
+			// change set (IncludeOnlyFiles) and none an exclusion it resumes
+			// with matches, as `cargoship resume`'s gate scans them (#2097).
+			files, sErr := gateScan(dir, &dirConfig)
 			if sErr != nil {
 				return gateScanError("upload", dir, sErr) // #1682
 			}
@@ -825,8 +831,6 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			for _, f := range files {
 				dirBytes += f.Size
 			}
-			dirConfig := *pipelineConfig
-			dirConfig.SourcePath = dir
 			load := budgetLoad{sizeGB: float64(dirBytes) / (1024 * 1024 * 1024),
 				objects: gateObjects(ctx, &dirConfig, dir, len(files)), classes: autoTierClasses(pipelineConfig.TierSelector)}
 			load.small = smallFiles(load.objects, files)                     // #2198
@@ -2563,7 +2567,7 @@ func autoDetectResumeUploadID(ctx context.Context, lister s3.ListObjectsV2APICli
 	partials := map[string]*partial{}
 	completed := map[string]bool{}
 	for _, listPrefix := range manifest.UploadsPrefixes(prefix) {
-		pager := s3.NewListObjectsV2Paginator(lister, &s3.ListObjectsV2Input{
+		pager := s3list.NewListObjectsV2Paginator(lister, &s3.ListObjectsV2Input{
 			Bucket: aws.String(bucket), Prefix: aws.String(listPrefix),
 		})
 		for pager.HasMorePages() {

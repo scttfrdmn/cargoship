@@ -20,6 +20,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/dustin/go-humanize"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -2359,7 +2360,7 @@ func judgedEmptied(prev, ids []string) []string {
 // listed by. It is zero when the listing fails or doesn't hold key, which
 // leaves the next cycle on #1643's rule (emptiedByBalance).
 func manifestListed(ctx context.Context, client s3ListObjectsAPI, bucket, key string) time.Time {
-	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(key),
+	out, err := s3list.ListObjectsV2(ctx, client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(key),
 		MaxKeys: aws.Int32(1)})
 	if err != nil || len(out.Contents) == 0 || aws.ToString(out.Contents[0].Key) != key {
 		return time.Time{}
@@ -2391,7 +2392,7 @@ func goneUploads(ctx context.Context, client s3ListHeadAPI, bucket, prefix strin
 	lps := manifest.UploadsPrefixes(prefix)
 	present := make(map[string]bool)
 	for _, lp := range lps {
-		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
 			Prefix: aws.String(lp), Delimiter: aws.String("/")})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
@@ -2949,7 +2950,7 @@ func listVersionManifests(ctx context.Context, client s3ListObjectsAPI, bucket, 
 // listRootManifests is listVersionManifests of root, one of upload id's
 // roots, alone.
 func listRootManifests(ctx context.Context, client s3ListObjectsAPI, bucket, root, id string, l *expiredListing) error {
-	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+	pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
 		Prefix: aws.String(root), Delimiter: aws.String("/")})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
@@ -3413,7 +3414,7 @@ func listExpired(ctx context.Context, client s3ListObjectsAPI, bucket, prefix st
 		objects: make(map[string]manifest.ObjectStamp, len(chain)), finals: make(map[string][]string, len(chain))}
 	stored := make(map[string]bool, len(want))
 	for _, lp := range lps {
-		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
+		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {

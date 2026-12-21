@@ -24,6 +24,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/zstdlimit"
 )
 
@@ -1134,7 +1135,7 @@ func (s *StoredUploads) listsManifest(ctx context.Context, root string) (bool, e
 		Delimiter: aws.String("/"), MaxKeys: aws.Int32(1000)}
 	seen := map[string]bool{}
 	for {
-		out, err := s.c.ListObjectsV2(ctx, in)
+		out, err := s3list.ListObjectsV2(ctx, s.c, in)
 		if err != nil {
 			return false, err
 		}

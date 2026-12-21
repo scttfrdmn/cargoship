@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go/middleware"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
@@ -291,7 +292,7 @@ type listedManifest struct {
 // listedStamp returns the object a listing finds at key, with found false
 // when none is there.
 func listedStamp(ctx context.Context, client s3ListObjectsAPI, bucket, key string) (listedManifest, bool, error) {
-	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(key),
+	out, err := s3list.ListObjectsV2(ctx, client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(key),
 		MaxKeys: aws.Int32(1)})
 	if err != nil {
 		return listedManifest{}, false, err

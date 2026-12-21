@@ -8,7 +8,9 @@ command manages those saved states. The full flag list lives in the
 
 This page is about `cargoship upload`. A `sync` that fails has nothing to resume:
 it writes no version, and the next `sync` compares against the last good version
-and uploads whatever is still missing.
+and uploads whatever is still missing. Since v0.54.0, a `sync` stopped by a
+signal is different: its error says how to continue, most often with
+`cargoship resume <upload-id>` (see [How it works](#how-it-works)).
 
 ## In short
 
@@ -115,7 +117,13 @@ its open multipart uploads, and exits `130` or `143`. Neither takes
 `--resume`, so the error names the way on:
 
 - **`sync`**: `cargoship resume <upload-id>` continues it, skipping what it
-  stored. A sync with `--writer-id`, the fleet's layout, saves no partial
+  stored. A sync stopped once it started, but before it stored anything in
+  S3, keeps only its local resume state, and its error says so:
+  `cargoship resume <upload-id>` starts the upload over, as running the sync
+  again does, and `cargoship resume clean <upload-id>` removes the state.
+  Before v0.55.0 that error said it kept what it stored and its partial
+  manifest, which `cargoship delete` removes
+  ([#2627](https://github.com/scttfrdmn/cargoship/issues/2627)). A sync with `--writer-id`, the fleet's layout, saves no partial
   manifest, since a writer's role can't delete one, so its resume uploads the
   changes again. Running the sync again instead uploads the changes as a new
   upload, and leaves the interrupted one's objects until `cargoship delete`
@@ -1761,11 +1769,22 @@ v0.52.0 it left them open and reported success.
 ### Copies at the bucket root from before v0.52.0
 
 Before v0.52.0 a direct upload to a prefix that cleans to the bucket root
-(`s3://b/x/..`, `s3://b/.`) stored each file at the bucket root's
-`uploads/<upload-id>/files/…`, the key `path.Join` gave it, apart from its
-manifests under `x/../uploads/<upload-id>/`. Nothing tells such a key from a
-bucket-root upload's, so `restore` and `verify` look for the file under the
-prefix as typed, and don't find it
+(`s3://b/x/..`, `s3://b/.`) stored each file under the bucket root's
+`uploads/<upload-id>/`, the key `path.Join` gave it, apart from its manifests
+under `x/../uploads/<upload-id>/`. They are laid out as the release that
+stored them laid them out:
+
+- in its `files/`, `uploads/<upload-id>/files/<path>`, for a release from
+  v0.44.0;
+- directly under it, `uploads/<upload-id>/<path>`, for a release from v0.31.0
+  to v0.43.x.
+
+A v0.44.0–v0.51.1 resume of an upload such a release started can leave both.
+A release before v0.31.0 stored each file at `<path>` itself, at the bucket
+root, which these steps don't cover.
+
+Nothing tells such a key from a bucket-root upload's, so `restore` and
+`verify` look for the file under the prefix as typed, and don't find it
 ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)). These copies
 are left by:
 
@@ -1787,26 +1806,45 @@ billed.
 The copies are the files themselves, stored as they were. If the source is
 gone, they may be your only copy.
 `aws s3 cp s3://b/uploads/<upload-id>/files/ <dir> --recursive` downloads
-them, each at its path in the source.
+those a release from v0.44.0 stored, each at its path in the source, and
+`aws s3 cp s3://b/uploads/<upload-id>/ <dir> --recursive` those a release
+from v0.31.0 to v0.43.x stored.
 
 To remove them, for each upload ID:
 
 1. Make sure the files are stored elsewhere first. `cargoship verify --deep`
    must pass on the resumed upload, or on a new upload of the files to the
    prefix you meant (from the source, or from the copies you downloaded).
-2. List what is there: `aws s3 ls s3://b/uploads/<upload-id>/ --recursive`.
-   Every key must be under `uploads/<upload-id>/files/`. A bucket-root upload
-   with the same ID is unlikely, but possible. If the listing shows a
-   `manifest…` object, or anything else outside `files/`, that upload is
-   stored there too: remove nothing.
-3. Remove them: `aws s3 rm s3://b/uploads/<upload-id>/files/ --recursive`.
-4. On a versioned bucket, `rm` adds a delete marker, and each object stays as
-   a noncurrent version, still billed.
-   `aws s3api list-object-versions --bucket b --prefix uploads/<upload-id>/files/`
+2. List what is there, one key per line:
+   `aws s3api list-objects-v2 --bucket b --prefix 'uploads/<upload-id>/' --query 'Contents[].[Key]' --output text > keys.txt`.
+   A bucket-root upload with the same ID is unlikely, but possible, so the
+   rule to stop is strict:
+   - If the listing shows any `manifest…` object directly in
+     `uploads/<upload-id>/`, a `manifest.partial…` one included, STOP: a
+     bucket-root upload is stored there too. Remove nothing under it.
+   - Leave each key in an upload root below it,
+     `uploads/<upload-id>/<dir>/uploads/<other-id>/…`, unless you know the
+     source had that path: delete its line from `keys.txt`. It may be
+     another upload's, as [Copies a direct upload before v0.44.0
+     left](#copies-a-direct-upload-before-v0-44-0-left) says.
+
+   The rest are the copies: under `files/` for a release from v0.44.0, and
+   directly under `uploads/<upload-id>/` for one from v0.31.0 to v0.43.x.
+3. Remove them key by key, each exactly as listed:
+
+   ```bash
+   while IFS= read -r key; do
+     aws s3api delete-object --bucket b --key "$key"
+   done < keys.txt
+   ```
+
+4. On a versioned bucket, `delete-object` adds a delete marker, and each
+   object stays as a noncurrent version, still billed.
+   `aws s3api list-object-versions --bucket b --prefix 'uploads/<upload-id>/' --query 'Versions[].[Key,VersionId]' --output text`
    lists the versions, and
    `aws s3api delete-object --bucket b --key <key> --version-id <version-id>`
-   deletes one. A lifecycle rule with `NoncurrentVersionExpiration` expires
-   them instead.
+   deletes one, after the same check. A lifecycle rule with
+   `NoncurrentVersionExpiration` expires them instead.
 
 ### Copies a direct upload before v0.44.0 left
 

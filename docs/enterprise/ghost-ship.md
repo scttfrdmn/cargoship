@@ -1239,7 +1239,10 @@ both SHA-256 digests:
   sidecars exist: `new.yaml.sig` (or `--signature`) and `deployed.yaml.sig`.
 
 A widening prints `WIDENS-SCOPE:` lines instead, since `allow_scope_expansion: true`
-permits it; `--strict` fails on those too.
+permits it; `--strict` fails on those too. So does the `WARN: s3_config.kms_key_id:`
+line of a move to a new KMS key that `trust_manifest_keys` doesn't cover (see
+[Moving a fleet to a new KMS key](#moving-a-fleet-to-a-new-kms-key)), which the agent
+adopts and every cycle of then refuses.
 
 ::: warning Upgrade agents before re-signing
 Run v0.46.0 or later on every agent before you re-sign its config with
@@ -1378,7 +1381,15 @@ the old one. Each cycle then refuses to build on it, stores nothing, and puts th
 the source's `last_error`. The same holds for a config that turns on `encrypt_manifest`
 with a new `kms_key_id` over plaintext versions whose data is under the old key. To avoid
 that, list the old key in the same signed config, in `trust_manifest_keys`
-([#2416](https://github.com/scttfrdmn/cargoship/issues/2416)):
+([#2416](https://github.com/scttfrdmn/cargoship/issues/2416)). Since v0.55.0,
+`validate-config new.yaml --baseline deployed.yaml` warns of a config that moves the key
+with `encrypt_manifest` and doesn't list the baseline's key, naming it, so `--strict`
+fails on it before you sign
+([#2612](https://github.com/scttfrdmn/cargoship/issues/2612)). Before, it printed
+`OK: config is valid`, and the refusals came from the cycles' `last_error` after the
+rollout. A move from or to an alias gets a `NOTE:` line instead, since the configs don't
+show which key an alias names: list the key ARN the baseline's alias named, unless it is
+the new key.
 
 ```yaml
 version: 8                  # bumped, as on every change

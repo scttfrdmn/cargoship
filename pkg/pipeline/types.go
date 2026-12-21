@@ -774,6 +774,11 @@ type Result struct {
 	// DirectUpload is set when the run stored each file as its own object
 	// (direct mode) rather than packing files into chunks (#1294).
 	DirectUpload bool
+	// StoredData is set when the run stored a chunk or a direct file
+	// (markFirstStored), so an interrupted run's command can say whether S3
+	// holds anything of it (#2627). A run stopped before its first store
+	// holds nothing there; its open multipart uploads are aborted.
+	StoredData bool
 	// StoredByClass is what the run stored in each storage class, counting what
 	// a resume found already stored (#1497). With --auto-tier the chunks, or the
 	// direct objects, land in different classes, and the budget ledger records

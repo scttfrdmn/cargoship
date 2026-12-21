@@ -26,6 +26,7 @@ import (
 	"github.com/aws/smithy-go/middleware"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
@@ -275,6 +276,7 @@ func (r *rebalanceRecord) rebalanceOf(after map[string]listedObject, confirmed [
 	}
 	classes := map[string]bool{}
 	first := true
+	var small pricingfallback.SmallObjects // #2608: each chunk billed as S3 bills it
 	for _, k := range r.newKeys {
 		id, ok := r.upload.balanceChunk(k)
 		if !ok {
@@ -292,8 +294,10 @@ func (r *rebalanceRecord) rebalanceOf(after map[string]listedObject, confirmed [
 			rb.Class = o.class
 			rb.Bytes += o.size
 			rb.Objects++
+			small.Add(o.size)
 		}
 	}
+	rb.Small = &small
 	switch {
 	case rb.Objects == 0:
 		return rb, "the listing after it finds none of its new chunks"

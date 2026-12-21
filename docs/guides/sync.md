@@ -775,6 +775,14 @@ recorded, which needs `s3:DeleteObject`, as a failed sync's cleanup does. A
 sync with `--writer-id` saves none, since a fleet writer's role can't delete
 it, so the resume of one uploads its changes again.
 
+A signal once the sync started, but before it stored anything in S3, leaves only
+its local resume state, and the error says so: `cargoship resume <upload-id>`
+starts the upload over, as running the sync again does, and
+`cargoship resume clean <upload-id>` removes the state. Before v0.55.0 it said
+the sync kept what it stored and its partial manifest, which `cargoship delete`
+removes, though S3 held nothing of it
+([#2627](https://github.com/scttfrdmn/cargoship/issues/2627)).
+
 An interrupted sync can also be resumed, with `cargoship resume <upload-id>`
 ([Resuming](/guides/resuming)). A file it stored that is deleted from the
 source before the resume is left out of the version. With `--track-deletes`

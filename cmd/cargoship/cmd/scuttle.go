@@ -15,6 +15,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -168,7 +169,7 @@ Examples:
 				listInput.Prefix = aws.String(prefix)
 			}
 
-			paginator := s3.NewListObjectsV2Paginator(s3Client, listInput)
+			paginator := s3list.NewListObjectsV2Paginator(s3Client, listInput)
 			for paginator.HasMorePages() {
 				page, err := paginator.NextPage(ctx)
 				if err != nil {

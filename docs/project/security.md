@@ -182,13 +182,13 @@ reader then judges the key against the dataset's:
   under a KMS key, and that encrypted version's key. Data outside KMS there is no
   evidence, since a dataset written without a KMS key may be encrypted from some
   version on. A key there that isn't the seal key is refused unless both keys are
-  trusted, as for any change of key. Before v0.54.0's release only the first
-  evidence counted ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)).
-  Someone who may write to the bucket and seal under a key you may decrypt with
-  could then store a plaintext version over the dataset's versions, with its data
+  trusted, as for any change of key. Every evidence counts, not only the first
+  ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). Otherwise
+  someone who may write to the bucket and seal under a key you may decrypt with
+  could store a plaintext version over the dataset's versions, with its data
   under their key, and a version sealed under their key over it, say one that
-  tombstones files. Every read accepted that chain, since the only evidence for the
-  change of key was objects under their key, which they had stored.
+  tombstones files. A read that judged only the first evidence would accept that
+  chain, since that evidence is objects under their key, which they stored.
   A version there that stores no data of its own, as a deletion-only version
   `dataset prune` compacted, is judged by the pruned versions' objects it names
   ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)). Their manifests
@@ -219,10 +219,10 @@ reader then judges the key against the dataset's:
   delete objects in the bucket can make a version so. Since
   [#2569](https://github.com/scttfrdmn/cargoship/issues/2569) it leaves the
   version sealed over it unchecked for every read, whatever is trusted, as a
-  failed `HEAD` there does (#2541, below). Before, with every version below it
-  unseen the walk passed on the seal key alone, so a version planted under the
-  planter's key over the dataset's own, its objects deleted, was read for its
-  own data with no flag and no note. The ways out are to store the missing
+  failed `HEAD` there does (#2541, below). Were it passed over, a walk with
+  every version below it unseen would pass on the seal key alone, so a version
+  planted under the planter's key over the dataset's own, its objects deleted,
+  would be read for its own data with no flag and no note. The ways out are to store the missing
   objects again under the KMS key their version's manifest records (when it
   records none, under the dataset's, and its manifests too unless they are
   stored under it already), or to write a full version (`sync --force`). That is the cost for a genuine dataset too: one that lost a
@@ -233,37 +233,37 @@ reader then judges the key against the dataset's:
   would. A writer that S3 refuses the `HEAD`s (403) can't tell whether they
   are there, and S3 refuses a write-only fleet writer, which may read no data
   ([#613](https://github.com/scttfrdmn/cargoship/issues/613)), each one: it
-  judges such a version by the key its manifest records, as before, and notes
+  judges such a version by the key its manifest records, and notes
   that it couldn't check the data. A read that may read the data checks it,
   and refuses a version sealed over it if the data isn't there. The sealed version's own data,
-  when it isn't seen, is judged as each object of it is read, as before. For a
+  when it isn't seen, is judged as each object of it is read. For a
   version that names pruned versions' objects as its own
   ([#2495](https://github.com/scttfrdmn/cargoship/issues/2495)), one of those
   read under another KMS key than the seal key is a change of key, refused
   unless both keys are trusted. Since
   [#2579](https://github.com/scttfrdmn/cargoship/issues/2579) that holds whether
   or not its samples were seen, and for each object it names under another
-  upload's root: before, with its samples seen, trusting the seal key alone
-  read such an object, with a note. A
+  upload's root, so trusting the seal key alone doesn't read such an object. A
   chain with no version sealed over a plaintext one still reads when a
   version's objects are lost (#1634): a read of a lost object fails.
   A version there whose data is under one KMS key, while its manifest records
   another for it, is a change of key between the two, which reads only with
   both keys trusted, and a writer under the data's key refuses it unless the
   recorded key is trusted too
-  ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)). Before, only
-  the data's key was judged. So someone who may store objects in the bucket
-  stored a version's data again under their key, and its manifest, as it was,
-  under that key too, which the version's own check accepts. A version sealed
-  under their key over it then passed every read with no flag: its data
-  matched the seal key. The two keys disagree, which is the evidence. A
+  ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)). Judging the
+  data's key alone isn't enough: someone who may store objects in the bucket
+  could store a version's data again under their key, and its manifest, as it
+  was, under that key too, which the version's own check accepts. A version
+  sealed under their key over it would then pass every read with no flag, its
+  data matching the seal key. The two keys disagree, which is the evidence. A
   manifest that records an alias, as `--kms-key-id alias/my-key` writes, is
   judged by the key the alias names now: the read or the writer asks KMS
   (`kms:DescribeKey`, once for each alias it meets). So an alias re-pointed
   since that data was stored is a change of key too, and needs both keys
   trusted, as a writer's re-point does (above). One that may not resolve the
   alias, because `kms:DescribeKey` is denied, the alias isn't found, or it has
-  no KMS client, notes the alias and judges the version as before, except
+  no KMS client, notes the alias and judges the version by the key its data
+  is under, except
   below a version sealed over it, where data S3 dates after that manifest
   shows no key (#2562, below). Any other
   failure leaves the version sealed over it unchecked instead, and a writer
@@ -282,12 +282,13 @@ reader then judges the key against the dataset's:
   sealed over it unchecked for every read, whatever is trusted, and a writer
   refuses it: no CargoShip writer since v0.52.0 stores that, and data outside
   KMS shows nothing of the key it was stored under, so trusting a key, the
-  account's `aws/s3` key or any other, doesn't vouch for it. Before, a read
-  that trusted the seal key and plaintext manifests read it. The ways out are
+  account's `aws/s3` key or any other, doesn't vouch for it, and neither
+  does `--trust-plaintext-manifest`. The ways out are
   to store that data again under the key its manifest records (`aws s3 cp`
   with `--sse aws:kms --sse-kms-key-id KEY`, onto itself), or to write a full
-  version (`sync --force`). Older data outside KMS may be a resume's, and is
-  judged as before: before v0.51.0 a `resume` could add `--kms-key-id` to an
+  version (`sync --force`). Older data outside KMS may be a resume's, so it
+  doesn't leave the version sealed over it unchecked: before v0.51.0 a `resume`
+  could add `--kms-key-id` to an
   upload started without it (#1527, below), and until v0.52.0 a `create upload
   --resume` without the upload's `--kms-key-id` stored the rest of its chunks
   with SSE-S3 ([#1624](https://github.com/scttfrdmn/cargoship/issues/1624)).
@@ -321,8 +322,9 @@ reader then judges the key against the dataset's:
     involved trusted
     ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586), below).
   - A version whose manifest records an alias, read or written by a role that
-    may not resolve it. It notes the alias and reads as before, so for that
-    role a change of key stays open, except for data S3 dates after the
+    may not resolve it. It notes the alias and judges the version by the key
+    its data is under, so for that role a change of key stays open, except
+    for data S3 dates after the
     manifest below a sealed version (#2562, below). Give it
     `kms:DescribeKey` on the alias.
     The check of data outside KMS (above) applies to it either way.
@@ -422,9 +424,9 @@ says how to trust them: a change of key is trusted only when both keys are
   someone planting a manifest writes. Readers refuse it, naming both keys, until
   you pass `--trust-manifest-key OLD_KEY_ARN --trust-manifest-key NEW_KEY_ARN` to
   say both keys are the dataset's. Trusting one of them isn't enough
-  ([#2415](https://github.com/scttfrdmn/cargoship/issues/2415)). Before v0.54.0's
-  release a read charged the change to the new key alone, so trusting your own key
-  accepted a version under it built on one sealed under any other key: someone
+  ([#2415](https://github.com/scttfrdmn/cargoship/issues/2415)). A read that
+  charged the change to the new key alone would, once you trust your own key,
+  accept a version under it built on one sealed under any other key: someone
   could store that older version in place, leaving files out. A key in the refusal
   that you don't know means the dataset was tampered with. The flag is repeatable,
   or takes a comma list, of key ARNs or key IDs, not aliases. The versions
@@ -452,7 +454,7 @@ says how to trust them: a change of key is trusted only when both keys are
     run, while a plaintext version whose data is under the old key is in the
     chain it builds on.
 
-  Before v0.54.0's release neither needed a flag. After more than one move with
+  v0.53.0, which judged no seal key, needed neither flag. After more than one move with
   plaintext manifests, every key of the moves must be trusted. A full version
   under the newest key ends both.
 
@@ -526,8 +528,8 @@ says how to trust them: a change of key is trusted only when both keys are
   - A version sealed over a plaintext one is judged as a read judges it: by the
     key of each data under a KMS key at or below the plaintext version, down to
     the first encrypted version
-    ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). Before v0.54.0's
-    release a writer judged only the first one. A
+    ([#2515](https://github.com/scttfrdmn/cargoship/issues/2515)). v0.53.0's
+    writers judged no key. A
     writer refuses each such key unless it is its own or trusted, and it judges the
     version it would seal over a plaintext HEAD the same way. A deletion-only
     version there whose manifest is stored under the writer's key doesn't stop
@@ -656,10 +658,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   as for a change between encrypted versions
   ([above](#encrypted-manifests-and-the-key-they-are-sealed-under)). That is what
   an `upload --incremental` without `--encrypt-manifest`, by a release before
-  v0.52.0, stored after a key change. Before v0.54.0's release that version got
-  a warning only, and its data alone was checked. So someone who may seal under
-  another key could store the encrypted version below it again, naming no data:
-  reads passed with no flag, and a restore left that version's files out. One
+  v0.52.0, stored after a key change. v0.53.0 gave that version a warning only,
+  and checked its data alone. So someone who may seal under another key could
+  store the encrypted version below it again, naming no data: v0.53.0's reads
+  passed with no flag, and a restore left that version's files out. One
   written before v0.52.0 under the envelope's key, but not the data's, still
   gets a warning. One written before v0.52.0 that records no data key, as an
   `upload --incremental` without `--kms-key-id` stored it and its data under the
@@ -756,12 +758,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   when a version further below has its data under that key. A writer sealing
   over it refuses it so too. Give the role `kms:DescribeKey` on
   the alias to judge the version by the key the alias names instead. Outside
-  such a walk, the version is judged as before (#2575, above). Before, junk
-  under the planter's key Ka
-  over an older version's first object showed Ka, and a version they sealed
-  under Ka over it matched that. A read with `--trust-plaintext-manifest`
-  alone, which got past the older version's own check (its manifest stored
-  under another key than its data), so trusted Ka, though no flag named it.
+  such a walk, the role notes the alias and judges the version by the key its
+  data is under (#2575, above). v0.53.0 took such an object's key as its
+  version's. Taken so, junk under the planter's key Ka over an older version's
+  first object would show Ka, and a version they sealed under Ka over it would
+  match that: a read with `--trust-plaintext-manifest` alone, which gets past
+  the older version's own check (its manifest stored under another key than
+  its data), would trust Ka, though no flag named it.
   The junk is passed over now, as an object outside KMS is, and when every
   object found was stored over, an encrypted version above it is left
   unchecked whatever is trusted, as above. Judging such an object takes a
@@ -789,12 +792,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   (#2586, below).
 - **A version's samples under two keys**
   ([#2586](https://github.com/scttfrdmn/cargoship/issues/2586)). Below a
-  version sealed over plaintext ones, the walk judged each version by the
-  first of its sampled objects it found under a KMS key. So junk under Ka
+  version sealed over plaintext ones, a walk that judged each version by the
+  first of its sampled objects found under a KMS key would let junk under Ka
   over that one object, and the version's manifest stored again under Ka
-  after it, matched a version sealed under Ka over it, and a read took no
-  flag, though the version's other samples are under the dataset's key. The
-  walk now compares each sampled object of such a version, the first three
+  after it, match a version sealed under Ka over it, and a read would take
+  no flag, though the version's other samples are under the dataset's key.
+  The walk compares each sampled object of such a version, the first three
   objects its manifest names: one under another KMS key than the one it
   judges the version by is a change of key, refused unless every key
   involved is trusted (the seal key too, when it is neither), and a writer
@@ -899,21 +902,21 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
 
   Below an encrypted version, a `HEAD` of a plaintext version's data that
   fails, either way, hides a key the encrypted version is judged by (#2515).
-  That ended its walk with a refusal of its own key, which
-  `--trust-manifest-key` naming that key alone got past, and with it each key
+  Ending its walk there with a refusal of its own key would let
+  `--trust-manifest-key` naming that key alone past it, and with it each key
   below: anyone who may write to the bucket could store an object with SSE-C
   over a version's data, under the old key of a move, and a read trusting
-  the new key alone passed the move. Since
+  the new key alone would pass the move. Since
   [#2541](https://github.com/scttfrdmn/cargoship/issues/2541) the walk goes on
   below the failure, and judges each key there, and the encrypted version is
   left unchecked whatever is trusted, beside any refusal the walk reaches: run
   the command again, or, if it fails again, store the data again under the
   dataset's key, or write a full version. A `sync` sealing under that key
-  refuses it too, as it refused such a failure before. A `HEAD` of the
+  refuses it too. A `HEAD` of the
   encrypted version's own data that fails, and one of a manifest below whose
   data is outside KMS, hide no key below it: the walk goes on past them too,
   a refusal it reaches stands for them, and otherwise `--trust-manifest-key`
-  with its key gets past them, as before. A version there none of whose data
+  with its key gets past them. A version there none of whose data
   is seen is left unchecked the same way (#2569, above): store its missing
   objects again, or write a full version.
 

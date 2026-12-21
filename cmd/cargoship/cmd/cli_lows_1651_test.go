@@ -222,7 +222,7 @@ var numericFlags = map[string]numericFlag{
 	"download --shard-ids":         {args: []string{"download", "s3://b/p", "SRC", "--shard-ids", "0,-1"}, want: "--shard-ids must be 0 or more"},
 	"download --workers":           {args: []string{"download", "s3://b/p", "SRC", "--workers", "0"}, want: "--workers must be at least 1"},
 	"estimate --bandwidth":         {args: []string{"estimate", "SRC", "--bandwidth", "-1"}, want: "--bandwidth must be 0 (not set) or more"},
-	"estimate --max-prefixes":      {args: []string{"estimate", "SRC", "--max-prefixes", "-1"}, want: "--max-prefixes must be 0 (automatic) or more"},
+	"estimate --max-prefixes":      {args: []string{"estimate", "SRC", "--max-prefixes", "-1"}, want: "--max-prefixes must be 0 (no cap) or more"},
 	"fleet monitor --interval":     {args: []string{"fleet", "monitor", "s3://b/p", "--interval", "-1m"}, want: "--interval must be positive"},
 	"fleet monitor --min-interval": {args: []string{"fleet", "monitor", "s3://b/p", "--min-interval", "-1m"}, want: "--min-interval must be positive"},
 	"fleet monitor --threshold":    {args: []string{"fleet", "monitor", "s3://b/p", "--once", "--threshold", "0s"}, want: "--threshold must be positive"},
