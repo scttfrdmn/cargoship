@@ -1807,6 +1807,10 @@ type ManifestStorageGuard struct {
 	oldData map[string]*oldDataGroup
 	// prejudged holds what JudgeStored refused, by key (#2148).
 	prejudged map[string]error
+
+	// trustedPlaintext and trustedKeys record that Trust, and TrustKeys, let
+	// a refusal through on this run (TrustUsed).
+	trustedPlaintext, trustedKeys bool
 }
 
 // storedManifest is what the guard found for one version's manifest.
@@ -2018,6 +2022,20 @@ func (g *ManifestStorageGuard) Notes() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]string(nil), g.notes...)
+}
+
+// TrustUsed reports whether the guard let a refusal through on request on
+// this run, as its notes say: plaintext, a plaintext manifest's by Trust
+// (--trust-plaintext-manifest); keys, an encrypted one's, or a key's, by
+// TrustKeys (--trust-manifest-key, or the list TrustListedIn names). A
+// flag's effect is per run (the #2614 review, round 4): what a writer stores
+// over or from a manifest a read refuses is stored as that manifest is, so
+// a later read refuses it too, and a writer refuses on a flag only what the
+// flag let through, not every run it is passed to.
+func (g *ManifestStorageGuard) TrustUsed() (plaintext, keys bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.trustedPlaintext, g.trustedKeys
 }
 
 // CheckHead judges the manifest read, the newest version of the chain, as a
@@ -2526,6 +2544,7 @@ func (g *ManifestStorageGuard) checkSealedKeys(ctx context.Context) []error {
 			which = fmt.Sprintf("the encrypted manifests of %d versions this writer builds on, the newest upload %s, are",
 				len(s.ids), s.ids[0])
 		}
+		g.trustedKeys = true
 		g.notes = append(g.notes, fmt.Sprintf("trusted on request (%s): %s sealed under KMS key %s, not this writer's "+
 			"own key %s", g.trustedBy(s.flag), which, s.key, g.writerKeys[0]))
 	}
@@ -2573,6 +2592,7 @@ func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refu
 		}
 		pm := g.manifestOf(ctx, e.below)
 		if flag := g.trustedKey(e.key); flag != "" && e.unshown != nil {
+			g.trustedKeys = true
 			g.notes = append(g.notes, fmt.Sprintf("trusted on request (%s): %v", g.trustedBy(flag), e.unshown))
 			return
 		}
@@ -2588,6 +2608,7 @@ func (g *ManifestStorageGuard) checkKeysBelowPlaintext(ctx context.Context, refu
 					"read (S3 refused the HEAD of %s), records its data under KMS key %s", e.below, e.object,
 					recordedName(e.key, e.alias))
 			}
+			g.trustedKeys = true
 			g.notes = append(g.notes, fmt.Sprintf("trusted on request (%s): %s, not this writer's own key %s",
 				g.trustedBy(flag), what, g.writerKeys[0]))
 			return
@@ -3513,6 +3534,7 @@ func (g *ManifestStorageGuard) sampleRest(ctx context.Context, from int, key str
 // trusted (refuseKey).
 func (g *ManifestStorageGuard) sealedGoesOn(ctx context.Context, key string, pm *storedManifest, o *ownData) bool {
 	if g.trustedKey(key) != "" && g.trustedKey(o.enc.KMSKeyID) != "" {
+		g.trustedKeys = true
 		return true
 	}
 	return g.before(o.stored) && g.storedBefore(ctx, pm)
@@ -4250,6 +4272,7 @@ func (g *ManifestStorageGuard) headFailed(sm *storedManifest, refusal *Unauthent
 		case g.writing && g.trust && !sm.encrypted:
 			// #2404 review round 7, nit 1: a writer, which reads no data,
 			// notes it in the words it gives it in (forWriter).
+			g.trustedPlaintext = true
 			g.notes = append(g.notes, fmt.Sprintf("trusted on request: %v: upload %s: %v", ErrManifestUnchecked,
 				sm.uploadID, sm.err))
 		case passingFailure(sm.err):
@@ -4266,6 +4289,7 @@ func (g *ManifestStorageGuard) headFailed(sm *storedManifest, refusal *Unauthent
 func (g *ManifestStorageGuard) refuse(refusal *UnauthenticatedManifestError) error {
 	if g.trust {
 		refusal.trusted = true // #2591 review, n3
+		g.trustedPlaintext = true
 		g.notes = append(g.notes, "trusted on request: "+refusal.Error())
 		return nil
 	}
@@ -4294,6 +4318,8 @@ func (g *ManifestStorageGuard) uncheckedOf(sm *storedManifest, lookup error) err
 		trusted = slices.ContainsFunc(g.trustKeys, func(k string) bool { return encryption.SameKey(k, sm.src.KeyID) })
 	}
 	if trusted {
+		g.trustedPlaintext = g.trustedPlaintext || !sm.encrypted
+		g.trustedKeys = g.trustedKeys || sm.encrypted
 		g.notes = append(g.notes, fmt.Sprintf("trusted on request: upload %s's manifest %s couldn't be checked against "+
 			"how the data it reads is stored: %v", id, sm.location, lookup))
 		return nil
@@ -4321,11 +4347,13 @@ func (g *ManifestStorageGuard) refuseKey(refusal *ManifestKeyError) error {
 		if what == nil {
 			what = errors.New(refusal.judged())
 		}
+		g.trustedKeys = true
 		g.notes = append(g.notes, fmt.Sprintf("trusted on request (%s): upload %s's encrypted manifest %s is sealed "+
 			"under KMS key %s: %v", g.trustedBy(k), refusal.UploadID, refusal.Location, refusal.Key, what))
 		return nil
 	default:
 		if w := g.trustedKey(refusal.Want); w != "" {
+			g.trustedKeys = true
 			g.notes = append(g.notes, fmt.Sprintf("trusted on request (%s): upload %s's encrypted manifest %s is sealed "+
 				"under KMS key %s, and %s", g.trustedBy(w+" and "+k), refusal.UploadID, refusal.Location, refusal.Key,
 				refusal.judged()))

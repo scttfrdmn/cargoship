@@ -112,7 +112,11 @@ under more than one key, as after a change of key: write a full version
 compaction, store it as it was stored when prune read it. A prune that can't
 tell how to store a compaction, as when the data that shows its key was
 stored over since its manifest, or can't store it under one key, refuses
-before it stores anything, in a dry run too, exit 1.
+before it stores anything, in a dry run too, exit 1. The data a compaction
+is judged by is what it names, not what a version superseded. A flag's
+effect is per run: the compaction of a chain --trust-plaintext-manifest let
+through is stored as the version's manifest was, not under its data's key,
+so a read without the flag refuses it as before.
 
 Before it changes anything, in a dry run too, prune checks that every object
 the kept versions name, as each will be once compacted, is stored. When one

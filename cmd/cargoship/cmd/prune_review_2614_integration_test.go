@@ -83,9 +83,14 @@ func TestPrune_StoresTheCompactionAsItsDataIsStored(t *testing.T) {
 // the compaction found the key it stores under (DataKey) only once it began,
 // and DataKey fails on data stored over since its manifest, which
 // --trust-plaintext-manifest gets past in the chain's judgment. So a dry run
-// passed, exit 0, and the run failed in the compaction. Prune finds it before
-// anything is stored now, in a dry run too, and refuses, exit 1, with nothing
-// changed.
+// passed, exit 0, and the run failed in the compaction. Prune found it
+// before anything is stored, in a dry run too, and refused, exit 1.
+//
+// The #2638 review, round 4: a trust flag's effect is per run. The
+// compaction of a chain the flag let through is stored as the version's
+// manifest was, not under its data's key, so no key needs showing: prune
+// compacts it, and a read without the flag refuses it as before. Without
+// the flag the chain is refused, with nothing changed.
 func TestPrune_RefusesUpFrontAKeyItCantShow(t *testing.T) {
 	e := newUploadEmulator(t)
 	key := e.newKey(t)
@@ -102,18 +107,18 @@ func TestPrune_RefusesUpFrontAKeyItCantShow(t *testing.T) {
 	e.putObject(t, own[0], "cargoship-test 2614 stored over")
 	before := e.keys(t, prefix)
 
-	for _, dry := range []bool{true, false} {
-		args := []string{"--trust-plaintext-manifest"}
-		if dry {
-			args = append(args, "--dry-run")
-		}
-		out, err := e.prune2614(t, prefix, v1.DatasetID, args...)
-		t.Log(out)
-		require.Error(t, err, "dry run %v: the key the compaction is stored under can't be shown:\n%s", dry, out)
-		assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-		assert.ErrorContains(t, err, "refusing to prune dataset "+v1.DatasetID+", so nothing was changed: how to "+
-			"store the compaction of kept version "+v2.UploadID+" can't be told")
-		assert.NotContains(t, out, "Compacted upload")
-		assert.Equal(t, before, e.keys(t, prefix), "dry run %v: nothing written or deleted", dry)
-	}
+	out, err := e.prune2614(t, prefix, v1.DatasetID, "--dry-run")
+	t.Log(out)
+	require.Error(t, err, "without the flag, a read refuses the data stored over:\n%s", out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.Equal(t, before, e.keys(t, prefix), "nothing written or deleted")
+
+	out, err = e.prune2614(t, prefix, v1.DatasetID, "--trust-plaintext-manifest")
+	t.Log(out)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "Compacted upload")
+	assert.Equal(t, key, e.manifestSSEKey(t, prefix, v2.UploadID), "stored as v2's manifest was")
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v2.UploadID
+	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+	require.Error(t, err, "a read without the flag refuses the compaction as it refused the chain:\n%s", out)
 }

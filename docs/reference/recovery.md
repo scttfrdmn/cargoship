@@ -715,9 +715,10 @@ compacted a planted version, stored the compaction under the dataset's key, and
 deleted the data of the files the plant recorded deleted, and `verify --deep`
 then passed. For a genuine manifest, pass `dataset prune`
 `--trust-plaintext-manifest`. A kept version it compacts is then stored again
-under the key its data is stored under, and readers trust it without the flag.
-A kept version it doesn't compact stays as it was. If the manifest isn't
-genuine, treat it as an incident, as above, before you prune.
+as its manifest was, and readers still refuse it without the flag: store it
+again under its data's key, as above, to have them trust it. A kept version
+it doesn't compact stays as it was. If the manifest isn't genuine, treat it
+as an incident, as above, before you prune.
 
 #### Data stored over since its manifest
 

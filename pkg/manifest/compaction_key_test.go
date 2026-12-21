@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 		name    string
 		chain   []chainVersion
 		headErr map[string]error
+		named   []string // the versions whose data the compaction names; nil for each with data
 		want    ObjectEncryption
 		object  string
 		keys    bool // ErrCompactionKeys
@@ -52,6 +54,19 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 				{id: "v2", manifest: at(k2), data: data(k2), claim: k2.KMSKeyID},
 				{id: "v1", manifest: at(k1), data: data(k1), claim: k1.KMSKeyID}},
 			keys: true},
+		// The #2638 review, round 4, 1: a version's own samples can be data
+		// a later version superseded, which the compaction doesn't name
+		// and prune deletes. v2 stored every file again under K2.
+		{name: "the key of what it names, not of data a later version superseded",
+			chain: []chainVersion{{id: "v3", manifest: at(k2), claim: k2.KMSKeyID},
+				{id: "v2", manifest: at(k2), data: data(k2), claim: k2.KMSKeyID},
+				{id: "v1", manifest: at(k1), data: data(k1), claim: k1.KMSKeyID}},
+			named: []string{"v2"}, want: k2, object: chunkOf("v2")},
+		{name: "a HEAD S3 refused of data it doesn't name is no matter",
+			chain: []chainVersion{{id: "v3", manifest: at(k2), claim: k2.KMSKeyID},
+				{id: "v2", manifest: at(k2), data: data(k2), claim: k2.KMSKeyID},
+				{id: "v1", manifest: at(k1), data: data(k1), claim: k1.KMSKeyID}},
+			headErr: map[string]error{chunkOf("v1"): denied}, named: []string{"v2"}, want: k2, object: chunkOf("v2")},
 		{name: "none, for data outside KMS",
 			chain: []chainVersion{{id: "v2", manifest: at(sses3), data: data(sses3)},
 				{id: "v1", manifest: at(sses3), data: data(sses3)}}},
@@ -73,7 +88,7 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 			f.headErr = tc.headErr
 			merged := &Manifest{UploadID: tc.chain[0].id, Prefix: "p"}
 			for _, v := range tc.chain {
-				if v.data != nil {
+				if v.data != nil && (tc.named == nil || slices.Contains(tc.named, v.id)) {
 					merged.Chunks = append(merged.Chunks, ChunkEntry{S3Key: chunkOf(v.id)})
 				}
 			}

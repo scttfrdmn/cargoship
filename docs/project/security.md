@@ -673,9 +673,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   how to store a compaction, as when the data that shows its key was stored
   over since its manifest, refuses before it stores anything, in a dry run
   too.
-  `--trust-plaintext-manifest` prunes such a chain anyway. The compaction it
-  then stores is under its data's key, so readers trust it without the flag.
-  Pass the flag only once you know the manifest is genuine.
+  `--trust-plaintext-manifest` prunes such a chain anyway. A flag's effect is
+  per run, and never launders: the compaction it then stores is stored as the
+  version's manifest was, not under its data's key, so readers still refuse it
+  without the flag. Pass the flag only once you know the manifest is genuine.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
   version that builds on a version whose manifest is encrypted is judged against

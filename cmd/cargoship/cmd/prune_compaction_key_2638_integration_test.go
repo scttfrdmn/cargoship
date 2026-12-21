@@ -185,3 +185,73 @@ func TestPrune_UndoesACompactionAsTheVersionWasStored(t *testing.T) {
 		"as the version was stored, not as the compaction is (under %s)", aws.ToString(head.SSEKMSKeyId))
 	assert.Empty(t, aws.ToString(head.SSEKMSKeyId))
 }
+
+// TestPrune_CompactsByTheKeyOfWhatItNames pins the #2638 review, round 4,
+// 1: a compaction that names no data of its own under a KMS key is judged
+// by each object it names, and CompactionKey took the keys of each chain
+// version's own sampled data instead. Those can be data a later version
+// superseded, which the compaction doesn't name and prune deletes: v1's
+// under K1, after v2 stored every file again under K2, and v3 deleted one.
+// The prune was refused, exit 1, for a change of key the compaction names
+// nothing of. It is compacted under K2 now, and the dataset reads.
+func TestPrune_CompactsByTheKeyOfWhatItNames(t *testing.T) {
+	e := newUploadEmulator(t)
+	k1, k2 := e.newKey(t), e.newKey(t)
+	const prefix = "compaction-named-2638"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2638 named a\n",
+		"b.txt": "cargoship-test 2638 named b\n"})
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k1, "--track-deletes"))
+	later := time.Now().Add(time.Minute)
+	touchFile(t, src, "a.txt", "cargoship-test 2638 named a, again\n", later)
+	touchFile(t, src, "b.txt", "cargoship-test 2638 named b, again\n", later)
+	touchFile(t, src, "c.txt", "cargoship-test 2638 named c\n", later)
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k2, "--track-deletes"))
+	require.NoError(t, os.Remove(filepath.Join(src, "c.txt")))
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k2, "--track-deletes"))
+	vs := deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 3)
+	require.Empty(t, vs[2].Files, "a deletion-only version")
+	require.Len(t, vs[1].Files, 3, "a version that stored every file again")
+
+	out, err := e.prune2614(t, prefix, vs[0].DatasetID)
+	t.Log(out)
+	require.NoError(t, err, "the compaction names nothing under K1:\n%s", out)
+	require.Contains(t, out, "Compacted upload")
+	assert.Equal(t, k2, e.manifestSSEKey(t, prefix, vs[2].UploadID), "under the key of the data it names")
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + vs[2].UploadID
+	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Deep verification PASS")
+	restoresAll(t, url, map[string]string{"a.txt": "cargoship-test 2638 named a, again\n",
+		"b.txt": "cargoship-test 2638 named b, again\n"})
+}
+
+// TestPrune_ATrustedCompactionIsStoredAsTheHeadWas pins the #2638 review,
+// round 4, 2: a trust flag's effect is per run and never launders. A head a
+// read refuses, stored outside KMS over data under the dataset's key, and
+// compacted with --trust-plaintext-manifest, was stored under that key, as
+// its data is: a possibly planted head, trusted by every read after, with
+// no flag. The compaction is stored as the head was, and a read without the
+// flag refuses it as before.
+func TestPrune_ATrustedCompactionIsStoredAsTheHeadWas(t *testing.T) {
+	e := newUploadEmulator(t)
+	key := e.newKey(t)
+	const prefix = "compaction-trusted-2638"
+	v1, v2 := e.keyedDataset2614(t, prefix, key)
+	head := e.plantTombstones2614(t, prefix, v1, v2)
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + head.UploadID
+	out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+	require.ErrorIs(t, err, manifest.ErrManifestDowngrade, "a read refuses the head:\n%s", out)
+
+	out, err = e.prune2614(t, prefix, v2.DatasetID, "--trust-plaintext-manifest")
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "trusted on request")
+	require.Contains(t, out, "Compacted upload")
+	assert.Empty(t, e.manifestSSEKey(t, prefix, head.UploadID), "stored as the head was, not under its data's key")
+	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+	require.Error(t, err, "a read without the flag refuses the compaction as it refused the head:\n%s", out)
+	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
+	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--trust-plaintext-manifest", "--region", testRegion)
+	require.NoError(t, err, "and with the flag it reads:\n%s", out)
+}
