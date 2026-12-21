@@ -138,7 +138,7 @@ func TestRestore_DoesntRetrieveAChunkWhoseReadIsRefused(t *testing.T) {
 		c.SilenceUsage = true
 		var err error
 		stdout := captureStdout(t, func() { err = c.Execute() })
-		require.NoError(t, err, stdout)
+		requireReadRefused(t, err, stdout) // #2617: and exits 1, as the restore does
 		var got struct {
 			Chunks        int     `json:"chunks"`
 			RetrievalCost float64 `json:"retrieval_cost_usd"`
@@ -277,7 +277,7 @@ func TestRestore_ARefusedChunkAtAnotherKeyIsntRetrieved(t *testing.T) {
 	c.SetErr(io.Discard)
 	c.SilenceUsage = true
 	stdout := captureStdout(t, func() { err = c.Execute() })
-	require.NoError(t, err, stdout)
+	requireReadRefused(t, err, stdout) // #2617
 	var dry struct {
 		Chunks  int `json:"chunks"`
 		Refused []struct {
