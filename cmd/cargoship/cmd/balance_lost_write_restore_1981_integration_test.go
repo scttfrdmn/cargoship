@@ -32,15 +32,17 @@ func TestBalance_ALostWriteOfALegacyUploadKeepsALaterBalancesManifest(t *testing
 		name     string
 		versions int  // of the chain; the last is balanced
 		changed  bool // another command moves files out of one of B's new chunks first
-		// files is the number each later version changes, the first
-		// holding one more (changingChain): so many that B leaves D files
-		// to move (#2629).
-		files int
+		// sizes are the sizes of the files, each later version changing
+		// all but the last (sizedChain): one half the size of the others,
+		// so B leaves D files to move (#2629), the smaller and a larger in
+		// one new chunk. Files of one size B spreads one to a shard, which
+		// D can't improve on.
+		sizes []int
 	}{
-		{name: "the read-back is this run's manifest", versions: 2, files: 3},
+		{name: "the read-back is this run's manifest", versions: 2, sizes: []int{8 << 10, 16 << 10, 16 << 10, 16 << 10}},
 		// One version, so B writes more than one new chunk, and one is
 		// still named once the files of another are moved.
-		{name: "the read-back is another command's manifest", versions: 1, changed: true, files: 2},
+		{name: "the read-back is another command's manifest", versions: 1, changed: true, sizes: []int{8 << 10, 16 << 10, 16 << 10}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -48,7 +50,7 @@ func TestBalance_ALostWriteOfALegacyUploadKeepsALaterBalancesManifest(t *testing
 			if tc.changed {
 				prefix += "-changed"
 			}
-			want, ids, _ := legacyChangingChain(t, e, prefix, tc.versions, tc.files)
+			want, ids, _ := legacySizedChain(t, e, prefix, tc.versions, tc.sizes)
 			kept := ids[len(ids)-1]
 
 			atWrite, removed, second := make(chan struct{}), make(chan struct{}), make(chan struct{})

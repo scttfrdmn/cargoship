@@ -32,9 +32,11 @@ func TestBalance_TwoBalancesOfALegacyUploadKeepTheSecondsManifest(t *testing.T) 
 	e := newUploadEmulator(t)
 	balanceSettings(t)
 	const prefix = "legacy-two-balances"
-	// #2629: v2 changes three files, so B moves them and B2 has two left to
-	// move.
-	want, ids, _ := legacyChangingChain(t, e, prefix, 2, 3)
+	// #2629: v2 changes three files, one of them half the size of the
+	// others. B moves them, the smaller and one larger to one shard, and B2
+	// has those two left to move, out of that shard's chunk: three of one
+	// size B spreads one to a shard, which B2 can't improve on.
+	want, ids, _ := legacySizedChain(t, e, prefix, 2, []int{8 << 10, 16 << 10, 16 << 10, 16 << 10})
 	kept := ids[1]
 
 	atWrite, removed, second := make(chan struct{}), make(chan struct{}), make(chan struct{})

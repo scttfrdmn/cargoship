@@ -141,3 +141,58 @@ func TestCreateRebalancePlan_FallbackLeavesItsTargetSmallerThanItsSource(t *test
 		t.Errorf("projected largest shard %d bytes (%.2fx), want 9000 (1.18x)", got, plan.TargetBalance.ImbalanceRatio)
 	}
 }
+
+// TestCreateRebalancePlan_AnEqualMoveOnlyFinishesEmptyingAChunk pins the
+// review of #2629's fallback, which took a move that leaves its target as
+// large as its source was. Inside a plan that lowers the imbalance, such a
+// move could still gain nothing: shard 0's one 6000-byte file, alone in its
+// chunk, went to the shard that shard 1's small files had left empty, since
+// 0+6000 <= 6000. That swaps the two shards, and under --execute it rewrites
+// the whole chunk elsewhere and deletes it early. The move is taken only when
+// it finishes emptying a chunk an earlier move of the plan took from, as the
+// second of two files in one chunk does (twoFileManifest); then the chunk is
+// freed. A duplicate entry still referencing the chunk keeps it, so the move
+// that would have emptied it isn't taken either.
+func TestCreateRebalancePlan_AnEqualMoveOnlyFinishesEmptyingAChunk(t *testing.T) {
+	small := make([]int64, 24)
+	for i := range small {
+		small[i] = 500
+	}
+	withDuplicate := twoFileManifest()
+	withDuplicate.Files = append(withDuplicate.Files, manifest.FileEntry{
+		Path: "c", Size: 16 << 10, ShardID: 0, ChunkID: 0, S3Key: withDuplicate.Files[0].S3Key, IsDuplicate: true,
+	})
+	for _, tc := range []struct {
+		name      string
+		m         *manifest.Manifest
+		threshold float64
+		moves     int
+		stays     string // the path of a file that must not move
+	}{
+		{"a file alone in its chunk", gainManifest([][]int64{{6000}, small, nil, nil, nil, nil, nil, nil}), 1.1, 20, "s0/f000"},
+		{"the last file of a chunk the plan took from", twoFileManifest(), 2.0, 2, ""},
+		{"the last file but for a duplicate", withDuplicate, 2.0, 1, "b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := AnalyzeShardBalance(tc.m, tc.threshold)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := createRebalancePlan(tc.m, b, tc.threshold)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !plan.lowers(b) {
+				t.Fatalf("plan %.2fx → %.2fx doesn't lower the imbalance", b.ImbalanceRatio, plan.TargetBalance.ImbalanceRatio)
+			}
+			for _, mv := range plan.Moves {
+				if mv.File.Path == tc.stays {
+					t.Errorf("%s (%d bytes) moved from shard %d to shard %d", mv.File.Path, mv.File.Size, mv.SourceShard, mv.TargetShard)
+				}
+			}
+			if len(plan.Moves) != tc.moves {
+				t.Errorf("%d moves, want %d", len(plan.Moves), tc.moves)
+			}
+		})
+	}
+}

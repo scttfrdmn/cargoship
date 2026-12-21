@@ -395,6 +395,17 @@ func createRebalancePlan(m *manifest.Manifest, balance *ShardBalance, threshold 
 	var totalBytes int64
 	chunksAffected := make(map[string]bool)
 
+	// refs counts the entries that reference each chunk, duplicates included,
+	// as the executor counts them when it works out which chunks a balance
+	// vacates. takenFrom holds the chunks an earlier move of this plan took a
+	// file from. Together they say which move finishes emptying a chunk
+	// (#2629).
+	refs := make(map[string]int, len(m.Files))
+	for _, file := range m.Files {
+		refs[manifest.ResolveObjectKey(m.Prefix, m.Bucket, file.S3Key)]++
+	}
+	takenFrom := make(map[string]bool)
+
 	for _, srcShard := range overloaded {
 		// Calculate how much to move from this shard
 		excessSize := shardSizes[srcShard] - int64(avgSize)
@@ -421,18 +432,27 @@ func createRebalancePlan(m *manifest.Manifest, balance *ShardBalance, threshold 
 				}
 			}
 
+			chunk := manifest.ResolveObjectKey(m.Prefix, m.Bucket, file.S3Key)
 			if targetShard == -1 {
 				// No deficit fits the file, so it goes to the first
-				// underloaded shard it leaves no larger than its source is
-				// now (#2629), which never makes the largest shard larger.
-				// Any underloaded shard smaller than the source took it,
-				// which could leave the target larger than the source had
-				// been: "2.50x → 2.75x". A move that leaves the target as
-				// large as the source was gains nothing by itself, so
-				// RebalanceShards carries out a plan only when its moves
-				// together lower the imbalance.
+				// underloaded shard it leaves smaller than its source is now
+				// (#2629), which never makes the largest shard larger. Any
+				// underloaded shard smaller than the source took it, which
+				// could leave the target larger than the source had been:
+				// "2.50x → 2.75x".
+				//
+				// A move that leaves the target exactly as large as the
+				// source was only swaps the two shards, so it gains nothing,
+				// and under --execute it rewrites the file's bytes and may
+				// delete a chunk early. It is taken only when it finishes
+				// emptying a chunk an earlier move of this plan took from:
+				// that frees the chunk, so the bytes moved out of it stop
+				// being stored twice. A plan that runs must still lower the
+				// imbalance as a whole (lowers).
+				empties := takenFrom[chunk] && refs[chunk] == 1
 				for _, tgtShard := range underloaded {
-					if shardSizes[tgtShard]+file.Size <= shardSizes[srcShard] {
+					after := shardSizes[tgtShard] + file.Size
+					if after < shardSizes[srcShard] || (after == shardSizes[srcShard] && empties) {
 						targetShard = tgtShard
 						break
 					}
@@ -461,6 +481,8 @@ func createRebalancePlan(m *manifest.Manifest, balance *ShardBalance, threshold 
 
 			// Track affected chunks, by key (#1930)
 			chunksAffected[file.S3Key] = true
+			refs[chunk]--
+			takenFrom[chunk] = true
 		}
 	}
 

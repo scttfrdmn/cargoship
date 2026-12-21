@@ -122,15 +122,27 @@ func compactionRaceChain(t *testing.T, e *uploadEmulator, prefix string, n int, 
 // version's chunk.
 func changingChain(t *testing.T, e *uploadEmulator, prefix string, n, changed int, args ...string) (want map[string]string, ids []string, dataset string) {
 	t.Helper()
-	body := func(tag string) string {
-		b := make([]byte, 16*1024)
+	sizes := make([]int, changed+1)
+	for i := range sizes {
+		sizes[i] = 16 * 1024
+	}
+	return sizedChain(t, e, prefix, n, sizes, args...)
+}
+
+// sizedChain is changingChain with len(sizes) files, f<i> holding sizes[i]
+// random bytes after its version's tag, so changed is len(sizes)-1.
+func sizedChain(t *testing.T, e *uploadEmulator, prefix string, n int, sizes []int, args ...string) (want map[string]string, ids []string, dataset string) {
+	t.Helper()
+	body := func(tag string, size int) string {
+		b := make([]byte, size)
 		_, err := rand.Read(b)
 		require.NoError(t, err)
 		return tag + string(b)
 	}
+	changed := len(sizes) - 1
 	want = map[string]string{}
 	for i := 0; i <= changed; i++ {
-		want[fmt.Sprintf("f%03d.dat", i)] = body("v1")
+		want[fmt.Sprintf("f%03d.dat", i)] = body("v1", sizes[i])
 	}
 	src := writeSourceTree(t, want)
 	require.NoError(t, e.sync(t, src, prefix, append([]string{"--shard-count", "4"}, args...)...))
@@ -138,7 +150,7 @@ func changingChain(t *testing.T, e *uploadEmulator, prefix string, n, changed in
 		mt := time.Now().Add(time.Duration(v) * 5 * time.Minute)
 		for i := range changed {
 			name := fmt.Sprintf("f%03d.dat", i)
-			want[name] = body(fmt.Sprintf("v%d", v))
+			want[name] = body(fmt.Sprintf("v%d", v), sizes[i])
 			p := filepath.Join(src, name)
 			require.NoError(t, os.WriteFile(p, []byte(want[name]), 0o600))
 			require.NoError(t, os.Chtimes(p, mt, mt))

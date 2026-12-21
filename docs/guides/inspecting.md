@@ -447,8 +447,11 @@ unchanged. A manifest a release before v0.44.0 stored at the
 the manifest, so a `prune` it overlaps isn't refused. A signal that stops
 such a run exits `130` or `143`, as below, since it stores nothing.
 
-Since v0.55.0 a balance moves a file only to a shard it leaves no larger
-than the shard it moves from was, and `--execute` and `--dry-run` move nothing
+Since v0.55.0 a balance moves a file only to a shard it leaves smaller than
+the shard it moves from was. A move that leaves the two the same size only
+swaps them, so a balance makes one only to move the last file out of a chunk
+it has already moved others out of: that frees the chunk, and the bytes moved
+out of it stop being stored twice. `--execute` and `--dry-run` move nothing
 when the plan's moves wouldn't lower the imbalance ratio. Such a run says
 `No rebalancing possible - moving whole files can't lower the imbalance`
 and, with `--execute`, stores nothing, as above

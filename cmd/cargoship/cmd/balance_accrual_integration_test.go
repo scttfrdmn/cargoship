@@ -68,7 +68,14 @@ func measure(t *testing.T) {
 // wrote.
 func (e *uploadEmulator) balanceOnce(t *testing.T, prefix, id string) (string, []string) {
 	t.Helper()
-	e.reimbalance(t, prefix, id, nil)
+	return e.balanceOnceTo(t, prefix, id, nil)
+}
+
+// balanceOnceTo is balanceOnce with the files of layout recorded in its
+// shards first, as reimbalance does.
+func (e *uploadEmulator) balanceOnceTo(t *testing.T, prefix, id string, layout map[string]int) (string, []string) {
+	t.Helper()
+	e.reimbalance(t, prefix, id, layout)
 	before := rebalanceChunks(e.keys(t, prefix))
 	out, err := e.balance(t, prefix, id, nil, "--execute", "--yes", "--threshold", "1.01")
 	require.NoError(t, err, out)
@@ -297,14 +304,24 @@ func ownedBy(t *testing.T, en cost.AccrualEntry, key string) bool {
 
 // TestBalance_APruneAfterBalancesClosesTheCohort: a version a balance
 // rewrote one, two or three times, whose newer version keeps one of its
-// files: `dataset prune` deletes the chunk of the file the newer version
+// files: `dataset prune` deletes the chunk of the files the newer version
 // changed, and closes it against the last balance's cohort.
 func TestBalance_APruneAfterBalancesClosesTheCohort(t *testing.T) {
 	for n := 1; n <= 3; n++ {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			e := newUploadEmulator(t)
 			deletionStore(t)
-			want := map[string]string{"a.dat": randomText(t, 5<<20+1<<19), "b.dat": randomText(t, 5<<20+1<<19)}
+			// #2629: a balance moves only what lowers the imbalance, and
+			// moves a file that is the last of its shard, larger than the
+			// rest, only to finish emptying a chunk it took from. So c.dat
+			// is smaller than a.dat and b.dat, and each balance but the
+			// last has c.dat recorded in another shard: it moves a.dat
+			// alone, leaving b.dat and c.dat in the chunk the sync wrote.
+			// The last has all three in one shard, and moves c.dat and
+			// a.dat to one new chunk and b.dat, emptying that chunk, to
+			// another.
+			want := map[string]string{"a.dat": randomText(t, 5<<20+1<<19), "b.dat": randomText(t, 5<<20+1<<19),
+				"c.dat": randomText(t, 3<<20+1<<19)}
 			src := writeSourceTree(t, want)
 			args := []string{"--project", "p", "--shard-count", "4", "--storage-class", "STANDARD_IA"}
 			require.NoError(t, e.sync(t, src, "ds", args...))
@@ -313,12 +330,17 @@ func TestBalance_APruneAfterBalancesClosesTheCohort(t *testing.T) {
 			require.Len(t, ms, 1)
 			v1 := ms[0].UploadID
 			var written []string
-			for range n {
-				_, written = e.balanceOnce(t, "ds", v1)
+			for run := 1; run <= n; run++ {
+				layout := map[string]int{"a.dat": 0, "b.dat": 0, "c.dat": 1}
+				if run == n {
+					layout["c.dat"] = 0
+				}
+				_, written = e.balanceOnceTo(t, "ds", v1, layout)
 			}
 			last := cohortOf(t, v1, rangeOfKeys(t, written))
 			assertReconciledClean(t, "balanced")
 			touchFile(t, src, "a.dat", randomText(t, 5<<20+1<<19), time.Now().Add(time.Minute))
+			touchFile(t, src, "c.dat", randomText(t, 3<<20+1<<19), time.Now().Add(time.Minute))
 			require.NoError(t, e.sync(t, src, "ds", args...))
 			measure(t)
 
@@ -346,7 +368,10 @@ func TestBalance_APruneAfterBalancesClosesTheCohort(t *testing.T) {
 func TestBalance_ClosesTheAncestorsChunksItVacates(t *testing.T) {
 	e := newUploadEmulator(t)
 	deletionStore(t)
-	src := writeSourceTree(t, map[string]string{"a.dat": randomText(t, 5<<20+1<<19), "b.dat": randomText(t, 5<<20+1<<19)})
+	// #2629: b.dat is the smaller, so once v2 lists both in one shard, each
+	// alone in its chunk, a balance moves b.dat: moving the larger, the
+	// shard's last file, to an empty shard only swaps the two.
+	src := writeSourceTree(t, map[string]string{"a.dat": randomText(t, 5<<20+1<<19), "b.dat": randomText(t, 5<<20+1<<18)})
 	args := []string{"--project", "p", "--shard-count", "4", "--storage-class", "STANDARD_IA"}
 	require.NoError(t, e.sync(t, src, "ds", args...))
 	measure(t)
