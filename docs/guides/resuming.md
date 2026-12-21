@@ -8,7 +8,9 @@ command manages those saved states. The full flag list lives in the
 
 This page is about `cargoship upload`. A `sync` that fails has nothing to resume:
 it writes no version, and the next `sync` compares against the last good version
-and uploads whatever is still missing.
+and uploads whatever is still missing. Since v0.54.0, a `sync` stopped by a
+signal is different: its error says how to continue, most often with
+`cargoship resume <upload-id>` (see [How it works](#how-it-works)).
 
 ## In short
 

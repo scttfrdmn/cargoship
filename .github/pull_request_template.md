@@ -143,6 +143,8 @@ repairs everything, or nothing earlier was wrong.
 - [ ] I have filled in Check once above for wrong data earlier releases left in place (or written "None")
 - [ ] Each new refusal or error has a row in `docs/reference/troubleshooting.md`
 - [ ] A change that can leave data stranded (in S3, in a local store, or unrestorable) has a scenario in `docs/reference/recovery.md`
+- [ ] A command whose exit code changes (say, `1` or `2` where it exited `0`) has an entry in the release's "Changed in" box in `docs/reference/exit-codes.md`
+- [ ] Each new guarantee (a refusal, a check, a figure the budget books) has a row in `docs/project/verification.md` citing the test that proves it, as `` `test:Name` ``
 - [ ] After any cobra command, flag or help-text change, I ran `bash docs/scripts/gen-cli.sh` and committed `docs/gen/cli`
 - [ ] I have updated the CHANGELOG.md (if applicable)
 - [ ] I have added/updated code comments
