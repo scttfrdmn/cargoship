@@ -151,13 +151,20 @@ may have planted it, to have prune delete the data of the files it records
 deleted. --trust-plaintext-manifest prunes it anyway, as readers read it with
 that flag. Each version costs a HEAD or two. The compaction judges the chain
 again as it reads it, before it stores anything, and is stored, with its
-backup, under the KMS key the version's data was found under, or, when none
-of it is under one, the key its manifest is stored under, with that object's
-algorithm and Bucket Key setting: not the key the manifest's content
-records, which whoever wrote it chose. So is an undo of a compaction. A prune
-that can't tell how to store a compaction, as when the data that shows its
-key was stored over since its manifest, refuses before it stores anything,
-in a dry run too, exit 1.
+backup, under the KMS key of the data a read of it judges it by, or, when
+none of its data is under one, the key its manifest is stored under, with
+that object's algorithm and Bucket Key setting: not the key the manifest's
+content records, which whoever wrote it chose. That data is the
+compaction's own, under its upload's root, which vouches for the older
+versions' data under another key. A compaction with no data of its own under
+a KMS key, as one of a version a deletion-only sync wrote, vouches for none,
+and a read judges each object by the key it is stored under, so prune
+refuses one over data under more than one key, as after a change of key:
+write a full version (sync --force) first. An undo of a compaction stores
+the version's manifest as it was stored when prune read it. A prune that
+can't tell how to store a compaction, as when the data that shows its key
+was stored over since its manifest, or can't store it under one key, refuses
+before it stores anything, in a dry run too, exit 1.
 
 Before it changes anything, in a dry run too, prune checks that every object
 the kept versions name, as each will be once compacted, is stored. When one
@@ -1294,11 +1301,17 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	// #2614: and the chain, as read here, is one a read trusts, before
 	// anything is stored. sse is how its data was found stored, which the
 	// compaction is stored as.
-	sse, err := trust.judgeChain(ctx, warn, chain, reads, origKey)
+	sse, err := trust.judgeChain(ctx, warn, chain, merged, reads, origKey)
 	if err != nil {
 		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
 	}
 	storedUnder := manifest.StoredUnder(sse)
+	// #2638 review: and how the manifest read is stored, which an undo of
+	// the compaction stores it as again.
+	asRead, err := manifestStoredAs(ctx, s3Client, bucket, uploadID, origKey, src)
+	if err != nil {
+		return false, err
+	}
 	// #1858 review round 5: the compaction is stored at the normalized key,
 	// with If-None-Match when the version was read at the legacy one, as a
 	// balance stores its rebalanced manifest (#1791): so of the two, the one
@@ -1381,7 +1394,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 		return false, fmt.Errorf("compacted manifest %s records dataset %q after rewrite, want %q", uploadID, check.DatasetID, datasetID)
 	}
 	if err := undoIfAncestorChanged(ctx, warn, s3Client, bucket, prefix, bakKey, uploadID, chain[1:], reads, &sent, original,
-		check, checked, sse); err != nil {
+		check, checked, sse, asRead); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -1651,9 +1664,13 @@ func (t pruneTrust) judgeKept(ctx context.Context, warn io.Writer, datasetID str
 		}
 		g, err := t.judge.judge(ctx, warn, chain, sources, pruneKept)
 		if err == nil {
+			// The compaction as it will be stored, of the chain as listed:
+			// MergeChain copies what it changes.
+			merged := manifest.MergeChain(chain)
+			asCompaction(merged, t.judge.bucket, t.judge.prefix, id, datasetID)
 			var origKey string
 			if origKey, err = compactionSourceKey(ctx, t.judge.s3, t.judge.bucket, t.judge.prefix, id); err == nil {
-				_, err = t.storedSSE(ctx, g, origKey)
+				_, err = t.storedSSE(ctx, g, merged, origKey)
 			}
 		}
 		if err != nil {
@@ -1666,39 +1683,51 @@ func (t pruneTrust) judgeKept(ctx context.Context, warn io.Writer, datasetID str
 
 // judgeChain judges chain, the versions of the upload prune compacts as the
 // compaction read them (srcs), newest first, as judgeKept judges a kept
-// version's chain, and returns how the compaction is to be stored
+// version's chain, and returns how merged, its compaction, is to be stored
 // (storedSSE), its manifest being at origKey (#2614). warn gets the guard's
 // notes.
-func (t pruneTrust) judgeChain(ctx context.Context, warn io.Writer, chain []*manifest.Manifest,
+func (t pruneTrust) judgeChain(ctx context.Context, warn io.Writer, chain []*manifest.Manifest, merged *manifest.Manifest,
 	srcs map[string]manifest.ManifestSource, origKey string) (manifest.StoredSSE, error) {
 	g, err := t.judge.judge(ctx, warn, chain, srcs, pruneKept)
 	if err != nil {
 		return manifest.StoredSSE{}, fmt.Errorf("its version chain, as read again to compact it, isn't one a read "+
 			"trusts, so it isn't compacted: %w", err)
 	}
-	sse, err := t.storedSSE(ctx, g, origKey)
+	sse, err := t.storedSSE(ctx, g, merged, origKey)
 	if err != nil {
 		return manifest.StoredSSE{}, fmt.Errorf("%w, so it isn't compacted", err)
 	}
 	return sse, nil
 }
 
-// storedSSE returns how prune stores the compaction of the version g judged,
-// and its backup (#2614): as the data object g found under a KMS key is
-// stored (ManifestStorageGuard.DataKey), its algorithm and Bucket Key
-// setting with its key (#2614 review), or, when none of its data is under a
-// KMS key, as its manifest at origKey is stored, which whoever stored it
-// could do; the zero StoredSSE, the bucket's default encryption, for
-// neither. Not under the key the manifest's content records
-// (applyManifestSSE), which whoever wrote the manifest chose: a planted
-// version recorded the dataset's key, and its compaction was stored under
-// it with the operator's credentials. A key that can't be shown is an
-// error: data stored over, or a HEAD S3 refused, which CheckChain may let
-// through.
-func (t pruneTrust) storedSSE(ctx context.Context, g *manifest.ManifestStorageGuard, origKey string) (manifest.StoredSSE,
-	error) {
-	object, enc, err := g.DataKey(ctx)
-	if err != nil {
+// storedSSE returns how prune stores merged, the compaction of the version g
+// judged, and its backup (#2614): as the data object under a KMS key a read
+// of the compaction judges it by is stored (ManifestStorageGuard.
+// CompactionKey), its algorithm and Bucket Key setting with its key (#2614
+// review), or, when none of its data is under a KMS key, as its manifest at
+// origKey is stored, which whoever stored it could do; the zero StoredSSE,
+// the bucket's default encryption, for neither. Not under the key the
+// manifest's content records (applyManifestSSE), which whoever wrote the
+// manifest chose: a planted version recorded the dataset's key, and its
+// compaction was stored under it with the operator's credentials. A key that
+// can't be shown is an error: data stored over, or a HEAD S3 refused, which
+// CheckChain may let through.
+//
+// #2638 review: the newest version's key (DataKey) is not always the one a
+// read of the compaction judges it by. A compaction that names no data of
+// its own under a KMS key is judged by each object read, so one of a chain
+// whose data is under more than one key can't be stored under any: that is
+// an error too (manifest.ErrCompactionKeys), which names the way out.
+func (t pruneTrust) storedSSE(ctx context.Context, g *manifest.ManifestStorageGuard, merged *manifest.Manifest,
+	origKey string) (manifest.StoredSSE, error) {
+	object, enc, err := g.CompactionKey(ctx, merged)
+	switch {
+	case errors.Is(err, manifest.ErrCompactionKeys):
+		return manifest.StoredSSE{}, fmt.Errorf("%w. Prune doesn't compact a version over a change of key that it "+
+			"stored no data under: write a full version of the dataset (sync --force), which stores all of its data "+
+			"under the key it is given and builds on no version, and prune again, which then removes the versions "+
+			"before it and compacts none", err)
+	case err != nil:
 		return manifest.StoredSSE{}, fmt.Errorf("the KMS key its data is stored under can't be shown: %w", err)
 	}
 	key := origKey
@@ -1713,6 +1742,31 @@ func (t pruneTrust) storedSSE(ctx context.Context, g *manifest.ManifestStorageGu
 	if object != "" && (!sse.KMS() || sse.KMSKeyID != enc.KMSKeyID) {
 		return manifest.StoredSSE{}, fmt.Errorf("s3://%s/%s, whose key showed its data's, %s, isn't stored under it "+
 			"now: it was stored again since", t.judge.bucket, key, enc.KMSKeyID)
+	}
+	return sse, nil
+}
+
+// manifestStoredAs returns how the manifest of upload id that prune read as
+// src, at origKey, is stored, which an undo of its compaction stores it as
+// again (#2638 review), with SSE-S3 asked for explicitly kept as such: stored
+// under the bucket's default instead, it would be under that default's KMS
+// key, when the bucket has one. A manifest stored again since the read is a
+// change of the version (compactionChanged): the undo would store the
+// manifest read as another one is stored.
+func manifestStoredAs(ctx context.Context, s3Client *s3.Client, bucket, id, origKey string,
+	src manifest.ManifestSource) (manifest.StoredSSE, error) {
+	head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(origKey)})
+	if err != nil {
+		return manifest.StoredSSE{}, fmt.Errorf("compaction of %s: read how its manifest s3://%s/%s is stored: %w", id,
+			bucket, origKey, err)
+	}
+	if origKey == src.Key && src.ETag != "" && aws.ToString(head.ETag) != src.ETag {
+		return manifest.StoredSSE{}, compactionChanged(id, fmt.Errorf("s3://%s/%s is not the object read", bucket,
+			origKey))
+	}
+	sse := manifest.StoredSSEOf(head)
+	if head.ServerSideEncryption == types.ServerSideEncryptionAes256 {
+		sse.Algorithm = types.ServerSideEncryptionAes256
 	}
 	return sse, nil
 }
@@ -1763,9 +1817,14 @@ func compactionChanged(id string, cause error) error {
 // stored, it is stored again over the undo (compactAgain), the version
 // restores, and the backup records that the compaction stands. Otherwise
 // the error says why it isn't.
+//
+// sse is how the compaction is stored, which compactAgain stores it as
+// again, and asRead how original was stored when prune read it, which the
+// undo stores it as (#2638 review): the undo puts the version back as it
+// was.
 func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, bakKey, id string,
 	ancestors []*manifest.Manifest, reads map[string]manifest.ManifestSource, sent *manifest.SentObject, original []byte,
-	compacted *manifest.Manifest, checked func(), sse manifest.StoredSSE) error {
+	compacted *manifest.Manifest, checked func(), sse, asRead manifest.StoredSSE) error {
 	if checked == nil {
 		checked = func() {}
 	}
@@ -1834,11 +1893,15 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		// bucket kept the compaction. prune reads, compacts and deletes only
 		// in this bucket. UploadObjectToS3 writes here, so m is as read, and
 		// the backup, of the bytes prune read, is m's (#2096 review, L1).
-		// #2655: and as the compaction is stored (sse), as its data was
-		// found stored, not as the backup's content records: anyone who may
+		// #2655: and not as the backup's content records: anyone who may
 		// PutObject may write that. The bytes stored are the manifest prune
-		// read and judged (UploadObjectToS3 refuses others).
-		storedUnder := manifest.StoredUnder(sse)
+		// read and judged (UploadObjectToS3 refuses others). #2638 review:
+		// they are stored as that manifest was (asRead), not as the
+		// compaction is (sse), under the key its data was found under: a
+		// version whose manifest was stored outside KMS, which a read
+		// refuses and --trust-plaintext-manifest let prune compact, read as
+		// genuine with no flag once undone.
+		storedUnder := manifest.StoredUnder(asRead)
 		err = m.UploadObjectToS3(ctx, s3Client, bucket, bakKey, manifest.IfUnchanged(ours), manifest.RecordSent(&undo),
 			storedUnder)
 		if err != nil && undo.Key == "" {

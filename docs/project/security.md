@@ -624,16 +624,24 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   under the dataset's key, with the operator's credentials, and deleted those
   files' data for good. Readers then trusted the compaction, so `verify --deep`
   passed. The compaction judges the chain again as it reads it, before it stores
-  anything. It is stored under the KMS key its data was found under, or, when
-  none of it is under one, the key its manifest is stored under, with that
-  object's algorithm (`aws:kms:dsse` too) and Bucket Key setting. The key the
-  manifest's content records isn't used: whoever wrote the manifest chose it.
-  Nor is it when a compaction is undone, or stored again over its undo: the
-  version's manifest is stored as the compaction was
-  ([#2655](https://github.com/scttfrdmn/cargoship/issues/2655)). A prune that
-  can't tell how to store a compaction, as when the data that shows its key
-  was stored over since its manifest, refuses before it stores anything, in a
-  dry run too.
+  anything. It is stored under the KMS key of the data a read of it judges it
+  by, or, when none of its data is under one, the key its manifest is stored
+  under, with that object's algorithm (`aws:kms:dsse` too) and Bucket Key
+  setting. That data is the compaction's own, under its upload's root, which
+  vouches for the older versions' data under another key. A compaction with no
+  data of its own under a KMS key, as one of a deletion-only version, vouches
+  for none, and a read judges each object by the key it is stored under. So
+  prune refuses one over data under more than one key, as after a change of
+  key, before it stores anything, in a dry run too: write a full version
+  (`sync --force`) first. The key the manifest's content records isn't used:
+  whoever wrote the manifest chose it. Nor is it when a compaction is undone,
+  or stored again over its undo
+  ([#2655](https://github.com/scttfrdmn/cargoship/issues/2655)). The undo
+  stores the version's manifest as it was stored when prune read it, and the
+  compaction stored again is stored as it was first. A prune that can't tell
+  how to store a compaction, as when the data that shows its key was stored
+  over since its manifest, refuses before it stores anything, in a dry run
+  too.
   `--trust-plaintext-manifest` prunes such a chain anyway. The compaction it
   then stores is under its data's key, so readers trust it without the flag.
   Pass the flag only once you know the manifest is genuine.

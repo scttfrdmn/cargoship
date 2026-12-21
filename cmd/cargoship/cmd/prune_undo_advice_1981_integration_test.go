@@ -105,7 +105,7 @@ func TestUndoIfAncestorChanged_SaysWhetherToStoreTheBackup(t *testing.T) {
 			bakKey := sent.Key + preCompactBackupSuffix
 			var warn strings.Builder
 			err = undoIfAncestorChanged(ctx, &warn, client, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor},
-				reads, &sent, original, &compacted, nil, manifest.StoredSSE{})
+				reads, &sent, original, &compacted, nil, manifest.StoredSSE{}, manifest.StoredSSE{})
 			if done != nil {
 				require.True(t, done.Load(), "the undo writes")
 			}

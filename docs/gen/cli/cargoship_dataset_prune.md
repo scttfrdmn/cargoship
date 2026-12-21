@@ -99,13 +99,20 @@ may have planted it, to have prune delete the data of the files it records
 deleted. --trust-plaintext-manifest prunes it anyway, as readers read it with
 that flag. Each version costs a HEAD or two. The compaction judges the chain
 again as it reads it, before it stores anything, and is stored, with its
-backup, under the KMS key the version's data was found under, or, when none
-of it is under one, the key its manifest is stored under, with that object's
-algorithm and Bucket Key setting: not the key the manifest's content
-records, which whoever wrote it chose. So is an undo of a compaction. A prune
-that can't tell how to store a compaction, as when the data that shows its
-key was stored over since its manifest, refuses before it stores anything,
-in a dry run too, exit 1.
+backup, under the KMS key of the data a read of it judges it by, or, when
+none of its data is under one, the key its manifest is stored under, with
+that object's algorithm and Bucket Key setting: not the key the manifest's
+content records, which whoever wrote it chose. That data is the
+compaction's own, under its upload's root, which vouches for the older
+versions' data under another key. A compaction with no data of its own under
+a KMS key, as one of a version a deletion-only sync wrote, vouches for none,
+and a read judges each object by the key it is stored under, so prune
+refuses one over data under more than one key, as after a change of key:
+write a full version (sync --force) first. An undo of a compaction stores
+the version's manifest as it was stored when prune read it. A prune that
+can't tell how to store a compaction, as when the data that shows its key
+was stored over since its manifest, or can't store it under one key, refuses
+before it stores anything, in a dry run too, exit 1.
 
 Before it changes anything, in a dry run too, prune checks that every object
 the kept versions name, as each will be once compacted, is stored. When one

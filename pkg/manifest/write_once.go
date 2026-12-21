@@ -50,8 +50,9 @@ type writeOptions struct {
 
 // StoredSSE is how StoredUnder stores a manifest object: under the KMS key
 // KMSKeyID, with Algorithm, aws:kms or aws:kms:dsse, and an S3 Bucket Key
-// when BucketKey (#2614 review). The zero StoredSSE is the bucket's default
-// encryption.
+// when BucketKey (#2614 review); or with Algorithm AES256, SSE-S3 asked for
+// explicitly, as an object is stored again as it was (#2638 review). The
+// zero StoredSSE is the bucket's default encryption.
 type StoredSSE struct {
 	Algorithm types.ServerSideEncryption
 	KMSKeyID  string
@@ -285,6 +286,8 @@ func putManifestObject(ctx context.Context, client *s3.Client, in *s3.PutObjectI
 			if o.under.BucketKey {
 				in.BucketKeyEnabled = aws.Bool(true)
 			}
+		} else if o.under.Algorithm == types.ServerSideEncryptionAes256 {
+			in.ServerSideEncryption = types.ServerSideEncryptionAes256
 		}
 	}
 	// #2090: a condition that can't apply fails the write before anything

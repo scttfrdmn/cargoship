@@ -398,7 +398,7 @@ func TestUndoIfAncestorChanged_SaysWhenItCantUndo(t *testing.T) {
 	var warn strings.Builder
 	marked := false
 	err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor}, reads, &sent,
-		original, &compacted, func() { marked = true }, manifest.StoredSSE{})
+		original, &compacted, func() { marked = true }, manifest.StoredSSE{}, manifest.StoredSSE{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "undoing the compaction failed")
 	assert.False(t, marked, "the backup, the version as it was, doesn't record a check: another prune keeps what it builds on")

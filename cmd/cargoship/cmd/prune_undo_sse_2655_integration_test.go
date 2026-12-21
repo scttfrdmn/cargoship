@@ -22,7 +22,9 @@ import (
 // PutObject may write that content. A version of a dataset under a KMS key
 // whose manifest records no encryption, though it is stored under the key,
 // was stored again outside KMS, with the operator's credentials. The undo,
-// of the bytes prune read and judged, is stored as the compaction is now.
+// of the bytes prune read and judged, is stored as that manifest was stored
+// when prune read it now (#2638 review), here under the key, as the
+// compaction is.
 func TestUndoIfAncestorChanged_StoresTheUndoAsTheCompaction(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -53,11 +55,11 @@ func TestUndoIfAncestorChanged_StoresTheUndoAsTheCompaction(t *testing.T) {
 
 	var warn strings.Builder
 	err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor},
-		reads, &sent, original, &compacted, nil, sse)
+		reads, &sent, original, &compacted, nil, sse, sse)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "so the compaction is undone")
 	assert.Equal(t, "u-anc", e.manifestOf(t, prefix, "u-tgt").PreviousManifestID, "the undo is stored")
-	assert.Equal(t, sse, e.storedAs2614(t, current), "as the compaction is, not as its content records")
+	assert.Equal(t, sse, e.storedAs2614(t, current), "as the manifest read was stored, not as its content records")
 }
 
 // TestCompactAgain_StoresItAsItWasStored pins the #2638 review's fifth point

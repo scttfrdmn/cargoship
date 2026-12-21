@@ -65,7 +65,7 @@ func TestUndoIfAncestorChanged_StoresTheUndoInThePrunedBucket(t *testing.T) {
 				Key: manifest.UploadKey(tc.prefix, "u-anc", manifest.ManifestFileNameGZ), ETag: `"0123456789abcdef0123456789abcdef"`}}
 			var warn strings.Builder
 			err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, tc.prefix, sent.Key+preCompactBackupSuffix, "u-tgt",
-				[]*manifest.Manifest{ancestor}, reads, &sent, original, &compacted, nil, manifest.StoredSSE{})
+				[]*manifest.Manifest{ancestor}, reads, &sent, original, &compacted, nil, manifest.StoredSSE{}, manifest.StoredSSE{})
 			require.Error(t, err)
 			if tc.recorded != "" {
 				assert.Equal(t, theirs, objectsUnder2090(t, e.s3, elsewhere, tc.prefix)[key],
@@ -124,7 +124,7 @@ func TestUndoIfAncestorChanged_StoresACopiedDatasetsBackupByteForByte(t *testing
 		Key: manifest.UploadKey(prefix, "u-anc", manifest.ManifestFileNameGZ), ETag: `"0123456789abcdef0123456789abcdef"`}}
 	var warn strings.Builder
 	err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor}, reads,
-		&sent, original, &compacted, nil, manifest.StoredSSE{})
+		&sent, original, &compacted, nil, manifest.StoredSSE{}, manifest.StoredSSE{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "so the compaction is undone")
 
