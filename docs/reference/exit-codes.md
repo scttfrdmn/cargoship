@@ -194,7 +194,15 @@ restore again later. See
   ([#2392](https://github.com/scttfrdmn/cargoship/issues/2392)), so cron or a
   timer sees an interrupted backup; it exited `1`, as a failed cycle does. A
   `--once` cycle that failed on its own as the signal came still exits `1`,
-  with a warning that the signal arrived. Other commands are simply ended by
+  with a warning that the signal arrived. `fleet monitor` catches both too.
+  Without `--once` it stops and exits `0`, as the agent does. With `--once`,
+  since v0.55.0, a check the signal stopped exits `130` or `143`
+  ([#2613](https://github.com/scttfrdmn/cargoship/issues/2613)), saying
+  `fleet monitor --once interrupted by SIGTERM before its check completed`;
+  it exited `1`, the code of an unhealthy fleet, so cron couldn't tell the
+  two apart. A `--once` check whose listing of the writers completed before
+  the signal still judges and alerts on them, and exits as it found the
+  fleet, with a warning when it failed. Other commands are simply ended by
   the signal. A second
   signal, or systemd's `SIGKILL` after its stop timeout,
   ends the command at once; for `ghostship run` since v0.54.0, which swallowed
