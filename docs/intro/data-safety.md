@@ -19,6 +19,7 @@ current release; where earlier releases differ, the page says so.
 | Extended attributes, ACLs, file flags, macOS resource forks and Finder metadata | **No** | Not read. |
 | Sparse files | **At full size** | Holes are read as zeros, stored, and written back as zeros, so a restored sparse file takes its full size on disk. |
 | FIFOs, sockets, device nodes | **No** | Not scanned; a warning names each one. |
+| A stopped restore's temporary files | **No** | Since v0.55.0, a regular file named exactly `.cargoship-restore-`, 24 lower-case hex digits, `.tmp`, the name a restore or download writes each file under before it renames it into place, is not scanned ([#2660](https://github.com/scttfrdmn/cargoship/issues/2660)). A warning names each one, and `--json` counts them in `skipped.restore_temp_files`. Rename a file of yours with such a name to back it up. See [A stopped restore's temporary files](#a-stopped-restore-s-temporary-files). |
 | Files deleted while the scan runs | **No** | Not scanned: the scan doesn't find them, so the manifest doesn't record them, and the exit code doesn't change. |
 | Files that vanish, are replaced or change while the upload reads them | **Left out, and the upload exits 1** | Since v0.53.0 the upload stores and records every other file and writes its manifest, which doesn't list them. It names each on stderr and in `--json`'s `skipped_files`, and exits 1; the next run stores them as they are then. A sync or fleet cycle's heartbeat shows a warning, not a failure. More than half the files left out (sync's `--max-delete-percent`) still fails the upload. See [Files that change during the upload](#files-that-change-during-the-upload). |
 | Files that can't be read | **The upload fails** | For example, permission denied. It exits 1 and writes no final manifest. |
@@ -190,6 +191,43 @@ fixed path or from an application's dump, or pause the writers; see
 - **Earlier releases:** in v0.47.0, all of these refused a symlinked source with
   "nothing to upload"; before v0.47.0, `sync` and `ghostship` reported no changes
   and stored nothing.
+
+### A stopped restore's temporary files
+
+A restore or download writes each file to a temporary file beside where it goes,
+named `.cargoship-restore-` followed by 24 lower-case hex digits and `.tmp`, and
+renames it into place once it is whole. A restore stopped before it removed one,
+killed say, leaves it there, full-size or part-written. Before v0.55.0 an
+`upload` or `sync` of that directory stored it as a source file, and billed for
+it ([#2660](https://github.com/scttfrdmn/cargoship/issues/2660)).
+
+Since v0.55.0 every scan leaves a regular file of exactly that name out:
+`upload` (and `upload --incremental`), `sync`, a fleet cycle, `create upload`,
+`estimate`, and the counts that size an upload. Each is named on stderr:
+
+`⚠️  Not backing up "…/.cargoship-restore-….tmp": its name is that of a temporary file a stopped restore or download left; if it is yours, rename it to back it up (#2660)`
+
+`--json` counts them in `skipped.restore_temp_files`, and a fleet cycle names
+each in its heartbeat's warning, every cycle, until it is gone. Nothing broader
+is left out: a name with 23 or 25 digits, upper-case digits, another suffix, or
+no leading dot is any file's and is backed up, as is a directory of that name
+and what is in it. No flag turns the rule off. A file of yours with such a name
+is backed up once you rename it, and only a file of that exact name is left out.
+
+A source that holds nothing but such files, alone or with links and special
+files, is refused as a source of links is: `upload`, `sync` and a fleet cycle
+fail with `nothing to upload: N temporary files of a stopped restore or download
+skipped, and … holds nothing else`, exit 1, and write nothing. `sync` and a
+fleet cycle refuse it even with `--allow-empty-source` (`allow_empty_source`),
+since the source isn't empty. An `upload --incremental` whose only changes are
+such files has no changes, exit 0, as for a new link.
+
+A version an earlier release stored may hold such a file. A `sync
+--track-deletes` after v0.55.0 records it deleted, as it records a file an
+exclude pattern now matches. Without `--track-deletes` the dataset keeps it.
+A restore of a version that holds one writes it back under that name. Unless it
+is a file of yours, delete it once no restore or download into that directory is
+running.
 
 ### Paths and privacy
 

@@ -461,14 +461,16 @@ cargoship upload ./my-data s3://my-bucket/archives/ --json
   "storage_class": "STANDARD",
   "skipped": {
     "symlinks": 0,
-    "special": 0
+    "special": 0,
+    "restore_temp_files": 0
   }
 }
 ```
 
 `direct` says whether the files were stored one object each, and `skipped` counts
-the entries not scanned: symbolic links inside the tree, and special files, which
-no upload stores. An `--incremental` upload with nothing to upload prints
+the entries not scanned: symbolic links inside the tree, special files, and
+since v0.55.0 [a stopped restore's temporary files](/intro/data-safety#a-stopped-restore-s-temporary-files),
+which no upload stores. An `--incremental` upload with nothing to upload prints
 `"unchanged": true` and an empty `upload_id`. An upload that
 [left files out](#files-that-change-during-the-upload) prints this result too,
 with `skipped_files`, `error` and `exit_code` set, and exits `1`. A failure
