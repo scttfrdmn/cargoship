@@ -273,9 +273,15 @@ func AnalyzeShardBalance(m *manifest.Manifest, threshold float64) (*ShardBalance
 	// duplicate decided it, so a compacted version whose merged files are all
 	// duplicates, or that keeps only a merged version's chunk entry, was
 	// judged, planned and called one nothing would be gained on by the
-	// statistics it stored. A manifest that lists only its own entries
-	// keeps the statistics it stores, which its upload wrote or a balance
-	// since recounted the same way. Recounted, a direct upload's, which
+	// statistics it stored. The review of #2665, round 2, finding 2: or one
+	// never stored (#902), which a recount before v0.55.0 counted in the
+	// shard its entry records, and the plan never moves: the analysis judged
+	// a shard by bytes no move takes out of it, and the plan moved what was
+	// there. The analysis, the plan and the recount a balance stores count
+	// from one basis, the files and chunks the upload stored. A manifest
+	// that lists only its own stored entries keeps the statistics it stores,
+	// which its upload wrote or a balance since recounted the same way.
+	// Recounted, a direct upload's, which
 	// count no file because a balance moves none of its files, would count
 	// each of its files in shard 0, as files to move.
 	shards := m.Shards
@@ -320,7 +326,8 @@ func AnalyzeShardBalance(m *manifest.Manifest, threshold float64) (*ShardBalance
 }
 
 // entryOwnership is what manifest.EntryOwners tells of a manifest's
-// entries, those with a key: an entry never stored (#902) names no object.
+// entries. An entry never stored (#902) names no object, so it is no
+// upload's, and not unattributed either.
 type entryOwnership struct {
 	// otherFiles counts the files, not counting duplicates, another upload
 	// stored, and others are those uploads' IDs, sorted.
@@ -331,36 +338,37 @@ type entryOwnership struct {
 	unattributed     int
 	unattributedKeys []string
 	// notOwn is whether any file or chunk entry, a duplicate too, is
-	// another upload's or one whose upload can't be told.
+	// another upload's, one whose upload can't be told, or one never stored
+	// (#902): whether the manifest's statistics may count an entry its own
+	// recount doesn't (manifest.RecomputeShardStats).
 	notOwn bool
 }
 
 // ownershipOf returns the entryOwnership of m's entries. A direct upload's
 // is none: it stores each file as its own object, which a balance never
-// moves, and a release before v0.31.0 keyed those under no upload.
+// moves, and a release before v0.31.0 keyed those under no upload. Its
+// unattributed entries are those manifest.UnattributedEntries tells, which
+// a repair refuses too.
 func ownershipOf(m *manifest.Manifest) entryOwnership {
 	var own entryOwnership
 	if m.IsDirectUpload() {
 		return own
 	}
+	own.unattributed, own.unattributedKeys = manifest.UnattributedEntries(m)
+	own.notOwn = own.unattributed > 0
 	owners := manifest.NewEntryOwners(m)
-	ids, untold := map[string]bool{}, map[string]bool{}
+	ids := map[string]bool{}
 	note := func(key string, file *manifest.FileEntry) {
-		if key == "" {
+		id, ok := owners.Owner(key)
+		if ok && id == m.UploadID {
 			return
 		}
-		id, ok := owners.Owner(key)
-		switch {
-		case !ok:
-			own.unattributed++
-			untold[key] = true
-			own.notOwn = true
-		case id != m.UploadID:
-			own.notOwn = true
-			if file != nil && !file.IsDuplicate {
-				own.otherFiles++
-				ids[id] = true
-			}
+		// Another upload's, one whose upload can't be told, or, with no
+		// key, one never stored (#902).
+		own.notOwn = true
+		if ok && file != nil && !file.IsDuplicate {
+			own.otherFiles++
+			ids[id] = true
 		}
 	}
 	for i := range m.Files {
@@ -369,7 +377,7 @@ func ownershipOf(m *manifest.Manifest) entryOwnership {
 	for i := range m.Chunks {
 		note(m.Chunks[i].S3Key, nil)
 	}
-	own.others, own.unattributedKeys = slices.Sorted(maps.Keys(ids)), slices.Sorted(maps.Keys(untold))
+	own.others = slices.Sorted(maps.Keys(ids))
 	return own
 }
 
@@ -380,18 +388,10 @@ func (b *ShardBalance) UnattributedNote() string {
 	if b.UnattributedEntries == 0 {
 		return ""
 	}
-	keys, more := b.UnattributedKeys, ""
-	if len(keys) > 5 {
-		keys, more = keys[:5], fmt.Sprintf(" and %d more", len(keys)-5)
-	}
-	entries := "entries of the manifest name objects whose keys name"
-	if b.UnattributedEntries == 1 {
-		entries = "entry of the manifest names an object whose key names"
-	}
-	return fmt.Sprintf("%d %s no upload under its prefix (uploads/<id>/): %s%s. A balance counts and moves "+
-		"only this upload's own files, and deletes the chunks it vacates, but can't tell whether this upload "+
-		"stored those objects or another one did, as a version dataset prune compacted lists the entries of each "+
-		"version it merged, so it doesn't guess", b.UnattributedEntries, entries, strings.Join(keys, ", "), more)
+	return manifest.DescribeUnattributed(b.UnattributedEntries, b.UnattributedKeys) + ". A balance counts and moves " +
+		"only this upload's own files, and deletes the chunks it vacates, but can't tell whether this upload " +
+		"stored those objects or another one did, as a version dataset prune compacted lists the entries of each " +
+		"version it merged, so it doesn't guess"
 }
 
 // OtherUploadsNote says, of a balance b with files of other uploads

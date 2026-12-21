@@ -2164,6 +2164,16 @@ func ParseS3URL(s3URL string) (bucket, prefix string, err error) {
 // count that version's own files, as these do. An entry whose upload can't
 // be told from its key, or that was never stored (EntryOwners.Owner), isn't
 // counted as m's own either (the review of #2665).
+//
+// The review of #2665, round 2: on every path that stores them, a shard's
+// statistics are what the upload recorded as it stored each chunk
+// (Builder.UpdateShardStats): the files and chunks m's own upload stored in
+// the shard. A file a failed run of a release before v0.42.0 listed with no
+// key (#902) was never stored, so its upload counted it in no shard, and a
+// recount doesn't either; one by a release before v0.55.0 counted it in the
+// shard its entry records. A balance and a repair refuse a manifest with an
+// entry whose upload can't be told (UnattributedEntries), whose object this
+// counts in no shard.
 func (m *Manifest) RecomputeShardStats() {
 	owners := NewEntryOwners(m)
 	ownFile := make([]bool, len(m.Files))
