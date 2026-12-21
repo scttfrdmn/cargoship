@@ -9,15 +9,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -217,17 +222,29 @@ func (d *heldDownloader) GetObject(ctx context.Context, _ *s3.GetObjectInput, _ 
 func TestBatchRestore_ACancelledRestoreLeavesNoTemporaryFile(t *testing.T) {
 	const key = "backups/uploads/20260909-frame/shard-0/chunk-0.tar.zst"
 	a := framedFile{"a.txt", bytes.Repeat([]byte("cargoship-test 2619 cancelled|"), 64<<10)}
-	m := framedManifest(key, []framedFile{a}, nil, nil)
+	object := plainTarZst(t, []framedFile{a})
 	for _, tc := range []struct {
 		name string
 		cut  error
+		// trusted is whether the manifest records the chunk's size.
+		trusted bool
 	}{
-		{"with the cancellation", nil},
-		{"cut short", io.ErrUnexpectedEOF},
-		{"closed", errors.New("http2: response body closed")},
+		{"with the cancellation", nil, false},
+		{"cut short", io.ErrUnexpectedEOF, false},
+		{"closed", errors.New("http2: response body closed"), false},
+		// The fourth round, item 3: a body a cancellation ends cleanly, as
+		// HTTP/1 through a proxy can, short of the chunk's recorded size,
+		// failed as a truncated object, an integrity failure, so download
+		// exited 1 for a Ctrl-C.
+		{"ended cleanly short of its size", io.EOF, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := &heldDownloader{object: plainTarZst(t, []framedFile{a}), cut: tc.cut, blocked: make(chan struct{})}
+			m := framedManifest(key, []framedFile{a}, nil, nil)
+			if tc.trusted {
+				sum := sha256.Sum256(object)
+				m.Chunks[0].Checksum, m.Chunks[0].CompressedSize = hex.EncodeToString(sum[:]), int64(len(object))
+			}
+			d := &heldDownloader{object: object, cut: tc.cut, blocked: make(chan struct{})}
 			se := NewSelectiveExtractor(m, d, 0)
 			se.bufferCap = 1 // the chunk streams, so its file is written as it is read
 			dest := t.TempDir()
@@ -259,38 +276,80 @@ func TestBatchRestore_ACancelledRestoreLeavesNoTemporaryFile(t *testing.T) {
 }
 
 // TestNoteFailure_CountsTheCancellations pins RestoreStats.Canceled (#2646
-// review): the files that failed with context.Canceled, however wrapped,
-// and no others.
+// review). A failure counts as the cancellation's only when both hold: the
+// restore's context was cancelled as it was recorded, and its error is one
+// a cut request or body gives (the fourth round). Every other failure is the
+// file's own, whenever it is recorded.
 func TestNoteFailure_CountsTheCancellations(t *testing.T) {
 	se := NewSelectiveExtractor(&Manifest{}, nil, 0)
-	stats := &RestoreStats{}
+	var cancelled atomic.Bool
+	stats := &RestoreStats{canceled: cancelled.Load}
 	se.noteFailure(stats, 2, fmt.Errorf("chunk-0: %w", fmt.Errorf("get: %w", context.Canceled)))
-	se.noteFailure(stats, 1, errors.New("c.txt: checksum mismatch (cargoship-test 2646)"))
-	se.noteFailure(stats, 1, fmt.Errorf("d.txt: %w", context.DeadlineExceeded))
+	se.noteFailure(stats, 1, fmt.Errorf("chunk-1: %w", io.ErrUnexpectedEOF))
+	assert.Zero(t, stats.Canceled, "none before the context is cancelled")
+	cancelled.Store(true)
+	se.noteFailure(stats, 2, fmt.Errorf("chunk-2: %w", io.ErrUnexpectedEOF))
 	se.noteFailure(stats, 1, nil)
-	assert.Equal(t, int64(5), stats.Failed)
+	assert.Equal(t, int64(6), stats.Failed)
 	assert.Equal(t, int64(2), stats.Canceled)
 
-	// The second round of the review: once the restore's context is
-	// cancelled, any failure counts, whatever its error, and none before it
-	// does, so a failure of its own before the signal keeps exit 1.
-	var cancelled atomic.Bool
-	stats = &RestoreStats{canceled: cancelled.Load}
-	se.noteFailure(stats, 1, errors.New("c.txt: checksum mismatch (cargoship-test 2646)"))
-	cancelled.Store(true)
-	se.noteFailure(stats, 2, fmt.Errorf("chunk-0: %w", io.ErrUnexpectedEOF))
-	se.noteFailure(stats, 1, nil)
-	assert.Equal(t, int64(4), stats.Failed)
-	assert.Equal(t, int64(3), stats.Canceled)
+	// The fourth round: what a cut request or body gives, recorded once the
+	// context is cancelled, is the cancellation's.
+	short := cutShortBody2646(t)
+	cut := map[string]error{
+		"the cancellation": fmt.Errorf("S3 GetObject %q: %w", "chunk-0", &smithy.OperationError{ServiceID: "S3",
+			OperationName: "GetObject", Err: fmt.Errorf("canceled, %w", context.Canceled)}),
+		"a deadline":                fmt.Errorf("d.txt: %w", context.DeadlineExceeded),
+		"an unexpected EOF":         fmt.Errorf("tar read of chunk %q: %w", "chunk-0", io.ErrUnexpectedEOF),
+		"a body that ended short":   short.body,
+		"a decode of it":            short.decoded,
+		"a tar read of it":          short.tarred,
+		"a connection reset":        fmt.Errorf("read S3 body: %w", &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}),
+		"an HTTP/2 body closed":     fmt.Errorf("tar read of chunk %q: %v", "chunk-0", errors.New("http2: response body closed")),
+		"a closed connection":       fmt.Errorf("read S3 body: %w", net.ErrClosed),
+		"a closed connection, said": fmt.Errorf("read S3 body: %v", net.ErrClosed),
+	}
+	for name, err := range cut {
+		t.Run("cut: "+name, func(t *testing.T) {
+			require.Error(t, err)
+			stats := &RestoreStats{canceled: func() bool { return true }}
+			se.noteFailure(stats, 1, err)
+			assert.Equal(t, int64(1), stats.Canceled, "%v is the cancellation's", err)
 
-	// The third round, item 3: a failure of the file's own never counts,
+			stats = &RestoreStats{canceled: func() bool { return false }}
+			se.noteFailure(stats, 1, err)
+			assert.Zero(t, stats.Canceled, "%v, with the context live, isn't", err)
+		})
+	}
+
+	// The third and fourth rounds: a failure of the file's own never counts,
 	// however the context stands, and whatever it is joined or wrapped with.
+	root, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = root.Close() })
+	_, _, direct := se.writeDirectObject(strings.NewReader("ab"), &FileEntry{Path: "d.txt", Size: 3}, root, "d.txt", false)
+	var framed bytes.Buffer
+	tw := tar.NewWriter(&framed)
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: "f.txt", Mode: 0o644, Size: 3}))
+	_, err = tw.Write([]byte("abc"))
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	_, frame := se.writeFrameFile(framed.Bytes(), 0, &FileEntry{Path: "f.txt", Size: 2, ArchiveOffset: 512, S3Key: "chunk-0"},
+		root, ".")
+	_, corrupt := io.ReadAll(zstdReader2646(t, strings.NewReader("cargoship-test 2646: not a zstd frame, at all")))
+	_, badHeader := tar.NewReader(bytes.NewReader(bytes.Repeat([]byte("x"), 1024))).Next()
+	apiErr := func(code string) error {
+		return fmt.Errorf("S3 GetObject %q: %w", "chunk-0", &smithy.OperationError{ServiceID: "S3", OperationName: "GetObject",
+			Err: &smithy.GenericAPIError{Code: code, Message: "cargoship-test 2646"}})
+	}
 	own := map[string]error{
-		"a checksum mismatch": &integrityError{errors.New("checksum mismatch for a.txt: stored object does not match manifest")},
-		"a size mismatch":     checkMemberSize(&tar.Header{Size: 1}, &FileEntry{Path: "a.txt", Size: 2}, "chunk-0"),
-		"a truncated object":  truncatedObjectError("chunk-0", 1, 2),
-		"not in its frame":    fmt.Errorf("a.txt: %w in chunk-0 (truncated or mismatched chunk)", errNotInFrame),
-		"a path refused":      fmt.Errorf("%w %q: path escapes destination", errRefusingToRestore, "../a.txt"),
+		"a checksum mismatch":              &integrityError{errors.New("checksum mismatch for a.txt: stored object does not match manifest")},
+		"a size mismatch":                  checkMemberSize(&tar.Header{Size: 1}, &FileEntry{Path: "a.txt", Size: 2}, "chunk-0"),
+		"a whole object short of its size": truncatedObjectError("chunk-0", 1, 2),
+		"a direct object's size":           direct,
+		"a frame's tar header size":        frame,
+		"not in its frame":                 fmt.Errorf("a.txt: %w in chunk-0 (truncated or mismatched chunk)", errNotInFrame),
+		"a path refused":                   fmt.Errorf("%w %q: path escapes destination", errRefusingToRestore, "../a.txt"),
 		"a refusal as it is written": &aliasedWriteError{fmt.Errorf("%w a.txt: Windows opens that name as the 8.3 "+
 			"short name of b.txt", errRefusingToRestore)},
 		"a downgrade refused": fmt.Errorf("read chunk-0: %w", ErrManifestDowngrade),
@@ -298,10 +357,18 @@ func TestNoteFailure_CountsTheCancellations(t *testing.T) {
 		"a check that failed": &ManifestUncheckedError{Err: errors.New("cargoship-test 2646: HEAD 503")},
 		"one beside the cancellation": errors.Join(&integrityError{errors.New("frame checksum mismatch")},
 			context.Canceled),
+		"an S3 AccessDenied":                  apiErr("AccessDenied"),
+		"an S3 NoSuchKey":                     fmt.Errorf("S3 GetObject %q: %w", "chunk-0", &s3types.NoSuchKey{}),
+		"an S3 InvalidObjectState":            fmt.Errorf("S3 GetObject %q: %w", "chunk-0", &s3types.InvalidObjectState{}),
+		"an S3 error beside the cancellation": errors.Join(apiErr("AccessDenied"), context.Canceled),
+		"a corrupt zstd frame":                fmt.Errorf("tar read of chunk %q: %w", "chunk-0", corrupt),
+		"a bad tar header":                    fmt.Errorf("tar read of chunk %q: %w", "chunk-0", badHeader),
+		"the safety limit":                    (&limitedBody{max: 1, what: "chunk object chunk-0"}).exceeded(),
+		"a file not found":                    errors.New("a.txt: not found in manifest"),
 	}
 	for name, err := range own {
-		t.Run(name, func(t *testing.T) {
-			require.True(t, ownFailure(err), "%v", err)
+		t.Run("own: "+name, func(t *testing.T) {
+			require.Error(t, err)
 			stats := &RestoreStats{canceled: func() bool { return true }}
 			se.noteFailure(stats, 1, err)
 			assert.Equal(t, int64(1), stats.Failed)
@@ -313,6 +380,55 @@ func TestNoteFailure_CountsTheCancellations(t *testing.T) {
 	stats = &RestoreStats{canceled: func() bool { return true }}
 	se.noteFailure(stats, 1, stopped)
 	assert.Equal(t, int64(1), stats.Canceled, "%v", stopped)
+}
+
+// shortBody2646 is what a read of a chunk whose body ends, cleanly, short of
+// the size the manifest records gives (openChunkStream's limitedBody), as a
+// GET a cancellation cut can: read as it is, decoded, and read as a tar.
+type shortBody2646 struct{ body, decoded, tarred error }
+
+// cutShortBody2646 reads a chunk whose body ends halfway, cleanly, through
+// openChunkStream, as it is, decoded, and as a tar.
+func cutShortBody2646(t *testing.T) shortBody2646 {
+	t.Helper()
+	const key = "backups/uploads/20260909-frame/shard-0/chunk-0.tar.zst"
+	a := framedFile{"a.txt", bytes.Repeat([]byte("cargoship-test 2646 short|"), 4<<10)}
+	object := plainTarZst(t, []framedFile{a})
+	m := framedManifest(key, []framedFile{a}, nil, nil)
+	sum := sha256.Sum256(object) // with a checksum, its size is trusted
+	m.Chunks[0].Checksum, m.Chunks[0].CompressedSize = hex.EncodeToString(sum[:]), int64(len(object))
+	se := NewSelectiveExtractor(m, &halfBody2646{object: object}, 0)
+	open := func() io.ReadCloser {
+		body, _, err := se.openChunkStream(restoreCtx(t), key)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = body.Close() })
+		return body
+	}
+	var s shortBody2646
+	_, s.body = io.ReadAll(open())
+	_, s.decoded = io.ReadAll(zstdReader2646(t, open()))
+	tr := tar.NewReader(zstdReader2646(t, open()))
+	if _, s.tarred = tr.Next(); s.tarred == nil {
+		_, s.tarred = io.ReadAll(tr)
+	}
+	return s
+}
+
+// halfBody2646 is a ChunkDownloader that serves the first half of object,
+// then ends the body cleanly, with no size reported.
+type halfBody2646 struct{ object []byte }
+
+func (d *halfBody2646) GetObject(context.Context, *s3.GetObjectInput, ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	return &s3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(d.object[:len(d.object)/2]))}, nil
+}
+
+// zstdReader2646 is a zstd decoder of r.
+func zstdReader2646(t *testing.T, r io.Reader) io.Reader {
+	t.Helper()
+	d, err := zstd.NewReader(r)
+	require.NoError(t, err)
+	t.Cleanup(d.Close)
+	return d
 }
 
 // tempsIn2619 is the restore temporary files in dir.

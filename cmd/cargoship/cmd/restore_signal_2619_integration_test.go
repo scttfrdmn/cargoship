@@ -50,6 +50,41 @@ func signalOnDemand2619(t *testing.T) (deliver func(sig os.Signal) bool) {
 	}
 }
 
+// answeredCtx2646 is a context whose Err is context.Canceled once cancelled
+// is set, though its Done never closes: a request already answered when the
+// signal lands completes, as one S3 answered just before it does, and its
+// failure is recorded with the context cancelled.
+type answeredCtx2646 struct {
+	context.Context
+	cancelled *atomic.Bool
+}
+
+func (c answeredCtx2646) Err() error {
+	if c.cancelled.Load() {
+		return context.Canceled
+	}
+	return c.Context.Err()
+}
+
+// signalAsAnswered2646 swaps the commands' signal handler for one whose
+// signal, sig, lands when answered is called: from then the run's context
+// reads as cancelled (answeredCtx2646), and sig as caught.
+func signalAsAnswered2646(t *testing.T, sig os.Signal) (answered func()) {
+	t.Helper()
+	prev := signalHandler
+	t.Cleanup(func() { signalHandler = prev })
+	var cancelled atomic.Bool
+	signalHandler = func(parent context.Context) (context.Context, func() os.Signal, func()) {
+		return answeredCtx2646{Context: parent, cancelled: &cancelled}, func() os.Signal {
+			if cancelled.Load() {
+				return sig
+			}
+			return nil
+		}, func() {}
+	}
+	return func() { cancelled.Store(true) }
+}
+
 // heldReads2619 points the commands at a proxy in front of the emulator that
 // hands each GET of one of keys, objects in bucket, to read, and forwards
 // everything else.
@@ -196,6 +231,29 @@ func TestReaders_StopOnASignal(t *testing.T) {
 		assert.Equal(t, ExitError, ExitCode(err), "%v\n%s", err, out)
 		assert.NotContains(t, err.Error(), "interrupted")
 		assert.Contains(t, out, "SIGINT arrived as the restore failed on its own")
+	})
+
+	// The #2646 review's fourth round, item 2: S3's 403, answered as the
+	// signal cancels the run, and recorded once it has, is the restore's own
+	// failure: it exits 1 with the 403. Any failure recorded once the
+	// context was cancelled counted as the signal's, so it exited 130, to be
+	// run again with --skip-existing, the 403 only in the cause.
+	t.Run("restore refused by S3 as a signal comes", func(t *testing.T) {
+		answered := signalAsAnswered2646(t, os.Interrupt)
+		heldReads2619(t, e.bucket, data, func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+			answered()
+			refused(w)
+		})
+		dest := t.TempDir()
+
+		out, err := runOut(t, NewRestoreCmd(), s3URL, dest, "--region", testRegion, "--all")
+		require.Error(t, err, out)
+		assert.Equal(t, ExitError, ExitCode(err), "%v\n%s", err, out)
+		assert.NotContains(t, err.Error(), "interrupted")
+		assert.ErrorContains(t, err, "AccessDenied", "the 403 is the restore's error")
+		assert.Contains(t, out, "SIGINT arrived as the restore failed on its own")
+		temps, _ := leftIn2619(t, dest)
+		assert.Empty(t, temps)
 	})
 
 	// A temporary file a stopped run left, in a directory the restore writes
