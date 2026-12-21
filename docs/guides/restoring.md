@@ -534,6 +534,22 @@ the signal killed the command, and the file it was writing was left as a
 temporary file, whole or part-written, which nothing removed and a later
 `upload` or `sync` of the directory stored.
 
+Since v0.55.0 three more commands stop this way, with the same exit codes
+([#2661](https://github.com/scttfrdmn/cargoship/issues/2661)):
+- `browse`, once its files are chosen. Until then, in the terminal UI, Ctrl-C
+  quits it without restoring. To finish, run the same `browse` command again
+  and select the files again, with `--skip-existing` unless it had
+  `--overwrite` or `--skip-existing`.
+- `restore jobs download`. A stopped download sets its job back to `ready`,
+  so the retrieval already paid for isn't lost. Before, the job was left
+  `downloading`, which its next download refused. To finish, run the same
+  command again, with `--skip-existing` unless the job or the command already
+  applies `--overwrite` or `--skip-existing`.
+- The archive shell's `get`. A signal during a `get` stops it, removes its
+  temporary file, and ends the shell, which exits as the `get` did: `130` or
+  `143` when the signal stopped it, `1` when it failed on its own, `0` when it
+  had finished. Open the shell again and run the same `get`.
+
 A restore or download names on stderr the temporary files already in the
 directories it writes to, as such a run left them, and leaves them as they
 are, since a restore running there now may be writing one:

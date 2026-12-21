@@ -82,6 +82,17 @@ FILE`, since v0.54.0,
 newer version replaced: `cat --allow-mixed-roots FILE` shows it anyway (since
 v0.54.0, [#2366](https://github.com/scttfrdmn/cargoship/issues/2366)).
 
+Ctrl-C (`SIGINT`) or `SIGTERM` during a `get` stops it, as it stops a
+`restore` ([Stopping a restore](/guides/restoring#stopping-a-restore)), since
+v0.55.0 ([#2661](https://github.com/scttfrdmn/cargoship/issues/2661)). The
+temporary file of the file it was writing is removed, and the shell ends.
+`cargoship shell` then exits as the `get` did: `130` or `143` when the signal
+stopped it, `1` when it failed on its own (the warning says the signal came),
+and `0` when it had finished. To finish, open the shell again and run the same
+`get`. Before, the signal killed the shell and left the file `get` was writing
+as a `.cargoship-restore-<hex>.tmp` file at its destination. Elsewhere in the
+shell, a signal ends it at once, as before.
+
 The shell splits a command line into words as a POSIX shell does, so a path
 with a space can be named (since v0.54.0,
 [#2366](https://github.com/scttfrdmn/cargoship/issues/2366); before, it split
@@ -143,6 +154,15 @@ Keyboard controls:
 The output directory, when given, pre-fills the destination prompt. After you
 confirm, the browser closes and `browse` restores the selection once, with the
 same existing-file handling as `restore` (`--overwrite`, `--skip-existing`).
+From then on, Ctrl-C (`SIGINT`) or `SIGTERM` stops the restore as it stops
+`restore` ([Stopping a restore](/guides/restoring#stopping-a-restore)), since
+v0.55.0 ([#2661](https://github.com/scttfrdmn/cargoship/issues/2661)). The
+files it finished are kept, the temporary files of those it was writing are
+removed, and it exits `130` or `143`. To finish, run the same `browse` command
+again and select the files again, with `--skip-existing` unless it had
+`--overwrite` or `--skip-existing`, as the error says. Before, the signal
+killed it and left the file it was writing as a `.cargoship-restore-<hex>.tmp`
+file.
 
 Because `browse` restores, it supports the same Glacier options as
 [`restore`](/guides/restoring#glacier) — retrieval works even when files are in
