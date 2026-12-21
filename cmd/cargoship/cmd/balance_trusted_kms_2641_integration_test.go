@@ -23,9 +23,11 @@ import (
 // refused it only by its content (#903), which records no encryption: its
 // chunks were rewritten as the bucket stores objects by default, and those
 // under the key deleted. The flag now takes the manifest as genuine for
-// reading only: --execute and --repair --execute refuse data the guard
-// finds under a KMS key, exit 1, with nothing changed, and a dry run says
-// they would.
+// reading only: --execute refuses data the guard finds under a KMS key, exit
+// 1, with nothing changed, and a dry run says it would. Round 4: --repair
+// --execute, which writes no data, stores the manifest as it was stored
+// (TestBalanceRepair_TrustStoresTheRepairAsTheManifestWasStored), so it
+// isn't refused.
 func TestBalance_TrustDoesNotRewriteDataUnderAKey(t *testing.T) {
 	e := newUploadEmulator(t)
 	key := e.newKey(t)
@@ -48,7 +50,7 @@ func TestBalance_TrustDoesNotRewriteDataUnderAKey(t *testing.T) {
 		}
 	}
 
-	for _, args := range [][]string{{"--execute", "--yes", "--threshold", "1.01"}, {"--repair", "--execute"}} {
+	for _, args := range [][]string{{"--execute", "--yes", "--threshold", "1.01"}} {
 		out, err := e.balance(t, prefix, m.UploadID, nil, append(args, "--trust-plaintext-manifest")...)
 		t.Log(out)
 		require.Error(t, err, "%v: the flag doesn't let balance write on data under the key:\n%s", args, out)
@@ -57,7 +59,7 @@ func TestBalance_TrustDoesNotRewriteDataUnderAKey(t *testing.T) {
 		assert.ErrorContains(t, err, "as genuine for reading only", "%v", args)
 		underKey(t)
 	}
-	for _, args := range [][]string{{"--dry-run", "--threshold", "1.01"}, {"--repair"}} {
+	for _, args := range [][]string{{"--dry-run", "--threshold", "1.01"}} {
 		out, err := e.balance(t, prefix, m.UploadID, nil, append(args, "--trust-plaintext-manifest")...)
 		t.Log(out)
 		require.Error(t, err, "%v:\n%s", args, out)
@@ -68,12 +70,16 @@ func TestBalance_TrustDoesNotRewriteDataUnderAKey(t *testing.T) {
 	}
 }
 
-// TestBalanceRepair_TrustStoresAManifestThatRecordsItsKeyUnderIt: what the
-// #2641 review's refusal keeps. A plaintext manifest stored outside KMS that
-// records the key its data is under, as a release before v0.44.0 stored
-// every one, is repaired with --trust-plaintext-manifest, and stored under
-// that key, as its content records it.
-func TestBalanceRepair_TrustStoresAManifestThatRecordsItsKeyUnderIt(t *testing.T) {
+// TestBalanceRepair_TrustStoresTheRepairAsTheManifestWasStored: what the
+// #2641 review's refusal keeps, and round 4's principle. A plaintext
+// manifest stored outside KMS that records the key its data is under, as a
+// release before v0.44.0 stored every one, is repaired with
+// --trust-plaintext-manifest. The repair was stored under that key, as its
+// content records it: a manifest a read took as genuine only on request,
+// stored as CargoShip stores a genuine one, which every read trusted after.
+// It is stored as the manifest was, outside KMS, so a read without the flag
+// refuses it as before.
+func TestBalanceRepair_TrustStoresTheRepairAsTheManifestWasStored(t *testing.T) {
 	e := newUploadEmulator(t)
 	key := e.newKey(t)
 	const prefix = "repair2641trust"
@@ -91,14 +97,19 @@ func TestBalanceRepair_TrustStoresAManifestThatRecordsItsKeyUnderIt(t *testing.T
 	e.storeOutsideKMS2614(t, &moved)
 	alg, _ := e.manifestSSE2614(t, prefix, m.UploadID)
 	require.NotEqual(t, "aws:kms", alg, "the test needs a manifest stored outside KMS")
+	planted := e.manifestBody(t, prefix, m.UploadID)
 
 	out, err := e.balance(t, prefix, m.UploadID, nil, "--repair", "--execute", "--trust-plaintext-manifest")
 	t.Log(out)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "trusted on request")
-	alg, under := e.manifestSSE2614(t, prefix, m.UploadID)
-	assert.Equal(t, "aws:kms", alg, "stored under the key its content records")
-	assert.Equal(t, key, under)
+	require.NotEqual(t, planted, e.manifestBody(t, prefix, m.UploadID), "the repair is stored")
+	after, _ := e.manifestSSE2614(t, prefix, m.UploadID)
+	assert.Equal(t, alg, after, "stored as the manifest was, not under the key its content records")
+	out, err = e.balance(t, prefix, m.UploadID, nil, "--repair")
+	t.Log(out)
+	require.Error(t, err, out)
+	assert.Contains(t, out, "would be REFUSED", "a read without the flag refuses it as before")
 }
 
 // TestBalance_NoFlagGetsPastAChainItCantRead pins the #2641 review, 10: a

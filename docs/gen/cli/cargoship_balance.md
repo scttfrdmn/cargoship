@@ -129,17 +129,29 @@ to the bucket but not use the key may have stored it, with its encryption
 left out, to have balance rewrite the upload's chunks outside KMS and delete
 the ones under the key. A dry run shows its plan, or its report, and says
 the run would be refused, exit 1. --trust-plaintext-manifest takes such a
-manifest as genuine, as readers read it with that flag, for reading only:
---execute still refuses an upload whose data is stored under a KMS key, as
-it would write its new chunks as the bucket stores objects by default, and
---repair --execute one whose manifest doesn't record the key its data is
-stored under, as it stores the manifest as that records. --trust-manifest-key
-trusts a change of key, as readers do. A version the upload builds on that a
-release before v0.44.0 stored under /PREFIX/uploads/ is read there, as sync
-reads it; one that can't be read at all is refused, as sync refuses it, and
-no flag gets past that: store that version's manifest again, or write a full
-version (sync --force). This costs a GET of each manifest the version builds
-on, and a HEAD or two of each version's data.
+manifest as genuine, as readers read it with that flag, for reading only,
+and --trust-manifest-key trusts a change of key, as readers do. A flag's
+effect is per run: a run it lets a manifest through stores what it writes
+of it (the rebalanced or repaired manifest) as that manifest is stored, so a
+read without the flag refuses it after as before, and --execute refuses an
+upload whose data is stored under a KMS key when --trust-plaintext-manifest
+let its manifest through, as it would write its new chunks as the bucket
+stores objects by default. A run the flag lets nothing through is as one
+without it. A version the upload builds on that a release before v0.44.0
+stored under /PREFIX/uploads/ is read there, as sync reads it; one that
+can't be read at all is refused, as sync refuses it, and no flag gets past
+that: store that version's manifest again, or write a full version (sync
+--force). This costs a GET of each manifest the version builds on, and a
+HEAD or two of each version's data.
+
+Since v0.55.0, --execute also HEADs each chunk it moves files out of before
+anything is written, and refuses, exit 1, with nothing changed, one stored
+under a KMS key its new chunks wouldn't be stored under: it writes them as
+the bucket stores objects by default, which it reads then
+(s3:GetEncryptionConfiguration). The guard judges an upload by a few of its
+objects, and an upload whose first chunks are outside KMS and the rest under
+a key, as a resume before v0.51.0 that added the key left one, had the rest
+rewritten outside the key. A dry run says --execute would refuse.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy

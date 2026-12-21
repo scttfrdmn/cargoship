@@ -710,13 +710,25 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   again under the key it records, with the operator's credentials, and readers
   then trusted it. `--trust-plaintext-manifest` and `--trust-manifest-key`
   take such a chain as readers take it. Pass either only once you know the
-  manifest is genuine. Even then, balance doesn't write on data stored under a
-  KMS key on a manifest a read refuses: `--execute` refuses it, since it writes
-  its new chunks as the bucket stores objects by default, and so does
-  `--repair --execute`, unless the manifest records the key its data is stored
-  under. A version the upload builds on is read as `sync` reads it, under the
-  rooted prefix too (#2486). One that can't be read is refused, as `sync`
-  refuses it, and no flag gets past that.
+  manifest is genuine. A flag's effect is per run, and never launders: a run
+  either flag let a manifest through stores the rebalanced or repaired
+  manifest as that manifest was stored, not under its data's key, so a read
+  without the flag refuses it after as before. And balance doesn't write on
+  data stored under a KMS key on a manifest a read refuses: `--execute`
+  refuses it when `--trust-plaintext-manifest` let the manifest through, since
+  it writes its new chunks as the bucket stores objects by default. A run the
+  flag let nothing through is as one without it. A version the upload builds
+  on is read as `sync` reads it, under the rooted prefix too (#2486). One that
+  can't be read is refused, as `sync` refuses it, and no flag gets past that.
+- **Chunks `balance` moves.** The guard judges an upload by a few of its
+  objects. Since v0.55.0 `balance --execute` also HEADs every chunk it moves
+  files out of, before it writes anything, and refuses, exit `1`, one stored
+  under a KMS key its new chunks wouldn't be stored under: it writes them as
+  the bucket stores objects by default, which it reads then
+  (`s3:GetEncryptionConfiguration`). An upload whose first chunks are outside
+  KMS and the rest under a key, as a resume before v0.51.0 that added the key
+  left one (#1527), had the rest rewritten outside the key, and the originals
+  deleted.
 - **Data stored over since its manifest.** A version is judged by the first of
   its data objects found (of up to three it samples). One outside KMS shows no
   key. So someone who can write

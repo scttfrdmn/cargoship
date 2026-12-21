@@ -113,7 +113,11 @@ lets CargoShip clean up interrupted uploads). `s3:GetEncryptionConfiguration`
 reads the bucket's default encryption: `create upload --resume` on a host
 without the upload's resume state checks the objects the upload stored against
 it, and without it refuses only softly a resume that would store the rest
-outside their KMS key (see [Security model](/project/security)).
+outside their KMS key (see [Security model](/project/security)). Since
+v0.55.0 `balance --execute` reads it too, when a chunk it moves files out of
+is under a KMS key, to tell whether its new chunks would be under that key,
+and refuses without it
+([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)).
 
 Add these only if you use the matching features:
 

@@ -704,7 +704,10 @@ change nothing. A dry run says the run would be refused, and exits `1`
 balance rewrote the files such a manifest names into new chunks outside KMS
 and deleted the chunks under the key, and `--repair --execute` stored it again
 under the key its content records, after which readers trusted it. For a
-genuine manifest, pass `balance --trust-plaintext-manifest`.
+genuine manifest, pass `balance --trust-plaintext-manifest`. What that run
+stores of it is stored as the manifest was, so readers still refuse it
+without the flag: store it again under its data's key, as above, to have
+them trust it.
 
 `sync`, `upload --incremental` and a `ghostship` cycle make the same check of
 the version chain they build on, and refuse such a manifest too: `sync` and
