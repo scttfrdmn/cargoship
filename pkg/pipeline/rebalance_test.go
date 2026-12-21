@@ -411,14 +411,10 @@ func TestRebalanceShards_RefusesEncryptedUpload(t *testing.T) {
 		{ManifestEncrypted: true},
 		{DataKMSKeyID: "arn:aws:kms:us-east-1:111122223333:key/k"},
 	} {
-		m := &manifest.Manifest{
-			UploadID: "u", ShardCount: 4, Encryption: enc,
-			Shards: []manifest.ShardEntry{
-				{ID: 0, FileCount: 1, UncompressedSize: 8 << 30},
-				{ID: 1}, {ID: 2}, {ID: 3},
-			},
-			Files: []manifest.FileEntry{{Path: "big", Size: 8 << 30, ShardID: 0, S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}},
-		}
+		// #2629: two files, so the plan lowers the imbalance; one file's
+		// only move leaves it as it is, which is nothing to move.
+		m := imbalancedManifest()
+		m.Encryption = enc
 		_, err := RebalanceShards(context.Background(), m, &RebalanceConfig{ImbalanceThreshold: 2.0})
 		if err == nil || !strings.Contains(err.Error(), "encrypted upload") {
 			t.Errorf("encryption %+v: err = %v, want a refusal", enc, err)
