@@ -111,7 +111,7 @@ Examples:
 	cmd.Flags().BoolVar(&useRealTimePricing, "real-time-pricing", true, "Use live AWS pricing (the default)")
 	_ = cmd.Flags().MarkDeprecated("real-time-pricing", "live pricing is the default; pass --offline-pricing to price from the built-in table")
 	cmd.Flags().BoolVar(&showParallelOptimization, "show-parallel", true, "Show parallel upload optimization recommendations")
-	cmd.Flags().IntVar(&estimateMaxPrefixes, "max-prefixes", 0, "Maximum prefixes for parallel upload analysis (0 = auto)")
+	cmd.Flags().IntVar(&estimateMaxPrefixes, "max-prefixes", 0, "Cap on the prefix count the parallel upload analysis recommends (0 = no cap)")
 	cmd.Flags().BoolVar(&showUploadOptimization, "show-upload-optimization", true, "Show intelligent upload sizing recommendations")
 	cmd.Flags().Float64Var(&estimateBandwidth, "bandwidth", 0, "Network bandwidth in MB/s for the upload-time estimate (0 = not set: the estimate assumes 5 MB/s)")
 	cmd.Flags().BoolVar(&showComparison, "show-comparison", false, "Show cost comparison: naive upload vs CargoShip, as upload would store the tree (chunks, or one object per file for a small tree)")
@@ -138,7 +138,7 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("%w: --bandwidth must be 0 (not set) or more MB/s, got %v", ErrUsage, estimateBandwidth)
 	}
 	if estimateMaxPrefixes < 0 {
-		return fmt.Errorf("%w: --max-prefixes must be 0 (automatic) or more, got %d", ErrUsage, estimateMaxPrefixes)
+		return fmt.Errorf("%w: --max-prefixes must be 0 (no cap) or more, got %d", ErrUsage, estimateMaxPrefixes)
 	}
 
 	// Validate path exists
@@ -464,7 +464,21 @@ func generateParallelOptimization(archives []s3.Archive) *s3.PrefixOptimization 
 	// Create minimal transporter for analysis (not used for actual upload)
 	uploader := s3.NewParallelUploader(nil, parallelConfig)
 
-	return uploader.OptimizePrefixDistribution(archives)
+	return capPrefixes(uploader.OptimizePrefixDistribution(archives), estimateMaxPrefixes)
+}
+
+// capPrefixes caps opt's recommended prefix count at maxPrefixes, the
+// --max-prefixes of estimate, when it is above 0, and the concurrency
+// recommended with it (#2621). OptimizePrefixDistribution doesn't read
+// ParallelConfig.MaxPrefixes, which NewParallelUploader sets to 4 when it is
+// 0, so the flag was validated and then ignored.
+func capPrefixes(opt *s3.PrefixOptimization, maxPrefixes int) *s3.PrefixOptimization {
+	if opt == nil || maxPrefixes <= 0 || opt.RecommendedPrefixes <= maxPrefixes {
+		return opt
+	}
+	opt.RecommendedPrefixes = maxPrefixes
+	opt.RecommendedConcurrency = min(maxPrefixes*3, 16)
+	return opt
 }
 
 // generateUploadOptimization creates intelligent upload sizing recommendations
@@ -581,6 +595,13 @@ func emptyEstimate(region string, class config.StorageClass) *costs.CostEstimate
 }
 
 func outputJSON(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimization, uploadOpt *s3.UploadRecommendations, comparison *comparisonResult) error {
+	// #2621: --show-recommendations=false left them in the JSON, though the
+	// table leaves them out. A copy, so the caller's estimate keeps them.
+	if !showRecommendations && estimate != nil {
+		shown := *estimate
+		shown.Recommendations = []costs.Recommendation{}
+		estimate = &shown
+	}
 	output := map[string]interface{}{
 		"cost_estimate": estimate,
 		// #995: every size and cost is for the uncompressed data.
