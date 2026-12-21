@@ -401,7 +401,9 @@ cargoship upload ./my-data s3://my-bucket/archives/ --project genomics-2026
 ```
 
 The budget is checked before anything is uploaded; `--ignore-budget` skips the
-check. A global ceiling (`budget set --global`) applies with or without
+check. It is checked against what the upload stores: with `--incremental`,
+only the new and changed files
+([#2609](https://github.com/scttfrdmn/cargoship/issues/2609)). A global ceiling (`budget set --global`) applies with or without
 `--project`. `--tag key=value` adds labels to the cost record, and has no effect
 without `--project`. See [Budgets & quotas](/guides/cost/budgets) and
 [Cost management](/guides/cost/management).

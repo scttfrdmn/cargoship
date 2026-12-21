@@ -73,13 +73,17 @@ func (d *dataReadsDenied) state() (puts, denied []string) {
 	return append([]string(nil), d.puts...), append([]string(nil), d.denied...)
 }
 
-// storedListingFailsOnce fails the first listing the skip check makes, the
-// one that asks for its keys URL-encoded (listStoredSizes), as a 503
-// SlowDown that outlasts the SDK's retries does: it answers every attempt
-// the SDK makes of that call, one invocation ID, with 503 SlowDown. Every
-// request after it goes through.
+// storedListingFailsOnce fails the first listing the skip check makes
+// (listStoredSizes): the first of root, the upload's root, at S3's default
+// page size, which the mode listing (ListedTransferMode) doesn't ask for.
+// #2610: it was told apart as the one listing that asked for its keys
+// URL-encoded, and every listing asks so now. It fails it as a 503 SlowDown
+// that outlasts the SDK's retries does: it answers every attempt the SDK
+// makes of that call, one invocation ID, with 503 SlowDown. Every request
+// after it goes through.
 type storedListingFailsOnce struct {
 	next http.RoundTripper
+	root string
 
 	mu     sync.Mutex
 	failed string // the invocation ID of the call it fails
@@ -88,7 +92,7 @@ type storedListingFailsOnce struct {
 
 func (s *storedListingFailsOnce) RoundTrip(r *http.Request) (*http.Response, error) {
 	q := r.URL.Query()
-	if r.Method != http.MethodGet || q.Get("list-type") != "2" || q.Get("encoding-type") != "url" {
+	if r.Method != http.MethodGet || q.Get("list-type") != "2" || q.Get("prefix") != s.root || q.Has("max-keys") {
 		return s.next.RoundTrip(r)
 	}
 	id := r.Header.Get("Amz-Sdk-Invocation-Id")
@@ -244,7 +248,7 @@ func TestResume_AWriteOnlyWriterResumesChunks(t *testing.T) {
 			}
 
 			deny := &dataReadsDenied{next: http.DefaultTransport}
-			listing := &storedListingFailsOnce{next: deny}
+			listing := &storedListingFailsOnce{next: deny, root: manifest.UploadKey(prefix, uploadID, "")}
 			cfg := resumeConfig(t, base, uploadID)
 			cfg.S3Client = f.client(deny)
 			if tc.listFailsOnce {
@@ -363,7 +367,7 @@ func resumeWriteOnlyDirect(t *testing.T, listFailsOnce bool) {
 	require.NoError(t, err)
 
 	deny := &dataReadsDenied{next: http.DefaultTransport}
-	listing := &storedListingFailsOnce{next: deny}
+	listing := &storedListingFailsOnce{next: deny, root: manifest.UploadKey(prefix, uploadID, "")}
 	cfg := resumeConfig(t, base, uploadID)
 	cfg.S3Client = f.client(deny)
 	if listFailsOnce {

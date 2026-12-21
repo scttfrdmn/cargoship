@@ -56,6 +56,12 @@ type AccrualRebalance struct {
 	Class   string `json:"class"`
 	Bytes   int64  `json:"bytes"`
 	Objects int64  `json:"objects"`
+	// Small is, of the new chunks the listing found, those under 128 KB,
+	// their count and bytes (#2608), which the new entry records (Small,
+	// #2198), so each chunk is billed as S3 bills it. nil when not known:
+	// the entry is then billed on the chunks' average size, which errs low
+	// in STANDARD_IA, ONEZONE_IA and GLACIER_IR when they mix sizes.
+	Small *pricingfallback.SmallObjects `json:"small_objects,omitempty"`
 	// Region is the bucket's region, which the new entry is priced in when no
 	// entry of the upload names one.
 	Region string `json:"region,omitempty"`
@@ -142,6 +148,8 @@ func (r AccrualRebalance) validate() (string, string, error) {
 		return "", "", fmt.Errorf("record the balance of upload %q: new chunks of %d bytes in %d objects", r.UploadID, r.Bytes, r.Objects)
 	case r.Objects > r.Chunks.To-r.Chunks.From+1:
 		return "", "", fmt.Errorf("record the balance of upload %q: %d new chunks, more than its range %s holds", r.UploadID, r.Objects, r.Chunks)
+	case r.Small != nil && r.Small.Validate(r.Objects, r.Bytes) != nil:
+		return "", "", fmt.Errorf("record the balance of upload %q: its new chunks' small objects: %w", r.UploadID, r.Small.Validate(r.Objects, r.Bytes))
 	case r.Requests.Puts < 0 || r.Requests.Lists < 0 || r.Requests.Gets < 0 || r.Requests.RetrievedBytes < 0 ||
 		r.Requests.StandardPuts < 0 || r.Requests.StandardGets < 0:
 		return "", "", fmt.Errorf("record the balance of upload %q: a negative request count", r.UploadID)
@@ -279,6 +287,10 @@ func openRebalanced(l *AccrualLedger, r AccrualRebalance, id, loc, class string,
 		StoredBytes: r.Bytes, Objects: r.Objects,
 		MinDays: pricingfallback.MinStorageDays(c),
 		Start:   at, AccrueFrom: at, Origin: AccrualRebalanced, Chunks: &chunks,
+	}
+	if r.Small != nil { // #2608: each chunk billed as S3 bills it
+		small := *r.Small
+		e.Small = &small
 	}
 	price(&e)
 	if err := e.Validate(); err != nil {
