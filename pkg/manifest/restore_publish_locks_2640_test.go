@@ -20,7 +20,6 @@ import (
 // round trips. Each directory has a lock of its own now, and publishes into
 // different directories go on together.
 func TestBatchRestore_PublishesToDirectoriesInParallel(t *testing.T) {
-	forceNoExclusiveRename(t)
 	files := []file2615{
 		{"d1/a.txt", []byte("cargoship-test 2640 a\n")},
 		{"d2/b.txt", []byte("cargoship-test 2640 b\n")},
@@ -28,7 +27,10 @@ func TestBatchRestore_PublishesToDirectoriesInParallel(t *testing.T) {
 	var arrived atomic.Int32
 	var waited atomic.Bool
 	both := make(chan struct{})
-	publishHeld = func(string) {
+	m, client := fixture2615(t, "direct", files)
+	se := NewSelectiveExtractor(m, client, 0)
+	forceNoExclusiveRename(se)
+	se.publish.held = func(string) {
 		if arrived.Add(1) == 2 {
 			close(both)
 		}
@@ -38,10 +40,8 @@ func TestBatchRestore_PublishesToDirectoriesInParallel(t *testing.T) {
 			waited.Store(true)
 		}
 	}
-	t.Cleanup(func() { publishHeld = nil })
-	m, client := fixture2615(t, "direct", files)
 
-	stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), paths2615(files), t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), paths2615(files), t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), stats.Restored, "%v", stats.Errors)
 	assert.False(t, waited.Load(), "a publish into one directory waited for one into another")
@@ -54,7 +54,6 @@ func TestBatchRestore_PublishesToDirectoriesInParallel(t *testing.T) {
 // refused, not merged into the first. The two publishes are released
 // together.
 func TestBatchRestore_ADirectoryUnderTwoSpellingsHasOneLock(t *testing.T) {
-	forceNoExclusiveRename(t)
 	files := []file2615{
 		{"sub/D/a.txt", []byte("cargoship-test 2640 lower-case a\n")},
 		{"sub/d/A.txt", []byte("cargoship-test 2640 upper-case A, longer\n")},
@@ -64,6 +63,7 @@ func TestBatchRestore_ADirectoryUnderTwoSpellingsHasOneLock(t *testing.T) {
 			dest, forced := foldingSubdir(t)
 			m, client := fixture2615(t, layout, files)
 			se := NewSelectiveExtractor(m, client, 0)
+			forceNoExclusiveRename(se)
 			if forced {
 				keeps := func(*os.Root) (bool, error) { return false, nil }
 				se.caseProbe, se.normProbe = keeps, keeps

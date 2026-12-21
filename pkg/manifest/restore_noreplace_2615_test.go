@@ -166,7 +166,7 @@ func TestBatchRestore_ACaseInsensitiveSubdirectoryDoesntMergeTwoFiles(t *testing
 	for _, layout := range []string{"chunked", "framed", "direct"} {
 		for policy, name := range map[ExistingFilePolicy]string{ExistingRefuse: "refuse", ExistingSkip: "skip-existing"} {
 			t.Run(layout+"/"+name, func(t *testing.T) {
-				assertNoMerge2615(t, layout, policy, nil)
+				assertNoMerge2615(t, layout, policy, nil, publishHooks{})
 			})
 		}
 	}
@@ -176,7 +176,8 @@ func TestBatchRestore_ACaseInsensitiveSubdirectoryDoesntMergeTwoFiles(t *testing
 // sub/a.txt, stored as layout says, to a directory sub that ignores case
 // (foldingSubdir), restores one and refuses the other, and doesn't merge
 // them. atWrite, when set, is the extractor's write-time check.
-func assertNoMerge2615(t *testing.T, layout string, policy ExistingFilePolicy, atWrite func(*os.Root, string) error) {
+func assertNoMerge2615(t *testing.T, layout string, policy ExistingFilePolicy, atWrite func(*os.Root, string) error,
+	publish publishHooks) {
 	t.Helper()
 	files := []file2615{
 		{"sub/A.txt", []byte("cargoship-test 2615 upper-case A\n")},
@@ -187,6 +188,7 @@ func assertNoMerge2615(t *testing.T, layout string, policy ExistingFilePolicy, a
 	m, client := fixture2615(t, layout, files)
 	se := NewSelectiveExtractor(m, client, 0).SetExisting(policy)
 	se.atWrite = atWrite
+	se.publish = publish
 	if forced {
 		keeps := func(*os.Root) (bool, error) { return false, nil }
 		se.caseProbe, se.normProbe = keeps, keeps

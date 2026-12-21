@@ -2,15 +2,11 @@
 
 package manifest
 
-import (
-	"sync/atomic"
-	"testing"
-)
+import "sync/atomic"
 
 // forceNoExclusiveRename is a no-op here: renameNoReplace has no kernel
 // rename that refuses to replace on this platform, and publishes by an
 // Lstat then a rename. It returns a count that stays 0.
-func forceNoExclusiveRename(t *testing.T) *atomic.Int32 {
-	t.Helper()
+func forceNoExclusiveRename(*SelectiveExtractor) *atomic.Int32 {
 	return &atomic.Int32{}
 }

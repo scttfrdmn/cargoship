@@ -288,9 +288,14 @@ type SelectiveExtractor struct {
 	errMu sync.Mutex
 
 	// pubs is what the publishes into each destination, by its root's
-	// name, share (publishes, #2615, the #2640 review); pubsMu guards it.
+	// name, share (publishes, #2615, the #2640 review), while a restore
+	// there runs (holdPublishes); pubsMu guards it.
 	pubsMu sync.Mutex
-	pubs   map[string]*publishes
+	pubs   map[string]*heldPublishes
+	// publish, when a test sets it, is what the publishes do in place of the
+	// kernel and the filesystem (publishHooks), as atWrite stands in for the
+	// write-time check.
+	publish publishHooks
 
 	// keys is where the manifest's objects are (objectKeys), built on first
 	// use; keysMu guards it.
@@ -890,9 +895,13 @@ type atomicFile struct {
 	// published is what the restore's publishes into a's root share
 	// (renameNoReplace): the locks a publish without the kernel's no-replace
 	// rename holds from its look at the name to its rename, so the
-	// publishes into one directory take that path one at a time, and
-	// whether the destination has that rename.
+	// publishes into one directory take that path one at a time, and the
+	// filesystems there that have no such rename.
 	published *publishes
+	// dev is the filesystem the temporary file is on (deviceOf), which a
+	// publish without the kernel's no-replace rename records that
+	// filesystem's answer by (publishes).
+	dev device
 	// finished is set once finish has closed the temporary file, so a file
 	// a publish refused can be committed as another name (commitAs).
 	finished bool
@@ -968,7 +977,7 @@ func createAtomic(root *os.Root, relPath string, mode os.FileMode) (*atomicFile,
 	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", relPath, err)
 	}
-	return &atomicFile{root: root, rel: relPath, tmp: tmp, mode: mode & os.ModePerm, f: f}, nil
+	return &atomicFile{root: root, rel: relPath, tmp: tmp, mode: mode & os.ModePerm, f: f, dev: deviceOf(f)}, nil
 }
 
 // Write implements io.Writer.
@@ -1051,7 +1060,7 @@ func (a *atomicFile) rename() error {
 		}
 		return nil
 	}
-	err := renameNoReplace(a.root, a.published, a.tmp, a.rel)
+	err := renameNoReplace(a.root, a.published, a.dev, a.tmp, a.rel)
 	switch {
 	case err == nil:
 		return nil
@@ -1196,19 +1205,49 @@ func (se *SelectiveExtractor) restoring(a *atomicFile) *atomicFile {
 	return a
 }
 
-// publishesOf is what se's publishes into root share (publishes).
-func (se *SelectiveExtractor) publishesOf(root *os.Root) *publishes {
+// heldPublishes is what the publishes into a destination share, and how
+// many restores there hold it.
+type heldPublishes struct {
+	*publishes
+	restores int
+}
+
+// holdPublishes makes what se's publishes into root share (publishes), or
+// holds what another restore there made, for a restore into root, and
+// returns the func that lets go of it as the restore returns. The last to
+// let go drops it (the #2640 review's second round, item 3): the extractor
+// kept it for its life, a long `cargoship shell` session's.
+func (se *SelectiveExtractor) holdPublishes(root *os.Root) (release func()) {
+	name := root.Name()
 	se.pubsMu.Lock()
 	defer se.pubsMu.Unlock()
 	if se.pubs == nil {
-		se.pubs = map[string]*publishes{}
+		se.pubs = map[string]*heldPublishes{}
 	}
-	p := se.pubs[root.Name()]
-	if p == nil {
-		p = &publishes{}
-		se.pubs[root.Name()] = p
+	h := se.pubs[name]
+	if h == nil {
+		h = &heldPublishes{publishes: &publishes{publishHooks: se.publish}}
+		se.pubs[name] = h
 	}
-	return p
+	h.restores++
+	return func() {
+		se.pubsMu.Lock()
+		defer se.pubsMu.Unlock()
+		if h.restores--; h.restores == 0 {
+			delete(se.pubs, name)
+		}
+	}
+}
+
+// publishesOf is what se's publishes into root share (holdPublishes). A
+// write outside a restore that holds it shares nothing.
+func (se *SelectiveExtractor) publishesOf(root *os.Root) *publishes {
+	se.pubsMu.Lock()
+	defer se.pubsMu.Unlock()
+	if h := se.pubs[root.Name()]; h != nil {
+		return h.publishes
+	}
+	return &publishes{publishHooks: se.publish}
 }
 
 // relativeEntryPath returns entryPath, in slash form, relative to the
@@ -1618,6 +1657,7 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
+	defer se.holdPublishes(root)()
 
 	// Chunks by S3Key. A file whose S3Key is a chunk's lives in that chunk, and
 	// the chunk's frame index serves random access (#436). Any other file was

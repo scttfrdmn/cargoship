@@ -170,7 +170,10 @@ restore writes each file without replacing anything already at its name
 FUSE filesystems), and under a seccomp profile that refuses `renameat2` (as
 Docker's default does), it checks the name just before the rename. It does
 that for one file of a directory at a time, while other directories' files go
-on. So the second file of the pair fails, and the first is kept:
+on. It falls back only on the filesystem that lacks the rename, so other
+filesystems mounted under the destination still use it. A check that fails,
+as a stale NFS handle or a timeout does, fails that file and renames nothing.
+So the second file of the pair fails, and the first is kept:
 `refusing to restore sub/a.txt: something is at that name now, which wasn't when the restore checked the destination: …`.
 The restore restores the rest and exits `1`. A file written at a name
 after the restore checked the destination is kept the same way. Before, the
