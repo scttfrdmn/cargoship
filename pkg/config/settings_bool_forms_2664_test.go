@@ -1,0 +1,98 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+// TestReadFileSettings_BooleanSpellingsQuotedAndPlain pins #2664: a boolean
+// key reads each spelling the same whatever its form. Written plain, every
+// spelling the keys take is read as its value; quoted, or tagged !!str, each
+// is a string, and refused, saying so. A quoted "yes", "on" or "off" was
+// read as a boolean, by yaml.v3's YAML 1.1 compatibility, while a quoted
+// "true" was refused (#1460), so whether quotes were refused hung on the
+// word inside them. Values that are no boolean are refused in any form.
+func TestReadFileSettings_BooleanSpellingsQuotedAndPlain(t *testing.T) {
+	spellings := []struct {
+		word string
+		want bool
+	}{
+		{"true", true}, {"True", true}, {"TRUE", true},
+		{"yes", true}, {"Yes", true}, {"YES", true},
+		{"on", true}, {"On", true}, {"ON", true},
+		{"y", true}, {"Y", true},
+		{"false", false}, {"False", false}, {"FALSE", false},
+		{"no", false}, {"No", false}, {"NO", false},
+		{"off", false}, {"Off", false}, {"OFF", false},
+		{"n", false}, {"N", false},
+	}
+	type form struct {
+		name, format string // format's %s is the word
+		plain        bool   // a boolean, read as one
+		why          string // the refusal says why, for one that isn't
+	}
+	forms := []form{
+		{name: "plain", format: "%s", plain: true},
+		{name: "double-quoted", format: `"%s"`, why: "a quoted value is a string, so remove the quotes"},
+		{name: "single-quoted", format: `'%s'`, why: "a quoted value is a string, so remove the quotes"},
+		{name: "tagged !!str", format: "!!str %s", why: "a value tagged !!str is a string, so remove the tag"},
+	}
+	for _, sp := range spellings {
+		for _, f := range forms {
+			value := strings.Replace(f.format, "%s", sp.word, 1)
+			t.Run(f.name+" "+sp.word, func(t *testing.T) {
+				s, err := ReadFileSettings(writeSettingsFile(t, "security:\n  require_encryption: "+value+"\n"))
+				if f.plain {
+					if err != nil {
+						t.Fatalf("require_encryption: %s refused: %v", value, err)
+					}
+					if s.RequireEncryption != sp.want {
+						t.Fatalf("require_encryption: %s read as %t, want %t", value, s.RequireEncryption, sp.want)
+					}
+					return
+				}
+				if err == nil {
+					t.Fatalf("require_encryption: %s read as %t; a %s value is a string", value, s.RequireEncryption, f.name)
+				}
+				for _, want := range []string{"security.require_encryption must be true or false", `"` + sp.word + `"`, f.why} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q doesn't contain %q", err, want)
+					}
+				}
+			})
+		}
+	}
+
+	// No boolean, in any form.
+	for _, word := range []string{"1", "0", "always", "maybe", "t", "f"} {
+		for _, f := range forms {
+			value := strings.Replace(f.format, "%s", word, 1)
+			t.Run("not a boolean, "+f.name+" "+word, func(t *testing.T) {
+				_, err := ReadFileSettings(writeSettingsFile(t, "storage:\n  sse_encryption: "+value+"\n"))
+				if err == nil || !strings.Contains(err.Error(), "storage.sse_encryption must be true or false") {
+					t.Fatalf("sse_encryption: %s: err = %v, want a refusal", value, err)
+				}
+			})
+		}
+	}
+}
+
+// TestParseBool pins the spellings ParseBool reads, a boolean key's plain
+// ones (#2664), which CARGOSHIP_UPLOAD_HISTORY takes too: no quotes, and no
+// value that is empty or null.
+func TestParseBool(t *testing.T) {
+	for _, tc := range []struct {
+		s        string
+		want, ok bool
+	}{
+		{"true", true, true}, {"True", true, true}, {"yes", true, true}, {"ON", true, true}, {"y", true, true},
+		{"false", false, true}, {"FALSE", false, true}, {"no", false, true}, {"off", false, true}, {"N", false, true},
+		{"", false, false}, {"~", false, false}, {"null", false, false}, {"1", false, false}, {"0", false, false},
+		{`"true"`, false, false}, {"/var/lib/history.json", false, false}, {"history.json", false, false},
+	} {
+		got, ok := ParseBool(tc.s)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("ParseBool(%q) = %t, %t; want %t, %t", tc.s, got, ok, tc.want, tc.ok)
+		}
+	}
+}

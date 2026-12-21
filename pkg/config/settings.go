@@ -455,6 +455,12 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 // decodeBool decodes a boolean key's value node. Anything but a YAML boolean
 // is an error that completes "<key> must be true or false, not ...": a quoted
 // "true" is a string, 1 is a number, and an empty value is no value (#1460).
+//
+// #2664: a plain value is read by its spelling, the YAML 1.1 ones (yes, on,
+// off) too, and a quoted value, or one tagged !!str, is a string whatever it
+// spells. yaml.v3 reads a string into a bool by the YAML 1.1 spellings, so a
+// quoted "yes" or "off" was read as a boolean while a quoted "true" was
+// refused: whether the quotes were refused hung on the word inside them.
 func decodeBool(n *yaml.Node) (bool, error) {
 	switch {
 	case n.Kind == yaml.SequenceNode:
@@ -465,15 +471,31 @@ func decodeBool(n *yaml.Node) (bool, error) {
 		return false, errors.New("must be true or false")
 	case n.Tag == "!!null":
 		return false, errors.New("must be true or false, not an empty value")
+	case n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0:
+		return false, fmt.Errorf("must be true or false, not %q: a quoted value is a string, so remove the quotes", n.Value)
+	case n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0:
+		return false, fmt.Errorf("must be true or false, not %q: a block of text is a string", n.Value)
+	case n.Style&yaml.TaggedStyle != 0 && n.ShortTag() == "!!str":
+		return false, fmt.Errorf("must be true or false, not %q: a value tagged !!str is a string, so remove the tag", n.Value)
 	}
-	var b bool
-	if err := n.Decode(&b); err != nil {
-		if n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
-			return false, fmt.Errorf("must be true or false, not %q: a quoted value is a string, so remove the quotes", n.Value)
-		}
+	// Into a pointer, so a null that a node built from a string resolves to
+	// ("~", "null"), which no parse tagged, is no value rather than false.
+	var b *bool
+	if err := n.Decode(&b); err != nil || b == nil {
 		return false, fmt.Errorf("must be true or false, not %q", n.Value)
 	}
-	return b, nil
+	return *b, nil
+}
+
+// ParseBool reads s as a boolean key of the config file reads a plain
+// value: true for true, True, TRUE, yes, on, y and their capitalizations,
+// false for false, no, off, n and theirs (decodeBool). ok is false for
+// anything else, an empty or null value included. CARGOSHIP_UPLOAD_HISTORY
+// takes these spellings, as cost_control.upload_history_location does
+// (#2664).
+func ParseBool(s string) (value, ok bool) {
+	b, err := decodeBool(&yaml.Node{Kind: yaml.ScalarNode, Value: s})
+	return b, err == nil
 }
 
 // maxExpandedKeys bounds the work of reading a config file (#1644): the keys

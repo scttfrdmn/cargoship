@@ -4011,7 +4011,8 @@ func (w incrementalWay) chain() chainRole {
 // trust is the way past the chain judgment's refusal of a plaintext manifest
 // it can't authenticate, when the manifest is known to be genuine:
 // --trust-plaintext-manifest, which upload takes with --incremental (#1740),
-// and `cargoship resume` (#2620); create upload --resume names upload's.
+// and `cargoship resume` (#2620). create upload --resume takes none, and
+// names `cargoship resume`'s (#2664).
 func (w incrementalWay) trust() string {
 	switch w.by {
 	case "":
@@ -4020,17 +4021,18 @@ func (w incrementalWay) trust() string {
 		return fmt.Sprintf("if you know the manifest is genuine (%s), run `cargoship resume %s%s --trust-plaintext-manifest`",
 			plaintextGenuineWhy, shellArg(w.resumed), w.flags)
 	}
-	return fmt.Sprintf("if you know the manifest is genuine (%s), resume upload %s with `cargoship upload SOURCE "+
-		"s3://BUCKET/PREFIX --resume --incremental --trust-plaintext-manifest`, its source and destination, and the "+
-		"manifest of the version it builds on as --prev-manifest", plaintextGenuineWhy, w.resumed)
+	return fmt.Sprintf("%s takes no --trust-plaintext-manifest: if you know the manifest is genuine (%s), run "+
+		"`cargoship resume %s --trust-plaintext-manifest`, which resumes the upload from the same local state",
+		w.by, plaintextGenuineWhy, shellArg(w.resumed))
 }
 
 // trustKey is the way past the chain judgment's refusal of an encrypted
 // manifest sealed under key, for a resume (#2363 review): `cargoship resume`
-// with --trust-manifest-key, which it takes since #2620, and for create
-// upload --resume, which takes none, upload's, with --incremental. "" for
-// upload, whose refusal names it as it is, and for a manifest whose key KMS
-// didn't report, which the flag can't name (#2363 review 2).
+// with --trust-manifest-key, which it takes since #2620, named by create
+// upload --resume too, which takes none (#2664). It named upload's, with
+// --incremental, which needs the version's manifest as --prev-manifest. ""
+// for upload, whose refusal names it as it is, and for a manifest whose key
+// KMS didn't report, which the flag can't name (#2363 review 2).
 func (w incrementalWay) trustKey(key string) string {
 	if w.by == "" || key == "" {
 		return ""
@@ -4039,9 +4041,9 @@ func (w incrementalWay) trustKey(key string) string {
 		return fmt.Sprintf("if %s is a key of this dataset, run `cargoship resume %s%s --trust-manifest-key %s`", key,
 			shellArg(w.resumed), w.flags, shellArg(key))
 	}
-	return fmt.Sprintf("%s takes no --trust-manifest-key: if %s is a key of this dataset, resume upload %s with "+
-		"`cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-manifest-key %s`, its source and "+
-		"destination, and the manifest of the version it builds on as --prev-manifest", w.by, key, w.resumed, shellArg(key))
+	return fmt.Sprintf("%s takes no --trust-manifest-key: if %s is a key of this dataset, run `cargoship resume %s "+
+		"--trust-manifest-key %s`, which resumes the upload from the same local state", w.by, key, shellArg(w.resumed),
+		shellArg(key))
 }
 
 // encryption is refuseWeakerEncryption's way past: pass, the flag that keeps

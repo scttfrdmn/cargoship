@@ -259,3 +259,33 @@ func TestSortOutcomesByTime(t *testing.T) {
 	assert.Equal(t, "a", recs[0].UploadID)
 	assert.Equal(t, "b", recs[1].UploadID)
 }
+
+// TestNewUploadHistoryStore_EnvBooleanSpellings pins #2664: the variable
+// takes a boolean in any spelling the config file's boolean keys take, as
+// cost_control.upload_history_location does since #2618. CARGOSHIP_UPLOAD_HISTORY=True
+// was read as the relative path "True", so the history went to a file
+// named True in whatever directory the command ran in, and =false turned it
+// on, at ./false. A false spelling, or 0, turns it off, over the config
+// file's location, as the variable beats the key.
+func TestNewUploadHistoryStore_EnvBooleanSpellings(t *testing.T) {
+	data := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", data)
+	def := filepath.Join(data, "cargoship", "upload_history.json")
+	cfg := filepath.Join(t.TempDir(), "cfg.json")
+
+	for _, tc := range []struct {
+		env, want string // want is the path, "" for off
+	}{
+		{"1", def}, {"true", def}, {"True", def}, {"TRUE", def}, {"yes", def}, {"on", def}, {"Y", def},
+		{"0", ""}, {"false", ""}, {"False", ""}, {"no", ""}, {"OFF", ""}, {"n", ""},
+		{" True ", def}, {" false", ""},
+		{"/var/lib/cargoship/history.json", "/var/lib/cargoship/history.json"},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			t.Setenv(UploadHistoryEnv, tc.env)
+			store := NewUploadHistoryStore(cfg)
+			assert.Equal(t, tc.want != "", store.Enabled(), "CARGOSHIP_UPLOAD_HISTORY=%q", tc.env)
+			assert.Equal(t, tc.want, store.path, "CARGOSHIP_UPLOAD_HISTORY=%q", tc.env)
+		})
+	}
+}

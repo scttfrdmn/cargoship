@@ -6,16 +6,23 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/scttfrdmn/cargoship/pkg/config"
 )
 
 // UploadHistoryEnv is the environment override for the per-upload outcome
 // history location (#261). It takes precedence over the config field. Values:
 //
 //	unset / empty  -> disabled (no history written), unless config enables it
-//	"1" or "true"  -> enabled at the default state path
+//	"1" or true    -> enabled at the default state path
+//	"0" or false   -> disabled, whatever the config sets
 //	<file path>    -> enabled at that explicit path (used by tests)
+//
+// true and false are any spelling the config file's boolean keys take
+// (config.ParseBool): True, yes, on, off and so on (#2664).
 const UploadHistoryEnv = "CARGOSHIP_UPLOAD_HISTORY"
 
 // uploadHistoryStoreVersion is the on-disk schema version.
@@ -84,12 +91,32 @@ type UploadHistoryStore struct {
 // NewUploadHistoryStore resolves the opt-in state. Precedence, matching the
 // #246 budget-store convention: the CARGOSHIP_UPLOAD_HISTORY env override
 // first, then the provided config location (CostControl.UploadHistoryLocation).
-// This is telemetry — default OFF. A "1"/"true" spec enables the default state
-// path; any other non-empty spec is treated as an explicit file path.
+// This is telemetry — default OFF. A "1" or true spec enables the default
+// state path, and "0" or false is off; any other non-empty spec is treated as
+// an explicit file path.
+//
+// #2664: true and false in any spelling the config file's boolean keys take
+// (config.ParseBool), as cost_control.upload_history_location reads them
+// since #2618. CARGOSHIP_UPLOAD_HISTORY=True was the relative path "True", a
+// file in whatever directory the command ran in, and =false turned the
+// history on, at ./false.
 func NewUploadHistoryStore(configLocation string) *UploadHistoryStore {
 	spec := os.Getenv(UploadHistoryEnv)
 	if spec == "" {
 		spec = configLocation
+	}
+	switch word := strings.TrimSpace(spec); word {
+	case "0":
+		spec = ""
+	case "1":
+		spec = word
+	default:
+		if on, ok := config.ParseBool(word); ok {
+			spec = ""
+			if on {
+				spec = "true"
+			}
+		}
 	}
 	switch spec {
 	case "":

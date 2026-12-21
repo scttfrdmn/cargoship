@@ -1337,8 +1337,12 @@ covers the whole chain the resume works its change set out on, not only the
 version it builds on. Each `cargoship resume` command a resume names, when it
 is interrupted, fails or is refused, repeats the trust flags it was given. For an upload
 that builds on no version, `cargoship resume` refuses either flag (exit `2`).
-`create upload --resume` takes neither, and its refusal names the
-`cargoship upload --resume --incremental` that does. Before v0.55.0,
+`create upload --resume` takes neither. Its refusal names
+`cargoship resume <upload-id>` with the flag, which resumes the same upload
+from the same local resume state, since v0.55.0
+([#2664](https://github.com/scttfrdmn/cargoship/issues/2664)): run that. Before,
+it named `cargoship upload --resume --incremental`, which also needs the
+version's manifest as `--prev-manifest`. Before v0.55.0,
 `cargoship resume` took neither, and its refusal named that `upload` form
 too. The resume checks the version:
 
