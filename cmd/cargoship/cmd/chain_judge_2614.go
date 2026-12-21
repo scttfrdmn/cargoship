@@ -52,22 +52,23 @@ func (j *chainJudge) fetcher(latest *manifest.Manifest, srcs map[string]manifest
 	return syncManifestStore{s3: j.s3, kms: j.kms, bucket: j.bucket, prefix: j.prefix}.sourcedFetcher(latest, srcs)
 }
 
-// resolve returns the chain of latest, read from src, newest first, and the
-// manifest object each version of it was read from: latest alone when it
-// builds on nothing, else as fetcher reads it. A version that can't be read
-// is an error: the chain can't be judged without it, and a version with no
-// data of its own is judged by the data of the versions below it.
-func (j *chainJudge) resolve(ctx context.Context, latest *manifest.Manifest, src manifest.ManifestSource) (
-	[]*manifest.Manifest, map[string]manifest.ManifestSource, error) {
-	srcs := map[string]manifest.ManifestSource{latest.UploadID: src}
+// resolve returns the chain of latest, newest first: latest alone when it
+// builds on nothing, else as fetch reads it, or, for a nil fetch, as fetcher
+// does. srcs holds the manifest object latest was read from, and each
+// version fetcher reads is added to it; a caller with its own fetch, such
+// as prune's, from its listing, holds every version's there already. A
+// version that can't be read is an error: the chain can't be judged
+// without it, and a version with no data of its own is judged by the data
+// of the versions below it.
+func (j *chainJudge) resolve(ctx context.Context, latest *manifest.Manifest, srcs map[string]manifest.ManifestSource,
+	fetch manifest.ChainFetcher) ([]*manifest.Manifest, error) {
 	if latest.PreviousManifestID == "" {
-		return []*manifest.Manifest{latest}, srcs, nil
+		return []*manifest.Manifest{latest}, nil
 	}
-	chain, err := manifest.ResolveChain(ctx, latest, j.fetcher(latest, srcs))
-	if err != nil {
-		return nil, nil, err
+	if fetch == nil {
+		fetch = j.fetcher(latest, srcs)
 	}
-	return chain, srcs, nil
+	return manifest.ResolveChain(ctx, latest, fetch)
 }
 
 // judge judges chain, newest first, each version read from its object in

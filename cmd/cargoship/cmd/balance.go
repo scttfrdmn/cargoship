@@ -441,7 +441,8 @@ func runBalance(cmd *cobra.Command, args []string) error {
 func judgeBalanceChain(ctx context.Context, warn io.Writer, s3Client *s3.Client, kmsClient *kms.Client, bucket,
 	prefix string, m *manifest.Manifest, src manifest.ManifestSource, trust bool, trustKeys []string) error {
 	j := newChainJudge(s3Client, kmsClient, bucket, prefix, trust, trustKeys)
-	chain, srcs, err := j.resolve(ctx, m, src)
+	srcs := map[string]manifest.ManifestSource{m.UploadID: src}
+	chain, err := j.resolve(ctx, m, srcs, nil)
 	if err != nil {
 		return fmt.Errorf("refusing to balance %s, so nothing was changed: its version chain, which balance "+
 			"judges as a read does before it writes, can't be read: %w", m.UploadID, err)
