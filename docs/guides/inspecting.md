@@ -715,6 +715,10 @@ chunks it vacates, which can be the chunk that holds such a file's own bytes,
 the one the repair points back at. `--dry-run` shows its plan, then
 `⛔ This balance --execute would be REFUSED: refusing to balance: …`, exit `1`.
 An upload `--threshold` calls balanced isn't checked, as nothing is moved.
+Since v0.55.0 neither is one that no move of a whole file makes less
+imbalanced, which a balance leaves as it is
+([#2658](https://github.com/scttfrdmn/cargoship/issues/2658)). Before, the
+check refused that balance, exit `1`, though it would have written nothing.
 Before v0.54.0 only `--repair` checked: a plain `--execute` moved such a file
 and the files beside it, and could delete its own bytes.
 
