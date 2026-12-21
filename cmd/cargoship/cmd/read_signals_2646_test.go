@@ -225,6 +225,12 @@ func TestReadSignals_ARefusalAfterTheReadIsItsOwn(t *testing.T) {
 			"the read's cancellation": func(*manifest.RestoreStats) error {
 				return fmt.Errorf("%s failed: %w", rd.verb, context.Canceled)
 			},
+			// The #2683 review's sixth round, item 4: as a job's download
+			// wraps it to say the job stays ready.
+			"the read's outcome, saying how to retry it": func(stats *manifest.RestoreStats) error {
+				return fmt.Errorf("%w; 2 object(s) couldn't be checked, and only their files failed, so the job stays "+
+					"ready: run it again to retry", readOutcomeError(stats, rd.verb, rd.done))
+			},
 		}
 		for name, outcome := range interrupted {
 			t.Run(rd.verb+"/"+name, func(t *testing.T) {

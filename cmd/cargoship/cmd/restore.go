@@ -1742,21 +1742,25 @@ func (s *readSignals) outcome(w io.Writer, err error) error {
 }
 
 // interrupts is whether err, the run's error, is the signal's, sig, for
-// the interruption to replace: the read's outcome error itself
-// (readOutcome) when the signal stopped the read (stopped), or an error that
-// wraps the cancellation when the read failed nothing of its own
-// (failedNothingOfItsOwn). An error that holds a failure of the run's own
-// never is, whatever the read showed (manifest.IsOwnFailure). The #2646
-// review's fifth round, item 4: any error was the signal's once it stopped
-// the read, so the guard's refusal after it, of a manifest downgrade or the
-// data stored over, or the files --skip-existing kept that had gone
-// (keptGoneRetry), exited 130 or 143, the refusal only in the cause.
+// the interruption to replace: the read's outcome error (readOutcome), or
+// one that wraps it to say how the run is retried, when the signal stopped
+// the read (stopped), or an error that wraps the cancellation when the read
+// failed nothing of its own (failedNothingOfItsOwn). An error that holds a
+// failure of the run's own never is, whatever the read showed
+// (manifest.IsOwnFailure), nor the outcome of a read that failed files
+// --skip-existing kept that had gone (keptGoneRetry). The #2646 review's
+// fifth round, item 4: any error was the signal's once it stopped the read,
+// so the guard's refusal after it, of a manifest downgrade or the data
+// stored over, or those files gone, exited 130 or 143, the refusal only in
+// the cause. The #2683 review's sixth round, item 4: the outcome was the
+// signal's only bare, so a job's download the signal stopped as it judged
+// its objects, whose outcome says the job stays ready, exited 1.
 func (s *readSignals) interrupts(sig os.Signal, err error) bool {
 	if manifest.IsOwnFailure(err) {
 		return false
 	}
-	// The outcome error itself, not one that wraps it, as keptGoneRetry does.
-	if _, outcome := err.(*readOutcome); outcome && s.stopped() {
+	var outcome *readOutcome
+	if errors.As(err, &outcome) && s.stopped() && s.stats.KeptGone == 0 {
 		return true
 	}
 	return s.failedNothingOfItsOwn() && stoppedBySignal(sig, err)

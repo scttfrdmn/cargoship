@@ -574,7 +574,10 @@ Since v0.55.0 these other commands stop this way, with the same exit codes
   so the retrieval already paid for isn't lost. Before, the job was left
   `downloading`, which its next download refused. To finish, run the same
   command again, with `--skip-existing` unless the job or the command already
-  applies `--overwrite` or `--skip-existing`.
+  applies `--overwrite` or `--skip-existing`. A download that the signal
+  stopped some files of, while others failed on their own, exits `1` and also
+  leaves its job `ready`: the same command again reads the files the signal
+  stopped, and tries the others again.
 - The archive shell's `get`. A signal during a `get` stops it, removes its
   temporary file, and ends the shell, which exits as the `get` did: `130` or
   `143` when the signal stopped it, `1` when it failed on its own, `0` when it

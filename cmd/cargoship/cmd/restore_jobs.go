@@ -491,6 +491,25 @@ func jobTargets(se *manifest.SelectiveExtractor, m *manifest.Manifest, job *rest
 // reason says it is one a retry may restore (onlyUnchecked).
 const uncheckedRead = "not sent, as this download couldn't check the object first"
 
+// withheldRead is the error of a read judgeDownload withholds: its reason,
+// uncheckedRead and the HEAD's failure, said, not wrapped, as a read that
+// failed with an S3 error sent a GET of each other place the object may be
+// (#2465 review, round 3's N1). It wraps the cancellation alone, when the
+// HEAD failed with it (canceled): the #2683 review's sixth round, item 4,
+// as a HEAD the signal cut fails its file as the signal's, not on its own.
+type withheldRead struct {
+	error
+	canceled bool
+}
+
+// Unwrap is context.Canceled when the HEAD failed with it, else nil.
+func (e *withheldRead) Unwrap() error {
+	if e.canceled {
+		return context.Canceled
+	}
+	return nil
+}
+
 // downloadJudgement is what judgeDownload found that the download's outcome
 // depends on: unchecked, the objects whose HEAD failed other than as
 // missing, whose reads it withheld. A download whose failed files are all
@@ -571,7 +590,8 @@ func judgeDownload(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, 
 				leftUnchecked++
 				refused = "; its restore left it out, as its read would be refused"
 			}
-			guard.Withhold(k, fmt.Errorf("%s: %v%s", uncheckedRead, err, refused))
+			guard.Withhold(k, &withheldRead{error: fmt.Errorf("%s: %v%s", uncheckedRead, err, refused),
+				canceled: errors.Is(err, context.Canceled)})
 			continue
 		}
 		for _, f := range append(slices.Clone(report.Frozen), report.InProgress...) {
@@ -1138,6 +1158,16 @@ again once the destination can be written, or to another destination with
 			if outcome != nil {
 				job.Status = restore.JobStatusFailed
 				job.Error = outcome.Error()
+			}
+			// #2683 review, sixth round, item 3: files the signal stopped,
+			// beside others that failed on their own, are downloaded by the
+			// run again, under --skip-existing, which reads the others
+			// again too: the job stays ready, as the signal's warning says
+			// (readSignals.outcome). It was saved failed, so that run was
+			// refused, and the job had to be deleted and its retrieval paid
+			// for again.
+			if outcome != nil && stats.Canceled > 0 {
+				job.Status, job.Error, job.CompletedAt = restore.JobStatusReady, "", nil
 			}
 			// #2465 review, round 2's N2: a file not read as its object
 			// couldn't be checked first, after the SDK's retries, fails for
