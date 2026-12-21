@@ -257,14 +257,23 @@ func AnalyzeShardBalance(m *manifest.Manifest, threshold float64) (*ShardBalance
 		return nil, fmt.Errorf("manifest has no shards")
 	}
 
-	// #2659: a manifest that lists another upload's files has its shards
-	// counted from its own entries, as a balance leaves them
+	// #2659: a manifest that lists an entry that isn't its own has its
+	// shards counted from its own entries, as a balance leaves them
 	// (manifest.RecomputeShardStats). A balance by a release before v0.55.0
-	// stored statistics that counted the other uploads' files with the same
-	// shard IDs as the manifest's.
+	// stored statistics that counted the other uploads' entries with the same
+	// shard IDs as the manifest's. The review of #2665, finding C: any such
+	// entry, a duplicate file or a chunk entry too. Only a file that isn't a
+	// duplicate decided it, so a compacted version whose merged files are all
+	// duplicates, or that keeps only a merged version's chunk entry, was
+	// judged, planned and called one nothing would be gained on by the
+	// statistics it stored. A manifest that lists only its own entries
+	// keeps the statistics it stores, which its upload wrote or a balance
+	// since recounted the same way. Recounted, a direct upload's, which
+	// count no file because a balance moves none of its files, would count
+	// each of its files in shard 0, as files to move.
 	shards := m.Shards
 	own := ownershipOf(m)
-	if own.otherFiles > 0 {
+	if own.notOwn {
 		recounted := *m
 		recounted.Shards = slices.Clone(m.Shards)
 		recounted.RecomputeShardStats()
@@ -313,6 +322,9 @@ type entryOwnership struct {
 	// told, and unattributedKeys are their keys, sorted, each once.
 	unattributed     int
 	unattributedKeys []string
+	// notOwn is whether any file or chunk entry, a duplicate too, is
+	// another upload's or one whose upload can't be told.
+	notOwn bool
 }
 
 // ownershipOf returns the entryOwnership of m's entries. A direct upload's
@@ -334,7 +346,9 @@ func ownershipOf(m *manifest.Manifest) entryOwnership {
 		case !ok:
 			own.unattributed++
 			untold[key] = true
+			own.notOwn = true
 		case id != m.UploadID:
+			own.notOwn = true
 			if file != nil && !file.IsDuplicate {
 				own.otherFiles++
 				ids[id] = true
