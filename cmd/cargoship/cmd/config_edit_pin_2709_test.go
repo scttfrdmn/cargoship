@@ -141,6 +141,9 @@ func TestConfigEdit_AnEditorThatReturnsAtOnceSavesIntoTheFile(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Warning: the editor returned ")
 	assert.Contains(t, out, "run cargoship config --validate once you have saved")
+	// What the editor saves once it returns isn't checked, so the run
+	// doesn't say the file was saved and validated.
+	assert.NotContains(t, out, "Configuration saved and validated successfully", "the success line goes with no note")
 	assert.Eventually(t, func() bool {
 		got, err := os.ReadFile(path)
 		return err == nil && string(got) == edited
