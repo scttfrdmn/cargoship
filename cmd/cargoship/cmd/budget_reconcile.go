@@ -591,7 +591,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			}
 			return fmt.Errorf("list %q%s, so nothing was changed: %w", loc, why, err)
 		}
-		uploads, cleaned, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, located[bucket], o.stderr)
+		uploads, nested, cleaned, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, located[bucket], o.stderr)
 		if err == nil && !missing && manifest.CleanedPrefix(prefix) != "" { // #2136
 			missing, err = holdCleanedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), setOf(locations), uploads)
 		}
@@ -605,8 +605,8 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			}
 			return fmt.Errorf("%w%s; nothing was changed", err, why)
 		}
-		results[i] = listedAt{listing: &cost.ReconcileListing{Location: loc, Region: region(), BucketMissing: missing, Uploads: uploads},
-			counted: cleaned}
+		results[i] = listedAt{listing: &cost.ReconcileListing{Location: loc, Region: region(), BucketMissing: missing, Uploads: uploads,
+			Nested: attachNested(uploads, nested)}, counted: cleaned}
 		if missing {
 			continue
 		}
@@ -715,7 +715,10 @@ func setOf(ss []string) map[string]bool {
 // so the planner can tell a count that moved from data deleted
 // (cost.ReconcileReattributed). An entry that records no location
 // (one before v0.52.0) is no help: its upload's objects are still the outer
-// upload's.
+// upload's. They are returned, by the outer upload, apart from uploads:
+// the caller gives them to the uploads it lists (attachNested), and keeps
+// those of an outer upload it found nothing else of (#2718 review, round
+// 2).
 //
 // #2110, item 4: not under a prefix that cleans to the bucket root, as x/..
 // and . do, which manifest.CleanedPrefix names no root for. A direct upload
@@ -735,7 +738,7 @@ func setOf(ss []string) map[string]bool {
 // bucket doesn't exist; any other failure is an error, and so is a listing
 // cut short (listEveryObject).
 func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucket, prefix string, located map[uploadAt]bool,
-	warn io.Writer) (map[string]cost.ListedUpload, cleanedCounts, bool, error) {
+	warn io.Writer) (map[string]cost.ListedUpload, map[string][]cost.ListedNested, cleanedCounts, bool, error) {
 	uploads, counts := map[string]cost.ListedUpload{}, cleanedCounts{}
 	cleaned := manifest.CleanedPrefix(prefix)
 	manifests := map[string]listedPlaintextManifest{}
@@ -774,15 +777,7 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 			uploads[id] = u
 		})
 		if missing || err != nil {
-			return nil, nil, missing, err
-		}
-	}
-	// #2694 review: what of an upload nested in a listed one's root its
-	// entry may have counted, for an upload the listing found stored.
-	for id, ns := range nested {
-		if u, ok := uploads[id]; ok {
-			u.Nested = ns
-			uploads[id] = u
+			return nil, nil, nil, missing, err
 		}
 	}
 	// #2106 review, Low: a chunked upload, whose root holds a chunk, stores
@@ -794,10 +789,35 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 	// under the prefix cleaned deleted, while they stay billed.
 	if len(manifests) > 0 { // under a prefix path.Join changes only
 		if missing, err := addCleanedFiles(ctx, c, bucket, prefix, cleaned, uploads, manifests, counts, warn); missing || err != nil {
-			return nil, nil, missing, err
+			return nil, nil, nil, missing, err
 		}
 	}
-	return uploads, counts, false, nil
+	return uploads, nested, counts, false, nil
+}
+
+// attachNested gives each upload of uploads the objects of uploads nested
+// in its root that the listing found (nested, by the outer upload, #2694
+// review), and returns those of an outer upload uploads doesn't hold,
+// which the listing found nothing else of (cost.ReconcileListing.Nested).
+// The #2718 review, round 2: they were dropped, so an upload whose own
+// objects were all deleted was closed as gone, all it counted booked
+// deleted, the nested upload's stored objects and their early deletion
+// with it. It runs once every object of the location is counted
+// (holdCleanedRoots, holdRootedRoots), so an upload they add is given its.
+func attachNested(uploads map[string]cost.ListedUpload, nested map[string][]cost.ListedNested) map[string][]cost.ListedNested {
+	var rest map[string][]cost.ListedNested
+	for id, ns := range nested {
+		if u, ok := uploads[id]; ok {
+			u.Nested = ns
+			uploads[id] = u
+			continue
+		}
+		if rest == nil {
+			rest = map[string][]cost.ListedNested{}
+		}
+		rest[id] = ns
+	}
+	return rest
 }
 
 // nestedElsewhere reports whether key, listed under lp as an object of

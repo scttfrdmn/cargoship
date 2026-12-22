@@ -246,6 +246,15 @@ type ReconcileListing struct {
 	BucketMissing bool `json:"bucket_missing,omitempty"`
 	// Uploads is what it found, by upload ID.
 	Uploads map[string]ListedUpload `json:"-"`
+	// Nested is, by upload ID, the objects found under the root of an
+	// upload it found nothing else of, none in Uploads, that are those of
+	// uploads nested in that root (ListedUpload.Nested, #2694). The #2718
+	// review, round 2: the upload's entries closed as gone booked them
+	// deleted, with their early deletion, though they are stored, and an
+	// entry that counted them before the nested upload's was recorded
+	// counted a count that moved (ReconcileReattributed), as ListedUpload's
+	// Nested is for an upload found there.
+	Nested map[string][]ListedNested `json:"-"`
 }
 
 // ReconcileRequest is what a reconcile checks the ledger against.
@@ -1344,6 +1353,10 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 	ls := p.req.Listings[g.listing]
 	key := p.keys[g.listing]
 	u, listed := ls.Uploads[g.upload]
+	nested := u.Nested
+	if !listed {
+		nested = ls.Nested[g.upload] // #2718 review, round 2
+	}
 	var open []int
 	projects := map[string]bool{}
 	recent := false
@@ -1481,7 +1494,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 			return nil
 		}
 		for _, i := range scoped {
-			p.closeWhole(i, ReconcileGone, why)
+			p.closeGone(i, key, why, nested)
 		}
 		return nil
 	}
@@ -1672,6 +1685,34 @@ func classClosedDetail(k classCohort, r *ChunkRange, data map[classCohort]Listed
 // closeWhole closes entry i whole at the snapshot.
 func (p *reconcilePlan) closeWhole(i int, code ReconcileCode, detail string) {
 	p.closeAt(i, p.at, code, detail, false)
+}
+
+// closeGone closes entry i whole, none of whose upload's own objects is
+// stored under key (why), as ReconcileGone. The #2718 review, round 2: the
+// objects of uploads nested in its upload's root that it counted before
+// their entries were recorded (nestedCounted) are still stored, and their
+// entries count them, so that share is closed as a count that moved
+// (ReconcileReattributed), with no early deletion, and the rest as gone,
+// with its early deletion. Before #2694 the listing counted them in the
+// upload's, which kept its entry open on them; once they were left out of
+// its listing, an upload with nothing else left was closed as gone, all of
+// it booked deleted, their bytes and early deletion with it.
+func (p *reconcilePlan) closeGone(i int, key, why string, nested []ListedNested) {
+	e := &p.out.Entries[i]
+	var nc nestedCount
+	if e.cohort() == "" { // a balance's chunks are its upload's own
+		nc = p.nestedCounted(e, nested)
+	}
+	if nc.moved.Bytes == 0 && nc.moved.Objects == 0 {
+		p.closeWhole(i, ReconcileGone, why+nestedNote(nc.other, nc.otherOf))
+		return
+	}
+	p.countedTwiceAs(ReconcileReattributed, i, ListedClass{}, true, nc.moved, func(more bool) string {
+		if more {
+			return reattributedDetail(key, nc.movedOf, true) + "; " + why
+		}
+		return reattributedDetail(key, nc.movedOf, false)
+	})
 }
 
 // countedTwice closes entry i whole, or cuts it to m, what is listed of its
