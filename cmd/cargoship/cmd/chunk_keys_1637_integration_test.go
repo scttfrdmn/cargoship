@@ -536,6 +536,11 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 		// atPrior is whether that key is the object's prior key, which the
 		// prune's summary counts, rather than its key.
 		atPrior bool
+		// refused is whether prune refuses, in a dry run too, with nothing
+		// changed: #2662, a direct file before v0.31.0 is at <prefix>/<path>,
+		// outside every upload's root, where a manifest planted under the
+		// prefix can name any object.
+		refused bool
 	}{
 		{
 			name:    "a chunk balance wrote",
@@ -548,9 +553,10 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 			},
 		},
 		{
-			name: "a direct file before v0.31.0",
-			v1:   map[string]string{"keep.txt": "cargoship-test 1637 keep\n", chunkShapedFile: "cargoship-test 1637 v1\n"},
-			v2:   map[string]string{"keep.txt": "cargoship-test 1637 keep\n", chunkShapedFile: "cargoship-test 1637 v2\n"},
+			name:    "a direct file before v0.31.0",
+			refused: true,
+			v1:      map[string]string{"keep.txt": "cargoship-test 1637 keep\n", chunkShapedFile: "cargoship-test 1637 v1\n"},
+			v2:      map[string]string{"keep.txt": "cargoship-test 1637 keep\n", chunkShapedFile: "cargoship-test 1637 v2\n"},
 			prior: func(t *testing.T, e *uploadEmulator, v1 *manifest.Manifest) string {
 				require.Empty(t, v1.Chunks, "v1 must be a direct upload")
 				return e.directBefore031(t, v1, chunkShapedFile)
@@ -580,6 +586,20 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 			require.NoError(t, err)
 			base := "s3://" + e.bucket + "/" + prior1637
 			restoresAll(t, base, tt.v2, "--dataset-id", ds)
+			if tt.refused {
+				before := e.keys(t, prior1637)
+				for _, args := range [][]string{{"--dry-run"}, {"--force"}} {
+					out, err := runOut(t, NewDatasetCmd(), append([]string{"prune", base, "--dataset-id", ds,
+						"--keep-last", "1", "--region", testRegion}, args...)...)
+					require.Error(t, err, "%v:\n%s", args, out)
+					assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+					assert.ErrorContains(t, err, "s3://"+e.bucket+"/"+at)
+					assert.ErrorContains(t, err, "before v0.31.0")
+					assert.Equal(t, before, e.keys(t, prior1637), "%v: nothing written or deleted", args)
+				}
+				restoresAll(t, base, tt.v2, "--dataset-id", ds)
+				return
+			}
 
 			out, err := runOut(t, NewDatasetCmd(), "prune", base, "--dataset-id", ds, "--keep-last", "1",
 				"--dry-run", "--region", testRegion)

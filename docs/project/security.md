@@ -692,6 +692,25 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   reports no
   encryption for it, or a HEAD fails otherwise, prune refuses. Pass the
   flag only once you know the manifest is genuine.
+- **What `dataset prune` deletes.** A version's manifest names the objects
+  prune deletes with it, and a manifest planted under the prefix with
+  `s3:PutObject` alone can name any object of the bucket. Before v0.55.0, a
+  plant stored over an older version had `prune --keep-last 1 --force` delete
+  the objects it named, another upload's manifest too, and exit `0`
+  ([#2662](https://github.com/scttfrdmn/cargoship/issues/2662)). Since
+  v0.55.0, before it changes anything, in a dry run too, prune refuses (exit
+  `1`) when an object it would delete is outside the `uploads/<id>/` of every
+  version it removes, no other manifest under the prefix names it, and S3
+  stores it. That is an object in no upload's root, another upload's manifest
+  object, or one in the root of an upload whose manifest, final or partial, is
+  stored there. No flag prunes past it. An object another manifest names is
+  kept, as before. One in the root of an upload that holds no manifest is
+  taken for a version an earlier prune removed, whose objects the version it
+  compacted names, and is deleted; prune asks that again just before it
+  deletes. Such a root could also be a run's that hasn't saved its first
+  manifest, which nothing tells apart. A direct upload before v0.31.0 stored
+  each file at `<prefix>/<path>`, so prune refuses such a version; `delete`
+  removes it once a full version builds on none of it.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
   version that builds on a version whose manifest is encrypted is judged against

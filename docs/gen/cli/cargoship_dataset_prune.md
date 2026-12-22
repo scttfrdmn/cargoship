@@ -153,6 +153,23 @@ with a trailing slash stored it. The first check doesn't list again the
 uploads of the versions prune removes, which it listed for the plan; a dry
 run lists those too.
 
+A version's manifest names what prune deletes, and anyone who may write
+under the prefix can store one that names any object of the bucket
+(https://github.com/scttfrdmn/cargoship/issues/2662). So before it changes
+anything, in a dry run too, prune refuses, exits 1, and names each object,
+when one it would delete is outside the uploads/&lt;id&gt;/ of every version it
+removes and no other manifest here names it, and S3 stores it (a HEAD of
+it): in no upload's root, another upload's manifest object, or in the root
+of an upload whose manifest is stored there. No flag prunes past it. An
+object another manifest names is kept, and the prune goes on. One in the
+root of an upload that holds no manifest, final or partial, is a version's a
+prune removed, which a version that prune compacted names, and is deleted;
+it asks that of each such root with a LIST or two, and again just before it
+deletes, once it has compacted. A direct upload before v0.31.0 stored each
+file at &lt;prefix&gt;/&lt;path&gt;, so prune refuses such a version: write a full
+version (sync --force), then delete the versions before it, newest first,
+with cargoship delete.
+
 Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those
 there when it plans, which a dry run and the prompt count, and, listed again
