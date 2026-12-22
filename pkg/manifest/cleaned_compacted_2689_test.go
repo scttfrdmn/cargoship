@@ -231,7 +231,7 @@ func TestMarkCompactedAncestors(t *testing.T) {
 // is listed now, and they are read under the prefix read.
 func TestMarkCompactedAncestors_ARelocatedRead(t *testing.T) {
 	const ancestor = "x/y/uploads/v1/files/data.bin"
-	for _, read := range []string{"z//w", "z/w", "x/y", "/z//w/"} {
+	for _, read := range []string{"z//w", "z/w", "/z//w/", "x/z"} {
 		t.Run(read, func(t *testing.T) {
 			m := compacted2689()
 			l := &treeLister{err: errors.New("AccessDenied")}
@@ -247,12 +247,27 @@ func TestMarkCompactedAncestors_ARelocatedRead(t *testing.T) {
 		})
 	}
 
-	// The prefix it records, with its slashes, isn't another prefix.
-	for _, read := range []string{"x//y/", "/x//y"} {
-		m := compacted2689()
-		l := &treeLister{}
-		markCompactedAncestors(context.Background(), l, "b", read, m)
-		assert.Positive(t, l.requests, "%s: the trees of x/y aren't listed", read)
+	// The prefix it records, with its slashes, isn't another prefix, nor
+	// (review round 10, 3) is one that cleans to the same path: a read from
+	// x/y reads the marked files in the tree the listing checks. Compared as
+	// typed, it was taken for another prefix, marked them unlisted, and read
+	// them where a dataset stored at x/y may own them.
+	for _, read := range []string{"x//y/", "/x//y", "x/y", "/x/y/", "x/./y"} {
+		t.Run("read from "+read, func(t *testing.T) {
+			m := compacted2689()
+			l := &treeLister{}
+			markCompactedAncestors(context.Background(), l, "b", read, m)
+			assert.Positive(t, l.requests, "the trees of x/y aren't listed")
+			assert.True(t, m.Files[0].ancestorKey, "no dataset at x/y")
+
+			m = compacted2689()
+			l = &treeLister{keys: []string{"x/y/uploads/v7/" + ManifestFileNameGZ}}
+			markCompactedAncestors(context.Background(), l, "b", read, m)
+			assert.False(t, m.Files[0].ancestorKey, "marked a file a dataset stored at x/y may own")
+			var held *compactedRootHeldError
+			require.ErrorAs(t, m.Files[0].ancestorErr, &held)
+			assert.Equal(t, "x/y/uploads/v7/"+ManifestFileNameGZ, held.manifest)
+		})
 	}
 }
 

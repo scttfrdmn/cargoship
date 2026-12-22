@@ -38,6 +38,14 @@ func cleanedPrefix(prefix string) string {
 	return ""
 }
 
+// cleanedPath returns prefix as path.Join cleans it into a key, trimmed of
+// slashes, whether or not that is another prefix than prefix as typed (as
+// cleanedPrefix has it): "x/y" for "x//y", "/x/y/", "x/./y" and "x/y", and
+// "" for one that cleans to the bucket root (#2689 review round 10, 3).
+func cleanedPath(prefix string) string {
+	return strings.TrimPrefix(path.Clean("/"+NormalizePrefix(prefix)), "/")
+}
+
 // CleanedPrefix returns prefix as path.Join cleaned it into a direct upload's
 // file keys before #2052, "x/y" for "x//y", when that is another prefix than
 // prefix as typed, and "" otherwise (cleanedPrefix). A manifest can record a
@@ -308,7 +316,7 @@ func mergedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 // first filter that reads nothing of a dataset it finds.
 //
 // #2689 review round 9, 2: m read from readPrefix, another prefix than it
-// records, is a copy, and ObjectKeys.Key reads every key of it under
+// records (once each is cleaned, cleanedPath: review round 10, 3), is a copy, and ObjectKeys.Key reads every key of it under
 // readPrefix as typed, a marked file's with them: x/y/uploads/<id>/… of a
 // version recording x//y at z//w/uploads/<id>/…, the prefix the copy is
 // read from, as every other file of it. No uploads/ tree of the prefix it
@@ -334,8 +342,13 @@ func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bu
 	if len(marked) == 0 {
 		return
 	}
-	// As ObjectKeys.Key tells a read from another prefix.
-	if strings.Trim(m.Prefix, "/") != strings.Trim(readPrefix, "/") {
+	// A read from another prefix. #2689 review round 10, 3: as path.Join
+	// cleans each. One from x/y, /x/y or x/./y, for a version recording
+	// x//y, reads the marked files in the tree the listing checks, so it is
+	// listed: compared as typed, it was taken for another prefix, and only
+	// the SHA-256 stood between the read and the files of a dataset stored
+	// at x/y.
+	if cleanedPath(readPrefix) != cleanedPath(m.Prefix) {
 		for _, i := range marked {
 			m.Files[i].ancestorKey = true
 		}
