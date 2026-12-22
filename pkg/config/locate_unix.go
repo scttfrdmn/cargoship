@@ -3,6 +3,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/user"
@@ -166,25 +167,37 @@ func privateGroupReason(uid, gid int, lookupUser func(string) (*user.User, error
 	return ""
 }
 
-// keepOwner gives tmp, the file writeFileAtomic renames over the one of
-// which prior is what Stat said, that file's owner and group, when it runs
-// as root, euid 0, through chown (#2709 review round 7, 2). A process that
-// isn't root's can't give a file away, and the file it replaces is its own
-// to replace. A chown that fails fails the write: the file renamed into
-// place would be root's, and skipped by every run without sudo.
-func keepOwner(tmp string, prior os.FileInfo, euid int, chown func(name string, uid, gid int) error) error {
+// keepOwner gives tmp, the file writeFileAtomic renames over path, the one
+// of which prior is what Stat said, that file's owner and group, when it
+// runs as root, euid 0, through chown (#2709 review round 7, 2). A process
+// that isn't root's can't give a file away, and the file it replaces is its
+// own to replace; nor is there an owner to give back to a file root owns.
+//
+// #2709 review round 8, 2: a chown that failed failed the write, though
+// FAT, exFAT and NFS with root_squash refuse root's chown (EPERM or
+// ENOTSUP) whatever the file. There the file is written root's, and the
+// warning returned says so, that a run without sudo skips it, and the chown
+// that gives it back. Any other failure fails the write.
+func keepOwner(tmp, path string, prior os.FileInfo, euid int,
+	chown func(name string, uid, gid int) error) (warning string, err error) {
 	if prior == nil || euid != 0 {
-		return nil
+		return "", nil
 	}
 	st, ok := prior.Sys().(*syscall.Stat_t)
-	if !ok {
-		return nil
+	if !ok || int(st.Uid) == euid {
+		return "", nil
 	}
-	if err := chown(tmp, int(st.Uid), int(st.Gid)); err != nil {
-		return fmt.Errorf("give it the owner, uid %d, and group, gid %d, of the file it replaces: %w",
-			st.Uid, st.Gid, err)
+	err = chown(tmp, int(st.Uid), int(st.Gid))
+	switch {
+	case err == nil:
+		return "", nil
+	case errors.Is(err, syscall.EPERM), errors.Is(err, syscall.ENOTSUP), errors.Is(err, syscall.EOPNOTSUPP):
+		return fmt.Sprintf("%s is owned by root now: its filesystem didn't let CargoShip give it back its owner, "+
+			"uid %d, and group, gid %d (%v), so a run without sudo skips it; run sudo chown %d:%d %s to give "+
+			"it back", path, st.Uid, st.Gid, err, st.Uid, st.Gid, path), nil
 	}
-	return nil
+	return "", fmt.Errorf("give it the owner, uid %d, and group, gid %d, of the file it replaces: %w",
+		st.Uid, st.Gid, err)
 }
 
 // untrustedPath is untrustedConfig of the config file p in the working

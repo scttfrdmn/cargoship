@@ -165,9 +165,13 @@ func TestUserPrivateGroup(t *testing.T) {
 // round 7, 2: the file renamed into place was the writer's, so sudo
 // cargoship setup gave the user's ./.cargoship.yaml to root, and every
 // later run without sudo skipped it. Run as root, the file gets the owner
-// and group of the one it replaces, before the rename, and its mode; run as
-// anyone else, or for a new file, nothing is chowned; a chown that fails
-// fails the write, leaving the file as it was.
+// and group of the one it replaces, before the rename, and its mode. Run as
+// anyone else, for a new file, or over a file root owns, nothing is chowned.
+//
+// Round 8, 2: a chown the filesystem refuses (EPERM or ENOTSUP, as FAT,
+// exFAT and root_squash NFS refuse root's) failed the write. The file is
+// written root's now, with a warning that says so and gives the chown that
+// gives it back. Any other chown failure fails the write, leaving the file.
 func TestWriteFileAtomic_KeepsTheOwnerOfTheFileItReplaces(t *testing.T) {
 	type chowned struct {
 		name     string
@@ -188,7 +192,9 @@ func TestWriteFileAtomic_KeepsTheOwnerOfTheFileItReplaces(t *testing.T) {
 	}
 
 	var got []chowned
-	require.NoError(t, writeFileAtomicAs(p, []byte("aws:\n  region: ap-south-1\n"), 0o640, prior, 0, record(&got)))
+	w, err := writeFileAtomicAs(p, []byte("aws:\n  region: ap-south-1\n"), 0o640, prior, 0, record(&got))
+	require.NoError(t, err)
+	assert.Empty(t, w)
 	require.Len(t, got, 1, "run as root, the file renamed into place isn't given the old one's owner")
 	assert.Equal(t, filepath.Dir(p), filepath.Dir(got[0].name))
 	assert.NotEqual(t, p, got[0].name, "chowned the file at the path, not the temporary file before the rename")
@@ -199,16 +205,33 @@ func TestWriteFileAtomic_KeepsTheOwnerOfTheFileItReplaces(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
 
 	got = nil
-	require.NoError(t, writeFileAtomicAs(p, []byte("a: 1\n"), 0o600, prior, 1000, record(&got)))
-	require.NoError(t, writeFileAtomicAs(p+".new", []byte("a: 1\n"), 0o600, nil, 0, record(&got)))
-	assert.Empty(t, got, "chowned as a user that isn't root, or for a file that replaces none")
+	_, err = writeFileAtomicAs(p, []byte("a: 1\n"), 0o600, prior, 1000, record(&got))
+	require.NoError(t, err)
+	_, err = writeFileAtomicAs(p+".new", []byte("a: 1\n"), 0o600, nil, 0, record(&got))
+	require.NoError(t, err)
+	_, err = writeFileAtomicAs(p, []byte("a: 1\n"), 0o600, rootsFile{prior}, 0, record(&got))
+	require.NoError(t, err)
+	assert.Empty(t, got, "chowned as a user that isn't root, for a file that replaces none, or over root's own")
+
+	for _, refused := range []error{syscall.EPERM, syscall.ENOTSUP} {
+		w, err := writeFileAtomicAs(p, []byte("b: 2\n"), 0o600, prior, 0, func(name string, _, _ int) error {
+			return &os.PathError{Op: "lchown", Path: name, Err: refused}
+		})
+		require.NoError(t, err, "a chown the filesystem refuses failed the write")
+		assert.Contains(t, w, p+" is owned by root now")
+		assert.Contains(t, w, "a run without sudo skips it")
+		assert.Contains(t, w, "run sudo chown "+strconv.Itoa(int(st.Uid))+":"+strconv.Itoa(int(st.Gid))+" "+p)
+		data, err := os.ReadFile(p)
+		require.NoError(t, err)
+		assert.Equal(t, "b: 2\n", string(data))
+	}
 
 	before, err := os.ReadFile(p)
 	require.NoError(t, err)
-	err = writeFileAtomicAs(p, []byte("b: 2\n"), 0o600, prior, 0, func(string, int, int) error {
-		return os.ErrPermission
+	_, err = writeFileAtomicAs(p, []byte("c: 3\n"), 0o600, prior, 0, func(string, int, int) error {
+		return syscall.EIO
 	})
-	require.ErrorIs(t, err, os.ErrPermission)
+	require.ErrorIs(t, err, syscall.EIO)
 	assert.Contains(t, err.Error(), "give it the owner, uid ")
 	after, err := os.ReadFile(p)
 	require.NoError(t, err)
@@ -217,6 +240,12 @@ func TestWriteFileAtomic_KeepsTheOwnerOfTheFileItReplaces(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, left, "the temporary file was left behind")
 }
+
+// rootsFile is an os.FileInfo of a file root owns.
+type rootsFile struct{ os.FileInfo }
+
+// Sys is the file's stat, root's.
+func (rootsFile) Sys() any { return &syscall.Stat_t{} }
 
 // TestConfigEdit_SaysOfALinkPutWhereItEditedInPlace pins #2709 review rounds
 // 7 and 8, 1: config --edit's editor edits ./.cargoship.yaml itself, so if

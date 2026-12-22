@@ -40,6 +40,6 @@ func untrustedConfig(_ *os.File, _ os.FileInfo) string {
 // keepOwner gives the file writeFileAtomic renames into place the owner of
 // the one it replaces, under sudo (#2709 review round 7, 2), where a file has
 // a uid: not here.
-func keepOwner(_ string, _ os.FileInfo, _ int, _ func(name string, uid, gid int) error) error {
-	return nil
+func keepOwner(_, _ string, _ os.FileInfo, _ int, _ func(name string, uid, gid int) error) (string, error) {
+	return "", nil
 }
