@@ -150,12 +150,14 @@ func TestModeReason(t *testing.T) {
 	}
 }
 
-// TestPrivateGroupReason pins #2709 review round 7, 3: a build without
-// cgo, as CargoShip's releases are, can't look up an LDAP, SSSD or AD user,
-// so no group was a group of theirs alone, and their own 0664 file was
-// skipped. A group numbered as its user is one now, without a lookup, as
-// useradd and SSSD's auto_private_groups make it; root's group 0 isn't. The
-// lookup accepts the rest, and the reason says why a group isn't one.
+// TestPrivateGroupReason pins #2709 review rounds 7 and 8, 3. A build
+// without cgo, as CargoShip's releases are, can't look up an LDAP, SSSD or
+// AD user, so no group was a group of theirs alone, and their own 0664 file
+// was skipped. Where a lookup fails, a group numbered as its user is one
+// now, as useradd and SSSD's auto_private_groups make it; root's group 0
+// isn't. Where the lookups work, their answer is taken: round 7 took the
+// number first, so a group "devs" that others are in, numbered as one of
+// them, was theirs alone. The reason says why a group isn't one.
 func TestPrivateGroupReason(t *testing.T) {
 	noUser := func(uid string) (*user.User, error) { return nil, user.UnknownUserIdError(1000) }
 	noGroup := func(gid string) (*user.Group, error) { return nil, user.UnknownGroupIdError(gid) }
@@ -166,18 +168,22 @@ func TestPrivateGroupReason(t *testing.T) {
 		return func(gid string) (*user.Group, error) { return &user.Group{Gid: gid, Name: name}, nil }
 	}
 
+	// No lookup: the number.
 	assert.Empty(t, privateGroupReason(1000, 1000, noUser, noGroup), "a group numbered as its user, no lookup")
 	why := privateGroupReason(1000, 5000, noUser, noGroup)
 	for _, want := range []string{"it isn't numbered as your uid, 1000, is", "can't look you up", "LDAP, SSSD or AD"} {
 		assert.Contains(t, why, want)
 	}
 	assert.Contains(t, privateGroupReason(0, 0, noUser, noGroup), "numbered", "root's group 0, BSD's wheel")
-
-	assert.Empty(t, privateGroupReason(1000, 5000, named("ana", "5000"), group("ana")), "named as its user")
-	assert.Contains(t, privateGroupReason(501, 20, named("ana", "20"), group("staff")),
-		"nor named as you (ana) are: it is staff, which others may be in")
-	assert.Contains(t, privateGroupReason(1000, 5000, named("ana", "100"), group("ana")), "gives you primary group 100")
+	assert.Empty(t, privateGroupReason(1000, 1000, named("ana", "1000"), noGroup), "no group lookup: the number")
 	assert.Contains(t, privateGroupReason(1000, 5000, named("ana", "5000"), noGroup), "can't look the group up")
+
+	// A lookup: its answer, whatever the number.
+	assert.Contains(t, privateGroupReason(1000, 1000, named("ana", "1000"), group("devs")),
+		"it is devs, not a group named as you (ana) are, so others may be in it", "a shared group numbered as you")
+	assert.Empty(t, privateGroupReason(1000, 5000, named("ana", "5000"), group("ana")), "named as its user")
+	assert.Contains(t, privateGroupReason(501, 20, named("ana", "20"), group("staff")), "it is staff, not a group named as you")
+	assert.Contains(t, privateGroupReason(1000, 1000, named("ana", "100"), group("ana")), "gives you primary group 100")
 }
 
 // TestLoadConfigFile_AFileItsOwnGroupCanWrite pins #2709 review round 6, 1

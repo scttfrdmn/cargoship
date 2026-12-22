@@ -134,35 +134,41 @@ func userPrivateGroup(uid, gid int) string {
 // privateGroupReason says why gid, uid's primary group, isn't a group of
 // uid's alone, or "" when it is: the user private group Debian, Ubuntu,
 // Fedora and RHEL give each user, with a umask of 002, so a file the user
-// creates is 0664.
+// creates is 0664. lookupUser and lookupGroup, the user database, must give
+// uid the primary group gid, named as uid's user is; macOS's staff, every
+// user's primary group there, isn't one.
 //
-// #2709 review round 7, 3: a group numbered as its user is one, as
-// useradd and SSSD's auto_private_groups make it, with no lookup: a build
-// without cgo, as CargoShip's releases are, can't look up an LDAP, SSSD or
-// AD user, and such a user's own 0664 file was skipped. Root's group 0,
-// which is BSD's and macOS's wheel, isn't. Otherwise lookupUser and
-// lookupGroup, the user database, must give uid the primary group gid, named
-// as uid's user is; macOS's staff, every user's primary group there, isn't.
+// #2709 review round 7, 3: a build without cgo, as CargoShip's releases
+// are, can't look up an LDAP, SSSD or AD user, so no group was one, and such
+// a user's own 0664 file was skipped. Where a lookup fails, a group
+// numbered as its user is one, as useradd and SSSD's auto_private_groups
+// make it; root's group 0, BSD's and macOS's wheel, isn't. Round 8, 3: only
+// there. Round 7 took the number first, without a lookup, so a group "devs"
+// that others are in, numbered as one of them, was taken as theirs alone.
 func privateGroupReason(uid, gid int, lookupUser func(string) (*user.User, error),
 	lookupGroup func(string) (*user.Group, error)) string {
-	if gid == uid && uid != 0 {
-		return ""
-	}
-	why := fmt.Sprintf("it isn't numbered as your uid, %d, is, as a group of yours alone is", uid)
+	numbered := gid == uid && uid != 0
+	unnumbered := fmt.Sprintf("it isn't numbered as your uid, %d, is, as a group of yours alone is", uid)
 	u, err := lookupUser(strconv.Itoa(uid))
 	if err != nil {
+		if numbered {
+			return ""
+		}
 		return fmt.Sprintf("%s, and CargoShip can't look you up to tell otherwise (%v), as happens to an LDAP, "+
-			"SSSD or AD user with a build without cgo", why, err)
+			"SSSD or AD user with a build without cgo", unnumbered, err)
 	}
 	if u.Gid != strconv.Itoa(gid) {
-		return fmt.Sprintf("%s, and the user database gives you primary group %s, not it", why, u.Gid)
+		return fmt.Sprintf("the user database gives you primary group %s, not it", u.Gid)
 	}
 	g, err := lookupGroup(u.Gid)
 	if err != nil {
-		return fmt.Sprintf("%s, and CargoShip can't look the group up to tell otherwise (%v)", why, err)
+		if numbered {
+			return ""
+		}
+		return fmt.Sprintf("%s, and CargoShip can't look the group up to tell otherwise (%v)", unnumbered, err)
 	}
 	if g.Name != u.Username {
-		return fmt.Sprintf("%s, nor named as you (%s) are: it is %s, which others may be in", why, u.Username, g.Name)
+		return fmt.Sprintf("it is %s, not a group named as you (%s) are, so others may be in it", g.Name, u.Username)
 	}
 	return ""
 }

@@ -148,9 +148,11 @@ func TestUserPrivateGroup(t *testing.T) {
 	require.NoError(t, err)
 	gid, err := strconv.Atoi(u.Gid)
 	require.NoError(t, err)
-	want := gid == uid && uid != 0 // #2709 review round 7, 3
-	if g, err := user.LookupGroupId(u.Gid); err == nil && g.Name == u.Username {
-		want = true
+	// #2709 review rounds 7 and 8, 3: the user database's answer, as
+	// user.Current found the user; the number only without a group.
+	want := gid == uid && uid != 0
+	if g, err := user.LookupGroupId(u.Gid); err == nil {
+		want = g.Name == u.Username
 	}
 	assert.Equal(t, want, userPrivateGroup(uid, gid) == "", "the user's primary group, %s", u.Gid)
 	other := gid + 1

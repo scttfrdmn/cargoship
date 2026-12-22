@@ -133,10 +133,10 @@ does a repository's configuration under `safe.directory`
 ([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)). On Linux and
 macOS it must be owned by the user CargoShip runs as, and not writable by
 others (`chmod o-w .cargoship.yaml`), nor by its group unless that group is
-your own: your primary group, numbered as your uid is or named as you are, the
-group of your own that Debian, Ubuntu, Fedora and RHEL give each user with a
-umask of 002, so a file you create there is `0664`. The number alone is enough
-where CargoShip can't look you up, as for an LDAP, SSSD or AD user (SSSD's
+your own: your primary group, named as you are, the group of your own that
+Debian, Ubuntu, Fedora and RHEL give each user with a umask of 002, so a file
+you create there is `0664`. Where CargoShip can't look you or the group up, as
+for an LDAP, SSSD or AD user, a group numbered as your uid is enough (SSSD's
 `auto_private_groups` numbers the group so). Any other group, macOS's `staff`
 included, must not be able to write to it (`chmod g-w .cargoship.yaml`); the
 warning says why the group isn't yours. A file on a FAT, exFAT or
@@ -146,7 +146,8 @@ Run as root through `sudo`, a file or a symbolic link owned by the user who ran
 your own, as git's `safe.directory` takes them. A config file `setup` rewrites
 as root keeps its owner and group, so it stays yours. Where the filesystem
 doesn't let root give a file away (FAT, exFAT, NFS with `root_squash`), it is
-written root's, and `setup` warns, giving the `chown` that gives it back. ACLs, POSIX or macOS's, aren't checked, so a file of yours that an ACL lets
+written root's, and `setup` warns, giving the `chown` that gives it back.
+ACLs, POSIX or macOS's, aren't checked, so a file of yours that an ACL lets
 others write to is read. On
 Windows it must be owned by that user, or by the Administrators group when
 CargoShip runs elevated; its ACL isn't checked. A file that fails is skipped with one warning that names it
