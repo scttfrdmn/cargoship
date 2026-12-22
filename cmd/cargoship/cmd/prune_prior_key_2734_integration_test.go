@@ -370,3 +370,37 @@ func TestPrune_NamesAPriorKeyInAStoredDatasetsRootAsItsData(t *testing.T) {
 		assert.Equal(t, before, bucketKeys2734(t, e), "%v: nothing written or deleted", args)
 	}
 }
+
+// TestPrune_TheFlagKeepsAPriorKeyInAStoredDatasetsRoot pins the #2769
+// review, finding 2: the run the refusal points to. With
+// --allow-outside-objects, the plant's prior key in the root of a version of
+// the dataset one level up that a prune compacted is that dataset's data,
+// as its compaction is stored in another root of the tree: the dry run names
+// it as Not deleted, in that root, and the prune leaves it in place. Before,
+// the flag deleted it as an object in no upload's root.
+func TestPrune_TheFlagKeepsAPriorKeyInAStoredDatasetsRoot(t *testing.T) {
+	e := newUploadEmulator(t)
+	c := e.storedDatasetPlant2769(t, "q2769f")
+	url := "s3://" + e.bucket + "/" + c.prefix
+	root := "s3://" + e.bucket + "/q2769f/uploads/" + c.planted.UploadID + "/"
+
+	out, err := runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", c.datasetID, "--keep-last", "1",
+		"--allow-outside-objects", "--dry-run", "--region", testRegion)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Not deleted: 1 object(s)", "the victim is kept")
+	assert.Contains(t, out, "s3://"+e.bucket+"/"+c.victim, "and named")
+	assert.Contains(t, out, "in "+root+", the root of an upload of the dataset at s3://"+e.bucket+"/q2769f/", "in its root")
+	assert.NotContains(t, out, "Outside: ", "nothing outside is deleted")
+
+	out, err = runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", c.datasetID, "--keep-last", "1",
+		"--allow-outside-objects", "--force", "--region", testRegion)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Not deleted", "the run says what it kept")
+	assert.Contains(t, bucketKeys2734(t, e), c.victim, "the dataset at q2769f's chunk survives")
+	restoresAll(t, "s3://"+e.bucket+"/q2769f", map[string]string{
+		"a.bin": bigFile("upper "+reviewLine2769, 6),
+		"b.bin": bigFile("upper b "+reviewLine2769, 6),
+	}, "--dataset-id", c.upper.DatasetID)
+}
