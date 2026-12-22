@@ -2,10 +2,14 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"path"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,22 +32,40 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 	// another is the manifest of another upload, stored in the rooted root:
 	// #2656, the listing shows what is there is that upload's.
 	const another = root + "manifest.json"
-	// manifestAs is a manifest of upload id that records prefix.
-	manifestAs := func(id, prefix string) []byte {
+	// fileBytes is the file a.txt, as a direct upload stored it under the
+	// root, and file its key there.
+	fileBytes := []byte("cargoship-test 2713 a.txt")
+	const file = root + "files/a.txt"
+	// manifestRecording is a manifest of upload id that records prefix and
+	// its file a.txt as f records it, at its key under the root.
+	manifestRecording := func(id, prefix string, f manifest.FileEntry) []byte {
 		t.Helper()
 		// #2141 (c) review: a manifest that records x//y names its file under
 		// x/y/uploads/V/, where such an upload stored it. One that named it
 		// under the rooted root would be held by what is there.
-		key := root + "files/a.txt"
+		f.Path, f.S3Key = "/src/a.txt", file
 		if !manifest.IsRootedPrefix(prefix) {
-			key = strings.TrimPrefix(key, "/")
+			f.S3Key = strings.TrimPrefix(f.S3Key, "/")
 		}
 		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: "b", Prefix: prefix, SourcePath: "/src",
-			TotalFiles: 1, Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: key, Size: 1}}}
+			TotalFiles: 1, ChecksumAlgorithm: manifest.ChecksumAlgorithmSHA256, Files: []manifest.FileEntry{f}}
 		data, err := m.ToJSON()
 		require.NoError(t, err)
 		return data
 	}
+	// manifestAs is a manifest of upload id that records prefix, and a.txt
+	// as fileBytes: a copy of it, stored there, holds it (#2713 review).
+	manifestAs := func(id, prefix string) []byte {
+		t.Helper()
+		return manifestRecording(id, prefix, manifest.FileEntry{Size: int64(len(fileBytes)), Checksum: sha256Hex2713(fileBytes)})
+	}
+	vBytes := []byte("cargoship-test 2713 V's a.txt")
+	// checkXY is how a refusal says to go on from what is held under the
+	// root while upload A's manifest is there (#2713 review).
+	const checkXY = "Check whose the objects held under s3://b//x/y/uploads/V/ are, and don't scuttle that root: it holds the " +
+		"manifest of another upload. If s3://b//x/y/uploads/V/manifest.json, of upload \"A\", isn't a genuine upload's " +
+		"manifest, delete it. If it is, move that upload's copy out of s3://b//x/y/uploads/V/ first, its manifest and every " +
+		"object it names, held or not, to a prefix where no upload is stored: list that prefix first, to check that it is empty"
 	manifestOf := func(prefix string) []byte {
 		t.Helper()
 		return manifestAs("V", prefix)
@@ -55,7 +77,13 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 		bodies map[string][]byte
 		denied string // a prefix S3 denies listing
 		want   []string
-		gets   bool // whether a manifest is read
+		// notWant is what the refusal doesn't say (#2713 review).
+		notWant []string
+		gets    bool // whether a manifest is read
+		// etags is the ETag S3 lists of an object, and glacier each object
+		// stored in GLACIER, not restored (#2713 review round 2).
+		etags   map[string]string
+		glacier []string
 	}{
 		{name: "a resume of a v0.43.1 upload to s3://b//x//y", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"},
@@ -73,7 +101,66 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 		// whose root it is, "/x/y" for /x/y/uploads/V/.
 		{name: "an upload that records x//y: another's objects there", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt", another},
-			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), another: manifestAs("A", "/x/y")}, gets: true},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), another: manifestAs("A", "/x/y"),
+				file: fileBytes}, gets: true},
+		// #2713 review: a key alone shows nothing. Another upload's manifest
+		// there shows V's file its own only at the size, and the ETag where
+		// it records one, the listing shows. Round 2: each object held is
+		// named with why, and no command deletes anything there, since a
+		// copy, or SSE-KMS, gives an object a new ETag over the same bytes.
+		// None is read: an object is judged by the listing alone.
+		{name: "an upload that records x//y, and another's manifest there that names its file at another size", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", file, another},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), file: vBytes,
+				another: manifestRecording("A", "/x/y", manifest.FileEntry{Size: int64(len(vBytes)) + 1, Checksum: sha256Hex2713(vBytes)})},
+			gets: true,
+			want: []string{"aren't named by the manifest of another upload stored there (s3://b//x/y/uploads/V/manifest.json, of " +
+				"upload \"A\"), at the size the listing shows", fmt.Sprintf("(\"s3://b/%s\", which the manifest of upload \"A\" records at %d "+
+				"bytes, where S3 lists %d)", file, len(vBytes)+1, len(vBytes)), "Nothing was deleted", checkXY},
+			notWant: []string{"delete-object", "cargoship scuttle --bucket b --prefix /x/y/uploads/V/"}},
+		{name: "an upload that records x//y, and another's manifest there that names its file at another ETag", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", file, another},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), file: vBytes,
+				another: manifestRecording("A", "/x/y", manifest.FileEntry{Size: int64(len(vBytes)), Checksum: sha256Hex2713(vBytes),
+					ObjectETag: "\"0123456789abcdef0123456789abcdef\""})},
+			etags: map[string]string{file: "\"fedcba9876543210fedcba9876543210\""},
+			gets:  true,
+			want: []string{"(\"s3://b/" + file + "\", which the manifest of upload \"A\" records at the ETag " +
+				"\"0123456789abcdef0123456789abcdef\", where S3 lists \"fedcba9876543210fedcba9876543210\")", checkXY},
+			notWant: []string{"delete-object", "cargoship scuttle --bucket b --prefix /x/y/uploads/V/"}},
+		{name: "an upload that records x//y, and another's manifest there that names its file at an ETag S3 lists none of",
+			sweep:  "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", file, another},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), file: vBytes,
+				another: manifestRecording("A", "/x/y", manifest.FileEntry{Size: int64(len(vBytes)), Checksum: sha256Hex2713(vBytes),
+					ObjectETag: "\"0123456789abcdef0123456789abcdef\""})},
+			gets: true,
+			want: []string{"(\"s3://b/" + file + "\", which the manifest of upload \"A\" records at the ETag " +
+				"\"0123456789abcdef0123456789abcdef\", where S3 lists none)", checkXY},
+			notWant: []string{"delete-object", "cargoship scuttle --bucket b --prefix /x/y/uploads/V/"}},
+		// A genuine copy is credited whether or not its manifest records a
+		// checksum (--no-file-checksums), and whatever class its objects are
+		// in. The residual: one who may list, HEAD or GET V's file, or who
+		// knows its size, can record its size, leaving the ETag out,
+		// whatever checksum it records, which leaves V's file billed with
+		// nothing naming it, but deletes nothing of it.
+		{name: "an upload that records x//y, and another's manifest there that names its file recording no checksum", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", file, another},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), file: vBytes,
+				another: manifestRecording("A", "/x/y", manifest.FileEntry{Size: int64(len(vBytes))})},
+			gets: true},
+		{name: "an upload that records x//y, and another's manifest there that names its file with another checksum",
+			sweep:  "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", file, another},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), file: vBytes,
+				another: manifestRecording("A", "/x/y", manifest.FileEntry{Size: int64(len(vBytes)), Checksum: sha256Hex2713(fileBytes)})},
+			gets: true},
+		{name: "an upload that records x//y, and a copy of another there whose file is in GLACIER, at its ETag", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", file, another},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), file: fileBytes,
+				another: manifestRecording("A", "/x/y", manifest.FileEntry{Size: int64(len(fileBytes)), Checksum: sha256Hex2713(fileBytes),
+					ObjectETag: "\"0123456789abcdef0123456789abcdef\""})},
+			etags: map[string]string{file: "\"0123456789abcdef0123456789abcdef\""}, glacier: []string{file}, gets: true},
 		{name: "an upload that records x//y, and a manifest there that records /x//y", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt", another},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), another: manifestAs("A", "/x//y")}, gets: true,
@@ -134,7 +221,8 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 		// and an upload that records x/y has nothing of its own there.
 		{name: "a prefix path.Join leaves", sweep: "x/y/",
 			stored: []string{"x/y/uploads/V/manifest.json", root + "files/a.txt", another},
-			bodies: map[string][]byte{"x/y/uploads/V/manifest.json": manifestOf("x/y"), another: manifestAs("A", "/x/y")}, gets: true},
+			bodies: map[string][]byte{"x/y/uploads/V/manifest.json": manifestOf("x/y"), another: manifestAs("A", "/x/y"),
+				file: fileBytes}, gets: true},
 		{name: "a prefix path.Join leaves, and its own manifest there that records /x/y", sweep: "x/y/",
 			stored: []string{"x/y/uploads/V/manifest.json", root + "files/a.txt", another},
 			bodies: map[string][]byte{"x/y/uploads/V/manifest.json": manifestOf("x/y"), another: manifestOf("/x/y")}, gets: true,
@@ -144,7 +232,18 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeBuckets{deniedPrefixes: map[string]bool{}, bodies: map[string]map[string][]byte{"b": tc.bodies}}
 			for _, k := range tc.stored {
-				f.put("b", k, 1, s3types.ObjectStorageClassStandard, cleanedAt)
+				size := int64(1)
+				if body, ok := tc.bodies[k]; ok {
+					size = int64(len(body)) // #2713 review: as a copy's manifest records it
+				}
+				class := s3types.ObjectStorageClassStandard
+				if slices.Contains(tc.glacier, k) {
+					class = s3types.ObjectStorageClassGlacier
+				}
+				f.put("b", k, size, class, cleanedAt)
+				if etag, ok := tc.etags[k]; ok {
+					f.objects["b"][len(f.objects["b"])-1].ETag = aws.String(etag)
+				}
 			}
 			ctx := context.Background()
 			before, err := listObjectsUnder(ctx, f, "b", []string{tc.sweep})
@@ -152,7 +251,7 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 			if tc.denied != "" {
 				f.deniedPrefixes[tc.denied] = true
 			}
-			err = refuseRootedSweep(ctx, f, fakeSweepManifests(f), "b", tc.sweep, maps.Keys(before))
+			err = refuseRootedSweep(ctx, archivedGetter{f, tc.glacier}, fakeSweepManifests(f), "b", tc.sweep, maps.Keys(before))
 			if tc.want == nil {
 				require.NoError(t, err)
 			} else {
@@ -160,8 +259,16 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 				for _, w := range tc.want {
 					assert.Contains(t, err.Error(), w)
 				}
+				for _, w := range tc.notWant {
+					assert.NotContains(t, err.Error(), w)
+				}
 			}
 			assert.Equal(t, tc.gets, len(f.got) > 0, "manifests read: %v", f.got)
+			// #2713 review round 2: only manifests are read; an object there
+			// is judged by the listing.
+			for _, k := range f.got {
+				assert.True(t, manifest.IsManifestObjectName(path.Base(k)), "%s is read", k)
+			}
 		})
 	}
 }
