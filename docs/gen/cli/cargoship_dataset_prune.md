@@ -115,11 +115,14 @@ neither the one --kms-key-id names (by default the config file's
 storage.kms_key_id) nor the bucket's default encryption's, prune refuses,
 exit 1, before it stores anything, in a dry run too, and names the key: only
 whoever stored that manifest vouches for that key, and the compaction and its
-backup could be read only while that key's owner let you (#2697). It reads the bucket's
-default encryption then (s3:GetEncryptionConfiguration), and resolves an
-alias with kms:DescribeKey. That data is the compaction's own,
-under its upload's root, which vouches for the older versions' data under
-another key. A compaction with no data of its own under a KMS key, as one of
+backup could be read only while that key's owner let you (#2697). It reads
+the bucket's default encryption then (s3:GetEncryptionConfiguration), and
+resolves an alias with kms:DescribeKey, or, where that fails, by a data
+key generated under it (kms:GenerateDataKey, which a store under the key
+takes anyway), as sync does; the AWS managed key alias/aws/s3, a bucket's
+default with no key named, resolves by kms:DescribeKey alone. That data is
+the compaction's own, under its upload's root, which vouches for the older
+versions' data under another key. A compaction with no data of its own under a KMS key, as one of
 a version a deletion-only sync wrote, vouches for none, and a read judges
 each object by the key it is stored under, so prune refuses one over data
 under more than one key, as after a change of key: write a full version

@@ -2,10 +2,8 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
@@ -54,14 +52,15 @@ func newPruneKeys(s3Client *s3.Client, kmsClient *kms.Client, bucket, given, fro
 // as a store may that reports SSE-KMS with none, shows no one's, and is
 // taken as v0.54.0 took it. The bucket's default encryption is read once a
 // run, and only when given isn't key (s3:GetEncryptionConfiguration); an
-// alias is resolved with kms:DescribeKey, once a run.
-func (k *pruneKeys) vouches(ctx context.Context, key string) (bool, string) {
+// alias is resolved once a run (resolve), for upload id, the version whose
+// compaction is judged.
+func (k *pruneKeys) vouches(ctx context.Context, key, id string) (bool, string) {
 	if key == "" {
 		return true, ""
 	}
 	gave := "no --kms-key-id is given, and the config file sets no storage.kms_key_id"
 	if k.given != "" {
-		arn, err := k.resolve(ctx, k.given)
+		arn, err := k.resolve(ctx, k.given, id)
 		switch {
 		case err != nil:
 			gave = fmt.Sprintf("the key %s names, %s, can't be resolved (%v)", k.from, k.given, err)
@@ -82,7 +81,7 @@ func (k *pruneKeys) vouches(ctx context.Context, key string) (bool, string) {
 	case k.def == "":
 		return false, fmt.Sprintf("%s, and the bucket's default encryption is %s", gave, k.defDesc)
 	}
-	arn, err := k.resolve(ctx, k.def)
+	arn, err := k.resolve(ctx, k.def, id)
 	switch {
 	case err != nil:
 		return false, fmt.Sprintf("%s, and the key of the bucket's default encryption, %s, can't be resolved (%v)", gave,
@@ -93,34 +92,31 @@ func (k *pruneKeys) vouches(ctx context.Context, key string) (bool, string) {
 	return false, fmt.Sprintf("%s, and the bucket's default encryption is %s", gave, k.defDesc)
 }
 
-// resolve returns the key id names: id itself when it names one key, and
-// for an alias the ARN KMS describes it by (kms:DescribeKey), once a run.
-func (k *pruneKeys) resolve(ctx context.Context, id string) (string, error) {
-	if encryption.NamesOneKey(id) {
-		return id, nil
+// resolve returns the key name names: name itself when it names one key,
+// with no request, and for an alias the ARN of the key it points at now,
+// once a run (resolveKeyName): as kms:DescribeKey reports it, or, for a
+// role that may not describe the key, as KMS reports it for a data key
+// generated under the alias for upload id, as sync resolves its key
+// (encryption.ResolveKey). That takes kms:GenerateDataKey, which a store
+// under the key takes anyway (the #2697 review, round 2, 3): a role allowed
+// that and no kms:DescribeKey was refused for its own key, named by an
+// alias, which v0.54.0 stored under. The AWS managed key (alias/aws/s3)
+// takes no data key but S3's, so it resolves by kms:DescribeKey alone.
+func (k *pruneKeys) resolve(ctx context.Context, name, id string) (string, error) {
+	if encryption.NamesOneKey(name) {
+		return name, nil
 	}
-	if r, ok := k.resolved[id]; ok {
+	if r, ok := k.resolved[name]; ok {
 		return r.arn, r.err
 	}
 	var r resolvedKey
-	switch out, err := k.describe(ctx, id); {
-	case err != nil:
-		r.err = fmt.Errorf("describe KMS key %s, which takes kms:DescribeKey: %w", id, err)
-	case out.KeyMetadata == nil || !encryption.NamesOneKey(aws.ToString(out.KeyMetadata.Arn)):
-		r.err = fmt.Errorf("describe KMS key %s: KMS didn't report its ARN", id)
-	default:
-		r.arn = aws.ToString(out.KeyMetadata.Arn)
-	}
-	k.resolved[id] = r
-	return r.arn, r.err
-}
-
-// describe is kms:DescribeKey of id, or an error with no KMS client.
-func (k *pruneKeys) describe(ctx context.Context, id string) (*kms.DescribeKeyOutput, error) {
 	if k.kms == nil {
-		return nil, errors.New("no KMS client")
+		r.err = fmt.Errorf("resolve KMS key %s: no KMS client", name)
+	} else {
+		r.arn, r.err = resolveKeyName(ctx, k.kms, name, id)
 	}
-	return k.kms.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(id)})
+	k.resolved[name] = r
+	return r.arn, r.err
 }
 
 // writersKeyError is prune's refusal to store what, the compaction of

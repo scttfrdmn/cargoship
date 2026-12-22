@@ -5,6 +5,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -116,6 +117,27 @@ func TestPrune_RefusesACompactionUnderAKeyOnlyItsManifestsWriterVouchesFor(t *te
 			configKey2697(t, key)
 			return nil
 		}},
+		// Round 2, 3: an operator allowed kms:GenerateDataKey and
+		// kms:Decrypt on the key, as a store under it takes, and no
+		// kms:DescribeKey, was refused for the key its config file names by
+		// an alias, which v0.54.0 stored under.
+		{name: "storage.kms_key_id by an alias, with kms:DescribeKey denied",
+			vouch: func(t *testing.T, e *uploadEmulator, key string) []string {
+				alias := fmt.Sprintf("alias/cargoship-test-2697-nodescribe-%d", time.Now().UnixNano())
+				_, err := e.kms.CreateAlias(context.Background(), &kms.CreateAliasInput{AliasName: aws.String(alias),
+					TargetKeyId: aws.String(key)})
+				require.NoError(t, err)
+				raceProxy(t, &raceStep{every: true,
+					match: func(r *http.Request) bool { return r.Header.Get("X-Amz-Target") == "TrentService.DescribeKey" },
+					serve: func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+						w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = fmt.Fprint(w, `{"__type":"AccessDeniedException","message":"cargoship-test 2697: not `+
+							`authorized to perform kms:DescribeKey"}`)
+					}})
+				configKey2697(t, alias)
+				return nil
+			}},
 		{name: "the bucket's default key", vouch: func(t *testing.T, e *uploadEmulator, key string) []string {
 			_, err := e.s3.PutBucketEncryption(context.Background(), &s3.PutBucketEncryptionInput{Bucket: aws.String(e.bucket),
 				ServerSideEncryptionConfiguration: &types.ServerSideEncryptionConfiguration{Rules: []types.ServerSideEncryptionRule{{

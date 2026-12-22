@@ -671,7 +671,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   backup could be read only while that key's owner let you
   ([#2697](https://github.com/scttfrdmn/cargoship/issues/2697)). Prune reads
   the bucket's default encryption then (`s3:GetEncryptionConfiguration`), and
-  resolves an alias with `kms:DescribeKey`. A run with
+  resolves an alias with `kms:DescribeKey`, or, where that fails, by a
+  data key generated under it (`kms:GenerateDataKey`, which a store under the
+  key takes anyway), as sync does. The AWS managed key `alias/aws/s3`, a
+  bucket's default with no key named, resolves by `kms:DescribeKey` alone. A run with
   `--trust-plaintext-manifest` refuses the same way for the manifest it
   stores the compaction as, and for the version's own, which the backup is
   stored as. That data is the compaction's own, under its upload's root,
