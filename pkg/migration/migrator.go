@@ -404,10 +404,16 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 		if cleanupErr := os.RemoveAll(tempDir); cleanupErr != nil {
 			slog.Warn("failed to cleanup temp directory", "path", tempDir, "error", cleanupErr)
 		}
-		if errors.Is(err, extraction.ErrMaxBytes) {
+		switch {
+		case errors.Is(err, extraction.ErrMaxBytes):
 			err = fmt.Errorf("%w; the limit is 90%% of the %d bytes free at %s, so that the extraction can't fill "+
 				"the disk: free space there, or migrate with a temp dir (--temp-dir) on a disk with more", err, free,
 				tempDirBase)
+		case errors.Is(err, extraction.ErrDecodeLimit):
+			// #2744 review: free space isn't what such an archive needs.
+			err = fmt.Errorf("%w; the byte limit is 90%% of the %d bytes free at %s. An archive whose tar stream "+
+				"holds that much more than the entries it extracts is damaged or isn't what it seems: list it "+
+				"(tar -tvf) before you migrate it", err, free, tempDirBase)
 		}
 		return "", nil, fmt.Errorf("extraction failed: %w", err)
 	}

@@ -26,11 +26,12 @@ func (zeros2736) Read(p []byte) (int, error) {
 }
 
 // entry2736 is one entry of a test archive: a regular file of size zero
-// bytes, or a hard link to link.
+// bytes, a hard link to link, or a directory.
 type entry2736 struct {
 	name string
 	size int64
 	link string
+	dir  bool
 }
 
 // tar2736 is a tar of entries, zstd-compressed when zst is set.
@@ -51,6 +52,9 @@ func tar2736(t *testing.T, zst bool, entries ...entry2736) []byte {
 		h := &tar.Header{Name: e.name, Mode: 0o644, Typeflag: tar.TypeReg, Size: e.size}
 		if e.link != "" {
 			h = &tar.Header{Name: e.name, Mode: 0o644, Typeflag: tar.TypeLink, Linkname: e.link}
+		}
+		if e.dir {
+			h = &tar.Header{Name: e.name, Mode: 0o755, Typeflag: tar.TypeDir}
 		}
 		if err := tw.WriteHeader(h); err != nil {
 			t.Fatal(err)
@@ -181,6 +185,15 @@ func written2736(t *testing.T, dir string) int64 {
 	return n
 }
 
+// dirs2736 is n entries of the same directory.
+func dirs2736(n int) []entry2736 {
+	entries := make([]entry2736, n)
+	for i := range entries {
+		entries[i] = entry2736{name: "d/", dir: true}
+	}
+	return entries
+}
+
 // noLink2736 makes an extractor copy each hard link, as it does on a
 // filesystem without them.
 func noLink2736(e *Extractor) {
@@ -206,6 +219,7 @@ func TestExtract_AnArchivePastMaxBytesFails(t *testing.T) {
 		}
 	}
 	linked := []entry2736{{name: "a.bin", size: 768 << 10}, {name: "b.bin", link: "a.bin"}, {name: "c.bin", link: "a.bin"}}
+	headers := dirs2736(8192) // 4 MiB of headers that extract one directory
 
 	tests := []struct {
 		name      string
@@ -216,13 +230,16 @@ func TestExtract_AnArchivePastMaxBytesFails(t *testing.T) {
 		before    func(string)
 		set       func(*Extractor)
 		wantLeft  int64 // the most the failed extraction may leave written
+		decode    bool  // the decode limit trips, not the byte limit
 	}{
 		{name: "a member larger than the limit", archive: tar2736(t, true, bomb), key: "bomb.tar.zst",
 			limit: mib, overwrite: true},
 		{name: "members that together pass it", archive: tar2736(t, true, many...), key: "many.tar.zst",
 			limit: mib, overwrite: true, wantLeft: mib},
 		{name: "a member it skips", archive: tar2736(t, true, bomb), key: "skipped.tar.zst",
-			limit: mib, before: existing, wantLeft: int64(len("kept"))},
+			limit: mib, before: existing, wantLeft: int64(len("kept")), decode: true},
+		{name: "a bomb of headers", archive: tar2736(t, true, headers...), key: "headers.tar.zst",
+			limit: mib, overwrite: true, decode: true},
 		{name: "a sparse member", archive: sparseTar2736("sparse.bin", 64*mib), key: "sparse.tar",
 			limit: mib, overwrite: true},
 		{name: "hard links it copies", archive: tar2736(t, true, linked...), key: "linked.tar.zst",
@@ -236,8 +253,13 @@ func TestExtract_AnArchivePastMaxBytesFails(t *testing.T) {
 			if err == nil {
 				t.Fatalf("a %d-byte archive extracted %d bytes past a %d-byte limit: %+v", len(tc.archive), left, tc.limit, stats)
 			}
-			if !errors.Is(err, ErrMaxBytes) {
-				t.Errorf("the error isn't ErrMaxBytes: %v", err)
+			// #2744 review: the error says which limit tripped.
+			want, says := ErrMaxBytes, "the extraction's byte limit"
+			if tc.decode {
+				want, says = ErrDecodeLimit, "the extraction's decode limit"
+			}
+			if !errors.Is(err, want) || !strings.Contains(err.Error(), says) {
+				t.Errorf("the error isn't %q: %v", says, err)
 			}
 			for _, want := range []string{tc.key, strconv.FormatInt(tc.limit, 10)} {
 				if !strings.Contains(err.Error(), want) {
@@ -253,7 +275,8 @@ func TestExtract_AnArchivePastMaxBytesFails(t *testing.T) {
 
 // TestExtract_AnArchiveWithinMaxBytesExtracts: an archive that decodes to
 // MaxBytes and writes no more extracts as it did, as does any archive with
-// MaxBytes 0; one byte less fails. A negative MaxBytes is refused.
+// MaxBytes 0, and one of many small files whose headers take more than they
+// hold. A negative MaxBytes is refused.
 func TestExtract_AnArchiveWithinMaxBytesExtracts(t *testing.T) {
 	archive := tar2736(t, false, entry2736{name: "a.bin", size: 256 << 10}, entry2736{name: "d/b.bin", size: 256 << 10},
 		entry2736{name: "d/c.bin", size: 100})
@@ -272,10 +295,41 @@ func TestExtract_AnArchiveWithinMaxBytesExtracts(t *testing.T) {
 		})
 	}
 
-	t.Run("one byte less", func(t *testing.T) {
-		_, _, err := extract2736(t, archive, "a.tar", int64(len(archive))-1, true, nil, nil)
-		if !errors.Is(err, ErrMaxBytes) {
-			t.Errorf("an archive one byte past its limit: %v", err)
+	// #2744 review: the tar stream of many small files is mostly headers
+	// and padding, more than the bytes the files hold. Decoded against the
+	// byte limit, 4,000 files of 100 bytes, 400 KB, failed a 512 KiB limit;
+	// a million of them failed 810 MB.
+	t.Run("many small files", func(t *testing.T) {
+		var small []entry2736
+		for i := range 4000 {
+			name := fmt.Sprintf("d/f%04d.txt", i)
+			if i%2 == 0 { // a name too long for a ustar header, so a PAX header goes ahead of it
+				name = fmt.Sprintf("d/%s%04d.txt", strings.Repeat("n", 110), i)
+			}
+			small = append(small, entry2736{name: name, size: 100})
+		}
+		archive := tar2736(t, true, small...)
+		dir, stats, err := extract2736(t, archive, "small.tar.zst", 512<<10, true, nil, nil)
+		if err != nil {
+			t.Fatalf("4000 files of 100 bytes didn't extract with a 512 KiB limit: %v", err)
+		}
+		if stats.FilesExtracted != 4000 || written2736(t, dir) != 400_000 {
+			t.Errorf("extracted %d files of %d bytes, want 4000 of 400000", stats.FilesExtracted, written2736(t, dir))
+		}
+	})
+
+	// The decode limit of an archive that extracts nothing but a directory
+	// is the byte limit plus 1 MiB: it extracts at that, and fails a byte
+	// past it.
+	t.Run("headers at the decode limit", func(t *testing.T) {
+		headers := tar2736(t, false, dirs2736(4096)...)
+		limit := int64(len(headers)) - 1<<20
+		if _, _, err := extract2736(t, headers, "headers.tar", limit, true, nil, nil); err != nil {
+			t.Errorf("%d bytes of headers didn't extract with a limit of %d: %v", len(headers), limit, err)
+		}
+		_, _, err := extract2736(t, headers, "headers.tar", limit-1, true, nil, nil)
+		if !errors.Is(err, ErrDecodeLimit) {
+			t.Errorf("%d bytes of headers, one past the decode limit: %v", len(headers), err)
 		}
 	})
 

@@ -41,9 +41,25 @@ const (
 	CompressionNone
 )
 
-// ErrMaxBytes is what an extraction fails with when its archive decodes to,
-// or would write, more than ExtractorConfig.MaxBytes (#2736).
+// ErrMaxBytes is what an extraction fails with when it would write more
+// than ExtractorConfig.MaxBytes (#2736).
 var ErrMaxBytes = errors.New("the extraction's byte limit")
+
+// ErrDecodeLimit is what an extraction fails with when its tar stream
+// decodes to more than the decode limit MaxBytes sets (#2744 review).
+var ErrDecodeLimit = errors.New("the extraction's decode limit")
+
+// The decode limit is MaxBytes, plus entryAllowance for each file, hard
+// link and symlink the extraction extracts, plus decodeFloor. An entry's
+// tar overhead is its 512-byte header, the PAX or GNU long-name headers
+// ahead of it (GNU tar's posix format writes one for every file), and up to
+// 511 bytes of padding: about 2 KiB at most. 4 KiB is also the block such
+// an entry takes on most filesystems. decodeFloor covers the end of the
+// archive and its directories' headers.
+const (
+	entryAllowance = 4 << 10
+	decodeFloor    = 1 << 20
+)
 
 // ExtractorConfig configures the archive extractor
 type ExtractorConfig struct {
@@ -58,14 +74,16 @@ type ExtractorConfig struct {
 	OverwriteExisting   bool              // Overwrite existing files (default: false)
 	PreservePermissions bool              // Preserve file permissions from archive (default: true)
 
-	// MaxBytes, if above 0, is the most bytes the extraction may decode, and
-	// the most it may write (#2736). What it decodes is the whole tar stream:
-	// headers, members, and the entries it skips or can't extract. What it
-	// writes is each regular file's size, a sparse file's holes included,
-	// and the copy of a hard link the filesystem can't make. An extraction
-	// that would pass either fails with ErrMaxBytes before it does. 0 is no
-	// limit. An archive's compressed size says nothing of what it decodes
-	// to: a few KiB of zstd can decode to GiBs.
+	// MaxBytes, if above 0, is the most bytes the extraction may write
+	// (#2736): each regular file's size, a sparse file's holes included, and
+	// the copy of a hard link the filesystem can't make. An extraction that
+	// would write more fails with ErrMaxBytes before it does. MaxBytes also
+	// sets a decode limit on the whole tar stream (headers, members, and the
+	// entries it skips or can't extract): MaxBytes, plus 4 KiB for each
+	// file, hard link and symlink it extracts, plus 1 MiB. An extraction
+	// that decodes more fails with ErrDecodeLimit. 0 is no limit. An
+	// archive's compressed size says nothing of what it decodes to: a few
+	// KiB of zstd can decode to GiBs.
 	MaxBytes int64
 
 	// Progress reporting
@@ -86,7 +104,9 @@ type Extractor struct {
 	config    *ExtractorConfig
 	startTime time.Time
 	stats     ExtractionStats
-	written   int64 // the bytes the extraction has written, or is about to (#2736)
+	written   int64        // the bytes the extraction has written, or is about to (#2736)
+	decode    *decodeLimit // the tar stream's decode limit, nil for none
+	extracted int          // the files, hard links and symlinks it has extracted
 
 	// link makes a hard link inside root; nil is (*os.Root).Link. A test
 	// sets one that fails, as a filesystem without hard links does.
@@ -151,7 +171,7 @@ func NewExtractor(config *ExtractorConfig) (*Extractor, error) {
 // Extract performs streaming extraction from S3 to local filesystem
 func (e *Extractor) Extract(ctx context.Context) (*ExtractionStats, error) {
 	e.startTime = time.Now()
-	e.written = 0
+	e.written, e.decode, e.extracted = 0, nil, 0
 
 	// Download from S3
 	result, err := e.config.S3Client.GetObject(ctx, &s3.GetObjectInput{
@@ -174,7 +194,8 @@ func (e *Extractor) Extract(ctx context.Context) (*ExtractionStats, error) {
 	// caller's limit bounds it, the whole tar stream counted.
 	var in io.Reader = reader
 	if e.config.MaxBytes > 0 {
-		in = &decodeLimit{r: reader, left: e.config.MaxBytes, err: e.pastLimit("decodes to", "")}
+		e.decode = &decodeLimit{r: reader, limit: e.config.MaxBytes + decodeFloor, e: e}
+		in = e.decode
 	}
 
 	// Create tar reader
@@ -250,38 +271,44 @@ func (z *foreignZstd) Close() error {
 	return nil
 }
 
-// decodeLimit reads r, and fails with err once r has more than left bytes
-// to give (#2736).
+// decodeLimit reads r, and fails with ErrDecodeLimit once r has more than
+// limit bytes to give (#2736). The limit grows as e extracts entries.
 type decodeLimit struct {
-	r    io.Reader
-	left int64
-	err  error
+	r     io.Reader
+	read  int64
+	limit int64
+	e     *Extractor
 }
 
 // Read implements io.Reader.
 func (d *decodeLimit) Read(p []byte) (int, error) {
-	if d.left <= 0 {
+	if d.read >= d.limit {
 		// Any byte more is one past the limit.
 		var one [1]byte
 		n, err := d.r.Read(one[:])
 		if n > 0 {
-			return 0, d.err
+			return 0, d.e.pastDecodeLimit(d.limit)
 		}
 		return 0, err
 	}
-	if int64(len(p)) > d.left {
-		p = p[:d.left]
+	if int64(len(p)) > d.limit-d.read {
+		p = p[:d.limit-d.read]
 	}
 	n, err := d.r.Read(p)
-	d.left -= int64(n)
+	d.read += int64(n)
 	return n, err
 }
 
-// pastLimit is the error of an extraction that goes past MaxBytes, which
-// does says how ("decodes to", say), and detail what took it there.
-func (e *Extractor) pastLimit(does, detail string) error {
-	return fmt.Errorf("%q %s more than %d bytes, %w%s", "s3://"+e.config.Bucket+"/"+e.config.Key, does,
-		e.config.MaxBytes, ErrMaxBytes, detail)
+// archive is the archive e extracts, quoted for an error.
+func (e *Extractor) archive() string {
+	return fmt.Sprintf("%q", "s3://"+e.config.Bucket+"/"+e.config.Key)
+}
+
+// pastDecodeLimit is the error of a tar stream that decodes past limit.
+func (e *Extractor) pastDecodeLimit(limit int64) error {
+	return fmt.Errorf("%s decodes to more than %d bytes, %w: the byte limit (%d), plus 4 KiB for each file, "+
+		"hard link and symlink it extracted (%d so far), plus 1 MiB; the rest of the stream is headers and "+
+		"entries it skips or can't extract", e.archive(), limit, ErrDecodeLimit, e.config.MaxBytes, e.extracted)
 }
 
 // spend counts the n bytes the extraction is about to write for the entry
@@ -292,10 +319,20 @@ func (e *Extractor) spend(n int64, name string) error {
 		return nil
 	}
 	if n > e.config.MaxBytes-e.written {
-		return e.pastLimit("would write", fmt.Sprintf(": %q adds %d", name, n))
+		return fmt.Errorf("%s would write more than %d bytes, %w: %q adds %d", e.archive(), e.config.MaxBytes,
+			ErrMaxBytes, name, n)
 	}
 	e.written += n
 	return nil
+}
+
+// extractedEntry counts a file, hard link or symlink the extraction
+// extracts, and allows its tar overhead in the decode limit (#2744 review).
+func (e *Extractor) extractedEntry() {
+	e.extracted++
+	if e.decode != nil {
+		e.decode.limit += entryAllowance
+	}
 }
 
 // closeReader safely closes the reader if it implements io.Closer
@@ -372,6 +409,7 @@ func (e *Extractor) extractFile(tarReader *tar.Reader, header *tar.Header, root 
 			return err
 		}
 		e.stats.SymlinksExtracted++
+		e.extractedEntry()
 		return nil
 	case tar.TypeLink:
 		// #911: hard links were silently skipped, so an archive's second name
@@ -484,6 +522,7 @@ func (e *Extractor) createRegularFile(tarReader *tar.Reader, root *os.Root, relP
 	if err := e.spend(header.Size, header.Name); err != nil {
 		return err
 	}
+	e.extractedEntry()
 
 	// Create parent directories
 	if err := mkdirParentsContained(root, relPath); err != nil {
@@ -688,6 +727,7 @@ func (e *Extractor) createHardLink(root *os.Root, relPath string, header *tar.He
 	}
 	e.stats.HardLinksExtracted++
 	e.stats.FilesExtracted++
+	e.extractedEntry()
 	e.stats.BytesExtracted += fi.Size()
 	return nil
 }
