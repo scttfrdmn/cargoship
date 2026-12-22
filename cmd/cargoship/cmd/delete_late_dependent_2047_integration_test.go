@@ -111,7 +111,10 @@ func TestDelete_ADependentWrittenDuringItsLastListingsIsRefused(t *testing.T) {
 				putBack.Store(true)
 			})
 
-			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prior1637+"/uploads/"+v1, "--yes", "--region", testRegion)
+			// #2663 review round 4, finding 5: the prior key is outside every
+			// root of the prefix, so deleting the object there takes consent.
+			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prior1637+"/uploads/"+v1, "--yes",
+				"--allow-outside-objects", "--region", testRegion)
 			require.True(t, putBack.Load(), "v2's manifest was put back during the delete:\n%s", out)
 			require.Error(t, err, "v2, written during the delete, builds on v1:\n%s", out)
 			assert.Contains(t, err.Error(), "found re-checking just before the delete")
