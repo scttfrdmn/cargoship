@@ -72,7 +72,11 @@ func SameStoredKey(a, b string) bool {
 // deletes.
 //
 // object is "" when none of the data found is under a KMS key, and for a
-// chain whose newest version is sealed, as DataKey's. err is, as DataKey's,
+// chain whose newest version is sealed, as DataKey's. unkeyed says which
+// (#2697 review): it is set when object is "" because none of the data the
+// compaction names that was found is under a KMS key, none of it found
+// included, as for a compaction that tombstones every file (round 2, 1);
+// not for a sealed chain, nor for no chain. err is, as DataKey's,
 // a HEAD that failed, S3's refusal included, or data found stored over:
 // nothing shows a key then. It HEADs the compaction's own data, up to as
 // many objects as a read samples, and the rest it names as above, each that
@@ -82,7 +86,7 @@ func SameStoredKey(a, b string) bool {
 // version it is judged by (judgedBy) shows no key, and err wraps
 // ErrDataStoredOver.
 func (g *ManifestStorageGuard) CompactionKey(ctx context.Context, merged *Manifest) (object string, enc ObjectEncryption,
-	err error) {
+	unkeyed bool, err error) {
 	return g.compactionKey(ctx, merged, g.headData)
 }
 
@@ -94,7 +98,7 @@ func (g *ManifestStorageGuard) CompactionKey(ctx context.Context, merged *Manife
 // compaction by that answer, so data stored over meanwhile under the key the
 // compaction was to be stored under was judged by the key it had been under.
 func (g *ManifestStorageGuard) CompactionKeyAgain(ctx context.Context, merged *Manifest) (object string,
-	enc ObjectEncryption, err error) {
+	enc ObjectEncryption, unkeyed bool, err error) {
 	return g.compactionKey(ctx, merged, g.headDataOnce)
 }
 
@@ -102,15 +106,15 @@ func (g *ManifestStorageGuard) CompactionKeyAgain(ctx context.Context, merged *M
 // past its own with head.
 func (g *ManifestStorageGuard) compactionKey(ctx context.Context, merged *Manifest,
 	head func(context.Context, string) (string, *s3.HeadObjectOutput, error)) (object string, enc ObjectEncryption,
-	err error) {
+	unkeyed bool, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.chain == nil || len(g.chain.versions) == 0 || g.manifestOf(ctx, g.chain.versions[0].id).encrypted {
-		return "", ObjectEncryption{}, nil
+		return "", ObjectEncryption{}, false, nil
 	}
 	newest := g.chain.versions[0]
 	if merged == nil || merged.UploadID != newest.id {
-		return "", ObjectEncryption{}, fmt.Errorf("the compaction given isn't one of upload %s", newest.id)
+		return "", ObjectEncryption{}, false, fmt.Errorf("the compaction given isn't one of upload %s", newest.id)
 	}
 	// As a read of the compaction samples its data, stored where the
 	// newest version's manifest is.
@@ -119,18 +123,19 @@ func (g *ManifestStorageGuard) compactionKey(ctx context.Context, merged *Manife
 		merged.UploadID: newest.src}))
 	h.since = g.since
 	if h.chain == nil {
-		return "", ObjectEncryption{}, fmt.Errorf("the compaction of upload %s isn't under prefix %q", newest.id, g.prefix)
+		return "", ObjectEncryption{}, false, fmt.Errorf("the compaction of upload %s isn't under prefix %q", newest.id,
+			g.prefix)
 	}
 	h.mu.Lock()
 	own, pruned := *h.ownOf(ctx, 0), h.chain.versions[0].pruned
 	h.mu.Unlock()
 	switch {
 	case own.err != nil:
-		return "", ObjectEncryption{}, own.err
+		return "", ObjectEncryption{}, false, own.err
 	case own.denied != nil && !own.found:
-		return "", ObjectEncryption{}, own.denied
+		return "", ObjectEncryption{}, false, own.denied
 	case own.found && own.enc.KMS() && !pruned:
-		return own.key, own.enc, nil
+		return own.key, own.enc, false, nil
 	}
 	// It vouches for nothing: each object read under a KMS key is judged by
 	// the key it is stored under.
@@ -177,7 +182,7 @@ func (g *ManifestStorageGuard) compactionKey(ctx context.Context, merged *Manife
 		case isNotFound(err):
 			continue
 		default:
-			return "", ObjectEncryption{}, err
+			return "", ObjectEncryption{}, false, err
 		}
 		e := ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
 		if !e.KMS() {
@@ -191,24 +196,26 @@ func (g *ManifestStorageGuard) compactionKey(ctx context.Context, merged *Manife
 		i := g.judgedBy(where)
 		switch over, serr := g.storedOver(ctx, i, where, aws.ToTime(out.LastModified), e); {
 		case serr != nil:
-			return "", ObjectEncryption{}, serr
+			return "", ObjectEncryption{}, false, serr
 		case over:
-			return "", ObjectEncryption{}, g.storedOverError(ctx, i, []string{where}, e)
+			return "", ObjectEncryption{}, false, g.storedOverError(ctx, i, []string{where}, e)
 		}
 		add(id, where, e)
 	}
 	switch len(found) {
 	case 0:
-		return "", ObjectEncryption{}, nil
+		// The #2697 review, round 2, 1: none found under a KMS key, none
+		// found at all too.
+		return "", ObjectEncryption{}, true, nil
 	case 1:
-		return found[0].key, found[0].enc, nil
+		return found[0].key, found[0].enc, false, nil
 	}
 	names, keys := make([]string, 0, len(found)), make([]string, 0, len(found))
 	for _, k := range found {
 		names = append(names, fmt.Sprintf("s3://%s/%s, of upload %s, under %s", g.bucket, k.key, k.id, k.enc.KMSKeyID))
 		keys = append(keys, k.enc.KMSKeyID)
 	}
-	return "", ObjectEncryption{}, &CompactionKeysError{Keys: keys, msg: fmt.Sprintf("%v: none of what it names under "+
+	return "", ObjectEncryption{}, false, &CompactionKeysError{Keys: keys, msg: fmt.Sprintf("%v: none of what it names under "+
 		"upload %s's own root is under a KMS key, so a read of it judges each object under one by the key it is "+
 		"stored under, and the version chain's data is under %d: %s", ErrCompactionKeys, newest.id, len(found),
 		strings.Join(names, "; "))}
