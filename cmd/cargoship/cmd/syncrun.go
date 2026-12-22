@@ -1154,7 +1154,9 @@ func scanDropWarning(e *manifest.DeletionCapError) string {
 // #691: cache the EFFECTIVE dataset, not this cycle's increment. Merging the new
 // manifest over the previous effective one is the same newest-wins operation
 // MergeChain performs, done here with what is already in memory so a write-only
-// agent never needs a read it does not have.
+// agent never needs a read it does not have. #2728 review round 6: as a view a
+// later merge builds on (MergeView), which holds the entries with no S3Key the
+// rule for a rename only in case counts.
 //
 // stamp is m's manifest object as S3 reported it when this cycle stored it,
 // which the entry records so that the next expiry can see in a listing that
@@ -1175,7 +1177,7 @@ func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m,
 	}
 	effective := m
 	if previous != nil {
-		effective = manifest.MergeChain([]*manifest.Manifest{m, previous})
+		effective = manifest.MergeView([]*manifest.Manifest{m, previous}) // #2728 review round 6
 	}
 	opts := []manifestcache.SaveOption{manifestcache.WithKMS(kms)} // #1952 review G3
 	if stamp != nil {

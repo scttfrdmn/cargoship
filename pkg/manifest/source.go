@@ -3569,9 +3569,16 @@ func (g *ManifestStorageGuard) sampleRest(ctx context.Context, from int, key str
 // key, as refuseSealedData lets it, for no note: the data and that manifest
 // were stored before v0.44.0, or both keys are trusted, a change of key
 // trusted (refuseKey).
+//
+// The #2641 review, round 7, 1: it records no trust used (TrustUsed). Only
+// sampleRest asks it, which judges nothing and only names what is missing,
+// so going on past data both keys of which are trusted lets no refusal
+// through. Recorded, it reported a flag used on a run the flag let nothing
+// through, and balance then stored what it wrote as the manifest read was,
+// and refused a run whose bucket stores objects under another key. Where a
+// walk judges such data, refuseKey records it.
 func (g *ManifestStorageGuard) sealedGoesOn(ctx context.Context, key string, pm *storedManifest, o *ownData) bool {
 	if g.trustedKey(key) != "" && g.trustedKey(o.enc.KMSKeyID) != "" {
-		g.trustedKeys = true
 		return true
 	}
 	return g.before(o.stored) && g.storedBefore(ctx, pm)

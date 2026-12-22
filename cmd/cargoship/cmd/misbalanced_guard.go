@@ -360,10 +360,16 @@ const balanceMisbalancedWhy = "Balancing deletes the chunks it vacates, which ca
 // manifest another command changed meanwhile isn't stored. Nor is one that
 // names an object whose upload can't be told: the balance refuses it before
 // it reads anything (pipeline.ShardBalance.UnattributedEntries).
+//
+// #2658: nor is one no move of a whole file would make less imbalanced
+// (pipeline.ShardBalance.NoGain), which a balance leaves as it is since
+// #2629. The check refused it, exit 1, though the balance would write and
+// delete nothing.
 func checkBalanceMisbalanced(ctx context.Context, out, errOut io.Writer, c manifest.RebalanceCheckClient,
 	m *manifest.Manifest, src manifest.ManifestSource, bucket, prefix string, threshold float64,
 	accept bool) (*misbalancedGuard, error) {
-	if b, err := pipeline.AnalyzeShardBalance(m, threshold); err == nil && (b.IsBalanced || b.UnattributedEntries > 0) {
+	if b, err := pipeline.AnalyzeShardBalance(m, threshold); err == nil &&
+		(b.IsBalanced || b.NoGain || b.UnattributedEntries > 0) {
 		return nil, nil
 	}
 	g, err := checkMisbalanced(ctx, errOut, c, bucket, prefix,

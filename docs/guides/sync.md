@@ -350,6 +350,60 @@ A name that differs only in the case of another letter, such as `Ä/` and `ä`, 
 compared as recorded, so a restore to a destination that ignores case refuses
 the pair as before, and names both.
 
+A file renamed only in case, such as `a.txt` to `A.txt`, is one file on a
+source that ignores case. Since v0.55.0, when the version that stores the new
+name records that its source ignores case, the new name replaces the old one
+in the dataset
+([#2703](https://github.com/scttfrdmn/cargoship/issues/2703)), as for a
+directory that became a file. Before, a sync without `--track-deletes` kept
+both names, and a restore of the latest version to a destination that ignores
+case refused unless given `--newest-name-wins`.
+
+The newer version's record alone decides, whatever the older version
+records. On a source that ignores case, the old and the new name are one
+place. The scan records that the source keeps case when a directory it reads
+holds two names equal but for case, so the version that stored `A.txt` saw no
+`a.txt` beside it. A file deleted and then created again under another case
+is one name too, the newer one. When the newer version records that its
+source keeps case, or records nothing, as each version before v0.54.0 does,
+the two names can be two files, and the dataset keeps both, as before. Here
+too only ASCII letters are compared without case.
+
+The new name replaces the old one only when that is provably a rename: the
+versions before the newer one held one file at the place, and the newer one
+records files there under one name only. Every entry counts, including one
+recorded without stored data, such as a failed upload's. The newer version's
+own deletions don't count, since a scan that ignores case may not see a
+deleted name as gone. Anywhere else the dataset keeps both names, as before,
+so no file is lost. For example, a version from a source that keeps case may
+hold both `a.txt` and `A.txt`, in one version or across two, or a version from
+another spelling of the root may hold the place too (`--allow-mixed-roots`).
+The place is compared without case along its whole path, root included
+([#2728](https://github.com/scttfrdmn/cargoship/pull/2728)). The two names are
+compared as the newer version's source compares them: both under its root, as
+it records the root, and differing only below it. So the root an older version
+records doesn't matter, and a version that records no root replaces no name.
+A UNC root (`//server/share`) counts as one. The old name is not replaced
+when it was deleted before the rename. A rename ends the old name, as a
+deletion does: an older entry of the name is the renamed file too, and a later
+version that records a file under it again without stored data, such as a
+failed upload, brings no older copy back. Its next sync uploads the file.
+
+This applies to a dataset whose older versions were written before v0.54.0
+too: when a v0.55.0 sync stores a file renamed only in case, the new name
+replaces the old one, where v0.54.0 kept both. The old name's data stays in the
+versions that hold it: `restore --version <N>` of such a version restores it
+under the old name. A `dataset prune` that removes the versions holding the
+old name doesn't count it as a dropped file when a kept version builds on the
+version that holds it, through the newer version that renamed it, and still
+holds the renamed file, changed or renamed again since or not. That kept
+version holds the file under its new name. A kept
+version that holds the new name without building on the pruned one holds another
+file: one on another fork of the dataset, one kept beside the pruned versions,
+a compaction that a later version builds on, or a full version. So the prune
+names the old name as dropped, as it names any other file whose last copy it
+removes.
+
 A source can ignore case at its root and keep it in a directory below: a Samba
 share of a Linux filesystem, a directory WSL made case sensitive, or a
 case-sensitive volume mounted inside it. Such a directory can hold both `dir`
@@ -389,10 +443,19 @@ If a later sync excludes that directory, `verify` fails the pair too. Run
 `sync --force` to upload the source as a full version.
 
 A `dataset prune` that compacts a version writes the dataset's merged view as
-the new base. When that view holds files of a version that records that its
-source keeps case, the base records that too. Later versions are then compared
-exactly while the dataset holds any of the base's files, even after the pair is
-gone from the source, until `sync --force` uploads a full version.
+the new base. It keeps each entry recorded without stored data, as a version
+written before v0.42.0 may record a failed upload's, that the rule for a file
+renamed only in case still counts, so a later version reads the same over the
+base as over the versions it replaces
+([#2747](https://github.com/scttfrdmn/cargoship/issues/2747)). It keeps them
+apart from its files (`unstored_files`), so `verify`, `restore` and every other
+reader read the compacted dataset as they read the versions it replaces: none
+of them lists such an entry. A `ghostship run` writer's manifest cache keeps
+them the same way. When that view holds files of a
+version that records that its source keeps case, the base records that too.
+Later versions are then compared exactly while the dataset holds any of the
+base's files, even after the pair is gone from the source, until `sync --force`
+uploads a full version.
 
 A file the previous version holds that is now a symbolic link or a special file
 (a FIFO, a socket, a device) isn't recorded deleted. Sync stores regular files

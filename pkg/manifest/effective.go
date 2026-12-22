@@ -353,10 +353,78 @@ func OnlyHead(ctx context.Context, latest *Manifest, all []*Manifest) bool {
 // file references. Top-level metadata comes from the newest manifest. A
 // single-element chain returns that manifest unchanged.
 func MergeChain(chain []*Manifest) *Manifest {
-	newest := chain[0]
-	if len(chain) == 1 {
-		return newest
+	return mergeChain(chain, nil, false)
+}
+
+// MergeView is MergeChain as the view of the dataset a later merge builds
+// on: the one a fleet writer's manifest cache saves (#691) and the one a
+// prune compacts a kept version into (#1022). Its Files are MergeChain's,
+// and its UnstoredFiles each entry with no S3Key that MergeChain's rule for
+// a file renamed only in case still counts at its place (recaseLedger),
+// where the view holds no stored file under that name, as a version records
+// it.
+//
+// #2728 review round 6: the rule counts each entry, stored or not (round
+// 5), while a merged view held only stored ones, so a merge over the view
+// proved a rename the merge of the chain refused. Given v1 storing a.txt
+// and recording A.txt with no S3Key, v2, whose source ignores case,
+// storing b, and v3, on that source too, storing A.txt, the chain holds
+// two files at the place before v3 and keeps a.txt, while over the view of
+// v1 and v2, which held a.txt alone, v3 renamed it, and a later prune
+// deleted its last copy and named nothing. A compaction dropped those
+// entries too (#2747): the next version then read as a rename of a file
+// the records no longer showed. Only a version written before #902 records
+// such an entry, so a view of a dataset of none is MergeChain's.
+//
+// #2728 review round 7: apart from its Files. A compaction that held them
+// in Files was read as a version that records them, so each reader of a
+// dataset of the compaction alone read what MergeChain drops: verify failed
+// each as a file that names no stored object, and restore and download
+// failed on its empty key, where each passed the chain. A merge counts a
+// version's UnstoredFiles as entries of it with no S3Key (withUnstored).
+func MergeView(chain []*Manifest) *Manifest {
+	return mergeChain(chain, nil, true)
+}
+
+// withUnstored is chain with each version's UnstoredFiles after its Files,
+// each with no S3Key, as a version before #902 records such an entry, for a
+// merge: those of a view (MergeView) are entries of the versions it merged,
+// which the rule for a rename only in case counts (recaseLedger), and a
+// merge decides nothing by an entry with no S3Key. A version's own entries
+// keep their indexes. chain itself when no version holds any.
+func withUnstored(chain []*Manifest) []*Manifest {
+	if !slices.ContainsFunc(chain, func(m *Manifest) bool { return len(m.UnstoredFiles) > 0 }) {
+		return chain
 	}
+	out := slices.Clone(chain)
+	for depth, mm := range chain {
+		if len(mm.UnstoredFiles) == 0 {
+			continue
+		}
+		c := *mm
+		c.Files = slices.Concat(mm.Files, mm.UnstoredFiles)
+		for i := len(mm.Files); i < len(c.Files); i++ {
+			c.Files[i].S3Key = "" // a record of the file, never a copy of it
+		}
+		c.UnstoredFiles = nil
+		out[depth] = &c
+	}
+	return out
+}
+
+// mergeChain is MergeChain. recased, when not nil, is told of each stored
+// entry it hides only because a newer version, whose source ignores case,
+// renamed its file only in case (#2703, recaseLedger): of
+// chain[depth].Files[i], with succ, the newest entry of the file since, as
+// renamed, changed or renamed again. A prune keeps such an entry's file
+// when the view holds succ (PrunePlan.DroppedPaths, #2728 review), so the
+// rule that hides it lives here alone. view makes it MergeView.
+func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), view bool) *Manifest {
+	if len(chain) == 1 {
+		return chain[0]
+	}
+	chain = withUnstored(chain) // #2728 review round 7
+	newest := chain[0]
 
 	// Walk newest -> oldest. The newest MENTION of a path wins, whether that
 	// mention is a file (include) or a delete (tombstone). `decided` records
@@ -387,9 +455,34 @@ func MergeChain(chain []*Manifest) *Manifest {
 	// #2297: as that version's source compared names. On a source that
 	// ignores case (SourceFoldsCase), the directory Dir/ that became the
 	// file dir was one place, and the dataset kept Dir/x beside dir.
+	//
+	// #2703: so were a.txt and A.txt, and a sync without --track-deletes
+	// that found the file renamed only in case recorded no tombstone of the
+	// old name, so HEAD held both, as the source never did, and a restore to
+	// a destination that ignores case refused without --newest-name-wins. A
+	// newer version's file now hides an older version's entry at its place
+	// under another case of its ASCII letters, when the newer version records
+	// that its source ignores case, as for a type change: the old and the new
+	// name were one place there, and its scan records that the source keeps
+	// case when a directory it reads holds two names equal but for case, so
+	// the old name wasn't in the source then. A newer version whose source
+	// keeps case, or that records nothing, hides nothing. #2728 review round
+	// 4: and only a file it provably renamed: the versions before it held one
+	// file at the place, and it holds one (recaseLedger). Any other place is
+	// merged as before, keeping both. #2728 review: only the newer version's
+	// answer decides, never the older one's. A fleet writer merges each version over its manifest
+	// cache's view of the dataset, and a prune's compaction is one that later
+	// versions build on, and a view records one answer for entries of
+	// versions that recorded others: taking it, the merge over the view hid
+	// what the merge of the chain kept. A view is only ever the older one, so
+	// the merge over it is the merge of the chain.
 	key, folds := mergeKeys(chain)
+	renames := newRecaseLedger(chain, key, view) // #2728 review round 4
 	fileByPath := make(map[string][]FileEntry)
 	decided := make(map[string]bool)
+	// #2728 review round 6: the places a rename decided, each the successor
+	// of the file renamed (renamedTo).
+	renamedTo := make(map[string]entryAt)
 	var newer typedPaths              // the stored files of the versions newer than mm
 	holds := make([]bool, len(chain)) // #2297 review round 3: whether the view holds an entry of each
 	for depth, mm := range chain {
@@ -407,8 +500,11 @@ func MergeChain(chain []*Manifest) *Manifest {
 			}
 		}
 		for _, p := range mm.DeletedPaths {
-			if k := key(depth, p); !decided[k] && !stores[k] {
+			if k := key(depth, p); !stores[k] {
 				decided[k] = true // tombstone: decided, not added
+				// #2728 review round 6: an older entry at a place a rename
+				// decided is of a file deleted before it, not the one renamed.
+				delete(renamedTo, k)
 			}
 		}
 		won := make(map[string]bool)   // paths this manifest decides
@@ -437,7 +533,26 @@ func MergeChain(chain []*Manifest) *Manifest {
 				}
 				part.spelling = s // two copies of one place, each kept whole
 			}
-			if (decided[k] && !won[k]) || taken[part] || newer.hides(placeKey(win, k)) {
+			if decided[k] && !won[k] {
+				if succ, ok := renamedTo[k]; ok && recased != nil {
+					recased(depth, i, succ) // #2728 review round 6
+				}
+				continue
+			}
+			if taken[part] || newer.hides(placeKey(win, k)) {
+				continue
+			}
+			// #2728 review round 6: a rename decides the place, as the newest
+			// mention of it does. An older entry there is the file renamed,
+			// changed before, or one no record tells from it, and was taken
+			// when the ledger couldn't compare it: of a version that records
+			// no root, or another, or outside its root. HEAD then held the
+			// old name with older bytes beside the new one.
+			if succ, ok := renames.renamed(depth, i); ok { // #2703
+				decided[k], renamedTo[k] = true, succ
+				if recased != nil {
+					recased(depth, i, succ)
+				}
 				continue
 			}
 			decided[k], won[k], taken[part] = true, true, true
@@ -527,6 +642,19 @@ func MergeChain(chain []*Manifest) *Manifest {
 			totalBytes += f.Size // a part's Size is its own length
 		}
 	}
+	// MergeView: and, apart from them, each entry with no S3Key the rule
+	// still counts (#2728 review round 7).
+	eff.UnstoredFiles = nil
+	if view {
+		for _, at := range renames.heldUnstored() {
+			f := chain[at.depth].Files[at.i]
+			// #2728 review round 8: only one a reader takes back
+			// (validateUnstoredFiles).
+			if len(fileByPath[key(at.depth, f.Path)]) == 0 && unstoredRecord(&f) == nil {
+				eff.UnstoredFiles = append(eff.UnstoredFiles, f)
+			}
+		}
+	}
 	eff.Chunks = make([]ChunkEntry, 0, len(needed))
 	for key := range needed {
 		if c, ok := chunkByKey[key]; ok {
@@ -602,6 +730,404 @@ func (t *typedPaths) add(k string, folds bool) {
 // are cased.
 func (t *typedPaths) hides(k string) bool {
 	return t.exact.hides(k) || t.folded.files != nil && t.folded.hides(foldASCII(k))
+}
+
+// entryAt is chain[depth].Files[i] of a chain MergeChain merges.
+type entryAt struct{ depth, i int }
+
+// recaseLedger tells MergeChain which of a chain's entries a newer version
+// renamed only in case (#2703). #2728 review round 4: the rule hid an older
+// entry whenever a newer version whose source ignores case stored a file at
+// its place under another case. But that version proves a rename only of
+// the one file the versions before it held there. Given v1, on a source that
+// keeps case, storing a.txt and A.txt, two files, and v2, on one that ignores
+// case, storing A.txt, changed, the merge hid v1's a.txt, and a prune of v1
+// deleted its only copy and named nothing. A version renames the file at a
+// place now only when:
+//
+//   - its source ignores case (SourceFoldsCase), so its scan, which records
+//     that the source keeps case when a directory it lists holds two names
+//     equal but for case, excluded or not, read one name at the place;
+//   - it records files at the place under one spelling only, and stores
+//     one (round 5: an entry with no S3Key counts, as a file it records);
+//   - the versions before it, their tombstones applied and renames made,
+//     held one file at the place, under another spelling, each entry
+//     counted, stored or not (round 5). Its own tombstones don't count: a
+//     scan that ignores case may read a deleted name through the new one,
+//     and record no tombstone of it (round 5). The place is compared folded
+//     whole, root included, so under --allow-mixed-roots /Data/a.txt of a
+//     version at /Data counts beside /data/a.txt;
+//   - and the two spellings are under its root, as its keys spell it, and
+//     differ only below it (recaseRoot, round 3). Round 6: its root alone.
+//     The root of the version that recorded the older spelling took part,
+//     but a merged view, as a fleet writer's manifest cache saves it and as
+//     a prune compacts it, records its newest version's root for every
+//     entry, so a merge over the view and the merge of the chain compared
+//     the older spelling under two roots, and disagreed: a version at "/"
+//     or one that records none, holding /src/a.txt, and a view of it at
+//     /src. The renaming version's source is the one that ignores case, and
+//     only below its root, so what it proves rests on that root and the
+//     spellings alone. A version that records no root proves nothing.
+//
+// Anything else, two files at the place before it, two in it, or a place it
+// can't compare, proves nothing, and the place is merged as before #2703:
+// each spelling is a path, and both are kept. An entry is renamed only when
+// no tombstone of its name came first (round 5, renamed).
+type recaseLedger struct {
+	chain []*Manifest
+	key   func(depth int, p string) string
+	roots []recaseRoot // each version's (recaseRootOf)
+	// hits is, by entry, the place folded whole of each stored entry at
+	// whose place, below its root, a newer version whose source ignores
+	// case stores a file under another spelling: the entries a rename may
+	// hide.
+	hits map[entryAt]string
+	// places is each version's mentions of the places of the hits, and of
+	// the entries with no S3Key for a view (MergeView), by place folded
+	// whole.
+	places map[string]*recasePlace
+}
+
+// recaseMention is a version's file or tombstone at a place (recasePlace).
+type recaseMention struct {
+	at   entryAt // a file's version and index; a tombstone's index is -1
+	k    string  // its merge key, the spelling
+	pk   string  // its place (placeKey)
+	kind recaseKind
+}
+
+// recaseKind is what a recaseMention is, in the order a version's mentions
+// of one spelling decide it (recasePlace.at).
+type recaseKind uint8
+
+const (
+	// recaseStored is a stored file.
+	recaseStored recaseKind = iota
+	// recaseTombstone is a tombstone.
+	recaseTombstone
+	// recaseUnstored is a file a version records with no S3Key (#902): a
+	// failed run's entry, or a reference to another's bytes. It holds no
+	// copy, but the file was at the place all the same (#2728 review round
+	// 5).
+	recaseUnstored
+)
+
+// recasePlace is the mentions of one place folded whole, in chain order,
+// newest first, and the renames each version made there (steps), by depth,
+// worked out once.
+type recasePlace struct {
+	mentions []recaseMention
+	steps    map[int]recaseStep
+	// held is, by spelling, the newest mention of each the versions left
+	// a file at, at the end of the chain (heldUnstored).
+	held map[string]recaseMention
+}
+
+// recaseStep is a rename a version proved (recaseLedger): of the one file the
+// versions before it held at the place, under from, to its one file there.
+type recaseStep struct {
+	from string
+	to   recaseMention
+}
+
+// newRecaseLedger is chain's recaseLedger, its merge keys keyed by key
+// (mergeKeys). It reads each stored entry's place once, folded below its
+// root, and the places of the hits whole only when there are any. view
+// (MergeView) has it also work out the places of the entries with no S3Key,
+// for heldUnstored.
+func newRecaseLedger(chain []*Manifest, key func(depth int, p string) string, view bool) *recaseLedger {
+	l := &recaseLedger{chain: chain, key: key}
+	if slices.ContainsFunc(chain[:max(len(chain)-1, 0)], foldsCase) {
+		of := chainRootsOf(chain)
+		l.roots = make([]recaseRoot, len(chain))
+		for depth, mm := range chain {
+			l.roots[depth] = recaseRootOf(mm, windowsVersion(mm), func(p string) string { return key(depth, p) }, of[depth])
+		}
+		l.hits = l.recaseHits()
+	}
+	places := map[string]*recasePlace{}
+	for _, c := range l.hits {
+		places[c] = &recasePlace{}
+	}
+	if view {
+		for depth, mm := range chain {
+			win := windowsVersion(mm)
+			for i := range mm.Files {
+				if mm.Files[i].S3Key == "" {
+					places[foldASCII(placeKey(win, key(depth, mm.Files[i].Path)))] = &recasePlace{}
+				}
+			}
+		}
+	}
+	if len(places) == 0 {
+		return l
+	}
+	l.places = places
+	for depth, mm := range chain {
+		win := windowsVersion(mm)
+		mention := func(at entryAt, p string, kind recaseKind) {
+			k := key(depth, p)
+			pk := placeKey(win, k)
+			pl := l.places[foldASCII(pk)]
+			if pl == nil {
+				return
+			}
+			if kind == recaseTombstone && slices.ContainsFunc(pl.mentions, func(m recaseMention) bool {
+				return m.at.depth == depth && m.kind == recaseStored && m.k == k
+			}) {
+				return // #1004: a version never tombstones a path it also stores
+			}
+			pl.mentions = append(pl.mentions, recaseMention{at: at, k: k, pk: pk, kind: kind})
+		}
+		// #2728 review round 5: every entry, stored or not. Counting only
+		// the stored ones, v1, on a source that keeps case, held a.txt and
+		// an unstored A.txt, and v2's A.txt, on one that ignores case,
+		// proved a rename of a.txt it never made.
+		for i := range mm.Files {
+			kind := recaseStored
+			if mm.Files[i].S3Key == "" {
+				kind = recaseUnstored
+			}
+			mention(entryAt{depth, i}, mm.Files[i].Path, kind)
+		}
+		for _, p := range mm.DeletedPaths {
+			mention(entryAt{depth, -1}, p, recaseTombstone)
+		}
+	}
+	return l
+}
+
+// recaseHits is the hits of l (recaseLedger.hits), of l.roots.
+func (l *recaseLedger) recaseHits() map[entryAt]string {
+	var hits map[entryAt]string
+	// spelled is, by re-case key under the root of a newer version whose
+	// source ignores case (recaseRoot.key), the spelling of the files those
+	// versions store there, or "\x00" for two. under is their roots.
+	spelled := map[string]string{}
+	var under []recaseRoot
+	for depth, mm := range l.chain {
+		win := windowsVersion(mm)
+		for i := range mm.Files {
+			if mm.Files[i].S3Key == "" {
+				continue
+			}
+			k := l.key(depth, mm.Files[i].Path)
+			pk := placeKey(win, k)
+			if slices.ContainsFunc(under, func(r recaseRoot) bool {
+				rk, ok := r.key(pk)
+				by, seen := spelled[rk]
+				return ok && seen && by != k
+			}) {
+				if hits == nil {
+					hits = map[entryAt]string{}
+				}
+				hits[entryAt{depth, i}] = foldASCII(pk)
+			}
+		}
+		// After its own files, which hide none of each other.
+		if r := l.roots[depth]; foldsCase(mm) && r.set {
+			if !slices.Contains(under, r) {
+				under = append(under, r)
+			}
+			for i := range mm.Files {
+				if mm.Files[i].S3Key == "" {
+					continue
+				}
+				k := l.key(depth, mm.Files[i].Path)
+				if rk, ok := r.key(placeKey(win, k)); ok {
+					if by, seen := spelled[rk]; seen && by != k {
+						k = "\x00"
+					}
+					spelled[rk] = k
+				}
+			}
+		}
+	}
+	return hits
+}
+
+// heldUnstored is, in place order, the entries with no S3Key chain's
+// recaseLedger holds at the end of the chain: each the newest mention of a
+// spelling the versions left a file at (recasePlace.work), when it is one
+// with no S3Key. Only a ledger made for a view (newRecaseLedger) works out
+// every place of such an entry.
+func (l *recaseLedger) heldUnstored() []entryAt {
+	var out []entryAt
+	for _, c := range slices.Sorted(maps.Keys(l.places)) {
+		pl := l.places[c]
+		pl.work(l)
+		for _, k := range slices.Sorted(maps.Keys(pl.held)) {
+			if m := pl.held[k]; m.kind == recaseUnstored {
+				out = append(out, m.at)
+			}
+		}
+	}
+	return out
+}
+
+// renamed reports whether a newer version renamed chain[depth].Files[i], a
+// stored entry, only in case (recaseLedger), and succ, the newest stored
+// entry of its file since: renamed, changed under that name, or renamed
+// again. #2728 review round 5:
+//
+//   - A tombstone of its name before the first rename ends it there. A file
+//     at the place since is another, however a newer version renames that
+//     one: given v1 storing a.txt, v2 deleting it, v3 storing a new a.txt and
+//     v4, on a source that ignores case, storing A.txt, v4 renamed v3's
+//     file, not v1's.
+//   - A tombstone after a rename ends the renamed file, and the entry stays
+//     hidden: it is the file under its old name, which the rename took out
+//     of the dataset before the file was deleted.
+//   - And a rename ends the entry's name, as a tombstone does (round 6).
+//     Round 5's model test had a file recorded at its old name again once
+//     a rename took it away, with no S3Key, bring the entry back, as the
+//     newest copy of the name: given v1 storing a.txt, v2, on a source that
+//     ignores case, storing A.txt, and v3 deleting A.txt and recording a.txt
+//     with no S3Key, renamed back, the merge held v1's a.txt. But a view of
+//     v1 and v2, as a fleet writer's manifest cache saves it and as a prune
+//     compacts it, holds A.txt alone, so the merge over it held nothing at
+//     a.txt, and a prune that compacted v2 took a.txt out of HEAD and named
+//     nothing. No view holds an entry its merge hid, so the merge of the
+//     chain brings none back either. A stored entry at the name since
+//     decides it in the merge, which takes that one.
+func (l *recaseLedger) renamed(depth, i int) (succ entryAt, ok bool) {
+	c, hit := l.hits[entryAt{depth, i}]
+	if !hit {
+		return entryAt{}, false
+	}
+	pl := l.places[c]
+	pl.work(l)
+	own := l.key(depth, l.chain[depth].Files[i].Path)
+	cur := own // the file's name, or "" once it is deleted
+	for d := depth - 1; d >= 0; d-- {
+		if st, renamed := pl.steps[d]; renamed && cur != "" && st.from == cur {
+			cur, succ, ok = st.to.k, st.to.at, true
+			continue
+		}
+		if cur == "" {
+			continue
+		}
+		at, kind, mentioned := pl.at(d, cur)
+		switch {
+		case !mentioned:
+		case kind == recaseTombstone && !ok:
+			return entryAt{}, false // deleted before a rename: not renamed
+		case kind == recaseTombstone:
+			cur = "" // renamed, then deleted: succ is the last of it
+		case kind == recaseStored && ok:
+			succ = at
+		}
+	}
+	return succ, ok
+}
+
+// at is the version at depth's mention of the place under spelling k, if it
+// has one: its entry and kind. A stored file is taken over a tombstone,
+// which the version doesn't record of a path it stores (#1004), and a
+// tombstone over an unstored file, which, holding no copy, doesn't keep the
+// path from being deleted.
+func (pl *recasePlace) at(depth int, k string) (at entryAt, kind recaseKind, mentioned bool) {
+	for _, m := range pl.mentions {
+		if m.at.depth == depth && m.k == k && (!mentioned || m.kind < kind) {
+			at, kind, mentioned = m.at, m.kind, true
+		}
+	}
+	return at, kind, mentioned
+}
+
+// work works out, once, the renames each version made at the place
+// (recaseStep): it walks the versions oldest first, holding the spellings
+// the versions so far left a file at.
+func (pl *recasePlace) work(l *recaseLedger) {
+	if pl.steps != nil {
+		return
+	}
+	pl.steps = map[int]recaseStep{}
+	held := map[string]recaseMention{}
+	for end := len(pl.mentions); end > 0; {
+		depth, start := pl.mentions[end-1].at.depth, end-1
+		for start > 0 && pl.mentions[start-1].at.depth == depth {
+			start--
+		}
+		ms := pl.mentions[start:end]
+		end = start
+		// One per spelling of the version's files, stored or not (round 5): a
+		// split file's parts are one, named by a stored part when one is.
+		var files []recaseMention
+		for _, m := range ms {
+			if m.kind == recaseTombstone {
+				continue
+			}
+			switch j := slices.IndexFunc(files, func(s recaseMention) bool { return s.k == m.k }); {
+			case j < 0:
+				files = append(files, m)
+			case m.kind == recaseStored:
+				files[j] = m
+			}
+		}
+		// Round 5's model test: the files the versions before it left, before
+		// its own tombstones. Applied first, v1, on a source that keeps case,
+		// holding a.txt and A.TXT, and v2, on one that ignores case, deleting
+		// a.txt and storing A.txt, proved a rename of A.TXT. But a scan that
+		// reads a deleted name through the new one, as one that ignores case
+		// may, records no tombstone of it, so v2's record is also that of
+		// a.txt renamed and A.TXT deleted.
+		if l.roots != nil && foldsCase(l.chain[depth]) && len(files) == 1 && files[0].kind == recaseStored && len(held) == 1 {
+			to, r := files[0], l.roots[depth]
+			rk, ok := r.key(to.pk)
+			for from, was := range held {
+				if wk, under := r.key(was.pk); from != to.k && ok && under && wk == rk {
+					pl.steps[depth] = recaseStep{from: from, to: to}
+					delete(held, from)
+				}
+			}
+		}
+		for _, m := range ms {
+			if m.kind == recaseTombstone {
+				delete(held, m.k)
+			}
+		}
+		for _, m := range files {
+			held[m.k] = m
+		}
+	}
+	pl.held = held
+}
+
+// recaseRoot is a version's root as its merge keys spell it, for the
+// re-case rule (#2703). #2728 review round 3: the rule folded the whole key,
+// root included, but mergeKeys spells a macOS or Linux root as recorded, so
+// under --allow-mixed-roots a version at /data whose source ignores case
+// hid the file /Data/a.txt of a version at /Data, another directory on the
+// source that recorded it. Only the part of a key below its version's root
+// is folded now, and two versions' places compare only under one root, as
+// their keys spell it. Round 6: under the root of the version that renames,
+// alone (recaseLedger), and a version that records none proves nothing.
+type recaseRoot struct {
+	at  string // the root's place, without a trailing "/"
+	set bool   // the version records a root
+}
+
+// recaseRootOf is mm's recaseRoot: its SourcePath keyed as key keys its
+// paths, in place form (placeKey) and cleaned, a UNC root's two leading
+// slashes kept when the chain reads it as one (of, chainRootsOf). #2728
+// review round 6: path.Clean made them one, so no path of a UNC source was
+// under its root, and no rename there was found.
+func recaseRootOf(mm *Manifest, win bool, key func(string) string, of rootOf) recaseRoot {
+	if mm.SourcePath == "" {
+		return recaseRoot{}
+	}
+	at := cleanUNC(placeKey(win, key(mm.SourcePath)), uncSpelled(of.key))
+	return recaseRoot{at: strings.TrimSuffix(at, "/"), set: true}
+}
+
+// key is place k's re-case key under r: r and the part of k below it,
+// folded (foldASCII), or false when k isn't under r or r is no root.
+func (r recaseRoot) key(k string) (string, bool) {
+	if !r.set || !strings.HasPrefix(k, r.at+"/") {
+		return "", false
+	}
+	return r.at + "\x00" + foldASCII(k[len(r.at)+1:]), true
 }
 
 // add records a stored file at place k.
