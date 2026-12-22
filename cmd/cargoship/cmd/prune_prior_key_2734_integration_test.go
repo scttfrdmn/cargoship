@@ -5,8 +5,10 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -600,4 +602,48 @@ func TestPrune_SaysHowToRemoveABalancesChunkAStoredDatasetKeeps(t *testing.T) {
 	t.Log(out)
 	require.NoError(t, err, out)
 	assert.Contains(t, bucketKeys2734(t, e), chunk, "the chunk is left for the operator")
+}
+
+// TestPrune_AnOutsideKeyNotStoredAsksNoTree pins the #2769 review, round 3,
+// finding 3: the tree an object outside the pruned roots is in was listed,
+// in every spelling, before a HEAD showed whether S3 stores the object. A
+// LIST of the outer tree that S3 refused then refused the prune over a key
+// that holds nothing, which v0.54.0 never did. The plant under
+// q2769h/uploads names a chunk whose prior key, in q2769h/uploads/, holds
+// nothing, and S3 refuses a LIST of q2769h/uploads/: the prune goes on, as
+// v0.54.0 did, and asked no such LIST.
+func TestPrune_AnOutsideKeyNotStoredAsksNoTree(t *testing.T) {
+	const line = "cargoship-test 2769 unstored .....................................\n"
+	e := newUploadEmulator(t)
+	const prefix = "q2769h/uploads"
+	src := writeSourceTree(t, map[string]string{"a.bin": bigFile("v1 "+line, 6)})
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "b.bin", bigFile("b "+line, 6), time.Now().Add(time.Minute))
+	require.NoError(t, e.sync(t, src, prefix))
+	ms := e.versions2769(t, prefix)
+	require.Len(t, ms, 2)
+	require.NotEmpty(t, ms[0].Chunks, "v1 must be chunked")
+	planted, prior := e.plantBalancePrior2769(t, prefix, ms[0], "20200101-0000000000027693")
+	require.NotContains(t, bucketKeys2734(t, e), prior, "the prior key holds nothing")
+	var denied atomic.Int32
+	raceProxy(t, &raceStep{every: true, status: http.StatusForbidden, match: func(r *http.Request) bool {
+		q := r.URL.Query()
+		if r.Method != http.MethodGet || q.Get("list-type") != "2" || !slices.Contains(treeForms("q2769h/uploads/"),
+			q.Get("prefix")) {
+			return false
+		}
+		denied.Add(1)
+		return true
+	}})
+	url := "s3://" + e.bucket + "/" + prefix
+
+	for _, args := range [][]string{{"--dry-run"}, {"--force"}} {
+		out, err := runOut(t, NewDatasetCmd(), append([]string{"prune", url, "--dataset-id", ms[0].DatasetID,
+			"--keep-last", "1", "--region", testRegion}, args...)...)
+		t.Log(out)
+		require.NoError(t, err, "%v:\n%s", args, out)
+	}
+	assert.Zero(t, denied.Load(), "no tree is listed for a key that holds nothing")
+	assert.NotContains(t, bucketKeys2734(t, e), manifest.UploadKey(prefix, planted.UploadID, manifest.ManifestFileNameGZ),
+		"the planted version is pruned")
 }

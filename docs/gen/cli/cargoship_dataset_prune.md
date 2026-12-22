@@ -185,7 +185,8 @@ uploads/ tree that holds no manifest, as a balanced chunk's prior key under
 a prefix that ends in /uploads is in a root of the dataset one level up,
 while another root of that tree holds one: that dataset is stored, and the
 object may be its data, which a version a prune compacted names in roots
-that hold none. It asks that of each uploads/ tree the object is in, as
+that hold none. Once a HEAD shows S3 stores the object, it asks that of
+each uploads/ tree the object is in, as
 a root of q/uploads/&lt;id&gt;/uploads/ is in one of q/uploads/ too, with a LIST
 of the tree in each spelling, q/uploads/, the pre-#1012 q//uploads/, and
 /q/uploads/ and /q//uploads/, where a release before v0.44.0 stored the

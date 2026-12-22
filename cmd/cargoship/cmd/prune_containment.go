@@ -301,7 +301,24 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 				continue
 			}
 			o.live = true
-		} else if !o.manifestObject {
+		}
+		for _, k := range at {
+			_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(k)})
+			switch {
+			case manifest.IsNotFound(err):
+				continue
+			case err != nil:
+				return j, unable(k, "whether S3 stores", err)
+			}
+			o.stored = append(o.stored, k)
+		}
+		// The #2769 review, round 3, finding 3: the roots and trees of one
+		// S3 stores, only. A LIST of them that S3 refused refused the prune
+		// over a key that holds nothing, which v0.54.0 never did.
+		if len(o.stored) == 0 {
+			continue
+		}
+		if o.root == "" && !o.manifestObject {
 			// #2732 review, finding 2: an upload's root at any depth, as
 			// one stored at a prefix inside this one, whose manifest a key
 			// here names as data, or whose objects.
@@ -330,19 +347,7 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 				}
 			}
 		}
-		for _, k := range at {
-			_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(k)})
-			switch {
-			case manifest.IsNotFound(err):
-				continue
-			case err != nil:
-				return j, unable(k, "whether S3 stores", err)
-			}
-			o.stored = append(o.stored, k)
-		}
-		if len(o.stored) > 0 {
-			found = append(found, o)
-		}
+		found = append(found, o)
 	}
 	if len(found) > 0 && !allowOutside {
 		return j, prunedOutsideRefusal(bucket, prefix, datasetID, changed, found)
