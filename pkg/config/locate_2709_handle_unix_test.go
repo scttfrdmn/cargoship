@@ -29,19 +29,22 @@ func plantConfig(t *testing.T, p, text string, mode os.FileMode) {
 	require.NoError(t, os.Chmod(p, mode))
 }
 
-// swapAfterOpen is an opener that opens a path and then renames the file
-// at swapIn over it, as someone who can write to the directory could
-// between the check of a config file and its read.
-func swapAfterOpen(t *testing.T, swapIn string) func(string) (*os.File, error) {
+// swapAfterOpen is the search of the working directory, with an open that
+// opens a path and then renames the file at swapIn over it, as someone who
+// can write to the directory could between the check of a config file and
+// its read.
+func swapAfterOpen(t *testing.T, swapIn string) cwdSearch {
 	t.Helper()
-	return func(p string) (*os.File, error) {
-		f, err := os.Open(p)
+	s := theCwdSearch()
+	s.open = func(p string, flag int) (*os.File, error) {
+		f, err := os.OpenFile(p, flag, 0)
 		if err != nil {
 			return nil, err
 		}
 		require.NoError(t, os.Rename(swapIn, p))
 		return f, nil
 	}
+	return s
 }
 
 // TestLoadConfigFile_ReadsTheHandleItChecked pins the #2709 review: the

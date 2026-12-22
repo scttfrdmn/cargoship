@@ -4,6 +4,7 @@ package config
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -50,4 +51,39 @@ func TestUntrustedConfig_AFileOfTheReaders(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(".", ".cargoship.yaml"), got)
 	assert.Empty(t, w)
+}
+
+// TestLoadConfigFile_ALinkInTheWorkingDirectoryOnWindows pins the #2709
+// review on Windows: a config file in the working directory with more than
+// one hard link is skipped, as it may be another of the user's files,
+// linked there by someone else; a symbolic link the user owns is read, and
+// neither setup nor config --edit writes through it.
+func TestLoadConfigFile_ALinkInTheWorkingDirectoryOnWindows(t *testing.T) {
+	t.Run("a file with another hard link is skipped", func(t *testing.T) {
+		home, cwd := isolate(t)
+		target := filepath.Join(home, "victim.yaml")
+		touch(t, target)
+		if err := os.Link(target, filepath.Join(cwd, ".cargoship.yaml")); err != nil {
+			t.Skipf("hard links unavailable here: %v", err)
+		}
+		got, w, err := ResolveConfigFile("")
+		require.NoError(t, err)
+		assert.Empty(t, got, "a file of yours, linked into the working directory, was read")
+		assert.Contains(t, w, "it has 2 hard links")
+	})
+
+	t.Run("a symbolic link of yours is read, and not written through", func(t *testing.T) {
+		home, cwd := isolate(t)
+		target := filepath.Join(home, "victim.yaml")
+		touch(t, target)
+		if err := os.Symlink(target, filepath.Join(cwd, ".cargoship.yaml")); err != nil {
+			t.Skipf("symbolic links unavailable here: %v", err)
+		}
+		got, w, err := ResolveConfigFile("")
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(".", ".cargoship.yaml"), got)
+		assert.Empty(t, w)
+		_, err = WriteTarget("")
+		assert.ErrorIs(t, err, ErrLinkedConfig)
+	})
 }

@@ -25,7 +25,9 @@ Configuration file locations (searched in order):
 - ~/.cargoship.yaml
 - $XDG_CONFIG_HOME/cargoship/.cargoship.yaml, when XDG_CONFIG_HOME is set
 - ~/.config/cargoship/.cargoship.yaml
-- ./.cargoship.yaml, only when you own it and no one else can write to it
+- ./.cargoship.yaml, only when you own it and no one else can write to it, and
+  it has no other hard link; a symbolic link there only when you own the link,
+  and --edit refuses to open one
 
 Examples:
   # Generate example configuration file

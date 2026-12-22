@@ -13,7 +13,8 @@ home directory, `$XDG_CONFIG_HOME/cargoship/`, `~/.config/cargoship/` or the
 working directory, when you own the file there
 (see [config files](/guides/config/files)), else a new `~/.cargoship.yaml`. If that file is a
 symlink, as a dotfile manager makes, setup updates the file it points to and keeps
-the link.
+the link. A `./.cargoship.yaml` that is a symbolic link, setup refuses to write:
+name the file it links to with `--output`.
 
 ```bash
 cargoship setup

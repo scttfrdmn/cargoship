@@ -117,8 +117,9 @@ CargoShip searches these paths in order and uses the first that exists:
 3. `~/.config/cargoship/.cargoship.yaml`. When both this file and the one in
    `$XDG_CONFIG_HOME/cargoship/` exist, the `$XDG_CONFIG_HOME` one is read,
    with a warning naming this one.
-4. `./.cargoship.yaml` (current directory), only when you own it and no one
-   else can write to it
+4. `./.cargoship.yaml` (current directory), only when you own it, no one
+   else can write to it, and it has no other hard link; a symbolic link
+   there only when you own the link
 
 `.cargoship.yml` is accepted in each location too. Only the first file found is
 used; files are not merged. So a project-local `./.cargoship.yaml` is read only
@@ -136,6 +137,14 @@ that user, or by the Administrators group when CargoShip runs elevated; its
 ACL isn't checked. A file that fails is skipped with one warning that names it
 and says why, and the search goes on. A shared project tree, or `/tmp`, can't
 set your settings that way.
+
+A link there could be someone else's way to one of your own files, which
+passes those checks. So a symbolic link at `./.cargoship.yaml` is followed
+only when you own the link itself, and a file there with more than one hard
+link is skipped, with the same warning. `cargoship setup` and `cargoship
+config --edit` don't write a `./.cargoship.yaml` that is a symbolic link,
+even your own: they refuse, naming it (exit `1`). Edit the file it links
+to, or name that file with `setup --output` or `config --file`.
 
 `--file` points `cargoship config` (for `--show`, `--validate` and `--edit`) at an
 explicit file. Other commands have no flag for this: they always use the search

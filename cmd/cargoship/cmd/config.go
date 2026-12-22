@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -60,7 +61,9 @@ Configuration file locations (searched in order):
 - ~/.cargoship.yaml
 - $XDG_CONFIG_HOME/cargoship/.cargoship.yaml, when XDG_CONFIG_HOME is set
 - ~/.config/cargoship/.cargoship.yaml
-- ./.cargoship.yaml, only when you own it and no one else can write to it
+- ./.cargoship.yaml, only when you own it and no one else can write to it, and
+  it has no other hard link; a symbolic link there only when you own the link,
+  and --edit refuses to open one
 
 Examples:
   # Generate example configuration file
@@ -734,7 +737,10 @@ func editConfig() error {
 	// #982: edit the config in use (or --file), not always ~/.cargoship.yaml,
 	// which would shadow a ~/.cargoship.yml or ~/.config/cargoship one.
 	configPath, err := config.WriteTarget(configFile)
-	if err != nil {
+	switch {
+	case errors.Is(err, config.ErrLinkedConfig):
+		return err // a link in the working directory, not the flag (#2709 review)
+	case err != nil:
 		return fmt.Errorf("%w: --file: %w", ErrUsage, err)
 	}
 

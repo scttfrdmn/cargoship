@@ -3,6 +3,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -13,37 +14,114 @@ import (
 // directory with.
 const cwdOpenFlags = os.O_RDONLY
 
+// noFollowFlag is the flag the search adds to cwdOpenFlags to open a config
+// file in the working directory that isn't a symbolic link: none on Windows,
+// where FILE_FLAG_OPEN_REPARSE_POINT would also open a cloud file's
+// placeholder, OneDrive's, without its data. The search looks again after
+// the open instead (cwdSearch.candidate).
+const noFollowFlag = 0
+
 // untrustedConfig says why the config file f in the working directory, open,
 // must not be read, or "" when it may be (#2709). On Windows that is when
 // its owner, read from the open handle, isn't the user CargoShip runs as,
 // nor the Administrators group with that user an elevated member of it, as
 // git for Windows has it for a repository: an elevated administrator's
-// files are owned by that group.
+// files are owned by that group. #2709 review: or it has more than one hard
+// link (linksReason).
 //
 // Windows has no group or other write bits, and its ACLs aren't checked: a
 // file of the user's own that its ACL lets others write to is read.
 func untrustedConfig(f *os.File, _ os.FileInfo) string {
-	sd, err := windows.GetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
-	if err != nil {
+	h := windows.Handle(f.Fd())
+	who, err := handleOwner(h)
+	switch {
+	case err != nil:
 		return fmt.Sprintf("CargoShip can't read its owner (%v)", err)
+	case who != "":
+		return ownerAdvice(who)
+	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return fmt.Sprintf("CargoShip can't count its hard links (%v)", err)
+	}
+	return linksReason(uint64(info.NumberOfLinks))
+}
+
+// linkReason says why the symbolic link p in the working directory must
+// not be followed, or "" when it may be (#2709 review): its own owner, read
+// from a handle on the link, fails as untrustedConfig has it.
+func linkReason(p string, _ os.FileInfo) string {
+	name, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return fmt.Sprintf("it is a symbolic link, and CargoShip can't read its owner (%v)", err)
+	}
+	h, err := windows.CreateFile(name, windows.READ_CONTROL,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return fmt.Sprintf("it is a symbolic link, and CargoShip can't read its owner (%v)", err)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	who, err := handleOwner(h)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("it is a symbolic link, and CargoShip can't read its owner (%v)", err)
+	case who != "":
+		return "it is a symbolic link " + who + linkAdvice
+	}
+	return ""
+}
+
+// hardLinks is how many hard links the file of which info is what os.Lstat
+// says has: 1, as os.Lstat doesn't count them on Windows. The search
+// counts them on the open handle (untrustedConfig).
+func hardLinks(_ os.FileInfo) uint64 {
+	return 1
+}
+
+// handleOwner says who owns the file open as h, as ownerMismatch says it,
+// when untrustedConfig has it fail: "" when it passes.
+func handleOwner(h windows.Handle) (string, error) {
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return "", err
 	}
 	owner, _, err := sd.Owner()
-	if err != nil || owner == nil {
-		return fmt.Sprintf("CargoShip can't read its owner (%v)", err)
+	if err != nil {
+		return "", err
+	}
+	if owner == nil {
+		return "", errors.New("it has none")
 	}
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
-		return fmt.Sprintf("CargoShip can't read the user it runs as (%v)", err)
+		return "", fmt.Errorf("read the user CargoShip runs as: %w", err)
 	}
 	// A zero Token is CheckTokenMembership's NULL: the thread's effective
 	// token, in which an unelevated administrator's Administrators SID is
 	// deny-only, so not a member.
-	return ownerReason(owner, user.User.Sid, windows.Token(0).IsMember)
+	return ownerMismatch(owner, user.User.Sid, windows.Token(0).IsMember), nil
 }
 
 // ownerReason is untrustedConfig of a file owned by owner, read by user,
 // with isMember whether the reader's token is a member of a group.
 func ownerReason(owner, user *windows.SID, isMember func(*windows.SID) (bool, error)) string {
+	if who := ownerMismatch(owner, user, isMember); who != "" {
+		return ownerAdvice(who)
+	}
+	return ""
+}
+
+// ownerAdvice is the reason the search skips a file owned by someone else,
+// of which who is ownerMismatch.
+func ownerAdvice(who string) string {
+	return "it is " + who + ": move its settings to ~/.cargoship.yaml if you trust them"
+}
+
+// ownerMismatch says that owner, not user, owns a file, "owned by ..., not
+// by you (...)", with isMember whether the reader's token is a member of a
+// group: "" when user may read it as theirs.
+func ownerMismatch(owner, user *windows.SID, isMember func(*windows.SID) (bool, error)) string {
 	if owner.Equals(user) {
 		return ""
 	}
@@ -52,8 +130,7 @@ func ownerReason(owner, user *windows.SID, isMember func(*windows.SID) (bool, er
 			return ""
 		}
 	}
-	return fmt.Sprintf("it is owned by %s, not by you (%s): move its settings to ~/.cargoship.yaml if you trust them",
-		accountName(owner), accountName(user))
+	return fmt.Sprintf("owned by %s, not by you (%s)", accountName(owner), accountName(user))
 }
 
 // accountName returns the account sid names, DOMAIN\name, or the SID itself

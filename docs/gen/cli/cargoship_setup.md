@@ -21,7 +21,8 @@ The wizard writes the config file CargoShip reads: the first of
 .yml) and ./.cargoship.yaml (or .yml) when you own it and no one else can write
 to it,
 else a new ~/.cargoship.yaml. A symlinked
-config is updated through the link. If the file exists, its current values are
+config is updated through the link, but not one in the working directory, which
+setup refuses to write. If the file exists, its current values are
 the defaults, setup asks before changing it (or needs --force), only the
 settings it asks about are updated, and the previous file is kept as .bak.
 

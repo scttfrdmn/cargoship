@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -51,7 +52,8 @@ The wizard writes the config file CargoShip reads: the first of
 .yml) and ./.cargoship.yaml (or .yml) when you own it and no one else can write
 to it,
 else a new ~/.cargoship.yaml. A symlinked
-config is updated through the link. If the file exists, its current values are
+config is updated through the link, but not one in the working directory, which
+setup refuses to write. If the file exists, its current values are
 the defaults, setup asks before changing it (or needs --force), only the
 settings it asks about are updated, and the previous file is kept as .bak.
 
@@ -93,7 +95,10 @@ func runSetupWith(in io.Reader, nonInteractive, force bool, outputPath string) e
 	// #2709: read from the handle the search checked, and written only while
 	// it holds what was read.
 	configPath, current, err := cargoshipConfig.LoadWriteTarget(outputPath)
-	if err != nil {
+	switch {
+	case errors.Is(err, cargoshipConfig.ErrLinkedConfig):
+		return err // a link in the working directory, not the flag (#2709 review)
+	case err != nil:
 		return fmt.Errorf("%w: --output: %w", ErrUsage, err)
 	}
 

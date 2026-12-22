@@ -100,8 +100,13 @@ func shadowWarning(read, xdg, dotConfig string) string {
 // there. One that isn't is skipped, and warning names it and says why. A
 // reader of the file reads it with LoadConfigFile, which reads the bytes
 // from the handle it checked, not the path again.
+//
+// #2709 review: a symbolic link there is followed only when the user owns
+// the link, and a file with more than one hard link is skipped. Either may
+// be another of the user's files, linked there by someone else, which
+// passed the check of the file opened.
 func ResolveConfigFile(explicit string) (path, warning string, err error) {
-	cf, warning, err := findConfigFile(explicit, openCwdConfig, false)
+	cf, warning, err := findConfigFile(explicit, theCwdSearch(), false)
 	if cf != nil {
 		path = cf.Path
 	}
@@ -121,6 +126,9 @@ type ConfigFile struct {
 	// absent is whether no file was at Path when the search looked
 	// (WriteNewConfigKeys).
 	absent bool
+	// cwd is whether the search found it in the working directory, where a
+	// command that writes the config doesn't write a link (refuseCwdLink).
+	cwd bool
 }
 
 // LoadConfigFile is ResolveConfigFile, with the file it finds read: nil when
@@ -129,13 +137,26 @@ type ConfigFile struct {
 // handle, so a file put at the path after the check is never read (#2709).
 // Read through ParseFileSettings or ReadInto, nothing reads the path again.
 func LoadConfigFile(explicit string) (*ConfigFile, string, error) {
-	return findConfigFile(explicit, openCwdConfig, true)
+	return findConfigFile(explicit, theCwdSearch(), true)
 }
 
-// openCwdConfig opens p, a config file the search looks for in the working
-// directory, with cwdOpenFlags.
-func openCwdConfig(p string) (*os.File, error) {
-	return os.OpenFile(p, cwdOpenFlags, 0)
+// cwdSearch is how the search opens and checks a config file in the
+// working directory: theCwdSearch, but in a test.
+type cwdSearch struct {
+	// open opens p with flag.
+	open func(p string, flag int) (*os.File, error)
+	// linkReason says why the symbolic link p, of which link is what
+	// os.Lstat says, must not be followed, or "" when it may be
+	// (linkReason).
+	linkReason func(p string, link os.FileInfo) string
+}
+
+// theCwdSearch is the cwdSearch of every search but a test's.
+func theCwdSearch() cwdSearch {
+	return cwdSearch{
+		open:       func(p string, flag int) (*os.File, error) { return os.OpenFile(p, flag, 0) },
+		linkReason: linkReason,
+	}
 }
 
 // Settings returns the settings of cf (ParseFileSettings), or why it
@@ -158,9 +179,10 @@ func (cf *ConfigFile) ReadInto(v *viper.Viper) error {
 }
 
 // findConfigFile is ResolveConfigFile, with each candidate in the working
-// directory opened with open, and, with read, the one it finds read
-// (LoadConfigFile). The others are opened with os.Open, and only to be read.
-func findConfigFile(explicit string, open func(string) (*os.File, error), read bool) (*ConfigFile, string, error) {
+// directory opened and checked as cwd has it (cwdSearch.candidate), and,
+// with read, the one it finds read (LoadConfigFile). The others are opened
+// with os.Open, and only to be read (openCandidate).
+func findConfigFile(explicit string, cwd cwdSearch, read bool) (*ConfigFile, string, error) {
 	if explicit != "" {
 		ext := strings.ToLower(filepath.Ext(explicit))
 		if ext != "" && !isYAMLExt(ext) {
@@ -180,11 +202,14 @@ func findConfigFile(explicit string, open func(string) (*os.File, error), read b
 	for _, dir := range dirs {
 		for _, ext := range yamlExts {
 			p := filepath.Join(dir, configBaseName+ext)
-			opener, cwd := os.Open, dir == "."
-			if cwd {
-				opener = open
+			var cf *ConfigFile
+			var reason string
+			var found bool
+			if dir == "." {
+				cf, reason, found = cwd.candidate(p, read)
+			} else {
+				cf, found = openCandidate(p, read)
 			}
-			cf, reason, found := openCandidate(p, opener, cwd, read)
 			if !found {
 				continue
 			}
@@ -215,58 +240,153 @@ func findConfigFile(explicit string, open func(string) (*os.File, error), read b
 	return nil, "", nil
 }
 
-// openCandidate opens p, a config file the search looks for, with open, and
-// reports whether a file is there (found). With check, reason is why it
-// must not be read (untrustedConfig), judged by the open handle; with read,
-// cf.Data is its bytes, read from that handle.
+// openCandidate looks for p, a config file the search looks for outside the
+// working directory, and, with read, reads it: found is whether a file is
+// there. One that is there but can't be read, as os.Stat finds it, is the
+// one in use, and cf.Err says why, as before #2709, when the search stat'ed
+// each candidate.
 //
-// A file that is there but can't be opened, as os.Stat finds it, is the one
-// in use, and cf.Err says why it can't be read, as before #2709, when the
-// search stat'ed each candidate. In the working directory, where its owner
-// can't be checked then, it is skipped.
-//
-// With neither check nor read, p is only stat'ed, as before #2709: an open
-// of a FIFO a daemon feeds would wait for it to write, and take what it
-// wrote from the read that follows (#2709 review).
-func openCandidate(p string, open func(string) (*os.File, error), check, read bool) (cf *ConfigFile, reason string,
-	found bool) {
-	if !check && !read {
+// Without read, p is only stat'ed, as before #2709: an open of a FIFO a
+// daemon feeds would wait for it to write, and take what it wrote from the
+// read that follows (#2709 review).
+func openCandidate(p string, read bool) (cf *ConfigFile, found bool) {
+	if !read {
 		if !fileExists(p) {
-			return nil, "", false
+			return nil, false
 		}
-		return &ConfigFile{Path: p}, "", true
+		return &ConfigFile{Path: p}, true
 	}
-	f, err := open(p)
+	f, err := os.Open(p)
 	if err != nil {
 		if !fileExists(p) {
-			return nil, "", false
+			return nil, false
 		}
-		if check {
-			return nil, fmt.Sprintf("CargoShip can't open it to check its owner (%v)", err), true
-		}
-		return &ConfigFile{Path: p, Err: err}, "", true
+		return &ConfigFile{Path: p, Err: err}, true
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	switch {
-	case err == nil && info.IsDir():
-		return nil, "", false
-	case err != nil && check:
-		return nil, fmt.Sprintf("CargoShip can't check its owner (%v)", err), true
 	case err != nil:
-		return &ConfigFile{Path: p, Err: err}, "", true
-	case check && !info.Mode().IsRegular():
-		return nil, "it isn't a regular file", true
-	case check:
-		if reason := untrustedConfig(f, info); reason != "" {
-			return nil, reason, true
-		}
+		return &ConfigFile{Path: p, Err: err}, true
+	case info.IsDir():
+		return nil, false
 	}
 	cf = &ConfigFile{Path: p}
+	cf.Data, cf.Err = io.ReadAll(f)
+	return cf, true
+}
+
+// candidate is openCandidate for p, a config file in the working
+// directory, which is opened, read or not, to be checked: reason is why it
+// must not be read (untrustedConfig), judged by the open handle, when it is
+// there (found). With read, cf.Data is its bytes, read from that handle. A
+// file that is there but can't be opened is skipped: its owner can't be
+// checked then.
+//
+// #2709 review: the check was of the file the open reached, so a symbolic
+// link someone else put there, to a file of the user's own, passed it, and
+// setup and config --edit wrote through it. A symbolic link is followed now
+// only when its own owner passes s.linkReason, and anything else is opened
+// without following one (noFollowFlag). A file with more than one hard
+// link is skipped (untrustedConfig), as it may be another of the user's
+// files, linked there by someone else.
+func (s cwdSearch) candidate(p string, read bool) (cf *ConfigFile, reason string, found bool) {
+	link, err := os.Lstat(p)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, "", false
+	case err != nil:
+		return nil, fmt.Sprintf("CargoShip can't check its owner (%v)", err), true
+	}
+	isLink := link.Mode()&fs.ModeSymlink != 0
+	flag := cwdOpenFlags | noFollowFlag
+	if isLink {
+		if !fileExists(p) {
+			return nil, "", false // it links to nothing, or to a directory
+		}
+		if reason := s.linkReason(p, link); reason != "" {
+			return nil, reason, true
+		}
+		flag = cwdOpenFlags
+	}
+	f, err := s.open(p, flag)
+	if err != nil {
+		if !fileExists(p) {
+			return nil, "", false
+		}
+		return nil, fmt.Sprintf("CargoShip can't open it to check its owner (%v)", err), true
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	switch {
+	case err != nil:
+		return nil, fmt.Sprintf("CargoShip can't check its owner (%v)", err), true
+	case info.IsDir():
+		return nil, "", false
+	case !info.Mode().IsRegular():
+		return nil, "it isn't a regular file", true
+	}
+	// A link put in place of the one whose owner passed, before the open
+	// followed it, or a link in place of a file where the open follows one
+	// (Windows, where noFollowFlag is 0).
+	if now, err := os.Lstat(p); err != nil || (now.Mode()&fs.ModeSymlink != 0) != isLink ||
+		(isLink && !os.SameFile(link, now)) {
+		return nil, "it changed while CargoShip checked it", true
+	}
+	if reason := untrustedConfig(f, info); reason != "" {
+		return nil, reason, true
+	}
+	cf = &ConfigFile{Path: p, cwd: true}
 	if read {
 		cf.Data, cf.Err = io.ReadAll(f)
 	}
 	return cf, "", true
+}
+
+// linkAdvice ends the reason the search skips a symbolic link someone else
+// owns for (linkReason).
+const linkAdvice = ", and may link to one of your files: remove it, or make the link yourself if you trust the " +
+	"file it links to"
+
+// linksReason is why a config file in the working directory with n hard
+// links must not be read, or "" when it may be (#2709 review).
+func linksReason(n uint64) string {
+	if n <= 1 {
+		return ""
+	}
+	return fmt.Sprintf("it has %d hard links, and may be one of your files, linked there by someone else: if you "+
+		"trust it, replace it with a copy of its own", n)
+}
+
+// ErrLinkedConfig is returned by a command that writes the config, setup
+// or config --edit, for a config file in the working directory that is a
+// link (#2709 review).
+var ErrLinkedConfig = errors.New("setup and config --edit don't write a config file in the working directory " +
+	"that is a link (#2709)")
+
+// refuseCwdLink returns ErrLinkedConfig when p, a config file the search
+// found in the working directory, is a symbolic link or has more than one
+// hard link (hardLinks): writing it would write the file it links to, which
+// may be one of the user's other files, linked there by someone else. The
+// search follows a symbolic link the user owns, so this refuses one of the
+// user's own too.
+func refuseCwdLink(p string) error {
+	info, err := os.Lstat(p)
+	if err != nil {
+		return nil // the write finds what is wrong, or creates the file
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s is a symbolic link; edit the file it links to, or name that file with --output "+
+			"(setup) or --file (config --edit)", ErrLinkedConfig, p)
+	}
+	if n := hardLinks(info); n > 1 {
+		return fmt.Errorf("%w: %s has %d hard links; edit it by another of its names, or replace it with a copy "+
+			"of its own", ErrLinkedConfig, p, n)
+	}
+	return nil
 }
 
 // readConfig reads the config file at p, opened with open.
@@ -296,15 +416,23 @@ func skipWarning(p, reason string) string {
 // in the config in use (#982); else ~/.cargoship.yaml. Writing a new
 // ~/.cargoship.yaml while another file was in use shadowed that file, since the
 // home directory's .yaml is searched first.
+//
+// #2709 review: a file it finds in the working directory that is a link is
+// refused, with ErrLinkedConfig (refuseCwdLink).
 func WriteTarget(explicit string) (string, error) {
-	path, _, err := ResolveConfigFile(explicit)
+	cf, _, err := findConfigFile(explicit, theCwdSearch(), false)
 	if err != nil {
 		return "", err
 	}
-	if path != "" {
-		return path, nil
+	if cf == nil {
+		return homeConfig()
 	}
-	return homeConfig()
+	if cf.cwd {
+		if err := refuseCwdLink(cf.Path); err != nil {
+			return "", err
+		}
+	}
+	return cf.Path, nil
 }
 
 // LoadWriteTarget is WriteTarget, with the file it returns read as
@@ -319,6 +447,11 @@ func LoadWriteTarget(explicit string) (path string, cf *ConfigFile, err error) {
 	if cf != nil {
 		if explicit != "" && errors.Is(cf.Err, fs.ErrNotExist) {
 			return explicit, nil, nil
+		}
+		if cf.cwd {
+			if err := refuseCwdLink(cf.Path); err != nil {
+				return "", nil, err
+			}
 		}
 		return cf.Path, cf, nil
 	}

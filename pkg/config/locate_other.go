@@ -8,6 +8,22 @@ import "os"
 // directory with.
 const cwdOpenFlags = os.O_RDONLY
 
+// noFollowFlag is the flag the search adds to cwdOpenFlags to open a config
+// file in the working directory that isn't a symbolic link: none here.
+const noFollowFlag = 0
+
+// linkReason says why the symbolic link p in the working directory must not
+// be followed (#2709 review): CargoShip can't tell who owns it here.
+func linkReason(_ string, _ os.FileInfo) string {
+	return "it is a symbolic link, and CargoShip can't tell who owns it on this platform"
+}
+
+// hardLinks is how many hard links a file has: 1, as CargoShip can't count
+// them here.
+func hardLinks(_ os.FileInfo) uint64 {
+	return 1
+}
+
 // untrustedConfig says why the config file f in the working directory must
 // not be read (#2709): on a platform with neither POSIX file ownership nor
 // Windows owner SIDs, CargoShip can't tell who owns it, so it reads none.

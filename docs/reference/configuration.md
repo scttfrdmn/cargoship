@@ -32,9 +32,11 @@ Config files are discovered by name (`.cargoship.yaml`) in this order:
    `$XDG_CONFIG_HOME/cargoship/` exists too, that one is read, with a warning
    naming this one
 4. `./.cargoship.yaml` (current directory), only when it is owned by the user
-   CargoShip runs as and not writable by its group or others; else it is
-   skipped with a warning
-   ([#2709](https://github.com/scttfrdmn/cargoship/issues/2709))
+   CargoShip runs as, not writable by its group or others, and has no other
+   hard link, and, when it is a symbolic link, the link is that user's too;
+   else it is skipped with a warning
+   ([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)). `setup` and
+   `config --edit` refuse to write one that is a symbolic link.
 
 The [interactive setup wizard](/guides/config/setup) (`cargoship setup`) writes
 `~/.cargoship.yaml` for you. `cargoship config --show`, `--validate` and `--edit`

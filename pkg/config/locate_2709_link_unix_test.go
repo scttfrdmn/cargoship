@@ -1,0 +1,135 @@
+//go:build unix
+
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestLoadConfigFile_ALinkInTheWorkingDirectory pins the #2709 review: the
+// search checked the owner and mode of the file it opened, so a
+// ./.cargoship.yaml someone else put there as a symbolic link, or a hard
+// link, to a file of yours passed, and setup and config --edit then wrote
+// through it. A symbolic link is followed now only when you own it, a file
+// with more than one hard link is skipped, and neither writer writes a link
+// in the working directory.
+func TestLoadConfigFile_ALinkInTheWorkingDirectory(t *testing.T) {
+	// victim is a file of the user's own, outside the search, that a link
+	// in the working directory points to.
+	victim := func(t *testing.T, home string) string {
+		t.Helper()
+		p := filepath.Join(home, "victim.yaml")
+		plantConfig(t, p, checkedConfig, 0o600)
+		return p
+	}
+
+	// The link is the test's own, so the search is run as if by another
+	// user, to whom the link is someone else's and the file it links to
+	// passes as theirs: only the user the test runs as can create a link.
+	t.Run("a symbolic link someone else owns is skipped", func(t *testing.T) {
+		home, cwd := isolate(t)
+		target := victim(t, home)
+		require.NoError(t, os.Symlink(target, filepath.Join(cwd, cwdConfigSuffix)))
+		s := theCwdSearch()
+		s.linkReason = func(_ string, link os.FileInfo) string {
+			owner := int(link.Sys().(*syscall.Stat_t).Uid)
+			return linkOwnerReason(owner, owner+1)
+		}
+
+		for _, read := range []bool{true, false} {
+			cf, w, err := findConfigFile("", s, read)
+			require.NoError(t, err)
+			assert.Nil(t, cf, "the file the link points to was read")
+			for _, want := range []string{"skipping ", "it is a symbolic link owned by uid ", ", not by you (uid ",
+				"and may link to one of your files: remove it, or make the link yourself"} {
+				assert.Contains(t, w, want)
+			}
+		}
+	})
+
+	t.Run("a file with another hard link is skipped", func(t *testing.T) {
+		home, cwd := isolate(t)
+		target := victim(t, home)
+		if err := os.Link(target, filepath.Join(cwd, cwdConfigSuffix)); err != nil {
+			t.Skipf("hard links unavailable here: %v", err)
+		}
+
+		cf, w, err := LoadConfigFile("")
+		require.NoError(t, err)
+		assert.Nil(t, cf, "a file of yours, linked into the working directory, was read")
+		assert.Contains(t, w, "it has 2 hard links, and may be one of your files, linked there by someone else")
+		got, err := WriteTarget("")
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(home, ".cargoship.yaml"), got, "setup and config --edit write the linked file")
+	})
+
+	t.Run("a symbolic link of yours is read, and not written through", func(t *testing.T) {
+		home, cwd := isolate(t)
+		target := victim(t, home)
+		require.NoError(t, os.Symlink(target, filepath.Join(cwd, cwdConfigSuffix)))
+
+		cf, w, err := LoadConfigFile("")
+		require.NoError(t, err)
+		require.NotNil(t, cf)
+		assert.Empty(t, w)
+		require.NoError(t, cf.Err)
+		assert.Equal(t, checkedConfig, string(cf.Data))
+
+		_, err = WriteTarget("")
+		require.Error(t, err, "config --edit opens the link")
+		assert.ErrorIs(t, err, ErrLinkedConfig)
+		assert.Contains(t, err.Error(), "is a symbolic link")
+		_, _, err = LoadWriteTarget("")
+		require.Error(t, err, "setup writes through the link")
+		assert.ErrorIs(t, err, ErrLinkedConfig)
+		assert.Contains(t, err.Error(), "is a symbolic link")
+		_, err = cf.WriteKeys(map[string]string{"aws.profile": "work"}, "")
+		require.Error(t, err, "the writer writes through the link")
+		assert.ErrorIs(t, err, ErrLinkedConfig)
+		data, err := os.ReadFile(target)
+		require.NoError(t, err)
+		assert.Equal(t, checkedConfig, string(data), "the file the link points to was written")
+	})
+}
+
+// TestLinkOwnerReason pins the rule linkReason applies (#2709 review): a
+// symbolic link in the working directory is followed only when the user
+// CargoShip runs as owns the link itself.
+func TestLinkOwnerReason(t *testing.T) {
+	assert.Empty(t, linkOwnerReason(501, 501))
+	assert.Empty(t, linkOwnerReason(0, 0))
+	assert.Equal(t, "it is a symbolic link owned by uid 502, not by you (uid 501), and may link to one of your "+
+		"files: remove it, or make the link yourself if you trust the file it links to", linkOwnerReason(502, 501))
+	assert.Contains(t, linkOwnerReason(0, 501), "owned by uid 0", "root's link, followed by another user")
+}
+
+// TestWriteKeys_NotThroughALinkPutInTheWorkingDirectoryAfterTheRead pins
+// the #2709 review for the write: a file setup read in the working
+// directory, and a link put in its place by the time it writes, with the
+// same bytes, is refused, and the file the link points to is left as it
+// was.
+func TestWriteKeys_NotThroughALinkPutInTheWorkingDirectoryAfterTheRead(t *testing.T) {
+	home, cwd := isolate(t)
+	p := filepath.Join(cwd, cwdConfigSuffix)
+	plantConfig(t, p, checkedConfig, 0o600)
+	path, cf, err := LoadWriteTarget("")
+	require.NoError(t, err)
+	require.NotNil(t, cf)
+	require.Equal(t, filepath.Join(".", cwdConfigSuffix), path)
+
+	target := filepath.Join(home, "victim.yaml")
+	plantConfig(t, target, checkedConfig, 0o600)
+	require.NoError(t, os.Remove(p))
+	require.NoError(t, os.Symlink(target, p))
+	_, err = cf.WriteKeys(map[string]string{"aws.profile": "work"}, "")
+	assert.ErrorIs(t, err, ErrLinkedConfig)
+	data, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, checkedConfig, string(data), "the file the link points to was written")
+}

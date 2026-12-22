@@ -125,9 +125,15 @@ func nestKeys(keys map[string]string) map[string]any {
 // file at path and writes it back, keeping a backup. header is the comment a
 // new file starts with ("" for none). With read, the file must hold what read
 // read (WriteKeys), or, for one read found absent, still be absent
-// (WriteNewConfigKeys).
+// (WriteNewConfigKeys). One read in the working directory is written only
+// while it isn't a link (refuseCwdLink, #2709 review).
 func writeMerged(path string, full *yaml.Node, want map[string]bool, header string,
 	read *ConfigFile) (backup string, err error) {
+	if read != nil && read.cwd {
+		if err := refuseCwdLink(path); err != nil {
+			return "", err
+		}
+	}
 	path, err = followSymlinks(path)
 	if err != nil {
 		return "", err
