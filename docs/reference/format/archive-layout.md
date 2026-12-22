@@ -173,16 +173,19 @@ direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or
 (#2052). A version that a `dataset prune` before v0.52.0 compacted under such a
 prefix names the files of its dataset's first version there too, under that
 version's upload ID, which it records as its dataset ID. Since v0.55.0 they are
-read there when no upload's manifest is stored under the cleaned prefix, and
-under the prefix as typed otherwise, where nothing was stored, so a manifest
-written under `x//y` can't name the files of a dataset stored at `x/y`
+read there when no upload's manifest is stored under the cleaned prefix, nor
+under it with a leading slash (`/x/y/uploads/` and `/x/y//uploads/`, where a
+release before v0.44.0 stored a dataset at `s3://b//x/y`, whose new chunks a
+balance since then writes under `x/y/uploads/`), and under the prefix as typed
+otherwise, where nothing was stored, so a manifest written under `x//y` can't
+name the objects of a dataset stored at `x/y` or `s3://b//x/y`
 ([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). When the
 listing that decides this fails, as it does for a role whose `s3:ListBucket`
 covers only `x//y`, such a file is read under the prefix as typed, and
 restore, browse, verify, download, `restore jobs download` and shell's `get` and
 `cat` refuse it before they read anything, naming the listing and the
-permission it needs (`s3:ListBucket` for `x/y/uploads/` and
-`x/y//uploads/`). Delete, prune and lifecycle never remove or tag such a file,
+permission it needs (`s3:ListBucket` for `x/y/uploads/`, `x/y//uploads/`,
+`/x/y/uploads/` and `/x/y//uploads/`). Delete, prune and lifecycle never remove or tag such a file,
 and say so: a manifest written under `x//y` can claim that version's dataset
 too. Those commands
 treat such a file as one at an earlier release's key,

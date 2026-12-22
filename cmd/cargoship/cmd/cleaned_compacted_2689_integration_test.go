@@ -232,7 +232,8 @@ func TestRestoreAndVerify_NameTheListingS3Denies(t *testing.T) {
 	listingProxy2126(t, "archives/dataset/uploads/")
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + ids[2]
 	wants := []string{"list s3://" + e.bucket + "/archives/dataset/uploads/", "AccessDenied",
-		"s3:ListBucket on s3://" + e.bucket + " for the prefixes archives/dataset/uploads/ and archives/dataset//uploads/"}
+		"s3:ListBucket on s3://" + e.bucket + " for the prefixes archives/dataset/uploads/, archives/dataset//uploads/, " +
+			"/archives/dataset/uploads/ and /archives/dataset//uploads/"}
 
 	dest := t.TempDir()
 	out, err := runOut(t, NewRestoreCmd(), url, dest, "--all", "--region", testRegion)
@@ -264,9 +265,11 @@ func TestRestoreAndVerify_NameTheListingS3Denies(t *testing.T) {
 // TestCommands_ListTheCleanedUploadsTreeNotEachRoot pins #2689 review, 1,
 // through the commands: a restore, verify, verify --deep and delete
 // --dry-run of the fixture's head, with the files of 60 more roots under
-// archives/dataset/uploads/, list that tree, and the one before #1012, a
-// page at a time, once for each read of the compacted version, not each
-// root in it. They listed each root, on each read.
+// archives/dataset/uploads/, list that tree, the one before #1012, and
+// /archives/dataset/uploads/ and /archives/dataset//uploads/, where a
+// release before v0.44.0 stored a dataset at s3://b//archives/dataset
+// (review round 3), a page at a time, once for each read of the compacted
+// version, not each root in it. They listed each root, on each read.
 func TestCommands_ListTheCleanedUploadsTreeNotEachRoot(t *testing.T) {
 	e := newUploadEmulator(t)
 	prefix, ids := e.replayCleanedCompacted2689(t)
@@ -280,7 +283,7 @@ func TestCommands_ListTheCleanedUploadsTreeNotEachRoot(t *testing.T) {
 		defer l.mu.Unlock()
 		n := 0
 		for p, c := range l.full {
-			if strings.HasPrefix(p, "archives/dataset/") {
+			if strings.HasPrefix(strings.TrimPrefix(p, "/"), "archives/dataset/") {
 				n += c
 				t.Logf("%s: %d LIST(s) of %s", what, c, p)
 				delete(l.full, p)
@@ -291,7 +294,7 @@ func TestCommands_ListTheCleanedUploadsTreeNotEachRoot(t *testing.T) {
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + ids[2]
 	got := restoredTree(t, e, prefix, ids[2])
 	assert.Len(t, got["data.bin"], 4096)
-	assert.Equal(t, 2, lists("restore"), "a LIST of each of 63 roots")
+	assert.Equal(t, 4, lists("restore"), "a LIST of each of 63 roots")
 	for _, args := range [][]string{{url}, {url, "--deep"}} {
 		out, err := runOut(t, NewVerifyCmd(), append(args, "--region", testRegion)...)
 		require.NoError(t, err, out)
@@ -299,7 +302,7 @@ func TestCommands_ListTheCleanedUploadsTreeNotEachRoot(t *testing.T) {
 	}
 	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--dry-run")
 	require.NoError(t, err, out)
-	assert.LessOrEqual(t, lists("delete --dry-run"), 6, "a LIST of each of 63 roots")
+	assert.LessOrEqual(t, lists("delete --dry-run"), 7, "a LIST of each of 63 roots")
 }
 
 // reads2689 is a proxy in front of the emulator that denies each listing
@@ -360,7 +363,8 @@ func deniedRoot2689(t *testing.T) (plantedRoot2689, *reads2689, string) {
 	e := newUploadEmulator(t)
 	pl := e.plantedRoot2689(t)
 	r := readsProxy2689(t, e.bucket, pl.top+"/y/uploads/")
-	return pl, r, "s3:ListBucket on s3://" + e.bucket + " for the prefixes " + pl.top + "/y/uploads/ and " + pl.top + "/y//uploads/"
+	return pl, r, "s3:ListBucket on s3://" + e.bucket + " for the prefixes " + pl.top + "/y/uploads/, " + pl.top +
+		"/y//uploads/, /" + pl.top + "/y/uploads/ and /" + pl.top + "/y//uploads/"
 }
 
 // assertNothingRead2689 asserts that no object under top/y/uploads/, the

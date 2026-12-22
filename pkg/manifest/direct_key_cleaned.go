@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -170,10 +171,12 @@ func compactedAncestorKey(m *Manifest, f *FileEntry) bool {
 // markCompactedAncestors marks each entry of m that records its dataset
 // root's file where a direct upload before #2052 stored it
 // (compactedAncestorKey), so it is read there (ObjectKeys), unless an
-// upload's manifest is stored under the prefix as path.Join cleaned m's
-// (cleanedPrefixHoldsUpload). #2088 review H1 reads such a key only for m's
-// own upload ID: a manifest's upload ID and dataset ID aren't bound to where
-// it is read from, and the cleaned prefix's uploads/ tree is that of the
+// upload's manifest is stored under the prefix as path.Join cleaned m's, or
+// under it with a leading slash, where a release before v0.44.0 stored a
+// dataset at it (cleanedPrefixHoldsUpload, #2689 review round 3). #2088
+// review H1 reads such a key only for m's own upload ID: a manifest's
+// upload ID and dataset ID aren't bound to where it is read from, and the
+// cleaned prefix's uploads/ tree is that of the
 // dataset stored there, whose compacted version names its pruned root's
 // files, in a root that holds no manifest any more. A manifest planted under
 // the prefix as typed could claim that root as its own dataset's. A real
@@ -226,11 +229,14 @@ type compactedRootError struct {
 }
 
 func (e *compactedRootError) Error() string {
-	bases := UploadsPrefixes(e.cleaned)
+	trees := compactedRootTrees(e.cleaned)
+	last := len(trees) - 1
 	return fmt.Sprintf("can't read the files of version %s's dataset root, upload %s, under s3://%s/%s%s/, where a "+
-		"direct upload before v0.52.0 stored them: they are read there only when no dataset is stored at %s, and "+
-		"listing there failed: %v. Allow s3:ListBucket on s3://%s for the prefixes %s and %s (#2689)",
-		e.version, e.root, e.bucket, bases[0], e.root, e.cleaned, e.err, e.bucket, bases[0], bases[1])
+		"direct upload before v0.52.0 stored them: they are read there only when no dataset is stored at %s, nor at "+
+		"/%s, where a release before v0.44.0 stored one for s3://%s//%s, and listing there failed: %v. Allow "+
+		"s3:ListBucket on s3://%s for the prefixes %s and %s (#2689)",
+		e.version, e.root, e.bucket, trees[0], e.root, e.cleaned, e.cleaned, e.bucket, e.cleaned, e.err, e.bucket,
+		strings.Join(trees[:last], ", "), trees[last])
 }
 
 func (e *compactedRootError) Unwrap() error { return e.err }
@@ -252,21 +258,41 @@ func (se *SelectiveExtractor) CompactedRootErr(targets []string) error {
 
 // cleanedPrefixHoldsUpload reports whether an upload's manifest, final or
 // partial, plaintext or encrypted, is stored in an upload root directly
-// under prefix's uploads/ tree, at the current location or where a writer
-// before #1012 put it (UploadsPrefixes): whether a dataset is stored at
-// prefix whose manifests can name a key in that tree (#2689).
+// under one of the uploads/ trees of the datasets stored at prefix
+// (compactedRootTrees): whether a dataset is stored at prefix whose
+// manifests can name a key in prefix's uploads/ tree (#2689).
 //
 // #2689 review, 1: it lists each tree once, not each root in it
 // (uploadsTreeHoldsManifest). It listed every root, one LIST each, on every
 // read of such a version: some 5,000 for a dataset of 5,000 versions.
 func cleanedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (bool, error) {
-	for _, base := range UploadsPrefixes(prefix) {
+	for _, base := range compactedRootTrees(prefix) {
 		held, err := uploadsTreeHoldsManifest(ctx, c, bucket, base)
 		if err != nil || held {
 			return held, err
 		}
 	}
 	return false, nil
+}
+
+// compactedRootTrees returns the uploads/ trees that hold the manifests of
+// a dataset whose objects can be in prefix's uploads/ tree, in the order
+// cleanedPrefixHoldsUpload lists them: prefix's own, at the current location
+// and where a writer before #1012 put it (UploadsPrefixes), then
+// "/p/uploads/" and "/p//uploads/" (RootedUploadsPrefixes), where a release
+// before v0.44.0 stored the manifests of an upload and a sync to s3://b//p
+// and s3://b//p/ (#2132, #2545).
+//
+// #2689 review round 3: a release since v0.44.0 writes such an upload's new
+// objects without the slash, in p/uploads/<id>/: balance keys a chunk with
+// ResolveObjectKey, which drops it (pipeline's rebalance, and rootedTwin).
+// A balance stores its manifest there too once it is done, but one stopped
+// between the two leaves its chunks there with the upload's manifests
+// under /p/uploads/ only, where a listing of p's own trees doesn't look: a
+// manifest planted under a prefix path.Join cleans to p, x//y for x/y,
+// could then claim the upload as its dataset's root and read those chunks.
+func compactedRootTrees(prefix string) []string {
+	return slices.Concat(UploadsPrefixes(prefix), rootedUploadsPrefixes(prefix))
 }
 
 // uploadsTreeHoldsManifest reports whether an object with a manifest
