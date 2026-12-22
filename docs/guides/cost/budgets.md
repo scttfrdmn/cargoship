@@ -1515,7 +1515,13 @@ upload has an entry open there, that entry counts the object, so it holds
 nothing, as long as that listing measures the upload. When S3 denies it
 (where only another project's entries are recorded, so the run goes on),
 or it leaves the upload unmeasured for another reason, the object holds the
-upload as before.
+upload as before. Since v0.55.0 an object in `files/` there with a `.`, `..`
+or empty segment, such as `files/d//e.txt`, or the zero-byte `files/d/` that
+the S3 console's Create folder writes, in no upload root that holds a
+manifest, holds the upload the same way. No release stores a file at such a
+key, and a resume's sweep leaves one unbooked, but reconcile can't tell
+whose it is. Before, it was left out without a word. Remove it with
+`aws s3api delete-object`, which sends the key exactly as given.
 It counts all of an upload's files or none, under
 either root, since a file it passed over would be booked as deleted. It
 counts none when the manifest records a key shaped like a chunk or a

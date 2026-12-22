@@ -1550,7 +1550,10 @@ func holdOwed(uploads map[string]cost.ListedUpload, counted cleanedCounts, b *be
 // (addCleanedFiles), and stray is the first other object there in no root
 // that holds a manifest, and strays how many there are: a resume may have
 // kept and booked each, or not (addCleanedFiles), and a listing doesn't tell
-// which. err is the first check that failed; no object is counted after it.
+// which. A stray may have an empty, "." or ".." segment, which the sweep
+// passes over, and odds is how many do (the #2764 review, finding 4): no
+// release stores a file at such a key, but whose it is can't be told. err is
+// the first check that failed; no object is counted after it.
 //
 // #2696: from v0.31.0 to v0.43.x a direct upload stored its files at
 // uploads/<id>/<path>, not under files/, so an object beside files/ there,
@@ -1573,6 +1576,7 @@ type sweptKept struct {
 
 	stray, beside, failed string
 	strays, besides       int
+	odds                  int // of strays, those with an empty, "." or ".." segment
 	err                   error
 }
 
@@ -1590,6 +1594,19 @@ func (k *sweptKept) counts(ctx context.Context, o s3types.Object) bool {
 		return false
 	}
 	if !manifest.IsCleanedLeftover(k.root, key) {
+		// The #2764 review, finding 4: one with an empty, "." or ".."
+		// segment, which the sweep passes over (manifest.LeftoverIgnored),
+		// was left out without a word, as one beside files/ was (#2696). No
+		// release stores a file at such a key, but whose it is can't be
+		// told, so it is a stray, but in a root that holds a manifest.
+		held, err := k.stored.Holding(ctx, key)
+		switch {
+		case err != nil:
+			k.failed, k.err = key, err
+		case held == "":
+			k.addStray(key)
+			k.odds++
+		}
 		return false
 	}
 	_, copied := k.copies[key]
@@ -1600,12 +1617,17 @@ func (k *sweptKept) counts(ctx context.Context, o s3types.Object) bool {
 	case fate == manifest.LeftoverNested || fate == manifest.LeftoverFree && copied:
 		return true
 	case fate == manifest.LeftoverFree:
-		if k.strays == 0 {
-			k.stray = key
-		}
-		k.strays++
+		k.addStray(key)
 	}
 	return false
+}
+
+// addStray notes key, a stray under files/ (sweptKept).
+func (k *sweptKept) addStray(key string) {
+	if k.strays == 0 {
+		k.stray = key
+	}
+	k.strays++
 }
 
 // besideFiles notes key, an object listed in the upload's root under the
@@ -1662,14 +1684,20 @@ func (k *sweptKept) why(bucket string) (string, error) {
 			"files there, not under files/, so %s may be the upload's, and reconcile can't tell what the entry counts (#2696)",
 			"s3://"+bucket+"/"+k.beside, more, inFiles, what), nil
 	case k.strays == 1:
+		why := "a resume may have kept and booked it, so reconcile can't tell what the entry counts"
+		if k.odds == 1 {
+			why = oddStrays(false)
+		}
 		return fmt.Sprintf("the upload's root under the prefix cleaned holds %q, which is neither a file the manifest "+
-			"records nor a copy of one, in no upload root that holds a manifest: a resume may have kept and booked it, so "+
-			"reconcile can't tell what the entry counts", "s3://"+bucket+"/"+k.stray), nil
+			"records nor a copy of one, in no upload root that holds a manifest: %s", "s3://"+bucket+"/"+k.stray, why), nil
 	case k.strays > 1:
+		why := "a resume may have kept and booked them, so reconcile can't tell what the entry counts"
+		if k.odds == k.strays {
+			why = oddStrays(true)
+		}
 		return fmt.Sprintf("the upload's root under the prefix cleaned holds %q and %d more %s, which are neither files "+
-			"the manifest records nor copies of them, in no upload root that holds a manifest: a resume may have kept and "+
-			"booked them, so reconcile can't tell what the entry counts", "s3://"+bucket+"/"+k.stray, k.strays-1,
-			plural(k.strays-1, "object", "objects")), nil
+			"the manifest records nor copies of them, in no upload root that holds a manifest: %s", "s3://"+bucket+"/"+k.stray,
+			k.strays-1, plural(k.strays-1, "object", "objects"), why), nil
 	}
 	return "", nil
 }
@@ -1699,13 +1727,35 @@ func (k *sweptKept) remedy() string {
 	case k.strays == 0:
 		return ""
 	case k.strays == 1:
-		return "If it isn't another tool's object, remove it, for example with aws s3 rm, and the next run measures the " +
-			"upload; until then each run leaves the entry as booked. A ghostship cycle keeps such an object until a role " +
-			"with s3:DeleteObject removes it."
+		return "If it isn't another tool's object, remove it, for example with " + k.remover("its key") + ", and the next run " +
+			"measures the upload; until then each run leaves the entry as booked. A ghostship cycle keeps such an object " +
+			"until a role with s3:DeleteObject removes it."
 	}
-	return "If they aren't another tool's objects, remove them, for example with aws s3 rm, and the next run measures the " +
-		"upload; until then each run leaves the entry as booked. A ghostship cycle keeps such objects until a role with " +
-		"s3:DeleteObject removes them."
+	return "If they aren't another tool's objects, remove them, for example with " + k.remover("each key") + ", and the next " +
+		"run measures the upload; until then each run leaves the entry as booked. A ghostship cycle keeps such objects " +
+		"until a role with s3:DeleteObject removes them."
+}
+
+// remover is the command remedy names to remove k's strays: aws s3api
+// delete-object, which sends key exactly as given, when one has an empty,
+// "." or ".." segment (the #2764 review, finding 4), since how aws s3 rm
+// sends such a key hasn't been checked.
+func (k *sweptKept) remover(key string) string {
+	if k.odds > 0 {
+		return "aws s3api delete-object, which sends " + key + " exactly as given"
+	}
+	return "aws s3 rm"
+}
+
+// oddStrays is why strays with an empty, "." or ".." segment (sweptKept)
+// hold the upload: one, or more than one when many.
+func oddStrays(many bool) string {
+	if many {
+		return "their keys have an empty, \".\" or \"..\" segment, as no release's key for a file does, and a resume's " +
+			"sweep leaves such objects unbooked, so reconcile can't tell whose they are, nor whether the entry counts them"
+	}
+	return "its key has an empty, \".\" or \"..\" segment, as no release's key for a file does, and a resume's sweep " +
+		"leaves such an object unbooked, so reconcile can't tell whose it is, nor whether the entry counts it"
 }
 
 // owed is the hold the objects beside files/ that k found owe the upload,

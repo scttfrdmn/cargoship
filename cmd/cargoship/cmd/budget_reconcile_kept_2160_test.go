@@ -84,8 +84,24 @@ func TestListReconcileLocation_CountsWhatAResumeKeptUnderThePrefixCleaned(t *tes
 			want: standard(40, 4)},
 		{name: "that, beside a manifest", stored: map[string]int64{named2169: 6, "files/src/vendor/uploads/v1/manifest.a.txt": 2,
 			"files/src/vendor/uploads/v1/manifest.json.gz": 1}, want: standard(30, 2)},
-		{name: "an object with an empty segment there", stored: map[string]int64{"files/d//e.txt": 3}, want: standard(30, 2)},
-		{name: "an object with a . segment there", stored: map[string]int64{"files/./f.txt": 3}, want: standard(30, 2)},
+		// The #2764 review, finding 4: one with an empty, . or .. segment,
+		// which the sweep passes over, was left out without a word. It holds
+		// the upload now, as a stray does, but in a root that holds a
+		// manifest.
+		{name: "an object with an empty segment there", stored: map[string]int64{"files/d//e.txt": 3},
+			warns: oddStrayV("x/y/uploads/V/files/d//e.txt", "", true)},
+		{name: "an object with a . segment there", stored: map[string]int64{"files/./f.txt": 3},
+			warns: oddStrayV("x/y/uploads/V/files/./f.txt", "", true)},
+		{name: "an object with a .. segment there", stored: map[string]int64{"files/d/../f.txt": 3},
+			warns: oddStrayV("x/y/uploads/V/files/d/../f.txt", "", true)},
+		{name: "a folder marker there", stored: map[string]int64{"files/d/": 0},
+			warns: oddStrayV("x/y/uploads/V/files/d/", "", true)},
+		{name: "two objects with a . segment there", stored: map[string]int64{"files/./f.txt": 3, "files/./g.txt": 4},
+			warns: oddStrayV("x/y/uploads/V/files/./f.txt", "1 more object", true)},
+		{name: "one with a . segment there, and one the sweep deletes", stored: map[string]int64{"files/./f.txt": 3, "files/gone.txt": 9},
+			warns: oddStrayV("x/y/uploads/V/files/./f.txt", "1 more object", false)},
+		{name: "an object with a . segment in an upload root below the upload's own that holds a manifest",
+			stored: map[string]int64{"files/d/uploads/B/./x.txt": 5, "files/d/uploads/B/manifest.json.gz": 1}, want: standard(30, 2)},
 		// #2696: one beside files/ may be a file a direct upload from v0.31.0
 		// to v0.43.x stored there, which the sweep doesn't keep.
 		{name: "an object beside files/", stored: map[string]int64{"g.txt": 3}, warns: strayBesideV("x/y/uploads/V/g.txt", "", "")},
