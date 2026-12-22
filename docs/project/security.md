@@ -677,7 +677,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   bucket's default with no key named, resolves by `kms:DescribeKey` alone. A run with
   `--trust-plaintext-manifest` refuses the same way for the manifest it
   stores the compaction as, and for the version's own, which the backup is
-  stored as. That data is the compaction's own, under its upload's root,
+  stored as, and for the latter where the key of the data can't be shown
+  (data stored over, or a HEAD S3 refused) too. That data is the compaction's own, under its upload's root,
   which vouches for the older versions' data under another key. A compaction
   with no data of its own under a KMS key, as one of a deletion-only version,
   vouches for none, and a read judges each object by the key it is stored under. So

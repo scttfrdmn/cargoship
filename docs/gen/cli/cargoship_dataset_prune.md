@@ -142,8 +142,8 @@ key, or one of the keys, of the compaction's data, or one that can't be shown
 SSE-S3; where S3 reports no encryption for it, or a HEAD fails otherwise,
 prune refuses, exit 1, in a dry run too. Where that manifest, or the
 version's own, which its backup is stored as, is under a key none of the
-data is under, prune refuses as above unless the operator vouches for that
-key. Each object a compaction is judged
+data is under, or the key of the data can't be shown, prune refuses as above
+unless the operator vouches for that key. Each object a compaction is judged
 by is judged by S3's date of it, as a version's own data is: one stored over
 since its version's manifest shows no key.
 

@@ -487,3 +487,64 @@ func TestPrune_AFailedHEADOfTheDataIsNoPassForTheBackupsKey(t *testing.T) {
 	assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
 	assert.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID))
 }
+
+// TestPrune_DataStoredOverIsNoPassForTheBackupsKey pins the #2697 review,
+// round 3, 1. With --trust-plaintext-manifest letting through the version
+// before the head, whose manifest is outside KMS and whose data was stored
+// over under a writer's key, the backup is stored as the head's manifest is,
+// under that key. Data stored over since its manifest shows no key
+// (keyUnshown), and prune took that for no data seen:
+// it skipped the check of the backup's key, and stored the backup under the
+// writer's key. Now prune refuses it, exit 1, in a dry run too, unless the
+// operator vouches for the key.
+func TestPrune_DataStoredOverIsNoPassForTheBackupsKey(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	const prefix = "compaction-trusted-stored-over-2697"
+	v1, head := e.plainDataset2697(t, prefix)
+	writers := e.newKey(t)
+	e.storeAgain2697(t, prefix, head.UploadID, nil, writers)
+	// v1's a.txt, stored over under the writer's key after every manifest,
+	// in a later second than each, as S3 dates objects: a read refuses v1,
+	// whose manifest records no key, for it, and the flag lets v1 through.
+	keys := namedDataKeys2614(v1, prefix)
+	require.NotEmpty(t, keys)
+	last, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey(prefix, head.UploadID, manifest.ManifestFileNameGZ))})
+	require.NoError(t, err)
+	time.Sleep(time.Until(aws.ToTime(last.LastModified).Add(1100 * time.Millisecond)))
+	_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(keys[0]), Body: bytes.NewReader(e.objectBody(t, keys[0])),
+		ServerSideEncryption: types.ServerSideEncryptionAwsKms, SSEKMSKeyId: aws.String(writers)})
+	require.NoError(t, err)
+
+	var backups atomic.Int32
+	raceProxy(t, &raceStep{every: true,
+		match: func(r *http.Request) bool {
+			return r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, preCompactBackupSuffix)
+		},
+		run: func(*http.Request) { backups.Add(1) }})
+	before := e.keys(t, prefix)
+	for _, dry := range []bool{true, false} {
+		args := []string{"--trust-plaintext-manifest"}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, err := e.prune2614(t, prefix, head.DatasetID, args...)
+		t.Log(out)
+		require.Error(t, err, "dry run %v:\n%s", dry, out)
+		assert.Equal(t, ExitError, ExitCode(err), "dry run %v", dry)
+		assert.ErrorContains(t, err, "so nothing was changed", "dry run %v", dry)
+		assert.ErrorContains(t, err, "under KMS key "+writers, "dry run %v", dry)
+		assert.ErrorContains(t, err, "--kms-key-id "+writers, "dry run %v", dry)
+	}
+	assert.Zero(t, backups.Load(), "no backup is stored under the writer's key")
+	assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+	assert.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID))
+
+	// The operator who vouches for the key prunes, as before the fix.
+	out, err := e.prune2614(t, prefix, head.DatasetID, "--trust-plaintext-manifest", "--kms-key-id", writers)
+	t.Log(out)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "Compacted upload")
+	assert.NotZero(t, backups.Load(), "the backup, under the key the operator vouches for")
+}

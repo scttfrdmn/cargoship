@@ -194,8 +194,8 @@ key, or one of the keys, of the compaction's data, or one that can't be shown
 SSE-S3; where S3 reports no encryption for it, or a HEAD fails otherwise,
 prune refuses, exit 1, in a dry run too. Where that manifest, or the
 version's own, which its backup is stored as, is under a key none of the
-data is under, prune refuses as above unless the operator vouches for that
-key. Each object a compaction is judged
+data is under, or the key of the data can't be shown, prune refuses as above
+unless the operator vouches for that key. Each object a compaction is judged
 by is judged by S3's date of it, as a version's own data is: one stored over
 since its version's manifest shows no key.
 
@@ -1950,7 +1950,8 @@ func (t pruneTrust) compactionSSE(ctx context.Context, g *manifest.ManifestStora
 // manifest, or the one at origKey, which the compaction's backup is stored
 // as, is under a KMS key none of the data is under, it is a *writersKeyError
 // unless the operator vouches for that key (refuseWritersKey; the #2697
-// review, 3 and 4).
+// review, 3 and 4), and so for the one at origKey under a KMS key where the
+// key of the data can't be shown (keyUnshown; round 3, 1).
 func (t pruneTrust) trustedSSE(ctx context.Context, g *manifest.ManifestStorageGuard, merged *manifest.Manifest,
 	srcs map[string]manifest.ManifestSource, origKey string, again bool) (manifest.StoredSSE, error) {
 	ids := g.TrustedPlaintext()
@@ -2016,35 +2017,49 @@ func (t pruneTrust) trustedSSE(ctx context.Context, g *manifest.ManifestStorageG
 	}
 	// The #2697 review, 4: the compaction's backup, and its checked copy,
 	// are stored as the version's own manifest is (asRead), which an undo
-	// stores back: not under a key only whoever stored it vouches for. Of
-	// the version the flag let through, the check above judged it.
+	// stores back: not under a key only whoever stored it vouches for. Round
+	// 3, 1: of the version the flag let through too, whose key the check
+	// above judges only where the compaction is stored under it: where the
+	// key of the data can't be shown, the compaction is stored with SSE-S3,
+	// and the backup was stored under that manifest's key unchecked.
+	asRead := sse
 	if origKey != src.Key {
 		head, err := t.judge.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(t.judge.bucket),
 			Key: aws.String(origKey)})
 		if err != nil {
 			return manifest.StoredSSE{}, fmt.Errorf("read how s3://%s/%s is stored: %w", t.judge.bucket, origKey, err)
 		}
-		if asRead := manifest.StoredSSEOf(head); asRead.KMS() {
-			enc, unkeyed, kerr := found()
-			// Round 2, 2: a HEAD of the data that failed otherwise
-			// (throttled, a 5xx, the run cancelled) shows nothing of its
-			// keys, and dataUnder took it for no data seen, so the backup
-			// was stored under that key unchecked. As above, it is the
-			// run's error; data stored over, or a HEAD S3 refused
-			// (keyUnshown), and data under more than one key, are judged
-			// as there.
-			var keys *manifest.CompactionKeysError
-			if kerr != nil && !keyUnshown(kerr) && !errors.As(kerr, &keys) {
-				return manifest.StoredSSE{}, fmt.Errorf("--trust-plaintext-manifest let the manifest of upload %s, %s, "+
-					"through, and whether the backup of the version's manifest s3://%s/%s, stored as that manifest is, "+
-					"under KMS key %s, would be under a key none of the compaction's data is under can't be told: %w",
-					id, at, t.judge.bucket, origKey, asRead.KMSKeyID, kerr)
-			}
-			if seen, under := dataUnder(enc, unkeyed, kerr, asRead.KMSKeyID); seen && !under {
-				if err := t.refuseWritersKey(ctx, "the backup of its manifest", merged, origKey,
-					asRead.KMSKeyID); err != nil {
-					return manifest.StoredSSE{}, err
+		asRead = manifest.StoredSSEOf(head)
+	}
+	if asRead.KMS() {
+		enc, unkeyed, kerr := found()
+		// Round 2, 2: a HEAD of the data that failed otherwise
+		// (throttled, a 5xx, the run cancelled) shows nothing of its
+		// keys, and dataUnder took it for no data seen, so the backup
+		// was stored under that key unchecked. As above, it is the
+		// run's error; data under more than one key is judged as there.
+		var keys *manifest.CompactionKeysError
+		if kerr != nil && !keyUnshown(kerr) && !errors.As(kerr, &keys) {
+			return manifest.StoredSSE{}, fmt.Errorf("--trust-plaintext-manifest let the manifest of upload %s, %s, "+
+				"through, and whether the backup of the version's manifest s3://%s/%s, stored as that manifest is, "+
+				"under KMS key %s, would be under a key none of the compaction's data is under can't be told: %w",
+				id, at, t.judge.bucket, origKey, asRead.KMSKeyID, kerr)
+		}
+		seen, under := dataUnder(enc, unkeyed, kerr, asRead.KMSKeyID)
+		if keyUnshown(kerr) {
+			// Round 3, 1: data stored over, or a HEAD S3 refused, shows
+			// no key, so nothing shows that manifest's key to be the
+			// data's: only the operator vouches for it.
+			seen, under = true, false
+		}
+		if seen && !under {
+			if err := t.refuseWritersKey(ctx, "the backup of its manifest", merged, origKey,
+				asRead.KMSKeyID); err != nil {
+				var w *writersKeyError
+				if errors.As(err, &w) && keyUnshown(kerr) {
+					w.unshown = kerr
 				}
+				return manifest.StoredSSE{}, err
 			}
 		}
 	}

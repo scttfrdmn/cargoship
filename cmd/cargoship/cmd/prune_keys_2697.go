@@ -130,14 +130,23 @@ func (k *pruneKeys) resolve(ctx context.Context, name, id string) (string, error
 // could the backup an undo stores back.
 type writersKeyError struct {
 	what, upload, bucket, at, key, why string
+	// unshown is, when the key of the data the compaction names can't be
+	// shown (keyUnshown), why: data stored over, or a HEAD S3 refused (the
+	// #2697 review, round 3, 1). Nothing then shows that key to be the data's.
+	unshown error
 }
 
 // Error returns the refusal, which names the key and the flag that takes it.
 func (e *writersKeyError) Error() string {
-	return fmt.Sprintf("%s would be stored as the manifest s3://%s/%s is, under KMS key %s, and none of the data "+
-		"the compaction names is under that key: only whoever stored that manifest vouches for it, as %s. Stored "+
+	data := "none of the data the compaction names is under that key"
+	if e.unshown != nil {
+		data = fmt.Sprintf("nothing shows the data the compaction names to be under that key, as which key it is "+
+			"under can't be shown (%v)", e.unshown)
+	}
+	return fmt.Sprintf("%s would be stored as the manifest s3://%s/%s is, under KMS key %s, and %s: only whoever "+
+		"stored that manifest vouches for it, as %s. Stored "+
 		"under it, the compaction of upload %s, the one manifest of the versions prune deletes, or its backup, could "+
 		"be read only while that key's owner let you (#2697). If the key is yours, pass --kms-key-id %s; if it isn't, "+
-		"find out where that manifest came from before you prune", e.what, e.bucket, e.at, e.key, e.why, e.upload,
-		shellArg(e.key))
+		"find out where that manifest came from before you prune", e.what, e.bucket, e.at, e.key, data, e.why,
+		e.upload, shellArg(e.key))
 }
