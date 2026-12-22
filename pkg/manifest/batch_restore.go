@@ -329,10 +329,9 @@ type SelectiveExtractor struct {
 	keysMu sync.Mutex
 	keys   *ObjectKeys
 
-	// chunks is the manifest's chunks by S3Key (chunkAt), built on first
-	// use; chunksMu guards it.
-	chunksMu sync.Mutex
-	chunks   map[string]*ChunkEntry
+	// bounds is the bound on the decode of each of the manifest's chunks
+	// (#2701), built on first use.
+	bounds chunkBounds
 
 	// verify enables restore-time integrity checking: each restored file's
 	// content is hashed and compared to the manifest's recorded checksum, and a
@@ -4563,7 +4562,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 	// under verification: --no-verify restores the stored bytes as they are.
 	// The proof's drain below reads r, the stored bytes, not decoded.
 	if se.verify {
-		decoded = decodeBounded(decoded, se.chunkAt(s3Key))
+		decoded = decodeBounded(decoded, se.bounds.of(se.manifest, s3Key))
 	}
 	tarReader = tar.NewReader(decoded)
 	if se.failing != nil {
