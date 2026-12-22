@@ -571,10 +571,14 @@ type rootedClaim struct {
 // deleted its manifest, which left them billed with nothing naming them.
 // The review: and one that names them, since an upload names its objects
 // predictably (shard-0/chunk-0.tar.zst). So it shows another's only an
-// object it names at the size the listing shows, where it records one, and
-// whose bytes match a checksum it records: evidence one who may store
-// objects but not list or read them can't give. One who may read them too
-// can still give it.
+// object it names at the size the listing shows, and at the ETag the listing
+// shows where it records one: evidence one who may store objects but not
+// list them can't give. Round 2: no object there is read, since a scuttle,
+// a dry run too, that read each one such a manifest names would take hours
+// and cost transfer over a large copy, and couldn't read one in GLACIER or
+// one it may not read. One who may list the objects can give the evidence,
+// and so clear the root: that leaves the upload's objects billed with
+// nothing naming them, as #2713 did, but deletes none of them.
 func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, root string, objects []string,
 	listed map[string]rootedListed, more bool, listErr error) rootedClaim {
 	if listErr != nil {
@@ -610,7 +614,7 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 			continue
 		}
 		c.manifests = append(c.manifests, rootedOther{key: k, upload: m.UploadID})
-		rootedNamedBy(ctx, client, bucket, m, root, listed, verdicts)
+		rootedNamedBy(m, root, listed, verdicts)
 	}
 	for _, k := range objects {
 		if v := verdicts[k]; rootedOwnShaped(root, k) && !v.credited {
@@ -634,7 +638,7 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 		others = append(others, fmt.Sprintf("s3://%s/%s, of upload %s", bucket, o.key, o.upload))
 	}
 	c.why = fmt.Sprintf("objects there shaped as an upload's own aren't named by the manifest of another upload stored there "+
-		"(%s), at the size the listing shows and a checksum their bytes match, so they are taken as its own: anyone who may "+
+		"(%s), at the size the listing shows, and the ETag where it records one, so they are taken as its own: anyone who may "+
 		"store objects under the prefix can store such a manifest, naming objects by the names an upload gives them",
 		strings.Join(others, "; "))
 	for _, h := range c.held[:min(len(c.held), rootedSweepNamed)] {
@@ -668,17 +672,14 @@ func rootedHeldObjects(bucket string, held []rootedHeld) string {
 // such manifest, proves better keeps that verdict. m is changed (#2713).
 //
 // The review: a key alone shows nothing, since an upload names its objects
-// predictably. A chunk is judged by its entry (ChunkEntry): the size its
-// writer recorded it wrote (manifest.StoredChunkSize, its CompressedSize)
-// against the size listed, then its bytes against its Checksum, or each
-// frame's (FrameEntry.Checksum), as deep verify proves a chunk
-// (manifest.ProveChunkObject). A direct upload's file is judged by its
-// entry (FileEntry): its Size and, where it records one, its ObjectETag
-// against the listing, then its bytes against its Checksum
-// (manifest.ProveFileObject). A chunked file's key names its chunk, which
-// the chunk's entry judges.
-func rootedNamedBy(ctx context.Context, client reconcileClient, bucket string, m *manifest.Manifest, root string,
-	listed map[string]rootedListed, verdicts map[string]rootedVerdict) {
+// predictably. Round 2: an object is judged by the listing alone, and none
+// is read. A chunk is judged by its entry (ChunkEntry): the size its writer
+// recorded it wrote (manifest.StoredChunkSize, its CompressedSize) against
+// the size listed; one whose entry doesn't show its writer recorded that
+// is held. A direct upload's file is judged by its entry (FileEntry): its
+// Size and, where it records one, its ObjectETag against the listing. A
+// chunked file's key names its chunk, which the chunk's entry judges.
+func rootedNamedBy(m *manifest.Manifest, root string, listed map[string]rootedListed, verdicts map[string]rootedVerdict) {
 	by := m.UploadID
 	_, id := path.Split(strings.TrimSuffix(root, "/"))
 	manifest.RelocateUploadID(m, id)
@@ -698,12 +699,8 @@ func rootedNamedBy(ctx context.Context, client reconcileClient, bucket string, m
 		}
 		return found
 	}
-	judge := func(k string, prove func(rootedListed) rootedVerdict) {
-		cur, ok := verdicts[k]
-		if ok && cur.credited {
-			return
-		}
-		if v := prove(listed[k]); !ok || v.credited {
+	judge := func(k string, v rootedVerdict) {
+		if cur, ok := verdicts[k]; !ok || !cur.credited && v.credited {
 			verdicts[k] = v
 		}
 	}
@@ -714,14 +711,14 @@ func rootedNamedBy(ctx context.Context, client reconcileClient, bucket string, m
 		c := &m.Chunks[i]
 		for _, k := range keysOf(c.S3Key) {
 			chunks[k] = true
-			judge(k, func(o rootedListed) rootedVerdict {
-				if n := manifest.StoredChunkSize(c, m.Version); n > 0 && n != o.size {
-					return rootedVerdict{why: fmt.Sprintf("which %s records at %d bytes, where S3 lists %d", of, n, o.size)}
-				}
-				return proveRootedObject(ctx, client, bucket, k, o, of, func(r io.Reader) (bool, bool, error) {
-					return manifest.ProveChunkObject(r, c, m.ChecksumAlgorithm)
-				})
-			})
+			switch n, o := manifest.StoredChunkSize(c, m.Version), listed[k]; {
+			case n == 0:
+				judge(k, rootedVerdict{why: "which " + of + " records no stored size of"})
+			case n != o.size:
+				judge(k, rootedVerdict{why: fmt.Sprintf("which %s records at %d bytes, where S3 lists %d", of, n, o.size)})
+			default:
+				judge(k, rootedVerdict{credited: true})
+			}
 		}
 	}
 	for i := range m.Files {
@@ -730,92 +727,21 @@ func rootedNamedBy(ctx context.Context, client reconcileClient, bucket string, m
 			if chunks[k] {
 				continue
 			}
-			judge(k, func(o rootedListed) rootedVerdict {
-				if f.Size != o.size {
-					return rootedVerdict{why: fmt.Sprintf("which %s records at %d bytes, where S3 lists %d", of, f.Size, o.size)}
+			o := listed[k]
+			if f.Size != o.size {
+				judge(k, rootedVerdict{why: fmt.Sprintf("which %s records at %d bytes, where S3 lists %d", of, f.Size, o.size)})
+				continue
+			}
+			if want, got := strings.Trim(f.ObjectETag, "\""), strings.Trim(o.etag, "\""); want != "" && want != got {
+				listed := "none"
+				if got != "" {
+					listed = strconv.Quote(got)
 				}
-				if want, got := strings.Trim(f.ObjectETag, "\""), strings.Trim(o.etag, "\""); want != "" && want != got {
-					listed := "none"
-					if got != "" {
-						listed = strconv.Quote(got)
-					}
-					return rootedVerdict{why: fmt.Sprintf("which %s records at the ETag %q, where S3 lists %s", of, want, listed)}
-				}
-				return proveRootedObject(ctx, client, bucket, k, o, of, func(r io.Reader) (bool, bool, error) {
-					return manifest.ProveFileObject(r, f, m.ChecksumAlgorithm)
-				})
-			})
+				judge(k, rootedVerdict{why: fmt.Sprintf("which %s records at the ETag %q, where S3 lists %s", of, want, listed)})
+				continue
+			}
+			judge(k, rootedVerdict{credited: true})
 		}
-	}
-}
-
-// proveRootedObject reads the object at key k, listed as o, through prove
-// (manifest.ProveChunkObject or ProveFileObject) for rootedNamedBy, with a
-// GET only when its entry records a checksum to compare: proven when its
-// bytes match it, a stray when they don't, and unproven when it records
-// none, or the object can't be read, or holds another size than listed,
-// read to one byte past it, so it changed since.
-func proveRootedObject(ctx context.Context, client reconcileClient, bucket, k string, o rootedListed, of string,
-	prove func(io.Reader) (proven, recorded bool, err error)) rootedVerdict {
-	obj := &lazyObject{open: func() (io.ReadCloser, error) {
-		out, err := client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(k)})
-		if err != nil {
-			return nil, err
-		}
-		return out.Body, nil
-	}}
-	defer obj.close()
-	r := &countingReader{r: io.LimitReader(obj, o.size+1)}
-	proven, recorded, err := prove(r)
-	switch {
-	case !recorded:
-		return rootedVerdict{why: "which " + of + " records no checksum of"}
-	case err != nil:
-		return rootedVerdict{why: fmt.Sprintf("which can't be read to compare with the checksum %s records (%v)", of, err)}
-	case r.n != o.size:
-		return rootedVerdict{why: "which changed since it was listed"}
-	case !proven:
-		return rootedVerdict{why: "whose bytes don't match the checksum " + of + " records"}
-	}
-	return rootedVerdict{credited: true}
-}
-
-// countingReader counts what is read of r.
-type countingReader struct {
-	r io.Reader
-	n int64
-}
-
-// Read implements io.Reader.
-func (c *countingReader) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	c.n += int64(n)
-	return n, err
-}
-
-// lazyObject reads the body open returns, which it calls on the first
-// read, so that an object nothing reads isn't fetched.
-type lazyObject struct {
-	open func() (io.ReadCloser, error)
-	body io.ReadCloser
-	err  error
-}
-
-// Read implements io.Reader.
-func (l *lazyObject) Read(p []byte) (int, error) {
-	if l.body == nil && l.err == nil {
-		l.body, l.err = l.open()
-	}
-	if l.err != nil {
-		return 0, l.err
-	}
-	return l.body.Read(p)
-}
-
-// close closes the body, once one was opened.
-func (l *lazyObject) close() {
-	if l.body != nil {
-		_ = l.body.Close()
 	}
 }
 

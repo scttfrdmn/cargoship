@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -135,7 +136,7 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		want      []string
 		notWant   []string
 		notListed []string // prefixes that are never listed
-		notGot    []string // objects that are never read
+		glacier   []string // objects stored in GLACIER, not restored
 	}{
 		{name: "a resume of an upload to s3://b//p", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", chunk, "/p/uploads/V/shard-0/chunk-1.tar.zst"},
@@ -360,26 +361,18 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		// V's chunk by the name A gives its first chunk, read as a copy there
 		// is (re-keyed to V), credited it to A, and the scuttle deleted V's
 		// manifest and closed V's entry. Round 2: each object held is named
-		// with why, and no command deletes it, since it may be A's.
-		{name: "another upload's manifest under the rooted root that names V's chunk by its name, recording no checksum",
+		// with why, and no command deletes it, since it may be A's. An object
+		// is judged by the listing alone, and none is read: the size its
+		// entry records its writer wrote (manifest.StoredChunkSize).
+		{name: "another upload's manifest under the rooted root that names V's chunk by its name, recording no stored size",
 			sweep:  "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
 				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p",
 					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes))})},
 			want: []string{"aren't named by the manifest of another upload stored there (s3://b//p/uploads/V/manifest.json, of " +
-				"upload A), at the size the listing shows", "(s3://b/" + chunk + ", which the manifest of upload A records no checksum of)",
-				"Nothing was deleted", checkV("manifest.json")},
-			notWant: []string{"delete-object", scuttleV},
-			notGot:  []string{chunk}},
-		{name: "another upload's manifest under the rooted root that names V's chunk by its name, at its size, with another checksum",
-			sweep:  "p/",
-			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
-			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
-				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p",
-					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes)), Checksum: otherSum})},
-			want: []string{"(s3://b/" + chunk + ", whose bytes don't match the checksum the manifest of upload A records)",
-				checkV("manifest.json")},
+				"upload A), at the size the listing shows", "(s3://b/" + chunk + ", which the manifest of upload A records no " +
+				"stored size of)", "Nothing was deleted", checkV("manifest.json")},
 			notWant: []string{"delete-object", scuttleV}},
 		{name: "another upload's manifest under the rooted root that names V's chunk by its name, at another size", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
@@ -387,16 +380,39 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p",
 					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes)) + 1, Checksum: vSum})},
 			want: []string{fmt.Sprintf("(s3://b/%s, which the manifest of upload A records at %d bytes, where S3 lists %d)", chunk,
-				len(vBytes)+1, len(vBytes)), checkV("manifest.json")},
-			notWant: []string{"delete-object", scuttleV},
-			notGot:  []string{chunk}},
+				len(vBytes)+1, len(vBytes)), "Nothing was deleted", checkV("manifest.json")},
+			notWant: []string{"delete-object", scuttleV}},
+		// The residual: one who may list V's chunk can record its size. The
+		// root is cleared, which leaves V's chunk billed with nothing naming
+		// it, as #2713 did, but deletes nothing of it.
+		{name: "another upload's manifest under the rooted root that names V's chunk by its name, at its size, with another checksum",
+			sweep:  "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
+				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p",
+					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes)), Checksum: otherSum})}},
 		{name: "another upload's manifest under the rooted root that names V's chunk by its name, at its size and checksum",
 			sweep:  "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
-			// The residual: one who may read V's chunk can record its checksum.
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
 				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p",
 					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes)), Checksum: vSum})}},
+		// #2713 review round 2: a genuine copy is credited whether or not its
+		// entries record a checksum, and whatever class its objects are in,
+		// since none is read: a chunk with a frame index and no whole-object
+		// checksum, and one in GLACIER, which S3 refuses a GET of.
+		{name: "a copy of another upload under the rooted root whose chunk records frames and no checksum", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
+				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p", manifest.ChunkEntry{S3Key: predictable,
+					CompressedSize: int64(len(vBytes)), Frames: []manifest.FrameEntry{{CompressedSize: int64(len(vBytes)),
+						UncompressedSize: 1}}})}},
+		{name: "a copy of another upload under the rooted root whose chunk is in GLACIER", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
+				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p",
+					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes)), Checksum: vSum})},
+			glacier: []string{chunk}},
 		// #2667 review round 5, B9: upload V's own manifest under its rooted
 		// root, which records "/p", shows the objects there V's: that is what
 		// the root holds of an upload a release before v0.44.0 stored for
@@ -450,7 +466,11 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 				if body, ok := tc.bodies[k]; ok {
 					size = int64(len(body)) // #2713 review: as a copy's manifest records it
 				}
-				f.put("b", k, size, s3types.ObjectStorageClassStandard, cleanedAt)
+				class := s3types.ObjectStorageClassStandard
+				if slices.Contains(tc.glacier, k) {
+					class = s3types.ObjectStorageClassGlacier
+				}
+				f.put("b", k, size, class, cleanedAt)
 			}
 			ctx := context.Background()
 			before, err := listObjectsUnder(ctx, f, "b", []string{tc.sweep})
@@ -459,6 +479,9 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 				f.deniedPrefixes[d] = true
 			}
 			var c reconcileClient = f
+			if tc.glacier != nil {
+				c = archivedGetter{f, tc.glacier}
+			}
 			if tc.scopedAll {
 				c = rootedDeniedLister{f}
 			}
@@ -469,8 +492,10 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			for _, p := range tc.notListed {
 				assert.NotContains(t, f.listed, p, "never listed")
 			}
-			for _, k := range tc.notGot {
-				assert.NotContains(t, f.got, k, "never read")
+			// #2713 review round 2: only manifests are read; an object there
+			// is judged by the listing.
+			for _, k := range f.got {
+				assert.True(t, manifest.IsManifestObjectName(path.Base(k)), "%s is read", k)
 			}
 			if tc.want == nil {
 				require.NoError(t, err)
@@ -529,6 +554,24 @@ func (r rootedDeniedLister) ListObjectsV2(ctx context.Context, in *s3.ListObject
 
 // throttlingLister is f with S3 throttling a listing of each of throttled,
 // "bucket/prefix" (SlowDown): a failure that is no denial.
+// archivedGetter is f with each GET of an object in archived refused, as S3
+// refuses that of a GLACIER object that isn't restored: InvalidObjectState
+// (#2713 review round 2).
+type archivedGetter struct {
+	*fakeBuckets
+	archived []string
+}
+
+func (a archivedGetter) GetObject(ctx context.Context, in *s3.GetObjectInput, opts ...func(*s3.Options)) (*s3.GetObjectOutput,
+	error) {
+	if k := aws.ToString(in.Key); slices.Contains(a.archived, k) {
+		a.got = append(a.got, k)
+		return nil, &s3types.InvalidObjectState{Message: aws.String("The operation is not valid for the object's storage class"),
+			StorageClass: s3types.StorageClassGlacier}
+	}
+	return a.fakeBuckets.GetObject(ctx, in, opts...)
+}
+
 type throttlingLister struct {
 	*fakeBuckets
 	throttled []string

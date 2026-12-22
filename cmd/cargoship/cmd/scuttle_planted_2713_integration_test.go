@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -30,8 +33,10 @@ import (
 // names the chunk and deletes nothing. The review: and one that names the
 // chunk by the name upload A gives it, which an upload's names make
 // predictable, read as a copy there is, re-keyed to V, did the same. It
-// clears an object only at the size the listing shows and a checksum its
-// bytes match.
+// clears an object only at the size the listing shows, as its writer
+// recorded it wrote it. Round 2: no object there is read, so one in GLACIER,
+// which S3 refuses a GET of, is judged as any other; and one who may list
+// the chunk can record its size, which clears the root (the residual).
 func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 	e := newVersionedUploadEmulator(t)
 	deletionStore(t)
@@ -48,6 +53,10 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 		require.NoError(t, err)
 	}
 	put(chunk, vData)
+	// The chunk is in GLACIER, not restored: each GET of it is refused, and
+	// counted.
+	var gets atomic.Int64
+	archivedChunkGets(t, chunk, &gets)
 	// byName is the chunk as upload A's manifest names it, by the name A
 	// gives its first chunk of shard 0 numbered 9.
 	byName := func(c manifest.ChunkEntry) []manifest.ChunkEntry {
@@ -69,7 +78,7 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 	}{
 		{name: "naming nothing", why: "which no other upload's manifest there names"},
 		{name: "naming V's chunk by its name, at its size", chunks: byName(manifest.ChunkEntry{CompressedSize: int64(len(vData))}),
-			why: "which the manifest of upload A records no checksum of"},
+			why: "which the manifest of upload A records no stored size of"},
 		{name: "naming V's chunk by its name, at another size",
 			chunks: byName(manifest.ChunkEntry{CompressedSize: int64(len(vData)) + 1, Checksum: hex.EncodeToString(otherSum[:])}),
 			why:    fmt.Sprintf("which the manifest of upload A records at %d bytes, where S3 lists %d", len(vData)+1, len(vData))},
@@ -79,6 +88,7 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 			Chunks: plant.chunks}).ToJSON()
 		require.NoError(t, err)
 		put(root+manifest.ManifestFileName, string(planted))
+		gets.Store(0)
 		manifests := e.keysUnder(t, prefix, id)
 		require.NotEmpty(t, manifests)
 		rooted := e.keys(t, strings.TrimSuffix(root, "/"))
@@ -100,6 +110,48 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 			assert.ElementsMatch(t, rooted, e.keys(t, strings.TrimSuffix(root, "/")), "%s %v: and what is under the rooted root",
 				plant.name, args)
 			assert.Len(t, openEntriesOf(t, id), 1, "%s %v: V's entry stays open", plant.name, args)
+			assert.Zero(t, gets.Load(), "%s %v: the chunk isn't read", plant.name, args)
 		}
 	}
+
+	// The residual: a manifest that names the chunk at the size the listing
+	// shows clears the root, whatever checksum it records, since nothing
+	// there is read: V's chunk stays, billed, with nothing naming it.
+	planted, err := (&manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "A", Bucket: e.bucket, Prefix: "/" + prefix,
+		SourcePath: "/src", ChecksumAlgorithm: manifest.ChecksumAlgorithmSHA256, TotalChunks: 1,
+		Chunks: byName(manifest.ChunkEntry{CompressedSize: int64(len(vData)), Checksum: hex.EncodeToString(otherSum[:])})}).ToJSON()
+	require.NoError(t, err)
+	put(root+manifest.ManifestFileName, string(planted))
+	gets.Store(0)
+	rooted := e.keys(t, strings.TrimSuffix(root, "/"))
+	for _, args := range [][]string{{"--dry-run"}, {"--force"}} {
+		out, err := runOut(t, NewScuttleCmd(), append([]string{"--bucket", e.bucket, "--prefix", prefix, "--region", testRegion},
+			args...)...)
+		require.NoError(t, err, "%v: a manifest at the chunk's size credits it:\n%s", args, out)
+		assert.Zero(t, gets.Load(), "%v: the chunk isn't read", args)
+		assert.ElementsMatch(t, rooted, e.keys(t, strings.TrimSuffix(root, "/")), "%v: nothing under the rooted root is deleted", args)
+	}
+	assert.Empty(t, e.keysUnder(t, prefix, id), "V's manifest is deleted")
+	assert.Empty(t, openEntriesOf(t, id), "and its entry closed")
+}
+
+// archivedChunkGets answers each GET of key as S3 answers one of a GLACIER
+// object that isn't restored, 403 InvalidObjectState, and counts them in
+// gets (#2713 review round 2).
+func archivedChunkGets(t *testing.T, key string, gets *atomic.Int64) {
+	t.Helper()
+	proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, key) {
+			return false
+		}
+		gets.Add(1)
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>InvalidObjectState</Code>`+
+			`<Message>The operation is not valid for the object's storage class</Message>`+
+			`<StorageClass>GLACIER</StorageClass><RequestId>cargoship-test-2713</RequestId></Error>`)
+		return true
+	})
+	cargoconfig.ClearGlobalCache()
+	t.Cleanup(cargoconfig.ClearGlobalCache)
 }

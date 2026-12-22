@@ -159,18 +159,20 @@ manifest cleared the whole root, so one that named nothing let the scuttle close
 the upload's entry and delete its manifest, which left its objects billed with
 nothing naming them. An upload names its objects predictably (`shard-0/chunk-0.tar.zst`),
 so a name alone shows nothing either. The manifest has to record each object at the
-size the listing shows, and at the ETag the listing shows if it records one, and its
-bytes have to match a checksum the manifest records: a chunk's, or each of its frames'
-(as `verify --deep` checks them), or a direct upload file's. The scuttle reads each such
-object to compare. An object the manifest records no checksum of, or that can't be
-read, refuses the scuttle too, and the refusal says why. Someone who may store objects
-under `p` but not list or read them can't give that evidence. Someone who may also read
-them can. For such a root, the refusal names each object it holds and why: the manifest doesn't
-name it, or records another size, ETag or checksum, or records no checksum. It gives no
-command that deletes anything there. A scuttle of the root would delete the other
-upload's manifest and copy too, and an object can be that copy's even when its ETag
-differs, since a copy or SSE-KMS gives the same bytes a new ETag. Instead, the
-refusal tells you to check whose the objects are. If the manifest isn't a genuine
+size the listing shows: a chunk at the size its writer recorded it wrote (a manifest
+of format 2.1 or later records that of a chunk with a checksum or a frame index), or a
+direct upload's file at its size, and at the ETag the listing shows if the manifest
+records one. The scuttle judges by the listing alone and reads no object, so a dry run
+costs no transfer, and an object in GLACIER or one you may not read is judged as any
+other. Someone who may store objects under `p` but not list them can't give that
+evidence. Someone who may also list them can, and so clear the root: that leaves the
+upload's objects billed with nothing naming them, but deletes none of them. For such a
+root, the refusal names each object it holds and why: the manifest doesn't name it,
+records another size or ETag, or records no stored size of a chunk. It gives no command
+that deletes anything there. A scuttle of the root would delete the other upload's
+manifest and copy too, and an object can be that copy's even when its ETag differs from
+the one the manifest records, since a copy or SSE-KMS gives the same bytes a new ETag.
+Instead, the refusal tells you to check whose the objects are. If the manifest isn't a genuine
 upload's, delete it and scuttle again. If it is, move that upload's copy (its manifest
 and every object it names) out of the root first, for example to that upload's own
 root, and scuttle again. A manifest there that records the upload's own ID shows the
