@@ -91,6 +91,12 @@ func TestPrune_StoresTheCompactionAsItsDataIsStored(t *testing.T) {
 // manifest was, not under its data's key, so no key needs showing: prune
 // compacts it, and a read without the flag refuses it as before. Without
 // the flag the chain is refused, with nothing changed.
+//
+// The #2697 review, round 3, 1: the backup is stored as v2's manifest is,
+// under the dataset's key, and with the key of the data unshown, nothing
+// shows that key to be the data's. So with the flag alone prune refuses,
+// exit 1, with nothing changed, naming the key and --kms-key-id; with the
+// key vouched for, it compacts as before.
 func TestPrune_RefusesUpFrontAKeyItCantShow(t *testing.T) {
 	e := newUploadEmulator(t)
 	key := e.newKey(t)
@@ -113,11 +119,20 @@ func TestPrune_RefusesUpFrontAKeyItCantShow(t *testing.T) {
 	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 	assert.Equal(t, before, e.keys(t, prefix), "nothing written or deleted")
 
+	out, err = e.prune2614(t, prefix, v1.DatasetID, "--trust-plaintext-manifest")
+	t.Log(out)
+	require.Error(t, err, "the backup's key is one nothing shows to be the data's:\n%s", out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "the backup of its manifest would be stored as")
+	assert.ErrorContains(t, err, "under KMS key "+key)
+	assert.ErrorContains(t, err, "--kms-key-id "+key)
+	assert.Equal(t, before, e.keys(t, prefix), "nothing written or deleted")
+
 	// The #2638 review, round 5, B1: never under its data's key. v2's
 	// manifest, which the flag let through, is under the dataset's key, and
 	// the key of the compaction's data can't be shown, so it is stored with
 	// SSE-S3.
-	out, err = e.prune2614(t, prefix, v1.DatasetID, "--trust-plaintext-manifest")
+	out, err = e.prune2614(t, prefix, v1.DatasetID, "--trust-plaintext-manifest", "--kms-key-id", key)
 	t.Log(out)
 	require.NoError(t, err, out)
 	require.Contains(t, out, "Compacted upload")
