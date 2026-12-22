@@ -318,13 +318,9 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 			// root, of the dataset at q, too.
 			roots, ts := upperRoots(o.key)
 			for i := 0; held == "" && i < len(roots); i++ {
-				live, ok := trees[ts[i]]
-				if !ok {
-					if live, err = treeHolding(ctx, client, stored, bucket, ts[i]); err != nil {
-						return j, unable(o.key, "whether a manifest is stored in an upload root of the tree holding",
-							err)
-					}
-					trees[ts[i]] = live
+				live, err := treesHolding(ctx, client, stored, bucket, ts[i], trees)
+				if err != nil {
+					return j, unable(o.key, "whether a manifest is stored in an upload root of the tree holding", err)
 				}
 				if i == 0 || live != "" {
 					o.upper, o.upperTree, o.upperLive = roots[i], ts[i], live
@@ -403,13 +399,49 @@ func upperRoots(key string) (roots, trees []string) {
 	return roots, trees
 }
 
-// treeHolding returns a root of tree, an uploads/ tree of bucket, that holds
-// a manifest, final or partial, "" for none: a LIST of tree for its roots, one
-// per 1,000, and one of each root until one holds one
-// (manifest.StoredUploads), stored caching each (the #2769 review, finding
-// 1). Whether a manifest stored there names an object takes a GET of every
+// treesHolding returns a root of tree, an uploads/ tree of bucket, or of
+// another spelling of it (treeForms), that holds a manifest, final or
+// partial, "" for none: a LIST of each spelling for its roots, one per 1,000,
+// and one of each root until one holds one (manifest.StoredUploads), stored
+// caching each, and listed each spelling's answer (the #2769 review, finding
+// 1, and round 2, finding 2). Whether a manifest stored there names an object takes a GET of every
 // one, so the prune doesn't ask that: a dataset at the tree's base is
 // stored, and an object in one of its roots may be its data.
+func treesHolding(ctx context.Context, client *s3.Client, stored *manifest.StoredUploads, bucket, tree string,
+	listed map[string]string) (string, error) {
+	for _, f := range treeForms(tree) {
+		live, ok := listed[f]
+		if !ok {
+			var err error
+			if live, err = treeHolding(ctx, client, stored, bucket, f); err != nil {
+				return "", err
+			}
+			listed[f] = live
+		}
+		if live != "" {
+			return live, nil
+		}
+	}
+	return "", nil
+}
+
+// treeForms returns tree, "<base>/uploads/", and each spelling of it a
+// lister walks, manifest.UploadsPrefixes of its base (the #2769 review,
+// round 2, finding 2): a dataset's manifests in q/uploads/ and a root of it
+// in q//uploads/, as a version a prune compacted names its ancestors' at the
+// keys they were stored at, are one dataset's.
+func treeForms(tree string) []string {
+	forms := []string{tree}
+	for _, f := range manifest.UploadsPrefixes(strings.TrimSuffix(tree, "uploads/")) {
+		if f != tree {
+			forms = append(forms, f)
+		}
+	}
+	return forms
+}
+
+// treeHolding returns a root of tree that holds a manifest, as
+// treesHolding asks of one spelling of it.
 func treeHolding(ctx context.Context, client *s3.Client, stored *manifest.StoredUploads, bucket,
 	tree string) (string, error) {
 	p := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),

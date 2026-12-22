@@ -731,7 +731,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   `q/uploads/<id>/uploads/` is in one of `q/uploads/` too): a dataset is stored
   there, and the object may be its data. Telling whether one of its manifests
   names the object would take a GET of each, so prune asks only whether one is
-  stored: a LIST of each tree, and one of each root in it until one holds a
+  stored: a LIST of each tree, in both its spellings (`q/uploads/` and the
+  pre-#1012 `q//uploads/`), and one of each root in it until one holds a
   manifest. Where none
   does, the flag deletes it, as the genuine layout above needs. It never
   deletes another upload's object, in the root of an upload whose manifest is

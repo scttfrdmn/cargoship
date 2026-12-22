@@ -471,3 +471,37 @@ func TestPrune_TheFlagKeepsAPriorKeyInAnOuterStoredDatasetsRoot(t *testing.T) {
 	assert.Contains(t, bucketKeys2734(t, e), c.victim, "the dataset at q2769n's chunk survives")
 	restoresUpper2769(t, e, base, up)
 }
+
+// TestPrune_TheFlagKeepsAnObjectInAStoredDatasetsTwinRoot pins the #2769
+// review, round 2, finding 2: an object at a key in the pre-#1012 spelling
+// of a root, q2769t//uploads/<P>/, P a version of the dataset at q2769t
+// that a prune compacted, had only q2769t//uploads/ listed, while that
+// dataset's manifests are in q2769t/uploads/. A version planted at the
+// bucket root, which names any key by its full key, named it, and
+// --allow-outside-objects deleted it. Now both spellings of the tree are
+// listed, and the object is kept, and the dataset at q2769t restores.
+func TestPrune_TheFlagKeepsAnObjectInAStoredDatasetsTwinRoot(t *testing.T) {
+	e := newUploadEmulator(t)
+	const base = "q2769t"
+	up := e.compactedDataset2769(t, base)
+	victim := base + "//uploads/" + up[0].UploadID + "/shard-0/chunk-0.tar.zst"
+	e.putObject(t, victim, "cargoship-test 2769: the compacted dataset's chunk, at its pre-#1012 key\n")
+	v1, _ := e.datasetOf2662(t, "")
+	e.plantKey2662(t, "", v1, victim)
+	url := "s3://" + e.bucket
+
+	out, err := runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", v1.DatasetID, "--keep-last", "1",
+		"--allow-outside-objects", "--dry-run", "--region", testRegion)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Not deleted: 1 object(s)", "the victim is kept")
+	assert.Contains(t, out, "s3://"+e.bucket+"/"+victim, "and named")
+	assert.NotContains(t, out, "Outside: ", "nothing outside is deleted")
+
+	out, err = runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", v1.DatasetID, "--keep-last", "1",
+		"--allow-outside-objects", "--force", "--region", testRegion)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, bucketKeys2734(t, e), victim, "the dataset at q2769t's chunk survives")
+	restoresUpper2769(t, e, base, up)
+}
