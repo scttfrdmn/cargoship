@@ -428,7 +428,9 @@ func judgeAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, re
 // before #2052 stored under its prefix as path.Join cleaned it again too, as
 // a read of that version judges them (markOwnCleanedRootsOfView): a view
 // read back read them there with no check, after a manifest planted under
-// x//y claimed the ID of an upload stored at x/y.
+// x//y claimed the ID of an upload stored at x/y. #2778 review round 2: it
+// lists those roots once for the call, in a scope of its own, which nothing
+// keeps past it (ownRootScope).
 func MarkCachedView(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) {
 	if m == nil || c == nil {
 		return

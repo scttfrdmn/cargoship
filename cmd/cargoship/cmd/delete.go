@@ -4482,6 +4482,7 @@ func readFinalManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms
 // ID, the object each manifest was read from, with its ETag.
 func readFinalManifestSources(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
 	ids []string) ([]*manifest.Manifest, []unreadableManifest, map[string]manifest.ManifestSource) {
+	ctx = manifest.WithOwnRootScope(ctx) // #2778 review round 2: one read of them all lists their roots once
 	var manifests []*manifest.Manifest
 	var unreadable []unreadableManifest
 	sources := make(map[string]manifest.ManifestSource, len(ids))
@@ -4508,6 +4509,7 @@ func readFinalManifestSources(ctx context.Context, s3Client *s3.Client, kmsClien
 // upload's place among the dependents.
 func readPartialManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
 	ids []string) ([]*manifest.Manifest, []unreadableManifest) {
+	ctx = manifest.WithOwnRootScope(ctx) // #2778 review round 2
 	var manifests []*manifest.Manifest
 	var unreadable []unreadableManifest
 	for _, id := range ids {

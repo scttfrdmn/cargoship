@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"weak"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -51,6 +50,10 @@ import (
 // manifest there: reading them gives exactly what it says, so nothing is
 // taken from another upload, and nothing is refused (copiedHere). read
 // reads the manifest object at a key; nil reads none, and refuses.
+//
+// #2778 review round 2: the roots are listed in the scope of ctx's read
+// (ownRootScope), a chain's or a view's, once each in it, and nothing listed
+// is kept past it; a read with no scope lists for m alone, its own root.
 func markOwnCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, read func(key string) (*Manifest, error),
 	bucket, readPrefix string, m *Manifest) {
 	cleaned := cleanedPrefix(m.Prefix)
@@ -71,22 +74,25 @@ func markOwnCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, read 
 	if IsRootedPrefix(m.Prefix) && !m.readUnrooted && NormalizePrefix(readPrefix) == NormalizePrefix(m.Prefix) {
 		files = "/" + files // read as stored, rooted (#2143)
 	}
+	scope := ownRootScopeOf(ctx)
+	if scope == nil {
+		scope = &ownRootScope{}
+	}
 	at := NewObjectKeys(m, readPrefix)
 	judgeOwnRoot(ctx, c, read, bucket, m.Prefix, m.UploadID, files, own,
-		func(f *FileEntry) string { return at.Key(f.S3Key) }, ownRootManifests)
+		func(f *FileEntry) string { return at.Key(f.S3Key) }, scope)
 }
 
 // judgeOwnRoot judges own, the files a direct upload before #2052 stored
 // for upload id under prefix as path.Join cleaned it, in root files, which
-// keyOf gives the key a read reads each at, by the manifests roots finds
+// keyOf gives the key a read reads each at, by the manifests scope lists
 // in that root (markOwnCleanedRoots): none, or one that is a copy of the
 // upload's (copiedHere), leaves them read there; any other refuses them,
-// and a failure of roots other than S3's refusal does too.
+// and a failure of the listing other than S3's refusal does too.
 func judgeOwnRoot(ctx context.Context, c s3.ListObjectsV2APIClient, read func(string) (*Manifest, error),
-	bucket, prefix, id, files string, own []*FileEntry, keyOf func(*FileEntry) string,
-	roots func(context.Context, s3.ListObjectsV2APIClient, string, string, string) ([]string, error)) {
+	bucket, prefix, id, files string, own []*FileEntry, keyOf func(*FileEntry) string, scope *ownRootScope) {
 	cleaned := cleanedPrefix(prefix)
-	keys, err := roots(ctx, c, bucket, cleaned, id)
+	keys, err := scope.manifests(ctx, c, bucket, cleaned, id)
 	if err != nil {
 		// #2778 review, 3: only S3's refusal reads them unchecked, as
 		// v0.54.0 read them; any other failure is the read's.
@@ -110,8 +116,13 @@ func judgeOwnRoot(ctx context.Context, c s3.ListObjectsV2APIClient, read func(st
 // path.Join cleaned it, judged as a read of that version from readPrefix
 // judges it, by the prefix that version records and the upload ID its key
 // is in. The state never keeps the verdict, which is one listing's (#2704
-// review, 1 and 2), and the listing is made afresh, and kept for the process
-// (freshRootManifests), as freshPrefixHoldsUpload's is.
+// review, 1 and 2), and the listing is made afresh for each call, in a scope
+// of its own (ownRootScope), which nothing keeps past it (#2778 review round
+// 2, 4). #2778 review round 2, 1: round 1 walked the trees once for each
+// version, so a view of 20 made 80 LISTs. The call knows how many roots it
+// judges under each cleaned prefix before it lists any (ownRootScope.expect):
+// up to ownRootThreshold it lists each one's own root, and past them each
+// tree once.
 func markOwnCleanedRootsOfView(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) {
 	type root struct{ prefix, id string }
 	var order []root
@@ -145,13 +156,25 @@ func markOwnCleanedRootsOfView(ctx context.Context, c s3.ListObjectsV2APIClient,
 	if client, ok := c.(*s3.Client); ok && client != nil {
 		read = func(key string) (*Manifest, error) { return readManifestObject(ctx, client, bucket, key) }
 	}
+	scope := &ownRootScope{}
+	ids := map[string]map[string]bool{}
+	for _, r := range order {
+		p := cleanedPrefix(r.prefix)
+		if ids[p] == nil {
+			ids[p] = map[string]bool{}
+		}
+		ids[p][r.id] = true
+	}
+	for p, of := range ids {
+		scope.expect(bucket, p, len(of))
+	}
 	for _, r := range order {
 		files := UploadsPrefix(cleanedPrefix(r.prefix)) + r.id + "/"
 		if strings.HasPrefix(at.Key(own[r][0].S3Key), "/") {
 			files = "/" + files // read as stored, rooted (#2143)
 		}
 		judgeOwnRoot(ctx, c, read, bucket, r.prefix, r.id, files, own[r],
-			func(f *FileEntry) string { return at.Key(f.S3Key) }, freshRootManifests)
+			func(f *FileEntry) string { return at.Key(f.S3Key) }, scope)
 	}
 }
 
@@ -208,140 +231,187 @@ func readManifestObject(ctx context.Context, c *s3.Client, bucket, key string) (
 	return FromJSONCompressed(data)
 }
 
-// rootManifests is what a listing of the uploads/ trees of the datasets
-// stored at a prefix found (cleanedRootManifests, #2778 review, 2): by
-// upload ID, each upload root it read a key of in any of them, with the keys
-// of the objects with a manifest object's name (IsManifestObjectName)
-// directly in it, in tree order, none for a root that holds none.
-type rootManifests map[string][]string
+// ownRootThreshold is how many upload IDs under one prefix as path.Join
+// cleaned it a read judges by listing each one's own root in each uploads/
+// tree of the datasets stored there, four LISTs an ID, before it lists each
+// of those trees once to its end instead (ownRootScope, #2778 review round
+// 2, 2). Round 1 walked every tree to its end for any read, so a restore of
+// one version under x//y listed every root of a large dataset stored at x/y;
+// round 0 listed each version's own root, so a chain of 5,000 versions made
+// 20,000 LISTs. A read of a few versions now lists their roots alone, and one
+// of more, a long chain or a view of one, a bounded number: 4 × 8 for the
+// first eight, and one walk of each tree.
+const ownRootThreshold = 8
 
-// cleanedRootManifests lists each uploads/ tree of the datasets stored at
-// prefix (compactedRootTrees) once, as uploadsTreeHoldsManifest lists it,
-// but to its end, and returns the roots it read (#2778 review, 2).
-// markOwnCleanedRoots listed each version's own root in each tree, four
-// LISTs a version, so a chain of 5,000 versions made 20,000 where v0.54.0
-// made about 4.
-func cleanedRootManifests(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (rootManifests, error) {
-	roots := rootManifests{}
-	for _, base := range compactedRootTrees(prefix) {
-		err := walkUploadsTree(ctx, c, bucket, base, func(id, name, key string) bool {
-			keys, seen := roots[id]
-			if !strings.Contains(name, "/") && IsManifestObjectName(name) {
-				keys = append(keys, key)
-			} else if !seen {
-				keys = []string{}
-			}
-			roots[id] = keys
-			return false
-		})
-		if err != nil && !isAccessDenied(err) { // #2778 review, 3: a denied tree is one it can't tell of
-			return nil, err
-		}
-	}
-	return roots, nil
+// ownRootScope is what one read lists of the upload roots under prefixes as
+// path.Join cleaned them, to judge each version's own files a direct upload
+// before #2052 stored there (markOwnCleanedRoots, #2778 review round 2): one
+// chain read (ResolveChain), one MarkCachedView call, or one read of many
+// versions that a caller scopes (WithOwnRootScope). Within it each root is
+// listed once, and nothing it lists is kept past it (#2778 review round 2,
+// 4): round 1 kept a listing for the process, so a shell session or a
+// ghostship agent read a root as holding no manifest for as long as it ran,
+// after an upload stored its manifest there. A read with no scope has one
+// of its own.
+type ownRootScope struct {
+	mu sync.Mutex
+	of map[ownRootPlace]*ownRootListing
 }
 
-// rootListings holds the listings of cleanedRootManifests this process
-// made, per S3 client, bucket and prefix, as heldVerdicts holds
-// cachedPrefixHoldsUpload's.
-var rootListings struct {
-	sync.Mutex
-	of map[heldVerdictKey]rootManifests
+// ownRootPlace is a bucket and a prefix as path.Join cleaned it, whose
+// uploads/ trees (compactedRootTrees) an ownRootListing lists.
+type ownRootPlace struct{ bucket, prefix string }
+
+// ownRootListing is what an ownRootScope listed at one ownRootPlace.
+type ownRootListing struct {
+	asked    map[string]bool     // the upload IDs whose roots were asked of
+	expected int                 // how many a view will ask of (expect)
+	roots    map[string][]string // by upload ID, the manifest objects listed directly in its root, in tree order
+	walked   bool                // each tree was listed to its end: a root not in roots holds none
+	denied   map[string]bool     // the trees S3 refused a listing of (#2778 review round 2, 5)
+	err      error               // a listing that failed other than by S3's refusal: the read's, for each root not listed
 }
 
-// ownRootManifests returns the keys of the manifest objects directly in
-// upload root id of any uploads/ tree of the datasets stored at prefix
-// (markOwnCleanedRoots). The trees are listed once in the process for each
-// S3 client c, bucket and prefix (cleanedRootManifests); an error isn't
-// kept. A root that listing didn't read, one stored since, is listed on its
-// own (cachedRootHoldsManifest): an upload stored at the prefix since has an
-// ID a manifest read later can claim. A client that isn't an *s3.Client
-// lists each time.
-func ownRootManifests(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, id string) ([]string, error) {
-	client, ok := c.(*s3.Client)
-	var roots rootManifests
-	if ok && client != nil {
-		key := heldVerdictKey{client: weak.Make(client), bucket: bucket, prefix: prefix}
-		rootListings.Lock()
-		roots = rootListings.of[key]
-		rootListings.Unlock()
-		if roots == nil {
-			var err error
-			if roots, err = cleanedRootManifests(ctx, c, bucket, prefix); err != nil {
-				return nil, err
-			}
-			rootListings.Lock()
-			if rootListings.of == nil || len(rootListings.of) >= maxHeldVerdicts {
-				rootListings.of = map[heldVerdictKey]rootManifests{}
-			}
-			rootListings.of[key] = roots
-			rootListings.Unlock()
-		}
-	} else {
-		var err error
-		if roots, err = cleanedRootManifests(ctx, c, bucket, prefix); err != nil {
-			return nil, err
-		}
+// ownRootScopeKey is the context key of a read's ownRootScope.
+type ownRootScopeKey struct{}
+
+// WithOwnRootScope returns ctx scoped to one read of the versions read with
+// it, for the check of each version's own files a direct upload before
+// v0.52.0 stored under its prefix as path.Join cleaned it (#2738): the roots
+// of those files are listed once for the read, and nothing listed is kept
+// past it. A ctx scoped already is returned as it is. ResolveChain scopes the
+// chain it reads; a caller that reads every version of a prefix, one after
+// another, scopes them, or each lists its own root.
+func WithOwnRootScope(ctx context.Context) context.Context {
+	if ownRootScopeOf(ctx) != nil {
+		return ctx
 	}
-	if keys, seen := roots[id]; seen {
+	return context.WithValue(ctx, ownRootScopeKey{}, &ownRootScope{})
+}
+
+// ownRootScopeOf returns the ownRootScope ctx is scoped to, nil for none.
+func ownRootScopeOf(ctx context.Context) *ownRootScope {
+	s, _ := ctx.Value(ownRootScopeKey{}).(*ownRootScope)
+	return s
+}
+
+// listing returns what s listed at bucket and prefix, which s.mu guards.
+func (s *ownRootScope) listing(bucket, prefix string) *ownRootListing {
+	if s.of == nil {
+		s.of = map[ownRootPlace]*ownRootListing{}
+	}
+	at := ownRootPlace{bucket, prefix}
+	l := s.of[at]
+	if l == nil {
+		l = &ownRootListing{asked: map[string]bool{}, roots: map[string][]string{}, denied: map[string]bool{}}
+		s.of[at] = l
+	}
+	return l
+}
+
+// expect tells s that a read will ask of n upload roots under prefix, the
+// prefix as path.Join cleaned it, in bucket, as a view knows before it asks
+// (markOwnCleanedRootsOfView): over ownRootThreshold, the first ask lists
+// each tree once.
+func (s *ownRootScope) expect(bucket, prefix string, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.listing(bucket, prefix)
+	l.expected = max(l.expected, n)
+}
+
+// manifests returns the keys of the manifest objects directly in upload
+// root id of any uploads/ tree of the datasets stored at prefix, the prefix
+// as path.Join cleaned it, in bucket (compactedRootTrees), in tree order,
+// none for a root that holds none, or that is in a tree S3 refused a
+// listing of, which can't tell (#2778 review round 2, 5). Up to
+// ownRootThreshold IDs, it lists each one's root in each tree; past them, each
+// tree once, to its end. A tree S3 refuses isn't listed again in the read,
+// and a listing that fails otherwise is the error of each root not listed
+// before it.
+func (s *ownRootScope) manifests(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, id string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.listing(bucket, prefix)
+	if keys, seen := l.roots[id]; seen || l.walked {
 		return keys, nil
 	}
-	held, err := cachedRootHoldsManifest(ctx, c, bucket, prefix, id)
-	if err != nil || held == "" {
-		return nil, err
+	if l.err != nil {
+		return nil, l.err
 	}
-	return []string{held}, nil
-}
-
-// freshRootManifests is ownRootManifests on a listing made for this call,
-// which replaces the one the process keeps, or, when it fails, drops it
-// (markOwnCleanedRootsOfView): a ghostship agent reads its cache's view back
-// each cycle, for as long as it runs. A root the listing didn't read holds
-// none.
-func freshRootManifests(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, id string) ([]string, error) {
-	roots, err := cleanedRootManifests(ctx, c, bucket, prefix)
-	if client, ok := c.(*s3.Client); ok && client != nil {
-		key := heldVerdictKey{client: weak.Make(client), bucket: bucket, prefix: prefix}
-		rootListings.Lock()
-		switch {
-		case err != nil:
-			delete(rootListings.of, key)
-		case rootListings.of == nil || len(rootListings.of) >= maxHeldVerdicts:
-			rootListings.of = map[heldVerdictKey]rootManifests{key: roots}
-		default:
-			rootListings.of[key] = roots
+	l.asked[id] = true
+	if max(len(l.asked), l.expected) <= ownRootThreshold {
+		keys, err := listOwnRoot(ctx, c, bucket, prefix, id, l.denied)
+		if err != nil {
+			l.err = err
+			return nil, err
 		}
-		rootListings.Unlock()
+		l.roots[id] = keys
+		return keys, nil
 	}
-	if err != nil {
+	if err := l.walk(ctx, c, bucket, prefix); err != nil {
+		l.err = err
 		return nil, err
 	}
-	return roots[id], nil
+	return l.roots[id], nil
 }
 
-// rootHoldsManifest returns the key of an object with a manifest object's
-// name (IsManifestObjectName) directly in upload root id of any uploads/
-// tree of the datasets stored at prefix (compactedRootTrees), the first it
-// finds, and "" for none (markOwnCleanedRoots). It lists, in each, only the
-// names a manifest object can have: those that start with "manifest", one
-// level down.
-func rootHoldsManifest(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, id string) (string, error) {
+// walk lists each uploads/ tree of the datasets stored at prefix in bucket
+// (compactedRootTrees) that S3 hasn't refused, once, to its end, as
+// uploadsTreeHoldsManifest lists one, and records each root's manifest
+// objects in l (ownRootScope.manifests).
+func (l *ownRootListing) walk(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) error {
+	roots := map[string][]string{}
+	for _, base := range compactedRootTrees(prefix) {
+		if l.denied[base] {
+			continue
+		}
+		err := walkUploadsTree(ctx, c, bucket, base, func(id, name, key string) bool {
+			if !strings.Contains(name, "/") && IsManifestObjectName(name) {
+				roots[id] = append(roots[id], key)
+			}
+			return false
+		})
+		if err != nil && isAccessDenied(err) { // #2778 review, 3: a tree it can't tell of
+			l.denied[base] = true
+			continue
+		}
+		if err != nil {
+			return err
+		}
+	}
+	l.roots, l.walked = roots, true
+	return nil
+}
+
+// listOwnRoot returns the keys of the objects with a manifest object's name
+// (IsManifestObjectName) directly in upload root id of each uploads/ tree of
+// the datasets stored at prefix in bucket (compactedRootTrees) but those in
+// denied, in tree order (ownRootScope.manifests). It lists, in each, only
+// the names a manifest object can have: those that start with "manifest",
+// one level down. A tree S3 refuses the listing of is added to denied.
+func listOwnRoot(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, id string, denied map[string]bool) ([]string, error) {
+	var keys []string
 	for _, tree := range compactedRootTrees(prefix) {
+		if denied[tree] {
+			continue
+		}
 		root := tree + id + "/"
 		in := &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root + manifestName),
 			Delimiter: aws.String("/")}
 		for {
 			out, err := s3list.ListObjectsV2(ctx, c, in)
 			if err != nil && isAccessDenied(err) {
-				break // #2778 review, 3: a tree it can't tell of
+				denied[tree] = true // #2778 review, 3: a tree it can't tell of
+				break
 			}
 			if err != nil {
-				return "", fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+				return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
 			}
 			for _, o := range out.Contents {
 				key := aws.ToString(o.Key)
 				if name, ok := strings.CutPrefix(key, root); ok && IsManifestObjectName(name) {
-					return key, nil
+					keys = append(keys, key)
 				}
 			}
 			if !aws.ToBool(out.IsTruncated) {
@@ -349,58 +419,12 @@ func rootHoldsManifest(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 			}
 			next := aws.ToString(out.NextContinuationToken)
 			if next == "" || next == aws.ToString(in.ContinuationToken) {
-				return "", fmt.Errorf("list s3://%s/%s: S3 said more objects follow, but gave no way on", bucket, root)
+				return nil, fmt.Errorf("list s3://%s/%s: S3 said more objects follow, but gave no way on", bucket, root)
 			}
 			in.ContinuationToken = aws.String(next)
 		}
 	}
-	return "", nil
-}
-
-// rootVerdicts holds the verdicts of rootHoldsManifest this process reached,
-// per S3 client, bucket, prefix and upload ID (cachedRootHoldsManifest).
-var rootVerdicts struct {
-	sync.Mutex
-	of map[rootVerdictKey]string
-}
-
-// rootVerdictKey is what a verdict of rootVerdicts is of, its client held
-// weakly, as heldVerdictKey holds one.
-type rootVerdictKey struct {
-	client             weak.Pointer[s3.Client]
-	bucket, prefix, id string
-}
-
-// cachedRootHoldsManifest is rootHoldsManifest, reached once in the process
-// for each S3 client c, bucket, prefix and upload ID, as
-// cachedPrefixHoldsUpload is: every read of a version, each version of a
-// chain and each shell command, would list its root again. An error isn't
-// kept. A verdict that none is held can't go stale to a reader's cost: an
-// upload stored at the prefix since has an ID no manifest read before it
-// could know to claim. A client that isn't an *s3.Client lists each time.
-func cachedRootHoldsManifest(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, id string) (string, error) {
-	client, ok := c.(*s3.Client)
-	if !ok || client == nil {
-		return rootHoldsManifest(ctx, c, bucket, prefix, id)
-	}
-	key := rootVerdictKey{client: weak.Make(client), bucket: bucket, prefix: prefix, id: id}
-	rootVerdicts.Lock()
-	held, seen := rootVerdicts.of[key]
-	rootVerdicts.Unlock()
-	if seen {
-		return held, nil
-	}
-	held, err := rootHoldsManifest(ctx, c, bucket, prefix, id)
-	if err != nil {
-		return held, err
-	}
-	rootVerdicts.Lock()
-	defer rootVerdicts.Unlock()
-	if rootVerdicts.of == nil || len(rootVerdicts.of) >= maxHeldVerdicts {
-		rootVerdicts.of = map[rootVerdictKey]string{}
-	}
-	rootVerdicts.of[key] = held
-	return held, nil
+	return keys, nil
 }
 
 // cleanedRootHeldError is why a read doesn't read a file a direct upload

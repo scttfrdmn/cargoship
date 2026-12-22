@@ -75,7 +75,10 @@ func TestDownloadFromS3_ListsACleanedPrefixOnceAProcess(t *testing.T) {
 	}
 	require.Positive(t, first)
 	assert.LessOrEqual(t, first, int64(2*(roots+2)+4), "a LIST or two a root of x/y/uploads/, and one of each other tree")
-	assert.Equal(t, first, lists.Load(), "a later read of the version listed the trees again")
+	// #2778 review round 2, 4: the check of notes.txt, the version's own file
+	// under x/y (markOwnCleanedRoots), keeps nothing past a read, so each
+	// later read lists that root in each tree, four LISTs, and not the trees.
+	assert.Equal(t, first+2*4, lists.Load(), "a later read of the version listed the trees again")
 
 	var failed atomic.Int64
 	failing := countingLists(client, &failed, 1)

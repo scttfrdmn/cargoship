@@ -922,6 +922,7 @@ func (r manifestReader) download(ctx context.Context, s3Client *s3.Client, bucke
 
 func listAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix string,
 	r manifestReader) ([]*Manifest, map[string]ManifestSource, error) {
+	ctx = WithOwnRootScope(ctx) // #2778 review round 2: one read of every version lists their roots once
 	var ids []string
 	seen := make(map[string]bool)
 	encrypted := make(map[string]bool)
