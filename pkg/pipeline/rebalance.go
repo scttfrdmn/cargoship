@@ -108,6 +108,13 @@ type ShardBalance struct {
 	OtherUploadsFiles int
 	OtherUploads      []string
 
+	// NoGain is set when the shards aren't balanced, but no move of a whole
+	// file lowers the imbalance, so a rebalance moves nothing (#2629): a
+	// one-file upload over four shards, say. balance's misbalanced guard
+	// doesn't check such a version, as a rebalance writes and deletes
+	// nothing (#2658).
+	NoGain bool
+
 	// UnattributedEntries is how many of the manifest's file and chunk
 	// entries name an object whose key names no upload under its prefix
 	// (manifest.EntryOwners.Owner), in a manifest that may list another
@@ -319,6 +326,7 @@ func AnalyzeShardBalance(m *manifest.Manifest, threshold float64) (*ShardBalance
 	// would move nothing.
 	if !b.IsBalanced {
 		if plan, err := createRebalancePlan(m, b, threshold); err == nil && !plan.lowers(b) {
+			b.NoGain = true
 			b.Recommendation = fmt.Sprintf("Largest shard is %.2fx average (threshold: %.2fx), but moving whole "+
 				"files can't lower that, so a rebalance would move nothing", b.ImbalanceRatio, threshold)
 		}

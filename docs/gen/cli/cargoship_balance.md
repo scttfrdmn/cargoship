@@ -127,8 +127,10 @@ verify --deep reports the files the mark records.
 
 Since v0.54.0, --execute and --dry-run check the upload for such files
 first, as dataset prune and delete do (#2450), unless --threshold calls it
-balanced, when nothing is moved. An upload with a file verify --deep fails
-(MISBALANCED or UNRESOLVED) is refused, before anything is written, until
+balanced, when nothing is moved. Since v0.55.0 neither is one that no move
+of a whole file makes less imbalanced, which a balance leaves as it is
+(#2658). An upload with a file verify --deep fails (MISBALANCED or
+UNRESOLVED) is refused, before anything is written, until
 --repair --execute repairs it or marks it checked: a balance deletes the
 chunks it vacates, which can hold such a file's own bytes, the ones its
 repair reads. One with a file whose order can't be told (ORDER UNKNOWN) is
