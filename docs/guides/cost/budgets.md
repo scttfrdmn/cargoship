@@ -1426,36 +1426,54 @@ run lists the location. That run books a deletion of A's own data
 meanwhile from its snapshot, late, which errs high, and growth of it from
 its snapshot on too, as any reconcile books growth, which errs low for as
 long as the location stays denied. One whose entry records no location
-(before v0.52.0) is still counted in A's.
+(before v0.52.0) is still counted in A's. Where A's root there holds no
+data of A's own, only the nested upload's objects, A isn't left
+unmeasured: the run finds nothing of A there, as a run that lists the
+nested upload's location does, so it doesn't name A as stored there, where
+its entries elsewhere may have been moved, nor record it there in the
+listing record ([#2753](https://github.com/scttfrdmn/cargoship/issues/2753)).
+A run that S3 denies a location closes no entry as gone, so A's entries
+are closed once a run lists every location.
 
 A run while the nested upload is still storing its objects, before its
 entry is recorded, counts them in A's entry, since nothing else stands for
-them yet. The first `--apply` after the nested upload records its entry
-leaves them out, and cuts A's entry by them as `resized`: booked as
-deleted, with their early deletion, once, which errs high. Where nothing
-of A's own is left in the class, A's entry is closed instead (`gone` or
-`class_closed`, or `moved_closed` where `--adopt` finds A moved), booked
-alike. The reason names the nested upload's objects. The ledger records
-no listing that would tell that cut from a deletion of A's own data, so it
-is booked as one, which errs high rather than low;
-[#2729](https://github.com/scttfrdmn/cargoship/issues/2729) is to record
-it.
+them yet. A run with `--apply` records that in the listing record: the
+size of A's entry it measured, and each of the nested upload's objects it
+counted there, as listed (its key, ETag, size and LastModified, hashed).
+The first `--apply` after the nested upload records its entry leaves them
+out, and where A's entry is still at the size measured, with no close
+since, it closes A's share of those objects still stored as they were
+listed as `nested_counted`: a count made twice, with nothing deleted and
+no early deletion
+([#2729](https://github.com/scttfrdmn/cargoship/issues/2729)). What else
+A's entry counts is judged on the same run, as any entry's is: a deletion
+of A's own data beside them is `resized`, with its early deletion, and an
+entry with nothing of A's own left is closed as `gone` or `class_closed`.
+Where the record doesn't show the count (it wasn't written, A's entry has
+changed since, or an object was written again), or `--adopt` finds A
+moved (`moved_closed`), the cut by them is booked as deleted, with their
+early deletion, once, which errs high, and the reason names the nested
+upload's objects. Nothing else tells that cut from a deletion of A's own
+data, so it is booked as one, which errs high rather than low. The objects'
+LastModified can't tell it either: a multipart upload's is when the upload
+began, not when the object was stored, and S3 Replication keeps the
+LastModified of what it copies.
 
 **Upgrading from v0.52.0 to v0.54.x.** A reconcile by one of those
 releases counted a nested upload's objects in A's entry even after the
 nested upload's entry was recorded, and opened an entry of A's for its
-manifest, so the ledger counted the nested upload twice. The ledger doesn't
-record which release measured A, so the first `reconcile --apply` after
-upgrading cuts those objects from A's entry as `resized`, booked as
+manifest, so the ledger counted the nested upload twice. Those releases
+record no measure in the listing record, so the first `reconcile --apply`
+after upgrading cuts those objects from A's entry as `resized`, booked as
 deleted, and closes A's entry for the manifest. Where their class has a
 minimum storage duration, the cut books an early deletion that didn't
 happen: once, which errs high. A dry run shows it first. The `resized`
 line of A's entry ends `… upload "<nested id>" stores N objects (… B) in
 its class inside its upload's root, which their entries count: where this
-entry counted them too, as a reconcile did while they were being stored,
-before those entries were recorded, or one before v0.55.0 did, the cut by
-them is booked as deleted, with its early deletion, once, which errs high`,
-followed by `early deletion $…` for the charge. Every object under
+entry counted them too, as a reconcile before v0.55.0 did, and the listing
+record doesn't show it, the cut by them is booked as deleted, with its
+early deletion, once, which errs high`, followed by `early deletion $…`
+for the charge. Every object under
 `uploads/<id>/` is data except cargoship's manifests, partial manifests
 (`manifest.partial*`) and compaction backups (`*.pre-compact.bak`). That
 covers a chunked upload's `shard-N/` chunks and a direct upload's files,
@@ -1670,7 +1688,8 @@ zero-width space, shows as an escape.
 | `gone` | none of the upload's objects is stored where its entry is recorded, nor under another location listed that no other open entry of it is recorded under (`moved`) | a close of its entry at the snapshot |
 | `class_closed`, `class_opened` | the upload's data is in another class now | a close of the old class's entry, which charges the rest of that class's minimum storage duration, as S3 bills a transition, and a new entry in the class it is in now |
 | `counted_twice` | the upload's files under a prefix path.Join cleans (`s3://b/x/y` for `s3://b/x//y`) are counted by its entry where its final manifest is, which stands for them too, as `--adopt` opened one before v0.54.0 ([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)). Or an entry of the upload's record is in one class beside an entry reconcile opened (as `--adopt` does) while the record's had no location, which counts all of that class stored there, so the two count the same data ([#2532](https://github.com/scttfrdmn/cargoship/issues/2532)) | a close of its entry under the prefix cleaned, or a cut to what else is stored there; or a close of the record's entry. None of the files was deleted: where the entry counted nothing else, the close books no early deletion; where it counted more, the part counted there too is closed so, and only the rest books early deletion. Either is at the snapshot, so what the two entries counted before it stays counted twice. An entry priced on its raw size is judged by its objects, where it records them |
-| `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded. The objects of an upload stored inside the upload's root (`<prefix>/uploads/<A>/nested`), which its own entry counts, are left out ([#2694](https://github.com/scttfrdmn/cargoship/issues/2694)): a cut by those this entry counted too is charged as deleted, once, which errs high, and the reason names them |
+| `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded. The objects of an upload stored inside the upload's root (`<prefix>/uploads/<A>/nested`), which its own entry counts, are left out ([#2694](https://github.com/scttfrdmn/cargoship/issues/2694)): a cut by those this entry may have counted too, which the listing record doesn't show it did, is charged as deleted, once, which errs high, and the reason names them |
+| `nested_counted` | objects of an upload stored inside its upload's root, which their own entry counts now, are left out of the listing of its upload, and the listing record shows this entry counted them: a run with `--apply` measured it while they were stored with no entry of their own, and it hasn't changed since ([#2729](https://github.com/scttfrdmn/cargoship/issues/2729)) | a close of its share of them at the snapshot, as a count made twice: none of them was deleted, so nothing is charged as deleted, and no early deletion is booked. Where they were all it counted, it is closed. What else it counts is judged on the same run, as any entry's is |
 | `located` | an entry with no location was matched by its upload ID to one location, where its upload's other open entries are recorded or a location listed holds the upload: one that holds it, or that a `--location` names | the location, so later runs check it unasked. It is reconciled with the upload's other entries there, as one upload |
 | `adopted` | with `--adopt`, data no open entry stands for | a new entry in the project named |
 | `moved_closed`, `moved_opened` | with `--adopt`, an upload moved outside CargoShip (`moved`, below) | a close of each of the project's entries of it when the move ended, which charges the rest of each one's minimum storage duration there, and a new entry for its data where it is now, per class, from when its copy there in that class began, or from when `--moved-at` dates the copy, or, for a copy made by S3 Replication, from the later of an earlier listing that found none of it there and its earliest LastModified there, the entries then closed at the snapshot ([bounded](#a-move-made-with-s3-replication)), at that location's region, in the project named: S3 bills a move as a copy there and a delete here ([moves](#an-upload-moved-outside-cargoship)) |
@@ -2359,12 +2378,24 @@ and its dry run is bounded by no listing. Nothing else reads the record,
 so its uploads and budget gates don't change. A record that says it of no
 upload is still format 1.
 
+The record also keeps, for each location, the measures that show an entry
+counted the objects of an upload stored inside its upload's root
+(`measured`, [#2729](https://github.com/scttfrdmn/cargoship/issues/2729),
+[above](#reconciling-the-ledger-with-s3)): the entry, the run's snapshot,
+its size then, how many closes it had, and those objects, as listed. A
+later run that leaves the entry so carries the measure on, and one that
+finds it changed drops it. A measure needs no newer format: a release
+before v0.55.0 drops it when it writes the record, and a cut it would have
+shown is then booked as deleted, with its early deletion, which errs high.
+
 The listing record is written after the ledger. If that write fails, the
 run prints what the ledger got and exits 1, saying the ledger was written,
 or had nothing to change, and the record wasn't; the older record stands.
 That bounds a later move less tightly, or not at all, and never wrongly,
 but it doesn't hold a `files_at` decision the run made, which is lost
 until a run with `--apply` records it, and losing it bills low (above).
+Nor does it hold a measure the run made: a cut it would have shown is
+booked as deleted, with its early deletion, which errs high.
 Fix the cause and run again with `--apply`. A
 run with `--apply` whose ledger has nothing to change still records its
 listings, and says so. The count it gives (`listings_recorded`) leaves out

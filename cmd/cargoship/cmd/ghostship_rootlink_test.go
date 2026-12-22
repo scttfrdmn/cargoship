@@ -382,3 +382,36 @@ func TestCarryPins(t *testing.T) {
 	_, d, _ = carryPins(links, dirs, nil, false, cfg(true))
 	assert.Equal(t, dirs, d, "the same config again keeps them")
 }
+
+// TestSelfPin pins #2758 review: a followed watch path that watchRoot found
+// reached through no link is pinned to itself as it is, made absolute, not
+// resolved again, and only while it is a directory itself, as Lstat reads it.
+// A link there now is refused. Round 2, finding 2: a file, like a path that
+// is gone, isn't pinned, and is left to the scan.
+func TestSelfPin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privilege on Windows")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	dir, file, link := filepath.Join(base, "dir"), filepath.Join(base, "file"), filepath.Join(base, "link")
+	require.NoError(t, os.Mkdir(dir, 0o750))
+	require.NoError(t, os.WriteFile(file, []byte("cargoship-test 2758\n"), 0o600))
+	require.NoError(t, os.Symlink(dir, link))
+
+	got, err := selfPin(dir)
+	require.NoError(t, err)
+	assert.Equal(t, dir, got)
+
+	for _, path := range []string{filepath.Join(base, "gone"), file} {
+		got, err = selfPin(path)
+		require.NoError(t, err, "%s is the scan's to name", path)
+		assert.Empty(t, got, path)
+	}
+
+	got, err = selfPin(link)
+	require.Error(t, err)
+	assert.Empty(t, got)
+	assert.Contains(t, err.Error(), "watch path "+link+", which follow_root_symlink is set on, is a symbolic link now, "+
+		"where this cycle found no link on its path a moment before")
+}

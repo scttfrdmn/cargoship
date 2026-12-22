@@ -16,7 +16,7 @@ import (
 // balance needs no backup beside it to tell (manifest.CompactionRecord).
 func TestAsCompaction_RecordsTheCompaction(t *testing.T) {
 	m := &manifest.Manifest{UploadID: "v2", PreviousManifestID: "v1", SyncType: manifest.SyncTypeIncremental}
-	asCompaction(m, "b", "p", "v2", "d")
+	asCompaction(m, []*manifest.Manifest{m}, "b", "p", "v2", "d")
 	require.NotNil(t, m.Compaction)
 	assert.Equal(t, versionpkg.Version, m.Compaction.CargoshipVersion)
 	assert.WithinDuration(t, time.Now(), m.Compaction.CompactedAt, time.Minute)

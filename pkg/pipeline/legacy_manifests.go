@@ -66,9 +66,10 @@ func KeepLegacyCopiesStoredAfter(kept *[]KeptLegacyManifest) LegacyRemoveOption 
 //
 // Some S3-compatible stores fold "//" into "/", so the legacy key and current
 // can be one object. A legacy key that reports current's ETag is that object
-// and is left alone. A store can also fold only the object bodies (the test
-// emulator does): after deleting, current is read back, and if it no longer
-// holds what was written, restore stores it again.
+// and is left alone. A store can also fold only the object bodies, keeping
+// each key's metadata apart, as the Substrate emulator did before v0.136.0
+// (#2142): after deleting, current is read back, and if it no longer holds
+// what was written, restore stores it again.
 //
 // With KeepLegacyCopiesStoredAfter, a copy S3 stored after current is kept.
 // It returns the keys it deleted.

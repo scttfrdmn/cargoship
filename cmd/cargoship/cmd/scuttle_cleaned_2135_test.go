@@ -20,8 +20,8 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// The tests of #2135 use a stub lister: the emulator stores x//y/k and x/y/k
-// at one path (#2142).
+// The tests of #2135 use a stub lister: the emulator stored x//y/k and x/y/k
+// at one path before v0.136.0 (#2142).
 
 // keptOf is kept, an upload, its root and how many objects it holds there,
 // or that its listing failed, each a line, for a comparison.

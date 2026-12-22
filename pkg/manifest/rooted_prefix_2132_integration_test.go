@@ -59,7 +59,8 @@ func TestDownloadFromS3WithOptions_RootedLocation(t *testing.T) {
 	})
 
 	// The current location first: TestDownloadFromS3WithOptions_TheCurrentLocationFirst,
-	// in memory, since the emulator holds one body for "/x/k" and "x/k" (#2142).
+	// in memory, since the emulator held one body for "/x/k" and "x/k" before
+	// v0.136.0 (#2142).
 
 	t.Run("none there either", func(t *testing.T) {
 		bucket, client := newPrefixKeysBucket(t)
@@ -117,8 +118,9 @@ func TestDownloadFromS3WithOptions_RootedLocation(t *testing.T) {
 // /x/uploads/<id>/, and a check of the version's own root skipped them all.
 // Each read of a manifest from S3 decides it now. One that records "/x" with
 // nothing under /x/uploads/<id>/ resolves its keys under x. One with an
-// object there resolves them under /x, as before. A versioned bucket, so a
-// LIST of /x/… doesn't find x/… (#2142).
+// object there resolves them under /x, as before. A versioned bucket, which
+// the emulator needed before v0.136.0 so a LIST of /x/… doesn't find x/…
+// (#2142).
 func TestDownloads_MarkAMovedManifest(t *testing.T) {
 	ctx := context.Background()
 	const id = "20261209-2132"

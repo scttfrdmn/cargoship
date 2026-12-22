@@ -115,7 +115,8 @@
       "required": ["compacted_at", "cargoship_version"],
       "properties": {
         "compacted_at": { "type": "string", "format": "date-time" },
-        "cargoship_version": { "type": "string" }
+        "cargoship_version": { "type": "string" },
+        "newest_created_at": { "type": "string", "format": "date-time", "description": "The newest created_at of the versions the compaction merged, its own included, and of what a compaction among them recorded here (#2706, since v0.55.0). A read by date counts the compaction from it, or from its own created_at when that is later or it is omitted." }
       }
     },
     "chunkEntry": {

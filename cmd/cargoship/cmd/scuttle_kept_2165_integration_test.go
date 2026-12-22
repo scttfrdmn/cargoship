@@ -19,8 +19,9 @@ import (
 // left a.txt too in the upload's files/ root under the prefix cleaned,
 // parent/j/uploads/<id>/files/, which the resume stores again under
 // parent//j, so it keeps that copy, and books it (#2125, #2126), with
-// wp/uploads/2024/old.jpg (keptNested). The bucket must be versioned: the
-// copy and the file are two spellings of one path (#2142). It returns the
+// wp/uploads/2024/old.jpg (keptNested). The bucket is versioned: the copy
+// and the file are two spellings of one path, which the emulator before
+// v0.136.0 kept apart only in a versioned bucket (#2142). It returns the
 // upload's ID and the keys of the copy and of old.jpg.
 func (e *uploadEmulator) resumedKeepingCopy2165(t *testing.T, src, parent string) (id, copied, nested string) {
 	t.Helper()

@@ -13,8 +13,8 @@
 #   direct/   — the direct-upload layout (files stored as individual objects)
 #   chunked/  — the sharded tar.zst layout
 # and, for the releases extraFixtureSets in tests/e2e/crossversion_gen_test.go
-# names, chain/, compacted/, balanced/, encrypted/, encrypted-direct/ or a
-# rooted-*/ set (#2132, #2545).
+# names, chain/, compacted/, balanced/, encrypted/, encrypted-direct/, a
+# rooted-*/ set (#2132, #2545) or a cleaned-*/ set (#2689).
 # Each is a verbatim copy of the S3 object tree, so the readability test can
 # serve it back from the emulator exactly as it was written.
 #

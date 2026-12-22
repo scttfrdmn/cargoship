@@ -247,6 +247,9 @@ func TestPruneAndDelete_ACheckThatCantRunRefuses(t *testing.T) {
 	// v3 builds on v2, so delete's guard of the chain refuses it with
 	// --allow-dependents only; it reads v2's backup before that.
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v2
+	// #2653: v1's root, whose chunk v2 names, is quiet, as delete takes it
+	// only past orphanQuietPeriod.
+	staleListingTo(t, os.Getenv("AWS_ENDPOINT_URL"), nil)
 	out, err = runOut(t, NewDeleteCmd(), url, "--yes", "--allow-dependents", "--region", testRegion)
 	require.Error(t, err, out)
 	assert.Equal(t, 1, ExitCode(err))
@@ -310,6 +313,10 @@ func TestDelete_RefusesAMisbalancedVersion(t *testing.T) {
 			manifestKey := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)
 			keys := e.keys(t, prefix)
 			require.Contains(t, keys, manifestKey)
+			// #2653: the root of the version prune deleted, whose chunk
+			// the version names, is quiet, as delete takes it only past
+			// orphanQuietPeriod.
+			staleListing(t, nil)
 
 			out, err := runOut(t, NewDeleteCmd(), url, "--dry-run", "--region", testRegion)
 			require.Error(t, err, out)

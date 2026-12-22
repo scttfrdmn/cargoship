@@ -47,6 +47,10 @@ func TestDeleteAndCost_ACompactedVersionsCompressedSizeCountsItsMergedChunks(t *
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + kept
 
 	t.Run("delete --dry-run", func(t *testing.T) {
+		// #2653: a delete takes a merged version's objects once nothing has
+		// been written in its root for orphanQuietPeriod, as long after a
+		// prune; the listing dates them so.
+		staleListing(t, nil)
 		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--dry-run")
 		require.NoError(t, err, out)
 		assert.Contains(t, out, "   Compressed:       "+humanize.Bytes(uint64(want))+"\n", "delete's plan counts every chunk the version lists:\n%s", out)

@@ -32,9 +32,12 @@ import (
 // billed. The sweep lists the files/ root under the prefix cleaned too now,
 // and deletes such a copy, unless a manifest is stored in its root, as
 // `cargoship delete` leaves one then (#2088 review H1). The copy of a file
-// the resume stored again is kept, and said: Substrate, as a store can, lists
-// x//j/… and x/j/… apart but holds one body for the two, so deleting the copy
-// deleted the resume's file, which the restore found gone.
+// the resume stored again is kept, and said: a store can list x//j/… and
+// x/j/… apart but hold one body for the two, as Substrate did before v0.136.0
+// (#2142), where deleting the copy deleted the resume's file, which the
+// restore found gone. S3, and the emulator now, keep the two apart, so the
+// copy is a second object, billed: the resume says it can be deleted, and
+// counts it (#2724).
 //
 // #2381: a manifest of this upload's ID in that root is its manifest under
 // the prefix as path.Join cleans it, another spelling of the prefix, so the

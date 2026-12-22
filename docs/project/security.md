@@ -703,7 +703,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   version it removes, no other manifest under the prefix names it, and S3
   stores it, at the key a manifest names or at another key prune deletes such
   an object at: its pre-#1012 twin, `<prefix>//<rest>`, or its copy under the
-  prefix with its `//` collapsed. That is an object in no upload's root, another upload's manifest
+  prefix with its `//` collapsed. So it does at the key a release before
+  #1637 read a chunk at, for a chunk in those roots, when that key is outside
+  them and the chunk isn't at its own key: a version planted at a bucket root
+  that claims an old format and the bucket `uploads/<its id>` named any object
+  of the bucket that way
+  ([#2734](https://github.com/scttfrdmn/cargoship/issues/2734)). That is an object in no upload's root, another upload's manifest
   object, or one in the root of an upload whose manifest, final or partial, is
   stored there, at any depth under the prefix, as another dataset's at
   `<prefix>/<sub>/uploads/<id>/` is. A direct upload before v0.31.0 stored each file at
@@ -1185,6 +1190,52 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   command that does the same for its watch path. See
   [A restore refuses the manifest as not trusted](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted).
   The DVC remote can't pass it (see [the DVC plugin](/guides/dvc/plugin#a-plaintext-manifest-is-refused)).
+- **What `delete` does with one.** Since v0.55.0, `delete` judges the manifest
+  of the upload it deletes as a read does, before it plans anything, in a dry
+  run too. It refuses one a read refuses: exit `1`, nothing deleted. It takes
+  `--trust-plaintext-manifest` and `--trust-manifest-key`, as `restore` does.
+  `--trust-plaintext-manifest` also takes a manifest read from its encrypted
+  object whose content records no manifest encryption, which CargoShip never
+  seals: delete is how such a plant is removed, and it takes only what the
+  rules below let it. A version whose chain can't be read is refused too,
+  unless its parent isn't stored or it links into another dataset, or
+  `--allow-unreadable` is given (a corrupt parent, a key KMS won't use): it is
+  then judged on its own, with a warning.
+  That alone can't stop a plant in a dataset outside KMS, since nothing tells a
+  plaintext manifest written there from a genuine one. So `delete` takes, of
+  what the manifest names, only the objects in the upload's own
+  `uploads/<id>/`, and those in the `uploads/<id>/` of a version that
+  `dataset prune` deleted, which a version prune compacted names. Such a root
+  holds no final or partial manifest under any spelling of the prefix, and
+  nothing was written there in the last 15 minutes. When the manifest names any
+  other object, `delete` refuses: exit `1`, nothing deleted, the manifest
+  neither, and the error names each object
+  ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). Before, a
+  manifest planted with `s3:PutObject` alone could name any object of the
+  bucket, and the operator's `delete` removed it. A direct upload before v0.31.0
+  stored each file at `PREFIX/<path>`, outside every upload's root. Once you
+  have checked that its manifest is genuine, `--allow-outside-objects` deletes
+  those files with it. Each key of an object is judged where it is, not only
+  its first: a chunk's earlier key, where a `balance --execute` from v0.42.0
+  until [#1637](https://github.com/scttfrdmn/cargoship/issues/1637) stored it
+  under the prefix `uploads` or in a bucket named `uploads`, follows from the
+  prefix and bucket the manifest records. A planted one places it at any
+  object shaped like such a chunk outside the prefix's upload roots, such as
+  one in the root of a version of another dataset that `dataset prune`
+  compacted. `delete` refuses to delete an object there without
+  `--allow-outside-objects`. No delete takes an object in the `uploads/<id>/`
+  of another upload that holds its manifest, under any spelling of the prefix
+  (a file under `x/y/uploads/<id>/` of an upload to `x//y` whose manifest is
+  under `x//y/uploads/<id>/`). When another manifest under the prefix names
+  it, delete leaves it in place, names it as **Not deleted**, and deletes the
+  rest, as v0.54.0 did. One no other manifest names refuses the delete, and
+  `--allow-outside-objects` leaves it in place. Nor does it take one in a root with no manifest where
+  something was written in the last 15 minutes, which may be an upload still
+  storing its first chunks. Run `delete` again later. A file of an upload a
+  prune before v0.52.0 merged into the version, which that upload stored
+  under the prefix with its `//` or `.` or `..` collapsed, refuses nothing:
+  no delete takes one, whatever the flags, and it is listed as **Kept**
+  ([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)).
 
 To make a manifest's contents tamper-evident, use `--encrypt-manifest`. A change
 to the stored envelope then fails to open, and a manifest sealed under another key

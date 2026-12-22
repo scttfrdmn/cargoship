@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -43,6 +44,14 @@ type prunedObject struct {
 	// prefix inside this one, or, from the bucket root, at any prefix (#2732
 	// review, finding 2).
 	held string
+	// priorOf is, for a chunk's prior key (#1637) outside the pruned
+	// versions' roots, the key of that chunk, which is in one of them, and
+	// others its other keys, that key and its pre-#1012 twin
+	// (manifest.PrunePlan.PrunablePriorKeys): the prune deletes the object at
+	// the prior key only when none of them holds it (deletablePriors), so
+	// one that does is no object it deletes (#2734). "" otherwise.
+	priorOf string
+	others  []string
 }
 
 // prunedOutside returns, sorted by key, the data objects of plan
@@ -55,6 +64,16 @@ type prunedObject struct {
 // under the prefix as typed (#2088 review, H1), so it is in no root here. A manifest's keys are whatever its writer wrote, and one planted
 // under the prefix by anyone who may PutObject named other objects of the
 // bucket, which the operator's prune deleted (#2662).
+//
+// #2734: and the prior key (#1637) of each chunk in those roots that is
+// outside them (prunedObject.priorOf), but where a balance before #1637
+// stored a chunk of that upload (samePriorRoot), which deletablePriors
+// guards as before. A version planted at a bucket root that claims a format
+// before 2.1 and the bucket "uploads/<its id>" names a chunk
+// "uploads/<its id>/<key>" in its own root, whose prior key, with that
+// bucket stripped, is <key>: any object of the bucket. deletablePriors
+// deleted it unless the object was at its key or an upload's manifest is
+// stored in a root it is in.
 func prunedOutside(prefix string, plan *manifest.PrunePlan) []prunedObject {
 	var roots []string
 	for _, m := range plan.Prune {
@@ -81,21 +100,69 @@ func prunedOutside(prefix string, plan *manifest.PrunePlan) []prunedObject {
 			continue
 		}
 		o := prunedObject{key: k, by: by[k], keys: append([]string{k}, others[k]...)}
-		for _, t := range trees {
-			id, name, ok := manifest.UploadIDFromKey(t, k)
-			if !ok || !manifest.IsUploadIDSegment(id) {
-				continue
-			}
-			if manifest.IsManifestObjectName(name) {
-				o.manifestObject = true
-			} else {
-				o.root = id
-			}
-			break
-		}
+		o.root, o.manifestObject = rootIn(trees, k)
 		out = append(out, o)
 	}
+	listed := map[string]bool{}
+	for _, o := range out {
+		for _, k := range o.keys {
+			listed[k] = true
+		}
+	}
+	priors := plan.PrunablePriorKeys()
+	for _, p := range slices.Sorted(maps.Keys(priors)) {
+		of := priors[p]
+		// A direct file's key in the prefix cleaned, and a copy a resume
+		// kept, have no other key: deletablePriors guards them as before.
+		// A chunk outside the roots is judged above, its prior key with it
+		// (prunedOtherKeys).
+		if len(of) == 0 || listed[p] || len(underRoots([]string{p}, roots)) > 0 ||
+			len(underRoots(of[:1], roots)) == 0 || samePriorRoot(prefix, of[0], p) {
+			continue
+		}
+		o := prunedObject{key: p, by: by[of[0]], keys: []string{p}, priorOf: of[0], others: of}
+		o.root, o.manifestObject = rootIn(trees, p)
+		out = append(out, o)
+	}
+	slices.SortFunc(out, func(a, b prunedObject) int { return cmp.Compare(a.key, b.key) })
 	return out
+}
+
+// rootIn returns, for key, the ID of the upload whose root in one of trees,
+// the prefix's uploads/ trees, holds it under a name no manifest object
+// has, or that it is that upload's manifest object; "" and false for a key
+// in no such root.
+func rootIn(trees []string, key string) (root string, manifestObject bool) {
+	for _, t := range trees {
+		id, name, ok := manifest.UploadIDFromKey(t, key)
+		if !ok || !manifest.IsUploadIDSegment(id) {
+			continue
+		}
+		if manifest.IsManifestObjectName(name) {
+			return "", true
+		}
+		return id, false
+	}
+	return "", false
+}
+
+// samePriorRoot reports whether prior, the prior key (#1637) of key, a chunk
+// in a pruned version's root under prefix, is where a balance before #1637
+// stored such a chunk: key is a chunk a balance made
+// (manifest.IsRebalanceChunkKey), "<prefix>/uploads/<id>/<rest>", and prior
+// is "<prefix>/<id>/<rest>", as the resolution before #1637 named it under
+// the prefix "uploads", or in a bucket named so. Such a key is in that
+// upload's root in another tree, or names a balance's chunk of it, and
+// deletablePriors guards it as v0.54.0 did (#2734).
+func samePriorRoot(prefix, key, prior string) bool {
+	rest, ok := strings.CutPrefix(key, manifest.UploadsPrefix(prefix))
+	if !ok || !manifest.IsRebalanceChunkKey(prefix, "", key) {
+		return false
+	}
+	if p := manifest.NormalizePrefix(prefix); p != "" {
+		rest = p + "/" + rest
+	}
+	return prior == rest
 }
 
 // prunedOtherKeys maps each of plan's data objects (PrunableObjectKeys), read
@@ -207,6 +274,17 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 		if len(at) == 0 {
 			continue
 		}
+		// #2734: an object at a prior key is deleted only when none of the
+		// chunk's other keys holds it (deletablePriors).
+		if o.priorOf != "" {
+			held, err := storesAny(ctx, client, bucket, o.others)
+			if err != nil {
+				return j, unable(o.priorOf, "whether S3 stores", err)
+			}
+			if held {
+				continue
+			}
+		}
 		if o.root != "" {
 			live, err := rootHoldsManifest(ctx, stored, o)
 			if err != nil {
@@ -251,6 +329,22 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 		}
 	}
 	return j, nil
+}
+
+// storesAny reports whether S3 stores an object at any of keys in bucket, by
+// a HEAD of each until one is found.
+func storesAny(ctx context.Context, client *s3.Client, bucket string, keys []string) (bool, error) {
+	for _, k := range keys {
+		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(k)})
+		switch {
+		case manifest.IsNotFound(err):
+			continue
+		case err != nil:
+			return false, err
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 // another reports whether o is another upload's: in the root of an upload
@@ -326,6 +420,11 @@ func storedLines(bucket string, objs []prunedObject) []string {
 	var out []string
 	for _, o := range objs {
 		for _, k := range o.stored {
+			if o.priorOf != "" {
+				out = append(out, fmt.Sprintf("s3://%s/%s (the key a release before #1637 read s3://%s/%s at, which "+
+					"version %s names)", bucket, k, bucket, o.priorOf, strings.Join(o.by, ", ")))
+				continue
+			}
 			if k == o.key {
 				out = append(out, fmt.Sprintf("s3://%s/%s (named by version %s)", bucket, k, strings.Join(o.by, ", ")))
 				continue
@@ -377,6 +476,12 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 			if n++; n == 11 {
 				fmt.Fprintf(&b, "\n  ... and %d more", storedCount(refused)-10)
 				return errors.New(b.String())
+			}
+			if o.priorOf != "" {
+				// #2734.
+				fmt.Fprintf(&b, "\n  - s3://%s/%s, the key a release before #1637 read s3://%s/%s at, which version %s "+
+					"names: %s", bucket, k, bucket, o.priorOf, strings.Join(o.by, ", "), where)
+				continue
 			}
 			if k == o.key {
 				fmt.Fprintf(&b, "\n  - s3://%s/%s, named by version %s: %s", bucket, k, strings.Join(o.by, ", "), where)
