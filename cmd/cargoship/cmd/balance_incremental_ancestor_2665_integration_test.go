@@ -32,7 +32,9 @@ func TestBalance_RefusesAnIncrementalThatListsItsAncestorsChunk(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
 	const prefix = "balance-incremental-ancestor-2665"
-	want := map[string]string{"a.dat": randomText(t, 1<<20)}
+	// a.dat is the smallest file, so the plan, which moves the smallest
+	// files of an overloaded shard first, moves it.
+	want := map[string]string{"a.dat": randomText(t, 1<<19)}
 	src := writeSourceTree(t, want)
 	require.NoError(t, e.sync(t, src, prefix, "--shard-count", "2"))
 	want["g.dat"], want["h.dat"] = randomText(t, 1<<20), randomText(t, 1<<20)
