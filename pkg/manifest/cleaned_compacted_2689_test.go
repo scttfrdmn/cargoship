@@ -107,28 +107,34 @@ func TestMarkCompactedAncestors(t *testing.T) {
 		name   string
 		keys   []string
 		marked bool
+		// held is the manifest that shows a dataset at x/y, when one does.
+		held string
 	}{
 		{name: "nothing stored at x/y", marked: true},
 		{name: "only the pruned root's files at x/y", keys: []string{ancestor, "x/y/uploads/v2/files/notes.txt"}, marked: true},
 		{name: "a file named like a manifest at x/y", keys: []string{"x/y/uploads/v1/files/manifest.json.gz"}, marked: true},
-		{name: "a dataset stored at x/y", keys: []string{ancestor, "x/y/uploads/v7/" + ManifestFileNameGZ}},
-		{name: "a partial manifest at x/y", keys: []string{"x/y/uploads/v7/" + PartialManifestFileNameGZ}},
-		{name: "a dataset stored at x/y before #1012", keys: []string{"x/y//uploads/v7/" + ManifestFileName}},
+		{name: "a dataset stored at x/y", keys: []string{ancestor, "x/y/uploads/v7/" + ManifestFileNameGZ},
+			held: "x/y/uploads/v7/" + ManifestFileNameGZ},
+		{name: "a partial manifest at x/y", keys: []string{"x/y/uploads/v7/" + PartialManifestFileNameGZ},
+			held: "x/y/uploads/v7/" + PartialManifestFileNameGZ},
+		{name: "a dataset stored at x/y before #1012", keys: []string{"x/y//uploads/v7/" + ManifestFileName},
+			held: "x/y//uploads/v7/" + ManifestFileName},
 		// Review round 3: at s3://b//x/y, as a release before v0.44.0 stored
 		// it, and its sync to s3://b//x/y/, with a chunk a balance since
 		// v0.44.0 wrote without the slash.
 		{name: "a dataset stored at s3://b//x/y before v0.44.0", keys: []string{"/x/y/uploads/v1/" + ManifestFileNameGZ,
-			"x/y/uploads/v1/shard-0/chunk-rebalance-9.tar.zst"}},
-		{name: "a sync to s3://b//x/y/ before v0.44.0", keys: []string{"/x/y//uploads/v7/" + ManifestFileName}},
+			"x/y/uploads/v1/shard-0/chunk-rebalance-9.tar.zst"}, held: "/x/y/uploads/v1/" + ManifestFileNameGZ},
+		{name: "a sync to s3://b//x/y/ before v0.44.0", keys: []string{"/x/y//uploads/v7/" + ManifestFileName},
+			held: "/x/y//uploads/v7/" + ManifestFileName},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := compacted2689()
 			markCompactedAncestors(context.Background(), &treeLister{keys: tc.keys}, "b", m.Prefix, m)
 			assert.Equal(t, tc.marked, m.Files[0].ancestorKey)
-			require.NoError(t, m.Files[0].ancestorErr)
 			assert.False(t, m.Files[1].ancestorKey, "the version's own file is no root's")
 			k := NewObjectKeys(m, "x//y")
 			if tc.marked {
+				require.NoError(t, m.Files[0].ancestorErr)
 				assert.Equal(t, ancestor, k.Key(ancestor))
 				assert.True(t, k.InCleanedPrefix(ancestor), "under #2088 review H1's binding")
 				assert.True(t, k.CompactedRootFile(ancestor))
@@ -140,6 +146,18 @@ func TestMarkCompactedAncestors(t *testing.T) {
 			assert.Equal(t, typed, k.Key(ancestor))
 			assert.False(t, k.InCleanedPrefix(typed))
 			assert.False(t, k.CompactedRootFile(typed))
+			// Review round 10, 2: and the readers refuse it, naming the
+			// manifest. It was read there without a word, where nothing
+			// was stored: a bare 404.
+			err := k.CompactedRootErr(typed)
+			require.Error(t, err, "read under the prefix as typed without a word")
+			for _, want := range []string{"the files of upload v1 that version v2 names, under s3://b/x/y/uploads/v1/",
+				"an upload's manifest is stored at s3://b/" + tc.held, "a dataset stored at the prefix x/y may own them",
+				"Restore the version's other files by path"} {
+				assert.Contains(t, err.Error(), want)
+			}
+			require.NoError(t, k.CompactedRootErr(ancestor), "no reader reaches the root's key")
+			require.NoError(t, k.CompactedRootErr("x/y/uploads/v2/files/notes.txt"), "the version's own file")
 		})
 	}
 
@@ -329,7 +347,10 @@ func TestCleanedPrefixHoldsUpload(t *testing.T) {
 			for _, page := range []int{1, 2, 1000} {
 				held, err := cleanedPrefixHoldsUpload(ctx, &treeLister{keys: tc.keys, page: page}, "b", "x/y")
 				require.NoError(t, err)
-				assert.Equal(t, tc.want, held, "%d a page", page)
+				assert.Equal(t, tc.want, held != "", "%d a page", page)
+				if held != "" {
+					assert.Contains(t, tc.keys, held, "the key of the manifest found")
+				}
 			}
 		})
 	}
@@ -406,7 +427,7 @@ func TestCleanedPrefixHoldsUpload_ListsAPageOrTwoOfEachRoot(t *testing.T) {
 			l := &treeLister{keys: tc.keys}
 			held, err := cleanedPrefixHoldsUpload(ctx, l, "b", "x/y")
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, held)
+			assert.Equal(t, tc.want, held != "")
 			assert.Equal(t, tc.requests, l.requests, "LISTs")
 			assert.Zero(t, l.delimited, "a root at a time")
 		})

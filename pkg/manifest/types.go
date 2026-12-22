@@ -419,8 +419,9 @@ type FileEntry struct {
 	// that could own the key (markCompactedAncestors, #2689). Every reader
 	// checks such a file against its SHA-256, with verification off too
 	// (#2689 review round 5). ancestorErr, with ancestorKey
-	// false, is why such a read couldn't tell: the key is read under the
-	// prefix as typed. MergeChain keeps both, as it keeps the version's other
+	// false, is why such a read couldn't tell, or (#2689 review round 10)
+	// found such a dataset: the key is read under the prefix as typed, and
+	// the readers refuse it with ancestorErr. MergeChain keeps both, as it keeps the version's other
 	// fields of the entry. Not serialized.
 	ancestorKey bool
 	ancestorErr error

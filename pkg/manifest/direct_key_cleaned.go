@@ -316,6 +316,13 @@ func mergedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 // role allowed s3:ListBucket on the prefix it reads alone, with "Allow
 // s3:ListBucket … x/y/uploads/", files it reads under that prefix. The
 // SHA-256 binds them as before.
+//
+// #2689 review round 10, 2: a file the listing leaves unmarked, as an
+// upload's manifest is stored under the cleaned prefix, is refused with why
+// (compactedRootHeldError), naming that manifest, as one is when the
+// listing fails: it was left unmarked without a word, and read under the
+// prefix as typed, where nothing was stored, so restore failed with a bare
+// 404.
 func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) {
 	var marked []int
 	var roots []string
@@ -336,16 +343,17 @@ func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bu
 	}
 	cleaned := cleanedPrefix(m.Prefix)
 	held, err := cachedPrefixHoldsUpload(ctx, c, bucket, cleaned)
-	if held {
-		return
-	}
 	for j, i := range marked {
-		if err != nil {
+		switch {
+		case err != nil:
 			m.Files[i].ancestorErr = &compactedRootError{bucket: bucket, cleaned: cleaned, version: m.UploadID,
 				root: roots[j], err: err}
-			continue
+		case held != "":
+			m.Files[i].ancestorErr = &compactedRootHeldError{bucket: bucket, cleaned: cleaned, version: m.UploadID,
+				root: roots[j], manifest: held}
+		default:
+			m.Files[i].ancestorKey = true
 		}
-		m.Files[i].ancestorKey = true
 	}
 }
 
@@ -448,6 +456,27 @@ func (e *compactedRootError) Error() string {
 
 func (e *compactedRootError) Unwrap() error { return e.err }
 
+// compactedRootHeldError is why a read doesn't read the files of an upload
+// a prune merged into a compacted version, root, where a direct upload
+// before #2052 stored them, under the prefix as path.Join cleaned it: an
+// upload's manifest is stored at manifest, in one of the uploads/ trees
+// compactedRootTrees lists, so a dataset is stored there that may own them
+// (markCompactedAncestors, #2689 review round 10, 2).
+type compactedRootHeldError struct {
+	bucket, cleaned         string
+	version, root, manifest string
+}
+
+func (e *compactedRootHeldError) Error() string {
+	files := UploadsPrefix(e.cleaned) + e.root + "/"
+	return fmt.Sprintf("can't read the files of upload %s that version %s names, under s3://%s/%s, where a direct "+
+		"upload before v0.52.0 stored them and a prune before v0.52.0 merged them into that version: an upload's "+
+		"manifest is stored at s3://%s/%s, so a dataset stored at the prefix %s may own them, and they are read "+
+		"there only when none is. Restore the version's other files by path; these are under s3://%s/%s, and the "+
+		"version records the SHA-256 of each (#2689)",
+		e.root, e.version, e.bucket, files, e.bucket, e.manifest, e.cleaned, e.bucket, files)
+}
+
 // CompactedRootErr returns the error a restore of targets is refused with,
 // before it reads or requests anything, when one of the files it restores is
 // a file of an upload a prune merged into a compacted version whose read
@@ -463,30 +492,32 @@ func (se *SelectiveExtractor) CompactedRootErr(targets []string) error {
 	return nil
 }
 
-// cleanedPrefixHoldsUpload reports whether an upload's manifest, final or
-// partial, plaintext or encrypted, is stored in an upload root directly
-// under one of the uploads/ trees of the datasets stored at prefix
-// (compactedRootTrees): whether a dataset is stored at prefix whose
-// manifests can name a key in prefix's uploads/ tree (#2689).
+// cleanedPrefixHoldsUpload returns the key of an upload's manifest, final or
+// partial, plaintext or encrypted, stored in an upload root directly under
+// one of the uploads/ trees of the datasets stored at prefix
+// (compactedRootTrees), the first it finds, and "" for none: whether a
+// dataset is stored at prefix whose manifests can name a key in prefix's
+// uploads/ tree (#2689). #2689 review round 10, 2: the key, so a read it
+// stops can name it.
 //
 // #2689 review, 1: it lists each tree once, not each root in it
 // (uploadsTreeHoldsManifest). It listed every root, one LIST each, on every
 // read of such a version: some 5,000 for a dataset of 5,000 versions.
-func cleanedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (bool, error) {
+func cleanedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (string, error) {
 	for _, base := range compactedRootTrees(prefix) {
 		held, err := uploadsTreeHoldsManifest(ctx, c, bucket, base)
-		if err != nil || held {
+		if err != nil || held != "" {
 			return held, err
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 // heldVerdicts holds the verdicts of cleanedPrefixHoldsUpload this process
 // reached, per S3 client, bucket and prefix (cachedPrefixHoldsUpload).
 var heldVerdicts struct {
 	sync.Mutex
-	of map[heldVerdictKey]bool
+	of map[heldVerdictKey]string
 }
 
 // heldVerdictKey is what a verdict of heldVerdicts is of. The client is held
@@ -513,7 +544,7 @@ const maxHeldVerdicts = 1024
 // SHA-256 their version records, which every reader checks
 // (markCompactedAncestors). A client that isn't an *s3.Client, a test's,
 // lists each time.
-func cachedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (bool, error) {
+func cachedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (string, error) {
 	client, ok := c.(*s3.Client)
 	if !ok || client == nil {
 		return cleanedPrefixHoldsUpload(ctx, c, bucket, prefix)
@@ -532,7 +563,7 @@ func cachedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, b
 	heldVerdicts.Lock()
 	defer heldVerdicts.Unlock()
 	if heldVerdicts.of == nil || len(heldVerdicts.of) >= maxHeldVerdicts {
-		heldVerdicts.of = map[heldVerdictKey]bool{}
+		heldVerdicts.of = map[heldVerdictKey]string{}
 	}
 	heldVerdicts.of[key] = held
 	return held, nil
@@ -558,11 +589,12 @@ func compactedRootTrees(prefix string) []string {
 	return slices.Concat(UploadsPrefixes(prefix), rootedUploadsPrefixes(prefix))
 }
 
-// uploadsTreeHoldsManifest reports whether an object with a manifest
-// object's name (IsManifestObjectName) is directly in an upload root under
+// uploadsTreeHoldsManifest returns the key of an object with a manifest
+// object's name (IsManifestObjectName) directly in an upload root under
 // base, an uploads/ tree: "<base><id>/manifest.json.gz", as
-// StoredUploads.Holding finds one in a root. It lists the tree's objects
-// without a delimiter, a page at a time, and stops at the first.
+// StoredUploads.Holding finds one in a root, and "" for none. It lists the
+// tree's objects without a delimiter, a page at a time, and stops at the
+// first.
 //
 // A page that ends inside a root goes on from where that root's manifest
 // objects would be, or past the root once it has read them
@@ -573,28 +605,28 @@ func compactedRootTrees(prefix string) []string {
 // root's manifest names, would be one a root, and more for a tree of small
 // roots, with nothing fewer for one of large ones (#2689 review round 9). A page that says more follow but holds no key, or gives no way on,
 // is an error, not a tree that holds none, as StoredUploads.Holding has it.
-func uploadsTreeHoldsManifest(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, base string) (bool, error) {
+func uploadsTreeHoldsManifest(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, base string) (string, error) {
 	in := &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(base), MaxKeys: aws.Int32(1000)}
 	for {
 		out, err := s3list.ListObjectsV2(ctx, c, in)
 		if err != nil {
-			return false, fmt.Errorf("list s3://%s/%s: %w", bucket, base, err)
+			return "", fmt.Errorf("list s3://%s/%s: %w", bucket, base, err)
 		}
 		last := ""
 		for _, o := range out.Contents {
 			key := aws.ToString(o.Key)
 			if _, name, ok := strings.Cut(strings.TrimPrefix(key, base), "/"); ok && strings.HasPrefix(key, base) &&
 				!strings.Contains(name, "/") && IsManifestObjectName(name) {
-				return true, nil
+				return key, nil
 			}
 			last = max(last, key)
 		}
 		if more := out.IsTruncated; more != nil && !*more || more == nil && aws.ToString(out.NextContinuationToken) == "" {
-			return false, nil
+			return "", nil
 		}
 		next := nextUploadsTreeStart(base, last)
 		if last == "" || next <= aws.ToString(in.StartAfter) {
-			return false, fmt.Errorf("list s3://%s/%s: S3 said more objects follow, but gave none to list on from", bucket, base)
+			return "", fmt.Errorf("list s3://%s/%s: S3 said more objects follow, but gave none to list on from", bucket, base)
 		}
 		in.StartAfter = aws.String(next)
 	}

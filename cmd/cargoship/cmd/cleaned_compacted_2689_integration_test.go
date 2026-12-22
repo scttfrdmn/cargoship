@@ -529,3 +529,46 @@ func TestShell_RefusesARootFileItCantTellIsTheDatasets(t *testing.T) {
 	assert.NotContains(t, out, "cargoship-test 2689 f0", "cat printed the dataset at top/y's f0.txt")
 	assertNothingRead2689(t, pl, r, dest)
 }
+
+// TestRestore_ACompactedVersionBesideADatasetAtTheCleanedPrefix pins #2689
+// review round 10, 2, with two datasets: one at s3://b/archives/dataset,
+// and the fixture's at archives//dataset, which v0.51.1's prune compacted.
+// The compacted version's merged data.bin is under archives/dataset, which
+// the dataset stored there may own, so it isn't read there. It was left to
+// be read under archives//dataset, where nothing is stored, without a
+// word, and restore failed with a bare 404. Restore and verify --deep
+// refuse it now, before they read anything, naming the manifest that shows
+// the dataset there; verify without --deep warns of it.
+func TestRestore_ACompactedVersionBesideADatasetAtTheCleanedPrefix(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix, ids := e.replayCleanedCompacted2689(t)
+	src := writeSourceTree(t, map[string]string{"other.txt": "cargoship-test 2689 the dataset at archives/dataset\n"})
+	other := e.uploadedIDWith(t, src, "archives/dataset", "--force-direct-upload")
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + ids[2]
+	wants := []string{
+		"the files of upload " + ids[0] + " that version ",
+		"under s3://" + e.bucket + "/archives/dataset/uploads/" + ids[0] + "/",
+		"an upload's manifest is stored at s3://" + e.bucket + "/archives/dataset/uploads/" + other + "/manifest",
+		"a dataset stored at the prefix archives/dataset may own them",
+	}
+
+	dest := t.TempDir()
+	out, err := runOut(t, NewRestoreCmd(), url, dest, "--all", "--region", testRegion)
+	require.Error(t, err, out)
+	for _, want := range wants {
+		assert.Contains(t, err.Error(), want)
+	}
+	assert.NotContains(t, err.Error(), "404", "a bare 404")
+	entries, rerr := os.ReadDir(dest)
+	require.NoError(t, rerr)
+	assert.Empty(t, entries, "the restore wrote a file")
+
+	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+	require.Error(t, err, out)
+	for _, want := range wants {
+		assert.Contains(t, err.Error(), want, "verify --deep")
+	}
+	out, err = runOut(t, NewVerifyCmd(), url, "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, wants[2], "verify warns of it")
+}

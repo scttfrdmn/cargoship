@@ -251,6 +251,10 @@ func TestCompactedVersion_APlantedManifestCantReadARootedDatasetsObjects(t *test
 	got := k.Key(fileNamed(t, m, rel).S3Key)
 	assert.NotEqual(t, chunk, got, "the planted manifest reads the chunk of the dataset at s3://%s//x/y", bucket)
 	assert.False(t, k.InCleanedPrefix(got), "and delete, prune and lifecycle may act on it")
-	require.NoError(t, k.CompactedRootErr(got))
+	// #2689 review round 10, 2: and the readers refuse it, naming the
+	// dataset's manifest, where they got a 404.
+	err = k.CompactedRootErr(got)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "an upload's manifest is stored at s3://"+bucket+"//x/y/uploads/"+d1+"/"+ManifestFileNameGZ)
 	assert.False(t, headsAt(t, c, bucket, got), "nothing is stored at %s", got)
 }

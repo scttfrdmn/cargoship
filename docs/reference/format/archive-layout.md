@@ -189,11 +189,14 @@ saved its first manifest has none. A manifest written under `x//y` by someone
 who can't read the file can't record its SHA-256, which no ETag gives; someone
 who can read it could copy its bytes under `x//y` anyway. A file whose entry
 records no SHA-256 is read under the prefix as typed, where nothing was stored.
-As a first filter, such a file is also read under the prefix as typed when an
-upload's manifest is stored under the cleaned prefix, or under it with a
-leading slash (`/x/y/uploads/` and `/x/y//uploads/`, where a release before
-v0.44.0 stored a dataset at `s3://b//x/y`, whose new chunks a balance since
-then writes under `x/y/uploads/`). When the listing that decides this fails, as it does for a role whose `s3:ListBucket`
+As a first filter, such a file is not read there when an upload's manifest is
+stored under the cleaned prefix, or under it with a leading slash
+(`/x/y/uploads/` and `/x/y//uploads/`, where a release before v0.44.0 stored a
+dataset at `s3://b//x/y`, whose new chunks a balance since then writes under
+`x/y/uploads/`): a dataset stored there may own it. Restore, browse,
+`verify --deep`, download, `restore jobs download` and shell's `get` and `cat`
+refuse it before they read anything, naming that manifest; restore the
+version's other files by path. When the listing that decides this fails, as it does for a role whose `s3:ListBucket`
 covers only `x//y`, such a file is read under the prefix as typed, and
 restore, browse, `verify --deep`, download, `restore jobs download` and shell's
 `get` and `cat` refuse it before they read anything, naming the listing and the
