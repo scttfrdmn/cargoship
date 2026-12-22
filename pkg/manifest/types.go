@@ -470,8 +470,15 @@ type FileEntry struct {
 	// found such a dataset: the key is read under the prefix as typed, and
 	// the readers refuse it with ancestorErr. MergeChain keeps both, as it keeps the version's other
 	// fields of the entry. Not serialized.
+	//
+	// Both are one listing's verdict. ancestorOf is what the verdict is of:
+	// the compacted version and the root whose file the entry is, set for
+	// each entry markCompactedAncestors judges. A view read back from a
+	// manifest cache keeps it, and is judged again (MarkCachedView), never
+	// read by the verdict it was saved with (the #2704 review, 1 and 2).
 	ancestorKey bool
 	ancestorErr error
+	ancestorOf  ancestorRoot
 
 	// recordedIn is the prefix and bucket the version that recorded this
 	// entry records, when they aren't those of the manifest the entry is read
@@ -530,6 +537,26 @@ type CompactionRecord struct {
 	CompactedAt time.Time `json:"compacted_at"`
 	// CargoshipVersion is the release that built it, such as "0.55.0".
 	CargoshipVersion string `json:"cargoship_version"`
+	// NewestCreatedAt is the newest CreatedAt of the versions it merged, its
+	// own included, and of what a compaction among them recorded here
+	// (#2706). A read by date (dataset --as-of) counts a version from the
+	// newest CreatedAt of it and its ancestors (#1640), and a compaction
+	// keeps its own CreatedAt but has no ancestors: after a writer's clock
+	// stepped back, it was counted from before a change it merged, so a
+	// date between them took it. Zero, and omitted, on a compaction a
+	// release before v0.55.0 stored, which is counted from its CreatedAt.
+	NewestCreatedAt time.Time `json:"newest_created_at,omitzero"`
+}
+
+// NewestCreatedAt is the newest time m records a change of: its CreatedAt,
+// or, in a compaction that records a later one, the newest CreatedAt of the
+// versions it merged (CompactionRecord.NewestCreatedAt, #2706).
+func (m *Manifest) NewestCreatedAt() time.Time {
+	at := m.CreatedAt
+	if m.Compaction != nil && m.Compaction.NewestCreatedAt.After(at) {
+		at = m.Compaction.NewestCreatedAt
+	}
+	return at
 }
 
 // ChunkEntry represents a single chunk (tar.zst archive) in the manifest

@@ -20,6 +20,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
@@ -179,7 +181,7 @@ func refuseRootedSweep(ctx context.Context, client reconcileClient, read sweepMa
 	}
 	return fmt.Errorf("refusing to scuttle s3://%s/%s: %s. Scuttle deletes only what is under the prefix, so it would delete the "+
 		"manifest that names them, leave them billed, and close the upload's budget entry (#2141, #2143). Nothing was deleted. %s",
-		bucket, prefix, held, way.text("this scuttle", "scuttle this prefix again"))
+		bucket, prefix, terminalSafe(held), terminalSafe(way.text("this scuttle", "scuttle this prefix again")))
 }
 
 // refuseUnlistedCleaned refuses a scuttle of prefix in bucket, in a dry run
@@ -230,7 +232,7 @@ func refuseRootedPurge(ctx context.Context, client reconcileClient, read sweepMa
 	}
 	return fmt.Errorf("refusing to purge s3://%s/%s: %s. The purge deletes only what is under the writer's data prefix, so it "+
 		"would delete the manifest that names them, leave them billed, and close the upload's budget entry (#2141). Nothing was "+
-		"deleted, and %s. %s", bucket, prefix, held, done, way.text("the purge", "re-run this purge"))
+		"deleted, and %s. %s", bucket, prefix, terminalSafe(held), done, terminalSafe(way.text("the purge", "re-run this purge")))
 }
 
 // rootedSweepWay is what a refusal of refuseRootedSweep or refuseRootedPurge
@@ -258,6 +260,7 @@ func refuseRootedPurge(ctx context.Context, client reconcileClient, read sweepMa
 type rootedSweepWay struct {
 	deletes, scuttles []string
 	checks            []rootedCheck
+	unknowns          []rootedUnknown
 }
 
 // rootedCheck is a rooted root, in bucket, that holds the manifests of other
@@ -272,29 +275,180 @@ type rootedCheck struct {
 // move to a prefix the manifest's upload ID names (#2713 review round 3). A
 // manifest that records an upload ID no upload has (resume.ValidateUploadID)
 // isn't a genuine upload's, which it says. Each ID is quoted, as anyone may
-// write it.
+// write it, and so is each URL (#2696), whose key may hold a control
+// sequence.
 func (c rootedCheck) text() string {
+	root := "s3://" + c.bucket + "/" + c.root
 	var named, invalid []string
 	for _, o := range c.others {
 		if o.invalid {
-			invalid = append(invalid, fmt.Sprintf("s3://%s/%s records the upload ID %q, which isn't valid", c.bucket, o.key, o.upload))
+			invalid = append(invalid, fmt.Sprintf("%q records the upload ID %q, which isn't valid", "s3://"+c.bucket+"/"+o.key, o.upload))
 			continue
 		}
-		named = append(named, fmt.Sprintf("s3://%s/%s, of upload %q,", c.bucket, o.key, o.upload))
+		named = append(named, fmt.Sprintf("%q, of upload %q,", "s3://"+c.bucket+"/"+o.key, o.upload))
 	}
-	s := []string{fmt.Sprintf("Check whose the objects held under s3://%s/%s are, and don't scuttle that root: it holds the "+
-		"manifest of another upload", c.bucket, c.root)}
+	s := []string{fmt.Sprintf("Check whose the objects held under %q are, and don't scuttle that root: it holds the "+
+		"manifest of another upload", root)}
 	if n := len(invalid); n > 0 {
 		s = append(s, fmt.Sprintf("%s, so %s a genuine upload's manifest: delete %s", joinAnd(invalid),
 			plural(n, "it isn't", "they aren't"), plural(n, "it", "them")))
 	}
 	if n := len(named); n > 0 {
 		s = append(s, fmt.Sprintf("If %s %s a genuine upload's manifest, delete %s. If %s, move that upload's copy out of "+
-			"s3://%s/%s first, its manifest and every object it names, held or not, to a prefix where no upload is stored: "+
+			"%q first, its manifest and every object it names, held or not, to a prefix where no upload is stored: "+
 			"list that prefix first, to check that it is empty", joinAnd(named), plural(n, "isn't", "aren't"),
-			plural(n, "it", "them"), plural(n, "it is", "one is"), c.bucket, c.root))
+			plural(n, "it", "them"), plural(n, "it is", "one is"), root))
 	}
 	return strings.Join(s, ". ")
+}
+
+// rootedUnknown is a rooted root, in bucket, whose objects held include
+// key, which may be another upload's or another tool's (rootedUnknownIn):
+// a manifest that can't be read as one of the upload whose root it is
+// (manifest), or an object that is neither a chunk nor under files/. err is
+// the listing of the root failing, when whether one is there can't be told.
+type rootedUnknown struct {
+	bucket, root, key string
+	manifest          bool
+	err               error
+}
+
+// text says how to go on from u (rootedSweepWay.text): by a way that
+// deletes nothing, as rootedCheck's does, never by a scuttle of the root,
+// which deletes every object there (the #2774 review, finding 1).
+func (u rootedUnknown) text() string {
+	root := "s3://" + u.bucket + "/" + u.root
+	what := "which is neither a chunk nor under files/"
+	if u.manifest {
+		what = "a manifest that can't be read here"
+	}
+	which := fmt.Sprintf("%q, %s, may be another upload's or another tool's", "s3://"+u.bucket+"/"+u.key, what)
+	if u.err != nil {
+		which = fmt.Sprintf("the listing of it failed (%v), so whether one may be another upload's or another tool's can't be told",
+			u.err)
+	}
+	return fmt.Sprintf("Find out whose each object under %q is before you remove any, and don't scuttle that root, which "+
+		"deletes every object there: %s. Move each that isn't the upload's out of that root, to a prefix where no upload "+
+		"is stored, and remove the upload's own", root, which)
+}
+
+// rootedUnknownIn is, of the objects held under root, a rooted root in
+// bucket, the first that may be another upload's or another tool's, when
+// one may (rootedUnknown): a manifest-named object directly in root
+// (manifest.IsManifestObjectName) that can't be read as one that records
+// the ID of the upload whose root it is (rootedOwnManifest), or an object
+// that is neither a chunk (rootedChunkShaped) nor under files/. #2696 holds a root for any object
+// there, so one held may be a manifest of another upload this caller can't
+// read, encrypted or partial, beside that upload's files (the #2774 review,
+// finding 1). c is what rootedRootUnclaimed found there, whose held is each
+// object held when it holds root; otherwise listed is the first page of
+// root's listing, and more whether there are more, which it lists. A
+// listing of root that failed, its own or rootedRootUnclaimed's
+// (rootedClaim.listErr), is one: whether any object there is another's
+// can't be told, and a scuttle of the root deletes those never listed too
+// (the #2774 review round 2, finding 1).
+func rootedUnknownIn(ctx context.Context, client reconcileClient, bucket, root string, c rootedClaim,
+	listed map[string]rootedListed, more bool) (rootedUnknown, bool) {
+	var keys []string
+	switch {
+	case c.listErr != nil:
+		return rootedUnknown{bucket: bucket, root: root, err: c.listErr}, true
+	case c.why != "":
+		for _, h := range c.held {
+			keys = append(keys, h.key)
+		}
+	case more:
+		missing, err := listEveryObject(ctx, client, bucket, root, func(o s3types.Object) {
+			keys = append(keys, aws.ToString(o.Key))
+		})
+		if err == nil && missing {
+			err = errors.New("S3 answers that the bucket doesn't exist")
+		}
+		if err != nil {
+			return rootedUnknown{bucket: bucket, root: root, err: err}, true
+		}
+	default:
+		keys = slices.Sorted(maps.Keys(listed))
+	}
+	_, rootID := path.Split(strings.TrimSuffix(root, "/"))
+	for _, k := range keys {
+		rel, ok := strings.CutPrefix(k, root)
+		switch {
+		case !ok || rel == "":
+		case manifest.IsManifestObjectName(rel):
+			if !rootedOwnManifest(ctx, client, bucket, k, rootID, c.own) {
+				return rootedUnknown{bucket: bucket, root: root, key: k, manifest: true}, true
+			}
+		case !rootedChunkShaped(root, k) && !strings.HasPrefix(rel, "files/"):
+			return rootedUnknown{bucket: bucket, root: root, key: k}, true
+		}
+	}
+	return rootedUnknown{}, false
+}
+
+// rootedOwnManifest reports whether key, a manifest-named object directly
+// in a rooted root in bucket, records id, the upload whose root it is: read
+// as it is recorded (readListedManifestAsRecorded), a final manifest, a
+// partial one or a prune's backup, unless read already (read). One that
+// can't be read here, encrypted or not a manifest, isn't. The #2774 review
+// round 2, finding 2: only rootedRootUnclaimed read any, and only final
+// manifests, so in every other path the upload's own, such as the partial
+// manifest an interrupted run before v0.44.0 stored there, which a resume
+// finished under p/uploads/<id>/, was taken for one that may be another
+// upload's, and no way on was named.
+func rootedOwnManifest(ctx context.Context, client reconcileClient, bucket, key, id string, read map[string]bool) bool {
+	if own, ok := read[key]; ok {
+		return own
+	}
+	m, err := readListedManifestAsRecorded(ctx, client, bucket, key)
+	return err == nil && m.UploadID == id
+}
+
+// rootedCommand is cmd with args, each quoted for the shell (shellArg), or,
+// when one holds a character that doesn't print, such as a terminal escape,
+// a note that names that argument quoted, and no command (the #2774 review,
+// finding 2): shellArg quotes for the shell, not the terminal, so the escape
+// reached it raw, and a command that holds it can't be pasted as printed.
+func rootedCommand(cmd string, args ...string) string {
+	quoted := []string{cmd}
+	for _, a := range args {
+		if terminalSafe(a) != a {
+			return fmt.Sprintf("no command is printed for %q, which holds a character a terminal acts on", a)
+		}
+		quoted = append(quoted, shellArg(a))
+	}
+	return strings.Join(quoted, " ")
+}
+
+// terminalSafe is s with each character that doesn't print but a space,
+// such as a terminal escape or a newline, written as Go escapes it
+// (strconv.QuoteRune), and each byte no character starts with as %q writes
+// it, so a refusal that names a key or an upload ID that anyone who may
+// store objects under the prefix wrote can't act on the terminal (the #2774
+// review, finding 2). What a refusal quotes is safe already; this is for
+// what it names as it is, such as an upload ID.
+func terminalSafe(s string) string {
+	var b strings.Builder
+	changed := false
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && n == 1: // a byte no character starts with, as %q writes it
+			_, _ = fmt.Fprintf(&b, `\x%02x`, s[i])
+			changed = true
+		case r == ' ' || unicode.IsPrint(r):
+			b.WriteString(s[i : i+n])
+		default:
+			q := strconv.QuoteRune(r)
+			b.WriteString(q[1 : len(q)-1])
+			changed = true
+		}
+		i += n
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
 }
 
 // add adds cmd to cmds, once.
@@ -322,6 +476,9 @@ func (w rootedSweepWay) text(sweep, then string) string {
 	}
 	for _, c := range w.checks {
 		s = append(s, c.text())
+	}
+	for _, u := range w.unknowns {
+		s = append(s, u.text())
 	}
 	return strings.Join(s, ". ") + ". Then " + then
 }
@@ -389,7 +546,7 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 				MaxKeys: aws.Int32(rootedSweepNamed + 1)})
 			l.probe(bucket, base, root, listErr)
 			if listErr != nil {
-				at = append(at, found{root: root, listErr: fmt.Errorf("list s3://%s/%s: %w", bucket, root, listErr)})
+				at = append(at, found{root: root, listErr: fmt.Errorf("list %q: %w", "s3://"+bucket+"/"+root, listErr)})
 				continue
 			}
 			if len(out.Contents) == 0 {
@@ -443,15 +600,17 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 				}
 			}
 		}
-		whose := fmt.Sprintf("upload %s, whose %s%s", u.id, sm.what, sm.copied())
+		// The #2774 review round 2: each upload ID quoted, as anyone who may
+		// store objects under the prefix writes it.
+		whose := fmt.Sprintf("upload %q, whose %s%s", u.id, sm.what, sm.copied())
 		for _, f := range at {
 			var why string
 			switch {
 			case sm.m == nil && sm.err == nil:
-				why = fmt.Sprintf("upload %s, of which no manifest or partial manifest under the prefix can be read to tell "+
+				why = fmt.Sprintf("upload %q, of which no manifest or partial manifest under the prefix can be read to tell "+
 					"whether it records the prefix %q, %s", u.id, rooted, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
 			case sm.err != nil:
-				why = fmt.Sprintf("upload %s, whose %s %q can't be read to tell whether it records the prefix %q (%v), %s",
+				why = fmt.Sprintf("upload %q, whose %s %q can't be read to tell whether it records the prefix %q (%v), %s",
 					u.id, sm.what, "s3://"+bucket+"/"+sm.key, rooted, sm.err, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
 			case recordsRootedPrefix(sm.m, u.prefix):
 				why = whose + " " + heldRootedClauseAt(bucket, sm.m.Bucket, sm.m.Prefix, u.id, f.root, f.listErr)
@@ -459,8 +618,8 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 				why = fmt.Sprintf("%s records the prefix %q and names nothing under its rooted roots, but %s, %s", whose,
 					sm.m.Prefix, unclaimed[f.root].why, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
 			default:
-				why = fmt.Sprintf("%s records the prefix %q but names s3://%s/%s, %s", whose, sm.m.Prefix,
-					bucket, named, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
+				why = fmt.Sprintf("%s records the prefix %q but names %q, %s", whose, sm.m.Prefix,
+					"s3://"+bucket+"/"+named, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
 			}
 			// A scuttle of the root lists it too, so the way forward is a
 			// grant: either tells whose the objects are. #2141 (c) review,
@@ -484,10 +643,16 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 				way.checks = append(way.checks, rootedCheck{bucket: bucket, root: f.root, others: c.manifests})
 			case sm.deletes(u, f.root, f.listErr):
 				heldBy = append(heldBy, why+rootedSweepObjects(bucket, f.objects, f.more))
-				way.add(&way.deletes, "cargoship delete "+shellArg(uploadURL(bucket, u.prefix, u.id)))
+				way.add(&way.deletes, rootedCommand("cargoship delete", uploadURL(bucket, u.prefix, u.id)))
 			default:
 				heldBy = append(heldBy, why+rootedSweepObjects(bucket, f.objects, f.more))
-				way.add(&way.scuttles, "cargoship scuttle --bucket "+shellArg(bucket)+" --prefix "+shellArg(f.root))
+				// The #2774 review, finding 1: a scuttle of the root deletes
+				// every object there, which may be another upload's.
+				if n, ok := rootedUnknownIn(ctx, client, bucket, f.root, c, f.listed, f.more); ok && f.listErr == nil {
+					way.unknowns = append(way.unknowns, n)
+					continue
+				}
+				way.add(&way.scuttles, rootedCommand("cargoship scuttle", "--bucket", bucket, "--prefix", f.root))
 			}
 		}
 	}
@@ -558,15 +723,24 @@ type rootedClaim struct {
 	// why (#2713 review).
 	manifests []rootedOther
 	held      []rootedHeld
+	// own is, of each final manifest there read, whether it records the ID
+	// of the upload whose root it is (rootedOwnManifest).
+	own map[string]bool
+	// listErr is the listing of every object there failing, after its first
+	// page showed more: whether one is another upload's or another tool's
+	// can't be told (rootedUnknownIn; the #2774 review round 2, finding 1).
+	listErr error
 }
 
 // rootedRootUnclaimed says, in rootedClaim.why, why the objects listed in
 // root, a rooted root of an upload whose manifest records the prefix as
 // typed and names nothing there, are taken as that upload's own, or "" when
 // the listing shows they aren't (#2656): another upload's manifest, directly
-// in root, shows each of them that is shaped as an upload's own object
-// (rootedOwnShaped) another's, or none of them is so shaped, as another
-// tool's isn't. objects are the first keys listed there, listed what the
+// in root, shows each of them another's, or root holds nothing but such
+// manifests. #2696: any object there may be the upload's own
+// (rootedOwnShaped), not only a chunk or a file under files/, as a direct
+// upload from v0.31.0 to v0.43.x stored its files at uploads/<id>/<path>.
+// objects are the first keys listed there, listed what the
 // listing shows of each, and more is whether more are there, which it lists.
 // listErr is S3 failing that listing, which no manifest stands for
 // (maintainer decision D1): such a root is held whatever the manifest
@@ -615,15 +789,16 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 			err = errors.New("S3 answers that the bucket doesn't exist")
 		}
 		if err != nil {
-			return rootedClaim{why: fmt.Sprintf("whose objects are there can't be told: the listing of s3://%s/%s failed (%v)",
-				bucket, root, err), objects: objects, more: more}
+			return rootedClaim{why: fmt.Sprintf("whose objects are there can't be told: the listing of %q failed (%v)",
+				"s3://"+bucket+"/"+root, err), objects: objects, more: more, listErr: err}
 		}
 		objects = slices.Sorted(maps.Keys(listed))
 	}
 	// A final manifest directly in root, of another ID than root's, that
 	// records the prefix rooted is another upload's, the one stored there;
 	// Holding would find this upload's own under the prefix.
-	var c rootedClaim
+	c := rootedClaim{own: map[string]bool{}}
+	_, rootID := path.Split(strings.TrimSuffix(root, "/"))
 	verdicts := map[string]rootedVerdict{}
 	for _, k := range objects {
 		rel, ok := strings.CutPrefix(k, root)
@@ -631,6 +806,7 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 			continue
 		}
 		m, err := readListedManifestAsRecorded(ctx, client, bucket, k)
+		c.own[k] = err == nil && m.UploadID == rootID
 		if err != nil || !recordsRootedRoot(m, root) {
 			continue
 		}
@@ -642,8 +818,13 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 			rootedNamedBy(m, root, listed, verdicts)
 		}
 	}
+	// #2696: another upload's manifest is that upload's, not held.
+	theirs := map[string]bool{}
+	for _, o := range c.manifests {
+		theirs[o.key] = true
+	}
 	for _, k := range objects {
-		if v := verdicts[k]; rootedOwnShaped(root, k) && !v.credited {
+		if v := verdicts[k]; rootedOwnShaped(root, k) && !theirs[k] && !v.credited {
 			if v.why == "" {
 				v.why = "which no other upload's manifest there names"
 			}
@@ -654,21 +835,23 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 		return rootedClaim{}
 	}
 	if len(c.manifests) == 0 {
-		return rootedClaim{why: "objects there are shaped as an upload's own, and no other upload's manifest that records its " +
-			"rooted prefix is stored there, so they are taken as its own: anyone who may store objects under the prefix can " +
-			"store its manifest again to record it",
-			objects: objects[:min(len(objects), rootedSweepNamed)], more: len(objects) > rootedSweepNamed}
+		c.why = "objects are there, and no other upload's manifest that records its rooted prefix is stored " +
+			"there, so they are taken as its own: a direct upload from v0.31.0 to v0.43.x stored its files at " +
+			"uploads/<id>/<path>, not under files/, so any object there may be one (#2696), and anyone who may store " +
+			"objects under the prefix can store its manifest again to record it"
+		c.objects, c.more = objects[:min(len(objects), rootedSweepNamed)], len(objects) > rootedSweepNamed
+		return c
 	}
 	var others []string
 	for _, o := range c.manifests {
 		if o.invalid {
-			others = append(others, fmt.Sprintf("s3://%s/%s, which records the upload ID %q, which isn't valid", bucket, o.key,
+			others = append(others, fmt.Sprintf("%q, which records the upload ID %q, which isn't valid", "s3://"+bucket+"/"+o.key,
 				o.upload))
 			continue
 		}
-		others = append(others, fmt.Sprintf("s3://%s/%s, of upload %q", bucket, o.key, o.upload))
+		others = append(others, fmt.Sprintf("%q, of upload %q", "s3://"+bucket+"/"+o.key, o.upload))
 	}
-	c.why = fmt.Sprintf("objects there shaped as an upload's own aren't named by the manifest of another upload stored there "+
+	c.why = fmt.Sprintf("objects there aren't named by the manifest of another upload stored there "+
 		"(%s), at the size the listing shows, and the ETag where it records one, so they are taken as its own: anyone who may "+
 		"store objects under the prefix can store such a manifest, naming objects by the names an upload gives them",
 		strings.Join(others, "; "))
@@ -808,27 +991,33 @@ func recordsRootedRoot(m *manifest.Manifest, root string) bool {
 		slices.Contains(rootedRootsOf(manifest.NormalizePrefix(m.Prefix), id), root)
 }
 
-// rootedOwnShaped reports whether key, under root, has the shape of an
-// upload's own data object there: a chunk, under a shard-... directory or a
-// balance's chunk-..., or a direct upload's file, under files/. A manifest
-// object directly in root is another upload's (rootedRootUnclaimed).
+// rootedOwnShaped reports whether key, under root, may be an object of the
+// upload's own there: any object in root. #2696: it took only a chunk, under
+// a shard-... directory or a balance's chunk-..., and a direct upload's
+// file, under files/, for one. But from v0.31.0 to v0.43.x a direct upload
+// stored its files at uploads/<id>/<path>, not under files/, so a file of
+// one such as /p/uploads/V/a.txt was taken for another tool's object, the
+// root for unclaimed, and a scuttle of p deleted V's manifest and closed
+// its entry while the file stayed billed. Another upload's final manifest
+// directly in root, read as one (rootedRootUnclaimed), and what it names,
+// are that upload's.
 func rootedOwnShaped(root, key string) bool {
+	return strings.HasPrefix(key, root) && key != root
+}
+
+// rootedChunkShaped reports whether key, under root, has the shape of a
+// chunk there: under a shard-... directory, or a balance's chunk-... (#2713
+// review round 4), not of a direct upload's file, under files/ or, from
+// v0.31.0 to v0.43.x, anywhere else in root (#2696).
+func rootedChunkShaped(root, key string) bool {
 	rel, ok := strings.CutPrefix(key, root)
 	if !ok {
 		return false
 	}
 	if dir, _, nested := strings.Cut(rel, "/"); nested {
-		return strings.HasPrefix(dir, "shard-") || dir == "files"
+		return strings.HasPrefix(dir, "shard-")
 	}
 	return strings.HasPrefix(rel, "chunk-")
-}
-
-// rootedChunkShaped reports whether key, under root, has the shape of a
-// chunk there (rootedOwnShaped), not of a direct upload's file, under files/
-// (#2713 review round 4).
-func rootedChunkShaped(root, key string) bool {
-	rel, ok := strings.CutPrefix(key, root)
-	return ok && rootedOwnShaped(root, key) && !strings.HasPrefix(rel, "files/")
 }
 
 // sweepManifests reads, for rootedSweepHeld, what a plaintext final
@@ -881,7 +1070,7 @@ func (sm sweptManifest) copied() string {
 	if sm.from == "" {
 		return ""
 	}
-	return " (copied or moved from upload " + sm.from + ")"
+	return fmt.Sprintf(" (copied or moved from upload %q)", sm.from)
 }
 
 // deletes reports whether `cargoship delete` of upload u, whose manifest sm
@@ -1043,8 +1232,8 @@ type unlistedRootError struct {
 }
 
 func (e *unlistedRootError) Error() string {
-	return fmt.Sprintf("not listed: S3 denied listing s3://%s/%s, and s3://%s/%s under it (%v), so each other root there is "+
-		"taken as denied", e.bucket, e.base, e.bucket, e.probe, e.err)
+	return fmt.Sprintf("not listed: S3 denied listing %q, and %q under it (%v), so each other root there is taken as denied",
+		"s3://"+e.bucket+"/"+e.base, "s3://"+e.bucket+"/"+e.probe, e.err)
 }
 
 func (e *unlistedRootError) Unwrap() error { return e.err }
@@ -1125,9 +1314,10 @@ func unreadRootedFiles(bucket, prefix, root string, listErr error) string {
 		}
 	}
 	if listErr != nil {
-		return fmt.Sprintf("and the listing of s3://%s/%s, where %s, failed (%v), so they may be there", bucket, root, where, listErr)
+		return fmt.Sprintf("and the listing of %q, where %s, failed (%v), so they may be there", "s3://"+bucket+"/"+root, where,
+			listErr)
 	}
-	return fmt.Sprintf("and objects are under s3://%s/%s, where %s", bucket, root, where)
+	return fmt.Sprintf("and objects are under %q, where %s", "s3://"+bucket+"/"+root, where)
 }
 
 // holdsOwnManifest reports whether objects hold a final manifest or control

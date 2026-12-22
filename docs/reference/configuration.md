@@ -26,8 +26,18 @@ across what you need, or use `cargoship setup`, which merges and keeps a `.bak`.
 Config files are discovered by name (`.cargoship.yaml`) in this order:
 
 1. `$HOME/.cargoship.yaml`
-2. `$HOME/.config/cargoship/.cargoship.yaml`
-3. `./.cargoship.yaml` (current directory)
+2. `$XDG_CONFIG_HOME/cargoship/.cargoship.yaml`, when `XDG_CONFIG_HOME` is set
+   to an absolute path
+3. `$HOME/.config/cargoship/.cargoship.yaml`; when the file in
+   `$XDG_CONFIG_HOME/cargoship/` exists too, that one is read, with a warning
+   naming this one
+4. `./.cargoship.yaml` (current directory), only when it is owned by the user
+   CargoShip runs as (or, under `sudo`, by the user who ran it), not writable
+   by others, nor by its group unless that is the user's own (a user private
+   group that `/etc/group` and `/etc/passwd` give no one else), and has no other hard link, and, when it is a symbolic link, the link is that user's too;
+   else it is skipped with a warning
+   ([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)). `setup` and
+   `config --edit` refuse to write one that is a symbolic link.
 
 The [interactive setup wizard](/guides/config/setup) (`cargoship setup`) writes
 `~/.cargoship.yaml` for you. `cargoship config --show`, `--validate` and `--edit`

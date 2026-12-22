@@ -40,6 +40,7 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 		names   string // what the error says of the data, besides each key
 		over    bool   // ErrDataStoredOver
 		wantErr bool
+		unkeyed bool // none of the data it names found under a KMS key (#2697 review)
 	}{
 		{name: "its own data's, which vouches for the older key's",
 			chain: []chainVersion{{id: "v2", manifest: at(k2), data: data(k2), claim: k2.KMSKeyID},
@@ -75,10 +76,27 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 			headErr: map[string]error{chunkOf("v1"): denied}, named: []string{"v2"}, want: k2, object: chunkOf("v2")},
 		{name: "none, for data outside KMS",
 			chain: []chainVersion{{id: "v2", manifest: at(sses3), data: data(sses3)},
-				{id: "v1", manifest: at(sses3), data: data(sses3)}}},
+				{id: "v1", manifest: at(sses3), data: data(sses3)}}, unkeyed: true},
+		// The #2697 review, 1: unkeyed tells data found outside KMS from a
+		// sealed chain. Round 2, 1: and so data none of which was found,
+		// which vouches for no key either.
+		{name: "none, for data outside KMS under a manifest under a key",
+			chain: []chainVersion{{id: "v2", manifest: at(k1), data: data(sses3)},
+				{id: "v1", manifest: at(sses3), data: data(sses3)}}, unkeyed: true},
+		{name: "none, for older data outside KMS under one that names none of its own",
+			chain: []chainVersion{{id: "v2", manifest: at(k1)},
+				{id: "v1", manifest: at(sses3), data: data(sses3)}}, unkeyed: true},
+		{name: "none, for data none of which is there",
+			chain: []chainVersion{{id: "v2", manifest: at(k1)}, {id: "v1", manifest: at(sses3)}}, unkeyed: true},
+		{name: "none, for a compaction that names no data",
+			chain: []chainVersion{{id: "v2", manifest: at(k1)}, {id: "v1", manifest: at(sses3), data: data(sses3)}},
+			named: []string{}, unkeyed: true},
 		{name: "a sealed version's is its envelope's",
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1), data: data(k1)},
 				{id: "v1", manifest: at(k1), data: data(k1)}}},
+		{name: "a sealed version's over data outside KMS is its envelope's, not unkeyed",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1), data: data(sses3)},
+				{id: "v1", manifest: at(sses3), data: data(sses3)}}},
 		{name: "a HEAD S3 refused of its own data shows none",
 			chain: []chainVersion{{id: "v2", manifest: at(k2), data: data(k2)},
 				{id: "v1", manifest: at(k1), data: data(k1)}},
@@ -135,7 +153,8 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 				merged.Encryption = &EncryptionMetadata{DataKMSKeyID: tc.chain[0].claim}
 			}
 			g := NewManifestStorageGuard(f, "b", "p", tc.chain[0].id).Chain(chain)
-			object, enc, err := g.CompactionKey(context.Background(), merged)
+			object, enc, unkeyed, err := g.CompactionKey(context.Background(), merged)
+			assert.Equal(t, tc.unkeyed, unkeyed, "unkeyed")
 			switch {
 			case tc.keys:
 				require.ErrorIs(t, err, ErrCompactionKeys)
@@ -161,7 +180,7 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 	}
 	t.Run("another upload's compaction", func(t *testing.T) {
 		f, chain := buildChain([]chainVersion{{id: "v1", manifest: at(k1), data: data(k1)}})
-		_, _, err := NewManifestStorageGuard(f, "b", "p", "v1").Chain(chain).CompactionKey(context.Background(),
+		_, _, _, err := NewManifestStorageGuard(f, "b", "p", "v1").Chain(chain).CompactionKey(context.Background(),
 			&Manifest{UploadID: "v9", Prefix: "p"})
 		require.Error(t, err)
 	})
@@ -183,7 +202,7 @@ func TestManifestStorageGuard_CompactionKeyAgain(t *testing.T) {
 		Encryption: &EncryptionMetadata{DataKMSKeyID: k2.KMSKeyID}}
 	g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain)
 	ctx := context.Background()
-	object, enc, err := g.CompactionKey(ctx, merged)
+	object, enc, _, err := g.CompactionKey(ctx, merged)
 	require.NoError(t, err)
 	require.Equal(t, chunkOf("v1"), object)
 	require.Equal(t, k2, enc)
@@ -191,9 +210,9 @@ func TestManifestStorageGuard_CompactionKeyAgain(t *testing.T) {
 	f.objects[chunkOf("v1")] = at(k1) // stored over under k1, after the plan
 	// CompactionKey answers the object from what the guard found, under k2,
 	// beside what the compaction's own sample finds now, under k1: two keys.
-	_, enc, err = g.CompactionKey(ctx, merged)
+	_, enc, _, err = g.CompactionKey(ctx, merged)
 	assert.False(t, err == nil && enc == k1, "CompactionKey answers from what the guard found: %v, %v", enc, err)
-	object, enc, err = g.CompactionKeyAgain(ctx, merged)
+	object, enc, _, err = g.CompactionKeyAgain(ctx, merged)
 	require.NoError(t, err)
 	assert.Equal(t, chunkOf("v1"), object)
 	assert.Equal(t, k1, enc, "CompactionKeyAgain HEADs it again")

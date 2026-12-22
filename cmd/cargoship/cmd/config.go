@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -58,8 +60,17 @@ with the others but --generate.
 
 Configuration file locations (searched in order):
 - ~/.cargoship.yaml
+- $XDG_CONFIG_HOME/cargoship/.cargoship.yaml, when XDG_CONFIG_HOME is set
 - ~/.config/cargoship/.cargoship.yaml
-- ./.cargoship.yaml
+- ./.cargoship.yaml, only when you own it and no one else can write to it, and
+  it has no other hard link; a symbolic link there only when you own the link,
+  and --edit refuses to open one, or a new ~/.cargoship.yaml in place of one
+  the search skips (name that with --file)
+
+--edit runs your editor on the file itself, and checks it once the editor
+exits. In a directory others can create entries in, /tmp included, sticky or
+not, a link made there while the editor runs can send its save into another
+of your files: edit config files only in directories you control.
 
 Examples:
   # Generate example configuration file
@@ -772,18 +783,18 @@ func fallbackEditors(goos string) []string {
 func editConfig() error {
 	// #982: edit the config in use (or --file), not always ~/.cargoship.yaml,
 	// which would shadow a ~/.cargoship.yml or ~/.config/cargoship one.
-	configPath, err := config.WriteTarget(configFile)
-	if err != nil {
+	// #2709 review round 8, 1: in place, as v0.54.0 edited it. A link in the
+	// working directory is refused before the editor runs, and said of,
+	// loudly, if one is there once it exits (config.ConfigEdit).
+	edit, err := config.StartConfigEdit(configFile, config.GenerateExampleConfig())
+	switch {
+	case errors.Is(err, config.ErrUnsupportedConfigFormat):
 		return fmt.Errorf("%w: --file: %w", ErrUsage, err)
+	case err != nil:
+		return err // a link in the working directory (#2709 review), or a file it can't create
 	}
-
-	// Create config file if it doesn't exist
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
-		fmt.Printf("Creating new configuration file at %s\n", configPath)
-		example := config.GenerateExampleConfig()
-		if err := os.WriteFile(configPath, []byte(example), 0644); err != nil {
-			return fmt.Errorf("failed to create config file: %w", err)
-		}
+	if edit.Created {
+		fmt.Printf("Creating new configuration file at %s\n", edit.Path)
 	}
 
 	// Get editor from environment
@@ -805,30 +816,38 @@ func editConfig() error {
 		return fmt.Errorf("no editor found. Set EDITOR or VISUAL environment variable")
 	}
 
-	fmt.Printf("Opening %s with %s...\n", configPath, editor)
+	fmt.Printf("Opening %s with %s...\n", edit.Path, editor)
 
 	// Execute editor. The command is the user's own $EDITOR/$VISUAL, resolved
 	// via exec.LookPath above, and the only argument is CargoShip's own config
 	// path — the "taint" is the invoking user's environment, and they could run
 	// the editor directly anyway.
 	// #nosec G702,G204 -- launches the user's configured editor by design
-	cmd := exec.Command(editor, configPath) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches user-configured  by design
+	cmd := exec.Command(editor, edit.Path) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches user-configured  by design
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
+	start := time.Now()
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("editor failed: %w", err)
 	}
 
 	// Validate the edited configuration. #2616: as the commands check it
-	// (refuseUnreadableConfig), not by LoadConfig's own checks, which passed a
-	// magika.timeout of 0s that every command refuses.
-	if err := config.CheckConfigFile(configPath); err != nil {
-		// #1045: this used to print the failure and exit 0, so a script (or a
-		// user who missed the line) carried on with a config that can't load.
-		return fmt.Errorf("the edited configuration %s is not valid, and was left as saved: %w (fix it, then run 'cargoship config --edit' or 'cargoship config --validate')",
-			configPath, err)
+	// (refuseUnreadableConfig), not by LoadConfig's own checks, which passed
+	// a magika.timeout of 0s that every command refuses. #1045: a failure
+	// used to be printed, exit 0, so a script (or a user who missed the
+	// line) carried on with a config that can't load. #2709 review round 5:
+	// what the editor saved, not the file as the run read it first
+	// (config.PinConfigFile). Round 7, 1: an editor that returned at once
+	// with the file unchanged may run on after it returns: the note says so.
+	note, err := edit.Finish(time.Since(start))
+	if err != nil {
+		return err
+	}
+	if note != "" {
+		fmt.Fprintf(os.Stderr, "Warning: %s\n", note)
+		return nil
 	}
 
 	fmt.Printf("✅ Configuration saved and validated successfully!\n")

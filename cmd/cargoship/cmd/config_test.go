@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/scttfrdmn/cargoship/pkg/config"
@@ -358,6 +359,22 @@ func TestShowConfigYMLFormat(t *testing.T) {
 	assert.Contains(t, output, "aws:")
 }
 
+// appendingEditor returns an editor for EDITOR or VISUAL that appends a
+// comment line to the file it is given: a script in t.TempDir(). An editor
+// that returns at once with the file unchanged, as true does, gets the
+// quick-return warning instead of the success line (#2712), as an editor
+// that runs on after it returns does; this one saves a change.
+func appendingEditor(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the editor is a POSIX shell script")
+	}
+	editor := filepath.Join(t.TempDir(), "append-comment.sh")
+	// The temporary directory can have a space in its path.
+	require.NoError(t, os.WriteFile(editor, []byte("#!/bin/sh\nprintf '# edited by the test\\n' >> \"$1\"\n"), 0o700))
+	return editor
+}
+
 func TestEditConfigWithEditor(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping editor integration test in short mode")
@@ -385,8 +402,8 @@ storage:
 	err := os.WriteFile(testConfig, []byte(initialConfig), 0644)
 	require.NoError(t, err)
 
-	// Use 'true' command as a no-op editor for testing
-	_ = os.Setenv("EDITOR", "true")
+	editor := appendingEditor(t)
+	_ = os.Setenv("EDITOR", editor)
 
 	// Capture stdout
 	originalStdout := os.Stdout
@@ -407,7 +424,7 @@ storage:
 	output := buf.String()
 
 	assert.Contains(t, output, "Opening")
-	assert.Contains(t, output, "with true")
+	assert.Contains(t, output, "with "+editor)
 	assert.Contains(t, output, "✅ Configuration saved and validated successfully!")
 }
 
@@ -429,8 +446,7 @@ func TestEditConfigCreatesNewFile(t *testing.T) {
 	testConfig := filepath.Join(tempDir, "new-config.yaml")
 	configFile = testConfig
 
-	// Use 'true' command as a no-op editor for testing
-	_ = os.Setenv("EDITOR", "true")
+	_ = os.Setenv("EDITOR", appendingEditor(t))
 
 	// Capture stdout
 	originalStdout := os.Stdout
@@ -475,7 +491,8 @@ func TestEditConfigWithVISUALEditor(t *testing.T) {
 
 	// Clear EDITOR but set VISUAL
 	_ = os.Unsetenv("EDITOR")
-	_ = os.Setenv("VISUAL", "true")
+	editor := appendingEditor(t)
+	_ = os.Setenv("VISUAL", editor)
 
 	tempDir := t.TempDir()
 	testConfig := filepath.Join(tempDir, "visual-config.yaml")
@@ -500,7 +517,8 @@ func TestEditConfigWithVISUALEditor(t *testing.T) {
 	output := buf.String()
 
 	assert.Contains(t, output, "Opening")
-	assert.Contains(t, output, "with true")
+	assert.Contains(t, output, "with "+editor)
+	assert.Contains(t, output, "✅ Configuration saved and validated successfully!")
 }
 
 func TestEditConfigInvalidConfiguration(t *testing.T) {
@@ -646,7 +664,7 @@ func TestRunConfigWithEdit(t *testing.T) {
 	}()
 
 	// Set editor
-	_ = os.Setenv("EDITOR", "true")
+	_ = os.Setenv("EDITOR", appendingEditor(t))
 
 	// Create temp config file with initial content
 	tempDir := t.TempDir()
@@ -684,6 +702,7 @@ storage:
 	_, _ = buf.ReadFrom(r)
 	output := buf.String()
 	assert.Contains(t, output, "Opening")
+	assert.Contains(t, output, "✅ Configuration saved and validated successfully!")
 }
 
 func TestRunConfigLoadConfigError(t *testing.T) {

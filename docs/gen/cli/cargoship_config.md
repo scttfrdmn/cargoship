@@ -23,8 +23,17 @@ with the others but --generate.
 
 Configuration file locations (searched in order):
 - ~/.cargoship.yaml
+- $XDG_CONFIG_HOME/cargoship/.cargoship.yaml, when XDG_CONFIG_HOME is set
 - ~/.config/cargoship/.cargoship.yaml
-- ./.cargoship.yaml
+- ./.cargoship.yaml, only when you own it and no one else can write to it, and
+  it has no other hard link; a symbolic link there only when you own the link,
+  and --edit refuses to open one, or a new ~/.cargoship.yaml in place of one
+  the search skips (name that with --file)
+
+--edit runs your editor on the file itself, and checks it once the editor
+exits. In a directory others can create entries in, /tmp included, sticky or
+not, a link made there while the editor runs can send its save into another
+of your files: edit config files only in directories you control.
 
 Examples:
   # Generate example configuration file

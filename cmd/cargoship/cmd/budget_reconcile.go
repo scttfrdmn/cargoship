@@ -110,10 +110,18 @@ For each upload it finds one of these, each with a code that --json gives:
                  An entry priced on its raw size is measured from then on;
                  its past stays as recorded. An upload stored inside its
                  upload's root (<prefix>/uploads/<A>/nested) is counted in
-                 its own entry, and left out of A's: where A's entry counted
-                 its objects too, as a reconcile did while they were being
-                 stored, the cut by them is charged as deleted too, once,
-                 which errs high, and the reason names them.
+                 its own entry, and left out of A's: where A's entry may
+                 have counted its objects too, as a release before v0.55.0
+                 did, the cut by them is charged as deleted too, once, which
+                 errs high, and the reason names them.
+  nested_counted an upload stored inside another's root has its own entry
+                 now, which counts its objects, and the listing record shows
+                 the other's entry counted them too: a run with --apply
+                 measured it while they were stored and had no entry, and
+                 it hasn't changed since. Its share of them is closed at the
+                 snapshot as a count made twice, with no early deletion,
+                 since none of them was deleted; the rest of it is judged
+                 as any entry is.
   counted_twice  a direct upload before v0.52.0 to a prefix path.Join changes
                  (s3://b/x//y) stored its files under the prefix cleaned
                  (s3://b/x/y), and its entries where the manifest is stand
@@ -573,8 +581,12 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		listing  *cost.ReconcileListing
 		counted  cleanedCounts // the listing's (leaveCleanedCounted)
 		unlisted bool
+		beside   *besideCleaned // of a prefix path.Join changes, when the run lists the prefix cleaned
+		keys     *listedKeys    // of a prefix another location the run lists cleans to (holdOwed)
 	}
 	results := make([]listedAt, len(locations))
+	listed := setOf(locations)
+	besides, keys := besideCleanedOf(locations, listed, mgr.ReconcileOpenUploads)
 	located := map[string]map[uploadAt]bool{}      // by bucket
 	unlistedAt := map[string]map[uploadAt]string{} // by bucket: the location S3 denied
 	for i := len(locations) - 1; i >= 0; i-- {
@@ -608,10 +620,11 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			}
 			return fmt.Errorf("list %q%s, so nothing was changed: %w", loc, why, err)
 		}
+		beside := besides[loc]
 		uploads, nested, cleaned, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, located[bucket], unlistedAt[bucket],
-			o.stderr)
+			beside, keys[loc], o.stderr)
 		if err == nil && !missing && manifest.CleanedPrefix(prefix) != "" { // #2136
-			missing, err = holdCleanedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), setOf(locations), uploads)
+			missing, err = holdCleanedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), listed, uploads)
 		}
 		if err == nil && !missing { // #2141
 			missing, err = holdRootedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), rootedEntries(mgr.AccrualLedger(), loc),
@@ -625,7 +638,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		}
 		dropUnmeasuredCounts(uploads, cleaned)
 		results[i] = listedAt{listing: &cost.ReconcileListing{Location: loc, Region: region(), BucketMissing: missing, Uploads: uploads,
-			Nested: attachNested(uploads, nested)}, counted: cleaned}
+			Nested: attachNested(uploads, nested)}, counted: cleaned, beside: beside, keys: keys[loc]}
 		if missing {
 			continue
 		}
@@ -634,6 +647,25 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		}
 		for _, id := range mgr.ReconcileOpenUploads(loc) {
 			located[bucket][uploadAt{prefix: manifest.NormalizePrefix(prefix), id: id}] = true
+		}
+	}
+	// The #2764 review, finding 1: what the listing of a prefix cleaned
+	// measures is known only once every location is listed, as the order
+	// above doesn't put it first.
+	index := make(map[string]int, len(locations))
+	for i, loc := range locations {
+		index[loc] = i
+	}
+	// #2457, #2480. #2558 review, M1: every location the run was to list,
+	// one S3 denied it too, where an entry may keep the record's decision.
+	open := make(openSizes, len(locations))
+	for _, loc := range locations {
+		open[loc] = mgr.ReconcileOpenSizes(loc)
+	}
+	for _, r := range results {
+		if r.listing != nil && !r.listing.BucketMissing && r.beside != nil {
+			there := results[index[r.beside.at]]
+			holdOwed(r.listing.Uploads, r.counted, r.beside, there.listing, there.keys, open[r.listing.Location], o.stderr)
 		}
 	}
 	listings := make([]cost.ReconcileListing, 0, len(locations))
@@ -647,12 +679,6 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			listings = append(listings, *r.listing)
 			counted = append(counted, r.counted)
 		}
-	}
-	// #2457, #2480. #2558 review, M1: every location the run was to list,
-	// one S3 denied it too, where an entry may keep the record's decision.
-	open := make(openSizes, len(locations))
-	for _, loc := range locations {
-		open[loc] = mgr.ReconcileOpenSizes(loc)
 	}
 	leaveCleanedCounted(listings, counted, open, start.FilesAt) // #2110, item 2
 	rep, err := mgr.Reconcile(ctx, cost.ReconcileRequest{
@@ -775,11 +801,19 @@ func setOf(ss []string) map[string]bool {
 //
 // It returns too, by upload, what it counted of each under the prefix
 // cleaned (addCleanedFiles), which leaveCleanedCounted takes out of a
-// listing of that prefix (#2110, item 2). missing is S3 answering that the
-// bucket doesn't exist; any other failure is an error, and so is a listing
-// cut short (listEveryObject).
+// listing of that prefix (#2110, item 2). beside, when the run lists the
+// prefix cleaned too, holds the uploads with an entry open there, whose
+// entry there counts what of the upload's root there beside its files/
+// addCleanedFiles doesn't, if that listing measures the upload (#2696,
+// holdOwed); it is nil when the run doesn't list it. keys, when the run
+// lists a prefix that path.Join changes to this one, notes the keys of what
+// it counts of each upload with an entry open at both (listedKeys); it is
+// nil when the run doesn't. missing is S3 answering that the bucket doesn't
+// exist; any other failure is an error, and so is a listing cut short
+// (listEveryObject).
 func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucket, prefix string, located map[uploadAt]bool,
-	unlisted map[uploadAt]string, warn io.Writer) (map[string]cost.ListedUpload, map[string][]cost.ListedNested, cleanedCounts, bool, error) {
+	unlisted map[uploadAt]string, beside *besideCleaned, keys *listedKeys, warn io.Writer) (map[string]cost.ListedUpload,
+	map[string][]cost.ListedNested, cleanedCounts, bool, error) {
 	uploads, counts := map[string]cost.ListedUpload{}, cleanedCounts{}
 	cleaned := manifest.CleanedPrefix(prefix)
 	manifests := map[string]listedPlaintextManifest{}
@@ -802,12 +836,12 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 					denied[id] = unlisted[in]
 				}
 				deniedNested[id] = append(deniedNested[id], cost.ListedNested{Upload: in.id, Location: unlisted[in],
-					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size)})
+					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size), Object: objectIdentityOf(o)})
 				return
 			}
 			if in, ok := nestedElsewhere(aws.ToString(o.Key), lp, id, located); ok {
 				nested[id] = append(nested[id], cost.ListedNested{Upload: in.id, Location: cost.UploadLocation(bucket, in.prefix),
-					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size)})
+					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size), Object: objectIdentityOf(o)})
 				return
 			}
 			u := uploads[id]
@@ -823,10 +857,16 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 				u.Other++
 			default:
 				class := addListedData(&u, o)
+				if li == 0 {
+					keys.note(id, name, aws.ToString(o.Key))
+				}
 				// #1473: a balance's chunk is counted in its cohort.
 				_, m, balance := parseBalanceChunkName(name)
 				if balance {
 					u.Rebalance = append(u.Rebalance, cost.ListedChunk{ID: int64(m), Class: class, Bytes: aws.ToInt64(o.Size)})
+				} else if in, ok := withinUpload(aws.ToString(o.Key), lp, id); ok { // #2729
+					u.Within = append(u.Within, cost.ListedNested{Upload: in.id, Location: cost.UploadLocation(bucket, in.prefix),
+						Class: class, Bytes: aws.ToInt64(o.Size), Object: objectIdentityOf(o)})
 				}
 			}
 			noteListed(&u, o)
@@ -844,7 +884,7 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 	// PutObject under the prefix had --apply book a direct upload's files
 	// under the prefix cleaned deleted, while they stay billed.
 	if len(manifests) > 0 { // under a prefix path.Join changes only
-		if missing, err := addCleanedFiles(ctx, c, bucket, prefix, cleaned, uploads, manifests, counts, warn); missing || err != nil {
+		if missing, err := addCleanedFiles(ctx, c, bucket, prefix, cleaned, uploads, manifests, beside, counts, warn); missing || err != nil {
 			return nil, nil, nil, missing, err
 		}
 	}
@@ -857,7 +897,7 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 			nested[id] = append(nested[id], deniedNested[id]...)
 			continue
 		}
-		u.Data, u.Rebalance, u.Small, u.Nested = nil, nil, nil, nil // #2275: Small counts Data's classes
+		u.Data, u.Rebalance, u.Small, u.Nested, u.Within = nil, nil, nil, nil, nil // #2275: Small counts Data's classes
 		u.Unmeasured = fmt.Sprintf("S3 denied listing %q, where an upload stored inside its root is recorded, so which of the "+
 			"objects under its root are its own can't be told: reconcile counts none of its data on this run, and neither raises "+
 			"nor cuts its entries", loc)
@@ -932,6 +972,41 @@ func attachNested(uploads map[string]cost.ListedUpload, nested map[string][]cost
 		rest[id] = ns
 	}
 	return rest
+}
+
+// withinUpload reports whether key, listed under lp as a data object of
+// upload id there that no upload nested in id's root claims (unlistedWithin,
+// nestedElsewhere), is an object of an upload stored inside id's root all
+// the same: counted in id's, as a build before v0.55.0 counted every such
+// object, and kept in its Within, so that a run with --apply records that
+// its entry counted it (cost.ListingMeasure, #2729). It returns that upload,
+// the one nested deepest. Only an object an upload stores is one
+// (uploadShaped): a direct upload's file under a directory of its source
+// named uploads/ is under such a root too (uploadsOfKey), and kept in no
+// record. One left out is only measured by no record: a cut by it, once an
+// entry of that upload claims it, is booked as deleted, which errs high.
+func withinUpload(key, lp, id string) (uploadAt, bool) {
+	at := uploadAt{prefix: manifest.NormalizePrefix(strings.TrimSuffix(lp, "uploads/")), id: id}
+	cs := candidatesOfKey(key)
+	outer := slices.IndexFunc(cs, func(c keyCandidate) bool { return c.upload == at })
+	if outer < 0 || outer == len(cs)-1 || !uploadShaped(cs[len(cs)-1].name) {
+		return uploadAt{}, false
+	}
+	return cs[len(cs)-1].upload, true
+}
+
+// uploadShaped reports whether name, an object's under an upload's root, is
+// one an upload stores there: a chunked upload's shard-N/ chunk, a direct
+// upload's files/ file (v0.44.0 on), or a manifest, final or partial, or a
+// compaction's backup of one.
+func uploadShaped(name string) bool {
+	return strings.HasPrefix(name, "shard-") || strings.HasPrefix(name, "files/") || isFinalManifestName(name) ||
+		isUploadControlObject(name)
+}
+
+// objectIdentityOf is o as listed (cost.ObjectIdentity, #2729).
+func objectIdentityOf(o s3types.Object) string {
+	return cost.ObjectIdentity(aws.ToString(o.Key), aws.ToString(o.ETag), aws.ToInt64(o.Size), aws.ToTime(o.LastModified))
 }
 
 // nestedElsewhere reports whether key, listed under lp as an object of
@@ -1071,18 +1146,19 @@ func leaveCounted(l, there cost.ReconcileListing, id string, counted cost.Listed
 	case placed && (kept || !standsFor(open[l.Location][id], l.Uploads[id].Data, counted.Data)): // #2457, #2480
 		own := l.Uploads[id]
 		if left, ok := withoutCounted(own.Data, counted.Data); ok {
-			own.Data, own.Small = left, withoutCountedSmall(own.Small, counted.Small, left)
+			// #2729: no measure of its entries is recorded from data cut so.
+			own.Data, own.Small, own.Within = left, withoutCountedSmall(own.Small, counted.Small, left), nil
 			own.FilesAt = there.Location
 			l.Uploads[id] = own
 		}
 	case placed: // #2480: counted twice
-		u.Data, u.Small = rest, withoutCountedSmall(u.Small, counted.Small, rest)
+		u.Data, u.Small, u.Within = rest, withoutCountedSmall(u.Small, counted.Small, rest), nil
 		u.CountedAt, u.Counted = l.Location, counted.Data
 		there.Uploads[id] = u
 	case len(rest) == 0 && u.Other == 0:
 		delete(there.Uploads, id)
 	default:
-		u.Data, u.Small = rest, withoutCountedSmall(u.Small, counted.Small, rest)
+		u.Data, u.Small, u.Within = rest, withoutCountedSmall(u.Small, counted.Small, rest), nil
 		there.Uploads[id] = u
 	}
 }
@@ -1361,21 +1437,10 @@ func plaintextManifestRank(li int, name string) (rank int, ok bool) {
 // there, by class, which leaveCleanedCounted takes out of a listing of the
 // prefix cleaned. None of a refused upload.
 func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cleaned string,
-	uploads map[string]cost.ListedUpload, manifests map[string]listedPlaintextManifest, counts cleanedCounts,
+	uploads map[string]cost.ListedUpload, manifests map[string]listedPlaintextManifest, beside *besideCleaned, counts cleanedCounts,
 	warn io.Writer) (missing bool, err error) {
 	stored := manifest.NewStoredUploads(c, bucket)
-	refuse := func(why, id string) {
-		u := uploads[id]
-		u.Data, u.Rebalance, u.Small = nil, nil, nil
-		u.Unmeasured = fmt.Sprintf("a direct upload before v0.52.0 may have stored files of it under %q, which reconcile can't count "+
-			"(a warning says why), so it counts none of its data: a count without them would book them as deleted", cleaned)
-		uploads[id] = u
-		if warn != nil {
-			_, _ = fmt.Fprintf(warn, "warning: %s, so reconcile counts none of upload %q's data, and leaves any entry of it unmeasured "+
-				"(manifest_only): a direct upload before v0.52.0 "+
-				"may have stored files of it under %q, and a count without them would book them as deleted\n", why, id, cleaned)
-		}
-	}
+	refuse := func(why, id string) { holdCleaned(uploads, id, cleaned, why, warn) }
 	for _, id := range slices.Sorted(maps.Keys(manifests)) {
 		where := "s3://" + bucket + "/" + manifests[id].key
 		root := manifest.UploadKey(cleaned, id, "")
@@ -1439,7 +1504,8 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			continue // #2149: the copies are that upload's, and a delete keeps them
 		}
 		u, there := uploads[id], cost.ListedUpload{}
-		kept := sweptKept{stored: stored, root: manifest.CleanedFilesRoot(prefix, id), copies: copies}
+		kept := sweptKept{stored: stored, root: manifest.CleanedFilesRoot(prefix, id), copies: copies,
+			besideCounted: beside != nil && beside.open[id]}
 		count := func(o s3types.Object) {
 			if files[aws.ToString(o.Key)] || kept.counts(ctx, o) {
 				addListedData(&u, o)
@@ -1471,12 +1537,197 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			}
 			continue
 		}
+		if h, ok := kept.owed(bucket); ok {
+			beside.owed[id] = h
+		}
 		uploads[id] = u
 		if len(there.Data) > 0 {
 			counts[id] = there
 		}
 	}
 	return false, nil
+}
+
+// holdCleaned holds upload id of uploads, listed under a prefix path.Join
+// changes to cleaned, unmeasured, for why, which a warning to warn says
+// (addCleanedFiles): none of its data is counted.
+func holdCleaned(uploads map[string]cost.ListedUpload, id, cleaned, why string, warn io.Writer) {
+	u := uploads[id]
+	u.Data, u.Rebalance, u.Small, u.Within = nil, nil, nil, nil
+	u.Unmeasured = fmt.Sprintf("a direct upload before v0.52.0 may have stored files of it under %q, which reconcile can't count "+
+		"(a warning says why), so it counts none of its data: a count without them would book them as deleted", cleaned)
+	uploads[id] = u
+	if warn != nil {
+		_, _ = fmt.Fprintf(warn, "warning: %s, so reconcile counts none of upload %q's data, and leaves any entry of it unmeasured "+
+			"(manifest_only): a direct upload before v0.52.0 "+
+			"may have stored files of it under %q, and a count without them would book them as deleted\n", why, id, cleaned)
+	}
+}
+
+// besideCleaned is, for the listing of a prefix path.Join changes, what the
+// listing of the prefix cleaned, cleaned at location at, is to count of the
+// uploads with an entry open both there and at the prefix path.Join changes
+// (open): the objects of each one's root there beside its files/, which that
+// listing counts in its entry, as one of the upload's (#2696). owed is the
+// hold each upload whose root there holds such an object is owed if that
+// listing doesn't count them after all (holdOwed).
+type besideCleaned struct {
+	at, cleaned string
+	open        map[string]bool
+	owed        map[string]cleanedHold
+}
+
+// besideCleanedOf is, by each of locations, which the run lists (listed),
+// whose prefix path.Join changes to one the run lists too, what it leaves
+// to the listing of the prefix cleaned (besideCleaned); and by each such
+// prefix cleaned, the uploads whose keys its listing notes (listedKeys).
+// Both are of the uploads with an entry open at the two, by openAt. The
+// listing of the prefix cleaned may come first.
+func besideCleanedOf(locations []string, listed map[string]bool, openAt func(location string) []string) (map[string]*besideCleaned,
+	map[string]*listedKeys) {
+	besides, keys := map[string]*besideCleaned{}, map[string]*listedKeys{}
+	for _, loc := range locations {
+		bucket, prefix, _ := cost.ParseLocation(loc)
+		cp := manifest.CleanedPrefix(prefix)
+		at := cost.UploadLocation(bucket, cp)
+		if cp == "" || !listed[at] {
+			continue
+		}
+		there, open := setOf(openAt(at)), map[string]bool{}
+		for _, id := range openAt(loc) {
+			if there[id] {
+				open[id] = true
+			}
+		}
+		besides[loc] = &besideCleaned{at: at, cleaned: cp, open: open, owed: map[string]cleanedHold{}}
+		if keys[at] == nil {
+			keys[at] = &listedKeys{ids: map[string]bool{}, keys: map[string]map[string]bool{}}
+		}
+		maps.Copy(keys[at].ids, open)
+	}
+	return besides, keys
+}
+
+// listedKeys is, for the listing of a prefix that another location the run
+// lists cleans to, the uploads with an entry open at both (ids), and by
+// upload, the key of each data object the listing counts in it, in its root
+// there but not in its files/ (note): those holdOwed takes an object beside
+// the upload's files/ under the prefix cleaned to be counted by. The #2764
+// review, round 3, finding 1: it took one to be when what the listing
+// counted held as much by class, which the upload's other data there could,
+// while the listing counted that object in an upload nested in the root
+// (#2694), or in none.
+type listedKeys struct {
+	ids  map[string]bool
+	keys map[string]map[string]bool
+}
+
+// note notes key, an object a listing counts in upload id's data, at name
+// in its root, when id is one of k's and name isn't in its files/. k may be
+// nil, which notes nothing.
+func (k *listedKeys) note(id, name, key string) {
+	if k == nil || !k.ids[id] || strings.HasPrefix(name, "files/") {
+		return
+	}
+	if k.keys[id] == nil {
+		k.keys[id] = map[string]bool{}
+	}
+	k.keys[id][key] = true
+}
+
+// counts reports whether k noted each of keys for upload id, and there is
+// one; a nil k noted none.
+func (k *listedKeys) counts(id string, keys []string) bool {
+	if k == nil || len(keys) == 0 {
+		return false
+	}
+	for _, key := range keys {
+		if !k.keys[id][key] {
+			return false
+		}
+	}
+	return true
+}
+
+// cleanedHold is why an upload is held (holdCleaned), and what its warning
+// advises; keys are the objects of it beside its files/ the hold stands for,
+// and data what they hold, by class (countsBeside).
+type cleanedHold struct {
+	why, remedy string
+	keys        []string
+	data        map[string]cost.ListedClass
+}
+
+// holdOwed holds each upload of uploads, a listing of a prefix path.Join
+// changes, that b owes a hold, unless cleaned, the listing of the prefix
+// cleaned, measures it. It leaves in counted what the listing here counted
+// of a held upload under the prefix cleaned, which leaveCleanedCounted takes
+// out of cleaned, only while entries, what the upload's open entries here
+// count, stand for what the listing here measured of it (standsFor): the
+// entries are left as booked, so they count it still (the #2764 review,
+// round 3, finding 2). Taken out of counted, it was counted in cleaned too,
+// which errs high. Entries that count less don't stand for it, and taken
+// out of cleaned, it would be counted nowhere (the #2718 review, round 4,
+// dropUnmeasuredCounts). The #2764 review, finding 1: the
+// objects of its root there beside its files/ were left to that listing
+// whenever the run was to list it, so one S3 denied (only another project's
+// entries recorded there), one that held the upload for another reason, or
+// one that found none of it counted them nowhere, and --apply booked them
+// deleted while they stay billed. One the listing here held already keeps
+// its reason. keys are what that listing noted of each upload's root there
+// (listedKeys).
+func holdOwed(uploads map[string]cost.ListedUpload, counted cleanedCounts, b *besideCleaned, cleaned *cost.ReconcileListing,
+	keys *listedKeys, entries map[string]map[string]cost.ListedClass, warn io.Writer) {
+	for _, id := range slices.Sorted(maps.Keys(b.owed)) {
+		u, ok := uploads[id]
+		if !ok || u.Unmeasured != "" {
+			continue
+		}
+		h := b.owed[id]
+		if countsBeside(cleaned, keys, id, counted[id].Data, h) {
+			continue
+		}
+		holdCleaned(uploads, id, b.cleaned, h.why, warn)
+		if h.remedy != "" && warn != nil {
+			_, _ = fmt.Fprintf(warn, "  %s\n", h.remedy)
+		}
+		if !standsFor(entries[id], u.Data, counted[id].Data) {
+			delete(counted, id)
+		}
+	}
+}
+
+// countsBeside reports whether cleaned, the listing of the prefix cleaned,
+// counts h's objects, upload id's beside its files/ there, in what the run
+// measures its entry there by (the #2764 review, round 2, finding 2):
+// cleaned measures the upload, which it doesn't for a final manifest of it
+// there, nor a balance's chunks of it there, which leaveCounted leaves as
+// they are; it counted each of them in the upload, as keys noted (the #2764
+// review, round 3, finding 1), so not one it counts in an upload nested in
+// that root (#2694), nor one stored after it was listed; and it holds at
+// least what they hold past counted, what the listing of the prefix
+// path.Join changes counted of the upload there, which leaveCounted takes
+// out of it. It is checked before leaveCleanedCounted, by the rule
+// leaveCounted applies: a hold after it would have to give back what it
+// took out.
+func countsBeside(cleaned *cost.ReconcileListing, keys *listedKeys, id string, counted map[string]cost.ListedClass, h cleanedHold) bool {
+	if cleaned == nil || cleaned.BucketMissing {
+		return false
+	}
+	u, ok := cleaned.Uploads[id]
+	if !ok || u.Manifest || u.Unmeasured != "" || len(u.Rebalance) > 0 || !keys.counts(id, h.keys) {
+		return false
+	}
+	rest, ok := withoutCounted(u.Data, counted)
+	if !ok {
+		return false
+	}
+	for class, c := range h.data {
+		if d := rest[class]; d.Bytes < c.Bytes || d.Objects < c.Objects {
+			return false
+		}
+	}
+	return true
 }
 
 // sweptKept counts, of the objects a listing finds in an upload's root
@@ -1490,15 +1741,50 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 // (addCleanedFiles), and stray is the first other object there in no root
 // that holds a manifest, and strays how many there are: a resume may have
 // kept and booked each, or not (addCleanedFiles), and a listing doesn't tell
-// which. err is the first check that failed; no object is counted after it.
+// which. A stray may have an empty, "." or ".." segment, which the sweep
+// passes over, and odds is how many do (the #2764 review, finding 4): no
+// release stores a file at such a key, but whose it is can't be told. err is
+// the first check that failed; no object is counted after it.
+//
+// #2696: from v0.31.0 to v0.43.x a direct upload stored its files at
+// uploads/<id>/<path>, not under files/, so an object beside files/ there,
+// in no upload root that holds a manifest, may be one of the upload's that
+// its manifest doesn't record, as one stored again over it records none of
+// them. The sweep doesn't keep it, so it isn't counted, but it holds the
+// upload as a stray does: beside is the first such object, and besides how
+// many objects beside files/ the manifest doesn't record there are, from
+// that one on, which the listing alone counts (the #2764 review, finding 3:
+// a check of each cost a LIST of each upload root it is in that no check
+// had listed). Unless besideCounted: the run lists the prefix cleaned
+// too, where the upload has an entry, and that listing counts the object in
+// it, as one of the upload's, when it measures the upload; when it doesn't,
+// the upload is held as it would be without (owed, holdOwed).
 type sweptKept struct {
-	stored *manifest.StoredUploads
-	root   string
-	copies map[string]bool
+	stored        *manifest.StoredUploads
+	root          string
+	copies        map[string]bool
+	besideCounted bool
 
-	stray, failed string
-	strays        int
-	err           error
+	stray, beside, failed string
+	strays, besides       int
+	odds                  int // of strays, those with an empty, "." or ".." segment
+	err                   error
+
+	// besideErr is the check of besideFailed's roots failing, the first
+	// object beside files/ checked that wasn't found in a root that holds a
+	// manifest, and oddErr that of oddFailed's, the first of an odd key under
+	// files/. Neither stops the run, as no build before #2696 checked such
+	// an object (the #2764 review, round 2, finding 1): each holds the
+	// upload, unless besideCounted, which leaves the one beside files/ to
+	// the listing of the prefix cleaned (owed).
+	besideFailed, oddFailed string
+	besideErr, oddErr       error
+	// besideData is what is beside files/ from the first object that holds
+	// the upload, beside or besideFailed, on, which the listing of the prefix
+	// cleaned must count when besideCounted (countsBeside), and besideKeys
+	// their keys.
+	besideData cost.ListedUpload
+	besideKeys []string
 }
 
 // counts reports whether o, an object listed in the upload's root under the
@@ -1507,7 +1793,38 @@ type sweptKept struct {
 // fails.
 func (k *sweptKept) counts(ctx context.Context, o s3types.Object) bool {
 	key := aws.ToString(o.Key)
-	if k.err != nil || !manifest.IsCleanedLeftover(k.root, key) {
+	if k.err != nil || k.root == "" {
+		// The #2764 review, round 2, finding 3: manifest.CleanedFilesRoot is
+		// "" for an upload ID no root's segment can be, and every key has the
+		// prefix "", so nothing is judged, as before #2696.
+		return false
+	}
+	if !strings.HasPrefix(key, k.root) {
+		if !folderMarker(strings.TrimSuffix(k.root, "files/"), o) {
+			k.besideFiles(ctx, o)
+		}
+		return false
+	}
+	if folderMarker(k.root, o) {
+		return false
+	}
+	if !manifest.IsCleanedLeftover(k.root, key) {
+		// The #2764 review, finding 4: one with an empty, "." or ".."
+		// segment, which the sweep passes over (manifest.LeftoverIgnored),
+		// was left out without a word, as one beside files/ was (#2696). No
+		// release stores a file at such a key, but whose it is can't be
+		// told, so it is a stray, but in a root that holds a manifest.
+		if k.oddErr != nil {
+			return false // it holds the upload
+		}
+		held, err := k.stored.Holding(ctx, key)
+		switch {
+		case err != nil:
+			k.oddFailed, k.oddErr = key, err
+		case held == "":
+			k.addStray(key)
+			k.odds++
+		}
 		return false
 	}
 	_, copied := k.copies[key]
@@ -1518,18 +1835,74 @@ func (k *sweptKept) counts(ctx context.Context, o s3types.Object) bool {
 	case fate == manifest.LeftoverNested || fate == manifest.LeftoverFree && copied:
 		return true
 	case fate == manifest.LeftoverFree:
-		if k.strays == 0 {
-			k.stray = key
-		}
-		k.strays++
+		k.addStray(key)
 	}
 	return false
 }
 
+// folderMarker reports whether o, an object listed under base, is a folder
+// marker, as the S3 console's Create folder and FUSE mounts such as s3fs
+// write: a zero-byte key ending in "/", whose only empty segment is that
+// last one, base itself included. It holds no bytes, so counting it or
+// passing over it can't err, and reconcile passes over it, as before the
+// #2764 review's fourth finding: a hold for one would be a manifest_only no
+// release before gave. No file has an empty name, so beside files/ it isn't
+// one of the upload's either (#2696).
+func folderMarker(base string, o s3types.Object) bool {
+	key := aws.ToString(o.Key)
+	if aws.ToInt64(o.Size) != 0 || !strings.HasSuffix(key, "/") {
+		return false
+	}
+	return key == base || manifest.IsCleanedLeftover(base, strings.TrimSuffix(key, "/"))
+}
+
+// addStray notes key, a stray under files/ (sweptKept).
+func (k *sweptKept) addStray(key string) {
+	if k.strays == 0 {
+		k.stray = key
+	}
+	k.strays++
+}
+
+// besideFiles notes key, an object listed in the upload's root under the
+// prefix cleaned, beside its files/ root there, that its manifest doesn't
+// record, when it is in no upload root that holds a manifest (#2696), or the
+// check of its roots fails. Once one has been, the rest are counted with no
+// check: the first holds the upload (the #2764 review, finding 3).
+func (k *sweptKept) besideFiles(ctx context.Context, o s3types.Object) {
+	key := aws.ToString(o.Key)
+	if k.besides > 0 || k.besideErr != nil {
+		k.addBeside(o)
+		if k.besides > 0 {
+			k.besides++
+		}
+		return
+	}
+	held, err := k.stored.Holding(ctx, key)
+	switch {
+	case err != nil:
+		k.besideFailed, k.besideErr = key, err
+		k.addBeside(o)
+	case held == "":
+		k.addBeside(o)
+		if k.besides == 0 {
+			k.beside = key
+		}
+		k.besides++
+	}
+}
+
+// addBeside notes o, an object beside files/ from the first that holds the
+// upload on (besideData).
+func (k *sweptKept) addBeside(o s3types.Object) {
+	addListedData(&k.besideData, o)
+	k.besideKeys = append(k.besideKeys, aws.ToString(o.Key))
+}
+
 // why says why the upload whose objects in bucket k counted can't be
 // counted, when it can't: S3 denied a check of an object's roots for a
-// manifest, or the root holds a stray (sweptKept). Any other failure of a
-// check is err.
+// manifest, or the root holds a stray (sweptKept), or an object beside its
+// files/ (#2696). Any other failure of a check is err.
 func (k *sweptKept) why(bucket string) (string, error) {
 	switch {
 	case isAccessDenied(k.err):
@@ -1542,15 +1915,46 @@ func (k *sweptKept) why(bucket string) (string, error) {
 	case k.err != nil:
 		return "", fmt.Errorf("list the roots of %q, to tell whether another upload's manifest is stored there: %w",
 			"s3://"+bucket+"/"+k.failed, k.err)
+	case k.besides > 0 && !k.besideCounted:
+		more, what := "", "it"
+		if n := k.besides - 1; n > 0 {
+			more, what = fmt.Sprintf(", and %d more %s beside files/ that the manifest doesn't record", n,
+				plural(n, "object", "objects")), "they"
+		}
+		inFiles := ""
+		switch {
+		case k.strays == 1:
+			inFiles = ", and 1 more object under files/ that is neither a file the manifest records nor a copy of one"
+		case k.strays > 1:
+			inFiles = fmt.Sprintf(", and %d more objects under files/ that are neither files the manifest records nor copies "+
+				"of them", k.strays)
+		}
+		return fmt.Sprintf("the upload's root under the prefix cleaned holds %q beside its files/ directory, which the manifest "+
+			"doesn't record, in no upload root that holds a manifest%s%s: a direct upload from v0.31.0 to v0.43.x stored its "+
+			"files there, not under files/, so %s may be the upload's, and reconcile can't tell what the entry counts (#2696)",
+			"s3://"+bucket+"/"+k.beside, more, inFiles, what), nil
 	case k.strays == 1:
+		why := "a resume may have kept and booked it, so reconcile can't tell what the entry counts"
+		if k.odds == 1 {
+			why = oddStrays(false)
+		}
 		return fmt.Sprintf("the upload's root under the prefix cleaned holds %q, which is neither a file the manifest "+
-			"records nor a copy of one, in no upload root that holds a manifest: a resume may have kept and booked it, so "+
-			"reconcile can't tell what the entry counts", "s3://"+bucket+"/"+k.stray), nil
+			"records nor a copy of one, in no upload root that holds a manifest: %s", "s3://"+bucket+"/"+k.stray, why), nil
 	case k.strays > 1:
+		why := "a resume may have kept and booked them, so reconcile can't tell what the entry counts"
+		if k.odds == k.strays {
+			why = oddStrays(true)
+		}
 		return fmt.Sprintf("the upload's root under the prefix cleaned holds %q and %d more %s, which are neither files "+
-			"the manifest records nor copies of them, in no upload root that holds a manifest: a resume may have kept and "+
-			"booked them, so reconcile can't tell what the entry counts", "s3://"+bucket+"/"+k.stray, k.strays-1,
-			plural(k.strays-1, "object", "objects")), nil
+			"the manifest records nor copies of them, in no upload root that holds a manifest: %s", "s3://"+bucket+"/"+k.stray,
+			k.strays-1, plural(k.strays-1, "object", "objects"), why), nil
+	case k.oddErr != nil:
+		return checkFailed(bucket, k.oddFailed, "in the upload's files/ directory under the prefix cleaned, at a key with an "+
+			"empty, \".\" or \"..\" segment", "", k.oddErr), nil
+	case k.besideErr != nil && !k.besideCounted:
+		return checkFailed(bucket, k.besideFailed, "beside the upload's files/ directory under the prefix cleaned, which the "+
+			"manifest doesn't record", ": a direct upload from v0.31.0 to v0.43.x stored its files there, not under files/, so "+
+			"it may be the upload's (#2696)", k.besideErr), nil
 	}
 	return "", nil
 }
@@ -1560,17 +1964,108 @@ func (k *sweptKept) why(bucket string) (string, error) {
 // why's warning names instead. A ghostship cycle keeps such objects, as its
 // writer's role deletes nothing (Pipeline.reportUnnamed).
 func (k *sweptKept) remedy() string {
-	switch {
-	case k.err != nil || k.strays == 0:
-		return ""
-	case k.strays == 1:
-		return "If it isn't another tool's object, remove it, for example with aws s3 rm, and the next run measures the " +
-			"upload; until then each run leaves the entry as booked. A ghostship cycle keeps such an object until a role " +
-			"with s3:DeleteObject removes it."
+	besides := k.besides
+	if k.besideCounted {
+		besides = 0 // their hold, if any, is owed's
 	}
-	return "If they aren't another tool's objects, remove them, for example with aws s3 rm, and the next run measures the " +
-		"upload; until then each run leaves the entry as booked. A ghostship cycle keeps such objects until a role with " +
-		"s3:DeleteObject removes them."
+	switch {
+	case k.err != nil:
+		return ""
+	case besides > 0 && k.strays > 0:
+		// The #2764 review, finding 5: the advice for those beside files/
+		// was given alone, and the way to remove those under it was lost.
+		beside := "Find out whose the object beside files/ is before you remove it, as it may be one of the upload's files " +
+			"that its manifest doesn't record."
+		if besides > 1 {
+			beside = "Find out whose the objects beside files/ are before you remove them, as they may be files of the upload " +
+				"that its manifest doesn't record."
+		}
+		stray := "If the object under files/ isn't another tool's, remove it, for example with " + k.remover("its key") +
+			"; a ghostship cycle keeps such an object until a role with s3:DeleteObject removes it."
+		if k.strays > 1 {
+			stray = "If the objects under files/ aren't another tool's, remove them, for example with " + k.remover("each key") +
+				"; a ghostship cycle keeps such objects until a role with s3:DeleteObject removes them."
+		}
+		return beside + " " + stray + " The next run measures the upload once each is removed, or, for one beside files/, " +
+			"recorded by the manifest; until then each run leaves the entry as booked."
+	case besides == 1 && k.strays == 0:
+		// #2696: it may be the upload's own, which its manifest doesn't
+		// record, as one stored again over it records none of them.
+		return "Find out whose it is before you remove it: it may be one of the upload's files that its manifest doesn't " +
+			"record. Once it is removed, or the manifest records it, the next run measures the upload; until then each run " +
+			"leaves the entry as booked."
+	case besides > 1:
+		return "Find out whose they are before you remove them: they may be files of the upload that its manifest doesn't " +
+			"record. Once they are removed, or the manifest records them, the next run measures the upload; until then each " +
+			"run leaves the entry as booked."
+	case k.strays == 0:
+		failed := k.oddErr
+		if failed == nil && !k.besideCounted {
+			failed = k.besideErr
+		}
+		if failed == nil || isAccessDenied(failed) {
+			return "" // why's warning names the grant
+		}
+		return "Run reconcile again once S3 answers that listing: the next run checks the object again."
+	case k.strays == 1:
+		return "If it isn't another tool's object, remove it, for example with " + k.remover("its key") + ", and the next run " +
+			"measures the upload; until then each run leaves the entry as booked. A ghostship cycle keeps such an object " +
+			"until a role with s3:DeleteObject removes it."
+	}
+	return "If they aren't another tool's objects, remove them, for example with " + k.remover("each key") + ", and the next " +
+		"run measures the upload; until then each run leaves the entry as booked. A ghostship cycle keeps such objects " +
+		"until a role with s3:DeleteObject removes them."
+}
+
+// checkFailed is why an upload is held whose object key, where in its root
+// under the prefix cleaned, with more of why after, couldn't be checked for
+// an upload root that holds a manifest, for err (the #2764 review, round 2,
+// finding 1). A denial says so as a stray's check does.
+func checkFailed(bucket, key, where, more string, err error) string {
+	if isAccessDenied(err) {
+		return fmt.Sprintf("S3 denied a listing reconcile needs to tell whether the object %q is another upload's, in an "+
+			"upload root below the upload's own under the prefix cleaned (%v)", "s3://"+bucket+"/"+key, err)
+	}
+	return fmt.Sprintf("checking whether the object %q, %s, is another upload's, in an upload root below the upload's own, "+
+		"failed (%v), so reconcile can't tell whose it is%s", "s3://"+bucket+"/"+key, where, err, more)
+}
+
+// remover is the command remedy names to remove k's strays: aws s3api
+// delete-object, which sends key exactly as given, when one has an empty,
+// "." or ".." segment (the #2764 review, finding 4), since how aws s3 rm
+// sends such a key hasn't been checked.
+func (k *sweptKept) remover(key string) string {
+	if k.odds > 0 {
+		return "aws s3api delete-object, which sends " + key + " exactly as given"
+	}
+	return "aws s3 rm"
+}
+
+// oddStrays is why strays with an empty, "." or ".." segment (sweptKept)
+// hold the upload: one, or more than one when many.
+func oddStrays(many bool) string {
+	if many {
+		return "their keys have an empty, \".\" or \"..\" segment, as no release's key for a file does, and a resume's " +
+			"sweep leaves such objects unbooked, so reconcile can't tell whose they are, nor whether the entry counts them"
+	}
+	return "its key has an empty, \".\" or \"..\" segment, as no release's key for a file does, and a resume's sweep " +
+		"leaves such an object unbooked, so reconcile can't tell whose it is, nor whether the entry counts it"
+}
+
+// owed is the hold the objects beside files/ that k found owe the upload,
+// when besideCounted, if the listing of the prefix cleaned doesn't measure
+// it (holdOwed): why's warning, and remedy's, as without besideCounted. ok
+// is false when k found none, or why holds the upload already.
+func (k sweptKept) owed(bucket string) (h cleanedHold, ok bool) {
+	if !k.besideCounted || k.besides == 0 && k.besideErr == nil || k.err != nil {
+		return cleanedHold{}, false
+	}
+	k.besideCounted = false
+	why, err := k.why(bucket)
+	if err != nil || why == "" {
+		return cleanedHold{}, false
+	}
+	return cleanedHold{why: why, remedy: k.remedy(), keys: k.besideKeys, data: k.besideData.Data}, true
 }
 
 // cleanedCopyKeys maps the keys in root, upload m's root under prefix as
@@ -2101,6 +2596,13 @@ func describeChange(c cost.ReconcileChange) string {
 		if c.DeletedBytes > 0 || c.DeletedObjects > 0 {
 			fmt.Fprintf(&b, "; %s in %d objects deleted", formatBytes(c.DeletedBytes), c.DeletedObjects)
 		}
+	case cost.ReconcileNestedCounted: // #2729: a count made twice, nothing deleted
+		if nestedCountedClosed(c) {
+			fmt.Fprintf(&b, "%s in %d objects closed at the snapshot (%s)", formatBytes(c.FromBytes), c.FromObjects, c.Detail)
+			break
+		}
+		fmt.Fprintf(&b, "%s in %d objects, now %s in %d objects (%s)", formatBytes(c.FromBytes), c.FromObjects, formatBytes(c.ToBytes),
+			c.ToObjects, c.Detail)
 	case cost.ReconcileLocated:
 		fmt.Fprintf(&b, "given location %q (%s)", c.Location, c.Detail)
 	case cost.ReconcileClassOpened, cost.ReconcileAdopted, cost.ReconcileMovedOpened, cost.ReconcileAttributed:
@@ -2139,6 +2641,13 @@ func countedTwiceClosed(c cost.ReconcileChange) bool {
 	return c.ToBytes == 0 && c.ToObjects == 0
 }
 
+// nestedCountedClosed reports whether c, a ReconcileNestedCounted change,
+// closed its entry whole: it counted nothing but the objects of uploads
+// stored inside its upload's root (#2729).
+func nestedCountedClosed(c cost.ReconcileChange) bool {
+	return c.ToBytes == 0 && c.ToObjects == 0
+}
+
 // tally counts rep's changes: closes, corrections, entries opened (an
 // attribution's too), locations given, and re-pricings; and the first
 // sightings recorded and removed, where there are any.
@@ -2152,6 +2661,12 @@ func tally(rep cost.ReconcileReport) string {
 			resized++
 		case cost.ReconcileCountedTwice:
 			if countedTwiceClosed(c) {
+				closes++
+			} else {
+				resized++
+			}
+		case cost.ReconcileNestedCounted:
+			if nestedCountedClosed(c) {
 				closes++
 			} else {
 				resized++

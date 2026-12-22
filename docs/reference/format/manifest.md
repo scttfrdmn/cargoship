@@ -511,8 +511,9 @@ lists their entries, each with the key its own upload wrote:
 
 ```go
 type CompactionRecord struct {
-	CompactedAt      time.Time `json:"compacted_at"`      // when prune built it
-	CargoshipVersion string    `json:"cargoship_version"` // the release that built it
+	CompactedAt      time.Time `json:"compacted_at"`                // when prune built it
+	CargoshipVersion string    `json:"cargoship_version"`           // the release that built it
+	NewestCreatedAt  time.Time `json:"newest_created_at,omitzero"` // the newest created_at it merged
 }
 ```
 
@@ -530,6 +531,22 @@ stays `2.3` and it isn't a required feature: every release reads the manifest,
 and one before v0.55.0 ignores it. Such a release drops it when it rewrites
 the manifest (its `balance --execute`), which leaves the backup as the only
 record, as before v0.55.0.
+
+`newest_created_at` is the newest `created_at` of the versions the compaction
+merged, its own included, and of what a compaction among them recorded here
+([#2706](https://github.com/scttfrdmn/cargoship/issues/2706)). A read by date
+(`--as-of`, `dataset diff` with a date) counts a version from the newest
+`created_at` of it and its ancestors
+([#1640](https://github.com/scttfrdmn/cargoship/issues/1640)), and a compaction
+has no ancestors, but keeps its version's own `created_at`. After a writer's
+clock stepped back, that can be older than a change it merged, so a date
+between the two took the compaction, which holds the later change. Such a read
+counts a compaction from the later of `created_at` and `newest_created_at`.
+`created_at` itself is unchanged, so `dataset log` and every other reader show
+the version's own time. The field is omitted when zero. A compaction stored
+without it (by a release before v0.55.0, which records no `compaction` at all)
+is counted from its `created_at`, as before, and a release before v0.55.0
+counts every compaction so: it reads the manifest, and ignores the field.
 
 ### `unstored_files` (since v0.55.0)
 

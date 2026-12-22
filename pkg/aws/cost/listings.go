@@ -6,9 +6,11 @@ package cost
 // before, which found none of it. A move made by S3 Replication keeps the
 // LastModified of what it copies, so its listing can't date it; but where a
 // listing of where the upload is now found none of it there, every object
-// of it there since was copied after that listing. It is its own document
-// beside the accrual ledger, which only reconcile reads and writes, so a
-// budget gate's ledger load reads none of it.
+// of it there since was copied after that listing. With them, the measures
+// that show an entry counted objects of an upload stored inside its
+// upload's root (ListingMeasure, #2729). It is its own document beside the
+// accrual ledger, which only reconcile reads and writes, so a budget gate's
+// ledger load reads none of it.
 
 import (
 	"encoding/json"
@@ -50,6 +52,41 @@ type ListingRecord struct {
 	// once. A manifest, partial manifest or backup alone isn't the upload
 	// stored.
 	Uploads []ListingUpload `json:"uploads,omitempty"`
+	// Measured is each open entry of an upload stored there whose open size
+	// a run with --apply found to be what its listing measured of the
+	// entry's class there, where that counted objects of uploads stored
+	// inside the upload's root (ListedUpload.Within, #2729), sorted by
+	// entry, each once.
+	Measured []ListingMeasure `json:"measured,omitempty"`
+}
+
+// ListingMeasure is an entry's open size, as a listing measured it, by a
+// run with --apply, where that listing counted objects of uploads stored
+// inside its upload's root in the entry's class (ListedUpload.Within,
+// #2729): while the entry is open at that size, with no close since, it
+// counts them. A later run that leaves them out of the upload's
+// (ListedUpload.Nested), and finds them as they were, closes its share of
+// them as a count made twice (ReconcileNestedCounted), with no early
+// deletion. It is carried by each later listing that leaves the entry so,
+// and dropped once the entry isn't. A release before v0.55.0 drops the
+// field when it writes the record, which costs only that: the cut is then
+// booked as deleted, with its early deletion, which errs high.
+type ListingMeasure struct {
+	// Entry is the entry's ID.
+	Entry string `json:"entry"`
+	// At is the snapshot of the run that measured it.
+	At time.Time `json:"at"`
+	// Bytes and Objects are its open size then, as measured.
+	Bytes   int64 `json:"bytes"`
+	Objects int64 `json:"objects"`
+	// Closes is how many closes the entry had then. A close since, however
+	// it is dated (a run's with an earlier snapshot that wrote later, one
+	// by hand, a deletion's), adds one, and the measure no longer holds.
+	Closes int `json:"closes"`
+	// Nested is, sorted, each once, the objects of uploads stored inside
+	// its upload's root that the listing counted in that size
+	// (ListedNested.Object).
+	Nested []string `json:"nested"`
 }
 
 // ListingUpload is an upload the recorded listings of a location have found
@@ -110,6 +147,45 @@ func (r ListingRecord) absentSince(upload string) (time.Time, bool) {
 	return u.LastAbsentAt, !u.LastAbsentAt.IsZero()
 }
 
+// measure is the record's measure of entry (ListingMeasure, #2729), and
+// whether it holds one.
+func (r ListingRecord) measure(entry string) (ListingMeasure, bool) {
+	i, found := slices.BinarySearchFunc(r.Measured, entry, func(m ListingMeasure, id string) int { return strings.Compare(m.Entry, id) })
+	if !found {
+		return ListingMeasure{}, false
+	}
+	return r.Measured[i], true
+}
+
+// validate reports why m, the i-th measure of the listing of location at
+// at, isn't one, after prev.
+func (m ListingMeasure) validate(location string, at time.Time, i int, prev ListingMeasure) error {
+	switch {
+	case m.Entry == "":
+		return fmt.Errorf("listing of %q measures an entry with no ID", location)
+	case i > 0 && prev.Entry >= m.Entry:
+		return fmt.Errorf("listing of %q: its measures aren't sorted by entry, each once (%q, then %q)", location, prev.Entry, m.Entry)
+	case m.At.IsZero():
+		return fmt.Errorf("listing of %q: its measure of entry %q records no time", location, m.Entry)
+	case m.At.After(at):
+		return fmt.Errorf("listing of %q: entry %q was measured at %s, after the listing, at %s", location, m.Entry,
+			m.At.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339))
+	case m.Bytes < 0 || m.Objects < 0 || m.Closes < 0:
+		return fmt.Errorf("listing of %q: its measure of entry %q is negative", location, m.Entry)
+	case len(m.Nested) == 0:
+		return fmt.Errorf("listing of %q: its measure of entry %q counts no object of a nested upload", location, m.Entry)
+	case int64(len(m.Nested)) > m.Objects:
+		return fmt.Errorf("listing of %q: its measure of entry %q counts %d objects of nested uploads, more than its %d objects",
+			location, m.Entry, len(m.Nested), m.Objects)
+	}
+	for j, o := range m.Nested {
+		if o == "" || j > 0 && m.Nested[j-1] >= o {
+			return fmt.Errorf("listing of %q: its measure of entry %q: the nested objects aren't sorted, each once, none empty", location, m.Entry)
+		}
+	}
+	return nil
+}
+
 // validate reports why r isn't a listing record.
 func (r ListingRecord) validate() error {
 	key, err := canonicalLocation(r.Location)
@@ -144,6 +220,15 @@ func (r ListingRecord) validate() error {
 				r.Location, u.Upload, u.FilesAt)
 		}
 	}
+	for i, m := range r.Measured {
+		var prev ListingMeasure
+		if i > 0 {
+			prev = r.Measured[i-1]
+		}
+		if err := m.validate(r.Location, r.At, i, prev); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -167,6 +252,7 @@ type listingSeen struct {
 	at       time.Time
 	uploads  []string
 	filesAt  map[string]string // ListingUpload.FilesAt, by upload
+	measured []ListingMeasure  // ListingRecord.Measured (#2729)
 }
 
 // listingsDoc is the listing record's document.
@@ -212,6 +298,9 @@ func decodeListings(data []byte) (map[string]ListingRecord, error) {
 			u := &r.Uploads[j]
 			u.FirstListedAt, u.LastAbsentAt = u.FirstListedAt.UTC(), u.LastAbsentAt.UTC()
 		}
+		for j := range r.Measured {
+			r.Measured[j].At = r.Measured[j].At.UTC()
+		}
 		out[r.Location] = r
 	}
 	return out, nil
@@ -220,7 +309,9 @@ func decodeListings(data []byte) (map[string]ListingRecord, error) {
 // encodeListings renders records as their document, sorted by location, so
 // the same records are the same bytes: format 2 where an upload holds
 // FilesAt, and format 1 otherwise, which a release before v0.54.0 reads
-// (listingsFormat).
+// (listingsFormat). A measure (ListingRecord.Measured, #2729) needs no
+// newer format: a release that drops it books the cut it would prove as
+// deleted, with its early deletion, which errs high.
 func encodeListings(records map[string]ListingRecord) ([]byte, error) {
 	d := listingsDoc{Format: 1}
 	for _, key := range slices.Sorted(maps.Keys(records)) {
@@ -271,7 +362,9 @@ func unreadListings(err error) error {
 // listed now with no time it was absent, which bounds nothing. An upload
 // the later listing didn't find is dropped. Each upload's FilesAt is the
 // later listing's: the run decides it again each time, or carries the
-// record's on where it can't (#2539, cmd's carryFilesAt).
+// record's on where it can't (#2539, cmd's carryFilesAt). So are its
+// measures (ListingRecord.Measured, #2729): the run measures each entry
+// again, or carries the record's measure on (measures).
 func mergeListings(have map[string]ListingRecord, seen []listingSeen) (map[string]ListingRecord, int) {
 	out := maps.Clone(have)
 	if out == nil {
@@ -294,6 +387,7 @@ func mergeListings(have map[string]ListingRecord, seen []listingSeen) (map[strin
 			u.FilesAt = s.filesAt[id]
 			r.Uploads = append(r.Uploads, u)
 		}
+		r.Measured = slices.Clone(s.measured)
 		out[s.location] = r
 		n++
 	}
@@ -450,8 +544,9 @@ func (s *s3AccrualStore) recordListings(seen []listingSeen) (int, error) {
 // #2539), though nothing else of it is stored here. One S3 says is missing
 // isn't recorded, since a wrong endpoint can say that of a bucket that
 // exists; its older record stands. One S3 denied listing isn't in
-// req.Listings.
-func listingsOf(req ReconcileRequest) []listingSeen {
+// req.Listings. Each location's measures are rep's, the plan's of req
+// (reconcilePlan.measures, #2729).
+func listingsOf(req ReconcileRequest, rep ReconcileReport) []listingSeen {
 	var out []listingSeen
 	for _, ls := range req.Listings {
 		if ls.BucketMissing {
@@ -461,7 +556,7 @@ func listingsOf(req ReconcileRequest) []listingSeen {
 		if err != nil {
 			continue
 		}
-		r := listingSeen{location: key, at: req.At.UTC()}
+		r := listingSeen{location: key, at: req.At.UTC(), measured: rep.measured[key]}
 		for id, u := range ls.Uploads {
 			if at, err := canonicalLocation(u.FilesAt); err == nil && at != "" && at != key {
 				if r.filesAt == nil {
