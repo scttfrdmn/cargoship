@@ -8,12 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -263,8 +265,8 @@ func (e *uploadEmulator) plantedSums2689(t *testing.T, prefix, id, ds string, fi
 	require.NoError(t, err)
 	b.SetShardCount(1) // as a direct upload records its shards, so verify validates it
 	now := time.Now()
-	for rel, key := range files {
-		p := "/src/" + rel
+	for _, rel := range slices.Sorted(maps.Keys(files)) { // in order, as an uploader records them
+		p, key := "/src/"+rel, files[rel]
 		b.AddFile(manifest.FileEntry{Path: p, Size: 4096, ModTime: now})
 		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: key, Size: 4096, ModTime: now, Mode: 0o600, Checksum: sum(key)})
 	}

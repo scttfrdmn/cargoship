@@ -1355,6 +1355,9 @@ func printKeptMergedFiles(w io.Writer, bucket, prefix string, kept []string, mer
 		}
 	}
 	if n := len(files); n > 0 {
+		// In order, whatever order the manifest lists its files in.
+		slices.Sort(files)
+		slices.Sort(ids)
 		of := ""
 		if len(ids) > 0 {
 			of = fmt.Sprintf(" of %s %s", plural(len(ids), "upload", "uploads"), strings.Join(ids, ", "))
