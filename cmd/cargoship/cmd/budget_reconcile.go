@@ -674,7 +674,6 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 	uploads, counts := map[string]cost.ListedUpload{}, cleanedCounts{}
 	cleaned := manifest.CleanedPrefix(prefix)
 	manifests := map[string]listedPlaintextManifest{}
-	chunked := map[string]bool{}
 	for li, lp := range manifest.UploadsPrefixes(prefix) {
 		missing, err := listEveryObject(ctx, c, bucket, lp, func(o s3types.Object) {
 			id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
@@ -699,9 +698,6 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 				if balance {
 					u.Rebalance = append(u.Rebalance, cost.ListedChunk{ID: int64(m), Class: class, Bytes: aws.ToInt64(o.Size)})
 				}
-				if _, _, plain := parsePlainChunkName(name); plain || balance {
-					chunked[id] = true
-				}
 			}
 			noteListed(&u, o)
 			uploads[id] = u
@@ -712,10 +708,11 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 	}
 	// #2106 review, Low: a chunked upload, whose root holds a chunk, stores
 	// no file under the cleaned prefix, and its manifest can run to tens of
-	// MB: it isn't read.
-	for id := range chunked {
-		delete(manifests, id)
-	}
+	// MB. addCleanedFiles reads it only when its root there holds objects,
+	// or can't be listed. #2656: it skipped any upload whose root holds an
+	// object named as a chunk is, so one stored there by anyone who may
+	// PutObject under the prefix had --apply book a direct upload's files
+	// under the prefix cleaned deleted, while they stay billed.
 	if len(manifests) > 0 { // under a prefix path.Join changes only
 		if missing, err := addCleanedFiles(ctx, c, bucket, prefix, cleaned, uploads, manifests, counts, warn); missing || err != nil {
 			return nil, nil, missing, err
@@ -1153,7 +1150,8 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 		where := "s3://" + bucket + "/" + manifests[id].key
 		root := manifest.UploadKey(cleaned, id, "")
 		deniedRoot := func(err error) string {
-			return fmt.Sprintf("S3 denied listing the upload's root under the prefix cleaned, %q (%v)", "s3://"+bucket+"/"+root, err)
+			return fmt.Sprintf("S3 denied listing the upload's root under the prefix cleaned, %q (%v; allow s3:ListBucket on "+
+				"bucket %q for the prefix %q to measure it)", "s3://"+bucket+"/"+root, err, bucket, manifest.UploadsPrefix(cleaned))
 		}
 		pages := newObjectPages(c, bucket, root)
 		first, listErr := pages.firstObjects(ctx)
@@ -1162,7 +1160,16 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			return false, listErr
 		case pages.missing:
 			return true, nil
-		case listErr == nil && len(first) == 0:
+		case listErr != nil:
+			// #2656 (maintainer decision D1): held whatever its manifest
+			// records. v0.54.0 took one that records no file there at its
+			// word, but anyone who may PutObject under the prefix can store
+			// one again that records none, over a direct upload's files
+			// there, and --apply then booked them deleted while they stay
+			// billed. No manifest shows what the listing S3 denied would.
+			refuse(deniedRoot(listErr), id)
+			continue
+		case len(first) == 0:
 			continue // nothing stored under cleaned: the listing has it all
 		}
 		m, err := readListedManifest(ctx, c, bucket, manifests[id].key, id)
@@ -1175,16 +1182,16 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 		_, _ = manifest.HeldRooted(ctx, c, bucket, prefix, m)
 		files, bad := cleanedFileKeys(m, prefix, id, root)
 		copies := cleanedCopyKeys(m, prefix, root) // #2149
-		switch {
-		case bad != "":
+		if bad != "" {
 			refuse(fmt.Sprintf("the manifest %q records a file at %q, which %s", where, bad, whyUncountable(prefix, id, root, bad, m)), id)
 			continue
-		case len(files) == 0 && len(copies) == 0:
-			continue // none stored under cleaned: the listing has them all
-		case listErr != nil:
-			refuse(deniedRoot(listErr), id)
-			continue
 		}
+		// #2656: one that records no file under cleaned, where the root holds
+		// objects, is judged as one that records some is: what is in its
+		// files/ there, in no root that holds a manifest, is a stray
+		// (sweptKept). It didn't count them: a manifest stored again that
+		// names none had --apply book a direct upload's files there deleted,
+		// while they stay billed.
 		// The roots the upload's manifest would be in there: Holding finds a
 		// root in each uploads/ segment of the key, and this one has none
 		// below the root, as a file's key may (files/d/uploads/B/…).
