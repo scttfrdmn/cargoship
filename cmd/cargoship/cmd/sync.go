@@ -503,7 +503,8 @@ version instead.
 			if err := tree.NothingToUpload(absPath); err != nil {
 				return err
 			}
-			jsonRes.Skipped = skippedEntries{Symlinks: tree.Symlinks, Special: tree.NonRegular}
+			jsonRes.Skipped = skippedEntries{Symlinks: tree.Symlinks, Special: tree.NonRegular,
+				RestoreTemps: int64(len(tree.RestoreTemps))} // #2660
 
 			if !quiet {
 				fmt.Printf("✅ Scanned %d files\n", len(localFiles))
@@ -3473,7 +3474,8 @@ func (e *legacyChunksError) Unwrap() error { return errNoPreviousManifest }
 // `upload --incremental` names a file (#1818), since the copies stand,
 // rather than as a new link: "Skipping …" didn't say that a sync keeps the
 // previous version's files there, and with --track-deletes it recorded each
-// of them deleted.
+// of them deleted. #2660: then each of the restore's temporary files the
+// scan left out.
 func warnSkipped(w io.Writer, tree *manifest.LocalTree, kept []manifest.NotRegularPath) {
 	notes := make(map[string]string, len(kept))
 	for _, p := range kept {
@@ -3496,6 +3498,7 @@ func warnSkipped(w io.Writer, tree *manifest.LocalTree, kept []manifest.NotRegul
 		}
 		_, _ = fmt.Fprintln(w)
 	}
+	noteRestoreTemps(w, tree.RestoreTemps)
 }
 
 // maxNamedKeptPaths caps how many paths notRegularWarning names.
@@ -3534,6 +3537,26 @@ func notRegularWarning(tree *manifest.LocalTree, kept []manifest.NotRegularPath)
 			"which aren't stored", len(kept))
 	}
 	return fmt.Sprintf("%s, so no deletion is recorded and the previous version's stored copies stand: %s", lead, list)
+}
+
+// restoreTempWarning says, for a ghostship cycle's heartbeat and log, which
+// files of its source the scan left out for their names, those of a stopped
+// restore's temporary files (#2660): each of paths, as sync names each on
+// stderr. "" for none.
+func restoreTempWarning(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	named := make([]string, len(paths))
+	for i, p := range paths {
+		named[i] = strconv.Quote(p)
+	}
+	lead := "1 file isn't backed up because its name is that of a temporary file a stopped restore or download left"
+	if len(paths) > 1 {
+		lead = fmt.Sprintf("%d files aren't backed up because their names are those of temporary files a stopped "+
+			"restore or download left", len(paths))
+	}
+	return fmt.Sprintf("%s; rename one that is yours to back it up (#2660): %s", lead, strings.Join(named, ", "))
 }
 
 // retargetWarning tells a sync of root that its path resolved to another
