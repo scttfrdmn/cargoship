@@ -83,6 +83,17 @@ func MintWriter(ctx context.Context, api IAMWriterAPI, writerID, policyDoc strin
 			if stored, ok := storedPolicyName(ctx, api, name); ok && stored != name {
 				return nil, &CaseVariantError{WriterID: writerID, Entity: "policy", Stored: stored}
 			}
+			// #2730 review: the policy is this writer's, by its exact name,
+			// but the user may be another writer's, whose id differs only
+			// in case: a mint before #2711 created the policy, then found
+			// that user, and left the policy. Its scuttle refuses that
+			// user, so the advice to scuttle led nowhere. The policy no
+			// principal holds is deleted; one that one holds is named.
+			if user, ok := storedUserName(ctx, api, name); ok && user != name {
+				cv := &CaseVariantError{WriterID: writerID, Entity: "user", Stored: user}
+				cv.Deleted, cv.LeftARN, cv.Left = deleteOrphanedPolicy(ctx, api, name)
+				return nil, cv
+			}
 			return nil, fmt.Errorf("policy %s already exists — scuttle the existing writer first, or use a different --writer-id", name)
 		}
 		return nil, fmt.Errorf("create policy %s: %w", name, err)
@@ -101,7 +112,7 @@ func MintWriter(ctx context.Context, api IAMWriterAPI, writerID, policyDoc strin
 				cv := &CaseVariantError{WriterID: writerID, Entity: "user", Stored: stored}
 				if _, derr := api.DeletePolicy(ctx, &iam.DeletePolicyInput{PolicyArn: aws.String(policyARN)}); derr != nil &&
 					!isNoSuchEntity(derr) {
-					cv.Left = fmt.Errorf("delete policy %s, which this mint created: %w", policyARN, derr)
+					cv.LeftARN, cv.Left = policyARN, fmt.Errorf("deleting policy %s, which this mint created, failed: %w", policyARN, derr)
 				}
 				return nil, cv
 			}
@@ -366,9 +377,17 @@ type CaseVariantError struct {
 	Stored   string // the entity's name as IAM stores it
 	// Scuttle is set for a scuttle's refusal, and clear for a mint's.
 	Scuttle bool
-	// Left is a mint's failure to delete the policy it created before the
-	// user collided, when the delete failed.
-	Left error
+	// Deleted is the ARN of the policy of the writer's own name that a mint
+	// deleted because no principal held it, beside a user that is another
+	// writer's (#2730 review): an earlier mint created it and found that
+	// user.
+	Deleted string
+	// Left is why a mint left a policy of the writer's own name, LeftARN,
+	// beside a user that is another writer's: the policy it created before
+	// the user collided, whose delete failed, or one an earlier mint left
+	// that it couldn't prove no principal holds.
+	Left    error
+	LeftARN string
 }
 
 // Owner is the writer id the IAM entity's stored name belongs to.
@@ -388,10 +407,49 @@ func (e *CaseVariantError) Error() string {
 	}
 	msg := same + fmt.Sprintf(", and writer %q can't be minted beside it. Choose a --writer-id that differs from %q "+
 		"in more than case", e.WriterID, e.Owner())
+	if e.Deleted != "" {
+		msg += fmt.Sprintf(". It deleted policy %s, of writer %q's name, which no principal held: an earlier mint "+
+			"of writer %q created it and then found that user", e.Deleted, e.WriterID, e.WriterID)
+	}
 	if e.Left != nil {
-		msg += fmt.Sprintf("; %v: delete it with `aws iam delete-policy`", e.Left)
+		arn := e.LeftARN
+		if arn == "" {
+			arn = "<the ARN of policy " + iamPath + WriterIdentityName(e.WriterID) + ">"
+		}
+		msg += fmt.Sprintf(". %v. Writer %q's scuttle refuses that user, so delete the policy yourself, once no "+
+			"principal holds it (`aws iam list-entities-for-policy --policy-arn %s`): "+
+			"`aws iam delete-policy --policy-arn %s`", e.Left, e.WriterID, arn, arn)
 	}
 	return msg
+}
+
+// deleteOrphanedPolicy deletes the local policy under iamPath named name
+// exactly, a writer's own, when no principal holds it (#2730 review), and
+// returns its ARN as deleted. When it can't, it returns the ARN, when
+// found, as left, with why. IAM refuses to delete a policy a principal
+// holds, so its attachment count is read first, to name the reason.
+func deleteOrphanedPolicy(ctx context.Context, api IAMWriterAPI, name string) (deleted, left string, err error) {
+	arn, err := findOwnPolicy(ctx, api, name)
+	switch {
+	case err != nil:
+		return "", "", fmt.Errorf("policy %s was left: %w", name, err)
+	case arn == "":
+		return "", "", nil // gone since, or under another path
+	}
+	h := otherPolicyHolders(ctx, api, arn, false)
+	switch {
+	case h.unknown != nil:
+		return "", arn, fmt.Errorf("policy %s was left: who holds it can't be read (%w)", arn, h.unknown)
+	case h.others > 0:
+		return "", arn, fmt.Errorf("policy %s was left: %d principal(s) hold it", arn, h.others)
+	}
+	if verr := deletePolicyVersions(ctx, api, arn); verr != nil && !errors.Is(verr, errVersionsUnlisted) {
+		return "", arn, fmt.Errorf("policy %s was left: %w", arn, verr)
+	}
+	if _, derr := api.DeletePolicy(ctx, &iam.DeletePolicyInput{PolicyArn: aws.String(arn)}); derr != nil && !isNoSuchEntity(derr) {
+		return "", arn, fmt.Errorf("policy %s was left: delete it: %w", arn, derr)
+	}
+	return arn, "", nil
 }
 
 // storedUserName returns the name IAM stores for the user it finds under

@@ -118,7 +118,8 @@ Decommission the writer later with `cargoship ghostship scuttle lab-nas-1` (dele
 key, policy, and user; add `--purge-data s3://backups/nas --yes` to also delete its config).
 Scuttle reads the user first, so your credentials need `iam:GetUser` too. It refuses,
 deleting nothing, a writer ID whose IAM user is another writer's: IAM names ignore case,
-so `LAB-NAS-1` finds `lab-nas-1`'s user.
+so `LAB-NAS-1` finds `lab-nas-1`'s user. With `--purge-data` it leaves that user
+untouched and purges only `LAB-NAS-1`'s config.
 Its backups are under `writers/lab-nas-1/` at the bucket root, a path every fleet in the
 bucket with that writer name shares. The purge reports them and prints the
 `cargoship scuttle` command that deletes them, rather than deleting them itself. Without

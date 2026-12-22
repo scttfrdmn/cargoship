@@ -273,7 +273,7 @@ func TestScuttleWriterIAM_ACaseVariantOfAWriterIDRevokesNothing(t *testing.T) {
 	assert.NoError(t, err, "so nas1 can be minted again")
 }
 
-// TestScuttleWriterIAM_ANeedsGetUser: scuttle reads the user before it
+// TestScuttleWriterIAM_NeedsGetUser: scuttle reads the user before it
 // deletes anything (#2711), so a role that can't is refused with nothing
 // deleted, and told which permission it needs.
 func TestScuttleWriterIAM_NeedsGetUser(t *testing.T) {
@@ -347,4 +347,59 @@ func TestMintWriter_ACaseVariantOfAWriterIDNamesTheExistingWriter(t *testing.T) 
 	user, keys, _, _ := f.identity("nas1")
 	assert.Equal(t, "cargoship-writer-nas1", user, "nas1's user is kept")
 	assert.Equal(t, 1, keys)
+}
+
+// orphanedCaseVariant is IAM holding writer nas1's user, whose policy is
+// gone, and a policy named for writer NAS1 that an earlier mint of NAS1
+// created before it found that user, held by holders principals.
+func orphanedCaseVariant(holders int32) (*foldingIAM, *foldedPolicy) {
+	f := newFoldingIAM()
+	f.users["cargoship-writer-nas1"] = &foldedUser{name: "cargoship-writer-nas1", keys: []string{"AKIANAS1"}}
+	p := &foldedPolicy{name: "cargoship-writer-NAS1", arn: "arn:aws:iam::123456789012:policy/cargoship/cargoship-writer-NAS1",
+		attachments: holders}
+	f.policies[strings.ToLower(p.name)] = p
+	return f, p
+}
+
+// TestMintWriter_APolicyOfItsNameBesideACaseVariantsUserIsNotAScuttle pins
+// #2730's review. A policy named for writer NAS1 exactly, beside writer
+// nas1's user, was answered with "already exists — scuttle the existing
+// writer first", and NAS1's scuttle refuses nas1's user (#2711): a loop
+// with no way out. The mint now names nas1 and deletes the policy when no
+// principal holds it, which only an earlier mint of NAS1 can have left. One
+// a principal holds is left, and the error says how to delete it.
+func TestMintWriter_APolicyOfItsNameBesideACaseVariantsUserIsNotAScuttle(t *testing.T) {
+	ctx := context.Background()
+	f, orphan := orphanedCaseVariant(0)
+	_, err := MintWriter(ctx, f, "NAS1", `{"Version":"2012-10-17"}`)
+	require.Error(t, err)
+	var cv *CaseVariantError
+	require.ErrorAs(t, err, &cv)
+	assert.Equal(t, "nas1", cv.Owner())
+	assert.Contains(t, err.Error(), `writer "nas1"`)
+	assert.Contains(t, err.Error(), "deleted policy "+orphan.arn)
+	assert.NotContains(t, err.Error(), "scuttle")
+	assert.Empty(t, f.policies, "the policy no principal held is deleted")
+	user, keys, _, _ := f.identity("nas1")
+	assert.Equal(t, "cargoship-writer-nas1", user, "nas1's user is kept")
+	assert.Equal(t, 1, keys)
+
+	f, orphan = orphanedCaseVariant(1)
+	_, err = MintWriter(ctx, f, "NAS1", `{"Version":"2012-10-17"}`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `writer "nas1"`)
+	assert.Contains(t, err.Error(), "1 principal(s) hold it")
+	assert.Contains(t, err.Error(), "aws iam delete-policy --policy-arn "+orphan.arn)
+	assert.NotContains(t, err.Error(), "scuttle the existing writer")
+	assert.Len(t, f.policies, 1, "a policy a principal holds is left")
+
+	// Without that user, the policy is this writer's own leftover (#1029),
+	// which its scuttle deletes.
+	f, _ = orphanedCaseVariant(0)
+	delete(f.users, "cargoship-writer-nas1")
+	_, err = MintWriter(ctx, f, "NAS1", `{"Version":"2012-10-17"}`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "scuttle the existing writer first")
+	require.NoError(t, ScuttleWriterIAM(ctx, f, "NAS1"))
+	assert.Empty(t, f.policies)
 }

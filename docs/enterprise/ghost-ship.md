@@ -875,14 +875,17 @@ two writers with two `writers/<id>/` prefixes. IAM user and policy names ignore 
 `nas1`'s access key and user and left its policy orphaned
 ([#2711](https://github.com/scttfrdmn/cargoship/issues/2711)). Now `scuttle` reads the
 user first (`iam:GetUser`). It refuses, deleting nothing, unless IAM stores the user's name
-as `cargoship-writer-<id>` exactly. The refusal names the writer the user belongs to, and
-`--purge-data` doesn't run either. Such a writer can't have an IAM identity of its own, so
-delete its data, after checking, with
-`cargoship scuttle --bucket BUCKET --prefix <BASE>/writers/<id>`. An operator
-role without `iam:GetUser` gets an error naming it, and nothing is deleted. For the same
-reason `init --mint` refuses a writer ID that differs from an existing writer's only in
-case. The error names that writer and asks for an ID that differs in more than case. It
-no longer advises a scuttle, which was the step that revoked the other writer.
+as `cargoship-writer-<id>` exactly. The refusal names the writer the user belongs to.
+Such a writer can't have an IAM identity of its own, so with `--purge-data` the scuttle
+warns that it has none to revoke and leaves the other writer's identity untouched. It
+then purges the writer's data and config as usual. An operator role without
+`iam:GetUser` gets an error naming it, and nothing is deleted. For the same reason
+`init --mint` refuses a writer ID that differs from an existing writer's only in case.
+The error names that writer and asks for an ID that differs in more than case. It no
+longer advises a scuttle, which was the step that revoked the other writer. A policy of
+the writer's own name that an earlier mint left beside the other writer's user is
+deleted when no principal holds it. Otherwise the error gives the
+`aws iam delete-policy --policy-arn` command for it.
 
 For a writer you created yourself (without `--mint`), `ghostship iam-policy` emits the
 same policy `init` does. It scopes data to `writers/<id>/` at the bucket root, where a
