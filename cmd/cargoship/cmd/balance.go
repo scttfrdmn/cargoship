@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"bufio"
+	"compress/flate"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -194,12 +196,13 @@ read after, and balance without the flag, refuses. It reads the default then
 (s3:GetEncryptionConfiguration), and a dry run says --execute would refuse,
 exit 1. A run the flag lets nothing through is as one without it. A version the upload builds on that a release before v0.44.0
 stored under /PREFIX/uploads/ is read there, as sync reads it; one that
-isn't there, or isn't a manifest the chain can use, is refused, as sync
-refuses it, and no flag gets past that: store that version's manifest
-again, or write a full version (sync --force). A read of one that S3 or KMS
-fails, as when it refuses or throttles it, where it is stored now or where a
-release before v0.44.0 stored it, is no refusal: the run fails with
-that error, exit 1, a dry run too. So does a failed HEAD of how its data, or
+isn't there, or isn't a manifest the chain can use (its bytes, read in
+full, aren't one, or it records another upload or dataset), is refused, as
+sync refuses it, and no flag gets past that: store that version's manifest
+again, or write a full version (sync --force). Anything else that stops a
+read of one, as when S3 or KMS refuses or throttles it, or its response is
+cut short, where it is stored now or where a release before v0.44.0 stored
+it, is no refusal: the run fails with that error, exit 1, a dry run too. So does a failed HEAD of how its data, or
 a manifest a trust flag let through, is stored, where nothing is refused; a
 HEAD of its data S3 denies is judged by the key its manifest records, as a
 read judges it. This costs a GET of each manifest the version builds on, and
@@ -617,61 +620,85 @@ type readPart int
 const (
 	// readLabel says what a part is, not why: manifest.ErrManifestUnchecked.
 	readLabel readPart = iota
-	// readFault is the object's own: it isn't there, isn't a manifest the
-	// chain can use, or is refused (manifest.ErrManifestDowngrade), stored
-	// over, or under a key its ciphertext isn't.
+	// readFault is the object's own, and only what readPartOf shows
+	// conclusively: it isn't there, its bytes, read in full, aren't a
+	// manifest, it is refused (manifest.ErrManifestDowngrade) or stored over,
+	// it is under a key its ciphertext isn't, or it is of another upload or
+	// dataset.
 	readFault
-	// readFailed is a read S3, KMS or the network failed, or the run's
-	// cancellation, which says nothing of the object.
+	// readFailed is everything else: a read S3, KMS or the network failed,
+	// the run's cancellation, or an error nothing here knows, which says
+	// nothing of the object.
 	readFailed
 )
 
+// readFaults are the verdicts on an object itself that readPartOf takes as
+// its fault (the #2641 review, round 11): the guard's, as a read's
+// (manifest.trustRefusal's, but the bare ErrEncryptedManifest), and a version
+// chain's links to another upload or dataset. Each is a sentinel the error
+// wraps, as errors.Is finds it.
+var readFaults = []error{manifest.ErrManifestDowngrade, manifest.ErrDataStoredOver, manifest.ErrDataObjectMissing,
+	manifest.ErrDataOutsideRecordedKey, manifest.ErrManifestKeyNotTrusted, manifest.ErrUploadIDMismatch,
+	manifest.ErrChainDatasetMismatch, manifest.ErrNotThisManifest}
+
 // readParts flattens err into its parts, each Unwrap() error and Unwrap()
 // []error down to the first that shows what it is (readPartOf), and returns
-// what each shows (the #2641 review, round 10). A part with nothing below it
-// that shows nothing, as a manifest that doesn't decode, is a fault, except
-// under a failed S3 or KMS operation (*smithy.OperationError), whose failure
-// it is. A *manifest.RootedReadRefusedError is the places one manifest may
-// be: its not-found where it is stored now, and S3's refusal where a release
-// before v0.44.0 stored it (#2486), which its Unwrap leaves out.
+// what each shows (the #2641 review, round 10). A part that shows nothing
+// and wraps nothing is a read that failed (round 11): a fault is only what
+// readPartOf shows, so an error nothing here knows, as the SDK's
+// ratelimit.QuotaExceededError joined to a throttled request's, gets no
+// advice to remove anything. A *manifest.RootedReadRefusedError is the
+// places one manifest may be: its not-found where it is stored now, and
+// S3's refusal where a release before v0.44.0 stored it (#2486), which its
+// Unwrap leaves out.
 func readParts(err error) []readPart {
+	return readPartsIn(err, false)
+}
+
+// readPartsIn is readParts of err, inSDK set when err is within an error of
+// the SDK's, a *smithy.OperationError or *smithy.DeserializationError: one
+// of its request, whose response may not have arrived in full.
+func readPartsIn(err error, inSDK bool) []readPart {
 	if err == nil {
 		return nil
 	}
-	if p, ok := readPartOf(err); ok {
+	if p, ok := readPartOf(err, inSDK); ok {
 		return []readPart{p}
+	}
+	switch err.(type) {
+	case *smithy.OperationError, *smithy.DeserializationError:
+		inSDK = true
 	}
 	var parts []readPart
 	switch u := err.(type) {
 	case *manifest.RootedReadRefusedError:
-		parts = append(readParts(u.NotFound), readParts(u.Err)...)
+		parts = append(readPartsIn(u.NotFound, inSDK), readPartsIn(u.Err, inSDK)...)
 	case interface{ Unwrap() []error }:
 		for _, e := range u.Unwrap() {
-			parts = append(parts, readParts(e)...)
+			parts = append(parts, readPartsIn(e, inSDK)...)
 		}
 	case interface{ Unwrap() error }:
-		parts = readParts(u.Unwrap())
+		parts = readPartsIn(u.Unwrap(), inSDK)
 	}
 	if len(parts) == 0 {
-		parts = []readPart{readFault}
-	}
-	if _, op := err.(*smithy.OperationError); op && !slices.Contains(parts, readFailed) &&
-		!slices.Contains(parts, readFault) {
 		parts = []readPart{readFailed}
 	}
 	return parts
 }
 
 // readPartOf returns what err itself, not what it wraps, shows, and whether
-// it shows anything: S3's or KMS's answer by its code, a network error, a
-// cancellation, or one of the guard's verdicts.
-func readPartOf(err error) (readPart, bool) {
+// it shows anything: S3's or KMS's answer by its code, a cancellation or a
+// network error, one of the verdicts of readFaults, or a manifest whose bytes
+// don't decode (manifestUndecodable), but within an error of the SDK's
+// (inSDK), whose bytes may be a response cut short.
+func readPartOf(err error, inSDK bool) (readPart, bool) {
 	switch err {
 	case context.Canceled, context.DeadlineExceeded:
 		return readFailed, true
 	case manifest.ErrManifestUnchecked:
 		return readLabel, true
-	case manifest.ErrManifestDowngrade, manifest.ErrDataStoredOver:
+	}
+	if slices.Contains(readFaults, err) {
 		return readFault, true
 	}
 	if apiErr, ok := err.(smithy.APIError); ok {
@@ -686,18 +713,41 @@ func readPartOf(err error) (readPart, bool) {
 	if _, ok := err.(net.Error); ok {
 		return readFailed, true
 	}
+	if !inSDK && manifestUndecodable(err) {
+		return readFault, true
+	}
 	return 0, false
+}
+
+// manifestUndecodable reports whether err, itself, is a decoder's of bytes
+// that aren't gzip or JSON: gzip's bad header or checksum, a corrupt deflate
+// stream, or JSON that doesn't parse or fit a manifest (the #2641 review,
+// round 11). A manifest is decoded once its object is read in full, and a
+// read cut short fails as the read, with S3's error, a network error or
+// io.ErrUnexpectedEOF, before anything decodes, so these show the object's
+// bytes. io.ErrUnexpectedEOF is no such fault anywhere: a gzip stream that
+// ends early, and a response cut short, both show it.
+func manifestUndecodable(err error) bool {
+	if err == gzip.ErrHeader || err == gzip.ErrChecksum {
+		return true
+	}
+	switch err.(type) {
+	case flate.CorruptInputError, *json.SyntaxError, *json.UnmarshalTypeError:
+		return true
+	}
+	return false
 }
 
 // chainReadFailed reports whether err, from reading one manifest of a
 // version chain, is a read S3 or KMS failed rather than a fault of that
 // manifest: S3 or KMS refused, throttled or failed the request, the network
-// failed it, or the run was cancelled. Its parts are of the places that
-// manifest may be (the #2641 review, round 10, 1), so it is the manifest's
+// failed it or cut it short, the run was cancelled, or anything else that
+// isn't a fault readPartOf shows (the #2641 review, round 11). Its parts are
+// of the places that manifest may be (round 10, 1), so it is the manifest's
 // fault only when each is: not there, or there and not one the chain can use
-// (it doesn't decode, KMS finds its ciphertext isn't its key's, or it records
-// another upload or dataset). A read S3 failed at any of them leaves it
-// unknown. S3 answers a GET of a key that isn't there with AccessDenied to a
+// (its bytes don't decode, KMS finds its ciphertext isn't its key's, or it
+// records another upload or dataset). A read that failed at any of them
+// leaves it unknown. S3 answers a GET of a key that isn't there with AccessDenied to a
 // role without s3:ListBucket, so a refusal says nothing of the manifest
 // either.
 func chainReadFailed(err error) bool {

@@ -70,6 +70,15 @@ func slowDown2641(w http.ResponseWriter) {
 		`<Message>cargoship-test 2641: please reduce your request rate</Message></Error>`))
 }
 
+// cutShort2641 answers a GET with the start of a body it says is longer,
+// then closes the connection: a response cut short, which the client reads
+// to an unexpected EOF (the #2641 review, round 11).
+func cutShort2641(w http.ResponseWriter) {
+	w.Header().Set("Content-Length", "4096")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("cargoship-test 2641"))
+}
+
 // TestBalance_AFailedReadOfTheChainIsNoRefusal pins the #2641 review, round
 // 8, 2: every failure to resolve the version chain was a refusal with no
 // way past it, "No flag gets past this: store that version's manifest
@@ -89,6 +98,9 @@ func TestBalance_AFailedReadOfTheChainIsNoRefusal(t *testing.T) {
 	}{
 		{name: "S3 denies the read", fail: refused, says: "AccessDenied"},
 		{name: "S3 throttles the read", fail: slowDown2641, says: "SlowDown"},
+		// The #2641 review, round 11: bytes that don't decode are the
+		// manifest's fault only once read in full.
+		{name: "S3's response is cut short", fail: cutShort2641, says: "unexpected EOF"},
 		{name: "it isn't a manifest"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

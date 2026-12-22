@@ -1,12 +1,16 @@
 package cmd
 
 import (
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
@@ -19,6 +23,29 @@ import (
 func opFailure2641(service, op, code string) error {
 	return &smithy.OperationError{ServiceID: service, OperationName: op,
 		Err: &smithy.GenericAPIError{Code: code, Message: "cargoship-test 2641"}}
+}
+
+// truncated2641 is an operation of service whose response was cut short, as
+// the SDK returns one when it can't read the response in full.
+func truncated2641(service, op string) error {
+	return &smithy.OperationError{ServiceID: service, OperationName: op,
+		Err: &smithy.DeserializationError{Err: io.ErrUnexpectedEOF}}
+}
+
+// outOfRetries2641 is an operation of service that S3 throttled until the
+// SDK's retry quota ran out: the throttle joined to the quota's error, which
+// has no code, as the retryer joins them.
+func outOfRetries2641(service, op string) error {
+	return &smithy.OperationError{ServiceID: service, OperationName: op, Err: errors.Join(
+		&smithy.GenericAPIError{Code: "SlowDown", Message: "cargoship-test 2641"},
+		fmt.Errorf("failed to get rate limit token, %w", ratelimit.QuotaExceededError{Available: 0, Requested: 5}))}
+}
+
+// unknown2641 is an error type nothing in balance knows.
+type unknown2641 struct{}
+
+func (unknown2641) Error() string {
+	return "cargoship-test 2641: an error of a type balance doesn't know"
 }
 
 // TestGuardReadFailed pins the #2641 review, round 9: balance takes an error
@@ -65,6 +92,21 @@ func TestGuardReadFailed(t *testing.T) {
 			fmt.Errorf("upload u: %w", errors.Join(slow, gone)), false},
 		{"a wrapped join of two failed reads", fmt.Errorf("upload u: %w", errors.Join(slow, denied)), true},
 		{"a join in a join", errors.Join(unchecked("u", slow), fmt.Errorf("v: %w", errors.Join(denied, gone))), false},
+		// The #2641 review, round 11: a fault is only what balance knows to
+		// be one. A response cut short, a throttle that ran the SDK out of
+		// retries, and an error of a type nothing knows are reads that
+		// failed, beside an object that isn't there too.
+		{"a HEAD whose response was cut short", errors.Join(unchecked("u", truncated2641("S3", "HeadObject"))), true},
+		{"a HEAD throttled past the SDK's retries", errors.Join(unchecked("u", outOfRetries2641("S3", "HeadObject"))), true},
+		{"DataKey's HEAD throttled past the SDK's retries",
+			fmt.Errorf("HEAD s3://b/k: %w", outOfRetries2641("S3", "HeadObject")), true},
+		{"an error of a type nothing knows", errors.Join(unchecked("u", unknown2641{})), true},
+		{"an error of a type nothing knows beside an object that isn't there",
+			errors.Join(unchecked("u", unknown2641{}), unchecked("v", gone)), false},
+		{"a throttle past the SDK's retries beside a refusal", errors.Join(unchecked("u",
+			outOfRetries2641("S3", "HeadObject")), refusal), false},
+		{"data that isn't there", errors.Join(unchecked("u", fmt.Errorf("HEAD s3://b/k: %w",
+			manifest.ErrDataObjectMissing))), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, guardReadFailed(tc.err), "%v", tc.err)
@@ -96,10 +138,28 @@ func TestChainReadFailed(t *testing.T) {
 		{"not there, and throttled where it may be too", fmt.Errorf("fetch ancestor: %w", errors.Join(gone, slow)), true},
 		{"not there, and denied where a release before v0.44.0 stored it", fmt.Errorf("fetch: %w", rooted(denied)), true},
 		{"not there in either place", errors.Join(gone, gone), false},
-		{"not a manifest", errors.New("manifest s3://b/k exists but could not be parsed: invalid header"), false},
+		// As manifest.downloadPlaintextManifestAt and FromJSONCompressed
+		// wrap it.
+		{"not a manifest", fmt.Errorf("manifest s3://b/k exists but could not be parsed: %w",
+			fmt.Errorf("failed to create gzip reader: %w", gzip.ErrHeader)), false},
 		{"a cancel", fmt.Errorf("fetch: %w", context.Canceled), true},
 		{"a network error", &net.OpError{Op: "read", Err: errors.New("connection reset")}, true},
 		{"a ciphertext KMS finds isn't its key's", opFailure2641("KMS", "Decrypt", "InvalidCiphertextException"), false},
+		// The #2641 review, round 11: a fault is only what balance knows to
+		// be one, and bytes that don't decode are one only once read in full.
+		{"a response cut short", fmt.Errorf("download manifest s3://b/k: %w", truncated2641("S3", "GetObject")), true},
+		{"a body cut short", fmt.Errorf("download manifest s3://b/k: %w", io.ErrUnexpectedEOF), true},
+		{"a response the SDK can't decode", &smithy.OperationError{ServiceID: "KMS", OperationName: "Decrypt",
+			Err: &smithy.DeserializationError{Err: &json.SyntaxError{}}}, true},
+		{"throttled past the SDK's retries", fmt.Errorf("fetch ancestor: %w", outOfRetries2641("S3", "GetObject")), true},
+		{"an error of a type nothing knows", fmt.Errorf("fetch ancestor: %w", unknown2641{}), true},
+		{"not there, and an error of a type nothing knows where it may be too",
+			fmt.Errorf("fetch ancestor: %w", errors.Join(gone, unknown2641{})), true},
+		{"JSON that isn't a manifest", fmt.Errorf("failed to unmarshal JSON: %w", &json.SyntaxError{}), false},
+		{"gzip whose checksum doesn't match", fmt.Errorf("failed to decompress JSON: %w", gzip.ErrChecksum), false},
+		{"a manifest of another upload", fmt.Errorf("resolve chain: ancestor \"u\": %w",
+			&manifest.UploadIDMismatchError{}), false},
+		{"a manifest of another dataset", &manifest.ChainDatasetMismatchError{UploadID: "u", Parent: "v"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, chainReadFailed(tc.err), "%v", tc.err)
