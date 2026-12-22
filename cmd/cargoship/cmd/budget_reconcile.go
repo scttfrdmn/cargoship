@@ -544,7 +544,11 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	// root owns its objects there (nestedElsewhere) only once the listing of
 	// its own location has counted them. So the locations are listed last
 	// first: one nested in an upload's root, s3://b/p/uploads/<A>/q, sorts
-	// after s3://b/p and is listed before it. That holds for every key the
+	// after s3://b/p and is listed before it. Each location is in
+	// UploadLocation's form (ReconcileLocations, and given), never as an
+	// entry spells it, so one recorded rooted, s3://b//p/uploads/<A>/q, is
+	// s3://b/p/uploads/<A>/q here and is listed before s3://b/p too (the
+	// #2718 review, round 5). That holds for every key the
 	// rule reads (the #2718 review, round 4): only those under the listed
 	// location's own uploads prefixes (manifest.UploadsPrefixes, never the
 	// prefix path.Join cleans it to), and the location of an upload whose
