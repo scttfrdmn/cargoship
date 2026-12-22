@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -93,8 +92,10 @@ Examples:
     --pattern "*.csv" --dry-run
 `,
 		Args: cobra.RangeArgs(1, 2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := context.Background()
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
+			// #2619: SIGINT and SIGTERM stop the download, as they stop restore.
+			ctx, signals := catchReadSignals("download", "downloaded")
+			defer func() { err = signals.outcome(cmd.ErrOrStderr(), err) }()
 			if workers < 1 {
 				return fmt.Errorf("%w: --workers must be at least 1 (got %d)", ErrUsage, workers)
 			}
@@ -137,6 +138,7 @@ Examples:
 			if outputDir == "" && !dryRun {
 				return fmt.Errorf("%w: OUTPUT_DIR is required (unless --dry-run is specified)", ErrUsage)
 			}
+			signals.at(outputDir, &existing)
 
 			// Load AWS config
 			cfg, err := loadAWSConfig(ctx, region, bucket)
@@ -303,6 +305,7 @@ Examples:
 			// Step 5: Download and extract through the shared SelectiveExtractor.
 			startTime := time.Now()
 			stats, err := extractor.BatchRestore(ctx, targets, outputDir)
+			signals.read(stats)
 			if err != nil {
 				return fmt.Errorf("failed to download files: %w", err)
 			}
