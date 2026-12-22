@@ -288,6 +288,29 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 			"removes names: %w", datasetID, changed, what, bucket, key, err)
 	}
 	stored := manifest.NewStoredUploads(client, bucket)
+	var pruned []string // the pruned versions' own roots, in every tree
+	for _, m := range plan.Prune {
+		pruned = append(pruned, prunedRoots(prefix, m.UploadID)...)
+	}
+	// The #2769 review, round 4, fix 2: the root of an upload other than
+	// the pruned versions', and other than root's, the upload o's own key is
+	// in, that key k is in, which no flag deletes in; "" for none.
+	elsewhere := func(k, root string) string {
+		r := uploadRootIn(k)
+		if r == "" || len(underRoots([]string{k}, pruned)) > 0 {
+			return ""
+		}
+		if root != "" {
+			own := prunedRoots(prefix, root)
+			if c := manifest.CleanedFilesRoot(prefix, root); c != "" {
+				own = append(own, strings.TrimSuffix(c, "files/"))
+			}
+			if len(underRoots([]string{k}, own)) > 0 {
+				return ""
+			}
+		}
+		return r
+	}
 	var found []prunedObject
 	for _, o := range outside {
 		// #2732 review, finding 1: at each key the prune deletes it at.
@@ -312,6 +335,32 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 				return j, unable(o.key, "whether an upload's manifest is stored in the root of", err)
 			}
 			if !live {
+				// The #2769 review, round 4, fix 2: a compacted ancestor's,
+				// deleted at each of its keys, unless S3 stores it at one in
+				// another upload root, as a balanced chunk's prior key under
+				// a prefix that ends in /uploads is in a root of the dataset
+				// one level up.
+				var other []string
+				for _, k := range at {
+					if r := elsewhere(k, o.root); r != "" {
+						other = append(other, k)
+					}
+				}
+				for _, k := range other {
+					_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(k)})
+					switch {
+					case manifest.IsNotFound(err):
+						continue
+					case err != nil:
+						return j, unable(k, "whether S3 stores", err)
+					}
+					o.stored = append(o.stored, k)
+				}
+				if len(o.stored) == 0 {
+					continue
+				}
+				o.inRoot = elsewhere(o.stored[0], o.root)
+				found = append(found, o)
 				continue
 			}
 			o.live = true
@@ -349,8 +398,9 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 			// manifest, with a LIST of each spelling of each tree: each round
 			// found another the flag deleted, and a LIST S3 refused refused a
 			// prune v0.54.0 ran.
-			if held == "" {
-				o.inRoot = uploadRootIn(o.key)
+			// Round 4, fix 2: at any key S3 stores it at.
+			for i := 0; held == "" && o.inRoot == "" && i < len(o.stored); i++ {
+				o.inRoot = elsewhere(o.stored[i], "")
 			}
 		}
 		found = append(found, o)

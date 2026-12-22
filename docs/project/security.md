@@ -745,7 +745,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   of an upload that holds no manifest is taken for a version an earlier prune
   removed, whose objects the version it compacted names, and is deleted;
   prune asks that again just before it deletes. Such a root could also be a
-  run's that hasn't saved its first manifest, which nothing tells apart.
+  run's that hasn't saved its first manifest, which nothing tells apart. Each
+  object is judged at every key prune deletes it at, not only the one its
+  manifest names: one S3 stores at a key in another upload root, as a
+  balanced chunk's key from before #1637 under a prefix that ends in
+  `/uploads` is in a root of the dataset one level up, is kept as one in that
+  root is.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
   version that builds on a version whose manifest is encrypted is judged against

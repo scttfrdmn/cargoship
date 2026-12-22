@@ -247,7 +247,11 @@ always removed by hand. An object
 another manifest names is kept, and the prune goes on. One in the root of an upload that holds no manifest, final or
 partial, is a version's a prune removed, which a version that prune
 compacted names, and is deleted; it asks that of each such root with a LIST
-or two, and again just before it deletes, once it has compacted.
+or two, and again just before it deletes, once it has compacted. Each object
+is judged at every key prune would delete it at: one S3 stores at a key in
+another upload root, as a balanced chunk's key a release before #1637 read
+it at, under a prefix that ends in /uploads, is in a root of the dataset one
+level up, is kept as one in that root.
 
 Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those
