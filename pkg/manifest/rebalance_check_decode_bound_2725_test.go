@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,4 +81,46 @@ func junkThenFile2725(t *testing.T, junk int64, name, body string, mtime time.Ti
 		return zstdOf2701(t, slices.Concat(head.Bytes(), tail.Bytes()))
 	}
 	return slices.Concat(zstdOf2701(t, head.Bytes()), rleZeros2701(junk), zstdOf2701(t, tail.Bytes()))
+}
+
+// TestCheckRebalancedFiles_ACandidateChunkPastItsBoundFailsAsACorruptOneDoes
+// pins the #2746 review's reading of the bound at the check: a candidate
+// chunk that decodes past what its entry records fails the check closed,
+// through readMembers's one branch for a chunk it can't read (a GET, decode
+// or tar error), as a chunk that isn't zstd or isn't a tar always has. It
+// isn't a new kind of failure, and the check gives no verdict for any of
+// them: verify --deep, balance, dataset prune and delete stop on it.
+func TestCheckRebalancedFiles_ACandidateChunkPastItsBoundFailsAsACorruptOneDoes(t *testing.T) {
+	const original = "uploads/v2/shard-0/chunk-0.tar.zst"
+	for _, tc := range []struct {
+		name  string
+		chunk func(t *testing.T) []byte
+		bound bool
+	}{
+		{"past its bound", func(t *testing.T) []byte { return junkThenFile2725(t, 4<<30, "a.txt", aV2, v2Time) }, true},
+		{"not zstd", func(*testing.T) []byte { return []byte("cargoship-test 2746: these bytes are no zstd frame") }, false},
+		{"zstd, not a tar", func(t *testing.T) []byte {
+			return zstdOf2701(t, bytes.Repeat([]byte("cargoship-test 2746 not a tar header "), 32))
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newCheckStore()
+			storeChunks(t, s, v2Rebal, aV2)
+			delete(s.objects, "p/"+v2Chunk)
+			s.put("p/"+original, tc.chunk(t), v2Time)
+			storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+			m := compacted(v2Rebal, compactedAt.Add(time.Hour))
+			m.Chunks[1] = ChunkEntry{ID: 0, ShardID: 0, S3Key: original, FileCount: 1, FilePaths: []string{"a.txt"},
+				UncompressedSize: int64(len(aV2)), WrittenBy: by2701}
+
+			start := time.Now()
+			r, err := CheckRebalancedFiles(context.Background(), s, m, "b", "p")
+			t.Logf("the check took %v: %v", time.Since(start), err)
+			require.Error(t, err, "a candidate chunk the check can't read gave a verdict: %+v", r)
+			assert.Nil(t, r, "a check that fails gives no verdict")
+			assert.True(t, strings.HasPrefix(err.Error(), "couldn't read chunk s3://b/p/"+original+" (#1940): "), "%v", err)
+			assert.Equal(t, tc.bound, errors.Is(err, ErrChunkDecodeBound), "%v", err)
+			assert.Less(t, time.Since(start), 30*time.Second, "the chunk was decoded to its end")
+		})
+	}
 }
