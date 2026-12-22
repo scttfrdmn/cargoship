@@ -2,11 +2,17 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/aws/smithy-go"
 
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -90,11 +96,26 @@ func (k *pruneKeys) vouches(ctx context.Context, key, id string) (bool, string, 
 	}
 	gave := "no --kms-key-id is given, and the config file sets no storage.kms_key_id"
 	var not []string
+	// Round 6: a resolve that failed other than by KMS's answer is the
+	// run's error, unless another key vouches for key.
+	var pending error
+	refuse := func(why string) (bool, string, error) {
+		if pending != nil {
+			return false, "", fmt.Errorf("whether KMS key %s is one the operator vouches for can't be told, and prune "+
+				"stores nothing under a key it can't tell is the operator's: %w. Run prune again once KMS answers",
+				key, pending)
+		}
+		return false, why, nil
+	}
 	for _, g := range k.given {
-		arn, err := k.resolve(ctx, g.name, id)
+		arn, why, err := k.resolve(ctx, g.name, id)
 		switch {
 		case err != nil:
-			not = append(not, fmt.Sprintf("the key %s names, %s, can't be resolved (%v)", g.from, g.name, err))
+			if pending == nil {
+				pending = fmt.Errorf("the key %s names, %s, can't be resolved: %w", g.from, g.name, err)
+			}
+		case why != nil:
+			not = append(not, fmt.Sprintf("the key %s names, %s, can't be resolved (%v)", g.from, g.name, why))
 		case encryption.SameKey(arn, key):
 			return true, "", nil
 		default:
@@ -115,25 +136,30 @@ func (k *pruneKeys) vouches(ctx context.Context, key, id string) (bool, string, 
 	}
 	switch {
 	case k.defErr != nil:
-		return false, fmt.Sprintf("%s, and whether it is the key of the bucket's default encryption can't be told: %v",
-			gave, k.defErr), nil
+		return refuse(fmt.Sprintf("%s, and whether it is the key of the bucket's default encryption can't be told: %v",
+			gave, k.defErr))
 	case k.def == "":
-		return false, fmt.Sprintf("%s, and the bucket's default encryption is %s", gave, k.defDesc), nil
+		return refuse(fmt.Sprintf("%s, and the bucket's default encryption is %s", gave, k.defDesc))
 	}
-	arn, err := k.resolve(ctx, k.def, id)
+	arn, why, err := k.resolve(ctx, k.def, id)
 	switch {
 	case err != nil:
-		return false, fmt.Sprintf("%s, and the key of the bucket's default encryption, %s, can't be resolved (%v)", gave,
-			k.def, err), nil
+		if pending == nil {
+			pending = fmt.Errorf("the key of the bucket's default encryption, %s, can't be resolved: %w", k.def, err)
+		}
+		return refuse("")
+	case why != nil:
+		return refuse(fmt.Sprintf("%s, and the key of the bucket's default encryption, %s, can't be resolved (%v)", gave,
+			k.def, why))
 	case encryption.SameKey(arn, key):
 		return true, "", nil
 	}
-	return false, fmt.Sprintf("%s, and the bucket's default encryption is %s", gave, k.defDesc), nil
+	return refuse(fmt.Sprintf("%s, and the bucket's default encryption is %s", gave, k.defDesc))
 }
 
 // resolve returns the key name names: name itself when it names one key,
 // with no request, and for an alias the ARN of the key it points at now,
-// once a run (resolveKeyName): as kms:DescribeKey reports it, or, for a
+// once a run (resolvePruneKey): as kms:DescribeKey reports it, or, for a
 // role that may not describe the key, as KMS reports it for a data key
 // generated under the alias for upload id, as sync resolves its key
 // (encryption.ResolveKey). That takes kms:GenerateDataKey, which a store
@@ -141,21 +167,84 @@ func (k *pruneKeys) vouches(ctx context.Context, key, id string) (bool, string, 
 // that and no kms:DescribeKey was refused for its own key, named by an
 // alias, which v0.54.0 stored under. The AWS managed key (alias/aws/s3)
 // takes no data key but S3's, so it resolves by kms:DescribeKey alone.
-func (k *pruneKeys) resolve(ctx context.Context, name, id string) (string, error) {
+//
+// why is KMS's answer that the alias can't be resolved, which stands, and
+// is kept for the run. err is a failure that may pass (the #2697 review,
+// round 6): throttled, a 5xx, no answer, the run cancelled, once the SDK has
+// retried it. It isn't kept, so a later call asks again. Kept, it refused
+// every compaction under the key, with advice to pass the --kms-key-id the
+// operator had passed.
+func (k *pruneKeys) resolve(ctx context.Context, name, id string) (arn string, why, err error) {
 	if encryption.NamesOneKey(name) {
-		return name, nil
+		return name, nil, nil
 	}
 	if r, ok := k.resolved[name]; ok {
-		return r.arn, r.err
+		return r.arn, r.err, nil
 	}
 	var r resolvedKey
 	if k.kms == nil {
 		r.err = fmt.Errorf("resolve KMS key %s: no KMS client", name)
-	} else {
-		r.arn, r.err = resolveKeyName(ctx, k.kms, name, id)
+	} else if r.arn, r.err, err = resolvePruneKey(ctx, k.kms, name, id); err != nil {
+		return "", nil, err
 	}
 	k.resolved[name] = r
-	return r.arn, r.err
+	return r.arn, r.err, nil
+}
+
+// resolvePruneKey is resolveKeyName, which resolves alias name for upload id
+// by kms:DescribeKey, then by a data key generated under it, telling apart
+// why, KMS's answer that it can't (kmsAnswered) to both, and err, a failure
+// of either that may pass, as a later run's may not (the #2697 review, round
+// 6). why is worded as resolveKeyName words it.
+func resolvePruneKey(ctx context.Context, keys keyResolverAPI, name, id string) (arn string, why, err error) {
+	out, derr := keys.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(name)})
+	if derr == nil {
+		if out.KeyMetadata != nil && encryption.NamesOneKey(aws.ToString(out.KeyMetadata.Arn)) {
+			return aws.ToString(out.KeyMetadata.Arn), nil, nil
+		}
+		derr = errors.New("KMS reported no key ARN")
+	}
+	arn, gerr := encryption.ResolveKey(ctx, keys, name, encryption.ManifestIdentity{UploadID: id})
+	switch {
+	case gerr == nil:
+		return arn, nil, nil
+	case !kmsAnswered(derr):
+		return "", nil, fmt.Errorf("resolve KMS key %s, which takes kms:DescribeKey on it: %w", name, derr)
+	case !kmsAnswered(gerr):
+		return "", nil, fmt.Errorf("resolve KMS key %s by a data key generated under it, which takes "+
+			"kms:GenerateDataKey: %w", name, gerr)
+	}
+	return "", fmt.Errorf("resolve KMS key %s, which takes kms:DescribeKey on it: %w", name, derr), nil
+}
+
+// kmsAnswered reports whether err, a KMS request's, is KMS's answer about
+// the key, which another request gets too: the key or alias isn't found,
+// the role may not use it, or the key's state or kind refuses the request.
+// An error of ours from what KMS answered ("KMS reported no key ARN") is
+// one, as is a request KMS answered with no error code but 403. Any other,
+// as a throttle, a 5xx, no answer or a cancelled run, may pass (the #2697
+// review, round 6).
+func kmsAnswered(err error) bool {
+	var ae smithy.APIError
+	if errors.As(err, &ae) {
+		switch ae.ErrorCode() {
+		case "NotFoundException", "AccessDeniedException", "AccessDenied", "DisabledException",
+			"KMSInvalidStateException", "InvalidKeyUsageException", "InvalidArnException":
+			return true
+		}
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var re *awshttp.ResponseError
+	if errors.As(err, &re) {
+		return re.HTTPStatusCode() == http.StatusForbidden
+	}
+	// Neither an API error nor a response: ours, from what KMS answered, or
+	// no answer at all (a network error).
+	var ne net.Error
+	return !errors.As(err, &ne)
 }
 
 // writersKeyError is prune's refusal to store what, the compaction of

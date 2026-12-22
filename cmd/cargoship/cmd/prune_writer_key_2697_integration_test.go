@@ -1041,3 +1041,66 @@ func TestPrune_AFailedReadOfTheBucketsDefaultIsTheRunsError(t *testing.T) {
 	assert.Equal(t, def, e.manifestSSEKey(t, prefix, fork.UploadID))
 	assert.ElementsMatch(t, []string{head.UploadID, fork.UploadID}, versionsUnder(t, e, prefix), "v1 is pruned")
 }
+
+// TestPrune_AThrottledResolveOfAnAliasIsTheRunsError pins the #2697 review,
+// round 6. Prune resolves an alias the operator names, and the bucket
+// default's, once a run (pruneKeys.resolve), and kept any failure: a
+// throttled kms:DescribeKey and kms:GenerateDataKey, past the SDK's retries,
+// refused the compaction as under a key only its writer vouches for, with
+// advice to pass --kms-key-id, which the operator had passed. Now only an
+// answer that stands is kept (the key, or KMS's NotFound or AccessDenied);
+// any other failure is the run's error, exit 1, and the next run, with KMS
+// answering, compacts.
+func TestPrune_AThrottledResolveOfAnAliasIsTheRunsError(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	const prefix = "compaction-alias-throttled-2697"
+	_, head := e.plainDataset2697(t, prefix)
+	writers := e.newKey(t)
+	e.storeAgain2697(t, prefix, head.UploadID, nil, writers)
+	alias := fmt.Sprintf("alias/cargoship-test-2697-throttled-%d", time.Now().UnixNano())
+	_, err := e.kms.CreateAlias(context.Background(), &kms.CreateAliasInput{AliasName: aws.String(alias),
+		TargetKeyId: aws.String(writers)})
+	require.NoError(t, err)
+
+	var throttled atomic.Int32
+	throttle := &raceStep{every: true,
+		match: func(r *http.Request) bool {
+			target := r.Header.Get("X-Amz-Target")
+			return target == "TrentService.DescribeKey" || target == "TrentService.GenerateDataKey"
+		},
+		serve: func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+			throttled.Add(1)
+			w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"__type":"ThrottlingException","message":"cargoship-test 2697: rate exceeded"}`)
+		}}
+	raceProxy(t, throttle)
+	before := e.keys(t, prefix)
+	for _, dry := range []bool{true, false} {
+		args := []string{"--kms-key-id", alias}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, err := e.prune2614(t, prefix, head.DatasetID, args...)
+		t.Log(out)
+		require.Error(t, err, "dry run %v:\n%s", dry, out)
+		assert.Equal(t, ExitError, ExitCode(err), "dry run %v: %v", dry, err)
+		assert.ErrorContains(t, err, "so nothing was changed", "dry run %v", dry)
+		assert.ErrorContains(t, err, "ThrottlingException", "dry run %v", dry)
+		assert.ErrorContains(t, err, "Run prune again once KMS answers", "dry run %v", dry)
+		var w *writersKeyError
+		assert.False(t, errors.As(err, &w), "dry run %v: a failed resolve is no refusal of the key: %v", dry, err)
+		assert.NotContains(t, err.Error(), "pass --kms-key-id", "dry run %v: nor advice to pass the flag it was given", dry)
+	}
+	assert.Greater(t, throttled.Load(), int32(2), "the SDK retried")
+	assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+
+	// KMS answers: the alias resolves to the writer's key, which the
+	// operator vouches for, and the run compacts under it.
+	throttle.off.Store(true)
+	out, err := e.prune2614(t, prefix, head.DatasetID, "--kms-key-id", alias)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Compacted upload "+head.UploadID)
+	assert.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID), "under the key the operator vouches for")
+}

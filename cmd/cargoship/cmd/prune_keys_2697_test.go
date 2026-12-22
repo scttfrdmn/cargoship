@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -161,6 +162,32 @@ func TestPruneKeys_KeepsOnlyADefaultThatStands(t *testing.T) {
 				}
 			}
 			assert.Equal(t, tc.reads, d.reads, "reads of the default")
+		})
+	}
+}
+
+// TestKMSAnswered pins the #2697 review, round 6: only KMS's answer about a
+// key is kept for the run; a failure that may pass isn't.
+func TestKMSAnswered(t *testing.T) {
+	api := func(code string) error { return &smithy.GenericAPIError{Code: code, Message: "cargoship-test 2697"} }
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "not found", err: api("NotFoundException"), want: true},
+		{name: "access denied", err: fmt.Errorf("resolve: %w", api("AccessDeniedException")), want: true},
+		{name: "disabled", err: api("DisabledException"), want: true},
+		{name: "invalid state", err: api("KMSInvalidStateException"), want: true},
+		{name: "ours, from KMS's answer", err: errors.New("KMS reported no key ARN"), want: true},
+		{name: "throttled", err: api("ThrottlingException")},
+		{name: "KMS's fault", err: api("KMSInternalException")},
+		{name: "cancelled", err: fmt.Errorf("resolve: %w", context.Canceled)},
+		{name: "timed out", err: context.DeadlineExceeded},
+		{name: "no answer", err: &net.OpError{Op: "dial", Err: errors.New("connection refused")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, kmsAnswered(tc.err))
 		})
 	}
 }
