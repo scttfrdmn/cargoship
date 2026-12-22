@@ -8,11 +8,17 @@ import (
 	"syscall"
 )
 
-// untrustedConfig says why the config file p in the working directory, of
-// which info is what os.Stat says, must not be read, or "" when it may be
+// openFlags are the flags the search opens a config file with. With
+// O_NONBLOCK, the open of a FIFO someone else put in the working directory
+// returns, and its owner is checked, where it blocked until something wrote
+// to it, and every command run there hung (#2709).
+const openFlags = os.O_RDONLY | syscall.O_NONBLOCK
+
+// untrustedConfig says why the config file f in the working directory, open,
+// of which info is what f.Stat says, must not be read, or "" when it may be
 // (#2709): it isn't owned by the user CargoShip runs as, or its group or
 // others can write to it. The reason says what to do about it.
-func untrustedConfig(_ string, info os.FileInfo) string {
+func untrustedConfig(_ *os.File, info os.FileInfo) string {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return "CargoShip can't tell who owns it"

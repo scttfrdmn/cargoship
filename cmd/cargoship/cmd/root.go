@@ -197,9 +197,12 @@ func (w errOutput) Write(p []byte) (int, error) {
 // #1256: no config key is read from the environment. This used to call
 // viper.AutomaticEnv(), which set no documented key but let a variable named
 // after one (MAGIKA, for the magika: block) shadow the file.
+//
+// #2709: viper and the settings read the bytes config.LoadConfigFile read
+// from the handle whose owner and mode it checked, not the path again.
 func initConfig() {
 	explicit := cfgFile
-	path, warning, err := config.ResolveConfigFile(explicit)
+	cf, warning, err := config.LoadConfigFile(explicit)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Warning:", err)
 	}
@@ -207,18 +210,16 @@ func initConfig() {
 		fmt.Fprintln(os.Stderr, "Warning:", warning)
 	}
 
-	if path == "" {
+	if cf == nil {
 		return
 	}
-	viper.SetConfigType("yaml")
-	viper.SetConfigFile(path)
-	if err := viper.ReadInConfig(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not read config file %s: %v\n", path, err)
+	if err := cf.ReadInto(viper.GetViper()); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: could not read config file %s: %v\n", cf.Path, err)
 		return
 	}
-	fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
+	fmt.Fprintln(os.Stderr, "Using config file:", cf.Path)
 	// #989: say which keys in the file have no effect, once per run.
-	if s, err := config.ReadFileSettings(path); err == nil {
+	if s, err := cf.Settings(); err == nil {
 		warnUnreadConfigKeys(os.Stderr, s)
 	}
 }

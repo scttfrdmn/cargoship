@@ -9,16 +9,20 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// untrustedConfig says why the config file p in the working directory must
-// not be read, or "" when it may be (#2709). On Windows that is when its
-// owner isn't the user CargoShip runs as, nor the Administrators group with
-// that user an elevated member of it, as git for Windows has it for a
-// repository: an elevated administrator's files are owned by that group.
+// openFlags are the flags the search opens a config file with.
+const openFlags = os.O_RDONLY
+
+// untrustedConfig says why the config file f in the working directory, open,
+// must not be read, or "" when it may be (#2709). On Windows that is when
+// its owner, read from the open handle, isn't the user CargoShip runs as,
+// nor the Administrators group with that user an elevated member of it, as
+// git for Windows has it for a repository: an elevated administrator's
+// files are owned by that group.
 //
 // Windows has no group or other write bits, and its ACLs aren't checked: a
 // file of the user's own that its ACL lets others write to is read.
-func untrustedConfig(p string, _ os.FileInfo) string {
-	sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+func untrustedConfig(f *os.File, _ os.FileInfo) string {
+	sd, err := windows.GetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
 	if err != nil {
 		return fmt.Sprintf("CargoShip can't read its owner (%v)", err)
 	}

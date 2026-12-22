@@ -248,14 +248,14 @@ func (m *Manager) ReadConfig(configPath string) error {
 
 	// #890: resolve the file ourselves, YAML only. Letting viper search by
 	// name found .cargoship.toml (or .json, ...) and then decoded it as YAML.
-	resolved, _, err := ResolveConfigFile(configPath)
+	// #2709: viper reads the bytes read from the handle the search checked.
+	cf, _, err := LoadConfigFile(configPath)
 	if err != nil {
 		return err
 	}
-	if resolved != "" {
-		m.viper.SetConfigFile(resolved)
-		if err := m.viper.ReadInConfig(); err != nil {
-			return fmt.Errorf("failed to read config file %s: %w", resolved, err) // #1349: name it
+	if cf != nil {
+		if err := cf.ReadInto(m.viper); err != nil {
+			return fmt.Errorf("failed to read config file %s: %w", cf.Path, err) // #1349: name it
 		}
 	}
 	m.readBoolsAsTheCommands()

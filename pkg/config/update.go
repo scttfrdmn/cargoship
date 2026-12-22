@@ -52,7 +52,7 @@ func WriteConfigSections(path string, cfg *Config, sections []string) (backup st
 	for _, s := range sections {
 		want[s] = true
 	}
-	return writeMerged(path, &full, want, "")
+	return writeMerged(path, &full, want, "", nil)
 }
 
 // WriteConfigKeys sets each dotted key in keys (aws.region, storage.kms_key_id)
@@ -62,6 +62,23 @@ func WriteConfigSections(path string, cfg *Config, sections []string) (backup st
 // new config holds nothing CargoShip doesn't read. A new file starts with
 // header as a comment.
 func WriteConfigKeys(path string, keys map[string]string, header string) (backup string, err error) {
+	return writeConfigKeys(path, keys, header, nil)
+}
+
+// WriteKeys is WriteConfigKeys for cf, the config file LoadWriteTarget
+// read: it refuses, writing nothing, when the file at cf.Path no longer
+// holds the bytes cf read (#2709). setup merges its answers into the file
+// whose owner and mode the search checked and whose values it showed, not
+// into one put at the path since.
+func (cf *ConfigFile) WriteKeys(keys map[string]string, header string) (backup string, err error) {
+	if cf.Err != nil {
+		return "", fmt.Errorf("read %s: %w", cf.Path, cf.Err)
+	}
+	return writeConfigKeys(cf.Path, keys, header, cf)
+}
+
+// writeConfigKeys is WriteConfigKeys, and, with read set, WriteKeys.
+func writeConfigKeys(path string, keys map[string]string, header string, read *ConfigFile) (string, error) {
 	var full yaml.Node
 	if err := full.Encode(nestKeys(keys)); err != nil {
 		return "", fmt.Errorf("encode config keys: %w", err)
@@ -71,7 +88,7 @@ func WriteConfigKeys(path string, keys map[string]string, header string) (backup
 		top, _, _ := strings.Cut(key, ".")
 		want[top] = true
 	}
-	return writeMerged(path, &full, want, header)
+	return writeMerged(path, &full, want, header, read)
 }
 
 // nestKeys turns dotted keys into nested maps: {"aws.region": "x"} becomes
@@ -96,8 +113,10 @@ func nestKeys(keys map[string]string) map[string]any {
 
 // writeMerged merges the top-level keys of full that want names into the YAML
 // file at path and writes it back, keeping a backup. header is the comment a
-// new file starts with ("" for none).
-func writeMerged(path string, full *yaml.Node, want map[string]bool, header string) (backup string, err error) {
+// new file starts with ("" for none). With read, the file must hold what read
+// read (WriteKeys).
+func writeMerged(path string, full *yaml.Node, want map[string]bool, header string,
+	read *ConfigFile) (backup string, err error) {
 	path, err = followSymlinks(path)
 	if err != nil {
 		return "", err
@@ -114,6 +133,9 @@ func writeMerged(path string, full *yaml.Node, want map[string]bool, header stri
 		old = nil
 	default:
 		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	if read != nil && (old == nil || !bytes.Equal(old, read.Data)) {
+		return "", fmt.Errorf("%s changed after it was read, so it was left unchanged; run the command again", path)
 	}
 
 	var doc yaml.Node
