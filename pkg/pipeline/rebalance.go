@@ -23,6 +23,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/internal/zstdlimit"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -1096,6 +1097,9 @@ func createAndUploadChunk(ctx context.Context, s3Client *s3.Client, bucket strin
 		// Whole-object SHA-256, as the uploader records for unframed chunks, so
 		// verify --deep and restore's size check can trust this chunk too.
 		Checksum: hex.EncodeToString(sum[:]),
+		// #2725: the release that wrote it, as Builder.AddChunk records an
+		// upload's, so its decode is bounded by the sizes above (#2701).
+		WrittenBy: version.Version,
 	}
 
 	return chunk, nil
