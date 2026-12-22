@@ -725,7 +725,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   files out of, before it writes anything, and refuses, exit `1`, one stored
   under a KMS key its new chunks wouldn't be stored under: it writes them as
   the bucket stores objects by default, which it reads then
-  (`s3:GetEncryptionConfiguration`). An upload whose first chunks are outside
+  (`s3:GetEncryptionConfiguration`), resolving a key that default names by an
+  alias, or the AWS managed `aws/s3` key it stands for when it names none,
+  with `kms:DescribeKey`. A dry run says `--execute` would refuse, and exits
+  `1`. An upload whose first chunks are outside
   KMS and the rest under a key, as a resume before v0.51.0 that added the key
   left one (#1527), had the rest rewritten outside the key, and the originals
   deleted.

@@ -117,7 +117,11 @@ outside their KMS key (see [Security model](/project/security)). Since
 v0.55.0 `balance --execute` reads it too, when a chunk it moves files out of
 is under a KMS key, to tell whether its new chunks would be under that key,
 and refuses without it
-([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)).
+([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). When that
+default names its key by an alias, or names none (the AWS managed `aws/s3`
+key, which S3 reports a chunk under by the key's ARN), `balance --execute`
+also resolves it with `kms:DescribeKey` to compare, and refuses without that
+too, naming it.
 
 Add these only if you use the matching features:
 
@@ -125,7 +129,8 @@ Add these only if you use the matching features:
 - **KMS encryption** — `kms:GenerateDataKey`, `kms:Decrypt` and `kms:DescribeKey`
   on your key. `kms:DescribeKey` resolves an alias for the check above, so grant
   it on the AWS managed `aws/s3` key too if the bucket's default encryption is
-  SSE-KMS with no key named, as the check resolves that key the same way.
+  SSE-KMS with no key named, as the check, and `balance --execute`, resolve
+  that key the same way.
   Since v0.54.0 every read and writer also resolves with it an alias that a
   version's manifest records (`--kms-key-id alias/…`), below an encrypted
   version ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)). A

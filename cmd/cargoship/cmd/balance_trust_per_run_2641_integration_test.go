@@ -203,11 +203,16 @@ func TestBalance_RefusesToMoveChunksOutOfAKey(t *testing.T) {
 	require.NoError(t, err)
 	before := e.keys(t, prefix)
 
+	// The #2641 review, round 5, B3: a dry run says so, exit 1, as it
+	// does each other refusal of --execute.
 	out, err = e.balance(t, prefix, m.UploadID, nil, "--dry-run", "--threshold", "1.01")
 	t.Log(out)
-	require.NoError(t, err, out)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err))
 	assert.Contains(t, out, "--execute would refuse")
+	assert.Contains(t, out, "⛔ This balance --execute would be REFUSED: refusing to balance")
 	assert.Contains(t, out, "s3://"+e.bucket+"/"+chunk)
+	assert.ElementsMatch(t, before, e.keys(t, prefix), "the dry run writes nothing")
 
 	out, err = e.balance(t, prefix, m.UploadID, nil, "--execute", "--yes", "--threshold", "1.01")
 	t.Log(out)

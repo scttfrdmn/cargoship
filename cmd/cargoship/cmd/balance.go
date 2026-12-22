@@ -181,7 +181,8 @@ manifest as genuine, as readers read it with that flag, for reading only,
 and --trust-manifest-key trusts a change of key, as readers do. A flag's
 effect is per run: a run it lets a manifest through stores what it writes
 of it (the rebalanced or repaired manifest) as that manifest is stored, so a
-read without the flag refuses it after as before, and --execute refuses an
+read without the flag refuses it after as before (refused, exit 1, where S3
+reports no encryption for that manifest, which a dry run says too), and --execute refuses an
 upload whose data is stored under a KMS key when --trust-plaintext-manifest
 let its manifest through, as it would write its new chunks as the bucket
 stores objects by default. A run the flag lets nothing through is as one
@@ -196,10 +197,13 @@ Since v0.55.0, --execute also HEADs each chunk it moves files out of before
 anything is written, and refuses, exit 1, with nothing changed, one stored
 under a KMS key its new chunks wouldn't be stored under: it writes them as
 the bucket stores objects by default, which it reads then
-(s3:GetEncryptionConfiguration). The guard judges an upload by a few of its
+(s3:GetEncryptionConfiguration), and resolves a key that default names by an
+alias, or the AWS managed key aws/s3 it stands for when it names none, with
+kms:DescribeKey, to compare. The guard judges an upload by a few of its
 objects, and an upload whose first chunks are outside KMS and the rest under
 a key, as a resume before v0.51.0 that added the key left one, had the rest
-rewritten outside the key. A dry run says --execute would refuse.
+rewritten outside the key. A dry run says --execute would refuse, and exits
+1.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
@@ -384,27 +388,38 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	// The #2641 review, round 4: a trust flag's effect is per run. What a
 	// run it let the manifest through stores of it is stored as that
 	// manifest is, so a read without the flag refuses it after as before.
+	// Round 5, B4: found in a dry run, and by --repair without --execute,
+	// too, which say the run would be refused.
 	var store []manifest.WriteOption
-	if trusted && balanceExecute {
+	var unstorable error
+	if trusted {
 		asRead, err := balanceStoredAs(ctx, s3Client, bucket, m.UploadID, src)
-		if err != nil {
+		switch {
+		case err != nil && balanceExecute:
 			return err
+		case err != nil:
+			unstorable = err
+		default:
+			store = []manifest.WriteOption{manifest.StoredUnder(asRead)}
 		}
-		store = []manifest.WriteOption{manifest.StoredUnder(asRead)}
 	}
 
 	if balanceRepair {
 		err := runBalanceRepair(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix,
 			balanceRepairOptions{execute: balanceExecute, accept: balanceAccept, json: balanceFormat == "json",
 				store: store})
-		if untrusted == nil || (err != nil && !errors.Is(err, ErrSilent)) {
+		if (untrusted == nil && unstorable == nil) || (err != nil && !errors.Is(err, ErrSilent)) {
 			return err
 		}
 		text := cmd.OutOrStdout()
 		if balanceFormat == "json" {
 			text = cmd.ErrOrStderr() // #894: stdout is the JSON report alone
 		}
-		_, _ = fmt.Fprintf(text, "\n⛔ This balance --repair --execute would be REFUSED: %v\n", untrusted)
+		for _, why := range []error{untrusted, unstorable} {
+			if why != nil {
+				_, _ = fmt.Fprintf(text, "\n⛔ This balance --repair --execute would be REFUSED: %v\n", why)
+			}
+		}
 		return ErrSilent
 	}
 
@@ -422,14 +437,22 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		if balanceExecute && refusal != nil {
 			return refusal
 		}
+		// The #2641 review, round 5, B3: a dry run that finds --execute
+		// would refuse to move files out of a KMS key says so with the
+		// rest, exit 1.
+		var moved error
 		if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun,
 			store...); err != nil {
-			return err
+			var would *balanceWouldRefuse
+			if !errors.As(err, &would) {
+				return err
+			}
+			moved = would.err
 		}
-		if relocated == nil && refusal == nil && untrusted == nil {
+		if relocated == nil && refusal == nil && untrusted == nil && unstorable == nil && moved == nil {
 			return nil
 		}
-		for _, why := range []error{relocated, refusal, untrusted} {
+		for _, why := range []error{relocated, refusal, untrusted, unstorable, moved} {
 			if why != nil {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n⛔ This balance --execute would be REFUSED: %v\n", why)
 			}
@@ -541,8 +564,12 @@ func balanceKMSRefusal(ctx context.Context, g *manifest.ManifestStorageGuard, bu
 // instead, it would be under that default's KMS key, when the bucket has
 // one, as dataset prune keeps a backup it stores (the #2638 review, round
 // 3). A manifest stored again since the read is refused: the store of it,
-// on condition that it is unchanged, would be.
-func balanceStoredAs(ctx context.Context, s3Client *s3.Client, bucket, id string,
+// on condition that it is unchanged, would be. So is one S3 reports no
+// encryption for, as a store may that reports none (round 5, B4): the zero
+// StoredSSE stores what balance writes as the bucket stores objects by
+// default, possibly under the data's KMS key, which every read after
+// trusts with no flag.
+func balanceStoredAs(ctx context.Context, s3Client s3.HeadObjectAPIClient, bucket, id string,
 	src manifest.ManifestSource) (manifest.StoredSSE, error) {
 	head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(src.Key)})
 	if err != nil {
@@ -558,6 +585,13 @@ func balanceStoredAs(ctx context.Context, s3Client *s3.Client, bucket, id string
 	if head.ServerSideEncryption == types.ServerSideEncryptionAes256 {
 		sse.Algorithm = types.ServerSideEncryptionAes256
 	}
+	if sse.Algorithm == "" {
+		return manifest.StoredSSE{}, fmt.Errorf("refusing to balance %s, so nothing was changed: a trust flag let "+
+			"its manifest through, which balance stores what it writes of it as, and S3 reports no encryption for "+
+			"s3://%s/%s. Stored as the bucket stores objects by default, it could be under its data's KMS key, "+
+			"which every read after would trust with no flag. Store the manifest again with the encryption it is "+
+			"to have (SSE-S3), then balance again", id, bucket, src.Key)
+	}
 	return sse, nil
 }
 
@@ -568,10 +602,27 @@ func isAWSManagedS3Key(key string) bool {
 	return key == awsManagedS3Key || strings.HasSuffix(key, ":"+awsManagedS3Key)
 }
 
+// kmsKeyDescriber resolves a KMS key, an alias to the key it names:
+// kms:DescribeKey (recordsKey).
+type kmsKeyDescriber interface {
+	DescribeKey(ctx context.Context, in *kms.DescribeKeyInput, opts ...func(*kms.Options)) (*kms.DescribeKeyOutput, error)
+}
+
+// describerOf returns c as a kmsKeyDescriber, nil for none.
+func describerOf(c *kms.Client) kmsKeyDescriber {
+	if c == nil {
+		return nil
+	}
+	return c
+}
+
 // recordsKey reports whether recorded, the KMS key a manifest records its
 // data under, is key, the key S3 reports the data stored under: by
-// encryption.SameKey, or for an alias, by the key kmsClient resolves it to.
-func recordsKey(ctx context.Context, kmsClient *kms.Client, recorded, key string) (bool, error) {
+// encryption.SameKey, or for an alias, by the key d resolves it to, which
+// takes kms:DescribeKey on it. The #2641 review, round 5, B2: S3 reports an
+// object stored under the AWS managed key aws/s3 by that key's ARN, so a
+// bucket default that names no key, aws/s3, is resolved so to compare.
+func recordsKey(ctx context.Context, d kmsKeyDescriber, recorded, key string) (bool, error) {
 	switch {
 	case recorded == "" || key == "":
 		return false, nil
@@ -579,12 +630,12 @@ func recordsKey(ctx context.Context, kmsClient *kms.Client, recorded, key string
 		return true, nil
 	case !strings.HasPrefix(recorded, "alias/") && !strings.Contains(recorded, ":alias/"):
 		return false, nil
-	case kmsClient == nil:
-		return false, fmt.Errorf("no KMS client to resolve %s", recorded)
+	case d == nil:
+		return false, fmt.Errorf("no KMS client to resolve %s with kms:DescribeKey", recorded)
 	}
-	out, err := kmsClient.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(recorded)})
+	out, err := d.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(recorded)})
 	if err != nil {
-		return false, fmt.Errorf("describe KMS key %s: %w", recorded, err)
+		return false, fmt.Errorf("resolve KMS key %s, which takes kms:DescribeKey on it: %w", recorded, err)
 	}
 	return out.KeyMetadata != nil && encryption.SameKey(aws.ToString(out.KeyMetadata.Arn), key), nil
 }
@@ -610,7 +661,7 @@ type balanceChunkReader interface {
 // so of chunks under two keys one is refused. A chunk outside KMS is
 // rewritten as the bucket stores objects, as a balance has always done. It
 // costs a HEAD of each chunk a balance moves files out of.
-func refuseMoveOutOfKMS(ctx context.Context, client balanceChunkReader, kmsClient *kms.Client, bucket, id string,
+func refuseMoveOutOfKMS(ctx context.Context, client balanceChunkReader, kmsClient kmsKeyDescriber, bucket, id string,
 	sources []pipeline.SourceChunk) error {
 	refuse := func(why string, a ...any) error {
 		return fmt.Errorf("refusing to balance %s, so nothing was changed: %s", id, fmt.Sprintf(why, a...))
@@ -645,7 +696,8 @@ func refuseMoveOutOfKMS(ctx context.Context, client balanceChunkReader, kmsClien
 			if same, err = recordsKey(ctx, kmsClient, def.key, key); err != nil {
 				return refuse("chunk s3://%s/%s, which --execute moves files out of, is stored with %s, and the "+
 					"key the bucket's default encryption names, %s, which balance writes its new chunks under, "+
-					"couldn't be resolved to compare: %v", bucket, c.Key, stored, def.key, err)
+					"couldn't be resolved to compare. Balance resolves it with kms:DescribeKey, which the role "+
+					"needs on that key: %v", bucket, c.Key, stored, def.key, err)
 			}
 		}
 		if !same {
@@ -861,7 +913,8 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		Confirm: func(class types.StorageClass, sources []pipeline.SourceChunk) error {
 			// The #2641 review, round 4: before anything is written, none of
 			// them is moved out of a KMS key.
-			if confirmErr = refuseMoveOutOfKMS(ctx, s3Client, kmsClient, bucket, uploadID, sources); confirmErr != nil {
+			if confirmErr = refuseMoveOutOfKMS(ctx, s3Client, describerOf(kmsClient), bucket, uploadID,
+				sources); confirmErr != nil {
 				return confirmErr
 			}
 			// #1994: a signal at the question stops the run; waiting on the
@@ -893,6 +946,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	pipeline.PrintShardBalance(&result.InitialBalance)
 
 	if dryRun {
+		var wouldRefuse error
 		p("\n🔍 Dry Run Results:\n")
 		p("════════════════════════════════════════\n\n")
 		if result.Plan != nil {
@@ -900,10 +954,13 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 			p("Total bytes:       %.2f GB\n", float64(result.Plan.TotalBytes)/(1024*1024*1024))
 			p("Chunks affected:   %d\n", result.Plan.ChunksAffected)
 			p("Shards affected:   %d\n", len(result.ShardsAffected))
-			dryRunStorage(ctx, out, s3Client, kmsClient, bucket, m, result.Plan)
+			wouldRefuse = dryRunStorage(ctx, out, s3Client, kmsClient, bucket, m, result.Plan)
 			p("\n💡 %s\n", result.Recommendation)
 		} else {
 			p("💡 %s\n", result.Recommendation)
+		}
+		if wouldRefuse != nil {
+			return &balanceWouldRefuse{err: wouldRefuse}
 		}
 		return nil
 	}
@@ -1332,31 +1389,33 @@ func vacatedChunksToDelete(keys []string, all []*manifest.Manifest, unreadable [
 // vacates early would be billed (#1531). It reads the source chunks with
 // HeadObject; when that fails it says so and the dry run goes on. The #2641
 // review, round 4: --execute refuses a chunk it would move out of a KMS key
-// (refuseMoveOutOfKMS), which kmsClient resolves an alias for.
+// (refuseMoveOutOfKMS), which kmsClient resolves an alias for. Round 5, B3:
+// that refusal is returned, which the dry run says with its other
+// refusals, exit 1, as the help says a dry run tells.
 func dryRunStorage(ctx context.Context, out io.Writer, s3Client *s3.Client, kmsClient *kms.Client, bucket string,
-	m *manifest.Manifest, plan *pipeline.RebalancePlan) {
+	m *manifest.Manifest, plan *pipeline.RebalancePlan) error {
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
 	sources, err := pipeline.InspectSourceChunks(ctx, s3Client, bucket, m, plan)
 	switch {
 	case err != nil:
 		p("Storage class:     unknown (%v)\n", err)
-		return
+		return nil
 	case len(sources) == 0:
-		return // nothing moves
+		return nil // nothing moves
 	}
 	class, err := pipeline.RebalanceStorageClass(sources)
 	var refused *pipeline.RefusalError
 	switch {
 	case errors.As(err, &refused):
 		p("\n⚠️  --execute would refuse: %s\n", refused.Reason)
-		return
+		return nil
 	case err != nil:
 		p("Storage class:     unknown (%v)\n", err)
-		return
+		return nil
 	}
-	if err := refuseMoveOutOfKMS(ctx, s3Client, kmsClient, bucket, m.UploadID, sources); err != nil {
-		p("\n⚠️  --execute would refuse: %v\n", err)
-		return
+	if err := refuseMoveOutOfKMS(ctx, s3Client, describerOf(kmsClient), bucket, m.UploadID, sources); err != nil {
+		p("Storage class:     --execute would refuse, to keep files under a KMS key (below)\n")
+		return err
 	}
 	p("Storage class:     %s (the new chunks keep the class of the chunks they come from)\n", class)
 	ed := estimateEarlyDeletion(class, sources, time.Now())
@@ -1366,7 +1425,19 @@ func dryRunStorage(ctx context.Context, out io.Writer, s3Client *s3.Client, kmsC
 	if c := ed.caveat(); c != "" {
 		p("\n%s\n", c)
 	}
+	return nil
 }
+
+// balanceWouldRefuse is a dry run's finding that --execute would refuse
+// (dryRunStorage), which the balance says with the run's other refusals,
+// exit 1 (the #2641 review, round 5, B3).
+type balanceWouldRefuse struct{ err error }
+
+// Error returns the refusal --execute would make.
+func (e *balanceWouldRefuse) Error() string { return e.err.Error() }
+
+// Unwrap returns the refusal --execute would make.
+func (e *balanceWouldRefuse) Unwrap() error { return e.err }
 
 // unlessStopped returns what confirm, printing on out, returns, or, once ctx
 // is done first, an error saying so (#1994): confirm may wait on an answer
