@@ -78,8 +78,18 @@ type chunkBound struct {
 // An entry that records no UncompressedSize, as a legacy one may, gives no
 // bound, and neither does a chunk no entry counts a file in, or one whose
 // sizes no chunk could have.
+//
+// The #2716 review, round 2: nor does one that records no writer
+// (ChunkEntry.WrittenBy), as no chunk an upload before v0.55.0 wrote does.
+// Before #910 (v0.42.0), a file that grew after the scan was stored at the
+// size it was read at when the archiver read files in parallel, while its
+// entry and the chunk's recorded the scan's: past any bound they give. Restore
+// refuses that member, as before (checkMemberSize), but passed over it to
+// restore the chunk's other files, which a bound refused with it. No manifest
+// records which release wrote a chunk before WrittenBy, and its format
+// Version doesn't say: a compaction records its own over its chunks'.
 func chunkDecodeBound(c *ChunkEntry, t chunkFiles) chunkBound {
-	if c == nil || c.UncompressedSize <= 0 || t.bytes < 0 {
+	if c == nil || c.WrittenBy == "" || c.UncompressedSize <= 0 || t.bytes < 0 {
 		return chunkBound{}
 	}
 	size := max(c.UncompressedSize, t.bytes)

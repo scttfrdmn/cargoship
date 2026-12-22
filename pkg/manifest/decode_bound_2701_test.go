@@ -18,7 +18,13 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/version"
 )
+
+// by2701 is the release an entry of the #2701 tests records it was written
+// by, so that its decode is bounded (ChunkEntry.WrittenBy).
+const by2701 = "0.55.0"
 
 // bombFile2701 is the file the #2701 chunks hold after their junk member.
 var bombFile2701 = framedFile{"data/a.txt", []byte("cargoship-test 2701: the file asked for\n")}
@@ -115,7 +121,7 @@ func bombManifest2701(key string, size int64) *Manifest {
 	return &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd",
 		ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key, FileCount: 1, FilePaths: []string{f.name}, UncompressedSize: size,
-			CreatedAt: time.Now(), UploadedAt: time.Now()}},
+			CreatedAt: time.Now(), UploadedAt: time.Now(), WrittenBy: by2701}},
 		Files: []FileEntry{{Path: f.name, Size: int64(len(f.content)), ModTime: time.Now(), ChunkID: 0, S3Key: key,
 			Checksum: sha256hex(f.content)}},
 	}
@@ -234,16 +240,17 @@ func TestChunkDecodeBound(t *testing.T) {
 		want  int64
 	}{
 		{"no entry", nil, chunkFiles{n: 1, bytes: 10}, 0},
-		{"no UncompressedSize", &ChunkEntry{FileCount: 3}, chunkFiles{n: 3, bytes: 10}, 0},
-		{"no file", &ChunkEntry{UncompressedSize: 10}, chunkFiles{}, 0},
-		{"a size no chunk has", &ChunkEntry{UncompressedSize: 1 << 62, FileCount: 1}, chunkFiles{n: 1}, 0},
-		{"files whose sizes sum past any chunk", &ChunkEntry{UncompressedSize: 10, FileCount: 1}, chunkFiles{n: 1, bytes: -1}, 0},
-		{"FileCount", &ChunkEntry{UncompressedSize: 1000, FileCount: 3}, chunkFiles{}, 2000 + 3*decodeMemberOverhead + over},
-		{"FilePaths, if more", &ChunkEntry{UncompressedSize: 1000, FileCount: 1, FilePaths: []string{"a", "b"}}, chunkFiles{},
+		{"no writer (#2716 review, round 2)", &ChunkEntry{UncompressedSize: 1000, FileCount: 3}, chunkFiles{n: 3, bytes: 10}, 0},
+		{"no UncompressedSize", &ChunkEntry{WrittenBy: by2701, FileCount: 3}, chunkFiles{n: 3, bytes: 10}, 0},
+		{"no file", &ChunkEntry{WrittenBy: by2701, UncompressedSize: 10}, chunkFiles{}, 0},
+		{"a size no chunk has", &ChunkEntry{WrittenBy: by2701, UncompressedSize: 1 << 62, FileCount: 1}, chunkFiles{n: 1}, 0},
+		{"files whose sizes sum past any chunk", &ChunkEntry{WrittenBy: by2701, UncompressedSize: 10, FileCount: 1}, chunkFiles{n: 1, bytes: -1}, 0},
+		{"FileCount", &ChunkEntry{WrittenBy: by2701, UncompressedSize: 1000, FileCount: 3}, chunkFiles{}, 2000 + 3*decodeMemberOverhead + over},
+		{"FilePaths, if more", &ChunkEntry{WrittenBy: by2701, UncompressedSize: 1000, FileCount: 1, FilePaths: []string{"a", "b"}}, chunkFiles{},
 			2000 + 2*decodeMemberOverhead + over},
-		{"the entries naming it, if more", &ChunkEntry{UncompressedSize: 1000, FileCount: 1}, chunkFiles{n: 4, bytes: 10},
+		{"the entries naming it, if more", &ChunkEntry{WrittenBy: by2701, UncompressedSize: 1000, FileCount: 1}, chunkFiles{n: 4, bytes: 10},
 			2000 + 4*decodeMemberOverhead + over},
-		{"its files' bytes, if more", &ChunkEntry{UncompressedSize: 1000, FileCount: 1}, chunkFiles{n: 1, bytes: 50000},
+		{"its files' bytes, if more", &ChunkEntry{WrittenBy: by2701, UncompressedSize: 1000, FileCount: 1}, chunkFiles{n: 1, bytes: 50000},
 			100000 + decodeMemberOverhead + over},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -251,7 +258,7 @@ func TestChunkDecodeBound(t *testing.T) {
 		})
 	}
 
-	cb := chunkDecodeBound(&ChunkEntry{S3Key: "k", UncompressedSize: 1, FileCount: 1}, chunkFiles{})
+	cb := chunkDecodeBound(&ChunkEntry{WrittenBy: by2701, S3Key: "k", UncompressedSize: 1, FileCount: 1}, chunkFiles{})
 	n, err := io.Copy(io.Discard, decodeBounded(io.LimitReader(zeroReader2701{}, cb.bound), cb))
 	require.NoError(t, err, "a stream of exactly the bound is within it")
 	assert.Equal(t, cb.bound, n)
@@ -275,11 +282,11 @@ func TestChunkBounds_TheLooserOfTwoEntriesWithOneKey(t *testing.T) {
 		chunks []ChunkEntry
 		want   int64
 	}{
-		{"the larger", []ChunkEntry{{S3Key: "k", UncompressedSize: 10, FileCount: 1}, {S3Key: "k", UncompressedSize: 20, FileCount: 1}},
+		{"the larger", []ChunkEntry{{S3Key: "k", WrittenBy: by2701, UncompressedSize: 10, FileCount: 1}, {S3Key: "k", WrittenBy: by2701, UncompressedSize: 20, FileCount: 1}},
 			40 + decodeMemberOverhead + decodeArchiveOverhead},
-		{"the larger, first", []ChunkEntry{{S3Key: "k", UncompressedSize: 20, FileCount: 1}, {S3Key: "k", UncompressedSize: 10, FileCount: 1}},
+		{"the larger, first", []ChunkEntry{{S3Key: "k", WrittenBy: by2701, UncompressedSize: 20, FileCount: 1}, {S3Key: "k", WrittenBy: by2701, UncompressedSize: 10, FileCount: 1}},
 			40 + decodeMemberOverhead + decodeArchiveOverhead},
-		{"none", []ChunkEntry{{S3Key: "k", UncompressedSize: 10, FileCount: 1}, {S3Key: "k", FileCount: 1}}, 0},
+		{"none", []ChunkEntry{{S3Key: "k", WrittenBy: by2701, UncompressedSize: 10, FileCount: 1}, {S3Key: "k", FileCount: 1}}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var b chunkBounds
@@ -295,7 +302,7 @@ func TestChunkBounds_TheLooserOfTwoEntriesWithOneKey(t *testing.T) {
 // Length), where its entry records fewer (#2701 review).
 func TestChunkBounds_CountTheFilesEntriesOfTheChunk(t *testing.T) {
 	m := &Manifest{
-		Chunks: []ChunkEntry{{S3Key: "k", UncompressedSize: 10, FileCount: 1}, {S3Key: "j", UncompressedSize: 10, FileCount: 1}},
+		Chunks: []ChunkEntry{{S3Key: "k", WrittenBy: by2701, UncompressedSize: 10, FileCount: 1}, {S3Key: "j", WrittenBy: by2701, UncompressedSize: 10, FileCount: 1}},
 		Files: []FileEntry{
 			{Path: "/a", S3Key: "k", Size: 1000},
 			{Path: "/b", S3Key: "k", Size: 1 << 30, Length: 3000, PartIndex: 1, TotalParts: 2},
@@ -315,13 +322,15 @@ func TestChunkBounds_CountTheFilesEntriesOfTheChunk(t *testing.T) {
 // member of a chunk whose entry records 1 MiB. Bounded by the entry alone,
 // its decode was refused, and the restore and verify --deep with it, though
 // the bytes and their checksum hold. The bound takes the files' sizes too.
+// Such a chunk records no writer, so isn't bounded at all (the #2716 review,
+// round 2); this one records one, so the files' sizes are what bound it.
 func TestRestore_AChunkWhoseFileOutgrewItsScanRestores(t *testing.T) {
 	const key = "uploads/u/shard-0/chunk-0.tar.zst"
 	grown := framedFile{"logs/app.log", bytes.Repeat([]byte("cargoship-test 2701 review: a log line\n"), (50<<20)/38)}
 	obj := plainTarZst(t, []framedFile{grown})
 	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key, FileCount: 1, FilePaths: []string{grown.name}, UncompressedSize: 1 << 20,
-			CreatedAt: time.Now(), UploadedAt: time.Now()}},
+			CreatedAt: time.Now(), UploadedAt: time.Now(), WrittenBy: by2701}},
 		Files: []FileEntry{{Path: grown.name, Size: int64(len(grown.content)), ModTime: time.Now(), S3Key: key,
 			Checksum: sha256hex(grown.content)}},
 	}
@@ -339,4 +348,71 @@ func TestRestore_AChunkWhoseFileOutgrewItsScanRestores(t *testing.T) {
 	res, err := NewDeepVerifier(m, client).VerifyFiles(context.Background())
 	require.NoError(t, err)
 	assert.True(t, res.Passed(), "%+v", res.Files)
+}
+
+// TestBuilder_AddChunkRecordsTheRelease pins that a chunk an upload writes
+// records the release that wrote it (ChunkEntry.WrittenBy), which a restore
+// and a deep verify bound its decode by, and that an entry recording one
+// keeps it (the #2716 review, round 2).
+func TestBuilder_AddChunkRecordsTheRelease(t *testing.T) {
+	b, err := NewBuilder("u", "/src", "b", "p", "us-west-2")
+	require.NoError(t, err)
+	b.AddChunk(ChunkEntry{ID: 0, S3Key: "k0"})
+	b.AddChunk(ChunkEntry{ID: 1, S3Key: "k1", WrittenBy: "0.99.0"})
+	m := b.Build()
+	require.Len(t, m.Chunks, 2)
+	assert.Equal(t, version.Version, m.Chunks[0].WrittenBy)
+	assert.NotEmpty(t, m.Chunks[0].WrittenBy)
+	assert.Equal(t, "0.99.0", m.Chunks[1].WrittenBy)
+
+	data, err := m.ToJSON()
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"written_by": "`+version.Version+`"`)
+}
+
+// TestRestore_AChunkWrittenBeforeArchivedSizesIsntBounded pins the #2716
+// review's second round. Before #910 (v0.42.0), the archiver read a file
+// that grew after the scan whole when it read files in parallel, and stored
+// it at that size, while the chunk's entry and the file's both recorded the
+// scan's. Restore refuses that member, as v0.54.0 did (checkMemberSize), but
+// v0.54.0 passed over it to restore the chunk's other files, which hold.
+// Bounded by the entries, the decode failed at the grown member, and the
+// other files with it. No manifest records which release wrote a chunk
+// before written_by, so a chunk entry that doesn't record one isn't bounded.
+func TestRestore_AChunkWrittenBeforeArchivedSizesIsntBounded(t *testing.T) {
+	const key = "uploads/u/shard-0/chunk-0.tar.zst"
+	grown := framedFile{"logs/app.log", bytes.Repeat([]byte("cargoship-test 2716 review: a log line\n"), (50<<20)/38)}
+	intact := framedFile{"data/b.txt", []byte("cargoship-test 2716 review: a file that holds\n")}
+	obj := plainTarZst(t, []framedFile{grown, intact})
+	const scanned = 1 << 20
+	m := &Manifest{Version: "2.0", Bucket: "b", CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
+		Chunks: []ChunkEntry{{ID: 0, S3Key: key, FileCount: 2, FilePaths: []string{grown.name, intact.name},
+			UncompressedSize: scanned + int64(len(intact.content)), CreatedAt: time.Now(), UploadedAt: time.Now()}},
+		Files: []FileEntry{
+			{Path: grown.name, Size: scanned, ModTime: time.Now(), S3Key: key, Checksum: sha256hex(grown.content)},
+			{Path: intact.name, Size: int64(len(intact.content)), ModTime: time.Now(), S3Key: key,
+				Checksum: sha256hex(intact.content)},
+		},
+	}
+	client := &mockS3Client{chunks: map[string][]byte{key: obj}}
+
+	dest := t.TempDir()
+	stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), []string{intact.name}, dest)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), stats.Restored, "%v", stats.Errors)
+	assert.Zero(t, stats.Failed)
+	got, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(intact.name)))
+	require.NoError(t, err)
+	assert.Equal(t, intact.content, got)
+
+	// verify --deep reports the grown member, as v0.54.0 did, and the file
+	// that holds as verified.
+	res, err := NewDeepVerifier(m, client).VerifyFiles(context.Background())
+	require.NoError(t, err)
+	status := map[string]ChunkVerifyStatus{}
+	for _, f := range res.Files {
+		status[f.Path] = f.Status
+	}
+	assert.Equal(t, ChunkVerifyMismatch, status[grown.name], "%+v", res.Files)
+	assert.Equal(t, ChunkVerifyOK, status[intact.name], "%+v", res.Files)
 }

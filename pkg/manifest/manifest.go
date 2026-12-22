@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 )
 
@@ -608,11 +609,16 @@ func (b *Builder) AddFileBatch(entries []FileEntry) {
 	}
 }
 
-// AddChunk adds a chunk to the manifest (thread-safe)
+// AddChunk adds a chunk to the manifest (thread-safe). The chunk is one the
+// upload just wrote, so it records this release as its writer (WrittenBy),
+// unless the entry records one.
 func (b *Builder) AddChunk(entry ChunkEntry) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	if entry.WrittenBy == "" {
+		entry.WrittenBy = version.Version // the #2716 review, round 2
+	}
 	b.manifest.Chunks = append(b.manifest.Chunks, entry)
 	b.manifest.TotalChunks++
 }
