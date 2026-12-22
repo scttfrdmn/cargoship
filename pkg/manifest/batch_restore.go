@@ -1796,8 +1796,20 @@ type chunkGroup struct {
 
 // BatchRestore restores the files identified by targets to destDir, as
 // described above (batchRestore).
+//
+// It returns the restore's stats or its error, never both: an error is the
+// refusal of the whole restore, or a destination it can't write to, before
+// it read a file, and every file it failed after that, the cancellation's
+// among them (RestoreStats.Canceled), is in the stats. A command's warning
+// of the files a signal stopped, and the state a restore jobs download
+// saves its job in, both follow the stats (#2683 review, seventh round), so
+// they can't disagree for a restore that returned an error.
 func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string, destDir string) (*RestoreStats, error) {
-	return se.batchRestore(ctx, targets, destDir, false)
+	stats, err := se.batchRestore(ctx, targets, destDir, false)
+	if err != nil {
+		return nil, err
+	}
+	return stats, nil
 }
 
 // batchRestore is BatchRestore. With refusalOnly it makes only the
