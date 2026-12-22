@@ -86,7 +86,9 @@ func TestListReconcileLocation_CountsWhatAResumeKeptUnderThePrefixCleaned(t *tes
 			"files/src/vendor/uploads/v1/manifest.json.gz": 1}, want: standard(30, 2)},
 		{name: "an object with an empty segment there", stored: map[string]int64{"files/d//e.txt": 3}, want: standard(30, 2)},
 		{name: "an object with a . segment there", stored: map[string]int64{"files/./f.txt": 3}, want: standard(30, 2)},
-		{name: "an object beside files/", stored: map[string]int64{"g.txt": 3}, want: standard(30, 2)},
+		// #2696: one beside files/ may be a file a direct upload from v0.31.0
+		// to v0.43.x stored there, which the sweep doesn't keep.
+		{name: "an object beside files/", stored: map[string]int64{"g.txt": 3}, warns: strayBesideV("x/y/uploads/V/g.txt", "", "")},
 		{name: "an object the sweep deletes", stored: map[string]int64{"files/gone.txt": 9, nested: 7},
 			warns: strayV("x/y/uploads/V/files/gone.txt", "")},
 		{name: "two such objects", stored: map[string]int64{"files/gone.txt": 9, "files/left.txt": 4, nested: 7},

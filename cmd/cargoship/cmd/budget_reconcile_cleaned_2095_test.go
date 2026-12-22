@@ -118,7 +118,10 @@ func TestListReconcileLocation_CountsADirectUploadsFilesUnderTheCleanedPrefix(t 
 		// so the upload is held.
 		{name: "an object there that no entry records", besides: map[string]int64{"x/y/uploads/V/files/c.txt": 40},
 			warns: strayV("x/y/uploads/V/files/c.txt", "")},
-		{name: "an object beside files/ that no entry records", besides: map[string]int64{"x/y/uploads/V/c.txt": 40}, want: own},
+		// #2696: it may be a file of V that a direct upload from v0.31.0 to
+		// v0.43.x stored there, which the manifest doesn't record.
+		{name: "an object beside files/ that no entry records, which refuses V", besides: map[string]int64{"x/y/uploads/V/c.txt": 40},
+			warns: strayBesideV("x/y/uploads/V/c.txt", "", "")},
 		{name: "an entry naming a chunk of the root", claims: "shard-0/chunk-0.tar.zst",
 			warns: `warning: the manifest "s3://b/x//y/uploads/V/manifest.json.gz" records a file at "x/y/uploads/V/shard-0/chunk-0.tar.zst", ` +
 				`which is shaped like an upload's own object, a chunk's or a manifest's` + refusedV},

@@ -1,0 +1,178 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// strayBesideV is how reconcile warns of upload V, under x//y, whose root
+// under the prefix cleaned holds key beside its files/ directory, and more
+// objects there, more ("" for none), each one its manifest doesn't record,
+// in no upload root that holds a manifest (#2696); and inFiles more under
+// files/, neither files the manifest records nor copies of them (#2160),
+// "" for none.
+func strayBesideV(key, more, inFiles string) string {
+	held, what := `holds "s3://b/`+key+`"`, "it"
+	if more != "" {
+		held, what = held+" and "+more, "they"
+	}
+	if inFiles != "" {
+		inFiles = ", and " + inFiles + " under files/ that are neither files the manifest records nor copies of them"
+	}
+	remedy := `  Find out whose it is before you remove it: it may be one of the upload's files that its manifest doesn't ` +
+		`record. Once it is removed, or the manifest records it, the next run measures the upload; until then each run ` +
+		`leaves the entry as booked.` + "\n"
+	if more != "" || inFiles != "" {
+		remedy = `  Find out whose they are before you remove them: they may be files of the upload that its manifest doesn't ` +
+			`record. Once they are removed, or the manifest records them, the next run measures the upload; until then ` +
+			`each run leaves the entry as booked.` + "\n"
+	}
+	return fmt.Sprintf("warning: the upload's root under the prefix cleaned %s beside its files/ directory, which the "+
+		"manifest doesn't record, in no upload root that holds a manifest%s: a direct upload from v0.31.0 to v0.43.x stored "+
+		"its files there, not under files/, so %s may be the upload's, and reconcile can't tell what the entry counts "+
+		"(#2696)", held, inFiles, what) + refusedV + remedy
+}
+
+// TestListReconcileLocation_HoldsWhatIsBesideTheCleanedFiles pins #2696's
+// reconcile half. From v0.31.0 to v0.43.x a direct upload stored its files
+// at uploads/<id>/<path>, not under files/, so one to x//y may have stored
+// them at x/y/uploads/V/<path>. Reconcile judged only what is in files/
+// there (sweptKept, manifest.IsCleanedLeftover), and left any other object
+// out: neither counted nor held, so --apply booked one the manifest doesn't
+// record deleted while it stays billed, as when a manifest stored again over
+// the upload's records none of them. Such an object holds the upload now,
+// its entry left as booked, with a warning that names it. One the manifest
+// records there is counted, as before, and one in an upload root below the
+// upload's own that holds a manifest is that upload's.
+func TestListReconcileLocation_HoldsWhatIsBesideTheCleanedFiles(t *testing.T) {
+	standard := func(bytes, objects int64) map[string]cost.ListedClass {
+		return map[string]cost.ListedClass{"STANDARD": {Bytes: bytes, Objects: objects, Oldest: cleanedAt, Newest: cleanedAt}}
+	}
+	for _, tc := range []struct {
+		name string
+		// stored is what x/y/uploads/V/ holds, by key below it; the upload's
+		// files, a.txt (10) and b.txt (20), are under x//y.
+		stored   map[string]int64
+		recorded string // a key below x/y/uploads/V/ the manifest records, 5 bytes
+		denied   string // a prefix below x/y/uploads/V/ S3 denies listing
+		want     map[string]cost.ListedClass
+		warns    string
+	}{
+		{name: "a file beside files/", stored: map[string]int64{"g.txt": 3},
+			warns: strayBesideV("x/y/uploads/V/g.txt", "", "")},
+		{name: "two objects beside files/", stored: map[string]int64{"g.txt": 3, "h/i.txt": 4},
+			warns: strayBesideV("x/y/uploads/V/g.txt", "1 more object", "")},
+		{name: "a chunk's shape beside files/", stored: map[string]int64{"shard-0/chunk-0.tar.zst": 3},
+			warns: strayBesideV("x/y/uploads/V/shard-0/chunk-0.tar.zst", "", "")},
+		{name: "an object beside files/, and one in files/ the sweep deletes",
+			stored: map[string]int64{"files/gone.txt": 9, "g.txt": 3},
+			warns:  strayBesideV("x/y/uploads/V/g.txt", "", "1 more object")},
+		{name: "a file the manifest records beside files/", recorded: "c.txt", want: standard(35, 3)},
+		{name: "an object beside files/ in an upload root below the upload's own that holds a manifest",
+			stored: map[string]int64{"d/uploads/B/x.txt": 5, "d/uploads/B/manifest.json.gz": 1}, want: standard(30, 2)},
+		{name: "an object beside files/ in a root below the upload's own S3 denies checking",
+			stored: map[string]int64{"d/uploads/B/x.txt": 5}, denied: "d/uploads/B/manifest.",
+			warns: `warning: S3 denied a listing reconcile needs to tell whether the object ` +
+				`"s3://b/x/y/uploads/V/d/uploads/B/x.txt" is another upload's, in an upload root below the upload's own ` +
+				`under the prefix cleaned (list s3://b/x/y/uploads/V/d/uploads/B/manifest.: api error AccessDenied: Access Denied)` +
+				refusedV},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeBuckets{pageSize: 1}
+			m := resumed2149(t, f, cleanedAt, map[string]int64{"a.txt": 10, "b.txt": 20})
+			if tc.recorded != "" {
+				// As a release from v0.31.0 to v0.43.x stored it, under the
+				// prefix as path.Join cleaned it, with no files/ directory.
+				key := "x/y/uploads/V/" + tc.recorded
+				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + tc.recorded, S3Key: key, Size: 5})
+				storeManifest2095(t, f, "x//y/uploads/V/manifest.json.gz", m)
+				f.put("b", key, 5, s3types.ObjectStorageClassStandard, cleanedAt)
+			}
+			for k, n := range tc.stored {
+				f.put("b", "x/y/uploads/V/"+k, n, s3types.ObjectStorageClassStandard, cleanedAt)
+			}
+			if tc.denied != "" {
+				f.deniedPrefixes = map[string]bool{"b/x/y/uploads/V/" + tc.denied: true}
+			}
+
+			var warned bytes.Buffer
+			got, missing, err := listReconcileLocation(context.Background(), f, "b", "x//y", &warned)
+			require.NoError(t, err)
+			assert.False(t, missing)
+			assert.Equal(t, tc.warns, warned.String())
+			unmeasured := ""
+			if tc.warns != "" {
+				unmeasured = unmeasuredXY
+			}
+			assert.Equal(t, map[string]cost.ListedUpload{"V": {Manifest: true, Data: tc.want, Newest: cleanedAt, Unmeasured: unmeasured}},
+				withoutSmall(t, got))
+		})
+	}
+}
+
+// TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsntBookedDeleted pins
+// #2696 at the run. V, a direct upload to x//y before v0.52.0, booked 35
+// bytes: its files a.txt and b.txt under x/y/uploads/V/files/, which its
+// manifest records, and c.txt beside them, which it doesn't, as a direct
+// upload from v0.31.0 to v0.43.x stored a file there and a manifest stored
+// again over it records none. A run with --apply counted V at 30 and booked
+// c.txt deleted, while it stays billed. V is held now, its entry left as
+// booked, with a warning naming c.txt. When the run lists x/y too, where V
+// has an entry, that entry counts c.txt, and V is measured at both (#2480).
+func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsntBookedDeleted(t *testing.T) {
+	const beside = "x/y/uploads/V/c.txt"
+	for _, tc := range []struct {
+		name string
+		atXY bool // V has an entry of c.txt at x/y, which the run lists
+		want map[string]int64
+	}{
+		{name: "no entry of V at x/y", want: map[string]int64{"s3://b/x//y STANDARD": 35}},
+		{name: "an entry of V at x/y, which counts it", atXY: true,
+			want: map[string]int64{"s3://b/x/y STANDARD": 5, "s3://b/x//y STANDARD": 30}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			at := time.Now().Add(-48 * time.Hour)
+			f := &fakeBuckets{pageSize: 1}
+			f.put("b", fileA2136, 10, s3types.ObjectStorageClassStandard, at)
+			f.put("b", fileB2136, 20, s3types.ObjectStorageClassStandard, at)
+			f.put("b", beside, 5, s3types.ObjectStorageClassStandard, at)
+			storeManifest2095(t, f, ownV2136, manifestV2136())
+			locations := []string{"s3://b/x//y"}
+			if tc.atXY {
+				recordV2480(t, "s3://b/x/y", cargoconfig.StorageClassStandard, 5)
+				recordV2480(t, "s3://b/x//y", cargoconfig.StorageClassStandard, 30)
+				locations = append(locations, "s3://b/x/y")
+			} else {
+				recordV2480(t, "s3://b/x//y", cargoconfig.StorageClassStandard, 35)
+			}
+			require.Equal(t, tc.want, openSizes2480(t))
+
+			var warned bytes.Buffer
+			out, err := reconcileRun(t, f, reconcileOptions{apply: true, locations: locations, stderr: &warned})
+			require.NoError(t, err, out)
+			assert.Equal(t, tc.want, openSizes2480(t), "nothing of V is booked deleted: %s%s", out, warned.String())
+			for _, s := range []string{"object deleted", "objects deleted", "gone"} {
+				assert.NotContains(t, out, s)
+			}
+			if tc.atXY {
+				assert.NotContains(t, warned.String(), "(#2696)")
+				return
+			}
+			assert.Contains(t, warned.String(), `the upload's root under the prefix cleaned holds "s3://b/`+beside+
+				`" beside its files/ directory`)
+			assert.Contains(t, warned.String(), "Find out whose it is before you remove it")
+		})
+	}
+}

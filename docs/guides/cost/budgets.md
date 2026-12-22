@@ -1498,7 +1498,19 @@ never swept. A listing can't tell these apart, so reconcile can't tell what
 the entry counts. It leaves that upload unmeasured (`manifest_only`), its
 entry as booked, with a warning naming the first such object and how many
 more there are. If they aren't another tool's objects, remove them, for
-example with `aws s3 rm`, and the next run measures the upload.
+example with `aws s3 rm`, and the next run measures the upload. Since
+v0.55.0 an object in the upload's root there beside its `files/`, which the
+manifest doesn't record, in no upload root that holds a manifest, leaves the
+upload unmeasured too
+([#2696](https://github.com/scttfrdmn/cargoship/issues/2696)): a direct
+upload from v0.31.0 to v0.43.x stored its files there, not under `files/`,
+and a manifest stored again over the upload's may record none of them.
+Before, reconcile neither counted such an object nor held the upload, so
+`--apply` booked such a file deleted while S3 billed it. The warning names
+the first such object and how many more there are: find out whose it is
+before you remove it. When the run lists the prefix cleaned too, and the
+upload has an entry open there, that entry counts the object, so it holds
+nothing.
 It counts all of an upload's files or none, under
 either root, since a file it passed over would be booked as deleted. It
 counts none when the manifest records a key shaped like a chunk or a
@@ -1682,7 +1694,10 @@ with its code and the reason:
   counts none of them. That includes one whose root under the prefix
   cleaned holds an object that is neither a file the manifest records nor
   a copy of one, which a resume may have kept and booked, or not
-  ([#2160](https://github.com/scttfrdmn/cargoship/issues/2160)): the entry
+  ([#2160](https://github.com/scttfrdmn/cargoship/issues/2160)), or one
+  beside its `files/` there that the manifest doesn't record, which may be a
+  file a release from v0.31.0 to v0.43.x stored there
+  ([#2696](https://github.com/scttfrdmn/cargoship/issues/2696)): the entry
   is left as booked. A warning says why, and so does the reason.
   Or, under such a prefix, an open entry's upload has no manifest stored at
   the entry's location, as after a `delete`, a `dataset prune` or a

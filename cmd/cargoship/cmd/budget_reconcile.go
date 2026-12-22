@@ -575,6 +575,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		unlisted bool
 	}
 	results := make([]listedAt, len(locations))
+	listed := setOf(locations)
 	located := map[string]map[uploadAt]bool{}      // by bucket
 	unlistedAt := map[string]map[uploadAt]string{} // by bucket: the location S3 denied
 	for i := len(locations) - 1; i >= 0; i-- {
@@ -608,10 +609,19 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			}
 			return fmt.Errorf("list %q%s, so nothing was changed: %w", loc, why, err)
 		}
+		// #2696: an object of an upload's root under the prefix cleaned,
+		// beside its files/, is counted by the upload's entry there when
+		// the run lists that prefix.
+		var atCleaned map[string]bool
+		if cp := manifest.CleanedPrefix(prefix); cp != "" {
+			if at := cost.UploadLocation(bucket, cp); listed[at] {
+				atCleaned = setOf(mgr.ReconcileOpenUploads(at))
+			}
+		}
 		uploads, nested, cleaned, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, located[bucket], unlistedAt[bucket],
-			o.stderr)
+			atCleaned, o.stderr)
 		if err == nil && !missing && manifest.CleanedPrefix(prefix) != "" { // #2136
-			missing, err = holdCleanedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), setOf(locations), uploads)
+			missing, err = holdCleanedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), listed, uploads)
 		}
 		if err == nil && !missing { // #2141
 			missing, err = holdRootedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), rootedEntries(mgr.AccrualLedger(), loc),
@@ -766,11 +776,15 @@ func setOf(ss []string) map[string]bool {
 //
 // It returns too, by upload, what it counted of each under the prefix
 // cleaned (addCleanedFiles), which leaveCleanedCounted takes out of a
-// listing of that prefix (#2110, item 2). missing is S3 answering that the
-// bucket doesn't exist; any other failure is an error, and so is a listing
-// cut short (listEveryObject).
+// listing of that prefix (#2110, item 2). atCleaned holds the uploads with
+// an entry open at the prefix cleaned when the run lists it too, whose
+// entry there counts what of the upload's root there addCleanedFiles
+// doesn't (#2696). missing is S3 answering that the bucket doesn't exist;
+// any other failure is an error, and so is a listing cut short
+// (listEveryObject).
 func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucket, prefix string, located map[uploadAt]bool,
-	unlisted map[uploadAt]string, warn io.Writer) (map[string]cost.ListedUpload, map[string][]cost.ListedNested, cleanedCounts, bool, error) {
+	unlisted map[uploadAt]string, atCleaned map[string]bool, warn io.Writer) (map[string]cost.ListedUpload, map[string][]cost.ListedNested,
+	cleanedCounts, bool, error) {
 	uploads, counts := map[string]cost.ListedUpload{}, cleanedCounts{}
 	cleaned := manifest.CleanedPrefix(prefix)
 	manifests := map[string]listedPlaintextManifest{}
@@ -827,7 +841,7 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 	// PutObject under the prefix had --apply book a direct upload's files
 	// under the prefix cleaned deleted, while they stay billed.
 	if len(manifests) > 0 { // under a prefix path.Join changes only
-		if missing, err := addCleanedFiles(ctx, c, bucket, prefix, cleaned, uploads, manifests, counts, warn); missing || err != nil {
+		if missing, err := addCleanedFiles(ctx, c, bucket, prefix, cleaned, uploads, manifests, atCleaned, counts, warn); missing || err != nil {
 			return nil, nil, nil, missing, err
 		}
 	}
@@ -1336,7 +1350,7 @@ func plaintextManifestRank(li int, name string) (rank int, ok bool) {
 // there, by class, which leaveCleanedCounted takes out of a listing of the
 // prefix cleaned. None of a refused upload.
 func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cleaned string,
-	uploads map[string]cost.ListedUpload, manifests map[string]listedPlaintextManifest, counts cleanedCounts,
+	uploads map[string]cost.ListedUpload, manifests map[string]listedPlaintextManifest, atCleaned map[string]bool, counts cleanedCounts,
 	warn io.Writer) (missing bool, err error) {
 	stored := manifest.NewStoredUploads(c, bucket)
 	refuse := func(why, id string) {
@@ -1414,7 +1428,7 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			continue // #2149: the copies are that upload's, and a delete keeps them
 		}
 		u, there := uploads[id], cost.ListedUpload{}
-		kept := sweptKept{stored: stored, root: manifest.CleanedFilesRoot(prefix, id), copies: copies}
+		kept := sweptKept{stored: stored, root: manifest.CleanedFilesRoot(prefix, id), copies: copies, besideCounted: atCleaned[id]}
 		count := func(o s3types.Object) {
 			if files[aws.ToString(o.Key)] || kept.counts(ctx, o) {
 				addListedData(&u, o)
@@ -1466,14 +1480,25 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 // that holds a manifest, and strays how many there are: a resume may have
 // kept and booked each, or not (addCleanedFiles), and a listing doesn't tell
 // which. err is the first check that failed; no object is counted after it.
+//
+// #2696: from v0.31.0 to v0.43.x a direct upload stored its files at
+// uploads/<id>/<path>, not under files/, so an object beside files/ there,
+// in no upload root that holds a manifest, may be one of the upload's that
+// its manifest doesn't record, as one stored again over it records none of
+// them. The sweep doesn't keep it, so it isn't counted, but it holds the
+// upload as a stray does: beside is the first such object, and besides how
+// many there are. Unless besideCounted: the run lists the prefix cleaned
+// too, where the upload has an entry, and that listing counts the object in
+// it, as one of the upload's.
 type sweptKept struct {
-	stored *manifest.StoredUploads
-	root   string
-	copies map[string]bool
+	stored        *manifest.StoredUploads
+	root          string
+	copies        map[string]bool
+	besideCounted bool
 
-	stray, failed string
-	strays        int
-	err           error
+	stray, beside, failed string
+	strays, besides       int
+	err                   error
 }
 
 // counts reports whether o, an object listed in the upload's root under the
@@ -1482,7 +1507,16 @@ type sweptKept struct {
 // fails.
 func (k *sweptKept) counts(ctx context.Context, o s3types.Object) bool {
 	key := aws.ToString(o.Key)
-	if k.err != nil || !manifest.IsCleanedLeftover(k.root, key) {
+	if k.err != nil {
+		return false
+	}
+	if !strings.HasPrefix(key, k.root) {
+		if !k.besideCounted {
+			k.besideFiles(ctx, key)
+		}
+		return false
+	}
+	if !manifest.IsCleanedLeftover(k.root, key) {
 		return false
 	}
 	_, copied := k.copies[key]
@@ -1501,10 +1535,27 @@ func (k *sweptKept) counts(ctx context.Context, o s3types.Object) bool {
 	return false
 }
 
+// besideFiles notes key, an object listed in the upload's root under the
+// prefix cleaned, beside its files/ root there, that its manifest doesn't
+// record, when it is in no upload root that holds a manifest (#2696), or the
+// check of its roots fails.
+func (k *sweptKept) besideFiles(ctx context.Context, key string) {
+	held, err := k.stored.Holding(ctx, key)
+	switch {
+	case err != nil:
+		k.failed, k.err = key, err
+	case held == "":
+		if k.besides == 0 {
+			k.beside = key
+		}
+		k.besides++
+	}
+}
+
 // why says why the upload whose objects in bucket k counted can't be
 // counted, when it can't: S3 denied a check of an object's roots for a
-// manifest, or the root holds a stray (sweptKept). Any other failure of a
-// check is err.
+// manifest, or the root holds a stray (sweptKept), or an object beside its
+// files/ (#2696). Any other failure of a check is err.
 func (k *sweptKept) why(bucket string) (string, error) {
 	switch {
 	case isAccessDenied(k.err):
@@ -1517,6 +1568,20 @@ func (k *sweptKept) why(bucket string) (string, error) {
 	case k.err != nil:
 		return "", fmt.Errorf("list the roots of %q, to tell whether another upload's manifest is stored there: %w",
 			"s3://"+bucket+"/"+k.failed, k.err)
+	case k.besides > 0:
+		held, what := fmt.Sprintf("holds %q", "s3://"+bucket+"/"+k.beside), "it"
+		if n := k.besides - 1; n > 0 {
+			held, what = fmt.Sprintf("%s and %d more %s", held, n, plural(n, "object", "objects")), "they"
+		}
+		inFiles := ""
+		if k.strays > 0 {
+			inFiles = fmt.Sprintf(", and %d more %s under files/ that are neither files the manifest records nor copies of them",
+				k.strays, plural(k.strays, "object", "objects"))
+		}
+		return fmt.Sprintf("the upload's root under the prefix cleaned %s beside its files/ directory, which the manifest "+
+			"doesn't record, in no upload root that holds a manifest%s: a direct upload from v0.31.0 to v0.43.x stored its files "+
+			"there, not under files/, so %s may be the upload's, and reconcile can't tell what the entry counts (#2696)", held,
+			inFiles, what), nil
 	case k.strays == 1:
 		return fmt.Sprintf("the upload's root under the prefix cleaned holds %q, which is neither a file the manifest "+
 			"records nor a copy of one, in no upload root that holds a manifest: a resume may have kept and booked it, so "+
@@ -1536,7 +1601,19 @@ func (k *sweptKept) why(bucket string) (string, error) {
 // writer's role deletes nothing (Pipeline.reportUnnamed).
 func (k *sweptKept) remedy() string {
 	switch {
-	case k.err != nil || k.strays == 0:
+	case k.err != nil:
+		return ""
+	case k.besides == 1 && k.strays == 0:
+		// #2696: it may be the upload's own, which its manifest doesn't
+		// record, as one stored again over it records none of them.
+		return "Find out whose it is before you remove it: it may be one of the upload's files that its manifest doesn't " +
+			"record. Once it is removed, or the manifest records it, the next run measures the upload; until then each run " +
+			"leaves the entry as booked."
+	case k.besides > 0:
+		return "Find out whose they are before you remove them: they may be files of the upload that its manifest doesn't " +
+			"record. Once they are removed, or the manifest records them, the next run measures the upload; until then each " +
+			"run leaves the entry as booked."
+	case k.strays == 0:
 		return ""
 	case k.strays == 1:
 		return "If it isn't another tool's object, remove it, for example with aws s3 rm, and the next run measures the " +
