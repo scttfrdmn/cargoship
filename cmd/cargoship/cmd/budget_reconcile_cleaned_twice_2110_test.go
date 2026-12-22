@@ -20,7 +20,7 @@ import (
 // for the tests of a listing, which judge what it found; the run takes the
 // counts too (#2442 review, Nit 4).
 func listReconcileLocation(ctx context.Context, c reconcileClient, bucket, prefix string, warn io.Writer) (map[string]cost.ListedUpload, bool, error) {
-	uploads, _, _, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, nil, nil, warn)
+	uploads, _, _, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, nil, nil, nil, nil, warn)
 	return uploads, missing, err
 }
 
@@ -51,8 +51,11 @@ func TestBudgetReconcile_TheCleanedPrefixLeavesOutWhatAnUploadThereCounts(t *tes
 	}{
 		{name: "the files of V alone", measured: true},
 		{name: "the files of V alone, with --adopt", adopt: true, measured: true},
-		{name: "an object outside files/, which it doesn't count", extra: map[string]int64{"x/y/uploads/V/other.bin": 5},
-			untracked: [2]int64{5, 1}, measured: true},
+		// #2696: it may be a file of V that a direct upload from v0.31.0 to
+		// v0.43.x stored there, which the manifest doesn't record, and V
+		// has no entry at x/y to count it.
+		{name: "an object outside files/, which refuses V", extra: map[string]int64{"x/y/uploads/V/other.bin": 5},
+			untracked: [2]int64{35, 3}},
 		{name: "an object in files/ that isn't a file of V, which refuses V", extra: map[string]int64{"x/y/uploads/V/files/c.txt": 7},
 			untracked: [2]int64{37, 3}},
 	} {
@@ -315,13 +318,24 @@ func TestLeaveCleanedCounted_KeepsSmallPerClass(t *testing.T) {
 			storeManifest2095(t, f, ownV2136, manifestV2136())
 			var listings []cost.ReconcileListing
 			var counted []cleanedCounts
+			// #2696: as a run that lists x/y with an entry of V open there,
+			// which counts V's objects there beside its files/ when it
+			// measures V (holdOwed); with none, they hold V.
+			atXY := &besideCleaned{at: "s3://b/x/y", cleaned: "x/y", open: map[string]bool{"V": true}, owed: map[string]cleanedHold{}}
+			keys := &listedKeys{ids: atXY.open, keys: map[string]map[string]bool{}}
 			for _, prefix := range []string{"x//y", "x/y"} {
-				uploads, _, counts, missing, err := listReconcileLocationCounting(context.Background(), f, "b", prefix, nil, nil, nil)
+				beside, noted := atXY, (*listedKeys)(nil)
+				if prefix == "x/y" {
+					beside, noted = nil, keys
+				}
+				uploads, _, counts, missing, err := listReconcileLocationCounting(context.Background(), f, "b", prefix, nil, nil, beside,
+					noted, nil)
 				require.NoError(t, err)
 				require.False(t, missing)
 				listings = append(listings, cost.ReconcileListing{Location: cost.UploadLocation("b", prefix), Uploads: uploads})
 				counted = append(counted, counts)
 			}
+			holdOwed(listings[0].Uploads, counted[0], atXY, &listings[1], keys, nil, nil)
 			require.NotEmpty(t, counted[0], "the listing of x//y counts V's files under x/y, or the test tests nothing")
 			leaveCleanedCounted(listings, counted, nil, nil)
 			left, held := withoutSmall(t, listings[1].Uploads)["V"]
