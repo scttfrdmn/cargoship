@@ -1506,8 +1506,12 @@ type besideCleaned struct {
 }
 
 // cleanedHold is why an upload is held (holdCleaned), and what its warning
-// advises.
-type cleanedHold struct{ why, remedy string }
+// advises; data is what of it beside its files/ the hold stands for, by
+// class (countsBeside).
+type cleanedHold struct {
+	why, remedy string
+	data        map[string]cost.ListedClass
+}
 
 // holdOwed holds each upload of uploads, a listing of a prefix path.Join
 // changes, that b owes a hold, unless cleaned, the listing of the prefix
@@ -1525,18 +1529,48 @@ func holdOwed(uploads map[string]cost.ListedUpload, counted cleanedCounts, b *be
 		if u, ok := uploads[id]; !ok || u.Unmeasured != "" {
 			continue
 		}
-		if cleaned != nil && !cleaned.BucketMissing {
-			if u, ok := cleaned.Uploads[id]; ok && u.Unmeasured == "" {
-				continue
-			}
-		}
 		h := b.owed[id]
+		if countsBeside(cleaned, id, counted[id].Data, h.data) {
+			continue
+		}
 		holdCleaned(uploads, id, b.cleaned, h.why, warn)
 		if h.remedy != "" && warn != nil {
 			_, _ = fmt.Fprintf(warn, "  %s\n", h.remedy)
 		}
 		delete(counted, id)
 	}
+}
+
+// countsBeside reports whether cleaned, the listing of the prefix cleaned,
+// counts beside, upload id's objects beside its files/ there by class, in
+// what the run measures its entry there by (the #2764 review, round 2,
+// finding 2): cleaned measures the upload, which it doesn't for a final
+// manifest of it there, nor a balance's chunks of it there, which
+// leaveCounted leaves as they are, and holds at least beside past counted,
+// what the listing of the prefix path.Join changes counted of the upload
+// there, which leaveCounted takes out of it. An object of the upload's root
+// there that it counts in an upload nested in that root (#2694) isn't in
+// it, nor one stored after it was listed. It is checked before
+// leaveCleanedCounted, by the rule leaveCounted applies: a hold after it
+// would have to give back what it took out.
+func countsBeside(cleaned *cost.ReconcileListing, id string, counted, beside map[string]cost.ListedClass) bool {
+	if cleaned == nil || cleaned.BucketMissing {
+		return false
+	}
+	u, ok := cleaned.Uploads[id]
+	if !ok || u.Manifest || u.Unmeasured != "" || len(u.Rebalance) > 0 {
+		return false
+	}
+	rest, ok := withoutCounted(u.Data, counted)
+	if !ok {
+		return false
+	}
+	for class, c := range beside {
+		if d := rest[class]; d.Bytes < c.Bytes || d.Objects < c.Objects {
+			return false
+		}
+	}
+	return true
 }
 
 // sweptKept counts, of the objects a listing finds in an upload's root
@@ -1588,6 +1622,10 @@ type sweptKept struct {
 	// the listing of the prefix cleaned (owed).
 	besideFailed, oddFailed string
 	besideErr, oddErr       error
+	// besideData is what is beside files/ from the first object that holds
+	// the upload, beside or besideFailed, on, which the listing of the prefix
+	// cleaned must count when besideCounted (countsBeside).
+	besideData cost.ListedUpload
 }
 
 // counts reports whether o, an object listed in the upload's root under the
@@ -1601,7 +1639,7 @@ func (k *sweptKept) counts(ctx context.Context, o s3types.Object) bool {
 	}
 	if !strings.HasPrefix(key, k.root) {
 		if !folderMarker(strings.TrimSuffix(k.root, "files/"), o) {
-			k.besideFiles(ctx, key)
+			k.besideFiles(ctx, o)
 		}
 		return false
 	}
@@ -1669,19 +1707,22 @@ func (k *sweptKept) addStray(key string) {
 // record, when it is in no upload root that holds a manifest (#2696), or the
 // check of its roots fails. Once one has been, the rest are counted with no
 // check: the first holds the upload (the #2764 review, finding 3).
-func (k *sweptKept) besideFiles(ctx context.Context, key string) {
-	if k.besides > 0 {
-		k.besides++
+func (k *sweptKept) besideFiles(ctx context.Context, o s3types.Object) {
+	key := aws.ToString(o.Key)
+	if k.besides > 0 || k.besideErr != nil {
+		addListedData(&k.besideData, o)
+		if k.besides > 0 {
+			k.besides++
+		}
 		return
-	}
-	if k.besideErr != nil {
-		return // it holds the upload, or is owed
 	}
 	held, err := k.stored.Holding(ctx, key)
 	switch {
 	case err != nil:
 		k.besideFailed, k.besideErr = key, err
+		addListedData(&k.besideData, o)
 	case held == "":
+		addListedData(&k.besideData, o)
 		if k.besides == 0 {
 			k.beside = key
 		}
@@ -1855,7 +1896,7 @@ func (k sweptKept) owed(bucket string) (h cleanedHold, ok bool) {
 	if err != nil || why == "" {
 		return cleanedHold{}, false
 	}
-	return cleanedHold{why: why, remedy: k.remedy()}, true
+	return cleanedHold{why: why, remedy: k.remedy(), data: k.besideData.Data}, true
 }
 
 // cleanedCopyKeys maps the keys in root, upload m's root under prefix as

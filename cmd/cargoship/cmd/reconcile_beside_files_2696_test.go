@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -247,9 +249,11 @@ func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedList
 			"us-east-1", "V", project, nil))
 	}
 	for _, tc := range []struct {
-		name  string
-		setup func(t *testing.T, f *fakeBuckets)
-		want  map[string]int64
+		name      string
+		setup     func(t *testing.T, f *fakeBuckets)
+		besideKey string           // the object beside V's files/ the warning names, beside if ""
+		before    map[string]int64 // V's entries before the run, want if nil
+		want      map[string]int64
 	}{
 		{name: "S3 denies listing x/y, where only another project's entry of V is recorded",
 			setup: func(t *testing.T, f *fakeBuckets) {
@@ -265,6 +269,35 @@ func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedList
 				f.put("b", "/x/y/uploads/V/r.bin", 5, s3types.ObjectStorageClassStandard, time.Now().Add(-48*time.Hour))
 			},
 			want: map[string]int64{"s3://b//x/y STANDARD": 5, "s3://b/x//y STANDARD": 35}},
+		// The #2764 review, round 2, finding 2: the listing of x/y measures
+		// V, but the counts the run applies there don't hold c.txt.
+		// The x/y listing, which leaveCounted leaves whole for a balance's
+		// chunks, counts c.txt with V's files and the chunk there.
+		{name: "the listing of x/y holds a balance's chunk of V",
+			setup: func(t *testing.T, f *fakeBuckets) {
+				record(t, "s3://b/x/y", "p", 5)
+				f.put("b", "x/y/uploads/V/shard-0/chunk-rebalance-1.tar.zst", 7, s3types.ObjectStorageClassStandard,
+					time.Now().Add(-48*time.Hour))
+			},
+			before: map[string]int64{"s3://b/x/y STANDARD": 5, "s3://b/x//y STANDARD": 35},
+			want:   map[string]int64{"s3://b/x/y STANDARD": 42, "s3://b/x//y STANDARD": 35}},
+		{name: "the listing of x/y holds less of V than what is beside its files/",
+			setup: func(t *testing.T, f *fakeBuckets) {
+				// c.txt is under the root of W, whose entry is at a location
+				// inside V's root at x/y, so the listing of x/y counts it in
+				// W's, not V's (#2694), while W's root holds no manifest to
+				// show it W's at x//y.
+				record(t, "s3://b/x/y", "p", 30)
+				mgr, err := loadCostManager(context.Background())
+				require.NoError(t, err)
+				require.NoError(t, mgr.RecordCompletedUploadByClass(context.Background(), "W", []cost.ClassUsage{{
+					StorageClass: cargoconfig.StorageClassStandard, SizeBytes: 5, StoredBytes: 5, Objects: 1,
+					Location: "s3://b/x/y/uploads/V/d"}}, "us-east-1", "W", "p", nil))
+				f.objects["b"] = slices.DeleteFunc(f.objects["b"], func(o s3types.Object) bool { return aws.ToString(o.Key) == beside })
+				f.put("b", "x/y/uploads/V/d/uploads/W/c.txt", 5, s3types.ObjectStorageClassStandard, time.Now().Add(-48*time.Hour))
+			},
+			besideKey: "x/y/uploads/V/d/uploads/W/c.txt",
+			want:      map[string]int64{"s3://b/x/y STANDARD": 30, "s3://b/x//y STANDARD": 35}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reconcileStore(t)
@@ -276,18 +309,25 @@ func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedList
 			storeManifest2095(t, f, ownV2136, manifestV2136())
 			recordV2480(t, "s3://b/x//y", cargoconfig.StorageClassStandard, 35)
 			tc.setup(t, f)
-			require.Equal(t, tc.want, openSizes2480(t))
+			before := tc.before
+			if before == nil {
+				before = tc.want
+			}
+			require.Equal(t, before, openSizes2480(t))
 
 			var warned bytes.Buffer
 			out, err := reconcileRun(t, f, reconcileOptions{apply: true, project: "p", stderr: &warned})
 			require.NoError(t, err, out)
 			assert.Equal(t, tc.want, openSizes2480(t), "nothing of V is booked deleted: %s%s", out, warned.String())
-			for _, s := range []string{"object deleted", "objects deleted", "\n  gone", "resized"} {
+			for _, s := range []string{"object deleted", "objects deleted", "\n  gone"} {
 				assert.NotContains(t, out, s)
 			}
-			assert.Contains(t, warned.String(), `warning: the upload's root under the prefix cleaned holds "s3://b/`+beside+
+			named := beside
+			if tc.besideKey != "" {
+				named = tc.besideKey
+			}
+			assert.Contains(t, warned.String(), `warning: the upload's root under the prefix cleaned holds "s3://b/`+named+
 				`" beside its files/ directory`)
-			assert.Contains(t, warned.String(), "Find out whose it is before you remove it")
 		})
 	}
 }

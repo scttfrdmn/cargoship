@@ -1515,10 +1515,12 @@ S3 denying it or not, holds the upload too, and doesn't stop the run, as no
 release before checked such an object; so does one of an object in `files/`
 with a `.`, `..` or empty segment (below). Run reconcile again once S3 answers. When the run lists the prefix cleaned too, and the
 upload has an entry open there, that entry counts the object, so it holds
-nothing, as long as that listing measures the upload. When S3 denies it
-(where only another project's entries are recorded, so the run goes on),
-or it leaves the upload unmeasured for another reason, the object holds the
-upload as before. Since v0.55.0 an object in `files/` there with a `.`, `..`
+nothing, as long as what that listing measures the entry by holds the
+object. When S3 denies it (where only another project's entries are
+recorded, so the run goes on), or it leaves the upload unmeasured for
+another reason, or holds a balance's chunks of it, or counts the object in
+an upload nested in the upload's root, the object holds the upload as
+before. Since v0.55.0 an object in `files/` there with a `.`, `..`
 or empty segment, such as `files/d//e.txt`, in no upload root that holds a
 manifest, holds the upload the same way. No release stores a file at such a
 key, and a resume's sweep leaves one unbooked, but reconcile can't tell
