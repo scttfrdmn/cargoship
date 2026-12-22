@@ -63,6 +63,27 @@ type RebalanceRepairResult struct {
 	// records rather than recount them (DescribeUnattributed). "" when it
 	// recounted them, or repaired nothing.
 	ShardStatsKept string `json:"shard_stats_kept,omitempty"`
+	// ShardStatsMoved are how the statistics it kept count each repaired
+	// file now, when ShardStatsKept: moved from the shard its entry named
+	// to the one it names, as a recount counts it.
+	ShardStatsMoved []ShardStatsMove `json:"shard_stats_moved,omitempty"`
+}
+
+// ShardStatsMove is how a repair moved a repaired file in the shard
+// statistics it kept (RebalanceRepairResult.ShardStatsKept).
+type ShardStatsMove struct {
+	// Path is the file's path in the dataset, and PartIndex its part, 0 for
+	// a whole file.
+	Path      string `json:"path"`
+	PartIndex int    `json:"part_index,omitempty"`
+	// Size is its size, moved in UncompressedSize.
+	Size int64 `json:"size"`
+	// From is the shard the statistics counted it in, and To the one they
+	// count it in now. -1 is none: a chunk whose key doesn't name the
+	// manifest's own upload, such as another version's, is in no shard of
+	// it (RecomputeShardStats).
+	From int `json:"from_shard"`
+	To   int `json:"to_shard"`
 }
 
 // Changed reports whether the repair changed the manifest.
@@ -96,9 +117,11 @@ func (r *RebalanceRepairResult) Changed() bool {
 // The rebalance chunk a repaired entry named stays listed, so prune and
 // delete reclaim it, and the shard statistics are recomputed, unless m has
 // an entry whose upload can't be told from its key (UnattributedEntries):
-// then they are kept as m records them (ShardStatsKept). A manifest already
-// marked, or with no file such a balance moved, is left as it is. The caller
-// stores m when the result Changed.
+// then they are kept as m records them (ShardStatsKept), with each repaired
+// file moved in them from the shard it was in to the one it is in now
+// (ShardStatsMoved). A manifest already marked, or with no file such a
+// balance moved, is left as it is. The caller stores m when the result
+// Changed.
 func RepairRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manifest, bucket, readPrefix string,
 	opts RebalanceRepairOptions) (*RebalanceRepairResult, error) {
 	ck := newRebalanceChecker(c, m, bucket, readPrefix, true)
@@ -117,6 +140,7 @@ func RepairRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manif
 	owners := NewEntryOwners(m)
 	unattributed, unattributedKeys := owners.unattributedEntries()
 	var rest []string
+	var repointed []repointedEntry
 	for _, p := range left {
 		f := p.f
 		switch {
@@ -154,6 +178,7 @@ func RepairRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manif
 			c := ck.chunkAt(key)
 			r.Repaired = append(r.Repaired, RepairedFile{Path: f.Path, PartIndex: f.PartIndex, Key: f.S3Key, Original: key,
 				ChunkID: c.ID, ShardID: c.ShardID, ArchiveOffset: mem.offset})
+			repointed = append(repointed, repointedEntry{f: f, key: f.S3Key, shard: f.ShardID})
 			f.S3Key, f.ChunkID, f.ShardID, f.ArchiveOffset = key, c.ID, c.ShardID, mem.offset
 		default:
 			rest = append(rest, f.Path)
@@ -172,7 +197,11 @@ func RepairRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manif
 		// wait for. Round 2 refused it, before reading anything, whenever it
 		// had a moved file to check, though only a repair recounts.
 		if unattributed > 0 {
+			// Round 4, finding 1: kept as they were, they counted each
+			// repaired file in its rebalance chunk's shard still. Each is
+			// moved in them as a recount moves it, and the rest are kept.
 			r.ShardStatsKept = DescribeUnattributed(unattributed, unattributedKeys)
+			r.ShardStatsMoved = moveInShardStats(m, owners, repointed)
 		} else {
 			m.recomputeShardStats(owners)
 		}
@@ -183,6 +212,57 @@ func RepairRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manif
 		r.Marked = true
 	}
 	return r, nil
+}
+
+// repointedEntry is an entry a repair pointed back at its original chunk,
+// and the key and shard it named before.
+type repointedEntry struct {
+	f     *FileEntry
+	key   string
+	shard int
+}
+
+// moveInShardStats moves each entry of es, in the shard statistics m
+// records, from the shard it named to the one it names now, as a recount
+// counts it (RecomputeShardStats): in its shard only when owners tells its
+// key is m's own, and not as a duplicate, whose bytes are another file's.
+// A count is never taken below zero. It returns the moves it made.
+func moveInShardStats(m *Manifest, owners *EntryOwners, es []repointedEntry) []ShardStatsMove {
+	shard := func(id int) *ShardEntry {
+		for i := range m.Shards {
+			if m.Shards[i].ID == id {
+				return &m.Shards[i]
+			}
+		}
+		return nil
+	}
+	var moves []ShardStatsMove
+	for _, e := range es {
+		f := e.f
+		if f.IsDuplicate {
+			continue
+		}
+		mv := ShardStatsMove{Path: f.Path, PartIndex: f.PartIndex, Size: f.Size, From: -1, To: -1}
+		if s := shard(e.shard); s != nil && owners.Own(e.key) {
+			mv.From = s.ID
+		}
+		if s := shard(f.ShardID); s != nil && owners.Own(f.S3Key) {
+			mv.To = s.ID
+		}
+		if mv.From == mv.To {
+			continue
+		}
+		if s := shard(mv.From); s != nil {
+			s.FileCount = max(s.FileCount-1, 0)
+			s.UncompressedSize = max(s.UncompressedSize-f.Size, 0)
+		}
+		if s := shard(mv.To); s != nil {
+			s.FileCount++
+			s.UncompressedSize += f.Size
+		}
+		moves = append(moves, mv)
+	}
+	return moves
 }
 
 // original is the chunk of m, as recorded, that holds f's own bytes, read by

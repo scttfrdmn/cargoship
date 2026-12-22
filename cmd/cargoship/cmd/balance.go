@@ -174,10 +174,12 @@ would be refused, exit 1, as it does of a copied or moved upload, which
 --execute, --dry-run and --repair refuse, exit 1, an upload read from its
 encrypted manifest whose content records no manifest encryption: CargoShip
 seals only a manifest that records it, so another writer stored it (#2463).
-Since v0.55.0 --repair of a compacted version whose manifest names an object
-whose key names no upload under its prefix keeps the shard statistics the
-manifest records, and says so, rather than recount them from the version's own
-entries, which can't count that object. It still repairs and marks it.
+Since v0.55.0 --repair of a compacted or an incremental version whose manifest
+names an object whose key names no upload under its prefix keeps the shard
+statistics the manifest records, and says so, rather than recount them from
+the version's own entries, which can't count that object. It moves each file
+it repairs in them, out of the shard it was counted in and into the one a
+recount counts it in, and prints each move. It still repairs and marks it.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy

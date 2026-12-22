@@ -596,7 +596,9 @@ newest version's statistics, which count its own entries, and since v0.55.0 a
 with its shard ID, and none past the shard count. In a compacted version, an
 entry whose key names no upload under the manifest's prefix counts in none
 either: `balance` refuses such a version, and `balance --repair` keeps the
-statistics it records rather than recount them. So it does in an incremental
+statistics it records rather than recount them, moving only each file it
+repairs, out of its rebalance chunk's shard and into the shard a recount
+counts it in, if any. So it does in an incremental
 version, which can list a file in its ancestor's chunk. Only those list
 another upload's entries, so in an upload, or a full version a sync stored,
 every entry with a key is its own. An entry that has no key (never

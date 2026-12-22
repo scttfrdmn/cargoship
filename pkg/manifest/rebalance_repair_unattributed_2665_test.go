@@ -36,7 +36,7 @@ func withUnattributedD(m *Manifest) *Manifest {
 }
 
 // TestRepairRebalancedFiles_KeepsTheShardsOfAnEntryWhoseUploadItCantTell
-// pins the review of #2665, rounds 2 and 3, finding 1. A repair recounts
+// pins the review of #2665, rounds 2 to 4, finding 1. A repair recounts
 // each shard from the manifest's own entries (RecomputeShardStats), and an
 // entry of a compacted version whose key names no upload under the
 // manifest's prefix is no one's it can tell, so it stored shard 1 with no
@@ -46,7 +46,10 @@ func withUnattributedD(m *Manifest) *Manifest {
 // vouched for its moved files, or cleared them, was refused for nothing, and
 // the version stayed unmarked, so prune and delete kept refusing it. It
 // repairs and marks the version, and keeps the shard statistics it records,
-// saying why.
+// saying why. Round 4: the statistics kept counted a.txt in its rebalance
+// chunk's shard, 1, once the repair pointed it back at its original chunk,
+// in shard 0, which a recount (v0.54.0's too) counts it in. Each repaired
+// file is moved in them, and the result says how.
 func TestRepairRebalancedFiles_KeepsTheShardsOfAnEntryWhoseUploadItCantTell(t *testing.T) {
 	s := newCheckStore()
 	storeChunks(t, s, v2Rebal, aV1)
@@ -54,7 +57,11 @@ func TestRepairRebalancedFiles_KeepsTheShardsOfAnEntryWhoseUploadItCantTell(t *t
 	storeBackup(t, s, backupV2, plainV2(false), compactedAt)
 	s.put("p/"+legacyD, chunkTar(t, map[string]member{"d.txt": {"d\n", v2Time}}), v2Time)
 	m := withUnattributedD(repairable(v2Rebal, compactedAt.Add(time.Hour)))
-	shards := slices.Clone(m.Shards)
+	size := m.Files[0].Size
+	m.Shards[1].UncompressedSize += size // a.txt, in R's shard, as the old balance counted it
+	want := slices.Clone(m.Shards)
+	want[1].FileCount, want[1].UncompressedSize = want[1].FileCount-1, want[1].UncompressedSize-size
+	want[0].FileCount, want[0].UncompressedSize = want[0].FileCount+1, want[0].UncompressedSize+size
 
 	r, err := RepairRebalancedFiles(context.Background(), s, m, "b", "p", RebalanceRepairOptions{Version: "0.55.0", Now: repairedAt})
 
@@ -63,7 +70,8 @@ func TestRepairRebalancedFiles_KeepsTheShardsOfAnEntryWhoseUploadItCantTell(t *t
 	assert.Equal(t, v2Chunk, m.Files[0].S3Key)
 	assert.True(t, r.Marked, "marked")
 	require.NotNil(t, m.RebalanceCheck)
-	assert.Equal(t, shards, m.Shards, "the shards as the manifest recorded them")
+	assert.Equal(t, want, m.Shards, "the shards as the manifest recorded them, a.txt moved from shard 1 to shard 0")
+	assert.Equal(t, []ShardStatsMove{{Path: "a.txt", Size: size, From: 1, To: 0}}, r.ShardStatsMoved)
 	assert.Equal(t, "2 entries of the manifest name objects whose keys name no upload under its prefix "+
 		"(uploads/<id>/): "+legacyD, r.ShardStatsKept) // d.txt's file and chunk entries
 
@@ -191,4 +199,59 @@ func TestRepairRebalancedFiles_JudgesEachEntryAsTheManifestWasRead(t *testing.T)
 	assert.NotEmpty(t, r.ShardStatsKept, "judged as read: d.txt's entries are no upload's it can tell")
 	after, _ := UnattributedEntries(m)
 	assert.Equal(t, asRead, after, "and the same after")
+}
+
+// TestMoveInShardStats pins how a repair that keeps the shard statistics
+// moves each file it repaired in them (the review of #2665, round 4,
+// finding 1): as a recount counts it, out of the shard its entry named, in
+// which a recount counted only an own entry, and into the one it names, if
+// its key is the upload's own; a duplicate counts in none, and no count
+// goes below zero.
+func TestMoveInShardStats(t *testing.T) {
+	const (
+		reb   = "uploads/u1/shard-1/chunk-rebalance-7.tar"
+		own0  = "uploads/u1/shard-0/chunk-0.tar"
+		older = "uploads/u0/shard-0/chunk-0.tar"
+	)
+	tests := []struct {
+		name      string
+		dup       bool
+		from, to  string
+		fromShard int
+		toShard   int
+		low       bool // shard 1 counts less than the file
+		want      []ShardStatsMove
+		wantStats []ShardEntry
+	}{
+		{name: "into an own chunk's shard", from: reb, fromShard: 1, to: own0, toShard: 0,
+			want:      []ShardStatsMove{{Path: "a.txt", Size: 10, From: 1, To: 0}},
+			wantStats: []ShardEntry{{ID: 0, FileCount: 2, UncompressedSize: 110}, {ID: 1, FileCount: 0, UncompressedSize: 90}}},
+		{name: "into an older version's chunk", from: reb, fromShard: 1, to: older, toShard: 0,
+			want:      []ShardStatsMove{{Path: "a.txt", Size: 10, From: 1, To: -1}},
+			wantStats: []ShardEntry{{ID: 0, FileCount: 1, UncompressedSize: 100}, {ID: 1, FileCount: 0, UncompressedSize: 90}}},
+		{name: "a shard the manifest doesn't list", from: reb, fromShard: 1, to: own0, toShard: 5,
+			want:      []ShardStatsMove{{Path: "a.txt", Size: 10, From: 1, To: -1}},
+			wantStats: []ShardEntry{{ID: 0, FileCount: 1, UncompressedSize: 100}, {ID: 1, FileCount: 0, UncompressedSize: 90}}},
+		{name: "the same shard", from: reb, fromShard: 1, to: "uploads/u1/shard-1/chunk-3.tar", toShard: 1,
+			wantStats: []ShardEntry{{ID: 0, FileCount: 1, UncompressedSize: 100}, {ID: 1, FileCount: 1, UncompressedSize: 100}}},
+		{name: "a duplicate", dup: true, from: reb, fromShard: 1, to: own0, toShard: 0,
+			wantStats: []ShardEntry{{ID: 0, FileCount: 1, UncompressedSize: 100}, {ID: 1, FileCount: 1, UncompressedSize: 100}}},
+		{name: "never below zero", low: true, from: reb, fromShard: 1, to: own0, toShard: 0,
+			want:      []ShardStatsMove{{Path: "a.txt", Size: 10, From: 1, To: 0}},
+			wantStats: []ShardEntry{{ID: 0, FileCount: 2, UncompressedSize: 110}, {ID: 1, FileCount: 0, UncompressedSize: 0}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &Manifest{UploadID: "u1", Bucket: "b", Prefix: "p", Version: "2.0",
+				Files:  []FileEntry{{Path: "a.txt", Size: 10, IsDuplicate: tt.dup, S3Key: tt.to, ShardID: tt.toShard}},
+				Shards: []ShardEntry{{ID: 0, FileCount: 1, UncompressedSize: 100}, {ID: 1, FileCount: 1, UncompressedSize: 100}}}
+			if tt.low {
+				m.Shards[1].UncompressedSize = 4
+			}
+			got := moveInShardStats(m, NewEntryOwners(m),
+				[]repointedEntry{{f: &m.Files[0], key: tt.from, shard: tt.fromShard}})
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.wantStats, m.Shards)
+		})
+	}
 }

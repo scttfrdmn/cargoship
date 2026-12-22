@@ -180,6 +180,23 @@ func printRepairFindings(w io.Writer, r *manifest.RebalanceRepairResult, state r
 		// The review of #2665, round 3: a recount would count those in no shard.
 		p("   ⚠ The shard statistics are kept as the manifest records them, not recounted: %s, which a recount "+
 			"counts in no shard\n", r.ShardStatsKept)
+		// Round 4: and each repaired file is moved in them, as a recount moves it.
+		for _, mv := range r.ShardStatsMoved {
+			name := mv.Path
+			if mv.PartIndex > 0 {
+				name = fmt.Sprintf("%s part %d", mv.Path, mv.PartIndex)
+			}
+			switch {
+			case mv.From >= 0 && mv.To >= 0:
+				p("   ⚠ In them %s (%d bytes) is now counted in shard %d, no longer in shard %d\n", name, mv.Size, mv.To,
+					mv.From)
+			case mv.From >= 0:
+				p("   ⚠ In them %s (%d bytes) is no longer counted in shard %d: its original chunk is in no shard of "+
+					"this upload\n", name, mv.Size, mv.From)
+			default:
+				p("   ⚠ In them %s (%d bytes) is now counted in shard %d\n", name, mv.Size, mv.To)
+			}
+		}
 	}
 	for _, f := range r.Unrepaired {
 		p("   ✗ %s MISBALANCED, and can't be repaired: %s (%s)\n", f.Path, f.Why, f.Key)

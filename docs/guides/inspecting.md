@@ -773,13 +773,18 @@ such a dataset.
 
 A repair that points a file back at its original chunk recounts the shard
 statistics from the version's own entries, as a balance does. Since v0.55.0,
-of a compacted version whose manifest names an object whose key names no
-upload under its prefix, which a recount can't count in any shard, it keeps
-the statistics the manifest records instead, and says so: `⚠ The shard
-statistics are kept as the manifest records them, not recounted: 1 entry of
-the manifest names an object whose key names no upload under its prefix
-(uploads/<id>/): …` (`shard_stats_kept` in `--format json`). It still
-repairs and marks the version.
+of a compacted or an incremental version whose manifest names an object whose
+key names no upload under its prefix, which a recount can't count in any
+shard, it keeps the statistics the manifest records instead, and says so: `⚠
+The shard statistics are kept as the manifest records them, not recounted: 1
+entry of the manifest names an object whose key names no upload under its
+prefix (uploads/<id>/): …` (`shard_stats_kept` in `--format json`). Each file
+it repairs it moves in them, out of the shard the rebalance chunk is in and
+into the one a recount counts it in, and prints each move, such as `⚠ In them
+a.txt (38 bytes) is no longer counted in shard 1: its original chunk is in no
+shard of this upload` (`shard_stats_moved` in `--format json`, with
+`from_shard` and `to_shard`, `-1` for none). It still repairs and marks the
+version.
 
 `--repair` records nothing in the budget store. It writes no data object and
 deletes none. The pre-#1012 manifest copy it removes is a manifest, and no
