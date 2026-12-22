@@ -4639,7 +4639,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 		// Prove the rest of the object too: the tar walk ends at the archive's
 		// end marker, and a decoder may stop short of the end of the stream.
 		stopDecoder()
-		if _, err := io.Copy(io.Discard, r); err != nil {
+		if _, err := io.Copy(io.Discard, r); err != nil { // nosemgrep: go.lang.security.decompression_bomb.potential-dos-via-decompression-bomb -- r is the stored object, not decoded bytes, bounded by its read limit (openChunkStream, CSH-SEC-003)
 			return restored, totalBytes, fmt.Errorf("read %q: %w", s3Key, err)
 		}
 		if !proof.proven() {
