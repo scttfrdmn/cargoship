@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -196,7 +197,8 @@ stored under /PREFIX/uploads/ is read there, as sync reads it; one that
 isn't there, or isn't a manifest the chain can use, is refused, as sync
 refuses it, and no flag gets past that: store that version's manifest
 again, or write a full version (sync --force). A read of one that S3 or KMS
-fails, as when it refuses or throttles it, is no refusal: the run fails with
+fails, as when it refuses or throttles it, where it is stored now or where a
+release before v0.44.0 stored it, is no refusal: the run fails with
 that error, exit 1, a dry run too. So does a failed HEAD of how its data, or
 a manifest a trust flag let through, is stored, where nothing is refused; a
 HEAD of its data S3 denies is judged by the key its manifest records, as a
@@ -609,66 +611,114 @@ func (e *balanceChainUnread) Error() string { return e.err.Error() }
 // Unwrap returns the read's error.
 func (e *balanceChainUnread) Unwrap() error { return e.err }
 
-// chainReadFailed reports whether err, from reading a version chain, is a
-// read S3 or KMS failed rather than a fault of a manifest it reads: S3 or
-// KMS refused, throttled or failed the request, the network failed it, or
-// the run was cancelled. A manifest that isn't there (manifest.IsNotFound),
-// or is there but isn't one the chain can use (it doesn't decode, KMS finds
-// its ciphertext isn't its key's, or it records another upload or dataset),
-// is the manifest's fault. S3 answers a GET of a key that isn't there with
-// AccessDenied to a role without s3:ListBucket, so a refusal says nothing of
-// the manifest either.
-func chainReadFailed(err error) bool {
-	if manifest.IsNotFound(err) {
-		return false
+// readPart is what one part of a read's error shows (readParts).
+type readPart int
+
+const (
+	// readLabel says what a part is, not why: manifest.ErrManifestUnchecked.
+	readLabel readPart = iota
+	// readFault is the object's own: it isn't there, isn't a manifest the
+	// chain can use, or is refused (manifest.ErrManifestDowngrade), stored
+	// over, or under a key its ciphertext isn't.
+	readFault
+	// readFailed is a read S3, KMS or the network failed, or the run's
+	// cancellation, which says nothing of the object.
+	readFailed
+)
+
+// readParts flattens err into its parts, each Unwrap() error and Unwrap()
+// []error down to the first that shows what it is (readPartOf), and returns
+// what each shows (the #2641 review, round 10). A part with nothing below it
+// that shows nothing, as a manifest that doesn't decode, is a fault, except
+// under a failed S3 or KMS operation (*smithy.OperationError), whose failure
+// it is. A *manifest.RootedReadRefusedError is the places one manifest may
+// be: its not-found where it is stored now, and S3's refusal where a release
+// before v0.44.0 stored it (#2486), which its Unwrap leaves out.
+func readParts(err error) []readPart {
+	if err == nil {
+		return nil
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return true
+	if p, ok := readPartOf(err); ok {
+		return []readPart{p}
 	}
-	var netErr net.Error
-	if errors.As(err, &netErr) {
-		return true
-	}
-	var apiErr smithy.APIError
-	if errors.As(err, &apiErr) {
-		switch apiErr.ErrorCode() {
-		case "InvalidCiphertextException", "IncorrectKeyException":
-			return false // KMS: the data key isn't the key's
+	var parts []readPart
+	switch u := err.(type) {
+	case *manifest.RootedReadRefusedError:
+		parts = append(readParts(u.NotFound), readParts(u.Err)...)
+	case interface{ Unwrap() []error }:
+		for _, e := range u.Unwrap() {
+			parts = append(parts, readParts(e)...)
 		}
-		return true
+	case interface{ Unwrap() error }:
+		parts = readParts(u.Unwrap())
 	}
-	var opErr *smithy.OperationError
-	return errors.As(err, &opErr)
+	if len(parts) == 0 {
+		parts = []readPart{readFault}
+	}
+	if _, op := err.(*smithy.OperationError); op && !slices.Contains(parts, readFailed) &&
+		!slices.Contains(parts, readFault) {
+		parts = []readPart{readFailed}
+	}
+	return parts
+}
+
+// readPartOf returns what err itself, not what it wraps, shows, and whether
+// it shows anything: S3's or KMS's answer by its code, a network error, a
+// cancellation, or one of the guard's verdicts.
+func readPartOf(err error) (readPart, bool) {
+	switch err {
+	case context.Canceled, context.DeadlineExceeded:
+		return readFailed, true
+	case manifest.ErrManifestUnchecked:
+		return readLabel, true
+	case manifest.ErrManifestDowngrade, manifest.ErrDataStoredOver:
+		return readFault, true
+	}
+	if apiErr, ok := err.(smithy.APIError); ok {
+		switch apiErr.ErrorCode() {
+		case "NoSuchKey", "NotFound", "404":
+			return readFault, true // as manifest.IsNotFound
+		case "InvalidCiphertextException", "IncorrectKeyException":
+			return readFault, true // KMS: the data key isn't the key's
+		}
+		return readFailed, true
+	}
+	if _, ok := err.(net.Error); ok {
+		return readFailed, true
+	}
+	return 0, false
+}
+
+// chainReadFailed reports whether err, from reading one manifest of a
+// version chain, is a read S3 or KMS failed rather than a fault of that
+// manifest: S3 or KMS refused, throttled or failed the request, the network
+// failed it, or the run was cancelled. Its parts are of the places that
+// manifest may be (the #2641 review, round 10, 1), so it is the manifest's
+// fault only when each is: not there, or there and not one the chain can use
+// (it doesn't decode, KMS finds its ciphertext isn't its key's, or it records
+// another upload or dataset). A read S3 failed at any of them leaves it
+// unknown. S3 answers a GET of a key that isn't there with AccessDenied to a
+// role without s3:ListBucket, so a refusal says nothing of the manifest
+// either.
+func chainReadFailed(err error) bool {
+	return slices.Contains(readParts(err), readFailed)
 }
 
 // guardReadFailed reports whether err, of the guard's CheckChain or DataKey,
-// is only reads S3 or KMS failed (chainReadFailed), and no refusal (the
-// #2641 review, round 9). CheckChain joins its refusals, which wrap
-// manifest.ErrManifestDowngrade, with the HEADs it couldn't make, each
-// "manifest.ErrManifestUnchecked: upload ID: S3's error": one refusal among
-// them, or one part that isn't a failed read (an object gone, or data stored
-// over), keeps the whole a refusal. So each part is judged apart, and the
+// is only reads S3 or KMS failed, and no refusal (the #2641 review, round 9).
+// Its parts are checks of different objects: CheckChain joins its refusals,
+// which wrap manifest.ErrManifestDowngrade, with the HEADs it couldn't make,
+// each "manifest.ErrManifestUnchecked: upload ID: S3's error". So one part
+// that shows a fault, a refusal, an object that isn't there or data stored
+// over, keeps the whole a refusal, however deep it is (round 10, 2), and the
 // bare ErrManifestUnchecked, which says what a part is, not why, is passed
 // over. nil is no failure.
 func guardReadFailed(err error) bool {
 	if err == nil || errors.Is(err, manifest.ErrManifestDowngrade) {
 		return false
 	}
-	j, ok := err.(interface{ Unwrap() []error })
-	if !ok {
-		return chainReadFailed(err)
-	}
-	read := false
-	for _, p := range j.Unwrap() {
-		if p == manifest.ErrManifestUnchecked {
-			continue
-		}
-		if !guardReadFailed(p) {
-			return false
-		}
-		read = true
-	}
-	return read
+	parts := readParts(err)
+	return slices.Contains(parts, readFailed) && !slices.Contains(parts, readFault)
 }
 
 // balanceKMSRefusal refuses balance --execute of m when g, the guard that

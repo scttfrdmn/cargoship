@@ -147,7 +147,8 @@ stored under /PREFIX/uploads/ is read there, as sync reads it; one that
 isn't there, or isn't a manifest the chain can use, is refused, as sync
 refuses it, and no flag gets past that: store that version's manifest
 again, or write a full version (sync --force). A read of one that S3 or KMS
-fails, as when it refuses or throttles it, is no refusal: the run fails with
+fails, as when it refuses or throttles it, where it is stored now or where a
+release before v0.44.0 stored it, is no refusal: the run fails with
 that error, exit 1, a dry run too. So does a failed HEAD of how its data, or
 a manifest a trust flag let through, is stored, where nothing is refused; a
 HEAD of its data S3 denies is judged by the key its manifest records, as a

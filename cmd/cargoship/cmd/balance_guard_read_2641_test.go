@@ -7,6 +7,7 @@ import (
 	"net"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 
@@ -58,9 +59,50 @@ func TestGuardReadFailed(t *testing.T) {
 			manifest.ErrManifestUnchecked), false},
 		{"a ciphertext KMS finds isn't its key's",
 			fmt.Errorf("decrypt: %w", opFailure2641("KMS", "Decrypt", "InvalidCiphertextException")), false},
+		// The #2641 review, round 10, 2: a join wrapped once is judged by
+		// its parts too.
+		{"a wrapped join of a failed read and an object that isn't there",
+			fmt.Errorf("upload u: %w", errors.Join(slow, gone)), false},
+		{"a wrapped join of two failed reads", fmt.Errorf("upload u: %w", errors.Join(slow, denied)), true},
+		{"a join in a join", errors.Join(unchecked("u", slow), fmt.Errorf("v: %w", errors.Join(denied, gone))), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, guardReadFailed(tc.err), "%v", tc.err)
+		})
+	}
+}
+
+// TestChainReadFailed pins the #2641 review, round 10, 1: the errors of a
+// read of one manifest are of the places it may be, its current key, and
+// where a release before v0.44.0 stored it (#2486). It is the manifest's
+// fault only when each of them is: not there, or not a manifest. A read S3
+// or KMS failed at any of them is the run's error.
+func TestChainReadFailed(t *testing.T) {
+	slow := opFailure2641("S3", "GetObject", "SlowDown")
+	denied := opFailure2641("S3", "GetObject", "AccessDenied")
+	gone := fmt.Errorf("failed to download manifest from S3: %w",
+		&smithy.OperationError{ServiceID: "S3", OperationName: "GetObject", Err: &types.NoSuchKey{}})
+	rooted := func(err error) error {
+		return &manifest.RootedReadRefusedError{NotFound: gone, Bucket: "b", Prefix: "p", UploadID: "u", Err: err}
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"no error", nil, false},
+		{"not there", gone, false},
+		{"throttled", fmt.Errorf("fetch ancestor: %w", slow), true},
+		{"not there, and throttled where it may be too", fmt.Errorf("fetch ancestor: %w", errors.Join(gone, slow)), true},
+		{"not there, and denied where a release before v0.44.0 stored it", fmt.Errorf("fetch: %w", rooted(denied)), true},
+		{"not there in either place", errors.Join(gone, gone), false},
+		{"not a manifest", errors.New("manifest s3://b/k exists but could not be parsed: invalid header"), false},
+		{"a cancel", fmt.Errorf("fetch: %w", context.Canceled), true},
+		{"a network error", &net.OpError{Op: "read", Err: errors.New("connection reset")}, true},
+		{"a ciphertext KMS finds isn't its key's", opFailure2641("KMS", "Decrypt", "InvalidCiphertextException"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, chainReadFailed(tc.err), "%v", tc.err)
 		})
 	}
 }
