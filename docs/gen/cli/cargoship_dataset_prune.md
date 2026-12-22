@@ -132,7 +132,9 @@ the bucket's default encryption then (s3:GetEncryptionConfiguration), and
 resolves an alias with kms:DescribeKey, or, where that fails, by a data
 key generated under it (kms:GenerateDataKey, which a store under the key
 takes anyway), as sync does; the AWS managed key alias/aws/s3, a bucket's
-default with no key named, resolves by kms:DescribeKey alone. That data is
+default with no key named, resolves by kms:DescribeKey alone. A read of the
+default that fails other than by S3's refusal, as a throttle past the SDK's
+retries, is the run's error, exit 1, and refuses no key. That data is
 the compaction's own, under its upload's root, which vouches for the older
 versions' data under another key. A compaction with no data of its own under a KMS key, as one of
 a version a deletion-only sync wrote, vouches for none, and a read judges

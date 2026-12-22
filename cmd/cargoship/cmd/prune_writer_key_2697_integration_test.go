@@ -5,6 +5,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -968,4 +969,75 @@ func TestPrune_ATrustedRunWhoseDataShowsNoKeyVouchesForNoBackupKey(t *testing.T)
 
 	require.NoError(t, judge(newPruneKeys(e.s3, e.kms, e.bucket, givenKey{name: planters, from: "--kms-key-id"})),
 		"the operator vouches for the key")
+}
+
+// TestPrune_AFailedReadOfTheBucketsDefaultIsTheRunsError pins the #2697
+// review, round 5, 4. Prune reads the bucket's default encryption once a run
+// (pruneKeys.vouches), and kept the first answer, an error too: one
+// throttle or 5xx, past the SDK's retries, refused the compaction, and
+// every later one, with advice to pass --kms-key-id. Now only an answer that
+// stands is kept (the default, or AccessDenied); a failure otherwise is the
+// run's error, exit 1, with no such advice, and the next run reads the
+// default again. Two kept versions, each over data outside KMS, have their
+// manifests under the bucket's default key: the first run's every
+// GetBucketEncryption fails with 503; the next run's succeed, and both are
+// compacted with the default read once.
+func TestPrune_AFailedReadOfTheBucketsDefaultIsTheRunsError(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	const prefix = "compaction-default-503-2697"
+	v1, head := e.plainDataset2697(t, prefix)
+	fork := *head
+	fork.UploadID = fmt.Sprintf("20991231-%016d", 26975)
+	fork.CreatedAt = head.CreatedAt.Add(time.Hour)
+	fork.VersionOrdinal = head.VersionOrdinal + 1
+	require.Equal(t, v1.UploadID, fork.PreviousManifestID)
+	body, err := fork.ToJSONCompressed()
+	require.NoError(t, err)
+	def := e.newKey(t)
+	_, err = e.s3.PutBucketEncryption(context.Background(), &s3.PutBucketEncryptionInput{Bucket: aws.String(e.bucket),
+		ServerSideEncryptionConfiguration: &types.ServerSideEncryptionConfiguration{Rules: []types.ServerSideEncryptionRule{{
+			ApplyServerSideEncryptionByDefault: &types.ServerSideEncryptionByDefault{
+				SSEAlgorithm: types.ServerSideEncryptionAwsKms, KMSMasterKeyID: aws.String(def)}}}}})
+	require.NoError(t, err)
+	e.storeAgain2697(t, prefix, head.UploadID, nil, def)
+	e.storeAgain2697(t, prefix, fork.UploadID, body, def)
+
+	isDefaultRead := func(r *http.Request) bool {
+		return r.Method == http.MethodGet && r.URL.Query().Has("encryption")
+	}
+	var reads atomic.Int32
+	count := &raceStep{every: true, match: isDefaultRead, run: func(*http.Request) { reads.Add(1) }}
+	fail := &raceStep{every: true, match: isDefaultRead,
+		serve: func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+			reads.Add(1)
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>ServiceUnavailable</Code>`+
+				`<Message>cargoship-test 2697: please retry</Message></Error>`)
+		}}
+	raceProxy(t, fail, count)
+	before := e.keys(t, prefix)
+	out, err := e.prune2614(t, prefix, head.DatasetID, "--keep-last", "2")
+	t.Log(out)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "so nothing was changed")
+	assert.ErrorContains(t, err, "ServiceUnavailable")
+	var w *writersKeyError
+	assert.False(t, errors.As(err, &w), "a failed read is no refusal of the key: %v", err)
+	assert.NotContains(t, err.Error(), "pass --kms-key-id", "nor advice to vouch for it")
+	assert.Greater(t, reads.Load(), int32(1), "the SDK retried the read")
+	assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+
+	// S3 answers: the default is read once, for both compactions.
+	fail.off.Store(true)
+	reads.Store(0)
+	out, err = e.prune2614(t, prefix, head.DatasetID, "--keep-last", "2")
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Equal(t, 2, strings.Count(out, "Compacted upload"), "each kept version is compacted:\n%s", out)
+	assert.Equal(t, int32(1), reads.Load(), "the default, read once a run")
+	assert.Equal(t, def, e.manifestSSEKey(t, prefix, head.UploadID))
+	assert.Equal(t, def, e.manifestSSEKey(t, prefix, fork.UploadID))
+	assert.ElementsMatch(t, []string{head.UploadID, fork.UploadID}, versionsUnder(t, e, prefix), "v1 is pruned")
 }

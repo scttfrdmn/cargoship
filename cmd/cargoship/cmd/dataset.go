@@ -185,7 +185,9 @@ the bucket's default encryption then (s3:GetEncryptionConfiguration), and
 resolves an alias with kms:DescribeKey, or, where that fails, by a data
 key generated under it (kms:GenerateDataKey, which a store under the key
 takes anyway), as sync does; the AWS managed key alias/aws/s3, a bucket's
-default with no key named, resolves by kms:DescribeKey alone. That data is
+default with no key named, resolves by kms:DescribeKey alone. A read of the
+default that fails other than by S3's refusal, as a throttle past the SDK's
+retries, is the run's error, exit 1, and refuses no key. That data is
 the compaction's own, under its upload's root, which vouches for the older
 versions' data under another key. A compaction with no data of its own under a KMS key, as one of
 a version a deletion-only sync wrote, vouches for none, and a read judges
@@ -1773,10 +1775,15 @@ func newPruneTrust(s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix st
 // backup, under KMS key key, the key S3 reports the manifest at s3://bucket/at
 // stored under, when none of the data the compaction names is under a KMS
 // key, unless the operator vouches for key (pruneKeys.vouches; the #2697
-// review).
+// review). When whether the operator vouches for key can't be told for a
+// failure that may pass (the #2697 review, round 5, 4), that is the error,
+// the run's, not a *writersKeyError.
 func (t pruneTrust) refuseWritersKey(ctx context.Context, what string, merged *manifest.Manifest, at,
 	key string) error {
-	ok, why := t.keys.vouches(ctx, key, merged.UploadID)
+	ok, why, err := t.keys.vouches(ctx, key, merged.UploadID)
+	if err != nil {
+		return err
+	}
 	if ok {
 		return nil
 	}

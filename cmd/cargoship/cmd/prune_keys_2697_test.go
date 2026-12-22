@@ -1,11 +1,17 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -86,4 +92,75 @@ func TestUnshownBy(t *testing.T) {
 	plain := &writersKeyError{key: "k"}
 	assert.Equal(t, error(plain), unshownBy(plain, nil))
 	assert.NoError(t, plain.unshown)
+}
+
+// defaultAnswers is a storedKeyAPI whose GetBucketEncryption answers each
+// read with the next of errs, nil for the bucket's default encryption under
+// key, and the default once errs run out. It counts the reads.
+type defaultAnswers struct {
+	storedKeyAPI
+	key   string
+	errs  []error
+	reads int
+}
+
+func (d *defaultAnswers) GetBucketEncryption(context.Context, *s3.GetBucketEncryptionInput,
+	...func(*s3.Options)) (*s3.GetBucketEncryptionOutput, error) {
+	i := d.reads
+	d.reads++
+	if i < len(d.errs) && d.errs[i] != nil {
+		return nil, d.errs[i]
+	}
+	return &s3.GetBucketEncryptionOutput{ServerSideEncryptionConfiguration: &types.ServerSideEncryptionConfiguration{
+		Rules: []types.ServerSideEncryptionRule{{ApplyServerSideEncryptionByDefault: &types.ServerSideEncryptionByDefault{
+			SSEAlgorithm: types.ServerSideEncryptionAwsKms, KMSMasterKeyID: aws.String(d.key)}}}}}, nil
+}
+
+// TestPruneKeys_KeepsOnlyADefaultThatStands pins the #2697 review, round 5,
+// 4: the bucket's default encryption is read once a run, and the answer
+// kept for each compaction after only when it stands, the default or S3's
+// refusal. A read that failed otherwise (a 503, past the SDK's retries) was
+// kept, and refused every compaction with advice to pass --kms-key-id. Now it
+// is the error, and the next compaction's check reads the default again.
+func TestPruneKeys_KeepsOnlyADefaultThatStands(t *testing.T) {
+	const key = "arn:aws:kms:us-east-1:123456789012:key/cargoship-test-2697"
+	unavailable := &smithy.GenericAPIError{Code: "ServiceUnavailable", Message: "cargoship-test 2697: please retry"}
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "cargoship-test 2697: denied"}
+	type answer struct {
+		ok  bool
+		err bool
+	}
+	for _, tc := range []struct {
+		name  string
+		errs  []error
+		want  [2]answer // of the two compactions, one after the other
+		reads int
+	}{
+		{name: "the default", want: [2]answer{{ok: true}, {ok: true}}, reads: 1},
+		{name: "a 503, then the default", errs: []error{unavailable},
+			want: [2]answer{{err: true}, {ok: true}}, reads: 2},
+		{name: "S3's refusal, which stands", errs: []error{denied}, want: [2]answer{{}, {}}, reads: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &defaultAnswers{key: key, errs: tc.errs}
+			k := newPruneKeys(d, nil, "cargoship-test-bucket")
+			for i, id := range []string{"20991231-0000000000026976", "20991231-0000000000026977"} {
+				ok, why, err := k.vouches(context.Background(), key, id)
+				assert.Equal(t, tc.want[i].ok, ok, "compaction %d: %s", i, why)
+				if tc.want[i].err {
+					require.Error(t, err, "compaction %d", i)
+					assert.ErrorIs(t, err, unavailable)
+					assert.ErrorContains(t, err, "Run prune again once S3 answers")
+					assert.Empty(t, why)
+					continue
+				}
+				require.NoError(t, err, "compaction %d", i)
+				if !ok {
+					assert.Contains(t, why, "can't be told", "compaction %d", i)
+					assert.Contains(t, why, "denied", "compaction %d", i)
+				}
+			}
+			assert.Equal(t, tc.reads, d.reads, "reads of the default")
+		})
+	}
 }

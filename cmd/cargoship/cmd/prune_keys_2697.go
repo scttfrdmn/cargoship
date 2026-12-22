@@ -7,9 +7,9 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/kms"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // pruneKeys are the KMS keys an operator vouches for on a dataset prune run
@@ -21,14 +21,15 @@ import (
 // key, over data none of which is under a KMS key, is under a key that only
 // whoever stored it vouches for.
 type pruneKeys struct {
-	s3     *s3.Client
+	s3     storedKeyAPI
 	kms    *kms.Client
 	bucket string
 	// given are the keys the operator names (operatorKeys).
 	given []givenKey
-	// read is set once the bucket's default encryption has been read: def
-	// is its KMS key ("" for none), defDesc how it stores objects, and
-	// defErr why it couldn't be read.
+	// read is set once the bucket's default encryption has been read and
+	// the answer stands (the #2697 review, round 5, 4): def is its KMS key
+	// ("" for none), defDesc how it stores objects, and defErr, S3's
+	// refusal of the read, why it can't be read.
 	read         bool
 	def, defDesc string
 	defErr       error
@@ -65,7 +66,7 @@ func operatorKeys(flag []string, config string) []givenKey {
 
 // newPruneKeys returns the pruneKeys of a prune of bucket: given are the
 // keys the operator names (operatorKeys), none for none.
-func newPruneKeys(s3Client *s3.Client, kmsClient *kms.Client, bucket string, given ...givenKey) *pruneKeys {
+func newPruneKeys(s3Client storedKeyAPI, kmsClient *kms.Client, bucket string, given ...givenKey) *pruneKeys {
 	return &pruneKeys{s3: s3Client, kms: kmsClient, bucket: bucket, given: given, resolved: map[string]resolvedKey{}}
 }
 
@@ -77,9 +78,15 @@ func newPruneKeys(s3Client *s3.Client, kmsClient *kms.Client, bucket string, giv
 // run, and only when none of the keys given is key
 // (s3:GetEncryptionConfiguration); an alias is resolved once a run
 // (resolve), for upload id, the version whose compaction is judged.
-func (k *pruneKeys) vouches(ctx context.Context, key, id string) (bool, string) {
+//
+// The #2697 review, round 5, 4: a read of the default that fails other than
+// by S3's refusal (throttled, a 5xx, no answer, the run cancelled), once the
+// SDK has retried it, is err, the run's: it says nothing of key, and kept,
+// it refused the compaction, and every later one, with advice to pass
+// --kms-key-id. It isn't kept, so a later call reads the default again.
+func (k *pruneKeys) vouches(ctx context.Context, key, id string) (bool, string, error) {
 	if key == "" {
-		return true, ""
+		return true, "", nil
 	}
 	gave := "no --kms-key-id is given, and the config file sets no storage.kms_key_id"
 	var not []string
@@ -89,7 +96,7 @@ func (k *pruneKeys) vouches(ctx context.Context, key, id string) (bool, string) 
 		case err != nil:
 			not = append(not, fmt.Sprintf("the key %s names, %s, can't be resolved (%v)", g.from, g.name, err))
 		case encryption.SameKey(arn, key):
-			return true, ""
+			return true, "", nil
 		default:
 			not = append(not, fmt.Sprintf("it isn't the key %s names, %s", g.from, g.name))
 		}
@@ -98,25 +105,30 @@ func (k *pruneKeys) vouches(ctx context.Context, key, id string) (bool, string) 
 		gave = strings.Join(not, "; ")
 	}
 	if !k.read {
-		k.read = true
-		k.def, k.defDesc, k.defErr = bucketDefaultKey(ctx, k.s3, k.bucket)
+		def, desc, err := bucketDefaultKey(ctx, k.s3, k.bucket)
+		if err != nil && !manifest.IsAccessDenied(err) {
+			return false, "", fmt.Errorf("whether KMS key %s is the key of the bucket's default encryption can't be "+
+				"told, and prune stores nothing under a key it can't tell is the operator's: %w. Run prune again "+
+				"once S3 answers", key, err)
+		}
+		k.read, k.def, k.defDesc, k.defErr = true, def, desc, err
 	}
 	switch {
 	case k.defErr != nil:
 		return false, fmt.Sprintf("%s, and whether it is the key of the bucket's default encryption can't be told: %v",
-			gave, k.defErr)
+			gave, k.defErr), nil
 	case k.def == "":
-		return false, fmt.Sprintf("%s, and the bucket's default encryption is %s", gave, k.defDesc)
+		return false, fmt.Sprintf("%s, and the bucket's default encryption is %s", gave, k.defDesc), nil
 	}
 	arn, err := k.resolve(ctx, k.def, id)
 	switch {
 	case err != nil:
 		return false, fmt.Sprintf("%s, and the key of the bucket's default encryption, %s, can't be resolved (%v)", gave,
-			k.def, err)
+			k.def, err), nil
 	case encryption.SameKey(arn, key):
-		return true, ""
+		return true, "", nil
 	}
-	return false, fmt.Sprintf("%s, and the bucket's default encryption is %s", gave, k.defDesc)
+	return false, fmt.Sprintf("%s, and the bucket's default encryption is %s", gave, k.defDesc), nil
 }
 
 // resolve returns the key name names: name itself when it names one key,
