@@ -495,13 +495,14 @@ func (m *nestModel) listings(l AccrualLedger, run modelRun, mode modelMode) (ls 
 				if why == "" {
 					why = fmt.Sprintf("S3 denied listing %q, where an upload stored inside its root is recorded", deniedIn.location)
 				}
-				// #2753: its objects are its own, counted in no upload's.
-				for _, o := range u.objects {
+				// #2753: its objects are its own, counted in no upload's,
+				// each as listed, as the cmd's lister keeps them.
+				for i, o := range u.objects {
 					deniedNested = append(deniedNested, ListedNested{Upload: deniedIn.id, Location: deniedIn.location, Class: o.class,
-						Bytes: o.bytes})
+						Bytes: o.bytes, Object: modelObjectID(u.id, i, o.bytes, o.written)})
 				}
 				deniedNested = append(deniedNested, ListedNested{Upload: deniedIn.id, Location: deniedIn.location, Class: std,
-					Bytes: u.manifest})
+					Bytes: u.manifest, Object: modelObjectID(u.id, -1, u.manifest, u.write)})
 				continue
 			case locatedIn != nil:
 				for i, o := range u.objects {

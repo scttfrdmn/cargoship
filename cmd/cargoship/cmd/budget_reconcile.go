@@ -810,7 +810,7 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 					denied[id] = unlisted[in]
 				}
 				deniedNested[id] = append(deniedNested[id], cost.ListedNested{Upload: in.id, Location: unlisted[in],
-					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size)})
+					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size), Object: objectIdentityOf(o)})
 				return
 			}
 			if in, ok := nestedElsewhere(aws.ToString(o.Key), lp, id, located); ok {
