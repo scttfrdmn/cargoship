@@ -15,17 +15,36 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// setBackupSSE gives in, prune's CopyObject of manifest m (stored at key) to
+// setBackupSSE gives in, prune's CopyObject of a manifest (stored at key) to
 // its .pre-compact.bak, the manifest's encryption (#1086). A copy without SSE
 // fields gets the bucket default, not the source's, so the backup of a
 // manifest stored SSE-KMS under the upload's --kms-key-id landed under SSE-S3.
-// It uses the upload's data key when m records one, as the manifest itself is
-// written (#1016), else the source object's own KMS key; a manifest with
-// neither keeps the bucket default.
-func setBackupSSE(ctx context.Context, s3Client *s3.Client, bucket, key string, m *manifest.Manifest, in *s3.CopyObjectInput) error {
-	if m.Encryption != nil && m.Encryption.DataKMSKeyID != "" {
-		in.ServerSideEncryption = types.ServerSideEncryptionAwsKms
-		in.SSEKMSKeyId = aws.String(m.Encryption.DataKMSKeyID)
+// It uses sse, how the manifest was stored when prune read it, with its
+// algorithm and Bucket Key setting (#2614 review: a dataset stored with
+// aws:kms:dsse or a Bucket Key had its backup stored with neither), SSE-S3
+// as well (the #2638 review, round 3): the backup was stored as the
+// compaction is, under the key its data was found under, so a manifest a
+// read refuses, stored outside KMS and compacted with
+// --trust-plaintext-manifest, had a backup that read as genuine with no
+// flag once put back in its place. A zero sse takes the source object's own
+// KMS key, and a source with none keeps the bucket default.
+func setBackupSSE(ctx context.Context, s3Client *s3.Client, bucket, key string, sse manifest.StoredSSE,
+	in *s3.CopyObjectInput) error {
+	if sse.Algorithm == types.ServerSideEncryptionAes256 {
+		in.ServerSideEncryption = types.ServerSideEncryptionAes256
+		in.SSEKMSKeyId, in.BucketKeyEnabled = nil, nil
+		return nil
+	}
+	if sse.KMS() {
+		in.ServerSideEncryption = sse.Algorithm
+		in.SSEKMSKeyId = nil
+		if sse.KMSKeyID != "" {
+			in.SSEKMSKeyId = aws.String(sse.KMSKeyID)
+		}
+		in.BucketKeyEnabled = nil
+		if sse.BucketKey {
+			in.BucketKeyEnabled = aws.Bool(true)
+		}
 		return nil
 	}
 	head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
@@ -59,10 +78,11 @@ const (
 // markCompactionChecked records on the backup at bakKey that its compaction
 // is checked, and won't be undone (compactionMetaKey), by a copy of the
 // backup onto itself with that metadata, the headers of the manifest it is a
-// copy of, and its encryption (setBackupSSE, of m, the manifest compacted).
-// etag is the backup's, as the compaction made it. warn gets the warning
-// when it can't.
-func markCompactionChecked(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, bakKey, etag string, m *manifest.Manifest) {
+// copy of, and its encryption (setBackupSSE, of sse, how that manifest was
+// stored when prune read it: the #2638 review, round 3). etag is the backup's, as the compaction made it. warn gets the
+// warning when it can't.
+func markCompactionChecked(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, bakKey, etag string,
+	sse manifest.StoredSSE) {
 	in := &s3.CopyObjectInput{
 		Bucket:            aws.String(bucket),
 		Key:               aws.String(bakKey),
@@ -75,7 +95,7 @@ func markCompactionChecked(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	if etag != "" {
 		in.CopySourceIfMatch = aws.String(etag)
 	}
-	err := setBackupSSE(ctx, s3Client, bucket, bakKey, m, in)
+	err := setBackupSSE(ctx, s3Client, bucket, bakKey, sse, in)
 	if err == nil {
 		_, err = s3Client.CopyObject(ctx, in)
 	}
