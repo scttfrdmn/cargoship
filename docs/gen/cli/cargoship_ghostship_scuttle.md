@@ -8,7 +8,14 @@ Decommission one fleet writer by deleting the IAM identity that
 'ghostship init --mint' created for it: its access keys, the attached write-only
 policy, and the user. Idempotent — a writer that is already gone is a no-op, and
 only the cargoship-managed policy is deleted (any other attached policy is detached
-but left intact).
+but left intact). It reads the user first, which needs iam:GetUser, and refuses,
+deleting nothing, unless IAM stores the user's name as cargoship-writer-&lt;id&gt;
+exactly: IAM user names ignore case and writer ids don't, so the user IAM finds
+for writer NAS1 may be writer nas1's. Then writer NAS1 has no IAM identity of
+its own: with --purge-data its data and config are purged, and writer nas1's
+identity is left untouched, with a warning. A policy of NAS1's name exactly,
+which a mint before v0.55.0 could leave beside nas1's user, is deleted when no
+principal holds it, and named.
 
 With --purge-data it ALSO deletes that writer's S3 data (&lt;base&gt;/writers/&lt;id&gt;/) and
 config (&lt;base&gt;/fleet/&lt;id&gt;/config.yaml and its .sig) under the given fleet base —

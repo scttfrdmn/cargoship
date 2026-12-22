@@ -329,6 +329,10 @@ type SelectiveExtractor struct {
 	keysMu sync.Mutex
 	keys   *ObjectKeys
 
+	// bounds is the bound on the decode of each of the manifest's chunks
+	// (#2701), built on first use.
+	bounds chunkBounds
+
 	// verify enables restore-time integrity checking: each restored file's
 	// content is hashed and compared to the manifest's recorded checksum, and a
 	// mismatch fails that file rather than writing corrupt bytes (#270). On by
@@ -4589,6 +4593,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 	// compression_type. A mixed-compressibility upload holds both .tar.zst and
 	// plain .tar chunks under a single "zstd" compression_type, so decoding by
 	// that field wraps a zstd reader around a plain tar and restores nothing.
+	var decoded io.Reader
 	switch chunkCompression(s3Key, se.manifest.CompressionType) {
 	case "zstd":
 		dec, err := zstdlimit.NewReader(r) // #2303: bounded to the window CargoShip writes
@@ -4597,17 +4602,24 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 		}
 		defer dec.Close()
 		stopDecoder = dec.Close // it reads ahead; stop it before draining r
-		tarReader = tar.NewReader(dec)
+		decoded = dec
 	case "gzip":
 		gz, err := gzip.NewReader(r)
 		if err != nil {
 			return 0, 0, fmt.Errorf("gzip reader for chunk %q: %w", s3Key, err)
 		}
 		defer func() { _ = gz.Close() }()
-		tarReader = tar.NewReader(gz)
+		decoded = gz
 	default: // "none" — a plain .tar chunk
-		tarReader = tar.NewReader(r)
+		decoded = r
 	}
+	// #2701: the decode is bounded by what the chunk's entry records it holds,
+	// under verification: --no-verify restores the stored bytes as they are.
+	// The proof's drain below reads r, the stored bytes, not decoded.
+	if se.verify {
+		decoded = decodeBounded(decoded, se.bounds.of(se.manifest, s3Key))
+	}
+	tarReader = tar.NewReader(decoded)
 	if se.failing != nil {
 		defer func() {
 			if err != nil {
@@ -4681,7 +4693,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 		// Prove the rest of the object too: the tar walk ends at the archive's
 		// end marker, and a decoder may stop short of the end of the stream.
 		stopDecoder()
-		if _, err := io.Copy(io.Discard, r); err != nil {
+		if _, err := io.Copy(io.Discard, r); err != nil { // nosemgrep: go.lang.security.decompression_bomb.potential-dos-via-decompression-bomb -- r is the stored object, not decoded bytes, bounded by its read limit (openChunkStream, CSH-SEC-003)
 			return restored, totalBytes, fmt.Errorf("read %q: %w", s3Key, err)
 		}
 		if !proof.proven() {

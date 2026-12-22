@@ -357,11 +357,13 @@ const balanceMisbalancedWhy = "Balancing deletes the chunks it vacates, which ca
 // checked: nothing is moved, and nothing deleted. A copy only warns, as
 // --execute refuses it (refuseRelocatedRebalance). The check reads the
 // manifest the balance read, whose write is conditional on it, so a
-// manifest another command changed meanwhile isn't stored.
+// manifest another command changed meanwhile isn't stored. Nor is one that
+// names an object whose upload can't be told: the balance refuses it before
+// it reads anything (pipeline.ShardBalance.UnattributedEntries).
 func checkBalanceMisbalanced(ctx context.Context, out, errOut io.Writer, c manifest.RebalanceCheckClient,
 	m *manifest.Manifest, src manifest.ManifestSource, bucket, prefix string, threshold float64,
 	accept bool) (*misbalancedGuard, error) {
-	if b, err := pipeline.AnalyzeShardBalance(m, threshold); err == nil && b.IsBalanced {
+	if b, err := pipeline.AnalyzeShardBalance(m, threshold); err == nil && (b.IsBalanced || b.UnattributedEntries > 0) {
 		return nil, nil
 	}
 	g, err := checkMisbalanced(ctx, errOut, c, bucket, prefix,
