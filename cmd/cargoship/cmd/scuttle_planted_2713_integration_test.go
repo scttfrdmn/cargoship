@@ -68,9 +68,10 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 	// scuttle of the root or by an object's key, since either can delete a
 	// genuine copy of A: it says to check whose the objects are.
 	check := fmt.Sprintf("Check whose the objects held under s3://%[1]s/%[2]s are, and don't scuttle that root: it holds the "+
-		"manifest of another upload. If s3://%[1]s/%[2]s%[3]s, of upload A, isn't a genuine upload's manifest, delete it. If it "+
-		"is, move that upload's copy out of s3://%[1]s/%[2]s first, its manifest and every object it names, held or not",
-		e.bucket, root, manifest.ManifestFileName)
+		"manifest of another upload. If s3://%[1]s/%[2]s%[3]s, of upload \"A\", isn't a genuine upload's manifest, delete it. "+
+		"If it is, move that upload's copy out of s3://%[1]s/%[2]s first, its manifest and every object it names, held or not, "+
+		"to a prefix where no upload is stored: list that prefix first, to check that it is empty. Then scuttle this prefix "+
+		"again", e.bucket, root, manifest.ManifestFileName)
 	for _, plant := range []struct {
 		name   string
 		chunks []manifest.ChunkEntry
@@ -78,10 +79,10 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 	}{
 		{name: "naming nothing", why: "which no other upload's manifest there names"},
 		{name: "naming V's chunk by its name, at its size", chunks: byName(manifest.ChunkEntry{CompressedSize: int64(len(vData))}),
-			why: "which the manifest of upload A records no stored size of"},
+			why: "which the manifest of upload \"A\" records no stored size of"},
 		{name: "naming V's chunk by its name, at another size",
 			chunks: byName(manifest.ChunkEntry{CompressedSize: int64(len(vData)) + 1, Checksum: hex.EncodeToString(otherSum[:])}),
-			why:    fmt.Sprintf("which the manifest of upload A records at %d bytes, where S3 lists %d", len(vData)+1, len(vData))},
+			why:    fmt.Sprintf("which the manifest of upload \"A\" records at %d bytes, where S3 lists %d", len(vData)+1, len(vData))},
 	} {
 		planted, err := (&manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "A", Bucket: e.bucket, Prefix: "/" + prefix,
 			SourcePath: "/src", ChecksumAlgorithm: manifest.ChecksumAlgorithmSHA256, TotalChunks: len(plant.chunks),
@@ -99,7 +100,8 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 			require.Error(t, err, "%s %v: the scuttle took V's chunk for another upload's:\n%s", plant.name, args, out)
 			assert.Contains(t, err.Error(), fmt.Sprintf("upload %s, whose manifest records the prefix %q and names nothing under "+
 				"its rooted roots, but objects there shaped as an upload's own aren't named by the manifest of another upload "+
-				"stored there (s3://%s/%s%s, of upload A)", id, prefix, e.bucket, root, manifest.ManifestFileName), "%s %v", plant.name, args)
+				"stored there (s3://%s/%s%s, of upload \"A\")", id, prefix, e.bucket, root, manifest.ManifestFileName), "%s %v",
+				plant.name, args)
 			assert.Contains(t, err.Error(), "(s3://"+e.bucket+"/"+chunk+", "+plant.why+")", "%s %v: it names the chunk, and why",
 				plant.name, args)
 			assert.Contains(t, err.Error(), "Nothing was deleted", "%s %v", plant.name, args)

@@ -174,9 +174,15 @@ manifest and copy too, and an object can be that copy's even when its ETag diffe
 the one the manifest records, since a copy or SSE-KMS gives the same bytes a new ETag.
 Instead, the refusal tells you to check whose the objects are. If the manifest isn't a genuine
 upload's, delete it and scuttle again. If it is, move that upload's copy (its manifest
-and every object it names) out of the root first, for example to that upload's own
-root, and scuttle again. A manifest there that records the upload's own ID shows the
-objects its own, and a partial manifest or a prune's backup there shows nothing.
+and every object it names) out of the root first, to a prefix where no upload is
+stored, and scuttle again. List that prefix first to check that it's empty: the
+refusal names no prefix to move it to, since the upload ID a manifest records is
+anyone's to write, and the root of the upload it names may hold that upload. The
+refusal quotes each ID, and a manifest whose ID no upload can have (empty, `.`, or
+with `/`, `\` or `..` in it) isn't a genuine upload's: it shows none of the objects
+its own, and the refusal says to delete it. A manifest there that records the upload's
+own ID shows the objects its own, and a partial manifest or a prune's backup there
+shows nothing.
 Anyone who may store objects under `p` can store a manifest again that records `p`
 ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)).
 :::

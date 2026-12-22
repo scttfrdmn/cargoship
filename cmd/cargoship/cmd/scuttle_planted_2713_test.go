@@ -53,23 +53,23 @@ func TestRootedNamedBy_Evidence(t *testing.T) {
 			m: chunkAt(manifest.ChunkEntry{CompressedSize: size, Frames: frames}), key: chunk, listed: rootedListed{size: size},
 			want: true},
 		{name: "a chunk at another size", m: chunkAt(manifest.ChunkEntry{CompressedSize: size + 1, Checksum: sum}), key: chunk,
-			listed: rootedListed{size: size}, why: "which the manifest of upload A records at 29 bytes, where S3 lists 28"},
+			listed: rootedListed{size: size}, why: "which the manifest of upload \"A\" records at 29 bytes, where S3 lists 28"},
 		{name: "a chunk recording no checksum and no frames", m: chunkAt(manifest.ChunkEntry{CompressedSize: size}), key: chunk,
-			listed: rootedListed{size: size}, why: "which the manifest of upload A records no stored size of"},
+			listed: rootedListed{size: size}, why: "which the manifest of upload \"A\" records no stored size of"},
 		{name: "a chunk whose frames don't sum to its size",
 			m: chunkAt(manifest.ChunkEntry{CompressedSize: size + 1, Frames: frames}), key: chunk, listed: rootedListed{size: size},
-			why: "which the manifest of upload A records no stored size of"},
+			why: "which the manifest of upload \"A\" records no stored size of"},
 		{name: "a chunk of a manifest before format 2.1",
 			m: func() *manifest.Manifest {
 				m := chunkAt(manifest.ChunkEntry{CompressedSize: size, Checksum: sum})
 				m.Version = "2.0"
 				return m
-			}(), key: chunk, listed: rootedListed{size: size}, why: "which the manifest of upload A records no stored size of"},
+			}(), key: chunk, listed: rootedListed{size: size}, why: "which the manifest of upload \"A\" records no stored size of"},
 		{name: "a file at its size and ETag", m: fileAt(manifest.FileEntry{Size: size, Checksum: sum, ObjectETag: etag}),
 			key: direct, listed: rootedListed{size: size, etag: etag}, want: true},
 		{name: "a file at another ETag", m: fileAt(manifest.FileEntry{Size: size, Checksum: sum, ObjectETag: etag}),
 			key: direct, listed: rootedListed{size: size, etag: another},
-			why: "which the manifest of upload A records at the ETag \"0123456789abcdef0123456789abcdef\", where S3 lists " +
+			why: "which the manifest of upload \"A\" records at the ETag \"0123456789abcdef0123456789abcdef\", where S3 lists " +
 				"\"fedcba9876543210fedcba9876543210\""},
 		{name: "a file recording an ETag the listing shows none of",
 			m: fileAt(manifest.FileEntry{Size: size, Checksum: sum, ObjectETag: etag}), key: direct, listed: rootedListed{size: size},
@@ -77,7 +77,7 @@ func TestRootedNamedBy_Evidence(t *testing.T) {
 		{name: "a file at its size, recording no ETag", m: fileAt(manifest.FileEntry{Size: size, Checksum: sum}),
 			key: direct, listed: rootedListed{size: size, etag: etag}, want: true},
 		{name: "a file at another size", m: fileAt(manifest.FileEntry{Size: size + 1, Checksum: sum}), key: direct,
-			listed: rootedListed{size: size}, why: "which the manifest of upload A records at 29 bytes, where S3 lists 28"},
+			listed: rootedListed{size: size}, why: "which the manifest of upload \"A\" records at 29 bytes, where S3 lists 28"},
 		{name: "a file at its size, with another checksum", m: fileAt(manifest.FileEntry{Size: size, Checksum: otherSum}),
 			key: direct, listed: rootedListed{size: size}, want: true},
 		{name: "a file at its size, recording no checksum", m: fileAt(manifest.FileEntry{Size: size}), key: direct,
@@ -97,7 +97,7 @@ func TestRootedNamedBy_Evidence(t *testing.T) {
 			assert.Equal(t, tc.want, v.credited)
 			assert.Contains(t, v.why, tc.why)
 			if !tc.want {
-				assert.Contains(t, v.why, "upload A", "the upload whose manifest names it, as it records itself")
+				assert.Contains(t, v.why, "upload \"A\"", "the upload whose manifest names it, as it records itself, quoted")
 			}
 		})
 	}
