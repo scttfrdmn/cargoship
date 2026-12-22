@@ -522,13 +522,15 @@ func (ix *resumeIndex) sameObject(e manifest.FileEntry, etag string) bool {
 		return true
 	}
 	if ix.storedOver.CompareAndSwap(false, true) {
-		got := etag
-		if got == "" {
-			got = "none"
+		// #2720 review: each ETag quoted (%q), as the path is: one is S3's,
+		// the other the partial manifest's.
+		listed := "no ETag"
+		if etag != "" {
+			listed = fmt.Sprintf("the ETag %q", strings.Trim(etag, `"`))
 		}
-		fmt.Fprintf(os.Stderr, "⚠️  %q: the object the interrupted run stored for it has the ETag %s, not the %s that run "+
+		fmt.Fprintf(os.Stderr, "⚠️  %q: the object the interrupted run stored for it has %s, not the ETag %q that run "+
 			"recorded, so something stored over it since; this run stores the file again, and any other it finds "+
-			"stored over (#2700)\n", e.Path, got, e.ObjectETag)
+			"stored over (#2700)\n", e.Path, listed, strings.Trim(e.ObjectETag, `"`))
 	}
 	return false
 }

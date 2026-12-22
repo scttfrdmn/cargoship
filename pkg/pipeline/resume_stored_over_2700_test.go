@@ -67,7 +67,13 @@ func TestDirectFileStored_AnObjectStoredOverAtItsSize(t *testing.T) {
 				}
 				assert.Equal(t, 1, strings.Count(warned, "something stored over it since"), warned)
 				assert.Contains(t, warned, `"/src/a"`, "the warning names the file")
-				assert.Contains(t, warned, `not the "e1" that run recorded`)
+				assert.Contains(t, warned, `not the ETag "e1" that run recorded`)
+				switch tc.etags[key] {
+				case "":
+					assert.Contains(t, warned, "has no ETag, not")
+				default:
+					assert.Contains(t, warned, `has the ETag "e2", not`)
+				}
 			})
 		}
 	}
@@ -96,4 +102,24 @@ func TestDirectFileStored_WarnsOnceOfObjectsStoredOver(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(warned, "(#2700)"), warned)
 	assert.Contains(t, warned, `"/src/a"`)
 	assert.Contains(t, warned, "and any other it finds stored over")
+}
+
+// TestDirectFileStored_QuotesTheETagsItWarnsOf: the #2700 warning prints both
+// ETags, one from S3 and one from the partial manifest, quoted as the path is
+// (#2720 review), so neither writes a control character to the terminal.
+func TestDirectFileStored_QuotesTheETagsItWarnsOf(t *testing.T) {
+	const key = "pfx/uploads/u/files/a"
+	st := directStoredState()
+	st.Files[0].ObjectETag = "\"e1\x1b]0;recorded\a\""
+	s3 := &writeOnlyS3{sizes: map[string]int64{key: 1}, etags: map[string]string{key: "\"e2\x1b[2J\""}}
+	p := &Pipeline{config: &PipelineConfig{ResumeMode: true, S3Prefix: "pfx", UploadID: "u"},
+		resumeIdx: quickRelists(newResumeIndex(st))}
+	warned := captureStderr(t, func() {
+		got, err := p.directFileStored(context.Background(), chunking.File{Path: "/src/a", Size: 1, ModTime: t0}, key, s3, "bkt")
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+	assert.NotContains(t, warned, "\x1b", "no escape sequence reaches the terminal: %q", warned)
+	assert.NotContains(t, warned, "\a")
+	assert.Contains(t, warned, `has the ETag "e2\x1b[2J", not the ETag "e1\x1b]0;recorded\a" that run recorded`)
 }

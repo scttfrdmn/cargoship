@@ -277,9 +277,10 @@ stored over since, at the same size, holds other bytes. That is what a resume
 stopped before it saved its progress leaves when it had sent a changed file
 again and the file was then put back. Such a file is stored again, with a
 warning, once a resume: `⚠️  "PATH": the object the interrupted run stored for
-it has the ETag …, not the … that run recorded, so something stored over it
-since; this run stores the file again, and any other it finds stored over
-(#2700)`. Before v0.55.0 the resume skipped it: it exited `0`, and the
+it has the ETag "…", not the ETag "…" that run recorded, so something stored
+over it since; this run stores the file again, and any other it finds stored
+over (#2700)`. Where the listing gives the object no ETag, the warning says it
+has `no ETag`. Before v0.55.0 the resume skipped it: it exited `0`, and the
 completed upload named an object holding other bytes, which only
 `verify --deep` and a restore found. A partial manifest saved before v0.55.0
 records no ETag, so its files are judged by their size alone, as before.
