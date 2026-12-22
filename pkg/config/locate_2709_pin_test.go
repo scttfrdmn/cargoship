@@ -195,10 +195,9 @@ func TestPinConfigFile_AWriteUnpins(t *testing.T) {
 		}},
 		// #2709 review round 6, 2.
 		{name: "ConfigEdit.Finish, config --edit's", write: func(t *testing.T, p string) error {
-			editCopiesIn(t, t.TempDir()) // a copy kept on a failure goes with the test
 			e, err := StartConfigEdit("", "")
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(e.Edited, []byte("aws:\n  region: ap-south-1\n"), 0o600))
+			require.NoError(t, os.WriteFile(e.Path, []byte("aws:\n  region: ap-south-1\n"), 0o600))
 			_, err = e.Finish(time.Minute)
 			return err
 		}},

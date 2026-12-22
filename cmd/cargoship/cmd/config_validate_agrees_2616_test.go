@@ -139,7 +139,6 @@ func keptEditor(t *testing.T) string {
 	if runtime.GOOS == "windows" {
 		return ""
 	}
-	editCopiesInTestDir(t)
 	p := filepath.Join(t.TempDir(), "editor.sh")
 	require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o700))
 	return p

@@ -29,6 +29,11 @@ Configuration file locations (searched in order):
   it has no other hard link; a symbolic link there only when you own the link,
   and --edit refuses to open one
 
+--edit runs your editor on the file itself, and checks it once the editor
+exits. In a directory others can create entries in, /tmp included, sticky or
+not, a link made there while the editor runs can send its save into another
+of your files: edit config files only in directories you control.
+
 Examples:
   # Generate example configuration file
   cargoship config --generate

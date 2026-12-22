@@ -178,11 +178,3 @@ func accountName(sid *windows.SID) string {
 func keepOwner(_ string, _ os.FileInfo, _ int, _ func(name string, uid, gid int) error) error {
 	return nil
 }
-
-// sharedDir reports whether a user other than you can put a link at a path
-// in directory dir while config --edit's editor runs (#2709 review round 7,
-// 1). Windows has no mode bits CargoShip reads, and a symbolic link there takes a privilege to make, so the
-// editor edits the file itself, as v0.54.0 had it.
-func sharedDir(string) bool {
-	return false
-}

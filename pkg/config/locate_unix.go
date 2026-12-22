@@ -4,7 +4,6 @@ package config
 
 import (
 	"fmt"
-	"io/fs"
 	"os"
 	"os/user"
 	"strconv"
@@ -165,41 +164,6 @@ func privateGroupReason(uid, gid int, lookupUser func(string) (*user.User, error
 		return fmt.Sprintf("%s, nor named as you (%s) are: it is %s, which others may be in", why, u.Username, g.Name)
 	}
 	return ""
-}
-
-// sharedDir reports whether a user other than you, and root, can add,
-// rename or remove the entries of directory dir, and so put a link at a
-// path in it while config --edit's editor runs (#2709 review round 7, 1). That
-// is so when others can write to it, a group that isn't your own can, or
-// another user owns it, unless it is sticky: there only a file's owner can
-// rename or remove it. A directory CargoShip can't stat is taken as shared.
-func sharedDir(dir string) bool {
-	return sharedDirFor(dir, currentIdentity())
-}
-
-// sharedDirFor is sharedDir for id.
-func sharedDirFor(dir string, id identity) bool {
-	info, err := os.Stat(dir)
-	if err != nil {
-		return true
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return true
-	}
-	if info.Mode()&fs.ModeSticky != 0 {
-		return false
-	}
-	perm, owner, group := info.Mode().Perm(), int(st.Uid), int(st.Gid)
-	switch {
-	case perm&0o002 != 0:
-		return true
-	case perm&0o020 != 0 && (!id.owns(owner) || id.groupReason(owner, group) != ""):
-		return true
-	case perm&0o200 != 0 && owner != 0 && !id.owns(owner):
-		return true
-	}
-	return false
 }
 
 // keepOwner gives tmp, the file writeFileAtomic renames over the one of

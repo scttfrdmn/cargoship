@@ -138,59 +138,6 @@ func TestWriteKeys_NotThroughALinkPutInTheWorkingDirectoryAfterTheRead(t *testin
 	assert.Equal(t, checkedConfig, string(data), "the file the link points to was written")
 }
 
-// TestConfigEdit_RefusesALinkPutInTheWorkingDirectory pins #2709 review
-// round 6, 2: once the editor exits, config --edit of ./.cargoship.yaml
-// checks again that it isn't a link (refuseCwdLink), and writes nothing
-// into the file a link put there since links to.
-func TestConfigEdit_RefusesALinkPutInTheWorkingDirectory(t *testing.T) {
-	const original = "aws:\n  region: us-west-2\n"
-	_, cwd := isolate(t)
-	editCopiesIn(t, t.TempDir())
-	t.Cleanup(UnpinConfigFile)
-	require.NoError(t, os.Chmod(cwd, 0o777)) // others can change it: a private copy (sharedDir)
-	t.Cleanup(func() { _ = os.Chmod(cwd, 0o700) })
-	p := filepath.Join(cwd, ".cargoship.yaml")
-	require.NoError(t, os.WriteFile(p, []byte(original), 0o600))
-	victim := filepath.Join(t.TempDir(), "victim.yaml")
-	require.NoError(t, os.WriteFile(victim, []byte(original), 0o600))
-
-	e, err := StartConfigEdit("", "")
-	require.NoError(t, err)
-	require.False(t, e.Created)
-	require.True(t, e.Private)
-	require.NoError(t, os.WriteFile(e.Edited, []byte("aws:\n  region: ap-south-1\n"), 0o600))
-	require.NoError(t, os.Remove(p))
-	require.NoError(t, os.Symlink(victim, p))
-
-	_, err = e.Finish(time.Minute)
-	require.ErrorIs(t, err, ErrLinkedConfig)
-	assert.Contains(t, err.Error(), "; your edit is kept at "+e.Edited)
-	got, rerr := os.ReadFile(victim)
-	require.NoError(t, rerr)
-	assert.Equal(t, original, string(got), "the edit was written into the file the link links to")
-}
-
-// TestStartConfigEdit_AFileItCantRead pins #2709 review round 6, 2: a file
-// config --edit can't read isn't edited, as the editor would have opened a
-// copy of nothing.
-func TestStartConfigEdit_AFileItCantRead(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads a file of mode 0000")
-	}
-	isolate(t)
-	editCopiesIn(t, t.TempDir())
-	t.Cleanup(UnpinConfigFile)
-	p := filepath.Join(t.TempDir(), "edited.yaml")
-	require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
-	require.NoError(t, os.Chmod(p, 0))
-	t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
-
-	_, err := StartConfigEdit(p, "")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "read "+p)
-	assert.ErrorIs(t, err, os.ErrPermission)
-}
-
 // TestUserPrivateGroup pins #2709 review round 6, 1's group check against
 // the user database: the user's primary group is their own when it is named
 // as they are, and no other group, or user the database doesn't know, is.
@@ -271,78 +218,52 @@ func TestWriteFileAtomic_KeepsTheOwnerOfTheFileItReplaces(t *testing.T) {
 	assert.Empty(t, left, "the temporary file was left behind")
 }
 
-// TestConfigEdit_SaysOfALinkPutWhereItEditedInPlace pins #2709 review round
-// 7, 1. A ./.cargoship.yaml in a directory only you can change is edited in
-// place. If it is a link once the editor returns, the editor's save may have
-// gone into the file it links to, and the command says so, loudly.
+// TestConfigEdit_SaysOfALinkPutWhereItEditedInPlace pins #2709 review rounds
+// 7 and 8, 1: config --edit's editor edits ./.cargoship.yaml itself, so if
+// it is a link once the editor returns, the editor's save may have gone
+// into the file it links to, and the command says so, loudly.
 func TestConfigEdit_SaysOfALinkPutWhereItEditedInPlace(t *testing.T) {
-	_, cwd := isolate(t)
-	editCopiesIn(t, t.TempDir())
+	for _, tc := range []struct {
+		name string
+		link func(victim, p string) error
+		want string
+	}{
+		{name: "a symbolic link", link: os.Symlink, want: "is a symbolic link"},
+		{name: "a hard link", link: os.Link, want: "hard links"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cwd := isolate(t)
+			t.Cleanup(UnpinConfigFile)
+			p := filepath.Join(cwd, ".cargoship.yaml")
+			require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
+			victim := filepath.Join(t.TempDir(), "victim.yaml")
+			require.NoError(t, os.WriteFile(victim, []byte("aws:\n  region: us-west-2\n"), 0o600))
+
+			e, err := StartConfigEdit("", "")
+			require.NoError(t, err)
+			require.NoError(t, os.Remove(p))
+			require.NoError(t, tc.link(victim, p))
+
+			_, err = e.Finish(time.Minute)
+			require.ErrorIs(t, err, ErrLinkedConfig)
+			assert.Contains(t, err.Error(), "became a link while you edited it, so your editor may have saved into the "+
+				"file it links to")
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+
+	// Elsewhere, a symbolic link where there was none.
+	home, _ := isolate(t)
 	t.Cleanup(UnpinConfigFile)
-	p := filepath.Join(cwd, ".cargoship.yaml")
+	p := filepath.Join(home, ".cargoship.yaml")
 	require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
 	victim := filepath.Join(t.TempDir(), "victim.yaml")
 	require.NoError(t, os.WriteFile(victim, []byte("aws:\n  region: us-west-2\n"), 0o600))
-
 	e, err := StartConfigEdit("", "")
 	require.NoError(t, err)
-	require.False(t, e.Private, "a private copy of a file in a directory only you can change")
 	require.NoError(t, os.Remove(p))
 	require.NoError(t, os.Symlink(victim, p))
-
 	_, err = e.Finish(time.Minute)
-	require.ErrorIs(t, err, ErrLinkedConfig)
-	assert.Contains(t, err.Error(), "became a link while you edited it, so your editor may have saved into the file it links to")
-}
-
-// TestSharedDirFor pins #2709 review round 7, 1: config --edit edits a
-// private copy only where a user other than you, and root, can add, rename
-// or remove the entries of the file's directory. That is the case when
-// others can write to it, a group that isn't yours can, or another user
-// owns it, unless it is sticky.
-func TestSharedDirFor(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root owns the directories it makes")
-	}
-	mine := func(gid int) identity {
-		return identity{uid: os.Geteuid(), gid: gid, privateGroup: func(int, int) string { return "" }}
-	}
-	for _, tc := range []struct {
-		name string
-		mode os.FileMode
-		id   func(gid int) identity
-		want bool
-	}{
-		{name: "yours alone", mode: 0o700, id: mine},
-		{name: "others can write to it", mode: 0o777, id: mine, want: true},
-		{name: "sticky, as /tmp is", mode: 0o777 | os.ModeSticky, id: mine},
-		{name: "your own group can write to it", mode: 0o770, id: mine},
-		{name: "another group can write to it", mode: 0o770, id: func(gid int) identity {
-			id := mine(gid)
-			id.privateGroup = func(int, int) string { return "it is staff, which others may be in" }
-			return id
-		}, want: true},
-		{name: "another user's, which they can write to", mode: 0o755, id: func(gid int) identity {
-			id := mine(gid)
-			id.uid++
-			return id
-		}, want: true},
-		{name: "another user's, which no one can write to", mode: 0o555, id: func(gid int) identity {
-			id := mine(gid)
-			id.uid++
-			return id
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			require.NoError(t, os.Chmod(dir, tc.mode))
-			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-			info, err := os.Stat(dir)
-			require.NoError(t, err)
-			gid := int(info.Sys().(*syscall.Stat_t).Gid) // a new directory's group is its parent's, on BSD
-			assert.Equal(t, tc.want, sharedDirFor(dir, tc.id(gid)))
-		})
-	}
-	assert.True(t, sharedDirFor(filepath.Join(t.TempDir(), "missing"), mine(os.Getegid())),
-		"a directory it can't stat")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), p+" became a symbolic link while you edited it")
 }
