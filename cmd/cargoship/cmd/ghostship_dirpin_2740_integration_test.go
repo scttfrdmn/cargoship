@@ -3,9 +3,11 @@
 package cmd
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -172,5 +174,31 @@ func TestGhostshipRun_ALinkSwappedInIsNotSelfPinned(t *testing.T) {
 	assert.Empty(t, logLine(out, firstPin), out)
 	for _, src := range sourcePathsUnder(f.e.manifestsUnder(t, "writers/w1")) {
 		assert.NotEqual(t, filepath.ToSlash(elsewhere), src, "the link's target must not be backed up as the pinned directory")
+	}
+}
+
+// TestGhostshipRun_ADirectoryThatDoesntResolveIsBackedUp pins #2758 review,
+// finding 3: a followed directory that can't be resolved (some Windows
+// shares and reparse points) was refused on every cycle, by its pin to
+// itself, which resolved it, where v0.54.0 backed it up. The pin is the
+// path, made absolute, and a later cycle matches it as that: no cycle
+// resolves the path, so each one backs it up.
+func TestGhostshipRun_ADirectoryThatDoesntResolveIsBackedUp(t *testing.T) {
+	f := newFleetPull(t)
+	data, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(data, "data.txt"), []byte("cargoship-test 2758 unresolved\n"), 0o600))
+	was := resolvePinned
+	resolvePinned = func(string) (string, error) { return "", errors.New("cargoship-test 2758: doesn't resolve") }
+	t.Cleanup(func() { resolvePinned = was })
+
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 1, "", data, true))
+	for cycle := 1; cycle <= 2; cycle++ {
+		require.NoError(t, os.WriteFile(filepath.Join(data, "data.txt"),
+			[]byte("cargoship-test 2758 unresolved, cycle "+strconv.Itoa(cycle)+"\n"), 0o600))
+		out, err := f.runOnce(t, "w1")
+		require.NoError(t, err, "cycle %d backs the directory up:\n%s", cycle, out)
+		assert.NotEmpty(t, logLine(out, "backup cycle complete"), "cycle %d: %s", cycle, out)
+		assert.Equal(t, map[string]string{data: data}, f.dirPinsOf(t, "w1"), "cycle %d: %s", cycle, out)
 	}
 }

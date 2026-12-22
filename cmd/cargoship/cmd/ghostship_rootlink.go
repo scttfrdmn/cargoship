@@ -79,10 +79,14 @@ func watchRoot(path string, follow bool, pinned string, hints rootLinkHints) (di
 	link := found.path
 	if link == "" {
 		// #2731 review round 2: a followed link that became a directory
-		// once a widening config dropped its pin is pinned to itself, as it
-		// resolves (adoptedConfig.dirPins), so a link made there later is a
-		// move.
-		if follow && pinned != "" && pinned != resolvedPin(path) {
+		// once a widening config dropped its pin is pinned to itself
+		// (selfPin, adoptedConfig.dirPins), so a link made there later is a
+		// move. #2740: as is a followed directory on its first cycle.
+		// #2758 review: that pin is the path, made absolute, and is matched
+		// as that first, unresolved: resolved, a directory that doesn't
+		// resolve (some Windows shares and reparse points) matched no pin,
+		// and was refused on every cycle, where v0.54.0 backed it up.
+		if follow && pinned != "" && pinned != absPath(path) && pinned != resolvedPin(path) {
 			return "", false, fmt.Errorf("watch path %s is no longer reached through a symbolic link, but this writer "+
 				"pinned it to %s when it first backed it up (#1359), so it refuses to back it up. "+hints.repin,
 				path, pinned, pinned)
@@ -137,12 +141,17 @@ func watchRoot(path string, follow bool, pinned string, hints rootLinkHints) (di
 // link, the working directory's included, as watchRoot resolves a path; ""
 // when it names none.
 func resolvedPin(pinned string) string {
-	dir, err := resolveRoot(pinned, osLinks)
+	dir, err := resolvePinned(pinned)
 	if err != nil {
 		return ""
 	}
 	return dir
 }
+
+// resolvePinned is resolveRoot through package os, what resolvedPin reads,
+// but in a test, which makes it fail, as on a share that doesn't resolve
+// (#2758 review).
+var resolvePinned = func(path string) (string, error) { return resolveRoot(path, osLinks) }
 
 // underWorkingDir is a relative path joined to the working directory, and an
 // absolute one as it is. Unlike filepath.Abs it doesn't clean the path, so a
