@@ -774,7 +774,7 @@ Examples:
 					links[p.sourcePath] = dir
 					// #2712: the pin a widening config dropped, if any, is
 					// resolved with this one's save, and kept if it fails.
-					from, repin, undo := running.takeRepin(p.sourcePath, dir, time.Now())
+					from, moved, repin, undo := running.takeRepin(p.sourcePath, dir, time.Now())
 					if puller != nil {
 						// #1419: a pin that isn't saved is lost on restart, which
 						// then pins the link afresh wherever it points, so the
@@ -789,7 +789,7 @@ Examples:
 						}
 					}
 					switch {
-					case repin && from != dir:
+					case repin && moved: // #2731 review round 2: a relative pin as it resolves
 						// #2712: a link repointed on the box is followed once a
 						// config widens the scope, whatever it widens, so the
 						// move is named, not logged as a first pin.
@@ -808,7 +808,7 @@ Examples:
 					// it is named, and the dropped pin is resolved: kept, it
 					// made the path's next pin, maybe months on, a move.
 					if _, dropped := running.repinFrom[p.sourcePath]; dropped && isDirectory(p.sourcePath) {
-						from, _, _ := running.takeRepin(p.sourcePath, dir, time.Now())
+						from, _, _, _ := running.takeRepin(p.sourcePath, dir, time.Now())
 						logger.Warn("a symbolic-link watch path is now a directory, not a link",
 							"source", p.sourcePath, "directory", dir, "previous_directory", from)
 						if puller != nil {

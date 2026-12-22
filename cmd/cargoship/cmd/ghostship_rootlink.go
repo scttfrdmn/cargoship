@@ -422,28 +422,29 @@ func sameRepin(a, b fleet.Repin) bool { return a.From == b.From && a.To == b.To 
 // takeRepin resolves the pin a widening config dropped of watch path src
 // (#2712), if a has one, once a cycle backs src up as dir: the directory it
 // pins the path to, or src itself, a directory, no longer a link. from is
-// that pin's directory, and ok whether there was one. A move to another
-// directory is recorded in a.repins at now, which every heartbeat then
-// reports until the writer adopts a later config version (carryRepins).
-// undo puts a's records back as they were, for a cycle that can't save them.
-// A nil a, a writer that runs a local config, has none.
-func (a *adoptedConfig) takeRepin(src, dir string, now time.Time) (from string, ok bool, undo func()) {
+// that pin's directory, ok whether there was one, and moved whether dir is
+// another directory (pinMoved). A move is recorded in a.repins at now,
+// which every heartbeat then reports until the writer adopts a later config
+// version (carryRepins). undo puts a's records back as they were, for a
+// cycle that can't save them. A nil a, a writer that runs a local config,
+// has none.
+func (a *adoptedConfig) takeRepin(src, dir string, now time.Time) (from string, moved, ok bool, undo func()) {
 	if a == nil {
-		return "", false, func() {}
+		return "", false, false, func() {}
 	}
 	if from, ok = a.repinFrom[src]; !ok {
-		return "", false, func() {}
+		return "", false, false, func() {}
 	}
 	prev, had := a.repins[src]
 	delete(a.repinFrom, src)
-	moved := from != dir
+	moved = pinMoved(from, dir)
 	if moved {
 		if a.repins == nil {
 			a.repins = map[string]fleet.Repin{}
 		}
 		a.repins[src] = fleet.Repin{From: from, To: dir, At: now.UTC().Round(0)}
 	}
-	return from, true, func() {
+	return from, moved, true, func() {
 		a.repinFrom[src] = from
 		switch {
 		case had:
@@ -452,6 +453,16 @@ func (a *adoptedConfig) takeRepin(src, dir string, now time.Time) (from string, 
 			delete(a.repins, src)
 		}
 	}
+}
+
+// pinMoved reports whether dir, the directory a cycle backs a watch path up
+// as, is another than from, the directory a dropped pin named (#2712). A
+// relative pin, saved before the #1717 follow-up, names the directory it
+// resolves to from here (resolvedPin), as watchRoot reads it (#2731 review
+// round 2): compared as written, it named another directory than the same
+// one pinned again absolute.
+func pinMoved(from, dir string) bool {
+	return from != dir && (filepath.IsAbs(from) || resolvedPin(from) != dir)
 }
 
 // repinOf is the move of watch path src that a's heartbeats report (#2712),

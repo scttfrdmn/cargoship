@@ -178,14 +178,14 @@ func TestCarryRepins(t *testing.T) {
 func TestTakeRepin(t *testing.T) {
 	now := time.Date(2026, 12, 2, 3, 4, 5, 0, time.UTC)
 	var none *adoptedConfig
-	from, ok, undo := none.takeRepin("/data/latest", "/data/run-43", now)
+	from, _, ok, undo := none.takeRepin("/data/latest", "/data/run-43", now)
 	assert.False(t, ok)
 	assert.Empty(t, from)
 	undo()
 	assert.Nil(t, none.repinOf("/data/latest"))
 
 	a := &adoptedConfig{repinFrom: rootLinks{"/data/latest": "/data/run-42"}}
-	from, ok, undo = a.takeRepin("/data/latest", "/data/run-43", now)
+	from, _, ok, undo = a.takeRepin("/data/latest", "/data/run-43", now)
 	assert.True(t, ok)
 	assert.Equal(t, "/data/run-42", from)
 	assert.Empty(t, a.repinFrom, "resolved")
@@ -194,12 +194,12 @@ func TestTakeRepin(t *testing.T) {
 	assert.Equal(t, rootLinks{"/data/latest": "/data/run-42"}, a.repinFrom)
 	assert.Nil(t, a.repinOf("/data/latest"))
 
-	_, ok, _ = a.takeRepin("/data/latest", "/data/run-42", now)
+	_, _, ok, _ = a.takeRepin("/data/latest", "/data/run-42", now)
 	assert.True(t, ok)
 	assert.Empty(t, a.repinFrom, "a re-pin to the same directory resolves it too")
 	assert.Nil(t, a.repinOf("/data/latest"), "and is no move")
 
-	_, ok, _ = a.takeRepin("/data/latest", "/data/run-43", now)
+	_, _, ok, _ = a.takeRepin("/data/latest", "/data/run-43", now)
 	assert.False(t, ok, "once resolved, the path's next pin is a first pin")
 }
 
@@ -298,4 +298,33 @@ func TestWatchRoot_ParentLink(t *testing.T) {
 	_, _, err = watchRoot(docs, true, docs1, pullRootLinkHints)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "watch path "+docs+" is no longer reached through a symbolic link, but this writer pinned it to "+docs1)
+}
+
+// TestTakeRepin_ARelativePinOfTheSameDirectoryIsNoMove pins #2731's review
+// round 2. A pin saved before the #1717 follow-up is relative, and the
+// directory a cycle pins is absolute, so a widening config's dropped pin of
+// data/run-42 compared unequal with the same directory, pinned again: a
+// false WARN, and a move every heartbeat reported until a later config. A
+// relative pin names the directory it resolves to from here (resolvedPin).
+func TestTakeRepin_ARelativePinOfTheSameDirectoryIsNoMove(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	for _, d := range []string{"run-42", "run-43"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(base, "data", d), 0o750))
+	}
+	t.Chdir(base)
+	now := time.Date(2026, 12, 2, 3, 4, 5, 0, time.UTC)
+
+	a := &adoptedConfig{repinFrom: rootLinks{"data/latest": "data/run-42"}}
+	from, moved, ok, _ := a.takeRepin("data/latest", filepath.Join(base, "data", "run-42"), now)
+	assert.True(t, ok)
+	assert.Equal(t, "data/run-42", from)
+	assert.False(t, moved, "the same directory, pinned again absolute")
+	assert.Nil(t, a.repinOf("data/latest"))
+
+	a = &adoptedConfig{repinFrom: rootLinks{"data/latest": "data/run-42"}}
+	_, moved, ok, _ = a.takeRepin("data/latest", filepath.Join(base, "data", "run-43"), now)
+	assert.True(t, ok)
+	assert.True(t, moved, "another directory")
+	assert.NotNil(t, a.repinOf("data/latest"))
 }
