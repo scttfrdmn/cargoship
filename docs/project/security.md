@@ -723,6 +723,60 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   removed, whose objects the version it compacted names, and is deleted;
   prune asks that again just before it deletes. Such a root could also be a
   run's that hasn't saved its first manifest, which nothing tells apart.
+- **A plaintext version over an encrypted one.** Since
+  [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
+  version that builds on a version whose manifest is encrypted is judged against
+  that version's data, the dataset's key, not against its own data. No CargoShip
+  writer stores such a version: `sync` refuses to since v0.46.0, and
+  `upload --incremental` and `resume` since v0.52.0. So one stored under another
+  KMS key is refused, whatever key that is, and so is one that names an
+  encrypted version's objects. One stored under the dataset's key is accepted.
+
+  It is also judged against the key that version's envelope is sealed under
+  ([#2415](https://github.com/scttfrdmn/cargoship/issues/2415)). That version's
+  data, and the key its manifest records, are whatever its writer chose. The
+  envelope's key is the one KMS authenticates. A plaintext version stored under
+  another key than the envelope's is a change of key, whenever it was written.
+  Readers refuse it, naming both keys, until `--trust-manifest-key` names both,
+  as for a change between encrypted versions
+  ([above](#encrypted-manifests-and-the-key-they-are-sealed-under)). That is what
+  an `upload --incremental` without `--encrypt-manifest`, by a release before
+  v0.52.0, stored after a key change. v0.53.0 gave that version a warning only,
+  and checked its data alone. So someone who may seal under another key could
+  store the encrypted version below it again, naming no data: v0.53.0's reads
+  passed with no flag, and a restore left that version's files out. One
+  written before v0.52.0 under the envelope's key, but not the data's, still
+  gets a warning. One written before v0.52.0 that records no data key, as an
+  `upload --incremental` without `--kms-key-id` stored it and its data under the
+  bucket's default key, is refused like any change of key when that default is a
+  KMS key. The refusal says so, and what trusting the bucket's default means when
+  it is the account's `aws/s3` key
+  ([recovery](/reference/recovery#an-encrypted-manifest-sealed-under-another-key)).
+  One written before v0.44.0 that records its data key is judged by that key, not
+  by how its manifest is stored: those releases stored its manifest under the
+  bucket's default encryption, a KMS key or SSE-S3, whatever its data's key. So a
+  dataset under one key throughout passes, with the v0.44.0 warning, and a move
+  from K to K2 then needs K and K2 trusted. An encrypted version below it stored
+  again under another key is refused, in a bucket whose default is SSE-S3 too. S3
+  dates the manifest, and its date can't be set back, so a version stored since
+  is judged by how its manifest is stored. One of that age that records its data
+  key as an alias (`--kms-key-id alias/…`) names no one key to compare with the
+  envelope's, so the encrypted version below it is refused until its own key is
+  trusted. Check that key's ARN is one the alias named while the dataset was
+  written: first by S3's dates (`aws s3api head-object` on one of the plaintext
+  version's own data objects shows, as `SSEKMSKeyId`, the key the object is stored
+  under, which is the key the alias named then only if that version's upload
+  stored it: its `LastModified`, which can't be set back, must be no later than
+  the date the refusal gives, when that version's manifest was stored. One dated
+  later was stored again since and shows nothing, and one stored again under the
+  key the refusal names is a sign of tampering, unless you copied it in place
+  yourself, as the [recovery](/reference/recovery#data-uploaded-before-v0-43-0-or-v0-44-0-isn-t-stored-as-you-asked)
+  steps for #946 and #1000 do), or by the alias's history (`aws kms describe-key
+  --key-id alias/… --region REGION`, and CloudTrail's `UpdateAlias`,
+  `DeleteAlias` and `CreateAlias` events, which its Event history keeps for 90
+  days). Then pass it to `--trust-manifest-key`. If it
+  is no key the alias named, someone else stored the encrypted version again
+  ([recovery](/reference/recovery#an-encrypted-manifest-sealed-under-another-key)).
 - **What `lifecycle tag-existing` tags.** Every lifecycle rule that selects
   the chunk tag transitions or expires what carries it, and tag-existing tags
   what the manifests under the prefix name. Before v0.55.0 it tagged every
@@ -784,60 +838,6 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   overwritten, before the tagging pass. So the objects only the flag tags
   need it each run, and a kept one is named with the tag it carries, which
   tag-existing never removes.
-- **A plaintext version over an encrypted one.** Since
-  [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
-  version that builds on a version whose manifest is encrypted is judged against
-  that version's data, the dataset's key, not against its own data. No CargoShip
-  writer stores such a version: `sync` refuses to since v0.46.0, and
-  `upload --incremental` and `resume` since v0.52.0. So one stored under another
-  KMS key is refused, whatever key that is, and so is one that names an
-  encrypted version's objects. One stored under the dataset's key is accepted.
-
-  It is also judged against the key that version's envelope is sealed under
-  ([#2415](https://github.com/scttfrdmn/cargoship/issues/2415)). That version's
-  data, and the key its manifest records, are whatever its writer chose. The
-  envelope's key is the one KMS authenticates. A plaintext version stored under
-  another key than the envelope's is a change of key, whenever it was written.
-  Readers refuse it, naming both keys, until `--trust-manifest-key` names both,
-  as for a change between encrypted versions
-  ([above](#encrypted-manifests-and-the-key-they-are-sealed-under)). That is what
-  an `upload --incremental` without `--encrypt-manifest`, by a release before
-  v0.52.0, stored after a key change. v0.53.0 gave that version a warning only,
-  and checked its data alone. So someone who may seal under another key could
-  store the encrypted version below it again, naming no data: v0.53.0's reads
-  passed with no flag, and a restore left that version's files out. One
-  written before v0.52.0 under the envelope's key, but not the data's, still
-  gets a warning. One written before v0.52.0 that records no data key, as an
-  `upload --incremental` without `--kms-key-id` stored it and its data under the
-  bucket's default key, is refused like any change of key when that default is a
-  KMS key. The refusal says so, and what trusting the bucket's default means when
-  it is the account's `aws/s3` key
-  ([recovery](/reference/recovery#an-encrypted-manifest-sealed-under-another-key)).
-  One written before v0.44.0 that records its data key is judged by that key, not
-  by how its manifest is stored: those releases stored its manifest under the
-  bucket's default encryption, a KMS key or SSE-S3, whatever its data's key. So a
-  dataset under one key throughout passes, with the v0.44.0 warning, and a move
-  from K to K2 then needs K and K2 trusted. An encrypted version below it stored
-  again under another key is refused, in a bucket whose default is SSE-S3 too. S3
-  dates the manifest, and its date can't be set back, so a version stored since
-  is judged by how its manifest is stored. One of that age that records its data
-  key as an alias (`--kms-key-id alias/…`) names no one key to compare with the
-  envelope's, so the encrypted version below it is refused until its own key is
-  trusted. Check that key's ARN is one the alias named while the dataset was
-  written: first by S3's dates (`aws s3api head-object` on one of the plaintext
-  version's own data objects shows, as `SSEKMSKeyId`, the key the object is stored
-  under, which is the key the alias named then only if that version's upload
-  stored it: its `LastModified`, which can't be set back, must be no later than
-  the date the refusal gives, when that version's manifest was stored. One dated
-  later was stored again since and shows nothing, and one stored again under the
-  key the refusal names is a sign of tampering, unless you copied it in place
-  yourself, as the [recovery](/reference/recovery#data-uploaded-before-v0-43-0-or-v0-44-0-isn-t-stored-as-you-asked)
-  steps for #946 and #1000 do), or by the alias's history (`aws kms describe-key
-  --key-id alias/… --region REGION`, and CloudTrail's `UpdateAlias`,
-  `DeleteAlias` and `CreateAlias` events, which its Event history keeps for 90
-  days). Then pass it to `--trust-manifest-key`. If it
-  is no key the alias named, someone else stored the encrypted version again
-  ([recovery](/reference/recovery#an-encrypted-manifest-sealed-under-another-key)).
 - **What `balance` does with one.** Since v0.55.0 `balance --execute`, its dry
   run and `--repair` judge the upload's version chain as `sync` judges the chain
   it builds on, before they plan or write anything
