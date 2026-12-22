@@ -39,7 +39,7 @@ func TestLoadConfigFile_ALinkInTheWorkingDirectory(t *testing.T) {
 		s := theCwdSearch()
 		s.linkReason = func(_ string, link os.FileInfo) string {
 			owner := int(link.Sys().(*syscall.Stat_t).Uid)
-			return linkOwnerReason(owner, owner+1)
+			return linkOwnerReason(owner, identity{uid: owner + 1})
 		}
 
 		for _, read := range []bool{true, false} {
@@ -102,11 +102,12 @@ func TestLoadConfigFile_ALinkInTheWorkingDirectory(t *testing.T) {
 // symbolic link in the working directory is followed only when the user
 // CargoShip runs as owns the link itself.
 func TestLinkOwnerReason(t *testing.T) {
-	assert.Empty(t, linkOwnerReason(501, 501))
-	assert.Empty(t, linkOwnerReason(0, 0))
+	as := func(uid int) identity { return identity{uid: uid} }
+	assert.Empty(t, linkOwnerReason(501, as(501)))
+	assert.Empty(t, linkOwnerReason(0, as(0)))
 	assert.Equal(t, "it is a symbolic link owned by uid 502, not by you (uid 501), and may link to one of your "+
-		"files: remove it, or make the link yourself if you trust the file it links to", linkOwnerReason(502, 501))
-	assert.Contains(t, linkOwnerReason(0, 501), "owned by uid 0", "root's link, followed by another user")
+		"files: remove it, or make the link yourself if you trust the file it links to", linkOwnerReason(502, as(501)))
+	assert.Contains(t, linkOwnerReason(0, as(501)), "owned by uid 0", "root's link, followed by another user")
 }
 
 // TestWriteKeys_NotThroughALinkPutInTheWorkingDirectoryAfterTheRead pins

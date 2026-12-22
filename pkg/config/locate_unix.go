@@ -49,17 +49,73 @@ func untrustedFor(info os.FileInfo, id identity) string {
 
 // identity is whom the search reads a config file in the working directory
 // for (#2709 review round 6, 1): the user CargoShip runs as, uid, whose
-// primary group is gid.
+// primary group is gid, and (review round 6, 5) under sudo the user who ran
+// it, sudoUID, whose primary group is sudoGID, each 0 for none.
 type identity struct {
-	uid, gid int
+	uid, gid         int
+	sudoUID, sudoGID int
 	// ownGroup reports whether gid is a group of uid's alone
 	// (userPrivateGroup).
 	ownGroup func(uid, gid int) bool
 }
 
-// currentIdentity is the identity of the process: its effective uid and gid.
+// currentIdentity is the identity of the process: its effective uid and
+// gid, and the user who ran it under sudo (identityOf).
 func currentIdentity() identity {
-	return identity{uid: os.Geteuid(), gid: os.Getegid(), ownGroup: userPrivateGroup}
+	return identityOf(os.Geteuid(), os.Getegid(), os.Getenv)
+}
+
+// identityOf is the identity of a process of effective uid euid and gid
+// egid, whose environment getenv reads. #2709 review round 6, 5: run as
+// root with SUDO_UID set to a uid, as sudo sets it, the user who ran sudo
+// owns the files the search reads too, as git's safe.directory takes them:
+// "sudo cargoship upload" run in the user's own project read none of its
+// ./.cargoship.yaml, root's not being. SUDO_GID is that user's primary
+// group. A uid that isn't a number, is 0, root's own, or is 4294967295,
+// which is -1 as a uid_t, is none; so is any for a process that isn't
+// root's, since anyone can set SUDO_UID.
+func identityOf(euid, egid int, getenv func(string) string) identity {
+	id := identity{uid: euid, gid: egid, ownGroup: userPrivateGroup}
+	if euid != 0 {
+		return id
+	}
+	if u, ok := sudoID(getenv("SUDO_UID")); ok {
+		id.sudoUID = u
+		if g, ok := sudoID(getenv("SUDO_GID")); ok {
+			id.sudoGID = g
+		}
+	}
+	return id
+}
+
+// sudoID parses s, a uid or gid sudo set in the environment, and reports
+// whether it is one: a decimal uid_t other than 0, root's, and 4294967295,
+// which is -1.
+func sudoID(s string) (int, bool) {
+	n, err := strconv.ParseUint(s, 10, 32)
+	if err != nil || n == 0 || n == 1<<32-1 {
+		return 0, false
+	}
+	return int(n), true
+}
+
+// owns reports whether owner is the user id reads for, or the user who ran
+// it under sudo.
+func (id identity) owns(owner int) bool {
+	return owner == id.uid || (id.sudoUID > 0 && owner == id.sudoUID)
+}
+
+// ownGroupOf reports whether group, the group of a file owned by owner, a
+// user id owns, is that user's own: their primary group, and a group of
+// theirs alone (ownGroup).
+func (id identity) ownGroupOf(owner, group int) bool {
+	if owner != id.uid && (id.sudoGID == 0 || group != id.sudoGID) {
+		return false
+	}
+	if owner == id.uid && group != id.gid {
+		return false
+	}
+	return id.ownGroup(owner, group)
 }
 
 // userPrivateGroup reports whether gid is a group of uid's alone, as the
@@ -92,16 +148,16 @@ func linkReason(_ string, link os.FileInfo) string {
 	if !ok {
 		return "it is a symbolic link, and CargoShip can't tell who owns it"
 	}
-	return linkOwnerReason(int(st.Uid), os.Geteuid())
+	return linkOwnerReason(int(st.Uid), currentIdentity())
 }
 
 // linkOwnerReason is linkReason of a symbolic link owned by uid owner,
-// followed by uid me.
-func linkOwnerReason(owner, me int) string {
-	if owner == me {
+// followed for id.
+func linkOwnerReason(owner int, id identity) string {
+	if id.owns(owner) {
 		return ""
 	}
-	return "it is a symbolic link " + ownedBy(owner, me) + linkAdvice
+	return "it is a symbolic link " + ownedBy(owner, id) + linkAdvice
 }
 
 // hardLinks is how many hard links the file of which info is what os.Lstat
@@ -113,9 +169,12 @@ func hardLinks(info os.FileInfo) uint64 {
 	return 1
 }
 
-// ownedBy says that uid owner, not me, owns a file.
-func ownedBy(owner, me int) string {
-	return fmt.Sprintf("owned by uid %d, not by you (uid %d)", owner, me)
+// ownedBy says that uid owner, not the user id reads for, owns a file.
+func ownedBy(owner int, id identity) string {
+	if id.sudoUID > 0 {
+		return fmt.Sprintf("owned by uid %d, not by you (uid %d, run by uid %d with sudo)", owner, id.uid, id.sudoUID)
+	}
+	return fmt.Sprintf("owned by uid %d, not by you (uid %d)", owner, id.uid)
 }
 
 // modeReason is untrustedConfig of a file with permission bits perm, owned
@@ -131,15 +190,15 @@ func ownedBy(owner, me int) string {
 // always, as is every file on a FAT, exFAT or SMB mount, which shows each
 // file as 0777.
 func modeReason(perm os.FileMode, owner, group int, id identity) string {
-	if owner != id.uid {
-		return "it is " + ownedBy(owner, id.uid) + ": move its settings to ~/.cargoship.yaml if you trust them"
+	if !id.owns(owner) {
+		return "it is " + ownedBy(owner, id) + ": move its settings to ~/.cargoship.yaml if you trust them"
 	}
 	switch {
 	case perm&0o002 != 0:
 		return fmt.Sprintf("others can write to it (mode %04o), as every file on a FAT, exFAT or SMB mount shows, "+
 			"so none of its settings apply: run chmod o-w on it to have it read, or move its settings to "+
 			"~/.cargoship.yaml", perm)
-	case perm&0o020 != 0 && (group != id.gid || !id.ownGroup(id.uid, group)):
+	case perm&0o020 != 0 && !id.ownGroupOf(owner, group):
 		return fmt.Sprintf("its group, gid %d, which isn't a group of yours alone, can write to it (mode %04o), so "+
 			"none of its settings apply: run chmod g-w on it to have it read", group, perm)
 	}

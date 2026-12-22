@@ -221,3 +221,97 @@ func TestResolveConfigFile_SaysOfAnotherFormatWhenItSkips(t *testing.T) {
 	assert.Nil(t, cf)
 	assert.Contains(t, w, "ignoring "+toml)
 }
+
+// TestIdentityOf pins #2709 review round 6, 5: run as root under sudo, the
+// search reads for the user who ran sudo too, as SUDO_UID and SUDO_GID name
+// them; a uid that isn't one, root's, and SUDO_UID for a process that isn't
+// root's, which anyone can set, name no one (0).
+func TestIdentityOf(t *testing.T) {
+	env := func(uid, gid string) func(string) string {
+		return func(k string) string { return map[string]string{"SUDO_UID": uid, "SUDO_GID": gid}[k] }
+	}
+	for _, tc := range []struct {
+		name             string
+		euid             int
+		uid, gid         string
+		sudoUID, sudoGID int
+	}{
+		{name: "sudo", euid: 0, uid: "1000", gid: "1000", sudoUID: 1000, sudoGID: 1000},
+		{name: "no SUDO_GID", euid: 0, uid: "501", sudoUID: 501},
+		{name: "not sudo", euid: 0},
+		{name: "not root", euid: 1000, uid: "501", gid: "20"},
+		{name: "root's own sudo", euid: 0, uid: "0", gid: "0"},
+		{name: "-1 as a uid_t", euid: 0, uid: "4294967295", gid: "4294967295"},
+		{name: "not a uid", euid: 0, uid: "-5", gid: "x"},
+		{name: "above a uid_t", euid: 0, uid: "4294967296"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := identityOf(tc.euid, 7, env(tc.uid, tc.gid))
+			assert.Equal(t, tc.euid, id.uid)
+			assert.Equal(t, 7, id.gid)
+			assert.Equal(t, tc.sudoUID, id.sudoUID)
+			assert.Equal(t, tc.sudoGID, id.sudoGID)
+		})
+	}
+}
+
+// TestModeReason_UnderSudo pins #2709 review round 6, 5: under sudo, a file
+// owned by the user who ran it is read, and one its own group can write to
+// when that group is theirs; one owned by anyone else isn't, and the
+// warning names both users. A link the user who ran sudo owns is followed.
+func TestModeReason_UnderSudo(t *testing.T) {
+	const user = 1000
+	ownGroup := func(u, g int) bool { return u == user && g == user }
+	sudo := identity{uid: 0, gid: 0, sudoUID: user, sudoGID: user, ownGroup: ownGroup}
+	root := identity{uid: 0, gid: 0, ownGroup: ownGroup}
+
+	assert.Empty(t, modeReason(0o644, user, user, sudo), "the user's own file under sudo")
+	assert.Empty(t, modeReason(0o664, user, user, sudo), "and their own group's")
+	assert.Contains(t, modeReason(0o664, user, 20, sudo), "its group, gid 20")
+	assert.Contains(t, modeReason(0o666, user, user, sudo), "others can write to it")
+	assert.Empty(t, modeReason(0o644, 0, 0, sudo), "root's own file")
+	assert.Equal(t, "it is owned by uid 1001, not by you (uid 0, run by uid 1000 with sudo): move its settings to "+
+		"~/.cargoship.yaml if you trust them", modeReason(0o644, 1001, 1001, sudo))
+	assert.Equal(t, "it is owned by uid 1000, not by you (uid 0): move its settings to ~/.cargoship.yaml if you "+
+		"trust them", modeReason(0o644, user, user, root), "root without sudo")
+
+	assert.Empty(t, linkOwnerReason(user, sudo))
+	assert.Empty(t, linkOwnerReason(0, sudo))
+	assert.Contains(t, linkOwnerReason(1001, sudo), "owned by uid 1001, not by you (uid 0, run by uid 1000 with sudo)")
+	assert.Contains(t, linkOwnerReason(user, root), "owned by uid 1000, not by you (uid 0)")
+}
+
+// TestLoadConfigFile_UnderSudo pins #2709 review round 6, 5 through the
+// search: "sudo cargoship …" run in a project of the user's read none of
+// its ./.cargoship.yaml, owned by the user, not root. It is read now, as
+// git's safe.directory reads a repository the user who ran sudo owns.
+func TestLoadConfigFile_UnderSudo(t *testing.T) {
+	_, cwd := isolate(t)
+	p := filepath.Join(cwd, ".cargoship.yaml")
+	require.NoError(t, os.WriteFile(p, []byte("security:\n  require_encryption: true\n"), 0o600))
+	me := os.Geteuid()
+	search := func(id identity) cwdSearch {
+		s := theCwdSearch()
+		s.untrusted = func(_ *os.File, info os.FileInfo) string { return untrustedFor(info, id) }
+		return s
+	}
+	asRoot := func(getenv func(string) string) identity { return identityOf(0, 0, getenv) }
+
+	cf, w, err := findConfigFile("", search(asRoot(func(k string) string {
+		return map[string]string{"SUDO_UID": strconv.Itoa(me)}[k]
+	})), true)
+	require.NoError(t, err)
+	require.NotNil(t, cf, "the file of the user who ran sudo is skipped: %s", w)
+	assert.Empty(t, w)
+	s, err := cf.Settings()
+	require.NoError(t, err)
+	assert.True(t, s.RequireEncryption)
+
+	if me == 0 {
+		return // root's own file is read without sudo too
+	}
+	cf, w, err = findConfigFile("", search(asRoot(func(string) string { return "" })), true)
+	require.NoError(t, err)
+	assert.Nil(t, cf, "another user's file is read by root without sudo")
+	assert.Contains(t, w, "owned by uid "+strconv.Itoa(me)+", not by you (uid 0)")
+}
