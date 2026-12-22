@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -360,6 +361,48 @@ func TestExtract_AnArchiveWithinMaxBytesExtracts(t *testing.T) {
 			MaxBytes: -1})
 		if err == nil || !strings.Contains(err.Error(), "MaxBytes") {
 			t.Errorf("a negative MaxBytes: %v", err)
+		}
+	})
+}
+
+// TestExtract_AnEntryThatReplacesAFileIsCreditedBack pins the #2744
+// review's second finding. An entry that overwrites a regular file was
+// charged in full, with no credit for the bytes it replaces, so an appended
+// tar (tar -r, tar -u) holding data.bin twice failed when the two versions
+// together passed the limit, though one is all the extraction leaves. A
+// hard link that replaces a file gives back its bytes too, but only where
+// the file had no other link, since removing one that has frees nothing.
+func TestExtract_AnEntryThatReplacesAFileIsCreditedBack(t *testing.T) {
+	const mib = 1 << 20
+
+	t.Run("a file appended twice", func(t *testing.T) {
+		archive := tar2736(t, true, entry2736{name: "data.bin", size: 4 * mib}, entry2736{name: "data.bin", size: 3 * mib})
+		dir, stats, err := extract2736(t, archive, "appended.tar.zst", 5*mib, true, nil, nil)
+		if err != nil {
+			t.Fatalf("an appended tar whose last data.bin fits a 5 MiB limit failed: %v", err)
+		}
+		if got := written2736(t, dir); got != 3*mib || stats.FilesExtracted != 2 {
+			t.Errorf("extracted %d entries, leaving %d bytes, want 2 leaving %d", stats.FilesExtracted, got, 3*mib)
+		}
+	})
+
+	t.Run("a hard link over a file", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("a file's link count isn't read on Windows, so the hard link isn't credited")
+		}
+		archive := tar2736(t, true, entry2736{name: "b.bin", size: mib}, entry2736{name: "a.bin", size: 4 * mib},
+			entry2736{name: "a.bin", link: "b.bin"}, entry2736{name: "c.bin", size: 4 * mib})
+		if _, _, err := extract2736(t, archive, "relinked.tar.zst", 6*mib, true, nil, nil); err != nil {
+			t.Errorf("a hard link that replaced a 4 MiB file wasn't credited: %v", err)
+		}
+	})
+
+	t.Run("a hard link over a file another links to", func(t *testing.T) {
+		archive := tar2736(t, true, entry2736{name: "a.bin", size: 4 * mib}, entry2736{name: "b.bin", link: "a.bin"},
+			entry2736{name: "b.bin", link: "a.bin"}, entry2736{name: "c.bin", size: 4 * mib})
+		_, _, err := extract2736(t, archive, "linked-twice.tar.zst", 6*mib, true, nil, nil)
+		if !errors.Is(err, ErrMaxBytes) {
+			t.Errorf("removing a link whose file another names was credited, so 8 MiB fit 6: %v", err)
 		}
 	})
 }
