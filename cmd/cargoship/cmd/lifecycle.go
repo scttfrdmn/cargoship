@@ -829,6 +829,12 @@ Examples:
 // key is in when key is a copy of a direct file a resume kept there
 // (manifest.CleanedCopyKey), with cleaned set, and nested whether it is in an
 // upload root below the upload's own there.
+//
+// #2738: refused is why a read refuses the file key resolves to
+// (manifest.ObjectKeys.CompactedRootErr): its read found another upload's
+// manifest in the root where its upload stored it, or couldn't check. It is
+// read under the prefix as typed, as the readers read it; when it isn't
+// stored there, tagDataObject fails it with refused, not as a missing object.
 type dataObject struct {
 	key          string
 	alts         []string
@@ -837,6 +843,7 @@ type dataObject struct {
 	root         bool
 	copyRoot     string
 	nested       bool
+	refused      error
 }
 
 // dataObjectKeys returns the distinct data objects the manifests reference:
@@ -861,7 +868,8 @@ func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []dataObj
 			return
 		}
 		seen[k] = true
-		o := dataObject{key: k, cleaned: at.InCleanedPrefix(k), own: at.OwnObjectInCleanedPrefix(k), root: at.CompactedRootFile(k)}
+		o := dataObject{key: k, cleaned: at.InCleanedPrefix(k), own: at.OwnObjectInCleanedPrefix(k), root: at.CompactedRootFile(k),
+			refused: at.CompactedRootErr(k)}
 		for _, alt := range at.Alternates(k) {
 			if !isManifestObjectKey(alt) {
 				o.alts = append(o.alts, alt)
@@ -1049,7 +1057,8 @@ func storedCopies(ctx context.Context, api objectTaggingAPI, stored *manifest.St
 // is never tagged: an upload stored there may have no manifest yet (#1691).
 // #2689 review, 3: nor is a file of an upload a prune merged into a
 // compacted version (o.root): a manifest planted under the prefix as typed
-// can claim that upload's root.
+// can claim that upload's root. #2738: one a read refuses (o.refused) is
+// read under the prefix as typed, and fails with why when it isn't there.
 func tagDataObject(ctx context.Context, api objectTaggingAPI, stored *manifest.StoredUploads, bucket string, o dataObject, dryRun bool) (bool, error) {
 	if o.root {
 		return false, fmt.Errorf("stored by a release before v0.52.0 under the prefix with its // or . or .. collapsed, "+
@@ -1065,6 +1074,9 @@ func tagDataObject(ctx context.Context, api objectTaggingAPI, stored *manifest.S
 		return api.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String(bucket), Key: aws.String(k)})
 	})
 	if err != nil {
+		if o.refused != nil && manifest.IsNotFound(err) {
+			return false, fmt.Errorf("not tagged at %s, where nothing is stored: %w", o.key, o.refused) // #2738
+		}
 		return false, fmt.Errorf("read tags: %w", err)
 	}
 	if at != o.key && at != o.twin || o.cleaned {

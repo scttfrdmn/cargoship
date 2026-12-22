@@ -696,6 +696,10 @@ Examples:
 			if gone > 0 {
 				fmt.Printf("   Already gone:     %d data object(s) the manifest names are not in S3\n", gone)
 			}
+			if n, why := refusedDataObjects(m, prefix); n > 0 { // #2738
+				fmt.Printf("   Not read:         %d file(s) the manifest names that a read refuses, left where they "+
+					"are stored: %v\n", n, why)
+			}
 			if outside > 0 { // #2567 review round 2, D1: named by the roots, which hold uploads/<id>/ in their keys
 				at := make([]string, len(listedRoots))
 				for i, r := range listedRoots {
@@ -1460,9 +1464,16 @@ func resolveAt(at *manifest.ObjectKeys, key string) string {
 // under one of them, and returns how many have none, outside, which aren't
 // looked for: a copy's partial manifest names the original's, and each was
 // counted gone (#2567 review, I1).
+//
+// #2738: a file a read refuses (manifest.ObjectKeys.CompactedRootErr) is
+// read under the prefix as typed, where nothing was stored, so it is at none
+// of its keys, and was counted gone while it stays stored where its upload
+// stored it. It is refusedDataObjects', and not counted here.
 func missingDataObjects(m *manifest.Manifest, readPrefix string, present existingSet, roots []string) (gone, outside int) {
+	at := manifest.NewObjectKeys(m, readPrefix)
 	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
 		switch {
+		case at.CompactedRootErr(g[0]) != nil:
 		case roots != nil && len(underRoots(g, roots)) == 0:
 			outside++
 		case len(present.only(g)) == 0:
@@ -1470,6 +1481,25 @@ func missingDataObjects(m *manifest.Manifest, readPrefix string, present existin
 		}
 	}
 	return gone, outside
+}
+
+// refusedDataObjects counts the files of m, read from readPrefix, that a read
+// refuses (manifest.ObjectKeys.CompactedRootErr), and returns why the first
+// is: a direct upload before #2052 stored them under the prefix as path.Join
+// cleaned it, where they may be another upload's (#2689, #2738). Delete
+// leaves them where they are stored, and says so (#2738): it said they were
+// already gone.
+func refusedDataObjects(m *manifest.Manifest, readPrefix string) (n int, why error) {
+	at := manifest.NewObjectKeys(m, readPrefix)
+	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
+		if err := at.CompactedRootErr(g[0]); err != nil {
+			n++
+			if why == nil {
+				why = err
+			}
+		}
+	}
+	return n, why
 }
 
 // existingSet maps the key of each object that exists to its size.

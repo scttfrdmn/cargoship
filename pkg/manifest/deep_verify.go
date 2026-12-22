@@ -653,8 +653,10 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 		// #2052, #2088 review H1: judged by the version that recorded it.
 		// #2689: or a compacted version's of an upload a prune merged into
 		// it, as its read judged, unless another entry records its key too
-		// (sharedAncestorKeys, review round 8).
-		if f.cleanedKey || (f.ancestorKey && !shared[f.S3Key]) || cleanedFileKey(m, f) {
+		// (sharedAncestorKeys, review round 8). #2738: and never one its
+		// read refused, as its root holds another upload's manifest
+		// (markOwnCleanedRoots): it is read under the prefix as typed.
+		if f.ancestorErr == nil && (f.cleanedKey || (f.ancestorKey && !shared[f.S3Key]) || cleanedFileKey(m, f)) {
 			if k.cleaned == nil {
 				k.cleaned, k.outside, k.ownShaped = map[string]bool{}, map[string]bool{}, map[string]bool{}
 			}

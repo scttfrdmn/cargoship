@@ -1231,6 +1231,37 @@ denies `s3:PutObject` unless `s3:x-amz-server-side-encryption` is `aws:kms`.
 - Enable **CloudTrail** for a KMS audit trail.
 :::
 
+## Prefixes that path.Join cleans
+
+A direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or `..`
+segment, such as `s3://b/x//y`, stored its manifests under `x//y` and its files
+under the prefix as `path.Join` cleaned it, `x/y/uploads/{upload-id}/…`, where the
+uploads stored at `x/y` keep theirs ([archive layout](/reference/format/archive-layout)).
+Since v0.52.0 a version reads its own files there by its upload ID, and since
+v0.55.0 a compacted version reads there the files a prune before v0.52.0 merged
+into it, by the SHA-256 each records. Neither binds a file to the version against
+someone who may write under `x//y`:
+
+- **What is checked.** A version's own files aren't read there when their root
+  holds an upload's manifest: an upload stored at `x/y` with that ID owns them, and
+  the readers refuse them, naming that manifest
+  ([#2738](https://github.com/scttfrdmn/cargoship/issues/2738)). A merged file isn't
+  read there when any upload's manifest is stored at `x/y`
+  ([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). A listing that S3
+  refuses reads a version's own files as v0.54.0 did, and refuses the merged ones.
+- **What no reader can tell.** Someone who may write under `x//y/uploads/{upload-id}/`
+  can store a manifest there that claims `{upload-id}`, a direct upload before
+  v0.52.0 whose own manifest a `dataset prune` before v0.52.0 removed, and read its
+  files under `x/y/uploads/{upload-id}/` as that upload's. Someone who can read a
+  file, or a manifest that records its SHA-256, can record that SHA-256 in a
+  manifest of their own, so the checksum binds a merged file only against someone
+  who can read neither. A file's location binds it then, as it binds every file
+  whose entry records no SHA-256.
+- **What to grant.** Deny `s3:PutObject` on the prefix's other spellings (`x//y/*`,
+  `x/./y/*`, and any other that `path.Join` cleans to `x/y`) to anyone who isn't
+  allowed to read `x/y`. Then no manifest under those spellings can be written by
+  someone the files under `x/y` aren't already readable by.
+
 ## What each credential can do
 
 | Identity | Can | Can't |

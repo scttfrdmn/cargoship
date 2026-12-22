@@ -181,14 +181,17 @@ shell's `get`, `cat` and `head`, and `verify --deep`. Restore keeps
 the file in a temporary file until it is checked, so one that doesn't match
 leaves nothing at the destination. `verify` without `--deep` reads no data, as
 for any upload: it says how many such files the version holds
-([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). The checksum,
-not the location, binds the file to the dataset: no listing can tell whether a
-dataset stored at the cleaned prefix owns it, since one synced to `x/./y` or
-`x///y` keeps its manifests under that spelling, and an upload that hasn't
-saved its first manifest has none. A manifest written under `x//y` by someone
-who can't read the file can't record its SHA-256, which no ETag gives; someone
-who can read it could copy its bytes under `x//y` anyway. A file whose entry
-records no SHA-256 is read under the prefix as typed, where nothing was stored.
+([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). No listing can
+tell whether a dataset stored at the cleaned prefix owns such a file, since one
+synced to `x/./y` or `x///y` keeps its manifests under that spelling, and an
+upload that hasn't saved its first manifest has none. The SHA-256 binds the file
+to the dataset only against someone who can read neither the file nor a manifest
+that records its SHA-256, which no ETag gives. Someone who can read either can
+record it in a manifest they write under `x//y`, and then only the location
+binds the file, as it binds every file whose entry records no SHA-256
+([#2738](https://github.com/scttfrdmn/cargoship/issues/2738), and the limits
+below). A merged file whose entry records no SHA-256 is read under the prefix as
+typed, where nothing was stored.
 As a first filter, such a file is not read there when an upload's manifest is
 stored under the cleaned prefix, or under it with a leading slash
 (`/x/y/uploads/` and `/x/y//uploads/`, where a release before v0.44.0 stored a
@@ -207,7 +210,44 @@ permission it needs (`s3:ListBucket` for `x/y/uploads/`, `x/y//uploads/`,
 file alone, for either reason, naming it, downloads the job's other files,
 exits `1`, and keeps the job ready, so a retrieval already paid for isn't
 lost. `verify` without `--deep` reads none of
-them, so it checks the manifest as usual and prints that reason as a warning. Delete, prune and lifecycle never remove or tag such a file,
+them, so it checks the manifest as usual and prints that reason as a warning.
+
+A version's own files, which a direct upload before v0.52.0 stored in its own
+root under the cleaned prefix (`x/y/uploads/{its upload-id}/files/…`), are read
+there by its upload ID alone, whether or not their entries record a SHA-256,
+since v0.52.0 (#2052). Since v0.55.0 they aren't read there when that root holds
+an upload's manifest object (as named above) directly in it:
+`x/y/uploads/{upload-id}/`, or the same root under `x/y//uploads/`,
+`/x/y/uploads/` or `/x/y//uploads/`. Such a root is that of an upload stored at
+the cleaned prefix with that ID, whose files they are; a manifest under `x//y`
+that claims its ID doesn't own them. Restore, browse, `verify --deep`, download,
+`restore jobs download` and shell's `get` and `cat` refuse them before they read
+anything, naming that manifest, and no flag makes cargoship read them from that
+version. `delete` leaves them where they are stored and says so; it said they
+were already gone. `lifecycle tag-existing` doesn't tag them, and fails with
+the refusal. A real direct upload before v0.52.0 kept its manifests under
+`x//y`, so its root under `x/y` holds none, unless it is one from v0.31.0 to
+v0.43.x whose source held a file with a manifest object's name at its root,
+such as `manifest.json`, which it stored in that root beside its other files:
+that upload's files are refused too, as nothing in the root tells that file from
+another upload's manifest. Copy them with an S3 client from the root the refusal
+names. When the listing of that root fails, as it does for a role whose
+`s3:ListBucket` covers only `x//y`, the files are read there as v0.54.0 read
+them: the listing can't tell, and refusing them would refuse such a role every
+real upload's files ([#2738](https://github.com/scttfrdmn/cargoship/issues/2738)).
+
+What no reader can tell apart: someone who may write under
+`x//y/uploads/{upload-id}/` can store a manifest there that claims upload
+`{upload-id}`, a direct upload before v0.52.0 whose files are under
+`x/y/uploads/{upload-id}/` and whose own manifest a `dataset prune` before v0.52.0
+removed, and read those files as that upload's; and someone who can read a
+compacted version's manifest can record the SHA-256 of the files it merged. To
+close both, deny `s3:PutObject` on the prefix's other spellings (`x//y/*`,
+`x/./y/*`, and any other that cleans to `x/y`) to anyone not allowed to read
+`x/y`. See [Security model](/project/security#prefixes-that-path-join-cleans).
+
+Delete, prune and lifecycle never remove or tag a merged file read under the
+cleaned prefix,
 and say so: a manifest written under `x//y` can name those files too. Those commands
 treat such a file as one at an earlier release's key,
 and never remove or tag one there whose key has the shape of an upload's chunk

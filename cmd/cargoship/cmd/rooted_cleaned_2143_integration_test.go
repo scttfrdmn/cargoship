@@ -235,7 +235,8 @@ func TestPrune_ADatasetWithARootedDirectVersionWhoseFilesPathJoinStoredApart(t *
 // x/y/uploads/<id>/, failed to tag every one, and exited 1. It tags them
 // where they are, under #2088 review H1's binding: not while the root they
 // are in holds an upload's manifest, as the root of an upload a release
-// before v0.44.0 stored for s3://b//x/y with the same ID does.
+// before v0.44.0 stored for s3://b//x/y with the same ID does. #2738: the
+// read of the manifest finds that one, and refuses them.
 func TestTagExisting_TagsARootedDirectUploadsFilesWherePathJoinStoredThem(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -261,7 +262,8 @@ func TestTagExisting_TagsARootedDirectUploadsFilesWherePathJoinStoredThem(t *tes
 			out, err := e.tagExisting(t, "x//y")
 			if tc.manifest {
 				require.Error(t, err, out)
-				assert.Contains(t, out, "one is stored at /x/y/uploads/"+id+"/", "it names the root")
+				// #2738: the read refuses them first, naming the manifest.
+				assert.Contains(t, out, "an upload's manifest is stored at s3://"+e.bucket+"//x/y/uploads/"+id+"/", "it names the root")
 			} else {
 				require.NoError(t, err, out)
 			}

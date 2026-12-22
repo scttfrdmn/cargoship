@@ -1,0 +1,172 @@
+package manifest
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"weak"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/scttfrdmn/cargoship/internal/s3list"
+)
+
+// markOwnCleanedRoots refuses each file of m, read from readPrefix in bucket
+// with c, that a direct upload before #2052 stored for m's own upload under
+// m's prefix as path.Join cleaned it (cleanedFileKey), when an upload's
+// manifest is stored in that upload's root there: "<cleaned>/uploads/<id>/",
+// or one of the other uploads/ trees of the datasets stored at the cleaned
+// prefix (compactedRootTrees), with m's upload ID (#2738). Such a root is
+// the root of an upload stored at the cleaned prefix, whose files those are,
+// not m's: a manifest planted under the prefix as typed, x//y, that claims
+// that upload's ID read them, since #2052, with no checksum, which no such
+// read requires. The file is read under the prefix as typed, where nothing
+// was stored, and the readers refuse it, naming that manifest
+// (cleanedRootHeldError), as a compacted version's merged file is refused
+// when a dataset is stored at the cleaned prefix (markCompactedAncestors).
+//
+// A real direct upload before #2052 stores its manifests under the prefix
+// as typed, and its files in that root, which holds no manifest of its own.
+// One from v0.31.0 to v0.43.x stored its files directly in the root, with no
+// files/ directory, so one whose source held a file with a manifest object's
+// name there, such as manifest.json, is refused too: what is stored in the
+// root can't tell that file from another upload's manifest, and m, which can
+// name any object of the root by a path it claims, can't vouch for it.
+//
+// It is the readPrefix rule markCompactedAncestors takes: a read from another
+// prefix, or from the cleaned prefix itself, as a copy of the dataset there
+// is read, reads nothing in that root, so nothing is listed. A listing that
+// fails, S3's refusal included, leaves the files read as v0.54.0 read them:
+// it can't tell, and no role was refused them before.
+func markOwnCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) {
+	cleaned := cleanedPrefix(m.Prefix)
+	if c == nil || cleaned == "" || !IsUploadIDSegment(m.UploadID) || cleanedPath(readPrefix) != cleanedPath(m.Prefix) ||
+		NormalizePrefix(readPrefix) == cleaned {
+		return
+	}
+	var own []*FileEntry
+	for i := range m.Files {
+		if f := &m.Files[i]; f.ancestorErr == nil && cleanedFileKey(m, f) {
+			own = append(own, f)
+		}
+	}
+	if len(own) == 0 {
+		return
+	}
+	held, err := cachedRootHoldsManifest(ctx, c, bucket, cleaned, m.UploadID)
+	if err != nil || held == "" {
+		return
+	}
+	files := UploadsPrefix(cleaned) + m.UploadID + "/"
+	if IsRootedPrefix(m.Prefix) && !m.readUnrooted && NormalizePrefix(readPrefix) == NormalizePrefix(m.Prefix) {
+		files = "/" + files // read as stored, rooted (#2143)
+	}
+	for _, f := range own {
+		f.ancestorErr = &cleanedRootHeldError{bucket: bucket, prefix: m.Prefix, cleaned: cleaned, version: m.UploadID,
+			files: files, manifest: held}
+	}
+}
+
+// rootHoldsManifest returns the key of an object with a manifest object's
+// name (IsManifestObjectName) directly in upload root id of any uploads/
+// tree of the datasets stored at prefix (compactedRootTrees), the first it
+// finds, and "" for none (markOwnCleanedRoots). It lists, in each, only the
+// names a manifest object can have: those that start with "manifest", one
+// level down.
+func rootHoldsManifest(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, id string) (string, error) {
+	for _, tree := range compactedRootTrees(prefix) {
+		root := tree + id + "/"
+		in := &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root + manifestName),
+			Delimiter: aws.String("/")}
+		for {
+			out, err := s3list.ListObjectsV2(ctx, c, in)
+			if err != nil {
+				return "", fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+			}
+			for _, o := range out.Contents {
+				key := aws.ToString(o.Key)
+				if name, ok := strings.CutPrefix(key, root); ok && IsManifestObjectName(name) {
+					return key, nil
+				}
+			}
+			if !aws.ToBool(out.IsTruncated) {
+				break
+			}
+			next := aws.ToString(out.NextContinuationToken)
+			if next == "" || next == aws.ToString(in.ContinuationToken) {
+				return "", fmt.Errorf("list s3://%s/%s: S3 said more objects follow, but gave no way on", bucket, root)
+			}
+			in.ContinuationToken = aws.String(next)
+		}
+	}
+	return "", nil
+}
+
+// rootVerdicts holds the verdicts of rootHoldsManifest this process reached,
+// per S3 client, bucket, prefix and upload ID (cachedRootHoldsManifest).
+var rootVerdicts struct {
+	sync.Mutex
+	of map[rootVerdictKey]string
+}
+
+// rootVerdictKey is what a verdict of rootVerdicts is of, its client held
+// weakly, as heldVerdictKey holds one.
+type rootVerdictKey struct {
+	client             weak.Pointer[s3.Client]
+	bucket, prefix, id string
+}
+
+// cachedRootHoldsManifest is rootHoldsManifest, reached once in the process
+// for each S3 client c, bucket, prefix and upload ID, as
+// cachedPrefixHoldsUpload is: every read of a version, each version of a
+// chain and each shell command, would list its root again. An error isn't
+// kept. A verdict that none is held can't go stale to a reader's cost: an
+// upload stored at the prefix since has an ID no manifest read before it
+// could know to claim. A client that isn't an *s3.Client lists each time.
+func cachedRootHoldsManifest(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, id string) (string, error) {
+	client, ok := c.(*s3.Client)
+	if !ok || client == nil {
+		return rootHoldsManifest(ctx, c, bucket, prefix, id)
+	}
+	key := rootVerdictKey{client: weak.Make(client), bucket: bucket, prefix: prefix, id: id}
+	rootVerdicts.Lock()
+	held, seen := rootVerdicts.of[key]
+	rootVerdicts.Unlock()
+	if seen {
+		return held, nil
+	}
+	held, err := rootHoldsManifest(ctx, c, bucket, prefix, id)
+	if err != nil {
+		return held, err
+	}
+	rootVerdicts.Lock()
+	defer rootVerdicts.Unlock()
+	if rootVerdicts.of == nil || len(rootVerdicts.of) >= maxHeldVerdicts {
+		rootVerdicts.of = map[rootVerdictKey]string{}
+	}
+	rootVerdicts.of[key] = held
+	return held, nil
+}
+
+// cleanedRootHeldError is why a read doesn't read a file a direct upload
+// before #2052 stored for the version's own upload under its prefix as
+// path.Join cleaned it (markOwnCleanedRoots, #2738): an upload's manifest is
+// stored at manifest, in that upload's root, files, so the files there are
+// that upload's.
+type cleanedRootHeldError struct {
+	bucket, prefix, cleaned string
+	version, files          string
+	manifest                string
+}
+
+func (e *cleanedRootHeldError) Error() string {
+	return fmt.Sprintf("can't read the files of upload %s under s3://%s/%s, where a direct upload before v0.52.0 "+
+		"to s3://%s/%s stored them: an upload's manifest is stored at s3://%s/%s, so they are the files of an upload "+
+		"stored at the prefix %s, which this version, recorded under %q, doesn't own. No flag makes cargoship read "+
+		"them from this version. Restore its other files by path. If that object is a file of this upload's own, as "+
+		"a direct upload from v0.31.0 to v0.43.x stored a source file named like a manifest beside the others, copy "+
+		"them from s3://%s/%s with an S3 client (#2738)",
+		e.version, e.bucket, e.files, e.bucket, e.prefix, e.bucket, e.manifest, e.cleaned, e.prefix, e.bucket, e.files)
+}
