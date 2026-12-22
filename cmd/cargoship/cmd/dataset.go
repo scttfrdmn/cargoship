@@ -200,8 +200,10 @@ under more than one key, as after a change of key: write a full version
 (sync --force) first. The backup of the version's manifest, and an undo of a
 compaction, store it as it was stored when prune read it. A prune that can't
 tell how to store a compaction, as when the data that shows its key was
-stored over since its manifest, or can't store it under one key, refuses
-before it stores anything, in a dry run too, exit 1. The data a compaction
+stored over since its manifest, or, where the compaction is stored as its
+manifest is, that manifest is stored otherwise than when prune read it to
+back it up, or can't store it under one key, refuses before it stores
+anything, in a dry run too, exit 1. The data a compaction
 is judged by is what it names, not what a version superseded. A flag's
 effect is per run, and never launders: the compaction of a chain
 --trust-plaintext-manifest let a version of through, an older one too, is
@@ -2292,6 +2294,19 @@ func (t pruneTrust) storedSSE(ctx context.Context, g *manifest.ManifestStorageGu
 	// so where none of the data it names was found, as for a head planted to
 	// tombstone every file, which was stored under its planter's key
 	// unchecked. A sealed chain is stored as before.
+	//
+	// Round 9: the compaction is then stored as this HEAD found that
+	// manifest stored (sse), and its backup as the HEAD before the plan
+	// found it (origSSE), which the backup is checked against
+	// (sameStorage): the key judged must be the key each is stored under.
+	// The same bytes stored again under another key keep their ETag, so a
+	// writer who stored the manifest under the operator's key for this HEAD
+	// alone had the backup stored under its own, judged by no check.
+	if object == "" && !sameStorage(sse, origSSE) {
+		return manifest.StoredSSE{}, compactionChanged(merged.UploadID, fmt.Errorf("s3://%s/%s is stored %s now, and "+
+			"was stored %s when prune read it to back it up, and the compaction and its backup are stored as it is",
+			t.judge.bucket, key, storageOf(sse), storageOf(origSSE)))
+	}
 	if object == "" && unkeyed && sse.KMS() {
 		if err := t.refuseWritersKey(ctx, "its compaction, and the backup of its manifest,", merged, key,
 			sse.KMSKeyID); err != nil {

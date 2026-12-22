@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1156,4 +1157,67 @@ func TestPrune_KMSsStandingAnswerToAnAliasIsTheRefusal(t *testing.T) {
 		assert.Equal(t, int32(2), answered.Load(), "dry run %v: the answer, asked for once, is kept for the run", dry)
 	}
 	assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+}
+
+// TestPrune_TheBackupIsStoredUnderTheKeyJudged pins the #2697 review, round
+// 9: with none of the data a compaction names under a KMS key, the
+// compaction and its backup are stored as the version's manifest is, and
+// storedSSE judged the key a fresh HEAD of it reported, while the backup is
+// stored as the HEAD before found it. A writer who stores the head under
+// its own key, then the same bytes under the operator's for the second HEAD
+// alone, keeps the ETag, so the backup and its checked copy went under the
+// writer's key, which no check judged. Here a proxy answers those HEADs with
+// the two keys, in the order the run reads the manifest (the plan's HEAD,
+// then storedSSE's, then the compaction's, storedSSE's again, and the
+// backup's), as the writer's stores would: prune now refuses, exit 1, before
+// anything is stored, naming both keys.
+func TestPrune_TheBackupIsStoredUnderTheKeyJudged(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	const prefix = "compaction-backup-key-2697"
+	_, head := e.plainDataset2697(t, prefix)
+	writers, operators := e.newKey(t), e.newKey(t)
+	e.storeAgain2697(t, prefix, head.UploadID, nil, writers)
+
+	var mu sync.Mutex
+	heads := 0
+	// The operator's key for storedSSE's HEADs, the second and the
+	// fourth: the writer's for the plan's, the compaction's and the
+	// backup's.
+	lie := &raceStep{every: true, match: isManifestHead(head.UploadID),
+		serve: func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+			rec := httptest.NewRecorder()
+			next.ServeHTTP(rec, r)
+			mu.Lock()
+			heads++
+			n := heads
+			mu.Unlock()
+			for k, v := range rec.Header() {
+				w.Header()[k] = v
+			}
+			if n == 2 || n == 4 {
+				assert.Equal(t, writers, w.Header().Get("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id"))
+				w.Header().Set("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", operators)
+			}
+			w.WriteHeader(rec.Code)
+		}}
+	var backups atomic.Int32
+	backup := &raceStep{every: true,
+		match: func(r *http.Request) bool {
+			return r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, preCompactBackupSuffix)
+		},
+		serve: func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+			backups.Add(1)
+			next.ServeHTTP(w, r)
+		}}
+	raceProxy(t, lie, backup)
+	before := e.keys(t, prefix)
+	out, err := e.prune2614(t, prefix, head.DatasetID, "--kms-key-id", operators)
+	t.Log(out)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "under KMS key "+operators+" now, and was stored", "the key the HEAD judged")
+	assert.ErrorContains(t, err, "under KMS key "+writers+" when prune read it to back it up", "the key backed up")
+	assert.Zero(t, backups.Load(), "no backup is stored")
+	assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+	assert.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID), "the manifest is as it was")
 }
