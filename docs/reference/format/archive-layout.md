@@ -176,7 +176,13 @@ version's upload ID, which it records as its dataset ID. Since v0.55.0 they are
 read there when no upload's manifest is stored under the cleaned prefix, and
 under the prefix as typed otherwise, where nothing was stored, so a manifest
 written under `x//y` can't name the files of a dataset stored at `x/y`
-([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). Those commands
+([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). When the
+listing that decides this fails, as it does for a role whose `s3:ListBucket`
+covers only `x//y`, restore and verify refuse such a file, naming the listing
+and the permission it needs (`s3:ListBucket` for `x/y/uploads/` and
+`x/y//uploads/`). Delete, prune and lifecycle never remove or tag such a file,
+and say so: a manifest written under `x//y` can claim that version's dataset
+too. Those commands
 treat such a file as one at an earlier release's key,
 and never remove or tag one there whose key has the shape of an upload's chunk
 (`shard-{n}/…`) or manifest (`manifest.…`): it may be the object of an upload

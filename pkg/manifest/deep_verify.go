@@ -589,6 +589,10 @@ type ObjectKeys struct {
 	// read from (InCleanedPrefix), and ownShaped those of outside that name
 	// an upload's own object (OwnObjectInCleanedPrefix).
 	cleaned, outside, ownShaped map[string]bool
+	// compactedRoot holds those of outside that are a compacted version's
+	// files of its dataset root (CompactedRootFile, #2689), each with why
+	// its read couldn't check them, nil when it could (CompactedRootErr).
+	compactedRoot map[string]error
 	// recordedIn maps each key of an entry recorded under another prefix
 	// than recordedPrefix, or in another bucket than bucket, as a merged
 	// chain's older version may be (entryPrefix, #2151), to its own. The
@@ -664,6 +668,14 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 				if ownObjectShaped(cleanedPrefix(k.prefixOf(f.S3Key)), key) { // #2088 review, R2
 					k.ownShaped[key] = true
 				}
+			}
+			// #2689 review, 3: a file of a compacted version's root is
+			// read there, but never acted on (CompactedRootFile).
+			if f.ancestorKey && k.outside[key] {
+				if k.compactedRoot == nil {
+					k.compactedRoot = map[string]error{}
+				}
+				k.ownShaped[key], k.compactedRoot[key] = true, f.ancestorErr
 			}
 		}
 	}
@@ -880,8 +892,39 @@ func (k *ObjectKeys) InCleanedPrefix(key string) bool {
 // upload stores chunks before its first partial manifest (#1691). Delete,
 // prune and lifecycle never act on such a key: it is kept, as one another
 // upload may own.
+//
+// #2689 review, 3: so is each CompactedRootFile.
 func (k *ObjectKeys) OwnObjectInCleanedPrefix(key string) bool {
 	return k.ownShaped[key]
+}
+
+// CompactedRootFile reports whether key, one InCleanedPrefix reports, is a
+// file of the dataset root of a version a prune before v0.52.0 compacted,
+// read where a direct upload before #2052 stored it, in the root's uploads/
+// tree under the prefix as path.Join cleaned it, when no dataset is stored
+// at that prefix (#2689). Such a prune merged the root's entries into the
+// version it compacted and removed the root's manifest, so only that
+// version names the root's files.
+//
+// The dataset ID that ties the version to that root isn't bound to where
+// the manifest is read from: a manifest planted under the prefix as typed,
+// by a writer that may write nowhere else, can claim the root, name its
+// files, and be deleted by its writer, while the real compacted version
+// still reads them (#2689 review, 3). So OwnObjectInCleanedPrefix reports
+// each one too, and delete, prune and lifecycle keep it, and say so.
+func (k *ObjectKeys) CompactedRootFile(key string) bool {
+	_, ok := k.compactedRoot[key]
+	return ok
+}
+
+// CompactedRootErr returns why the read of the manifest couldn't tell
+// whether key, a CompactedRootFile, is its dataset's: the listing of the
+// cleaned prefix's uploads/ tree failed (#2689 review, 2). It names that
+// listing, and the permission that lets it run. Restore and verify refuse a
+// file with it. It is nil for a key that listing was made for, and for any
+// other key.
+func (k *ObjectKeys) CompactedRootErr(key string) error {
+	return k.compactedRoot[key]
 }
 
 // Alternates returns the other keys the object whose key is key may be stored

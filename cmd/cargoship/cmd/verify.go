@@ -224,6 +224,12 @@ Exit Codes:
 				if len(chain) > 1 {
 					eff = manifest.MergeChain(chain)
 				}
+				// #2689 review, 2: before it HEADs or reads a file it can't
+				// tell is the dataset's, with why, and the permission that
+				// lets it tell.
+				if err := compactedRootErr(eff, prefix); err != nil {
+					return fmt.Errorf("verification failed: %w", err)
+				}
 				fmt.Print(mixedRootsOf(chain, eff).warning(uploadID))
 				// #2017 review round 2: as list says it, on stderr.
 				_, _ = fmt.Fprint(cmd.ErrOrStderr(), spelledCopiesNote(uploadID, manifest.CopiesUnderRootSpellings(eff)))
@@ -1004,6 +1010,20 @@ func reportManifestStorage(storage manifestStorageVerdict) error {
 	}
 	fmt.Printf("\n❌ Deep verification FAIL — the manifest %s:\n   %v\n   💡 %s\n", what, err, manifestTrustHint(err))
 	return fmt.Errorf("deep verification failed: %w; %s", err, manifestTrustHint(err))
+}
+
+// compactedRootErr returns the first manifest.ObjectKeys.CompactedRootErr of
+// m's files, read from prefix: why the read of a version a prune before
+// v0.52.0 compacted couldn't tell whether its root's files, where a direct
+// upload before #2052 stored them, are the dataset's (#2689 review, 2).
+func compactedRootErr(m *manifest.Manifest, prefix string) error {
+	keys := manifest.NewObjectKeys(m, prefix)
+	for _, f := range m.Files {
+		if err := keys.CompactedRootErr(keys.Key(f.S3Key)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // readRefusal prints to w what storage noted while verb read an upload's data,

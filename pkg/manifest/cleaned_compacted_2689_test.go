@@ -1,13 +1,17 @@
 package manifest
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -64,11 +68,13 @@ func TestCompactedAncestorKey(t *testing.T) {
 
 // TestMarkCompactedAncestors pins #2689's binding. A compacted version's
 // entry of its root's file is read where the root stored it, in the cleaned
-// prefix x/y, only while no upload's manifest is stored under x/y's
-// uploads/ tree, at the current location or the one before #1012. A dataset
-// stored there could have pruned the root a manifest planted under x//y
-// claims. A LIST that fails leaves the entry read under x//y, as every other
-// key is. Nothing is listed for a manifest with no such entry.
+// prefix x/y, unless an upload's manifest is stored under x/y's uploads/
+// tree, at the current location or the one before #1012. A dataset stored
+// there could have pruned the root a manifest planted under x//y claims.
+// Every such file is one delete, prune and lifecycle keep (#2689 review, 3).
+// A LIST that fails marks it too, with the listing's error, which restore
+// and verify refuse it with (#2689 review, 2). Nothing is listed for a
+// manifest with no such entry, nor under a prefix path.Join leaves.
 func TestMarkCompactedAncestors(t *testing.T) {
 	const ancestor, typed = "x/y/uploads/v1/files/data.bin", "x//y/x/y/uploads/v1/files/data.bin"
 	for _, tc := range []struct {
@@ -85,44 +91,72 @@ func TestMarkCompactedAncestors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := compacted2689()
-			l := &pagedLister{keys: tc.keys}
-			markCompactedAncestors(context.Background(), l, "b", m)
+			markCompactedAncestors(context.Background(), &treeLister{keys: tc.keys}, "b", m)
 			assert.Equal(t, tc.marked, m.Files[0].ancestorKey)
+			require.NoError(t, m.Files[0].ancestorErr)
 			assert.False(t, m.Files[1].ancestorKey, "the version's own file is no root's")
 			k := NewObjectKeys(m, "x//y")
 			if tc.marked {
 				assert.Equal(t, ancestor, k.Key(ancestor))
 				assert.True(t, k.InCleanedPrefix(ancestor), "under #2088 review H1's binding")
+				assert.True(t, k.CompactedRootFile(ancestor))
+				assert.True(t, k.OwnObjectInCleanedPrefix(ancestor), "kept by delete, prune and lifecycle")
+				require.NoError(t, k.CompactedRootErr(ancestor))
 				assert.Empty(t, UnrecordableCleanedKeys(m), "a compaction of the dataset records the same root")
 				return
 			}
 			assert.Equal(t, typed, k.Key(ancestor))
 			assert.False(t, k.InCleanedPrefix(typed))
+			assert.False(t, k.CompactedRootFile(typed))
 		})
 	}
 
 	t.Run("a LIST that fails", func(t *testing.T) {
+		denied := errors.New("AccessDenied")
 		m := compacted2689()
-		markCompactedAncestors(context.Background(), &rootedLister{err: errors.New("denied")}, "b", m)
-		assert.False(t, m.Files[0].ancestorKey)
-		assert.Equal(t, typed, NewObjectKeys(m, "x//y").Key(ancestor))
+		markCompactedAncestors(context.Background(), &treeLister{err: denied}, "b", m)
+		require.True(t, m.Files[0].ancestorKey)
+		k := NewObjectKeys(m, "x//y")
+		assert.Equal(t, ancestor, k.Key(ancestor), "where the file is")
+		assert.True(t, k.CompactedRootFile(ancestor))
+		assert.True(t, k.OwnObjectInCleanedPrefix(ancestor), "kept by delete, prune and lifecycle")
+		err := k.CompactedRootErr(ancestor)
+		require.ErrorIs(t, err, denied)
+		for _, want := range []string{"version v2's dataset root, upload v1, under s3://b/x/y/uploads/v1/",
+			"list s3://b/x/y/uploads/: AccessDenied", "s3:ListBucket on s3://b for the prefixes x/y/uploads/ and x/y//uploads/"} {
+			assert.Contains(t, err.Error(), want)
+		}
+		require.NoError(t, k.CompactedRootErr("x/y/uploads/v2/files/notes.txt"), "the version's own file")
 	})
 
-	t.Run("no entry to read there", func(t *testing.T) {
-		m := compacted2689()
-		m.PreviousManifestID = "v1"
-		l := &pagedLister{}
-		markCompactedAncestors(context.Background(), l, "b", m)
-		assert.False(t, m.Files[0].ancestorKey)
-		assert.Zero(t, l.requests, "nothing is listed")
-	})
+	for _, tc := range []struct {
+		name string
+		edit func(m *Manifest)
+	}{
+		{name: "a version with a parent", edit: func(m *Manifest) { m.PreviousManifestID = "v1" }},
+		{name: "a prefix path.Join leaves", edit: func(m *Manifest) {
+			m.Prefix, m.Files[0].S3Key = "x/y", "x/y/uploads/v1/files/data.bin"
+		}},
+		{name: "the root's file under the prefix as typed", edit: func(m *Manifest) {
+			m.Files[0].S3Key = "x//y/uploads/v1/files/data.bin"
+		}},
+	} {
+		t.Run("nothing listed for "+tc.name, func(t *testing.T) {
+			m := compacted2689()
+			tc.edit(m)
+			l := &treeLister{}
+			markCompactedAncestors(context.Background(), l, "b", m)
+			assert.False(t, m.Files[0].ancestorKey)
+			assert.Zero(t, l.requests, "nothing is listed")
+		})
+	}
 }
 
 // TestCleanedPrefixHoldsUpload pins the listing behind #2689's binding: the
-// upload roots directly under the prefix's uploads/ tree, and under its tree
-// from before #1012, each checked for a manifest object as
-// StoredUploads.Holding checks a root, page after page. A LIST that fails is
-// an error, not a prefix that holds none.
+// objects of the prefix's uploads/ tree, and of its tree from before #1012,
+// listed for one directly in an upload root with a manifest object's name,
+// as StoredUploads.Holding finds one. A LIST that fails is an error, not a
+// prefix that holds none, and so is one whose pages don't go on.
 func TestCleanedPrefixHoldsUpload(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -136,38 +170,155 @@ func TestCleanedPrefixHoldsUpload(t *testing.T) {
 			"x/y/uploads/c/" + ManifestFileNameGZ}, want: true},
 		{name: "an encrypted manifest", keys: []string{"x/y/uploads/c/" + EncryptedManifestFileNameGZ}, want: true},
 		{name: "before #1012", keys: []string{"x/y//uploads/c/" + ManifestFileNameGZ}, want: true},
+		{name: "names a manifest has, not in a root", keys: []string{"x/y/uploads/" + ManifestFileNameGZ,
+			"x/y/uploads/a/files/" + ManifestFileNameGZ, "x/y/uploads/a/manifest.d/" + ManifestFileNameGZ}},
 		{name: "another prefix's", keys: []string{"x/z/uploads/c/" + ManifestFileNameGZ, "x//y/uploads/c/" + ManifestFileNameGZ}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			held, err := cleanedPrefixHoldsUpload(ctx, &pagedLister{keys: tc.keys}, "b", "x/y")
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, held)
+			for _, page := range []int{1, 2, 1000} {
+				held, err := cleanedPrefixHoldsUpload(ctx, &treeLister{keys: tc.keys, page: page}, "b", "x/y")
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, held, "%d a page", page)
+			}
 		})
 	}
 
 	denied := errors.New("denied")
-	_, err := cleanedPrefixHoldsUpload(ctx, &rootedLister{err: denied}, "b", "x/y")
+	_, err := cleanedPrefixHoldsUpload(ctx, &treeLister{err: denied}, "b", "x/y")
+	require.ErrorIs(t, err, denied)
+	assert.Contains(t, err.Error(), "list s3://b/x/y/uploads/: denied")
+
+	// A later page fails.
+	l := &treeLister{keys: []string{"x/y/uploads/a/files/f", "x/y/uploads/b/files/g"}, page: 1, err: denied, failAt: 2}
+	_, err = cleanedPrefixHoldsUpload(ctx, l, "b", "x/y")
 	require.ErrorIs(t, err, denied)
 
-	// The roots are listed, then the check of one of them fails.
-	_, err = cleanedPrefixHoldsUpload(ctx, &failingRootLister{pagedLister: pagedLister{keys: []string{"x/y/uploads/a/files/f"}},
-		err: denied}, "b", "x/y")
-	require.ErrorIs(t, err, denied)
+	// A page that says more follow and holds nothing.
+	_, err = cleanedPrefixHoldsUpload(ctx, &treeLister{keys: []string{"x/y/uploads/a/files/f", "x/y/uploads/b/files/g"},
+		page: 1, empty: true}, "b", "x/y")
+	require.ErrorContains(t, err, "list s3://b/x/y/uploads/: S3 said more objects follow, but gave none to list on from")
 }
 
-// failingRootLister is pagedLister, failing with err each LIST of a root's
-// manifest objects (StoredUploads.Holding).
-type failingRootLister struct {
-	pagedLister
-	err error
+// TestCleanedPrefixHoldsUpload_ListsAPageOrTwoOfEachRoot pins #2689 review,
+// 1: the uploads/ tree of the cleaned prefix is listed once, not a LIST for
+// each root in it, and a root with many objects costs a page or two. It
+// listed each root, so a dataset of 5,000 versions cost 5,000 LISTs on each
+// read of its compacted version.
+func TestCleanedPrefixHoldsUpload_ListsAPageOrTwoOfEachRoot(t *testing.T) {
+	ctx := context.Background()
+	many := func(root string, n int, name string) []string {
+		keys := make([]string, n)
+		for i := range keys {
+			keys[i] = fmt.Sprintf("x/y/uploads/%s/%s%05d", root, name, i)
+		}
+		return keys
+	}
+	var small []string
+	for i := range 5000 {
+		small = append(small, fmt.Sprintf("x/y/uploads/v%05d/files/data.bin", i))
+	}
+	big := slices.Concat(many("a", 3000, "files/f"), many("b", 3000, "files/f"), many("c", 3000, "files/f"))
+	for _, tc := range []struct {
+		name     string
+		keys     []string
+		want     bool
+		requests int
+	}{
+		// Five pages of x/y/uploads/, and one of x/y//uploads/; or six of
+		// x/y/uploads/, the last its 5,001st object, the manifest.
+		{name: "5,000 roots of a file each", keys: small, requests: 6},
+		{name: "5,000 roots and a dataset's manifest", keys: append(slices.Clone(small),
+			"x/y/uploads/v04999/"+ManifestFileNameGZ), want: true, requests: 6},
+		// A page of each root's files/, one past the last, and x/y//uploads/.
+		{name: "3 roots of 3,000 files each", keys: big, requests: 5},
+		{name: "a manifest after 3,000 files", keys: append(slices.Clone(big), "x/y/uploads/c/"+ManifestFileNameGZ),
+			want: true, requests: 4},
+		// Past a root's objects after its manifest objects' names, and past a
+		// directory of it named manifest.….
+		{name: "past what follows a root's manifest objects", keys: append(many("a", 2500, "shard-0/chunk-"),
+			"x/y/uploads/b/"+ManifestFileNameGZ), want: true, requests: 2},
+		{name: "past a directory named manifest.…", keys: append(many("a", 2500, "manifest.d/"),
+			"x/y/uploads/a/"+ManifestFileNameGZ), want: true, requests: 2},
+		{name: "names between manifest and manifest.", keys: append(many("a", 1500, "manifest-"),
+			"x/y/uploads/a/"+ManifestFileNameGZ), want: true, requests: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := &treeLister{keys: tc.keys}
+			held, err := cleanedPrefixHoldsUpload(ctx, l, "b", "x/y")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, held)
+			assert.Equal(t, tc.requests, l.requests, "LISTs")
+			assert.Zero(t, l.delimited, "a root at a time")
+		})
+	}
 }
 
-func (l *failingRootLister) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input,
-	opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
-	if strings.HasSuffix(aws.ToString(in.Prefix), "/"+manifestNamePrefix) {
+// treeLister answers a ListObjectsV2 as S3 does: the keys under its Prefix
+// after its StartAfter, or its continuation token, sorted, page of them at
+// a time (1,000 when 0, or MaxKeys when that is fewer), each page's last
+// entry the token to the next. With a delimiter, the keys below one past
+// the prefix are one entry, a common prefix. It counts each request, and
+// those with a delimiter. err fails each request, or with failAt only that
+// one; empty leaves each page that says more follow without a key.
+type treeLister struct {
+	keys      []string
+	page      int
+	err       error
+	failAt    int
+	empty     bool
+	requests  int
+	delimited int
+}
+
+func (l *treeLister) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	l.requests++
+	if l.err != nil && (l.failAt == 0 || l.failAt == l.requests) {
 		return nil, l.err
 	}
-	return l.pagedLister.ListObjectsV2(ctx, in, opts...)
+	prefix, delim := aws.ToString(in.Prefix), aws.ToString(in.Delimiter)
+	if delim != "" {
+		l.delimited++
+	}
+	after := aws.ToString(in.StartAfter)
+	if in.ContinuationToken != nil {
+		after = *in.ContinuationToken
+	}
+	size := cmp.Or(l.page, 1000)
+	if n := int(aws.ToInt32(in.MaxKeys)); n > 0 && n < size {
+		size = n
+	}
+	keys := slices.Clone(l.keys)
+	slices.Sort(keys)
+	out := &s3.ListObjectsV2Output{IsTruncated: aws.Bool(false)}
+	var entries []string
+	for _, k := range keys {
+		rest, ok := strings.CutPrefix(k, prefix)
+		if !ok {
+			continue
+		}
+		if i := strings.Index(rest, delim); delim != "" && i >= 0 {
+			k = prefix + rest[:i+len(delim)]
+		}
+		if k <= after || slices.Contains(entries, k) {
+			continue
+		}
+		if len(entries) == size {
+			out.IsTruncated, out.NextContinuationToken = aws.Bool(true), aws.String(entries[size-1])
+			break
+		}
+		entries = append(entries, k)
+	}
+	for _, k := range entries {
+		if delim != "" && strings.HasSuffix(k, delim) && strings.Count(k[len(prefix):], delim) == 1 {
+			out.CommonPrefixes = append(out.CommonPrefixes, s3types.CommonPrefix{Prefix: aws.String(k)})
+			continue
+		}
+		out.Contents = append(out.Contents, s3types.Object{Key: aws.String(k)})
+	}
+	if l.empty && aws.ToBool(out.IsTruncated) {
+		out.Contents = nil
+	}
+	return out, nil
 }
 
 // TestUnrecordableCleanedKeys_ACompactedVersionsRoot pins #2689 in what a
@@ -193,4 +344,21 @@ func TestUnrecordableCleanedKeys_ACompactedVersionsRoot(t *testing.T) {
 			assert.Equal(t, tc.want, UnrecordableCleanedKeys(m))
 		})
 	}
+}
+
+// TestSelectiveExtractor_CompactedRootErr pins what a restore's pre-flight
+// asks (#2689 review, 2): the listing's error, for a restore of a file of
+// the root that its read couldn't check, and nil for one that doesn't
+// restore such a file, or whose read could.
+func TestSelectiveExtractor_CompactedRootErr(t *testing.T) {
+	denied := errors.New("AccessDenied")
+	m := compacted2689()
+	markCompactedAncestors(context.Background(), &treeLister{err: denied}, "b", m)
+	se := NewSelectiveExtractor(m, nil, 0)
+	require.ErrorIs(t, se.CompactedRootErr([]string{"/src/notes.txt", "/src/data.bin"}), denied)
+	require.NoError(t, se.CompactedRootErr([]string{"/src/notes.txt"}), "the version's own file")
+
+	m = compacted2689()
+	markCompactedAncestors(context.Background(), &treeLister{}, "b", m)
+	require.NoError(t, NewSelectiveExtractor(m, nil, 0).CompactedRootErr([]string{"/src/data.bin"}))
 }

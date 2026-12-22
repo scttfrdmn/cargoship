@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,23 +122,156 @@ func TestCompactedCleanedPrefix_APlantedManifestCantTakeAPrunedVersionsFiles(t *
 	require.NoError(t, err)
 }
 
-// TestDelete_TheVersionsAnOldPruneCompactedUnderACleanedPrefix pins what
-// delete takes of the fixture's dataset, its head and then the version the
-// prune compacted (#2689): the root's data.bin, which only the compacted
-// version names, is taken with it, as no manifest is stored in the root's
-// root. It was left billed, read under archives//dataset, where nothing is.
-// The root's notes.txt, which the second sync replaced, no manifest names:
-// v0.51.1's prune read it under archives//dataset too, and left it there.
-func TestDelete_TheVersionsAnOldPruneCompactedUnderACleanedPrefix(t *testing.T) {
+// TestDelete_KeepsTheRootsFilesOfAVersionAnOldPruneCompacted pins what
+// delete does with the fixture's dataset, its head and then the version the
+// prune compacted (#2689 review, 3): the root's data.bin, which only the
+// compacted version names, is kept, and the delete says so. A manifest
+// planted under archives//dataset can claim that root and name the file
+// (TestDelete_APlantedManifestLeavesTheFilesOfTheRootItClaims), so delete,
+// prune and lifecycle never act on it; #2663's --allow-outside-objects is
+// what takes it. The root's notes.txt, which the second sync replaced, no
+// manifest names: v0.51.1's prune read it under archives//dataset, and left
+// it there.
+func TestDelete_KeepsTheRootsFilesOfAVersionAnOldPruneCompacted(t *testing.T) {
 	e := newUploadEmulator(t)
 	prefix, ids := e.replayCleanedCompacted2689(t)
+	root := "archives/dataset/uploads/" + ids[0] + "/files/data.bin"
+	var out string
 	for _, id := range []string{ids[2], ids[1]} {
-		out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--yes")
+		var err error
+		out, err = runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--yes")
 		require.NoError(t, err, out)
 		t.Logf("delete of %s:\n%s", id, out)
 	}
-	left := e.keys(t, "archives")
-	t.Logf("left: %v", left)
-	assert.False(t, slices.Contains(left, "archives/dataset/uploads/"+ids[0]+"/files/data.bin"),
-		"the root's data.bin is left billed, though the version that named it is deleted: %v", left)
+	assert.Contains(t, e.keys(t, "archives"), root, "the root's data.bin was deleted")
+	assert.Contains(t, out, "Kept:")
+	assert.Contains(t, out, root, "the delete says it keeps it")
+}
+
+// planted2689 stores, under prefix, the manifest of a direct upload id that
+// claims to be a compacted version of the dataset whose root is ds: a full
+// version with no parent, whose files, at the paths of files under /src,
+// are at the keys they map to.
+func (e *uploadEmulator) planted2689(t *testing.T, prefix, id, ds string, files map[string]string) {
+	t.Helper()
+	b, err := manifest.NewBuilder(id, "/src", e.bucket, prefix, testRegion)
+	require.NoError(t, err)
+	now := time.Now()
+	for rel, key := range files {
+		p := "/src/" + rel
+		b.AddFile(manifest.FileEntry{Path: p, Size: 4096, ModTime: now})
+		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: key, Size: 4096, ModTime: now, Mode: 0o600})
+	}
+	m := b.Finalize()
+	m.DatasetID, m.VersionOrdinal, m.SyncType = ds, 2, manifest.SyncTypeFull
+	require.NoError(t, m.UploadToS3(context.Background(), e.s3, true))
+}
+
+// TestDelete_APlantedManifestLeavesTheFilesOfTheRootItClaims pins #2689
+// review, 3. No dataset is stored at archives/dataset, where the fixture's
+// root stored its files, so the binding reads a compacted version's files
+// of its root there. A manifest planted under archives//dataset, by a
+// writer that may write nowhere else, claims that root, as a compacted
+// version would, and names its data.bin. Delete refuses it, as the real
+// version references the file too, but --allow-dependents took the file,
+// which the real compacted version still reads. It keeps it now, and says
+// so; the real version still restores it.
+func TestDelete_APlantedManifestLeavesTheFilesOfTheRootItClaims(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix, ids := e.replayCleanedCompacted2689(t)
+	root := "archives/dataset/uploads/" + ids[0] + "/files/data.bin"
+	planted := fmt.Sprintf("20261221-%016x", time.Now().UnixNano())
+	e.planted2689(t, prefix, planted, ids[0], map[string]string{"data.bin": root})
+
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+planted, "--region", testRegion, "--yes",
+		"--allow-dependents")
+	require.NoError(t, err, out)
+	assert.Contains(t, e.keys(t, "archives"), root, "the planted manifest's delete took the root's file:\n%s", out)
+	assert.Contains(t, out, "Kept:")
+	got := restoredTree(t, e, prefix, ids[2])
+	assert.Len(t, got["data.bin"], 4096, "the real version still restores it")
+}
+
+// TestRestoreAndVerify_NameTheListingS3Denies pins #2689 review, 2. A role
+// whose s3:ListBucket has an s3:prefix condition on archives//dataset is
+// denied the listing of archives/dataset/uploads/ that tells whether a
+// dataset is stored there, which could own the root's files. The read
+// dropped the error, and read the file under archives//dataset: restore and
+// verify got a 404. They refuse now, naming the listing, S3's refusal and
+// the permission, before they read anything. Delete refuses too, as it
+// can't list the files root of the version there, and nothing is deleted.
+func TestRestoreAndVerify_NameTheListingS3Denies(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix, ids := e.replayCleanedCompacted2689(t)
+	listingProxy2126(t, "archives/dataset/uploads/")
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + ids[2]
+	wants := []string{"list s3://" + e.bucket + "/archives/dataset/uploads/", "AccessDenied",
+		"s3:ListBucket on s3://" + e.bucket + " for the prefixes archives/dataset/uploads/ and archives/dataset//uploads/"}
+
+	dest := t.TempDir()
+	out, err := runOut(t, NewRestoreCmd(), url, dest, "--all", "--region", testRegion)
+	require.Error(t, err, out)
+	for _, want := range wants {
+		assert.Contains(t, err.Error(), want)
+	}
+	assert.NotContains(t, err.Error(), "404", "a 404 in place of S3's refusal")
+	entries, rerr := os.ReadDir(dest)
+	require.NoError(t, rerr)
+	assert.Empty(t, entries, "the restore wrote a file")
+
+	for _, args := range [][]string{{url}, {url, "--deep"}} {
+		out, err = runOut(t, NewVerifyCmd(), append(args, "--region", testRegion)...)
+		require.Error(t, err, out)
+		for _, want := range wants {
+			assert.Contains(t, err.Error(), want, "verify %v", args[1:])
+		}
+	}
+
+	before := e.keys(t, "archives")
+	out, err = runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+ids[2], "--region", testRegion, "--yes")
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "nothing was deleted")
+	assert.Contains(t, err.Error(), "AccessDenied")
+	assert.ElementsMatch(t, before, e.keys(t, "archives"), "the delete deleted something")
+}
+
+// TestCommands_ListTheCleanedUploadsTreeNotEachRoot pins #2689 review, 1,
+// through the commands: a restore, verify, verify --deep and delete
+// --dry-run of the fixture's head, with the files of 60 more roots under
+// archives/dataset/uploads/, list that tree, and the one before #1012, a
+// page at a time, once for each read of the compacted version, not each
+// root in it. They listed each root, on each read.
+func TestCommands_ListTheCleanedUploadsTreeNotEachRoot(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix, ids := e.replayCleanedCompacted2689(t)
+	for i := range 60 {
+		e.putObject(t, fmt.Sprintf("archives/dataset/uploads/20261101-%016x/files/x.txt", i), "cargoship-test 2689\n")
+	}
+	l := listingProxy2126(t, "")
+	lists := func(what string) int {
+		t.Helper()
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		n := 0
+		for p, c := range l.full {
+			if strings.HasPrefix(p, "archives/dataset/") {
+				n += c
+				t.Logf("%s: %d LIST(s) of %s", what, c, p)
+				delete(l.full, p)
+			}
+		}
+		return n
+	}
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + ids[2]
+	got := restoredTree(t, e, prefix, ids[2])
+	assert.Len(t, got["data.bin"], 4096)
+	assert.Equal(t, 2, lists("restore"), "a LIST of each of 63 roots")
+	for _, args := range [][]string{{url}, {url, "--deep"}} {
+		out, err := runOut(t, NewVerifyCmd(), append(args, "--region", testRegion)...)
+		require.NoError(t, err, out)
+		assert.LessOrEqual(t, lists(fmt.Sprintf("verify %v", args[1:])), 4, "a LIST of each of 63 roots")
+	}
+	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--dry-run")
+	require.NoError(t, err, out)
+	assert.LessOrEqual(t, lists("delete --dry-run"), 6, "a LIST of each of 63 roots")
 }
