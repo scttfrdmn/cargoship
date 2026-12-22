@@ -446,7 +446,8 @@ const rootedSweepNamed = 10
 // records.
 //
 // #2667 review round 4, finding 8: another upload's manifest is a final
-// one, manifest.json or manifest.json.gz, that can be read and records the
+// one, manifest.json or manifest.json.gz, that can be read, of an upload
+// with another ID than root's (round 5, B9), and records the
 // rooted prefix whose root root is (recordsRootedRoot): "/p" for
 // /p/uploads/<id>/, and "/x/y" for /x/y/uploads/<id>/, the root under x//y
 // cleaned, as the release before v0.44.0 that stored an upload to s3://b//p
@@ -465,9 +466,9 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 		}
 		objects = slices.Sorted(maps.Keys(all))
 	}
-	// A final manifest directly in root that records the prefix rooted is
-	// another upload's, the one stored there; Holding would find this
-	// upload's own under the prefix.
+	// A final manifest directly in root, of another ID than root's, that
+	// records the prefix rooted is another upload's, the one stored there;
+	// Holding would find this upload's own under the prefix.
 	another := func(k string) bool {
 		rel, ok := strings.CutPrefix(k, root)
 		if !ok || rel != manifest.ManifestFileName && rel != manifest.ManifestFileNameGZ {
@@ -485,12 +486,16 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 }
 
 // recordsRootedRoot reports whether m, a manifest stored directly in root,
-// an upload root that starts with "/", records the rooted prefix root is the
-// root of an upload under (rootedRootsOf, by root's upload ID): the prefix a
-// release before v0.44.0 was given for an upload it stored there.
+// an upload root that starts with "/", is another upload's that records the
+// rooted prefix root is the root of an upload under (rootedRootsOf, by
+// root's upload ID): the prefix a release before v0.44.0 was given for an
+// upload it stored there. #2667 review round 5, B9: a manifest of the upload
+// whose root it is, by its ID, shows the objects there that upload's own,
+// not another's.
 func recordsRootedRoot(m *manifest.Manifest, root string) bool {
 	_, id := path.Split(strings.TrimSuffix(root, "/"))
-	return manifest.IsRootedPrefix(m.Prefix) && slices.Contains(rootedRootsOf(manifest.NormalizePrefix(m.Prefix), id), root)
+	return m.UploadID != id && manifest.IsRootedPrefix(m.Prefix) &&
+		slices.Contains(rootedRootsOf(manifest.NormalizePrefix(m.Prefix), id), root)
 }
 
 // rootedOwnShaped reports whether key, under root, has the shape of an
