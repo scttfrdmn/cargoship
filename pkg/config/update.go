@@ -77,7 +77,17 @@ func (cf *ConfigFile) WriteKeys(keys map[string]string, header string) (backup s
 	return writeConfigKeys(cf.Path, keys, header, cf)
 }
 
-// writeConfigKeys is WriteConfigKeys, and, with read set, WriteKeys.
+// WriteNewConfigKeys is WriteConfigKeys for a config file that wasn't
+// there when the command looked, as LoadWriteTarget found none at path: it
+// refuses, writing nothing, when one is there now (#2709 review). setup
+// creates the file with its answers alone, and doesn't merge them into a
+// file put at the path since, which it never read or showed.
+func WriteNewConfigKeys(path string, keys map[string]string, header string) (backup string, err error) {
+	return writeConfigKeys(path, keys, header, &ConfigFile{Path: path, absent: true})
+}
+
+// writeConfigKeys is WriteConfigKeys, and, with read set, WriteKeys and
+// WriteNewConfigKeys.
 func writeConfigKeys(path string, keys map[string]string, header string, read *ConfigFile) (string, error) {
 	var full yaml.Node
 	if err := full.Encode(nestKeys(keys)); err != nil {
@@ -114,7 +124,8 @@ func nestKeys(keys map[string]string) map[string]any {
 // writeMerged merges the top-level keys of full that want names into the YAML
 // file at path and writes it back, keeping a backup. header is the comment a
 // new file starts with ("" for none). With read, the file must hold what read
-// read (WriteKeys).
+// read (WriteKeys), or, for one read found absent, still be absent
+// (WriteNewConfigKeys).
 func writeMerged(path string, full *yaml.Node, want map[string]bool, header string,
 	read *ConfigFile) (backup string, err error) {
 	path, err = followSymlinks(path)
@@ -134,7 +145,12 @@ func writeMerged(path string, full *yaml.Node, want map[string]bool, header stri
 	default:
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
-	if read != nil && (old == nil || !bytes.Equal(old, read.Data)) {
+	switch {
+	case read == nil:
+	case read.absent && old != nil:
+		return "", fmt.Errorf("%s was created after the command looked for it, so it was left unchanged; run the "+
+			"command again", path)
+	case !read.absent && (old == nil || !bytes.Equal(old, read.Data)):
 		return "", fmt.Errorf("%s changed after it was read, so it was left unchanged; run the command again", path)
 	}
 

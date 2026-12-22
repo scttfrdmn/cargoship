@@ -117,6 +117,10 @@ type ConfigFile struct {
 	Data []byte
 	// Err is why it couldn't be read.
 	Err error
+
+	// absent is whether no file was at Path when the search looked
+	// (WriteNewConfigKeys).
+	absent bool
 }
 
 // LoadConfigFile is ResolveConfigFile, with the file it finds read: nil when

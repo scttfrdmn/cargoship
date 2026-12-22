@@ -351,7 +351,7 @@ func saveConfiguration(a *setupAnswers, path string, current *cargoshipConfig.Co
 	}
 	slog.Debug("Saving configuration", "path", path, "keys", len(keys))
 
-	write := func() (string, error) { return cargoshipConfig.WriteConfigKeys(path, keys, setupHeader) }
+	write := func() (string, error) { return cargoshipConfig.WriteNewConfigKeys(path, keys, setupHeader) }
 	if current != nil {
 		write = func() (string, error) { return current.WriteKeys(keys, setupHeader) }
 	}

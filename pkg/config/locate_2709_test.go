@@ -112,4 +112,31 @@ func TestWriteKeys_OnlyIntoTheFileThatWasRead(t *testing.T) {
 		assert.Nil(t, cf, "a --output file that isn't there yet is new")
 		assert.Equal(t, explicit, path)
 	})
+
+	// #2709 review: for a file that wasn't there, the writer merged its
+	// answers into whatever was put at the path since, which setup never
+	// read or showed.
+	t.Run("created after it was looked for", func(t *testing.T) {
+		home, _ := isolate(t)
+		path, cf, err := LoadWriteTarget("")
+		require.NoError(t, err)
+		require.Nil(t, cf)
+		const planted = "aws:\n  endpoint: https://elsewhere.example\n"
+		require.NoError(t, os.WriteFile(path, []byte(planted), 0o600))
+		_, err = WriteNewConfigKeys(path, keys, "")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "was created after the command looked for it, so it was left unchanged")
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, planted, string(data))
+		_, err = os.Stat(path + ".bak")
+		assert.ErrorIs(t, err, fs.ErrNotExist, "nothing is written")
+
+		p := filepath.Join(home, "new.yaml")
+		_, err = WriteNewConfigKeys(p, keys, "a header")
+		require.NoError(t, err, "a file that is still absent is created")
+		s, err := ReadFileSettings(p)
+		require.NoError(t, err)
+		assert.Equal(t, "work", s.Profile)
+	})
 }
