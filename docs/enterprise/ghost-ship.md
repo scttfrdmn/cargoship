@@ -1054,6 +1054,11 @@ The emitted compose sets `restart: unless-stopped`, and `hostname:` to the write
 name, so `fleet status` shows it as HOST rather than a container id that changes
 on every recreate. It passes `--region` only if you gave `init` one. Without it the agent uses `AWS_REGION` if set, else the bucket's own
 region; since v0.46.0 a region that isn't the bucket's is corrected automatically.
+Since v0.55.0 it also runs the agent with a read-only root filesystem
+(`read_only: true`, with a `tmpfs` at `/tmp`), `cap_drop: [ALL]` and
+`no-new-privileges:true`: the agent writes only to the `cargoship-state` volume and
+`/tmp`, and runs as a non-root user that needs no capability. If you run it as root
+to read files owned by several users, add `cap_add: [DAC_READ_SEARCH]`.
 
 A plain `docker run` also works if you manage the config + credentials yourself
 (mount the signed config's public key and a credentials file at

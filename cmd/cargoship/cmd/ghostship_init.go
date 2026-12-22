@@ -314,6 +314,18 @@ services:
       # - /volume1/Documents:/volume1/Documents:ro
     restart: unless-stopped
     # The agent is outbound-only and opens no inbound port.
+    # Hardening (#2630): it writes only to the cargoship-state volume above and to
+    # /tmp, so the rest of the container's filesystem is read-only; it runs as a
+    # non-root user and needs no Linux capability, and nothing in it may gain
+    # privileges. If you run it as root to read files owned by several users, add
+    # cap_add: [DAC_READ_SEARCH].
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 volumes:
   cargoship-state:
 `, image, composeHostnameLine(id), bucket, base, id, composeRegionArgs(region))

@@ -150,9 +150,13 @@ func ValidateConfig(c *GhostShipConfig) []ConfigIssue {
 		if r.MinAge > 0 && r.MaxAge > 0 && r.MinAge > r.MaxAge {
 			add(SeverityError, field+".max_age", fmt.Sprintf("min_age (%s) exceeds max_age (%s)", r.MinAge, r.MaxAge))
 		}
+		// #2630: no agent reads delete_after_archive. It said the rule deleted
+		// source files after upload, which nothing does.
 		if r.DeleteAfterArchive && isBroadMatcher(r) {
 			add(SeverityWarn, field+".delete_after_archive",
-				"delete_after_archive is enabled with a broad matcher — this deletes source files after upload; narrow file_pattern/path_pattern or disable")
+				"delete_after_archive is set on a rule with a broad matcher, but nothing acts on it: ghostship run "+
+					"ignores archival_rules and backs up each watch path whole, and no cargoship agent deletes a "+
+					"source file after upload; remove the rule, or the key (#2630)")
 		}
 	}
 	return issues
