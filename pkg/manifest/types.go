@@ -98,6 +98,16 @@ type Manifest struct {
 	// manifest unmarked, as a manifest it may have changed must be.
 	RebalanceCheck *RebalanceCheck `json:"rebalance_check,omitempty"`
 
+	// Compaction records that dataset prune compacted this version: merged
+	// the versions it built on into it, so it lists their entries, each with
+	// the key its own upload wrote (EntryOwners). See CompactionRecord. nil
+	// on a manifest no compaction stored, and on every compaction a release
+	// before v0.55.0 stored, which only the backup prune keeps beside it
+	// tells (NoteCompactionBackup). Omitempty; a reader that doesn't know it
+	// ignores it, and a writer that doesn't know it drops it when it rewrites
+	// the manifest, which leaves the backup the only record.
+	Compaction *CompactionRecord `json:"compaction,omitempty"`
+
 	// SourceFoldsCase records whether the filesystem the files were read
 	// from opens a name under another case as the same file (#2297): true
 	// on a source that ignores case, as macOS's APFS and NTFS do by
@@ -464,6 +474,21 @@ type RebalanceCheck struct {
 	// vouch for nor repair, as no stored chunk holds the file as its entry
 	// records it, or two do, and that the operator accepted as they are.
 	Unresolved []string `json:"unresolved,omitempty"`
+}
+
+// CompactionRecord is what a compaction records of itself in the manifest
+// it stores (Manifest.Compaction). The review of #2665, round 6: a
+// compaction was told only by the backup prune keeps beside it, and prune's
+// own recovery advice said to delete that backup; once it was gone, a
+// compaction whose merged entries are in a layout EntryOwners doesn't
+// recognize was taken for wholly its upload's own, and a balance moved those
+// files and deleted the chunks it vacated, which may be the merged versions'.
+// What else a compaction records of the versions it merged belongs here too.
+type CompactionRecord struct {
+	// CompactedAt is when prune built the compaction.
+	CompactedAt time.Time `json:"compacted_at"`
+	// CargoshipVersion is the release that built it, such as "0.55.0".
+	CargoshipVersion string `json:"cargoship_version"`
 }
 
 // ChunkEntry represents a single chunk (tar.zst archive) in the manifest

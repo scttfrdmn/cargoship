@@ -21,16 +21,19 @@ type ObjectHeadClient interface {
 // it finds one, m is taken for a manifest that may list another upload's
 // entries (EntryOwners), and key says where it is.
 //
-// The review of #2665, round 4, finding 2: a compacted manifest records
-// nothing that says it was compacted but the entries of the versions it
-// merged, whose keys name those versions' uploads. One whose merged entries
-// are all in a layout EntryOwners doesn't recognize was taken for wholly its
-// own, and a balance moved those files and deleted the chunks it vacated,
-// which can be the merged versions'.
+// The review of #2665, round 4, finding 2: a compaction before v0.55.0
+// records nothing that says it was compacted but the entries of the versions
+// it merged, whose keys name those versions' uploads. One whose merged
+// entries are all in a layout EntryOwners doesn't recognize was taken for
+// wholly its own, and a balance moved those files and deleted the chunks it
+// vacated, which can be the merged versions'. Since v0.55.0 a compaction
+// records itself (Manifest.Compaction), and either record is enough; one
+// before then whose backup is gone is taken for wholly its own still.
 //
 // It looks only for a manifest whose entries EntryOwners would take as its
 // own though some of their keys name no upload (takesUnnamedAsOwn): for any
-// other the backup changes nothing, so nothing is read. A HEAD that fails
+// other the backup changes nothing, so nothing is read. A manifest that
+// records its compaction is not one of those. A HEAD that fails
 // but as a missing object's does is a *CompactionBackupUnknownError, and m
 // is left as it was read: a backup that may be stored isn't taken as gone,
 // nor for there. The caller decides what that unknown allows.

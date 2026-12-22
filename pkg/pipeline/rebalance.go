@@ -886,9 +886,16 @@ func PrintShardBalance(balance *ShardBalance) {
 	fmt.Printf("Imbalance:      %.2fx (max/avg ratio)\n", balance.ImbalanceRatio)
 	fmt.Printf("Status:         ")
 
-	if balance.IsBalanced {
+	// The review of #2665, round 6, nit: the counts leave out the entries
+	// whose upload can't be told, so they can't say whether the shards are
+	// balanced.
+	switch {
+	case balance.UnattributedEntries > 0:
+		fmt.Printf("❔ UNKNOWN: the counts leave out %d entries whose upload can't be told (below)\n",
+			balance.UnattributedEntries)
+	case balance.IsBalanced:
 		fmt.Printf("✅ BALANCED\n")
-	} else {
+	default:
 		fmt.Printf("⚠️  IMBALANCED\n")
 	}
 

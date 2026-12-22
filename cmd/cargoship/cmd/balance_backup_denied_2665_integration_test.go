@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,9 +48,11 @@ func backupHeadDeniedEndpoint(t *testing.T) func() int {
 // the prefix's objects, which v0.54.0 gave the analysis, was refused it,
 // and nothing said which permission it lacked. Now the analysis warns,
 // naming the backup and s3:ListBucket, and goes on as before; a dry run, of
-// a balance or a repair, says its --execute would be refused, and exits 1;
-// --execute and --repair --execute refuse, naming s3:ListBucket. None writes
-// anything.
+// a balance, says its --execute would be refused, and exits 1; --execute
+// refuses, naming s3:ListBucket. None writes anything. Round 6, finding 3:
+// a repair is refused only when it changes the manifest; this one has
+// nothing to repair, so --repair and --repair --execute say so, and exit 0
+// (TestBalanceRepair_ARefusalStopsOnlyARepairThatChangesTheManifest).
 func TestBalance_ABackupHeadDeniedIsUnknown(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "balance-backup-denied-2665"
@@ -71,10 +74,10 @@ func TestBalance_ABackupHeadDeniedIsUnknown(t *testing.T) {
 			want: "⛔ This balance --execute would be REFUSED: couldn't tell whether dataset prune compacted upload " + id},
 		{name: "--execute", args: []string{"--execute", "--yes", "--threshold", "1.01"}, refused: true,
 			want: "refusing to balance " + id + ", so nothing was changed: couldn't tell whether dataset prune compacted upload " + id},
-		{name: "a repair's dry run", args: []string{"--repair"}, refused: true,
-			want: "⛔ This balance --repair --execute would be REFUSED: couldn't tell whether dataset prune compacted upload " + id},
-		{name: "--repair --execute", args: []string{"--repair", "--execute"}, refused: true,
-			want: "refusing to balance " + id + ", so nothing was changed: couldn't tell whether dataset prune compacted upload " + id},
+		{name: "a repair's dry run", args: []string{"--repair"},
+			want: "⚠ couldn't tell whether dataset prune compacted upload " + id},
+		{name: "--repair --execute", args: []string{"--repair", "--execute"},
+			want: "⚠ couldn't tell whether dataset prune compacted upload " + id},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			was := denied()
@@ -90,6 +93,14 @@ func TestBalance_ABackupHeadDeniedIsUnknown(t *testing.T) {
 				require.NoError(t, err, out) // it prints the analysis to os.Stdout, which this doesn't read
 			}
 			assert.Contains(t, said, tc.want)
+			if slices.Contains(tc.args, "--dry-run") { // round 6, nit
+				assert.Contains(t, said, "No plan is shown: whose each entry is can't be told until that HEAD succeeds")
+				assert.NotContains(t, said, "Dry Run Results")
+			}
+			if slices.Contains(tc.args, "--repair") {
+				assert.Contains(t, said, "This repair changes nothing, so that doesn't stop it")
+				assert.NotContains(t, said, "REFUSED")
+			}
 			assert.Contains(t, said, "s3://"+e.bucket+"/"+bak, "it names the backup")
 			assert.Contains(t, said, "s3:ListBucket", "it names the permission")
 			assert.Equal(t, before, e.keys(t, prefix), "nothing is written or deleted")

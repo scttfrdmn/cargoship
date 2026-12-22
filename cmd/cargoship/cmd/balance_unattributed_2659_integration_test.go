@@ -82,14 +82,36 @@ func TestBalance_RefusesACompactedVersionWithAnEntryItCantAttribute(t *testing.T
 		require.NoError(t, err)
 		deleteKeys(t, e, manifest.ResolveObjectKey(m.Prefix, m.Bucket, from))
 	}
+	// The review of #2665, round 6: first as a prune before v0.55.0 stored
+	// it, which records nothing of the compaction.
+	require.NotNil(t, m.Compaction, "this build's compaction records itself")
+	record := m.Compaction
+	m.Compaction = nil
 	require.NoError(t, m.UploadToS3(ctx, e.s3, true))
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v2
 	restoresAll(t, url, want)
 
-	for _, args := range [][]string{{"--execute", "--yes"}, {"--dry-run"}} {
-		out, err := e.balance(t, prefix, v2, nil, append(args, "--threshold", "1.5")...)
+	bak := prefix + "/uploads/" + v2 + "/" + manifest.ManifestFileNameGZ + manifest.CompactionBackupSuffix
+	for _, tc := range []struct {
+		args []string
+		told string
+	}{
 		// The review of #2665, round 4: told by the backup prune keeps.
-		assert.Contains(t, out, "dataset prune compacted "+v2+" (its backup is s3://")
+		{[]string{"--execute", "--yes"}, "dataset prune compacted " + v2 + " (its backup is s3://"},
+		{[]string{"--dry-run"}, "dataset prune compacted " + v2 + " (its backup is s3://"},
+		// Round 6: by what it records, with its backup gone, as prune's
+		// advice before v0.55.0 said to delete it.
+		{[]string{"--execute", "--yes"}, "dataset prune compacted " + v2 + " (its manifest records it"},
+		{[]string{"--dry-run"}, "dataset prune compacted " + v2 + " (its manifest records it"},
+	} {
+		args := tc.args
+		if strings.Contains(tc.told, "records it") && e.manifestOf(t, prefix, v2).Compaction == nil {
+			m.Compaction = record
+			require.NoError(t, m.UploadToS3(ctx, e.s3, true))
+			deleteKeys(t, e, bak)
+		}
+		out, err := e.balance(t, prefix, v2, nil, append(args, "--threshold", "1.5")...)
+		assert.Contains(t, out, tc.told)
 		_, gone := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(legacy)})
 		assert.NoError(t, gone, "%v: v1's chunk is where it was:\n%s", args, out)
 		after := e.manifestOf(t, prefix, v2)

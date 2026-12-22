@@ -79,9 +79,10 @@ type ShardStatsMove struct {
 	// Size is its size, moved in UncompressedSize.
 	Size int64 `json:"size"`
 	// From is the shard the statistics counted it in, and To the one they
-	// count it in now. -1 is none: a chunk whose key doesn't name the
-	// manifest's own upload, such as another version's, is in no shard of
-	// it (RecomputeShardStats).
+	// count it in now. -1 is none: a chunk whose key names another upload,
+	// such as another version's, is in no shard of it (RecomputeShardStats).
+	// One whose key names no upload is in the shard its entry records, as
+	// the statistics kept count it (#2665 review, round 6).
 	From int `json:"from_shard"`
 	To   int `json:"to_shard"`
 }
@@ -227,7 +228,14 @@ type repointedEntry struct {
 // counts it (RecomputeShardStats): in its shard only when owners tells its
 // key is m's own, and not as a duplicate, whose bytes are another file's.
 // A count is never taken below zero. It returns the moves it made.
+//
+// The review of #2665, round 6, finding 2: and in its shard when owners
+// can't tell whose its key is (Unattributed), as the statistics kept count
+// such an entry, in the shard it records. Such an original took the file
+// out of every shard, and the report said its chunk is in no shard of the
+// upload.
 func moveInShardStats(m *Manifest, owners *EntryOwners, es []repointedEntry) []ShardStatsMove {
+	counted := func(key string) bool { return owners.Own(key) || owners.Unattributed(key) }
 	shard := func(id int) *ShardEntry {
 		for i := range m.Shards {
 			if m.Shards[i].ID == id {
@@ -243,10 +251,10 @@ func moveInShardStats(m *Manifest, owners *EntryOwners, es []repointedEntry) []S
 			continue
 		}
 		mv := ShardStatsMove{Path: f.Path, PartIndex: f.PartIndex, Size: f.Size, From: -1, To: -1}
-		if s := shard(e.shard); s != nil && owners.Own(e.key) {
+		if s := shard(e.shard); s != nil && counted(e.key) {
 			mv.From = s.ID
 		}
-		if s := shard(f.ShardID); s != nil && owners.Own(f.S3Key) {
+		if s := shard(f.ShardID); s != nil && counted(f.S3Key) {
 			mv.To = s.ID
 		}
 		if mv.From == mv.To {

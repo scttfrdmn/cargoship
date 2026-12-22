@@ -305,7 +305,9 @@ both keys its manifest may have, and its GET only when the HEAD records no
 check. A backup that a lifecycle rule moved to an archive storage class
 (GLACIER, DEEP_ARCHIVE, or an Intelligent-Tiering archive tier) can't be read
 until it is restored. When such a backup records no check, prune stops with an
-error that says to restore it, or to copy it elsewhere and delete it.
+error that says to restore it. Before v0.55.0 it also said to copy it elsewhere
+and delete it, which loses what tells `balance` that the version is a
+compaction (see below).
 
 The backup is stored only where there is none (`If-None-Match` on its copy),
 and records which compaction stored it, so a prune removes only a backup it
@@ -318,14 +320,30 @@ removes the backup it stored, and exits `1`, saying to run it again.
 A prune leaves such a backup while it runs. It leaves it for good when it is
 interrupted, when it can't check its compaction or record that it did, or when
 it can't undo the compaction; in each case that prune says so. If no prune is
-running (compare the backup's LastModified with when the last one ran), copy
-the backup elsewhere and delete it, then run prune again. Before it deletes
-anything, that run checks that every object the kept versions name is stored.
-If it finds an object the compacted version names missing, the compaction named
-an object that another command deleted, such as a `balance` of a version it
-merged. Store the copy at the key the warning names, where the version's
-manifest is read from, and the version is as it was before the compaction. A
-version another prune compacted while this one ran isn't compacted again.
+running (compare the backup's LastModified with when the last one ran), record
+on the backup that its compaction is checked, as prune does once its check
+passes, and keep it where it is; the warning gives the `aws s3api copy-object`
+that sets `cargoship-compaction: checked` on it. Then run prune again. Before it
+deletes anything, that run checks that every object the kept versions name is
+stored. If it finds an object the compacted version names missing, the
+compaction named an object that another command deleted, such as a `balance` of
+a version it merged. Store the backup at the key the warning names, where the
+version's manifest is read from, and the version is as it was before the
+compaction. Its manifest is then a copy of the backup, so delete the backup: a
+prune doesn't compact a version with a backup beside it. A version another
+prune compacted while this one ran isn't compacted again.
+
+Before v0.55.0 that advice, and that of the errors of a compaction prune can't
+check or undo, was to copy the backup elsewhere and delete it. A compaction
+before v0.55.0 records nothing else that says it is one, and `balance` reads
+the backup to tell
+([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)): without it,
+`balance --execute` takes a compaction whose merged entries are in a layout it
+doesn't recognize for wholly its own, moves those files, and deletes the
+chunks they vacate, which may be a merged version's. Since v0.55.0 a
+compaction also records itself in its manifest (`compaction`), and the
+errors say to keep the backup, marked checked, unless it was stored over the
+compaction.
 
 Before it deletes anything, prune lists the versions again. It deletes nothing
 and exits `1` when a kept version builds on one it removes: through its
@@ -436,21 +454,30 @@ names an object whose key names no upload under its prefix (uploads/<id>/):
 …` (`UnattributedEntries` and `UnattributedKeys` in `--format json`). It
 can't tell whether such an entry is the version's own or another version's,
 and it deletes the chunks it vacates. A direct upload is not refused: a
-balance moves none of its files. Nothing in a compacted manifest says it was
-compacted but the keys of the merged versions' entries, so for a manifest with
-such a key `balance` HEADs the `.pre-compact.bak` that `dataset prune` keeps
-beside a version it compacts, and says when it finds one: `🔗 dataset prune
+balance moves none of its files. Since v0.55.0 a compaction records itself in
+its manifest (`compaction`), which `balance` reads, and says so where it
+changes whose an entry is: `🔗 dataset prune compacted <id> (its manifest
+records it, …)`. Nothing in a compaction
+before v0.55.0 says it was compacted but the keys of the merged versions'
+entries, so for a manifest with such a key that records no compaction,
+`balance` HEADs the `.pre-compact.bak` that `dataset prune` keeps beside a
+version it compacts, and says when it finds one: `🔗 dataset prune
 compacted <id> (its backup is s3://…), so its manifest may list other
 uploads' entries`. A HEAD that fails other than as a missing object's leaves
 that unknown, as a backup that may be there isn't taken as gone: the analysis
 warns, `⚠ couldn't tell whether dataset prune compacted upload <id> …`, and
-goes on as v0.54.0 did; a dry run, of a balance or a `--repair`, says `⛔ This
-balance --execute would be REFUSED: …` (or `--repair --execute`) and exits
-`1`; `--execute` and `--repair --execute` refuse, exit `1`. S3 answers a HEAD
+goes on as v0.54.0 did; a dry run says `⛔ This balance --execute would be
+REFUSED: …`, shows no plan, and exits `1`; `--execute` refuses, exit `1`. A
+`--repair` that changes the manifest does the same (`⛔ This balance --repair
+--execute would be REFUSED: …`, and `refused` in `--format json`), and so does
+its `--execute`; one that changes nothing warns and goes on, exit `0`. S3 answers a HEAD
 of a missing key with 403, as it answers one it denies, to a caller without
 `s3:ListBucket` on the bucket. So a role that balances, or dry-runs a balance
 of, a version whose manifest has such a key needs `s3:ListBucket`, beside the
-`s3:GetObject` it reads the manifest with.
+`s3:GetObject` it reads the manifest with. A compaction before v0.55.0 whose
+backup is gone, as prune's advice before v0.55.0 said to delete it, can't be
+told, and is taken for wholly its own: if prune compacted such a version (it
+printed `✅ Compacted upload …` for it), don't run `balance --execute` on it.
 
 To plan a redistribution without touching data, use `--dry-run`; to actually
 rewrite chunk placement, use `--execute`:

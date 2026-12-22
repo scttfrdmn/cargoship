@@ -1368,12 +1368,14 @@ func unrecordableCompaction(merged *manifest.Manifest, uploadID string) error {
 
 // asCompaction makes merged, the merged view of upload uploadID's chain, the
 // compaction prune stores of it in bucket under prefix: self-contained, a
-// full version, of dataset datasetID (#1022).
+// full version, of dataset datasetID (#1022), that records it is a
+// compaction (#2665 review, round 6: manifest.CompactionRecord).
 func asCompaction(merged *manifest.Manifest, bucket, prefix, uploadID, datasetID string) {
 	merged.PreviousManifestID = ""
 	merged.SyncType = manifest.SyncTypeFull
 	merged.Bucket, merged.Prefix, merged.UploadID = bucket, prefix, uploadID
 	merged.DatasetID = datasetID
+	merged.Compaction = &manifest.CompactionRecord{CompactedAt: time.Now().UTC(), CargoshipVersion: versionpkg.Version}
 }
 
 // compactionRunMetaKey is the metadata key by which a .pre-compact.bak
@@ -1477,8 +1479,11 @@ func removeOwnBackup(ctx context.Context, warn io.Writer, s3Client *s3.Client, b
 		return
 	case err != nil:
 		_, _ = fmt.Fprintf(warn, "Warning: couldn't read s3://%s/%s to tell whether this prune stored it, by an "+
-			"attempt whose answer was lost: %v. If no other prune is compacting the version, delete it: a writer that "+
-			"can't read its manifests takes it to mean the version is compacted\n", bucket, bakKey, err)
+			"attempt whose answer was lost: %v. If no other prune is compacting the version, and its metadata "+
+			"(`aws s3api head-object --bucket %s --key %s`) records %s=%s, this prune's, delete it: a writer that "+
+			"can't read its manifests takes it to mean the version is compacted. Keep any other: it is another "+
+			"prune's, and balance reads it to tell that the version is a compaction\n", bucket, bakKey, err,
+			shellArg(bucket), shellArg(bakKey), compactionRunMetaKey, run)
 		return
 	case head.Metadata[compactionRunMetaKey] == run:
 		removeCompactionBackup(ctx, warn, s3Client, bucket, bakKey)
@@ -1808,13 +1813,13 @@ func compactionNotRestored(id, bucket, key, bakKey string, cause error) error {
 	return fmt.Errorf("upload %s is compacted, but %s. Don't store the backup s3://%s/%s over it: the command may have "+
 		"deleted objects the backup names. Whether a version the compaction merges changed meanwhile can't be told, so "+
 		"the backup is kept, and nothing is deleted. Check the version with `cargoship verify %s --deep`. If it "+
-		"passes, copy the backup elsewhere and delete it, and run prune again: until then a prune keeps the versions the "+
+		"passes, %s, and run prune again: until then a prune keeps the versions the "+
 		"backup builds on, and none deletes anything while a kept version names an object that isn't stored. If it "+
 		"reports a file CORRUPTED or a chunk missing, keep the backup, and don't run `dataset prune` on the dataset or "+
 		"`delete` the version until it is repaired: a balance of a release before v0.52.0 of a compacted version may "+
 		"have stored another version's bytes as a file (https://github.com/scttfrdmn/cargoship/issues/1930); see "+
 		"https://github.com/scttfrdmn/cargoship/issues/1940: %w", id, state, bucket, bakKey,
-		shellArg("s3://"+bucket+"/"+strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ)), cause)
+		shellArg("s3://"+bucket+"/"+strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ)), markCheckedAdvice(bucket, bakKey), cause)
 }
 
 // compactionUnchecked is the error of a compaction of upload id whose
@@ -1831,16 +1836,24 @@ func compactionNotRestored(id, bucket, key, bakKey string, cause error) error {
 // may have stored its own there since, which names what it stored, and the
 // backup would replace it: round 7 fixed that for a failed restore
 // (compactionNotRestored) only.
+//
+// The review of #2665, round 6, finding 1: once the compaction stands, the
+// backup is kept, marked checked (markCheckedAdvice), not deleted, as it
+// said: balance reads it to tell a compaction a release before v0.55.0
+// stored. Only once it is stored over the compaction, which undoes it, is
+// it deleted: the version's manifest is then a copy of it, which no prune
+// compacts while it is there.
 func compactionUnchecked(id, bucket, bakKey string, sent *manifest.SentObject, cause error) error {
 	key := strings.TrimSuffix(bakKey, preCompactBackupSuffix)
 	return fmt.Errorf("upload %s is compacted, but whether another command, such as balance, changed a version it "+
 		"merges meanwhile can't be told, so the compaction and its backup s3://%s/%s are kept, and nothing is deleted. "+
 		"If one was rewritten while prune ran, first check that the manifest at s3://%s/%s is still this compaction: "+
 		"%s. Only then store that backup there again: another command, such as a balance of upload %s, may have "+
-		"stored its manifest there since, and the backup would replace it. Then copy the backup elsewhere and delete "+
-		"it, and run prune again: until then a prune keeps the versions the backup builds on, and none deletes "+
-		"anything while a kept version names an object that isn't stored: %w", id, bucket, bakKey, bucket, key,
-		compactionCheck(bucket, key, sent), id, cause)
+		"stored its manifest there since, and the backup would replace it. The version is then as it was before the "+
+		"compaction, its manifest a copy of the backup, so delete the backup, and run prune again. If none was "+
+		"rewritten, the compaction stands: %s, and run prune again. Until then a prune keeps the versions the backup "+
+		"builds on, and none deletes anything while a kept version names an object that isn't stored: %w", id, bucket,
+		bakKey, bucket, key, compactionCheck(bucket, key, sent), id, markCheckedAdvice(bucket, bakKey), cause)
 }
 
 // compactionCheck says how to tell that the manifest at key is still the
@@ -1865,7 +1878,9 @@ func compactionCheck(bucket, key string, sent *manifest.SentObject) string {
 // chunks it deleted, which the backup may name, so it says not to. So it
 // does when the version's manifest is gone, as another command removed the
 // version. Otherwise what is there can't be told, and it says to check that
-// the compaction still is, first.
+// the compaction still is, first. A backup that isn't stored over the
+// compaction is kept, marked checked, as compactionUnchecked says (#2665
+// review, round 6).
 func undoFailed(id, rewritten, bucket, bakKey string, sent *manifest.SentObject, why, cause error, other bool) error {
 	key := strings.TrimSuffix(bakKey, preCompactBackupSuffix)
 	failed := fmt.Sprintf("upload %s is compacted, but version %s, which the compaction merged, changed meanwhile "+
@@ -1880,17 +1895,19 @@ func undoFailed(id, rewritten, bucket, bakKey string, sent *manifest.SentObject,
 	case other:
 		return fmt.Errorf("%s Another command, such as a balance of upload %s, has stored its manifest at s3://%s/%s "+
 			"since, so don't store the backup s3://%s/%s over it: that command may have deleted objects the backup "+
-			"names. Check the version with `cargoship verify %s --deep`. If it passes, copy the backup "+
-			"elsewhere and delete it, and run prune again: until then a prune keeps the versions it builds on. If it "+
+			"names. Check the version with `cargoship verify %s --deep`. If it passes, %s, and run prune "+
+			"again: until then a prune keeps the versions it builds on. If it "+
 			"reports a file CORRUPTED or a chunk missing, keep the backup, and don't run `dataset prune` on the "+
 			"dataset or `delete` the version until it is repaired; see "+
 			"https://github.com/scttfrdmn/cargoship/issues/1940: %w", failed, id, bucket, key, bucket, bakKey,
-			shellArg("s3://"+bucket+"/"+strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ)), cause)
+			shellArg("s3://"+bucket+"/"+strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ)),
+			markCheckedAdvice(bucket, bakKey), cause)
 	}
 	return fmt.Errorf("%s First check that the manifest at s3://%s/%s is still this compaction: %s. Only then store "+
 		"the backup s3://%s/%s there again: another command, such as a balance of upload %s, may have stored its "+
-		"manifest there since, and the backup would replace it. Then copy the backup elsewhere and delete it, and "+
-		"run prune again: until then a prune keeps the versions it builds on: %w", failed, bucket, key,
+		"manifest there since, and the backup would replace it. The version is then as it was before the "+
+		"compaction, its manifest a copy of the backup, so delete the backup, and run prune again: until then a "+
+		"prune keeps the versions it builds on: %w", failed, bucket, key,
 		compactionCheck(bucket, key, sent), bucket, bakKey, id, cause)
 }
 

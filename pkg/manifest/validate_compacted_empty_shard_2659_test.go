@@ -56,4 +56,30 @@ func TestValidator_AnEmptyShardOfACompactedVersion(t *testing.T) {
 		}
 		assert.True(t, warned, "its chunk in shard 1 is data the shard doesn't count")
 	})
+
+	// The review of #2665, round 6, finding 4: a chunk whose upload can't be
+	// told is checked as the manifest's own (entryOwner), so a shard that
+	// counts no chunk though one is in it still warns.
+	t.Run("a shard of chunks whose upload can't be told still warns", func(t *testing.T) {
+		m := MergeChain([]*Manifest{v2, v1})
+		for i := range m.Chunks {
+			c := &m.Chunks[i]
+			if c.ShardID == 1 && strings.HasPrefix(c.S3Key, "uploads/v1/") {
+				c.S3Key = "legacy/" + strings.TrimPrefix(c.S3Key, "uploads/")
+			}
+		}
+		owners := NewEntryOwners(m)
+		var unattributed bool
+		for _, c := range m.Chunks {
+			unattributed = unattributed || (c.ShardID == 1 && owners.Unattributed(c.S3Key))
+		}
+		require.True(t, unattributed, "the test needs a chunk in shard 1 whose upload can't be told")
+		require.Zero(t, m.Shards[1].ChunkCount)
+		r := NewValidator(m).Validate()
+		var warned bool
+		for _, w := range r.Warnings {
+			warned = warned || strings.Contains(w.Message, warning)
+		}
+		assert.True(t, warned, "its chunk in shard 1 may be its own, which the shard doesn't count")
+	})
 }
