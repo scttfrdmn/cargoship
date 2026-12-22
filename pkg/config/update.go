@@ -357,6 +357,9 @@ type ConfigEdit struct {
 	cwd bool
 	// link is whether Path was a symbolic link when the edit started.
 	link bool
+	// prior is what os.Lstat said of Path when the edit started; nil for
+	// none.
+	prior os.FileInfo
 	// data is the bytes the edit started from.
 	data []byte
 }
@@ -379,7 +382,7 @@ func StartConfigEdit(explicit, initial string) (*ConfigEdit, error) {
 		e.cwd, e.data = cf.cwd, cf.Data
 	}
 	if li, err := os.Lstat(path); err == nil {
-		e.link = li.Mode()&fs.ModeSymlink != 0
+		e.link, e.prior = li.Mode()&fs.ModeSymlink != 0, li
 	}
 	if e.Created {
 		e.data = []byte(initial)
@@ -392,13 +395,21 @@ func StartConfigEdit(explicit, initial string) (*ConfigEdit, error) {
 
 // Finish finishes the edit, once the editor returned, took after it
 // started. It checks that Path didn't become a link while the editor ran
-// (stillThere), and the file as every command reads a config
+// (stillThere), that commands run in the working directory don't skip it
+// (skipped), and the file as every command reads a config
 // (CheckConfigFile). It returns a note to warn of when the editor returned
 // quickly with the file unchanged: an editor that runs on after it returns
 // leaves your save unchecked.
 func (e *ConfigEdit) Finish(took time.Duration) (note string, err error) {
 	if err := e.stillThere(); err != nil {
 		return "", err
+	}
+	// #2709 review round 9, 3: CheckConfigFile reads Path as named, without
+	// the working directory's checks, so a file the editor saved where
+	// others, or a group not the user's own, can write to it was "saved and
+	// validated", and every command run there then skipped it.
+	if why := e.skipped(); why != "" {
+		return "", fmt.Errorf("%s was saved, but commands run in this directory will skip it: %s", e.Path, why)
 	}
 	// #2709 review round 5: what the editor saved, not the file as the run
 	// read it first (PinConfigFile).
@@ -416,6 +427,24 @@ func (e *ConfigEdit) Finish(took time.Duration) (note string, err error) {
 	return fmt.Sprintf("the editor returned %s after it started, with %s unchanged: if it runs on after it "+
 		"returns, what you save isn't checked, so run cargoship config --validate once you have saved",
 		took.Round(time.Millisecond), e.Path), nil
+}
+
+// skipped says why commands run in the working directory would skip Path,
+// a config file there, as the search would (cwdSearch.candidate), or as a
+// run without sudo would once the editor, run with sudo, left it root's
+// (rootTookReason): "" when none would, and for a file elsewhere.
+func (e *ConfigEdit) skipped() string {
+	if !e.cwd {
+		return ""
+	}
+	if _, why, found := theCwdSearch().candidate(e.Path, false); found && why != "" {
+		return why
+	}
+	now, err := os.Lstat(e.Path)
+	if err != nil || e.prior == nil {
+		return ""
+	}
+	return rootTookReason(e.Path, e.prior, now, os.Geteuid())
 }
 
 // stillThere says, loudly, when Path became a link while the editor ran, so

@@ -117,7 +117,8 @@ restore again later. See
   refused any key, `fleet monitor --once` when a writer is stale or an alert
   fails, `migrate` when it kept the original instead of deleting it, and
   `config --edit` when the edited file is invalid, or (since v0.55.0)
-  became a link while it was edited. Since v0.54.0, also `resume
+  became a link while it was edited, or is one commands run in its
+  directory skip. Since v0.54.0, also `resume
   clean` (`--completed`, `--older-than` or neither) when it couldn't remove a
   resume state or a parent snapshot: it warns of each, prints how many it
   removed, and used to exit `0`

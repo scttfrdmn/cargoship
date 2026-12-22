@@ -275,6 +275,22 @@ func linkOwnerReason(owner int, id identity) string {
 	return "it is a symbolic link " + ownedBy(owner, id) + linkAdvice
 }
 
+// rootTookReason says why a run without sudo would skip path, a config file
+// in the working directory config --edit edited as root, euid 0: prior, what
+// os.Lstat said of it before the editor ran, was another user's, and now,
+// what it says after, is root's, as an editor that saves a new file and
+// renames it over the old leaves it (#2709 review round 9, 3). "" when it
+// isn't so.
+func rootTookReason(path string, prior, now os.FileInfo, euid int) string {
+	was, ok := prior.Sys().(*syscall.Stat_t)
+	is, isOK := now.Sys().(*syscall.Stat_t)
+	if euid != 0 || !ok || !isOK || was.Uid == 0 || is.Uid != 0 {
+		return ""
+	}
+	return fmt.Sprintf("your editor left it owned by root, not by uid %d, as it was, so a run without sudo skips "+
+		"it; run sudo chown %d:%d %s to give it back", was.Uid, was.Uid, was.Gid, path)
+}
+
 // hardLinks is how many hard links the file p, of which info is what
 // os.Lstat says, has.
 func hardLinks(_ string, info os.FileInfo) uint64 {

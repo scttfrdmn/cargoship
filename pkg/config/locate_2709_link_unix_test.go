@@ -298,3 +298,67 @@ func TestConfigEdit_SaysOfALinkPutWhereItEditedInPlace(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), p+" became a symbolic link while you edited it")
 }
+
+// TestConfigEdit_SaysWhenCommandsWillSkipTheSave pins #2709 review round 9,
+// 3: config --edit checked what the editor saved with CheckConfigFile, which
+// reads the path as named, without the working directory's checks. So a
+// ./.cargoship.yaml the editor saved where others, or a group not the
+// user's own, can write to it was "saved and validated", and every command
+// run there then skipped it. Now the edit fails, saying why, and what to
+// run, as the search says it.
+func TestConfigEdit_SaysWhenCommandsWillSkipTheSave(t *testing.T) {
+	_, cwd := isolate(t)
+	t.Cleanup(UnpinConfigFile)
+	p := filepath.Join(cwd, ".cargoship.yaml")
+	require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
+	e, err := StartConfigEdit("", "")
+	require.NoError(t, err)
+
+	// The editor saves it so that others can write to it.
+	require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: eu-west-1\n"), 0o600))
+	require.NoError(t, os.Chmod(p, 0o646))
+	_, err = e.Finish(time.Minute)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), e.Path+" was saved, but commands run in this directory will skip it: others "+
+		"can write to it (mode 0646)")
+	assert.Contains(t, err.Error(), "run chmod o-w ./.cargoship.yaml to have it read")
+
+	// Its group can write to it: as the search judges the group.
+	require.NoError(t, os.Chmod(p, 0o664))
+	_, why, found := theCwdSearch().candidate(e.Path, false)
+	require.True(t, found)
+	_, err = e.Finish(time.Minute)
+	if why == "" {
+		assert.NoError(t, err, "the user's own private group")
+	} else {
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), why)
+	}
+
+	// As the search reads it: saved and checked.
+	require.NoError(t, os.Chmod(p, 0o600))
+	_, err = e.Finish(time.Minute)
+	assert.NoError(t, err)
+}
+
+// ownedFile is a file's Lstat, of which Sys says uid and gid own it.
+type ownedFile struct {
+	os.FileInfo
+	uid, gid uint32
+}
+
+// Sys is the file's stat.
+func (f ownedFile) Sys() any { return &syscall.Stat_t{Uid: f.uid, Gid: f.gid} }
+
+// TestRootTookReason pins #2709 review round 9, 3, under sudo: an editor
+// that saves a new file and renames it over the old leaves the user's
+// ./.cargoship.yaml root's, and a run without sudo then skips it. The edit
+// says so, with the chown that gives it back.
+func TestRootTookReason(t *testing.T) {
+	users, roots := ownedFile{uid: 1000, gid: 1001}, ownedFile{}
+	assert.Equal(t, "your editor left it owned by root, not by uid 1000, as it was, so a run without sudo skips it; "+
+		"run sudo chown 1000:1001 .cargoship.yaml to give it back", rootTookReason(".cargoship.yaml", users, roots, 0))
+	assert.Empty(t, rootTookReason(".cargoship.yaml", users, roots, 1000), "not root")
+	assert.Empty(t, rootTookReason(".cargoship.yaml", users, users, 0), "still the user's")
+	assert.Empty(t, rootTookReason(".cargoship.yaml", roots, roots, 0), "root's before")
+}

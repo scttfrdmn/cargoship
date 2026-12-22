@@ -272,7 +272,10 @@ tries `nano`, `vim`, `vi` and `emacs`, and on Windows `notepad` first.
 
 When the editor exits, the file is checked as every command reads a config
 (`config --validate`). An invalid file is left as saved, and the command exits
-`1`, naming the problem. If the editor returns at once with the file
+`1`, naming the problem. A `./.cargoship.yaml` is also checked as commands run in
+its directory check it: if the editor saved it so that others, or a group not
+your own, can write to it, or, run with `sudo`, left it root's, those commands
+skip it. The command exits `1` then, saying why and what to run. If the editor returns at once with the file
 unchanged, as some do unless told to wait, the check ran before you saved: the
 command warns, so run `cargoship config --validate` once you have saved.
 

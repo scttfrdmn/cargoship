@@ -24,6 +24,12 @@ func untrustedPath(_ string, _ os.FileInfo) string {
 	return "CargoShip can't tell who owns it on this platform"
 }
 
+// rootTookReason is "": CargoShip can't tell a file's owner here (#2709
+// review round 9, 3).
+func rootTookReason(_ string, _, _ os.FileInfo, _ int) string {
+	return ""
+}
+
 // hardLinks is how many hard links a file has: 1, as CargoShip can't count
 // them here.
 func hardLinks(_ string, _ os.FileInfo) uint64 {

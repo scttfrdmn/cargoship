@@ -92,6 +92,11 @@ func untrustedPath(p string, _ os.FileInfo) string {
 	return ""
 }
 
+// rootTookReason is "": Windows has no sudo (#2709 review round 9, 3).
+func rootTookReason(_ string, _, _ os.FileInfo, _ int) string {
+	return ""
+}
+
 // hardLinks is how many hard links the file p, of which info is what
 // os.Lstat says, has, counted on a handle (GetFileInformationByHandle), as
 // the search counts them (untrustedConfig). The handle is opened for the
