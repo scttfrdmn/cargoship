@@ -2,13 +2,14 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime/pprof"
+	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -115,72 +116,159 @@ func TestLocalVerbose_2708TurnsOnDebugLogging(t *testing.T) {
 	})
 }
 
-// TestRegion_2708ShapeChecked pins #2708, 4: a --region, or a config file's
-// aws.region, that isn't an AWS Region's name is refused before anything is
-// sent, exit 2, unless an S3 endpoint is set, whose store names its regions
-// as it likes. "12" was sent on, to s3.12.amazonaws.com.
-func TestRegion_2708ShapeChecked(t *testing.T) {
+// TestRegion_2708ShapeWarned pins #2708, 4: a --region, or a config file's
+// aws.region, that isn't an AWS Region's name is warned of, on one line of
+// stderr, before anything is sent, unless an S3 endpoint is set, whose store
+// names its regions as it likes. "12" was sent on without a word, to
+// s3.12.amazonaws.com. #2708 review: a warning, not a refusal, which hinged
+// on finding the endpoint: --region garage was refused with Garage's
+// endpoint set in the AWS config file's services section, which it didn't
+// look in. It does now. A region from AWS_REGION is the SDK's to judge.
+func TestRegion_2708ShapeWarned(t *testing.T) {
 	ctx := context.Background()
 	clear2708 := func(t *testing.T) {
 		t.Helper()
 		for _, v := range []string{"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3", "AWS_REGION", "AWS_DEFAULT_REGION",
-			"AWS_PROFILE", "AWS_DEFAULT_PROFILE"} {
+			"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"} {
 			t.Setenv(v, "")
 		}
 	}
-	t.Run("--region", func(t *testing.T) {
-		configHome(t, "")
-		clear2708(t)
-		_, _, err := loadAWSConfigSource(ctx, cargoconfig.RegionalConfigOptions{Region: "12"})
-		require.Error(t, err)
-		assert.True(t, errors.Is(err, ErrUsage), "exit 2: %v", err)
-		assert.Contains(t, err.Error(), `--region "12" isn't the name of an AWS Region`)
-	})
-	t.Run("aws.region", func(t *testing.T) {
-		configHome(t, "aws:\n  region: \"12\"\n")
-		clear2708(t)
-		_, _, err := loadAWSConfigSource(ctx, cargoconfig.RegionalConfigOptions{})
-		require.Error(t, err)
-		assert.True(t, errors.Is(err, ErrUsage), "exit 2: %v", err)
-		assert.Contains(t, err.Error(), `.cargoship.yaml sets aws.region "12", which isn't the name of an AWS Region`)
-	})
-	for _, env := range []string{"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3"} {
-		t.Run("an S3-compatible store's, with "+env, func(t *testing.T) {
-			configHome(t, "")
+	// load loads the config with o, and returns its region and what it
+	// wrote to stderr.
+	load := func(t *testing.T, o cargoconfig.RegionalConfigOptions) (string, string) {
+		t.Helper()
+		var cfg aws.Config
+		var err error
+		warned := captureStderr(t, func() { cfg, _, err = loadAWSConfigSource(ctx, o) })
+		require.NoError(t, err, "a warning, not a refusal")
+		return cfg.Region, warned
+	}
+	// services writes an AWS config file whose default profile sets an S3
+	// endpoint in its services section, as a Garage or MinIO user's does,
+	// with more, its other lines.
+	services := func(t *testing.T, more string) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "config")
+		require.NoError(t, os.WriteFile(path, []byte("[default]\nservices = store\n"+more+"\n[services store]\ns3 =\n"+
+			"  endpoint_url = http://127.0.0.1:1\n"), 0o600))
+		t.Setenv("AWS_CONFIG_FILE", path)
+	}
+	for _, tc := range []struct {
+		name, yaml, env, region string
+		services                string // the AWS config file's default profile's other lines, with services; "-" for none
+		warns                   string // "" for none
+	}{
+		{name: "--region", region: "12", services: "-", warns: `warning: --region "12" isn't the name of an AWS Region`},
+		{name: "aws.region", yaml: "aws:\n  region: \"12\"\n", services: "-",
+			warns: `.cargoship.yaml sets aws.region "12", which isn't the name of an AWS Region`},
+		{name: "a store's, with AWS_ENDPOINT_URL", region: "garage", env: "AWS_ENDPOINT_URL", services: "-"},
+		{name: "a store's, with AWS_ENDPOINT_URL_S3", region: "garage", env: "AWS_ENDPOINT_URL_S3", services: "-"},
+		{name: "a store's, with its endpoint in the services section", region: "garage"},
+		{name: "a store's in the config file, with its endpoint in the services section", yaml: "aws:\n  region: garage\n"},
+		{name: "a store's, with configured endpoints ignored", region: "garage",
+			services: "ignore_configured_endpoint_urls = true", warns: `warning: --region "garage" isn't`},
+		{name: "a Region's name", region: "cn-northwest-1", services: "-"},
+		{name: "a Region's name in the config file", yaml: "aws:\n  region: us-gov-west-1\n", services: "-"},
+		{name: "AWS_REGION's", env: "AWS_REGION", services: "-"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configHome(t, tc.yaml)
 			clear2708(t)
-			t.Setenv(env, "http://127.0.0.1:1")
-			cfg, source, err := loadAWSConfigSource(ctx, cargoconfig.RegionalConfigOptions{Region: "garage"})
-			require.NoError(t, err)
-			assert.Equal(t, "garage", cfg.Region)
-			assert.Equal(t, cargoconfig.RegionFromFlag, source)
+			if tc.services != "-" {
+				services(t, tc.services)
+			}
+			if tc.env == "AWS_REGION" {
+				t.Setenv("AWS_REGION", "12")
+			} else if tc.env != "" {
+				t.Setenv(tc.env, "http://127.0.0.1:1")
+			}
+			region, warned := load(t, cargoconfig.RegionalConfigOptions{Region: tc.region})
+			if tc.region != "" {
+				assert.Equal(t, tc.region, region, "sent on as given")
+			}
+			if tc.warns == "" {
+				assert.Empty(t, warned)
+				return
+			}
+			assert.Contains(t, warned, tc.warns)
+			assert.Contains(t, warned, "No S3 endpoint is set, so requests go to AWS in that region")
+			assert.Equal(t, 1, strings.Count(warned, "\n"), "one line: %q", warned)
 		})
 	}
-	t.Run("a Region's name", func(t *testing.T) {
-		configHome(t, "aws:\n  region: us-gov-west-1\n")
-		clear2708(t)
-		for _, o := range []cargoconfig.RegionalConfigOptions{{Region: "cn-northwest-1"}, {}} {
-			_, _, err := loadAWSConfigSource(ctx, o)
-			require.NoError(t, err, "%+v", o)
-		}
-	})
 }
 
-// TestConfigValidate_2708RefusesARegionThatIsntOne pins #2708, 4, for config
-// --validate: an aws.region that isn't an AWS Region's name is an error, exit
-// 2, as a command that takes its region from the file refuses it; with an S3
-// endpoint set it is a store's, and taken.
-func TestConfigValidate_2708RefusesARegionThatIsntOne(t *testing.T) {
-	configHome(t, "aws:\n  region: \"12\"\n")
-	t.Setenv("AWS_ENDPOINT_URL", "")
-	t.Setenv("AWS_ENDPOINT_URL_S3", "")
-	out, err := runRootAll(t, "config", "--validate")
-	require.Error(t, err, out)
-	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
-	assert.Contains(t, out, "❌ Region: 12 (not an AWS Region's name)")
-	assert.Contains(t, out, `aws.region "12" isn't the name of an AWS Region`)
+// TestConfigValidate_2708WarnsOfARegionThatIsntOne pins #2708, 4, for config
+// --validate: an aws.region that isn't an AWS Region's name is a warning, as
+// a command that takes its region from the file warns of it, and the
+// warning says when AWS_REGION, AWS_DEFAULT_REGION or the profile sets the
+// region the commands take. #2708 review: it was an error, exit 2, that said
+// a command refuses to run with it, shadowed or not. With an S3 endpoint
+// set, there or in the AWS config file's services section, it is a store's,
+// and taken. An unquoted number, which every command refuses, is an error.
+func TestConfigValidate_2708WarnsOfARegionThatIsntOne(t *testing.T) {
+	validate := func(t *testing.T, yaml string) (string, error) {
+		t.Helper()
+		configHome(t, yaml)
+		for _, v := range []string{"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3", "AWS_REGION", "AWS_DEFAULT_REGION"} {
+			t.Setenv(v, "")
+		}
+		return runRootAll(t, "config", "--validate")
+	}
+	t.Run("not a Region's name", func(t *testing.T) {
+		out, err := validate(t, "aws:\n  region: \"12\"\n")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "⚠️  Region: 12 (not an AWS Region's name)")
+		assert.Contains(t, out, `aws.region "12" isn't the name of an AWS Region`)
+		assert.NotContains(t, out, "refuses to run with it")
+	})
+	for _, env := range []string{"AWS_REGION", "AWS_DEFAULT_REGION"} {
+		t.Run("shadowed by "+env, func(t *testing.T) {
+			configHome(t, "aws:\n  region: \"12\"\n")
+			for _, v := range []string{"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3", "AWS_REGION", "AWS_DEFAULT_REGION"} {
+				t.Setenv(v, "")
+			}
+			t.Setenv(env, "us-west-2")
+			out, err := runRootAll(t, "config", "--validate")
+			require.NoError(t, err, out)
+			assert.Contains(t, out, `⚠️  Region: 12 (not an AWS Region's name; unused, as `+env+` sets "us-west-2")`)
+			assert.Contains(t, out, `commands don't use it now, as `+env+` sets "us-west-2"`)
+		})
+	}
+	t.Run("shadowed by the profile", func(t *testing.T) {
+		configHome(t, "aws:\n  region: \"12\"\n")
+		for _, v := range []string{"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3", "AWS_REGION", "AWS_DEFAULT_REGION"} {
+			t.Setenv(v, "")
+		}
+		path := filepath.Join(t.TempDir(), "config")
+		require.NoError(t, os.WriteFile(path, []byte("[default]\nregion = eu-west-1\n"), 0o600))
+		t.Setenv("AWS_CONFIG_FILE", path)
+		out, err := runRootAll(t, "config", "--validate")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, `unused, as the AWS profile sets "eu-west-1"`)
+	})
+	t.Run("a store's", func(t *testing.T) {
+		configHome(t, "aws:\n  region: garage\n")
+		for _, v := range []string{"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3", "AWS_REGION", "AWS_DEFAULT_REGION"} {
+			t.Setenv(v, "")
+		}
+		path := filepath.Join(t.TempDir(), "config")
+		require.NoError(t, os.WriteFile(path, []byte("[default]\nservices = store\n\n[services store]\ns3 =\n"+
+			"  endpoint_url = http://127.0.0.1:1\n"), 0o600))
+		t.Setenv("AWS_CONFIG_FILE", path)
+		out, err := runRootAll(t, "config", "--validate")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "✅ Region: garage")
 
-	t.Setenv("AWS_ENDPOINT_URL_S3", "http://127.0.0.1:1")
-	out, err = runRootAll(t, "config", "--validate")
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "✅ Region: 12")
+		t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "none"))
+		t.Setenv("AWS_ENDPOINT_URL_S3", "http://127.0.0.1:1")
+		out, err = runRootAll(t, "config", "--validate")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "✅ Region: garage")
+	})
+	t.Run("an unquoted number", func(t *testing.T) {
+		out, err := validate(t, "aws:\n  region: 12\n")
+		require.Error(t, err, out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.Contains(t, out, "aws.region takes a region's name, such as us-east-1, not the number 12")
+	})
 }

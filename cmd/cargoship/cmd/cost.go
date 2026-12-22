@@ -134,11 +134,7 @@ Examples:
 			if objects < 0 {
 				return fmt.Errorf("%w: --objects %d: give a count of 0 or more (0: one per 100 MiB)", ErrUsage, objects)
 			}
-			resolved, err := resolveRegion(cmd.Context(), region) // #2708
-			if err != nil {
-				return err
-			}
-			return runCostEstimate(cmd.Context(), resolved, size, objects, storageClass, operation, jsonOutput)
+			return runCostEstimate(cmd.Context(), resolveRegion(cmd.Context(), region), size, objects, storageClass, operation, jsonOutput)
 		},
 	}
 	estimateCmd.Flags().StringVar(&size, "size", "", "Data size (e.g., 100GB, 500MB, 1TB) (required)")
@@ -229,11 +225,7 @@ Examples:
   cargoship cost pricing --json
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resolved, err := resolveRegion(cmd.Context(), region) // #2708
-			if err != nil {
-				return err
-			}
-			return runPricing(cmd.Context(), resolved, jsonOutput)
+			return runPricing(cmd.Context(), resolveRegion(cmd.Context(), region), jsonOutput)
 		},
 	}
 
@@ -299,17 +291,9 @@ Examples:
 					return fmt.Errorf("%w: --text and --json both set the compliance report's format "+
 						"(--text renders it as text; JSON is the default): pass one", ErrUsage)
 				}
-				resolved, err := resolveRegion(cmd.Context(), region) // #2708
-				if err != nil {
-					return err
-				}
-				return runComplianceReport(cmd.Context(), resolved, budgetFlag, grantFlag, agencyFlag, outputFile, jsonOutput || !textFlag)
+				return runComplianceReport(cmd.Context(), resolveRegion(cmd.Context(), region), budgetFlag, grantFlag, agencyFlag, outputFile, jsonOutput || !textFlag)
 			}
-			resolved, err := resolveRegion(cmd.Context(), region) // #2708
-			if err != nil {
-				return err
-			}
-			return runReport(cmd.Context(), resolved, reportPeriod, outputFile, jsonOutput)
+			return runReport(cmd.Context(), resolveRegion(cmd.Context(), region), reportPeriod, outputFile, jsonOutput)
 		},
 	}
 	reportCmd.Flags().StringVar(&reportPeriod, "period", "month", "Report period (today, week, month, last_month)")
@@ -338,11 +322,7 @@ Examples:
   cargoship cost projects --json
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resolved, err := resolveRegion(cmd.Context(), region) // #2708
-			if err != nil {
-				return err
-			}
-			return runProjectsList(cmd.Context(), resolved, jsonOutput)
+			return runProjectsList(cmd.Context(), resolveRegion(cmd.Context(), region), jsonOutput)
 		},
 	}
 
@@ -376,11 +356,7 @@ Examples:
 					return fmt.Errorf("%w: --period: %w", ErrUsage, err)
 				}
 			}
-			resolved, err := resolveRegion(cmd.Context(), region) // #2708
-			if err != nil {
-				return err
-			}
-			return runProjectSummary(cmd.Context(), resolved, args[0], projectPeriod, jsonOutput)
+			return runProjectSummary(cmd.Context(), resolveRegion(cmd.Context(), region), args[0], projectPeriod, jsonOutput)
 		},
 	}
 	projectCmd.Flags().StringVar(&projectPeriod, "period", "all", "Report period (all, today, week, month, last_month)")
@@ -424,11 +400,7 @@ Examples:
 			}
 			model, _ := cmd.Flags().GetString("model")
 			days, _ := cmd.Flags().GetInt("days")
-			resolved, err := resolveRegion(cmd.Context(), region) // #2708
-			if err != nil {
-				return err
-			}
-			return runForecast(cmd.Context(), resolved, projectID, model, days, jsonOutput)
+			return runForecast(cmd.Context(), resolveRegion(cmd.Context(), region), projectID, model, days, jsonOutput)
 		},
 	}
 	forecastCmd.Flags().String("model", "linear", "Forecasting model (linear, exponential, moving_average, ensemble)")
@@ -468,11 +440,7 @@ Examples:
 				projectID = args[0]
 			}
 			days, _ := cmd.Flags().GetInt("days")
-			resolved, err := resolveRegion(cmd.Context(), region) // #2708
-			if err != nil {
-				return err
-			}
-			return runBurnrate(cmd.Context(), resolved, projectID, days, jsonOutput)
+			return runBurnrate(cmd.Context(), resolveRegion(cmd.Context(), region), projectID, days, jsonOutput)
 		},
 	}
 	burnrateCmd.Flags().Int("days", 90, "Number of days of historical data to analyze (7-365)")
@@ -528,11 +496,7 @@ Examples:
 			if !(spent >= 0) || math.IsInf(spent, 1) {
 				return fmt.Errorf("%w: --spent must be 0 or more (0: from the cost records), got %v", ErrUsage, spent)
 			}
-			resolved, err := resolveRegion(cmd.Context(), region) // #2708
-			if err != nil {
-				return err
-			}
-			return runExhaustion(cmd.Context(), resolved, projectID, budget, spent, jsonOutput)
+			return runExhaustion(cmd.Context(), resolveRegion(cmd.Context(), region), projectID, budget, spent, jsonOutput)
 		},
 	}
 	exhaustionCmd.Flags().Float64("budget", 0, "Total budget amount (required)")
@@ -605,11 +569,7 @@ Examples:
 				return fmt.Errorf("%w: --files must be 1 or more, got %d", ErrUsage, fileCount)
 			}
 
-			resolved, err := resolveRegion(cmd.Context(), region) // #2708
-			if err != nil {
-				return err
-			}
-			return runBenchmarkCompare(cmd.Context(), resolved, tool, sizeGB, fileCount,
+			return runBenchmarkCompare(cmd.Context(), resolveRegion(cmd.Context(), region), tool, sizeGB, fileCount,
 				compressionRatio, dedupRatio, storageClass, showChart)
 		},
 	}
@@ -651,11 +611,7 @@ Examples:
 				return fmt.Errorf("%w: --by-dvc-stage and --git-commit are mutually exclusive", ErrUsage) // #1348
 			}
 
-			resolved, err := resolveRegion(cmd.Context(), region) // #2708
-			if err != nil {
-				return err
-			}
-			return runCostSummary(cmd.Context(), resolved, dvcStageFlag, gitCommitFlag, jsonOutput)
+			return runCostSummary(cmd.Context(), resolveRegion(cmd.Context(), region), dvcStageFlag, gitCommitFlag, jsonOutput)
 		},
 	}
 	summaryCmd.Flags().String("by-dvc-stage", "", "Aggregate costs for this DVC pipeline stage")

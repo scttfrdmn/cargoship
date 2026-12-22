@@ -414,9 +414,7 @@ func TestRunMetricsErrorPaths(t *testing.T) {
 				require.NoError(t, err)
 				return cmd
 			},
-			// #2708: refused before any request; it was sent on, to
-			// monitoring.invalid-region-name.amazonaws.com.
-			expectedErr: `--region "invalid-region-name" isn't the name of an AWS Region`,
+			expectedErr: "failed to publish upload metrics",
 		},
 	}
 
