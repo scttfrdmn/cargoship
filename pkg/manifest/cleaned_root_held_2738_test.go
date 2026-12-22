@@ -192,3 +192,35 @@ func TestMarkOwnCleanedRoots_ACopyOfTheUploadThereIsItsOwn(t *testing.T) {
 		})
 	}
 }
+
+// TestMarkOwnCleanedRoots_AListingThatFailsIsTheReadsError pins #2778
+// review, 3: only S3's refusal of the listing reads the files unchecked, as
+// v0.54.0 read them. Any other failure refuses them, naming it.
+func TestMarkOwnCleanedRoots_AListingThatFailsIsTheReadsError(t *testing.T) {
+	const files = "x/y/uploads/" + id2738 + "/files/a.txt"
+	for _, tc := range []struct {
+		name    string
+		err     error
+		refused bool
+	}{
+		{name: "denied", err: &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}},
+		{name: "a 503", err: &smithy.GenericAPIError{Code: "SlowDown", Message: "slow down"}, refused: true},
+		{name: "cancelled", err: context.Canceled, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := ownCleaned2738("x//y", "a.txt", files)
+			markOwnCleanedRoots(context.Background(), &treeLister{err: tc.err}, nil, "b", "x//y", m)
+			k := NewObjectKeys(m, "x//y")
+			err := k.CompactedRootErr(k.Key(files))
+			if !tc.refused {
+				assert.NoError(t, err)
+				assert.Equal(t, files, k.Key(files), "read where the upload stored it")
+				return
+			}
+			require.True(t, IsCleanedRootUnchecked(err), "refused, with why: %v", err)
+			assert.ErrorIs(t, err, tc.err)
+			assert.Contains(t, err.Error(), "list s3://b/x/y/uploads/")
+			assert.False(t, IsCleanedRootHeld(err))
+		})
+	}
+}

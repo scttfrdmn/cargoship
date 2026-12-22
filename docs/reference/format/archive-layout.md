@@ -235,10 +235,12 @@ v0.43.x whose source held a file with a manifest object's name at its root,
 such as `manifest.json`, which it stored in that root beside its other files:
 that upload's files are refused too, as nothing in the root tells that file from
 another upload's manifest. Copy them with an S3 client from the root the refusal
-names. When the listing of that root fails, as it does for a role whose
+names. When S3 denies the listing of that root, as it does a role whose
 `s3:ListBucket` covers only `x//y`, the files are read there as v0.54.0 read
 them: the listing can't tell, and refusing them would refuse such a role every
 real upload's files ([#2738](https://github.com/scttfrdmn/cargoship/issues/2738)).
+Any other failure of it, such as a `503` or a timeout, refuses them, naming
+the listing, and `delete` deletes nothing.
 
 What no reader can tell apart: someone who may write under
 `x//y/uploads/{upload-id}/` can store a manifest there that claims upload

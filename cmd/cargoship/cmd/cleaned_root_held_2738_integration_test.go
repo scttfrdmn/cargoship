@@ -5,7 +5,14 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -83,27 +90,86 @@ func TestRestore_APlantCantReadTheFilesOfAnUploadStoredAtTheCleanedPrefix(t *tes
 // TestRestore_AnUploadBefore2052StillReadsItsOwnFiles pins what #2738 keeps
 // of #2052: the head of the v0.51.1 fixture's chain under archives//dataset,
 // a direct version that stored its own file under archives/dataset, in a
-// root that holds no manifest, restores it there, and so it does when S3
-// denies the listing that checks that root, as v0.54.0 did.
+// root that holds no manifest, restores it there. A listing S3 denies is
+// TestRestore_AListingOfTheOwnRootThatFailsFailsTheRead's: since #2778
+// review, 2 the trees are listed whole, as #2689's check lists them, so a
+// denial of that listing is #2689's refusal of the head's merged files too.
 func TestRestore_AnUploadBefore2052StillReadsItsOwnFiles(t *testing.T) {
-	for _, denied := range []bool{false, true} {
-		t.Run(map[bool]string{false: "listed", true: "S3 denies the listing"}[denied], func(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix, ids := e.replayCleanedCompacted2689(t)
+	head := ids[2]
+	own := "archives/dataset/uploads/" + head + "/files/more.txt"
+	require.Contains(t, e.keys(t, "archives"), own, "the head stored more.txt under the prefix cleaned")
+	got := restoredTree(t, e, prefix, head)
+	require.Contains(t, got, "more.txt")
+	assert.Equal(t, string(e.object(t, own)), got["more.txt"])
+}
+
+// failingListings2778 points the CLI at a proxy in front of the emulator
+// that answers each listing of a prefix that starts with prefix with
+// status and S3 error code, and counts them.
+func failingListings2778(t *testing.T, prefix string, status int, code string) *atomic.Int32 {
+	t.Helper()
+	target, err := url.Parse(substrateURL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); r.Method == http.MethodGet && q.Get("list-type") == "2" && strings.HasPrefix(q.Get("prefix"), prefix) {
+			n.Add(1)
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(status)
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>%s</Message></Error>`, code, code)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	useEndpoint(t, srv.URL)
+	return &n
+}
+
+// TestRestore_AListingOfTheOwnRootThatFailsFailsTheRead pins #2778 review,
+// 3. A direct upload before #2052 under top//y stored its file under
+// top/y/uploads/<id>/files/. When S3 denies the listing that checks that
+// root for an upload's manifest, as for a role whose s3:ListBucket covers
+// only top//y, the file is read there, as v0.54.0 read it. Any other failure
+// of it, a 503 among them, left the file read with no check and no warning;
+// it is the read's error now, naming the listing.
+func TestRestore_AListingOfTheOwnRootThatFailsFailsTheRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{name: "S3 denies it", status: http.StatusForbidden, code: "AccessDenied"},
+		{name: "S3 fails it", status: http.StatusServiceUnavailable, code: "SlowDown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
-			prefix, ids := e.replayCleanedCompacted2689(t)
-			head := ids[2]
-			own := "archives/dataset/uploads/" + head + "/files/more.txt"
-			require.Contains(t, e.keys(t, "archives"), own, "the head stored more.txt under the prefix cleaned")
-			if denied {
-				l := listingProxy2126(t, "archives/dataset/uploads/"+head+"/manifest")
-				defer func() {
-					l.mu.Lock()
-					defer l.mu.Unlock()
-					assert.NotEmpty(t, l.full, "the restore listed")
-				}()
+			top := fmt.Sprintf("unlisted-2778-%d", time.Now().UnixNano())
+			id := fmt.Sprintf("20261222-%016x", time.Now().UnixNano())
+			file := manifest.UploadKey(top+"/y", id, "files/a.txt")
+			e.putObject(t, file, "cargoship-test 2778 a\n")
+			e.plantedOwn2738(t, top+"//y", id, map[string]string{"a.txt": file})
+			n := failingListings2778(t, top+"/y/uploads/", tc.status, tc.code)
+
+			dest := t.TempDir()
+			out, err := runOut(t, NewRestoreCmd(), "s3://"+e.bucket+"/"+top+"//y/uploads/"+id, dest, "--all", "--region", testRegion)
+			assert.NotZero(t, n.Load(), "the restore listed the root")
+			if tc.status == http.StatusForbidden {
+				require.NoError(t, err, out)
+				got, rerr := os.ReadFile(filepath.Join(dest, "a.txt"))
+				require.NoError(t, rerr)
+				assert.Equal(t, "cargoship-test 2778 a\n", string(got))
+				return
 			}
-			got := restoredTree(t, e, prefix, head)
-			require.Contains(t, got, "more.txt")
-			assert.Equal(t, string(e.object(t, own)), got["more.txt"])
+			require.Error(t, err, "a failed listing left the file read unchecked:\n%s", out)
+			assert.Contains(t, err.Error(), "list s3://"+e.bucket+"/"+top+"/y/uploads/")
+			assert.Contains(t, err.Error(), "SlowDown")
+			entries, rerr := os.ReadDir(dest)
+			require.NoError(t, rerr)
+			assert.Empty(t, entries, "nothing is restored")
 		})
 	}
 }

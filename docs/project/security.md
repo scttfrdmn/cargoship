@@ -1296,6 +1296,7 @@ someone who may write under `x//y`:
   read there when any upload's manifest is stored at `x/y`
   ([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). A listing that S3
   refuses reads a version's own files as v0.54.0 did, and refuses the merged ones.
+  Any other failure of it refuses both.
 - **What no reader can tell.** Someone who may write under `x//y/uploads/{upload-id}/`
   can store a manifest there that claims `{upload-id}`, a direct upload before
   v0.52.0 whose own manifest a `dataset prune` before v0.52.0 removed, and read its

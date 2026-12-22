@@ -458,6 +458,12 @@ Examples:
 			var cont containment
 			var judged *outsideJudgment // refused, or not, once the manifests here are read (keepNamed)
 			if interrupted == nil && orphan == nil {
+				// #2778 review, 3: a version's own file whose root under the
+				// prefix as path.Join cleaned it couldn't be checked is
+				// neither its nor another upload's yet.
+				if err := uncheckedOwnRoot(m, prefix); err != nil {
+					return fmt.Errorf("unable to check the objects of upload %s, so nothing was deleted: %w", uploadID, err)
+				}
 				cont = containedKeys(m, prefix, uploadID, rooted)
 				j, err := judgeOutside(ctx, s3Client, bucket, prefix, uploadID, rooted, cont, allowOutside)
 				if err != nil {
@@ -1619,6 +1625,19 @@ func missingDataObjects(m *manifest.Manifest, readPrefix string, present existin
 		}
 	}
 	return gone, outside
+}
+
+// uncheckedOwnRoot returns why a read of m, from readPrefix, couldn't check
+// the root of one of its own files under the prefix as path.Join cleaned it
+// (manifest.IsCleanedRootUnchecked, #2778 review, 3), or nil.
+func uncheckedOwnRoot(m *manifest.Manifest, readPrefix string) error {
+	at := manifest.NewObjectKeys(m, readPrefix)
+	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
+		if err := at.CompactedRootErr(g[0]); manifest.IsCleanedRootUnchecked(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // refusedDataObjects counts the files of m, read from readPrefix, that a read

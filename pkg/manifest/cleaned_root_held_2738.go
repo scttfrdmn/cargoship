@@ -40,9 +40,10 @@ import (
 //
 // It is the readPrefix rule markCompactedAncestors takes: a read from another
 // prefix, or from the cleaned prefix itself, as a copy of the dataset there
-// is read, reads nothing in that root, so nothing is listed. A listing that
-// fails, S3's refusal included, leaves the files read as v0.54.0 read them:
-// it can't tell, and no role was refused them before.
+// is read, reads nothing in that root, so nothing is listed. A listing S3
+// refuses leaves the files read as v0.54.0 read them: it can't tell, and no
+// role was refused them before. #2778 review, 3: any other failure, a 503, a
+// timeout or a cancelled context, is the read's (cleanedRootUncheckedError).
 //
 // #2778 review, 1: a manifest there that records m's upload ID and names
 // each of those files at the key m reads it at, with its size and checksum,
@@ -66,15 +67,24 @@ func markOwnCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, read 
 	if len(own) == 0 {
 		return
 	}
-	keys, err := ownRootManifests(ctx, c, bucket, cleaned, m.UploadID)
-	if err != nil || len(keys) == 0 || copiedHere(m, readPrefix, own, keys, read) {
-		return
-	}
-	held := keys[0]
 	files := UploadsPrefix(cleaned) + m.UploadID + "/"
 	if IsRootedPrefix(m.Prefix) && !m.readUnrooted && NormalizePrefix(readPrefix) == NormalizePrefix(m.Prefix) {
 		files = "/" + files // read as stored, rooted (#2143)
 	}
+	keys, err := ownRootManifests(ctx, c, bucket, cleaned, m.UploadID)
+	if err != nil {
+		// #2778 review, 3: only S3's refusal reads them unchecked, as
+		// v0.54.0 read them; any other failure is the read's.
+		for _, f := range own {
+			f.ancestorErr = &cleanedRootUncheckedError{bucket: bucket, prefix: m.Prefix, version: m.UploadID, files: files,
+				err: err}
+		}
+		return
+	}
+	if len(keys) == 0 || copiedHere(m, readPrefix, own, keys, read) {
+		return
+	}
+	held := keys[0]
 	for _, f := range own {
 		f.ancestorErr = &cleanedRootHeldError{bucket: bucket, prefix: m.Prefix, cleaned: cleaned, version: m.UploadID,
 			files: files, manifest: held}
@@ -160,7 +170,7 @@ func cleanedRootManifests(ctx context.Context, c s3.ListObjectsV2APIClient, buck
 			roots[id] = keys
 			return false
 		})
-		if err != nil {
+		if err != nil && !isAccessDenied(err) { // #2778 review, 3: a denied tree is one it can't tell of
 			return nil, err
 		}
 	}
@@ -232,6 +242,9 @@ func rootHoldsManifest(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 			Delimiter: aws.String("/")}
 		for {
 			out, err := s3list.ListObjectsV2(ctx, c, in)
+			if err != nil && isAccessDenied(err) {
+				break // #2778 review, 3: a tree it can't tell of
+			}
 			if err != nil {
 				return "", fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
 			}
@@ -319,6 +332,34 @@ func (e *cleanedRootHeldError) Error() string {
 		"a direct upload from v0.31.0 to v0.43.x stored a source file named like a manifest beside the others, copy "+
 		"them from s3://%s/%s with an S3 client (#2738)",
 		e.version, e.bucket, e.files, e.bucket, e.prefix, e.bucket, e.manifest, e.cleaned, e.prefix, e.bucket, e.files)
+}
+
+// cleanedRootUncheckedError is why a read doesn't read a file a direct
+// upload before #2052 stored for the version's own upload under its prefix
+// as path.Join cleaned it, in root files (markOwnCleanedRoots, #2778 review,
+// 3): the listing that checks whether an upload's manifest is stored there
+// failed with err, other than by S3's refusal.
+type cleanedRootUncheckedError struct {
+	bucket, prefix string
+	version, files string
+	err            error
+}
+
+func (e *cleanedRootUncheckedError) Error() string {
+	return fmt.Sprintf("can't read the files of upload %s under s3://%s/%s, where a direct upload before v0.52.0 to "+
+		"s3://%s/%s stored them: can't tell whether an upload's manifest is stored there, which would make them that "+
+		"upload's: %v. Run it again once S3 answers the listing (#2738)", e.version, e.bucket, e.files, e.bucket, e.prefix, e.err)
+}
+
+func (e *cleanedRootUncheckedError) Unwrap() error { return e.err }
+
+// IsCleanedRootUnchecked reports whether err, an ObjectKeys.CompactedRootErr,
+// refuses a version's own file because the listing that checks its root
+// under the prefix as path.Join cleaned it failed (cleanedRootUncheckedError,
+// #2778 review, 3).
+func IsCleanedRootUnchecked(err error) bool {
+	var unchecked *cleanedRootUncheckedError
+	return errors.As(err, &unchecked)
 }
 
 // IsCleanedRootHeld reports whether err, an ObjectKeys.CompactedRootErr,
