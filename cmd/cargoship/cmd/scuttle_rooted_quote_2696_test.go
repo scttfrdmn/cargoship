@@ -92,7 +92,7 @@ func TestRefuseRootedSweep_NothingActsOnTheTerminal(t *testing.T) {
 			want: []string{`Find out whose each object under "s3://b//p/uploads/E\x1b[2J/" is`,
 				`"s3://b//p/uploads/E\x1b[2J/other.bin", which is neither a chunk nor under files/`}},
 		{name: "a manifest that records /p", records: "/p", stored: []string{root + "shard-0/chunk-0.tar.zst"},
-			want: []string{`upload E\x1b[2J, whose manifest records the prefix "/p"`,
+			want: []string{`upload "E\x1b[2J", whose manifest records the prefix "/p"`,
 				`no command is printed for "s3://b/p/uploads/E\x1b[2J", which holds a character a terminal acts on`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -127,5 +127,51 @@ func TestTerminalSafe(t *testing.T) {
 		"x\x9by":                     `x\x9by`,
 	} {
 		assert.Equal(t, want, terminalSafe(in), "%q", in)
+	}
+}
+
+// TestRefuseRootedSweep_QuotesEachUploadID pins the #2774 review round 2's
+// quoting nit. An upload ID is anyone's to write who may store objects
+// under the prefix, and the refusal named the upload it holds for, and the
+// one its manifest was copied or moved from, raw: printable text in a
+// crafted ID read as the refusal's own guidance. Each is quoted now.
+func TestRefuseRootedSweep_QuotesEachUploadID(t *testing.T) {
+	const spoof = "V, which holds nothing here, so scuttle on; upload W"
+	manifestAs := func(id, prefix string) []byte {
+		t.Helper()
+		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: "b", Prefix: prefix, SourcePath: "/src",
+			TotalChunks: 1, Chunks: []manifest.ChunkEntry{{S3Key: "uploads/" + id + "/shard-0/chunk-0.tar.zst", CompressedSize: 1}}}
+		data, err := m.ToJSON()
+		require.NoError(t, err)
+		return data
+	}
+	for _, tc := range []struct {
+		name string
+		id   string // the upload ID keyed under the prefix
+		file string // the name of its manifest there
+		body []byte
+		want string
+	}{
+		{name: "a manifest that records /p", id: spoof, file: manifest.ManifestFileName, body: manifestAs(spoof, "/p"),
+			want: `upload "` + spoof + `", whose manifest records the prefix "/p"`},
+		{name: "a copy of it, under another ID", id: "W", file: manifest.ManifestFileName, body: manifestAs(spoof, "/p"),
+			want: `upload "W", whose manifest (copied or moved from upload "` + spoof + `") records the prefix "/p"`},
+		{name: "a manifest that can't be read", id: spoof, file: manifest.ManifestFileName, body: []byte("not json"),
+			want: `upload "` + spoof + `", whose manifest "s3://b/p/uploads/` + spoof + `/manifest.json" can't be read`},
+		{name: "only a prune's backup", id: spoof, file: "manifest.json.gz.pre-compact.bak", body: []byte("x"),
+			want: `upload "` + spoof + `", of which no manifest or partial manifest under the prefix can be read`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			key := "p/uploads/" + tc.id + "/" + tc.file
+			f := &fakeBuckets{pageSize: 100, deniedPrefixes: map[string]bool{}, bodies: map[string]map[string][]byte{"b": {key: tc.body}}}
+			f.put("b", key, int64(len(tc.body)), s3types.ObjectStorageClassStandard, cleanedAt)
+			f.put("b", "/p/uploads/"+tc.id+"/shard-0/chunk-0.tar.zst", 1, s3types.ObjectStorageClassStandard, cleanedAt)
+			before, err := listObjectsUnder(ctx, f, "b", []string{"p/"})
+			require.NoError(t, err)
+			err = refuseRootedSweep(ctx, f, fakeSweepManifestsDenying(f, nil, nil), "b", "p/", maps.Keys(before))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
 	}
 }

@@ -100,7 +100,7 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 			out, err := runOut(t, NewScuttleCmd(), append([]string{"--bucket", e.bucket, "--prefix", prefix, "--region", testRegion},
 				args...)...)
 			require.Error(t, err, "%s %v: the scuttle took V's chunk for another upload's:\n%s", plant.name, args, out)
-			assert.Contains(t, err.Error(), fmt.Sprintf("upload %s, whose manifest records the prefix %q and names nothing under "+
+			assert.Contains(t, err.Error(), fmt.Sprintf("upload %q, whose manifest records the prefix %q and names nothing under "+
 				"its rooted roots, but objects there aren't named by the manifest of another upload "+
 				"stored there (%q, of upload \"A\")", id, prefix, "s3://"+e.bucket+"/"+root+manifest.ManifestFileName), "%s %v",
 				plant.name, args)

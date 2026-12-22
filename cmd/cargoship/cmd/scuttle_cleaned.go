@@ -600,15 +600,17 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 				}
 			}
 		}
-		whose := fmt.Sprintf("upload %s, whose %s%s", u.id, sm.what, sm.copied())
+		// The #2774 review round 2: each upload ID quoted, as anyone who may
+		// store objects under the prefix writes it.
+		whose := fmt.Sprintf("upload %q, whose %s%s", u.id, sm.what, sm.copied())
 		for _, f := range at {
 			var why string
 			switch {
 			case sm.m == nil && sm.err == nil:
-				why = fmt.Sprintf("upload %s, of which no manifest or partial manifest under the prefix can be read to tell "+
+				why = fmt.Sprintf("upload %q, of which no manifest or partial manifest under the prefix can be read to tell "+
 					"whether it records the prefix %q, %s", u.id, rooted, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
 			case sm.err != nil:
-				why = fmt.Sprintf("upload %s, whose %s %q can't be read to tell whether it records the prefix %q (%v), %s",
+				why = fmt.Sprintf("upload %q, whose %s %q can't be read to tell whether it records the prefix %q (%v), %s",
 					u.id, sm.what, "s3://"+bucket+"/"+sm.key, rooted, sm.err, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
 			case recordsRootedPrefix(sm.m, u.prefix):
 				why = whose + " " + heldRootedClauseAt(bucket, sm.m.Bucket, sm.m.Prefix, u.id, f.root, f.listErr)
@@ -1068,7 +1070,7 @@ func (sm sweptManifest) copied() string {
 	if sm.from == "" {
 		return ""
 	}
-	return " (copied or moved from upload " + sm.from + ")"
+	return fmt.Sprintf(" (copied or moved from upload %q)", sm.from)
 }
 
 // deletes reports whether `cargoship delete` of upload u, whose manifest sm

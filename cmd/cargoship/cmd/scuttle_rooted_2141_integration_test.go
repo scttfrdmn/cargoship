@@ -51,7 +51,7 @@ func TestScuttle_RefusesWhileARootedRootHoldsAnUploadsData(t *testing.T) {
 		out, err := runOut(t, NewScuttleCmd(), append([]string{"--bucket", e.bucket, "--prefix", prefix, "--region", testRegion},
 			args...)...)
 		require.Error(t, err, "%v:\n%s", args, out)
-		assert.Contains(t, err.Error(), fmt.Sprintf("upload %s, whose manifest records the prefix %q", id, "/"+prefix), args)
+		assert.Contains(t, err.Error(), fmt.Sprintf("upload %q, whose manifest records the prefix %q", id, "/"+prefix), args)
 		assert.Contains(t, err.Error(), "objects of it are under s3://"+e.bucket+"/"+root+" (", args)
 		for _, k := range rooted {
 			assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+k, "%v: it names the objects", args)
@@ -111,7 +111,7 @@ func TestScuttle_ReadsAnEncryptedManifestToJudgeWhatARootedRootHolds(t *testing.
 	require.NoError(t, err)
 	out, err := runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", prefix, "--dry-run", "--region", testRegion)
 	require.Error(t, err, "KMS won't decrypt it:\n%s", out)
-	assert.Contains(t, err.Error(), fmt.Sprintf("upload %s, whose manifest %q can't be read to tell whether it records the prefix %q",
+	assert.Contains(t, err.Error(), fmt.Sprintf("upload %q, whose manifest %q can't be read to tell whether it records the prefix %q",
 		id, "s3://"+e.bucket+"/"+prefix+"/uploads/"+id+"/manifest.encrypted.json.gz", "/"+prefix))
 	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+stray, "it names the object")
 	assert.Contains(t, err.Error(), "Nothing was deleted")
@@ -122,7 +122,7 @@ func TestScuttle_ReadsAnEncryptedManifestToJudgeWhatARootedRootHolds(t *testing.
 	root := strings.TrimSuffix(stray, "other-tool.bin")
 	out, err = runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", prefix, "--force", "--region", testRegion)
 	require.Error(t, err, "its manifest decrypts and records the prefix, but the object there may be V's:\n%s", out)
-	assert.Contains(t, err.Error(), fmt.Sprintf("upload %s, whose manifest records the prefix %q and names nothing under its "+
+	assert.Contains(t, err.Error(), fmt.Sprintf("upload %q, whose manifest records the prefix %q and names nothing under its "+
 		"rooted roots, but objects are there", id, prefix))
 	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+stray, "it names the object")
 	assert.Contains(t, err.Error(), "Nothing was deleted")
