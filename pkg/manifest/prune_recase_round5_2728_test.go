@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -125,4 +126,25 @@ func TestMergeChain_ARecaseProofCountsEveryEntryAndStopsAtATombstone(t *testing.
 				"whether the prune keeps %s's %s as renamed: %v", e.UploadID, place, plan.keptFolded)
 		})
 	}
+}
+
+// TestDroppedPathsByEntries_KeepsARenamedFileAsDroppedPathsDoes pins #2728's
+// review round 8. DroppedPathsByEntries merges a kept chain that reaches a
+// version the plan doesn't keep, as DroppedPaths merges it, but kept no file
+// renamed only in case there: v3's chain reaches v1, which stores a.txt,
+// and v2, whose source ignores case, stores A.txt. The merge hid a.txt, and
+// the plan named it dropped while the view held it as A.txt, where before
+// #2703 nothing was named. It keeps such a file as DroppedPaths does now.
+func TestDroppedPathsByEntries_KeepsARenamedFileAsDroppedPathsDoes(t *testing.T) {
+	v1 := recaseVersion(1, "", "/src", false, []FileEntry{fileEntry("/src/a.txt", "d1a", 1)})
+	v2 := recaseVersion(2, "u1", "/src", true, []FileEntry{fileEntry("/src/A.txt", "d2a", 2)})
+	v3 := recaseVersion(3, "u2", "/src", true, []FileEntry{fileEntry("/src/b", "d3b", 3)})
+	plan, dropped := planOf(t, []*Manifest{v1, v2, v3}, 2)
+	require.Equal(t, []string{"u1"}, ids(plan.Prune))
+	require.Empty(t, dropped, "the prune keeps a.txt as A.txt")
+	del := &PrunePlan{Keep: plan.Keep, Prune: plan.Prune}
+	got, err := del.DroppedPathsByEntries(context.Background(), chainFetch(map[string]*Manifest{"u1": v1, "u2": v2, "u3": v3}), nil)
+	require.NoError(t, err)
+	assert.Empty(t, got, "and so does the delete's plan, whose kept chains reach v1")
+	assert.True(t, del.keeps(v1, restoredAt{}.of(v1, "/src/a.txt")))
 }

@@ -54,7 +54,9 @@ import (
 //	    compaction alone, or of the cache, finds every entry a reader of the
 //	    chain finds, and no other, and the validator judges the compaction
 //	    as it judges MergeChain's view: the entries with no S3Key the view
-//	    keeps for the rule are no files of it (#2728 review round 7).
+//	    keeps for the rule are no files of it (#2728 review round 7);
+//	(h) a delete's plan (DroppedPathsByEntries) that reads every version
+//	    drops what a prune keeping the newest n does (round 8).
 //
 // Each version records a root: mostly the files', as spelled or with a
 // trailing slash, and now and then none, one above its files, or one they
@@ -469,8 +471,20 @@ func (m *recaseModel) check() (st recaseModelStats, msg string) {
 		if err != nil {
 			return st, "plan: " + err.Error()
 		}
-		if _, err := plan.DroppedPaths(ctx, fetch); err != nil {
+		dropped, err := plan.DroppedPaths(ctx, fetch)
+		if err != nil {
 			return st, "dropped paths: " + err.Error()
+		}
+		// (h) a delete's plan that reads the pruned versions too, as each
+		// kept chain then reaches a version it doesn't keep, judges as the
+		// prune's does (#2728 review round 8).
+		del := &PrunePlan{Keep: plan.Keep, Prune: plan.Prune}
+		byEntries, err := del.DroppedPathsByEntries(ctx, fetch, nil)
+		if err != nil {
+			return st, "dropped paths by entries: " + err.Error()
+		}
+		if !slices.Equal(byEntries, dropped) {
+			return st, fmt.Sprintf("(h) keeping the newest %d, a delete's plan drops %v, and the prune's %v", n, byEntries, dropped)
 		}
 		at := restoredAt{}
 		st.kept += len(plan.keptFolded)

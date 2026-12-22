@@ -61,37 +61,50 @@ func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]str
 				return nil, fmt.Errorf("resolve effective view of kept version %s: %w", k.UploadID, err)
 			}
 		}
-		type renamedTo struct{ entry, succ entryAt }
-		var hidden []renamedTo
-		eff := mergeChain(chain, func(depth, i int, succ entryAt) {
-			hidden = append(hidden, renamedTo{entryAt{depth, i}, succ})
-		}, false)
-		// held is the entries the view holds, by version and path.
-		type heldEntry struct {
-			depth int
-			path  string
-		}
-		held := map[heldEntry]bool{}
-		for i := range eff.Files {
-			if f := &eff.Files[i]; f.S3Key != "" {
-				kept[at.of(eff, f.Path)] = true
-				held[heldEntry{f.chainDepth, f.Path}] = true
-			}
-		}
-		// #2728 review round 3: the view must hold the file as renamed. A
-		// newer version may have deleted it, and stored another whose name
-		// differs from it only in case on a source that keeps case: the
-		// pruned copy is then the only one.
-		for _, h := range hidden {
-			m := chain[h.entry.depth]
-			succ := chain[h.succ.depth].Files[h.succ.i].Path
-			if held[heldEntry{h.succ.depth, succ}] {
-				p.keptFolded[recasedAt{version: m.UploadID, place: at.of(m, m.Files[h.entry.i].Path)}] = true
-			}
-		}
+		p.keptView(chain, kept, at, nil)
 	}
 	p.keptAt = kept
 	return p.droppedFrom(kept, at), nil
+}
+
+// keptView merges chain, a kept version's, into its view, as MergeChain
+// does, and records in kept each place at which the view holds a stored
+// entry, and in p.keptFolded each entry of the chain it hid only because a
+// newer version renamed its file in case (#2703, mergeChain), when it holds
+// the file's newest entry since. gone, when not nil, reports an entry whose
+// object a delete removes, which keeps no file (DroppedPathsByEntries).
+func (p *PrunePlan) keptView(chain []*Manifest, kept map[string]bool, at restoredAt, gone func(*Manifest, *FileEntry) bool) {
+	type renamedTo struct{ entry, succ entryAt }
+	var hidden []renamedTo
+	eff := mergeChain(chain, func(depth, i int, succ entryAt) {
+		hidden = append(hidden, renamedTo{entryAt{depth, i}, succ})
+	}, false)
+	// held is the entries the view holds, by version and path.
+	type heldEntry struct {
+		depth int
+		path  string
+	}
+	held := map[heldEntry]bool{}
+	for i := range eff.Files {
+		if f := &eff.Files[i]; f.S3Key != "" && (gone == nil || !gone(eff, f)) {
+			kept[at.of(eff, f.Path)] = true
+			held[heldEntry{f.chainDepth, f.Path}] = true
+		}
+	}
+	// #2728 review round 3: the view must hold the file as renamed. A
+	// newer version may have deleted it, and stored another whose name
+	// differs from it only in case on a source that keeps case: the
+	// pruned copy is then the only one.
+	for _, h := range hidden {
+		m := chain[h.entry.depth]
+		succ := chain[h.succ.depth].Files[h.succ.i].Path
+		if held[heldEntry{h.succ.depth, succ}] {
+			if p.keptFolded == nil {
+				p.keptFolded = map[recasedAt]bool{}
+			}
+			p.keptFolded[recasedAt{version: m.UploadID, place: at.of(m, m.Files[h.entry.i].Path)}] = true
+		}
+	}
 }
 
 // recasedAt is a pruned version's file at a place (restoredAt) that a kept
@@ -148,7 +161,8 @@ func (p *PrunePlan) droppedFrom(kept map[string]bool, at restoredAt) []string {
 // versions' own stored entries hold, each placed where a restore of its
 // version writes it (restoredAt). A chain that reaches a version p doesn't
 // keep, as one of another dataset recorded before #521, is merged as
-// DroppedPaths merges it, since that version's own view isn't kept: a
+// DroppedPaths merges it (keptView), a file renamed only in case in it kept
+// as there (#2728 review round 8), since that version's own view isn't kept: a
 // tombstone after it takes its entries out of the kept views. A view places
 // an older version's entry under its own root, so under a chain of two roots
 // (--allow-mixed-roots), an older file outside the newer root is at its
@@ -164,8 +178,9 @@ func (p *PrunePlan) DroppedPathsByEntries(ctx context.Context, fetch ChainFetche
 		keep[k.UploadID] = true
 	}
 	kept, at := map[string]bool{}, restoredAt{}
-	// #2728 review: no file is kept renamed only in case. A kept chain that
-	// resolves reaches no pruned version, so none is in it.
+	// #2728 review round 8: a file is kept renamed only in case as in
+	// DroppedPaths, by the merge of a chain that reaches a version p doesn't
+	// keep (keptView). A kept version's own entries hide nothing.
 	p.keptFolded = nil
 	for _, k := range p.Keep {
 		if err := ctx.Err(); err != nil {
@@ -175,13 +190,13 @@ func (p *PrunePlan) DroppedPathsByEntries(ctx context.Context, fetch ChainFetche
 		if err != nil {
 			continue // it holds no file a restore can read
 		}
-		v := k
 		if slices.ContainsFunc(chain, func(v *Manifest) bool { return !keep[v.UploadID] }) {
-			v = MergeChain(chain)
+			p.keptView(chain, kept, at, gone)
+			continue
 		}
-		for i := range v.Files {
-			if f := &v.Files[i]; f.S3Key != "" && (gone == nil || !gone(v, f)) {
-				kept[at.of(v, f.Path)] = true
+		for i := range k.Files {
+			if f := &k.Files[i]; f.S3Key != "" && (gone == nil || !gone(k, f)) {
+				kept[at.of(k, f.Path)] = true
 			}
 		}
 	}
