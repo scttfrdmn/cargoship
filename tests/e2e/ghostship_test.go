@@ -756,11 +756,10 @@ func TestGhostshipRun_WriteOnlyFallsBackToManifestCache(t *testing.T) {
 			prefix := "data/writers/" + writerID
 			run := func(label string) string {
 				args := []string{"ghostship", "run", src, "s3://" + bucket + "/data",
-					"--writer-id", writerID, "--once", "--region", "us-east-1"}
-				if tc.cacheOn {
-					args = append(args, "--manifest-cache-dir", cacheDir)
-				} else {
-					args = append(args, "--no-manifest-cache") // #2630: which refuses a --manifest-cache-dir
+					"--writer-id", writerID, "--once", "--region", "us-east-1",
+					"--manifest-cache-dir", cacheDir}
+				if !tc.cacheOn {
+					args = append(args, "--no-manifest-cache")
 				}
 				out, err := runCargoshipAllowErr(t, args...)
 				if err != nil {

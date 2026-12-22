@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,14 +194,16 @@ func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 				if change != "" {
 					touchFile(t, src, "a.txt", change, time.Now().Add(-time.Hour))
 				}
-				args := []string{"run", src, "s3://" + e.bucket + "/ro", "--writer-id", "w1", "--once", "--ignore-budget",
-					"--region", testRegion}
-				if tc.args == nil {
-					args = append(args, "--manifest-cache-dir", cache) // #2630: refused with --no-manifest-cache
-				}
-				out, err := runGhostship(t, append(args, tc.args...)...)
+				out, err := runGhostship(t, append([]string{"run", src, "s3://" + e.bucket + "/ro", "--writer-id", "w1",
+					"--once", "--ignore-budget", "--region", testRegion, "--manifest-cache-dir", cache}, tc.args...)...)
 				require.NoError(t, err, out)
 				t.Log(out)
+				if tc.args != nil {
+					// #2630: --no-manifest-cache leaves the --manifest-cache-dir
+					// unused, and says so.
+					assert.Equal(t, 1, strings.Count(out, manifestCacheDirIgnored), "the ignored directory is named once:\n%s", out)
+					assert.NoDirExists(t, cache, "the cache is off: nothing is written there")
+				}
 				st, found, err := fleet.ReadWriterStatus(context.Background(), e.s3, e.bucket, prefix)
 				require.NoError(t, err)
 				require.True(t, found, "the cycle must write a heartbeat")
