@@ -110,7 +110,10 @@ prune compacted names in the uploads/&lt;id&gt;/ of a version prune deleted, whi
 holds no manifest under any spelling of the prefix, and where nothing was
 written in the last 15 minutes and no multipart upload received a part in
 them. Otherwise a run may still be storing it before its first manifest, and
-delete refuses whatever the flags: run it again later. An object in the
+delete refuses whatever the flags: run it again later. A file of an upload
+a prune before v0.52.0 merged into this version, which that upload stored
+under the prefix with its // or . or .. collapsed, refuses nothing: delete
+never deletes one, whatever the flags, and lists it as Kept. An object in the
 uploads/&lt;id&gt;/ of another upload whose manifest is stored there is that
 upload's, as a file under x/y/uploads/&lt;id&gt;/ is under x//y when that upload's
 manifest is under x//y/uploads/&lt;id&gt;/. When a manifest here other than this

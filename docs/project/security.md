@@ -1226,7 +1226,11 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   rest, as v0.54.0 did. One no other manifest names refuses the delete, and
   `--allow-outside-objects` leaves it in place. Nor does it take one in a root with no manifest where
   something was written in the last 15 minutes, which may be an upload still
-  storing its first chunks. Run `delete` again later.
+  storing its first chunks. Run `delete` again later. A file of an upload a
+  prune before v0.52.0 merged into the version, which that upload stored
+  under the prefix with its `//` or `.` or `..` collapsed, refuses nothing:
+  no delete takes one, whatever the flags, and it is listed as **Kept**
+  ([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)).
 
 To make a manifest's contents tamper-evident, use `--encrypt-manifest`. A change
 to the stored envelope then fails to open, and a manifest sealed under another key

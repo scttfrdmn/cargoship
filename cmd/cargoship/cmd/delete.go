@@ -165,7 +165,10 @@ prune compacted names in the uploads/<id>/ of a version prune deleted, which
 holds no manifest under any spelling of the prefix, and where nothing was
 written in the last 15 minutes and no multipart upload received a part in
 them. Otherwise a run may still be storing it before its first manifest, and
-delete refuses whatever the flags: run it again later. An object in the
+delete refuses whatever the flags: run it again later. A file of an upload
+a prune before v0.52.0 merged into this version, which that upload stored
+under the prefix with its // or . or .. collapsed, refuses nothing: delete
+never deletes one, whatever the flags, and lists it as Kept. An object in the
 uploads/<id>/ of another upload whose manifest is stored there is that
 upload's, as a file under x/y/uploads/<id>/ is under x//y when that upload's
 manifest is under x//y/uploads/<id>/. When a manifest here other than this
@@ -461,7 +464,7 @@ Examples:
 					return fmt.Errorf("unable to check the objects of upload %s, so nothing was deleted: %w", uploadID, err)
 				}
 				judged = &j
-				dataKeys = slices.Concat(cont.own, j.taken)
+				dataKeys = slices.Concat(cont.own, cont.kept, j.taken)
 			}
 
 			// Add the manifest object(s): every key a final manifest of this
@@ -1805,6 +1808,17 @@ type containment struct {
 	// the delete, so an upload whose objects are at their keys deletes as
 	// before.
 	derived map[string]bool
+	// kept are the keys of the objects outside the upload's own roots that
+	// deletablePriors keeps whatever their root holds (uploadOwnObjectKeys):
+	// those under the prefix as path.Join cleaned it that are shaped like an
+	// upload's own object (#2088 review, R2), and the files of the uploads a
+	// prune before v0.52.0 merged into this version, read where those
+	// uploads stored them (manifest.ObjectKeys.CompactedRootFile, #2689).
+	// Delete never deletes them, whatever the flags, so they refuse nothing,
+	// and the plan says it keeps them (#2663 review, B8). They were refused
+	// as outside, so the delete of a version such a prune compacted refused
+	// what v0.54.0 deleted.
+	kept []string
 }
 
 // containedKeys returns the containment of the data objects of m, read
@@ -1831,6 +1845,7 @@ func containedKeys(m *manifest.Manifest, prefix, uploadID string, rooted *rooted
 		return in && !manifest.IsManifestObjectName(name)
 	}
 	isOwn := func(k string) bool { return len(underRoots([]string{k}, ownRoots)) > 0 }
+	keep := uploadOwnObjectKeys(m, prefix)
 	c := containment{derived: map[string]bool{}}
 	var ownCopies []string
 	for _, g := range uploadObjectKeyGroups(m, prefix) {
@@ -1847,6 +1862,10 @@ func containedKeys(m *manifest.Manifest, prefix, uploadID string, rooted *rooted
 			if copied {
 				ownCopies = append(ownCopies, cp)
 			}
+			continue
+		}
+		if !copied && !slices.ContainsFunc(g, func(k string) bool { return !keep[k] }) {
+			c.kept = append(c.kept, g...)
 			continue
 		}
 		if copied {
