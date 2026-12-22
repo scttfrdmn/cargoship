@@ -331,11 +331,12 @@ func (p *configPuller) adopt(next, prev *adoptedConfig, ref *configReference) (r
 }
 
 // savePin saves running's pins once a cycle has pinned watch path src to the
-// directory dir (#1359), or, when self, src, a directory, to itself (#2731
-// review round 3, #2740). A pin that isn't saved is lost on restart, which
-// then pins the link afresh wherever it points, or a link made where the
-// directory is as a first pin, so when the pins can't be saved, err refuses
-// to back the path up (#1419), and reload reports whether another process
+// directory dir (#1359), or, when self, src, a directory a followed link
+// became, to itself (#2731 review round 3). A pin that isn't saved is lost on
+// restart, which then pins the link afresh wherever it points, or a link made
+// where the directory is as a first pin, so when the pins can't be saved, err
+// refuses to back the path up (#1419), and reload reports whether another
+// process
 // for this writer saved a baseline this one hasn't checked against
 // (baselineTaken), which the next cycle reloads first (#1614, #2408).
 func (p *configPuller) savePin(running *adoptedConfig, src, dir string, self bool) (reload bool, err error) {

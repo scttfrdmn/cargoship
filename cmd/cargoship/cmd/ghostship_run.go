@@ -875,7 +875,32 @@ Examples:
 							running.dirPins = rootLinks{}
 						}
 						running.dirPins[p.sourcePath] = self
-						if puller != nil {
+						switch {
+						case puller == nil:
+						case first:
+							// #2758 review round 2, finding 3: a first pin of a
+							// directory that can't be saved is warned of, and the
+							// directory backed up unpinned, as v0.54.0 did. Refused
+							// as a link's is (#1419), a writer whose baseline can't
+							// be saved went from backed up to refused on every
+							// cycle. Unsaved, the pin is lost on restart, so it isn't
+							// kept for this process either: the next cycle tries
+							// again.
+							if sErr := puller.savePins(running); sErr != nil {
+								delete(running.dirPins, p.sourcePath)
+								undo()
+								fix := "make the baseline writable by the agent's user"
+								if baselineTaken(sErr) { // #1614, #2408
+									reloadBaseline = true
+									fix = "the next cycle reloads the saved baseline first"
+								}
+								logger.Warn("could not save a directory watch path's pin to itself, so it is not pinned",
+									"source", p.sourcePath, "directory", self, "baseline", puller.store.Path(puller.control(), puller.writerID),
+									"err", sErr, "note", "the directory is backed up unpinned, as before v0.55.0, so a link made "+
+										"there later is pinned as a first pin, wherever it points (#1419, #2740): "+fix)
+								self = ""
+							}
+						default:
 							// #1419: as for a link's pin, one that isn't saved
 							// is lost on restart, so the path isn't backed up
 							// until it can be saved.
@@ -889,6 +914,7 @@ Examples:
 							}
 						}
 						switch {
+						case self == "": // not saved: warned of
 						case first:
 							logger.Info("pinned a directory watch path to itself", "source", p.sourcePath, "directory", self)
 						case moved:
