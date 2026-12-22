@@ -180,8 +180,14 @@ that the manifests are genuine, --allow-outside-objects deletes those in no
 upload's root with the versions, and names each, in a dry run too. It never deletes
 another upload's, in the root of an upload whose manifest is stored there,
 or its manifest: it leaves those in place, names them as Not deleted, and
-prunes the rest. An object another manifest names is kept, and the prune
-goes on. One in the root of an upload that holds no manifest, final or
+prunes the rest. Nor does it delete one in an upload root of another
+uploads/ tree that holds no manifest, as a balanced chunk's prior key under
+a prefix that ends in /uploads is in a root of the dataset one level up,
+while another root of that tree holds one: that dataset is stored, and the
+object may be its data, which a version a prune compacted names in roots
+that hold none. It asks that with a LIST of the tree, and one of each root
+in it until one holds a manifest, and names the root either way. An object
+another manifest names is kept, and the prune goes on. One in the root of an upload that holds no manifest, final or
 partial, is a version's a prune removed, which a version that prune
 compacted names, and is deleted; it asks that of each such root with a LIST
 or two, and again just before it deletes, once it has compacted.

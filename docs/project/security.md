@@ -724,7 +724,14 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   `<prefix>/<id>/shard-N/chunk-rebalance-M.tar.zst`, in the root of upload
   `<id>` of the dataset one level up, and have prune delete it when that root
   holds no manifest, as a compacted version's doesn't
-  ([#2769](https://github.com/scttfrdmn/cargoship/issues/2769)). It never
+  ([#2769](https://github.com/scttfrdmn/cargoship/issues/2769)). Since
+  v0.55.0 prune names such an object as in that root, not in no upload's root,
+  and leaves it in place, flag or not, while a manifest is stored in another
+  root of the same `uploads/` tree: a dataset is stored there, and the object
+  may be its data. Telling whether one of its manifests names the object would
+  take a GET of each, so prune asks only whether one is stored: a LIST of the
+  tree, and one of each root in it until one holds a manifest. Where none
+  does, the flag deletes it, as the genuine layout above needs. It never
   deletes another upload's object, in the root of an upload whose manifest is
   stored there, or that manifest: it leaves them in place and prunes the
   rest. An object another manifest names is kept, as before. One in the root

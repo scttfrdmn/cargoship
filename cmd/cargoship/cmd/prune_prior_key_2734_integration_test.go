@@ -186,13 +186,13 @@ func TestPrune_RefusesAPriorKeyOutsideThePrunedRoots(t *testing.T) {
 // chunk a balance made, "uploads/<its id>/shard-0/chunk-rebalance-0.tar.zst",
 // and that claims format 2.0 and the bucket "uploads", as a balance from
 // v0.42.0 until #1637 under that bucket recorded one. Its prior key (#1637)
-// is "<prefix>/<its id>/shard-0/chunk-rebalance-0.tar.zst". It returns the
-// planted version and that key.
-func (e *uploadEmulator) plantBalancePrior2769(t *testing.T, prefix string, v1 *manifest.Manifest) (*manifest.Manifest,
-	string) {
+// is "<prefix>/<its id>/shard-0/chunk-rebalance-0.tar.zst". id is its
+// upload ID. It returns the planted version and that key.
+func (e *uploadEmulator) plantBalancePrior2769(t *testing.T, prefix string, v1 *manifest.Manifest,
+	id string) (*manifest.Manifest, string) {
 	t.Helper()
 	p := *v1
-	p.UploadID = "20200101-0000000000002769"
+	p.UploadID = id
 	p.CreatedAt = v1.CreatedAt.Add(-time.Hour)
 	p.Bucket = "uploads"
 	p.Version = "2.0"
@@ -258,7 +258,7 @@ func TestPrune_RefusesABalancesPriorKeyInAnotherDatasetsRoot(t *testing.T) {
 	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
 	v1 := ms[0]
 	require.NotEmpty(t, v1.Chunks, "v1 must be chunked")
-	planted, victim := e.plantBalancePrior2769(t, prefix, v1)
+	planted, victim := e.plantBalancePrior2769(t, prefix, v1, "20200101-0000000000002769")
 	// As a chunk a balance made in the root of upload P of the dataset at
 	// q2769, which that dataset's compaction names once a prune has deleted
 	// P's manifest.
@@ -276,7 +276,97 @@ func TestPrune_RefusesABalancesPriorKeyInAnotherDatasetsRoot(t *testing.T) {
 		assert.ErrorContains(t, err, planted.UploadID, "%v: the version that names it", args)
 		assert.ErrorContains(t, err, "A balance --execute of a release from v0.42.0 to v0.51.1", "%v: and the genuine layout", args)
 		assert.ErrorContains(t, err, "--allow-outside-objects", "%v", args)
+		// The #2769 review, finding 1: named as in that root, not in none.
+		assert.ErrorContains(t, err, "in s3://"+e.bucket+"/q2769/uploads/"+planted.UploadID+"/, the root of an upload "+
+			"of a dataset at s3://"+e.bucket+"/q2769/, which holds no manifest, nor does any other root there", "%v", args)
+		assert.NotContains(t, err.Error(), "in no upload's root\n", "%v", args)
 		assert.Equal(t, before, bucketKeys2734(t, e), "%v: nothing written or deleted", args)
 	}
 	assert.Contains(t, bucketKeys2734(t, e), victim, "the other dataset's chunk survives")
+}
+
+// storedDatasetPlant2769 is the #2769 review's case: a dataset at base whose
+// first version a prune compacted, so that version's root holds its data
+// and no manifest, and a dataset at base/uploads, with a version planted at
+// that first version's upload ID naming a chunk whose prior key is in that
+// root, where the test stores the victim, as a chunk a balance made there.
+type storedDatasetPlant2769 struct {
+	prefix, victim string
+	upper, planted *manifest.Manifest // the dataset at base's compaction, and the plant
+	datasetID      string             // of the dataset at base/uploads
+}
+
+// reviewLine2769 is the line the files of storedDatasetPlant2769's datasets
+// repeat.
+const reviewLine2769 = "cargoship-test 2769 review .....................................\n"
+
+func (e *uploadEmulator) storedDatasetPlant2769(t *testing.T, base string) storedDatasetPlant2769 {
+	t.Helper()
+	const line = reviewLine2769
+	// The final manifests of the dataset at prefix alone: the one at base
+	// has base/uploads/ for its tree.
+	versions := func(prefix string) []*manifest.Manifest {
+		var ms []*manifest.Manifest
+		for _, k := range e.keys(t, prefix+"/uploads") {
+			id, name, ok := strings.Cut(strings.TrimPrefix(k, prefix+"/uploads/"), "/")
+			if !ok || name != manifest.ManifestFileNameGZ {
+				continue
+			}
+			m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+			require.NoError(t, err, "manifest %s", k)
+			ms = append(ms, m)
+		}
+		slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+		return ms
+	}
+	src := writeSourceTree(t, map[string]string{"a.bin": bigFile("upper "+line, 6)})
+	require.NoError(t, e.sync(t, src, base))
+	touchFile(t, src, "b.bin", bigFile("upper b "+line, 6), time.Now().Add(time.Minute))
+	require.NoError(t, e.sync(t, src, base))
+	up := versions(base)
+	require.Len(t, up, 2)
+	out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+base, "--dataset-id", up[1].DatasetID,
+		"--keep-last", "1", "--force", "--region", testRegion)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "Compacted upload "+up[1].UploadID, "the first version is merged into the second")
+
+	prefix := base + "/uploads"
+	src = writeSourceTree(t, map[string]string{"a.bin": bigFile("v1 "+line, 6)})
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "b.bin", bigFile("b "+line, 6), time.Now().Add(time.Minute))
+	require.NoError(t, e.sync(t, src, prefix))
+	ms := versions(prefix)
+	require.Len(t, ms, 2)
+	require.NotEmpty(t, ms[0].Chunks, "v1 must be chunked")
+	planted, victim := e.plantBalancePrior2769(t, prefix, ms[0], up[0].UploadID)
+	require.True(t, strings.HasPrefix(victim, base+"/uploads/"+up[0].UploadID+"/"), "in the compacted version's root")
+	e.putObject(t, victim, "cargoship-test 2769: the dataset at "+base+"'s merged chunk\n")
+	return storedDatasetPlant2769{prefix: prefix, victim: victim, upper: up[1], planted: planted,
+		datasetID: ms[0].DatasetID}
+}
+
+// TestPrune_NamesAPriorKeyInAStoredDatasetsRootAsItsData pins the #2769
+// review, finding 1: the refusal of the plant above named the victim "in no
+// upload's root", which --allow-outside-objects deletes, though it is in
+// the root of a version of the dataset one level up that a prune compacted,
+// whose compaction is stored in another root of the same tree. Now it names
+// that root and that dataset, and says no flag deletes it.
+func TestPrune_NamesAPriorKeyInAStoredDatasetsRootAsItsData(t *testing.T) {
+	e := newUploadEmulator(t)
+	c := e.storedDatasetPlant2769(t, "q2769s")
+	url := "s3://" + e.bucket + "/" + c.prefix
+	before := bucketKeys2734(t, e)
+	for _, args := range [][]string{{"--dry-run"}, {"--force"}} {
+		out, err := runOut(t, NewDatasetCmd(), append([]string{"prune", url, "--dataset-id", c.datasetID,
+			"--keep-last", "1", "--region", testRegion}, args...)...)
+		t.Log(out)
+		require.Error(t, err, "%v:\n%s", args, out)
+		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
+		assert.ErrorContains(t, err, "s3://"+e.bucket+"/"+c.victim+", the key a release before #1637 read", "%v", args)
+		assert.ErrorContains(t, err, "in s3://"+e.bucket+"/q2769s/uploads/"+c.planted.UploadID+"/, the root of an "+
+			"upload of the dataset at s3://"+e.bucket+"/q2769s/, which holds no manifest, but whose upload s3://"+
+			e.bucket+"/q2769s/uploads/"+c.upper.UploadID+"/ does", "%v", args)
+		assert.ErrorContains(t, err, "which no flag deletes", "%v", args)
+		assert.Equal(t, before, bucketKeys2734(t, e), "%v: nothing written or deleted", args)
+	}
 }
