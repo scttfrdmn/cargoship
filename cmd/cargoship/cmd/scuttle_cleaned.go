@@ -564,9 +564,11 @@ type rootedClaim struct {
 // root, a rooted root of an upload whose manifest records the prefix as
 // typed and names nothing there, are taken as that upload's own, or "" when
 // the listing shows they aren't (#2656): another upload's manifest, directly
-// in root, shows each of them that is shaped as an upload's own object
-// (rootedOwnShaped) another's, or none of them is so shaped, as another
-// tool's isn't. objects are the first keys listed there, listed what the
+// in root, shows each of them another's, or root holds nothing but such
+// manifests. #2696: any object there may be the upload's own
+// (rootedOwnShaped), not only a chunk or a file under files/, as a direct
+// upload from v0.31.0 to v0.43.x stored its files at uploads/<id>/<path>.
+// objects are the first keys listed there, listed what the
 // listing shows of each, and more is whether more are there, which it lists.
 // listErr is S3 failing that listing, which no manifest stands for
 // (maintainer decision D1): such a root is held whatever the manifest
@@ -642,8 +644,13 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 			rootedNamedBy(m, root, listed, verdicts)
 		}
 	}
+	// #2696: another upload's manifest is that upload's, not held.
+	theirs := map[string]bool{}
+	for _, o := range c.manifests {
+		theirs[o.key] = true
+	}
 	for _, k := range objects {
-		if v := verdicts[k]; rootedOwnShaped(root, k) && !v.credited {
+		if v := verdicts[k]; rootedOwnShaped(root, k) && !theirs[k] && !v.credited {
 			if v.why == "" {
 				v.why = "which no other upload's manifest there names"
 			}
@@ -654,9 +661,10 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 		return rootedClaim{}
 	}
 	if len(c.manifests) == 0 {
-		return rootedClaim{why: "objects there are shaped as an upload's own, and no other upload's manifest that records its " +
-			"rooted prefix is stored there, so they are taken as its own: anyone who may store objects under the prefix can " +
-			"store its manifest again to record it",
+		return rootedClaim{why: "objects are there, and no other upload's manifest that records its rooted prefix is stored " +
+			"there, so they are taken as its own: a direct upload from v0.31.0 to v0.43.x stored its files at " +
+			"uploads/<id>/<path>, not under files/, so any object there may be one (#2696), and anyone who may store " +
+			"objects under the prefix can store its manifest again to record it",
 			objects: objects[:min(len(objects), rootedSweepNamed)], more: len(objects) > rootedSweepNamed}
 	}
 	var others []string
@@ -668,7 +676,7 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 		}
 		others = append(others, fmt.Sprintf("s3://%s/%s, of upload %q", bucket, o.key, o.upload))
 	}
-	c.why = fmt.Sprintf("objects there shaped as an upload's own aren't named by the manifest of another upload stored there "+
+	c.why = fmt.Sprintf("objects there aren't named by the manifest of another upload stored there "+
 		"(%s), at the size the listing shows, and the ETag where it records one, so they are taken as its own: anyone who may "+
 		"store objects under the prefix can store such a manifest, naming objects by the names an upload gives them",
 		strings.Join(others, "; "))
@@ -808,27 +816,33 @@ func recordsRootedRoot(m *manifest.Manifest, root string) bool {
 		slices.Contains(rootedRootsOf(manifest.NormalizePrefix(m.Prefix), id), root)
 }
 
-// rootedOwnShaped reports whether key, under root, has the shape of an
-// upload's own data object there: a chunk, under a shard-... directory or a
-// balance's chunk-..., or a direct upload's file, under files/. A manifest
-// object directly in root is another upload's (rootedRootUnclaimed).
+// rootedOwnShaped reports whether key, under root, may be an object of the
+// upload's own there: any object in root. #2696: it took only a chunk, under
+// a shard-... directory or a balance's chunk-..., and a direct upload's
+// file, under files/, for one. But from v0.31.0 to v0.43.x a direct upload
+// stored its files at uploads/<id>/<path>, not under files/, so a file of
+// one such as /p/uploads/V/a.txt was taken for another tool's object, the
+// root for unclaimed, and a scuttle of p deleted V's manifest and closed
+// its entry while the file stayed billed. Another upload's final manifest
+// directly in root, read as one (rootedRootUnclaimed), and what it names,
+// are that upload's.
 func rootedOwnShaped(root, key string) bool {
+	return strings.HasPrefix(key, root) && key != root
+}
+
+// rootedChunkShaped reports whether key, under root, has the shape of a
+// chunk there: under a shard-... directory, or a balance's chunk-... (#2713
+// review round 4), not of a direct upload's file, under files/ or, from
+// v0.31.0 to v0.43.x, anywhere else in root (#2696).
+func rootedChunkShaped(root, key string) bool {
 	rel, ok := strings.CutPrefix(key, root)
 	if !ok {
 		return false
 	}
 	if dir, _, nested := strings.Cut(rel, "/"); nested {
-		return strings.HasPrefix(dir, "shard-") || dir == "files"
+		return strings.HasPrefix(dir, "shard-")
 	}
 	return strings.HasPrefix(rel, "chunk-")
-}
-
-// rootedChunkShaped reports whether key, under root, has the shape of a
-// chunk there (rootedOwnShaped), not of a direct upload's file, under files/
-// (#2713 review round 4).
-func rootedChunkShaped(root, key string) bool {
-	rel, ok := strings.CutPrefix(key, root)
-	return ok && rootedOwnShaped(root, key) && !strings.HasPrefix(rel, "files/")
 }
 
 // sweepManifests reads, for rootedSweepHeld, what a plaintext final

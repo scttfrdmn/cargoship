@@ -145,9 +145,14 @@ tell: `s3:ListBucket` on `/p/uploads/`, or `kms:Decrypt` on the manifest's key w
 refused the decrypt. Since v0.55.0 a root whose listing S3 denies refuses the scuttle
 whatever the upload's manifest records, and so does an upload's root under the prefix
 with its `//` or `.` or `..` collapsed (`x/y/uploads/<id>/` for `x//y`). A listed root
-that holds objects shaped as an upload's own (chunks or `files/`) refuses it
-too when the upload's manifest, plaintext or encrypted, records `p`. It doesn't
-when every such object there is named by another upload's final manifest
+that holds objects refuses it too when the upload's manifest, plaintext or encrypted,
+records `p`. Since v0.55.0 that is any object, not only chunks and `files/`: a direct
+upload from v0.31.0 to v0.43.x stored its files at `uploads/<id>/<path>`, not under
+`files/`, so an object such as `/p/uploads/<id>/a.txt` may be one of the upload's
+([#2696](https://github.com/scttfrdmn/cargoship/issues/2696)). Before, such an object
+was taken for another tool's, and the scuttle deleted the upload's manifest and closed
+its entry while the file stayed billed. It doesn't refuse
+when every object there is named by another upload's final manifest
 (`manifest.json` or `manifest.json.gz`) in the root that can be read and records
 the rooted prefix whose root it is: `/p` in `/p/uploads/<id>/`, or `/x/y` in
 `/x/y/uploads/<id>/` under `x//y`. Such a manifest names its objects as a copy

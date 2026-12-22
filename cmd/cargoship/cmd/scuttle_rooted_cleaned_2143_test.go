@@ -165,26 +165,26 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt", another},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), another: manifestAs("A", "/x//y")}, gets: true,
 			want: []string{"upload V, whose manifest records the prefix \"x//y\" and names nothing under its rooted roots, but " +
-				"objects there are shaped as an upload's own", "Nothing was deleted"}},
+				"objects are there", "Nothing was deleted"}},
 		// #2667 review round 5, B9: a manifest of upload V itself there shows
 		// the file V's, not another upload's.
 		{name: "an upload that records x//y, and its own manifest there that records /x/y", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt", another},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), another: manifestOf("/x/y")}, gets: true,
 			want: []string{"upload V, whose manifest records the prefix \"x//y\" and names nothing under its rooted roots, but " +
-				"objects there are shaped as an upload's own", "Nothing was deleted"}},
+				"objects are there", "Nothing was deleted"}},
 		{name: "an upload that records x//y, and a partial manifest there", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt", root + manifest.PartialManifestFileNameGZ},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y")}, gets: true,
 			want: []string{"upload V, whose manifest records the prefix \"x//y\" and names nothing under its rooted roots, but " +
-				"objects there are shaped as an upload's own", "Nothing was deleted"}},
+				"objects are there", "Nothing was deleted"}},
 		// #2656: anyone who may PutObject under x//y can store a manifest
 		// again that records it, so the listing tells whose a file there is.
 		{name: "an upload that records x//y, and no other upload's manifest there", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y")}, gets: true,
 			want: []string{"upload V, whose manifest records the prefix \"x//y\" and names nothing under its rooted roots, but " +
-				"objects there are shaped as an upload's own", "Nothing was deleted"}},
+				"objects are there", "Nothing was deleted"}},
 		{name: "a manifest that can't be read", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"}, gets: true,
 			want: []string{"upload V, whose manifest \"s3://b/x//y/uploads/V/manifest.json\" can't be read to tell whether it " +
@@ -203,7 +203,7 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 			stored: []string{"x//y/uploads/V/manifest.partial.json.gz", root + "files/a.txt"},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.partial.json.gz": manifestOf("x//y")},
 			want: []string{"upload V, whose partial manifest records the prefix \"x//y\" and names nothing under its rooted " +
-				"roots, but objects there are shaped as an upload's own"}},
+				"roots, but objects are there"}},
 		{name: "S3 denies listing that root", sweep: "x//y/", denied: "b/" + root,
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("/x//y")}, gets: true,
@@ -227,7 +227,7 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 			stored: []string{"x/y/uploads/V/manifest.json", root + "files/a.txt", another},
 			bodies: map[string][]byte{"x/y/uploads/V/manifest.json": manifestOf("x/y"), another: manifestOf("/x/y")}, gets: true,
 			want: []string{"upload V, whose manifest records the prefix \"x/y\" and names nothing under its rooted roots, but " +
-				"objects there are shaped as an upload's own", "Nothing was deleted"}},
+				"objects are there", "Nothing was deleted"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeBuckets{deniedPrefixes: map[string]bool{}, bodies: map[string]map[string][]byte{"b": tc.bodies}}
