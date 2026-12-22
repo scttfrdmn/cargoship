@@ -579,7 +579,9 @@ A balance reading the chunk to move its files, and the check of the files a
 balance before v0.52.0 moved, bound its decode the same way
 ([#2725](https://github.com/scttfrdmn/cargoship/issues/2725)).
 A chunk an earlier release wrote records no `written_by`, and neither does one
-`balance --execute` writes, so its decode isn't bounded, as before v0.55.0. No
+`balance --execute` writes, nor one an upload padded with an archive padding
+member (a library option, `EnableArchivePadding`, which `uncompressed_size`
+doesn't count), so its decode isn't bounded, as before v0.55.0. No
 manifest records which release wrote a chunk before this field, and before
 v0.42.0 ([#910](https://github.com/scttfrdmn/cargoship/issues/910)) a file that
 grew after the scan could be stored whole, past every size its manifest
