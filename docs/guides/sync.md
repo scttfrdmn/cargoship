@@ -374,8 +374,14 @@ too: when a v0.55.0 sync stores a file renamed only in case, the new name
 replaces the old one, where v0.54.0 kept both. The old name's data stays in the
 versions that hold it: `restore --version <N>` of such a version restores it
 under the old name. A `dataset prune` that removes the versions holding the
-old name doesn't count it as a dropped file, since the kept versions hold it
-under its new name.
+old name doesn't count it as a dropped file when a kept version builds on the
+version that holds it, through the newer version that renamed it, and still
+holds the new name. That kept version holds the file under its new name. A kept
+version that holds the new name without building on the pruned one holds another
+file: one on another fork of the dataset, one kept beside the pruned versions,
+a compaction that a later version builds on, or a full version. So the prune
+names the old name as dropped, as it names any other file whose last copy it
+removes.
 
 A source can ignore case at its root and keep it in a directory below: a Samba
 share of a Linux filesystem, a directory WSL made case sensitive, or a

@@ -353,6 +353,16 @@ func OnlyHead(ctx context.Context, latest *Manifest, all []*Manifest) bool {
 // file references. Top-level metadata comes from the newest manifest. A
 // single-element chain returns that manifest unchanged.
 func MergeChain(chain []*Manifest) *Manifest {
+	return mergeChain(chain, nil)
+}
+
+// mergeChain is MergeChain. recased, when not nil, is told of each stored
+// entry it hides only because a newer version whose source ignores case
+// stores a file at its place under another case (#2703): of
+// chain[depth].Files[i]. A prune keeps such an entry's file when the view
+// still holds it under its newer name (PrunePlan.DroppedPaths, #2728
+// review), so the rule that hides it lives here alone.
+func mergeChain(chain []*Manifest, recased func(depth, i int)) *Manifest {
 	newest := chain[0]
 	if len(chain) == 1 {
 		return newest
@@ -456,7 +466,13 @@ func MergeChain(chain []*Manifest) *Manifest {
 				}
 				part.spelling = s // two copies of one place, each kept whole
 			}
-			if (decided[k] && !won[k]) || taken[part] || newer.hides(placeKey(win, k)) || newer.recased(placeKey(win, k)) {
+			if (decided[k] && !won[k]) || taken[part] || newer.hides(placeKey(win, k)) {
+				continue
+			}
+			if newer.recased(placeKey(win, k)) {
+				if recased != nil {
+					recased(depth, i)
+				}
 				continue
 			}
 			decided[k], won[k], taken[part] = true, true, true
