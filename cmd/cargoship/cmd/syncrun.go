@@ -268,6 +268,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	if pendErr != nil {
 		return nil, pendErr
 	}
+	markCachedViews(ctx, p, prev) // the #2704 review, 1 and 2
 	if settle != (pendingSettle{}) {
 		// #1952 review G2: a cycle that fails says what it found of that
 		// version too, its warning in the heartbeat with the failure, and a
@@ -4464,6 +4465,25 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 			}
 		}
 		return res
+	}
+}
+
+// markCachedViews judges again, in the views of the dataset prev read from
+// the manifest cache, its manifest and its expired one, the files of a
+// compacted version of the uploads a prune before v0.52.0 merged into it, as
+// a read of the chain from S3 judges them (manifest.MarkCachedView). The
+// cache keeps which files those are, and not the verdict of the listing
+// that let one be read where its upload stored it, or refused it, which is
+// one listing's (the #2704 review, 1 and 2).
+func markCachedViews(ctx context.Context, p syncRunParams, prev previousManifestResolution) {
+	if p.s3Client == nil {
+		return
+	}
+	if prev.source == deltaSourceCache && prev.manifest != nil {
+		manifest.MarkCachedView(ctx, p.s3Client, p.bucket, p.prefix, prev.manifest)
+	}
+	if prev.expired != nil {
+		manifest.MarkCachedView(ctx, p.s3Client, p.bucket, p.prefix, prev.expired)
 	}
 }
 

@@ -1,10 +1,12 @@
 package manifest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
 
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -80,8 +82,8 @@ func TestViewState_KeepsWhatTheViewKnows(t *testing.T) {
 	view.readUnrooted, view.merged, view.compacted = true, true, true
 	a, c := &view.Files[0], &view.Files[2]
 	a.chainDepth, a.fullKey, a.cleanedKey, a.recordedIn = 2, true, true, entryPrefix{prefix: "q", bucket: "o", set: true}
-	c.chainDepth, c.ancestorKey = 1, true
-	view.Files[1].ancestorErr = errors.New("S3 denied the listing")
+	c.chainDepth, c.ancestorKey, c.ancestorOf = 1, true, ancestorRoot{version: "v2", root: "v1"}
+	view.Files[1].ancestorErr, view.Files[1].ancestorOf = errors.New("S3 denied the listing"), ancestorRoot{version: "v2", root: "v1"}
 	view.Chunks[1].writerVersion, view.Chunks[1].recordedIn = "2.0", entryPrefix{prefix: "q", set: true}
 
 	back := readBackView(t, view)
@@ -93,13 +95,12 @@ func TestViewState_KeepsWhatTheViewKnows(t *testing.T) {
 		assert.Equal(t, w.chainDepth, g.chainDepth, "file %d", i)
 		assert.Equal(t, w.fullKey, g.fullKey, "file %d", i)
 		assert.Equal(t, w.cleanedKey, g.cleanedKey, "file %d", i)
-		assert.Equal(t, w.ancestorKey, g.ancestorKey, "file %d", i)
 		assert.Equal(t, w.recordedIn, g.recordedIn, "file %d", i)
-		if w.ancestorErr == nil {
-			assert.NoError(t, g.ancestorErr, "file %d", i)
-		} else {
-			assert.EqualError(t, g.ancestorErr, w.ancestorErr.Error(), "file %d", i)
-		}
+		assert.Equal(t, w.ancestorOf, g.ancestorOf, "file %d", i)
+		// The #2704 review, 1 and 2: never the listing's verdict, which
+		// MarkCachedView judges again.
+		assert.False(t, g.ancestorKey, "file %d", i)
+		assert.NoError(t, g.ancestorErr, "file %d", i)
 	}
 	for i := range view.Chunks {
 		assert.Equal(t, view.Chunks[i].writerVersion, back.Chunks[i].writerVersion, "chunk %d", i)
@@ -131,6 +132,9 @@ func TestViewState_RefusesAStateOfAnotherManifest(t *testing.T) {
 		{"a file twice", `{"files":[{"index":0,"path":"/src/a","s3_key":"k/a","full_key":true},` +
 			`{"index":0,"path":"/src/a","s3_key":"k/a","cleaned_key":true}]}`},
 		{"a negative depth", `{"files":[{"index":0,"path":"/src/a","s3_key":"k/a","chain_depth":-1}]}`},
+		{"a merged file of no version", `{"files":[{"index":0,"path":"/src/a","s3_key":"k/a","ancestor_of":{"version":"","root":"v1"}}]}`},
+		{"a merged file of a root that isn't an upload ID", `{"files":[{"index":0,"path":"/src/a","s3_key":"k/a",` +
+			`"ancestor_of":{"version":"v2","root":"v/1"}}]}`},
 		{"a chunk it doesn't hold", `{"chunks":[{"index":1,"s3_key":"c/1","writer_version":"2.0"}]}`},
 		{"another chunk key", `{"chunks":[{"index":0,"s3_key":"c/1","writer_version":"2.0"}]}`},
 	} {
@@ -143,4 +147,65 @@ func TestViewState_RefusesAStateOfAnotherManifest(t *testing.T) {
 	got := m()
 	require.NoError(t, UnmarshalViewState(got, nil))
 	assert.Equal(t, m(), got, "no state sets nothing")
+}
+
+// viewOverCompacted2689 is the view of a version built on compacted2689, as
+// read from x//y with lister: the compacted version's data.bin, a file of
+// its root v1 under x/y, judged by that listing (markCompactedAncestors).
+func viewOverCompacted2689(t *testing.T, lister *treeLister) *Manifest {
+	t.Helper()
+	compacted := compacted2689()
+	markCompactedAncestors(context.Background(), lister, "b", "x//y", compacted)
+	next := &Manifest{Version: "2.3", UploadID: "v3", DatasetID: "v1", Bucket: "b", Prefix: "x//y", SourcePath: "/src",
+		PreviousManifestID: "v2", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
+		Files: []FileEntry{fileOf2689("/src/new.txt", "x//y/uploads/v3/files/new.txt")}}
+	return MergeView([]*Manifest{next, compacted})
+}
+
+// TestViewState_AListingsVerdictIsJudgedAgainOnceReadBack pins the #2704
+// review, findings 1 and 2. The view's state kept whether the listing of the
+// cleaned prefix's uploads/ trees let a compacted version's file of its root
+// be read where the root stored it (ancestorKey), or why it didn't
+// (ancestorErr): one listing's verdict, frozen in the manifest cache. Read
+// back on every cycle, a listing that failed once refused the file for good,
+// a dataset stored at x/y since was never seen, and the reason came back as
+// text, which errors.As no longer matched. The state keeps which files are
+// such files, and the view read back is judged again by a listing now
+// (MarkCachedView), as a read of the chain from S3 judges it.
+func TestViewState_AListingsVerdictIsJudgedAgainOnceReadBack(t *testing.T) {
+	const cleaned, typed = "x/y/uploads/v1/files/data.bin", "x//y/x/y/uploads/v1/files/data.bin"
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}
+	held := []string{"x/y/uploads/v7/manifest.json.gz"}
+	for _, tc := range []struct {
+		name          string
+		saved, now    *treeLister
+		want          string // where data.bin is read
+		refused, held bool   // the reason, and whether it names a dataset at x/y
+	}{
+		{name: "a listing that failed works now", saved: &treeLister{err: denied}, now: &treeLister{}, want: cleaned},
+		{name: "a dataset stored at x/y since", saved: &treeLister{}, now: &treeLister{keys: held}, want: typed,
+			refused: true, held: true},
+		{name: "a listing that fails now", saved: &treeLister{}, now: &treeLister{err: denied}, want: typed, refused: true},
+		{name: "a listing that failed fails again", saved: &treeLister{err: denied}, now: &treeLister{err: denied},
+			want: typed, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			back := readBackView(t, viewOverCompacted2689(t, tc.saved))
+			MarkCachedView(context.Background(), tc.now, "b", "x//y", back)
+			k := NewObjectKeys(back, "x//y")
+			assert.Equal(t, tc.want, k.Key(cleaned))
+			err := k.CompactedRootErr(k.Key(cleaned))
+			if !tc.refused {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			if tc.held {
+				assert.True(t, errors.As(err, new(*compactedRootHeldError)), "the reason names the dataset: %v", err)
+				return
+			}
+			assert.True(t, errors.As(err, new(*compactedRootError)), "the listing's reason: %v", err)
+			assert.True(t, isAccessDenied(err), "S3's refusal, as a read from S3 gives it: %v", err)
+		})
+	}
 }

@@ -344,14 +344,30 @@ func mergedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 // there: bytes that match it are the file's, whoever stored them. A read
 // from x//y, x/./y or any other prefix that cleans to x/y is still listed.
 func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) {
-	var marked []int
-	var roots []string
+	var marked []*FileEntry
 	for i := range m.Files {
 		if id, ok := compactedAncestorKey(m, &m.Files[i]); ok {
-			marked, roots = append(marked, i), append(roots, id)
+			m.Files[i].ancestorOf = ancestorRoot{version: m.UploadID, root: id}
+			marked = append(marked, &m.Files[i])
 		}
 	}
-	if len(marked) == 0 {
+	judgeAncestors(ctx, c, bucket, readPrefix, m.Prefix, marked)
+}
+
+// ancestorRoot is what an entry markCompactedAncestors judges is a file of:
+// the compacted version that names it, and the upload, a prune merged into
+// that version, whose root it is in (FileEntry.ancestorOf).
+type ancestorRoot struct {
+	version, root string
+}
+
+// judgeAncestors sets on each of files, the files of uploads a prune merged
+// into a compacted version that records prefix (FileEntry.ancestorOf), the
+// verdict of a read from readPrefix in bucket with c (markCompactedAncestors):
+// read where its upload stored it (ancestorKey), or under the prefix as
+// typed and refused with why (ancestorErr).
+func judgeAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix, prefix string, files []*FileEntry) {
+	if len(files) == 0 {
 		return
 	}
 	// A read from another prefix. #2689 review round 10, 3: as path.Join
@@ -360,25 +376,65 @@ func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bu
 	// compared as typed, it was taken for another prefix. Review round 12:
 	// one from x/y itself, or /x/y/, which reads them where a copy of the
 	// dataset to x/y stores them, isn't.
-	cleaned := cleanedPrefix(m.Prefix)
-	if cleanedPath(readPrefix) != cleanedPath(m.Prefix) || NormalizePrefix(readPrefix) == cleaned {
-		for _, i := range marked {
-			m.Files[i].ancestorKey = true
+	cleaned := cleanedPrefix(prefix)
+	if cleanedPath(readPrefix) != cleanedPath(prefix) || NormalizePrefix(readPrefix) == cleaned {
+		for _, f := range files {
+			f.ancestorKey, f.ancestorErr = true, nil
 		}
 		return
 	}
 	held, err := cachedPrefixHoldsUpload(ctx, c, bucket, cleaned)
-	for j, i := range marked {
+	for _, f := range files {
+		f.ancestorKey, f.ancestorErr = false, nil
 		switch {
 		case err != nil:
-			m.Files[i].ancestorErr = &compactedRootError{bucket: bucket, cleaned: cleaned, version: m.UploadID,
-				root: roots[j], err: err}
+			f.ancestorErr = &compactedRootError{bucket: bucket, cleaned: cleaned, version: f.ancestorOf.version,
+				root: f.ancestorOf.root, err: err}
 		case held != "":
-			m.Files[i].ancestorErr = &compactedRootHeldError{bucket: bucket, cleaned: cleaned, version: m.UploadID,
-				root: roots[j], manifest: held}
+			f.ancestorErr = &compactedRootHeldError{bucket: bucket, cleaned: cleaned, version: f.ancestorOf.version,
+				root: f.ancestorOf.root, manifest: held}
 		default:
-			m.Files[i].ancestorKey = true
+			f.ancestorKey = true
 		}
+	}
+}
+
+// MarkCachedView judges again each file of m, a view of a chain read back
+// from its JSON and its state (UnmarshalViewState), as a manifest cache
+// reads one, that is a file of an upload a prune before v0.52.0 merged into
+// the version it compacted, as a read of that version from readPrefix in
+// bucket with c judges it (markCompactedAncestors, #2689): read where its
+// upload stored it, or under the prefix as typed and refused with why. The
+// state keeps which files are such files, and never the verdict, which is
+// one listing's (the #2704 review, 1 and 2): a listing that failed once
+// would refuse the file for good, a dataset stored at the cleaned prefix
+// since would never be seen, and the reason would come back as text, which
+// errors.As doesn't match. Each is judged by the prefix its own version
+// records. The listing is cached for the process (cachedPrefixHoldsUpload).
+// A nil c lists nothing, and leaves them read under the prefix as typed, as
+// a read with none does.
+func MarkCachedView(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) {
+	if m == nil || c == nil {
+		return
+	}
+	byPrefix := map[string][]*FileEntry{}
+	var prefixes []string
+	for i := range m.Files {
+		f := &m.Files[i]
+		if f.ancestorOf.root == "" {
+			continue
+		}
+		p := m.Prefix
+		if f.recordedIn.set {
+			p = f.recordedIn.prefix
+		}
+		if _, seen := byPrefix[p]; !seen {
+			prefixes = append(prefixes, p)
+		}
+		byPrefix[p] = append(byPrefix[p], f)
+	}
+	for _, p := range prefixes {
+		judgeAncestors(ctx, c, bucket, readPrefix, p, byPrefix[p])
 	}
 }
 
