@@ -103,7 +103,7 @@ s3://backups/nas --writer-id lab-nas-1 --write-only --kms-key-arn …`, identica
 :::
 
 ::: tip Let CargoShip mint it (turnkey)
-If your control-machine credentials have `iam:Create*`, re-run init with `--mint` and
+If your control-machine credentials have `iam:Create*` and `iam:GetUser`, re-run init with `--mint` and
 CargoShip provisions the identity for you — it creates the IAM user, attaches the
 write-only policy, creates an access key, writes `./lab-nas-1/aws-credentials`, and runs
 the #529 access preflight:

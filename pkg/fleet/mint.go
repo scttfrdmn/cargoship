@@ -80,7 +80,11 @@ func MintWriter(ctx context.Context, api IAMWriterAPI, writerID, policyDoc strin
 		if isEntityAlreadyExists(err) {
 			// #2711: IAM policy names ignore case, so it may be another
 			// writer's, whose id differs only in case.
-			if stored, ok := storedPolicyName(ctx, api, name); ok && stored != name {
+			stored, ok, rerr := storedPolicyName(ctx, api, name)
+			switch {
+			case rerr != nil:
+				return nil, unreadOwnerError(name, writerID, "policy "+name+" already exists", rerr)
+			case ok && stored != name:
 				return nil, &CaseVariantError{WriterID: writerID, Entity: "policy", Stored: stored}
 			}
 			// #2730 review: the policy is this writer's, by its exact name,
@@ -89,7 +93,11 @@ func MintWriter(ctx context.Context, api IAMWriterAPI, writerID, policyDoc strin
 			// that user, and left the policy. Its scuttle refuses that
 			// user, so the advice to scuttle led nowhere. The policy no
 			// principal holds is deleted; one that one holds is named.
-			if user, ok := storedUserName(ctx, api, name); ok && user != name {
+			user, ok, rerr := storedUserName(ctx, api, name)
+			switch {
+			case rerr != nil:
+				return nil, unreadOwnerError(name, writerID, "policy "+name+" already exists", rerr)
+			case ok && user != name:
 				cv := &CaseVariantError{WriterID: writerID, Entity: "user", Stored: user}
 				cv.Deleted, cv.LeftARN, cv.Left = deleteOrphanedPolicy(ctx, api, name)
 				return nil, cv
@@ -105,14 +113,22 @@ func MintWriter(ctx context.Context, api IAMWriterAPI, writerID, policyDoc strin
 		Path:     aws.String(iamPath),
 	}); err != nil {
 		if isEntityAlreadyExists(err) {
-			if stored, ok := storedUserName(ctx, api, name); ok && stored != name {
-				// #2711: the user is another writer's, so the policy this
-				// mint just created would be left for no one: neither
-				// writer's scuttle deletes it.
+			// #2711: the user may be another writer's, so the policy this
+			// mint just created would be left for no one: neither writer's
+			// scuttle deletes it. #2730 review round 2: so is it when the
+			// user can't be read, as without iam:GetUser.
+			stored, ok, rerr := storedUserName(ctx, api, name)
+			switch {
+			case rerr != nil:
+				uerr := unreadOwnerError(name, writerID, "user "+name+" already exists", rerr)
+				if derr := deleteCreatedPolicy(ctx, api, policyARN); derr != nil {
+					return nil, fmt.Errorf("%w. %w", uerr, derr)
+				}
+				return nil, fmt.Errorf("%w. It deleted policy %s, which it had just created", uerr, policyARN)
+			case ok && stored != name:
 				cv := &CaseVariantError{WriterID: writerID, Entity: "user", Stored: stored}
-				if _, derr := api.DeletePolicy(ctx, &iam.DeletePolicyInput{PolicyArn: aws.String(policyARN)}); derr != nil &&
-					!isNoSuchEntity(derr) {
-					cv.LeftARN, cv.Left = policyARN, fmt.Errorf("deleting policy %s, which this mint created, failed: %w", policyARN, derr)
+				if derr := deleteCreatedPolicy(ctx, api, policyARN); derr != nil {
+					cv.LeftARN, cv.Left = policyARN, derr
 				}
 				return nil, cv
 			}
@@ -454,20 +470,49 @@ func deleteOrphanedPolicy(ctx context.Context, api IAMWriterAPI, name string) (d
 
 // storedUserName returns the name IAM stores for the user it finds under
 // name, which may differ from name in case (#2711), and whether it found
-// one.
-func storedUserName(ctx context.Context, api IAMWriterAPI, name string) (string, bool) {
+// one. err is why it couldn't tell (#2730 review round 2): any GetUser
+// error but NoSuchEntity, as AccessDenied without iam:GetUser, and a reply
+// with no user.
+func storedUserName(ctx context.Context, api IAMWriterAPI, name string) (stored string, ok bool, err error) {
 	u, err := api.GetUser(ctx, &iam.GetUserInput{UserName: aws.String(name)})
-	if err != nil || u == nil || u.User == nil {
-		return "", false
+	switch {
+	case isNoSuchEntity(err):
+		return "", false, nil
+	case err != nil:
+		return "", false, fmt.Errorf("read user %s: %w", name, err)
+	case u == nil || u.User == nil:
+		return "", false, fmt.Errorf("read user %s: IAM returned no user", name)
 	}
-	return aws.ToString(u.User.UserName), true
+	return aws.ToString(u.User.UserName), true, nil
+}
+
+// unreadOwnerError is a mint's refusal of writer writerID when what IAM
+// holds under its identity name (what) can't be checked for another
+// writer's, because the user can't be read (err, #2730 review round 2). It
+// used to be taken for no user, and the mint advised a scuttle, which
+// refuses another writer's user too.
+func unreadOwnerError(name, writerID, what string, err error) error {
+	return fmt.Errorf("%s, and mint can't tell whose: %w. IAM user and policy names ignore case, and writer ids "+
+		"don't, so it may be the identity of a writer whose id differs from %q only in case (#2711); mint reads the "+
+		"user to tell, so the operator role needs iam:GetUser. Grant it and re-run, or use a --writer-id that differs "+
+		"from every existing writer's in more than case", what, err, writerID)
+}
+
+// deleteCreatedPolicy deletes policy arn, which a mint has just created
+// and attached to no one, or says why it couldn't.
+func deleteCreatedPolicy(ctx context.Context, api IAMWriterAPI, arn string) error {
+	if _, err := api.DeletePolicy(ctx, &iam.DeletePolicyInput{PolicyArn: aws.String(arn)}); err != nil && !isNoSuchEntity(err) {
+		return fmt.Errorf("deleting policy %s, which this mint created, failed: %w", arn, err)
+	}
+	return nil
 }
 
 // storedPolicyName returns the name IAM stores for the local policy under
 // iamPath whose name equals name but for case (#2711), and whether it found
 // one. When the policies can't be listed, the writer's user names it, as
-// mint names the two alike.
-func storedPolicyName(ctx context.Context, api IAMWriterAPI, name string) (string, bool) {
+// mint names the two alike, and err is why that couldn't be read
+// (storedUserName).
+func storedPolicyName(ctx context.Context, api IAMWriterAPI, name string) (stored string, ok bool, err error) {
 	pager := iam.NewListPoliciesPaginator(api, &iam.ListPoliciesInput{
 		Scope:      iamtypes.PolicyScopeTypeLocal,
 		PathPrefix: aws.String(iamPath),
@@ -479,7 +524,7 @@ func storedPolicyName(ctx context.Context, api IAMWriterAPI, name string) (strin
 		}
 		for _, p := range page.Policies {
 			if strings.EqualFold(aws.ToString(p.PolicyName), name) {
-				return aws.ToString(p.PolicyName), true
+				return aws.ToString(p.PolicyName), true, nil
 			}
 		}
 	}

@@ -825,7 +825,7 @@ was denied. A missing or invalid `--writer-id` exits `2` too; it exited `1`. The
 walks through signing + uploading the config and `docker compose up -d`.
 
 **`--mint` (turnkey provisioning).** If the control-machine credentials have
-`iam:Create*`, `ghostship init --mint` provisions the identity live: it creates the IAM
+`iam:Create*` and `iam:GetUser`, `ghostship init --mint` provisions the identity live: it creates the IAM
 user `cargoship-writer-<id>`, attaches the write-only policy, creates an access key,
 writes `aws-credentials` (0600) into the bundle, and runs the #529 access preflight.
 Decommission with **`cargoship ghostship scuttle <id>`** — it deletes the access keys,
@@ -881,6 +881,10 @@ warns that it has none to revoke and leaves the other writer's identity untouche
 then purges the writer's data and config as usual. An operator role without
 `iam:GetUser` gets an error naming it, and nothing is deleted. For the same reason
 `init --mint` refuses a writer ID that differs from an existing writer's only in case.
+When a name it creates already exists, it reads the user to tell whose it is. Without
+`iam:GetUser` it refuses with an error naming the permission, and deletes the policy it
+had just created; before, it took the user it couldn't read for none of another writer's
+and advised a scuttle.
 The error names that writer and asks for an ID that differs in more than case. It no
 longer advises a scuttle, which was the step that revoked the other writer. A policy of
 the writer's own name that an earlier mint left beside the other writer's user is

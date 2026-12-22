@@ -122,7 +122,7 @@ cargoship ghostship init s3://my-bucket/nas \
 You get `iam-policy.json`, a `config.yaml` skeleton, the baked public key, a
 `compose.yaml` that already references the published image, and a README.
 
-Add `--mint` if your credentials have `iam:Create*` and you want CargoShip to create the
+Add `--mint` if your credentials have `iam:Create*` and `iam:GetUser` and you want CargoShip to create the
 IAM user, attach the policy, and write `aws-credentials` (mode 0600) into the bundle for
 you. Otherwise attach `iam-policy.json` to a new IAM identity yourself and drop its key
 into `./lab-nas-1/aws-credentials` in standard credentials-file format.

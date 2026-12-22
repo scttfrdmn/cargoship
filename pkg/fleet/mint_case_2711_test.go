@@ -403,3 +403,35 @@ func TestMintWriter_APolicyOfItsNameBesideACaseVariantsUserIsNotAScuttle(t *test
 	require.NoError(t, ScuttleWriterIAM(ctx, f, "NAS1"))
 	assert.Empty(t, f.policies)
 }
+
+// TestMintWriter_AUserItCantReadIsNotTakenForNone pins #2730's review
+// round 2. storedUserName dropped GetUser's error, AccessDenied included,
+// for a role without iam:GetUser, so a mint of NAS1 beside writer nas1 took
+// the user it couldn't read for none of another writer's: it advised the
+// scuttle that refuses that user, and left behind the policy it had just
+// created. It now refuses naming iam:GetUser, and deletes that policy.
+func TestMintWriter_AUserItCantReadIsNotTakenForNone(t *testing.T) {
+	ctx := context.Background()
+
+	// The user collides after the mint created its policy.
+	f := newFoldingIAM()
+	f.users["cargoship-writer-nas1"] = &foldedUser{name: "cargoship-writer-nas1", keys: []string{"AKIANAS1"}}
+	f.getUserErr = iamAPIErr("AccessDenied")
+	_, err := MintWriter(ctx, f, "NAS1", `{"Version":"2012-10-17"}`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "iam:GetUser")
+	assert.Contains(t, err.Error(), "AccessDenied")
+	assert.NotContains(t, err.Error(), "scuttle the existing writer")
+	assert.Contains(t, err.Error(), "It deleted policy")
+	assert.Empty(t, f.policies, "the policy the mint created is deleted")
+	assert.Len(t, f.users, 1, "nas1's user is kept")
+
+	// A policy of the writer's own name exists, beside a user it can't read.
+	f, _ = orphanedCaseVariant(0)
+	f.getUserErr = iamAPIErr("AccessDenied")
+	_, err = MintWriter(ctx, f, "NAS1", `{"Version":"2012-10-17"}`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "iam:GetUser")
+	assert.NotContains(t, err.Error(), "scuttle the existing writer")
+	assert.Len(t, f.policies, 1, "a policy it can't tell the owner of is left")
+}
