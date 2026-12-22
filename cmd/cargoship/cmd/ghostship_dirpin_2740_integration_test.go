@@ -102,10 +102,15 @@ func TestGhostshipRun_ANeverLinkedDirectoryIsPinnedToItself(t *testing.T) {
 
 // TestGhostshipRun_ADirectoryNotFollowedIsNotPinned: only a watch path that
 // sets follow_root_symlink is pinned to itself (#2740). One that doesn't
-// refuses any link made there, pinned or not.
+// refuses any link made there, pinned or not. #2758 review: the directory is
+// t.TempDir() with its links resolved, as the test above takes it: on macOS
+// it is under /var, a link to /private/var, which a path that doesn't set
+// follow_root_symlink is refused through (#1417) wherever testenv leaves
+// TMPDIR unresolved.
 func TestGhostshipRun_ADirectoryNotFollowedIsNotPinned(t *testing.T) {
 	f := newFleetPull(t)
-	data := t.TempDir()
+	data, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(data, "data.txt"), []byte("cargoship-test 2740 unfollowed\n"), 0o600))
 
 	f.publish(t, "w1", "w1", f.linkConfig("w1", 1, "", data, false))
