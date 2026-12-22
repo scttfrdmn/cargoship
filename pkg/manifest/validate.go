@@ -477,19 +477,26 @@ func (o *EntryOwners) whollyOwn() bool {
 		id, ok := o.named(key)
 		return ok && id != m.UploadID
 	}
+	// The review of #2665, round 4, finding 3: by the object each key
+	// resolves to (ObjectKeys), as everything else compares them. A file key
+	// qualified with the bucket, beside its chunk's relative key, names the
+	// chunk too, and was taken for a direct file's.
 	chunks := make(map[string]bool, len(m.Chunks))
 	for i := range m.Chunks {
-		if other(m.Chunks[i].S3Key) {
+		key := m.Chunks[i].S3Key
+		if other(key) {
 			return false
 		}
-		chunks[m.Chunks[i].S3Key] = true
+		if key != "" {
+			chunks[o.keys.Key(key)] = true
+		}
 	}
 	for i := range m.Files {
 		f := &m.Files[i]
 		if f.S3Key == "" {
 			continue // never stored (#902)
 		}
-		if other(f.S3Key) || (len(chunks) > 0 && !f.IsDuplicate && !chunks[f.S3Key]) {
+		if other(f.S3Key) || (len(chunks) > 0 && !f.IsDuplicate && !chunks[o.keys.Key(f.S3Key)]) {
 			return false
 		}
 	}
