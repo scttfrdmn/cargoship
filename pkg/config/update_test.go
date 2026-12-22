@@ -240,3 +240,25 @@ func TestConfigEdit_EditsTheFileItself(t *testing.T) {
 		require.NoError(t, err)
 	})
 }
+
+// TestStartConfigEdit_AFileMadeBeforeTheCreate pins #2709 review round 10,
+// 1: config --edit created a config that wasn't there with os.WriteFile,
+// which truncated a file another process made after the command looked for
+// one. It is created only where nothing is now, and refused otherwise, as
+// WriteNewConfigKeys refuses.
+func TestStartConfigEdit_AFileMadeBeforeTheCreate(t *testing.T) {
+	isolate(t)
+	t.Cleanup(UnpinConfigFile)
+	p := filepath.Join(t.TempDir(), "c.yaml")
+	const theirs = "aws:\n  region: eu-west-1\n"
+	_, err := startConfigEdit(p, "# example\n", func(path string, data []byte) error {
+		// Another process, between the lookup and the create.
+		require.NoError(t, os.WriteFile(path, []byte(theirs), 0o600))
+		return createConfigFile(path, data)
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), p+" was created after the command looked for it, so it was left unchanged")
+	got, err := os.ReadFile(p)
+	require.NoError(t, err)
+	assert.Equal(t, theirs, string(got), "the other process's file")
+}

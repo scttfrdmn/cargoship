@@ -375,6 +375,12 @@ const quickReturn = 2 * time.Second
 // SMTP password or a webhook URL, and v0.54.0's 0644 let every user read it
 // (#2709 review round 9, 4).
 func StartConfigEdit(explicit, initial string) (*ConfigEdit, error) {
+	return startConfigEdit(explicit, initial, createConfigFile)
+}
+
+// startConfigEdit is StartConfigEdit, creating a file not there yet with
+// create (createConfigFile).
+func startConfigEdit(explicit, initial string, create func(path string, data []byte) error) (*ConfigEdit, error) {
 	path, cf, err := LoadWriteTarget(explicit)
 	if err != nil {
 		return nil, err
@@ -388,11 +394,41 @@ func StartConfigEdit(explicit, initial string) (*ConfigEdit, error) {
 	}
 	if e.Created {
 		e.data = []byte(initial)
-		if err := os.WriteFile(path, e.data, 0o600); err != nil {
-			return nil, fmt.Errorf("failed to create config file: %w", err)
+		if err := create(path, e.data); err != nil {
+			return nil, err
 		}
 	}
 	return e, nil
+}
+
+// createConfigFile creates path, a config file that wasn't there when the
+// command looked, holding data, 0600, only where nothing is now (O_EXCL),
+// as WriteNewConfigKeys writes one only while none is there.
+//
+// #2709 review round 10, 1: os.WriteFile followed a link at path, so a
+// dangling one had the example written where it points, and truncated a
+// file another process made since the command looked for one.
+func createConfigFile(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	switch {
+	case errors.Is(err, fs.ErrExist):
+		if li, lerr := os.Lstat(path); lerr == nil && li.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a symbolic link to a file that isn't there, so it was left unchanged: name the "+
+				"file it links to, or remove the link", path)
+		}
+		return fmt.Errorf("%s was created after the command looked for it, so it was left unchanged; run the "+
+			"command again", path)
+	case err != nil:
+		return fmt.Errorf("failed to create config file: %w", err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("failed to create config file %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("failed to create config file %s: %w", path, err)
+	}
+	return nil
 }
 
 // Finish finishes the edit, once the editor returned, took after it

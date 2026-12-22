@@ -362,3 +362,20 @@ func TestRootTookReason(t *testing.T) {
 	assert.Empty(t, rootTookReason(".cargoship.yaml", users, users, 0), "still the user's")
 	assert.Empty(t, rootTookReason(".cargoship.yaml", roots, roots, 0), "root's before")
 }
+
+// TestStartConfigEdit_ADanglingLinkAtFile pins #2709 review round 10, 1:
+// os.WriteFile followed a link at the path config --edit creates, so a
+// dangling one at --file had the example written where it points. Nothing
+// is created through it now.
+func TestStartConfigEdit_ADanglingLinkAtFile(t *testing.T) {
+	isolate(t)
+	t.Cleanup(UnpinConfigFile)
+	dir := t.TempDir()
+	target, link := filepath.Join(dir, "elsewhere.yaml"), filepath.Join(dir, "c.yaml")
+	require.NoError(t, os.Symlink(target, link))
+	_, err := StartConfigEdit(link, "# example\n")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), link+" is a symbolic link to a file that isn't there, so it was left unchanged")
+	_, err = os.Lstat(target)
+	assert.True(t, os.IsNotExist(err), "nothing is written where it links: %v", err)
+}
