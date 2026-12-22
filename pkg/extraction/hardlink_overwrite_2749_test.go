@@ -2,8 +2,11 @@ package extraction
 
 import (
 	"archive/tar"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -65,4 +68,44 @@ func TestExtract_AnEntryOverAHardLinkLeavesTheFileItLinksTo(t *testing.T) {
 			t.Errorf("a.bin holds %q, want %q", got, "short")
 		}
 	})
+}
+
+// TestExtract_AFileAnEntryReplacesIsCreditedOnlyAsItsSoleLink pins the
+// #2750 review. An entry now removes the file at its path, where Create
+// truncated it, and removing a file frees its bytes only where no other
+// hard link names it. createRegularFile still gave the replaced file's
+// bytes back to the write limit as truncating freed them, so an entry over
+// a file another link kept wrote past MaxBytes: here, 8 MiB new on disk
+// within a limit of 6. It gives them back now only where the file is its
+// sole link, as createHardLink does.
+func TestExtract_AFileAnEntryReplacesIsCreditedOnlyAsItsSoleLink(t *testing.T) {
+	const mib = 1 << 20
+	archive := tar2736(t, true, entry2736{name: "a.bin", size: 4 * mib}, entry2736{name: "c.bin", size: 4 * mib})
+	for _, linked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("another link %v", linked), func(t *testing.T) {
+			if !linked && runtime.GOOS == "windows" {
+				t.Skip("a file's link count isn't read on Windows, so a file an entry replaces isn't credited")
+			}
+			_, _, err := extract2736(t, archive, "replaced.tar.zst", 6*mib, true, func(dir string) {
+				if err := os.WriteFile(filepath.Join(dir, "a.bin"), make([]byte, 4*mib), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if !linked {
+					return
+				}
+				if err := os.Link(filepath.Join(dir, "a.bin"), filepath.Join(dir, "kept.bin")); err != nil {
+					t.Skipf("no hard links here: %v", err)
+				}
+			}, nil)
+			if !linked {
+				if err != nil {
+					t.Fatalf("an a.bin in place of its sole link, and c.bin, 4 MiB new on disk, didn't fit 6: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrMaxBytes) {
+				t.Fatalf("the 4 MiB a.bin that kept.bin still names was credited, so 8 MiB new on disk fit 6: %v", err)
+			}
+		})
+	}
 }

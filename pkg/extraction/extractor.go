@@ -78,12 +78,13 @@ type ExtractorConfig struct {
 	// MaxBytes, if above 0, is the most bytes the extraction may write
 	// (#2736): each regular file's size, a sparse file's holes included, and
 	// the copy of a hard link the filesystem can't make, less the bytes of
-	// each regular file an entry replaces (one a hard link replaces only
-	// where no other link names it, and on Windows, whose link counts aren't
-	// read, never). An extraction that would write more fails with
-	// ErrMaxBytes before it does. MaxBytes also sets a decode limit on the
-	// whole tar stream (headers, members, and the entries it skips or can't
-	// extract): MaxBytes, plus 4 KiB for each file, hard link and symlink it
+	// each regular file an entry replaces where no other hard link names it
+	// (on Windows, whose link counts aren't read, never: there, each copy of
+	// a file an appended tar holds counts). An extraction that would write
+	// more fails with ErrMaxBytes before it does. MaxBytes also sets a
+	// decode limit on the whole tar stream (headers, members, and the
+	// entries it skips or can't extract): MaxBytes, plus 4 KiB for each
+	// file, hard link and symlink it
 	// extracts, plus the bytes it gave back for the files they replaced, at
 	// most MaxBytes in all, plus 1 MiB. So it is never more than twice
 	// MaxBytes, plus 4 KiB an entry and 1 MiB, however often an archive
@@ -568,11 +569,13 @@ func (e *Extractor) createRegularFile(tarReader *tar.Reader, root *os.Root, relP
 		if err := root.Remove(relPath); err != nil {
 			return fmt.Errorf("replace %s: %w", relPath, err)
 		}
-	}
-	// #2744 review: Create truncates a regular file the entry replaces, which
-	// frees its bytes, other links to it or not.
-	if err == nil {
-		e.credit(existing)
+		// #2750 review: removing a file frees its bytes only where no other
+		// link names it, as for a hard link (createHardLink). Credited as
+		// truncating it freed them, an entry over a file another link kept
+		// wrote past MaxBytes.
+		if soleLink(existing) {
+			e.credit(existing)
+		}
 	}
 
 	// #2736: a sparse file's size counts its holes, which a filesystem
