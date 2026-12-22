@@ -1415,6 +1415,14 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	if err != nil {
 		return false, err
 	}
+	// The #2697 review, round 4, 2: and as the judgment of the chain found it
+	// stored (origSSE), whose key it judged. manifestStoredAs compares
+	// ETags, and the same bytes stored again under another key keep theirs:
+	// the backup was stored under a key no check saw.
+	if !sameStorage(asRead, origSSE) {
+		return false, compactionChanged(uploadID, fmt.Errorf("s3://%s/%s is stored %s now, and was stored %s when "+
+			"prune judged how to store its backup", bucket, origKey, storageOf(asRead), storageOf(origSSE)))
+	}
 	storedUnder := manifest.StoredUnder(sse)
 	// #1858 review round 5: the compaction is stored at the normalized key,
 	// with If-None-Match when the version was read at the legacy one, as a
@@ -2060,10 +2068,10 @@ func (t pruneTrust) trustedSSE(ctx context.Context, g *manifest.ManifestStorageG
 	// it stored (origSSE, compactionSource). A HEAD of it here, on every
 	// trusted run, was a request the plan didn't make before, which a
 	// role denied it, or a throttle, failed.
-	asRead := sse
-	if origKey != src.Key {
-		asRead = origSSE
-	}
+	//
+	// Round 4, 2: origSSE whichever manifest the flag let through, which
+	// the compaction checks the backup is stored as (sameStorage).
+	asRead := origSSE
 	if asRead.KMS() {
 		enc, unkeyed, kerr := found()
 		// Round 2, 2: a HEAD of the data that failed otherwise
@@ -2293,6 +2301,24 @@ func manifestStoredAs(ctx context.Context, s3Client *s3.Client, bucket, id, orig
 		sse.Algorithm = types.ServerSideEncryptionAes256
 	}
 	return sse, nil
+}
+
+// sameStorage reports whether a and b, how S3 reports two objects stored,
+// store them alike: both outside KMS, or under one algorithm and KMS key
+// (manifest.SameStoredKey).
+func sameStorage(a, b manifest.StoredSSE) bool {
+	if !a.KMS() || !b.KMS() {
+		return a.KMS() == b.KMS()
+	}
+	return a.Algorithm == b.Algorithm && manifest.SameStoredKey(a.KMSKeyID, b.KMSKeyID)
+}
+
+// storageOf says how sse stores an object, as a refusal says it.
+func storageOf(sse manifest.StoredSSE) string {
+	if !sse.KMS() {
+		return "outside KMS"
+	}
+	return fmt.Sprintf("with %s under KMS key %s", sse.Algorithm, sse.KMSKeyID)
 }
 
 // compactionChanged is the error of a compaction of upload id whose manifest

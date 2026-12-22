@@ -712,3 +712,56 @@ func TestPrune_RefusesTheBackupOfAHeadUnderAWritersKeyOverKeyedData(t *testing.T
 	require.NoError(t, err)
 	assert.Equal(t, writers, aws.ToString(bak.SSEKMSKeyId), "the backup, as the manifest prune read is stored")
 }
+
+// TestPrune_StoresTheBackupAsTheManifestWasJudged pins the #2697 review,
+// round 4, 2. The compaction judged the key of the version's manifest, which
+// its backup is stored as, by the HEAD that found it (compactionSource), and
+// stored the backup as a HEAD after the judgment found it
+// (manifestStoredAs), which compared ETags only. The same bytes stored again
+// under another key in between keep their ETag, so the backup was stored
+// under a key no check saw. Now a manifest stored otherwise than it was
+// judged is a change of the version: nothing is stored, and the run says to
+// prune again.
+func TestPrune_StoresTheBackupAsTheManifestWasJudged(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	const prefix = "compaction-backup-as-judged-2697"
+	key := e.newKey(t)
+	_, head := e.keyedDataset2614(t, prefix, key)
+	other := e.newKey(t)
+	at := manifest.UploadKey(prefix, head.UploadID, manifest.ManifestFileNameGZ)
+	body := e.objectBody(t, at)
+
+	// The HEADs of the head's manifest: the plan's two, then the
+	// compaction's, which finds it to back up (compactionSource). Once that
+	// one is answered, the same bytes are stored again under another key.
+	var heads atomic.Int32
+	var restored atomic.Bool
+	var backups atomic.Int32
+	raceProxy(t, &raceStep{every: true, after: true,
+		match: func(r *http.Request) bool { return isManifestHead(head.UploadID)(r) },
+		run: func(*http.Request) {
+			if heads.Add(1) != 3 {
+				return
+			}
+			_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+				Key: aws.String(at), Body: bytes.NewReader(body),
+				ServerSideEncryption: types.ServerSideEncryptionAwsKms, SSEKMSKeyId: aws.String(other)})
+			assert.NoError(t, err)
+			restored.Store(true)
+		}}, &raceStep{every: true,
+		match: func(r *http.Request) bool {
+			return r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, preCompactBackupSuffix)
+		},
+		run: func(*http.Request) { backups.Add(1) }})
+	before := e.keys(t, prefix)
+	out, err := e.prune2614(t, prefix, head.DatasetID)
+	t.Log(out)
+	require.True(t, restored.Load(), "the manifest was stored again between the judgment and the store")
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "its manifest changed while prune compacted upload "+head.UploadID)
+	assert.ErrorContains(t, err, "nothing deleted")
+	assert.Zero(t, backups.Load(), "no backup, under a key no check saw")
+	assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+	assert.Equal(t, other, e.manifestSSEKey(t, prefix, head.UploadID), "the manifest as the other writer stored it")
+}
