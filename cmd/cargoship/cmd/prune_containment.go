@@ -29,8 +29,9 @@ type prunedObject struct {
 	// (judgePrunedOutside).
 	stored []string
 	// root is the ID of the upload whose uploads/<id>/ under the prefix, in
-	// either form, holds it, under a name no manifest object has; "" for an
-	// object in no such root, or that is another upload's manifest object.
+	// any of its forms (prefixTrees), holds it, under a name no manifest
+	// object has; "" for an object in no such root, or that is another
+	// upload's manifest object.
 	root string
 	// manifestObject is set for another upload's manifest object, which no
 	// manifest names as data.
@@ -95,7 +96,7 @@ type prunedObject struct {
 func prunedOutside(prefix string, plan *manifest.PrunePlan) []prunedObject {
 	var roots []string
 	for _, m := range plan.Prune {
-		roots = append(roots, uploadRoots(prefix, m.UploadID)...)
+		roots = append(roots, prunedRoots(prefix, m.UploadID)...)
 	}
 	by := map[string][]string{}
 	cleaned := map[string]bool{}
@@ -111,7 +112,7 @@ func prunedOutside(prefix string, plan *manifest.PrunePlan) []prunedObject {
 		}
 	}
 	others := prunedOtherKeys(prefix, plan)
-	trees := manifest.UploadsPrefixes(prefix)
+	trees := prefixTrees(prefix)
 	var out []prunedObject
 	for _, k := range plan.PrunableObjectKeys() {
 		if cleaned[k] || len(underRoots([]string{k}, roots)) > 0 {
@@ -144,6 +145,25 @@ func prunedOutside(prefix string, plan *manifest.PrunePlan) []prunedObject {
 	}
 	slices.SortFunc(out, func(a, b prunedObject) int { return cmp.Compare(a.key, b.key) })
 	return out
+}
+
+// prefixTrees returns the prefix's own uploads/ trees: manifest.UploadsPrefixes,
+// and, where a release before v0.44.0 stored the dataset at s3://b//p and its
+// sync's, manifest.RootedUploadsPrefixes, as delete takes them (#2141,
+// #2545). The #2769 review, round 4, fix 1: a compacted ancestor's objects
+// under /p/uploads/<id>/ were in no root of the prefix, and misjudged.
+func prefixTrees(prefix string) []string {
+	return append(manifest.UploadsPrefixes(prefix), manifest.RootedUploadsPrefixes(prefix)...)
+}
+
+// prunedRoots returns the roots upload uploadID's objects live in under
+// prefix, in each of the prefix's trees (prefixTrees).
+func prunedRoots(prefix, uploadID string) []string {
+	var roots []string
+	for _, t := range prefixTrees(prefix) {
+		roots = append(roots, t+uploadID+"/")
+	}
+	return roots
 }
 
 // rootIn returns, for key, the ID of the upload whose root in one of trees,

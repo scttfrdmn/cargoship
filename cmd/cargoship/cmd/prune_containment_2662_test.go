@@ -76,12 +76,38 @@ func TestPrunedOutside(t *testing.T) {
 				keys: []string{"x//y/uploads/" + x + "/files/f0.txt", "x//y//uploads/" + x + "/files/f0.txt",
 					"x/y/uploads/" + x + "/files/f0.txt"}}}},
 	}
+	// The #2769 review, round 4, fix 1: a version a release before v0.44.0
+	// stored for s3://b//p records "/p", and its objects are under
+	// /p/uploads/<id>/ (manifest.RootedUploadsPrefixes), which are the
+	// prefix's own roots too, as delete takes them (#2141, #2545).
+	tests = append(tests,
+		struct {
+			name   string
+			prefix string
+			key    string
+			kept   bool
+			want   []prunedObject
+		}{name: "its own root, rooted", prefix: "p", key: "/p/uploads/" + v1 + "/files/a.txt"},
+		struct {
+			name   string
+			prefix string
+			key    string
+			kept   bool
+			want   []prunedObject
+		}{name: "another upload's root, rooted", prefix: "p", key: "/p/uploads/" + x + "/files/a.txt",
+			want: []prunedObject{{key: "/p/uploads/" + x + "/files/a.txt", by: []string{v1}, root: x,
+				keys: []string{"/p/uploads/" + x + "/files/a.txt"}}}},
+	)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			m := direct2662(t, tt.prefix, v1, tt.key)
+			recorded := tt.prefix
+			if strings.HasPrefix(tt.key, "/") {
+				recorded = "/" + tt.prefix
+			}
+			m := direct2662(t, recorded, v1, tt.key)
 			require.Equal(t, tt.key, manifest.NewObjectKeys(m, m.Prefix).Key(tt.key), "the entry names %s", tt.key)
 			plan := &manifest.PrunePlan{
-				Prune:          []*manifest.Manifest{m, direct2662(t, tt.prefix, v0)},
+				Prune:          []*manifest.Manifest{m, direct2662(t, recorded, v0)},
 				KeepObjectKeys: map[string]bool{},
 			}
 			if tt.kept {
