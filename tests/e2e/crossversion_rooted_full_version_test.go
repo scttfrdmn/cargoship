@@ -58,7 +58,8 @@ func TestCrossVersionRootedChain_BuildsAFullVersion(t *testing.T) {
 			}
 			c := fixtureS3Client()
 			ctx := context.Background()
-			// Versioned, so the emulator keeps "/k" and "k" apart (#2142).
+			// Versioned, as the emulator needed before v0.136.0 to keep "/k"
+			// and "k" apart (#2142).
 			if _, err := c.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{Bucket: aws.String(bucket),
 				VersioningConfiguration: &s3types.VersioningConfiguration{Status: s3types.BucketVersioningStatusEnabled}}); err != nil {
 				t.Fatalf("enable versioning: %v", err)

@@ -86,8 +86,8 @@ func TestDelete_AManifestUnderAnInnerDoubleSlashLeavesAnotherDatasetsObjects(t *
 // they are read there. Its upload ID isn't bound to where it is read from,
 // though, and that root holds a manifest of its own: the files are another
 // upload's, and delete keeps them. It is planted as manifest.json, beside the
-// upload's manifest.json.gz, since the emulator stores top//y/k and top/y/k
-// at one path.
+// upload's manifest.json.gz, since the emulator stored top//y/k and top/y/k
+// at one path before v0.136.0 (#2142).
 func TestDelete_AManifestClaimingAnotherUploadsIDLeavesItsFiles(t *testing.T) {
 	e := newUploadEmulator(t)
 	top := fmt.Sprintf("crafted-2088-claim-%d", time.Now().UnixNano())

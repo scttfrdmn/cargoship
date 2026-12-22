@@ -110,8 +110,9 @@ func TestDelete_DeletesTheFilesOfAnInterruptedUploadUnderThePrefixCleaned(t *tes
 			}
 			var late, left []string
 			if tc.held {
-				// manifest.json: the emulator holds manifest.json.gz's body
-				// for the partial manifest's root too (#2142).
+				// manifest.json: the emulator before v0.136.0 held
+				// manifest.json.gz's body for the partial manifest's root too
+				// (#2142).
 				left = append(left, root+manifest.ManifestFileName)
 				e.putObject(t, left[0], "cargoship-test 2568 another upload's manifest")
 			}
