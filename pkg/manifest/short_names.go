@@ -344,11 +344,11 @@ func (d *dirNames) aliasedTarget(rel string) error {
 // a directory's, as for aliasRefusal (#2119 review, nit).
 func cantTellRefusal(rel, name string, isDir bool, err error) error {
 	if isDir {
-		return fmt.Errorf("refusing to restore %s: can't tell whether Windows opens the directory name %q as the "+
-			"8.3 short name of another directory: %w", rel, name, err)
+		return fmt.Errorf("%w %s: can't tell whether Windows opens the directory name %q as the "+
+			"8.3 short name of another directory: %w", errRefusingToRestore, rel, name, err)
 	}
-	return fmt.Errorf("refusing to restore %s: can't tell whether Windows opens %q as the 8.3 short name of "+
-		"another file: %w", rel, name, err)
+	return fmt.Errorf("%w %s: can't tell whether Windows opens %q as the 8.3 short name of "+
+		"another file: %w", errRefusingToRestore, rel, name, err)
 }
 
 // aliasRefusal is the refusal of a write of rel through name, one of its
@@ -364,18 +364,19 @@ func aliasRefusal(rel, name, opened string, isDir bool) error {
 		other = fmt.Sprintf("%q", opened)
 	}
 	if isDir {
-		return fmt.Errorf("refusing to restore %s: Windows opens the directory name %q as the 8.3 short name of "+
+		return fmt.Errorf("%w %s: Windows opens the directory name %q as the 8.3 short name of "+
 			"%s in its directory, which the restore would write into; restore it to a new or empty directory, or "+
-			"on Linux or macOS", rel, name, other)
+			"on Linux or macOS", errRefusingToRestore, rel, name, other)
 	}
-	return fmt.Errorf("refusing to restore %s: Windows opens that name as the 8.3 short name of %s in its "+
+	return fmt.Errorf("%w %s: Windows opens that name as the 8.3 short name of %s in its "+
 		"directory, which the restore would replace; restore it to a new or empty directory, or on Linux or "+
-		"macOS", rel, other)
+		"macOS", errRefusingToRestore, rel, other)
 }
 
 // aliasedWriteError is a refusal of one file found as it is written
-// (aliasedAtWrite, #2105 item 4): only that file fails, and the rest of its
-// chunk is written.
+// (aliasedAtWrite, #2105 item 4), or as it is published over a name taken
+// since the restore checked the destination (takenRefusal, #2615): only that
+// file fails, and the rest of its chunk is written.
 type aliasedWriteError struct{ error }
 
 // Unwrap returns the refusal.

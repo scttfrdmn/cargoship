@@ -188,8 +188,9 @@ func newGhostshipValidateConfigCmd() *cobra.Command {
 		Use:   "validate-config CONFIG_FILE",
 		Short: "Validate a ghostship config, and optionally check it doesn't widen scope",
 		Long: `Validate a ghostship config file before deploying it. Reports errors (an
-invalid config) and warnings (dangerous-but-permitted combinations, e.g.
-delete_after_archive with a broad matcher).
+invalid config) and warnings (permitted settings that likely aren't what was
+meant, e.g. delete_after_archive on a broad rule, which nothing acts on: no
+cargoship agent deletes a source file).
 
 An unknown key, such as exclude_pattern where exclude_patterns was meant, is a
 warning naming the key's path and line: the agent would ignore it. So is

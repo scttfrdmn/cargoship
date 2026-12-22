@@ -47,7 +47,8 @@ func errTooLargeForDirect(path string, size int64) error {
 // oversizeDirectFile returns the first file under root, after the config's
 // exclusions and include list, that direct mode can't store (over
 // MaxSinglePutSize), or "" when there is none. Like the scan, it skips
-// directories, symlinks and other non-regular files.
+// directories, symlinks and other non-regular files, and a stopped restore's
+// temporary files (scanStores).
 func oversizeDirectFile(root string, cfg *PipelineConfig) (string, int64, error) {
 	var include map[string]bool
 	if len(cfg.IncludeOnlyFiles) > 0 {
@@ -75,7 +76,7 @@ func oversizeDirectFile(root string, cfg *PipelineConfig) (string, int64, error)
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() {
+		if !scanStores(d.Name(), d.Type()) { // #2660: nor a restore's temporary file
 			return nil
 		}
 		if include != nil && !include[rel] {

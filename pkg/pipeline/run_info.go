@@ -15,3 +15,13 @@ func (p *Pipeline) SkippedEntries() (symlinks, special int64) {
 	}
 	return p.scanner.SkippedSymlinks(), p.scanner.SkippedNonRegular()
 }
+
+// SkippedRestoreTemps returns how many regular files the run's scan left out
+// for their names, those of a stopped restore's temporary files, which it
+// named (#2660). Zero before the run starts.
+func (p *Pipeline) SkippedRestoreTemps() int64 {
+	if p.scanner == nil {
+		return 0
+	}
+	return p.scanner.SkippedRestoreTemps()
+}

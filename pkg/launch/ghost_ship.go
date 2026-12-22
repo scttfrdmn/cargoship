@@ -62,11 +62,10 @@ type GhostShipConfig struct {
 	// Optional (0 = unversioned); bump it on every intended config change.
 	Version int `json:"version,omitempty" yaml:"version,omitempty"`
 
-	// AllowScopeExpansion authorizes this config to widen what a writer reads or deletes
-	// relative to the config it replaces — adding/broadening watch paths, flipping
-	// recursive on, adding includes, removing excludes, or enabling delete_after_archive
-	// — or to weaken its encryption, by dropping s3_config.kms_key_id or
-	// encrypt_manifest (see WatchScopeWidenings). It is authenticated (inside the signed bytes), so a
+	// AllowScopeExpansion authorizes this config to widen what a writer reads relative
+	// to the config it replaces — adding/broadening watch paths, flipping recursive on,
+	// adding includes or removing excludes — or to weaken its encryption, by dropping
+	// s3_config.kms_key_id or encrypt_manifest (see WatchScopeWidenings). It is authenticated (inside the signed bytes), so a
 	// pulled config that widens scope without this flag set to true is refused (#614): a
 	// signature alone can't silently expand a fleet's footprint. Set it deliberately on
 	// the rollout that widens.

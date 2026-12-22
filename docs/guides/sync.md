@@ -1335,7 +1335,8 @@ cargoship sync ./my-data s3://my-bucket/backups/ --json
   "storage_class": "STANDARD",
   "skipped": {
     "symlinks": 0,
-    "special": 0
+    "special": 0,
+    "restore_temp_files": 0
   },
   "dataset_id": "20261201-e0cd34f07a9b2c15",
   "version": 2,
