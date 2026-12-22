@@ -305,25 +305,30 @@ both keys its manifest may have, and its GET only when the HEAD records no
 check. A backup that a lifecycle rule moved to an archive storage class
 (GLACIER, DEEP_ARCHIVE, or an Intelligent-Tiering archive tier) can't be read
 until it is restored. When such a backup records no check, prune stops with an
-error that says to restore it. Before v0.55.0 it also said to copy it elsewhere
+error that says to restore it and keep it, as the version's manifest is a
+compaction (the rule below). Before v0.55.0 it also said to copy it elsewhere
 and delete it, which loses what tells `balance` that the version is a
-compaction (see below).
+compaction.
 
 The backup is stored only where there is none (`If-None-Match` on its copy),
 and records which compaction stored it, so a prune removes only a backup it
 stored. A prune that finds a backup beside a version it compacts doesn't
 compact that version, deletes nothing, and exits `1`: another prune is
-compacting it, or a backup was left. Before v0.52.0 it stored its own backup
-over that one. When the version changes while prune stores its backup, prune
+compacting it, or a backup was left. The version's manifest still builds on
+the version before it, so if no prune is running, the error says to delete
+the backup, by the rule below. Before v0.52.0 it stored its own backup over
+that one. When the version changes while prune stores its backup, prune
 removes the backup it stored, and exits `1`, saying to run it again.
 
 A prune leaves such a backup while it runs. It leaves it for good when it is
 interrupted, when it can't check its compaction or record that it did, or when
 it can't undo the compaction; in each case that prune says so. If no prune is
-running (compare the backup's LastModified with when the last one ran), record
-on the backup that its compaction is checked, as prune does once its check
-passes, and keep it where it is; the warning gives the `aws s3api copy-object`
-that sets `cargoship-compaction: checked` on it. Then run prune again. Before it
+running (compare the backup's LastModified with when the last one ran), the
+version's manifest was a compaction when prune read it, so record on the backup
+that its compaction is checked, as prune does once its check passes, and keep
+it where it is; the warning gives the `aws s3api copy-object` that sets
+`cargoship-compaction: checked` on it, and the check that the manifest still is
+a compaction. Then run prune again. Before it
 deletes anything, that run checks that every object the kept versions name is
 stored. If it finds an object the compacted version names missing, the
 compaction named an object that another command deleted, such as a `balance` of
@@ -332,6 +337,21 @@ version's manifest is read from, and the version is as it was before the
 compaction. Its manifest is then a copy of the backup, so delete the backup: a
 prune doesn't compact a version with a backup beside it. A version another
 prune compacted while this one ran isn't compacted again.
+
+**What to do with a `.pre-compact.bak`: one rule.** It depends on the version's
+manifest, which every message names. A compaction records no
+`previous_manifest_id` (and, from v0.55.0, a `compaction` record):
+`aws s3 cp s3://BUCKET/PREFIX/uploads/ID/manifest.json.gz - | gunzip | grep -o
+'"previous_manifest_id": *"[^"]*"'` prints nothing for one. Act only once no
+prune is running, as one leaves its backup there while it compacts. A backup
+beside a compaction marks it: record on it that its compaction is checked, and
+keep it. A backup beside a manifest that builds on the version before it marks
+nothing: delete it. That is a prune that stopped after storing the backup and
+before storing the compaction, or a backup stored over its compaction, which
+undoes it. While it is there, no prune compacts the version, and a writer that
+can't read its manifests takes the version for compacted. Prune says which branch
+the manifest was in when it read it, and gives the check, as the manifest may
+have changed by the time you act; where it couldn't tell, it gives both.
 
 Before v0.55.0 that advice, and that of the errors of a compaction prune can't
 check or undo, was to copy the backup elsewhere and delete it. A compaction
@@ -342,8 +362,7 @@ the backup to tell
 doesn't recognize for wholly its own, moves those files, and deletes the
 chunks they vacate, which may be a merged version's. Since v0.55.0 a
 compaction also records itself in its manifest (`compaction`), and the
-errors say to keep the backup, marked checked, unless it was stored over the
-compaction.
+messages give the rule above.
 
 Before it deletes anything, prune lists the versions again. It deletes nothing
 and exits `1` when a kept version builds on one it removes: through its

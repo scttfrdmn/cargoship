@@ -459,7 +459,10 @@ func TestPrune_ABackupInAnArchiveStorageClass(t *testing.T) {
 			assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+bak)
 			assert.Contains(t, err.Error(), "GLACIER")
 			assert.Contains(t, err.Error(), "restore it")
-			assert.Contains(t, err.Error(), "Don't delete it: balance reads it") // #2665 review, round 6
+			// #2665 review, rounds 6 and 7: the version is a compaction, so the
+			// backup is kept, not deleted.
+			assert.Contains(t, err.Error(), "was a compaction when prune read it")
+			assert.Contains(t, err.Error(), "if so, the backup marks the compaction: restore it (S3 RestoreObject), keep it where it is")
 			require.Contains(t, versionsUnder(t, e, prefix), pruned)
 		})
 	}
