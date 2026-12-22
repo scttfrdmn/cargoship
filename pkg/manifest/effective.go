@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -359,10 +360,11 @@ func MergeChain(chain []*Manifest) *Manifest {
 // mergeChain is MergeChain. recased, when not nil, is told of each stored
 // entry it hides only because a newer version whose source ignores case
 // stores a file at its place under another case (#2703): of
-// chain[depth].Files[i]. A prune keeps such an entry's file when the view
-// still holds it under its newer name (PrunePlan.DroppedPaths, #2728
-// review), so the rule that hides it lives here alone.
-func mergeChain(chain []*Manifest, recased func(depth, i int)) *Manifest {
+// chain[depth].Files[i], with by, the depths of those newer versions. A
+// prune keeps such an entry's file when the view still holds it under its
+// newer name, from one of them (PrunePlan.DroppedPaths, #2728 review), so
+// the rule that hides it lives here alone.
+func mergeChain(chain []*Manifest, recased func(depth, i int, by []int)) *Manifest {
 	newest := chain[0]
 	if len(chain) == 1 {
 		return newest
@@ -450,6 +452,8 @@ func mergeChain(chain []*Manifest, recased func(depth, i int)) *Manifest {
 			spelled = spellingsKept(mm, keys)
 		}
 		win := windowsVersion(mm) // #2195: a `\` of its paths is a separator too
+		// #2703: the root its places are re-cased under (recaseRoot).
+		root := recaseRootOf(mm, win, func(p string) string { return key(depth, p) })
 		for i, f := range mm.Files {
 			// #902: an entry with no S3Key was never stored (a failed run's manifest
 			// recorded it anyway). Letting it win would hide an older version's
@@ -469,9 +473,9 @@ func mergeChain(chain []*Manifest, recased func(depth, i int)) *Manifest {
 			if (decided[k] && !won[k]) || taken[part] || newer.hides(placeKey(win, k)) {
 				continue
 			}
-			if newer.recased(placeKey(win, k)) {
+			if by := newer.recasedBy(root, placeKey(win, k)); len(by) > 0 {
 				if recased != nil {
-					recased(depth, i)
+					recased(depth, i, by)
 				}
 				continue
 			}
@@ -493,6 +497,9 @@ func mergeChain(chain []*Manifest, recased func(depth, i int)) *Manifest {
 		for i := range mm.Files {
 			if mm.Files[i].S3Key != "" {
 				newer.add(placeKey(win, keys[i]), ignoresCase)
+				if ignoresCase {
+					newer.addRecase(root, placeKey(win, keys[i]), depth)
+				}
 			}
 		}
 	}
@@ -609,6 +616,9 @@ type partOf struct {
 // none.
 type typedPaths struct {
 	exact, folded placeTypes
+	// recase is, by re-case key (recaseRoot.key), the depths of the
+	// versions whose source ignores case that store a file there (#2703).
+	recase map[string][]int
 }
 
 // placeTypes is the places of typedPaths of one kind of source: those at
@@ -636,12 +646,68 @@ func (t *typedPaths) hides(k string) bool {
 	return t.exact.hides(k) || t.folded.files != nil && t.folded.hides(foldASCII(k))
 }
 
-// recased reports whether a newer version whose source ignores case stores
-// a file at place k however its ASCII letters are cased (#2703): the place
-// of an older version's file renamed only in case since, which is hidden
-// whatever the older version records (MergeChain, #2728 review).
-func (t *typedPaths) recased(k string) bool {
-	return t.folded.files[foldASCII(k)]
+// addRecase records a stored file at place k of the version at depth,
+// whose source ignores case and whose root is root (#2703).
+func (t *typedPaths) addRecase(root recaseRoot, k string, depth int) {
+	rk, ok := root.key(k)
+	if !ok {
+		return
+	}
+	if t.recase == nil {
+		t.recase = map[string][]int{}
+	}
+	if by := t.recase[rk]; len(by) == 0 || by[len(by)-1] != depth {
+		t.recase[rk] = append(by, depth)
+	}
+}
+
+// recasedBy returns the depths of the newer versions whose source ignores
+// case that store a file at place k, of a version whose root is root,
+// however its ASCII letters below the root are cased (#2703): the place of
+// an older version's file renamed only in case since, which is hidden
+// whatever the older version records (MergeChain, #2728 review). None when
+// k isn't under root.
+func (t *typedPaths) recasedBy(root recaseRoot, k string) []int {
+	rk, ok := root.key(k)
+	if !ok {
+		return nil
+	}
+	return t.recase[rk]
+}
+
+// recaseRoot is a version's root as its merge keys spell it, for the
+// re-case rule (#2703). #2728 review round 3: the rule folded the whole key,
+// root included, but mergeKeys spells a macOS or Linux root as recorded, so
+// under --allow-mixed-roots a version at /data whose source ignores case
+// hid the file /Data/a.txt of a version at /Data, another directory on the
+// source that recorded it. Only the part of a key below its version's root
+// is folded now, and two versions' places compare only under one root, as
+// their keys spell it. A version that records no root compares its whole
+// keys, folded, with another that records none.
+type recaseRoot struct {
+	at  string // the root's place, without a trailing "/"
+	set bool   // the version records a root
+}
+
+// recaseRootOf is mm's recaseRoot: its SourcePath keyed as key keys its
+// paths, in place form (placeKey) and cleaned.
+func recaseRootOf(mm *Manifest, win bool, key func(string) string) recaseRoot {
+	if mm.SourcePath == "" {
+		return recaseRoot{}
+	}
+	return recaseRoot{at: strings.TrimSuffix(path.Clean(placeKey(win, key(mm.SourcePath))), "/"), set: true}
+}
+
+// key is place k's re-case key under r: r and the part of k below it,
+// folded (foldASCII), or false when k isn't under r.
+func (r recaseRoot) key(k string) (string, bool) {
+	if !r.set {
+		return "\x01" + foldASCII(k), true
+	}
+	if !strings.HasPrefix(k, r.at+"/") {
+		return "", false
+	}
+	return r.at + "\x00" + foldASCII(k[len(r.at)+1:]), true
 }
 
 // add records a stored file at place k.

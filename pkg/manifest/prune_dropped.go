@@ -38,8 +38,8 @@ import (
 // #2703: a pruned version's file is kept when MergeChain hid it in a kept
 // version's view only because a newer version of that view's chain, whose
 // source ignores case, stores a file at its place under another case, and
-// the view still holds a file there, from a version newer than the pruned
-// one: it is the file renamed only in case. #2728 review: that is the
+// the view still holds that version's file there (#2728 review round 3):
+// it is the file renamed only in case. #2728 review: that is the
 // merge's own judgement (mergeChain), so the file's version must be in the
 // kept version's chain, older than the one that renamed it. A kept view
 // that merely holds the other name, on another fork, in a version kept
@@ -60,25 +60,30 @@ func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]str
 				return nil, fmt.Errorf("resolve effective view of kept version %s: %w", k.UploadID, err)
 			}
 		}
-		type entryOf struct{ depth, i int }
+		type entryOf struct {
+			depth, i int
+			by       []int // the depths of the versions whose files hid it
+		}
 		var hidden []entryOf
-		eff := mergeChain(chain, func(depth, i int) { hidden = append(hidden, entryOf{depth, i}) })
-		// newest is the depth of the newest version the view holds a file
-		// of at each place, folded.
-		newest := map[string]int{}
+		eff := mergeChain(chain, func(depth, i int, by []int) { hidden = append(hidden, entryOf{depth, i, by}) })
+		// held is, at each place folded, the depths of the versions the
+		// view holds a file of there.
+		held := map[string][]int{}
 		for i := range eff.Files {
 			if f := &eff.Files[i]; f.S3Key != "" {
 				place := at.of(eff, f.Path)
 				kept[place] = true
-				if d, ok := newest[foldASCII(place)]; !ok || f.chainDepth < d {
-					newest[foldASCII(place)] = f.chainDepth
-				}
+				held[foldASCII(place)] = append(held[foldASCII(place)], f.chainDepth)
 			}
 		}
+		// #2728 review round 3: the view's file there must be one that hid
+		// the pruned one. A newer version may have deleted the renamed file
+		// and stored another, whose name differs from it only in case, on a
+		// source that keeps case: the pruned copy is then the only one.
 		for _, h := range hidden {
 			m := chain[h.depth]
 			place := at.of(m, m.Files[h.i].Path)
-			if d, ok := newest[foldASCII(place)]; ok && d < h.depth {
+			if slices.ContainsFunc(held[foldASCII(place)], func(d int) bool { return slices.Contains(h.by, d) }) {
 				p.keptFolded[recasedAt{version: m.UploadID, place: place}] = true
 			}
 		}
