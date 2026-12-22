@@ -162,3 +162,44 @@ func TestStore_AnEntryWithNoViewIsReadAsBefore(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, testManifest().UploadID, m.UploadID)
 }
+
+// TestStore_AnEntryANewerCargoshipWroteWithAViewIsTheirs pins the #2704
+// review, round 2, 2. Every read of an entry checked its View before its
+// manifest's format, so an entry a newer cargoship wrote, with a view, was
+// refused as unreadable when this build can't decode its manifest, or reads
+// it with its files elsewhere than the view names them: corrupt, which a
+// cycle answers with a full sync, starting a new dataset beside the one the
+// entry names. It is refused as a newer cargoship's now (#1582), by Load,
+// LoadExpired and LoadIdentity, and entry, which doesn't check its
+// manifest's format, reads it as before #2704.
+func TestStore_AnEntryANewerCargoshipWroteWithAViewIsTheirs(t *testing.T) {
+	view := manifest.MergeChain(cleanedChain2704())
+	state, err := manifest.MarshalViewState(view)
+	require.NoError(t, err)
+	require.NotNil(t, state, "the view knows more than its JSON")
+	for _, tc := range []struct {
+		name, manifest string
+	}{
+		{name: "a newer major format version this build can't decode",
+			manifest: `{"version":"3.0","upload_id":"v2","files":{"layout":"cargoship-test-2704"}}`},
+		{name: "a format feature this build doesn't know, its files kept elsewhere",
+			manifest: `{"version":"2.3","upload_id":"v2","required_features":["cargoship-test-future-layout-2704"],` +
+				`"files":[],"cargoship_test_files":[{"path":"/src/a.txt"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, k := newTestStore(t), testKey()
+			writeRawEntry(t, s, k, func(e *Entry) {
+				e.Manifest, e.ManifestSHA256 = json.RawMessage(tc.manifest), sha256Hex([]byte(tc.manifest))
+				e.View, e.ViewSHA256, e.UploadID, e.CargoshipVersion = state, sha256Hex(state), "v2", "0.99.0"
+			})
+			_, err := s.Load(k, DefaultMaxAge)
+			assert.ErrorIs(t, err, ErrWrittenByNewerCargoship, "Load")
+			_, _, err = s.LoadExpired(k)
+			assert.ErrorIs(t, err, ErrWrittenByNewerCargoship, "LoadExpired")
+			_, err = s.LoadIdentity(k)
+			assert.ErrorIs(t, err, ErrWrittenByNewerCargoship, "LoadIdentity")
+			_, err = s.CachedAt(k)
+			assert.NoError(t, err, "entry reads it, as before #2704")
+		})
+	}
+}
