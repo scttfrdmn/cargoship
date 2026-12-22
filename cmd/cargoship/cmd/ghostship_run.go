@@ -395,6 +395,17 @@ Examples:
 					defer func() { _ = lock.Close() }()
 				}
 
+				// #2630 area E: a config file that sets a security policy
+				// nothing enforces refuses the run (#2318) before a config is
+				// pulled, adopted and saved as the baseline. It was refused
+				// after, so the pulled config became the baseline of a run
+				// that never ran. The storage classes are checked once the
+				// config is pulled (pulledConfigClassRefusal), and with the
+				// sources' below.
+				if err := refuseFilePolicies(settings, "run"); err != nil {
+					return err
+				}
+
 				// #1027: check the pulled config against the last one this writer
 				// adopted, persisted across restarts, not only against one held in
 				// memory since this process started. If it is refused, run that
