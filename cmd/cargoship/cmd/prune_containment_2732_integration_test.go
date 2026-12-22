@@ -3,11 +3,15 @@
 package cmd
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -189,4 +193,43 @@ func TestPrune_TheFlagTakesNothingOfAnotherUploadUnderThePrefix(t *testing.T) {
 			}), "v1 is pruned")
 		})
 	}
+}
+
+// TestPrune_RefusesAVersionWhoseManifestRecordsAnotherUploadID pins what
+// #2732 review finding 3 asked: the roots prune takes for a pruned version's
+// own are those of the upload ID its manifest records, and a manifest stored
+// at uploads/<id>/ that records another ID would have made that upload's
+// root its own. The reader binds the two: a final manifest that records
+// another ID than its key's is refused (manifest.DownloadFromS3WithOptions,
+// #1426), so prune refuses, as for any manifest it can't read (#919), with
+// nothing changed, and the upload whose ID the plant records is as it was.
+func TestPrune_RefusesAVersionWhoseManifestRecordsAnotherUploadID(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix := fmt.Sprintf("prune-id-2732-%d", time.Now().UnixNano())
+	v1, v2 := e.datasetOf2662(t, prefix)
+	other := e.otherUpload2662(t, prefix)
+	planted := *v1
+	planted.UploadID = other.UploadID
+	body, err := planted.ToJSONCompressed()
+	require.NoError(t, err)
+	_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey(prefix, v1.UploadID, manifest.ManifestFileNameGZ)), Body: bytes.NewReader(body)})
+	require.NoError(t, err)
+	before := e.keys(t, prefix)
+
+	for _, dry := range []bool{true, false} {
+		var args []string
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, err := e.prune2614(t, prefix, v2.DatasetID, args...)
+		t.Log(out)
+		require.Error(t, err, "dry run %v: prune read a manifest that records another upload ID", dry)
+		assert.ErrorContains(t, err, "could not be read")
+		assert.ErrorContains(t, err, "records upload ID "+other.UploadID)
+		assert.Equal(t, before, e.keys(t, prefix), "dry run %v: nothing written or deleted", dry)
+	}
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + other.UploadID
+	out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+	require.NoError(t, err, "the upload the plant records is as it was:\n%s", out)
 }
