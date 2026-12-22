@@ -657,17 +657,20 @@ type entryAt struct{ depth, i int }
 //   - its source ignores case (SourceFoldsCase), so its scan, which records
 //     that the source keeps case when a directory it lists holds two names
 //     equal but for case, excluded or not, read one name at the place;
-//   - it stores one file at the place, under one spelling;
+//   - it records files at the place under one spelling only, and stores
+//     one (round 5: an entry with no S3Key counts, as a file it records);
 //   - the versions before it, tombstones applied and renames made, held one
-//     file at the place, under another spelling. The place is compared
-//     folded whole, root included, so under --allow-mixed-roots /Data/a.txt
-//     of a version at /Data counts beside /data/a.txt;
+//     file at the place, under another spelling, each entry counted, stored
+//     or not (round 5). The place is compared folded whole, root included,
+//     so under --allow-mixed-roots /Data/a.txt of a version at /Data counts
+//     beside /data/a.txt;
 //   - and the two spellings are under one root, as their keys spell it
 //     (recaseRoot, round 3).
 //
 // Anything else, two files at the place before it, two in it, or a place it
 // can't compare, proves nothing, and the place is merged as before #2703:
-// each spelling is a path, and both are kept.
+// each spelling is a path, and both are kept. An entry is renamed only when
+// no tombstone of its name came first (round 5, renamed).
 type recaseLedger struct {
 	chain []*Manifest
 	key   func(depth int, p string) string
@@ -682,11 +685,27 @@ type recaseLedger struct {
 
 // recaseMention is a version's file or tombstone at a place (recasePlace).
 type recaseMention struct {
-	at     entryAt // a file's version and index; a tombstone's index is -1
-	k      string  // its merge key, the spelling
-	rk     string  // its re-case key (recaseRoot.key), "" when outside its version's root
-	stored bool    // a stored file, or else a tombstone
+	at   entryAt // a file's version and index; a tombstone's index is -1
+	k    string  // its merge key, the spelling
+	rk   string  // its re-case key (recaseRoot.key), "" when outside its version's root
+	kind recaseKind
 }
+
+// recaseKind is what a recaseMention is, in the order a version's mentions
+// of one spelling decide it (recasePlace.at).
+type recaseKind uint8
+
+const (
+	// recaseStored is a stored file.
+	recaseStored recaseKind = iota
+	// recaseTombstone is a tombstone.
+	recaseTombstone
+	// recaseUnstored is a file a version records with no S3Key (#902): a
+	// failed run's entry, or a reference to another's bytes. It holds no
+	// copy, but the file was at the place all the same (#2728 review round
+	// 5).
+	recaseUnstored
+)
 
 // recasePlace is the mentions of one place folded whole, in chain order,
 // newest first, and the renames each version made there (steps), by depth,
@@ -754,37 +773,50 @@ func newRecaseLedger(chain []*Manifest, key func(depth int, p string) string) *r
 	for depth, mm := range chain {
 		win := windowsVersion(mm)
 		root := recaseRootOf(mm, win, func(p string) string { return key(depth, p) })
-		mention := func(at entryAt, p string, stored bool) {
+		mention := func(at entryAt, p string, kind recaseKind) {
 			k := key(depth, p)
 			pk := placeKey(win, k)
 			pl := l.places[foldASCII(pk)]
 			if pl == nil {
 				return
 			}
-			if !stored && slices.ContainsFunc(pl.mentions, func(m recaseMention) bool {
-				return m.at.depth == depth && m.stored && m.k == k
+			if kind == recaseTombstone && slices.ContainsFunc(pl.mentions, func(m recaseMention) bool {
+				return m.at.depth == depth && m.kind == recaseStored && m.k == k
 			}) {
 				return // #1004: a version never tombstones a path it also stores
 			}
 			rk, _ := root.key(pk)
-			pl.mentions = append(pl.mentions, recaseMention{at: at, k: k, rk: rk, stored: stored})
+			pl.mentions = append(pl.mentions, recaseMention{at: at, k: k, rk: rk, kind: kind})
 		}
+		// #2728 review round 5: every entry, stored or not. Counting only
+		// the stored ones, v1, on a source that keeps case, held a.txt and
+		// an unstored A.txt, and v2's A.txt, on one that ignores case,
+		// proved a rename of a.txt it never made.
 		for i := range mm.Files {
-			if mm.Files[i].S3Key != "" {
-				mention(entryAt{depth, i}, mm.Files[i].Path, true)
+			kind := recaseStored
+			if mm.Files[i].S3Key == "" {
+				kind = recaseUnstored
 			}
+			mention(entryAt{depth, i}, mm.Files[i].Path, kind)
 		}
 		for _, p := range mm.DeletedPaths {
-			mention(entryAt{depth, -1}, p, false)
+			mention(entryAt{depth, -1}, p, recaseTombstone)
 		}
 	}
 	return l
 }
 
-// renamed reports whether a newer version renamed chain[depth].Files[i],
-// a stored entry no newer version mentions under its own spelling, only in
-// case (recaseLedger), and succ, the newest entry of its file since:
-// renamed, changed under that name, or renamed again, until a tombstone.
+// renamed reports whether a newer version renamed chain[depth].Files[i], a
+// stored entry, only in case (recaseLedger), and succ, the newest stored
+// entry of its file since: renamed, changed under that name, or renamed
+// again, until a tombstone. #2728 review round 5: a tombstone of its name
+// before the first rename ends it there. A file at the place since is
+// another, however a newer version renames that one: given v1 storing a.txt,
+// v2 deleting it, v3 storing a new a.txt and v4, on a source that ignores
+// case, storing A.txt, v4 renamed v3's file, not v1's. A tombstone after a
+// rename ends the renamed file, and the entry stays hidden: it is the file
+// under its old name, which the rename took out of the dataset before the
+// file was deleted.
 func (l *recaseLedger) renamed(depth, i int) (succ entryAt, ok bool) {
 	c, hit := l.hits[entryAt{depth, i}]
 	if !hit {
@@ -798,29 +830,30 @@ func (l *recaseLedger) renamed(depth, i int) (succ entryAt, ok bool) {
 			cur, succ, ok = st.to.k, st.to.at, true
 			continue
 		}
-		if !ok {
-			continue
-		}
-		at, stored, mentioned := pl.at(d, cur)
+		at, kind, mentioned := pl.at(d, cur)
 		switch {
-		case mentioned && !stored:
-			return succ, true // deleted since: succ is the last of it
-		case stored:
+		case !mentioned:
+		case kind == recaseTombstone:
+			return succ, ok // deleted: before a rename, not renamed; after one, succ is the last of it
+		case kind == recaseStored && ok:
 			succ = at
 		}
 	}
 	return succ, ok
 }
 
-// at is the version at depth's mention of the place under spelling k: its
-// entry and whether it is a stored file, and whether there is one.
-func (pl *recasePlace) at(depth int, k string) (at entryAt, stored, mentioned bool) {
+// at is the version at depth's mention of the place under spelling k, if it
+// has one: its entry and kind. A stored file is taken over a tombstone,
+// which the version doesn't record of a path it stores (#1004), and a
+// tombstone over an unstored file, which, holding no copy, doesn't keep the
+// path from being deleted.
+func (pl *recasePlace) at(depth int, k string) (at entryAt, kind recaseKind, mentioned bool) {
 	for _, m := range pl.mentions {
-		if m.at.depth == depth && m.k == k {
-			return m.at, m.stored, true
+		if m.at.depth == depth && m.k == k && (!mentioned || m.kind < kind) {
+			at, kind, mentioned = m.at, m.kind, true
 		}
 	}
-	return entryAt{}, false, false
+	return at, kind, mentioned
 }
 
 // work works out, once, the renames each version made at the place
@@ -839,17 +872,23 @@ func (pl *recasePlace) work(chain []*Manifest) {
 		}
 		ms := pl.mentions[start:end]
 		end = start
-		var stored []recaseMention // one per spelling: a split file's parts are one
+		// One per spelling of the version's files, stored or not (round 5): a
+		// split file's parts are one, named by a stored part when one is.
+		var files []recaseMention
 		for _, m := range ms {
-			switch {
-			case !m.stored:
+			if m.kind == recaseTombstone {
 				delete(held, m.k)
-			case !slices.ContainsFunc(stored, func(s recaseMention) bool { return s.k == m.k }):
-				stored = append(stored, m)
+				continue
+			}
+			switch j := slices.IndexFunc(files, func(s recaseMention) bool { return s.k == m.k }); {
+			case j < 0:
+				files = append(files, m)
+			case m.kind == recaseStored:
+				files[j] = m
 			}
 		}
-		if foldsCase(chain[depth]) && len(stored) == 1 && len(held) == 1 {
-			to := stored[0]
+		if foldsCase(chain[depth]) && len(files) == 1 && files[0].kind == recaseStored && len(held) == 1 {
+			to := files[0]
 			for from, was := range held {
 				if from != to.k && was.rk != "" && was.rk == to.rk {
 					pl.steps[depth] = recaseStep{from: from, to: to}
@@ -857,7 +896,7 @@ func (pl *recasePlace) work(chain []*Manifest) {
 				}
 			}
 		}
-		for _, m := range stored {
+		for _, m := range files {
 			held[m.k] = m
 		}
 	}

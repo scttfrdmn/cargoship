@@ -26,7 +26,10 @@ func TestSave_ARenameOnlyInCaseMergesOverTheCachedViewAsOverTheChain(t *testing.
 	folds := true
 	at := func(id, prev string, f *bool, names ...string) *manifest.Manifest {
 		m := version(id, prev)
-		m.SourceFoldsCase = f
+		// #2728 review round 5: without testManifest's entries, which
+		// record a.txt with no S3Key in each version, so v3 recorded two
+		// files at the place, a.txt and A.txt, and proved no rename.
+		m.SourceFoldsCase, m.Files = f, nil
 		for _, n := range names {
 			m.Files = append(m.Files, manifest.FileEntry{Path: m.SourcePath + "/" + n, Size: 1,
 				S3Key: "uploads/" + id + "/files/" + n})
