@@ -651,8 +651,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   recording files deleted, was kept and compacted. Prune stored the compaction
   under the dataset's key, with the operator's credentials, and deleted those
   files' data for good. Readers then trusted the compaction, so `verify --deep`
-  passed. The compaction judges the chain again as it reads it, before it stores
-  anything. It is stored under the KMS key of the data a read of it judges it
+  passed. The compaction reads the chain again before it stores anything, and
+  judges it again unless each manifest is the object judged, by its ETag. It
+  is stored under the KMS key of the data a read of it judges it
   by, or, when none of its data is under one, the key its manifest is stored
   under, with that object's algorithm (`aws:kms:dsse` too) and Bucket Key
   setting. That data is the compaction's own, under its upload's root, which
@@ -672,14 +673,17 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   is stored as it was first. A prune that can't tell
   how to store a compaction, as when the data that shows its key was stored
   over since its manifest, refuses before it stores anything, in a dry run
-  too.
+  too. Each object a compaction is judged by is judged by S3's date of it,
+  as a version's own data is: one stored over since its version's manifest
+  shows no key.
   `--trust-plaintext-manifest` prunes such a chain anyway. A flag's effect is
   per run, and never launders: the compaction it then stores is stored as the
   manifest of the version the flag let through was, an older version's too
   under a genuine head, never under its data's key, so readers still refuse
   it without the flag. Where that manifest is under the key of the
-  compaction's data, or one that can't be shown, the compaction is stored
-  with SSE-S3; where S3 reports no encryption for it, prune refuses. Pass the
+  compaction's data, or one that can't be shown (data stored over, or a HEAD
+  S3 refused), the compaction is stored with SSE-S3; where S3 reports no
+  encryption for it, or a HEAD fails otherwise, prune refuses. Pass the
   flag only once you know the manifest is genuine.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext

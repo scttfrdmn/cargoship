@@ -47,7 +47,11 @@ var ErrCompactionKeys = errors.New("its compaction would vouch for none of the d
 // a HEAD that failed, S3's refusal included, or data found stored over:
 // nothing shows a key then. It HEADs the compaction's own data, up to as
 // many objects as a read samples, and the rest it names as above, each that
-// a check of the chain didn't.
+// a check of the chain didn't. Each of the rest found under a KMS key is
+// judged by S3's date of it, as ownOf judges a version's own (storedOver;
+// the #2638 review, round 6, 1): one stored over since the manifest of the
+// version it is judged by (judgedBy) shows no key, and err wraps
+// ErrDataStoredOver.
 func (g *ManifestStorageGuard) CompactionKey(ctx context.Context, merged *Manifest) (object string, enc ObjectEncryption,
 	err error) {
 	g.mu.Lock()
@@ -113,17 +117,31 @@ func (g *ManifestStorageGuard) CompactionKey(ctx context.Context, merged *Manife
 		}
 		seen[key] = true
 		per[id]++
-		found, out, err := g.headData(ctx, key)
+		where, out, err := g.headData(ctx, key)
 		switch {
 		case err == nil:
-			if e := (ObjectEncryption{Algorithm: string(out.ServerSideEncryption),
-				KMSKeyID: aws.ToString(out.SSEKMSKeyId)}); e.KMS() {
-				add(id, found, e)
-			}
 		case isNotFound(err):
+			continue
 		default:
 			return "", ObjectEncryption{}, err
 		}
+		e := ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
+		if !e.KMS() {
+			continue
+		}
+		// The #2638 review, round 6, 1: judged as ownOf judges a version's
+		// own, by S3's date of it. Junk stored under the planter's key over
+		// an object CheckChain's samples never touched passed, and the
+		// compaction was stored under that key, which a read of it then
+		// judged the junk by.
+		i := g.judgedBy(where)
+		switch over, serr := g.storedOver(ctx, i, where, aws.ToTime(out.LastModified), e); {
+		case serr != nil:
+			return "", ObjectEncryption{}, serr
+		case over:
+			return "", ObjectEncryption{}, g.storedOverError(ctx, i, []string{where}, e)
+		}
+		add(id, where, e)
 	}
 	switch len(found) {
 	case 0:
@@ -138,4 +156,18 @@ func (g *ManifestStorageGuard) CompactionKey(ctx context.Context, merged *Manife
 	return "", ObjectEncryption{}, fmt.Errorf("%w: none of what it names under upload %s's own root is under a KMS key, "+
 		"so a read of it judges each object under one by the key it is stored under, and the version chain's data is "+
 		"under %d: %s", ErrCompactionKeys, newest.id, len(found), strings.Join(names, "; "))
+}
+
+// judgedBy returns the place in the chain of the version data object key, one
+// a compaction of the chain names, is judged by when its date is asked
+// (storedOver): the version whose root holds it, or that names it at the
+// prefix root (ownerOf). One in the root of an upload the chain has no
+// version of is a pruned ancestor's, which only a compaction names (#2495):
+// the chain's oldest version, as a compaction of earlier versions has no
+// parent.
+func (g *ManifestStorageGuard) judgedBy(key string) int {
+	if i, ok := g.chain.index[g.ownerOf(key)]; ok {
+		return i
+	}
+	return len(g.chain.versions) - 1
 }

@@ -20,9 +20,13 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 	k1 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/one"}
 	k2 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/two"}
 	sses3 := ObjectEncryption{Algorithm: "AES256"}
+	ka := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:444455556666:key/planter"}
 	recent := kmsManifestsSince.Add(time.Hour)
 	at := func(e ObjectEncryption) storedObject { return storedObject{e, recent} }
 	data := func(e ObjectEncryption) *storedObject { o := at(e); return &o }
+	// dated is stored as e, d after the others.
+	dated := func(e ObjectEncryption, d time.Duration) storedObject { return storedObject{e, recent.Add(d)} }
+	junk := func(d time.Duration) *storedObject { o := dated(ka, d); return &o }
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 
 	tests := []struct {
@@ -33,6 +37,7 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 		want    ObjectEncryption
 		object  string
 		keys    bool // ErrCompactionKeys
+		over    bool // ErrDataStoredOver
 		wantErr bool
 	}{
 		{name: "its own data's, which vouches for the older key's",
@@ -81,6 +86,22 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 			chain: []chainVersion{{id: "v2", manifest: at(k1), claim: k1.KMSKeyID},
 				{id: "v1", manifest: at(k1), data: data(k1)}},
 			headErr: map[string]error{chunkOf("v1"): denied}, wantErr: true},
+		// The #2638 review, round 6, 1: what it names is judged by S3's date
+		// of it, as a version's own is (storedOver). Junk stored under the
+		// planter's key over an object a check of the chain never sampled was
+		// the key the compaction was stored under.
+		{name: "data stored over under another key since its manifest, under one whose own is outside KMS",
+			chain: []chainVersion{{id: "v2", manifest: at(sses3), data: data(sses3)},
+				{id: "v1", manifest: at(k1), data: junk(time.Hour)}},
+			over: true},
+		{name: "data stored over under another key since its manifest, before a newer version's",
+			chain: []chainVersion{{id: "v2", manifest: dated(k1, 2*time.Minute)},
+				{id: "v1", manifest: at(k1), data: junk(time.Minute)}},
+			over: true},
+		{name: "data under another key stored before its manifest is its key",
+			chain: []chainVersion{{id: "v2", manifest: dated(k1, 2*time.Minute)},
+				{id: "v1", manifest: dated(k1, time.Minute), data: data(ka)}},
+			want: ka, object: chunkOf("v1")},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,6 +123,10 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 				require.ErrorIs(t, err, ErrCompactionKeys)
 				assert.ErrorContains(t, err, k1.KMSKeyID)
 				assert.ErrorContains(t, err, k2.KMSKeyID)
+			case tc.over:
+				require.ErrorIs(t, err, ErrDataStoredOver)
+				assert.NotErrorIs(t, err, ErrCompactionKeys)
+				assert.ErrorContains(t, err, chunkOf("v1"))
 			case tc.wantErr:
 				require.Error(t, err)
 				assert.NotErrorIs(t, err, ErrCompactionKeys)

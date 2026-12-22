@@ -97,8 +97,12 @@ stored one since v0.44.0. When a version isn't trusted, prune changes
 nothing and exits 1: someone who may write to the bucket but not use the key
 may have planted it, to have prune delete the data of the files it records
 deleted. --trust-plaintext-manifest prunes it anyway, as readers read it with
-that flag. Each version costs a HEAD or two. The compaction judges the chain
-again as it reads it, before it stores anything, and is stored under the KMS
+that flag. Each version costs a HEAD or two, once a run, and each version
+prune compacts a few more: of up to three of the objects its compaction names
+in each upload root, and, before it plans and again before it stores, of the
+object that shows how to store the compaction. The compaction reads the chain
+again before it stores anything, and judges it again unless each manifest is
+the object judged, by its ETag. It is stored under the KMS
 key of the data a read of it judges it by, or, when none of its data is
 under one, the key its manifest is stored under, with that object's
 algorithm and Bucket Key setting: not the key the manifest's content
@@ -118,9 +122,12 @@ effect is per run, and never launders: the compaction of a chain
 --trust-plaintext-manifest let a version of through, an older one too, is
 stored as that version's manifest was, never under its data's key, so a read
 without the flag refuses it as before. Where that manifest is under the key
-of the compaction's data, or one that can't be shown, the compaction is
-stored with SSE-S3; where S3 reports no encryption for it, prune refuses,
-exit 1, in a dry run too.
+of the compaction's data, or one that can't be shown (data stored over, or a
+HEAD S3 refused), the compaction is stored with SSE-S3; where S3 reports no
+encryption for it, or a HEAD fails otherwise, prune refuses, exit 1, in a dry
+run too. Each object a compaction is judged by is judged by S3's date of it,
+as a version's own data is: one stored over since its version's manifest
+shows no key.
 
 Before it changes anything, in a dry run too, prune checks that every object
 the kept versions name, as each will be once compacted, is stored. When one
