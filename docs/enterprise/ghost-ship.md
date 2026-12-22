@@ -1054,6 +1054,16 @@ The emitted compose sets `restart: unless-stopped`, and `hostname:` to the write
 name, so `fleet status` shows it as HOST rather than a container id that changes
 on every recreate. It passes `--region` only if you gave `init` one. Without it the agent uses `AWS_REGION` if set, else the bucket's own
 region; since v0.46.0 a region that isn't the bucket's is corrected automatically.
+Since v0.55.0 it also runs the agent with a read-only root filesystem
+(`read_only: true`, with a `tmpfs` at `/tmp`), `cap_drop: [ALL]` and
+`no-new-privileges:true`: the agent writes only to the `cargoship-state` volume and
+`/tmp`, and runs as a non-root user that needs no capability. These settings assume
+the image's own user, `cargoship` (uid 65532), which owns the `cargoship-state`
+volume: the agent keeps its config baseline, resume state and manifest cache there,
+under `$HOME/.cargoship`, and refuses a pulled config it can't save
+([#1419](https://github.com/scttfrdmn/cargoship/issues/1419)). Don't add
+`user: root` under them: root's home is `/root`, on the read-only filesystem, and
+with no capability root can't write a directory another user owns either.
 
 A plain `docker run` also works if you manage the config + credentials yourself
 (mount the signed config's public key and a credentials file at
@@ -1253,9 +1263,9 @@ writer ([#1027](https://github.com/scttfrdmn/cargoship/issues/1027)).
 :::
 
 **No silent scope-widening.** A signature proves the operator authored a config, but a
-pulled config that *widens* what the writer reads or deletes — adds/broadens a watch
-path, flips `recursive` on, adds includes, removes excludes, or enables
-`delete_after_archive` — is refused unless it also sets `allow_scope_expansion: true`
+pulled config that *widens* what the writer reads — adds/broadens a watch path, flips
+`recursive` on, adds includes, or removes excludes — is refused unless it also sets
+`allow_scope_expansion: true`
 (itself inside the signed bytes). Without that explicit opt-in the daemon keeps the
 last-good config and reports `config_error`. Set `allow_scope_expansion: true` on the
 rollout that legitimately widens scope. `validate-config --baseline` (above) prints a
