@@ -306,7 +306,17 @@ func mergedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 // can't read the file can't record its SHA-256, which no ETag gives; one
 // who can could copy its bytes under x//y anyway. The listing stays, as a
 // first filter that reads nothing of a dataset it finds.
-func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket string, m *Manifest) {
+//
+// #2689 review round 9, 2: m read from readPrefix, another prefix than it
+// records, is a copy, and ObjectKeys.Key reads every key of it under
+// readPrefix as typed, a marked file's with them: x/y/uploads/<id>/… of a
+// version recording x//y at z//w/uploads/<id>/…, the prefix the copy is
+// read from, as every other file of it. No uploads/ tree of the prefix it
+// records, cleaned, is read, so none is listed: the listing refused a
+// role allowed s3:ListBucket on the prefix it reads alone, with "Allow
+// s3:ListBucket … x/y/uploads/", files it reads under that prefix. The
+// SHA-256 binds them as before.
+func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) {
 	var marked []int
 	var roots []string
 	for i := range m.Files {
@@ -315,6 +325,13 @@ func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bu
 		}
 	}
 	if len(marked) == 0 {
+		return
+	}
+	// As ObjectKeys.Key tells a read from another prefix.
+	if strings.Trim(m.Prefix, "/") != strings.Trim(readPrefix, "/") {
+		for _, i := range marked {
+			m.Files[i].ancestorKey = true
+		}
 		return
 	}
 	cleaned := cleanedPrefix(m.Prefix)

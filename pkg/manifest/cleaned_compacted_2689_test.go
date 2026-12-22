@@ -123,7 +123,7 @@ func TestMarkCompactedAncestors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := compacted2689()
-			markCompactedAncestors(context.Background(), &treeLister{keys: tc.keys}, "b", m)
+			markCompactedAncestors(context.Background(), &treeLister{keys: tc.keys}, "b", m.Prefix, m)
 			assert.Equal(t, tc.marked, m.Files[0].ancestorKey)
 			require.NoError(t, m.Files[0].ancestorErr)
 			assert.False(t, m.Files[1].ancestorKey, "the version's own file is no root's")
@@ -149,7 +149,7 @@ func TestMarkCompactedAncestors(t *testing.T) {
 	t.Run("a LIST that fails", func(t *testing.T) {
 		denied := errors.New("AccessDenied")
 		m := compacted2689()
-		markCompactedAncestors(context.Background(), &treeLister{err: denied}, "b", m)
+		markCompactedAncestors(context.Background(), &treeLister{err: denied}, "b", m.Prefix, m)
 		require.False(t, m.Files[0].ancestorKey)
 		k := NewObjectKeys(m, "x//y")
 		assert.Equal(t, typed, k.Key(ancestor), "under the prefix as typed, where nothing was stored")
@@ -173,7 +173,7 @@ func TestMarkCompactedAncestors(t *testing.T) {
 		denied := errors.New("AccessDenied")
 		m := compacted2689()
 		l := &treeLister{err: denied, failAt: 3}
-		markCompactedAncestors(context.Background(), l, "b", m)
+		markCompactedAncestors(context.Background(), l, "b", m.Prefix, m)
 		require.False(t, m.Files[0].ancestorKey)
 		assert.Equal(t, 3, l.requests)
 		err := NewObjectKeys(m, "x//y").CompactedRootErr(typed)
@@ -197,10 +197,44 @@ func TestMarkCompactedAncestors(t *testing.T) {
 			m := compacted2689()
 			tc.edit(m)
 			l := &treeLister{}
-			markCompactedAncestors(context.Background(), l, "b", m)
+			markCompactedAncestors(context.Background(), l, "b", m.Prefix, m)
 			assert.False(t, m.Files[0].ancestorKey)
 			assert.Zero(t, l.requests, "nothing is listed")
 		})
+	}
+}
+
+// TestMarkCompactedAncestors_ARelocatedRead pins #2689 review round 9, 2: a
+// version read from another prefix than it records is a copy, whose keys
+// ObjectKeys.Key reads under that prefix as typed, the merged files' among
+// them. Its read listed the uploads/ trees of the prefix it records, as
+// path.Join cleaned it, which it reads nothing in, so a role allowed
+// s3:ListBucket on the prefix it reads alone was refused the files. Nothing
+// is listed now, and they are read under the prefix read.
+func TestMarkCompactedAncestors_ARelocatedRead(t *testing.T) {
+	const ancestor = "x/y/uploads/v1/files/data.bin"
+	for _, read := range []string{"z//w", "z/w", "x/y", "/z//w/"} {
+		t.Run(read, func(t *testing.T) {
+			m := compacted2689()
+			l := &treeLister{err: errors.New("AccessDenied")}
+			markCompactedAncestors(context.Background(), l, "b", read, m)
+			assert.Zero(t, l.requests, "listed outside the prefix read")
+			require.NoError(t, m.Files[0].ancestorErr)
+			require.True(t, m.Files[0].ancestorKey)
+			assert.False(t, m.Files[1].ancestorKey, "the version's own file is no root's")
+			k := NewObjectKeys(m, read)
+			want := strings.Trim(read, "/") + "/uploads/v1/files/data.bin"
+			assert.Equal(t, want, k.Key(ancestor))
+			require.NoError(t, k.CompactedRootErr(want))
+		})
+	}
+
+	// The prefix it records, with its slashes, isn't another prefix.
+	for _, read := range []string{"x//y/", "/x//y"} {
+		m := compacted2689()
+		l := &treeLister{}
+		markCompactedAncestors(context.Background(), l, "b", read, m)
+		assert.Positive(t, l.requests, "%s: the trees of x/y aren't listed", read)
 	}
 }
 
@@ -234,7 +268,7 @@ func TestMarkCompactedAncestors_EveryVersionThePruneMerged(t *testing.T) {
 
 	m := pruned2689()
 	l := &treeLister{keys: slices.Concat(slices.Collect(maps.Keys(merged)), []string{own})}
-	markCompactedAncestors(context.Background(), l, "b", m)
+	markCompactedAncestors(context.Background(), l, "b", m.Prefix, m)
 	assert.Equal(t, 4, l.requests, "each of the four trees listed once, whatever the uploads merged")
 	k := NewObjectKeys(m, "x//y")
 	for key := range merged {
@@ -252,7 +286,7 @@ func TestMarkCompactedAncestors_EveryVersionThePruneMerged(t *testing.T) {
 
 	denied := errors.New("AccessDenied")
 	m = pruned2689()
-	markCompactedAncestors(context.Background(), &treeLister{err: denied}, "b", m)
+	markCompactedAncestors(context.Background(), &treeLister{err: denied}, "b", m.Prefix, m)
 	k = NewObjectKeys(m, "x//y")
 	for key, id := range merged {
 		typed := "x//y/" + key
@@ -486,12 +520,12 @@ func TestUnrecordableCleanedKeys_ACompactedVersionsRoot(t *testing.T) {
 func TestSelectiveExtractor_CompactedRootErr(t *testing.T) {
 	denied := errors.New("AccessDenied")
 	m := compacted2689()
-	markCompactedAncestors(context.Background(), &treeLister{err: denied}, "b", m)
+	markCompactedAncestors(context.Background(), &treeLister{err: denied}, "b", m.Prefix, m)
 	se := NewSelectiveExtractor(m, nil, 0)
 	require.ErrorIs(t, se.CompactedRootErr([]string{"/src/notes.txt", "/src/data.bin"}), denied)
 	require.NoError(t, se.CompactedRootErr([]string{"/src/notes.txt"}), "the version's own file")
 
 	m = compacted2689()
-	markCompactedAncestors(context.Background(), &treeLister{}, "b", m)
+	markCompactedAncestors(context.Background(), &treeLister{}, "b", m.Prefix, m)
 	require.NoError(t, NewSelectiveExtractor(m, nil, 0).CompactedRootErr([]string{"/src/data.bin"}))
 }

@@ -90,7 +90,7 @@ func TestMarkCompactedAncestors_ListsNothingForAFileWithNoSHA256(t *testing.T) {
 	m := compacted2689()
 	m.Files[0].Checksum = ""
 	l := &treeLister{err: errors.New("AccessDenied")}
-	markCompactedAncestors(context.Background(), l, "b", m)
+	markCompactedAncestors(context.Background(), l, "b", m.Prefix, m)
 	assert.Zero(t, l.requests, "nothing is listed")
 	assert.False(t, m.Files[0].ancestorKey)
 	require.NoError(t, m.Files[0].ancestorErr)
@@ -118,7 +118,7 @@ func TestSelectiveExtractor_RestoresAMergedDuplicateFromTheObjectItShares(t *tes
 				dup := fileOf2689("/src/data.bin", key)
 				dup.Path, dup.IsDuplicate, dup.DuplicateOfHash = "/src/copy.bin", true, dup.Checksum
 				m.Files = append(m.Files, dup)
-				markCompactedAncestors(context.Background(), &treeLister{}, "b", m)
+				markCompactedAncestors(context.Background(), &treeLister{}, "b", m.Prefix, m)
 				require.True(t, m.Files[2].ancestorKey, "the duplicate is read where its upload stored the object")
 
 				body := body2689("/src/data.bin")
@@ -162,7 +162,7 @@ func TestSelectiveExtractor_ReadsAKeyAnUnboundEntrySharesAsTyped(t *testing.T) {
 		b := fileOf2689("/src/b.bin", merged)
 		b.Checksum = ""
 		m.Files = append(m.Files, b)
-		markCompactedAncestors(context.Background(), &treeLister{}, "b", m)
+		markCompactedAncestors(context.Background(), &treeLister{}, "b", m.Prefix, m)
 		require.True(t, m.Files[0].ancestorKey)
 		require.False(t, m.Files[2].ancestorKey)
 		return m
@@ -187,7 +187,7 @@ func TestSelectiveExtractor_ReadsAKeyAnUnboundEntrySharesAsTyped(t *testing.T) {
 
 	t.Run("a chunk at the key", func(t *testing.T) {
 		m := compacted2689()
-		markCompactedAncestors(context.Background(), &treeLister{}, "b", m)
+		markCompactedAncestors(context.Background(), &treeLister{}, "b", m.Prefix, m)
 		require.True(t, m.Files[0].ancestorKey)
 		assert.Equal(t, merged, NewObjectKeys(m, "x//y").Key(merged), "alone, it is read where its upload stored it")
 		assert.Equal(t, 1, MergedFileCount(m))
@@ -224,7 +224,7 @@ func TestSelectiveExtractor_ChecksAMergedFileWithVerificationOff(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := compacted2689()
-			markCompactedAncestors(context.Background(), &treeLister{}, "b", m)
+			markCompactedAncestors(context.Background(), &treeLister{}, "b", m.Prefix, m)
 			require.True(t, m.Files[0].ancestorKey)
 			c := &mockS3Client{chunks: map[string][]byte{merged: []byte(tc.stored), own: []byte(tc.stored)}}
 			dest := t.TempDir()
@@ -260,7 +260,7 @@ func TestSelectiveExtractor_ChecksAMergedFileWithVerificationOff(t *testing.T) {
 func TestMergedFileCount(t *testing.T) {
 	ctx := context.Background()
 	m := pruned2689()
-	markCompactedAncestors(ctx, &treeLister{}, "b", m)
+	markCompactedAncestors(ctx, &treeLister{}, "b", m.Prefix, m)
 	assert.Equal(t, 2, MergedFileCount(m))
 	assert.Zero(t, MergedFileCount(pruned2689()))
 }
