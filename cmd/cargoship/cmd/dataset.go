@@ -158,10 +158,11 @@ and judges it again unless each manifest is the object judged, by its ETag:
 only then does it HEAD again what the judgment of the chain HEADs. Either way
 it HEADs again, just before it stores, the objects above: those the
 compaction names, and the one that shows how to store it. It is stored under
-the KMS key of the data a read of it judges it by, or, when none of its data
-is under one, the key its manifest is stored under, with that object's
-algorithm and Bucket Key setting: not the key the manifest's content
-records, which whoever wrote it chose. That data is the compaction's own,
+the KMS key of the data a read of it judges it by, with that object's
+algorithm and Bucket Key setting, or, when none of its data is under one, as
+its manifest is stored, and with SSE-S3 when that manifest is under a KMS
+key: not the key the manifest's content records, nor the one its object is
+stored under, which whoever wrote it chose. That data is the compaction's own,
 under its upload's root, which vouches for the older versions' data under
 another key. A compaction with no data of its own under a KMS key, as one of
 a version a deletion-only sync wrote, vouches for none, and a read judges
@@ -1995,8 +1996,9 @@ func trustUsed(g *manifest.ManifestStorageGuard) bool {
 // review), or, when none of its data is under a KMS key, as its manifest at
 // origKey is stored, which whoever stored it could do, with SSE-S3 kept
 // explicit (the #2638 review, round 6, 3); the zero StoredSSE, the bucket's
-// default encryption, when S3 reports none for it. Not under the key the
-// manifest's content records (applyManifestSSE), which whoever wrote the
+// default encryption, when S3 reports none for it; and with SSE-S3 when that
+// manifest is under a KMS key, which its writer chose (#2697). Not under the
+// key the manifest's content records (applyManifestSSE), which whoever wrote the
 // manifest chose: a planted version recorded the dataset's key, and its
 // compaction was stored under it with the operator's credentials. A key that
 // can't be shown is an error: data stored over, or a HEAD S3 refused, which
@@ -2031,6 +2033,16 @@ func (t pruneTrust) storedSSE(ctx context.Context, g *manifest.ManifestStorageGu
 	if storedAgain(object, sse, enc) {
 		return manifest.StoredSSE{}, fmt.Errorf("s3://%s/%s, whose key showed its data's, %s, isn't stored under it "+
 			"now: it was stored again since", t.judge.bucket, key, enc.KMSKeyID)
+	}
+	// #2697: with none of its data under a KMS key, a manifest object under
+	// one is under a key whoever stored it chose, which may be anyone who may
+	// PutObject: the compaction, the one manifest of the versions prune then
+	// deletes, was stored under it with the operator's credentials, and could
+	// be read only while that key's owner let it. SSE-S3 needs no key, and
+	// vouches for no data under one, as the bucket's default would for data
+	// under its key that the compaction names and the guard didn't sample.
+	if object == "" && sse.KMS() {
+		return manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAes256}, nil
 	}
 	// The #2638 review, round 6, 3: SSE-S3 asked for explicitly, as
 	// manifestStoredAs keeps it. The zero StoredSSE stored the compaction of

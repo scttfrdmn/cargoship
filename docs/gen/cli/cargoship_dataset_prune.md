@@ -106,10 +106,11 @@ and judges it again unless each manifest is the object judged, by its ETag:
 only then does it HEAD again what the judgment of the chain HEADs. Either way
 it HEADs again, just before it stores, the objects above: those the
 compaction names, and the one that shows how to store it. It is stored under
-the KMS key of the data a read of it judges it by, or, when none of its data
-is under one, the key its manifest is stored under, with that object's
-algorithm and Bucket Key setting: not the key the manifest's content
-records, which whoever wrote it chose. That data is the compaction's own,
+the KMS key of the data a read of it judges it by, with that object's
+algorithm and Bucket Key setting, or, when none of its data is under one, as
+its manifest is stored, and with SSE-S3 when that manifest is under a KMS
+key: not the key the manifest's content records, nor the one its object is
+stored under, which whoever wrote it chose. That data is the compaction's own,
 under its upload's root, which vouches for the older versions' data under
 another key. A compaction with no data of its own under a KMS key, as one of
 a version a deletion-only sync wrote, vouches for none, and a read judges
