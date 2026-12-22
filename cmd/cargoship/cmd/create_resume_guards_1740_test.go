@@ -71,8 +71,13 @@ func TestIncrementalWay_NamesTheResumingCommand(t *testing.T) {
 			"`cargoship upload --force-restart`, without --incremental", "run `cargoship resume U --trust-plaintext-manifest`",
 			"if " + key + " is a key of this dataset, run `cargoship resume U --trust-manifest-key " + key + "`"},
 		{"create upload --resume", incrementalWay{resumed: "U", by: resumeByCreate}, "the version upload U builds on",
-			"run the same command without --resume", "resume upload U with `cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-plaintext-manifest`",
-			"create upload --resume takes no --trust-manifest-key: if " + key + " is a key of this dataset, resume upload U with `cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-manifest-key " + key + "`"},
+			// #2664: it takes neither, and names the `cargoship resume` that
+			// takes both (#2620), which resumes the upload from the local
+			// state it resumes from, with no --prev-manifest to find.
+			"run the same command without --resume",
+			"create upload --resume takes no --trust-plaintext-manifest: if you know the manifest is genuine (" + plaintextGenuineWhy +
+				"), run `cargoship resume U --trust-plaintext-manifest`",
+			"create upload --resume takes no --trust-manifest-key: if " + key + " is a key of this dataset, run `cargoship resume U --trust-manifest-key " + key + "`"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Contains(t, tc.way.chain().name, tc.chain)
