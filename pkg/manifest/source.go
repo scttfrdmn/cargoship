@@ -1926,7 +1926,8 @@ func (g *ManifestStorageGuard) TrustKeys(keys []string) *ManifestStorageGuard {
 // to the key it names first (encryption.ResolveKey), and gives the key first.
 // #2582 review round 3, N1: the alias may follow the keys, as the writer is
 // given it, so a plaintext version that records it is judged as recording
-// the writer's own key (recordedKey), with no kms:DescribeKey. A read doesn't
+// the writer's own key (recordedKey), with no kms:DescribeKey. With one key
+// before it, the alias names that key (writerAlias, #2727). A read doesn't
 // take it: see TrustKeys.
 func (g *ManifestStorageGuard) WriterKeys(keys []string) *ManifestStorageGuard {
 	g.writerKeys = append([]string(nil), keys...)
@@ -3067,9 +3068,12 @@ func (g *ManifestStorageGuard) claimAt(i int) (claim, claimer string) {
 // manifest is encrypted: sm must be stored under the key that version
 // records (or, when it records none, the nearest older one), which its
 // envelope authenticates, as overVerdict judges it against that version's
-// data. A key recorded as an alias names no ARN a HEAD reports, so such a
-// manifest is refused then too: no CargoShip writer has stored one since
-// v0.52.0, and one written before is noted.
+// data. The recorded key is compared with the key sm's HEAD reports as one
+// key, not as a string (recordsKey, #2727): S3 reports a key ARN, and
+// --kms-key-id records a key ID as it was given. A key recorded as an alias
+// names no key a HEAD reports, but a writer's own, which it resolved, so
+// such a manifest is refused then too: no CargoShip writer has stored one
+// since v0.52.0, and one written before is noted.
 func (g *ManifestStorageGuard) claimOver(ctx context.Context, sm *storedManifest) error {
 	over := g.encryptedParentOf(ctx, sm.uploadID)
 	if over == "" {
@@ -3080,7 +3084,7 @@ func (g *ManifestStorageGuard) claimOver(ctx context.Context, sm *storedManifest
 	}
 	sm.overDone = true
 	claim, claimer := g.claimAt(g.chain.index[over])
-	if claim == "" || sm.enc.KMSKeyID == claim {
+	if claim == "" || g.recordsKey(claim, sm.enc.KMSKeyID) {
 		sm.over, _ = g.keyOver(sm, over) // #2421 review
 		return sm.over
 	}
@@ -3098,6 +3102,48 @@ func (g *ManifestStorageGuard) claimOver(ctx context.Context, sm *storedManifest
 	sm.claimRefusal = refusal
 	sm.over = g.refuse(refusal)
 	return sm.over
+}
+
+// recordsKey reports whether recorded, the KMS key a version's manifest
+// records its data under as --kms-key-id was given (a key ARN, a key ID or
+// an alias), names key, the key ARN a HEAD reports an object stored under
+// (#2727): as encryption.SameKey compares them, so a key ID and its ARN are
+// one key, or, for the writer's own alias, by the key it resolved the alias
+// to (writerAlias). It takes no request. An alias a read records, or that
+// the writer couldn't resolve, names no key here: resolving it would take a
+// request, kms:GenerateDataKey as encryption.ResolveKey makes it, which a
+// reader may not be allowed, so a version that records one is judged as
+// before.
+func (g *ManifestStorageGuard) recordsKey(recorded, key string) bool {
+	if encryption.SameKey(recorded, key) {
+		return true
+	}
+	resolved := g.writerAlias(recorded)
+	return resolved != "" && encryption.SameKey(resolved, key)
+}
+
+// writerAlias returns the key the writer resolved alias to, when alias is
+// one of WriterKeys that names no one key: the one key WriterKeys name, which
+// the writer gives first, as it resolved its --kms-key-id with
+// encryption.ResolveKey, the request it seals under it with
+// (resolveWriterKeys, #2363 review). "" for any other alias, and when
+// WriterKeys name no key, or more than one, so which the alias names isn't
+// shown.
+func (g *ManifestStorageGuard) writerAlias(alias string) string {
+	if encryption.NamesOneKey(alias) || !g.writerKey(alias) {
+		return ""
+	}
+	key := ""
+	for _, k := range g.writerKeys {
+		switch {
+		case !encryption.NamesOneKey(k):
+		case key == "":
+			key = k
+		case !encryption.SameKey(key, k):
+			return ""
+		}
+	}
+	return key
 }
 
 // writtenOverEncrypted is the note for a plaintext version over encrypted
