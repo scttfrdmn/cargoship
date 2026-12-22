@@ -230,7 +230,10 @@ Examples:
 
 			switch {
 			case all:
-				targetPaths = allFilePaths(m)
+				// #2714 review round 3: a split file's parts are entries of
+				// one path, which allFilePaths gives once a part, so --all
+				// names each file once too, as every other selection does.
+				targetPaths = se.DistinctTargets(allFilePaths(m))
 				if len(targetPaths) == 0 {
 					return fmt.Errorf("manifest records no files to restore")
 				}
@@ -248,18 +251,24 @@ Examples:
 				targetPaths = []string{entry.Path}
 
 			case dvcStage != "":
-				targetPaths = se.DVCStagePaths(dvcStage)
+				targetPaths = se.DistinctTargets(se.DVCStagePaths(dvcStage))
 				if len(se.ChunkKeysForPaths(targetPaths)) == 0 {
 					return fmt.Errorf("no files found for DVC stage %q", dvcStage)
 				}
 
 			case gitCommit != "":
-				targetPaths = se.CommitPaths(gitCommit)
+				targetPaths = se.DistinctTargets(se.CommitPaths(gitCommit))
 				if len(se.ChunkKeysForPaths(targetPaths)) == 0 {
 					return fmt.Errorf("no files found for git commit %q", gitCommit)
 				}
 
 			case len(filePaths) > 0:
+				// The #2714 review, round 2: a file named twice is named
+				// once, as BatchRestore restores it once (#2702), so the
+				// pre-flight, the dry run and a saved job see the files the
+				// restore restores. A dry run listed one it would fail
+				// once a name.
+				filePaths = se.DistinctTargets(filePaths)
 				targetPaths = filePaths
 
 			default: // oneRestoreMode refused this before any AWS call
@@ -629,8 +638,10 @@ func printSuperseded(stats *manifest.RestoreStats) {
 }
 
 // allFilePaths returns every file path recorded in the manifest (the stored paths
-// `restore --file` expects). Used by `restore --all` for whole-upload disaster
-// recovery. SelectiveExtractor.restorePath strips SourcePath for the on-disk layout.
+// `restore --file` expects), one per file entry, so a split file's once per
+// part. Used by `restore --all` for whole-upload disaster recovery, through
+// SelectiveExtractor.DistinctTargets (#2714 review round 3).
+// SelectiveExtractor.restorePath strips SourcePath for the on-disk layout.
 func allFilePaths(m *manifest.Manifest) []string {
 	paths := make([]string, 0, len(m.Files))
 	for _, f := range m.Files {
