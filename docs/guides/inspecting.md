@@ -305,10 +305,12 @@ both keys its manifest may have, and its GET only when the HEAD records no
 check. A backup that a lifecycle rule moved to an archive storage class
 (GLACIER, DEEP_ARCHIVE, or an Intelligent-Tiering archive tier) can't be read
 until it is restored. When such a backup records no check, prune stops with an
-error that says to restore it and keep it, as the version's manifest is a
-compaction (the rule below). Before v0.55.0 it also said to copy it elsewhere
-and delete it, which loses what tells `balance` that the version is a
-compaction.
+error that says to restore it, and once it is restored, to record on it that
+its compaction is checked and keep it, as the version's manifest is a
+compaction (the rule below). Restored alone, it still records no check, and
+every prune keeps the versions it builds on and exits `1`. Before v0.55.0 it
+also said to copy it elsewhere and delete it, which loses what tells
+`balance` that the version is a compaction.
 
 The backup is stored only where there is none (`If-None-Match` on its copy),
 and records which compaction stored it, so a prune removes only a backup it

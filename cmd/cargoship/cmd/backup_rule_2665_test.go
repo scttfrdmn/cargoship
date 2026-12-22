@@ -49,7 +49,8 @@ func TestBackupAdvice_NamesTheBranchOfTheVersionsManifest(t *testing.T) {
 			seenCompaction, keep},
 		{"a backup that can't be read", unreadableBackupError(bucket, bak, key, cause).Error(), seenCompaction, keep},
 		{"an archived backup", archivedBackupError(bucket, bak, key, "the GLACIER storage class", cause).Error(),
-			seenCompaction, "the backup marks the compaction: restore it (S3 RestoreObject), keep it where it is"},
+			seenCompaction, "the backup marks the compaction: restore it (S3 RestoreObject), and once it is restored, record on " +
+				"the backup that its compaction is checked"},
 		{"a backup left beside a version that builds on its parent",
 			leftoverBackupError("u1", bucket, key, bak, time.Now(), cause).Error(), seenParent, drop},
 		{"a backup this prune can't tell is its own", ownBackupUnknownWarning(bucket, bak, "run-1", cause), seenUnknown, drop},

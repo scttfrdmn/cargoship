@@ -287,13 +287,18 @@ func readPendingBackup(ctx context.Context, s3Client *s3.Client, bucket, key, ma
 // archivedBackupError is the error of a GET of the backup at key, beside
 // the self-contained version whose manifest is at manifestKey, that S3
 // answers with err as it does for an object in class, an archive storage
-// class it isn't restored from (archivedBackup).
+// class it isn't restored from (archivedBackup). The review of #2665,
+// round 8: it said to restore the backup, keep it and run prune again, but
+// a backup restored is still one that records no check, so every prune
+// kept the versions it builds on and exited 1, until the restore expired
+// and the GET failed again. Once restored, it is marked checked
+// (markCheckedAdvice), as the interrupted compaction's is.
 func archivedBackupError(bucket, key, manifestKey, class string, err error) error {
 	return fmt.Errorf("read s3://%s/%s: %w. The backup is in %s, which S3 serves no GET of until it is restored, and it "+
-		"doesn't record that its compaction is checked, so prune can't tell which versions it builds on. %s", bucket,
-		key, err, class, backupRule(bucket, manifestKey, key, seenCompaction, "restore it (S3 RestoreObject), keep it "+
-			"where it is, and run prune again: balance reads it to tell that the version is a compaction, which lists "+
-			"other versions' entries"))
+		"doesn't record that its compaction is checked, so prune can't tell which versions it builds on. %s. Then run "+
+		"prune again", bucket, key, err, class, backupRule(bucket, manifestKey, key, seenCompaction,
+		"restore it (S3 RestoreObject), and once it is restored, "+markCheckedAdvice(bucket, key)+": restored alone, it "+
+			"still records no check, and every prune keeps the versions it builds on and exits 1"))
 }
 
 // unreadableBackupError is the error of a backup at key, beside the
