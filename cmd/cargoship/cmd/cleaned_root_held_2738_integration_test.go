@@ -107,3 +107,39 @@ func TestRestore_AnUploadBefore2052StillReadsItsOwnFiles(t *testing.T) {
 		})
 	}
 }
+
+// TestRestore_ACopyAtTheCleanedPrefixLeavesTheOriginalReadable pins #2778
+// review, 1. A copy of a direct upload before #2052 from top//y to top/y, of
+// its tree with an S3 client, keeps its upload ID, and stores its manifest
+// at top/y/uploads/<id>/, the root where the original's own files are: the
+// own-root check found it, and the original's restore refused, where v0.54.0
+// restored. A manifest there that records the upload's ID and names each
+// file the original reads there at its key, with its size and checksum, is
+// that upload's own, and refuses nothing. One with that ID that names other
+// files still refuses.
+func TestRestore_ACopyAtTheCleanedPrefixLeavesTheOriginalReadable(t *testing.T) {
+	e := newUploadEmulator(t)
+	top := fmt.Sprintf("copied-2778-%d", time.Now().UnixNano())
+	id := fmt.Sprintf("20261222-%016x", time.Now().UnixNano())
+	file := manifest.UploadKey(top+"/y", id, "files/a.txt")
+	e.putObject(t, file, "cargoship-test 2778 a\n")
+	e.plantedOwn2738(t, top+"//y", id, map[string]string{"a.txt": file})
+	original := manifest.UploadKey(top+"//y", id, manifest.ManifestFileNameGZ)
+	copied := manifest.UploadKey(top+"/y", id, manifest.ManifestFileNameGZ)
+	url := "s3://" + e.bucket + "/" + top + "//y/uploads/" + id
+
+	e.putObject(t, copied, string(e.object(t, original)))
+	dest := t.TempDir()
+	out, err := runOut(t, NewRestoreCmd(), url, dest, "--all", "--region", testRegion)
+	require.NoError(t, err, "the copy at top/y made the original unreadable:\n%s", out)
+	got, err := os.ReadFile(dest + "/a.txt")
+	require.NoError(t, err)
+	assert.Equal(t, "cargoship-test 2778 a\n", string(got))
+
+	other := manifest.UploadKey(top+"/y", id, "files/b.txt")
+	e.putObject(t, other, "cargoship-test 2778 b\n")
+	e.plantedOwn2738(t, top+"/y", id, map[string]string{"b.txt": other})
+	out, err = runOut(t, NewRestoreCmd(), url, t.TempDir(), "--all", "--region", testRegion)
+	require.Error(t, err, "a manifest of other files with the ID read:\n%s", out)
+	assert.Contains(t, err.Error(), "an upload's manifest is stored at s3://"+e.bucket+"/"+copied)
+}

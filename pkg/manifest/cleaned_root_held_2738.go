@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
+	"slices"
 	"strings"
 	"sync"
 	"weak"
@@ -41,7 +43,15 @@ import (
 // is read, reads nothing in that root, so nothing is listed. A listing that
 // fails, S3's refusal included, leaves the files read as v0.54.0 read them:
 // it can't tell, and no role was refused them before.
-func markOwnCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) {
+//
+// #2778 review, 1: a manifest there that records m's upload ID and names
+// each of those files at the key m reads it at, with its size and checksum,
+// is that upload's own, as a copy of the tree from x//y to x/y stores the
+// manifest there: reading them gives exactly what it says, so nothing is
+// taken from another upload, and nothing is refused (copiedHere). read
+// reads the manifest object at a key; nil reads none, and refuses.
+func markOwnCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, read func(key string) (*Manifest, error),
+	bucket, readPrefix string, m *Manifest) {
 	cleaned := cleanedPrefix(m.Prefix)
 	if c == nil || cleaned == "" || !IsUploadIDSegment(m.UploadID) || cleanedPath(readPrefix) != cleanedPath(m.Prefix) ||
 		NormalizePrefix(readPrefix) == cleaned {
@@ -57,7 +67,7 @@ func markOwnCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, bucke
 		return
 	}
 	keys, err := ownRootManifests(ctx, c, bucket, cleaned, m.UploadID)
-	if err != nil || len(keys) == 0 {
+	if err != nil || len(keys) == 0 || copiedHere(m, readPrefix, own, keys, read) {
 		return
 	}
 	held := keys[0]
@@ -69,6 +79,59 @@ func markOwnCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, bucke
 		f.ancestorErr = &cleanedRootHeldError{bucket: bucket, prefix: m.Prefix, cleaned: cleaned, version: m.UploadID,
 			files: files, manifest: held}
 	}
+}
+
+// copiedHere reports whether each manifest object of keys, in the root of
+// m's own files under the prefix as path.Join cleaned it, records m's upload
+// ID and names each of own, those files, read from readPrefix, at the key m
+// reads it at, with its size and checksum (#2778 review, 1). It reads each
+// with read, and reports false when read is nil or fails, as for a partial
+// or encrypted manifest, whose files it can't compare.
+func copiedHere(m *Manifest, readPrefix string, own []*FileEntry, keys []string, read func(string) (*Manifest, error)) bool {
+	if read == nil {
+		return false
+	}
+	at := NewObjectKeys(m, readPrefix)
+	for _, key := range keys {
+		h, err := read(key)
+		if err != nil || h == nil || h.UploadID != m.UploadID {
+			return false
+		}
+		tree := strings.TrimSuffix(key, path.Base(key))
+		tree = strings.TrimSuffix(strings.TrimSuffix(tree, m.UploadID+"/"), uploadsDir)
+		hk := NewObjectKeys(h, strings.TrimRight(tree, "/"))
+		named := map[string][]*FileEntry{}
+		for i := range h.Files {
+			if f := &h.Files[i]; f.S3Key != "" {
+				named[hk.Key(f.S3Key)] = append(named[hk.Key(f.S3Key)], f)
+			}
+		}
+		for _, f := range own {
+			if !slices.ContainsFunc(named[at.Key(f.S3Key)], func(g *FileEntry) bool {
+				return g.Size == f.Size && g.Checksum == f.Checksum
+			}) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// readManifestObject reads the plaintext manifest object at key in bucket,
+// a final one, compressed or not, for copiedHere. Any other is an error.
+func readManifestObject(ctx context.Context, c *s3.Client, bucket, key string) (*Manifest, error) {
+	name := path.Base(key)
+	if name != ManifestFileNameGZ && name != ManifestFileName {
+		return nil, fmt.Errorf("s3://%s/%s isn't a final plaintext manifest", bucket, key)
+	}
+	data, _, _, err := downloadS3ObjectStored(ctx, c, bucket, key)
+	if err != nil {
+		return nil, err
+	}
+	if name == ManifestFileName {
+		return FromJSON(data)
+	}
+	return FromJSONCompressed(data)
 }
 
 // rootManifests is what a listing of the uploads/ trees of the datasets

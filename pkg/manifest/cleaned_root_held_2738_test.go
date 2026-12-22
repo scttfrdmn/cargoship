@@ -79,7 +79,7 @@ func TestMarkOwnCleanedRoots_AnUploadStoredAtTheCleanedPrefixOwnsItsRoot(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := ownCleaned2738(tc.prefix, tc.path, tc.key)
-			markOwnCleanedRoots(context.Background(), tc.lister, "b", tc.read, m)
+			markOwnCleanedRoots(context.Background(), tc.lister, nil, "b", tc.read, m)
 			assert.Equal(t, tc.listed, tc.lister.requests > 0, "listed: %d requests", tc.lister.requests)
 			k := NewObjectKeys(m, tc.read)
 			got := k.Key(tc.key)
@@ -119,7 +119,7 @@ func TestMarkOwnCleanedRoots_ARootedManifest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := ownCleaned2738("/x//y", "a.txt", key)
-			markOwnCleanedRoots(context.Background(), &treeLister{keys: tc.keys}, "b", "x//y", m)
+			markOwnCleanedRoots(context.Background(), &treeLister{keys: tc.keys}, nil, "b", "x//y", m)
 			k := NewObjectKeys(m, "x//y")
 			got := k.Key(key)
 			err := k.CompactedRootErr(got)
@@ -146,7 +146,7 @@ func TestMarkOwnCleanedRoots_AChainKeepsTheRefusal(t *testing.T) {
 	const key = "x/y/uploads/" + id2738 + "/files/a.txt"
 	planted := ownCleaned2738("x//y", "a.txt", key)
 	markOwnCleanedRoots(context.Background(), &treeLister{keys: []string{"x/y/uploads/" + id2738 + "/manifest.json.gz"}},
-		"b", "x//y", planted)
+		nil, "b", "x//y", planted)
 	head := &Manifest{Version: ManifestVersion, UploadID: "20261222-00000000000027b0", DatasetID: id2738, Bucket: "b",
 		Prefix: "x//y", SourcePath: "/src", PreviousManifestID: id2738, SyncType: SyncTypeIncremental,
 		Files: []FileEntry{{Path: "/src/b.txt", S3Key: "x//y/uploads/20261222-00000000000027b0/files/b.txt", Size: 1}}}
@@ -155,4 +155,40 @@ func TestMarkOwnCleanedRoots_AChainKeepsTheRefusal(t *testing.T) {
 	got := k.Key(key)
 	assert.Equal(t, "x//y/"+key, got)
 	assert.True(t, errors.As(k.CompactedRootErr(got), new(*cleanedRootHeldError)))
+}
+
+// TestMarkOwnCleanedRoots_ACopyOfTheUploadThereIsItsOwn pins #2778 review,
+// 1: a manifest in the root that records the version's upload ID and names
+// each of its files there at the same key, size and checksum refuses
+// nothing, as a copy of the tree from x//y to x/y stores it. Any other does.
+func TestMarkOwnCleanedRoots_ACopyOfTheUploadThereIsItsOwn(t *testing.T) {
+	const key = "x/y/uploads/" + id2738 + "/files/a.txt"
+	const at = "x/y/uploads/" + id2738 + "/manifest.json.gz"
+	for _, tc := range []struct {
+		name    string
+		at      string
+		copy    func(*Manifest)
+		refused bool
+	}{
+		{name: "a copy", at: at, copy: func(*Manifest) {}},
+		{name: "another size", at: at, copy: func(h *Manifest) { h.Files[0].Size++ }, refused: true},
+		{name: "another checksum", at: at, copy: func(h *Manifest) { h.Files[0].Checksum = "beef" }, refused: true},
+		{name: "another key", at: at, copy: func(h *Manifest) { h.Files[0].S3Key += "x" }, refused: true},
+		{name: "another ID", at: at, copy: func(h *Manifest) { h.UploadID = "20261222-00000000000027a9" }, refused: true},
+		{name: "a partial manifest", at: "x/y/uploads/" + id2738 + "/manifest.partial.json.gz", copy: func(*Manifest) {}, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := ownCleaned2738("x//y", "a.txt", key)
+			h := ownCleaned2738("x//y", "a.txt", key)
+			tc.copy(h)
+			read := func(k string) (*Manifest, error) {
+				if k != at {
+					return nil, errors.New("not a final manifest")
+				}
+				return h, nil
+			}
+			markOwnCleanedRoots(context.Background(), &treeLister{keys: []string{tc.at, key}}, read, "b", "x//y", m)
+			assert.Equal(t, tc.refused, m.Files[0].ancestorErr != nil, "%v", m.Files[0].ancestorErr)
+		})
+	}
 }

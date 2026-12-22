@@ -322,8 +322,10 @@ func HeldRootedAt(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, read
 func markMoved(ctx context.Context, c *s3.Client, bucket, readPrefix string, m *Manifest) {
 	if c != nil {
 		_, _ = HeldRooted(ctx, c, bucket, readPrefix, m)
-		markCompactedAncestors(ctx, c, bucket, readPrefix, m) // #2689
-		markOwnCleanedRoots(ctx, c, bucket, readPrefix, m)    // #2738
+		markCompactedAncestors(ctx, c, bucket, readPrefix, m)             // #2689
+		markOwnCleanedRoots(ctx, c, func(key string) (*Manifest, error) { // #2738
+			return readManifestObject(ctx, c, bucket, key)
+		}, bucket, readPrefix, m)
 	}
 }
 

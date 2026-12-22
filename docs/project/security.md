@@ -1290,7 +1290,8 @@ someone who may write under `x//y`:
 
 - **What is checked.** A version's own files aren't read there when their root
   holds an upload's manifest: an upload stored at `x/y` with that ID owns them, and
-  the readers refuse them, naming that manifest
+  the readers refuse them, naming that manifest, unless it names each of them at
+  the same key, size and SHA-256, as a copy of the tree to `x/y` does
   ([#2738](https://github.com/scttfrdmn/cargoship/issues/2738)). A merged file isn't
   read there when any upload's manifest is stored at `x/y`
   ([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). A listing that S3

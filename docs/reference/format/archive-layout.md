@@ -220,7 +220,11 @@ an upload's manifest object (as named above) directly in it:
 `x/y/uploads/{upload-id}/`, or the same root under `x/y//uploads/`,
 `/x/y/uploads/` or `/x/y//uploads/`. Such a root is that of an upload stored at
 the cleaned prefix with that ID, whose files they are; a manifest under `x//y`
-that claims its ID doesn't own them. Restore, browse, `verify --deep`, download,
+that claims its ID doesn't own them. A manifest there that records the same
+upload ID and names each of those files at the same key, size and SHA-256, as a
+copy of the dataset's tree from `x//y` to `x/y` with an S3 client stores one,
+describes exactly what the version reads, and refuses nothing. An encrypted or
+partial one can't be compared, and refuses. Restore, browse, `verify --deep`, download,
 `restore jobs download` and shell's `get` and `cat` refuse them before they read
 anything, naming that manifest, and no flag makes cargoship read them from that
 version. `delete` leaves them where they are stored and says so; it said they
