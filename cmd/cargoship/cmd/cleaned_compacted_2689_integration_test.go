@@ -30,12 +30,25 @@ import (
 // the key the first stored it at under archives/dataset (#2689).
 const cleanedCompacted2689 = "../../../tests/e2e/testdata/archives/v0.51.1/cleaned-direct-compacted"
 
+// cleanedCompactedHead2689 is the v0.51.1 fixture of the same three syncs
+// pruned by that release to the newest alone, which compacted the head and
+// merged the first's data.bin and the second's notes.txt into it, each at
+// its own version's key under archives/dataset (#2689 review round 4).
+const cleanedCompactedHead2689 = "../../../tests/e2e/testdata/archives/v0.51.1/cleaned-direct-compacted-head"
+
 // replayCleanedCompacted2689 stores the fixture's objects in the emulator
 // bucket as v0.51.1 stored them, and returns its prefix and its versions'
 // upload IDs, oldest first.
 func (e *uploadEmulator) replayCleanedCompacted2689(t *testing.T) (prefix string, ids []string) {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(cleanedCompacted2689, "fixture.json"))
+	return e.replayCleanedFixture2689(t, cleanedCompacted2689)
+}
+
+// replayCleanedFixture2689 is replayCleanedCompacted2689 of the fixture in
+// dir.
+func (e *uploadEmulator) replayCleanedFixture2689(t *testing.T, dir string) (prefix string, ids []string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "fixture.json"))
 	require.NoError(t, err)
 	var fx struct {
 		Prefix           string   `json:"prefix"`
@@ -44,8 +57,8 @@ func (e *uploadEmulator) replayCleanedCompacted2689(t *testing.T) (prefix string
 		UploadIDs        []string `json:"upload_ids"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &fx))
-	for dir, keyPrefix := range map[string]string{"objects": fx.KeyPrefix, "objects-cleaned": fx.CleanedKeyPrefix} {
-		root := filepath.Join(cleanedCompacted2689, dir)
+	for sub, keyPrefix := range map[string]string{"objects": fx.KeyPrefix, "objects-cleaned": fx.CleanedKeyPrefix} {
+		root := filepath.Join(dir, sub)
 		require.NoError(t, filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
 			if err != nil || info.IsDir() {
 				return err
@@ -172,6 +185,56 @@ func TestDelete_KeepsTheRootsFilesOfAVersionAnOldPruneCompacted(t *testing.T) {
 	assert.Contains(t, e.keys(t, "archives"), root, "the root's data.bin was deleted")
 	assert.Contains(t, out, "Kept:")
 	assert.Contains(t, out, root, "the delete says it keeps it")
+}
+
+// TestRestore_AVersionAnOldPruneCompactedToTheHead pins #2689 review round
+// 4: a prune before v0.52.0 that kept the newest of three syncs compacted it,
+// and merged into it the root's data.bin and the second sync's notes.txt,
+// each at its own version's key under archives/dataset. Only the root's was
+// read there: restore failed the pre-flight HEAD of
+// archives//dataset/archives/dataset/uploads/<second>/files/notes.txt. It
+// restores every file now, each with its own version's bytes.
+func TestRestore_AVersionAnOldPruneCompactedToTheHead(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix, ids := e.replayCleanedFixture2689(t, cleanedCompactedHead2689)
+	got := restoredTree(t, e, prefix, ids[2])
+	assert.Equal(t, map[string]int{"data.bin": 4096, "notes.txt": 64, "more.txt": 47},
+		map[string]int{"data.bin": len(got["data.bin"]), "notes.txt": len(got["notes.txt"]), "more.txt": len(got["more.txt"])})
+	assert.Equal(t, "cross-version fixture: plain text, rewritten by the second sync\n", got["notes.txt"], "the second sync's")
+}
+
+// TestDelete_KeepsTheFilesOfEveryVersionAnOldPruneMerged pins #2689 review
+// round 4 for delete. The head of the fixture pruned to it names the root's
+// data.bin and the second sync's notes.txt, which a manifest planted under
+// archives//dataset can name too, whatever dataset it claims: a delete of
+// one keeps both, and says what they are, and the head still restores them.
+// The delete of the head keeps them too, and takes its own more.txt.
+func TestDelete_KeepsTheFilesOfEveryVersionAnOldPruneMerged(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix, ids := e.replayCleanedFixture2689(t, cleanedCompactedHead2689)
+	merged := []string{"archives/dataset/uploads/" + ids[0] + "/files/data.bin",
+		"archives/dataset/uploads/" + ids[1] + "/files/notes.txt"}
+	kept := "Kept:             2 files of uploads " + ids[0] + ", " + ids[1] + ", which a prune before v0.52.0 merged"
+
+	planted := fmt.Sprintf("20261222-%016x", time.Now().UnixNano())
+	e.planted2689(t, prefix, planted, "20261222-0000000000000009", map[string]string{"data.bin": merged[0], "notes.txt": merged[1]})
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+planted, "--region", testRegion, "--yes",
+		"--allow-dependents")
+	require.NoError(t, err, out)
+	assert.Subset(t, e.keys(t, "archives"), merged, "the planted manifest's delete took a merged version's file:\n%s", out)
+	assert.Contains(t, out, kept)
+	got := restoredTree(t, e, prefix, ids[2])
+	assert.Len(t, got["notes.txt"], 64, "the head still restores the second sync's file")
+
+	out, err = runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+ids[2], "--region", testRegion, "--yes")
+	require.NoError(t, err, out)
+	t.Logf("delete of the head:\n%s", out)
+	assert.Subset(t, e.keys(t, "archives"), merged, "the head's delete took a merged version's file")
+	assert.NotContains(t, e.keys(t, "archives"), "archives/dataset/uploads/"+ids[2]+"/files/more.txt", "its own file")
+	assert.Contains(t, out, kept)
+	for _, k := range merged {
+		assert.Contains(t, out, "s3://"+e.bucket+"/"+k, "the delete names what it keeps")
+	}
 }
 
 // planted2689 stores, under prefix, the manifest of a direct upload id that

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -28,23 +29,30 @@ func compacted2689() *Manifest {
 		}}
 }
 
-// TestCompactedAncestorKey pins which entries #2689 reads where the root
-// stored them: an entry of a full version of a dataset whose root is
-// another upload, with no parent, whose key is the root's in the cleaned
-// prefix. A key in another upload's root, one in the prefix as typed, and an
-// entry of a version with a parent, of a root, or of a prefix path.Join
-// leaves, aren't.
+// TestCompactedAncestorKey pins which entries #2689 reads where the upload
+// that stored them did: an entry of a full version of a dataset whose root
+// is another upload, with no parent, whose key is another upload's in the
+// cleaned prefix, the root's or, since review round 4, that of a version a
+// prune merged between the root and it. One in the version's own root,
+// which #2088 review H1 binds, one in the prefix as typed, and an entry of a
+// version with a parent, of a root, or of a prefix path.Join leaves, aren't.
 func TestCompactedAncestorKey(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		edit func(m *Manifest)
-		want bool
+		want string // the upload whose root it is in; "" for none
 	}{
-		{name: "the root's file", want: true},
+		{name: "the root's file", want: "v1"},
 		{name: "a version with a parent", edit: func(m *Manifest) { m.PreviousManifestID = "v1" }},
 		{name: "the dataset's root", edit: func(m *Manifest) { m.UploadID, m.DatasetID = "v1", "v1" }},
 		{name: "no dataset", edit: func(m *Manifest) { m.DatasetID = "" }},
-		{name: "another upload's root", edit: func(m *Manifest) { m.Files[0].S3Key = "x/y/uploads/v9/files/data.bin" }},
+		// Review round 4: a version between the root and the one compacted,
+		// which the prune merged, as it merged the root.
+		{name: "another upload's root", edit: func(m *Manifest) { m.Files[0].S3Key = "x/y/uploads/v9/files/data.bin" }, want: "v9"},
+		{name: "another upload's root, keyed as v0.31.0 to v0.43.x did", edit: func(m *Manifest) {
+			m.Files[0].S3Key = "x/y/uploads/v9/data.bin"
+		}, want: "v9"},
+		{name: "the version's own root", edit: func(m *Manifest) { m.Files[0].S3Key = "x/y/uploads/v2/files/data.bin" }},
 		{name: "in the prefix as typed", edit: func(m *Manifest) { m.Files[0].S3Key = "x//y/uploads/v1/files/data.bin" }},
 		{name: "another file's path", edit: func(m *Manifest) { m.Files[0].Path = "/src/other.bin" }},
 		{name: "a prefix path.Join leaves", edit: func(m *Manifest) {
@@ -61,7 +69,9 @@ func TestCompactedAncestorKey(t *testing.T) {
 			if tc.edit != nil {
 				tc.edit(m)
 			}
-			assert.Equal(t, tc.want, compactedAncestorKey(m, &m.Files[0]))
+			id, ok := compactedAncestorKey(m, &m.Files[0])
+			assert.Equal(t, tc.want, id)
+			assert.Equal(t, tc.want != "", ok)
 		})
 	}
 }
@@ -132,7 +142,7 @@ func TestMarkCompactedAncestors(t *testing.T) {
 		require.NoError(t, k.CompactedRootErr(ancestor), "no reader reaches the root's key")
 		err := k.CompactedRootErr(typed)
 		require.ErrorIs(t, err, denied)
-		for _, want := range []string{"version v2's dataset root, upload v1, under s3://b/x/y/uploads/v1/",
+		for _, want := range []string{"the files of upload v1 that version v2 names, under s3://b/x/y/uploads/v1/",
 			"list s3://b/x/y/uploads/: AccessDenied", "no dataset is stored at x/y, nor at /x/y",
 			"s3:ListBucket on s3://b for the prefixes x/y/uploads/, x/y//uploads/, /x/y/uploads/ and /x/y//uploads/"} {
 			assert.Contains(t, err.Error(), want)
@@ -176,6 +186,67 @@ func TestMarkCompactedAncestors(t *testing.T) {
 			assert.Zero(t, l.requests, "nothing is listed")
 		})
 	}
+}
+
+// pruned2689 returns the version a prune before v0.52.0 that kept the newest
+// of three direct syncs under x//y compacted: upload v3 of the dataset whose
+// root is v1, a full version with no parent, naming the root's data.bin,
+// the second sync's notes.txt and its own more.txt, each in its own upload's
+// root under x/y, where the direct uploader before #2052 stored it (#2689
+// review round 4). It is v0.51.1's cleaned-direct-compacted-head fixture's.
+func pruned2689() *Manifest {
+	return &Manifest{Version: "2.3", UploadID: "v3", DatasetID: "v1", Bucket: "b", Prefix: "x//y", SourcePath: "/src",
+		Files: []FileEntry{
+			{Path: "/src/data.bin", S3Key: "x/y/uploads/v1/files/data.bin"},
+			{Path: "/src/notes.txt", S3Key: "x/y/uploads/v2/files/notes.txt"},
+			{Path: "/src/more.txt", S3Key: "x/y/uploads/v3/files/more.txt"},
+		}}
+}
+
+// TestMarkCompactedAncestors_EveryVersionThePruneMerged pins #2689 review
+// round 4. A prune before v0.52.0 that kept the newest of three syncs
+// compacted it, merging the root's data.bin and the second sync's
+// notes.txt, each at its own upload's key under x/y, and removed both
+// their manifests. Only the root's was read there: the second's was read
+// under x//y, where nothing was stored, and restore failed its pre-flight
+// HEAD. Both are read there now, kept by delete, prune and lifecycle, and,
+// when the listing fails, each refused with an error that names its own
+// upload. The version's own more.txt is #2088 review H1's, as before.
+func TestMarkCompactedAncestors_EveryVersionThePruneMerged(t *testing.T) {
+	merged := map[string]string{"x/y/uploads/v1/files/data.bin": "v1", "x/y/uploads/v2/files/notes.txt": "v2"}
+	const own = "x/y/uploads/v3/files/more.txt"
+
+	m := pruned2689()
+	l := &treeLister{keys: slices.Concat(slices.Collect(maps.Keys(merged)), []string{own})}
+	markCompactedAncestors(context.Background(), l, "b", m)
+	assert.Equal(t, 4, l.requests, "each of the four trees listed once, whatever the uploads merged")
+	k := NewObjectKeys(m, "x//y")
+	for key := range merged {
+		assert.Equal(t, key, k.Key(key), "read where its upload stored it")
+		assert.True(t, k.InCleanedPrefix(key), key)
+		assert.True(t, k.CompactedRootFile(key), key)
+		assert.True(t, k.OwnObjectInCleanedPrefix(key), "%s is kept by delete, prune and lifecycle", key)
+		require.NoError(t, k.CompactedRootErr(key))
+	}
+	assert.Equal(t, own, k.Key(own))
+	assert.True(t, k.InCleanedPrefix(own))
+	assert.False(t, k.CompactedRootFile(own), "the version's own file is no merged upload's")
+	assert.False(t, m.Files[2].ancestorKey)
+	assert.Empty(t, UnrecordableCleanedKeys(m), "a compaction of the dataset records the same uploads")
+
+	denied := errors.New("AccessDenied")
+	m = pruned2689()
+	markCompactedAncestors(context.Background(), &treeLister{err: denied}, "b", m)
+	k = NewObjectKeys(m, "x//y")
+	for key, id := range merged {
+		typed := "x//y/" + key
+		assert.Equal(t, typed, k.Key(key), "under the prefix as typed, where nothing was stored")
+		assert.False(t, k.CompactedRootFile(typed))
+		err := k.CompactedRootErr(typed)
+		require.ErrorIs(t, err, denied)
+		assert.Contains(t, err.Error(), "the files of upload "+id+" that version v3 names, under s3://b/x/y/uploads/"+id+"/")
+	}
+	require.NoError(t, k.CompactedRootErr(own), "the version's own file")
 }
 
 // TestCleanedPrefixHoldsUpload pins the listing behind #2689's binding: the
@@ -362,8 +433,13 @@ func (l *treeLister) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input,
 
 // TestUnrecordableCleanedKeys_ACompactedVersionsRoot pins #2689 in what a
 // compaction may record: a compacted version's entry of its root's file,
-// read where the root stored it, is recordable while the version written
-// records that root, and isn't once it records another, or none.
+// read where the root stored it, is recordable while the version written is
+// a compacted one, which reads it there, and isn't once it is its dataset's
+// root. The merged view it is judged in records the chain's parent, which
+// the compaction written drops, so a parent doesn't make it unrecordable.
+// Review round 4: such a version reads a file of any upload's root there,
+// the root's or a merged version's, whatever dataset it records, so another
+// dataset ID doesn't either.
 func TestUnrecordableCleanedKeys_ACompactedVersionsRoot(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -371,8 +447,10 @@ func TestUnrecordableCleanedKeys_ACompactedVersionsRoot(t *testing.T) {
 		want []string
 	}{
 		{name: "the same root"},
-		{name: "another root", edit: func(m *Manifest) { m.DatasetID = "v9" }, want: []string{"/src/data.bin"}},
+		{name: "another root", edit: func(m *Manifest) { m.DatasetID = "v9" }},
 		{name: "its own root", edit: func(m *Manifest) { m.DatasetID = m.UploadID }, want: []string{"/src/data.bin"}},
+		{name: "a parent, which the compaction drops", edit: func(m *Manifest) { m.PreviousManifestID = "v1" }},
+		{name: "no dataset", edit: func(m *Manifest) { m.DatasetID = "" }, want: []string{"/src/data.bin"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := compacted2689()

@@ -43,6 +43,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -82,8 +83,9 @@ var extraFixtureSets = map[string][]string{
 	"v0.44.0": {"compacted", "balanced"},
 	// Format 2.3, the newest release. It is also the newest whose direct
 	// uploader keyed a file under the prefix as path.Join cleaned it (#2052),
-	// and whose prune compacted such a chain (cleanedSet, #2689).
-	"v0.51.1": {"chain", "compacted", "balanced", "encrypted", "cleaned-direct-compacted"},
+	// and whose prune compacted such a chain (cleanedSet, #2689): the
+	// second version, or the head, which merges the two before it.
+	"v0.51.1": {"chain", "compacted", "balanced", "encrypted", "cleaned-direct-compacted", "cleaned-direct-compacted-head"},
 }
 
 // fixtureSets returns every set captured for version: the two layouts, then
@@ -327,7 +329,8 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 	// chosen by DATA SHAPE — file sizes that fall on either side of the
 	// direct-upload heuristic — which every version honors. write asserts the
 	// binary took the layout the shape selects.
-	if set == "direct" || set == "encrypted-direct" || set == "rooted-direct" || set == "cleaned-direct-compacted" {
+	if set == "direct" || set == "encrypted-direct" || set == "rooted-direct" || set == "cleaned-direct-compacted" ||
+		set == "cleaned-direct-compacted-head" {
 		fm.Layout = "direct"
 	}
 	if set != "direct" && set != "chunked" {
@@ -360,10 +363,14 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 		if set == "compacted" {
 			r.prune(t, bucket, fm.UploadIDs)
 		}
-	case "cleaned-direct-compacted":
+	case "cleaned-direct-compacted", "cleaned-direct-compacted-head":
 		// Three direct syncs, then the prune that compacts the second: it
 		// merges the first's data.bin into it, at the first's key under the
 		// prefix as path.Join cleaned it, and removes the first's manifest.
+		// #2689 review round 4: cleaned-direct-compacted-head's prune keeps
+		// the head alone, so it compacts the head, which merges the first's
+		// data.bin and the second's notes.txt, each at its own version's key
+		// there, and removes both their manifests.
 		want = map[string][]byte{}
 		for v := 1; v <= len(directChainVersions); v++ {
 			for name, content := range writeDirectChainVersion(t, src, v) {
@@ -372,7 +379,11 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 			fm.UploadIDs = append(fm.UploadIDs, r.write(t, bucket, "direct",
 				"sync", src, dest, "--region", "us-east-1"))
 		}
-		r.prune(t, bucket, fm.UploadIDs)
+		keep := 2
+		if set == "cleaned-direct-compacted-head" {
+			keep = 1
+		}
+		r.pruneKeepLast(t, bucket, fm.UploadIDs, keep)
 		for _, id := range fm.UploadIDs {
 			if len(listKeys(t, bucket, cleanedFixtureKeyPrefix+"uploads/"+id+"/files/")) == 0 {
 				t.Fatalf("%s: sync %s stored no file under %s, so it isn't the layout before #2052", r.version, id, cleanedFixtureKeyPrefix)
@@ -612,13 +623,24 @@ func (r *releaseRun) write(t *testing.T, bucket, layout string, args ...string) 
 // deleted.
 func (r *releaseRun) prune(t *testing.T, bucket string, ids []string) {
 	t.Helper()
+	r.pruneKeepLast(t, bucket, ids, 2)
+}
+
+// pruneKeepLast has the release prune the chain in ids to its newest keep
+// versions: the oldest kept is rewritten self-contained, and every version
+// before it is deleted (#2689 review round 4).
+func (r *releaseRun) pruneKeepLast(t *testing.T, bucket string, ids []string, keep int) {
+	t.Helper()
 	_, out := r.mustRun(t, "dataset", "prune", fmt.Sprintf("s3://%s/%s", bucket, r.prefix),
-		"--dataset-id", ids[0], "--keep-last", "2", "--force", "--region", "us-east-1")
+		"--dataset-id", ids[0], "--keep-last", strconv.Itoa(keep), "--force", "--region", "us-east-1")
 	manifests := uploadManifests(t, bucket, r.prefix)
-	if _, ok := manifests[ids[0]]; ok {
-		t.Fatalf("%s: prune kept the root %s it should have removed\n%s", r.version, ids[0], out)
+	compacted := len(ids) - keep
+	for _, id := range ids[:compacted] {
+		if _, ok := manifests[id]; ok {
+			t.Fatalf("%s: prune kept the version %s it should have removed\n%s", r.version, id, out)
+		}
 	}
-	backup := fmt.Sprintf("%s/uploads/%s/manifest.json.gz.pre-compact.bak", r.prefix, ids[1])
+	backup := fmt.Sprintf("%s/uploads/%s/manifest.json.gz.pre-compact.bak", r.prefix, ids[compacted])
 	if !slices.Contains(listKeys(t, bucket, r.prefix+"/"), backup) {
 		t.Fatalf("%s: prune left no %s, so it compacted nothing\n%s", r.version, backup, out)
 	}

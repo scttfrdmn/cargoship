@@ -155,32 +155,63 @@ func cleanedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 	return key == root+directFilesDir+rel || key == root+rel
 }
 
-// compactedAncestorKey reports whether f, an entry of m, records the key the
-// direct uploader before #2052 stored a file of m's dataset root at, under
-// m's prefix as path.Join cleaned it (cleanedFileKeyOf), and m is a version
-// a dataset prune compacted: a full version of a dataset whose root is
-// another upload, with no parent (#2689). A prune before v0.52.0 merged the
-// root's entries into the version it compacted, keys and all, and removed
-// the root's manifest, so only the compacted version names the root's files.
-// It records no other version it merged: the dataset ID is the root's.
-func compactedAncestorKey(m *Manifest, f *FileEntry) bool {
-	return m.DatasetID != m.UploadID && m.PreviousManifestID == "" && IsUploadIDSegment(m.UploadID) &&
-		cleanedFileKeyOf(m, f, m.DatasetID)
+// compactedAncestorKey returns the upload ID of the root f's key is in, and
+// ok, when f, an entry of m, records the key the direct uploader before
+// #2052 stored a file of another upload at, under m's prefix as path.Join
+// cleaned it (cleanedFileKeyOf), and m is a version a dataset prune
+// compacted: a full version of a dataset whose root is another upload, with
+// no parent (#2689). A prune before v0.52.0 merged the entries of the
+// versions it removed into the version it compacted, keys and all, and
+// removed their manifests, so only the compacted version names their files:
+// the root's, and those of each version between the root and it.
+//
+// #2689 review round 4: it took only the root's, m.DatasetID, so a prune that
+// kept the newest of three syncs left the second's files read under the
+// prefix as typed, where nothing was stored. It takes any upload ID's root
+// in the cleaned prefix's uploads/ tree now, which is no wider: a key there
+// is read only when no manifest is stored in any of that prefix's trees
+// (cleanedPrefixHoldsUpload), and a manifest planted under the prefix as
+// typed can name any root there as its dataset's anyway. m's own root is
+// cleanedFileKey's, read under #2088 review H1's binding.
+func compactedAncestorKey(m *Manifest, f *FileEntry) (id string, ok bool) {
+	if m.PreviousManifestID != "" {
+		return "", false
+	}
+	return mergedUploadKey(m, f)
 }
 
-// markCompactedAncestors marks each entry of m that records its dataset
-// root's file where a direct upload before #2052 stored it
-// (compactedAncestorKey), so it is read there (ObjectKeys), unless an
-// upload's manifest is stored under the prefix as path.Join cleaned m's, or
-// under it with a leading slash, where a release before v0.44.0 stored a
-// dataset at it (cleanedPrefixHoldsUpload, #2689 review round 3). #2088
-// review H1 reads such a key only for m's own upload ID: a manifest's
-// upload ID and dataset ID aren't bound to where it is read from, and the
-// cleaned prefix's uploads/ tree is that of the
-// dataset stored there, whose compacted version names its pruned root's
-// files, in a root that holds no manifest any more. A manifest planted under
-// the prefix as typed could claim that root as its own dataset's. A real
-// dataset under x//y stored before v0.52.0 has only files under x/y.
+// mergedUploadKey is compactedAncestorKey of m whatever parent it records:
+// of m as a compaction of it is written, with none (UnrecordableCleanedKeys).
+func mergedUploadKey(m *Manifest, f *FileEntry) (id string, ok bool) {
+	c := cleanedPrefix(m.Prefix)
+	if c == "" || m.DatasetID == m.UploadID || !IsUploadIDSegment(m.DatasetID) || !IsUploadIDSegment(m.UploadID) {
+		return "", false
+	}
+	rest, found := strings.CutPrefix(strings.TrimLeft(f.S3Key, "/"), c+"/"+uploadsDir)
+	if !found {
+		return "", false
+	}
+	id, _, _ = strings.Cut(rest, "/")
+	if id == m.UploadID || !cleanedFileKeyOf(m, f, id) {
+		return "", false
+	}
+	return id, true
+}
+
+// markCompactedAncestors marks each entry of m that records the file of an
+// upload a prune merged into it, its dataset's root or a version between,
+// where a direct upload before #2052 stored it (compactedAncestorKey), so it
+// is read there (ObjectKeys), unless an upload's manifest is stored under
+// the prefix as path.Join cleaned m's, or under it with a leading slash,
+// where a release before v0.44.0 stored a dataset at it
+// (cleanedPrefixHoldsUpload, #2689 review round 3). #2088 review H1 reads
+// such a key only for m's own upload ID: a manifest's upload ID and dataset
+// ID aren't bound to where it is read from, and the cleaned prefix's
+// uploads/ tree is that of the dataset stored there, whose compacted version
+// names the files of the versions it merged, in roots that hold no manifest
+// any more. A manifest planted under the prefix as typed could claim any of
+// them as its own dataset's. A real dataset under x//y stored before v0.52.0
+// has only files under x/y.
 //
 // A LIST that fails leaves them unmarked, so they are read under the prefix
 // as typed, as every other key of m is, and its error (compactedRootError)
@@ -189,15 +220,16 @@ func compactedAncestorKey(m *Manifest, f *FileEntry) bool {
 // shell refuse such a file with it before they read anything, naming the
 // listing and the permission, where they got a 404 in place of S3's refusal
 // (#2689 review, 2). #2689 review round 2: such a LIST marked them, so a
-// reader that didn't ask CompactedRootErr read them where the root stored
-// them with (b) never checked: download, restore jobs download and shell
+// reader that didn't ask CompactedRootErr read them where their upload
+// stored them with (b) never checked: download, restore jobs download and shell
 // read another dataset's file for a manifest planted under the prefix as
 // typed. Unmarked, no reader reaches that key, whether it asks or not.
 func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket string, m *Manifest) {
 	var marked []int
+	var roots []string
 	for i := range m.Files {
-		if compactedAncestorKey(m, &m.Files[i]) {
-			marked = append(marked, i)
+		if id, ok := compactedAncestorKey(m, &m.Files[i]); ok {
+			marked, roots = append(marked, i), append(roots, id)
 		}
 	}
 	if len(marked) == 0 {
@@ -208,20 +240,21 @@ func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bu
 	if held {
 		return
 	}
-	for _, i := range marked {
+	for j, i := range marked {
 		if err != nil {
 			m.Files[i].ancestorErr = &compactedRootError{bucket: bucket, cleaned: cleaned, version: m.UploadID,
-				root: m.DatasetID, err: err}
+				root: roots[j], err: err}
 			continue
 		}
 		m.Files[i].ancestorKey = true
 	}
 }
 
-// compactedRootError is why a read can't tell whether a compacted version's
-// files of its root, where a direct upload before #2052 stored them, are its
-// dataset's (markCompactedAncestors): the listing of the uploads/ tree of
-// the prefix as path.Join cleaned it failed.
+// compactedRootError is why a read can't tell whether the files of an
+// upload a prune merged into a compacted version, root, where a direct
+// upload before #2052 stored them, are its dataset's
+// (markCompactedAncestors): the listing of the uploads/ trees of the prefix
+// as path.Join cleaned it failed.
 type compactedRootError struct {
 	bucket, cleaned string
 	version, root   string
@@ -231,11 +264,11 @@ type compactedRootError struct {
 func (e *compactedRootError) Error() string {
 	trees := compactedRootTrees(e.cleaned)
 	last := len(trees) - 1
-	return fmt.Sprintf("can't read the files of version %s's dataset root, upload %s, under s3://%s/%s%s/, where a "+
-		"direct upload before v0.52.0 stored them: they are read there only when no dataset is stored at %s, nor at "+
-		"/%s, where a release before v0.44.0 stored one for s3://%s//%s, and listing there failed: %v. Allow "+
-		"s3:ListBucket on s3://%s for the prefixes %s and %s (#2689)",
-		e.version, e.root, e.bucket, trees[0], e.root, e.cleaned, e.cleaned, e.bucket, e.cleaned, e.err, e.bucket,
+	return fmt.Sprintf("can't read the files of upload %s that version %s names, under s3://%s/%s%s/, where a "+
+		"direct upload before v0.52.0 stored them and a prune before v0.52.0 merged them into that version: they "+
+		"are read there only when no dataset is stored at %s, nor at /%s, where a release before v0.44.0 stored one "+
+		"for s3://%s//%s, and listing there failed: %v. Allow s3:ListBucket on s3://%s for the prefixes %s and %s (#2689)",
+		e.root, e.version, e.bucket, trees[0], e.root, e.cleaned, e.cleaned, e.bucket, e.cleaned, e.err, e.bucket,
 		strings.Join(trees[:last], ", "), trees[last])
 }
 
@@ -243,9 +276,9 @@ func (e *compactedRootError) Unwrap() error { return e.err }
 
 // CompactedRootErr returns the error a restore of targets is refused with,
 // before it reads or requests anything, when one of the files it restores is
-// a file of a compacted version's root whose read couldn't tell whether it is
-// the dataset's (ObjectKeys.CompactedRootErr, #2689 review, 2), and nil
-// otherwise.
+// a file of an upload a prune merged into a compacted version whose read
+// couldn't tell whether it is the dataset's (ObjectKeys.CompactedRootErr,
+// #2689 review, 2), and nil otherwise.
 func (se *SelectiveExtractor) CompactedRootErr(targets []string) error {
 	keys := se.objectKeys()
 	for _, key := range se.ChunkKeysForPaths(targets) {
@@ -415,16 +448,20 @@ func uploaderPath(sourcePath, p string) (rel string, ok bool) {
 // from the chain, as prune's compaction writes one, must not record these, or
 // it names objects it can't read, and that nothing deletes.
 //
-// #2689: a file of the dataset's root that a version a prune before v0.52.0
-// compacted names (compactedAncestorKey) is read through a compaction of
-// the dataset as written, which records the same root, so it isn't one.
+// #2689: a file of an upload a prune before v0.52.0 merged into the version
+// it compacted, which that version names (compactedAncestorKey), is read
+// through a compaction of the dataset as written, a full version with no
+// parent, so it isn't one (mergedUploadKey: m is the chain's merged view,
+// which records the parent the compaction drops). #2689 review round 4:
+// whichever upload's it is, the root's or a version's between.
 func UnrecordableCleanedKeys(m *Manifest) []string {
 	var paths []string
 	for i := range m.Files {
 		f := &m.Files[i]
+		_, merged := mergedUploadKey(m, f)
 		switch {
 		case f.cleanedKey && !cleanedFileKey(m, f):
-		case f.ancestorKey && (m.DatasetID == m.UploadID || !cleanedFileKeyOf(m, f, m.DatasetID)):
+		case f.ancestorKey && !merged:
 		default:
 			continue
 		}

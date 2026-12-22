@@ -376,6 +376,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			deletionKeys := pruneDeletionKeys(prefix, plan)
 			priors := plan.PrunablePriorKeys()
 			ownObjects := plan.PrunableOwnObjectKeys() // #2088 review, R2
+			mergedFile := prunedMergedFile(plan)       // #2689 review round 4
 			// #2126: and the copies of the pruned files a resume kept under
 			// the prefix cleaned, of those it may list, in a dry run too.
 			// The budget store's record counts every copy of the pruned
@@ -515,7 +516,8 @@ held to the same promise; one built on any other records neither, as before.`,
 			if err != nil {
 				return fmt.Errorf("unable to check the objects of the pruned versions, so nothing was changed: %w", err)
 			}
-			printCleanedCopies(out, bucket, copies, nil, unsaid(keptPriors), "them", "its version's")
+			printCleanedCopies(out, bucket, copies, nil, printKeptMergedFiles(out, bucket, prefix, unsaid(keptPriors), mergedFile),
+				"them", "its version's")
 			if !force {
 				_, _ = fmt.Fprintf(out, "\n⚠️  This permanently deletes %d objects. Type 'yes' to confirm: ", len(deletionKeys))
 				reader := bufio.NewReader(os.Stdin)
@@ -593,7 +595,8 @@ held to the same promise; one built on any other records neither, as before.`,
 			if err != nil {
 				return fmt.Errorf("unable to re-check the objects of the pruned versions, so nothing was deleted: %w", err)
 			}
-			printCleanedCopies(out, bucket, copies, nil, unsaid(keptNow), "them", "its version's")
+			printCleanedCopies(out, bucket, copies, nil, printKeptMergedFiles(out, bucket, prefix, unsaid(keptNow), mergedFile),
+				"them", "its version's")
 			// #1473: what S3 confirms deleted closes the pruned versions'
 			// accrual entries, from listings of their roots made just before
 			// and after the deletion. A version some of whose data a kept
@@ -702,6 +705,20 @@ func pruneDeletionKeys(prefix string, plan *manifest.PrunePlan) []string {
 		add(prior)
 	}
 	return append(keys, prunedManifestKeys(prefix, plan)...)
+}
+
+// prunedMergedFile reports whether a key of plan's pruned versions is a file
+// of an upload a prune before v0.52.0 merged into one of them, which the
+// prune keeps (manifest.ObjectKeys.CompactedRootFile, #2689), so as to say
+// it apart (printKeptMergedFiles, #2689 review round 4).
+func prunedMergedFile(plan *manifest.PrunePlan) func(string) bool {
+	keys := make([]*manifest.ObjectKeys, 0, len(plan.Prune))
+	for _, m := range plan.Prune {
+		keys = append(keys, manifest.NewObjectKeys(m, m.Prefix))
+	}
+	return func(k string) bool {
+		return slices.ContainsFunc(keys, func(at *manifest.ObjectKeys) bool { return at.CompactedRootFile(k) })
+	}
 }
 
 // pruneCleanedCopies says which of copies, the copies of the pruned versions'

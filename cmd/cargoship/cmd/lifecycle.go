@@ -821,8 +821,9 @@ Examples:
 // release before #2052 stored it (manifest.ObjectKeys.InCleanedPrefix), and own
 // whether that key is shaped like an upload's own object, a chunk's or a
 // manifest's (manifest.ObjectKeys.OwnObjectInCleanedPrefix, #2088 review R2),
-// or a file of the root of a version a prune before v0.52.0 compacted, with
-// root set (manifest.ObjectKeys.CompactedRootFile, #2689 review, 3).
+// or a file of an upload a prune before v0.52.0 merged into a version it
+// compacted, with root set (manifest.ObjectKeys.CompactedRootFile, #2689
+// review, 3).
 //
 // #2126: copyRoot is the root under the prefix as path.Join cleaned it that
 // key is in when key is a copy of a direct file a resume kept there
@@ -1046,13 +1047,14 @@ func storedCopies(ctx context.Context, api objectTaggingAPI, stored *manifest.St
 // dataset's uploads/ tree, and a manifest can claim another upload's ID.
 // One shaped like an upload's own chunk or manifest (o.own, #2088 review R2)
 // is never tagged: an upload stored there may have no manifest yet (#1691).
-// #2689 review, 3: nor is a file of a compacted version's root (o.root): a
-// manifest planted under the prefix as typed can claim that root.
+// #2689 review, 3: nor is a file of an upload a prune merged into a
+// compacted version (o.root): a manifest planted under the prefix as typed
+// can claim that upload's root.
 func tagDataObject(ctx context.Context, api objectTaggingAPI, stored *manifest.StoredUploads, bucket string, o dataObject, dryRun bool) (bool, error) {
 	if o.root {
 		return false, fmt.Errorf("stored by a release before v0.52.0 under the prefix with its // or . or .. collapsed, "+
-			"and not tagged at %s: it is a file of the dataset root of a version a prune before v0.52.0 compacted, "+
-			"which a manifest under the prefix as typed can claim, so it may be another dataset's (#2689)", o.key)
+			"and not tagged at %s: it is a file of an upload a prune before v0.52.0 merged into a version it "+
+			"compacted, which a manifest under the prefix as typed can claim, so it may be another dataset's (#2689)", o.key)
 	}
 	if o.own {
 		return false, fmt.Errorf("stored by a release before v0.52.0 under the prefix with its // or . or .. collapsed, "+

@@ -412,8 +412,9 @@ type FileEntry struct {
 	cleanedKey bool
 
 	// ancestorKey is whether S3Key is where a direct upload before #2052
-	// stored a file of the dataset's root, which a version a dataset prune
-	// before v0.52.0 compacted names, and the read that loaded that version
+	// stored a file of an upload a dataset prune before v0.52.0 merged into
+	// the version it compacted, the dataset's root or a version between,
+	// which that version names, and the read that loaded that version
 	// found no dataset at the prefix as path.Join cleaned it that could own
 	// the key (markCompactedAncestors, #2689). ancestorErr, with ancestorKey
 	// false, is why such a read couldn't tell: the key is read under the

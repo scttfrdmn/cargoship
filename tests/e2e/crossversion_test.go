@@ -68,7 +68,8 @@ type fixtureManifest struct {
 	Layout  string `json:"layout"`  // "direct" or "chunked"
 	// Set names an extra set ("chain", "compacted", "balanced", "encrypted",
 	// "encrypted-direct", "rooted-direct", "rooted-chunked", "rooted-chain",
-	// "rooted-slash-sync", "cleaned-direct-compacted");
+	// "rooted-slash-sync", "cleaned-direct-compacted",
+	// "cleaned-direct-compacted-head");
 	// empty for the plain layouts.
 	Set         string `json:"set,omitempty"`
 	UploadID    string `json:"upload_id"`    // the upload to read: the only one, or a chain's head

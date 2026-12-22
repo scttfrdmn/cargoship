@@ -464,6 +464,9 @@ Examples:
 			// when it can't be another upload's.
 			priors := uploadPriorKeys(m, prefix)
 			ownObjects := uploadOwnObjectKeys(m, prefix) // #2088 review, R2
+			// #2689 review round 4: of those, the files of the uploads a
+			// prune before v0.52.0 merged into this version, said apart.
+			mergedFile := manifest.NewObjectKeys(m, prefix).CompactedRootFile
 			// #2126: and the copies of its files a resume kept under the
 			// prefix cleaned, of those it may list. #1534: an interrupted
 			// upload's in its own roots there alone (#2568), as a copy's
@@ -716,8 +719,9 @@ Examples:
 			printKeptOpen(os.Stdout, bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
 			printKept(uploadID, kept, keptBy)
 			printKeptAt(os.Stdout, bucket, leftRoot, keptLeft, keptLeftBy)
-			printCleanedCopies(os.Stdout, bucket, copies, dataKeys, printKeptUnderCleanedRoots(os.Stdout, bucket, cleanedRoots,
-				keptPriors, ownObjects, allCopies), "it", "this upload's")
+			printCleanedCopies(os.Stdout, bucket, copies, dataKeys, printKeptMergedFiles(os.Stdout, bucket, prefix,
+				printKeptUnderCleanedRoots(os.Stdout, bucket, cleanedRoots, keptPriors, ownObjects, allCopies), mergedFile),
+				"it", "this upload's")
 			if !m.CreatedAt.IsZero() { // an unreadable partial manifest records none (#1714)
 				fmt.Printf("   Created:          %s (%s)\n", // #1254: humanize.Time says "ago"
 					m.CreatedAt.Format(time.RFC3339),
@@ -1061,8 +1065,9 @@ Examples:
 			printKeptOpen(os.Stdout, bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
 			printKept(uploadID, kept, keptBy)
 			printKeptAt(os.Stdout, bucket, leftRoot, keptLeft, keptLeftBy)
-			printCleanedCopies(os.Stdout, bucket, copies, nil, printKeptUnderCleanedRoots(os.Stdout, bucket, cleanedRoots,
-				keptPriors, ownObjects, allCopies), "it", "this upload's")
+			printCleanedCopies(os.Stdout, bucket, copies, nil, printKeptMergedFiles(os.Stdout, bucket, prefix,
+				printKeptUnderCleanedRoots(os.Stdout, bucket, cleanedRoots, keptPriors, ownObjects, allCopies), mergedFile),
+				"it", "this upload's")
 
 			if left > 0 {
 				fmt.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
@@ -1327,6 +1332,40 @@ func deletablePriors(ctx context.Context, stored *manifest.StoredUploads, keys [
 		deletable = append(deletable, k)
 	}
 	return deletable, kept, nil
+}
+
+// printKeptMergedFiles says which of kept, the objects at an earlier
+// release's keys delete or prune keeps, are files of the uploads a prune
+// before v0.52.0 merged into a version it compacted, the dataset's root or a
+// version between (merged, manifest.ObjectKeys.CompactedRootFile, #2689), and
+// why it keeps them, and returns the rest of kept. #2689 review round 4: they
+// were said as objects another upload, such as a copy at the bucket root,
+// may store at those keys.
+func printKeptMergedFiles(w io.Writer, bucket, prefix string, kept []string, merged func(string) bool) (rest []string) {
+	var files, ids []string
+	tree := manifest.UploadsPrefix(manifest.CleanedPrefix(prefix))
+	for _, k := range kept {
+		if !merged(k) {
+			rest = append(rest, k)
+			continue
+		}
+		files = append(files, k)
+		if id, _, ok := manifest.UploadIDFromKey(tree, strings.TrimPrefix(k, "/")); ok && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	if n := len(files); n > 0 {
+		of := ""
+		if len(ids) > 0 {
+			of = fmt.Sprintf(" of %s %s", plural(len(ids), "upload", "uploads"), strings.Join(ids, ", "))
+		}
+		_, _ = fmt.Fprintf(w, "   Kept:             %d %s%s, which a prune before v0.52.0 merged into a version it "+
+			"compacted, where a direct upload before v0.52.0 stored them, under the prefix with its // or . or .. "+
+			"collapsed; not deleted, since a manifest under the prefix as typed can name them too, so each may be "+
+			"another dataset's\n", n, plural(n, "file", "files"), of)
+		listObjectURLs(w, bucket, files)
+	}
+	return rest
 }
 
 // printKeptPriors says which objects at an earlier release's keys (#1637,

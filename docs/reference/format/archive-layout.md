@@ -171,10 +171,11 @@ direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or
 (`x/y/uploads/{upload-id}/files/…` for `s3://b/x//y`, or
 `x/y/uploads/{upload-id}/…` from v0.31.0 to v0.43.x), apart from its manifest
 (#2052). A version that a `dataset prune` before v0.52.0 compacted under such a
-prefix names the files of its dataset's first version there too, under that
-version's upload ID, which it records as its dataset ID. Since v0.55.0 they are
-read there when no upload's manifest is stored under the cleaned prefix, nor
-under it with a leading slash (`/x/y/uploads/` and `/x/y//uploads/`, where a
+prefix names the files of the versions it merged there too, each under its own
+version's upload ID: its dataset's first version, and every version between
+that one and itself, as a prune that keeps only the newest of several syncs
+merges. Since v0.55.0 they are read there when no upload's manifest is stored
+under the cleaned prefix, nor under it with a leading slash (`/x/y/uploads/` and `/x/y//uploads/`, where a
 release before v0.44.0 stored a dataset at `s3://b//x/y`, whose new chunks a
 balance since then writes under `x/y/uploads/`), and under the prefix as typed
 otherwise, where nothing was stored, so a manifest written under `x//y` can't
@@ -186,8 +187,7 @@ restore, browse, verify, download, `restore jobs download` and shell's `get` and
 `cat` refuse it before they read anything, naming the listing and the
 permission it needs (`s3:ListBucket` for `x/y/uploads/`, `x/y//uploads/`,
 `/x/y/uploads/` and `/x/y//uploads/`). Delete, prune and lifecycle never remove or tag such a file,
-and say so: a manifest written under `x//y` can claim that version's dataset
-too. Those commands
+and say so: a manifest written under `x//y` can name those files too. Those commands
 treat such a file as one at an earlier release's key,
 and never remove or tag one there whose key has the shape of an upload's chunk
 (`shard-{n}/…`) or manifest (`manifest.…`): it may be the object of an upload
