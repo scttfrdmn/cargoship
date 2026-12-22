@@ -575,6 +575,9 @@ the sizes its entry and its files' entries record: twice the larger of
 `uncompressed_size` and the sum of its files' sizes, plus 16 KiB per file and
 8 MiB ([#2701](https://github.com/scttfrdmn/cargoship/issues/2701)). A chunk
 that decodes past that fails, as one that isn't the chunk the manifest records.
+A balance reading the chunk to move its files, and the check of the files a
+balance before v0.52.0 moved, bound its decode the same way
+([#2725](https://github.com/scttfrdmn/cargoship/issues/2725)).
 A chunk an earlier release wrote records no `written_by`, and neither does one
 `balance --execute` writes, so its decode isn't bounded, as before v0.55.0. No
 manifest records which release wrote a chunk before this field, and before
