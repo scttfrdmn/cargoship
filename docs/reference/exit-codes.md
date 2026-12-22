@@ -116,9 +116,9 @@ restore again later. See
 - **Partial failures exit `1`** (since v0.46.0): `delete` and `scuttle` when S3
   refused any key, `fleet monitor --once` when a writer is stale or an alert
   fails, `migrate` when it kept the original instead of deleting it, and
-  `config --edit` when the edited file is invalid (since v0.55.0 the file is
-  then left as it was, and the edit kept), or the file changed while it was
-  edited. Since v0.54.0, also `resume
+  `config --edit` when the edited file is invalid, and, since v0.55.0, when the
+  private copy it edits in a directory others can change wasn't written back
+  (see the config files guide). Since v0.54.0, also `resume
   clean` (`--completed`, `--older-than` or neither) when it couldn't remove a
   resume state or a parent snapshot: it warns of each, prints how many it
   removed, and used to exit `0`

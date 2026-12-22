@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -733,14 +734,38 @@ func fallbackEditors(goos string) []string {
 	return unix
 }
 
+// editorCommand is the program and arguments config --edit runs to edit
+// file with editor, the user's EDITOR or VISUAL (#2709 review round 7, 1):
+// editor itself, when it names a program, as a path with spaces in it may;
+// else, as git runs one, sh, given editor as a command line, so
+// EDITOR="code --wait" runs code with --wait, and a path with spaces in it
+// can be quoted. file is passed as an argument, never as text sh reads. On
+// Windows, which has no sh, editor's words.
+func editorCommand(editor, file string) (string, []string) {
+	if !strings.ContainsAny(editor, " \t'\"") {
+		return editor, []string{file}
+	}
+	if _, err := exec.LookPath(editor); err == nil {
+		return editor, []string{file}
+	}
+	words := strings.Fields(editor)
+	if len(words) == 0 {
+		return editor, []string{file}
+	}
+	if runtime.GOOS == "windows" {
+		return words[0], append(words[1:], file)
+	}
+	return "/bin/sh", []string{"-c", editor + ` "$@"`, editor, file}
+}
+
 func editConfig() error {
 	// #982: edit the config in use (or --file), not always ~/.cargoship.yaml,
 	// which would shadow a ~/.cargoship.yml or ~/.config/cargoship one.
-	// #2709 review round 6, 2: through a private copy, which is written to
-	// the file only once it is valid, and only while the file is the one
-	// the edit started from (config.ConfigEdit). The editor edited the file
-	// itself, so a link put at ./.cargoship.yaml once it was checked had
-	// the editor's save written into the file it links to.
+	// #2709 review rounds 6 and 7: the file itself, unless another user can
+	// change its directory, and so put a link there for the editor's save to
+	// go through; then a private copy, written to the file only once it is
+	// valid, and only while the file is the one the edit started from
+	// (config.ConfigEdit).
 	edit, err := config.StartConfigEdit(configFile, config.GenerateExampleConfig())
 	switch {
 	case errors.Is(err, config.ErrUnsupportedConfigFormat):
@@ -772,20 +797,31 @@ func editConfig() error {
 		return fmt.Errorf("no editor found. Set EDITOR or VISUAL environment variable")
 	}
 
-	fmt.Printf("Opening %s with %s, as a private copy written back when you close the editor...\n", edit.Path, editor)
+	if edit.Private {
+		fmt.Printf("Opening a private copy of %s with %s, as other users can change its directory: it is written "+
+			"back when you close the editor...\n", edit.Path, editor)
+	} else {
+		fmt.Printf("Opening %s with %s...\n", edit.Path, editor)
+	}
 
+	name, args := editorCommand(editor, edit.Edited)
 	// Execute editor. The command is the user's own $EDITOR/$VISUAL, resolved
 	// via exec.LookPath above, and the only argument is CargoShip's own config
 	// path — the "taint" is the invoking user's environment, and they could run
 	// the editor directly anyway.
 	// #nosec G702,G204 -- launches the user's configured editor by design
-	cmd := exec.Command(editor, edit.Copy) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches user-configured  by design
+	cmd := exec.Command(name, args...) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches user-configured  by design
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
+	start := time.Now()
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("editor failed, so %s was left unchanged: %w; your edit is kept at %s", edit.Path, err, edit.Copy)
+		if edit.Private {
+			return fmt.Errorf("editor failed, so %s was left unchanged: %w; your edit is kept at %s", edit.Path, err,
+				edit.Edited)
+		}
+		return fmt.Errorf("editor failed: %w", err)
 	}
 
 	// Validate the edited configuration, and write it. #2616: as the
@@ -794,10 +830,17 @@ func editConfig() error {
 	// refuses. #1045: a failure used to be printed, exit 0, so a script (or
 	// a user who missed the line) carried on with a config that can't load.
 	// #2709 review round 5: what the editor saved, not the file as the run
-	// read it first (config.PinConfigFile). Round 6, 2: the file is left as
-	// it was then, and the edit kept.
-	if err := edit.Finish(); err != nil {
+	// read it first (config.PinConfigFile). Round 6, 2: a private copy
+	// isn't written then, and is kept. Round 7, 1: an editor that returned
+	// at once with the file unchanged may run on, as code, gvim and subl do
+	// unless told to wait: the note says so.
+	note, err := edit.Finish(time.Since(start))
+	if err != nil {
 		return err
+	}
+	if note != "" {
+		fmt.Fprintf(os.Stderr, "Warning: %s\n", note)
+		return nil
 	}
 
 	fmt.Printf("✅ Configuration saved and validated successfully!\n")

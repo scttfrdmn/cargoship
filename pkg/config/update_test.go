@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -177,19 +178,21 @@ func TestReadConfigFile_InvalidYAML(t *testing.T) {
 // cargoship config --edit wrote was root's, and every later run without
 // sudo skipped it, as a file another user owns.
 func TestConfigEdit_WritesTheFileItself(t *testing.T) {
-	home, _ := isolate(t)
+	isolate(t)
 	editCopiesIn(t, t.TempDir())
 	t.Cleanup(UnpinConfigFile)
-	p := filepath.Join(home, ".cargoship.yaml")
+	p := filepath.Join(sharedTestDir(t), ".cargoship.yaml")
 	require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
 	require.NoError(t, os.Chmod(p, 0o640))
 	before, err := os.Stat(p)
 	require.NoError(t, err)
 
-	e, err := StartConfigEdit("", "")
+	e, err := StartConfigEdit(p, "")
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(e.Copy, []byte("aws:\n  region: ap-south-1\n"), 0o600))
-	require.NoError(t, e.Finish())
+	require.True(t, e.Private)
+	require.NoError(t, os.WriteFile(e.Edited, []byte("aws:\n  region: ap-south-1\n"), 0o600))
+	_, err = e.Finish(time.Minute)
+	require.NoError(t, err)
 
 	after, err := os.Stat(p)
 	require.NoError(t, err)
@@ -200,7 +203,7 @@ func TestConfigEdit_WritesTheFileItself(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		assert.Equal(t, os.FileMode(0o640), after.Mode().Perm())
 	}
-	_, err = os.Stat(filepath.Dir(e.Copy))
+	_, err = os.Stat(filepath.Dir(e.Edited))
 	assert.ErrorIs(t, err, os.ErrNotExist, "the copy was left behind")
 }
 
@@ -242,7 +245,7 @@ func TestConfigEdit_RefusesAndKeepsTheEdit(t *testing.T) {
 			isolate(t)
 			editCopiesIn(t, t.TempDir())
 			t.Cleanup(UnpinConfigFile)
-			p := filepath.Join(t.TempDir(), "edited.yaml")
+			p := filepath.Join(sharedTestDir(t), "edited.yaml")
 			if !tc.absent {
 				require.NoError(t, os.WriteFile(p, []byte(original), 0o600))
 			}
@@ -253,16 +256,16 @@ func TestConfigEdit_RefusesAndKeepsTheEdit(t *testing.T) {
 			if copyText == "" {
 				copyText = edited
 			}
-			require.NoError(t, os.WriteFile(e.Copy, []byte(copyText), 0o600))
+			require.NoError(t, os.WriteFile(e.Edited, []byte(copyText), 0o600))
 			if tc.meanwhile != nil {
 				tc.meanwhile(t, p)
 			}
 
-			err = e.Finish()
+			_, err = e.Finish(time.Minute)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
-			assert.True(t, strings.HasSuffix(err.Error(), "; your edit is kept at "+e.Copy), "%v", err)
-			kept, rerr := os.ReadFile(e.Copy)
+			assert.True(t, strings.HasSuffix(err.Error(), "; your edit is kept at "+e.Edited), "%v", err)
+			kept, rerr := os.ReadFile(e.Edited)
 			require.NoError(t, rerr, "the edit wasn't kept")
 			assert.Equal(t, copyText, string(kept))
 			got, rerr := os.ReadFile(p)
@@ -287,7 +290,7 @@ func TestConfigEdit_WritesANewFileAndLeavesAnUnchangedOne(t *testing.T) {
 		isolate(t)
 		editCopiesIn(t, t.TempDir())
 		t.Cleanup(UnpinConfigFile)
-		return filepath.Join(t.TempDir(), "edited.yaml")
+		return filepath.Join(sharedTestDir(t), "edited.yaml")
 	}
 
 	t.Run("a new file", func(t *testing.T) {
@@ -297,11 +300,12 @@ func TestConfigEdit_WritesANewFileAndLeavesAnUnchangedOne(t *testing.T) {
 		require.True(t, e.Created)
 		_, err = os.Stat(p)
 		require.ErrorIs(t, err, os.ErrNotExist, "the file was created before the edit was")
-		start, err := os.ReadFile(e.Copy)
+		start, err := os.ReadFile(e.Edited)
 		require.NoError(t, err)
 		assert.Equal(t, original, string(start), "the copy doesn't start from the text given")
-		require.NoError(t, os.WriteFile(e.Copy, []byte(edited), 0o600))
-		require.NoError(t, e.Finish())
+		require.NoError(t, os.WriteFile(e.Edited, []byte(edited), 0o600))
+		_, err = e.Finish(time.Minute)
+		require.NoError(t, err)
 		got, err := os.ReadFile(p)
 		require.NoError(t, err)
 		assert.Equal(t, edited, string(got))
@@ -310,7 +314,7 @@ func TestConfigEdit_WritesANewFileAndLeavesAnUnchangedOne(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 		}
-		_, err = os.Stat(filepath.Dir(e.Copy))
+		_, err = os.Stat(filepath.Dir(e.Edited))
 		assert.ErrorIs(t, err, os.ErrNotExist, "the copy was left behind")
 	})
 
@@ -323,7 +327,8 @@ func TestConfigEdit_WritesANewFileAndLeavesAnUnchangedOne(t *testing.T) {
 		// Read-only now: a write, even of the same bytes, would fail.
 		require.NoError(t, os.Chmod(p, 0o400))
 		t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
-		require.NoError(t, e.Finish())
+		_, err = e.Finish(time.Minute)
+		require.NoError(t, err)
 		got, err := os.ReadFile(p)
 		require.NoError(t, err)
 		assert.Equal(t, original, string(got))
@@ -334,7 +339,7 @@ func TestConfigEdit_WritesANewFileAndLeavesAnUnchangedOne(t *testing.T) {
 		e, err := StartConfigEdit(p, original)
 		require.NoError(t, err)
 		e.Discard()
-		_, err = os.Stat(filepath.Dir(e.Copy))
+		_, err = os.Stat(filepath.Dir(e.Edited))
 		assert.ErrorIs(t, err, os.ErrNotExist)
 	})
 
@@ -356,4 +361,129 @@ func editCopiesIn(t *testing.T, dir string) {
 	t.Setenv("TMPDIR", dir)
 	t.Setenv("TMP", dir)
 	t.Setenv("TEMP", dir)
+}
+
+// sharedTestDir is a directory others can write to, where ConfigEdit edits
+// a private copy (sharedDir). Windows edits the file itself.
+func sharedTestDir(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("config --edit edits the file itself on Windows (sharedDir)")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o777))
+	return dir
+}
+
+// TestConfigEdit_EditsTheFileItselfWhereOnlyYouCanWrite pins #2709 review
+// round 7, 1. Round 6 had the editor edit a private copy always. An editor
+// that returns before you save, as code, gvim and subl do unless told to
+// wait, left the copy unchanged, so it was thrown away, and the save after
+// it went nowhere. In a directory only you can change, as your home is, the
+// editor edits the file itself again, as v0.54.0 had it, so its save lands
+// whenever it comes.
+//
+// The file is checked once the editor returns. An invalid one is left as
+// saved, and the error says why. One left unchanged after a quick return
+// gets a note. A new file is created, 0600, before the editor runs.
+func TestConfigEdit_EditsTheFileItselfWhereOnlyYouCanWrite(t *testing.T) {
+	const original, edited = "aws:\n  region: us-west-2\n", "aws:\n  region: ap-south-1\n"
+	start := func(t *testing.T, text string) (*ConfigEdit, string) {
+		t.Helper()
+		home, _ := isolate(t)
+		editCopiesIn(t, t.TempDir())
+		t.Cleanup(UnpinConfigFile)
+		p := filepath.Join(home, ".cargoship.yaml")
+		if text != "" {
+			require.NoError(t, os.WriteFile(p, []byte(text), 0o600))
+		}
+		e, err := StartConfigEdit("", original)
+		require.NoError(t, err)
+		require.False(t, e.Private, "a private copy of a file in a directory only you can change")
+		require.Equal(t, p, e.Edited)
+		return e, p
+	}
+
+	t.Run("an edit", func(t *testing.T) {
+		e, p := start(t, original)
+		require.NoError(t, os.WriteFile(p, []byte(edited), 0o600))
+		note, err := e.Finish(time.Millisecond)
+		require.NoError(t, err)
+		assert.Empty(t, note, "a note for an edit the editor saved")
+		got, err := os.ReadFile(p)
+		require.NoError(t, err)
+		assert.Equal(t, edited, string(got))
+	})
+	t.Run("an invalid edit", func(t *testing.T) {
+		e, p := start(t, original)
+		require.NoError(t, os.WriteFile(p, []byte("aws: [broken\n"), 0o600))
+		_, err := e.Finish(time.Minute)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "the edited configuration "+p+" is not valid, and was left as saved")
+	})
+	t.Run("a quick return, unchanged", func(t *testing.T) {
+		e, p := start(t, original)
+		note, err := e.Finish(100 * time.Millisecond)
+		require.NoError(t, err)
+		assert.Contains(t, note, "with "+p+" unchanged")
+		assert.Contains(t, note, `"code --wait", "gvim -f" or "subl -w"`)
+		note, err = e.Finish(time.Minute)
+		require.NoError(t, err)
+		assert.Empty(t, note, "a note for an editor that ran a while")
+	})
+	t.Run("a new file", func(t *testing.T) {
+		e, p := start(t, "")
+		require.True(t, e.Created)
+		got, err := os.ReadFile(p)
+		require.NoError(t, err, "the file isn't there for the editor")
+		assert.Equal(t, original, string(got))
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(p)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		}
+		require.NoError(t, os.WriteFile(p, []byte(edited), 0o600))
+		_, err = e.Finish(time.Minute)
+		require.NoError(t, err)
+	})
+	t.Run("removed", func(t *testing.T) {
+		e, p := start(t, original)
+		require.NoError(t, os.Remove(p))
+		_, err := e.Finish(time.Minute)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "is gone after the edit")
+	})
+}
+
+// TestConfigEdit_KeepsAnUnchangedCopyAfterAQuickReturn pins #2709 review
+// round 7, 1 for a private copy. A copy still unchanged when the editor
+// returns within quickReturn may be one you haven't saved yet. So it is
+// kept, and the error says so, names it, and says how to have the editor
+// wait. After an editor that ran a while, an unchanged copy is removed.
+func TestConfigEdit_KeepsAnUnchangedCopyAfterAQuickReturn(t *testing.T) {
+	const original = "aws:\n  region: us-west-2\n"
+	isolate(t)
+	editCopiesIn(t, t.TempDir())
+	t.Cleanup(UnpinConfigFile)
+	p := filepath.Join(sharedTestDir(t), "edited.yaml")
+	require.NoError(t, os.WriteFile(p, []byte(original), 0o600))
+	e, err := StartConfigEdit(p, "")
+	require.NoError(t, err)
+	require.True(t, e.Private, "the editor edits a file in a directory others can change")
+
+	_, err = e.Finish(100 * time.Millisecond)
+	require.Error(t, err)
+	for _, want := range []string{"it may have returned before you saved",
+		`"code --wait", "gvim -f" or "subl -w"`, "The copy is kept at " + e.Edited} {
+		assert.Contains(t, err.Error(), want)
+	}
+	kept, rerr := os.ReadFile(e.Edited)
+	require.NoError(t, rerr, "the copy was thrown away")
+	assert.Equal(t, original, string(kept))
+
+	note, err := e.Finish(time.Minute)
+	require.NoError(t, err)
+	assert.Empty(t, note)
+	_, err = os.Stat(filepath.Dir(e.Edited))
+	assert.ErrorIs(t, err, os.ErrNotExist)
 }

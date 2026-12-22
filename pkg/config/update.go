@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -324,30 +325,50 @@ func writeFileAtomicAs(path string, data []byte, mode fs.FileMode, prior os.File
 	return os.Rename(tmp, path)
 }
 
-// ConfigEdit is an edit of a config file through a private copy, as config
-// --edit makes it (#2709 review round 6, 2). The editor edits the copy, and
-// only a copy the commands read (CheckConfigFile) is written to the file,
-// and only while it is the file the edit started from (Finish). The editor
-// edited the file itself, so a link put at ./.cargoship.yaml after the
-// command checked it was followed by the editor's save, into the file it
-// links to.
+// ConfigEdit is an edit of a config file, as config --edit makes it (#2709
+// review rounds 6 and 7). The editor edits Edited. That is the file itself
+// (Path), as v0.54.0 had it, unless another user could put a link at Path
+// while the editor runs (Private). Then it is a private copy, which is
+// written to the file only once the commands read it (CheckConfigFile), and
+// only while Path is the file the edit started from (Finish). Round 6 had
+// the editor edit a private copy always. An editor that returns before you
+// save, as code, gvim and subl do unless told to wait, left it unchanged
+// then, so the edit was thrown away, and the save after it went nowhere
+// (round 7, 1).
 type ConfigEdit struct {
 	// Path is the config file edited (LoadWriteTarget).
 	Path string
-	// Copy is the private copy the editor edits, in a directory of its own
-	// that only the user can open.
-	Copy string
-	// Created is whether no file was at Path, so the copy holds the
-	// initial text StartConfigEdit was given.
+	// Edited is the file the editor edits: Path, or the private copy.
+	Edited string
+	// Private is whether Edited is a private copy, in a directory of its
+	// own that only the user can open. It is one when another user can add
+	// or rename the entries of the directory Path is in, or of the one the
+	// file it links to is in (sharedDir), and so could put a link at Path,
+	// to a file of yours, for the editor's save to go into.
+	Private bool
+	// Created is whether no file was at Path. Edited holds the initial text
+	// StartConfigEdit was given then: the copy, or a file created at Path,
+	// mode 0600, before the editor runs.
 	Created bool
 
 	dir string
 	cwd bool
+	// link is whether Path was a symbolic link when the edit started.
+	link bool
 	// data is the bytes the edit started from, and before the file Path
-	// named then (editedFile), nil when Created.
+	// named then (editedFile).
 	data   []byte
 	before os.FileInfo
 }
+
+// quickReturn is how soon an editor that returns with the file it was
+// given unchanged may have returned before you saved, as code, gvim and
+// subl do unless told to wait (#2709 review round 7, 1).
+const quickReturn = 2 * time.Second
+
+// waitingForms names the forms of the editors that return at once that wait
+// for you to close the file, for the messages that suggest them.
+const waitingForms = `"code --wait", "gvim -f" or "subl -w"`
 
 // editOpenFlags are the flags writeBack opens the file it writes an edit to
 // with: as the search opens a config file in the working directory
@@ -373,9 +394,12 @@ func editedFile(path string) (os.FileInfo, error) {
 }
 
 // StartConfigEdit starts an edit of the config file LoadWriteTarget returns
-// for explicit: its copy holds the file's bytes, as the search read them, or
-// initial when there is no file there yet. A file that can't be read, or
-// isn't a regular file, isn't edited.
+// for explicit, holding the file's bytes, as the search read them, or initial
+// when there is no file there yet. In a directory only you can change, the
+// editor edits the file itself, and one not there yet is created first, as
+// v0.54.0 had it (0600 now, 0644 then). Elsewhere it edits a private copy
+// (Private). A file that can't be read, or isn't a regular file, isn't
+// edited.
 func StartConfigEdit(explicit, initial string) (*ConfigEdit, error) {
 	path, cf, err := LoadWriteTarget(explicit)
 	if err != nil {
@@ -384,8 +408,7 @@ func StartConfigEdit(explicit, initial string) (*ConfigEdit, error) {
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
 	}
-	e := &ConfigEdit{Path: path, Created: cf == nil}
-	data := []byte(initial)
+	e := &ConfigEdit{Path: path, Created: cf == nil, data: []byte(initial)}
 	if cf != nil {
 		if cf.Err != nil {
 			return nil, fmt.Errorf("read %s: %w", path, cf.Err)
@@ -397,51 +420,157 @@ func StartConfigEdit(explicit, initial string) (*ConfigEdit, error) {
 		if !before.Mode().IsRegular() {
 			return nil, fmt.Errorf("%s isn't a regular file, so config --edit doesn't edit it", path)
 		}
-		e.cwd, e.data, e.before, data = cf.cwd, cf.Data, before, cf.Data
+		e.cwd, e.data, e.before = cf.cwd, cf.Data, before
+	}
+	if li, err := os.Lstat(path); err == nil {
+		e.link = li.Mode()&fs.ModeSymlink != 0
+	}
+	target, err := followSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	e.Private = sharedDir(filepath.Dir(path)) || sharedDir(filepath.Dir(target))
+	if !e.Private {
+		e.Edited = path
+		if e.Created {
+			if err := e.create(target); err != nil {
+				return nil, err
+			}
+		}
+		return e, nil
 	}
 	e.dir, err = os.MkdirTemp("", "cargoship-edit-")
 	if err != nil {
 		return nil, fmt.Errorf("make a private copy of %s: %w", path, err)
 	}
-	e.Copy = filepath.Join(e.dir, filepath.Base(path))
-	if err := os.WriteFile(e.Copy, data, 0o600); err != nil {
+	e.Edited = filepath.Join(e.dir, filepath.Base(path))
+	if err := os.WriteFile(e.Edited, e.data, 0o600); err != nil {
 		e.Discard()
 		return nil, fmt.Errorf("make a private copy of %s: %w", path, err)
 	}
 	return e, nil
 }
 
-// Discard removes the copy, and with it the edit.
-func (e *ConfigEdit) Discard() {
-	_ = os.RemoveAll(e.dir) // best effort: a copy left behind is in a directory only the user can open
+// create creates target, the file a new config edited in place is, holding
+// the initial text, only where nothing is, not even a link.
+func (e *ConfigEdit) create(target string) error {
+	f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", e.Path, err)
+	}
+	before, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return fmt.Errorf("create %s: %w", e.Path, err)
+	}
+	e.before = before
+	return writeEdit(f, e.Path, e.data)
 }
 
-// Finish checks the copy as every command reads a config (CheckConfigFile),
-// writes it to Path, and removes the copy. It writes nothing when the copy
-// isn't valid, or Path isn't the file the edit started from: one in the
-// working directory that is a link now (refuseCwdLink), another file than
-// it was (os.SameFile), one whose bytes changed, or a file where there was
-// none. The copy is kept then, and the error names it. A copy that holds
-// the bytes the file does is checked, and nothing is written.
-func (e *ConfigEdit) Finish() error {
-	if err := CheckConfigFile(e.Copy); err != nil {
-		return e.kept(fmt.Errorf("the edited configuration is not valid, so %s was left unchanged: %w", e.Path, err))
+// Discard removes the copy, and with it the edit. A file edited in place is
+// left as it is.
+func (e *ConfigEdit) Discard() {
+	if e.dir != "" {
+		_ = os.RemoveAll(e.dir) // best effort: a copy left behind is in a directory only the user can open
 	}
-	edited, err := os.ReadFile(e.Copy)
+}
+
+// Finish finishes the edit, once the editor returned, took after it
+// started. In place, it checks that Path is still the file the edit was of,
+// and the file as every command reads a config (CheckConfigFile). It
+// returns a note to warn of when the editor returned quickly with the file
+// unchanged: one that returns before you save leaves your save unchecked.
+//
+// With a copy, it checks the copy, writes it to Path, and removes it. It
+// writes nothing when the copy isn't valid, or Path isn't the file the
+// edit started from (writeBack); the copy is kept then, and the error names
+// it. A copy unchanged after a quick return is kept too, as you may not
+// have saved it yet, and the error says so. Any other copy that holds the
+// bytes the file does writes nothing.
+func (e *ConfigEdit) Finish(took time.Duration) (note string, err error) {
+	if !e.Private {
+		return e.finishInPlace(took)
+	}
+	edited, err := os.ReadFile(e.Edited)
 	if err != nil {
-		return e.kept(fmt.Errorf("read the edited configuration, so %s was left unchanged: %w", e.Path, err))
+		return "", e.kept(fmt.Errorf("read the edited configuration, so %s was left unchanged: %w", e.Path, err))
+	}
+	if took < quickReturn && bytes.Equal(edited, e.data) {
+		return "", fmt.Errorf("the editor returned %s after it started, with the copy of %s unchanged: it may "+
+			"have returned before you saved, as code, gvim and subl do unless told to wait, so nothing was "+
+			"written; set EDITOR to the editor's waiting form, such as %s, and run cargoship config --edit "+
+			"again. The copy is kept at %s, but what you save there isn't written back",
+			took.Round(time.Millisecond), e.Path, waitingForms, e.Edited)
+	}
+	if err := CheckConfigFile(e.Edited); err != nil {
+		return "", e.kept(fmt.Errorf("the edited configuration is not valid, so %s was left unchanged: %w", e.Path, err))
 	}
 	if err := e.writeBack(edited); err != nil {
-		return e.kept(err)
+		return "", e.kept(err)
 	}
 	UnpinConfigFile() // a reader after this reads what was written
 	e.Discard()
+	return "", nil
+}
+
+// finishInPlace is Finish of an edit of the file itself.
+func (e *ConfigEdit) finishInPlace(took time.Duration) (string, error) {
+	if err := e.stillThere(); err != nil {
+		return "", err
+	}
+	// #2709 review round 5: what the editor saved, not the file as the run
+	// read it first (PinConfigFile).
+	UnpinConfigFile()
+	if err := CheckConfigFile(e.Path); err != nil {
+		return "", fmt.Errorf("the edited configuration %s is not valid, and was left as saved: %w (fix it, then run "+
+			"'cargoship config --edit' or 'cargoship config --validate')", e.Path, err)
+	}
+	if took >= quickReturn {
+		return "", nil
+	}
+	if now, err := os.ReadFile(e.Path); err != nil || !bytes.Equal(now, e.data) {
+		return "", nil
+	}
+	return fmt.Sprintf("the editor returned %s after it started, with %s unchanged. If it runs on after it "+
+		"returns, as code, gvim and subl do unless told to wait, what you save isn't checked: run cargoship config "+
+		"--validate once you have saved, or set EDITOR to its waiting form, such as %s",
+		took.Round(time.Millisecond), e.Path, waitingForms), nil
+}
+
+// stillThere says, loudly, when Path, edited in place, became a link while
+// the editor ran, so the editor's save may have gone into the file it links
+// to: in the working directory, a symbolic or hard link (refuseCwdLink),
+// and elsewhere a symbolic link where there was none. Only you, or root, can
+// put one there (sharedDir), so it can only be a mistake, but the file it
+// links to is one of yours. The file being another than it was isn't one:
+// an editor that saves a new file and renames it over the old, as vim does
+// by default, makes it so.
+func (e *ConfigEdit) stillThere() error {
+	if e.cwd {
+		if err := refuseCwdLink(e.Path); err != nil {
+			return fmt.Errorf("%s became a link while you edited it, so your editor may have saved into the file it "+
+				"links to; check that file: %w", e.Path, err)
+		}
+	} else if li, err := os.Lstat(e.Path); err == nil && !e.link && li.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("%s became a symbolic link while you edited it, so your editor may have saved into the file "+
+			"it links to; check that file", e.Path)
+	}
+	now, err := editedFile(e.Path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("%s is gone after the edit: it was removed while you edited it, or your editor saved it "+
+			"elsewhere", e.Path)
+	case err != nil:
+		return fmt.Errorf("check %s after the edit: %w", e.Path, err)
+	case !now.Mode().IsRegular():
+		return fmt.Errorf("%s isn't a regular file after the edit", e.Path)
+	}
 	return nil
 }
 
 // kept is err, saying where the edit is kept.
 func (e *ConfigEdit) kept(err error) error {
-	return fmt.Errorf("%w; your edit is kept at %s", err, e.Copy)
+	return fmt.Errorf("%w; your edit is kept at %s", err, e.Edited)
 }
 
 // writeBack writes edited to Path, while it is the file the edit started

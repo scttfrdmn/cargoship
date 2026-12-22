@@ -123,11 +123,9 @@ func TestEditConfig_OpensTheActiveConfigFile(t *testing.T) {
 
 	data, err := os.ReadFile(got)
 	require.NoError(t, err, "the editor never ran")
-	// #2709 review round 6, 2: a private copy of it, named as it is, which
-	// is written back to it.
-	opened := strings.TrimSpace(string(data))
-	assert.Equal(t, filepath.Base(active), filepath.Base(opened))
-	assert.True(t, strings.HasPrefix(filepath.Base(filepath.Dir(opened)), "cargoship-edit-"), "%s", opened)
+	// #2709 review round 7, 1: the file itself, in a home only you can
+	// change, as v0.54.0 had it.
+	assert.Equal(t, active, strings.TrimSpace(string(data)))
 	t.Setenv("EDITOR", writeEditor(t, "aws:\n  region: eu-west-1\n"))
 	require.NoError(t, editConfig())
 	edited, err := os.ReadFile(active)

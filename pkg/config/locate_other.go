@@ -43,3 +43,10 @@ func untrustedConfig(_ *os.File, _ os.FileInfo) string {
 func keepOwner(_ string, _ os.FileInfo, _ int, _ func(name string, uid, gid int) error) error {
 	return nil
 }
+
+// sharedDir reports whether a user other than you can put a link at a path
+// in directory dir while config --edit's editor runs (#2709 review round 7,
+// 1). Not here, where the working directory's config isn't read.
+func sharedDir(string) bool {
+	return false
+}
