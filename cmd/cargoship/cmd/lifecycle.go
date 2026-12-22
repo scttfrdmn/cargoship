@@ -741,6 +741,12 @@ type tagExistingReport struct {
 	// uploads here, in no upload's root, that --allow-outside-objects tags,
 	// or would in a dry run (#2770). They are counted among Objects.
 	OutsideObjects []string `json:"outside_objects,omitempty"`
+	// KeptObjects are the objects the manifests name that it left untagged,
+	// in a dry run too, as each may not be the naming upload's, and why
+	// (#2770; the #2777 review, round 2): the rest are tagged, and the run
+	// fails. Those that are named are counted among Objects, and not among
+	// Failed.
+	KeptObjects []keptObject `json:"kept_objects,omitempty"`
 }
 
 func newLifecycleTagExistingCmd() *cobra.Command {
@@ -762,30 +768,34 @@ references, resolved against the prefix the manifest was read from. Manifests
 are never tagged. Tags already on an object are kept. Objects that already carry
 the tag are left alone, so running it again is safe.
 
-Before it tags anything, in a dry run too, it refuses, exits 1, and names each
-object, when one it would tag is outside the roots of the uploads whose
-manifests name it (each one's uploads/<id>/, and its root under the prefix
-with its // or . or .. collapsed, where a direct upload before v0.52.0 stored
-its files, and a resume kept copies of them; one in another upload's root
-that upload's manifest doesn't name is outside them) and S3 stores it there,
-at the key a
-manifest names or at another key restore reads it at, such as the key a
-release before #1637 read a chunk at, or at such a copy
-(https://github.com/scttfrdmn/cargoship/issues/2770): in no upload's
-root, another upload's manifest object, or in the root of an upload whose
-manifest is stored there, at any depth. A manifest planted under the prefix by
-anyone who may write there can name any object of the bucket, and every
-lifecycle rule that selects the tag transitions or expires what carries it. A
-direct upload before v0.31.0 stored each file at <prefix>/<path>, and a
-balance --execute of a release from v0.42.0 to v0.51.1 stored the chunks it
-made at the key such a release read them at, under the prefix "uploads" or in
-a bucket named "uploads": once you have checked that the manifests are
-genuine, --allow-outside-objects tags those in no upload's root, and names
-each. It never tags another upload's, nor one in the root of an upload of a
-dataset inside the prefix that holds no manifest yet, as a run still storing
-it may not: it reports each as failed, and tags the rest. One in the uploads/<id>/ of another upload here whose root holds no
-manifest is an upload's a prune deleted, which a version that prune compacted
-names, and is tagged. One that already carries the tag refuses nothing.
+Before it tags anything, in a dry run too, it judges each object it would tag
+outside the roots of the uploads whose manifests name it (each one's
+uploads/<id>/, and its root under the prefix with its // or . or .. collapsed,
+where a direct upload before v0.52.0 stored its files, and a resume kept copies
+of them; one in another upload's root that upload's manifest doesn't name is
+outside them), where S3 stores it: at the key a manifest names, at another key
+restore reads it at, such as the key a release before #1637 read a chunk at, or
+at such a copy (https://github.com/scttfrdmn/cargoship/issues/2770). A manifest
+planted under the prefix by anyone who may write there can name any object of
+the bucket, and every lifecycle rule that selects the tag transitions or expires
+what carries it. Each such object that isn't provably the naming upload's is
+kept untagged and named, with why, in the report and in --json's kept_objects,
+and the rest are tagged; the run then exits 1. One in the uploads/<id>/ of
+another upload here whose root holds no manifest
+is tagged only when a manifest that names it records that a prune compacted it,
+which names its pruned ancestors' objects in their roots: otherwise it may be an
+upload's still storing, which has saved no manifest yet. One in the root of an
+upload here whose manifest can't be read is kept.
+
+A direct upload before v0.31.0 stored each file at <prefix>/<path>, and a
+balance --execute of a release from v0.42.0 to v0.51.1 stored the chunks it made
+at the key such a release read them at, under the prefix "uploads" or in a
+bucket named "uploads": once you have checked that the manifests are genuine,
+--allow-outside-objects tags those in no upload's root, and names each. It
+changes nothing else: one in the root of another upload, whose manifest is
+stored there at any depth, or of an upload of a dataset inside the prefix that
+holds no manifest yet, is kept with it too. One that already carries the tag is
+left as it is.
 
 Under a prefix with an interior // or a . or .. segment, it also tags the copy
 of each direct-mode file that a resume kept where a direct upload before
@@ -794,8 +804,8 @@ another upload's. A lifecycle rule on S3_URL doesn't reach those copies. A
 root of them S3 denies listing is reported, and its copies left untagged.
 
 It exits non-zero if any manifest can't be read, any object can't be tagged or
-a root of those copies can't be listed for another reason, after tagging
-everything it could. The identity needs s3:ListBucket,
+is kept untagged, or a root of those copies can't be listed for another reason,
+after tagging everything it could. The identity needs s3:ListBucket,
 s3:GetObject, s3:GetObjectTagging and s3:PutObjectTagging (and kms:Decrypt for
 encrypted manifests). --dry-run needs no write access.
 
@@ -832,11 +842,8 @@ Examples:
 				report.UnreadableUploads = append(report.UnreadableUploads, fmt.Sprintf("%s: %v", u.UploadID, u.Err))
 			}
 			// #2770: judged before anything is tagged, in a dry run too.
-			objects, outside, err := judgeTaggedOutside(ctx, s3Client, bucket, prefix, manifests,
+			objects, outside := judgeTaggedOutside(ctx, s3Client, bucket, prefix, manifests, unreadable,
 				dataObjectKeys(manifests, prefix), allowOutside)
-			if err != nil {
-				return err
-			}
 			report.OutsideObjects = outside
 			tagExistingObjects(ctx, s3Client, bucket, objects, dryRun, report)
 
@@ -872,8 +879,7 @@ Examples:
 // #2770: by are the uploads whose manifests name key, and prior is its
 // PriorObjectKey (#1637), "" for none. located is where judgeTaggedOutside
 // found it, for one it judged, which tagDataObject tags it at, and kept why
-// it is not tagged at all: another upload's, outside the roots of the
-// uploads here.
+// it is not tagged at all, as it may not be the naming upload's.
 type dataObject struct {
 	key          string
 	alts         []string
@@ -885,7 +891,7 @@ type dataObject struct {
 	by           []string
 	prior        string
 	located      *locatedObject
-	kept         string
+	kept         *keptObject
 }
 
 // dataObjectKeys returns the distinct data objects the manifests reference:
@@ -983,6 +989,17 @@ func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string
 		tagged, already bool
 		err             error
 	}
+	// #2770: one judgeTaggedOutside kept is named, and not tagged.
+	objects = slices.DeleteFunc(slices.Clone(objects), func(o dataObject) bool {
+		if o.kept == nil {
+			return false
+		}
+		if o.copyRoot == "" {
+			report.Objects++
+		}
+		report.KeptObjects = append(report.KeptObjects, *o.kept)
+		return true
+	})
 	// One for every worker, so each root a prior key is in is listed once
 	// (#1691), not once per object.
 	stored := manifest.NewStoredUploads(api, bucket)
@@ -1117,8 +1134,8 @@ func storedCopies(ctx context.Context, api objectTaggingAPI, stored *manifest.St
 // (o.located), which it judged, and not where it may be by now, with the
 // tags it has there then; one it kept (o.kept) isn't tagged.
 func tagDataObject(ctx context.Context, api objectTaggingAPI, stored *manifest.StoredUploads, bucket string, o dataObject, dryRun bool) (bool, error) {
-	if o.kept != "" {
-		return false, errors.New(o.kept)
+	if o.kept != nil {
+		return false, errors.New(o.kept.Reason)
 	}
 	if o.root {
 		return false, fmt.Errorf("stored by a release before v0.52.0 under the prefix with its // or . or .. collapsed, "+
@@ -1222,6 +1239,13 @@ func printTagExistingReport(w io.Writer, r *tagExistingReport, asJSON bool) erro
 	for _, f := range r.Failures {
 		_, _ = fmt.Fprintf(w, "    %s\n", f)
 	}
+	if n := len(r.KeptObjects); n > 0 {
+		// #2770; the #2777 review, round 2.
+		_, _ = fmt.Fprintf(w, "  %-16s %d, of the objects above, not tagged: each may not be the naming upload's\n", "kept:", n)
+		for _, k := range r.KeptObjects {
+			_, _ = fmt.Fprintf(w, "    %s\n", keptLine(r.Bucket, k))
+		}
+	}
 	if n := len(r.OutsideObjects); n > 0 {
 		// #2770.
 		_, _ = fmt.Fprintf(w, "  %-16s %d, of the objects above, in no upload's root, outside the roots of the uploads "+
@@ -1276,6 +1300,9 @@ func tagExistingError(r *tagExistingReport, unreadable []unreadableManifest) err
 	if r.CleanedCopiesFailed > 0 { // #2147 review, L2: counted apart, and failing as before
 		parts = append(parts, fmt.Sprintf("%d of %d copies of the uploads' files under the prefix with its // or . or .. "+
 			"collapsed could not be tagged", r.CleanedCopiesFailed, r.CleanedCopies))
+	}
+	if len(r.KeptObjects) > 0 { // #2770; the #2777 review, round 2
+		parts = append(parts, keptSummary(r.Bucket, r.Prefix, r.KeptObjects))
 	}
 	if len(unreadable) > 0 {
 		parts = append(parts, fmt.Sprintf("%d manifest(s) could not be read, so their objects were not tagged: %s",

@@ -25,32 +25,46 @@ func noneTagged2770(t *testing.T, e *uploadEmulator, what string) {
 	}
 }
 
-// TestTagExisting_RefusesAPlantedManifestsObjectsOutsideItsRoots pins
+// TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots pins
 // #2770. lifecycle tag-existing tagged every key a manifest under the prefix
 // names, and a chunk's prior key (#1637) when the chunk isn't at its key, so
 // a manifest planted by anyone who may PutObject there had the operator's
 // tag-existing tag any object under the prefix, or, from a bucket root, any
 // object of the bucket, and exit 0: every lifecycle rule that selects the
-// tag then transitioned or expired it. Now it refuses, exit 1, in a dry run
-// too, and tags nothing, naming the first object, quoted, and each.
-// --allow-outside-objects tags one in no upload's root, as a direct upload
-// before v0.31.0 stored its files there; it never tags another upload's.
-func TestTagExisting_RefusesAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) {
+// tag then transitioned or expired it. Now it keeps that object untagged, in
+// a dry run too, names it and why, quoted first in the error, tags the rest
+// (the #2777 review, round 2) and exits 1. --allow-outside-objects tags one
+// in no upload's root, as a direct upload before v0.31.0 stored its files
+// there; it never tags another upload's.
+func TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) {
 	const line = "cargoship-test 2770 tag-existing ................................\n"
-	refused := func(t *testing.T, e *uploadEmulator, prefix string, args []string, first string, want ...string) {
+	kept := func(t *testing.T, e *uploadEmulator, prefix string, args []string, first string, outside bool, want ...string) {
 		t.Helper()
 		out, err := e.tagExisting(t, prefix, args...)
 		t.Log(out)
 		require.Error(t, err, "%v:\n%s", args, out)
 		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
-		assert.ErrorContains(t, err, "refusing to tag the data objects under s3://"+e.bucket+"/"+prefix+", so nothing was "+
-			"tagged", "%v", args)
+		assert.ErrorContains(t, err, "the manifests under s3://"+e.bucket+"/"+prefix+" name were kept untagged", "%v", args)
 		assert.ErrorContains(t, err, fmt.Sprintf("the first %q", "s3://"+e.bucket+"/"+first), "%v", args)
-		assert.ErrorContains(t, err, "--allow-outside-objects", "%v", args)
-		for _, w := range want {
-			assert.ErrorContains(t, err, w, "%v", args)
+		if outside {
+			assert.ErrorContains(t, err, "--allow-outside-objects tags those", "%v", args)
 		}
-		noneTagged2770(t, e, fmt.Sprint(args))
+		for _, w := range want {
+			assert.Contains(t, out, w, "%v", args)
+		}
+		assert.Empty(t, e.tags(t, first)[lifecycle.ChunkTagKey], "%v: %s must not be tagged", args, first)
+		if len(args) > 0 && args[0] == "--dry-run" {
+			noneTagged2770(t, e, fmt.Sprint(args))
+		}
+	}
+	// restTagged checks that every other object m names is tagged.
+	restTagged := func(t *testing.T, e *uploadEmulator, prefix string, m *manifest.Manifest, victim string) {
+		t.Helper()
+		for _, o := range dataObjectKeys([]*manifest.Manifest{m}, prefix) {
+			if o.key != victim {
+				assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, o.key)[lifecycle.ChunkTagKey], "%s must be tagged", o.key)
+			}
+		}
 	}
 
 	t.Run("named directly", func(t *testing.T) {
@@ -65,9 +79,10 @@ func TestTagExisting_RefusesAPlantedManifestsObjectsOutsideItsRoots(t *testing.T
 		e.plantKey2653(t, m, "notes/keep.txt")
 
 		for _, args := range [][]string{{"--dry-run"}, nil} {
-			refused(t, e, prefix, args, victim,
-				"- s3://"+e.bucket+"/"+victim+", named by upload "+m.UploadID+": in no upload's root")
+			kept(t, e, prefix, args, victim, true,
+				"s3://"+e.bucket+"/"+victim+", named by upload "+m.UploadID+": it is in no upload's root")
 		}
+		restTagged(t, e, prefix, m, victim)
 		out, err := e.tagExisting(t, prefix, "--allow-outside-objects")
 		require.NoError(t, err, out)
 		assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, victim)[lifecycle.ChunkTagKey], "the flag tags it:\n%s", out)
@@ -90,17 +105,14 @@ func TestTagExisting_RefusesAPlantedManifestsObjectsOutsideItsRoots(t *testing.T
 		victim := manifest.ResolveObjectKey(nested, e.bucket, subs[0].Chunks[0].S3Key)
 		require.True(t, strings.HasPrefix(victim, nested+"/uploads/"+subs[0].UploadID+"/"), victim)
 		e.plantKey2653(t, m, strings.TrimPrefix(victim, prefix+"/"))
-		root := "s3://" + e.bucket + "/" + nested + "/uploads/" + subs[0].UploadID + "/"
+		root := nested + "/uploads/" + subs[0].UploadID + "/"
 
-		for _, args := range [][]string{{"--dry-run"}, nil} {
-			refused(t, e, prefix, args, victim,
-				"- s3://"+e.bucket+"/"+victim+", named by upload "+m.UploadID+": in "+root+", the root of an upload "+
-					"whose manifest is stored there")
+		for _, args := range [][]string{{"--dry-run"}, nil, {"--allow-outside-objects"}} {
+			kept(t, e, prefix, args, victim, false,
+				"s3://"+e.bucket+"/"+victim+", named by upload "+m.UploadID+": the object there may be another "+
+					"upload's (one is stored at "+root+")")
 		}
-		out, err := e.tagExisting(t, prefix, "--allow-outside-objects")
-		require.Error(t, err, "the flag never tags another upload's object:\n%s", out)
-		assert.Empty(t, e.tags(t, victim)[lifecycle.ChunkTagKey], "the nested dataset's chunk must not be tagged:\n%s", out)
-		assert.Contains(t, out, "may be another upload's", "it says why")
+		restTagged(t, e, prefix, m, victim)
 
 		// #2777 review, 4: nor while that upload's root holds no manifest,
 		// as a run still storing it has saved none yet (#1691).
@@ -109,10 +121,8 @@ func TestTagExisting_RefusesAPlantedManifestsObjectsOutsideItsRoots(t *testing.T
 				e.deleteKeys(t, k)
 			}
 		}
-		out, err = e.tagExisting(t, prefix, "--allow-outside-objects")
-		require.Error(t, err, "the flag never tags an upload's object with no manifest yet:\n%s", out)
-		assert.Empty(t, e.tags(t, victim)[lifecycle.ChunkTagKey], "the nested dataset's chunk must not be tagged:\n%s", out)
-		assert.Contains(t, out, "the root of an upload of a dataset inside the prefix, which holds no manifest yet")
+		kept(t, e, prefix, []string{"--allow-outside-objects"}, victim, false,
+			"the root of an upload of a dataset inside the prefix, which holds no manifest yet")
 	})
 
 	t.Run("through a chunk's prior key", func(t *testing.T) {
@@ -133,16 +143,18 @@ func TestTagExisting_RefusesAPlantedManifestsObjectsOutsideItsRoots(t *testing.T
 		planted := e.plantPriorKey2663(t, v1, victim)
 
 		for _, args := range [][]string{{"--dry-run"}, nil} {
-			refused(t, e, "", args, victim,
-				"- s3://"+e.bucket+"/"+victim+", the key a release before #1637 read s3://"+e.bucket+"/uploads/"+
-					planted.UploadID+"/"+victim+" at, which upload "+planted.UploadID+" names: in no upload's root",
-				"a balance --execute of a release from v0.42.0 to v0.51.1 stored the chunks it made at the key such a "+
-					"release read them at")
+			kept(t, e, "", args, victim, true,
+				"s3://"+e.bucket+"/"+victim+", the key a release before #1637 read s3://"+e.bucket+"/uploads/"+
+					planted.UploadID+"/"+victim+" at, which upload "+planted.UploadID+" names: it is in no upload's root")
+			_, err := e.tagExisting(t, "", args...)
+			assert.ErrorContains(t, err, "a balance --execute of a release from v0.42.0 to v0.51.1 stored the chunks it "+
+				"made at the key such a release read them at")
 		}
+		restTagged(t, e, "", v1, "")
 		out, err := e.tagExisting(t, "", "--allow-outside-objects")
 		if err != nil {
 			// The planted version's other chunks aren't stored.
-			assert.NotContains(t, err.Error(), "refusing", out)
+			assert.NotContains(t, err.Error(), "kept untagged", out)
 		}
 		assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, victim)[lifecycle.ChunkTagKey], "the flag tags it:\n%s", out)
 	})

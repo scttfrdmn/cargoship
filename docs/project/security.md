@@ -731,17 +731,26 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   had the operator's tag-existing tag any object under the prefix, or, from a
   bucket root, any object of the bucket, and exit `0`
   ([#2770](https://github.com/scttfrdmn/cargoship/issues/2770)). Since
-  v0.55.0, before it tags anything, in a dry run too, it refuses (exit `1`)
-  when an object it would tag is outside the roots of the uploads whose
-  manifests name it (their `uploads/<id>/`, and their root under the prefix
-  with its `//`, `.` or `..` collapsed, where a direct upload before v0.52.0
-  stored its files; an object in another upload's root that its manifest
-  doesn't name is outside them) and S3 stores it there, at the key a manifest names
-  or at another key restore reads it at: in no upload's root, another
-  upload's manifest object, or in the root of an upload whose manifest is
-  stored there, at any depth. The refusal names the first object, quoted,
-  and each. A chunk's pre-#1637 key outside those roots is refused as any
-  other, with no exemption for the layout of a balance before #1637
+  v0.55.0, before it tags anything, in a dry run too, it judges each object
+  it would tag outside the roots of the uploads whose manifests name it
+  (their `uploads/<id>/`, and their root under the prefix with its `//`, `.`
+  or `..` collapsed, where a direct upload before v0.52.0 stored its files;
+  an object in another upload's root that its manifest doesn't name is
+  outside them), where S3 stores it, at the key a manifest names or at
+  another key restore reads it at. Tagging is idempotent, unlike a prune's
+  deletes, so each object is judged on its own: one that isn't provably the
+  naming upload's is kept untagged and named, with why, in the report and in
+  `--json`'s `kept_objects`, the rest are tagged, and the run exits `1`. The
+  error names the first kept object, quoted. An object in the
+  `uploads/<id>/` of another upload under the prefix whose root holds no
+  manifest is tagged only when a manifest that names it records that a prune
+  compacted it (its compaction record, or the backup a prune before v0.55.0
+  keeps beside it), as such a version names its pruned ancestors' objects in
+  their roots; otherwise it may be an upload's still storing, which has saved
+  no manifest yet, and it is kept. So is one in the root of an upload under
+  the prefix whose manifest can't be read. A chunk's pre-#1637 key outside
+  those roots is judged as any other, with no exemption for the layout of a
+  balance before #1637
   ([#2769](https://github.com/scttfrdmn/cargoship/issues/2769)): a planted
   manifest places that key by the prefix and bucket it records. A direct
   upload before v0.31.0 stored each file at `<prefix>/<path>`, and a
@@ -749,14 +758,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   it made at that key, under the prefix `uploads` or in a bucket named
   `uploads`: once you have checked that the manifests are genuine,
   `--allow-outside-objects` tags those in no upload's root and names each.
-  An object that already carries the tag refuses nothing, so a later run
-  needs no flag. No flag tags another upload's object, nor one in the root
-  of an upload of a dataset inside the prefix that holds no manifest yet, as
-  a run still storing it may not: it is reported as failed, and the rest are
-  tagged. One in the `uploads/<id>/` of another
-  upload under the prefix whose root holds no manifest is taken for a
-  version a prune removed, whose objects the version it compacted names,
-  and is tagged, as prune deletes it.
+  An object that already carries the tag fails nothing, so a later run needs
+  no flag. The flag changes nothing else: an object in another upload's root,
+  or in the root of an upload of a dataset inside the prefix that holds no
+  manifest yet, as a run still storing it may not, is kept with it too. A
+  compaction record is in the manifest, so a planted manifest can claim one
+  as it can claim any key: the check keeps a plain plant off an upload still
+  storing, not one written to pass it.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
   version that builds on a version whose manifest is encrypted is judged against

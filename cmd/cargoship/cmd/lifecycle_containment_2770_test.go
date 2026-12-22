@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,65 +23,108 @@ func (unlistedTagging) ListObjectsV2(context.Context, *s3.ListObjectsV2Input, ..
 	return nil, errors.New("SlowDown")
 }
 
+// taggingKept returns the objects of judged that judgeTaggedOutside kept, by key.
+func taggingKept(judged []dataObject) map[string]*keptObject {
+	kept := map[string]*keptObject{}
+	for _, o := range judged {
+		if o.kept != nil {
+			kept[o.key] = o.kept
+		}
+	}
+	return kept
+}
+
+// storedTags2770 is the tags of keys stored with none.
+func storedTags2770(keys ...string) map[string]map[string]string {
+	tags := map[string]map[string]string{}
+	for _, k := range keys {
+		tags[k] = map[string]string{}
+	}
+	return tags
+}
+
+// chunkedManifest2770 is a manifest of upload id under prefix naming keys
+// as its chunks.
+func chunkedManifest2770(prefix, id string, keys ...string) *manifest.Manifest {
+	m := &manifest.Manifest{UploadID: id, Bucket: "b", Prefix: prefix}
+	for _, k := range keys {
+		m.Chunks = append(m.Chunks, manifest.ChunkEntry{S3Key: k})
+	}
+	return m
+}
+
 // TestJudgeTaggedOutside pins #2770: tag-existing judges, before it tags
 // anything, each object the manifests name that it would tag outside the
-// roots of the uploads whose manifests it read, where S3 stores it. One in
-// no upload's root, or another upload's, refuses the run; with
-// --allow-outside-objects the first is tagged and named, and the other
-// kept. One in the root of an upload of the prefix that holds no manifest, a
-// pruned version's, one that already carries the tag, and one S3 doesn't
-// store refuse nothing.
+// roots of the uploads whose manifests it read, where S3 stores it. The
+// #2777 review, round 2: each on its own. One in no upload's root, or
+// another upload's, is kept, and the rest are tagged; with
+// --allow-outside-objects the first is tagged and named, and the other kept.
+// One in the root of an upload of the prefix that holds no manifest is a
+// pruned version's, and tagged, only when a manifest that names it records
+// a compaction (finding 2), and one in the root of an upload whose manifest
+// can't be read is kept (finding 1). One that already carries the tag, and
+// one S3 doesn't store, are left to the tagging pass.
 func TestJudgeTaggedOutside(t *testing.T) {
 	const prefix = "p"
 	chunk := map[string]string{lifecycle.ChunkTagKey: lifecycle.ChunkTagValue}
-	m := func(id string, keys ...string) *manifest.Manifest {
-		mf := &manifest.Manifest{UploadID: id, Bucket: "b", Prefix: prefix}
-		for _, k := range keys {
-			mf.Chunks = append(mf.Chunks, manifest.ChunkEntry{S3Key: k})
-		}
-		return mf
+	m := func(id string, keys ...string) *manifest.Manifest { return chunkedManifest2770(prefix, id, keys...) }
+	compaction := func(m *manifest.Manifest) *manifest.Manifest {
+		m.Compaction = &manifest.CompactionRecord{CargoshipVersion: "0.55.0"}
+		return m
 	}
+	const pruned = "p/uploads/u1/shard-0/chunk-0.tar.zst"
 	for _, tc := range []struct {
-		name     string
-		ms       []*manifest.Manifest
-		stored   map[string]map[string]string
-		unlisted bool
-		allow    bool
-		// refused is the start of the refusal, "" for none; outside the
-		// keys tagged outside the roots, and kept the key whose object is
-		// kept with why.
-		refused, keptKey, kept string
-		outside                []string
+		name       string
+		ms         []*manifest.Manifest
+		unreadable []string
+		stored     map[string]map[string]string
+		unlisted   bool
+		allow      bool
+		// kept is, by key, the start of why its object is kept; outsideKept
+		// those of them in no upload's root; outside the keys tagged in no
+		// upload's root.
+		kept        map[string]string
+		outsideKept []string
+		outside     []string
 	}{
 		{name: "inside the roots", ms: []*manifest.Manifest{m("u1", "uploads/u1/shard-0/chunk-0.tar.zst")},
-			stored: map[string]map[string]string{"p/uploads/u1/shard-0/chunk-0.tar.zst": {}}},
-		{name: "a pruned version's root, which holds no manifest",
+			stored: storedTags2770(pruned)},
+		{name: "a root that holds no manifest, named by a version that records no compaction",
+			ms: []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")}, stored: storedTags2770(pruned),
+			kept: map[string]string{pruned: "its root, s3://b/p/uploads/u1/, holds no manifest yet: an upload still storing"}},
+		{name: "a pruned version's root, named by a compaction",
+			ms: []*manifest.Manifest{compaction(m("u2", "uploads/u1/shard-0/chunk-0.tar.zst"))}, stored: storedTags2770(pruned)},
+		{name: "a pruned version's root, named by a compaction a prune before v0.55.0 stored",
 			ms:     []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")},
-			stored: map[string]map[string]string{"p/uploads/u1/shard-0/chunk-0.tar.zst": {}}},
+			stored: storedTags2770(pruned, "p/uploads/u2/manifest.json.gz"+manifest.CompactionBackupSuffix)},
+		{name: "a root that holds no manifest, with the flag", allow: true,
+			ms: []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")}, stored: storedTags2770(pruned),
+			kept: map[string]string{pruned: "its root, s3://b/p/uploads/u1/, holds no manifest yet"}},
+		{name: "the root of an upload whose manifest can't be read",
+			ms: []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")}, unreadable: []string{"u1"},
+			stored: storedTags2770(pruned, "p/uploads/u1/manifest.json.gz"),
+			kept: map[string]string{pruned: "it is in s3://b/p/uploads/u1/, the root of upload u1 here, whose manifest " +
+				"can't be read"}},
 		{name: "another upload's root, which holds its manifest",
-			ms: []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")},
-			stored: map[string]map[string]string{"p/uploads/u1/shard-0/chunk-0.tar.zst": {},
-				"p/uploads/u1/manifest.json.gz": {}},
-			refused: `the first "s3://b/p/uploads/u1/shard-0/chunk-0.tar.zst"`},
-		{name: "another upload's root, with the flag",
-			ms: []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")},
-			stored: map[string]map[string]string{"p/uploads/u1/shard-0/chunk-0.tar.zst": {},
-				"p/uploads/u1/manifest.json.gz": {}},
-			allow: true, keptKey: "p/uploads/u1/shard-0/chunk-0.tar.zst", kept: "may be another upload's (one is stored at p/uploads/u1/)"},
-		{name: "in no upload's root", ms: []*manifest.Manifest{m("u1", "notes/x")},
-			stored:  map[string]map[string]string{"p/notes/x": {}},
-			refused: `the first "s3://b/p/notes/x"`},
+			ms: []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")}, stored: storedTags2770(pruned, "p/uploads/u1/manifest.json.gz"),
+			kept: map[string]string{pruned: "the object there may be another upload's (one is stored at p/uploads/u1/)"}},
+		{name: "another upload's root, with the flag", allow: true,
+			ms: []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")}, stored: storedTags2770(pruned, "p/uploads/u1/manifest.json.gz"),
+			kept: map[string]string{pruned: "the object there may be another upload's (one is stored at p/uploads/u1/)"}},
+		{name: "in no upload's root", ms: []*manifest.Manifest{m("u1", "notes/x")}, stored: storedTags2770("p/notes/x"),
+			kept: map[string]string{"p/notes/x": "it is in no upload's root"}, outsideKept: []string{"p/notes/x"}},
 		{name: "in no upload's root, with the flag", ms: []*manifest.Manifest{m("u1", "notes/x")},
-			stored: map[string]map[string]string{"p/notes/x": {}}, allow: true, outside: []string{"p/notes/x"}},
+			stored: storedTags2770("p/notes/x"), allow: true, outside: []string{"p/notes/x"}},
 		{name: "already tagged", ms: []*manifest.Manifest{m("u1", "notes/x")},
 			stored: map[string]map[string]string{"p/notes/x": chunk}},
-		{name: "not stored", ms: []*manifest.Manifest{m("u1", "notes/x")}, stored: map[string]map[string]string{}},
+		{name: "not stored", ms: []*manifest.Manifest{m("u1", "notes/x")}, stored: storedTags2770()},
 		{name: "a root that can't be listed", ms: []*manifest.Manifest{m("u1", "sub/uploads/u9/x")},
-			stored: map[string]map[string]string{"p/sub/uploads/u9/x": {}}, unlisted: true,
-			keptKey: "p/sub/uploads/u9/x", kept: "can't check whether another upload stores it: list s3://b/p/sub/uploads/u9/manifest.: SlowDown"},
+			stored: storedTags2770("p/sub/uploads/u9/x"), unlisted: true,
+			kept: map[string]string{"p/sub/uploads/u9/x": "can't check whether another upload stores it: list " +
+				"s3://b/p/sub/uploads/u9/manifest.: SlowDown"}},
 		{name: "a rooted upload's own rooted root",
 			ms:     []*manifest.Manifest{{UploadID: "u1", Bucket: "b", Prefix: "/p", Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u1/shard-0/chunk-0.tar.zst"}}}},
-			stored: map[string]map[string]string{"/p/uploads/u1/shard-0/chunk-0.tar.zst": {}}},
+			stored: storedTags2770("/p/uploads/u1/shard-0/chunk-0.tar.zst")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeTagging{tags: tc.stored}
@@ -88,24 +132,22 @@ func TestJudgeTaggedOutside(t *testing.T) {
 			if tc.unlisted {
 				api = unlistedTagging{f}
 			}
-			objects := dataObjectKeys(tc.ms, prefix)
-			judged, outside, err := judgeTaggedOutside(context.Background(), api, "b", prefix, tc.ms, objects, tc.allow)
-			assert.Empty(t, f.puts, "nothing is tagged")
-			if tc.refused != "" {
-				require.Error(t, err)
-				assert.ErrorContains(t, err, "refusing to tag the data objects under s3://b/p, so nothing was tagged")
-				assert.ErrorContains(t, err, tc.refused)
-				return
+			var unreadable []unreadableManifest
+			for _, id := range tc.unreadable {
+				unreadable = append(unreadable, unreadableManifest{UploadID: id, Err: errors.New("corrupt")})
 			}
-			require.NoError(t, err)
+			objects := dataObjectKeys(tc.ms, prefix)
+			judged, outside := judgeTaggedOutside(context.Background(), api, "b", prefix, tc.ms, unreadable, objects, tc.allow)
+			assert.Empty(t, f.puts, "nothing is tagged")
 			assert.Equal(t, tc.outside, outside)
 			require.Len(t, judged, len(objects))
-			for _, o := range judged {
-				if o.key == tc.keptKey {
-					assert.Contains(t, o.kept, tc.kept)
-					continue
-				}
-				assert.Empty(t, o.kept, "%s", o.key)
+			kept := taggingKept(judged)
+			assert.Len(t, kept, len(tc.kept), "%v", kept)
+			for key, why := range tc.kept {
+				require.Contains(t, kept, key)
+				assert.True(t, strings.HasPrefix(kept[key].Reason, why), "%s: %s", key, kept[key].Reason)
+				assert.Equal(t, slices.Contains(tc.outsideKept, key), kept[key].Outside, "%s", key)
+				assert.Equal(t, tc.ms[0].UploadID, kept[key].NamedBy[0])
 			}
 		})
 	}
@@ -133,10 +175,45 @@ func TestTagDataObject_TagsWhereItWasJudged(t *testing.T) {
 	assert.Empty(t, f.puts, "not tagged at another key")
 
 	f.puts = nil
-	_, err = tagDataObject(context.Background(), f, stored, "b", dataObject{key: "p/notes/x", kept: "kept"}, false)
+	_, err = tagDataObject(context.Background(), f, stored, "b", dataObject{key: "p/notes/x", kept: &keptObject{Reason: "kept"}}, false)
 	require.EqualError(t, err, "kept")
 	assert.Empty(t, f.puts)
 	assert.Empty(t, f.tags["p/notes/x"][lifecycle.ChunkTagKey], fmt.Sprint(f.tags))
+}
+
+// TestTagExistingObjects_NamesTheKeptAndTagsTheRest pins the #2777 review,
+// round 2: an object judgeTaggedOutside kept is named in the report, with
+// why, counted among the objects and not among the failures, and every
+// other is tagged; the run's error names the first kept, quoted, and how
+// many.
+func TestTagExistingObjects_NamesTheKeptAndTagsTheRest(t *testing.T) {
+	f := &fakeTagging{tags: storedTags2770("p/uploads/u1/a", "p/notes/x")}
+	objects := []dataObject{{key: "p/notes/x", by: []string{"u1"},
+		kept: &keptObject{Key: "p/notes/x", NamedBy: []string{"u1"}, Reason: "it is in no upload's root", Outside: true}},
+		{key: "p/uploads/u1/a", by: []string{"u1"}}}
+	report := &tagExistingReport{Bucket: "b", Prefix: "p"}
+	tagExistingObjects(context.Background(), f, "b", objects, false, report)
+	assert.Equal(t, []string{"p/uploads/u1/a"}, f.puts, "the rest are tagged")
+	assert.Equal(t, 2, report.Objects)
+	assert.Equal(t, 1, report.Tagged)
+	assert.Zero(t, report.Failed)
+	require.Len(t, report.KeptObjects, 1)
+	assert.Equal(t, "p/notes/x", report.KeptObjects[0].Key)
+
+	var out strings.Builder
+	require.NoError(t, printTagExistingReport(&out, report, false))
+	assert.Contains(t, out.String(), "kept:            1")
+	assert.Contains(t, out.String(), "s3://b/p/notes/x, named by upload u1: it is in no upload's root")
+	out.Reset()
+	require.NoError(t, printTagExistingReport(&out, report, true))
+	assert.Contains(t, out.String(), `"kept_objects"`)
+	assert.Contains(t, out.String(), `"reason": "it is in no upload's root"`)
+
+	err := tagExistingError(report, nil)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, `1 data object(s) the manifests under s3://b/p name were kept untagged`)
+	assert.ErrorContains(t, err, `the first "s3://b/p/notes/x"`)
+	assert.ErrorContains(t, err, "--allow-outside-objects tags those")
 }
 
 // TestTagDataObject_ReadsTheTagsAgainBeforeItWrites pins #2777 review, 3: an
@@ -180,21 +257,17 @@ func TestJudgeTaggedOutside_JudgesCleanedObjectsAndCopies(t *testing.T) {
 		name, prefix string
 		m            *manifest.Manifest
 		stored       []string
-		refused      string
+		kept         string
 	}{
 		{name: "another upload's copy", prefix: "a//b", m: direct("a//b", "u2", "uploads/u1/files/notes/x"),
-			stored: []string{"a/b/uploads/u1/files/notes/x"}, refused: `the first "s3://b/a/b/uploads/u1/files/notes/x"`},
+			stored: []string{"a/b/uploads/u1/files/notes/x"}, kept: "a/b/uploads/u1/files/notes/x"},
 		{name: "the upload's own copy", prefix: "a//b", m: direct("a//b", "u1", "uploads/u1/files/notes/x"),
 			stored: []string{"a/b/uploads/u1/files/notes/x"}},
 		{name: "the upload's own file under the prefix cleaned", prefix: "x//y",
 			m: direct("x//y", "V", "x/y/uploads/V/files/a.txt"), stored: []string{"x/y/uploads/V/files/a.txt"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tags := map[string]map[string]string{}
-			for _, k := range tc.stored {
-				tags[k] = map[string]string{}
-			}
-			f := &fakeTagging{tags: tags}
+			f := &fakeTagging{tags: storedTags2770(tc.stored...)}
 			ms := []*manifest.Manifest{tc.m}
 			objects := dataObjectKeys(ms, tc.prefix)
 			var keys []string
@@ -202,14 +275,15 @@ func TestJudgeTaggedOutside_JudgesCleanedObjectsAndCopies(t *testing.T) {
 				keys = append(keys, o.key)
 			}
 			require.Subset(t, keys, tc.stored, "the manifest names, or copies, %v", tc.stored)
-			_, _, err := judgeTaggedOutside(context.Background(), f, "b", tc.prefix, ms, objects, false)
-			if tc.refused == "" {
-				require.NoError(t, err)
+			judged, _ := judgeTaggedOutside(context.Background(), f, "b", tc.prefix, ms, nil, objects, false)
+			kept := taggingKept(judged)
+			assert.Empty(t, f.puts)
+			if tc.kept == "" {
+				assert.Empty(t, kept)
 				return
 			}
-			require.Error(t, err)
-			assert.ErrorContains(t, err, tc.refused)
-			assert.Empty(t, f.puts)
+			require.Contains(t, kept, tc.kept)
+			assert.True(t, kept[tc.kept].copied, "it is a copy")
 		})
 	}
 }
@@ -220,55 +294,44 @@ func TestJudgeTaggedOutside_JudgesCleanedObjectsAndCopies(t *testing.T) {
 // manifest doesn't name, as one a planter stored there. A key is inside now
 // only in the root of an upload whose manifest names it. An incremental
 // chain's chunk in an earlier version's root, which that version names, and
-// a pruned version's chunk in its root, which holds no manifest, are tagged
-// as before.
+// a pruned version's chunk in its root, which holds no manifest, named by a
+// compaction, are tagged as before.
 func TestJudgeTaggedOutside_JudgesByTheNamingUploadsRoots(t *testing.T) {
-	const prefix = "p"
-	m := func(id string, keys ...string) *manifest.Manifest {
-		mf := &manifest.Manifest{UploadID: id, Bucket: "b", Prefix: prefix}
-		for _, k := range keys {
-			mf.Chunks = append(mf.Chunks, manifest.ChunkEntry{S3Key: k})
-		}
-		return mf
-	}
-	stored := func(keys ...string) map[string]map[string]string {
-		tags := map[string]map[string]string{}
-		for _, k := range keys {
-			tags[k] = map[string]string{}
-		}
-		return tags
-	}
+	m := func(id string, keys ...string) *manifest.Manifest { return chunkedManifest2770("p", id, keys...) }
+	compacted := m("v3", "uploads/v0/shard-0/chunk-0.tar.zst", "uploads/v3/shard-0/chunk-0.tar.zst")
+	compacted.Compaction = &manifest.CompactionRecord{CargoshipVersion: "0.55.0"}
 	for _, tc := range []struct {
-		name    string
-		ms      []*manifest.Manifest
-		stored  map[string]map[string]string
-		refused string
+		name   string
+		ms     []*manifest.Manifest
+		stored map[string]map[string]string
+		kept   string
 	}{
 		{name: "an orphan in another upload's root",
 			ms: []*manifest.Manifest{m("u1", "uploads/u1/shard-0/chunk-0.tar.zst"),
 				m("u2", "uploads/u2/shard-0/chunk-0.tar.zst", "uploads/u1/shard-0/chunk-orphan.tar.zst")},
-			stored: stored("p/uploads/u1/manifest.json.gz", "p/uploads/u1/shard-0/chunk-0.tar.zst",
+			stored: storedTags2770("p/uploads/u1/manifest.json.gz", "p/uploads/u1/shard-0/chunk-0.tar.zst",
 				"p/uploads/u1/shard-0/chunk-orphan.tar.zst", "p/uploads/u2/manifest.json.gz", "p/uploads/u2/shard-0/chunk-0.tar.zst"),
-			refused: `the first "s3://b/p/uploads/u1/shard-0/chunk-orphan.tar.zst"`},
+			kept: "p/uploads/u1/shard-0/chunk-orphan.tar.zst"},
 		{name: "an incremental chain's chunk in an earlier version's root",
 			ms: []*manifest.Manifest{m("v1", "uploads/v1/shard-0/chunk-0.tar.zst"),
 				m("v2", "uploads/v1/shard-0/chunk-0.tar.zst", "uploads/v2/shard-0/chunk-0.tar.zst")},
-			stored: stored("p/uploads/v1/manifest.json.gz", "p/uploads/v1/shard-0/chunk-0.tar.zst",
+			stored: storedTags2770("p/uploads/v1/manifest.json.gz", "p/uploads/v1/shard-0/chunk-0.tar.zst",
 				"p/uploads/v2/manifest.json.gz", "p/uploads/v2/shard-0/chunk-0.tar.zst")},
-		{name: "a pruned version's chunk",
-			ms:     []*manifest.Manifest{m("v3", "uploads/v0/shard-0/chunk-0.tar.zst", "uploads/v3/shard-0/chunk-0.tar.zst")},
-			stored: stored("p/uploads/v0/shard-0/chunk-0.tar.zst", "p/uploads/v3/manifest.json.gz", "p/uploads/v3/shard-0/chunk-0.tar.zst")},
+		{name: "a pruned version's chunk", ms: []*manifest.Manifest{compacted},
+			stored: storedTags2770("p/uploads/v0/shard-0/chunk-0.tar.zst", "p/uploads/v3/manifest.json.gz", "p/uploads/v3/shard-0/chunk-0.tar.zst")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeTagging{tags: tc.stored}
-			_, _, err := judgeTaggedOutside(context.Background(), f, "b", prefix, tc.ms, dataObjectKeys(tc.ms, prefix), false)
-			if tc.refused == "" {
-				require.NoError(t, err)
+			judged, _ := judgeTaggedOutside(context.Background(), f, "b", "p", tc.ms, nil, dataObjectKeys(tc.ms, "p"), false)
+			kept := taggingKept(judged)
+			if tc.kept == "" {
+				assert.Empty(t, kept)
 				return
 			}
-			require.Error(t, err)
-			assert.ErrorContains(t, err, tc.refused)
-			assert.ErrorContains(t, err, "named by upload u2: in s3://b/p/uploads/u1/, the root of an upload whose manifest is stored there")
+			require.Len(t, kept, 1, "%v", kept)
+			require.Contains(t, kept, tc.kept)
+			assert.Equal(t, []string{"u2"}, kept[tc.kept].NamedBy)
+			assert.Equal(t, "the object there may be another upload's (one is stored at p/uploads/u1/)", kept[tc.kept].Reason)
 		})
 	}
 }
@@ -278,46 +341,34 @@ func TestJudgeTaggedOutside_JudgesByTheNamingUploadsRoots(t *testing.T) {
 // a dataset inside the prefix whose root holds no manifest, as a run still
 // storing it has none yet (#1691), was taken for one in no upload's root and
 // tagged, though the flag promises never to tag another upload's. It is
-// kept now, and refuses the run without the flag. One in an upload-shaped
-// root of the prefix's own parent, as a balance before #1637 stored a chunk
-// under the prefix "uploads" at uploads/<id>/… (#2769), is tagged with the
-// flag as before.
+// kept now, with the flag or without. One in an upload-shaped root of the
+// prefix's own parent, as a balance before #1637 stored a chunk under the
+// prefix "uploads" at uploads/<id>/… (#2769), is tagged with the flag as
+// before.
 func TestJudgeTaggedOutside_KeepsANestedDatasetsUploadWithNoManifest(t *testing.T) {
-	m := func(prefix, id string, keys ...string) *manifest.Manifest {
-		mf := &manifest.Manifest{UploadID: id, Bucket: "b", Prefix: prefix}
-		for _, k := range keys {
-			mf.Chunks = append(mf.Chunks, manifest.ChunkEntry{S3Key: k})
-		}
-		return mf
-	}
 	const nested = "p/sub/uploads/n1/shard-0/chunk-0.tar.zst"
 	t.Run("a nested dataset's upload", func(t *testing.T) {
-		ms := []*manifest.Manifest{m("p", "u1", "sub/uploads/n1/shard-0/chunk-0.tar.zst")}
+		ms := []*manifest.Manifest{chunkedManifest2770("p", "u1", "sub/uploads/n1/shard-0/chunk-0.tar.zst")}
 		for _, allow := range []bool{false, true} {
-			f := &fakeTagging{tags: map[string]map[string]string{nested: {}}}
-			judged, outside, err := judgeTaggedOutside(context.Background(), f, "b", "p", ms, dataObjectKeys(ms, "p"), allow)
-			if !allow {
-				require.Error(t, err)
-				assert.ErrorContains(t, err, "in s3://b/p/sub/uploads/n1/, the root of an upload of a dataset inside the "+
-					"prefix, which holds no manifest")
-				continue
-			}
-			require.NoError(t, err)
+			f := &fakeTagging{tags: storedTags2770(nested)}
+			judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, dataObjectKeys(ms, "p"), allow)
 			assert.Empty(t, outside, "never tagged as in no upload's root")
 			require.Len(t, judged, 1)
-			assert.Contains(t, judged[0].kept, "may be another upload's")
+			require.NotNil(t, judged[0].kept, "allow %v", allow)
+			assert.Contains(t, judged[0].kept.Reason, "s3://b/p/sub/uploads/n1/, the root of an upload of a dataset "+
+				"inside the prefix, which holds no manifest yet")
+			assert.False(t, judged[0].kept.Outside)
 		}
 	})
 	t.Run("a balance's chunk before #1637 under the prefix uploads", func(t *testing.T) {
 		// At its prior key, in the upload-shaped uploads/u3/ of the bucket
 		// root, the prefix's parent (#2769).
 		const key = "uploads/u3/shard-0/chunk-rebalance-0.tar.zst"
-		ms := []*manifest.Manifest{m("uploads", "u3", "uploads/u3/shard-0/chunk-rebalance-0.tar.zst")}
-		f := &fakeTagging{tags: map[string]map[string]string{key: {}}}
-		judged, outside, err := judgeTaggedOutside(context.Background(), f, "b", "uploads", ms, dataObjectKeys(ms, "uploads"), true)
-		require.NoError(t, err)
+		ms := []*manifest.Manifest{chunkedManifest2770("uploads", "u3", "uploads/u3/shard-0/chunk-rebalance-0.tar.zst")}
+		f := &fakeTagging{tags: storedTags2770(key)}
+		judged, outside := judgeTaggedOutside(context.Background(), f, "b", "uploads", ms, nil, dataObjectKeys(ms, "uploads"), true)
 		assert.Equal(t, []string{key}, outside)
 		require.Len(t, judged, 1)
-		assert.Empty(t, judged[0].kept)
+		assert.Nil(t, judged[0].kept)
 	})
 }
