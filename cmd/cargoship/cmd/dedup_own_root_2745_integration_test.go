@@ -39,8 +39,9 @@ func (c dedupChain2745) url(e *uploadEmulator, id string) string {
 }
 
 // dedupChain2745 stores a dedupChain2745 whose v2 deleted a.txt, when
-// deleted, or changed it.
-func (e *uploadEmulator) dedupChain2745(t *testing.T, deleted bool) dedupChain2745 {
+// deleted, or changed it. With unchecked, u has c.txt too, a duplicate of
+// a.txt that records its key and no checksum.
+func (e *uploadEmulator) dedupChain2745(t *testing.T, deleted, unchecked bool) dedupChain2745 {
 	t.Helper()
 	const prefix = "dedup//data"
 	now := time.Now()
@@ -58,12 +59,18 @@ func (e *uploadEmulator) dedupChain2745(t *testing.T, deleted bool) dedupChain27
 		b.AddFile(manifest.FileEntry{Path: p, Size: size, ModTime: now})
 		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: c.stored, Size: size, ModTime: now, Mode: 0o600, Checksum: hexSum})
 	}
+	if unchecked {
+		b.AddFile(manifest.FileEntry{Path: "/src/c.txt", Size: size, ModTime: now})
+		b.RecordDirect("/src/c.txt", manifest.DirectFileRecord{S3Key: c.stored, Size: size, ModTime: now, Mode: 0o600})
+	}
 	root := b.Finalize()
 	root.Version = "2.3" // v0.50.x's
 	root.DatasetID, root.VersionOrdinal, root.SyncType = c.u, 1, manifest.SyncTypeFull
 	for i := range root.Files {
 		if f := &root.Files[i]; f.Path == "/src/b.txt" { // Builder.PatchDuplicateLocations
 			f.IsDuplicate, f.DuplicateOfHash, f.OriginalS3Key = true, hexSum, c.stored
+		} else if f.Path == "/src/c.txt" {
+			f.IsDuplicate, f.OriginalS3Key = true, c.stored
 		}
 	}
 	require.NoError(t, root.UploadToS3(context.Background(), e.s3, true))
@@ -173,7 +180,7 @@ func TestRestore_ADedupDuplicateInItsOwnRootReads(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("XDG_DATA_HOME", t.TempDir()) // restore jobs' store
 			e := newUploadEmulator(t)
-			c := e.dedupChain2745(t, deleted)
+			c := e.dedupChain2745(t, deleted, false)
 			assert.Equal(t, map[string]string{"a.txt": string(c.body), "b.txt": string(c.body)},
 				restoredTree(t, e, "dedup//data", c.u), "the upload alone")
 			want := map[string]string{"b.txt": string(c.body), "c.txt": "v2's c.txt"}
@@ -236,4 +243,47 @@ func TestRestore_ADedupDuplicateInItsOwnRootReads(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestRestore_ADuplicatesKeyAnUncheckedEntrySharesIsntReadInItsRoot pins
+// the #2775 review: once v2 changed a.txt, the key u's duplicate b.txt
+// records, with its SHA-256, was read in u's root for every entry that
+// records it, c.txt, a duplicate with no checksum, too, which no reader
+// checks with --no-verify. Such a key is read as typed for each of them,
+// where nothing is stored: every reader, with --no-verify too, refuses
+// c.txt and b.txt, and writes and prints none of a.txt's bytes, and
+// verify --deep fails b.txt as MISSING there.
+func TestRestore_ADuplicatesKeyAnUncheckedEntrySharesIsntReadInItsRoot(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir()) // restore jobs' store
+	e := newUploadEmulator(t)
+	c := e.dedupChain2745(t, false, true)
+	for _, r := range readers2745() {
+		if r.name == "verify --deep" {
+			continue
+		}
+		t.Run(r.name, func(t *testing.T) {
+			dest := filepath.Join(t.TempDir(), "dest")
+			require.NoError(t, os.Mkdir(dest, 0o700))
+			read := r.read
+			if r.prints {
+				read = func(t *testing.T, url, dest string) (string, error) {
+					t.Helper()
+					out, err := runShellWith(t, "cat c.txt\nexit\n", url)
+					if err == nil && strings.Contains(out, "cat: ") {
+						err = errors.New(out)
+					}
+					return out, err
+				}
+			}
+			out, err := read(t, c.url(e, c.v2), dest)
+			require.Error(t, err, "%s read the duplicates:\n%s", r.name, out)
+			assert.NoFileExists(t, filepath.Join(dest, "c.txt"))
+			assert.NoFileExists(t, filepath.Join(dest, "b.txt"))
+			assert.NotContains(t, out, string(c.body[:32]), "%s printed a.txt's bytes", r.name)
+		})
+	}
+	out, err := runOut(t, NewVerifyCmd(), c.url(e, c.v2), "--deep", "--region", testRegion)
+	require.Error(t, err, out)
+	assert.Contains(t, out, "/src/b.txt MISSING: duplicate: object "+c.stored+" could not be fetched")
+	assert.Contains(t, out, "/src/c.txt UNVERIFIABLE: duplicate records no content hash")
 }

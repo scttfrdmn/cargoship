@@ -187,6 +187,53 @@ func ownDuplicateKey(m *Manifest, f *FileEntry) bool {
 	return f.IsDuplicate && recordsSHA256(m, f) && !cleanedFileKey(m, f) && mergedFileKeyOf(m, f, m.UploadID)
 }
 
+// sharedDuplicateKeys returns the keys m's --enable-dedup duplicates are
+// read by in their upload's root (FileEntry.dupKey, ownDuplicateKey) that
+// another entry records too with no binding of its own, or a chunk: an
+// entry that isn't such a duplicate, a merged file (FileEntry.ancestorKey)
+// or the file at its own path's key there (cleanedFileKey), a duplicate
+// with no SHA-256 among them (#2775 review).
+//
+// ObjectKeys resolves a key, not an entry, as for sharedAncestorKeys: once
+// a duplicate's key was read in its upload's root, every entry that records
+// it was, and digestMismatch checks only a bound one with --no-verify. So a
+// duplicate with no SHA-256 beside one with it read the original's object
+// unchecked once a later version changed the original, and a manifest
+// planted under the prefix as typed with a duplicate given any 64 hex
+// digits beside one with none read any plain key in that root, a chunk's or
+// manifest's of a root of the v0.31.0 to v0.43.x layout too. A shared key
+// is read as typed for each of them, where nothing was stored. A real
+// upload of those releases recorded each duplicate's SHA-256 (the dedup
+// index's hash), and each file at a key of its own.
+func sharedDuplicateKeys(m *Manifest) map[string]bool {
+	var dups map[string]bool
+	for i := range m.Files {
+		if f := &m.Files[i]; f.S3Key != "" && (f.dupKey || ownDuplicateKey(m, f)) {
+			if dups == nil {
+				dups = map[string]bool{}
+			}
+			dups[f.S3Key] = true
+		}
+	}
+	if dups == nil {
+		return nil
+	}
+	shared := map[string]bool{}
+	for i := range m.Files {
+		f := &m.Files[i]
+		bound := f.dupKey || ownDuplicateKey(m, f) || f.ancestorKey || f.cleanedKey || cleanedFileKey(m, f)
+		if dups[f.S3Key] && !bound {
+			shared[f.S3Key] = true
+		}
+	}
+	for i := range m.Chunks {
+		if dups[m.Chunks[i].S3Key] {
+			shared[m.Chunks[i].S3Key] = true
+		}
+	}
+	return shared
+}
+
 // compactedAncestorKey returns the upload ID of the root f's key is in, and
 // ok, when f, an entry of m, records the key the direct uploader before
 // #2052 stored a file of another upload at, under m's prefix as path.Join

@@ -641,7 +641,7 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 	for i := range m.Chunks {
 		note(m.Chunks[i].S3Key, m.Chunks[i].recordedIn)
 	}
-	shared := sharedAncestorKeys(m)
+	shared, sharedDup := sharedAncestorKeys(m), sharedDuplicateKeys(m)
 	for i := range m.Files {
 		f := &m.Files[i]
 		if f.fullKey && f.S3Key != "" {
@@ -654,8 +654,11 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 		// #2689: or a compacted version's of an upload a prune merged into
 		// it, as its read judged, unless another entry records its key too
 		// (sharedAncestorKeys, review round 8). #2745: or a --enable-dedup
-		// duplicate's of another file of its own upload, by its SHA-256.
-		if f.cleanedKey || f.dupKey || (f.ancestorKey && !shared[f.S3Key]) || cleanedFileKey(m, f) || ownDuplicateKey(m, f) {
+		// duplicate's of another file of its own upload, by its SHA-256,
+		// unless an entry with no binding records its key too
+		// (sharedDuplicateKeys, #2775 review).
+		dup := (f.dupKey || ownDuplicateKey(m, f)) && !sharedDup[f.S3Key]
+		if f.cleanedKey || dup || (f.ancestorKey && !shared[f.S3Key]) || cleanedFileKey(m, f) {
 			if k.cleaned == nil {
 				k.cleaned, k.outside, k.ownShaped = map[string]bool{}, map[string]bool{}, map[string]bool{}
 			}

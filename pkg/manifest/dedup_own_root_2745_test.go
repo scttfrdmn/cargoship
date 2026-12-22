@@ -3,6 +3,7 @@ package manifest
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -150,4 +151,67 @@ func TestUnrecordableCleanedKeys_ADuplicateByItsUploadsKey_2745(t *testing.T) {
 		})
 	}
 	assert.Empty(t, UnrecordableCleanedKeys(MergeChain([]*Manifest{dedupDirect2745(sum2745)})), "the upload alone")
+}
+
+// TestObjectKeys_ADuplicatesKeyAnUnboundEntrySharesIsReadAsTyped pins the
+// #2775 review: ObjectKeys resolves a key, not an entry, so once a
+// duplicate's key was read in its upload's root, every entry that records
+// that key was, and digestMismatch checks only a bound one with
+// --no-verify. A duplicate with no SHA-256 beside one with it read the
+// original's object unchecked, and a manifest planted under x//y with a
+// duplicate given any 64 hex digits beside one with none read any plain key
+// in the upload's root unchecked, a chunk's or a manifest's of a root of
+// the v0.31.0 to v0.43.x layout too. A key an entry with no binding of its
+// own also records is read as typed for each of them, where nothing was
+// stored, as a merged file's is (sharedAncestorKeys).
+func TestObjectKeys_ADuplicatesKeyAnUnboundEntrySharesIsReadAsTyped(t *testing.T) {
+	const stored = "x/y/uploads/u/files/a.txt"
+	unbound := func(m *Manifest, e FileEntry) *Manifest {
+		m.Files = append(m.Files, e)
+		return m
+	}
+	bogus := strings.Repeat("0", 64)
+	for name, tc := range map[string]struct {
+		m   *Manifest
+		key string
+	}{
+		"a duplicate with no SHA-256 once the original changed": {
+			m: MergeChain([]*Manifest{laterVersions2745()["a later version changed the original"],
+				unbound(dedupDirect2745(sum2745), FileEntry{Path: "/src/c.txt", S3Key: stored, Size: 4, IsDuplicate: true})}),
+			key: stored,
+		},
+		"an entry that isn't a duplicate once the original changed": {
+			m: MergeChain([]*Manifest{laterVersions2745()["a later version changed the original"],
+				unbound(dedupDirect2745(sum2745), FileEntry{Path: "/src/d.txt", S3Key: stored, Size: 4})}),
+			key: stored,
+		},
+		"a plant naming a manifest in a root of the v0.31.0 to v0.43.x layout": {
+			m: &Manifest{Version: "2.2", UploadID: "u", DatasetID: "u", Prefix: "x//y", Bucket: "b", SourcePath: "/src",
+				ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{
+					{Path: "/src/b.txt", S3Key: "x/y/uploads/u/manifest.json.gz", Size: 4, IsDuplicate: true, Checksum: bogus},
+					{Path: "/src/c.txt", S3Key: "x/y/uploads/u/manifest.json.gz", Size: 4, IsDuplicate: true},
+				}},
+			key: "x/y/uploads/u/manifest.json.gz",
+		},
+		"a plant naming a chunk in a root of the v0.31.0 to v0.43.x layout": {
+			m: &Manifest{Version: "2.2", UploadID: "u", DatasetID: "u", Prefix: "x//y", Bucket: "b", SourcePath: "/src",
+				ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{
+					{Path: "/src/b.txt", S3Key: "x/y/uploads/u/shard-0/chunk-0.tar.zst", Size: 4, IsDuplicate: true, Checksum: bogus},
+					{Path: "/src/c.txt", S3Key: "x/y/uploads/u/shard-0/chunk-0.tar.zst", Size: 4, IsDuplicate: true},
+				}},
+			key: "x/y/uploads/u/shard-0/chunk-0.tar.zst",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := NewObjectKeys(tc.m, "x//y")
+			assert.Equal(t, "x//y/"+tc.key, k.Key(tc.key), "an unbound entry's key is read in the upload's root")
+			assert.False(t, k.InCleanedPrefix(tc.key))
+		})
+	}
+	t.Run("every entry that records the key is bound", func(t *testing.T) {
+		m := MergeChain([]*Manifest{laterVersions2745()["a later version changed the original"],
+			unbound(dedupDirect2745(sum2745), FileEntry{Path: "/src/c.txt", S3Key: stored, Size: 4, IsDuplicate: true,
+				Checksum: sum2745, DuplicateOfHash: sum2745})})
+		assert.Equal(t, stored, NewObjectKeys(m, "x//y").Key(stored))
+	})
 }
