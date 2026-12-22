@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
@@ -18,11 +19,14 @@ import (
 // x/y/uploads/<id>/ under x//y, where a direct upload before v0.52.0 stored
 // its files, when the manifest read records none there (#2688). root is that
 // root, "" when there is nothing to say; keys is what it holds that the
-// delete doesn't take, sorted; denied is S3's refusal to list it.
+// delete doesn't take, sorted; denied is S3's refusal to list it. counted is
+// those of keys outside the root's files/ that the record counts as the
+// upload's (bound): files/ is counted by the sweep's rule.
 type cleanedLeft struct {
-	root   string
-	keys   []string
-	denied error
+	root    string
+	keys    []string
+	counted []string
+	denied  error
 }
 
 // listCleanedLeft lists the root under the prefix cleaned of upload uploadID,
@@ -63,17 +67,50 @@ func listCleanedLeft(ctx context.Context, client s3.ListObjectsV2APIClient, buck
 	if len(objects) == 0 {
 		return cleanedLeft{}, nil
 	}
-	return cleanedLeft{root: root, keys: slices.Sorted(maps.Keys(objects))}, nil
+	l := cleanedLeft{root: root, keys: slices.Sorted(maps.Keys(objects))}
+	files, held := manifest.CleanedFilesRoot(prefix, uploadID), heldRootsBelow(objects, root)
+	for _, k := range l.keys {
+		if !strings.HasPrefix(k, files) && !slices.ContainsFunc(manifest.UploadRootsOf(k), func(r string) bool { return held[r] }) {
+			l.counted = append(l.counted, k)
+		}
+	}
+	return l, nil
+}
+
+// heldRootsBelow is the upload roots below root, an upload's, that objects,
+// a listing of root, holds a final manifest or control object directly in:
+// each is another upload's, stored at a prefix inside root, whose objects
+// are its own.
+func heldRootsBelow(objects map[string]listedObject, root string) map[string]bool {
+	held := map[string]bool{}
+	for k := range objects {
+		for _, r := range manifest.UploadRootsOf(k) {
+			name, ok := strings.CutPrefix(k, r)
+			if ok && len(r) > len(root) && strings.HasPrefix(r, root) && !strings.Contains(name, "/") &&
+				(isFinalManifestName(name) || isUploadControlObject(name)) {
+				held[r] = true
+			}
+		}
+	}
+	return held
 }
 
 // bound is cleaned with the upload's root there bound, when l says anything
-// of it: no file of it recorded, and its files/ root swept by the rule a
-// resume's sweep keeps and books objects by (deletionRecord.sweptKept), as a
-// scuttle's record binds an upload whose manifest records none there
-// (bindKeptCleaned, #2656). So the record counts what is left there as the
-// upload's, and keeps its entry open on it; and, with S3 denying the listing
-// of that root, it leaves the upload out, its entries open as they are, and
-// says so (deletionRecord.listCleaned), as what is left of it can't be told.
+// of it: its files/ root swept by the rule a resume's sweep keeps and books
+// objects by (deletionRecord.sweptKept), as a scuttle's record binds an
+// upload whose manifest records none there (bindKeptCleaned, #2656), and
+// what l counts outside files/ as the upload's files. So the record counts
+// what is left there as the upload's, and keeps its entry open on it; and,
+// with S3 denying the listing of that root, it leaves the upload out, its
+// entries open as they are, and says so (deletionRecord.listCleaned), as
+// what is left of it can't be told. #2782 review, 1: v0.31.0 to v0.43.x
+// stored a direct upload's files directly in its root there, with no
+// files/, which the sweep's rule doesn't look at, so the record found
+// nothing of the upload left, and closed its entry whole while they stay
+// billed. Each object outside files/ is counted now, but one in an upload
+// root below the upload's that holds a manifest (heldRootsBelow), another
+// upload's, as the sweep's rule leaves one out in files/
+// (manifest.LeftoverHeld).
 func (l cleanedLeft) bound(cleaned map[uploadAt]cleanedFiles, prefix, uploadID string) map[uploadAt]cleanedFiles {
 	if l.root == "" {
 		return cleaned
@@ -82,9 +119,13 @@ func (l cleanedLeft) bound(cleaned map[uploadAt]cleanedFiles, prefix, uploadID s
 	if out == nil {
 		out = map[uploadAt]cleanedFiles{}
 	}
+	files := make(map[string]bool, len(l.counted))
+	for _, k := range l.counted {
+		files[k] = true
+	}
 	out[uploadAt{prefix: manifest.NormalizePrefix(prefix), id: uploadID}] = cleanedFiles{root: l.root,
 		at:    uploadAt{prefix: manifest.NormalizePrefix(manifest.CleanedPrefix(prefix)), id: uploadID},
-		files: map[string]bool{}, swept: manifest.CleanedFilesRoot(prefix, uploadID)}
+		files: files, swept: manifest.CleanedFilesRoot(prefix, uploadID)}
 	return out
 }
 

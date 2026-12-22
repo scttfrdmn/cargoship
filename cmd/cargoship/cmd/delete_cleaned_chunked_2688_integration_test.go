@@ -71,10 +71,14 @@ func (e *uploadEmulator) chunkedOver2688(t *testing.T, src, prefix, id, scratch 
 // leaves the entry open as it is.
 func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *testing.T) {
 	for i, tc := range []struct {
-		name, plant string
-		denied      bool
+		name, plant  string
+		denied, flat bool
 	}{
 		{name: "the root listed"},
+		// #2782 review, 1: v0.31.0 to v0.43.x stored a direct upload's
+		// files in its root there, with no files/, which the record didn't
+		// count, so it closed the entry whole.
+		{name: "the root of the v0.31.0 to v0.43.x layout", flat: true},
 		{name: "S3 denying the root's listing", denied: true},
 		// One that holds the manifest of an upload at the prefix cleaned
 		// is that upload's (uploadOwners.withCleaned): nothing is said of
@@ -92,6 +96,15 @@ func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *t
 			root := manifest.UploadKey(top+"/y", id, "")
 			files := e.keys(t, strings.TrimSuffix(root, "/"))
 			require.NotEmpty(t, files)
+			if tc.flat {
+				for _, k := range files {
+					e.putObject(t, root+strings.TrimPrefix(k, root+"files/"), string(e.object(t, k)))
+					e.deleteKeys(t, k)
+				}
+				files = e.keys(t, strings.TrimSuffix(root, "/"))
+				require.Len(t, files, len(files2052))
+				require.NotContains(t, files[0], "/files/")
+			}
 			chunks := e.chunkedOver2688(t, src, prefix, id, top+"/scratch")
 			if tc.plant != "" {
 				e.putObject(t, root+tc.plant, "{}")
@@ -128,7 +141,9 @@ func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *t
 			for _, k := range files {
 				assert.Contains(t, out, "     - s3://"+e.bucket+"/"+k+"\n")
 			}
-			assert.Contains(t, out, fmt.Sprintf("Budget store: upload %q's entry stays open on %d objects", id, len(files)))
+			if !tc.flat { // what the sweep's rule counts in files/ is named again
+				assert.Contains(t, out, fmt.Sprintf("Budget store: upload %q's entry stays open on %d objects", id, len(files)))
+			}
 			// Nothing of what V's entry measures was deleted: what is left is
 			// that, so the entry stays open as it is (DeletionMeasured).
 			assert.Empty(t, entries[0].Closes, "V's files are still stored")

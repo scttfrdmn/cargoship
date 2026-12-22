@@ -1212,7 +1212,9 @@ stops accruing there:
   while those files stay billed, which errs low. Now `delete` names what the
   root holds as `Not deleted:`, and the record counts what is left in its
   `files/` root by the sweep's rule, as a `scuttle` does
-  ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)): the entry
+  ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)), and every
+  object outside `files/`, where v0.31.0 to v0.43.x stored such an upload's
+  files, but one in an upload root below it that holds a manifest: the entry
   stays open on it, and closes by what was deleted of what it measures. A
   root that holds a manifest of the upload at the prefix cleaned is that
   upload's, so nothing of it is counted. When S3 denies listing the root,
