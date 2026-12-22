@@ -132,9 +132,10 @@ since v0.55.0 a `./.cargoship.yaml` is read only when it is safe to, as git
 does a repository's configuration under `safe.directory`
 ([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)). On Linux and
 macOS it must be owned by the user CargoShip runs as, and not writable by its
-group or others (`chmod go-w .cargoship.yaml`). On Windows it must be owned by
-that user, or by the Administrators group when CargoShip runs elevated; its
-ACL isn't checked. A file that fails is skipped with one warning that names it
+group or others (`chmod go-w .cargoship.yaml`); ACLs, POSIX or macOS's, aren't
+checked, so a file of yours that an ACL lets others write to is read. On
+Windows it must be owned by that user, or by the Administrators group when
+CargoShip runs elevated; its ACL isn't checked. A file that fails is skipped with one warning that names it
 and says why, and the search goes on. A shared project tree, or `/tmp`, can't
 set your settings that way. A file that passes but can't be read, such as one
 of yours with mode `0200`, isn't skipped: like any config file that can't be
