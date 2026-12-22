@@ -18,12 +18,13 @@ import (
 )
 
 // TestBudgetReconcile_HoldsARootedUploadWhoseManifestIsGone pins #2141 (b)
-// against the emulator, in a versioned bucket, which keeps "/k" and "k"
-// apart (#2142). Upload V's manifest at p/uploads/<id>/ records "/p", and
-// its data is under /p/uploads/<id>/, as a v0.44.0–v0.51.1 resume of a state
-// a release before v0.44.0 saved for s3://b//p leaves it (rootUpload). The
-// manifest is then removed by hand. A reconcile of s3://b/p found nothing of
-// V there, and closed its entry as gone while S3 bills its data, which errs
+// against the emulator, in a versioned bucket, which the emulator needed
+// before v0.136.0 to keep "/k" and "k" apart (#2142); it keeps them apart in
+// any bucket now, as S3 does. Upload V's manifest at p/uploads/<id>/ records
+// "/p", and its data is under /p/uploads/<id>/, as a v0.44.0–v0.51.1 resume of
+// a state a release before v0.44.0 saved for s3://b//p leaves it (rootUpload).
+// The manifest is then removed by hand. A reconcile of s3://b/p found nothing
+// of V there, and closed its entry as gone while S3 bills its data, which errs
 // low. For an entry adopted from a release before v0.52.0's record, it lists
 // V's rooted roots now, and holds the entry while they hold objects, or while
 // S3 denies listing them, as it denies a role whose policy covers only p/*,

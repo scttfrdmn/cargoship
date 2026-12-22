@@ -24,9 +24,10 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// The #2141 delete pins run in a versioned bucket, which keeps "/k" and "k"
-// apart (#2142), and hold one spelling of each object unless a pin says
-// otherwise.
+// The #2141 delete pins run in a versioned bucket, which the emulator needed
+// before v0.136.0 to keep "/k" and "k" apart (#2142); it keeps them apart in
+// any bucket now, as S3 does. They hold one spelling of each object unless a
+// pin says otherwise.
 
 // rootManifest2141 moves the final manifest of upload id, which rootUpload
 // left at prefix/uploads/<id>/, to /prefix/uploads/<id>/: the layout a

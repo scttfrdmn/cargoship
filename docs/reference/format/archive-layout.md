@@ -170,7 +170,46 @@ direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or
 `..` segment, stored its files under the prefix cleaned
 (`x/y/uploads/{upload-id}/files/…` for `s3://b/x//y`, or
 `x/y/uploads/{upload-id}/…` from v0.31.0 to v0.43.x), apart from its manifest
-(#2052). Those commands treat such a file as one at an earlier release's key,
+(#2052). A version that a `dataset prune` before v0.52.0 compacted under such a
+prefix names the files of the versions it merged there too, each under its own
+version's upload ID: its dataset's first version, and every version between
+that one and itself, as a prune that keeps only the newest of several syncs
+merges. Since v0.55.0 such a file is read there when its entry records the
+SHA-256 of its bytes, and every reader checks what it reads there against it,
+with `--no-verify` too: restore, browse, download, `restore jobs download`,
+shell's `get`, `cat` and `head`, and `verify --deep`. Restore keeps
+the file in a temporary file until it is checked, so one that doesn't match
+leaves nothing at the destination. `verify` without `--deep` reads no data, as
+for any upload: it says how many such files the version holds
+([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). The checksum,
+not the location, binds the file to the dataset: no listing can tell whether a
+dataset stored at the cleaned prefix owns it, since one synced to `x/./y` or
+`x///y` keeps its manifests under that spelling, and an upload that hasn't
+saved its first manifest has none. A manifest written under `x//y` by someone
+who can't read the file can't record its SHA-256, which no ETag gives; someone
+who can read it could copy its bytes under `x//y` anyway. A file whose entry
+records no SHA-256 is read under the prefix as typed, where nothing was stored.
+As a first filter, such a file is not read there when an upload's manifest is
+stored under the cleaned prefix, or under it with a leading slash
+(`/x/y/uploads/` and `/x/y//uploads/`, where a release before v0.44.0 stored a
+dataset at `s3://b//x/y`, whose new chunks a balance since then writes under
+`x/y/uploads/`): a dataset stored there may own it. Restore, browse,
+`verify --deep`, download, `restore jobs download` and shell's `get` and `cat`
+refuse it before they read anything, naming that manifest; restore the
+version's other files by path. A copy of the dataset to the cleaned prefix
+(`x//y` copied to `x/y`), read there, reads such a file where the copy stores
+it, checked against its SHA-256, and lists nothing for it. When the listing that decides this fails, as it does for a role whose `s3:ListBucket`
+covers only `x//y`, such a file is read under the prefix as typed, and
+restore, browse, `verify --deep`, download, `restore jobs download` and shell's
+`get` and `cat` refuse it before they read anything, naming the listing and the
+permission it needs (`s3:ListBucket` for `x/y/uploads/`, `x/y//uploads/`,
+`/x/y/uploads/` and `/x/y//uploads/`). `restore jobs download` fails such a
+file alone, for either reason, naming it, downloads the job's other files,
+exits `1`, and keeps the job ready, so a retrieval already paid for isn't
+lost. `verify` without `--deep` reads none of
+them, so it checks the manifest as usual and prints that reason as a warning. Delete, prune and lifecycle never remove or tag such a file,
+and say so: a manifest written under `x//y` can name those files too. Those commands
+treat such a file as one at an earlier release's key,
 and never remove or tag one there whose key has the shape of an upload's chunk
 (`shard-{n}/…`) or manifest (`manifest.…`): it may be the object of an upload
 stored at the cleaned prefix that hasn't stored its first manifest yet. A

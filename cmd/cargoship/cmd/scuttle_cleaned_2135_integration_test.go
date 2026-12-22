@@ -23,9 +23,9 @@ import (
 // run, before it asks to confirm and in its summary ("Left stored"), and the
 // entry stays open on them.
 //
-// The emulator keeps an object's body at one path for x//y/k and x/y/k
-// (#2142): the upload here holds no key under both, as asBeforeTheFix2052
-// lays it out, so none shares a body.
+// The emulator before v0.136.0 kept an object's body at one path for x//y/k
+// and x/y/k (#2142): the upload here holds no key under both, as
+// asBeforeTheFix2052 lays it out, so none shared a body there either.
 func TestScuttle_SaysWhatItLeavesUnderTheCleanedPrefixAndKeepsItsEntryOpen(t *testing.T) {
 	e := newUploadEmulator(t)
 	deletionStore(t)

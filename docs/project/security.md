@@ -703,7 +703,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   version it removes, no other manifest under the prefix names it, and S3
   stores it, at the key a manifest names or at another key prune deletes such
   an object at: its pre-#1012 twin, `<prefix>//<rest>`, or its copy under the
-  prefix with its `//` collapsed. That is an object in no upload's root, another upload's manifest
+  prefix with its `//` collapsed. So it does at the key a release before
+  #1637 read a chunk at, for a chunk in those roots, when that key is outside
+  them and the chunk isn't at its own key: a version planted at a bucket root
+  that claims an old format and the bucket `uploads/<its id>` named any object
+  of the bucket that way
+  ([#2734](https://github.com/scttfrdmn/cargoship/issues/2734)). That is an object in no upload's root, another upload's manifest
   object, or one in the root of an upload whose manifest, final or partial, is
   stored there, at any depth under the prefix, as another dataset's at
   `<prefix>/<sub>/uploads/<id>/` is. A direct upload before v0.31.0 stored each file at

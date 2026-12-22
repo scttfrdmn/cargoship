@@ -39,7 +39,12 @@ For each upload it finds one of these, each with a code that --json gives:
                  to the size listed from the snapshot on. A measured entry
                  that shrank is charged as deleted, early deletion with it.
                  An entry priced on its raw size is measured from then on;
-                 its past stays as recorded.
+                 its past stays as recorded. An upload stored inside its
+                 upload's root (&lt;prefix&gt;/uploads/&lt;A&gt;/nested) is counted in
+                 its own entry, and left out of A's: where A's entry counted
+                 its objects too, as a reconcile did while they were being
+                 stored, the cut by them is charged as deleted too, once,
+                 which errs high, and the reason names them.
   counted_twice  a direct upload before v0.52.0 to a prefix path.Join changes
                  (s3://b/x//y) stored its files under the prefix cleaned
                  (s3://b/x/y), and its entries where the manifest is stand

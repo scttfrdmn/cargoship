@@ -16,7 +16,8 @@ import (
 
 // foldingStore is a bucket whose keys can be folded: with foldKeys, "p//k" and
 // "p/k" are one object (as on stores that collapse "//"); with foldBodies, the
-// keys are distinct but share one body (as the test emulator stores them).
+// keys are distinct but share one body (as the Substrate emulator stored them
+// before v0.136.0, #2142).
 type foldingStore struct {
 	mu         sync.Mutex
 	etags      map[string]string

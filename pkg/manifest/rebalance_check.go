@@ -326,6 +326,7 @@ type rebalanceChecker struct {
 	backups    map[string]*backupInfo // by upload ID
 	marks      map[string]bool        // by chunk key, as recorded
 	chunks     map[string]*chunkRead  // by chunk key, as recorded
+	bounds     chunkBounds            // on the decodes of m's chunks (#2725)
 }
 
 // newRebalanceChecker is a checker of m, read from bucket and readPrefix.
@@ -681,7 +682,8 @@ func (ck *rebalanceChecker) compressedSize(key string) int64 {
 // members named in want whose size is the one want gives: the bytes stream
 // through the hash, so a large file isn't held in memory. A chunk that isn't
 // stored has no members; one in an archival class that isn't restored says
-// so. The read is bounded as deep verify's is (CSH-SEC-003).
+// so. The read is bounded as deep verify's is (CSH-SEC-003), and its decode
+// by what m records the chunk holds, as restore's is (#2725).
 func (ck *rebalanceChecker) readMembers(ctx context.Context, key string, want map[string]int64) (*chunkRead, error) {
 	obj := ck.objectKey(key)
 	got := &chunkRead{members: map[string]*chunkMember{}}
@@ -722,6 +724,10 @@ func (ck *rebalanceChecker) readMembers(ctx context.Context, key string, want ma
 		defer func() { _ = gz.Close() }()
 		in = gz
 	}
+	// #2725: a chunk of zstd RLE blocks decodes to terabytes ahead of the
+	// members wanted; one that decodes past what m records it holds isn't
+	// the chunk recorded, and fails the check (#2701).
+	in = decodeBounded(in, ck.bounds.of(ck.m, key))
 	// After tr.Next() reads a header, the count is where the member's data
 	// starts, as the archiver records it (#436).
 	cr := &countingReader{r: in}

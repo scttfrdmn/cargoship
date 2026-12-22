@@ -335,11 +335,15 @@ func (p *Pipeline) leftOutUnstored() map[string]bool {
 // x/y/uploads/<id>/files/a.txt too, the key a stopped run before #2052 left
 // its copy at. S3 holds two objects there, so that copy is a second one,
 // billed. But a store can list the two keys apart and hold one body for
-// both, at the path the key collapses to, as the Substrate emulator does, so
-// deleting that copy would delete the resume's file. Nothing in a listing
-// tells the two apart, so a shared key is kept, and said (cleanedLeft). A
-// store that maps keys onto a filesystem lists the second key alone, which
-// is the resume's file, and kept.
+// both, at the path the key collapses to, as the Substrate emulator did
+// before v0.136.0 (#2142), so deleting that copy would delete the resume's
+// file. Nothing in a listing or a HEAD tells the two apart: on such a store
+// each key keeps its own PUT's ETag, size and date, and a HEAD of the typed
+// key after the delete would find the loss only once it was made. So a
+// shared key is kept, said as a second copy S3 bills that can be deleted,
+// and counted (cleanedLeft), which errs high (#2724). A store that maps keys
+// onto a filesystem lists the second key alone, which is the resume's file,
+// and kept.
 func cleanedKeeps(keep, stored, seen map[string]bool) (kept, shared map[string]bool) {
 	kept, shared = maps.Clone(keep), map[string]bool{}
 	for k := range seen {

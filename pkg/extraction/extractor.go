@@ -84,17 +84,18 @@ type ExtractorConfig struct {
 	// (#2736): each regular file's size, a sparse file's holes included, each
 	// symlink's target, and the copy of a hard link the filesystem can't
 	// make, less what each regular file or symlink an entry replaces had
-	// counted (a file a hard link or symlink replaces only where no other
-	// link names it, and on Windows, whose link counts aren't read, never).
-	// With BlockSize set, it counts them in blocks (#2743). An extraction
-	// that would write more fails with ErrMaxBytes before it does. MaxBytes
-	// also sets a decode limit on the whole tar stream (headers, members,
-	// and the entries it skips or can't extract): MaxBytes, plus 4 KiB for
-	// each file, hard link and symlink it extracts, plus the bytes of the
-	// files they replaced, at most MaxBytes in all, plus 1 MiB. So it is
-	// never more than twice MaxBytes, plus 4 KiB an entry and 1 MiB, however
-	// often an archive rewrites a file. An extraction that decodes more
-	// fails with ErrDecodeLimit. The write limit's credit has no cap. 0 is
+	// counted (a regular file only where no other hard link names it, and on
+	// Windows, whose link counts aren't read, never: there, each copy of a
+	// file an appended tar holds counts). With BlockSize set, it counts them
+	// in blocks (#2743). An extraction that would write more fails with
+	// ErrMaxBytes before it does. MaxBytes also sets a decode limit on the
+	// whole tar stream (headers, members, and the entries it skips or can't
+	// extract): MaxBytes, plus 4 KiB for each file, hard link and symlink it
+	// extracts, plus the bytes it gave back for the files they replaced, at
+	// most MaxBytes in all, plus 1 MiB. So it is never more than twice
+	// MaxBytes, plus 4 KiB an entry and 1 MiB, however often an archive
+	// rewrites a file. An extraction that decodes more fails with
+	// ErrDecodeLimit. The write limit's credit has no cap. 0 is
 	// no limit. An archive's compressed size says nothing of what it decodes
 	// to: a few KiB of zstd can decode to GiBs.
 	MaxBytes int64
@@ -690,10 +691,21 @@ func (e *Extractor) createRegularFile(tarReader *tar.Reader, root *os.Root, relP
 	if err == nil && existing.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("refusing to extract %s: destination path is a symlink", relPath)
 	}
-	// #2744 review: Create truncates a regular file the entry replaces, which
-	// frees its bytes, other links to it or not.
-	if err == nil {
-		e.credit(existing)
+	// #2749: an entry replaces what is at its path, as GNU tar and bsdtar do,
+	// rather than writing into it. Create truncated the inode there, which a
+	// hard link an earlier entry made shares with another name, so a later
+	// entry rewrote that file too.
+	if err == nil && !existing.IsDir() {
+		if err := root.Remove(relPath); err != nil {
+			return fmt.Errorf("replace %s: %w", relPath, err)
+		}
+		// #2750 review: removing a file frees its bytes only where no other
+		// link names it, as for a hard link (createHardLink). Credited as
+		// truncating it freed them, an entry over a file another link kept
+		// wrote past MaxBytes.
+		if soleLink(existing) {
+			e.credit(existing)
+		}
 	}
 	// #2743: and keeps its inode, so only a file at a path that held nothing
 	// is a new one.
@@ -711,8 +723,8 @@ func (e *Extractor) createRegularFile(tarReader *tar.Reader, root *os.Root, relP
 	}
 	e.extractedEntry()
 
-	// Create file
-	outFile, err := root.Create(relPath)
+	// Create file. O_EXCL: never an inode that is already there.
+	outFile, err := root.OpenFile(relPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
 		return fmt.Errorf("failed to create file: %w", err)
 	}

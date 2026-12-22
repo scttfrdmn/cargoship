@@ -16,18 +16,18 @@ import (
 
 // TestGhostshipScuttle_PurgeRefusesWhileARootedRootHoldsAnUploadsData pins
 // #2141 (c) for `ghostship scuttle --purge-data`, against the emulator, in a
-// versioned bucket, which keeps "/k" and "k" apart (#2142). Upload V, under
-// writer w1's data prefix, has its manifest at <data>/uploads/<id>/,
+// versioned bucket, which the emulator needed before v0.136.0 to keep "/k" and
+// "k" apart (#2142); it keeps them apart in any bucket now, as S3 does. Upload
+// V, under writer w1's data prefix, has its manifest at <data>/uploads/<id>/,
 // recording "/<data>", and its data under /<data>/uploads/<id>/, as a
 // v0.44.0–v0.51.1 resume of a state a release before v0.44.0 saved for
-// s3://b//<data> leaves it (rootUpload). The purge deleted the manifest,
-// left the data billed with nothing naming it, closed the entry whole, and
-// exited 0, as `cargoship scuttle` did. It refuses now, before the writer's
-// IAM identity is revoked, naming the root and the objects there, and
-// deletes nothing. #2141 (c) review, N4: it names the delete of the upload,
-// which deletes its objects under both its roots and closes its entry
-// whole, where the scuttle of the root it named recorded nothing. Then the
-// purge goes on.
+// s3://b//<data> leaves it (rootUpload). The purge deleted the manifest, left
+// the data billed with nothing naming it, closed the entry whole, and exited
+// 0, as `cargoship scuttle` did. It refuses now, before the writer's IAM
+// identity is revoked, naming the root and the objects there, and deletes
+// nothing. #2141 (c) review, N4: it names the delete of the upload, which
+// deletes its objects under both its roots and closes its entry whole, where
+// the scuttle of the root it named recorded nothing. Then the purge goes on.
 func TestGhostshipScuttle_PurgeRefusesWhileARootedRootHoldsAnUploadsData(t *testing.T) {
 	e := newVersionedUploadEmulator(t)
 	deletionStore(t)

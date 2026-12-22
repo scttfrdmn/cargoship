@@ -1268,12 +1268,14 @@ func (r dryRunRefusal) addTo(out map[string]any) {
 // restoreTargets is what a restore's pre-flight asks of its extractor, a
 // *manifest.SelectiveExtractor: the targets the restore fails before it
 // fetches anything for them, the chunk keys the rest need, and whether it
-// refuses the whole restore (#2128).
+// refuses the whole restore (#2128), or a file of it can't be read where it
+// is until a listing runs (CompactedRootErr, #2689 review, 2).
 type restoreTargets interface {
 	UnwritableTargets(targets []string, destDir string) []manifest.RefusedTarget
 	SkippedTargets(targets []string, destDir string) []string
 	ChunkKeysForPaths(paths []string) []string
 	RestoreRefusal(ctx context.Context, targets []string, destDir string) error
+	CompactedRootErr(targets []string) error
 }
 
 // restoreRun is a restore as its pre-flight checks it: its targets, as se
@@ -1465,6 +1467,11 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 // priced and counted against the cap, and read, then refused.
 func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, bucket string, run restoreRun,
 	tier s3pkg.RestoreTier, maxCost float64) (*preflight, error) {
+	// #2689 review, 2: before it HEADs a file it can't tell is the dataset's,
+	// with why, and the permission that lets it tell.
+	if err := run.se.CompactedRootErr(run.targets); err != nil {
+		return nil, fmt.Errorf("restore failed: %w (nothing was read, and no retrieval was requested)", err)
+	}
 	refused := run.se.UnwritableTargets(run.targets, run.destDir)
 	kept := run.se.SkippedTargets(run.targets, run.destDir)
 	keys := keysPast(run.se, run.targets, refused, kept)

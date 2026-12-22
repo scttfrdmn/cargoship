@@ -224,6 +224,15 @@ Exit Codes:
 				if len(chain) > 1 {
 					eff = manifest.MergeChain(chain)
 				}
+				// #2689 review, 2: before it reads a file it can't tell is the
+				// dataset's, with why, and the permission that lets it tell.
+				// #2689 review round 10, 1: only --deep reads one. Without it,
+				// verify reads no data, as before the listing, and says what
+				// the readers of the data refuse (below).
+				rootErr := compactedRootErr(eff, prefix)
+				if deep && rootErr != nil {
+					return fmt.Errorf("verification failed: %w", rootErr)
+				}
 				fmt.Print(mixedRootsOf(chain, eff).warning(uploadID))
 				// #2017 review round 2: as list says it, on stderr.
 				_, _ = fmt.Fprint(cmd.ErrOrStderr(), spelledCopiesNote(uploadID, manifest.CopiesUnderRootSpellings(eff)))
@@ -363,6 +372,17 @@ Exit Codes:
 							return ErrSilent
 						}
 						return nil
+					}
+
+					// #2689 review round 6: the files a prune before v0.52.0
+					// merged into the dataset from other uploads are bound to
+					// it by their SHA-256 alone, which every reader checks, and
+					// --deep checks now. Without it verify reads no data, as for
+					// any upload: it says so, of the chain's merged view.
+					fmt.Print(mergedFilesNote(manifest.MergedFileCount(eff)))
+					if rootErr != nil {
+						fmt.Printf("⚠️  Merged files: %v\n   verify --deep, restore, browse, download and shell refuse "+
+							"these files until that listing runs; verify without --deep reads none of them\n\n", rootErr)
 					}
 
 					// "verified" would overstate this: nothing was downloaded or hashed
@@ -1004,6 +1024,36 @@ func reportManifestStorage(storage manifestStorageVerdict) error {
 	}
 	fmt.Printf("\n❌ Deep verification FAIL — the manifest %s:\n   %v\n   💡 %s\n", what, err, manifestTrustHint(err))
 	return fmt.Errorf("deep verification failed: %w; %s", err, manifestTrustHint(err))
+}
+
+// compactedRootErr returns the first manifest.ObjectKeys.CompactedRootErr of
+// m's files, read from prefix: why the read of a version a prune before
+// v0.52.0 compacted couldn't tell whether its root's files, where a direct
+// upload before #2052 stored them, are the dataset's (#2689 review, 2).
+func compactedRootErr(m *manifest.Manifest, prefix string) error {
+	keys := manifest.NewObjectKeys(m, prefix)
+	for _, f := range m.Files {
+		if err := keys.CompactedRootErr(keys.Key(f.S3Key)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mergedFilesNote is what verify without --deep says of the n files a prune
+// before v0.52.0 merged into the dataset from older uploads
+// (manifest.MergedFileCount): "" for none. It reads none of them (#2689
+// review round 6).
+func mergedFilesNote(n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return "ℹ️  Merged files: 1 file a prune before v0.52.0 merged into this dataset from an older upload is " +
+			"checked against its recorded SHA-256 when it is read, and verify --deep checks it now\n\n"
+	}
+	return fmt.Sprintf("ℹ️  Merged files: %d files a prune before v0.52.0 merged into this dataset from older uploads "+
+		"are checked against their recorded SHA-256 when they are read, and verify --deep checks them now\n\n", n)
 }
 
 // readRefusal prints to w what storage noted while verb read an upload's data,
