@@ -36,8 +36,9 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 		named   []string // the versions whose data the compaction names; nil for each with data
 		want    ObjectEncryption
 		object  string
-		keys    bool // ErrCompactionKeys
-		over    bool // ErrDataStoredOver
+		keys    bool   // ErrCompactionKeys
+		names   string // what the error says of the data, besides each key
+		over    bool   // ErrDataStoredOver
 		wantErr bool
 	}{
 		{name: "its own data's, which vouches for the older key's",
@@ -102,6 +103,17 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 			chain: []chainVersion{{id: "v2", manifest: dated(k1, 2*time.Minute)},
 				{id: "v1", manifest: dated(k1, time.Minute), data: data(ka)}},
 			want: ka, object: chunkOf("v1")},
+		// The #2638 review, round 7, 2: objects at the prefix root (#591)
+		// are counted by the version that names them. They shared one count,
+		// so v1's were never HEADed past v2's three, and the compaction was
+		// stored as its manifest is, under neither of v1's keys.
+		{name: "refused, for two keys at the prefix root past another version's three",
+			chain: []chainVersion{{id: "v3", manifest: at(k1), claim: k1.KMSKeyID},
+				{id: "v2", manifest: at(k1), claim: k1.KMSKeyID, foreign: []string{"p/r1.bin", "p/r2.bin", "p/r3.bin"},
+					extra: map[string]storedObject{"p/r1.bin": at(sses3), "p/r2.bin": at(sses3), "p/r3.bin": at(sses3)}},
+				{id: "v1", manifest: at(k1), claim: k1.KMSKeyID, foreign: []string{"p/r4.bin", "p/r5.bin"},
+					extra: map[string]storedObject{"p/r4.bin": at(k1), "p/r5.bin": at(k2)}}},
+			keys: true, names: "s3://b/p/r5.bin, of upload v1, under " + k2.KMSKeyID},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -109,8 +121,14 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 			f.headErr = tc.headErr
 			merged := &Manifest{UploadID: tc.chain[0].id, Prefix: "p"}
 			for _, v := range tc.chain {
-				if v.data != nil && (tc.named == nil || slices.Contains(tc.named, v.id)) {
+				if tc.named != nil && !slices.Contains(tc.named, v.id) {
+					continue
+				}
+				if v.data != nil {
 					merged.Chunks = append(merged.Chunks, ChunkEntry{S3Key: chunkOf(v.id)})
+				}
+				for _, k := range v.foreign {
+					merged.Chunks = append(merged.Chunks, ChunkEntry{S3Key: k})
 				}
 			}
 			if tc.chain[0].claim != "" {
@@ -123,6 +141,7 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 				require.ErrorIs(t, err, ErrCompactionKeys)
 				assert.ErrorContains(t, err, k1.KMSKeyID)
 				assert.ErrorContains(t, err, k2.KMSKeyID)
+				assert.ErrorContains(t, err, tc.names)
 			case tc.over:
 				require.ErrorIs(t, err, ErrDataStoredOver)
 				assert.NotErrorIs(t, err, ErrCompactionKeys)
@@ -146,4 +165,36 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 			&Manifest{UploadID: "v9", Prefix: "p"})
 		require.Error(t, err)
 	})
+}
+
+// TestManifestStorageGuard_CompactionKeyAgain pins the #2638 review, round 7,
+// 1: CompactionKey answers each object from what the guard found before, so
+// prune, which asked before it planned, stored the compaction by that answer
+// though the data was stored over meanwhile. CompactionKeyAgain HEADs it
+// again.
+func TestManifestStorageGuard_CompactionKeyAgain(t *testing.T) {
+	k1 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/one"}
+	k2 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/two"}
+	at := func(e ObjectEncryption) storedObject { return storedObject{e, kmsManifestsSince.Add(time.Hour)} }
+	data := func(e ObjectEncryption) *storedObject { o := at(e); return &o }
+	f, chain := buildChain([]chainVersion{{id: "v2", manifest: at(k2), claim: k2.KMSKeyID},
+		{id: "v1", manifest: at(k2), data: data(k2), claim: k2.KMSKeyID}})
+	merged := &Manifest{UploadID: "v2", Prefix: "p", Chunks: []ChunkEntry{{S3Key: chunkOf("v1")}},
+		Encryption: &EncryptionMetadata{DataKMSKeyID: k2.KMSKeyID}}
+	g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain)
+	ctx := context.Background()
+	object, enc, err := g.CompactionKey(ctx, merged)
+	require.NoError(t, err)
+	require.Equal(t, chunkOf("v1"), object)
+	require.Equal(t, k2, enc)
+
+	f.objects[chunkOf("v1")] = at(k1) // stored over under k1, after the plan
+	// CompactionKey answers the object from what the guard found, under k2,
+	// beside what the compaction's own sample finds now, under k1: two keys.
+	_, enc, err = g.CompactionKey(ctx, merged)
+	assert.False(t, err == nil && enc == k1, "CompactionKey answers from what the guard found: %v, %v", enc, err)
+	object, enc, err = g.CompactionKeyAgain(ctx, merged)
+	require.NoError(t, err)
+	assert.Equal(t, chunkOf("v1"), object)
+	assert.Equal(t, k1, enc, "CompactionKeyAgain HEADs it again")
 }

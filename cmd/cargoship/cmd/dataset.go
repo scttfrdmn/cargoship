@@ -151,11 +151,12 @@ nothing and exits 1: someone who may write to the bucket but not use the key
 may have planted it, to have prune delete the data of the files it records
 deleted. --trust-plaintext-manifest prunes it anyway, as readers read it with
 that flag. Each version costs a HEAD or two, once a run, and each version
-prune compacts a few more: of up to three of the objects its compaction names
-in each upload root, and, before it plans and again before it stores, of the
-object that shows how to store the compaction. The compaction reads the chain
-again before it stores anything, and judges it again unless each manifest is
-the object judged, by its ETag. It is stored under the KMS
+prune compacts a few more, before it plans and again before it stores: of up
+to three of the objects its compaction names in each upload root, or of each
+version's at the prefix root, and of the object that shows how to store the
+compaction. The compaction reads the chain again before it stores anything,
+and judges it again unless each manifest is the object judged, by its ETag;
+how its data is stored it reads again either way. It is stored under the KMS
 key of the data a read of it judges it by, or, when none of its data is
 under one, the key its manifest is stored under, with that object's
 algorithm and Bucket Key setting: not the key the manifest's content
@@ -1616,16 +1617,6 @@ type pruneTrust struct {
 	// judged holds each chain judged on this run, by the upload ID of its
 	// newest version (judgeOnce).
 	judged map[string]judgedChain
-	// keys holds what CompactionKey found of the chain each guard judged
-	// (compactionKey).
-	keys map[*manifest.ManifestStorageGuard]foundKey
-}
-
-// foundKey is what CompactionKey found: the data object whose key a read of
-// the compaction judges it by, and how S3 reported it stored.
-type foundKey struct {
-	object string
-	enc    manifest.ObjectEncryption
 }
 
 // judgedChain is a version chain pruneTrust judged: the guard that judged
@@ -1642,23 +1633,22 @@ type judgedChain struct {
 // there is one, resolves aliases.
 func newPruneTrust(s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string, plaintext bool) pruneTrust {
 	return pruneTrust{judge: newChainJudge(s3Client, kmsClient, bucket, prefix, plaintext, nil),
-		judged: map[string]judgedChain{}, keys: map[*manifest.ManifestStorageGuard]foundKey{}}
+		judged: map[string]judgedChain{}}
 }
 
-// compactionKey is g.CompactionKey of merged, found once a guard: judgeKept
-// finds it before it plans, and the compaction, of the chain judgeOnce
-// judged once, again before it stores (the #2638 review, round 6, 5). A
-// failure isn't kept: the prune stops at it.
-func (t pruneTrust) compactionKey(ctx context.Context, g *manifest.ManifestStorageGuard,
-	merged *manifest.Manifest) (string, manifest.ObjectEncryption, error) {
-	if k, ok := t.keys[g]; ok {
-		return k.object, k.enc, nil
+// compactionKey is g.CompactionKey of merged, or with again, before the
+// compaction is stored, g.CompactionKeyAgain, which HEADs each object again
+// (the #2638 review, round 7, 1). Found once before the plan and kept for
+// the store, the key was read before data stored over meanwhile: under the
+// key of the manifest --trust-plaintext-manifest let through, the
+// compaction was stored under that key too, and every read after trusted
+// it with no flag.
+func compactionKey(ctx context.Context, g *manifest.ManifestStorageGuard, merged *manifest.Manifest,
+	again bool) (string, manifest.ObjectEncryption, error) {
+	if again {
+		return g.CompactionKeyAgain(ctx, merged)
 	}
-	object, enc, err := g.CompactionKey(ctx, merged)
-	if err == nil && t.keys != nil {
-		t.keys[g] = foundKey{object: object, enc: enc}
-	}
-	return object, enc, err
+	return g.CompactionKey(ctx, merged)
 }
 
 // judgeOnce judges chain, newest first, read from srcs, as chainJudge does,
@@ -1785,7 +1775,7 @@ func (t pruneTrust) judgeKept(ctx context.Context, warn io.Writer, datasetID str
 		asCompaction(merged, t.judge.bucket, t.judge.prefix, id, datasetID)
 		var origKey string
 		if origKey, err = compactionSourceKey(ctx, t.judge.s3, t.judge.bucket, t.judge.prefix, id); err == nil {
-			_, err = t.compactionSSE(ctx, g, merged, sources, origKey)
+			_, err = t.compactionSSE(ctx, g, merged, sources, origKey, false)
 		}
 		if err != nil {
 			return fmt.Errorf("refusing to prune dataset %s, so nothing was changed: how to store the compaction of "+
@@ -1809,7 +1799,7 @@ func (t pruneTrust) judgeChain(ctx context.Context, warn io.Writer, chain []*man
 		return manifest.StoredSSE{}, fmt.Errorf("its version chain, as read again to compact it, isn't one a "+
 			"read trusts, so it isn't compacted: %w", err)
 	}
-	sse, err := t.compactionSSE(ctx, g, merged, srcs, origKey)
+	sse, err := t.compactionSSE(ctx, g, merged, srcs, origKey, true)
 	if err != nil {
 		return manifest.StoredSSE{}, fmt.Errorf("%w, so it isn't compacted", err)
 	}
@@ -1819,13 +1809,14 @@ func (t pruneTrust) judgeChain(ctx context.Context, warn io.Writer, chain []*man
 // compactionSSE returns how prune stores merged, the compaction of the chain
 // g judged, the version's manifest being at origKey: as storedSSE finds,
 // or, when a trust flag let a version of the chain through on this run, as
-// trustedSSE finds.
+// trustedSSE finds. again is set just before the compaction is stored, which
+// reads the key of its data again (compactionKey).
 func (t pruneTrust) compactionSSE(ctx context.Context, g *manifest.ManifestStorageGuard, merged *manifest.Manifest,
-	srcs map[string]manifest.ManifestSource, origKey string) (manifest.StoredSSE, error) {
+	srcs map[string]manifest.ManifestSource, origKey string, again bool) (manifest.StoredSSE, error) {
 	if trustUsed(g) {
-		return t.trustedSSE(ctx, g, merged, srcs)
+		return t.trustedSSE(ctx, g, merged, srcs, again)
 	}
-	return t.storedSSE(ctx, g, merged, origKey)
+	return t.storedSSE(ctx, g, merged, origKey, again)
 }
 
 // trustedSSE returns how prune stores merged, the compaction of a chain g let
@@ -1847,7 +1838,7 @@ func (t pruneTrust) compactionSSE(ctx context.Context, g *manifest.ManifestStora
 // data's key; and when CompactionKey fails otherwise (the #2638 review,
 // round 6, 2).
 func (t pruneTrust) trustedSSE(ctx context.Context, g *manifest.ManifestStorageGuard, merged *manifest.Manifest,
-	srcs map[string]manifest.ManifestSource) (manifest.StoredSSE, error) {
+	srcs map[string]manifest.ManifestSource, again bool) (manifest.StoredSSE, error) {
 	ids := g.TrustedPlaintext()
 	if len(ids) == 0 {
 		// Prune takes no --trust-manifest-key, and refuses an encrypted
@@ -1876,7 +1867,7 @@ func (t pruneTrust) trustedSSE(ctx context.Context, g *manifest.ManifestStorageG
 	case !sse.KMS():
 		return sse, nil
 	}
-	_, enc, err := t.compactionKey(ctx, g, merged)
+	_, enc, err := compactionKey(ctx, g, merged, again)
 	switch {
 	case errors.Is(err, manifest.ErrCompactionKeys):
 		return sse, nil // no key a read of the compaction trusts it under
@@ -1933,8 +1924,8 @@ func trustUsed(g *manifest.ManifestStorageGuard) bool {
 // whose data is under more than one key can't be stored under any: that is
 // an error too (manifest.ErrCompactionKeys), which names the way out.
 func (t pruneTrust) storedSSE(ctx context.Context, g *manifest.ManifestStorageGuard, merged *manifest.Manifest,
-	origKey string) (manifest.StoredSSE, error) {
-	object, enc, err := t.compactionKey(ctx, g, merged)
+	origKey string, again bool) (manifest.StoredSSE, error) {
+	object, enc, err := compactionKey(ctx, g, merged, again)
 	switch {
 	case errors.Is(err, manifest.ErrCompactionKeys):
 		return manifest.StoredSSE{}, fmt.Errorf("%w. Prune doesn't compact a version over a change of key that it "+

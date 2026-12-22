@@ -98,11 +98,12 @@ nothing and exits 1: someone who may write to the bucket but not use the key
 may have planted it, to have prune delete the data of the files it records
 deleted. --trust-plaintext-manifest prunes it anyway, as readers read it with
 that flag. Each version costs a HEAD or two, once a run, and each version
-prune compacts a few more: of up to three of the objects its compaction names
-in each upload root, and, before it plans and again before it stores, of the
-object that shows how to store the compaction. The compaction reads the chain
-again before it stores anything, and judges it again unless each manifest is
-the object judged, by its ETag. It is stored under the KMS
+prune compacts a few more, before it plans and again before it stores: of up
+to three of the objects its compaction names in each upload root, or of each
+version's at the prefix root, and of the object that shows how to store the
+compaction. The compaction reads the chain again before it stores anything,
+and judges it again unless each manifest is the object judged, by its ETag;
+how its data is stored it reads again either way. It is stored under the KMS
 key of the data a read of it judges it by, or, when none of its data is
 under one, the key its manifest is stored under, with that object's
 algorithm and Bucket Key setting: not the key the manifest's content

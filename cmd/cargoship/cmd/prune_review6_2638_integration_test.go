@@ -210,6 +210,9 @@ func TestPrune_JudgesEachChainOnceARun(t *testing.T) {
 	require.NoError(t, err, out)
 	require.Contains(t, out, "Compacted upload")
 	t.Logf("HEADs of %s: %d", own[0], heads(own[0]))
-	assert.LessOrEqual(t, heads(own[0]), 4, "v2's object is HEADed by one judgment of the chain, one search for "+
-		"the compaction's key, and as the compaction's key is read before it plans and before it stores")
+	// The #2638 review, round 7, 1: the search for the compaction's key is
+	// made again before it stores, HEADing what it names again.
+	assert.LessOrEqual(t, heads(own[0]), 5, "v2's object is HEADed by one judgment of the chain, a search for "+
+		"the compaction's key before it plans and again before it stores, and as the compaction's key is read "+
+		"before it plans and before it stores")
 }

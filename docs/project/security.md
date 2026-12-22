@@ -653,6 +653,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   files' data for good. Readers then trusted the compaction, so `verify --deep`
   passed. The compaction reads the chain again before it stores anything, and
   judges it again unless each manifest is the object judged, by its ETag. It
+  reads how its data is stored again either way, so data stored over after the
+  plan is judged as it is then. It
   is stored under the KMS key of the data a read of it judges it
   by, or, when none of its data is under one, the key its manifest is stored
   under, with that object's algorithm (`aws:kms:dsse` too) and Bucket Key

@@ -99,6 +99,12 @@ func TestManifestStorageGuard_TrustedPlaintext(t *testing.T) {
 			trust: true, want: []string{"v2"}},
 		{name: "the same, refused without the flag",
 			chain: []chainVersion{{id: "v2", manifest: at(k1), data: data(k1)}, {id: "v1", manifest: at(sses3), data: data(k1)}}},
+		// The #2638 review, round 7: newest first, as the chain lists them,
+		// a version judged by an older one's data too.
+		{name: "two the flag let through, newest first",
+			chain: []chainVersion{{id: "v3", manifest: at(sses3)}, {id: "v2", manifest: at(sses3), data: data(k1)},
+				{id: "v1", manifest: at(k1), data: data(k1)}},
+			trust: true, want: []string{"v3", "v2"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

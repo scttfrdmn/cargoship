@@ -2043,15 +2043,28 @@ func (g *ManifestStorageGuard) TrustUsed() (plaintext, keys bool) {
 
 // TrustedPlaintext returns the upload IDs of the versions whose plaintext
 // manifest Trust (--trust-plaintext-manifest) let a refusal of through on
-// this run, in the order the guard judged them, each once. What a writer
-// stores from a chain such a version is in, as dataset prune stores the
-// chain merged into one manifest, carries what that version records, and is
-// stored as its manifest is, not under the chain's data's key (the #2638
-// review, round 5, B1).
+// this run, each once, newest first, as the chain lists them (the #2638
+// review, round 7: in the order the guard judged them, which a version
+// judged by an older one's data can change). What a writer stores from a
+// chain such a version is in, as dataset prune stores the chain merged into
+// one manifest, carries what that version records, and is stored as its
+// manifest is, not under the chain's data's key (the #2638 review, round 5,
+// B1).
 func (g *ManifestStorageGuard) TrustedPlaintext() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return append([]string(nil), g.trustedPlaintextIDs...)
+	ids := append([]string(nil), g.trustedPlaintextIDs...)
+	if g.chain == nil {
+		return ids
+	}
+	at := func(id string) int {
+		if i, ok := g.chain.index[id]; ok {
+			return i
+		}
+		return len(g.chain.versions)
+	}
+	slices.SortStableFunc(ids, func(a, b string) int { return at(a) - at(b) })
+	return ids
 }
 
 // trustedPlaintextOf records that Trust let upload id's plaintext manifest

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 )
@@ -38,9 +39,11 @@ var ErrCompactionKeys = errors.New("its compaction would vouch for none of the d
 // the newest version's key, stored the compaction of a deletion-only version
 // over data under K1 and K2 under K2, and a read of it refused the data under
 // K1. That data is what the compaction names, as many objects of each upload
-// root as a read samples of a version, not each version's own (the #2638
-// review, round 4): a later version may have superseded those, which the
-// compaction doesn't name and prune deletes.
+// root as a read samples of a version, and of those at the prefix root as
+// many of each version that names them (ownerOf; the #2638 review, round 7,
+// 2), not each version's own (the #2638 review, round 4): a later version
+// may have superseded those, which the compaction doesn't name and prune
+// deletes.
 //
 // object is "" when none of the data found is under a KMS key, and for a
 // chain whose newest version is sealed, as DataKey's. err is, as DataKey's,
@@ -53,6 +56,26 @@ var ErrCompactionKeys = errors.New("its compaction would vouch for none of the d
 // version it is judged by (judgedBy) shows no key, and err wraps
 // ErrDataStoredOver.
 func (g *ManifestStorageGuard) CompactionKey(ctx context.Context, merged *Manifest) (object string, enc ObjectEncryption,
+	err error) {
+	return g.compactionKey(ctx, merged, g.headData)
+}
+
+// CompactionKeyAgain is CompactionKey with each HEAD made again, none
+// answered from what the guard found before (the #2638 review, round 7, 1):
+// what a writer asks just before it stores the compaction, when data may have
+// been stored over since it asked CompactionKey, or since the guard judged
+// the chain. dataset prune asked once before it planned and stored the
+// compaction by that answer, so data stored over meanwhile under the key the
+// compaction was to be stored under was judged by the key it had been under.
+func (g *ManifestStorageGuard) CompactionKeyAgain(ctx context.Context, merged *Manifest) (object string,
+	enc ObjectEncryption, err error) {
+	return g.compactionKey(ctx, merged, g.headDataOnce)
+}
+
+// compactionKey is CompactionKey, HEADing each object the compaction names
+// past its own with head.
+func (g *ManifestStorageGuard) compactionKey(ctx context.Context, merged *Manifest,
+	head func(context.Context, string) (string, *s3.HeadObjectOutput, error)) (object string, enc ObjectEncryption,
 	err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -107,17 +130,24 @@ func (g *ManifestStorageGuard) CompactionKey(ctx context.Context, merged *Manife
 	// which the compaction doesn't name and prune deletes: a dataset whose
 	// later version stored every file again under another key was refused,
 	// or its compaction stored under the key of the data it no longer named.
+	//
+	// The #2638 review, round 7, 2: an object at the prefix root (#591) is
+	// of the version that names it (ownerOf), as the date of it is asked of
+	// that version (judgedBy). Counted by the upload root it is under, every
+	// such object of the chain shared one count, none, so a legacy chain's
+	// fourth was never HEADed, under another key or not, and the error named
+	// it "of upload ,".
 	at := NewObjectKeys(merged, g.prefix)
 	seen, per := map[string]bool{}, map[string]int{}
 	for _, k := range namedObjectKeys(merged) {
 		key := at.Key(k)
-		id, _ := uploadOf(g.prefix, key)
+		id := g.ownerOf(key)
 		if seen[key] || per[id] == ownSamples {
 			continue
 		}
 		seen[key] = true
 		per[id]++
-		where, out, err := g.headData(ctx, key)
+		where, out, err := head(ctx, key)
 		switch {
 		case err == nil:
 		case isNotFound(err):
