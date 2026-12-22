@@ -230,7 +230,10 @@ Examples:
 
 			switch {
 			case all:
-				targetPaths = allFilePaths(m)
+				// #2714 review round 3: a split file's parts are entries of
+				// one path, which allFilePaths gives once a part, so --all
+				// names each file once too, as every other selection does.
+				targetPaths = se.DistinctTargets(allFilePaths(m))
 				if len(targetPaths) == 0 {
 					return fmt.Errorf("manifest records no files to restore")
 				}
@@ -635,8 +638,10 @@ func printSuperseded(stats *manifest.RestoreStats) {
 }
 
 // allFilePaths returns every file path recorded in the manifest (the stored paths
-// `restore --file` expects). Used by `restore --all` for whole-upload disaster
-// recovery. SelectiveExtractor.restorePath strips SourcePath for the on-disk layout.
+// `restore --file` expects), one per file entry, so a split file's once per
+// part. Used by `restore --all` for whole-upload disaster recovery, through
+// SelectiveExtractor.DistinctTargets (#2714 review round 3).
+// SelectiveExtractor.restorePath strips SourcePath for the on-disk layout.
 func allFilePaths(m *manifest.Manifest) []string {
 	paths := make([]string, 0, len(m.Files))
 	for _, f := range m.Files {
