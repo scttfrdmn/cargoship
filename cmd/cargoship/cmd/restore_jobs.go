@@ -460,7 +460,11 @@ func savedPolicyLine(job *restore.Job, policy manifest.ExistingFilePolicy, dir s
 
 // jobTargets is the paths in m that job's download restores: those its
 // restore selected. `restore jobs check` asks for them too (#2128 review),
-// so both target the same files.
+// so both target the same files. The #2714 review: a file the selection
+// names twice is named once (DistinctTargets), as BatchRestore restores it
+// once, so filesReading counts the files the download restores. It counted
+// each name, so a real failure could fit in the count of the repeats, and
+// onlyUnchecked took it for an unchecked read, and left the job ready.
 func jobTargets(se *manifest.SelectiveExtractor, m *manifest.Manifest, job *restore.Job) ([]string, error) {
 	sel := job.Selection
 	switch {
@@ -472,16 +476,16 @@ func jobTargets(se *manifest.SelectiveExtractor, m *manifest.Manifest, job *rest
 		return []string{entry.Path}, nil
 	case sel.DVCStage != "":
 		if paths := se.DVCStagePaths(sel.DVCStage); len(paths) > 0 {
-			return paths, nil
+			return se.DistinctTargets(paths), nil
 		}
 		return nil, fmt.Errorf("no files found for DVC stage %q", sel.DVCStage)
 	case sel.GitCommit != "":
 		if paths := se.CommitPaths(sel.GitCommit); len(paths) > 0 {
-			return paths, nil
+			return se.DistinctTargets(paths), nil
 		}
 		return nil, fmt.Errorf("no files found for git commit %q", sel.GitCommit)
 	case len(sel.FilePaths) > 0:
-		return sel.FilePaths, nil
+		return se.DistinctTargets(sel.FilePaths), nil
 	}
 	return nil, fmt.Errorf("no selection criteria in job %s", job.ID)
 }

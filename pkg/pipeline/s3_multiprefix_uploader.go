@@ -485,6 +485,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 				UploadedAt:       job.EndTime,
 				Checksum:         checksum,
 				Frames:           frames,
+				WrittenBy:        job.chunkWriter(), // #2716 review: "" once padded
 			})
 			builder.RecordChunkLevel(job.CompressionLevel) // #1447
 

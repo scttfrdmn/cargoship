@@ -215,6 +215,10 @@ type DeepVerifier struct {
 	// use; keysMu guards it.
 	keysMu sync.Mutex
 	keys   *ObjectKeys
+
+	// bounds is the bound on the decode of each of the manifest's chunks
+	// (#2701), built on first use.
+	bounds chunkBounds
 }
 
 // NewDeepVerifier creates a deep verifier for a manifest.
@@ -2304,7 +2308,8 @@ func (dv *DeepVerifier) walkChunkFiles(chunk *ChunkEntry, decompressed io.Reader
 	// #436: count uncompressed tar bytes so we can confirm each file's data begins
 	// exactly at its recorded archive_offset. After tr.Next() reads a header, the
 	// counter equals the file's data start — the same point the archiver recorded.
-	cr := &countingReader{r: decompressed}
+	// #2701: the decode is bounded by what the chunk's entry records it holds.
+	cr := &countingReader{r: decodeBounded(decompressed, dv.bounds.of(dv.manifest, chunk.S3Key))}
 	tr := tar.NewReader(cr)
 	for {
 		hdr, err := tr.Next()

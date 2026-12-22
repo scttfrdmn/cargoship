@@ -1033,8 +1033,11 @@ gone and uploads a full version, so the newest version restores again.
 A `cargoship balance --execute` can leave a version with nothing under its
 `uploads/<id>/` too ([#1861](https://github.com/scttfrdmn/cargoship/issues/1861)).
 Once a `dataset prune` has removed a version's manifest, keeping the chunks the
-versions it kept still read, a balance of one of those can move every one of them
-into chunks under its own root, and the dataset still restores. So the writer takes
+versions it kept still read, a balance of one of those by a release from v0.31.0
+to v0.54.x could move every one of them into chunks under its own root, and the
+dataset still restores. Since v0.55.0 a balance moves only its version's own
+files ([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)), but an older release's balance may still run, and may
+have run already. So the writer takes
 an empty root for a balance since the entry, not for a delete, only when all of these
 hold ([#1976](https://github.com/scttfrdmn/cargoship/pull/1976)):
 
@@ -1245,10 +1248,12 @@ cycle checks each object as before, since a prune keeps every object holding a
 file the dataset reads
 ([#1801](https://github.com/scttfrdmn/cargoship/issues/1801)).
 
-A `cargoship balance --execute` of a version the dataset reads can still take
-such an object, as one of the version the prune compacted does: it moves the
-files it chooses, the pruned version's among them, into chunks under its own
-`uploads/<id>/`, and deletes the chunks it vacated. The writer can't read the new
+A `cargoship balance --execute` of a version the dataset reads, by a release
+from v0.31.0 to v0.54.x, can still take such an object, as one of the version
+the prune compacted does: it moves the files it chooses, the pruned version's
+among them, into chunks under its own `uploads/<id>/`, and deletes the chunks
+it vacated. A balance since v0.55.0 moves only its version's own files
+([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)). The writer can't read the new
 manifest, but it can list the balance's chunks. So when an object is gone, the
 cycle looks under each `uploads/<id>/` the dataset reads for a
 `shard-N/chunk-rebalance-M` chunk that the cache doesn't name, that no version
