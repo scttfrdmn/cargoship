@@ -357,6 +357,11 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 			// unset; a "~" read as the value "~"
 		case n.Kind != yaml.ScalarNode:
 			return s, fmt.Errorf("%s: %s takes one value, not %s (%s)", path, sk.key, nodeKind(n), lv.where(sk.key, n))
+		case sk.key == "aws.region" && untextual(n) != "":
+			// #2708: no store's region is a number or a boolean. Read as
+			// text, aws.region: 12 sent every request to s3.12.amazonaws.com.
+			return s, fmt.Errorf("%s: aws.region takes a region's name, such as us-east-1, not the %s %s (%s)", path,
+				untextual(n), n.Value, lv.where(sk.key, n))
 		default:
 			*sk.dst = strings.TrimSpace(n.Value)
 		}
@@ -634,6 +639,22 @@ func keyOrTop(prefix string) string {
 		return "the top level"
 	}
 	return prefix
+}
+
+// untextual names what YAML reads scalar n as when that isn't text: "number"
+// for 12 or 1.5, "boolean" for true, "" for any other, a quoted "12" among
+// them (#2708).
+func untextual(n *yaml.Node) string {
+	if n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+		return ""
+	}
+	switch n.ShortTag() {
+	case "!!int", "!!float":
+		return "number"
+	case "!!bool":
+		return "boolean"
+	}
+	return ""
 }
 
 // nodeKind names a node's kind for a refusal: "a list", "a mapping" or "a

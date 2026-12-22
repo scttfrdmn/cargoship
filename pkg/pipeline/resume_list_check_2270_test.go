@@ -54,8 +54,9 @@ func slowDown() error {
 // one that outlasts the SDK's retries does, and with block, each listing
 // waits for it to be closed, or for its context to end.
 type writeOnlyS3 struct {
-	sizes      map[string]int64 // the objects stored, by key
-	listErr    error            // every listing's answer, when set
+	sizes      map[string]int64  // the objects stored, by key
+	etags      map[string]string // their ETags, by key, where set (#2700)
+	listErr    error             // every listing's answer, when set
 	failLists  int
 	block      chan struct{}
 	pageSize   int
@@ -78,7 +79,7 @@ func (f *writeOnlyS3) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ..
 	if !ok {
 		return nil, &types.NotFound{}
 	}
-	return &s3.HeadObjectOutput{ContentLength: aws.Int64(n)}, nil
+	return &s3.HeadObjectOutput{ContentLength: aws.Int64(n), ETag: f.etag(aws.ToString(in.Key))}, nil
 }
 
 func (f *writeOnlyS3) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input,
@@ -130,9 +131,17 @@ func (f *writeOnlyS3) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Inp
 		if encode {
 			listed = url.QueryEscape(k)
 		}
-		out.Contents = append(out.Contents, types.Object{Key: aws.String(listed), Size: aws.Int64(f.sizes[k])})
+		out.Contents = append(out.Contents, types.Object{Key: aws.String(listed), Size: aws.Int64(f.sizes[k]), ETag: f.etag(k)})
 	}
 	return out, nil
+}
+
+// etag is the ETag f stores the object at key at, or nil where it sets none.
+func (f *writeOnlyS3) etag(key string) *string {
+	if e, ok := f.etags[key]; ok {
+		return aws.String(e)
+	}
+	return nil
 }
 
 func (f *writeOnlyS3) state() (heads int, listed []string) {
@@ -434,7 +443,7 @@ func TestStoredSize_AListingThatFailsFallsBackToAHead(t *testing.T) {
 		warned := captureStderr(t, func() {
 			for range 2 {
 				for _, r := range []string{"a/uploads/u/", "b/uploads/u/"} {
-					n, ok, err := ix.storedSize(context.Background(), s3, "bkt", r, r+"files/x")
+					n, _, ok, err := ix.storedSize(context.Background(), s3, "bkt", r, r+"files/x")
 					require.NoError(t, err)
 					assert.True(t, ok)
 					assert.Equal(t, int64(1), n)

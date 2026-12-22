@@ -303,8 +303,9 @@ Examples:
 				return fmt.Errorf("%w: --prev-manifest is only used with --incremental", ErrUsage)
 			}
 			if !incrementalMode {
-				if err := flagsApplyOnly(cmd, "with --incremental", "trust-plaintext-manifest", "trust-manifest-key", // #1652, #2363
-					"allow-mixed-roots", "max-delete-percent"); err != nil { // #1713, #2483 review I1
+				// #2708: an explicit =false asks for nothing (askingFlags).
+				if err := flagsApplyOnly(cmd, "with --incremental", askingFlags(cmd, "trust-plaintext-manifest", // #1652
+					"trust-manifest-key", "allow-mixed-roots", "max-delete-percent")...); err != nil { // #2363, #1713, #2483 review I1
 					return err
 				}
 			}
