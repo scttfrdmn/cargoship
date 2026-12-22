@@ -369,6 +369,15 @@ source keeps case, or records nothing, as each version before v0.54.0 does,
 the two names can be two files, and the dataset keeps both, as before. Here
 too only ASCII letters are compared without case.
 
+The new name replaces the old one only when that is provably a rename: the
+versions before the newer one held one file at the place, and the newer one
+holds one. Anywhere else the dataset keeps both names, as before, so no file
+is lost. For example, a version from a source that keeps case may hold both
+`a.txt` and `A.txt`, in one version or across two, or a version from another
+spelling of the root may hold the place too (`--allow-mixed-roots`). The place
+is compared without case along its whole path, root included
+([#2728](https://github.com/scttfrdmn/cargoship/pull/2728)).
+
 This applies to a dataset whose older versions were written before v0.54.0
 too: when a v0.55.0 sync stores a file renamed only in case, the new name
 replaces the old one, where v0.54.0 kept both. The old name's data stays in the
@@ -376,7 +385,8 @@ versions that hold it: `restore --version <N>` of such a version restores it
 under the old name. A `dataset prune` that removes the versions holding the
 old name doesn't count it as a dropped file when a kept version builds on the
 version that holds it, through the newer version that renamed it, and still
-holds the new name. That kept version holds the file under its new name. A kept
+holds the renamed file, changed or renamed again since or not. That kept
+version holds the file under its new name. A kept
 version that holds the new name without building on the pruned one holds another
 file: one on another fork of the dataset, one kept beside the pruned versions,
 a compaction that a later version builds on, or a full version. So the prune

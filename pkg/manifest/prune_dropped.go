@@ -37,11 +37,12 @@ import (
 //
 // #2703: a pruned version's file is kept when MergeChain hid it in a kept
 // version's view only because a newer version of that view's chain, whose
-// source ignores case, stores a file at its place under another case, and
-// the view still holds that version's file there (#2728 review round 3):
-// it is the file renamed only in case. #2728 review: that is the
-// merge's own judgement (mergeChain), so the file's version must be in the
-// kept version's chain, older than the one that renamed it. A kept view
+// source ignores case, renamed it only in case (recaseLedger, #2728 review
+// round 4), and the view still holds the file's newest entry since, as
+// renamed, changed or renamed again (round 3): it is the file under its
+// newer name. #2728 review: that is the merge's own judgement (mergeChain),
+// so the file's version must be in the kept version's chain, older than the
+// one that renamed it. A kept view
 // that merely holds the other name, on another fork, in a version kept
 // beside the pruned one, or in a compaction or cached view whose one answer
 // is its newest version's, holds another file: the pruned one is its only
@@ -60,31 +61,32 @@ func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]str
 				return nil, fmt.Errorf("resolve effective view of kept version %s: %w", k.UploadID, err)
 			}
 		}
-		type entryOf struct {
-			depth, i int
-			by       []int // the depths of the versions whose files hid it
+		type renamedTo struct{ entry, succ entryAt }
+		var hidden []renamedTo
+		eff := mergeChain(chain, func(depth, i int, succ entryAt) {
+			hidden = append(hidden, renamedTo{entryAt{depth, i}, succ})
+		})
+		// held is the entries the view holds, by version and path.
+		type heldEntry struct {
+			depth int
+			path  string
 		}
-		var hidden []entryOf
-		eff := mergeChain(chain, func(depth, i int, by []int) { hidden = append(hidden, entryOf{depth, i, by}) })
-		// held is, at each place folded, the depths of the versions the
-		// view holds a file of there.
-		held := map[string][]int{}
+		held := map[heldEntry]bool{}
 		for i := range eff.Files {
 			if f := &eff.Files[i]; f.S3Key != "" {
-				place := at.of(eff, f.Path)
-				kept[place] = true
-				held[foldASCII(place)] = append(held[foldASCII(place)], f.chainDepth)
+				kept[at.of(eff, f.Path)] = true
+				held[heldEntry{f.chainDepth, f.Path}] = true
 			}
 		}
-		// #2728 review round 3: the view's file there must be one that hid
-		// the pruned one. A newer version may have deleted the renamed file
-		// and stored another, whose name differs from it only in case, on a
-		// source that keeps case: the pruned copy is then the only one.
+		// #2728 review round 3: the view must hold the file as renamed. A
+		// newer version may have deleted it, and stored another whose name
+		// differs from it only in case on a source that keeps case: the
+		// pruned copy is then the only one.
 		for _, h := range hidden {
-			m := chain[h.depth]
-			place := at.of(m, m.Files[h.i].Path)
-			if slices.ContainsFunc(held[foldASCII(place)], func(d int) bool { return slices.Contains(h.by, d) }) {
-				p.keptFolded[recasedAt{version: m.UploadID, place: place}] = true
+			m := chain[h.entry.depth]
+			succ := chain[h.succ.depth].Files[h.succ.i].Path
+			if held[heldEntry{h.succ.depth, succ}] {
+				p.keptFolded[recasedAt{version: m.UploadID, place: at.of(m, m.Files[h.entry.i].Path)}] = true
 			}
 		}
 	}

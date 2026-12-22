@@ -114,7 +114,8 @@ type Manifest struct {
 	// Dir/ and dir are one place, compared so by their ASCII letters, and
 	// the newer version's record alone decides: it hides the older version's
 	// entry at its own place under another case too, a file renamed only in
-	// case (#2703, #2728 review).
+	// case (#2703, #2728 review), when the versions before it held one file
+	// there and it holds one (round 4).
 	// A merged view, which verify compares by, records the newest version's
 	// answer, but false when a version it holds a file of records false
 	// (rounds 3 and 4); one that records nothing defers. Nil when the source
