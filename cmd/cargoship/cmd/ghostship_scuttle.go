@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -33,7 +34,10 @@ func newGhostshipScuttleCmd() *cobra.Command {
 'ghostship init --mint' created for it: its access keys, the attached write-only
 policy, and the user. Idempotent — a writer that is already gone is a no-op, and
 only the cargoship-managed policy is deleted (any other attached policy is detached
-but left intact).
+but left intact). It reads the user first, which needs iam:GetUser, and refuses,
+deleting nothing, unless IAM stores the user's name as cargoship-writer-<id>
+exactly: IAM user names ignore case and writer ids don't, so the user IAM finds
+for writer NAS1 may be writer nas1's.
 
 With --purge-data it ALSO deletes that writer's S3 data (<base>/writers/<id>/) and
 config (<base>/fleet/<id>/config.yaml and its .sig) under the given fleet base —
@@ -131,6 +135,12 @@ Examples:
 			}
 
 			if err := fleet.ScuttleWriterIAM(cmd.Context(), iam.NewFromConfig(awsCfg), id); err != nil {
+				// #2711: a case variant's refusal changes nothing, the
+				// purge included.
+				var cv *fleet.CaseVariantError
+				if purgeData != "" && errors.As(err, &cv) {
+					return fmt.Errorf("revoke IAM identity: %w; --purge-data didn't run either", err)
+				}
 				return fmt.Errorf("revoke IAM identity: %w", err)
 			}
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Revoked IAM identity %s.\n", fleet.WriterIdentityName(id))

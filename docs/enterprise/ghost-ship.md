@@ -830,7 +830,8 @@ user `cargoship-writer-<id>`, attaches the write-only policy, creates an access 
 writes `aws-credentials` (0600) into the bundle, and runs the #529 access preflight.
 Decommission with **`cargoship ghostship scuttle <id>`** — it deletes the access keys,
 detaches + deletes the cargoship-managed policy, and deletes the user (idempotent; only
-the cargoship policy is deleted). It deletes the policy's non-default versions first,
+the cargoship policy is deleted). It first reads the user, so the operator role needs
+**`iam:GetUser`** (see the next paragraph). It deletes the policy's non-default versions first,
 which IAM requires before it deletes a policy, so a policy edited in place no longer
 stops `scuttle` before `--purge-data`
 ([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)). A policy that another
@@ -867,6 +868,21 @@ leading slash, and the root is one S3 listed and the delete deletes, as it delet
 is the scuttle of that root (`cargoship scuttle --bucket BUCKET --prefix /<BASE>/writers/<id>/uploads/<upload-id>/`),
 which records nothing: the purge closes the upload's entry after it.
 Then re-run the purge. A purge that fails after deleting objects says how many it deleted.
+
+**Writer IDs that differ only in case.** Writer IDs keep case, so `nas1` and `NAS1` are
+two writers with two `writers/<id>/` prefixes. IAM user and policy names ignore case, so
+`cargoship-writer-NAS1` finds `nas1`'s user. Before v0.55.0 a scuttle of `NAS1` deleted
+`nas1`'s access key and user and left its policy orphaned
+([#2711](https://github.com/scttfrdmn/cargoship/issues/2711)). Now `scuttle` reads the
+user first (`iam:GetUser`). It refuses, deleting nothing, unless IAM stores the user's name
+as `cargoship-writer-<id>` exactly. The refusal names the writer the user belongs to, and
+`--purge-data` doesn't run either. Such a writer can't have an IAM identity of its own, so
+delete its data, after checking, with
+`cargoship scuttle --bucket BUCKET --prefix <BASE>/writers/<id>`. An operator
+role without `iam:GetUser` gets an error naming it, and nothing is deleted. For the same
+reason `init --mint` refuses a writer ID that differs from an existing writer's only in
+case. The error names that writer and asks for an ID that differs in more than case. It
+no longer advises a scuttle, which was the step that revoked the other writer.
 
 For a writer you created yourself (without `--mint`), `ghostship iam-policy` emits the
 same policy `init` does. It scopes data to `writers/<id>/` at the bucket root, where a
