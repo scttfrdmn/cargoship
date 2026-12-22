@@ -143,3 +143,27 @@ func TestResolveConfigFile_AWorkingDirectoryItCantSearch(t *testing.T) {
 	assert.Nil(t, cf)
 	assert.Empty(t, w)
 }
+
+// TestResolveConfigFile_SaysOfAnotherFormatWhenItSkips pins #2709 review
+// round 6, 4: once a working-directory candidate was skipped, the search
+// returned with the skip, and never looked for a config of another format,
+// so a ~/.cargoship.toml was ignored without the warning it gets when no
+// YAML config is there. It gets it beside the skip now.
+func TestResolveConfigFile_SaysOfAnotherFormatWhenItSkips(t *testing.T) {
+	home, cwd := isolate(t)
+	p := filepath.Join(cwd, ".cargoship.yaml")
+	touch(t, p)
+	require.NoError(t, os.Chmod(p, 0o666))
+	toml := filepath.Join(home, ".cargoship.toml")
+	touch(t, toml)
+
+	got, w, err := ResolveConfigFile("")
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	assert.Contains(t, w, "skipping ")
+	assert.Contains(t, w, "ignoring "+toml+": CargoShip reads YAML config only")
+	cf, w, err := LoadConfigFile("")
+	require.NoError(t, err)
+	assert.Nil(t, cf)
+	assert.Contains(t, w, "ignoring "+toml)
+}

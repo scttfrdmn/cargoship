@@ -318,19 +318,29 @@ func findConfigFile(explicit string, cwd cwdSearch, read bool) (*ConfigFile, str
 			return cf, strings.Join(skipped, "; "), nil
 		}
 	}
-	if len(skipped) > 0 {
-		return nil, strings.Join(skipped, "; "), nil
+	// #2709 review round 6, 4: with a candidate skipped too, as no YAML
+	// config is read. The search returned with the skips, so a
+	// ~/.cargoship.toml was ignored without a word.
+	if w := otherFormatWarning(dirs); w != "" {
+		skipped = append(skipped, w)
 	}
+	return nil, strings.Join(skipped, "; "), nil
+}
+
+// otherFormatWarning is the warning the search gives when it reads no YAML
+// config and one of dirs holds a .cargoship file of another format, the
+// first it finds: "" for none.
+func otherFormatWarning(dirs []string) string {
 	for _, dir := range dirs {
 		for _, ext := range otherExts {
 			p := filepath.Join(dir, configBaseName+ext)
 			if fileExists(p) {
-				return nil, fmt.Sprintf("ignoring %s: CargoShip reads YAML config only; convert it to %s",
-					p, filepath.Join(dir, configBaseName+".yaml")), nil
+				return fmt.Sprintf("ignoring %s: CargoShip reads YAML config only; convert it to %s",
+					p, filepath.Join(dir, configBaseName+".yaml"))
 			}
 		}
 	}
-	return nil, "", nil
+	return ""
 }
 
 // openCandidate looks for p, a config file the search looks for outside the
