@@ -114,3 +114,58 @@ func TestGhostshipRun_ADirectoryNotFollowedIsNotPinned(t *testing.T) {
 	assert.Empty(t, logLine(out, dirSelfPin), out)
 	assert.Empty(t, f.dirPinsOf(t, "w1"))
 }
+
+// TestGhostshipRun_ALinkSwappedInIsNotSelfPinned pins #2758 review: the
+// first cycle found the followed watch path a directory reached through no
+// link, then resolved it again to pin it to itself. A link to /etc, say,
+// swapped in between the two was followed, and its target pinned, so the
+// next cycle backed /etc up as the pinned directory, with no
+// allow_scope_expansion and no warning. The pin is the path itself, made
+// absolute, resolved no more: the link swapped in is a move on the next
+// cycle, refused.
+func TestGhostshipRun_ALinkSwappedInIsNotSelfPinned(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privilege on Windows")
+	}
+	f := newFleetPull(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	data, elsewhere := filepath.Join(base, "data"), filepath.Join(base, "elsewhere")
+	for dir, body := range map[string]string{data: "cargoship-test 2758 data\n", elsewhere: "cargoship-test 2758 elsewhere\n"} {
+		require.NoError(t, os.Mkdir(dir, 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, filepath.Base(dir)+".txt"), []byte(body), 0o600))
+	}
+	var swapped []string
+	var swapErr error
+	selfPinning = func(path string) {
+		swapped = append(swapped, path)
+		if len(swapped) > 1 {
+			return
+		}
+		if swapErr = os.RemoveAll(data); swapErr == nil {
+			swapErr = os.Symlink(elsewhere, data)
+		}
+	}
+	t.Cleanup(func() { selfPinning = nil })
+
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 1, "", data, true))
+	out, _ := f.runOnce(t, "w1")
+	require.NoError(t, swapErr)
+	require.Equal(t, []string{data}, swapped, "the hook runs once, before the pin:\n%s", out)
+	assert.NotEqual(t, map[string]string{data: elsewhere}, f.dirPinsOf(t, "w1"),
+		"the pin must not point through the link swapped in:\n%s", out)
+	assert.Equal(t, map[string]string{data: data}, f.dirPinsOf(t, "w1"), out)
+	assert.Empty(t, f.rootLinksOf(t, "w1"))
+	assert.False(t, hasAttr(logLine(out, dirSelfPin), "directory", elsewhere), out)
+
+	// The next cycle reads the link swapped in as a move from the directory
+	// pinned, refused under a config without allow_scope_expansion.
+	out, err = f.runOnce(t, "w1")
+	require.Error(t, err, "the link swapped in is followed:\n%s", out)
+	assert.Contains(t, err.Error(), "watch path "+data+" is a symbolic link to "+elsewhere+
+		", but this writer pinned it to "+data+" when it first backed it up (#1359)")
+	assert.Empty(t, logLine(out, firstPin), out)
+	for _, src := range sourcePathsUnder(f.e.manifestsUnder(t, "writers/w1")) {
+		assert.NotEqual(t, filepath.ToSlash(elsewhere), src, "the link's target must not be backed up as the pinned directory")
+	}
+}

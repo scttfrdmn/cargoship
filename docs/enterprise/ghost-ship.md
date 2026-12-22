@@ -280,7 +280,10 @@ So:
   v0.55.0 ([#2740](https://github.com/scttfrdmn/cargoship/issues/2740)), in pull mode,
   the first cycle that backs it up pins it to itself, saved in the baseline as
   `dir_pins` (see below) and logged at INFO as
-  `msg="pinned a directory watch path to itself"`. A link made there later is a move:
+  `msg="pinned a directory watch path to itself"`. The pin is the path itself, made
+  absolute, not resolved again, so a link swapped in while the cycle checks the path
+  isn't pinned; a path that isn't a directory itself by then is refused for that cycle.
+  A link made there later is a move:
   it is refused like a link that moved, until a config version with
   `allow_scope_expansion: true`, and then logged at WARN and reported. Before, that
   link was pinned as a first pin, at INFO, wherever it pointed, `/etc` included, and

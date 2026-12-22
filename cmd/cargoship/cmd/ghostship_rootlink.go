@@ -496,8 +496,38 @@ func (a *adoptedConfig) repinOf(src string) *fleet.Repin {
 	return &r
 }
 
-// isDirectory reports whether path is a directory itself, not a link to one.
-func isDirectory(path string) bool {
+// selfPinning is nil but in a test, which sets it to run between the check
+// that a followed watch path is a directory itself and its pin to itself
+// (#2758 review): where it swaps a link in.
+var selfPinning func(path string)
+
+// selfPin is the pin of a followed watch path that watchRoot found reached
+// through no link, to itself (#2731, #2740): the path, made absolute, or ""
+// when it is gone, left to the scan, which names it (#705).
+//
+// #2758 review: it isn't resolved again. Resolved, a link swapped in since
+// watchRoot's check, to /etc say, was followed, and its target pinned, so the
+// next cycle backed /etc up as the pinned directory, with no
+// allow_scope_expansion and no warning. A path with no link on it is the
+// directory itself, so pinned as it is, a link swapped in since is a move on
+// the next cycle. It is read with Lstat, which follows no link at its end, so
+// a path that isn't a directory itself now is refused, not pinned.
+func selfPin(path string) (string, error) {
 	st, err := os.Lstat(path)
-	return err == nil && st.IsDir()
+	if err != nil {
+		return "", nil
+	}
+	if !st.IsDir() {
+		what := linkKind(st.Mode())
+		if st.Mode()&(fs.ModeSymlink|fs.ModeIrregular) == 0 {
+			what = "not a directory"
+		}
+		return "", fmt.Errorf("watch path %s, which follow_root_symlink is set on, is %s now, where this cycle "+
+			"found a directory reached through no link, so the cycle doesn't pin it or back it up (#1359, #2758): "+
+			"the next cycle checks the path again", path, what)
+	}
+	if selfPinning != nil {
+		selfPinning(path)
+	}
+	return absPath(path), nil
 }

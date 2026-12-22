@@ -829,8 +829,8 @@ Examples:
 					// #2731 review round 2: resolved and unpinned, a link made
 					// there later, to /etc say, was pinned as a first pin and
 					// backed up under a config without allow_scope_expansion.
-					// The directory is pinned to itself, as it resolves, so
-					// that link is a move, refused until a config with it.
+					// The directory is pinned to itself, so that link is a
+					// move, refused until a config with it.
 					// Round 3: in dirPins, not the links' pins, which an
 					// agent rolled back to v0.54.0 reads, and refuses a path
 					// pinned there that no link reaches on every cycle.
@@ -839,18 +839,19 @@ Examples:
 					// made there later was pinned as a first pin, wherever it
 					// pointed, and backed up under a config without
 					// allow_scope_expansion.
+					// #2758 review: pinned as it is, made absolute (selfPin),
+					// not resolved again: a link swapped in since watchRoot's
+					// check was followed, and pinned.
 					_, dropped := running.repinFrom[p.sourcePath]
 					first := !dropped && p.followRootSymlink && pinned == ""
-					if (dropped || first) && isDirectory(p.sourcePath) {
-						self := resolvedPin(p.sourcePath)
-						switch {
-						case self == "" && first:
-							return p, fmt.Errorf("watch path %s is a directory that follow_root_symlink is set on, but it "+
-								"can't be resolved to pin it (#1359, #2740), so it isn't backed up until it can", p.sourcePath)
-						case self == "":
-							return p, fmt.Errorf("watch path %s is now a directory, not a symbolic link, but it can't be "+
-								"resolved to pin it (#1359), so it isn't backed up until it can", p.sourcePath)
+					self := ""
+					if dropped || first {
+						var sErr error
+						if self, sErr = selfPin(p.sourcePath); sErr != nil {
+							return p, sErr
 						}
+					}
+					if self != "" {
 						from, moved, _, undo := running.takeRepin(p.sourcePath, self, true, time.Now())
 						if running.dirPins == nil {
 							running.dirPins = rootLinks{}
