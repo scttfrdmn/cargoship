@@ -165,9 +165,12 @@ when one it would delete is outside the uploads/&lt;id&gt;/ of every version it
 removes and no other manifest here names it, and S3 stores it (a HEAD of
 it), at the key a manifest names or at another key prune deletes such an
 object at, its pre-#1012 twin or its copy under the prefix with its //
-collapsed: in no upload's root, another upload's manifest object, or in the
-root of an upload whose manifest is stored there, at any depth under the
-prefix, as another dataset's at PREFIX/&lt;sub&gt;/uploads/&lt;id&gt;/ is. A direct upload before v0.31.0
+collapsed, or, for a chunk in those roots, the key a release before #1637
+read it at when that is outside them and the chunk isn't at its key
+(https://github.com/scttfrdmn/cargoship/issues/2734): in no upload's root,
+another upload's manifest object, or in the root of an upload whose
+manifest is stored there, at any depth under the prefix, as another
+dataset's at PREFIX/&lt;sub&gt;/uploads/&lt;id&gt;/ is. A direct upload before v0.31.0
 stored each file at &lt;prefix&gt;/&lt;path&gt;: once you have checked that the
 manifests are genuine, --allow-outside-objects deletes those in no upload's
 root with the versions, and names each, in a dry run too. It never deletes
@@ -272,7 +275,7 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
       --accept-unresolved          Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, and verify --deep keeps reporting them. It accepts MISBALANCED and UNRESOLVED files only in a copy, which balance --repair refuses; balance --repair repairs or accepts them in any other version
       --allow-dropping-files       Prune a dataset whose kept versions don't track deletes even though files that only the pruned versions hold leave the backup
       --allow-mixed-roots          Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
-      --allow-outside-objects      Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, which prune otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>. Check the manifests are genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root, at any depth under the prefix: those are left in place
+      --allow-outside-objects      Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, at their keys or at the keys a release before #1637 read their chunks at, which prune otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>. Check the manifests are genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root, at any depth under the prefix: those are left in place
       --dataset-id string          Dataset ID to prune (from 'cargoship dataset list')
       --dry-run                    Preview what would be pruned without deleting
       --force                      Skip the confirmation prompt

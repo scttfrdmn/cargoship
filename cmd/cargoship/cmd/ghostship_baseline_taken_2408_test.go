@@ -79,7 +79,7 @@ func TestConfigPuller_ASaveAnotherProcessTookIsReloaded(t *testing.T) {
 					assert.Contains(t, err.Error(), "refusing config version 5: could not save it as this writer's baseline")
 					assert.Contains(t, err.Error(), c.instead)
 				} else {
-					reload, err = f.p.savePin(a, "/data", "/srv/data")
+					reload, err = f.p.savePin(a, "/data", "/srv/data", false)
 					require.Error(t, err)
 					assert.Contains(t, err.Error(), "could not save the pin of watch path /data to /srv/data")
 				}
