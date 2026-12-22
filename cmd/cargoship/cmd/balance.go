@@ -449,7 +449,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	// review: and records no chunks, so a damaged manifest that records
 	// chunks but no files or shards still fails, as before.
 	if len(m.Shards) == 0 && len(m.Files) == 0 && len(m.Chunks) == 0 {
-		return balanceNothing(cmd, m, relocated)
+		return balanceNothing(cmd, m, relocated, untrusted, unstorable)
 	}
 
 	// If execute or dry-run, perform rebalancing
@@ -1019,7 +1019,11 @@ func kmsStorage(alg types.ServerSideEncryption, key string) string {
 // analysis, as a balanced --format json report with no shards. A dry run or
 // --execute changes nothing. A dry run of a copy still says that --execute
 // refuses it (refuseRelocatedRebalance), as it does of a version with shards.
-func balanceNothing(cmd *cobra.Command, m *manifest.Manifest, relocated error) error {
+// The merge of #2698 into #2641: so does a dry run of a version whose chain
+// a read refuses, or whose trusted manifest balance can't tell how to store
+// (#2614): refusals holds each refusal a dry run found, which --execute
+// returns before this.
+func balanceNothing(cmd *cobra.Command, m *manifest.Manifest, refusals ...error) error {
 	why := "nothing to balance: version " + m.UploadID + " holds no chunks"
 	if len(m.DeletedPaths) > 0 {
 		why += fmt.Sprintf(", only the %d path(s) it deletes", len(m.DeletedPaths))
@@ -1030,8 +1034,14 @@ func balanceNothing(cmd *cobra.Command, m *manifest.Manifest, relocated error) e
 			Recommendation: why})
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "💡 %s\n", why)
-	if balanceDryRun && relocated != nil {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n⛔ This balance --execute would be REFUSED: %v\n", relocated)
+	refused := false
+	for _, r := range refusals {
+		if balanceDryRun && r != nil {
+			refused = true
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n⛔ This balance --execute would be REFUSED: %v\n", r)
+		}
+	}
+	if refused {
 		return ErrSilent
 	}
 	return nil

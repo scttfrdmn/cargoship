@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -197,5 +198,39 @@ func TestBalanceDryRun_ACheckItCantMakeIsUnknown(t *testing.T) {
 				"the chain a read refuses is said")
 			assert.Contains(t, out, "isn't one a read trusts")
 		})
+	}
+}
+
+// TestBalanceDryRun_AVersionWithNothingToBalanceSaysItsRefusals pins the
+// merge of #2698 into #2641: a version with nothing to balance (#2630), a
+// deletion-only one, said so and exited 0 in a dry run, saying only a
+// relocated copy's refusal. --execute refuses it before that when a read
+// refuses its chain, so the dry run, which says what --execute would
+// refuse, says that too now, exit 1.
+func TestBalanceDryRun_AVersionWithNothingToBalanceSaysItsRefusals(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2641 a\n", "b.txt": "cargoship-test 2641 b\n"})
+	const prefix = "balance2641nothing"
+	require.NoError(t, e.sync(t, src, prefix, "--track-deletes"))
+	require.NoError(t, os.Remove(filepath.Join(src, "b.txt")))
+	require.NoError(t, e.sync(t, src, prefix, "--track-deletes"))
+	vs := deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 2)
+	parent, head := vs[0], vs[1]
+	if head.PreviousManifestID != parent.UploadID {
+		parent, head = head, parent
+	}
+	require.Equal(t, parent.UploadID, head.PreviousManifestID)
+	require.Empty(t, head.Files, "the head is deletion-only")
+	e.putObject(t, manifest.UploadKey(prefix, parent.UploadID, manifest.ManifestFileNameGZ), "not a manifest")
+	before := e.keys(t, prefix)
+
+	for _, args := range [][]string{{"--dry-run"}, {"--execute", "--yes"}} {
+		out, err := e.balance(t, prefix, head.UploadID, nil, args...)
+		t.Logf("%v:\n%s\nerr: %v", args, out, err)
+		require.Error(t, err, "%v:\n%s", args, out)
+		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
+		assert.Contains(t, out+err.Error(), "No flag gets past this", "%v: the chain a read refuses is said", args)
+		assert.Equal(t, before, e.keys(t, prefix), "%v: nothing written", args)
 	}
 }
