@@ -442,6 +442,16 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		return ErrSilent
 	}
 
+	// #2630: a version that holds no files, such as a deletion-only one
+	// (#1018), which records only the paths it deletes, has no shards to
+	// balance. The analysis failed, exit 1, "manifest has no shards", as if
+	// the version were broken, and so did a dry run or --execute. The #2698
+	// review: and records no chunks, so a damaged manifest that records
+	// chunks but no files or shards still fails, as before.
+	if len(m.Shards) == 0 && len(m.Files) == 0 && len(m.Chunks) == 0 {
+		return balanceNothing(cmd, m, relocated)
+	}
+
 	// If execute or dry-run, perform rebalancing
 	if balanceExecute || balanceDryRun {
 		// The #2641 review, round 8, 3: a dry run says what it found
@@ -1002,6 +1012,29 @@ func kmsStorage(alg types.ServerSideEncryption, key string) string {
 		return name + " under the AWS managed key"
 	}
 	return name + " under " + key
+}
+
+// balanceNothing says that version m, which holds no files, has no shards
+// and records no chunks, has nothing to balance (#2630), exit 0: in the table, or, for the
+// analysis, as a balanced --format json report with no shards. A dry run or
+// --execute changes nothing. A dry run of a copy still says that --execute
+// refuses it (refuseRelocatedRebalance), as it does of a version with shards.
+func balanceNothing(cmd *cobra.Command, m *manifest.Manifest, relocated error) error {
+	why := "nothing to balance: version " + m.UploadID + " holds no chunks"
+	if len(m.DeletedPaths) > 0 {
+		why += fmt.Sprintf(", only the %d path(s) it deletes", len(m.DeletedPaths))
+	}
+	if balanceFormat == "json" && !balanceExecute && !balanceDryRun {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), why)
+		return outputBalanceJSON(&pipeline.ShardBalance{IsBalanced: true, ShardStats: []pipeline.ShardStats{},
+			Recommendation: why})
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "💡 %s\n", why)
+	if balanceDryRun && relocated != nil {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n⛔ This balance --execute would be REFUSED: %v\n", relocated)
+		return ErrSilent
+	}
+	return nil
 }
 
 // balanceReads names the upload a balance reads in refuseUnclaimedSeal's

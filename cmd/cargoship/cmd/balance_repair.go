@@ -52,7 +52,9 @@ func refuseBalanceRepairFlags(cmd *cobra.Command) error {
 	if !repair {
 		execute, _ := cmd.Flags().GetBool("execute")
 		dryRun, _ := cmd.Flags().GetBool("dry-run")
-		if cmd.Flags().Changed("accept-unresolved") && !execute && !dryRun {
+		// #2708: an explicit =false asks for nothing (askingFlags), here
+		// and below.
+		if len(askingFlags(cmd, "accept-unresolved")) > 0 && !execute && !dryRun {
 			return fmt.Errorf("%w: --accept-unresolved goes with --repair, --execute or --dry-run", ErrUsage)
 		}
 		for _, flag := range []string{"trust-plaintext-manifest", "trust-manifest-key"} {
@@ -65,15 +67,13 @@ func refuseBalanceRepairFlags(cmd *cobra.Command) error {
 		// chunk and delete none, so `balance URL --yes --tag-chunks` did
 		// nothing with them and exited 0.
 		if !execute {
-			return flagsApplyOnly(cmd, "with --execute", "yes", "tag-chunks")
+			return flagsApplyOnly(cmd, "with --execute", askingFlags(cmd, "yes", "tag-chunks")...)
 		}
 		return nil
 	}
-	for _, flag := range []string{"threshold", "tag-chunks", "yes"} {
-		if cmd.Flags().Changed(flag) {
-			return fmt.Errorf("%w: --repair writes no chunk and deletes none, and doesn't rebalance, so --%s doesn't "+
-				"apply to it; drop --%s", ErrUsage, flag, flag)
-		}
+	if set := askingFlags(cmd, "threshold", "tag-chunks", "yes"); len(set) > 0 {
+		return fmt.Errorf("%w: --repair writes no chunk and deletes none, and doesn't rebalance, so --%s doesn't "+
+			"apply to it; drop --%s", ErrUsage, set[0], set[0])
 	}
 	return nil
 }
