@@ -89,6 +89,10 @@ type syncRunParams struct {
 	// symbolic link, to the directory in sourcePath; "" otherwise. Each
 	// version records it as source_link, as sync does (#1359).
 	sourceLink string
+	// pinWarning is what the ghostship cycle's heartbeat says of the watch
+	// path's pin, when the cycle couldn't save it: a directory's first pin to
+	// itself (#2758 review round 3), "" otherwise.
+	pinWarning string
 
 	// chunkFlags are the chunk-only flags set on ghostship run's command line;
 	// any packs each cycle into chunks (#1647, syncPipelineParams.chunkFlags).
