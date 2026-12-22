@@ -335,9 +335,9 @@ func (u rootedUnknown) text() string {
 // rootedUnknownIn is, of the objects held under root, a rooted root in
 // bucket, the first that may be another upload's or another tool's, when
 // one may (rootedUnknown): a manifest-named object directly in root
-// (manifest.IsManifestObjectName) that isn't a final manifest read as one
-// of the upload whose root it is, or an object that is neither a chunk
-// (rootedChunkShaped) nor under files/. #2696 holds a root for any object
+// (manifest.IsManifestObjectName) that can't be read as one that records
+// the ID of the upload whose root it is (rootedOwnManifest), or an object
+// that is neither a chunk (rootedChunkShaped) nor under files/. #2696 holds a root for any object
 // there, so one held may be a manifest of another upload this caller can't
 // read, encrypted or partial, beside that upload's files (the #2774 review,
 // finding 1). c is what rootedRootUnclaimed found there, whose held is each
@@ -370,17 +370,38 @@ func rootedUnknownIn(ctx context.Context, client reconcileClient, bucket, root s
 	default:
 		keys = slices.Sorted(maps.Keys(listed))
 	}
+	_, rootID := path.Split(strings.TrimSuffix(root, "/"))
 	for _, k := range keys {
 		rel, ok := strings.CutPrefix(k, root)
 		switch {
-		case !ok || rel == "" || c.own[k]:
+		case !ok || rel == "":
 		case manifest.IsManifestObjectName(rel):
-			return rootedUnknown{bucket: bucket, root: root, key: k, manifest: true}, true
+			if !rootedOwnManifest(ctx, client, bucket, k, rootID, c.own) {
+				return rootedUnknown{bucket: bucket, root: root, key: k, manifest: true}, true
+			}
 		case !rootedChunkShaped(root, k) && !strings.HasPrefix(rel, "files/"):
 			return rootedUnknown{bucket: bucket, root: root, key: k}, true
 		}
 	}
 	return rootedUnknown{}, false
+}
+
+// rootedOwnManifest reports whether key, a manifest-named object directly
+// in a rooted root in bucket, records id, the upload whose root it is: read
+// as it is recorded (readListedManifestAsRecorded), a final manifest, a
+// partial one or a prune's backup, unless read already (read). One that
+// can't be read here, encrypted or not a manifest, isn't. The #2774 review
+// round 2, finding 2: only rootedRootUnclaimed read any, and only final
+// manifests, so in every other path the upload's own, such as the partial
+// manifest an interrupted run before v0.44.0 stored there, which a resume
+// finished under p/uploads/<id>/, was taken for one that may be another
+// upload's, and no way on was named.
+func rootedOwnManifest(ctx context.Context, client reconcileClient, bucket, key, id string, read map[string]bool) bool {
+	if own, ok := read[key]; ok {
+		return own
+	}
+	m, err := readListedManifestAsRecorded(ctx, client, bucket, key)
+	return err == nil && m.UploadID == id
 }
 
 // rootedCommand is cmd with args, each quoted for the shell (shellArg), or,
@@ -700,8 +721,8 @@ type rootedClaim struct {
 	// why (#2713 review).
 	manifests []rootedOther
 	held      []rootedHeld
-	// own is each final manifest there read as one of the upload whose root
-	// it is (rootedUnknownIn).
+	// own is, of each final manifest there read, whether it records the ID
+	// of the upload whose root it is (rootedOwnManifest).
 	own map[string]bool
 	// listErr is the listing of every object there failing, after its first
 	// page showed more: whether one is another upload's or another tool's
@@ -783,9 +804,7 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 			continue
 		}
 		m, err := readListedManifestAsRecorded(ctx, client, bucket, k)
-		if err == nil && m.UploadID == rootID {
-			c.own[k] = true
-		}
+		c.own[k] = err == nil && m.UploadID == rootID
 		if err != nil || !recordsRootedRoot(m, root) {
 			continue
 		}

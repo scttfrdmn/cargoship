@@ -550,6 +550,36 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			want: []string{"upload V, whose manifest records the prefix \"p\" and names nothing under its rooted roots",
 				unknownAt("/p/uploads/V/", "/p/uploads/V/manifest.partial.json.gz", unreadManifest)},
 			notWant: []string{scuttleV, "delete-object"}},
+		// The #2774 review round 2, finding 2: the upload's own manifest
+		// there, such as the partial manifest an interrupted run before
+		// v0.44.0 stored, which a resume finished under p/uploads/V/, records
+		// V: it is the upload's, in every path, and the way on is a scuttle
+		// of the root, as before #2774. It was taken for one that may be
+		// another's, and no way on was named.
+		{name: "a manifest that records p, and its own partial manifest under the rooted root", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.partial.json.gz"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
+				"/p/uploads/V/manifest.partial.json.gz": gzipped2667(t, manifestOf("/p"))},
+			want:    []string{"upload V, whose manifest records the prefix \"p\" and names nothing under its rooted roots", scuttleV},
+			notWant: []string{"Find out whose"}},
+		{name: "a manifest that records p and names a key under the rooted root, and its own partial manifest there", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", chunk, "/p/uploads/V/manifest.partial.json.gz"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestNaming("p", chunk),
+				"/p/uploads/V/manifest.partial.json.gz": gzipped2667(t, manifestOf("/p"))},
+			want:    []string{"upload V, whose manifest records the prefix \"p\" but names \"s3://b/" + chunk + "\"", scuttleV},
+			notWant: []string{"Find out whose"}},
+		{name: "only a prune's backup under the prefix, and its own partial manifest under the rooted root", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json.gz.pre-compact.bak", ownChunk, chunk,
+				"/p/uploads/V/manifest.partial.json.gz"},
+			bodies:  map[string][]byte{"/p/uploads/V/manifest.partial.json.gz": gzipped2667(t, manifestOf("/p"))},
+			want:    []string{"upload V, of which no manifest or partial manifest under the prefix can be read", scuttleV},
+			notWant: []string{"Find out whose"}},
+		{name: "a manifest that records p and names a key under the rooted root, and its own manifest there that can't be read",
+			sweep:   "p/",
+			stored:  []string{"p/uploads/V/manifest.json", chunk, "/p/uploads/V/manifest.json"},
+			bodies:  map[string][]byte{"p/uploads/V/manifest.json": manifestNaming("p", chunk), "/p/uploads/V/manifest.json": []byte("sealed")},
+			want:    []string{unknownAt("/p/uploads/V/", "/p/uploads/V/manifest.json", unreadManifest)},
+			notWant: []string{scuttleV, "cargoship delete", "delete-object"}},
 		{name: "a manifest that records p, and a prune's backup under the rooted root", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json.gz.pre-compact.bak"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
