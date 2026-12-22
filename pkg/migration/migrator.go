@@ -396,8 +396,11 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 	// writes passes 90% of the free space where its temp dir is. #2743: it
 	// counts the 4 KiB blocks its files take, not just their bytes, and stops
 	// once the files, directories and symlinks it creates pass 90% of the
-	// free inodes there, so an archive of very many tiny entries can't fill
-	// the disk either.
+	// free inodes there. #2757 review: on a filesystem with no fixed number
+	// of inodes (btrfs, NTFS), which sets no entry limit, every entry counts
+	// at least a block, an empty file and a hard link too, so the byte
+	// limit bounds the entries instead. A filesystem whose metadata for an
+	// entry takes more than a block isn't bounded by that.
 	free, freeErr := m.freeSpace(tempDir)
 	if freeErr != nil {
 		slog.Warn("could not read the free space for the extraction, so what it writes is not limited",

@@ -41,7 +41,7 @@ func files2743(prefix string, n int, size int64) []entry2736 {
 // archive of very many tiny files took about 4 KiB for each byte counted
 // and could fill the disk inside the limit. With BlockSize set, a regular
 // file counts the blocks it takes: a 1-byte file a whole block, an empty
-// one none.
+// one none where MaxEntries bounds the entries.
 func TestExtract_AFileCountsTheBlocksItTakes(t *testing.T) {
 	const mib = 1 << 20
 	for _, tc := range []struct {
@@ -50,19 +50,20 @@ func TestExtract_AFileCountsTheBlocksItTakes(t *testing.T) {
 		limit   int64
 		block   int64
 		wantErr error
+		max     int64 // MaxEntries
 	}{
-		{"300 files of a byte, past 1 MiB in 4 KiB blocks", files2743("", 300, 1), mib, 4096, ErrMaxBytes},
-		{"300 files of a byte, counted in bytes", files2743("", 300, 1), mib, 0, nil},
-		{"300 empty files take no block", files2743("", 300, 0), 1, 4096, nil},
-		{"a file a byte past a block takes two", []entry2736{{name: "a.bin", size: 4097}}, 8191, 4096, ErrMaxBytes},
-		{"a file a byte past a block fits two", []entry2736{{name: "a.bin", size: 4097}}, 8192, 4096, nil},
+		{"300 files of a byte, past 1 MiB in 4 KiB blocks", files2743("", 300, 1), mib, 4096, ErrMaxBytes, 0},
+		{"300 files of a byte, counted in bytes", files2743("", 300, 1), mib, 0, nil, 0},
+		{"300 empty files take no block", files2743("", 300, 0), 1, 4096, nil, 1000},
+		{"a file a byte past a block takes two", []entry2736{{name: "a.bin", size: 4097}}, 8191, 4096, ErrMaxBytes, 0},
+		{"a file a byte past a block fits two", []entry2736{{name: "a.bin", size: 4097}}, 8192, 4096, nil, 0},
 		// A replaced file gives back the blocks it took, not its byte.
-		{"a file of a byte replaced", []entry2736{{name: "a.bin", size: 1}, {name: "a.bin", size: 1}}, 4096, 4096, nil},
+		{"a file of a byte replaced", []entry2736{{name: "a.bin", size: 1}, {name: "a.bin", size: 1}}, 4096, 4096, nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var e *Extractor
 			_, _, err := extract2736(t, tar2736(t, true, tc.entries...), "blocks.tar.zst", tc.limit, true, nil,
-				func(x *Extractor) { e = x; blocks2743(tc.block)(x) })
+				func(x *Extractor) { e = x; blocks2743(tc.block)(x); x.config.MaxEntries = tc.max })
 			if tc.wantErr == nil {
 				if err != nil {
 					t.Fatalf("it failed: %v", err)
@@ -282,6 +283,57 @@ func TestExtract_SymlinksAndDirectoriesCountWhatTheyTake(t *testing.T) {
 			if !errors.Is(err, ErrMaxEntries) {
 				t.Fatalf("a symlink in place of a linked file and one more, past a limit of 1, didn't fail "+
 					"with ErrMaxEntries: %v", err)
+			}
+		})
+	}
+}
+
+// TestExtract_WithNoEntryLimitEachEntryCountsABlock pins the #2757 review.
+// On a filesystem with no fixed number of inodes (btrfs, NTFS), migrate
+// sets no MaxEntries, and an empty file, or a hard link the filesystem
+// makes, counted nothing against MaxBytes in blocks. So an archive of
+// millions of empty entries, a few KiB of zstd, extracted unbounded, until
+// the metadata they take filled the disk. With BlockSize set and no
+// MaxEntries, every entry the extraction creates counts at least a block.
+// Where MaxEntries bounds the entries, they count what they take.
+func TestExtract_WithNoEntryLimitEachEntryCountsABlock(t *testing.T) {
+	const mib = 1 << 20
+	links := []entry2736{{name: "a.bin", size: 1}}
+	for i := range 300 {
+		links = append(links, entry2736{name: fmt.Sprintf("l%03d.bin", i), link: "a.bin"})
+	}
+	same := make([]entry2736, 300)
+	for i := range same {
+		same[i] = entry2736{name: "empty.bin"}
+	}
+	for _, tc := range []struct {
+		name    string
+		entries []entry2736
+		max     int64 // MaxEntries
+		fails   bool
+	}{
+		{"300 empty files past 1 MiB", files2743("", 300, 0), 0, true},
+		{"300 empty files where MaxEntries bounds them", files2743("", 300, 0), 1000, false},
+		{"300 hard links past 1 MiB", links, 0, true},
+		{"300 hard links where MaxEntries bounds them", links, 1000, false},
+		{"an empty file rewritten 300 times", same, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var e *Extractor
+			_, _, err := extract2736(t, tar2736(t, true, tc.entries...), "empty.tar.zst", mib, true, nil,
+				func(x *Extractor) { e = x; x.config.BlockSize, x.config.MaxEntries = 4096, tc.max })
+			if !tc.fails {
+				if err != nil {
+					t.Fatalf("it failed: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrMaxBytes) {
+				t.Fatalf("%d entries that each take room on disk, past 1 MiB in 4 KiB blocks, didn't fail with "+
+					"ErrMaxBytes: %v", len(tc.entries), err)
+			}
+			if e.written > mib {
+				t.Errorf("it counted %d bytes written, past its %d-byte limit", e.written, mib)
 			}
 		})
 	}

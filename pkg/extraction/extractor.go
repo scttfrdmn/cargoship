@@ -104,10 +104,12 @@ type ExtractorConfig struct {
 	// regular file's size, a symlink's target and a hard link's copy each
 	// rounded up to whole blocks, so a 1-byte file counts a block and an
 	// empty one none, and a block for each directory the extraction
-	// creates. Bytes alone undercount an archive of very many tiny files by
-	// up to the block size over each. A filesystem that stores a tiny file
-	// in less, inline, takes less than MaxBytes counts. 0 counts bytes, and
-	// directories as none.
+	// creates. With MaxEntries 0, every entry it creates counts at least a
+	// block, an empty file and a hard link it makes too, since nothing else
+	// bounds them (#2757 review). Bytes alone undercount an archive of very
+	// many tiny files by up to the block size over each. A filesystem that
+	// stores a tiny file in less, inline, takes less than MaxBytes counts.
+	// 0 counts bytes, and directories as none.
 	BlockSize int64
 
 	// MaxEntries, if above 0, is the most inodes the extraction may create
@@ -364,7 +366,7 @@ func (e *Extractor) spend(n int64, name string) error {
 	if e.config.MaxBytes <= 0 {
 		return nil
 	}
-	n = e.blocks(n)
+	n = e.cost(n)
 	if n > e.config.MaxBytes-e.written {
 		var in string
 		if e.config.BlockSize > 0 {
@@ -375,6 +377,20 @@ func (e *Extractor) spend(n int64, name string) error {
 	}
 	e.written += n
 	return nil
+}
+
+// cost is what MaxBytes counts for an entry the extraction creates with n
+// bytes of content: its blocks (blocks), and with BlockSize set and no
+// MaxEntries, at least one (#2757 review). A filesystem with no fixed
+// number of inodes, which migrate sets no MaxEntries for, takes room for
+// every entry, an empty file and a hard link too, and without the block
+// an archive of millions of empty entries extracted unbounded.
+func (e *Extractor) cost(n int64) int64 {
+	c := e.blocks(n)
+	if e.config.BlockSize > 0 && e.config.MaxEntries <= 0 {
+		c = max(c, e.config.BlockSize)
+	}
+	return c
 }
 
 // blocks is n bytes of an entry's content as MaxBytes counts them: in
@@ -390,6 +406,14 @@ func (e *Extractor) blocks(n int64) int64 {
 		return math.MaxInt64
 	}
 	return ((n-1)/b + 1) * b
+}
+
+// unspend takes back what spend counted for an entry of n bytes it didn't
+// create after all (#2757 review).
+func (e *Extractor) unspend(n int64) {
+	if e.config.MaxBytes > 0 {
+		e.written -= e.cost(n)
+	}
 }
 
 // newEntry counts an inode the extraction is about to create for the
@@ -436,14 +460,14 @@ func (e *Extractor) credit(fi os.FileInfo) {
 		return
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
-		e.written -= e.blocks(fi.Size())
+		e.written -= e.cost(fi.Size())
 		return
 	}
 	if !fi.Mode().IsRegular() {
 		return
 	}
 	before := min(e.replaced, e.config.MaxBytes)
-	e.written -= e.blocks(fi.Size())
+	e.written -= e.cost(fi.Size())
 	e.replaced += fi.Size()
 	if e.decode != nil {
 		// #2744 review, round 2: the decode limit's credit is at most
@@ -888,8 +912,15 @@ func (e *Extractor) createHardLink(root *os.Root, relPath string, header *tar.He
 	if link == nil {
 		link = (*os.Root).Link
 	}
+	// #2757 review: a hard link takes no block, but where no MaxEntries
+	// bounds the entries, it counts one (cost), before it is made.
+	if err := e.spend(0, header.Name); err != nil {
+		return err
+	}
 	if err := link(root, targetRel, relPath); err != nil {
-		// #2736: a copy writes the target's bytes again.
+		// #2736: a copy writes the target's bytes again, which count in
+		// place of the link's.
+		e.unspend(0)
 		if err := e.spend(fi.Size(), header.Name); err != nil {
 			return err
 		}
