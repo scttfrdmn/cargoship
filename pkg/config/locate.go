@@ -39,6 +39,11 @@ var otherExts = []string{".json", ".toml", ".hcl", ".tfvars", ".ini", ".env", ".
 // names stopped a config in ~/.config/cargoship from applying, with
 // security.require_encryption in it, without a word. When both hold one,
 // the search reads $XDG_CONFIG_HOME's and warns of the other.
+//
+// #2709 review: XDG_CONFIG_HOME and ~/.config are compared as directories
+// (samePath), not as strings, so a home reached through a symbolic link,
+// /home/u with /home a link to /usr/home, and XDG_CONFIG_HOME naming the
+// real path, isn't searched twice.
 func SearchDirs() []string {
 	dirs, _, _ := searchDirs()
 	return dirs
@@ -58,7 +63,7 @@ func searchDirs() (dirs []string, xdg, dotConfig string) {
 	// The XDG Base Directory spec has a relative XDG_CONFIG_HOME ignored, as
 	// it is here.
 	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" && filepath.IsAbs(x) {
-		if xdg = filepath.Join(x, "cargoship"); xdg == dotConfig {
+		if xdg = filepath.Join(x, "cargoship"); home != "" && samePath(x, filepath.Join(home, ".config")) {
 			xdg = ""
 		}
 	}
@@ -73,15 +78,31 @@ func searchDirs() (dirs []string, xdg, dotConfig string) {
 // shadowWarning is the warning the search gives when it reads the config
 // file in xdg, $XDG_CONFIG_HOME/cargoship, and dotConfig,
 // ~/.config/cargoship, holds one too, which it doesn't read: "" when it
-// holds none.
+// holds none, or only the file read, by a link (#2709 review), which the
+// warning told the user to remove.
 func shadowWarning(read, xdg, dotConfig string) string {
 	for _, ext := range yamlExts {
-		if p := filepath.Join(dotConfig, configBaseName+ext); fileExists(p) {
+		if p := filepath.Join(dotConfig, configBaseName+ext); fileExists(p) && !samePath(p, read) {
 			return fmt.Sprintf("ignoring %s: %s is read in its place, as XDG_CONFIG_HOME is %s; move the settings "+
 				"you want into it, and remove the other (#2709)", p, read, filepath.Dir(xdg))
 		}
 	}
 	return ""
+}
+
+// samePath is whether a and b name the same file or directory: as
+// os.SameFile has it when both are there, so a symbolic link in either is
+// seen through, else when they are the same path (#2709 review).
+func samePath(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	return err == nil && os.SameFile(ai, bi)
 }
 
 // ResolveConfigFile decides which config file to read.
