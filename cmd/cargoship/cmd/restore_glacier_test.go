@@ -36,6 +36,7 @@ func (keyTargets) UnwritableTargets([]string, string) []manifest.RefusedTarget {
 func (keyTargets) SkippedTargets([]string, string) []string                    { return nil }
 func (keyTargets) ChunkKeysForPaths(paths []string) []string                   { return paths }
 func (keyTargets) RestoreRefusal(context.Context, []string, string) error      { return nil }
+func (keyTargets) CompactedRootErr([]string) error                             { return nil }
 
 // keysRun is a restore of the chunks keys, through keyTargets.
 func keysRun(keys []string) restoreRun { return restoreRun{se: keyTargets{}, targets: keys} }

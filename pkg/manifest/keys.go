@@ -307,9 +307,18 @@ func HeldRootedAt(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, read
 // manifest unmarked. A listing that fails leaves m held rooted, which a
 // refusal then names, and the readers read its keys under /p/uploads/<id>/
 // with the other spelling as the alternate. A nil c reads nothing.
+//
+// #2689: it also marks the entries of a compacted version that name its
+// dataset root's files where a direct upload before #2052 stored them, when
+// no dataset at the prefix as path.Join cleaned it can own them
+// (markCompactedAncestors), so every read of the version, and of a chain
+// built on it, reads them there. Read from readPrefix, another prefix than
+// m records, they are read under readPrefix, and nothing is listed for them
+// (#2689 review round 9).
 func markMoved(ctx context.Context, c *s3.Client, bucket, readPrefix string, m *Manifest) {
 	if c != nil {
 		_, _ = HeldRooted(ctx, c, bucket, readPrefix, m)
+		markCompactedAncestors(ctx, c, bucket, readPrefix, m) // #2689
 	}
 }
 
