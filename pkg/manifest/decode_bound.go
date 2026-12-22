@@ -18,8 +18,9 @@ const (
 	decodeMemberOverhead = 16 << 10
 	// decodeArchiveOverhead is the archive's: the end-of-archive blocks, the
 	// headers of members the entry doesn't count (a file left out of the
-	// chunk after it was written whole, #1766, or an archive padding member),
-	// and room to spare. It is frameDecodeFloor, the least a frame's decode is
+	// chunk after it was written whole, #1766), and room to spare. A chunk
+	// with an archive padding member records no writer, so it isn't bounded
+	// (the #2716 review, round 3). It is frameDecodeFloor, the least a frame's decode is
 	// bounded at (#1430).
 	decodeArchiveOverhead = frameDecodeFloor
 )
@@ -72,8 +73,7 @@ type chunkBound struct {
 // sizes the scan found, where its files' entries record the sizes they were
 // archived at (#910): a log scanned at 1 MiB and archived at 50 MiB, as it
 // grew in between, is a 50 MiB member of a chunk whose entry records 1 MiB.
-// Twice that leaves room for a file that grew so before #910 recorded it, and
-// for archive padding, at most a third of the files' bytes.
+// Twice that leaves room for a file that grew so before #910 recorded it.
 //
 // An entry that records no UncompressedSize, as a legacy one may, gives no
 // bound, and neither does a chunk no entry counts a file in, or one whose
@@ -88,6 +88,11 @@ type chunkBound struct {
 // restore the chunk's other files, which a bound refused with it. No manifest
 // records which release wrote a chunk before WrittenBy, and its format
 // Version doesn't say: a compaction records its own over its chunks'.
+//
+// Round 3: nor does a chunk holding an archive padding member, whose upload
+// records no writer (pipeline Job.chunkWriter). The padding follows the
+// files, up to MaxPaddingRatio of the archive, and UncompressedSize doesn't
+// count it, so a ratio over about a half was past the bound.
 func chunkDecodeBound(c *ChunkEntry, t chunkFiles) chunkBound {
 	if c == nil || c.WrittenBy == "" || c.UncompressedSize <= 0 || t.bytes < 0 {
 		return chunkBound{}

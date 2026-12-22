@@ -18,8 +18,6 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/scttfrdmn/cargoship/internal/version"
 )
 
 // by2701 is the release an entry of the #2701 tests records it was written
@@ -348,26 +346,6 @@ func TestRestore_AChunkWhoseFileOutgrewItsScanRestores(t *testing.T) {
 	res, err := NewDeepVerifier(m, client).VerifyFiles(context.Background())
 	require.NoError(t, err)
 	assert.True(t, res.Passed(), "%+v", res.Files)
-}
-
-// TestBuilder_AddChunkRecordsTheRelease pins that a chunk an upload writes
-// records the release that wrote it (ChunkEntry.WrittenBy), which a restore
-// and a deep verify bound its decode by, and that an entry recording one
-// keeps it (the #2716 review, round 2).
-func TestBuilder_AddChunkRecordsTheRelease(t *testing.T) {
-	b, err := NewBuilder("u", "/src", "b", "p", "us-west-2")
-	require.NoError(t, err)
-	b.AddChunk(ChunkEntry{ID: 0, S3Key: "k0"})
-	b.AddChunk(ChunkEntry{ID: 1, S3Key: "k1", WrittenBy: "0.99.0"})
-	m := b.Build()
-	require.Len(t, m.Chunks, 2)
-	assert.Equal(t, version.Version, m.Chunks[0].WrittenBy)
-	assert.NotEmpty(t, m.Chunks[0].WrittenBy)
-	assert.Equal(t, "0.99.0", m.Chunks[1].WrittenBy)
-
-	data, err := m.ToJSON()
-	require.NoError(t, err)
-	assert.Contains(t, string(data), `"written_by": "`+version.Version+`"`)
 }
 
 // TestRestore_AChunkWrittenBeforeArchivedSizesIsntBounded pins the #2716
