@@ -300,8 +300,8 @@ func TestBudgetReconcile_CountsAllOfAnUploadsCleanedFilesOrNone(t *testing.T) {
 // review, Low: under a prefix path.Join changes, reconcile read every
 // upload's manifest, a chunked upload's too, which can run to tens of MB on
 // each run, and never records a file under the cleaned prefix. One whose
-// root holds a chunk, a plain one or a balance's, is read no more, and its
-// root under the cleaned prefix isn't listed (#2123).
+// root under the cleaned prefix holds nothing is read no more (#2123),
+// chunked or not (#2656).
 func TestListReconcileLocation_ReadsNoChunkedUploadsManifest(t *testing.T) {
 	f := &fakeBuckets{pageSize: 1000}
 	for id, chunk := range map[string]string{"C": "shard-0/chunk-0.tar.zst", "R": "shard-1/chunk-rebalance-3.tar.zst"} {
@@ -320,11 +320,13 @@ func TestListReconcileLocation_ReadsNoChunkedUploadsManifest(t *testing.T) {
 	assert.Equal(t, []string{"x//y/uploads/V/manifest.json.gz"}, f.got, "the direct upload's alone")
 	// #2137 review, Medium: C's and R's roots under the prefix cleaned hold
 	// nothing, so #2123's listing of them, first, reads neither manifest
-	// whether they are chunked or not. A chunked upload's root there isn't
-	// listed either: each would cost a LIST on every run, and one S3 denies
-	// falls back to the GET of a manifest that can run to tens of MB.
-	assert.NotContains(t, f.listed, "b/x/y/uploads/C/", "the chunked upload's root under the prefix cleaned isn't listed")
-	assert.NotContains(t, f.listed, "b/x/y/uploads/R/", "the rebalanced upload's root under the prefix cleaned isn't listed")
+	// whether they are chunked or not. #2656: a chunked upload's root there
+	// is listed too, a LIST each on every run under such a prefix, as an
+	// object named as a chunk is, stored by anyone who may PutObject under
+	// the prefix, doesn't show that an upload stored nothing there. One S3
+	// denies falls back to the GET of its manifest.
+	assert.Contains(t, f.listed, "b/x/y/uploads/C/", "the chunked upload's root under the prefix cleaned is listed")
+	assert.Contains(t, f.listed, "b/x/y/uploads/R/", "the rebalanced upload's root under the prefix cleaned is listed")
 }
 
 // TestBudgetReconcile_LeavesAnUploadItCantCountWholeUnmeasured pins #2106's
