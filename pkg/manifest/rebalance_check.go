@@ -205,17 +205,7 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 		return r, nil, nil
 	}
 	r.cleared, r.unknown, r.failed = map[entryKey]bool{}, map[entryKey]bool{}, map[entryKey]bool{}
-	var entries []*FileEntry
-	for i := range m.Files {
-		f := &m.Files[i]
-		if f.RebalancedFrom != "" || !IsRebalanceChunkKey(m.Prefix, m.Bucket, f.S3Key) {
-			continue
-		}
-		if ck.only != nil && !slices.Contains(ck.only, uploadOfKey(m.Prefix, m.Bucket, f.S3Key)) {
-			continue
-		}
-		entries = append(entries, f)
-	}
+	entries := ck.moved()
 	r.Unrecorded = len(entries)
 	if len(entries) == 0 {
 		return r, nil, nil
@@ -302,6 +292,25 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 		}
 	}
 	return r, left, nil
+}
+
+// moved is the entries of m the check checks: those that name a rebalance
+// chunk and record no original (RebalancedFrom), of ck.only's uploads when
+// it is set. Nothing is read to tell them.
+func (ck *rebalanceChecker) moved() []*FileEntry {
+	m := ck.m
+	var entries []*FileEntry
+	for i := range m.Files {
+		f := &m.Files[i]
+		if f.RebalancedFrom != "" || !IsRebalanceChunkKey(m.Prefix, m.Bucket, f.S3Key) {
+			continue
+		}
+		if ck.only != nil && !slices.Contains(ck.only, uploadOfKey(m.Prefix, m.Bucket, f.S3Key)) {
+			continue
+		}
+		entries = append(entries, f)
+	}
+	return entries
 }
 
 // rebalanceChecker holds what CheckRebalancedFiles has read of m's bucket.
@@ -539,24 +548,15 @@ func (ck *rebalanceChecker) backup(ctx context.Context, id string) (*backupInfo,
 }
 
 // backupKeys are the keys a compaction backup of upload id may have, beside
-// its manifest: under each of UploadsPrefixes(readPrefix), then, for m
-// recording the prefix "/p" (IsRootedPrefix) and read from p, under
-// "/p/uploads/" (rootedUploadsPrefixOf), or "/p//uploads/" for one that
-// records "/p/" (#2545). A release before v0.44.0 stored an upload to
-// s3://b//p there, and a prune of it, up to v0.43.1, left its backup beside
-// it. Missing it, the check took a version a balance from
-// v0.42.0 to v0.43.1 then left naming only its own chunks for one never
-// compacted, and its files for clean (#2144). It is HEADed whether or not a
-// listing found m under it (HeldRooted): a member prune merged into m may
-// be there, and the HEAD only costs a request. m read from another prefix
-// is a copy, whose objects are under that one, as ObjectKeys reads them.
+// its manifest (compactionBackupKeys). Missing the rooted one, the check took
+// a version a balance from v0.42.0 to v0.43.1 then left naming only its own
+// chunks for one never compacted, and its files for clean (#2144). It is
+// HEADed whether or not a listing found m under it (HeldRooted): a member
+// prune merged into m may be there, and the HEAD only costs a request. m
+// read from another prefix is a copy, whose objects are under that one, as
+// ObjectKeys reads them.
 func (ck *rebalanceChecker) backupKeys(id string) []string {
-	name := ManifestFileNameGZ + CompactionBackupSuffix
-	keys := uploadKeyCandidates(ck.readPrefix, id, name)
-	if IsRootedPrefix(ck.m.Prefix) && NormalizePrefix(ck.readPrefix) == NormalizePrefix(ck.m.Prefix) {
-		keys = append(keys, rootedUploadsPrefixOf(ck.m.Prefix)+id+"/"+name)
-	}
-	return keys
+	return compactionBackupKeys(ck.m, ck.readPrefix, id)
 }
 
 // readBackup reads the compaction backup at key, of the storage class its

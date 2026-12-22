@@ -66,10 +66,12 @@ func assertModes(t *testing.T, dest string, modes map[string]os.FileMode, out st
 
 // TestBalance_AMovedFileOfACompactedVersionRestoresWithItsMode is #1954's
 // second test: a version dataset prune compacted names the chunks of both
-// versions it merged, and balance moves files out of each, which restore
-// with their own modes. Of four files, v2 changes the two larger, so the
-// compaction names two in each version's chunk, and balance moves three of
-// them, from both (as #1930's TestBalance_ACompactedVersionRestoresByteIdentical).
+// versions it merged, and balance moves files out of its own, which restore
+// with their own modes. Of four files, v2 changes three, so the compaction
+// names three in v2's chunk and one in v1's, and balance moves v2's three
+// (as #1930's TestBalance_ACompactedVersionRestoresByteIdentical). #2659: a
+// balance moves only the version's own files; v2 changed the two larger,
+// and balance moved three, from both chunks.
 func TestBalance_AMovedFileOfACompactedVersionRestoresWithItsMode(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no Unix permission bits to restore")
@@ -94,7 +96,7 @@ func TestBalance_AMovedFileOfACompactedVersionRestoresWithItsMode(t *testing.T) 
 		require.NoError(t, os.Chmod(filepath.Join(src, name), mode))
 	}
 	require.NoError(t, e.sync(t, src, prefix, "--shard-count", "4"))
-	for _, name := range []string{"f000.dat", "f001.dat"} {
+	for _, name := range []string{"f000.dat", "f001.dat", "f002.dat"} {
 		want[name] = body("v2", 16*1024)
 		p := filepath.Join(src, name)
 		require.NoError(t, os.WriteFile(p, []byte(want[name]), 0o600))

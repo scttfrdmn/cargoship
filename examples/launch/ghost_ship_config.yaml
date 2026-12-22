@@ -39,6 +39,10 @@ watch_paths:
     storage_class: "DEEP_ARCHIVE"
 
 # Archival Rules - define what gets archived and how
+# archival_rules are read only by the dormant legacy ghost-ship daemon
+# (cmd/ghost-ship); `ghostship run` ignores them and backs up each watch path
+# whole. Nothing reads delete_after_archive: no cargoship agent deletes a
+# source file after upload (#2630, #2723).
 archival_rules:
   - name: "document_archival"
     description: "Archive office documents to S3 Infrequent Access for compliance"
@@ -91,7 +95,7 @@ archival_rules:
     storage_class: "DEEP_ARCHIVE"
     compression: "gzip"
     encryption: true
-    delete_after_archive: true  # Remove local files after successful archive
+    delete_after_archive: true  # No effect: nothing reads this key, so no file is removed (#2723)
     priority: 3
     enabled: true
     tags:

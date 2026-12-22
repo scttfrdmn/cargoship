@@ -577,6 +577,9 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	// #1940: a check of balanced files vouches for the manifest it marks,
 	// and the merged one holds the older versions' entries too.
 	eff.RebalanceCheck = nil
+	// The review of #2665, round 3: a view that holds an older version's
+	// entry lists another upload's entries (EntryOwners).
+	eff.merged = slices.Contains(holds[1:], true)
 	// #2297 review round 3: so does the newest's record that its source
 	// ignores case. The view compares names without case only when no
 	// version it holds an entry of records that its source keeps case: a

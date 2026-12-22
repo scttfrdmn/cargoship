@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -197,6 +198,12 @@ func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 					"--once", "--ignore-budget", "--region", testRegion, "--manifest-cache-dir", cache}, tc.args...)...)
 				require.NoError(t, err, out)
 				t.Log(out)
+				if tc.args != nil {
+					// #2630: --no-manifest-cache leaves the --manifest-cache-dir
+					// unused, and says so.
+					assert.Equal(t, 1, strings.Count(out, manifestCacheDirIgnored), "the ignored directory is named once:\n%s", out)
+					assert.NoDirExists(t, cache, "the cache is off: nothing is written there")
+				}
 				st, found, err := fleet.ReadWriterStatus(context.Background(), e.s3, e.bucket, prefix)
 				require.NoError(t, err)
 				require.True(t, found, "the cycle must write a heartbeat")

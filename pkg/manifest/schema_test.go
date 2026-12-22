@@ -63,6 +63,7 @@ func TestSchemaMatchesStructs(t *testing.T) {
 		{"FrameEntry", reflect.TypeOf(FrameEntry{}), doc.Definitions["frameEntry"].Properties},
 		{"ShardEntry", reflect.TypeOf(ShardEntry{}), doc.Definitions["shardEntry"].Properties},
 		{"RebalanceCheck", reflect.TypeOf(RebalanceCheck{}), doc.Definitions["rebalanceCheck"].Properties},
+		{"CompactionRecord", reflect.TypeOf(CompactionRecord{}), doc.Definitions["compactionRecord"].Properties},
 	}
 
 	for _, tc := range cases {

@@ -707,6 +707,19 @@ Otherwise store a full version that doesn't build on it: `sync --force`, an
 `upload` without `--incremental`, or, for a fleet writer, the full-version
 command its refusal names.
 
+Since v0.55.0 `dataset prune` makes the check too, of each version it keeps
+and the versions each builds on, before it plans anything, in a dry run too.
+It refuses such a manifest, exits `1`, and changes nothing
+([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). Before, it
+compacted a planted version, stored the compaction under the dataset's key, and
+deleted the data of the files the plant recorded deleted, and `verify --deep`
+then passed. For a genuine manifest, pass `dataset prune`
+`--trust-plaintext-manifest`. A kept version it compacts is then stored again
+as its manifest was, and readers still refuse it without the flag: store it
+again under its data's key, as above, to have them trust it. A kept version
+it doesn't compact stays as it was. If the manifest isn't genuine, treat it
+as an incident, as above, before you prune.
+
 #### Data stored over since its manifest
 
 ```
@@ -1395,7 +1408,13 @@ beside it. Since v0.52.0 the error says which case it is.
    `aws s3api head-object` command and the ETag (or SHA-256) the error gives:
    a `balance` of the version may have stored its own manifest there since,
    and the backup would replace it. When the error says a balance's manifest
-   stands, don't store the backup over it.
+   stands, don't store the backup over it. Once the version is settled, the
+   error says what to do with the backup, by one rule: keep it, marked
+   checked, while the version's manifest is a compaction (it records no
+   `previous_manifest_id`), and delete it once the manifest builds on the
+   version before it, as it then marks nothing and stops every later prune
+   from compacting the version (since v0.55.0,
+   [#2659](https://github.com/scttfrdmn/cargoship/issues/2659)).
 3. **Run `verify --deep` on the version.** If it fails, don't prune the dataset
    or delete the version until it is repaired
    ([When `verify --deep` reports MISBALANCED](#when-verify-deep-reports-misbalanced)).

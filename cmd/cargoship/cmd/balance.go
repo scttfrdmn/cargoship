@@ -54,6 +54,30 @@ rebalance them by redistributing files.
 An upload is considered imbalanced if the largest shard is more than 2x the average
 shard size (configurable with --threshold).
 
+Since v0.55.0 balance counts and moves only the upload's own files. A version
+dataset prune compacted lists the files of the versions it merged, each in a
+shard of the upload that stored it: balance leaves them where they are, and
+the analysis says how many (#2659). Before, it took their shard IDs for the
+version's own, moved some of them, writing their bytes again under the
+version's root and deleting the other upload's chunks it vacated, and never
+counted one in a shard past the version's shard count. It refuses, before
+reading a chunk or writing anything, a compacted or an incremental version whose
+manifest names an object whose key names no upload under its prefix
+(uploads/<id>/): it can't tell whether that entry is the version's own or
+another version's, and it deletes the chunks it vacates. It tells a compacted
+version by the entries of the versions it merged, by what a compaction since
+v0.55.0 records in its manifest, and by the backup dataset prune keeps beside
+it (manifest.json.gz.pre-compact.bak), which it HEADs for a manifest with such
+a key that records no compaction. A HEAD that fails other than as a missing
+object's leaves that unknown: the analysis warns and goes on, a dry run says
+--execute would be refused, shows no plan, and exits 1, and --execute
+refuses, exit 1; --repair and --repair --execute do the same only for a
+repair that changes the manifest, and otherwise warn and go on. S3 answers a
+HEAD of a missing key with 403 to a caller without s3:ListBucket on the
+bucket, so a role that balances such a version needs s3:ListBucket. Every
+entry of an upload, or of a full version a sync stored, is its own, whatever
+its key.
+
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are
 in GLACIER, DEEP_ARCHIVE or an INTELLIGENT_TIERING archive tier (restore them
@@ -68,8 +92,7 @@ is stored. The new chunks open an accrual entry of their own, named by their
 chunk IDs, at the current price, with a fresh minimum storage duration and
 the balance's requests. What S3 confirms deleted of the chunks it vacated
 closes the entry each was in, booking any early deletion: the upload's own,
-an earlier balance's, or the entry of a pruned version whose chunk a
-compacted manifest names. It warns when that takes or keeps a cost budget
+or an earlier balance's. It warns when that takes or keeps a cost budget
 over its limit, and never refuses. A balance whose manifest isn't stored
 records nothing, and budget reconcile counts any new chunks it kept in the
 upload's own entry, reported as unattributed.
@@ -158,6 +181,12 @@ would be refused, exit 1, as it does of a copied or moved upload, which
 --execute, --dry-run and --repair refuse, exit 1, an upload read from its
 encrypted manifest whose content records no manifest encryption: CargoShip
 seals only a manifest that records it, so another writer stored it (#2463).
+Since v0.55.0 --repair of a compacted or an incremental version whose manifest
+names an object whose key names no upload under its prefix keeps the shard
+statistics the manifest records, and says so, rather than recount them from
+the version's own entries, which can't count that object. It moves each file
+it repairs in them, out of the shard it was counted in and into the one a
+recount counts it in, and prints each move. It still repairs and marks it.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
@@ -294,6 +323,44 @@ func runBalance(cmd *cobra.Command, args []string) error {
 
 	_, _ = fmt.Fprintf(progress, "✓ Manifest loaded: %d files across %d shards\n\n", m.TotalFiles, m.ShardCount)
 
+	// The review of #2665, round 4: whether dataset prune compacted the
+	// version, which only the backup it keeps beside it says
+	// (manifest.NoteCompactionBackup).
+	bak, err := manifest.NoteCompactionBackup(ctx, s3Client, m, bucket, prefix)
+	// The review of #2665, round 5: a HEAD that fails but as a missing
+	// object's leaves that unknown. S3 answers a HEAD of a missing key with
+	// 403 to a caller without s3:ListBucket, so a read-only role that had
+	// the analysis in v0.54.0 got a refusal. The analysis, which writes
+	// nothing, warns and goes on as before; a dry run says its --execute
+	// would be refused, and exits 1; --execute refuses.
+	// Round 6, finding 3: --repair --execute refuses only a repair that
+	// changes the manifest (runBalanceRepair), as its dry run says.
+	var unknown *manifest.CompactionBackupUnknownError
+	switch {
+	case errors.As(err, &unknown):
+		if balanceExecute && !balanceRepair {
+			return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", uploadID, err)
+		}
+		if !balanceDryRun && !balanceRepair {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠ %v. The analysis takes every entry of the manifest for its "+
+				"upload's own, as v0.54.0 did, and --execute would be refused\n\n", err)
+		}
+	case err != nil:
+		return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", uploadID, err)
+	}
+	switch n, _ := manifest.UnattributedEntries(m); {
+	case bak != "":
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "🔗 dataset prune compacted %s (its backup is s3://%s/%s), so its manifest may "+
+			"list other uploads' entries\n\n", uploadID, bucket, bak)
+	case m.Compaction != nil && n > 0:
+		// Round 6, finding 1: since v0.55.0 a compaction records itself,
+		// which says so as the backup does, where it changes whose an
+		// entry is.
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "🔗 dataset prune compacted %s (its manifest records it, by v%s at %s), so its "+
+			"manifest may list other uploads' entries\n\n", uploadID, m.Compaction.CargoshipVersion,
+			m.Compaction.CompactedAt.UTC().Format(time.RFC3339))
+	}
+
 	// #2463: a manifest read from its encrypted object whose content records
 	// no manifest encryption, which CargoShip never seals, is refused before
 	// anything is planned or written. Balance judged it by its content: a
@@ -327,7 +394,18 @@ func runBalance(cmd *cobra.Command, args []string) error {
 
 	if balanceRepair {
 		return runBalanceRepair(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix,
-			balanceRepairOptions{execute: balanceExecute, accept: balanceAccept, json: balanceFormat == "json"})
+			balanceRepairOptions{execute: balanceExecute, accept: balanceAccept, json: balanceFormat == "json",
+				refused: errOrNil(unknown)})
+	}
+
+	// #2630: a version that holds no files, such as a deletion-only one
+	// (#1018), which records only the paths it deletes, has no shards to
+	// balance. The analysis failed, exit 1, "manifest has no shards", as if
+	// the version were broken, and so did a dry run or --execute. The #2698
+	// review: and records no chunks, so a damaged manifest that records
+	// chunks but no files or shards still fails, as before.
+	if len(m.Shards) == 0 && len(m.Files) == 0 && len(m.Chunks) == 0 {
+		return balanceNothing(cmd, m, relocated)
 	}
 
 	// If execute or dry-run, perform rebalancing
@@ -344,16 +422,25 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		if balanceExecute && refusal != nil {
 			return refusal
 		}
-		if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun); err != nil {
-			return err
+		// Round 6, nit: with the backup unknown, a plan takes every entry
+		// for the upload's own, which may be wrong, so none is shown.
+		backup := errOrNil(unknown) // round 5: --execute refuses it
+		if backup == nil {
+			if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun); err != nil {
+				return err
+			}
 		}
-		if relocated == nil && refusal == nil {
+		if relocated == nil && refusal == nil && backup == nil {
 			return nil
 		}
-		for _, why := range []error{relocated, refusal} {
+		for _, why := range []error{relocated, refusal, backup} {
 			if why != nil {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n⛔ This balance --execute would be REFUSED: %v\n", why)
 			}
+		}
+		if backup != nil {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "No plan is shown: whose each entry is can't be told until that "+
+				"HEAD succeeds\n")
 		}
 		return ErrSilent
 	}
@@ -374,6 +461,38 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	default:
 		return fmt.Errorf("unsupported format: %s", balanceFormat)
 	}
+}
+
+// errOrNil is e as an error, nil for a nil e: a typed nil pointer in an
+// error is no nil error.
+func errOrNil(e *manifest.CompactionBackupUnknownError) error {
+	if e == nil {
+		return nil
+	}
+	return e
+}
+
+// balanceNothing says that version m, which holds no files, has no shards
+// and records no chunks, has nothing to balance (#2630), exit 0: in the table, or, for the
+// analysis, as a balanced --format json report with no shards. A dry run or
+// --execute changes nothing. A dry run of a copy still says that --execute
+// refuses it (refuseRelocatedRebalance), as it does of a version with shards.
+func balanceNothing(cmd *cobra.Command, m *manifest.Manifest, relocated error) error {
+	why := "nothing to balance: version " + m.UploadID + " holds no chunks"
+	if len(m.DeletedPaths) > 0 {
+		why += fmt.Sprintf(", only the %d path(s) it deletes", len(m.DeletedPaths))
+	}
+	if balanceFormat == "json" && !balanceExecute && !balanceDryRun {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), why)
+		return outputBalanceJSON(&pipeline.ShardBalance{IsBalanced: true, ShardStats: []pipeline.ShardStats{},
+			Recommendation: why})
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "💡 %s\n", why)
+	if balanceDryRun && relocated != nil {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n⛔ This balance --execute would be REFUSED: %v\n", relocated)
+		return ErrSilent
+	}
+	return nil
 }
 
 // balanceReads names the upload a balance reads in refuseUnclaimedSeal's

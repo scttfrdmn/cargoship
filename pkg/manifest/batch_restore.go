@@ -329,6 +329,10 @@ type SelectiveExtractor struct {
 	keysMu sync.Mutex
 	keys   *ObjectKeys
 
+	// bounds is the bound on the decode of each of the manifest's chunks
+	// (#2701), built on first use.
+	bounds chunkBounds
+
 	// verify enables restore-time integrity checking: each restored file's
 	// content is hashed and compared to the manifest's recorded checksum, and a
 	// mismatch fails that file rather than writing corrupt bytes (#270). On by
@@ -1852,15 +1856,31 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 		chunkByKey[se.manifest.Chunks[i].S3Key] = &se.manifest.Chunks[i]
 	}
 
-	entries := make([]*FileEntry, len(targets))
-	resolveErrs := make([]error, len(targets))
-	for i, target := range targets {
-		var slashed bool
-		entries[i], slashed, resolveErrs[i] = se.resolveTarget(target)
+	// #2702: a file named more than once, by one name or by two (a suffix
+	// and its full path), is one file of the restore, so its later names
+	// are left out: it is written once, and counted once. It was grouped
+	// once a name, so its frame or object wrote it, then refused it as
+	// something already at its name and failed the restore, and under
+	// --skip-existing it was counted kept once a name. DistinctTargets
+	// leaves out the same names (namedFiles), and the commands pass its
+	// targets. The #2714 review, round 2: a repeat is dropped from targets
+	// here, so no pass below sees one: a nil entry there is a name of no
+	// file.
+	entries := make([]*FileEntry, 0, len(targets))
+	resolveErrs := make([]error, 0, len(targets))
+	distinct := make([]string, 0, len(targets))
+	named := make(namedFiles, len(targets))
+	for _, target := range targets {
+		e, slashed, rerr := se.resolveTarget(target)
+		if named.again(e) {
+			continue
+		}
+		distinct, entries, resolveErrs = append(distinct, target), append(entries, e), append(resolveErrs, rerr)
 		if slashed && len(stats.Slashed) < maxRecordedErrors {
-			stats.Slashed = append(stats.Slashed, se.slashedNote(target, destDir, entries[i]))
+			stats.Slashed = append(stats.Slashed, se.slashedNote(target, destDir, e))
 		}
 	}
+	targets = distinct
 	// #908: refuse before writing anything if two different files would land on
 	// the same output path, so one can't silently replace the other. #1043: an
 	// older version's name for a newer version's file is superseded instead.
@@ -3370,6 +3390,45 @@ func (se *SelectiveExtractor) resolveEntryErr(target string) (*FileEntry, error)
 	return e, err
 }
 
+// namedFiles is the files a restore's targets have named so far (#2702),
+// by path: a file named twice, by one name or by two (a suffix and its full
+// path), is one file of the restore. The #2714 review: by path, not by
+// entry, as the parts of a split file share one, and two names of it can
+// resolve to two of them: FindFile gives the last part indexed, the suffix
+// and basename scans the first.
+type namedFiles map[string]bool
+
+// again reports whether a target before named e's file, and notes it as
+// named. A target that names no file (e nil) is never a repeat.
+func (n namedFiles) again(e *FileEntry) bool {
+	if e == nil {
+		return false
+	}
+	if n[e.Path] {
+		return true
+	}
+	n[e.Path] = true
+	return false
+}
+
+// DistinctTargets returns targets without those naming a file a target
+// before them names (#2702), as BatchRestore restores and counts that file
+// once. The #2714 review: a caller that counts the files of targets, as
+// `restore jobs download` counts those its failures may be (filesReading),
+// passes these, so it counts what BatchRestore restores. A target that
+// names no file is kept, for the restore to fail.
+func (se *SelectiveExtractor) DistinctTargets(targets []string) []string {
+	named := make(namedFiles, len(targets))
+	out := make([]string, 0, len(targets))
+	for _, target := range targets {
+		e, _, _ := se.resolveTarget(target) // one that fails names no file
+		if !named.again(e) {
+			out = append(out, target)
+		}
+	}
+	return out
+}
+
 // resolveTarget is resolveEntryErr, saying whether target was found only
 // with its `\` read as separators (slashed).
 //
@@ -4534,6 +4593,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 	// compression_type. A mixed-compressibility upload holds both .tar.zst and
 	// plain .tar chunks under a single "zstd" compression_type, so decoding by
 	// that field wraps a zstd reader around a plain tar and restores nothing.
+	var decoded io.Reader
 	switch chunkCompression(s3Key, se.manifest.CompressionType) {
 	case "zstd":
 		dec, err := zstdlimit.NewReader(r) // #2303: bounded to the window CargoShip writes
@@ -4542,17 +4602,24 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 		}
 		defer dec.Close()
 		stopDecoder = dec.Close // it reads ahead; stop it before draining r
-		tarReader = tar.NewReader(dec)
+		decoded = dec
 	case "gzip":
 		gz, err := gzip.NewReader(r)
 		if err != nil {
 			return 0, 0, fmt.Errorf("gzip reader for chunk %q: %w", s3Key, err)
 		}
 		defer func() { _ = gz.Close() }()
-		tarReader = tar.NewReader(gz)
+		decoded = gz
 	default: // "none" — a plain .tar chunk
-		tarReader = tar.NewReader(r)
+		decoded = r
 	}
+	// #2701: the decode is bounded by what the chunk's entry records it holds,
+	// under verification: --no-verify restores the stored bytes as they are.
+	// The proof's drain below reads r, the stored bytes, not decoded.
+	if se.verify {
+		decoded = decodeBounded(decoded, se.bounds.of(se.manifest, s3Key))
+	}
+	tarReader = tar.NewReader(decoded)
 	if se.failing != nil {
 		defer func() {
 			if err != nil {
@@ -4626,7 +4693,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 		// Prove the rest of the object too: the tar walk ends at the archive's
 		// end marker, and a decoder may stop short of the end of the stream.
 		stopDecoder()
-		if _, err := io.Copy(io.Discard, r); err != nil {
+		if _, err := io.Copy(io.Discard, r); err != nil { // nosemgrep: go.lang.security.decompression_bomb.potential-dos-via-decompression-bomb -- r is the stored object, not decoded bytes, bounded by its read limit (openChunkStream, CSH-SEC-003)
 			return restored, totalBytes, fmt.Errorf("read %q: %w", s3Key, err)
 		}
 		if !proof.proven() {

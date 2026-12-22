@@ -98,6 +98,16 @@ type Manifest struct {
 	// manifest unmarked, as a manifest it may have changed must be.
 	RebalanceCheck *RebalanceCheck `json:"rebalance_check,omitempty"`
 
+	// Compaction records that dataset prune compacted this version: merged
+	// the versions it built on into it, so it lists their entries, each with
+	// the key its own upload wrote (EntryOwners). See CompactionRecord. nil
+	// on a manifest no compaction stored, and on every compaction a release
+	// before v0.55.0 stored, which only the backup prune keeps beside it
+	// tells (NoteCompactionBackup). Omitempty; a reader that doesn't know it
+	// ignores it, and a writer that doesn't know it drops it when it rewrites
+	// the manifest, which leaves the backup the only record.
+	Compaction *CompactionRecord `json:"compaction,omitempty"`
+
 	// SourceFoldsCase records whether the filesystem the files were read
 	// from opens a name under another case as the same file (#2297): true
 	// on a source that ignores case, as macOS's APFS and NTFS do by
@@ -188,6 +198,17 @@ type Manifest struct {
 	// version, whose prefix the merged view records, only when every version
 	// that records that prefix has it. Not serialized.
 	readUnrooted bool
+
+	// merged is whether MergeChain merged the manifest from a chain whose
+	// older versions it holds an entry of, so it lists another upload's
+	// entries (EntryOwners). Not serialized: a compaction stored of it is
+	// told by the backup prune keeps beside it (compacted).
+	merged bool
+
+	// compacted is whether NoteCompactionBackup found the backup dataset
+	// prune keeps beside a version it compacted, so the manifest may list
+	// another upload's entries (EntryOwners). Not serialized.
+	compacted bool
 }
 
 // VersionInfo holds dataset version and experiment tracking metadata (Issue #172).
@@ -366,6 +387,14 @@ type FileEntry struct {
 	// permission bits only. Read it with RecordedMode.
 	Mode *uint32 `json:"mode,omitempty"`
 
+	// ObjectETag is the ETag S3 returned for the PUT that stored a direct
+	// upload's object, as S3 gives it, quotes included (#2700, since
+	// v0.55.0). A resume skips sending the file again only while S3 lists
+	// the object at this ETag: one stored over since, at the same size,
+	// holds other bytes. Omitted on a chunked file, and where the store
+	// returned none.
+	ObjectETag string `json:"object_etag,omitempty"`
+
 	// Optional metadata
 	Checksum    string            `json:"checksum,omitempty"`     // SHA256 checksum (optional)
 	ContentHash string            `json:"content_hash,omitempty"` // MD5 hex digest for DVC compatibility (Issue #172)
@@ -460,6 +489,21 @@ type RebalanceCheck struct {
 	Unresolved []string `json:"unresolved,omitempty"`
 }
 
+// CompactionRecord is what a compaction records of itself in the manifest
+// it stores (Manifest.Compaction). The review of #2665, round 6: a
+// compaction was told only by the backup prune keeps beside it, and prune's
+// own recovery advice said to delete that backup; once it was gone, a
+// compaction whose merged entries are in a layout EntryOwners doesn't
+// recognize was taken for wholly its upload's own, and a balance moved those
+// files and deleted the chunks it vacated, which may be the merged versions'.
+// What else a compaction records of the versions it merged belongs here too.
+type CompactionRecord struct {
+	// CompactedAt is when prune built the compaction.
+	CompactedAt time.Time `json:"compacted_at"`
+	// CargoshipVersion is the release that built it, such as "0.55.0".
+	CargoshipVersion string `json:"cargoship_version"`
+}
+
 // ChunkEntry represents a single chunk (tar.zst archive) in the manifest
 type ChunkEntry struct {
 	// Chunk identification
@@ -479,6 +523,21 @@ type ChunkEntry struct {
 
 	// Checksums
 	Checksum string `json:"checksum,omitempty"` // SHA256 of compressed archive
+
+	// WrittenBy is the CargoShip release whose upload wrote the chunk, such
+	// as "0.55.0" (the pipeline's uploader). Such a chunk's UncompressedSize
+	// is the file bytes archived (#1820), and its files' entries record the
+	// sizes they were archived at (#910), so a restore and a deep verify
+	// bound its decode by them (#2701). It is absent from a chunk an earlier
+	// release wrote, and from one balance wrote, whose decode isn't bounded:
+	// no manifest records which release wrote one before it, and before #910
+	// (v0.42.0) a file that grew after the scan could be stored whole, past
+	// every size its manifest records (the #2716 review, round 2). It is
+	// absent from a chunk holding an archive padding member too, which
+	// UncompressedSize doesn't count (round 3). A compaction keeps the field
+	// as its chunks record it, where it records its own format Version over
+	// theirs (ChunkEntry.WriterVersion).
+	WrittenBy string `json:"written_by,omitempty"`
 
 	// Frames is the random-access frame index for this chunk (format 2.1, #436).
 	// When the chunk's zstd stream was written as multiple independent frames

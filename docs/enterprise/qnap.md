@@ -40,7 +40,10 @@ Two things to know:
   its prefix ([Ghost Ship](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated)).
   Before v0.52.0 a quiescent dataset did one full cycle a month.
 
-Use `--no-manifest-cache` to switch it off (every cycle becomes a full sync). If you
+Use `--no-manifest-cache` to switch it off (every cycle becomes a full sync). A
+`--manifest-cache-dir` given with it is ignored, as no directory is read or written;
+since v0.55.0 the agent says so in a warning at startup
+([#2630](https://github.com/scttfrdmn/cargoship/issues/2630)). If you
 ever suspect the cache, stop the agent and delete `manifest-cache/` from the
 `cargoship-state` volume: the next cycle is a full sync that rebuilds it.
 `ghostship run` has no `--force`. The heartbeat reports which source each cycle used —
@@ -122,7 +125,7 @@ cargoship ghostship init s3://my-bucket/nas \
 You get `iam-policy.json`, a `config.yaml` skeleton, the baked public key, a
 `compose.yaml` that already references the published image, and a README.
 
-Add `--mint` if your credentials have `iam:Create*` and you want CargoShip to create the
+Add `--mint` if your credentials have `iam:Create*` and `iam:GetUser` and you want CargoShip to create the
 IAM user, attach the policy, and write `aws-credentials` (mode 0600) into the bundle for
 you. Otherwise attach `iam-policy.json` to a new IAM identity yourself and drop its key
 into `./lab-nas-1/aws-credentials` in standard credentials-file format.

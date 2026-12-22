@@ -26,6 +26,11 @@ type balanceRepairOptions struct {
 	execute bool // store the repair; a dry run otherwise
 	accept  bool // --accept-unresolved
 	json    bool // --format json
+	// refused is why --repair --execute would be refused, which a dry run
+	// says, and exits 1 (the review of #2665, round 5); nil for none. Round
+	// 6, finding 3: only a repair that changes the manifest is refused, as
+	// nothing else is stored.
+	refused error
 }
 
 // balanceRepairReport is balance --repair's JSON report.
@@ -35,6 +40,9 @@ type balanceRepairReport struct {
 	DryRun bool `json:"dry_run"`
 	// Stored is whether the repaired manifest is stored.
 	Stored bool `json:"stored"`
+	// Refused is why --repair --execute refuses this repair, or would, ""
+	// when it doesn't (the review of #2665, round 6, finding 3).
+	Refused string `json:"refused,omitempty"`
 }
 
 // refuseBalanceRepairFlags refuses flags balance --repair doesn't use (#1940):
@@ -48,22 +56,22 @@ func refuseBalanceRepairFlags(cmd *cobra.Command) error {
 	if !repair {
 		execute, _ := cmd.Flags().GetBool("execute")
 		dryRun, _ := cmd.Flags().GetBool("dry-run")
-		if cmd.Flags().Changed("accept-unresolved") && !execute && !dryRun {
+		// #2708: an explicit =false asks for nothing (askingFlags), here
+		// and below.
+		if len(askingFlags(cmd, "accept-unresolved")) > 0 && !execute && !dryRun {
 			return fmt.Errorf("%w: --accept-unresolved goes with --repair, --execute or --dry-run", ErrUsage)
 		}
 		// #2213: they are --execute's. The analysis and a dry run write no
 		// chunk and delete none, so `balance URL --yes --tag-chunks` did
 		// nothing with them and exited 0.
 		if !execute {
-			return flagsApplyOnly(cmd, "with --execute", "yes", "tag-chunks")
+			return flagsApplyOnly(cmd, "with --execute", askingFlags(cmd, "yes", "tag-chunks")...)
 		}
 		return nil
 	}
-	for _, flag := range []string{"threshold", "tag-chunks", "yes"} {
-		if cmd.Flags().Changed(flag) {
-			return fmt.Errorf("%w: --repair writes no chunk and deletes none, and doesn't rebalance, so --%s doesn't "+
-				"apply to it; drop --%s", ErrUsage, flag, flag)
-		}
+	if set := askingFlags(cmd, "threshold", "tag-chunks", "yes"); len(set) > 0 {
+		return fmt.Errorf("%w: --repair writes no chunk and deletes none, and doesn't rebalance, so --%s doesn't "+
+			"apply to it; drop --%s", ErrUsage, set[0], set[0])
 	}
 	return nil
 }
@@ -97,6 +105,24 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 			return err
 		}
 	}
+	// The review of #2665, round 6, finding 3: a repair that changes nothing
+	// stores nothing, so nothing refuses it. A dry run exited 1 on it.
+	var refused error
+	if r.Changed() {
+		refused = opt.refused
+	} else if opt.refused != nil {
+		_, _ = fmt.Fprintf(text, "⚠ %v. This repair changes nothing, so that doesn't stop it\n\n", opt.refused)
+	}
+	if opt.execute && refused != nil {
+		printRepairFindings(text, r, repairDry)
+		err := fmt.Errorf("refusing to balance %s, so nothing was changed: %w", m.UploadID, refused)
+		if opt.json {
+			if jerr := writeRepairReport(out, r, opt, false, refused); jerr != nil {
+				return errors.Join(err, jerr)
+			}
+		}
+		return err
+	}
 	state, stored := repairDry, false
 	if opt.execute && r.Changed() {
 		var serr error
@@ -109,7 +135,7 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 			if opt.json {
 				// #2063 review round 1, N4: the report says what was found, and
 				// whether the repair is stored.
-				if err := writeRepairReport(out, r, opt, stored); err != nil {
+				if err := writeRepairReport(out, r, opt, stored, nil); err != nil {
 					return errors.Join(serr, err)
 				}
 			}
@@ -120,9 +146,13 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 	printRepairFindings(text, r, state)
 	printRepairOutcome(text, m, r, opt, stored)
 	if opt.json {
-		if err := writeRepairReport(out, r, opt, stored); err != nil {
+		if err := writeRepairReport(out, r, opt, stored, refused); err != nil {
 			return err
 		}
+	}
+	if refused != nil {
+		_, _ = fmt.Fprintf(text, "\n⛔ This balance --repair --execute would be REFUSED: %v\n", refused)
+		return ErrSilent
 	}
 	switch {
 	case !opt.execute && r.Failed():
@@ -134,11 +164,16 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 }
 
 // writeRepairReport writes r, balance --repair's report, to w as JSON
-// (--format json): stored is whether the repaired manifest is stored.
-func writeRepairReport(w io.Writer, r *manifest.RebalanceRepairResult, opt balanceRepairOptions, stored bool) error {
+// (--format json): stored is whether the repaired manifest is stored, and
+// refused why --repair --execute refuses it, or would, nil for none.
+func writeRepairReport(w io.Writer, r *manifest.RebalanceRepairResult, opt balanceRepairOptions, stored bool, refused error) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(balanceRepairReport{RebalanceRepairResult: r, DryRun: !opt.execute, Stored: stored}); err != nil {
+	report := balanceRepairReport{RebalanceRepairResult: r, DryRun: !opt.execute, Stored: stored}
+	if refused != nil {
+		report.Refused = refused.Error()
+	}
+	if err := enc.Encode(report); err != nil {
 		return fmt.Errorf("write the JSON report: %w", err)
 	}
 	return nil
@@ -174,6 +209,28 @@ func printRepairFindings(w io.Writer, r *manifest.RebalanceRepairResult, state r
 		default:
 			p("   ✗ %s MISBALANCED: it holds another version's bytes (%s); --execute points it back at %s, its "+
 				"original chunk\n", f.Path, f.Key, f.Original)
+		}
+	}
+	if len(r.Repaired) > 0 && r.ShardStatsKept != "" {
+		// The review of #2665, round 3: a recount would count those in no shard.
+		p("   ⚠ The shard statistics are kept as the manifest records them, not recounted: %s, which a recount "+
+			"counts in no shard\n", r.ShardStatsKept)
+		// Round 4: and each repaired file is moved in them, as a recount moves it.
+		for _, mv := range r.ShardStatsMoved {
+			name := mv.Path
+			if mv.PartIndex > 0 {
+				name = fmt.Sprintf("%s part %d", mv.Path, mv.PartIndex)
+			}
+			switch {
+			case mv.From >= 0 && mv.To >= 0:
+				p("   ⚠ In them %s (%d bytes) is now counted in shard %d, no longer in shard %d\n", name, mv.Size, mv.To,
+					mv.From)
+			case mv.From >= 0:
+				p("   ⚠ In them %s (%d bytes) is no longer counted in shard %d: its original chunk is in no shard of "+
+					"this upload\n", name, mv.Size, mv.From)
+			default:
+				p("   ⚠ In them %s (%d bytes) is now counted in shard %d\n", name, mv.Size, mv.To)
+			}
 		}
 	}
 	for _, f := range r.Unrepaired {

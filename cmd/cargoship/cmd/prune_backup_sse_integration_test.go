@@ -36,12 +36,16 @@ func TestPrune_PreCompactBackupKeepsSSEKMS(t *testing.T) {
 			if i == 1 {
 				m.PreviousManifestID = v1
 			}
-			put(m)
 			// #1858 review round 2: prune deletes nothing while a kept
-			// version names an object that isn't stored.
+			// version names an object that isn't stored. It is stored
+			// before the manifest, as an upload stores its data: prune
+			// reads the chain through the guard (#2614), which takes data
+			// S3 dates after its manifest as no sign of how it was stored,
+			// and refused the chain whenever a second turned between them.
 			_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(m.Files[0].S3Key),
 				Body: bytes.NewReader([]byte("f"))})
 			require.NoError(t, err)
+			put(m)
 		}
 		return v1, v2
 	}

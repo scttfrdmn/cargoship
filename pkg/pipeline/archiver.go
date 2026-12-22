@@ -935,6 +935,9 @@ func (s *ArchiverStage) Process(ctx context.Context, job *Job) error {
 				paddingRatio := float64(paddingNeeded) / float64(targetUncompressed)
 
 				if paddingRatio <= s.config.MaxPaddingRatio {
+					// The chunk's entry then records no writer, so its
+					// decode isn't bounded (chunkWriter).
+					job.setPadded()
 					// Add padding as a special tar file entry
 					header := &tar.Header{
 						Name: ".padding",

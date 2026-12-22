@@ -13,6 +13,30 @@ rebalance them by redistributing files.
 An upload is considered imbalanced if the largest shard is more than 2x the average
 shard size (configurable with --threshold).
 
+Since v0.55.0 balance counts and moves only the upload's own files. A version
+dataset prune compacted lists the files of the versions it merged, each in a
+shard of the upload that stored it: balance leaves them where they are, and
+the analysis says how many (#2659). Before, it took their shard IDs for the
+version's own, moved some of them, writing their bytes again under the
+version's root and deleting the other upload's chunks it vacated, and never
+counted one in a shard past the version's shard count. It refuses, before
+reading a chunk or writing anything, a compacted or an incremental version whose
+manifest names an object whose key names no upload under its prefix
+(uploads/&lt;id&gt;/): it can't tell whether that entry is the version's own or
+another version's, and it deletes the chunks it vacates. It tells a compacted
+version by the entries of the versions it merged, by what a compaction since
+v0.55.0 records in its manifest, and by the backup dataset prune keeps beside
+it (manifest.json.gz.pre-compact.bak), which it HEADs for a manifest with such
+a key that records no compaction. A HEAD that fails other than as a missing
+object's leaves that unknown: the analysis warns and goes on, a dry run says
+--execute would be refused, shows no plan, and exits 1, and --execute
+refuses, exit 1; --repair and --repair --execute do the same only for a
+repair that changes the manifest, and otherwise warn and go on. S3 answers a
+HEAD of a missing key with 403 to a caller without s3:ListBucket on the
+bucket, so a role that balances such a version needs s3:ListBucket. Every
+entry of an upload, or of a full version a sync stored, is its own, whatever
+its key.
+
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are
 in GLACIER, DEEP_ARCHIVE or an INTELLIGENT_TIERING archive tier (restore them
@@ -27,8 +51,7 @@ is stored. The new chunks open an accrual entry of their own, named by their
 chunk IDs, at the current price, with a fresh minimum storage duration and
 the balance's requests. What S3 confirms deleted of the chunks it vacated
 closes the entry each was in, booking any early deletion: the upload's own,
-an earlier balance's, or the entry of a pruned version whose chunk a
-compacted manifest names. It warns when that takes or keeps a cost budget
+or an earlier balance's. It warns when that takes or keeps a cost budget
 over its limit, and never refuses. A balance whose manifest isn't stored
 records nothing, and budget reconcile counts any new chunks it kept in the
 upload's own entry, reported as unattributed.
@@ -117,6 +140,12 @@ would be refused, exit 1, as it does of a copied or moved upload, which
 --execute, --dry-run and --repair refuse, exit 1, an upload read from its
 encrypted manifest whose content records no manifest encryption: CargoShip
 seals only a manifest that records it, so another writer stored it (#2463).
+Since v0.55.0 --repair of a compacted or an incremental version whose manifest
+names an object whose key names no upload under its prefix keeps the shard
+statistics the manifest records, and says so, rather than recount them from
+the version's own entries, which can't count that object. It moves each file
+it repairs in them, out of the shard it was counted in and into the one a
+recount counts it in, and prints each move. It still repairs and marks it.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
