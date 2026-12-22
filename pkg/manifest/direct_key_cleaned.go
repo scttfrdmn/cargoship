@@ -330,6 +330,49 @@ func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bu
 	}
 }
 
+// sharedAncestorKeys returns the keys of m's files a prune before v0.52.0
+// merged into it from other uploads (FileEntry.ancestorKey) that an entry
+// with no such binding records too: a file, of m's own version or of
+// another of its chain, read as typed, or a chunk (#2689 review round 8).
+//
+// ObjectKeys resolves a key, not an entry: once a merged file's key is
+// read where its upload stored it, every entry that records that key is.
+// So a manifest planted with a merged entry, given any 64 hex digits for a
+// checksum, beside an entry with no checksum and the same key had restore
+// of the second read the other dataset's object unchecked, which
+// digestMismatch checks only for a merged file or one with a checksum. A
+// shared key is read as typed for each of them, where nothing was stored.
+// A real version records each of its files at a key of its own
+// (DirectUploaderStage.claimKey, #1335), and a --enable-dedup duplicate is
+// a merged file itself (mergedFileKeyOf).
+func sharedAncestorKeys(m *Manifest) map[string]bool {
+	var merged map[string]bool
+	for i := range m.Files {
+		if f := &m.Files[i]; f.ancestorKey && f.S3Key != "" {
+			if merged == nil {
+				merged = map[string]bool{}
+			}
+			merged[f.S3Key] = true
+		}
+	}
+	if merged == nil {
+		return nil
+	}
+	shared := map[string]bool{}
+	for i := range m.Files {
+		f := &m.Files[i]
+		if merged[f.S3Key] && !f.ancestorKey && !f.cleanedKey && !cleanedFileKey(m, f) {
+			shared[f.S3Key] = true
+		}
+	}
+	for i := range m.Chunks {
+		if merged[m.Chunks[i].S3Key] {
+			shared[m.Chunks[i].S3Key] = true
+		}
+	}
+	return shared
+}
+
 // directMismatch is why the restore of entry, a direct object whose bytes
 // don't match the SHA-256 it records, fails. For a file of an upload a prune
 // before v0.52.0 merged into the version (FileEntry.ancestorKey), it names
@@ -353,9 +396,9 @@ func (se *SelectiveExtractor) directMismatch(entry *FileEntry) error {
 // verify without --deep reads no data, and gives this count (#2689 review
 // round 6).
 func MergedFileCount(m *Manifest) int {
-	n := 0
+	n, shared := 0, sharedAncestorKeys(m)
 	for i := range m.Files {
-		if m.Files[i].ancestorKey {
+		if f := &m.Files[i]; f.ancestorKey && !shared[f.S3Key] {
 			n++
 		}
 	}

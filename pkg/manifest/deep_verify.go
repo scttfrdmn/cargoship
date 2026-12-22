@@ -637,6 +637,7 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 	for i := range m.Chunks {
 		note(m.Chunks[i].S3Key, m.Chunks[i].recordedIn)
 	}
+	shared := sharedAncestorKeys(m)
 	for i := range m.Files {
 		f := &m.Files[i]
 		if f.fullKey && f.S3Key != "" {
@@ -647,8 +648,9 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 		}
 		// #2052, #2088 review H1: judged by the version that recorded it.
 		// #2689: or a compacted version's of an upload a prune merged into
-		// it, as its read judged.
-		if f.cleanedKey || f.ancestorKey || cleanedFileKey(m, f) {
+		// it, as its read judged, unless another entry records its key too
+		// (sharedAncestorKeys, review round 8).
+		if f.cleanedKey || (f.ancestorKey && !shared[f.S3Key]) || cleanedFileKey(m, f) {
 			if k.cleaned == nil {
 				k.cleaned, k.outside, k.ownShaped = map[string]bool{}, map[string]bool{}, map[string]bool{}
 			}

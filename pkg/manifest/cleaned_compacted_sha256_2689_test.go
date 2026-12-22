@@ -145,6 +145,58 @@ func TestSelectiveExtractor_RestoresAMergedDuplicateFromTheObjectItShares(t *tes
 	}
 }
 
+// TestSelectiveExtractor_ReadsAKeyAnUnboundEntrySharesAsTyped pins #2689
+// review round 8. ObjectKeys resolves a key, not an entry, so once a merged
+// file's key was read where its upload stored it, every entry that recorded
+// it was. A manifest planted with a merged entry, A, which records any 64
+// hex digits for a checksum, and an entry with no checksum, B, at the same
+// key had a restore of B read the other dataset's object unchecked, with
+// verification on or off. Such a key is read as typed for both now, where
+// nothing was stored, and neither counts as merged. A chunk recording the
+// key, as a chained version's can, does the same. Alone, A is read there.
+func TestSelectiveExtractor_ReadsAKeyAnUnboundEntrySharesAsTyped(t *testing.T) {
+	const merged, typed = "x/y/uploads/v1/files/data.bin", "x//y/x/y/uploads/v1/files/data.bin"
+	plant := func() *Manifest {
+		m := compacted2689()
+		m.Files[0].Checksum = strings.Repeat("0", 64)
+		b := fileOf2689("/src/b.bin", merged)
+		b.Checksum = ""
+		m.Files = append(m.Files, b)
+		markCompactedAncestors(context.Background(), &treeLister{}, "b", m)
+		require.True(t, m.Files[0].ancestorKey)
+		require.False(t, m.Files[2].ancestorKey)
+		return m
+	}
+	for _, verify := range []bool{true, false} {
+		t.Run(fmt.Sprintf("verify %v", verify), func(t *testing.T) {
+			m := plant()
+			assert.Equal(t, typed, NewObjectKeys(m, "x//y").Key(merged))
+			assert.Zero(t, MergedFileCount(m))
+			c := &mockS3Client{chunks: map[string][]byte{merged: []byte(body2689("/src/data.bin"))}}
+			dest := t.TempDir()
+			stats, err := NewSelectiveExtractor(m, c, 0).SetVerify(verify).BatchRestore(context.Background(),
+				[]string{"/src/b.bin", "/src/data.bin"}, dest)
+			require.NoError(t, err)
+			assert.EqualValues(t, 0, stats.Restored)
+			assert.NotContains(t, c.requestedKeys(), merged, "the other dataset's object was read")
+			entries, rerr := os.ReadDir(dest)
+			require.NoError(t, rerr)
+			assert.Empty(t, entries)
+		})
+	}
+
+	t.Run("a chunk at the key", func(t *testing.T) {
+		m := compacted2689()
+		markCompactedAncestors(context.Background(), &treeLister{}, "b", m)
+		require.True(t, m.Files[0].ancestorKey)
+		assert.Equal(t, merged, NewObjectKeys(m, "x//y").Key(merged), "alone, it is read where its upload stored it")
+		assert.Equal(t, 1, MergedFileCount(m))
+		m.Chunks = append(m.Chunks, ChunkEntry{S3Key: merged})
+		assert.Equal(t, typed, NewObjectKeys(m, "x//y").Key(merged))
+		assert.Zero(t, MergedFileCount(m))
+	})
+}
+
 // TestSelectiveExtractor_ChecksAMergedFileWithVerificationOff pins #2689
 // review round 5 for restore, and every reader that restores through it:
 // browse, download, restore jobs download and shell's get, cat and head. A
