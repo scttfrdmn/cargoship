@@ -305,27 +305,76 @@ both keys its manifest may have, and its GET only when the HEAD records no
 check. A backup that a lifecycle rule moved to an archive storage class
 (GLACIER, DEEP_ARCHIVE, or an Intelligent-Tiering archive tier) can't be read
 until it is restored. When such a backup records no check, prune stops with an
-error that says to restore it, or to copy it elsewhere and delete it.
+error that says to restore it, and once it is restored, to record on it that
+its compaction is checked and keep it, as the version's manifest is a
+compaction (the rule below). Restored alone, it still records no check, and
+every prune keeps the versions it builds on and exits `1`. Before v0.55.0 it
+also said to copy it elsewhere and delete it, which loses what tells
+`balance` that the version is a compaction.
 
 The backup is stored only where there is none (`If-None-Match` on its copy),
 and records which compaction stored it, so a prune removes only a backup it
 stored. A prune that finds a backup beside a version it compacts doesn't
 compact that version, deletes nothing, and exits `1`: another prune is
-compacting it, or a backup was left. Before v0.52.0 it stored its own backup
-over that one. When the version changes while prune stores its backup, prune
+compacting it, or a backup was left. The version's manifest still builds on
+the version before it, so if no prune is running, the error says to delete
+the backup, by the rule below. Before v0.52.0 it stored its own backup over
+that one. When the version changes while prune stores its backup, prune
 removes the backup it stored, and exits `1`, saying to run it again.
 
 A prune leaves such a backup while it runs. It leaves it for good when it is
 interrupted, when it can't check its compaction or record that it did, or when
 it can't undo the compaction; in each case that prune says so. If no prune is
-running (compare the backup's LastModified with when the last one ran), copy
-the backup elsewhere and delete it, then run prune again. Before it deletes
-anything, that run checks that every object the kept versions name is stored.
-If it finds an object the compacted version names missing, the compaction named
-an object that another command deleted, such as a `balance` of a version it
-merged. Store the copy at the key the warning names, where the version's
-manifest is read from, and the version is as it was before the compaction. A
-version another prune compacted while this one ran isn't compacted again.
+running (compare the backup's LastModified with when the last one ran), the
+version's manifest was a compaction when prune read it, so record on the backup
+that its compaction is checked, as prune does once its check passes, and keep
+it where it is; the warning gives the `aws s3api copy-object` that sets
+`cargoship-compaction: checked` on it, and the check that the manifest still is
+a compaction. Then run prune again. Before it
+deletes anything, that run checks that every object the kept versions name is
+stored. If it finds an object the compacted version names missing, the
+compaction named an object that another command deleted, such as a `balance` of
+a version it merged. Store the backup at the key the warning names, where the
+version's manifest is read from, and the version is as it was before the
+compaction. Its manifest is then a copy of the backup, so delete the backup: a
+prune doesn't compact a version with a backup beside it. A version another
+prune compacted while this one ran isn't compacted again.
+
+**What to do with a `.pre-compact.bak`: one rule.** It depends on the version's
+manifest, which every message names. A compaction records no
+`previous_manifest_id` (and, from v0.55.0, a `compaction` record). The
+messages give the check, which needs `jq`:
+
+```bash
+(set -o pipefail; aws s3 cp s3://BUCKET/PREFIX/uploads/ID/manifest.json.gz - | gunzip |
+  jq -er 'if (.previous_manifest_id // "") != "" then "BUILDS-ON" elif (.upload_id // "") != "" then "COMPACTION" else error("not a manifest") end')
+```
+
+It prints `COMPACTION` for a compaction and `BUILDS-ON` for a manifest that
+builds on the version before it. No output, an error or a non-zero exit (S3
+refuses the GET, the key is gone, or the object isn't a gzipped manifest)
+means it couldn't check: then neither mark the backup nor delete it. Act only
+once no prune is running, as one leaves its backup there while it compacts. A
+backup beside a compaction (`COMPACTION`) marks it: record on it that its
+compaction is checked, and keep it. A backup beside a manifest that builds on
+the version before it (`BUILDS-ON`) marks nothing: delete it. That is a prune
+that stopped after storing the backup and before storing the compaction, or a
+backup stored over its compaction, which undoes it. While it is there, no
+prune compacts the version, and a writer that can't read its manifests takes
+the version for compacted. Prune says which branch the manifest was in when it
+read it, and gives the check, as the manifest may have changed by the time you
+act; where it couldn't tell, it gives both.
+
+Before v0.55.0 that advice, and that of the errors of a compaction prune can't
+check or undo, was to copy the backup elsewhere and delete it. A compaction
+before v0.55.0 records nothing else that says it is one, and `balance` reads
+the backup to tell
+([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)): without it,
+`balance --execute` takes a compaction whose merged entries are in a layout it
+doesn't recognize for wholly its own, moves those files, and deletes the
+chunks they vacate, which may be a merged version's. Since v0.55.0 a
+compaction also records itself in its manifest (`compaction`), and the
+messages give the rule above.
 
 Before it deletes anything, prune lists the versions again. It deletes nothing
 and exits `1` when a kept version builds on one it removes: through its
@@ -400,6 +449,68 @@ cargoship balance s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57
    Imbalance ratio: 1.34x (largest/avg)
    💡 Shards are well balanced. No rebalancing needed.
 ```
+
+Since v0.55.0 the analysis counts, and a balance moves, only the upload's own
+files ([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)). A version `dataset prune` compacted lists the files of the
+versions it merged too, each in a shard of the upload that stored it, whose
+shard IDs number that upload's shards, not this one's. `balance` leaves them
+where they are and says how many, with the uploads that stored them:
+`🔗 3 files of other upload (20261201-a1b2c3d4e5f60718) left where they are`
+(`OtherUploadsFiles` and `OtherUploads` in `--format json`). A compacted
+version so balances as it did before the prune, and the shard statistics a
+balance stores count its own files. Before, a balance took a merged file's
+shard ID for one of the version's own. It counted and moved a file in another
+upload's shard 0 as one in the version's shard 0, wrote its bytes again under
+the version's `uploads/<id>/`, and, once it had vacated that upload's chunk,
+deleted it and booked the early deletion against the pruned version's budget
+entry. It never counted or moved a merged file in a shard past the version's
+shard count, and said nothing of it. The analysis of a version a balance
+before v0.55.0 balanced counts its own files, not the statistics that
+balance stored. So does the analysis of an upload whose manifest lists a file
+a failed run of a release before v0.42.0 never stored
+([#902](https://github.com/scttfrdmn/cargoship/issues/902)): a balance or a
+repair before v0.55.0 counted that file in shard 0, though no move can take
+it out of there.
+
+`balance` tells whose an entry is from its key: the `<id>` of its
+`uploads/<id>/`. Only a compacted version, which lists the entries of the
+versions it merged, and an incremental version, which can list a file in its
+ancestor's chunk, list another upload's entries. So every entry of an upload,
+or of a full version a sync stored, is its own, whatever its key. Since
+v0.55.0 `balance` refuses, before reading a chunk or writing anything, as
+`--execute` and as a dry run, a compacted or an incremental version, or any manifest that
+lists another upload's entries, that names an object whose key names no
+upload under its prefix: `refusing to rebalance: 1 entry of the manifest
+names an object whose key names no upload under its prefix (uploads/<id>/):
+…` (`UnattributedEntries` and `UnattributedKeys` in `--format json`). It
+can't tell whether such an entry is the version's own or another version's,
+and it deletes the chunks it vacates. The analysis's counts leave such entries
+out, so its status is `❔ UNKNOWN`, and `--format json`'s `IsBalanced` is
+`false`. A direct upload is not refused: a
+balance moves none of its files. Since v0.55.0 a compaction records itself in
+its manifest (`compaction`), which `balance` reads, and says so where it
+changes whose an entry is: `🔗 dataset prune compacted <id> (its manifest
+records it, …)`. Nothing in a compaction
+before v0.55.0 says it was compacted but the keys of the merged versions'
+entries, so for a manifest with such a key that records no compaction,
+`balance` HEADs the `.pre-compact.bak` that `dataset prune` keeps beside a
+version it compacts, and says when it finds one: `🔗 dataset prune
+compacted <id> (its backup is s3://…), so its manifest may list other
+uploads' entries`. A HEAD that fails other than as a missing object's leaves
+that unknown, as a backup that may be there isn't taken as gone: the analysis
+warns, `⚠ couldn't tell whether dataset prune compacted upload <id> …`, and
+goes on as v0.54.0 did; a dry run says `⛔ This balance --execute would be
+REFUSED: …`, shows no plan, and exits `1`; `--execute` refuses, exit `1`. A
+`--repair` that changes the manifest does the same (`⛔ This balance --repair
+--execute would be REFUSED: …`, and `refused` in `--format json`), and so does
+its `--execute`; one that changes nothing warns and goes on, exit `0`. S3 answers a HEAD
+of a missing key with 403, as it answers one it denies, to a caller without
+`s3:ListBucket` on the bucket. So a role that balances, or dry-runs a balance
+of, a version whose manifest has such a key needs `s3:ListBucket`, beside the
+`s3:GetObject` it reads the manifest with. A compaction before v0.55.0 whose
+backup is gone, as prune's advice before v0.55.0 said to delete it, can't be
+told, and is taken for wholly its own: if prune compacted such a version (it
+printed `✅ Compacted upload …` for it), don't run `balance --execute` on it.
 
 To plan a redistribution without touching data, use `--dry-run`; to actually
 rewrite chunk placement, use `--execute`:
@@ -697,6 +808,10 @@ chunks it vacates, which can be the chunk that holds such a file's own bytes,
 the one the repair points back at. `--dry-run` shows its plan, then
 `⛔ This balance --execute would be REFUSED: refusing to balance: …`, exit `1`.
 An upload `--threshold` calls balanced isn't checked, as nothing is moved.
+Since v0.55.0 neither is one that no move of a whole file makes less
+imbalanced, which a balance leaves as it is
+([#2658](https://github.com/scttfrdmn/cargoship/issues/2658)). Before, the
+check refused that balance, exit `1`, though it would have written nothing.
 Before v0.54.0 only `--repair` checked: a plain `--execute` moved such a file
 and the files beside it, and could delete its own bytes.
 
@@ -727,6 +842,21 @@ and the prune deletes nothing.
 
 A release before v0.54.0 doesn't check, so don't run its prune or delete on
 such a dataset.
+
+A repair that points a file back at its original chunk recounts the shard
+statistics from the version's own entries, as a balance does. Since v0.55.0,
+of a compacted or an incremental version whose manifest names an object whose
+key names no upload under its prefix, which a recount can't count in any
+shard, it keeps the statistics the manifest records instead, and says so: `⚠
+The shard statistics are kept as the manifest records them, not recounted: 1
+entry of the manifest names an object whose key names no upload under its
+prefix (uploads/<id>/): …` (`shard_stats_kept` in `--format json`). Each file
+it repairs it moves in them, out of the shard the rebalance chunk is in and
+into the one a recount counts it in, and prints each move, such as `⚠ In them
+a.txt (38 bytes) is no longer counted in shard 1: its original chunk is in no
+shard of this upload` (`shard_stats_moved` in `--format json`, with
+`from_shard` and `to_shard`, `-1` for none). It still repairs and marks the
+version.
 
 `--repair` records nothing in the budget store. It writes no data object and
 deletes none. The pre-#1012 manifest copy it removes is a manifest, and no

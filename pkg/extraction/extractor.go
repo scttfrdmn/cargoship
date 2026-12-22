@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -40,6 +41,27 @@ const (
 	CompressionNone
 )
 
+// ErrMaxBytes is what an extraction fails with when it would write more
+// than ExtractorConfig.MaxBytes (#2736).
+var ErrMaxBytes = errors.New("the extraction's byte limit")
+
+// ErrDecodeLimit is what an extraction fails with when its tar stream
+// decodes to more than the decode limit MaxBytes sets (#2744 review).
+var ErrDecodeLimit = errors.New("the extraction's decode limit")
+
+// The decode limit is MaxBytes, plus entryAllowance for each file, hard
+// link and symlink the extraction extracts, plus the bytes of the files
+// they replace up to MaxBytes in all, plus decodeFloor. An entry's
+// tar overhead is its 512-byte header, the PAX or GNU long-name headers
+// ahead of it (GNU tar's posix format writes one for every file), and up to
+// 511 bytes of padding: about 2 KiB at most. 4 KiB is also the block such
+// an entry takes on most filesystems. decodeFloor covers the end of the
+// archive and its directories' headers.
+const (
+	entryAllowance = 4 << 10
+	decodeFloor    = 1 << 20
+)
+
 // ExtractorConfig configures the archive extractor
 type ExtractorConfig struct {
 	// S3 configuration
@@ -52,6 +74,26 @@ type ExtractorConfig struct {
 	CompressionFormat   CompressionFormat // Compression format (auto-detect if not specified)
 	OverwriteExisting   bool              // Overwrite existing files (default: false)
 	PreservePermissions bool              // Preserve file permissions from archive (default: true)
+
+	// MaxBytes, if above 0, is the most bytes the extraction may write
+	// (#2736): each regular file's size, a sparse file's holes included, and
+	// the copy of a hard link the filesystem can't make, less the bytes of
+	// each regular file an entry replaces (one a hard link replaces only
+	// where no other link names it, and on Windows, whose link counts aren't
+	// read, never). An extraction that would write more fails with
+	// ErrMaxBytes before it does. MaxBytes also sets a decode limit on the
+	// whole tar stream (headers, members, and the entries it skips or can't
+	// extract): MaxBytes, plus 4 KiB for each file, hard link and symlink it
+	// extracts, plus the bytes it gave back for the files they replaced, at
+	// most MaxBytes in all, plus 1 MiB. So it is never more than twice
+	// MaxBytes, plus 4 KiB an entry and 1 MiB, however often an archive
+	// rewrites a file. An extraction that decodes more fails with
+	// ErrDecodeLimit. The write limit's credit has no cap. 0 is
+	// no limit. An archive's compressed size says nothing of what it decodes
+	// to: a few KiB of zstd can decode to GiBs. Both limits count bytes, not
+	// the filesystem blocks or inodes the entries take, so an archive of very
+	// many tiny entries can take far more of a disk than MaxBytes (#2743).
+	MaxBytes int64
 
 	// Progress reporting
 	ProgressCallback func(ExtractProgress) // Optional callback for progress updates
@@ -71,6 +113,14 @@ type Extractor struct {
 	config    *ExtractorConfig
 	startTime time.Time
 	stats     ExtractionStats
+	written   int64        // the bytes the extraction has written, or is about to (#2736)
+	decode    *decodeLimit // the tar stream's decode limit, nil for none
+	extracted int          // the files, hard links and symlinks it has extracted
+	replaced  int64        // the bytes of the regular files its entries replaced
+
+	// link makes a hard link inside root; nil is (*os.Root).Link. A test
+	// sets one that fails, as a filesystem without hard links does.
+	link func(root *os.Root, oldname, newname string) error
 }
 
 // ExtractionStats contains statistics about the extraction operation
@@ -109,6 +159,9 @@ func NewExtractor(config *ExtractorConfig) (*Extractor, error) {
 	if config.OutputDir == "" {
 		return nil, fmt.Errorf("output directory cannot be empty")
 	}
+	if config.MaxBytes < 0 {
+		return nil, fmt.Errorf("MaxBytes cannot be negative: %d", config.MaxBytes)
+	}
 
 	// Auto-detect compression format from file extension if not specified
 	if config.CompressionFormat == CompressionAuto {
@@ -128,6 +181,7 @@ func NewExtractor(config *ExtractorConfig) (*Extractor, error) {
 // Extract performs streaming extraction from S3 to local filesystem
 func (e *Extractor) Extract(ctx context.Context) (*ExtractionStats, error) {
 	e.startTime = time.Now()
+	e.written, e.decode, e.extracted, e.replaced = 0, nil, 0, 0
 
 	// Download from S3
 	result, err := e.config.S3Client.GetObject(ctx, &s3.GetObjectInput{
@@ -146,8 +200,16 @@ func (e *Extractor) Extract(ctx context.Context) (*ExtractionStats, error) {
 	}
 	defer e.closeReader(reader)
 
+	// #2736: no manifest records what a migrated archive decodes to, so the
+	// caller's limit bounds it, the whole tar stream counted.
+	var in io.Reader = reader
+	if e.config.MaxBytes > 0 {
+		e.decode = &decodeLimit{r: reader, limit: e.config.MaxBytes + decodeFloor, e: e}
+		in = e.decode
+	}
+
 	// Create tar reader
-	tarReader := tar.NewReader(reader)
+	tarReader := tar.NewReader(in)
 
 	// #341: every filesystem write below goes through this root, so a symlinked
 	// component inside OutputDir — pre-existing, or planted by an earlier entry in
@@ -217,6 +279,90 @@ func (z *foreignZstd) Read(p []byte) (int, error) {
 func (z *foreignZstd) Close() error {
 	z.dec.Close()
 	return nil
+}
+
+// decodeLimit reads r, and fails with ErrDecodeLimit once r has more than
+// limit bytes to give (#2736). The limit grows as e extracts entries.
+type decodeLimit struct {
+	r     io.Reader
+	read  int64
+	limit int64
+	e     *Extractor
+}
+
+// Read implements io.Reader.
+func (d *decodeLimit) Read(p []byte) (int, error) {
+	if d.read >= d.limit {
+		// Any byte more is one past the limit.
+		var one [1]byte
+		n, err := d.r.Read(one[:])
+		if n > 0 {
+			return 0, d.e.pastDecodeLimit(d.limit)
+		}
+		return 0, err
+	}
+	if int64(len(p)) > d.limit-d.read {
+		p = p[:d.limit-d.read]
+	}
+	n, err := d.r.Read(p)
+	d.read += int64(n)
+	return n, err
+}
+
+// archive is the archive e extracts, quoted for an error.
+func (e *Extractor) archive() string {
+	return fmt.Sprintf("%q", "s3://"+e.config.Bucket+"/"+e.config.Key)
+}
+
+// pastDecodeLimit is the error of a tar stream that decodes past limit.
+func (e *Extractor) pastDecodeLimit(limit int64) error {
+	return fmt.Errorf("%s decodes to more than %d bytes, %w: the byte limit (%d), plus 4 KiB for each file, "+
+		"hard link and symlink it extracted (%d so far), plus the bytes of the files they replaced (%d so far), "+
+		"which count for at most the byte limit, plus 1 MiB; the rest of the stream is headers, entries it skips "+
+		"or can't extract, and files it rewrote past that", e.archive(), limit, ErrDecodeLimit, e.config.MaxBytes,
+		e.extracted, e.replaced)
+}
+
+// spend counts the n bytes the extraction is about to write for the entry
+// name. It fails, so they aren't written, when they would take it past
+// MaxBytes (#2736).
+func (e *Extractor) spend(n int64, name string) error {
+	if e.config.MaxBytes <= 0 {
+		return nil
+	}
+	if n > e.config.MaxBytes-e.written {
+		return fmt.Errorf("%s would write more than %d bytes, %w: %q adds %d", e.archive(), e.config.MaxBytes,
+			ErrMaxBytes, name, n)
+	}
+	e.written += n
+	return nil
+}
+
+// credit gives back the bytes of fi, a regular file an entry replaces, to
+// the write limit, and lets the decode limit read as many more, since the
+// entry's bytes decode again (#2744 review), up to MaxBytes in all.
+func (e *Extractor) credit(fi os.FileInfo) {
+	if e.config.MaxBytes <= 0 || !fi.Mode().IsRegular() {
+		return
+	}
+	before := min(e.replaced, e.config.MaxBytes)
+	e.written -= fi.Size()
+	e.replaced += fi.Size()
+	if e.decode != nil {
+		// #2744 review, round 2: the decode limit's credit is at most
+		// MaxBytes in all. Uncapped, an archive that rewrites one name over
+		// and over passed both limits, and decoded for as long as it liked.
+		e.decode.limit += min(e.replaced, e.config.MaxBytes) - before
+	}
+}
+
+// extractedEntry counts a file, hard link or symlink the extraction
+// extracts, and allows its tar overhead in the decode limit (#2744 review).
+func (e *Extractor) extractedEntry() {
+	e.extracted++
+	if e.decode != nil {
+		e.decode.limit += entryAllowance
+	}
 }
 
 // closeReader safely closes the reader if it implements io.Closer
@@ -293,6 +439,7 @@ func (e *Extractor) extractFile(tarReader *tar.Reader, header *tar.Header, root 
 			return err
 		}
 		e.stats.SymlinksExtracted++
+		e.extractedEntry()
 		return nil
 	case tar.TypeLink:
 		// #911: hard links were silently skipped, so an archive's second name
@@ -409,9 +556,22 @@ func (e *Extractor) createRegularFile(tarReader *tar.Reader, root *os.Root, relP
 	// pointing outside OutputDir; this also rejects one pointing back inside it,
 	// because an extraction should write the path the archive named rather than
 	// wherever a link happens to lead. (#341)
-	if fi, err := root.Lstat(relPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+	existing, err := root.Lstat(relPath)
+	if err == nil && existing.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("refusing to extract %s: destination path is a symlink", relPath)
 	}
+	// #2744 review: Create truncates a regular file the entry replaces, which
+	// frees its bytes, other links to it or not.
+	if err == nil {
+		e.credit(existing)
+	}
+
+	// #2736: a sparse file's size counts its holes, which a filesystem
+	// without sparse files writes.
+	if err := e.spend(header.Size, header.Name); err != nil {
+		return err
+	}
+	e.extractedEntry()
 
 	// Create file
 	outFile, err := root.Create(relPath)
@@ -586,15 +746,29 @@ func (e *Extractor) createHardLink(root *os.Root, relPath string, header *tar.He
 		if err := root.Remove(relPath); err != nil {
 			return fmt.Errorf("replace %s: %w", relPath, err)
 		}
+		// #2744 review: removing a file frees its bytes only where no other
+		// link names it.
+		if soleLink(lfi) {
+			e.credit(lfi)
+		}
 	}
 
-	if err := root.Link(targetRel, relPath); err != nil {
+	link := e.link
+	if link == nil {
+		link = (*os.Root).Link
+	}
+	if err := link(root, targetRel, relPath); err != nil {
+		// #2736: a copy writes the target's bytes again.
+		if err := e.spend(fi.Size(), header.Name); err != nil {
+			return err
+		}
 		if err := copyContained(root, targetRel, relPath, fi.Mode().Perm()); err != nil {
 			return fmt.Errorf("hard link %s: %w", header.Name, err)
 		}
 	}
 	e.stats.HardLinksExtracted++
 	e.stats.FilesExtracted++
+	e.extractedEntry()
 	e.stats.BytesExtracted += fi.Size()
 	return nil
 }

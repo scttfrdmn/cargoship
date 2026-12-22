@@ -28,6 +28,10 @@ type PrunePlan struct {
 	// UnrecordedDrops judges only the copies the prune drops (#1890 review
 	// round 3). Nil until DroppedPaths runs.
 	keptAt map[string]bool
+	// keptFolded are the pruned versions' files a kept view holds renamed
+	// only in case, as MergeChain hid them in a kept version's chain
+	// (DroppedPaths, #2703, #2728 review), so a prune keeps them (keeps).
+	keptFolded map[recasedAt]bool
 }
 
 // mixedChainIssue tracks pruning a dataset that mixes direct and chunked

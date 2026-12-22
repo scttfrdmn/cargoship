@@ -3262,9 +3262,11 @@ func withChain(listed, chain []*manifest.Manifest) []*manifest.Manifest {
 	return out
 }
 
-// mergedDataset merges chain, newest first, into the dataset it describes.
+// mergedDataset merges chain, newest first, into the dataset it describes,
+// as a view the sync builds on (manifest.MergeView, #2728 review round 6):
+// a fleet writer's manifest cache saves its merge over it.
 func mergedDataset(chain []*manifest.Manifest) *manifest.Manifest {
-	merged := manifest.MergeChain(chain)
+	merged := manifest.MergeView(chain)
 	// #1455: a chain written before #521 records no dataset ID; it is its
 	// root's upload ID (manifest.DatasetIDOf). NextVersion derived it by
 	// fetching the chain again, and when a fetch failed it fell back to the

@@ -235,7 +235,8 @@ func settlePendingVersion(ctx context.Context, p syncRunParams, prev previousMan
 			return held(fmt.Sprintf("%s is stored, but it doesn't build on the version this writer's manifest cache "+
 				"records, %s", what, second))
 		}
-		effective = manifest.MergeChain([]*manifest.Manifest{m, baseM})
+		// #2728 review round 6: as a view, as cacheEffective saves one.
+		effective = manifest.MergeView([]*manifest.Manifest{m, baseM})
 		opts = append(opts, manifestcache.WithListed(listed.at)) // #1861, as cacheEffective records it
 	}
 	if prev.expired != nil {
