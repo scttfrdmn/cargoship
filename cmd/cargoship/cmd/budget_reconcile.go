@@ -553,19 +553,25 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	// first: one nested in an upload's root, s3://b/p/uploads/<A>/q, sorts
 	// after s3://b/p and is listed before it. Each listed location adds the
 	// uploads of its open entries (ReconcileOpenUploads, the predicate
-	// ReconcileLocations lists locations by) to located. One S3 denied the
-	// listing of stays the outer upload's, which counts it as a build before
-	// #2694 did: twice, which errs high. Before, an upload was taken for the
-	// owner whenever its open entry recorded its location, listed or not, and
-	// a run with --apply booked its objects deleted from the outer upload's
-	// entry. Each location's results keep their place in locations.
+	// ReconcileLocations lists locations by) to located. Before, an upload
+	// was taken for the owner whenever its open entry recorded its location,
+	// listed or not, and a run with --apply booked its objects deleted from
+	// the outer upload's entry. One S3 denied the listing of adds them to
+	// unlisted instead, and the outer upload whose root holds their objects
+	// is left unmeasured on the run (listReconcileLocationCounting): the
+	// #2718 review, round 3. Counted in the outer upload's, as a build before
+	// #2694 counted them, they raised its entry on each run S3 denied the
+	// listing, and the next run that listed it cut it again, booked deleted
+	// with its early deletion each time. Each location's results keep their
+	// place in locations.
 	type listedAt struct {
 		listing  *cost.ReconcileListing
 		counted  cleanedCounts // the listing's (leaveCleanedCounted)
 		unlisted bool
 	}
 	results := make([]listedAt, len(locations))
-	located := map[string]map[uploadAt]bool{} // by bucket
+	located := map[string]map[uploadAt]bool{}      // by bucket
+	unlistedAt := map[string]map[uploadAt]string{} // by bucket: the location S3 denied
 	for i := len(locations) - 1; i >= 0; i-- {
 		loc := locations[i]
 		bucket, prefix, _ := cost.ParseLocation(loc) // each is one ParseLocation made
@@ -578,6 +584,12 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 				return false
 			}
 			results[i].unlisted = true
+			if unlistedAt[bucket] == nil {
+				unlistedAt[bucket] = map[uploadAt]string{}
+			}
+			for _, id := range mgr.ReconcileOpenUploads(loc) {
+				unlistedAt[bucket][uploadAt{prefix: manifest.NormalizePrefix(prefix), id: id}] = loc
+			}
 			if o.stderr != nil {
 				_, _ = fmt.Fprintf(o.stderr, "warning: S3 denied listing %q%s, so no entry of project %q is closed as gone, or in a move, on this run: %v\n",
 					loc, why, o.project, err)
@@ -591,7 +603,8 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			}
 			return fmt.Errorf("list %q%s, so nothing was changed: %w", loc, why, err)
 		}
-		uploads, nested, cleaned, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, located[bucket], o.stderr)
+		uploads, nested, cleaned, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, located[bucket], unlistedAt[bucket],
+			o.stderr)
 		if err == nil && !missing && manifest.CleanedPrefix(prefix) != "" { // #2136
 			missing, err = holdCleanedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), setOf(locations), uploads)
 		}
@@ -712,13 +725,21 @@ func setOf(ss []string) map[string]bool {
 // an entry of the outer upload for the nested one's manifest, while the
 // nested upload's entry counted them too. Each such object is kept in the
 // outer upload's Nested, where the listing finds the outer upload stored,
-// so the planner can tell a count that moved from data deleted
-// (cost.ReconcileReattributed). An entry that records no location
+// so a cut by them names them. An entry that records no location
 // (one before v0.52.0) is no help: its upload's objects are still the outer
 // upload's. They are returned, by the outer upload, apart from uploads:
 // the caller gives them to the uploads it lists (attachNested), and keeps
 // those of an outer upload it found nothing else of (#2718 review, round
 // 2).
+//
+// The #2718 review, round 3: an upload whose root holds an object of an
+// upload nested in it that unlisted holds, one whose open entry records a
+// location S3 denied this run the listing of (runBudgetReconcile), is left
+// unmeasured, with no data counted (cost.ListedUpload.Unmeasured), so the
+// run neither raises its entries nor cuts them. Its listing can't tell
+// that upload's objects from its own, and counted in its, they raised its
+// entry on every run S3 denied that listing, and the next run that listed
+// it cut it again, booked deleted with its early deletion each time.
 //
 // #2110, item 4: not under a prefix that cleans to the bucket root, as x/..
 // and . do, which manifest.CleanedPrefix names no root for. A direct upload
@@ -738,11 +759,12 @@ func setOf(ss []string) map[string]bool {
 // bucket doesn't exist; any other failure is an error, and so is a listing
 // cut short (listEveryObject).
 func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucket, prefix string, located map[uploadAt]bool,
-	warn io.Writer) (map[string]cost.ListedUpload, map[string][]cost.ListedNested, cleanedCounts, bool, error) {
+	unlisted map[uploadAt]string, warn io.Writer) (map[string]cost.ListedUpload, map[string][]cost.ListedNested, cleanedCounts, bool, error) {
 	uploads, counts := map[string]cost.ListedUpload{}, cleanedCounts{}
 	cleaned := manifest.CleanedPrefix(prefix)
 	manifests := map[string]listedPlaintextManifest{}
 	nested := map[string][]cost.ListedNested{} // by the upload whose root they are under
+	denied := map[string]string{}              // by the upload whose root they are under: the location
 	for li, lp := range manifest.UploadsPrefixes(prefix) {
 		missing, err := listEveryObject(ctx, c, bucket, lp, func(o s3types.Object) {
 			id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
@@ -753,6 +775,9 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 				nested[id] = append(nested[id], cost.ListedNested{Upload: in.id, Location: cost.UploadLocation(bucket, in.prefix),
 					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size), Written: aws.ToTime(o.LastModified).UTC()})
 				return
+			}
+			if loc, ok := unlistedWithin(aws.ToString(o.Key), lp, id, unlisted); ok && denied[id] == "" {
+				denied[id] = loc
 			}
 			u := uploads[id]
 			switch {
@@ -792,7 +817,38 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 			return nil, nil, nil, missing, err
 		}
 	}
+	for id, loc := range denied { // the #2718 review, round 3
+		u := uploads[id]
+		u.Data, u.Rebalance, u.Small, u.Nested = nil, nil, nil, nil // #2275: Small counts Data's classes
+		u.Unmeasured = fmt.Sprintf("S3 denied listing %q, where an upload stored inside its root is recorded, so which of the "+
+			"objects under its root are its own can't be told: reconcile counts none of its data on this run, and neither raises "+
+			"nor cuts its entries", loc)
+		uploads[id] = u
+		delete(nested, id)
+	}
 	return uploads, nested, counts, false, nil
+}
+
+// unlistedWithin reports whether key, listed under lp as an object of
+// upload id there, is under the root of an upload nested in id's root that
+// unlisted holds: one whose open entry records a location S3 denied the run
+// the listing of (the #2718 review, round 3). It returns that location.
+func unlistedWithin(key, lp, id string, unlisted map[uploadAt]string) (string, bool) {
+	if len(unlisted) == 0 {
+		return "", false
+	}
+	at := uploadAt{prefix: manifest.NormalizePrefix(strings.TrimSuffix(lp, "uploads/")), id: id}
+	uploads := uploadsOfKey(key)
+	outer := slices.Index(uploads, at)
+	if outer < 0 {
+		return "", false
+	}
+	for _, u := range uploads[outer+1:] {
+		if loc, ok := unlisted[u]; ok {
+			return loc, true
+		}
+	}
+	return "", false
 }
 
 // attachNested gives each upload of uploads the objects of uploads nested

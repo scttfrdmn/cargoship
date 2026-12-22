@@ -48,7 +48,7 @@ func TestListReconcileLocation_ANestedUploadsObjectsAreItsOwn(t *testing.T) {
 			f.put("b", innerRoot+"manifest.json.gz", 20, s3types.ObjectStorageClassStandard, written)
 			located := locatedOpenEntries(nestedLedger2687(tc.innerAt), "b")
 
-			uploads, _, _, missing, err := listReconcileLocationCounting(context.Background(), f, "b", "nest", located, nil)
+			uploads, _, _, missing, err := listReconcileLocationCounting(context.Background(), f, "b", "nest", located, nil, nil)
 			require.NoError(t, err)
 			require.False(t, missing)
 			got := map[string]int64{}
@@ -59,7 +59,7 @@ func TestListReconcileLocation_ANestedUploadsObjectsAreItsOwn(t *testing.T) {
 			assert.True(t, uploads[outer2687].Manifest, "the outer upload's own manifest")
 			assert.NotContains(t, uploads, inner2687, "the listing of nest finds no upload under its own uploads/ but the outer one")
 
-			uploads, _, _, _, err = listReconcileLocationCounting(context.Background(), f, "b", nested2687, located, nil)
+			uploads, _, _, _, err = listReconcileLocationCounting(context.Background(), f, "b", nested2687, located, nil, nil)
 			require.NoError(t, err)
 			inner := uploads[inner2687]
 			assert.Equal(t, int64(1), inner.Data[string(ia)].Objects, "the listing of its own location counts the inner upload's chunk")
