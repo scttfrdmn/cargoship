@@ -115,7 +115,7 @@ func TestBudgetReconcile_HoldsARootedUploadWhoseManifestIsGone(t *testing.T) {
 // under p/uploads/<id>/ alone, and resized V's adopted entry down, booking
 // the one under /p/uploads/<id>/ as deleted while S3 bills it, which errs
 // low. It holds the entry as it is now, while that root holds objects, and
-// while S3 denies listing it, since the manifest records "/p".
+// while S3 denies listing it, whatever the manifest records (#2656, D1).
 func TestBudgetReconcile_HoldsASplitRootedUploadEmulator(t *testing.T) {
 	for _, denied := range []bool{false, true} {
 		t.Run(fmt.Sprintf("denied=%v", denied), func(t *testing.T) {
@@ -146,7 +146,8 @@ func TestBudgetReconcile_HoldsASplitRootedUploadEmulator(t *testing.T) {
 			root := "s3://" + e.bucket + "//" + prefix + "/uploads/" + id + "/"
 			if denied {
 				assert.Contains(t, out, fmt.Sprintf("S3 denied listing %q", "s3://"+e.bucket+"//"+prefix+"/uploads/"))
-				assert.Contains(t, out, fmt.Sprintf("its manifest records the prefix %q", "/"+prefix))
+				// #2656 (D1): held whatever its manifest records.
+				assert.Contains(t, out, "its manifest doesn't tell, as anyone who may store objects under the prefix can store one again")
 			} else {
 				assert.Contains(t, out, fmt.Sprintf("its manifest is stored under %q, but a listing there counts none of its objects "+
 					"under its rooted roots, and %q, where a release before v0.52.0 stored an upload to s3://%s//%s, holds objects",

@@ -131,9 +131,10 @@ func TestBalance_AManifestDeletedDuringTheLegacyRemovalIsSaidToBe(t *testing.T) 
 // TestBalance_ALegacyUploadBalancesAlone: with nothing beside it, a balance of
 // an upload a release before v0.44.0 stored at "<prefix>//uploads/" removes the
 // legacy manifest, and its own manifest stands and restores (#1171). The
-// store folds the two keys' bodies, so the removal takes the manifest too,
-// and the restore stores it again: on condition that it is the one this run
-// stored (#1858 review round 7), not the one it read, which it replaced.
+// store folds the two keys' bodies (bodyFoldingStore: the emulator did
+// before v0.136.0, #2715), so the removal takes the manifest too, and the
+// restore stores it again: on condition that it is the one this run stored
+// (#1858 review round 7), not the one it read, which it replaced.
 func TestBalance_ALegacyUploadBalancesAlone(t *testing.T) {
 	e := newUploadEmulator(t)
 	balanceSettings(t)
@@ -141,7 +142,9 @@ func TestBalance_ALegacyUploadBalancesAlone(t *testing.T) {
 	want, ids, _ := legacyChangingChain(t, e, prefix, 2, 2) // #2629: v2's two files to move
 	kept := ids[1]
 
-	out, err := e.balanceVia(prefix, kept, &hookTransport{})
+	fold := &bodyFoldingStore{next: http.DefaultTransport}
+	out, err := e.balanceVia(prefix, kept, fold)
+	require.True(t, fold.folded.Load(), "the manifest's read-back found its body gone with the legacy copy's: %v\n%s", err, out)
 	require.NoError(t, err, out)
 	requireMovedFiles(t, out)
 	assert.Contains(t, out, "Removed the pre-#1012 manifest")
