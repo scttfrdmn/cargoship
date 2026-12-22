@@ -159,19 +159,60 @@ func TestPinConfigFile_IsOfOneSearch(t *testing.T) {
 	})
 }
 
-// TestPinConfigFile_AWriteUnpins pins #2709 review round 4: a command that
-// writes the config file (setup) reads what it wrote, not the pinned file.
+// TestPinConfigFile_AWriteUnpins pins #2709 review rounds 4 and 5: a command
+// that writes the config file reads what it wrote, not the pinned file, by
+// each writer of pkg/config: setup's two (WriteKeys for a file it read,
+// WriteNewConfigKeys for one it found absent), WriteConfigKeys,
+// WriteConfigSections, and Manager.SaveConfig.
 func TestPinConfigFile_AWriteUnpins(t *testing.T) {
-	home, _ := isolate(t)
-	t.Cleanup(UnpinConfigFile)
-	p := filepath.Join(home, ".cargoship.yaml")
-	require.NoError(t, os.WriteFile(p, []byte(pinnedConfig2709), 0o600))
-	_, _, err := PinConfigFile("")
-	require.NoError(t, err)
+	keys := map[string]string{"aws.region": "ap-south-1"}
+	for _, tc := range []struct {
+		name string
+		// absent is whether no file is there when the run pins it.
+		absent bool
+		write  func(t *testing.T, p string) error
+	}{
+		{name: "WriteKeys, setup's for a file it read", write: func(t *testing.T, p string) error {
+			_, cf, err := LoadWriteTarget("")
+			require.NoError(t, err)
+			require.NotNil(t, cf)
+			_, err = cf.WriteKeys(keys, "")
+			return err
+		}},
+		{name: "WriteNewConfigKeys, setup's for a file it found absent", absent: true, write: func(t *testing.T, p string) error {
+			_, err := WriteNewConfigKeys(p, keys, "")
+			return err
+		}},
+		{name: "WriteConfigKeys", write: func(t *testing.T, p string) error {
+			_, err := WriteConfigKeys(p, keys, "")
+			return err
+		}},
+		{name: "WriteConfigSections", write: func(t *testing.T, p string) error {
+			cfg := &Config{AWS: AWSConfig{Region: "ap-south-1"}}
+			_, err := WriteConfigSections(p, cfg, []string{"aws"})
+			return err
+		}},
+		{name: "Manager.SaveConfig", write: func(t *testing.T, p string) error {
+			m := NewManager()
+			require.NoError(t, m.ReadConfig(""))
+			m.GetConfig().AWS.Region = "ap-south-1"
+			return m.SaveConfig(p)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, _ := isolate(t)
+			t.Cleanup(UnpinConfigFile)
+			p := filepath.Join(home, ".cargoship.yaml")
+			if !tc.absent {
+				require.NoError(t, os.WriteFile(p, []byte(pinnedConfig2709), 0o600))
+			}
+			_, _, err := PinConfigFile("")
+			require.NoError(t, err)
 
-	_, err = WriteConfigKeys(p, map[string]string{"aws.region": "ap-south-1"}, "")
-	require.NoError(t, err)
-	s, err := LoadFileSettings("")
-	require.NoError(t, err)
-	assert.Equal(t, "ap-south-1", s.Region, "a reader after a write read the pinned file")
+			require.NoError(t, tc.write(t, p))
+			s, err := LoadFileSettings("")
+			require.NoError(t, err)
+			assert.Equal(t, "ap-south-1", s.Region, "a reader after a write read the pinned file")
+		})
+	}
 }

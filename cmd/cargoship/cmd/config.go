@@ -751,6 +751,7 @@ func editConfig() error {
 		if err := os.WriteFile(configPath, []byte(example), 0644); err != nil {
 			return fmt.Errorf("failed to create config file: %w", err)
 		}
+		config.UnpinConfigFile() // #2709 review round 5: read what was written, not the run's pin
 	}
 
 	// Get editor from environment
@@ -787,6 +788,9 @@ func editConfig() error {
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("editor failed: %w", err)
 	}
+	// #2709 review round 5: the editor wrote the file, so what it saved is
+	// checked, not the file as the run read it first (config.PinConfigFile).
+	config.UnpinConfigFile()
 
 	// Validate the edited configuration. #2616: as the commands check it
 	// (refuseUnreadableConfig), not by LoadConfig's own checks, which passed a
