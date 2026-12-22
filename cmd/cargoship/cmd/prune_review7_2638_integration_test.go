@@ -76,7 +76,10 @@ func TestPrune_ReadsTheKeyOfItsDataAgainBeforeItStores(t *testing.T) {
 		}
 	})
 
-	out, err = e.prune2614(t, prefix, v2.DatasetID, "--trust-plaintext-manifest")
+	// The #2697 review: --kms-key-id vouches for the head's key, or prune
+	// refuses to store anything under it, before it plans
+	// (TestPrune_ATrustedManifestUnderAWritersKey).
+	out, err = e.prune2614(t, prefix, v2.DatasetID, "--trust-plaintext-manifest", "--kms-key-id", planter)
 	t.Log(out)
 	require.True(t, fired.Load(), "the data was stored over between the plan and the compaction:\n%s", out)
 	if err == nil {

@@ -659,15 +659,24 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   each version's at the prefix root), and the one that shows how to store it,
   so data stored over after the plan is judged as it is then. It
   is stored under the KMS key of the data a read of it judges it
-  by, with that object's algorithm (`aws:kms:dsse` too) and Bucket Key
-  setting, or, when none of its data is under one, as its manifest is stored,
-  and with SSE-S3 when that manifest is under a KMS key: whoever stored the
-  manifest chose that key, and the compaction, the one manifest of the
-  versions prune deletes, could be read only while its owner let it
-  ([#2697](https://github.com/scttfrdmn/cargoship/issues/2697)). That data is
-  the compaction's own, under its upload's root, which vouches for the older
-  versions' data under another key. A compaction with no data of its own under a KMS key, as one of a deletion-only version, vouches
-  for none, and a read judges each object by the key it is stored under. So
+  by, or, when none of its data is under one, as its manifest is stored, with
+  that object's algorithm (`aws:kms:dsse` too) and Bucket Key setting. Where
+  the data it names is found and none of it is under a KMS key, and that
+  manifest is under a key that is neither the one `--kms-key-id` names (by
+  default the config file's `storage.kms_key_id`) nor the bucket's default
+  encryption's, prune refuses before it stores anything, in a dry run too,
+  and names the key. Only whoever stored that manifest vouches for that key,
+  and the compaction, the one manifest of the versions prune deletes, and its
+  backup could be read only while that key's owner let you
+  ([#2697](https://github.com/scttfrdmn/cargoship/issues/2697)). Prune reads
+  the bucket's default encryption then (`s3:GetEncryptionConfiguration`), and
+  resolves an alias with `kms:DescribeKey`. A run with
+  `--trust-plaintext-manifest` refuses the same way for the manifest it
+  stores the compaction as, and for the version's own, which the backup is
+  stored as. That data is the compaction's own, under its upload's root,
+  which vouches for the older versions' data under another key. A compaction
+  with no data of its own under a KMS key, as one of a deletion-only version,
+  vouches for none, and a read judges each object by the key it is stored under. So
   prune refuses one over data under more than one key, as after a change of
   key, before it stores anything, in a dry run too: write a full version
   (`sync --force`) first. The key the manifest's content records isn't used:

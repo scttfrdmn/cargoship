@@ -6,12 +6,16 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
@@ -20,55 +24,308 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// TestPrune_StoresTheCompactionOfDataOutsideKMSUnderNoWritersKey pins #2697:
-// the compaction of a chain none of whose data is under a KMS key was stored
-// as the version's manifest object is, under its KMS key when it has one.
-// Whoever stored that manifest chose that key: anyone with PutObject could
-// store it under a key of their own the operator may use, and prune stored
-// the dataset's one manifest of the versions it deleted under it, with the
-// operator's credentials. Once the key's owner revoked the grant, nothing
-// could read it. The compaction is stored with SSE-S3 now, which needs no
-// key, and vouches for no data under one.
-func TestPrune_StoresTheCompactionOfDataOutsideKMSUnderNoWritersKey(t *testing.T) {
-	e := newUploadEmulator(t) // KMS: skips without the emulator
-	const prefix = "compaction-writer-key-2697"
+// plainDataset2697 syncs a.txt, then b.txt too, under prefix with no KMS key,
+// so none of the data is under one, and returns the two versions, oldest
+// first.
+func (e *uploadEmulator) plainDataset2697(t *testing.T, prefix string) (v1, v2 *manifest.Manifest) {
+	t.Helper()
 	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2697 a\n"})
 	require.NoError(t, e.sync(t, src, prefix))
 	touchFile(t, src, "b.txt", "cargoship-test 2697 b\n", time.Now().Add(-time.Hour))
 	require.NoError(t, e.sync(t, src, prefix))
-	vs := deletionTestVersions(t, e, prefix)
-	require.Len(t, vs, 2)
-	head := vs[0]
-	if head.PreviousManifestID == "" {
-		head = vs[1]
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 2)
+	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+	return ms[0], ms[1]
+}
+
+// storeAgain2697 stores upload id's manifest under prefix again, as anyone
+// who may PutObject can: body, or its bytes as they are when body is nil,
+// under KMS key key, or with SSE-S3 when key is "".
+func (e *uploadEmulator) storeAgain2697(t *testing.T, prefix, id string, body []byte, key string) {
+	t.Helper()
+	at := manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ)
+	if body == nil {
+		body = e.objectBody(t, at)
 	}
-	current := manifest.UploadKey(prefix, head.UploadID, manifest.ManifestFileNameGZ)
-
-	// The head's manifest, stored again as it is under a key its writer chose.
-	writers := e.newKey(t)
-	_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
-		Key: aws.String(current), Body: bytes.NewReader(e.objectBody(t, current)),
-		ServerSideEncryption: types.ServerSideEncryptionAwsKms, SSEKMSKeyId: aws.String(writers)})
+	in := &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(at), Body: bytes.NewReader(body),
+		ServerSideEncryption: types.ServerSideEncryptionAes256}
+	if key != "" {
+		in.ServerSideEncryption, in.SSEKMSKeyId = types.ServerSideEncryptionAwsKms, aws.String(key)
+	}
+	_, err := e.s3.PutObject(context.Background(), in)
 	require.NoError(t, err)
-	require.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID), "the manifest is under the writer's key")
+}
 
-	var asked, askedKey atomic.Value
-	compactionHook(t, func(r *http.Request) bool {
-		return r.Method == http.MethodPut && r.Header.Get("X-Amz-Copy-Source") == "" &&
-			strings.HasSuffix(r.URL.Path, "/"+current)
-	}, true, func(r *http.Request) {
-		asked.Store(r.Header.Get("X-Amz-Server-Side-Encryption"))
-		askedKey.Store(r.Header.Get("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id"))
+// claimingKey2697 returns m's manifest as one that records key for its data,
+// which its data, outside KMS, isn't under. Stored outside that key, a read
+// refuses it, and --trust-plaintext-manifest lets it through.
+func claimingKey2697(t *testing.T, m *manifest.Manifest, key string) []byte {
+	t.Helper()
+	c := *m
+	c.Encryption = &manifest.EncryptionMetadata{Enabled: true, DataKMSKeyID: key}
+	body, err := c.ToJSONCompressed()
+	require.NoError(t, err)
+	return body
+}
+
+// configKey2697 has the config file that commands read from here on set
+// storage.kms_key_id to key.
+func configKey2697(t *testing.T, key string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"),
+		[]byte("storage:\n  kms_key_id: "+key+"\n"), 0o600))
+}
+
+// TestPrune_RefusesACompactionUnderAKeyOnlyItsManifestsWriterVouchesFor pins
+// #2697 and its review. With none of the chain's data under a KMS key,
+// prune stored the compaction as the version's manifest object is stored,
+// under its KMS key when it has one. Whoever stored that manifest chose that
+// key: anyone with PutObject could store it under a key of their own the
+// operator may use, and prune stored the dataset's one manifest of the
+// versions it deleted under it, and its backup too, with the operator's
+// credentials. Once the key's owner revoked the grant, neither could be
+// read. Prune now refuses that, exit 1, before it stores anything, in a dry
+// run too, unless the key is one the operator vouches for: the one
+// --kms-key-id names, by default storage.kms_key_id, or the bucket's default
+// encryption's. Then it stores the compaction under it, as v0.54.0 did.
+func TestPrune_RefusesACompactionUnderAKeyOnlyItsManifestsWriterVouchesFor(t *testing.T) {
+	for i, tc := range []struct {
+		name string
+		// vouch has the operator vouch for key, the key the head's manifest
+		// is stored under, and returns prune's args; nil vouches for none.
+		vouch func(t *testing.T, e *uploadEmulator, key string) []string
+	}{
+		{name: "a key only its writer vouches for"},
+		{name: "the key --kms-key-id names", vouch: func(_ *testing.T, _ *uploadEmulator, key string) []string {
+			return []string{"--kms-key-id", key}
+		}},
+		{name: "the key --kms-key-id names by an alias", vouch: func(t *testing.T, e *uploadEmulator, key string) []string {
+			alias := "alias/cargoship-test-2697"
+			_, err := e.kms.CreateAlias(context.Background(), &kms.CreateAliasInput{AliasName: aws.String(alias),
+				TargetKeyId: aws.String(key)})
+			require.NoError(t, err)
+			return []string{"--kms-key-id", alias}
+		}},
+		{name: "storage.kms_key_id", vouch: func(t *testing.T, _ *uploadEmulator, key string) []string {
+			configKey2697(t, key)
+			return nil
+		}},
+		{name: "the bucket's default key", vouch: func(t *testing.T, e *uploadEmulator, key string) []string {
+			_, err := e.s3.PutBucketEncryption(context.Background(), &s3.PutBucketEncryptionInput{Bucket: aws.String(e.bucket),
+				ServerSideEncryptionConfiguration: &types.ServerSideEncryptionConfiguration{Rules: []types.ServerSideEncryptionRule{{
+					ApplyServerSideEncryptionByDefault: &types.ServerSideEncryptionByDefault{
+						SSEAlgorithm: types.ServerSideEncryptionAwsKms, KMSMasterKeyID: aws.String(key)}}}}})
+			require.NoError(t, err)
+			return nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t) // KMS: skips without the emulator
+			prefix := "compaction-writer-key-2697-" + string(rune('a'+i))
+			_, head := e.plainDataset2697(t, prefix)
+			writers := e.newKey(t)
+			e.storeAgain2697(t, prefix, head.UploadID, nil, writers)
+			require.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID), "the manifest is under the writer's key")
+
+			if tc.vouch == nil {
+				before := e.keys(t, prefix)
+				for _, dry := range []bool{true, false} {
+					var args []string
+					if dry {
+						args = []string{"--dry-run"}
+					}
+					out, err := e.prune2614(t, prefix, head.DatasetID, args...)
+					t.Log(out)
+					require.Error(t, err, "dry run %v:\n%s", dry, out)
+					assert.Equal(t, ExitError, ExitCode(err), "dry run %v", dry)
+					assert.ErrorContains(t, err, "so nothing was changed", "dry run %v", dry)
+					assert.ErrorContains(t, err, "under KMS key "+writers, "dry run %v: it names the key", dry)
+					assert.ErrorContains(t, err, "--kms-key-id "+writers, "dry run %v: and the flag that takes it", dry)
+					assert.ErrorContains(t, err, "the bucket's default encryption is", "dry run %v", dry)
+					assert.NotContains(t, out, "Compacted upload", "dry run %v", dry)
+				}
+				assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+				assert.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID))
+				return
+			}
+
+			out, err := e.prune2614(t, prefix, head.DatasetID, tc.vouch(t, e, writers)...)
+			t.Log(out)
+			require.NoError(t, err, out)
+			require.Contains(t, out, "Compacted upload")
+			assert.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID),
+				"stored under the key the operator vouches for, as v0.54.0 stored it")
+			e.restoresAll2141(t, prefix, head.UploadID, map[string]string{
+				"a.txt": "cargoship-test 2697 a\n", "b.txt": "cargoship-test 2697 b\n"})
+		})
+	}
+}
+
+// policyProxy2697 fronts the emulator with a bucket policy that denies a
+// PutObject or CopyObject that doesn't ask for SSE-KMS, as one that requires
+// it does, and returns the number of writes it denied.
+func policyProxy2697(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	var denied atomic.Int32
+	raceProxy(t, &raceStep{every: true,
+		match: func(r *http.Request) bool {
+			return r.Method == http.MethodPut && !r.URL.Query().Has("uploadId") && !r.URL.Query().Has("tagging") &&
+				r.Header.Get("X-Amz-Server-Side-Encryption") != string(types.ServerSideEncryptionAwsKms)
+		},
+		serve: func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+			denied.Add(1)
+			refused(w)
+		}})
+	return &denied
+}
+
+// TestPrune_UnderABucketPolicyThatRequiresKMS pins the #2697 review, 2: the
+// first fix stored such a compaction with SSE-S3, which a bucket policy that
+// denies every write not under SSE-KMS refuses, and v0.54.0 never asked for.
+// A dataset under its own key compacts as before under such a policy, and a
+// manifest under a key only its writer vouches for is refused before
+// anything is written, so no write is denied either.
+func TestPrune_UnderABucketPolicyThatRequiresKMS(t *testing.T) {
+	t.Run("a dataset under its own key", func(t *testing.T) {
+		e := newUploadEmulator(t) // KMS: skips without the emulator
+		const prefix = "compaction-policy-own-2697"
+		key := e.newKey(t)
+		_, head := e.keyedDataset2614(t, prefix, key)
+		denied := policyProxy2697(t)
+		out, err := e.prune2614(t, prefix, head.DatasetID)
+		t.Log(out)
+		require.NoError(t, err, out)
+		require.Contains(t, out, "Compacted upload")
+		assert.Zero(t, denied.Load(), "every write asked for SSE-KMS")
+		assert.Equal(t, key, e.manifestSSEKey(t, prefix, head.UploadID))
 	})
-	out, err := e.prune2614(t, prefix, head.DatasetID)
-	t.Log(out)
-	require.NoError(t, err, out)
-	require.Contains(t, out, "Compacted upload")
-	assert.Equal(t, string(types.ServerSideEncryptionAes256), asked.Load(),
-		"the compaction asks for SSE-S3, not for the key its manifest's writer chose")
-	assert.Empty(t, askedKey.Load(), "it names no KMS key")
-	assert.Empty(t, e.manifestSSEKey(t, prefix, head.UploadID), "the compaction is under no KMS key")
-	// A read trusts it as it trusted the chain: none of its data is under a key.
-	e.restoresAll2141(t, prefix, head.UploadID, map[string]string{
-		"a.txt": "cargoship-test 2697 a\n", "b.txt": "cargoship-test 2697 b\n"})
+	t.Run("a manifest under a key only its writer vouches for", func(t *testing.T) {
+		e := newUploadEmulator(t) // KMS: skips without the emulator
+		const prefix = "compaction-policy-writer-2697"
+		_, head := e.plainDataset2697(t, prefix)
+		writers := e.newKey(t)
+		e.storeAgain2697(t, prefix, head.UploadID, nil, writers)
+		before := e.keys(t, prefix)
+		denied := policyProxy2697(t)
+		out, err := e.prune2614(t, prefix, head.DatasetID)
+		t.Log(out)
+		require.Error(t, err, out)
+		assert.ErrorContains(t, err, "under KMS key "+writers)
+		assert.ErrorContains(t, err, "so nothing was changed")
+		assert.Zero(t, denied.Load(), "refused before any write, none of which the policy denies")
+		assert.Equal(t, before, e.keys(t, prefix))
+	})
+}
+
+// TestPrune_ATrustedManifestUnderAWritersKey pins the #2697 review, 3 and 4.
+// With --trust-plaintext-manifest, prune stores the compaction as the
+// manifest the flag let through is stored, and its backup as the version's
+// own manifest is: under a key only whoever stored that manifest vouches
+// for, when that is the key it is under. Each is refused now, exit 1,
+// before anything is stored, in a dry run too, unless the operator vouches
+// for the key.
+func TestPrune_ATrustedManifestUnderAWritersKey(t *testing.T) {
+	for i, tc := range []struct {
+		name string
+		// plant stores the chain's manifests again; it returns the key
+		// the refusal names.
+		plant func(t *testing.T, e *uploadEmulator, prefix string) string
+		// vouched passes --kms-key-id the key plant returned.
+		vouched bool
+		// flagged is set when a read refuses the chain without the flag.
+		// Over data outside KMS, a manifest under any key is no downgrade, so
+		// the flag lets nothing through, and prune refuses it as without it.
+		flagged bool
+	}{
+		{name: "the head, recording another key, over data outside KMS",
+			plant: func(t *testing.T, e *uploadEmulator, prefix string) string {
+				_, head := e.plainDataset2697(t, prefix)
+				writers := e.newKey(t)
+				e.storeAgain2697(t, prefix, head.UploadID, claimingKey2697(t, head, e.newKey(t)), writers)
+				return writers
+			}},
+		{name: "the head, recording another key, over data outside KMS, the key --kms-key-id names",
+			plant: func(t *testing.T, e *uploadEmulator, prefix string) string {
+				_, head := e.plainDataset2697(t, prefix)
+				writers := e.newKey(t)
+				e.storeAgain2697(t, prefix, head.UploadID, claimingKey2697(t, head, e.newKey(t)), writers)
+				return writers
+			}, vouched: true},
+		{name: "the head, over data under another key",
+			plant: func(t *testing.T, e *uploadEmulator, prefix string) string {
+				_, head := e.keyedDataset2614(t, prefix, e.newKey(t))
+				writers := e.newKey(t)
+				e.storeAgain2697(t, prefix, head.UploadID, nil, writers)
+				return writers
+			}, flagged: true},
+		{name: "the head, over data under another key, the key --kms-key-id names",
+			plant: func(t *testing.T, e *uploadEmulator, prefix string) string {
+				_, head := e.keyedDataset2614(t, prefix, e.newKey(t))
+				writers := e.newKey(t)
+				e.storeAgain2697(t, prefix, head.UploadID, nil, writers)
+				return writers
+			}, flagged: true, vouched: true},
+		// Of 4: the flag lets the version before the head through, whose
+		// manifest the compaction is stored as, with SSE-S3; the backup is
+		// stored as the head's.
+		{name: "the head the backup is stored as, the flag letting the version before it through",
+			plant: func(t *testing.T, e *uploadEmulator, prefix string) string {
+				v1, head := e.plainDataset2697(t, prefix)
+				e.storeAgain2697(t, prefix, v1.UploadID, claimingKey2697(t, v1, e.newKey(t)), "")
+				writers := e.newKey(t)
+				e.storeAgain2697(t, prefix, head.UploadID, nil, writers)
+				return writers
+			}, flagged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t) // KMS: skips without the emulator
+			prefix := "compaction-trusted-writer-2697-" + string(rune('a'+i))
+			writers := tc.plant(t, e, prefix)
+			ms := e.manifestsUnder(t, prefix)
+			require.Len(t, ms, 2)
+			slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+			head := ms[1]
+
+			if tc.flagged {
+				out, err := e.prune2614(t, prefix, head.DatasetID, "--dry-run")
+				require.Error(t, err, "without the flag a read refuses the chain:\n%s", out)
+				assert.NotContains(t, err.Error(), "under KMS key "+writers)
+			}
+
+			if tc.vouched {
+				out, err := e.prune2614(t, prefix, head.DatasetID, "--trust-plaintext-manifest", "--kms-key-id", writers)
+				t.Log(out)
+				require.NoError(t, err, out)
+				require.Contains(t, out, "Compacted upload")
+				assert.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID),
+					"stored as the manifest the flag let through, under the key the operator vouches for")
+				return
+			}
+			before := e.keys(t, prefix)
+			for _, dry := range []bool{true, false} {
+				args := []string{"--trust-plaintext-manifest"}
+				if dry {
+					args = append(args, "--dry-run")
+				}
+				out, err := e.prune2614(t, prefix, head.DatasetID, args...)
+				t.Log(out)
+				require.Error(t, err, "dry run %v:\n%s", dry, out)
+				assert.Equal(t, ExitError, ExitCode(err), "dry run %v", dry)
+				assert.ErrorContains(t, err, "so nothing was changed", "dry run %v", dry)
+				assert.ErrorContains(t, err, "under KMS key "+writers, "dry run %v", dry)
+				assert.ErrorContains(t, err, "--kms-key-id "+writers, "dry run %v", dry)
+			}
+			after := e.keys(t, prefix)
+			assert.Equal(t, before, after, "nothing is stored, and nothing deleted")
+			assert.False(t, slices.ContainsFunc(after, func(k string) bool {
+				return strings.HasSuffix(k, preCompactBackupSuffix)
+			}), "no backup under the writer's key, which an undo would need: %v", after)
+			assert.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID))
+		})
+	}
 }
