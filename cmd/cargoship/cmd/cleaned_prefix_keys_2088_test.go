@@ -44,8 +44,8 @@ var victimRoots = []struct {
 // #2052 recorded its own. delete and dataset prune removed them. They are
 // kept now when a manifest, final or partial, is stored in their root, which
 // a real upload stored before the fix doesn't have there: its manifest is
-// under x//y. A stub lister, since the emulator stores x//y/k and x/y/k at
-// one path.
+// under x//y. A stub lister, since the emulator stored x//y/k and x/y/k at
+// one path before v0.136.0 (#2142).
 func TestDeleteAndPrune_KeepAClaimedUploadsFilesUnderTheCleanedPrefix(t *testing.T) {
 	for _, tc := range victimRoots {
 		t.Run(tc.name, func(t *testing.T) {

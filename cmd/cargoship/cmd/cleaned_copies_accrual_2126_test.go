@@ -33,8 +33,8 @@ import (
 // which the deletion leaves, are counted too, so the record lists their
 // upload's root there, and leaves the upload out when S3 denies that, saying
 // so. Left out of the count, the deletion closed the entry whole while they
-// stay stored. A stub lister, since the emulator stores x//j/k and x/j/k at
-// one path.
+// stay stored. A stub lister, since the emulator stored x//j/k and x/j/k at
+// one path before v0.136.0 (#2142).
 func TestDeletionRecord_CountsTheCopiesAResumeKeptUnderTheCleanedPrefix(t *testing.T) {
 	const (
 		a, b, c    = "x//j/uploads/U/files/a.txt", "x//j/uploads/U/files/b.txt", "x//j/uploads/U/files/wp/uploads/2024/c.txt"

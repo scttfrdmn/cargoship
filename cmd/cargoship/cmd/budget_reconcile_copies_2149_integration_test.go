@@ -18,8 +18,8 @@ import (
 // pins #2149 end to end. A direct upload under x//j stores its files at
 // x//j/uploads/<id>/files/, and a run before #2052 of it that stopped left a
 // copy of each at x/j/uploads/<id>/files/, which a resume with #2052 keeps
-// and books (#2125). The emulator's bucket is versioned, so it keeps the two
-// keys apart, each with its file's body (cleanedCopies2126). Here the upload
+// and books (#2125). The emulator keeps the two keys apart, each with its
+// file's body, as S3 does (cleanedCopies2126). Here the upload
 // is stored first, and books its files alone, and the copies are put there
 // after. Reconcile counted the upload's files under x//j alone, found the
 // entry agreed, and left the copies uncounted. It counts the copies of a.txt

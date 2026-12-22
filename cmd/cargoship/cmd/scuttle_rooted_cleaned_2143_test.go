@@ -18,15 +18,15 @@ import (
 )
 
 // TestRefuseRootedCleanedSweep pins the #2161 review's scuttle refusal at
-// function level, on a stub lister: the emulator stores x//y/k and x/y/k at
-// one path (#2142). A sweep of a prefix path.Join changes refuses while the
-// root a release before v0.44.0 stored a direct upload's files in for
-// s3://b//<prefix> (manifest.RootedCleanedRoot) holds objects or can't be
-// listed, unless the upload's manifest, read, records another prefix than
-// the rooted one: what is there is then another upload's. One whose final
-// manifest can't be read, or isn't under the prefix, is refused: nothing
-// tells whose they are. A sweep that holds that root too, or of the whole
-// bucket, isn't refused.
+// function level, on a stub lister: the emulator stored x//y/k and x/y/k at
+// one path before v0.136.0 (#2142). A sweep of a prefix path.Join changes
+// refuses while the root a release before v0.44.0 stored a direct upload's
+// files in for s3://b//<prefix> (manifest.RootedCleanedRoot) holds objects or
+// can't be listed, unless the upload's manifest, read, records another prefix
+// than the rooted one: what is there is then another upload's. One whose final
+// manifest can't be read, or isn't under the prefix, is refused: nothing tells
+// whose they are. A sweep that holds that root too, or of the whole bucket,
+// isn't refused.
 func TestRefuseRootedCleanedSweep(t *testing.T) {
 	const root = "/x/y/uploads/V/"
 	// another is the manifest of another upload, stored in the rooted root:

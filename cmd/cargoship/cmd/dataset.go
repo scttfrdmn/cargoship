@@ -1052,7 +1052,8 @@ func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
 			manifest.ManifestObjectKeys(prefix, m.UploadID)...) {
 			// A legacy key is skipped too when its normalized form is kept. S3
 			// keeps "p//uploads/x" and "p/uploads/x" apart, but stores that map
-			// keys onto a filesystem (the test emulator, MinIO in FS mode) don't,
+			// keys onto a filesystem (MinIO in FS mode; the Substrate emulator
+			// before v0.136.0, #2142) don't,
 			// and there deleting the legacy twin deletes the kept file.
 			if plan.KeepObjectKeys[key] || plan.KeepObjectKeys[normalizedObjectKey(key)] {
 				continue

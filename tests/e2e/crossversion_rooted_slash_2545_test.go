@@ -45,12 +45,13 @@ func TestCrossVersionRootedSlashSync_IsWhatV0431Stored(t *testing.T) {
 	}
 }
 
-// TestCrossVersionRootedSlashSync_Delete pins #2545's delete on what
-// v0.43.1's sync stored for s3://b//archives/: three uploads, every object
-// of each under /archives//uploads/<id>/. The bucket is versioned, so the
-// emulator keeps "/k" and "k" apart (#2142). delete read the manifest only
-// under archives/uploads/<id>/ and /archives/uploads/<id>/, so it said none
-// was stored, and deleted nothing.
+// TestCrossVersionRootedSlashSync_Delete pins #2545's delete on what v0.43.1's
+// sync stored for s3://b//archives/: three uploads, every object of each under
+// /archives//uploads/<id>/. The bucket is versioned, which the emulator needed
+// before v0.136.0 to keep "/k" and "k" apart (#2142); it keeps them apart in
+// any bucket now, as S3 does. delete read the manifest only under
+// archives/uploads/<id>/ and /archives/uploads/<id>/, so it said none was
+// stored, and deleted nothing.
 //
 // The delete of one, by the URL every release since v0.44.0 prints and by
 // the one typed for the sync, deletes every object under its root and none
