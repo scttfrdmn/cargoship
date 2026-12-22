@@ -1333,7 +1333,46 @@ func FromJSON(data []byte) (*Manifest, error) {
 	if err := validateManifestCounts(len(m.Files)+len(m.UnstoredFiles), len(m.Chunks)); err != nil {
 		return nil, err
 	}
+	if err := validateUnstoredFiles(m.UnstoredFiles); err != nil {
+		return nil, err
+	}
 	return &m, nil
+}
+
+// validateUnstoredFiles rejects a manifest whose UnstoredFiles hold an entry
+// no merged view keeps (unstoredRecord): one that names a stored object, or
+// whose path is no path a restore could place (#2728 review round 8). The
+// merge reads their paths for the rule for a rename only in case and for the
+// root's reading (withUnstored), so they are checked before any of that.
+func validateUnstoredFiles(files []FileEntry) error {
+	for i := range files {
+		if err := unstoredRecord(&files[i]); err != nil {
+			return fmt.Errorf("manifest field unstored_files[%d].%w", i, err)
+		}
+	}
+	return nil
+}
+
+// unstoredRecord says what makes f no entry a view records in UnstoredFiles,
+// nil when it is one: it names no stored object (s3_key is empty), and its
+// path, not empty and with no NUL, holds a name a restore would place, not
+// only separators, "." and "..". The error starts with the field.
+func unstoredRecord(f *FileEntry) error {
+	if f.S3Key != "" {
+		return fmt.Errorf("s3_key: an entry kept with no stored copy names the object %q", f.S3Key)
+	}
+	if f.Path == "" {
+		return fmt.Errorf("path: empty")
+	}
+	if strings.IndexByte(f.Path, 0) >= 0 {
+		return fmt.Errorf("path: %q holds a NUL byte", f.Path)
+	}
+	for seg := range strings.FieldsFuncSeq(f.Path, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg != "." && seg != ".." {
+			return nil
+		}
+	}
+	return fmt.Errorf("path: %q names no file, only separators, \".\" and \"..\"", f.Path)
 }
 
 // formatHeader is the part of a manifest that says which format it is, each

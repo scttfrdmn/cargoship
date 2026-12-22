@@ -545,7 +545,11 @@ So a later merge over the compaction decides as the merge of the versions it
 replaced does
 ([#2747](https://github.com/scttfrdmn/cargoship/issues/2747)). Each entry is a
 `FileEntry` with an empty `s3_key`, and readers treat it as they treat such an
-entry of a merged chain: they ignore it.
+entry of a merged chain: they ignore it. A reader refuses a manifest whose
+`unstored_files` holds an entry with an `s3_key`, or with a path that is empty,
+holds a NUL byte, or is only separators, `.` and `..`, and names the field
+(`unstored_files[N].s3_key` or `unstored_files[N].path`). A compaction never
+records such an entry.
 
 The field is additive and omitted when empty, so the format version stays `2.3`
 and it isn't a required feature. A release before v0.55.0 ignores it, and drops

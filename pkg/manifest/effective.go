@@ -648,7 +648,9 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	if view {
 		for _, at := range renames.heldUnstored() {
 			f := chain[at.depth].Files[at.i]
-			if len(fileByPath[key(at.depth, f.Path)]) == 0 {
+			// #2728 review round 8: only one a reader takes back
+			// (validateUnstoredFiles).
+			if len(fileByPath[key(at.depth, f.Path)]) == 0 && unstoredRecord(&f) == nil {
 				eff.UnstoredFiles = append(eff.UnstoredFiles, f)
 			}
 		}
