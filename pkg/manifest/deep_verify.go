@@ -1157,6 +1157,16 @@ func (s *StoredUploads) Holding(ctx context.Context, key string) (string, error)
 	return "", nil
 }
 
+// Holds reports whether root, an upload's root, "<base>/uploads/<id>/",
+// holds a manifest object directly, final or partial (IsManifestObjectName),
+// by the LIST Holding makes of it, shared with Holding's cache. Unlike
+// Holding, it asks root alone, not the other spellings of it UploadRootsOf
+// gives: lifecycle tag-existing asks whether a rooted root of an upload whose
+// manifest is read elsewhere holds one (#2777 review, round 3).
+func (s *StoredUploads) Holds(ctx context.Context, root string) (bool, error) {
+	return s.holds(ctx, root)
+}
+
 // holds reports whether root has a manifest object directly in it, listing
 // it at most once at a time, and once for good when the LIST succeeds.
 func (s *StoredUploads) holds(ctx context.Context, root string) (bool, error) {

@@ -772,9 +772,9 @@ the tag are left alone, so running it again is safe.
 
 Before it tags anything, in a dry run too, it judges each object it would tag
 outside the roots of the uploads whose manifests name it (each one's
-uploads/<id>/, in either form or rooted, and its root under the prefix with its
-// or . or .. collapsed, where a direct upload before v0.52.0 stored its files,
-and a resume kept copies of them; one in another upload's root that upload's
+uploads/<id>/, in either form, and its root under the prefix with its // or .
+or .. collapsed, where a direct upload before v0.52.0 stored its files, and a
+resume kept copies of them; one in another upload's root that upload's
 manifest doesn't name is outside them), by every key S3 stores it at: the key a
 manifest names, each other key restore reads it at, such as the key a release
 before #1637 read a chunk at, and the copy of a direct file
@@ -785,14 +785,17 @@ it. Each such object that isn't provably the naming upload's is kept untagged
 and named, with why, in the report and in --json's kept_objects, and the rest
 are tagged; the run then exits 1. It lists no uploads/ tree to judge one.
 
-One in the uploads/<id>/ of another upload here whose root holds no manifest is
-tagged when a manifest that names it records that a prune compacted it, which
-names its pruned ancestors' objects in their roots. One in the root of an
-upload here whose manifest can't be read, or that holds another upload's
-manifest, is kept. One in the root of an upload in another dataset's uploads/
-tree, nested in the prefix, beside it or its parent's, in any spelling of its
-key (rooted, and under the prefix with its // or . or .. collapsed or not), is
-kept whatever the flags: it may be that upload's. That includes a genuine chunk
+One in a rooted spelling of the naming upload's roots, /p/uploads/<id>/, where
+a release before v0.44.0 stored the uploads of s3://b//p, their manifests
+included, is tagged only while no manifest is stored there. One in the
+uploads/<id>/ of another upload here whose root holds no manifest is tagged
+when a manifest that names it records that a prune compacted it, which names
+its pruned ancestors' objects in their roots. One in the root of an upload here
+whose manifest can't be read, or that holds another upload's manifest, is kept.
+One in the root of an upload in another dataset's uploads/ tree, nested in the
+prefix, beside it or its parent's, or a rooted one, in any spelling of its key
+(rooted, and under the prefix with its // or . or .. collapsed or not), is kept
+whatever the flags: it may be that upload's. That includes a genuine chunk
 a balance --execute from v0.42.0 to v0.51.1 stored under the prefix "uploads",
 and a file a direct upload before v0.31.0 stored at an upload-shaped path. It
 isn't transitioned, so it is billed at its storage class until it is removed,

@@ -787,10 +787,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   ([#2770](https://github.com/scttfrdmn/cargoship/issues/2770)). Since
   v0.55.0, before it tags anything, in a dry run too, it judges each object
   it would tag outside the roots of the uploads whose manifests name it
-  (their `uploads/<id>/`, in either form or rooted, and their root under the
-  prefix with its `//`, `.` or `..` collapsed, where a direct upload before
-  v0.52.0 stored its files; an object in another upload's root that its
-  manifest doesn't name is outside them), by every key S3 stores it at: the
+  (their `uploads/<id>/`, in either form, and their root under the prefix
+  with its `//`, `.` or `..` collapsed, where a direct upload before v0.52.0
+  stored its files; an object in another upload's root that its manifest
+  doesn't name is outside them), by every key S3 stores it at: the
   key a manifest names, each other key restore reads it at, and a direct
   file's copy a resume kept. The worst of them decides, and no `uploads/`
   tree is listed to decide it. Tagging is idempotent, unlike a prune's
@@ -798,8 +798,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   naming upload's is kept untagged and named, with why, in the report and in
   `--json`'s `kept_objects`, the rest are tagged, and the run exits `1`. The
   error names the first kept object, quoted.
-  - **Tagged.** An object in the naming upload's roots, in any spelling, or
-    in an earlier version's that names it; and one in the `uploads/<id>/` of
+  - **Tagged.** An object in the naming upload's roots, or in an earlier
+    version's that names it. In their rooted spelling, `/p/uploads/<id>/`,
+    where a release before v0.44.0 stored the uploads of `s3://b//p`, their
+    manifests included, only while no manifest is stored there: a version
+    planted at a genuine rooted upload's ID that records `/p` is read from
+    the prefix, not from there. And one in the `uploads/<id>/` of
     another upload under the prefix whose root holds no manifest when a
     manifest that names it records that a prune compacted it (its compaction
     record, or the backup a prune before v0.55.0 keeps beside it), as such a
@@ -820,8 +824,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   - **Never tagged.** An object in the root of an upload under the prefix
     whose manifest can't be read, or that holds another upload's manifest,
     final or partial; and one in the root of an upload in another dataset's
-    `uploads/` tree, nested in the prefix, beside it or its parent's, in any
-    spelling of its key (rooted, and under the prefix with its `//`, `.` or
+    `uploads/` tree, nested in the prefix, beside it, its parent's, or
+    rooted (`/p/uploads/`, `/p//uploads/`), in any spelling of its key (rooted, and under the prefix with its `//`, `.` or
     `..` collapsed or not), whatever that tree's other roots hold. That
     includes the genuine layouts
     ([#2769](https://github.com/scttfrdmn/cargoship/issues/2769)) of a chunk

@@ -617,41 +617,90 @@ func TestJudgeTaggedOutside_JudgesEveryStoredKey(t *testing.T) {
 	})
 }
 
-// TestJudgeTaggedOutside_TakesThePrefixsRootedTreesAsItsOwn pins the #2777
-// review, round 3, as #2773 takes them (#2769 review, round 4, fix 1): the
-// prefix's rooted trees, /p/uploads/ and /p//uploads/, where a release
+// TestJudgeTaggedOutside_KeepsAnObjectInThePrefixsRootedTrees pins the #2777
+// review, round 3, as #2773 takes them (#2769 review, round 5, finding 1):
+// the prefix's rooted trees, /p/uploads/ and /p//uploads/, where a release
 // before v0.44.0 stored the dataset at s3://b//p and its sync's (#2141,
-// #2545), are the prefix's own, as delete takes them. An object in a root
-// there that holds no manifest was judged as another dataset's, never
-// tagged, unless a manifest read under the prefix recorded that rooted
-// prefix. It is a pruned ancestor's now when a compaction names it, and
-// otherwise the flag tags it.
-func TestJudgeTaggedOutside_TakesThePrefixsRootedTreesAsItsOwn(t *testing.T) {
+// #2545), aren't the prefix's own. A version planted under the prefix that
+// names an object in a root there that holds no manifest could have it
+// taken for a pruned ancestor's, with a compaction it claims, or for one
+// the flag tags. It is in an upload root of another tree, which no flag
+// tags, compaction or not.
+func TestJudgeTaggedOutside_KeepsAnObjectInThePrefixsRootedTrees(t *testing.T) {
 	for _, tree := range []string{"/p/uploads/", "/p//uploads/"} {
 		at := tree + "u0/shard-0/chunk-0.tar.zst"
 		o := dataObject{key: "p/uploads/u1/shard-0/chunk-0.tar.zst", alts: []string{at}, by: []string{"u1"}}
-		t.Run(tree+", named by a compaction", func(t *testing.T) {
-			m := chunkedManifest2770("p", "u1", "uploads/u1/shard-0/chunk-0.tar.zst")
+		for _, compacted := range []bool{false, true} {
+			for _, allow := range []bool{false, true} {
+				name := fmt.Sprintf("%s, compaction %v, allow %v", tree, compacted, allow)
+				m := chunkedManifest2770("p", "u1", "uploads/u1/shard-0/chunk-0.tar.zst")
+				if compacted {
+					m.Compaction = &manifest.CompactionRecord{CargoshipVersion: "0.55.0"}
+				}
+				f := &fakeTagging{tags: storedTags2770(at)}
+				judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", []*manifest.Manifest{m}, nil,
+					[]dataObject{o}, allow)
+				assert.Empty(t, outside, name)
+				require.Len(t, judged, 1)
+				require.NotNil(t, judged[0].kept, name)
+				assert.False(t, judged[0].kept.AllowOutsideTags, name)
+				assert.True(t, strings.HasPrefix(judged[0].kept.Reason, "it is in s3://b/"+tree+"u0/, the root of an upload in "+
+					"another dataset's uploads/ tree"), "%s: %s", name, judged[0].kept.Reason)
+			}
+		}
+	}
+}
+
+// TestJudgeTaggedOutside_KeepsARootedUploadsChunkAPlantNames pins the #2777
+// review, round 3: a release before v0.44.0 stored upload X of s3://b//p,
+// its manifest included, under /p/uploads/X/. A version planted under the
+// prefix that records "/p" and names X's chunk had it tagged, whatever the
+// flags. At X, the plant's rooted root, /p/uploads/X/, was its own, though
+// X's manifest is stored there, not where the plant is read from; at another
+// ID, with a compaction it claims, the rooted tree was the prefix's own,
+// and X's root, with X's manifest moved away, a pruned ancestor's. Both are
+// kept now.
+func TestJudgeTaggedOutside_KeepsARootedUploadsChunkAPlantNames(t *testing.T) {
+	const chunk = "/p/uploads/X/shard-0/chunk-0.tar.zst"
+	plant := func(id string, compaction bool) *manifest.Manifest {
+		m := &manifest.Manifest{UploadID: id, Bucket: "b", Prefix: "/p",
+			Chunks: []manifest.ChunkEntry{{S3Key: "uploads/X/shard-0/chunk-0.tar.zst"}}}
+		if compaction {
 			m.Compaction = &manifest.CompactionRecord{CargoshipVersion: "0.55.0"}
-			f := &fakeTagging{tags: storedTags2770(at)}
-			judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", []*manifest.Manifest{m}, nil, []dataObject{o}, false)
-			assert.Empty(t, outside)
-			require.Len(t, judged, 1)
-			assert.Nil(t, judged[0].kept, "a pruned ancestor's")
-		})
-		t.Run(tree+", named by no compaction", func(t *testing.T) {
-			ms := []*manifest.Manifest{chunkedManifest2770("p", "u1", "uploads/u1/shard-0/chunk-0.tar.zst")}
-			f := &fakeTagging{tags: storedTags2770(at)}
-			judged, _ := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, []dataObject{o}, false)
-			require.Len(t, judged, 1)
-			require.NotNil(t, judged[0].kept)
-			assert.True(t, judged[0].kept.AllowOutsideTags, "the flag tags it: %s", judged[0].kept.Reason)
-			assert.True(t, strings.HasPrefix(judged[0].kept.Reason, "its root, s3://b/"+tree+"u0/, holds no manifest"),
-				judged[0].kept.Reason)
-			judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, []dataObject{o}, true)
-			assert.Equal(t, []string{at}, outside)
-			require.Len(t, judged, 1)
-			assert.Nil(t, judged[0].kept)
+		}
+		return m
+	}
+	for _, tc := range []struct {
+		name   string
+		m      *manifest.Manifest
+		stored []string
+		why    string
+	}{
+		{name: "a plant at X", m: plant("X", false), stored: []string{chunk, "/p/uploads/X/manifest.json.gz"},
+			why: "the object there may be another upload's (one is stored at /p/uploads/X/)"},
+		{name: "a plant at X claiming a compaction", m: plant("X", true), stored: []string{chunk, "/p/uploads/X/manifest.json.gz"},
+			why: "the object there may be another upload's (one is stored at /p/uploads/X/)"},
+		{name: "a plant at another ID claiming a compaction", m: plant("Y", true), stored: []string{chunk},
+			why: "it is in s3://b//p/uploads/X/, the root of an upload in another dataset's uploads/ tree"},
+		{name: "a plant at another ID, X's manifest in its root", m: plant("Y", false),
+			stored: []string{chunk, "/p/uploads/X/manifest.json.gz"},
+			why:    "it is in s3://b//p/uploads/X/, the root of an upload in another dataset's uploads/ tree"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ms := []*manifest.Manifest{tc.m}
+			objects := dataObjectKeys(ms, "p")
+			require.Len(t, objects, 1)
+			for _, allow := range []bool{false, true} {
+				f := &fakeTagging{tags: storedTags2770(tc.stored...)}
+				judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, objects, allow)
+				assert.Empty(t, outside, "allow %v", allow)
+				require.Len(t, judged, 1)
+				require.NotNil(t, judged[0].kept, "allow %v: X's chunk must not be tagged", allow)
+				assert.Equal(t, chunk, judged[0].kept.at())
+				assert.False(t, judged[0].kept.AllowOutsideTags)
+				assert.True(t, strings.HasPrefix(judged[0].kept.Reason, tc.why), "allow %v: %s", allow, judged[0].kept.Reason)
+				assert.Empty(t, f.puts)
+			}
 		})
 	}
 }
