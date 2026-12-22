@@ -124,7 +124,11 @@ local time zone and includes every version made on it.
 
 A version counts as made when it and every version it builds on were made, so a
 version recorded with an earlier time than its parent, after the writer's clock
-stepped back, isn't taken for a day before its parent's. In a forked dataset
+stepped back, isn't taken for a day before its parent's. Since v0.55.0 that
+holds after `dataset prune` compacts such a version, too: the compaction records
+the newest time of the versions it merged, and counts from it
+([#2706](https://github.com/scttfrdmn/cargoship/issues/2706)). A compaction an
+earlier release stored counts from its own time. In a forked dataset
 (two syncs built on one version), `--as-of` takes the version on the branch the
 latest version continues, as `--version` does. `browse --as-of` and
 `dataset diff` with a date select the same way. Before v0.52.0 they took the

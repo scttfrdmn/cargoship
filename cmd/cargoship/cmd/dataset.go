@@ -1368,7 +1368,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	if err := recordRealChunkSizes(ctx, s3Client, bucket, prefix, merged); err != nil {
 		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
 	}
-	asCompaction(merged, bucket, prefix, uploadID, datasetID)
+	asCompaction(merged, chain, bucket, prefix, uploadID, datasetID)
 	merged.RebalanceCheck = manifest.CompactionRebalanceCheck(merged, checks, time.Now(), versionpkg.Version)
 	if err := refuseUnrecordedAccepted(merged, chain, guarded); err != nil {
 		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
@@ -1525,12 +1525,25 @@ func unrecordableCompaction(merged *manifest.Manifest, uploadID string) error {
 // compaction prune stores of it in bucket under prefix: self-contained, a
 // full version, of dataset datasetID (#1022), that records it is a
 // compaction (#2665 review, round 6: manifest.CompactionRecord).
-func asCompaction(merged *manifest.Manifest, bucket, prefix, uploadID, datasetID string) {
+//
+// #2706: and the newest CreatedAt of chain, the versions it merges, newest
+// first, which selectAsOf counts it from. It keeps the version's own
+// CreatedAt, so after a writer's clock stepped back, a compaction of a
+// version recorded before the one it built on was taken by a date between
+// the two, though it holds the later one's changes.
+func asCompaction(merged *manifest.Manifest, chain []*manifest.Manifest, bucket, prefix, uploadID, datasetID string) {
+	newest := merged.NewestCreatedAt()
+	for _, m := range chain {
+		if at := m.NewestCreatedAt(); at.After(newest) {
+			newest = at
+		}
+	}
 	merged.PreviousManifestID = ""
 	merged.SyncType = manifest.SyncTypeFull
 	merged.Bucket, merged.Prefix, merged.UploadID = bucket, prefix, uploadID
 	merged.DatasetID = datasetID
-	merged.Compaction = &manifest.CompactionRecord{CompactedAt: time.Now().UTC(), CargoshipVersion: versionpkg.Version}
+	merged.Compaction = &manifest.CompactionRecord{CompactedAt: time.Now().UTC(), CargoshipVersion: versionpkg.Version,
+		NewestCreatedAt: newest.UTC()}
 }
 
 // compactionRunMetaKey is the metadata key by which a .pre-compact.bak
@@ -1875,7 +1888,7 @@ func (t pruneTrust) judgeKept(ctx context.Context, warn io.Writer, datasetID str
 		// version of through, as that version's manifest is stored, which a
 		// HEAD of it tells (trustedSSE; the #2638 review, round 5, B1).
 		merged := manifest.MergeChain(chain)
-		asCompaction(merged, t.judge.bucket, t.judge.prefix, id, datasetID)
+		asCompaction(merged, chain, t.judge.bucket, t.judge.prefix, id, datasetID)
 		var origKey string
 		if origKey, err = compactionSourceKey(ctx, t.judge.s3, t.judge.bucket, t.judge.prefix, id); err == nil {
 			_, err = t.compactionSSE(ctx, g, merged, sources, origKey, false)
@@ -2847,7 +2860,7 @@ func plannedCompaction(ctx context.Context, fetch manifest.ChainFetcher, target 
 	if err := unrecordableCompaction(merged, id); err != nil {
 		return nil, err
 	}
-	asCompaction(merged, bucket, prefix, id, datasetID)
+	asCompaction(merged, chain, bucket, prefix, id, datasetID)
 	data, err := merged.ToJSON()
 	if err != nil {
 		return nil, fmt.Errorf("encode the compaction of %s: %w", id, err)
@@ -3303,7 +3316,10 @@ func datasetHead(members []*manifest.Manifest) *manifest.Manifest {
 // (#1640). A version counts from its effective time: the newest CreatedAt of
 // it and its ancestors. A writer's clock that stepped back (#1453) can record
 // a version as older than the one it builds on, and picking by its own
-// CreatedAt returned a version holding changes made after asOf. In a forked
+// CreatedAt returned a version holding changes made after asOf. A
+// compaction has no ancestors, and counts from the newest CreatedAt of the
+// versions it merged, which it records (manifest.NewestCreatedAt, #2706):
+// once a prune compacted such a version, its own CreatedAt took it again. In a forked
 // dataset the version on HEAD's line wins, as selectOrdinal picks (#1454,
 // #1621): another branch's version is taken only when no version on HEAD's
 // line is old enough, as for versions that record no parent at all.
@@ -3313,12 +3329,12 @@ func selectAsOf(members []*manifest.Manifest, datasetID string, asOf time.Time) 
 		byID[m.UploadID] = m
 	}
 	effective := func(m *manifest.Manifest) time.Time {
-		at := m.CreatedAt
+		at := m.NewestCreatedAt()
 		seen := map[string]bool{m.UploadID: true}
 		for p := byID[m.PreviousManifestID]; p != nil && !seen[p.UploadID]; p = byID[p.PreviousManifestID] {
 			seen[p.UploadID] = true
-			if p.CreatedAt.After(at) {
-				at = p.CreatedAt
+			if pat := p.NewestCreatedAt(); pat.After(at) {
+				at = pat
 			}
 		}
 		return at
