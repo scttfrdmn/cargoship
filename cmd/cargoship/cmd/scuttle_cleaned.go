@@ -258,6 +258,7 @@ func refuseRootedPurge(ctx context.Context, client reconcileClient, read sweepMa
 type rootedSweepWay struct {
 	deletes, scuttles []string
 	checks            []rootedCheck
+	unknowns          []rootedUnknown
 }
 
 // rootedCheck is a rooted root, in bucket, that holds the manifests of other
@@ -299,6 +300,81 @@ func (c rootedCheck) text() string {
 	return strings.Join(s, ". ")
 }
 
+// rootedUnknown is a rooted root, in bucket, whose objects held include
+// key, which may be another upload's or another tool's (rootedUnknownIn):
+// a manifest that can't be read as one of the upload whose root it is
+// (manifest), or an object that is neither a chunk nor under files/. err is
+// the listing of the root failing, when whether one is there can't be told.
+type rootedUnknown struct {
+	bucket, root, key string
+	manifest          bool
+	err               error
+}
+
+// text says how to go on from u (rootedSweepWay.text): by a way that
+// deletes nothing, as rootedCheck's does, never by a scuttle of the root,
+// which deletes every object there (the #2774 review, finding 1).
+func (u rootedUnknown) text() string {
+	root := "s3://" + u.bucket + "/" + u.root
+	what := "which is neither a chunk nor under files/"
+	if u.manifest {
+		what = "a manifest that can't be read here"
+	}
+	which := fmt.Sprintf("%q, %s, may be another upload's or another tool's", "s3://"+u.bucket+"/"+u.key, what)
+	if u.err != nil {
+		which = fmt.Sprintf("the listing of it failed (%v), so whether one may be another upload's or another tool's can't be told",
+			u.err)
+	}
+	return fmt.Sprintf("Find out whose each object under %q is before you remove any, and don't scuttle that root, which "+
+		"deletes every object there: %s. Move each that isn't the upload's out of that root, to a prefix where no upload "+
+		"is stored, and remove the upload's own", root, which)
+}
+
+// rootedUnknownIn is, of the objects held under root, a rooted root in
+// bucket, the first that may be another upload's or another tool's, when
+// one may (rootedUnknown): a manifest-named object directly in root
+// (manifest.IsManifestObjectName) that isn't a final manifest read as one
+// of the upload whose root it is, or an object that is neither a chunk
+// (rootedChunkShaped) nor under files/. #2696 holds a root for any object
+// there, so one held may be a manifest of another upload this caller can't
+// read, encrypted or partial, beside that upload's files (the #2774 review,
+// finding 1). c is what rootedRootUnclaimed found there, whose held is each
+// object held when it holds root; otherwise listed is the first page of
+// root's listing, and more whether there are more, which it lists.
+func rootedUnknownIn(ctx context.Context, client reconcileClient, bucket, root string, c rootedClaim,
+	listed map[string]rootedListed, more bool) (rootedUnknown, bool) {
+	var keys []string
+	switch {
+	case c.why != "":
+		for _, h := range c.held {
+			keys = append(keys, h.key)
+		}
+	case more:
+		missing, err := listEveryObject(ctx, client, bucket, root, func(o s3types.Object) {
+			keys = append(keys, aws.ToString(o.Key))
+		})
+		if err == nil && missing {
+			err = errors.New("S3 answers that the bucket doesn't exist")
+		}
+		if err != nil {
+			return rootedUnknown{bucket: bucket, root: root, err: err}, true
+		}
+	default:
+		keys = slices.Sorted(maps.Keys(listed))
+	}
+	for _, k := range keys {
+		rel, ok := strings.CutPrefix(k, root)
+		switch {
+		case !ok || rel == "" || c.own[k]:
+		case manifest.IsManifestObjectName(rel):
+			return rootedUnknown{bucket: bucket, root: root, key: k, manifest: true}, true
+		case !rootedChunkShaped(root, k) && !strings.HasPrefix(rel, "files/"):
+			return rootedUnknown{bucket: bucket, root: root, key: k}, true
+		}
+	}
+	return rootedUnknown{}, false
+}
+
 // add adds cmd to cmds, once.
 func (w *rootedSweepWay) add(cmds *[]string, cmd string) {
 	if !slices.Contains(*cmds, cmd) {
@@ -324,6 +400,9 @@ func (w rootedSweepWay) text(sweep, then string) string {
 	}
 	for _, c := range w.checks {
 		s = append(s, c.text())
+	}
+	for _, u := range w.unknowns {
+		s = append(s, u.text())
 	}
 	return strings.Join(s, ". ") + ". Then " + then
 }
@@ -489,6 +568,12 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 				way.add(&way.deletes, "cargoship delete "+shellArg(uploadURL(bucket, u.prefix, u.id)))
 			default:
 				heldBy = append(heldBy, why+rootedSweepObjects(bucket, f.objects, f.more))
+				// The #2774 review, finding 1: a scuttle of the root deletes
+				// every object there, which may be another upload's.
+				if n, ok := rootedUnknownIn(ctx, client, bucket, f.root, c, f.listed, f.more); ok && f.listErr == nil {
+					way.unknowns = append(way.unknowns, n)
+					continue
+				}
 				way.add(&way.scuttles, "cargoship scuttle --bucket "+shellArg(bucket)+" --prefix "+shellArg(f.root))
 			}
 		}
@@ -560,6 +645,9 @@ type rootedClaim struct {
 	// why (#2713 review).
 	manifests []rootedOther
 	held      []rootedHeld
+	// own is each final manifest there read as one of the upload whose root
+	// it is (rootedUnknownIn).
+	own map[string]bool
 }
 
 // rootedRootUnclaimed says, in rootedClaim.why, why the objects listed in
@@ -627,7 +715,8 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 	// A final manifest directly in root, of another ID than root's, that
 	// records the prefix rooted is another upload's, the one stored there;
 	// Holding would find this upload's own under the prefix.
-	var c rootedClaim
+	c := rootedClaim{own: map[string]bool{}}
+	_, rootID := path.Split(strings.TrimSuffix(root, "/"))
 	verdicts := map[string]rootedVerdict{}
 	for _, k := range objects {
 		rel, ok := strings.CutPrefix(k, root)
@@ -635,6 +724,9 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 			continue
 		}
 		m, err := readListedManifestAsRecorded(ctx, client, bucket, k)
+		if err == nil && m.UploadID == rootID {
+			c.own[k] = true
+		}
 		if err != nil || !recordsRootedRoot(m, root) {
 			continue
 		}
@@ -663,11 +755,12 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 		return rootedClaim{}
 	}
 	if len(c.manifests) == 0 {
-		return rootedClaim{why: "objects are there, and no other upload's manifest that records its rooted prefix is stored " +
+		c.why = "objects are there, and no other upload's manifest that records its rooted prefix is stored " +
 			"there, so they are taken as its own: a direct upload from v0.31.0 to v0.43.x stored its files at " +
 			"uploads/<id>/<path>, not under files/, so any object there may be one (#2696), and anyone who may store " +
-			"objects under the prefix can store its manifest again to record it",
-			objects: objects[:min(len(objects), rootedSweepNamed)], more: len(objects) > rootedSweepNamed}
+			"objects under the prefix can store its manifest again to record it"
+		c.objects, c.more = objects[:min(len(objects), rootedSweepNamed)], len(objects) > rootedSweepNamed
+		return c
 	}
 	var others []string
 	for _, o := range c.manifests {

@@ -151,7 +151,13 @@ upload from v0.31.0 to v0.43.x stored its files at `uploads/<id>/<path>`, not un
 `files/`, so an object such as `/p/uploads/<id>/a.txt` may be one of the upload's
 ([#2696](https://github.com/scttfrdmn/cargoship/issues/2696)). Before, such an object
 was taken for another tool's, and the scuttle deleted the upload's manifest and closed
-its entry while the file stayed billed. It doesn't refuse
+its entry while the file stayed billed. When what is held there includes a manifest
+that can't be read as one of the upload's (encrypted under a key you can't use, a
+partial manifest, or a prune's backup), or an object that is neither a chunk nor under
+`files/`, the refusal names no command that deletes anything there: such an object may
+be another upload's or another tool's, and a scuttle of the root deletes every object
+in it. Find out whose each object is, move each that isn't the upload's out of the root
+to a prefix where no upload is stored, remove the upload's own, and scuttle again. It doesn't refuse
 when every object there is named by another upload's final manifest
 (`manifest.json` or `manifest.json.gz`) in the root that can be read and records
 the rooted prefix whose root it is: `/p` in `/p/uploads/<id>/`, or `/x/y` in

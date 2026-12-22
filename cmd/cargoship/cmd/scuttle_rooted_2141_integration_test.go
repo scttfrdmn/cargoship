@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 	"testing"
 	"time"
@@ -88,8 +89,10 @@ func TestScuttle_RefusesWhileARootedRootHoldsAnUploadsData(t *testing.T) {
 // and the scuttle went on, taking the object for another tool's. #2696: it
 // may be a file of V's, as a direct upload from v0.31.0 to v0.43.x stored
 // its files at uploads/<id>/<path>, so the scuttle is refused still, naming
-// it, and deletes nothing. The scuttle of the root it names deletes it, and
-// the scuttle of p then goes on.
+// it, and deletes nothing. The #2774 review, finding 1: it may be another
+// tool's too, so the way on names no command that deletes it, as a scuttle
+// of the root would. Moved out of the root, as the way on says, it is kept,
+// and the scuttle of p goes on.
 func TestScuttle_ReadsAnEncryptedManifestToJudgeWhatARootedRootHolds(t *testing.T) {
 	e := newVersionedUploadEmulator(t)
 	ctx := context.Background()
@@ -123,15 +126,21 @@ func TestScuttle_ReadsAnEncryptedManifestToJudgeWhatARootedRootHolds(t *testing.
 		"rooted roots, but objects are there", id, prefix))
 	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+stray, "it names the object")
 	assert.Contains(t, err.Error(), "Nothing was deleted")
-	way := "cargoship scuttle --bucket " + e.bucket + " --prefix " + root
-	assert.Contains(t, err.Error(), way)
+	assert.Contains(t, err.Error(), fmt.Sprintf("Find out whose each object under %q is before you remove any, and don't "+
+		"scuttle that root", "s3://"+e.bucket+"/"+root))
+	assert.NotContains(t, err.Error(), "cargoship scuttle --bucket", "no command that deletes it")
 	assert.Equal(t, manifests, e.keysUnder(t, prefix, id), "its manifest is kept")
 	assert.Equal(t, []string{stray}, e.keys(t, strings.TrimSuffix(root, "/")), "and the object")
 
-	out, err = runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", root, "--force", "--region", testRegion)
-	require.NoError(t, err, "the scuttle the refusal names:\n%s", out)
-	assert.Empty(t, e.keys(t, strings.TrimSuffix(root, "/")), "the object is deleted")
+	// It is another tool's: moved out of the root, as the way on says.
+	kept := prefix + "-other-tool/other-tool.bin"
+	_, err = e.s3.CopyObject(ctx, &s3.CopyObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(kept),
+		CopySource: aws.String(e.bucket + "/" + stray)})
+	require.NoError(t, err)
+	_, err = e.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(stray)})
+	require.NoError(t, err)
 	out, err = runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", prefix, "--force", "--region", testRegion)
 	require.NoError(t, err, "then the scuttle of the prefix:\n%s", out)
 	assert.Empty(t, e.keysUnder(t, prefix, id))
+	assert.Equal(t, []string{kept}, e.keys(t, path.Dir(kept)), "the other tool's object is kept")
 }
