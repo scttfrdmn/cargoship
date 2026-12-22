@@ -370,7 +370,7 @@ func (j *tagJudge) judgeKey(ctx context.Context, o dataObject, key string) (tagV
 		return j.judgeOwnRoot(ctx, o, key, id, root, name)
 	}
 	for _, k := range keySpellings(j.prefix, key) {
-		if root, ok := uploadRootIn(k); ok {
+		if root, ok := taggedUploadRootIn(k); ok {
 			return neverTag, fmt.Sprintf("it is in s3://%s/%s, the root of an upload in another dataset's uploads/ tree "+
 				"(one nested in the prefix, beside it, or its parent's): it may be that upload's, or a genuine chunk a "+
 				"balance --execute before #1637 stored, or file a direct upload before v0.31.0 stored. No flag tags it, "+
@@ -424,9 +424,10 @@ func (j *tagJudge) judgeOwnRoot(ctx context.Context, o dataObject, key, id, root
 		manifest.ManifestFileNameGZ+manifest.CompactionBackupSuffix)
 }
 
-// uploadRootIn returns the deepest upload root key is in,
-// "<base>/uploads/<id>/" (manifest.UploadRootsOf).
-func uploadRootIn(key string) (string, bool) {
+// taggedUploadRootIn returns the deepest upload root key is in,
+// "<base>/uploads/<id>/" (manifest.UploadRootsOf), as prune's uploadRootIn
+// does (#2773), under a name of its own until #2735 unifies them.
+func taggedUploadRootIn(key string) (string, bool) {
 	for _, r := range manifest.UploadRootsOf(key) {
 		dir := strings.TrimSuffix(r, "/")
 		if strings.HasPrefix(key, r) && manifest.IsUploadIDSegment(dir[strings.LastIndex(dir, "/")+1:]) {
