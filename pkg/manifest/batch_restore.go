@@ -1928,6 +1928,14 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 		return stats, nil // #2128: the restore isn't refused
 	}
 	se.warnStaleTemps(root, destDir, active)
+	// #2689 review round 12, 2: a merged file whose read couldn't tell it is
+	// the dataset's fails, unread, with why (CompactedRootRefused), and the
+	// others are restored. restore jobs download refused the whole job for
+	// it, and the job's retrieval, paid for, could expire unused.
+	merged := make(map[string]error)
+	for _, r := range se.CompactedRootRefused(targets) {
+		merged[r.Target] = r.Err
+	}
 
 	for i, target := range targets {
 		entry := entries[i]
@@ -1962,6 +1970,10 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 			continue
 		}
 		if err := aliased[i]; err != nil {
+			se.noteFailure(stats, 1, err)
+			continue
+		}
+		if err := merged[target]; err != nil {
 			se.noteFailure(stats, 1, err)
 			continue
 		}

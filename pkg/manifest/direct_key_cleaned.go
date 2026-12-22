@@ -517,6 +517,30 @@ func (se *SelectiveExtractor) CompactedRootErr(targets []string) error {
 	return nil
 }
 
+// CompactedRootRefused returns each of targets, resolved as BatchRestore
+// resolves them, that is a file of an upload a prune merged into a
+// compacted version whose read couldn't tell it is the dataset's
+// (CompactedRootErr), with why, which names its path. BatchRestore fails
+// each before it fetches anything for it, and restores the others (#2689
+// review round 12, 2).
+func (se *SelectiveExtractor) CompactedRootRefused(targets []string) []RefusedTarget {
+	keys := se.objectKeys()
+	if len(keys.unchecked) == 0 {
+		return nil
+	}
+	var refused []RefusedTarget
+	for _, target := range targets {
+		e := se.resolveEntry(target)
+		if e == nil {
+			continue
+		}
+		if err := keys.CompactedRootErr(se.resolveKey(e.S3Key)); err != nil {
+			refused = append(refused, RefusedTarget{Target: target, Path: e.Path, Err: fmt.Errorf("%s: %w", e.Path, err)})
+		}
+	}
+	return refused
+}
+
 // cleanedPrefixHoldsUpload returns the key of an upload's manifest, final or
 // partial, plaintext or encrypted, stored in an upload root directly under
 // one of the uploads/ trees of the datasets stored at prefix

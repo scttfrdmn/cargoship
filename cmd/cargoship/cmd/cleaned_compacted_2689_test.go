@@ -235,3 +235,18 @@ func TestMergedFilesNote(t *testing.T) {
 		"checked against their recorded SHA-256 when they are read, and verify --deep checks them now\n\n",
 		mergedFilesNote(2))
 }
+
+// TestMergedReadyWhy pins why a download's job stays ready when merged
+// files it refused failed (#2689 review round 12, 2): alone, or beside the
+// files readyWhy counts, and readyWhy's own words with none.
+func TestMergedReadyWhy(t *testing.T) {
+	assert.Equal(t, readyWhy(2, 1), mergedReadyWhy(2, 1, 0))
+	assert.Equal(t, "1 file(s) a prune before v0.52.0 merged into the version were refused, each for the reason "+
+		"given, and only they failed", mergedReadyWhy(0, 0, 1))
+	assert.Equal(t, "2 file(s) a prune before v0.52.0 merged into the version were refused, each for the reason "+
+		"given, 1 object(s) couldn't be checked, and 0 file(s) --skip-existing kept were gone by the time they would "+
+		"be read, and only those files failed", mergedReadyWhy(1, 0, 2))
+	stats := &manifest.RestoreStats{Failed: 1, Errors: []string{"/src/a: refused"}}
+	assert.False(t, onlyUnchecked(stats, 1, nil))
+	assert.True(t, onlyUnchecked(stats, 1, map[string]bool{"/src/a: refused": true}))
+}

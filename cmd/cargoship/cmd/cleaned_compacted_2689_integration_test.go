@@ -512,7 +512,7 @@ func TestRestoreJobsDownload_RefusesARootFileItCantTellIsTheDatasets(t *testing.
 
 	out, err := runOut(t, newRestoreJobsDownloadCmd(), job.ID)
 	assert.Error(t, err, out)
-	assert.ErrorContains(t, err, "download refused")
+	assert.ErrorContains(t, err, "so the job stays ready") // review round 12, 2: the file alone fails
 	assert.ErrorContains(t, err, "AccessDenied")
 	assert.ErrorContains(t, err, perm)
 	assertNothingRead2689(t, pl, r, dest)
@@ -576,4 +576,55 @@ func TestRestore_ACompactedVersionBesideADatasetAtTheCleanedPrefix(t *testing.T)
 	out, err = runOut(t, NewVerifyCmd(), url, "--region", testRegion)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, wants[2], "verify warns of it")
+}
+
+// TestRestoreJobsDownload_DownloadsTheFilesBesideARefusedMergedFile pins
+// #2689 review round 12, 2. A job for the fixture's head, whose merged
+// data.bin is refused, as the listing of archives/dataset/uploads/ that
+// tells whether it is the dataset's is denied, refused the whole download,
+// and was set back to ready: its targets are fixed, so each run refused it
+// again, and the retrieval paid for the job's other files expired unused.
+// The other files are downloaded now; data.bin alone fails, unread, named
+// with why, the command exits non-zero, and the job stays ready for it.
+func TestRestoreJobsDownload_DownloadsTheFilesBesideARefusedMergedFile(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	e := newUploadEmulator(t)
+	prefix, ids := e.replayCleanedCompacted2689(t)
+	raw, err := os.ReadFile(filepath.Join(cleanedCompacted2689, "fixture.json"))
+	require.NoError(t, err)
+	var fx struct {
+		Files []struct {
+			ManifestPath string `json:"manifest_path"`
+		} `json:"files"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &fx))
+	var paths []string
+	for _, f := range fx.Files {
+		paths = append(paths, f.ManifestPath)
+	}
+	require.Len(t, paths, 3)
+	listingProxy2126(t, "archives/dataset/uploads/")
+	store, err := restore.NewDefaultStore()
+	require.NoError(t, err)
+	dest := t.TempDir()
+	job := &restore.Job{ID: "e7f6a5b4c3d2e1f0", Status: restore.JobStatusReady,
+		S3URL: "s3://" + e.bucket + "/" + prefix + "/uploads/" + ids[2], OutputDir: dest, Prefix: prefix,
+		UploadID: ids[2], Region: testRegion, Bucket: e.bucket, Tier: "Standard", RestoreDays: 1,
+		Selection: restore.SelectionCriteria{FilePaths: paths}, CreatedAt: time.Now()}
+	require.NoError(t, store.Save(job))
+
+	out, err := runOut(t, newRestoreJobsDownloadCmd(), job.ID)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	for _, want := range []string{"data.bin: can't read the files of upload " + ids[0], "AccessDenied",
+		"1 file(s) a prune before v0.52.0 merged into the version were refused", "so the job stays ready"} {
+		assert.ErrorContains(t, err, want)
+	}
+	assert.Contains(t, out, "1 file(s) will fail, so nothing is requested or fetched for them")
+	for _, name := range []string{"more.txt", "notes.txt"} {
+		assert.FileExists(t, filepath.Join(dest, name), "the job's other files weren't downloaded:\n%s", out)
+	}
+	assert.NoFileExists(t, filepath.Join(dest, "data.bin"))
+	_, job = onlyJob(t)
+	assert.Equal(t, restore.JobStatusReady, job.Status, "the job doesn't stay ready for data.bin: %s", job.Error)
 }

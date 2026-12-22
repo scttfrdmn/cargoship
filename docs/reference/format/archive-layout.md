@@ -203,7 +203,10 @@ covers only `x//y`, such a file is read under the prefix as typed, and
 restore, browse, `verify --deep`, download, `restore jobs download` and shell's
 `get` and `cat` refuse it before they read anything, naming the listing and the
 permission it needs (`s3:ListBucket` for `x/y/uploads/`, `x/y//uploads/`,
-`/x/y/uploads/` and `/x/y//uploads/`). `verify` without `--deep` reads none of
+`/x/y/uploads/` and `/x/y//uploads/`). `restore jobs download` fails such a
+file alone, for either reason, naming it, downloads the job's other files,
+exits `1`, and keeps the job ready, so a retrieval already paid for isn't
+lost. `verify` without `--deep` reads none of
 them, so it checks the manifest as usual and prints that reason as a warning. Delete, prune and lifecycle never remove or tag such a file,
 and say so: a manifest written under `x//y` can name those files too. Those commands
 treat such a file as one at an earlier release's key,

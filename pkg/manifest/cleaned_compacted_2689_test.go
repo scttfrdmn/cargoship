@@ -606,10 +606,18 @@ func TestSelectiveExtractor_CompactedRootErr(t *testing.T) {
 	se := NewSelectiveExtractor(m, nil, 0)
 	require.ErrorIs(t, se.CompactedRootErr([]string{"/src/notes.txt", "/src/data.bin"}), denied)
 	require.NoError(t, se.CompactedRootErr([]string{"/src/notes.txt"}), "the version's own file")
+	// Review round 12, 2: the file alone, named.
+	refused := se.CompactedRootRefused([]string{"/src/notes.txt", "/src/data.bin", "/src/none"})
+	require.Len(t, refused, 1)
+	assert.Equal(t, "/src/data.bin", refused[0].Target)
+	require.ErrorIs(t, refused[0].Err, denied)
+	assert.True(t, strings.HasPrefix(refused[0].Err.Error(), "/src/data.bin: can't read the files of upload v1"),
+		"%v", refused[0].Err)
 
 	m = compacted2689()
 	markCompactedAncestors(context.Background(), &treeLister{}, "b", m.Prefix, m)
 	require.NoError(t, NewSelectiveExtractor(m, nil, 0).CompactedRootErr([]string{"/src/data.bin"}))
+	assert.Empty(t, NewSelectiveExtractor(m, nil, 0).CompactedRootRefused([]string{"/src/data.bin"}))
 }
 
 // TestNewReadChain_SamplesNoMergedFileItCantRead pins #2689 review round 10,
