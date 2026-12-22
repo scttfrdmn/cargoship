@@ -125,12 +125,12 @@ func threeVersionsWriter1976(t *testing.T, e *uploadEmulator, extra ...string) (
 // --keep-last 2` that removed v1's manifest and compacted v2, beside its
 // .pre-compact.bak. beforePrune, when not nil, runs just before the prune.
 // v1's root keeps a.dat's chunk, and the cycle after the prune finds nothing
-// changed.
-func prunedThreeVersions1976(t *testing.T, e *uploadEmulator, beforePrune func(p syncRunParams, v2 string)) (
-	p syncRunParams, src, v1, v2 string, want map[string]string) {
+// changed. extra are the files v2 adds, as threeVersionsWriter1976's.
+func prunedThreeVersions1976(t *testing.T, e *uploadEmulator, beforePrune func(p syncRunParams, v2 string),
+	extra ...string) (p syncRunParams, src, v1, v2 string, want map[string]string) {
 	t.Helper()
 	ctx := context.Background()
-	p, src, v1, v2, want = threeVersionsWriter1976(t, e)
+	p, src, v1, v2, want = threeVersionsWriter1976(t, e, extra...)
 	if beforePrune != nil {
 		beforePrune(p, v2)
 	}

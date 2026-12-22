@@ -69,7 +69,16 @@ func TestBatchRestore_AChunkWhoseGETsKeepFailingSendsThemAtOnce(t *testing.T) {
 // Range, and a group no longer waits for its chunk's first answer: it sends
 // its own GET at once. With 2 groups in flight, the endpoint holds the second
 // chunk's first GET until the chunk's second GET arrives. It would never
-// arrive if that group waited, but for a deadline of 10 s, the failure path.
+// arrive if that group waited, but for the hold's deadline, the failure path.
+//
+// #2721: the deadline ran from the test's start, so it counted the restore
+// of the first chunk's 50 files too. On a Windows runner, whose file writes
+// took about 180 ms each, that took about 9 s of the 10, so the hold began
+// as the deadline passed and the test failed with nothing waited on. The
+// deadline runs from the hold now, and is at least as long as the call took
+// to reach it. The second GET needs the other group in flight to finish
+// one frame group, a fraction of the first chunk's, so a runner slow enough
+// to miss it is slow at that same scale.
 func TestBatchRestore_AnEndpointThatHonorsRangeIsNotWaitedOn(t *testing.T) {
 	m, objects, targets := framedChunks(t, 2, 50, 6<<10)
 	frames, _ := framesHoldingFiles(m)
@@ -77,17 +86,17 @@ func TestBatchRestore_AnEndpointThatHonorsRangeIsNotWaitedOn(t *testing.T) {
 	require.Greater(t, second, m.Chunks[0].S3Key)
 
 	arrived := make(chan struct{})
-	deadline := make(chan struct{})
-	timer := time.AfterFunc(10*time.Second, func() { close(deadline) })
-	defer timer.Stop()
 	var waitedOut atomic.Bool
+	start := time.Now()
 	fail := func(key string, n int) error {
 		switch {
 		case key != second:
 		case n == 1:
+			hold := time.NewTimer(max(10*time.Second, time.Since(start)))
+			defer hold.Stop()
 			select {
 			case <-arrived:
-			case <-deadline:
+			case <-hold.C:
 				waitedOut.Store(true)
 			}
 		case n == 2:

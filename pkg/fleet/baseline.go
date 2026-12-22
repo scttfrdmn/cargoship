@@ -35,6 +35,40 @@ type Baseline struct {
 	// allow_scope_expansion: true starts with none, so its links are pinned
 	// afresh.
 	RootLinks map[string]string `json:"root_links,omitempty"`
+	// RepinFrom is the directory each pin such a config dropped pointed to,
+	// by watch path, kept until the cycle that backs the path up next
+	// resolves it (#2712): one that pins the path again, or finds it a
+	// directory, no longer a link. That cycle compares the two, so a link
+	// repointed on the box, which a widening config lets the writer follow,
+	// is told from a first pin: a move is logged at warn, naming both
+	// directories, and kept in Repins. An agent before v0.55.0 doesn't write
+	// it.
+	RepinFrom map[string]string `json:"repin_from,omitempty"`
+	// Repins is each such move, by watch path, which the writer reports in
+	// every heartbeat (SourceStatus.RepinnedFrom) until it adopts a later
+	// config version (#2712). An agent before v0.55.0 doesn't write it.
+	Repins map[string]Repin `json:"repins,omitempty"`
+	// DirPins pins each followed watch path that the cycle that resolved
+	// its dropped pin (RepinFrom) found a directory, no longer a link, to
+	// itself, as it resolves (#2731): watch path -> directory. A link made
+	// there later is then a move, refused as a link's is. It is kept apart
+	// from RootLinks so that an agent before v0.55.0, which doesn't read it,
+	// backs the directory up as it did: that agent refuses a path RootLinks
+	// pins once no link reaches it.
+	DirPins map[string]string `json:"dir_pins,omitempty"`
+}
+
+// Repin is a move of a followed symbolic-link watch path that a changed
+// config with allow_scope_expansion let the writer make (#2712): From is the
+// directory the path was pinned to before that config dropped its pins, To
+// the directory the writer backs up now, the one it pinned the path to, or
+// the watch path itself once it is a directory, no longer a link, which
+// NotALink says. At is when the writer found it.
+type Repin struct {
+	From     string    `json:"from"`
+	To       string    `json:"to"`
+	NotALink bool      `json:"not_a_link,omitempty"`
+	At       time.Time `json:"at"`
 }
 
 // Bound reports whether the baseline's signature was bound to the writer and

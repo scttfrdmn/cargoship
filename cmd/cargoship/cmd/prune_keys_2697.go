@@ -35,12 +35,6 @@ type pruneKeys struct {
 	resolved     map[string]resolvedKey
 }
 
-// resolvedKey is the key an alias names, or why it couldn't be told.
-type resolvedKey struct {
-	arn string
-	err error
-}
-
 // givenKey is a KMS key the operator names, by name, and from, how the
 // refusal names where: "--kms-key-id", or the config file's
 // storage.kms_key_id.

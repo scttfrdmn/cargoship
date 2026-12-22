@@ -37,16 +37,20 @@ it. A manifest another command, such as balance, stores over the compaction
 meanwhile is kept, and so is the backup, and prune exits 1. The backup is
 stored only where there is none, so a version with a backup beside it isn't
 compacted, and prune exits 1: another prune is compacting it, or one left
-the backup, which the error says to delete if no prune is running. Once its
-check finds the compaction good, it records that on the backup. Until then
-the prune that made it may still undo the compaction, and when the check or
-the undo fails the backup may be the version as it was. So a version whose
-backup doesn't record its check builds on the backup's versions too: another
-prune keeps them, warns on stderr with the backup and its LastModified, and
-exits 1 once it is done. A backup a release before v0.52.0 made records
-nothing. Prune reads the HEAD of the backup at each of the two keys a
-self-contained kept version's manifest may have, and its GET only when it
-records no check. A version another prune compacted meanwhile
+the backup. If no prune is running, the error says to delete it: the
+version's manifest still builds on the version before it, so the backup
+marks no compaction. Every message about a backup gives that one rule: a
+backup beside a compaction (no previous_manifest_id) is kept, marked
+checked, and one beside a manifest that builds on the version before it is
+deleted. Once its check finds the compaction good, it records that on the
+backup. Until then the prune that made it may still undo the compaction, and
+when the check or the undo fails the backup may be the version as it was. So
+a version whose backup doesn't record its check builds on the backup's
+versions too: another prune keeps them, warns on stderr with the backup and
+its LastModified, and exits 1 once it is done. A backup a release before
+v0.52.0 made records nothing. Prune reads the HEAD of the backup at each of
+the two keys a self-contained kept version's manifest may have, and its GET
+only when it records no check. A version another prune compacted meanwhile
 isn't compacted again.
 
 The compaction also checks, in each version it merges, as stored, the files a

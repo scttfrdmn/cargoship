@@ -132,6 +132,7 @@ blocks are:
 - `replaces_manifest_id` — the version a full version continues, when it is known (since v0.52.0; `dataset prune` reads it)
 - `source_folds_case` — whether the source's filesystem ignores case (since v0.54.0; a merge of the chain reads it, see [Manifest schema](/reference/format/manifest))
 - `rebalance_check`, and per file `rebalanced_from` — the chunk a balance moved a file out of, and the mark of a check of a balance's moves (since v0.52.0; see [`rebalanced_from` and `rebalance_check`](/reference/format/manifest#rebalanced-from-and-rebalance-check-since-v0-52-0))
+- `compaction` — that `dataset prune` stored the manifest as a compaction of its version (since v0.55.0; `balance` reads it, see [`compaction`](/reference/format/manifest#compaction-since-v0-55-0))
 - `dataset_id`, `version_ordinal` — dataset versioning (2.2; see [dataset versioning](/guides/inspecting))
 - `writer_id` — writer isolation (the `writers` feature; see [Writer segment](/reference/format/archive-layout#writer-segment))
 - `checksum_algorithm` — the hash used for chunk and per-file checksums (`sha256`)

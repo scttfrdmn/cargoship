@@ -98,6 +98,16 @@ type Manifest struct {
 	// manifest unmarked, as a manifest it may have changed must be.
 	RebalanceCheck *RebalanceCheck `json:"rebalance_check,omitempty"`
 
+	// Compaction records that dataset prune compacted this version: merged
+	// the versions it built on into it, so it lists their entries, each with
+	// the key its own upload wrote (EntryOwners). See CompactionRecord. nil
+	// on a manifest no compaction stored, and on every compaction a release
+	// before v0.55.0 stored, which only the backup prune keeps beside it
+	// tells (NoteCompactionBackup). Omitempty; a reader that doesn't know it
+	// ignores it, and a writer that doesn't know it drops it when it rewrites
+	// the manifest, which leaves the backup the only record.
+	Compaction *CompactionRecord `json:"compaction,omitempty"`
+
 	// SourceFoldsCase records whether the filesystem the files were read
 	// from opens a name under another case as the same file (#2297): true
 	// on a source that ignores case, as macOS's APFS and NTFS do by
@@ -111,12 +121,17 @@ type Manifest struct {
 	// what the merged view of the chain it builds on does. A newer
 	// version's file hides an older version's entries at the places above
 	// and below it (MergeChain, #2195), and on a source that ignores case
-	// Dir/ and dir are one place, compared so by their ASCII letters. A
-	// merged view, which verify compares by, records the newest version's
+	// Dir/ and dir are one place, compared so by their ASCII letters, and
+	// the newer version's record alone decides: it hides the older version's
+	// entry at its own place under another case too, a file renamed only in
+	// case (#2703, #2728 review), when the versions before it held one file
+	// there and it records one (round 4), every entry counted, stored or not
+	// (round 5), both names under its own root (round 6).
+	// A merged view, which verify compares by, records the newest version's
 	// answer, but false when a version it holds a file of records false
-	// (rounds 3 and 4); one that records nothing defers. Nil when the source holds
-	// no name to look up, and on every manifest written before v0.54.0:
-	// places are compared with their case.
+	// (rounds 3 and 4); one that records nothing defers. Nil when the source
+	// holds no name to look up, and on every manifest written before
+	// v0.54.0: places are compared with their case.
 	// Omitempty and inert; a reader that doesn't know it ignores it.
 	SourceFoldsCase *bool `json:"source_folds_case,omitempty"`
 
@@ -170,6 +185,19 @@ type Manifest struct {
 	// Files - array of all files with their locations
 	Files []FileEntry `json:"files"`
 
+	// UnstoredFiles is, in a view of a chain (MergeView) such as a
+	// compaction or a manifest cache's entry, the entries with no S3Key of
+	// the versions it merged that the rule for a file renamed only in case
+	// still counts (#2703, #2747): only a version written before v0.42.0
+	// (#902) records such an entry. They are kept apart from Files, so a
+	// reader that lists, verifies or restores the view ignores them, as
+	// MergeChain drops such an entry of a chain; only that rule reads them
+	// (#2728 review round 7). Omitempty; a reader that doesn't know it
+	// ignores it, and a writer that doesn't know it drops it when it
+	// rewrites the manifest, which leaves the rule to count what the
+	// versions it merged record of their files with a copy.
+	UnstoredFiles []FileEntry `json:"unstored_files,omitempty"`
+
 	// Chunks - array of all chunks with their metadata
 	Chunks []ChunkEntry `json:"chunks"`
 
@@ -183,6 +211,17 @@ type Manifest struct {
 	// version, whose prefix the merged view records, only when every version
 	// that records that prefix has it. Not serialized.
 	readUnrooted bool
+
+	// merged is whether MergeChain merged the manifest from a chain whose
+	// older versions it holds an entry of, so it lists another upload's
+	// entries (EntryOwners). Not serialized: a compaction stored of it is
+	// told by the backup prune keeps beside it (compacted).
+	merged bool
+
+	// compacted is whether NoteCompactionBackup found the backup dataset
+	// prune keeps beside a version it compacted, so the manifest may list
+	// another upload's entries (EntryOwners). Not serialized.
+	compacted bool
 }
 
 // VersionInfo holds dataset version and experiment tracking metadata (Issue #172).
@@ -461,6 +500,21 @@ type RebalanceCheck struct {
 	// vouch for nor repair, as no stored chunk holds the file as its entry
 	// records it, or two do, and that the operator accepted as they are.
 	Unresolved []string `json:"unresolved,omitempty"`
+}
+
+// CompactionRecord is what a compaction records of itself in the manifest
+// it stores (Manifest.Compaction). The review of #2665, round 6: a
+// compaction was told only by the backup prune keeps beside it, and prune's
+// own recovery advice said to delete that backup; once it was gone, a
+// compaction whose merged entries are in a layout EntryOwners doesn't
+// recognize was taken for wholly its upload's own, and a balance moved those
+// files and deleted the chunks it vacated, which may be the merged versions'.
+// What else a compaction records of the versions it merged belongs here too.
+type CompactionRecord struct {
+	// CompactedAt is when prune built the compaction.
+	CompactedAt time.Time `json:"compacted_at"`
+	// CargoshipVersion is the release that built it, such as "0.55.0".
+	CargoshipVersion string `json:"cargoship_version"`
 }
 
 // ChunkEntry represents a single chunk (tar.zst archive) in the manifest

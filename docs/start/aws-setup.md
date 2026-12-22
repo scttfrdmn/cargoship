@@ -113,10 +113,23 @@ lets CargoShip clean up interrupted uploads). `s3:GetEncryptionConfiguration`
 reads the bucket's default encryption: `create upload --resume` on a host
 without the upload's resume state checks the objects the upload stored against
 it, and without it refuses only softly a resume that would store the rest
-outside their KMS key (see [Security model](/project/security)). `dataset
-prune` reads it too, for a compaction whose manifest is under a KMS key none
-of its data is under, and without it refuses that compaction unless
-`--kms-key-id` names the key.
+outside their KMS key (see [Security model](/project/security)). Since
+v0.55.0 `balance --execute` reads it too, when a chunk it moves files out of
+is under a KMS key, to tell whether its new chunks would be under that key,
+and refuses without it
+([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). When that
+default names its key by an alias, or names none (the AWS managed `aws/s3`
+key, which S3 reports a chunk under by the key's ARN), `balance --execute`
+also resolves it with `kms:DescribeKey` to compare, once a run, and refuses
+without that too, naming it. A `balance --execute` that
+`--trust-plaintext-manifest` lets the manifest through reads the default too,
+to tell whether its new chunks would be stored as that manifest is, and
+refuses without it. `balance --dry-run` makes the same reads, and without
+either permission says the new chunks' storage class is unknown, and why,
+rather than failing. `dataset prune` reads it too, for a compaction whose
+manifest is under a KMS key none of its data is under, and without it
+refuses that compaction unless `--kms-key-id` or `storage.kms_key_id` names
+the key.
 
 Add these only if you use the matching features:
 
@@ -124,7 +137,8 @@ Add these only if you use the matching features:
 - **KMS encryption** — `kms:GenerateDataKey`, `kms:Decrypt` and `kms:DescribeKey`
   on your key. `kms:DescribeKey` resolves an alias for the check above, so grant
   it on the AWS managed `aws/s3` key too if the bucket's default encryption is
-  SSE-KMS with no key named, as the check resolves that key the same way.
+  SSE-KMS with no key named, as the check, and `balance --execute`, resolve
+  that key the same way.
   Since v0.54.0 every read and writer also resolves with it an alias that a
   version's manifest records (`--kms-key-id alias/…`), below an encrypted
   version ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)). A

@@ -23,7 +23,13 @@ import (
 // deletion. On a destination that ignores case, restore used to keep the
 // newer name, leave the older out and exit 0. It is now refused before
 // anything is written, and --newest-name-wins restores the newer one.
+//
+// #2703: of a source that ignores case, the newer name hides the older one
+// (TestSync_ARenameOnlyInCaseLeavesHEADOneName), so the source here keeps
+// case, as a Linux source restored to macOS does, or records nothing, as
+// each version before v0.54.0.
 func TestRestore_CaseOnlyPairAcrossVersions(t *testing.T) {
+	sourceKeepsCase(t)
 	e := newUploadEmulator(t)
 	src := writeSourceTree(t, map[string]string{
 		"Readme.md": "cargoship-test 1433 readme v1\n", "keep.txt": "cargoship-test 1433 keep\n",
