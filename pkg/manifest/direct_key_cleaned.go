@@ -8,6 +8,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
+	"weak"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -316,7 +318,7 @@ func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bu
 		return
 	}
 	cleaned := cleanedPrefix(m.Prefix)
-	held, err := cleanedPrefixHoldsUpload(ctx, c, bucket, cleaned)
+	held, err := cachedPrefixHoldsUpload(ctx, c, bucket, cleaned)
 	if held {
 		return
 	}
@@ -463,6 +465,62 @@ func cleanedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, 
 	return false, nil
 }
 
+// heldVerdicts holds the verdicts of cleanedPrefixHoldsUpload this process
+// reached, per S3 client, bucket and prefix (cachedPrefixHoldsUpload).
+var heldVerdicts struct {
+	sync.Mutex
+	of map[heldVerdictKey]bool
+}
+
+// heldVerdictKey is what a verdict of heldVerdicts is of. The client is held
+// weakly, so a verdict keeps no client alive, and one reached with a client
+// since collected is never another client's.
+type heldVerdictKey struct {
+	client         weak.Pointer[s3.Client]
+	bucket, prefix string
+}
+
+// maxHeldVerdicts bounds heldVerdicts: when it is full, it starts again.
+const maxHeldVerdicts = 1024
+
+// cachedPrefixHoldsUpload is cleanedPrefixHoldsUpload, reached once in the
+// process for each S3 client c, bucket and prefix (#2689 review round 9).
+// markMoved marks every manifest read from S3 (markCompactedAncestors), so
+// every read of a compacted version listed the uploads/ trees again: each
+// version of a chain, each re-read, and shell's on each command, with read-
+// only commands paying for it too. A verdict reached is kept for the
+// process; an error isn't, so the next read lists again.
+//
+// A dataset stored at prefix after the verdict that none is changes nothing
+// a reader could be led to read: the files it marks are bound by the
+// SHA-256 their version records, which every reader checks
+// (markCompactedAncestors). A client that isn't an *s3.Client, a test's,
+// lists each time.
+func cachedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (bool, error) {
+	client, ok := c.(*s3.Client)
+	if !ok || client == nil {
+		return cleanedPrefixHoldsUpload(ctx, c, bucket, prefix)
+	}
+	key := heldVerdictKey{client: weak.Make(client), bucket: bucket, prefix: prefix}
+	heldVerdicts.Lock()
+	held, seen := heldVerdicts.of[key]
+	heldVerdicts.Unlock()
+	if seen {
+		return held, nil
+	}
+	held, err := cleanedPrefixHoldsUpload(ctx, c, bucket, prefix)
+	if err != nil {
+		return held, err
+	}
+	heldVerdicts.Lock()
+	defer heldVerdicts.Unlock()
+	if heldVerdicts.of == nil || len(heldVerdicts.of) >= maxHeldVerdicts {
+		heldVerdicts.of = map[heldVerdictKey]bool{}
+	}
+	heldVerdicts.of[key] = held
+	return held, nil
+}
+
 // compactedRootTrees returns the uploads/ trees that hold the manifests of
 // a dataset whose objects can be in prefix's uploads/ tree, in the order
 // cleanedPrefixHoldsUpload lists them: prefix's own, at the current location
@@ -493,7 +551,10 @@ func compactedRootTrees(prefix string) []string {
 // objects would be, or past the root once it has read them
 // (nextUploadsTreeStart): so it reads at most a page or two of each root's
 // files/, however many it has, and the files of many small roots a page at
-// a time. A page that says more follow but holds no key, or gives no way on,
+// a time. Its LISTs are about the lesser of the tree's objects over 1,000
+// and twice its roots: a LIST of the roots with a delimiter, then one of each
+// root's manifest names, would be one a root, and more for a tree of small
+// roots, with nothing fewer for one of large ones (#2689 review round 9). A page that says more follow but holds no key, or gives no way on,
 // is an error, not a tree that holds none, as StoredUploads.Holding has it.
 func uploadsTreeHoldsManifest(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, base string) (bool, error) {
 	in := &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(base), MaxKeys: aws.Int32(1000)}
