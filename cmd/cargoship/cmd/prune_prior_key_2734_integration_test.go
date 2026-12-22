@@ -302,45 +302,76 @@ const reviewLine2769 = "cargoship-test 2769 review .............................
 
 func (e *uploadEmulator) storedDatasetPlant2769(t *testing.T, base string) storedDatasetPlant2769 {
 	t.Helper()
-	const line = reviewLine2769
-	// The final manifests of the dataset at prefix alone: the one at base
-	// has base/uploads/ for its tree.
-	versions := func(prefix string) []*manifest.Manifest {
-		var ms []*manifest.Manifest
-		for _, k := range e.keys(t, prefix+"/uploads") {
-			id, name, ok := strings.Cut(strings.TrimPrefix(k, prefix+"/uploads/"), "/")
-			if !ok || name != manifest.ManifestFileNameGZ {
-				continue
-			}
-			m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
-			require.NoError(t, err, "manifest %s", k)
-			ms = append(ms, m)
+	return e.plantUnder2769(t, e.compactedDataset2769(t, base), base+"/uploads", "")
+}
+
+// versions2769 returns the final manifests of the dataset at prefix alone,
+// oldest first: one at a prefix above has prefix's own root in its tree.
+func (e *uploadEmulator) versions2769(t *testing.T, prefix string) []*manifest.Manifest {
+	t.Helper()
+	var ms []*manifest.Manifest
+	for _, k := range e.keys(t, prefix+"/uploads") {
+		id, name, ok := strings.Cut(strings.TrimPrefix(k, prefix+"/uploads/"), "/")
+		if !ok || name != manifest.ManifestFileNameGZ {
+			continue
 		}
-		slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
-		return ms
+		m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+		require.NoError(t, err, "manifest %s", k)
+		ms = append(ms, m)
 	}
-	src := writeSourceTree(t, map[string]string{"a.bin": bigFile("upper "+line, 6)})
+	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+	return ms
+}
+
+// compactedDataset2769 syncs two versions of a dataset at base and prunes
+// it to one, which compacts the second, so the first's root holds its data
+// and no manifest. It returns both versions, oldest first.
+func (e *uploadEmulator) compactedDataset2769(t *testing.T, base string) []*manifest.Manifest {
+	t.Helper()
+	src := writeSourceTree(t, map[string]string{"a.bin": bigFile("upper "+reviewLine2769, 6)})
 	require.NoError(t, e.sync(t, src, base))
-	touchFile(t, src, "b.bin", bigFile("upper b "+line, 6), time.Now().Add(time.Minute))
+	touchFile(t, src, "b.bin", bigFile("upper b "+reviewLine2769, 6), time.Now().Add(time.Minute))
 	require.NoError(t, e.sync(t, src, base))
-	up := versions(base)
+	up := e.versions2769(t, base)
 	require.Len(t, up, 2)
 	out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+base, "--dataset-id", up[1].DatasetID,
 		"--keep-last", "1", "--force", "--region", testRegion)
 	require.NoError(t, err, out)
 	require.Contains(t, out, "Compacted upload "+up[1].UploadID, "the first version is merged into the second")
+	return up
+}
 
-	prefix := base + "/uploads"
-	src = writeSourceTree(t, map[string]string{"a.bin": bigFile("v1 "+line, 6)})
+// restoresUpper2769 checks the dataset compactedDataset2769 stored at base
+// restores in full.
+func restoresUpper2769(t *testing.T, e *uploadEmulator, base string, up []*manifest.Manifest) {
+	t.Helper()
+	restoresAll(t, "s3://"+e.bucket+"/"+base, map[string]string{
+		"a.bin": bigFile("upper "+reviewLine2769, 6),
+		"b.bin": bigFile("upper b "+reviewLine2769, 6),
+	}, "--dataset-id", up[1].DatasetID)
+}
+
+// plantUnder2769 syncs a dataset at prefix and plants a version of it whose
+// chunk's prior key holds the victim (plantBalancePrior2769), at upload ID
+// id, or, for "", the ID of up's first version, whose root then holds it.
+func (e *uploadEmulator) plantUnder2769(t *testing.T, up []*manifest.Manifest, prefix,
+	id string) storedDatasetPlant2769 {
+	t.Helper()
+	const line = reviewLine2769
+	src := writeSourceTree(t, map[string]string{"a.bin": bigFile("v1 "+line, 6)})
 	require.NoError(t, e.sync(t, src, prefix))
 	touchFile(t, src, "b.bin", bigFile("b "+line, 6), time.Now().Add(time.Minute))
 	require.NoError(t, e.sync(t, src, prefix))
-	ms := versions(prefix)
+	ms := e.versions2769(t, prefix)
 	require.Len(t, ms, 2)
 	require.NotEmpty(t, ms[0].Chunks, "v1 must be chunked")
-	planted, victim := e.plantBalancePrior2769(t, prefix, ms[0], up[0].UploadID)
-	require.True(t, strings.HasPrefix(victim, base+"/uploads/"+up[0].UploadID+"/"), "in the compacted version's root")
-	e.putObject(t, victim, "cargoship-test 2769: the dataset at "+base+"'s merged chunk\n")
+	if id == "" {
+		id = up[0].UploadID
+	}
+	planted, victim := e.plantBalancePrior2769(t, prefix, ms[0], id)
+	root := manifest.UploadKey(up[0].Prefix, up[0].UploadID, "")
+	require.True(t, strings.HasPrefix(victim, root), "%s is in the compacted version's root, %s", victim, root)
+	e.putObject(t, victim, "cargoship-test 2769: the compacted dataset's merged chunk\n")
 	return storedDatasetPlant2769{prefix: prefix, victim: victim, upper: up[1], planted: planted,
 		datasetID: ms[0].DatasetID}
 }
@@ -403,4 +434,40 @@ func TestPrune_TheFlagKeepsAPriorKeyInAStoredDatasetsRoot(t *testing.T) {
 		"a.bin": bigFile("upper "+reviewLine2769, 6),
 		"b.bin": bigFile("upper b "+reviewLine2769, 6),
 	}, "--dataset-id", c.upper.DatasetID)
+}
+
+// TestPrune_TheFlagKeepsAPriorKeyInAnOuterStoredDatasetsRoot pins the #2769
+// review, round 2, finding 1: of the upload roots a key is in, only the
+// deepest one's tree was asked whether a manifest is stored there. A
+// dataset at q2769n/uploads/<P>/uploads, P a version of the dataset at
+// q2769n that a prune compacted, plants a chunk whose prior key is in the
+// root of its own upload X there, and in P's root too. With
+// --allow-outside-objects the prune deleted it: no root of
+// q2769n/uploads/<P>/uploads/ holds a manifest, and q2769n/uploads/, where
+// the compaction is, wasn't asked. Now every tree is, and the victim is
+// kept, and the dataset at q2769n restores.
+func TestPrune_TheFlagKeepsAPriorKeyInAnOuterStoredDatasetsRoot(t *testing.T) {
+	e := newUploadEmulator(t)
+	const base = "q2769n"
+	up := e.compactedDataset2769(t, base)
+	prefix := manifest.UploadKey(base, up[0].UploadID, "uploads")
+	c := e.plantUnder2769(t, up, prefix, "20200101-0000000000027732")
+	url := "s3://" + e.bucket + "/" + c.prefix
+	root := "s3://" + e.bucket + "/" + manifest.UploadKey(base, up[0].UploadID, "")
+
+	out, err := runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", c.datasetID, "--keep-last", "1",
+		"--allow-outside-objects", "--dry-run", "--region", testRegion)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Not deleted: 1 object(s)", "the victim is kept")
+	assert.Contains(t, out, "in "+root+", the root of an upload of the dataset at s3://"+e.bucket+"/"+base+"/",
+		"in the outer dataset's root")
+	assert.NotContains(t, out, "Outside: ", "nothing outside is deleted")
+
+	out, err = runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", c.datasetID, "--keep-last", "1",
+		"--allow-outside-objects", "--force", "--region", testRegion)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, bucketKeys2734(t, e), c.victim, "the dataset at q2769n's chunk survives")
+	restoresUpper2769(t, e, base, up)
 }

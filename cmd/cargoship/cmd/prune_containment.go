@@ -49,7 +49,9 @@ type prunedObject struct {
 	// none that holds a manifest, the root "<base>/uploads/<id>/" of another
 	// tree it is in, which holds no manifest: a root of a dataset at <base>,
 	// as one at the prefix above this one is under a prefix that ends in
-	// "/uploads" (the #2769 review, finding 1). "" for one in no such root.
+	// "/uploads" (the #2769 review, finding 1). Of the roots it is in, the
+	// one whose tree has a root that holds a manifest (upperLive), or else
+	// the deepest (round 2, finding 1). "" for one in no such root.
 	upper string
 	// upperLive is, for one in such a root, a root of the same tree that
 	// holds a manifest, final or partial: the dataset at <base> is stored, and
@@ -57,6 +59,8 @@ type prunedObject struct {
 	// pruned ancestors' in roots that hold none. No flag deletes it. "" when
 	// no root of that tree holds one.
 	upperLive string
+	// upperTree is upper's tree, "<base>/uploads/".
+	upperTree string
 	// priorOf is, for a chunk's prior key (#1637) outside the pruned
 	// versions' roots, the key of that chunk, which is in one of them, and
 	// others its other keys, that key and its pre-#1012 twin
@@ -308,17 +312,26 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 			o.held = held
 			// The #2769 review, finding 1: in a root of another tree
 			// that holds no manifest, as a dataset's at the prefix above
-			// this one, whose other roots may.
-			if tree, root := upperRoot(o.key); held == "" && root != "" {
-				live, ok := trees[tree]
+			// this one, whose other roots may. Round 2, finding 1: of
+			// every tree it is in, the deepest first, as a key there can be
+			// in a root of a dataset's at q/uploads/<id>/uploads and in that
+			// root, of the dataset at q, too.
+			roots, ts := upperRoots(o.key)
+			for i := 0; held == "" && i < len(roots); i++ {
+				live, ok := trees[ts[i]]
 				if !ok {
-					if live, err = treeHolding(ctx, client, stored, bucket, tree); err != nil {
+					if live, err = treeHolding(ctx, client, stored, bucket, ts[i]); err != nil {
 						return j, unable(o.key, "whether a manifest is stored in an upload root of the tree holding",
 							err)
 					}
-					trees[tree] = live
+					trees[ts[i]] = live
 				}
-				o.upper, o.upperLive = root, live
+				if i == 0 || live != "" {
+					o.upper, o.upperTree, o.upperLive = roots[i], ts[i], live
+				}
+				if live != "" {
+					break
+				}
 			}
 		}
 		for _, k := range at {
@@ -371,10 +384,11 @@ func (o prunedObject) another() bool {
 	return o.live || o.manifestObject || o.held != "" || o.upperLive != ""
 }
 
-// upperRoot returns, for key, the deepest upload root it is in, "<base>/uploads/<id>/"
-// (manifest.UploadRootsOf), and its tree, "<base>/uploads/"; "" and "" for
-// a key in none (the #2769 review, finding 1).
-func upperRoot(key string) (tree, root string) {
+// upperRoots returns, for key, the upload roots it is in, deepest first,
+// each "<base>/uploads/<id>/" (manifest.UploadRootsOf), and their trees,
+// "<base>/uploads/"; none for a key in none (the #2769 review, finding 1,
+// and round 2, finding 1).
+func upperRoots(key string) (roots, trees []string) {
 	for _, r := range manifest.UploadRootsOf(key) {
 		if !strings.HasPrefix(key, r) {
 			continue
@@ -384,9 +398,9 @@ func upperRoot(key string) (tree, root string) {
 		if !manifest.IsUploadIDSegment(id) {
 			continue
 		}
-		return strings.TrimSuffix(r, id+"/"), r
+		roots, trees = append(roots, r), append(trees, strings.TrimSuffix(r, id+"/"))
 	}
-	return "", ""
+	return roots, trees
 }
 
 // treeHolding returns a root of tree, an uploads/ tree of bucket, that holds
@@ -600,8 +614,7 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 // upperWhere says where o, in a root of another tree that holds no manifest
 // (prunedObject.upper), is, in bucket (the #2769 review, finding 1).
 func upperWhere(bucket string, o prunedObject) string {
-	tree, _ := upperRoot(o.key)
-	base := strings.TrimSuffix(tree, "uploads/")
+	base := strings.TrimSuffix(o.upperTree, "uploads/")
 	if o.upperLive != "" {
 		return fmt.Sprintf("in s3://%s/%s, the root of an upload of the dataset at s3://%s/%s, which holds no manifest, "+
 			"but whose upload s3://%s/%s does: that dataset's data, as a version a prune compacted names its pruned "+

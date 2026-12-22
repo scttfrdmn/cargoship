@@ -185,8 +185,10 @@ uploads/ tree that holds no manifest, as a balanced chunk's prior key under
 a prefix that ends in /uploads is in a root of the dataset one level up,
 while another root of that tree holds one: that dataset is stored, and the
 object may be its data, which a version a prune compacted names in roots
-that hold none. It asks that with a LIST of the tree, and one of each root
-in it until one holds a manifest, and names the root either way. An object
+that hold none. It asks that of each uploads/ tree the object is in, as
+a root of q/uploads/&lt;id&gt;/uploads/ is in one of q/uploads/ too, with a LIST
+of the tree, and one of each root in it until one holds a manifest, and
+names the root either way. An object
 another manifest names is kept, and the prune goes on. One in the root of an upload that holds no manifest, final or
 partial, is a version's a prune removed, which a version that prune
 compacted names, and is deleted; it asks that of each such root with a LIST
