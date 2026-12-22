@@ -1131,7 +1131,11 @@ stops accruing there:
   whose manifest is listed, final or partial (an interrupted upload's). A
   direct upload of a local copy of a CargoShip bucket stores
   `uploads/<x>/files/uploads/<y>/f.txt`, which is x's: deleting it closes x,
-  and leaves y open. A prefix may hold a segment named `uploads`
+  and leaves y open. An upload stored inside another's root, at
+  `<prefix>/uploads/<x>/nested`, whose open entry records that location, is
+  the exception: its objects there are its own
+  ([#2687](https://github.com/scttfrdmn/cargoship/issues/2687)). A prefix may
+  hold a segment named `uploads`
   (`uploads/2024/uploads/<x>/`), which isn't an upload. The one case it
   can't tell is an upload with no entry and no final or partial manifest
   that holds such a copy of an upload recorded with no location (before
@@ -1405,7 +1409,53 @@ cargoship budget reconcile --json
 ```
 
 It lists `<prefix>/uploads/` under the location of each open entry, and sums
-each upload's data objects by storage class. Every object under
+each upload's data objects by storage class. An upload stored inside another
+upload's root, at `<prefix>/uploads/<A>/nested` say, whose open entry records
+that location, is counted in the listing of that location, and its objects
+are left out of A's, as `delete` takes them
+([#2694](https://github.com/scttfrdmn/cargoship/issues/2694)). They are
+counted so only once the run has listed that location. Where S3 denied
+the run the listing of it, as it may another project's, A's listing can't
+tell the nested upload's objects from A's own. That holds for an upload
+nested deeper, inside one nested in A, too, whatever the run listed between
+them. The run then counts none of A's data there, and neither raises nor
+cuts A's entries: it skips them as `manifest_only`, with the reason `S3
+denied listing "<location>", where an upload stored inside its root is
+recorded, …`. They stay as booked until a
+run lists the location. That run books a deletion of A's own data
+meanwhile from its snapshot, late, which errs high, and growth of it from
+its snapshot on too, as any reconcile books growth, which errs low for as
+long as the location stays denied. One whose entry records no location
+(before v0.52.0) is still counted in A's.
+
+A run while the nested upload is still storing its objects, before its
+entry is recorded, counts them in A's entry, since nothing else stands for
+them yet. The first `--apply` after the nested upload records its entry
+leaves them out, and cuts A's entry by them as `resized`: booked as
+deleted, with their early deletion, once, which errs high. Where nothing
+of A's own is left in the class, A's entry is closed instead (`gone` or
+`class_closed`, or `moved_closed` where `--adopt` finds A moved), booked
+alike. The reason names the nested upload's objects. The ledger records
+no listing that would tell that cut from a deletion of A's own data, so it
+is booked as one, which errs high rather than low;
+[#2729](https://github.com/scttfrdmn/cargoship/issues/2729) is to record
+it.
+
+**Upgrading from v0.52.0 to v0.54.x.** A reconcile by one of those
+releases counted a nested upload's objects in A's entry even after the
+nested upload's entry was recorded, and opened an entry of A's for its
+manifest, so the ledger counted the nested upload twice. The ledger doesn't
+record which release measured A, so the first `reconcile --apply` after
+upgrading cuts those objects from A's entry as `resized`, booked as
+deleted, and closes A's entry for the manifest. Where their class has a
+minimum storage duration, the cut books an early deletion that didn't
+happen: once, which errs high. A dry run shows it first. The `resized`
+line of A's entry ends `… upload "<nested id>" stores N objects (… B) in
+its class inside its upload's root, which their entries count: where this
+entry counted them too, as a reconcile did while they were being stored,
+before those entries were recorded, or one before v0.55.0 did, the cut by
+them is booked as deleted, with its early deletion, once, which errs high`,
+followed by `early deletion $…` for the charge. Every object under
 `uploads/<id>/` is data except cargoship's manifests, partial manifests
 (`manifest.partial*`) and compaction backups (`*.pre-compact.bak`). That
 covers a chunked upload's `shard-N/` chunks and a direct upload's files,
@@ -1586,7 +1636,7 @@ zero-width space, shows as an escape.
 | `gone` | none of the upload's objects is stored where its entry is recorded, nor under another location listed that no other open entry of it is recorded under (`moved`) | a close of its entry at the snapshot |
 | `class_closed`, `class_opened` | the upload's data is in another class now | a close of the old class's entry, which charges the rest of that class's minimum storage duration, as S3 bills a transition, and a new entry in the class it is in now |
 | `counted_twice` | the upload's files under a prefix path.Join cleans (`s3://b/x/y` for `s3://b/x//y`) are counted by its entry where its final manifest is, which stands for them too, as `--adopt` opened one before v0.54.0 ([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)). Or an entry of the upload's record is in one class beside an entry reconcile opened (as `--adopt` does) while the record's had no location, which counts all of that class stored there, so the two count the same data ([#2532](https://github.com/scttfrdmn/cargoship/issues/2532)) | a close of its entry under the prefix cleaned, or a cut to what else is stored there; or a close of the record's entry. None of the files was deleted: where the entry counted nothing else, the close books no early deletion; where it counted more, the part counted there too is closed so, and only the rest books early deletion. Either is at the snapshot, so what the two entries counted before it stays counted twice. An entry priced on its raw size is judged by its objects, where it records them |
-| `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded |
+| `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded. The objects of an upload stored inside the upload's root (`<prefix>/uploads/<A>/nested`), which its own entry counts, are left out ([#2694](https://github.com/scttfrdmn/cargoship/issues/2694)): a cut by those this entry counted too is charged as deleted, once, which errs high, and the reason names them |
 | `located` | an entry with no location was matched by its upload ID to one location, where its upload's other open entries are recorded or a location listed holds the upload: one that holds it, or that a `--location` names | the location, so later runs check it unasked. It is reconciled with the upload's other entries there, as one upload |
 | `adopted` | with `--adopt`, data no open entry stands for | a new entry in the project named |
 | `moved_closed`, `moved_opened` | with `--adopt`, an upload moved outside CargoShip (`moved`, below) | a close of each of the project's entries of it when the move ended, which charges the rest of each one's minimum storage duration there, and a new entry for its data where it is now, per class, from when its copy there in that class began, or from when `--moved-at` dates the copy, or, for a copy made by S3 Replication, from the later of an earlier listing that found none of it there and its earliest LastModified there, the entries then closed at the snapshot ([bounded](#a-move-made-with-s3-replication)), at that location's region, in the project named: S3 bills a move as a copy there and a delete here ([moves](#an-upload-moved-outside-cargoship)) |

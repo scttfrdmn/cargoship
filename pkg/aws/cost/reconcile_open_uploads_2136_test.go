@@ -37,3 +37,25 @@ func TestManager_ReconcileOpenUploads(t *testing.T) {
 	assert.Empty(t, m.ReconcileOpenUploads(""), "no location is none")
 	assert.Empty(t, m.ReconcileOpenUploads("not a location"))
 }
+
+// TestManager_ReconcileOpenUploadsLeavesOutACarriedEntry pins the #2718
+// review's third finding, round 4. A carried entry stands for a project's
+// trimmed records, not an upload's data (#1275): reconcile never measures
+// it, nor closes it as gone, and a deletion's record never takes it to own
+// the objects under its upload's root (locatedOpenEntries). The upload of
+// an open carried entry at a location was one of ReconcileOpenUploads's,
+// which reconcile takes to own the objects of an upload nested in another's
+// root (#2694): their count left the outer upload's entry, and was counted
+// in none.
+func TestManager_ReconcileOpenUploadsLeavesOutACarriedEntry(t *testing.T) {
+	store, _ := localTestStore(t)
+	a := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 1)
+	carried := locatedEntry("f", "p", config.StorageClassStandard, gib, gib, 1)
+	carried.Origin = AccrualCarried
+	seedAccrual(t, store, a, carried)
+	m := testManager(t, store, nil)
+
+	assert.Equal(t, []string{"up-a"}, m.ReconcileOpenUploads(testLocation))
+	assert.False(t, carried.StandsForUpload(), "a carried entry stands for no upload's data")
+	assert.True(t, a.StandsForUpload())
+}
