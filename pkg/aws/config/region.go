@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,25 @@ import (
 // DefaultRegion is the region of last resort, used when nothing is configured
 // and the bucket's region can't be learned.
 const DefaultRegion = "us-east-1"
+
+// regionName is the shape of an AWS Region's name, in every partition (#2708):
+// two to four letters, one or two words, and a number. That is us-east-1,
+// ap-southeast-7 and il-central-1 in aws; us-gov-west-1 in aws-us-gov;
+// cn-northwest-1 in aws-cn; us-iso-east-1, us-isob-east-1, us-isof-south-1 and
+// eu-isoe-west-1 in the ISO partitions; and eusc-de-east-1 in the European
+// Sovereign Cloud. The SDK's FIPS pseudo-regions (fips-us-gov-west-1,
+// us-gov-west-1-fips) and its global ones (aws-global, aws-us-gov-global,
+// aws-iso-b-global) fit too. It is a shape, not a list, so a Region AWS opens
+// later fits it.
+var regionName = regexp.MustCompile(`^(fips-)?[a-z]{2,4}(-[a-z]+){1,2}-[0-9]+(-fips)?$|^aws(-[a-z]+)*-global$`)
+
+// IsRegionName reports whether name has the shape of an AWS Region's name
+// (regionName, #2708). "12", "us-east" and "US-EAST-1" don't: the SDK sent
+// each on, and a command failed at its first request, against
+// s3.12.amazonaws.com, with a DNS error that never named the region.
+func IsRegionName(name string) bool {
+	return regionName.MatchString(name)
+}
 
 // bucketRegionHeader is the header S3 puts on HeadBucket answers and on its
 // wrong-region errors (301, and 400/403 too), naming the bucket's region.

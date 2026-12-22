@@ -26,6 +26,9 @@ type DirectFileRecord struct {
 	// tar header to carry them, so without them a restore had no mode to apply
 	// and gave every file 0644 (#1241).
 	Mode uint32
+	// ETag is the ETag S3 returned for the PUT (FileEntry.ObjectETag, #2700),
+	// or "" when it returned none.
+	ETag string
 }
 
 // RecordDirect records r, the object a direct upload stored for the file at
@@ -57,6 +60,9 @@ func (b *Builder) RecordDirect(path string, r DirectFileRecord) {
 	f.ModTime = r.ModTime
 	mode := r.Mode
 	f.Mode = &mode
+	// #2700: the object's, as this PUT stored it. "" too, as an ETag an
+	// earlier PUT returned doesn't describe this one's object.
+	f.ObjectETag = r.ETag
 }
 
 // RecordedMode returns the Unix mode bits e records and whether it records

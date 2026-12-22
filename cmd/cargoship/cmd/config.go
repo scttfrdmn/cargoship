@@ -207,6 +207,31 @@ func generateConfig() error {
 	return nil
 }
 
+// regionEndpointSet reports whether an S3 endpoint is set for the AWS
+// profile the commands take with settings (s3EndpointSet, #2708).
+func regionEndpointSet(settings *config.FileSettings) bool {
+	cfg, _ := endpointConfig(fileProfile(settings))
+	return s3EndpointSet(cfg)
+}
+
+// regionShadow says what sets the region the commands take before
+// settings' aws.region, "AWS_REGION sets \"us-west-2\"", or is "" when
+// nothing does (#2708 review): the SDK chain, AWS_REGION, then
+// AWS_DEFAULT_REGION, then the profile's region, beats the config file
+// (loadAWSConfig). --region beats them all, but config --validate has none.
+func regionShadow(settings *config.FileSettings) string {
+	cfg, source := endpointConfig(fileProfile(settings))
+	if source != cargoconfig.RegionFromSDK {
+		return ""
+	}
+	for _, v := range []string{"AWS_REGION", "AWS_DEFAULT_REGION"} {
+		if os.Getenv(v) != "" {
+			return fmt.Sprintf("%s sets %q", v, cfg.Region)
+		}
+	}
+	return fmt.Sprintf("the AWS profile sets %q", cfg.Region)
+}
+
 // validateConfig is config --validate: it checks the config file as the
 // commands check it, and refuses, exit 2, exactly the files one of them
 // refuses to run with (#2616). It used LoadConfig's own decode and checks,
@@ -250,11 +275,26 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 
 	// Validate AWS Configuration
 	fmt.Println("AWS Configuration:")
-	if settings.Region == "" {
+	switch {
+	case settings.Region == "":
 		// #989: optional; commands use AWS_REGION / the profile, else the
 		// bucket's own region.
 		fmt.Println("  ℹ️  Region: Not set (commands use AWS_REGION / your profile, else the bucket's region)")
-	} else {
+	case !cargoconfig.IsRegionName(settings.Region) && !regionEndpointSet(settings):
+		// #2708: as a command that takes its region from the file warns of
+		// it (warnRegionShape). #2708 review: a warning, as the commands
+		// run with it, and one that says when the region the commands take
+		// is another (regionShadow). An unquoted number or boolean, which
+		// they refuse, was refused above (CheckConfigFile).
+		why := fmt.Sprintf("aws.region %q isn't %s", settings.Region, regionShapeHelp)
+		note := "not an AWS Region's name"
+		if by := regionShadow(settings); by != "" {
+			why += "; commands don't use it now, as " + by
+			note += "; unused, as " + by
+		}
+		warnings = append(warnings, why)
+		fmt.Printf("  ⚠️  Region: %s (%s)\n", settings.Region, note)
+	default:
 		fmt.Printf("  ✅ Region: %s\n", settings.Region)
 	}
 

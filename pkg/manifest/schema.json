@@ -83,6 +83,7 @@
         "total_parts": { "type": "integer" },
         "archive_offset": { "type": "integer", "description": "Byte offset of this file's data within the chunk's uncompressed tar stream (format 2.1, #436)." },
         "mode": { "type": "integer", "description": "Unix mode bits of the source file, as a tar header records them (permission bits plus setuid, setgid, sticky). Written by direct uploads since v0.47.0 (#1241); absent means not recorded, and 0 is a recorded mode 0000 (written since v0.48.0, #1342)." },
+        "object_etag": { "type": "string", "description": "The ETag S3 returned for the PUT that stored a direct upload's object, quotes included (#2700, since v0.55.0). A resume skips sending the file again only while S3 lists the object at this ETag. Omitted on a chunked file, and where the store returned none." },
         "checksum": { "type": "string" },
         "content_hash": { "type": "string" },
         "metadata": { "type": ["object", "null"] },
