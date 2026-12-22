@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -192,10 +193,12 @@ read after, and balance without the flag, refuses. It reads the default then
 (s3:GetEncryptionConfiguration), and a dry run says --execute would refuse,
 exit 1. A run the flag lets nothing through is as one without it. A version the upload builds on that a release before v0.44.0
 stored under /PREFIX/uploads/ is read there, as sync reads it; one that
-can't be read at all is refused, as sync refuses it, and no flag gets past
-that: store that version's manifest again, or write a full version (sync
---force). This costs a GET of each manifest the version builds on, and a
-HEAD or two of each version's data.
+isn't there, or isn't a manifest the chain can use, is refused, as sync
+refuses it, and no flag gets past that: store that version's manifest
+again, or write a full version (sync --force). A read of one that S3 or KMS
+fails, as when it refuses or throttles it, is no refusal: the run fails with
+that error, exit 1, a dry run too. This costs a GET of each manifest the
+version builds on, and a HEAD or two of each version's data.
 
 Since v0.55.0, --execute also judges each chunk it moves files out of, by
 the HEAD that reads its storage class before anything is written, and
@@ -382,12 +385,16 @@ func runBalance(cmd *cobra.Command, args []string) error {
 
 	// #2614: and the version's chain is one a read trusts, before anything
 	// is planned or written. --execute and --repair --execute refuse; a dry
-	// run says the run would be refused.
+	// run says the run would be refused. The #2641 review, round 8, 2: a
+	// read of the chain S3 or KMS failed is no refusal, but the run's error,
+	// in a dry run too.
 	var untrusted error
 	var trusted bool
 	if balanceExecute || balanceDryRun || balanceRepair {
+		var unread *balanceChainUnread
 		if trusted, untrusted = judgeBalanceChain(ctx, cmd.ErrOrStderr(), s3Client, kmsClient, bucket, prefix, m, src,
-			balanceTrust, balanceTrustKeys, balanceRepair); untrusted != nil && balanceExecute {
+			balanceTrust, balanceTrustKeys, balanceRepair); untrusted != nil &&
+			(balanceExecute || errors.As(untrusted, &unread)) {
 			return untrusted
 		}
 	}
@@ -503,6 +510,11 @@ func runBalance(cmd *cobra.Command, args []string) error {
 // it is judged by. trust is --trust-plaintext-manifest, trustKeys
 // --trust-manifest-key. warn gets the guard's notes.
 //
+// The #2641 review, round 8, 2: a read of the chain that S3 or KMS failed
+// (chainReadFailed), as when it refuses or throttles it, says nothing of the
+// manifest, and its error is a *balanceChainUnread, not that refusal, whose
+// advice is for a manifest that is gone or isn't one.
+//
 // The #2641 review: trust takes a plaintext manifest as genuine for what a
 // read of it does, and balance doesn't write on that word over data under a
 // KMS key, as the guard finds it stored (ManifestStorageGuard.DataKey),
@@ -522,6 +534,10 @@ func judgeBalanceChain(ctx context.Context, warn io.Writer, s3Client *s3.Client,
 	j := newChainJudge(s3Client, kmsClient, bucket, prefix, trust, trustKeys)
 	srcs := map[string]manifest.ManifestSource{m.UploadID: src}
 	chain, err := j.resolve(ctx, m, srcs, nil)
+	if err != nil && chainReadFailed(err) {
+		return false, &balanceChainUnread{err: fmt.Errorf("unable to balance %s, so nothing was changed: a read of "+
+			"its version chain, which balance judges as a read does before it writes, failed: %w", m.UploadID, err)}
+	}
 	if err != nil {
 		return false, fmt.Errorf("refusing to balance %s, so nothing was changed: its version chain, which balance "+
 			"judges as a read does before it writes, can't be read: %w. No flag gets past this: store that "+
@@ -539,6 +555,50 @@ func judgeBalanceChain(ctx context.Context, warn io.Writer, s3Client *s3.Client,
 		return plaintext || keys, nil
 	}
 	return true, balanceKMSRefusal(ctx, g, bucket, m)
+}
+
+// balanceChainUnread is judgeBalanceChain's error for a read of the version
+// chain that S3 or KMS failed (chainReadFailed): the run's error, in a dry
+// run and --repair as with --execute, and no refusal (the #2641 review,
+// round 8, 2).
+type balanceChainUnread struct{ err error }
+
+// Error implements error.
+func (e *balanceChainUnread) Error() string { return e.err.Error() }
+
+// Unwrap returns the read's error.
+func (e *balanceChainUnread) Unwrap() error { return e.err }
+
+// chainReadFailed reports whether err, from reading a version chain, is a
+// read S3 or KMS failed rather than a fault of a manifest it reads: S3 or
+// KMS refused, throttled or failed the request, the network failed it, or
+// the run was cancelled. A manifest that isn't there (manifest.IsNotFound),
+// or is there but isn't one the chain can use (it doesn't decode, KMS finds
+// its ciphertext isn't its key's, or it records another upload or dataset),
+// is the manifest's fault. S3 answers a GET of a key that isn't there with
+// AccessDenied to a role without s3:ListBucket, so a refusal says nothing of
+// the manifest either.
+func chainReadFailed(err error) bool {
+	if manifest.IsNotFound(err) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "InvalidCiphertextException", "IncorrectKeyException":
+			return false // KMS: the data key isn't the key's
+		}
+		return true
+	}
+	var opErr *smithy.OperationError
+	return errors.As(err, &opErr)
 }
 
 // balanceKMSRefusal refuses balance --execute of m when g, the guard that

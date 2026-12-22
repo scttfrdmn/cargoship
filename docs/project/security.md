@@ -773,7 +773,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   the manifest outside it, which every read after, and balance without the
   flag, refuses. A run the flag let nothing through is as one without it. A version the upload builds
   on is read as `sync` reads it, under the rooted prefix too (#2486). One that
-  can't be read is refused, as `sync` refuses it, and no flag gets past that.
+  isn't there, or isn't a manifest the chain can use, is refused, as `sync`
+  refuses it, and no flag gets past that. A read of one that S3 or KMS fails,
+  as when it refuses or throttles it, says nothing of the manifest: the run
+  fails with that error, exit `1`, a dry run too, and no refusal.
 - **Chunks `balance` moves.** The guard judges an upload by a few of its
   objects. Since v0.55.0 `balance --execute` also judges every chunk it moves
   files out of, by the HEAD that reads its storage class before it writes
