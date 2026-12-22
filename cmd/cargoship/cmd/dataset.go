@@ -50,7 +50,8 @@ read-only; 'prune' performs destructive, irreversible garbage collection.`,
 }
 
 func newDatasetPruneCmd() *cobra.Command {
-	var region, datasetID, kmsKeyID string
+	var region, datasetID string
+	var kmsKeyIDs []string
 	var keepLast int
 	var dryRun, force, allowMixed, allowDropping, acceptUnresolved, trustPlaintext, allowOutside bool
 	cmd := &cobra.Command{
@@ -163,11 +164,12 @@ is under one, as its manifest is stored, with that object's algorithm and
 Bucket Key setting: not the key the manifest's content records, which
 whoever wrote it chose. Where none of the data it names is found under a KMS
 key, none found and none named too, and that manifest is under a key that is
-neither the one --kms-key-id names (by default the config file's
-storage.kms_key_id) nor the bucket's default encryption's, prune refuses,
-exit 1, before it stores anything, in a dry run too, and names the key: only
-whoever stored that manifest vouches for that key, and the compaction and its
-backup could be read only while that key's owner let you (#2697). It reads
+none of the operator's: those --kms-key-id names (repeatable, or
+comma-separated), the config file's storage.kms_key_id, and the bucket's
+default encryption's, prune refuses, exit 1, before it stores anything, in
+a dry run too, and names the key: only whoever stored that manifest vouches
+for that key, and the compaction and its backup could be read only while
+that key's owner let you (#2697). It reads
 the bucket's default encryption then (s3:GetEncryptionConfiguration), and
 resolves an alias with kms:DescribeKey, or, where that fails, by a data
 key generated under it (kms:GenerateDataKey, which a store under the key
@@ -461,12 +463,9 @@ held to the same promise; one built on any other records neither, as before.`,
 			// stored again under the dataset's key, and their data deleted.
 			// The #2697 review: the KMS keys the operator vouches for, which
 			// a compaction stored as its manifest is may be stored under.
-			keyFrom := "--kms-key-id"
-			if !cmd.Flags().Changed("kms-key-id") {
-				kmsKeyID, keyFrom = userSettings().KMSKeyID, "storage.kms_key_id in the config file"
-			}
+			// Round 3, 3: each --kms-key-id names, and storage.kms_key_id.
 			trust := newPruneTrust(s3Client, kmsClient, bucket, prefix, trustPlaintext,
-				newPruneKeys(s3Client, kmsClient, bucket, kmsKeyID, keyFrom))
+				newPruneKeys(s3Client, kmsClient, bucket, operatorKeys(kmsKeyIDs, userSettings().KMSKeyID)...))
 			if err := trust.judgeKept(ctx, cmd.ErrOrStderr(), datasetID, plan.Keep, plan.CompactIDs, fetch,
 				sources); err != nil {
 				return err
@@ -778,11 +777,12 @@ held to the same promise; one built on any other records neither, as before.`,
 		"Compact a kept version whose chain's versions were uploaded from different source directories into one manifest "+
 			"(restore then refuses it, and readers warn, without the same flag)")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #2614
-	cmd.Flags().StringVar(&kmsKeyID, "kms-key-id", "",
-		"The KMS key (ID, ARN or alias) the dataset's writers store it under, as sync's --kms-key-id names it; "+
-			"default: the config file's storage.kms_key_id. Prune stores a compaction as before. Where none of the data "+
-			"it names is under a KMS key, it stores it under the key its manifest is stored under only when that is "+
-			"this key or the bucket's default encryption's, and refuses otherwise (#2697)")
+	cmd.Flags().StringSliceVar(&kmsKeyIDs, "kms-key-id", nil,
+		"A KMS key (ID, ARN or alias) the dataset's writers store it under, as sync's --kms-key-id names it; "+
+			"repeatable, or comma-separated, and added to the config file's storage.kms_key_id. Prune stores a "+
+			"compaction as before. Where none of the data it names is under a KMS key, it stores it under the key its "+
+			"manifest is stored under only when that is one of these keys or the bucket's default encryption's, and "+
+			"refuses otherwise (#2697)")
 	cmd.Flags().BoolVar(&allowOutside, "allow-outside-objects", false,
 		"Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, which prune "+
 			"otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>. Check the manifests are "+
@@ -1717,7 +1717,7 @@ type judgedChain struct {
 func newPruneTrust(s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string, plaintext bool,
 	keys *pruneKeys) pruneTrust {
 	if keys == nil {
-		keys = newPruneKeys(s3Client, kmsClient, bucket, "", "--kms-key-id")
+		keys = newPruneKeys(s3Client, kmsClient, bucket)
 	}
 	return pruneTrust{judge: newChainJudge(s3Client, kmsClient, bucket, prefix, plaintext, nil),
 		judged: map[string]judgedChain{}, keys: keys}

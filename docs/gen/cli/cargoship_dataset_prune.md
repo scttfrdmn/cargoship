@@ -111,11 +111,12 @@ is under one, as its manifest is stored, with that object's algorithm and
 Bucket Key setting: not the key the manifest's content records, which
 whoever wrote it chose. Where none of the data it names is found under a KMS
 key, none found and none named too, and that manifest is under a key that is
-neither the one --kms-key-id names (by default the config file's
-storage.kms_key_id) nor the bucket's default encryption's, prune refuses,
-exit 1, before it stores anything, in a dry run too, and names the key: only
-whoever stored that manifest vouches for that key, and the compaction and its
-backup could be read only while that key's owner let you (#2697). It reads
+none of the operator's: those --kms-key-id names (repeatable, or
+comma-separated), the config file's storage.kms_key_id, and the bucket's
+default encryption's, prune refuses, exit 1, before it stores anything, in
+a dry run too, and names the key: only whoever stored that manifest vouches
+for that key, and the compaction and its backup could be read only while
+that key's owner let you (#2697). It reads
 the bucket's default encryption then (s3:GetEncryptionConfiguration), and
 resolves an alias with kms:DescribeKey, or, where that fails, by a data
 key generated under it (kms:GenerateDataKey, which a store under the key
@@ -288,7 +289,7 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
       --force                      Skip the confirmation prompt
   -h, --help                       help for prune
       --keep-last int              Keep the newest N versions; delete older ones (required, >= 1)
-      --kms-key-id string          The KMS key (ID, ARN or alias) the dataset's writers store it under, as sync's --kms-key-id names it; default: the config file's storage.kms_key_id. Prune stores a compaction as before. Where none of the data it names is under a KMS key, it stores it under the key its manifest is stored under only when that is this key or the bucket's default encryption's, and refuses otherwise (#2697)
+      --kms-key-id strings         A KMS key (ID, ARN or alias) the dataset's writers store it under, as sync's --kms-key-id names it; repeatable, or comma-separated, and added to the config file's storage.kms_key_id. Prune stores a compaction as before. Where none of the data it names is under a KMS key, it stores it under the key its manifest is stored under only when that is one of these keys or the bucket's default encryption's, and refuses otherwise (#2697)
   -r, --region string              AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --trust-plaintext-manifest   Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
 ```

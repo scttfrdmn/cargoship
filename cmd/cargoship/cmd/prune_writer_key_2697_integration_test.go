@@ -575,3 +575,83 @@ func TestPrune_ATrustedRunHEADsTheVersionsManifestNoMoreThanBefore(t *testing.T)
 	require.NoError(t, err, "a HEAD of the head's manifest the plan didn't make before failed the run:\n%s", out)
 	assert.Equal(t, int32(1), heads.Load(), "the dry run HEADs the head's manifest once, to find it to back up")
 }
+
+// TestPrune_VouchesForEveryKeyTheOperatorNames pins the #2697 review, round
+// 3, 3. --kms-key-id took one key, and replaced storage.kms_key_id. A run
+// that compacts two kept versions, each over data outside KMS, whose
+// manifests are under two keys of the operator's, the config file's and
+// another, was refused for the config's key once the flag named the other,
+// as the refusal for that one advised. The flag now takes more than one
+// key, repeated or comma-separated, and adds to the config file's.
+func TestPrune_VouchesForEveryKeyTheOperatorNames(t *testing.T) {
+	for i, tc := range []struct {
+		name string
+		// vouch names the keys the run vouches for: k1 is the key the head's
+		// manifest is under, k2 the fork's.
+		vouch func(t *testing.T, k1, k2 string) []string
+		// refuses is set when the run vouches for k2 alone, and is refused
+		// for k1.
+		refuses bool
+	}{
+		{name: "storage.kms_key_id and --kms-key-id", vouch: func(t *testing.T, k1, k2 string) []string {
+			configKey2697(t, k1)
+			return []string{"--kms-key-id", k2}
+		}},
+		{name: "--kms-key-id twice", vouch: func(_ *testing.T, k1, k2 string) []string {
+			return []string{"--kms-key-id", k2, "--kms-key-id", k1}
+		}},
+		{name: "--kms-key-id, comma-separated", vouch: func(_ *testing.T, k1, k2 string) []string {
+			return []string{"--kms-key-id", k2 + "," + k1}
+		}},
+		{name: "--kms-key-id naming one of the keys", vouch: func(_ *testing.T, _, k2 string) []string {
+			return []string{"--kms-key-id", k2}
+		}, refuses: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t) // KMS: skips without the emulator
+			prefix := "compaction-two-keys-2697-" + string(rune('a'+i))
+			v1, head := e.plainDataset2697(t, prefix)
+			// A fork of the head off v1, as a writer racing it stores one: with
+			// --keep-last 2 both are kept, and each is compacted (#1019).
+			fork := *head
+			fork.UploadID = fmt.Sprintf("20991231-%016d", 26970+i)
+			fork.CreatedAt = head.CreatedAt.Add(time.Hour)
+			fork.VersionOrdinal = head.VersionOrdinal + 1
+			require.Equal(t, v1.UploadID, fork.PreviousManifestID)
+			body, err := fork.ToJSONCompressed()
+			require.NoError(t, err)
+			k1, k2 := e.newKey(t), e.newKey(t)
+			e.storeAgain2697(t, prefix, head.UploadID, nil, k1)
+			e.storeAgain2697(t, prefix, fork.UploadID, body, k2)
+			args := append([]string{"--keep-last", "2"}, tc.vouch(t, k1, k2)...)
+
+			if tc.refuses {
+				before := e.keys(t, prefix)
+				for _, dry := range []bool{true, false} {
+					run := args
+					if dry {
+						run = append(slices.Clone(args), "--dry-run")
+					}
+					out, err := e.prune2614(t, prefix, head.DatasetID, run...)
+					t.Log(out)
+					require.Error(t, err, "dry run %v:\n%s", dry, out)
+					assert.Equal(t, ExitError, ExitCode(err), "dry run %v", dry)
+					assert.ErrorContains(t, err, "under KMS key "+k1, "dry run %v", dry)
+					assert.ErrorContains(t, err, "--kms-key-id "+k1, "dry run %v", dry)
+				}
+				assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+				return
+			}
+			out, err := e.prune2614(t, prefix, head.DatasetID, append(slices.Clone(args), "--dry-run")...)
+			t.Log(out)
+			require.NoError(t, err, "dry run:\n%s", out)
+			out, err = e.prune2614(t, prefix, head.DatasetID, args...)
+			t.Log(out)
+			require.NoError(t, err, out)
+			assert.Equal(t, 2, strings.Count(out, "Compacted upload"), "each kept version is compacted:\n%s", out)
+			assert.Equal(t, k1, e.manifestSSEKey(t, prefix, head.UploadID), "under the key the operator vouches for")
+			assert.Equal(t, k2, e.manifestSSEKey(t, prefix, fork.UploadID), "under the key the operator vouches for")
+			assert.Equal(t, []string{head.UploadID, fork.UploadID}, versionsUnder(t, e, prefix), "v1 is pruned")
+		})
+	}
+}

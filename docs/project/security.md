@@ -663,10 +663,11 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   that object's algorithm (`aws:kms:dsse` too) and Bucket Key setting. Where
   none of the data it names is found under a KMS key, none found and none
   named too (as for a version that tombstones every file), and that
-  manifest is under a key that is neither the one `--kms-key-id` names (by
-  default the config file's `storage.kms_key_id`) nor the bucket's default
-  encryption's, prune refuses before it stores anything, in a dry run too,
-  and names the key. Only whoever stored that manifest vouches for that key,
+  manifest is under a key that is none of the operator's, prune refuses
+  before it stores anything, in a dry run too, and names the key. The
+  operator's keys are those `--kms-key-id` names (repeatable, or
+  comma-separated), the config file's `storage.kms_key_id`, which the flag
+  adds to, and the bucket's default encryption's. Only whoever stored that manifest vouches for that key,
   and the compaction, the one manifest of the versions prune deletes, and its
   backup could be read only while that key's owner let you
   ([#2697](https://github.com/scttfrdmn/cargoship/issues/2697)). Prune reads
