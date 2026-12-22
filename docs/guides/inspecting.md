@@ -474,7 +474,9 @@ upload under its prefix: `refusing to rebalance: 1 entry of the manifest
 names an object whose key names no upload under its prefix (uploads/<id>/):
 …` (`UnattributedEntries` and `UnattributedKeys` in `--format json`). It
 can't tell whether such an entry is the version's own or another version's,
-and it deletes the chunks it vacates. A direct upload is not refused: a
+and it deletes the chunks it vacates. The analysis's counts leave such entries
+out, so its status is `❔ UNKNOWN`, and `--format json`'s `IsBalanced` is
+`false`. A direct upload is not refused: a
 balance moves none of its files. Since v0.55.0 a compaction records itself in
 its manifest (`compaction`), which `balance` reads, and says so where it
 changes whose an entry is: `🔗 dataset prune compacted <id> (its manifest
