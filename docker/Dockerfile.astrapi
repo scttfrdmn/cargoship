@@ -72,9 +72,11 @@ FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25d
 # curl and inotify-tools are gone with the features that needed them — the
 # healthcheck (#348) and the FileWatcher deleted in #347.
 #
-# `apk upgrade` first: the pinned alpine:3.24 snapshot ships openssl 3.5.7-r0
-# (Trivy HIGH); 3.5.8-r0 is already in the v3.24 branch, so upgrading at build
-# time clears it and any later base-package fixes despite the lagging digest.
+# `apk upgrade` first: a pinned alpine digest lags its release branch. The
+# alpine:3.24 snapshot pinned when this was written shipped openssl 3.5.7-r0
+# (Trivy HIGH) while 3.5.8-r0 was in the v3.24 branch, so upgrading at build time
+# clears such fixes, and any later base-package ones, despite the lagging digest,
+# whichever alpine release the FROM above names.
 RUN apk upgrade --no-cache \
     && apk add --no-cache \
     ca-certificates \
