@@ -217,9 +217,12 @@ when one it would delete is outside the uploads/<id>/ of every version it
 removes and no other manifest here names it, and S3 stores it (a HEAD of
 it), at the key a manifest names or at another key prune deletes such an
 object at, its pre-#1012 twin or its copy under the prefix with its //
-collapsed: in no upload's root, another upload's manifest object, or in the
-root of an upload whose manifest is stored there, at any depth under the
-prefix, as another dataset's at PREFIX/<sub>/uploads/<id>/ is. A direct upload before v0.31.0
+collapsed, or, for a chunk in those roots, the key a release before #1637
+read it at when that is outside them and the chunk isn't at its key
+(https://github.com/scttfrdmn/cargoship/issues/2734): in no upload's root,
+another upload's manifest object, or in the root of an upload whose
+manifest is stored there, at any depth under the prefix, as another
+dataset's at PREFIX/<sub>/uploads/<id>/ is. A direct upload before v0.31.0
 stored each file at <prefix>/<path>: once you have checked that the
 manifests are genuine, --allow-outside-objects deletes those in no upload's
 root with the versions, and names each, in a dry run too. It never deletes
@@ -762,7 +765,8 @@ held to the same promise; one built on any other records neither, as before.`,
 			"(restore then refuses it, and readers warn, without the same flag)")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #2614
 	cmd.Flags().BoolVar(&allowOutside, "allow-outside-objects", false,
-		"Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, which prune "+
+		"Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, at their keys "+
+			"or at the keys a release before #1637 read their chunks at, which prune "+
 			"otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>. Check the manifests are "+
 			"genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose "+
 			"manifest is stored in its root, at any depth under the prefix: those are left in place")
