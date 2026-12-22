@@ -112,14 +112,28 @@ then ran with no budget enforced.
 CargoShip searches these paths in order and uses the first that exists:
 
 1. `~/.cargoship.yaml`
-2. `~/.config/cargoship/.cargoship.yaml`
-3. `./.cargoship.yaml` (current directory)
+2. `$XDG_CONFIG_HOME/cargoship/.cargoship.yaml`, or
+   `~/.config/cargoship/.cargoship.yaml` when `XDG_CONFIG_HOME` is unset (or
+   isn't an absolute path)
+3. `./.cargoship.yaml` (current directory), only when you own it and no one
+   else can write to it
 
 `.cargoship.yml` is accepted in each location too. Only the first file found is
 used; files are not merged. So a project-local `./.cargoship.yaml` is read only
-on a machine with neither `~/.cargoship.yaml` nor
-`~/.config/cargoship/.cargoship.yaml`; where either exists, the local file is
-ignored. `cargoship config --show` prints the file in use.
+on a machine with neither `~/.cargoship.yaml` nor a file in the user config
+directory; where either exists, the local file is ignored. `cargoship config
+--show` prints the file in use.
+
+A config file sets the bucket, the endpoint and the KMS key commands use, so
+since v0.55.0 a `./.cargoship.yaml` is read only when it is safe to, as git
+does a repository's configuration under `safe.directory`
+([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)). On Linux and
+macOS it must be owned by the user CargoShip runs as, and not writable by its
+group or others (`chmod go-w .cargoship.yaml`). On Windows it must be owned by
+that user, or by the Administrators group when CargoShip runs elevated; its
+ACL isn't checked. A file that fails is skipped with one warning that names it
+and says why, and the search goes on. A shared project tree, or `/tmp`, can't
+set your settings that way.
 
 `--file` points `cargoship config` (for `--show`, `--validate` and `--edit`) at an
 explicit file. Other commands have no flag for this: they always use the search

@@ -1,0 +1,118 @@
+//go:build unix
+
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestResolveConfigFile_SkipsAWorkingDirConfigOthersCanWrite pins #2709. A
+// .cargoship.yaml in the working directory was read whoever wrote it, so a
+// directory others can write to, a shared project tree or /tmp, could set
+// the bucket, the endpoint or the KMS key of every command run there. It is
+// read now only when its group and others can't write to it, as git's
+// safe.directory has it for a repository, and one that isn't is skipped
+// with a warning that names it, with why and what to do. A .yml beside it
+// that passes is read; a home config, searched first, wins with no warning.
+func TestResolveConfigFile_SkipsAWorkingDirConfigOthersCanWrite(t *testing.T) {
+	for _, tc := range []struct {
+		mode os.FileMode
+		read bool
+	}{{0o600, true}, {0o644, true}, {0o400, true}, {0o664, false}, {0o646, false}, {0o666, false}, {0o620, false}} {
+		t.Run(tc.mode.String(), func(t *testing.T) {
+			_, cwd := isolate(t)
+			p := filepath.Join(cwd, ".cargoship.yaml")
+			touch(t, p)
+			require.NoError(t, os.Chmod(p, tc.mode))
+			got, w, err := ResolveConfigFile("")
+			require.NoError(t, err)
+			if tc.read {
+				assert.Equal(t, filepath.Join(".", ".cargoship.yaml"), got)
+				assert.Empty(t, w)
+				return
+			}
+			assert.Empty(t, got, "a config others can write to is read")
+			abs, err := filepath.Abs(".cargoship.yaml")
+			require.NoError(t, err)
+			for _, want := range []string{"skipping " + abs + ": ", "read only when you own it and no one else can write to it",
+				"its group or others can write to it (mode " + octal(tc.mode) + ")", "chmod go-w", "#2709"} {
+				assert.Contains(t, w, want)
+			}
+			got, err = WriteTarget("")
+			require.NoError(t, err)
+			assert.NotEqual(t, filepath.Join(".", ".cargoship.yaml"), got, "setup and config --edit write the skipped file")
+		})
+	}
+
+	t.Run("a .yml beside it", func(t *testing.T) {
+		_, cwd := isolate(t)
+		touch(t, filepath.Join(cwd, ".cargoship.yaml"))
+		require.NoError(t, os.Chmod(filepath.Join(cwd, ".cargoship.yaml"), 0o666))
+		touch(t, filepath.Join(cwd, ".cargoship.yml"))
+		got, w, err := ResolveConfigFile("")
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(".", ".cargoship.yml"), got)
+		assert.Contains(t, w, ".cargoship.yaml: ", "the skipped .yaml is named")
+	})
+
+	t.Run("both skipped", func(t *testing.T) {
+		_, cwd := isolate(t)
+		for _, name := range []string{".cargoship.yaml", ".cargoship.yml"} {
+			touch(t, filepath.Join(cwd, name))
+			require.NoError(t, os.Chmod(filepath.Join(cwd, name), 0o666))
+		}
+		got, w, err := ResolveConfigFile("")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		assert.Equal(t, 2, strings.Count(w, "skipping "), "one warning naming both: %s", w)
+	})
+
+	t.Run("a home config", func(t *testing.T) {
+		home, cwd := isolate(t)
+		touch(t, filepath.Join(cwd, ".cargoship.yaml"))
+		require.NoError(t, os.Chmod(filepath.Join(cwd, ".cargoship.yaml"), 0o666))
+		touch(t, filepath.Join(home, ".cargoship.yaml"))
+		got, w, err := ResolveConfigFile("")
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(home, ".cargoship.yaml"), got)
+		assert.Empty(t, w, "the working directory isn't searched")
+	})
+
+	t.Run("an explicit path", func(t *testing.T) {
+		_, cwd := isolate(t)
+		p := filepath.Join(cwd, "cargoship.yaml")
+		touch(t, p)
+		require.NoError(t, os.Chmod(p, 0o666))
+		got, w, err := ResolveConfigFile(p)
+		require.NoError(t, err)
+		assert.Equal(t, p, got, "a path the user names is read")
+		assert.Empty(t, w)
+	})
+}
+
+// octal is mode's permission bits as the warning gives them, 0664.
+func octal(mode os.FileMode) string {
+	const digits = "01234567"
+	m := uint32(mode.Perm())
+	return "0" + string(digits[m>>6&7]) + string(digits[m>>3&7]) + string(digits[m&7])
+}
+
+// TestModeReason pins the rule untrustedConfig applies (#2709): a file the
+// reader doesn't own, whatever its mode, and one whose group or others can
+// write to it, aren't read, each with what to do.
+func TestModeReason(t *testing.T) {
+	assert.Empty(t, modeReason(0o644, 501, 501))
+	assert.Empty(t, modeReason(0o600, 0, 0))
+	assert.Equal(t, "it is owned by uid 502, not by you (uid 501): move its settings to ~/.cargoship.yaml if you trust them",
+		modeReason(0o600, 502, 501))
+	assert.Contains(t, modeReason(0o600, 0, 501), "owned by uid 0", "root's file, read by another user")
+	assert.Equal(t, "its group or others can write to it (mode 0664): run chmod go-w on it to have it read",
+		modeReason(0o664, 501, 501))
+	assert.Contains(t, modeReason(0o602, 501, 501), "(mode 0602)")
+}

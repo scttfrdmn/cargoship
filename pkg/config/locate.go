@@ -24,13 +24,35 @@ var yamlExts = []string{".yaml", ".yml"}
 var otherExts = []string{".json", ".toml", ".hcl", ".tfvars", ".ini", ".env", ".dotenv", ".properties", ".props", ".prop"}
 
 // SearchDirs returns the directories searched for .cargoship.yaml, in order:
-// the home directory, ~/.config/cargoship, then the working directory.
+// the home directory, the user config directory's cargoship
+// ($XDG_CONFIG_HOME/cargoship, or ~/.config/cargoship), then the working
+// directory.
+//
+// #2709: XDG_CONFIG_HOME was ignored, and ~/.config/cargoship searched
+// whatever it said.
 func SearchDirs() []string {
 	var dirs []string
-	if home, err := os.UserHomeDir(); err == nil {
-		dirs = append(dirs, home, filepath.Join(home, ".config", "cargoship"))
+	home, err := os.UserHomeDir()
+	if err == nil {
+		dirs = append(dirs, home)
+	}
+	if cfg := userConfigDir(home); cfg != "" {
+		dirs = append(dirs, filepath.Join(cfg, "cargoship"))
 	}
 	return append(dirs, ".")
+}
+
+// userConfigDir returns XDG_CONFIG_HOME when it is an absolute path, else
+// .config in home, and "" when home is "" too. The XDG Base Directory spec
+// has a relative XDG_CONFIG_HOME ignored, as it is here.
+func userConfigDir(home string) string {
+	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" && filepath.IsAbs(x) {
+		return x
+	}
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".config")
 }
 
 // ResolveConfigFile decides which config file to read.
@@ -40,6 +62,13 @@ func SearchDirs() []string {
 // path, it returns the first .cargoship.yaml or .cargoship.yml in SearchDirs,
 // or "" when there is none. If a .cargoship file in another format is found
 // instead, warning names it so the caller can say it is being ignored.
+//
+// #2709: a file in the working directory is read only when the user
+// CargoShip runs as owns it and its group and others can't write to it, as
+// git's safe.directory guards a repository (untrustedConfig). A directory
+// others can write to, such as a shared project tree or /tmp, could hold one
+// that sets the bucket, the endpoint or the KMS key for every command run
+// there. One that isn't is skipped, and warning names it and says why.
 func ResolveConfigFile(explicit string) (path, warning string, err error) {
 	if explicit != "" {
 		ext := strings.ToLower(filepath.Ext(explicit))
@@ -50,13 +79,25 @@ func ResolveConfigFile(explicit string) (path, warning string, err error) {
 	}
 
 	dirs := SearchDirs()
+	var skipped []string
 	for _, dir := range dirs {
 		for _, ext := range yamlExts {
 			p := filepath.Join(dir, configBaseName+ext)
-			if fileExists(p) {
-				return p, "", nil
+			info, ok := statFile(p)
+			if !ok {
+				continue
 			}
+			if dir == "." {
+				if reason := untrustedConfig(p, info); reason != "" {
+					skipped = append(skipped, skipWarning(p, reason))
+					continue
+				}
+			}
+			return p, strings.Join(skipped, "; "), nil
 		}
+	}
+	if len(skipped) > 0 {
+		return "", strings.Join(skipped, "; "), nil
 	}
 	for _, dir := range dirs {
 		for _, ext := range otherExts {
@@ -68,6 +109,17 @@ func ResolveConfigFile(explicit string) (path, warning string, err error) {
 		}
 	}
 	return "", "", nil
+}
+
+// skipWarning is the warning ResolveConfigFile gives for the config file p,
+// in the working directory, which it skips for reason (untrustedConfig),
+// with p's absolute path.
+func skipWarning(p, reason string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	return fmt.Sprintf("skipping %s: a config file in the working directory is read only when you own it and no one "+
+		"else can write to it, and %s (#2709)", p, reason)
 }
 
 // WriteTarget returns the config file a command that writes the config (setup,
@@ -101,6 +153,12 @@ func isYAMLExt(ext string) bool {
 }
 
 func fileExists(p string) bool {
+	_, ok := statFile(p)
+	return ok
+}
+
+// statFile returns what os.Stat says of p, and whether it is a file.
+func statFile(p string) (os.FileInfo, bool) {
 	info, err := os.Stat(p)
-	return err == nil && !info.IsDir()
+	return info, err == nil && !info.IsDir()
 }

@@ -9,12 +9,14 @@ import (
 )
 
 // isolate points HOME and the working directory at fresh temp dirs so the
-// search never sees the developer's real config.
+// search never sees the developer's real config. XDG_CONFIG_HOME is unset,
+// so the user config directory is ~/.config (#2709).
 func isolate(t *testing.T) (home, cwd string) {
 	t.Helper()
 	home, cwd = t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home) // os.UserHomeDir reads this on Windows
+	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Chdir(cwd)
 	return home, cwd
 }
