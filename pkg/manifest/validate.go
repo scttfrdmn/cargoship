@@ -537,13 +537,20 @@ func (o *EntryOwners) Unattributed(key string) bool {
 // it vacates. A repair of one keeps the statistics the manifest records
 // (RepairRebalancedFiles).
 func UnattributedEntries(m *Manifest) (n int, keys []string) {
+	return NewEntryOwners(m).unattributedEntries()
+}
+
+// unattributedEntries is UnattributedEntries of o's manifest, its entries as
+// they are, each judged by o: whether the manifest may list another upload's
+// entries is as it was when o was made (NewEntryOwners).
+func (o *EntryOwners) unattributedEntries() (n int, keys []string) {
+	m := o.m
 	if m.IsDirectUpload() {
 		return 0, nil
 	}
-	owners := NewEntryOwners(m)
 	seen := map[string]bool{}
 	note := func(key string) {
-		if !owners.Unattributed(key) {
+		if !o.Unattributed(key) {
 			return
 		}
 		n++

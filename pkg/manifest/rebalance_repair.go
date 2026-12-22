@@ -110,6 +110,12 @@ func RepairRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manif
 	if r.CheckedBy != "" || r.Unrecorded == 0 {
 		return r, nil
 	}
+	// The review of #2665, round 4, finding 4: whose each entry is, and so
+	// whether the shard statistics can be recounted, is judged as m was
+	// read, before the repair points an entry at another chunk. A repair
+	// points one only at a chunk m lists, which EntryOwners judged already.
+	owners := NewEntryOwners(m)
+	unattributed, unattributedKeys := owners.unattributedEntries()
 	var rest []string
 	for _, p := range left {
 		f := p.f
@@ -165,10 +171,10 @@ func RepairRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manif
 		// own bytes again, and the version is marked, which prune and delete
 		// wait for. Round 2 refused it, before reading anything, whenever it
 		// had a moved file to check, though only a repair recounts.
-		if n, keys := UnattributedEntries(m); n > 0 {
-			r.ShardStatsKept = DescribeUnattributed(n, keys)
+		if unattributed > 0 {
+			r.ShardStatsKept = DescribeUnattributed(unattributed, unattributedKeys)
 		} else {
-			m.RecomputeShardStats()
+			m.recomputeShardStats(owners)
 		}
 	}
 	if len(rest) == 0 || opts.AcceptUnresolved {

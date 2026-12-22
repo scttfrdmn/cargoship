@@ -162,3 +162,33 @@ func TestRecomputeShardStats_CountsAFileAsItsUploadRecordedIt(t *testing.T) {
 
 	assert.Equal(t, recorded, m.Shards, "the shards as the upload recorded them")
 }
+
+// TestRepairRebalancedFiles_JudgesEachEntryAsTheManifestWasRead pins the
+// review of #2665, round 4, finding 4: whose each entry is, and so whether
+// the shard statistics can be recounted, is judged as the manifest was read,
+// before a repair points an entry at another chunk. Here a.txt's checksum
+// names v1's copy, so the repair points it at v1's chunk, an older version's.
+// A repair points an entry only at a chunk the manifest lists, which
+// EntryOwners judged already, so the answer is the same after: the version
+// lists v1's chunk, so it may list another upload's entries, and d.txt's
+// chunk, whose key names no upload, is no upload's it can tell.
+func TestRepairRebalancedFiles_JudgesEachEntryAsTheManifestWasRead(t *testing.T) {
+	s := newCheckStore()
+	storeChunks(t, s, v2Rebal, "cargoship-test 1940 a as v9 stored it\n")
+	storeV2Chunk(t, s, member{aV2, v2Time})
+	storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+	s.put("p/"+legacyD, chunkTar(t, map[string]member{"d.txt": {"d\n", v2Time}}), v2Time)
+	m := withUnattributedD(repairable(v2Rebal, compactedAt.Add(time.Hour)))
+	m.Files[0].Checksum = sha(aV1)
+	asRead, _ := UnattributedEntries(m)
+	require.Equal(t, 2, asRead, "d.txt's file and chunk entries, as the manifest was read")
+
+	r, err := RepairRebalancedFiles(context.Background(), s, m, "b", "p", RebalanceRepairOptions{Version: "0.55.0", Now: repairedAt})
+
+	require.NoError(t, err)
+	require.Len(t, r.Repaired, 1)
+	assert.Equal(t, v1Chunk, r.Repaired[0].Original, "a.txt points at v1's chunk")
+	assert.NotEmpty(t, r.ShardStatsKept, "judged as read: d.txt's entries are no upload's it can tell")
+	after, _ := UnattributedEntries(m)
+	assert.Equal(t, asRead, after, "and the same after")
+}
