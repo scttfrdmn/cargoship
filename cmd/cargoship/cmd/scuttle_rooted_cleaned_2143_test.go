@@ -67,7 +67,9 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 		bodies map[string][]byte
 		denied string // a prefix S3 denies listing
 		want   []string
-		gets   bool // whether a manifest is read
+		// notWant is what the refusal doesn't say (#2713 review).
+		notWant []string
+		gets    bool // whether a manifest is read
 	}{
 		{name: "a resume of a v0.43.1 upload to s3://b//x//y", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"},
@@ -96,20 +98,25 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 				another: manifestRecording("A", "/x/y", manifest.FileEntry{Size: int64(len(vBytes)) + 1, Checksum: sha256Hex2713(vBytes)})},
 			gets: true,
 			want: []string{"aren't named by the manifest of another upload stored there (s3://b//x/y/uploads/V/manifest.json, of " +
-				"upload A), at the size the listing shows", "(s3://b/" + file + ")", "Nothing was deleted"}},
+				"upload A), at the size the listing shows", "(s3://b/" + file + ")", "Nothing was deleted", deleteKey(file),
+				"Don't scuttle or delete anything else there: s3://b//x/y/uploads/V/manifest.json, of upload A"},
+			notWant: []string{"cargoship scuttle --bucket b --prefix /x/y/uploads/V/"}},
 		{name: "an upload that records x//y, and another's manifest there that names its file recording no checksum", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", file, another},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), file: vBytes,
 				another: manifestRecording("A", "/x/y", manifest.FileEntry{Size: int64(len(vBytes))})},
 			gets: true,
-			want: []string{"the manifest of upload A names s3://b/" + file + ", but records no checksum of it", "Nothing was deleted"}},
+			want: []string{"the manifest of upload A names s3://b/" + file + ", but records no checksum of it", "Nothing was deleted",
+				"Tell whose s3://b/" + file + " is before you delete any"},
+			notWant: []string{"delete-object", "cargoship scuttle --bucket b --prefix /x/y/uploads/V/"}},
 		{name: "an upload that records x//y, and another's manifest there that names its file with another checksum",
 			sweep:  "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", file, another},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), file: vBytes,
 				another: manifestRecording("A", "/x/y", manifest.FileEntry{Size: int64(len(vBytes)), Checksum: sha256Hex2713(fileBytes)})},
-			gets: true,
-			want: []string{"at the size the listing shows and a checksum their bytes match", "(s3://b/" + file + ")"}},
+			gets:    true,
+			want:    []string{"at the size the listing shows and a checksum their bytes match", "(s3://b/" + file + ")", deleteKey(file)},
+			notWant: []string{"cargoship scuttle --bucket b --prefix /x/y/uploads/V/"}},
 		{name: "an upload that records x//y, and a manifest there that records /x//y", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt", another},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), another: manifestAs("A", "/x//y")}, gets: true,
@@ -200,6 +207,9 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 				require.Error(t, err)
 				for _, w := range tc.want {
 					assert.Contains(t, err.Error(), w)
+				}
+				for _, w := range tc.notWant {
+					assert.NotContains(t, err.Error(), w)
 				}
 			}
 			assert.Equal(t, tc.gets, len(f.got) > 0, "manifests read: %v", f.got)

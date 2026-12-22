@@ -235,7 +235,7 @@ func refuseRootedPurge(ctx context.Context, client reconcileClient, read sweepMa
 // rootedSweepWay is what a refusal of refuseRootedSweep or refuseRootedPurge
 // names to run first: the delete of each upload held that deletes what holds
 // it (sweptManifest.deletes), and the scuttle of each other root that holds
-// it.
+// it, unless another upload's manifest is in that root (strays).
 //
 // #2141 (c) review, N4: it named the scuttle of each root alone. That deleted
 // the data and recorded nothing, as the upload isn't one of its own roots'
@@ -243,8 +243,20 @@ func refuseRootedPurge(ctx context.Context, client reconcileClient, read sweepMa
 // the prefix closed it, and for good for one who stopped there. The delete
 // of an upload whose manifest records "/p" deletes its objects under its
 // rooted roots too, and records that in the budget store.
+//
+// #2713 review: a root another upload's manifest is in holds that upload's
+// objects too, which a scuttle of the root deleted with the manifest. For
+// such a root it names the delete of each object, by its key, that none of
+// those manifests shows another's (rootedStray), the first rootedSweepNamed
+// of each root's (strays, and strayMore when a root has more), and the
+// manifests and their uploads (keeps), to be left in place. An object one
+// names that nothing shows its upload's (rootedUnproven) is named to tell
+// whose it is (unproven), with no command, since it may be that upload's.
 type rootedSweepWay struct {
 	deletes, scuttles []string
+	strays, keeps     []string
+	strayMore         bool
+	unproven          []string
 }
 
 // add adds cmd to cmds, once.
@@ -269,6 +281,25 @@ func (w rootedSweepWay) text(sweep, then string) string {
 		}
 		s = append(s, fmt.Sprintf("Scuttle %s first (which records nothing in the budget store: %s closes the upload's entry "+
 			"after it): %s", which, sweep, strings.Join(w.scuttles, "; ")))
+	}
+	if len(w.strays) > 0 {
+		more := ""
+		if w.strayMore {
+			more = ", and the next refusal names the rest"
+		}
+		s = append(s, fmt.Sprintf("Where another upload's manifest is, delete only the objects it doesn't show its upload's, "+
+			"one at a time, first (which records nothing in the budget store: %s closes the upload's entry after it)%s: %s",
+			sweep, more, strings.Join(w.strays, "; ")))
+	}
+	if len(w.keeps) > 0 {
+		s = append(s, fmt.Sprintf("Don't scuttle or delete anything else there: %s, and the objects it names at the size and "+
+			"checksum it records, belong to that upload, so leave them in place", joinAnd(w.keeps)))
+	}
+	if len(w.unproven) > 0 {
+		n := len(w.unproven)
+		s = append(s, fmt.Sprintf("Tell whose %s %s before you delete any: such a manifest names %s, but nothing shows %s "+
+			"its upload's, and while %s there, %s is refused", joinAnd(w.unproven), plural(n, "is", "are"), plural(n, "it", "them"),
+			plural(n, "it is", "they are"), plural(n, "it is", "they are"), sweep))
 	}
 	return strings.Join(s, ". ") + ". Then " + then
 }
@@ -424,9 +455,23 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 				why += " (allow " + strings.Join(grants, ", or ") + ", to tell)"
 			}
 			heldBy = append(heldBy, why+rootedSweepObjects(bucket, f.objects, f.more))
-			if sm.deletes(u, f.root, f.listErr) {
+			switch c := unclaimed[f.root]; {
+			case len(c.manifests) > 0:
+				// #2713 review: never the scuttle of the root, which
+				// deletes the other upload's manifest and objects too.
+				for _, k := range c.strays[:min(len(c.strays), rootedSweepNamed)] {
+					way.add(&way.strays, "aws s3api delete-object --bucket "+shellArg(bucket)+" --key "+shellArg(k))
+				}
+				way.strayMore = way.strayMore || len(c.strays) > rootedSweepNamed
+				for _, m := range c.manifests {
+					way.add(&way.keeps, m)
+				}
+				for _, k := range c.unproven[:min(len(c.unproven), rootedSweepNamed)] {
+					way.add(&way.unproven, "s3://"+bucket+"/"+k)
+				}
+			case sm.deletes(u, f.root, f.listErr):
 				way.add(&way.deletes, "cargoship delete "+shellArg(uploadURL(bucket, u.prefix, u.id)))
-			} else {
+			default:
 				way.add(&way.scuttles, "cargoship scuttle --bucket "+shellArg(bucket)+" --prefix "+shellArg(f.root))
 			}
 		}
