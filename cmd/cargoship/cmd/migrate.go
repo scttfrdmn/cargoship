@@ -175,8 +175,10 @@ Examples:
 				return err
 			}
 			var costMgr *cost.Manager
+			gate := newGateContext(ctx) // #2754 review, round 3
+			defer gate.stop()
 			if !ignoreBudget {
-				if costMgr, err = loadBudgetGate(ctx, cmd.ErrOrStderr(), "migrate"); err != nil {
+				if costMgr, err = loadBudgetGate(gate.ctx, cmd.ErrOrStderr(), "migrate"); err != nil {
 					return err
 				}
 				if costMgr != nil {
@@ -253,7 +255,7 @@ Examples:
 					uploadID: result.UploadID, bytes: result.BytesUploaded, stored: result.StoredBytes, objects: result.ObjectsStored,
 					usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.BytesUploaded,
 						StoredBytes: result.StoredBytes, Objects: result.ObjectsStored, Small: result.SmallObjects}},
-					location: cost.UploadLocation(destBucket, destPrefix),
+					location: cost.UploadLocation(destBucket, destPrefix), gate: gate,
 				})
 			}
 			// #2710: recorded. #2754 review: a signal caught since the

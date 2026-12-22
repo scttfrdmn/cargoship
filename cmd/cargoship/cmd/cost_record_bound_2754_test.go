@@ -44,3 +44,52 @@ func TestCostRecordContexts(t *testing.T) {
 	done()
 	assert.Error(t, store.Err(), "done ends the store's context")
 }
+
+// TestGateContext pins the #2754 review's round 3, 1: the context a budget
+// gate's manager is loaded under keeps the command's values, and its
+// cancellation until the cost record starts; from then on the command's
+// cancellation doesn't reach it, and costRecordBound ends it.
+func TestGateContext(t *testing.T) {
+	prev := costRecordBound
+	costRecordBound = 100 * time.Millisecond
+	t.Cleanup(func() { costRecordBound = prev })
+
+	t.Run("before the record", func(t *testing.T) {
+		parent, cancel := context.WithCancel(context.WithValue(context.Background(), costRecordKey{}, "v"))
+		g := newGateContext(parent)
+		defer g.stop()
+		assert.Equal(t, "v", g.ctx.Value(costRecordKey{}), "it keeps the command's values")
+		cancel()
+		select {
+		case <-g.ctx.Done():
+		case <-time.After(time.Second):
+			t.Fatal("the command's cancellation before the record didn't reach the gate's context")
+		}
+	})
+	t.Run("in the record", func(t *testing.T) {
+		parent, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		g := newGateContext(parent)
+		defer g.stop()
+		time.Sleep(2 * costRecordBound)
+		require.NoError(t, g.ctx.Err(), "the bound started before the record")
+		start := time.Now()
+		g.record()
+		g.record() // once
+		cancel()
+		assert.NoError(t, g.ctx.Err(), "the command's cancellation in the record reached the gate's context")
+		select {
+		case <-g.ctx.Done():
+			assert.GreaterOrEqual(t, time.Since(start), costRecordBound, "the bound ended it early")
+		case <-time.After(time.Second):
+			t.Fatal("costRecordBound didn't end the gate's context")
+		}
+	})
+	t.Run("stop", func(t *testing.T) {
+		g := newGateContext(context.Background())
+		g.stop()
+		assert.Error(t, g.ctx.Err(), "stop ends the gate's context")
+	})
+	var none *gateContext
+	none.record() // a record with no gate's manager
+}

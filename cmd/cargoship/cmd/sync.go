@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -783,8 +784,10 @@ version instead.
 			// pipeline will store them directly (#1294). A budget store that can't
 			// be loaded refuses the sync (#1078); --ignore-budget skips the check.
 			var costMgr *cost.Manager
+			gate := newGateContext(ctx) // #2754 review, round 3
+			defer gate.stop()
 			if !ignoreBudget {
-				if costMgr, err = loadBudgetGate(ctx, cmd.ErrOrStderr(), "sync"); err != nil {
+				if costMgr, err = loadBudgetGate(gate.ctx, cmd.ErrOrStderr(), "sync"); err != nil {
 					return err
 				}
 				if costMgr != nil {
@@ -864,7 +867,7 @@ version instead.
 				if refused := refusedVersion(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors,
 					heldRecorder(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
 						storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
-						uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix)})); refused != nil {
+						uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix), gate: gate})); refused != nil {
 					return refused
 				}
 				return err
@@ -880,7 +883,7 @@ version instead.
 				uploadID: result.UploadID, bytes: result.TotalBytes, stored: result.StoredBytes(), objects: result.StoredObjects(),
 				usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.TotalBytes,
 					StoredBytes: result.StoredBytes(), Objects: result.StoredObjects(), Small: result.SmallObjects()}},
-				location: cost.UploadLocation(bucket, prefix),
+				location: cost.UploadLocation(bucket, prefix), gate: gate,
 			})
 			// #2710: recorded, so a signal from here on has its default
 			// handling again. #2754 review: one caught since the run stops it
@@ -1299,6 +1302,10 @@ type completedCost struct {
 	// accrual entry books from the first run's start (#2199); nil for any
 	// other record.
 	resumed *resumedRun
+	// gate is the context the budget gate's manager, which records c, was
+	// loaded under, which the record bounds (gateContext); nil when the
+	// record loads its own.
+	gate *gateContext
 }
 
 // costRecordBound bounds a record of an upload's cost (#2754 review, round
@@ -1333,6 +1340,48 @@ func costRecordContexts(ctx context.Context) (store, price context.Context, done
 	}
 }
 
+// gateContext is the context a budget gate's manager is loaded under, which
+// its s3:// store reads and writes under for as long as it is used, the
+// run's cost record among them (#2754 review, round 3). The store kept the
+// command's context, which nothing times out, so a store that took the
+// record's save and never answered held the run past the signal its handler
+// held. It has the command's values, and its cancellation until the record
+// starts, which then bounds it by costRecordBound, as the store a record
+// loads itself is (costRecordContexts). The signal a run's handler holds
+// cancels the run's context, never this one.
+type gateContext struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	unlink func() bool
+	once   sync.Once
+}
+
+// newGateContext returns a gateContext of parent, the command's context. The
+// caller defers its stop.
+func newGateContext(parent context.Context) *gateContext {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	return &gateContext{ctx: ctx, cancel: cancel, unlink: context.AfterFunc(parent, cancel)}
+}
+
+// record starts the bound of the cost record, the first time it is called:
+// from then on the command's cancellation doesn't reach g, and costRecordBound
+// ends it. A nil g, a record with no gate's manager, does nothing.
+func (g *gateContext) record() {
+	if g == nil {
+		return
+	}
+	g.once.Do(func() {
+		g.unlink()
+		time.AfterFunc(costRecordBound, g.cancel)
+	})
+}
+
+// stop ends g's context.
+func (g *gateContext) stop() {
+	g.unlink()
+	g.cancel()
+}
+
 // recordCompletedCost records c against its project and the global ceiling
 // (#991), so `budget status` and the next pre-write gate see it, one record
 // per storage class (#1607). It records when c names a project, as upload
@@ -1355,6 +1404,8 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
 			return false
 		}
+	} else {
+		c.gate.record() // #2754 review, round 3: the gate's store is bounded too
 	}
 	usage := c.usage
 	if len(usage) == 0 {
