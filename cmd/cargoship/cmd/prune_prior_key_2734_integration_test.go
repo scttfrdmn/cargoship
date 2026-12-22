@@ -849,3 +849,47 @@ func keepsARootedUploadsChunk2769(t *testing.T, atX bool) {
 		assert.Equal(t, body, string(got), rel)
 	}
 }
+
+// TestPrune_DeletesTheOwnKeyOfAChunkWhosePriorKeyIsKept pins the #2769
+// review, round 6, finding 1. Round 4's fix 2 kept an object in a pruned
+// root that holds no manifest when S3 stores it at a key in another upload
+// root, its prior key here, but at every key: the chunk at its own key, in
+// that root, was left billed and named nowhere, where v0.54.0 deleted it.
+// Now only the key in another upload root is kept, listed with its aws s3 rm
+// line, and the object's own key is deleted.
+func TestPrune_DeletesTheOwnKeyOfAChunkWhosePriorKeyIsKept(t *testing.T) {
+	const line = "cargoship-test 2769 own key ....................................\n"
+	e := newUploadEmulator(t)
+	const base = "q2769k"
+	up := e.compactedDataset2769(t, base)
+	const prefix = base + "/uploads"
+	src := writeSourceTree(t, map[string]string{"a.bin": bigFile("v1 "+line, 6)})
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "b.bin", bigFile("b "+line, 6), time.Now().Add(time.Minute))
+	require.NoError(t, e.sync(t, src, prefix))
+	ms := e.versions2769(t, prefix)
+	require.Len(t, ms, 2)
+	require.NotEmpty(t, ms[0].Chunks, "v1 must be chunked")
+	planted, prior := e.plantBalancePriorIn2769(t, prefix, ms[0], "20200101-0000000000027696", up[0].UploadID)
+	own := manifest.UploadKey(prefix, up[0].UploadID, "shard-0/chunk-rebalance-0.tar.zst")
+	e.putObject(t, own, "cargoship-test 2769: the planted version's chunk at its own key\n")
+	e.putObject(t, prior, "cargoship-test 2769: the compacted dataset's chunk\n")
+	url := "s3://" + e.bucket + "/" + prefix
+
+	out, err := runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", ms[0].DatasetID, "--keep-last", "1",
+		"--allow-outside-objects", "--dry-run", "--region", testRegion)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Not deleted: 1 object(s)")
+	assert.Contains(t, out, "remove it by hand: aws s3 rm s3://"+e.bucket+"/"+prior)
+	assert.NotContains(t, out, "aws s3 rm s3://"+e.bucket+"/"+own, "the own key is the prune's to delete")
+
+	out, err = runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", ms[0].DatasetID, "--keep-last", "1",
+		"--allow-outside-objects", "--force", "--region", testRegion)
+	t.Log(out)
+	require.NoError(t, err, out)
+	keys := bucketKeys2734(t, e)
+	assert.Contains(t, keys, prior, "the dataset at q2769k's chunk survives")
+	assert.NotContains(t, keys, own, "the planted version %s's chunk at its own key is deleted", planted.UploadID)
+	restoresUpper2769(t, e, base, up)
+}

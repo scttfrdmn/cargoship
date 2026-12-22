@@ -271,6 +271,7 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 			"removes names: %w", datasetID, changed, what, bucket, key, err)
 	}
 	stored := manifest.NewStoredUploads(client, bucket)
+	priors := plan.PrunablePriorKeys()
 	// The pruned versions' own roots, in both of the prefix's trees. Not
 	// the rooted ones, /p/uploads/<id>/ (the #2769 review, round 5, finding
 	// 1): prune reads no version held rooted (refuseRootedPrune), so an
@@ -327,13 +328,21 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 				// another upload root, as a balanced chunk's prior key under
 				// a prefix that ends in /uploads is in a root of the dataset
 				// one level up.
-				var other []string
+				//
+				// Round 6, finding 1: and only there. Each such prior key is
+				// kept as an object of its own, at that key alone, and the
+				// object is deleted at its others, its own key, twin and
+				// cleaned copy, as v0.54.0 deleted it: kept at every key, it
+				// was left billed at its own and named nowhere. One S3
+				// stores at another such key, which no release stored a copy
+				// at, is kept at every key, as before.
+				var priorAt []prunedObject
+				whole := false
 				for _, k := range at {
-					if r := elsewhere(k, o.root); r != "" {
-						other = append(other, k)
+					r := elsewhere(k, o.root)
+					if r == "" {
+						continue
 					}
-				}
-				for _, k := range other {
 					_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(k)})
 					switch {
 					case manifest.IsNotFound(err):
@@ -342,12 +351,21 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 						return j, unable(k, "whether S3 stores", err)
 					}
 					o.stored = append(o.stored, k)
+					of, isPrior := priors[k]
+					if !isPrior || k == o.key {
+						whole = true
+						continue
+					}
+					priorAt = append(priorAt, prunedObject{key: k, by: o.by, keys: []string{k}, stored: []string{k},
+						priorOf: o.key, others: of, inRoot: r})
 				}
-				if len(o.stored) == 0 {
-					continue
+				switch {
+				case whole:
+					o.inRoot = elsewhere(o.stored[0], o.root)
+					found = append(found, o)
+				default:
+					found = append(found, priorAt...)
 				}
-				o.inRoot = elsewhere(o.stored[0], o.root)
-				found = append(found, o)
 				continue
 			}
 			o.live = true
