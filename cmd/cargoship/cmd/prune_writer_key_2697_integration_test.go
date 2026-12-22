@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -414,4 +415,53 @@ func tombstonesEveryFile2697(t *testing.T, e *uploadEmulator, prefix, key string
 	require.NoError(t, err)
 	e.storeAgain2697(t, prefix, planted.UploadID, body, key)
 	return planted
+}
+
+// TestPrune_AFailedHEADOfTheDataIsNoPassForTheBackupsKey pins the #2697
+// review, round 2, 2. With --trust-plaintext-manifest letting through the
+// version before the head, whose manifest is outside KMS, the compaction is
+// stored as that manifest is, and its backup as the head's, under a
+// writer's key. Prune checks that key against what the compaction's data
+// shows. A HEAD of that data that failed (throttled, a 5xx) was taken to
+// show nothing, so the check was skipped and the backup stored under the
+// writer's key. Now prune refuses, exit 1, before it stores anything.
+func TestPrune_AFailedHEADOfTheDataIsNoPassForTheBackupsKey(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	const prefix = "compaction-trusted-head-fails-2697"
+	v1, head := e.plainDataset2697(t, prefix)
+	e.storeAgain2697(t, prefix, v1.UploadID, claimingKey2697(t, v1, e.newKey(t)), "")
+	writers := e.newKey(t)
+	e.storeAgain2697(t, prefix, head.UploadID, nil, writers)
+
+	// Each data object answers its first HEAD, a check of the chain's, and
+	// fails every one after with 503, the SDK's retries too.
+	var mu sync.Mutex
+	headed := map[string]int{}
+	var backups atomic.Int32
+	raceProxy(t,
+		&raceStep{every: true,
+			match: func(r *http.Request) bool {
+				return r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, preCompactBackupSuffix)
+			},
+			run: func(*http.Request) { backups.Add(1) }},
+		&raceStep{every: true, status: http.StatusServiceUnavailable,
+			match: func(r *http.Request) bool {
+				if r.Method != http.MethodHead || !strings.Contains(r.URL.Path, "/files/") {
+					return false
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				headed[r.URL.Path]++
+				return headed[r.URL.Path] > 1
+			}})
+	before := e.keys(t, prefix)
+	out, err := e.prune2614(t, prefix, head.DatasetID, "--trust-plaintext-manifest")
+	t.Log(out)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err))
+	assert.ErrorContains(t, err, "so nothing was changed")
+	assert.ErrorContains(t, err, "503", "the HEAD's failure is said")
+	assert.Zero(t, backups.Load(), "no backup is stored under the writer's key")
+	assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+	assert.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID))
 }

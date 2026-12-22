@@ -1939,7 +1939,8 @@ func (t pruneTrust) compactionSSE(ctx context.Context, g *manifest.ManifestStora
 // reports no encryption for it, as a store may that reports none: stored as
 // the bucket stores objects by default, the compaction could be under its
 // data's key; and when CompactionKey fails otherwise (the #2638 review,
-// round 6, 2). Where the chain's data is under more than one key
+// round 6, 2), there, and where the manifest at origKey is under a KMS key
+// (the #2697 review, round 2, 2). Where the chain's data is under more than one key
 // (manifest.CompactionKeysError), the compaction is stored with SSE-S3 when
 // that manifest is under any of them (round 8, 1). Where what CompactionKey
 // found shows the keys of the data (dataUnder), none included, and that
@@ -2022,6 +2023,20 @@ func (t pruneTrust) trustedSSE(ctx context.Context, g *manifest.ManifestStorageG
 		}
 		if asRead := manifest.StoredSSEOf(head); asRead.KMS() {
 			enc, unkeyed, kerr := found()
+			// Round 2, 2: a HEAD of the data that failed otherwise
+			// (throttled, a 5xx, the run cancelled) shows nothing of its
+			// keys, and dataUnder took it for no data seen, so the backup
+			// was stored under that key unchecked. As above, it is the
+			// run's error; data stored over, or a HEAD S3 refused
+			// (keyUnshown), and data under more than one key, are judged
+			// as there.
+			var keys *manifest.CompactionKeysError
+			if kerr != nil && !keyUnshown(kerr) && !errors.As(kerr, &keys) {
+				return manifest.StoredSSE{}, fmt.Errorf("--trust-plaintext-manifest let the manifest of upload %s, %s, "+
+					"through, and whether the backup of the version's manifest s3://%s/%s, stored as that manifest is, "+
+					"under KMS key %s, would be under a key none of the compaction's data is under can't be told: %w",
+					id, at, t.judge.bucket, origKey, asRead.KMSKeyID, kerr)
+			}
 			if seen, under := dataUnder(enc, unkeyed, kerr, asRead.KMSKeyID); seen && !under {
 				if err := t.refuseWritersKey(ctx, "the backup of its manifest", merged, origKey,
 					asRead.KMSKeyID); err != nil {
