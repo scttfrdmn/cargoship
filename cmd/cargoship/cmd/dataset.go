@@ -173,7 +173,14 @@ comma-separated), the config file's storage.kms_key_id, and the bucket's
 default encryption's, prune refuses, exit 1, before it stores anything, in
 a dry run too, and names the key: only whoever stored that manifest vouches
 for that key, and the compaction and its backup could be read only while
-that key's owner let you (#2697). It reads
+that key's owner let you (#2697). So it refuses, too, to store the backup of
+the version's manifest, stored as that manifest is, under a key none of the
+compaction's data is under, unless the operator vouches for it. After a
+change of key, as when sync --kms-key-id names a new key while
+storage.kms_key_id still names the old, prune so refuses a version with no
+data of its own, as a deletion-only sync writes, stored under the new key
+over data under the old: vouch for the new key with --kms-key-id, or set
+storage.kms_key_id to it. It reads
 the bucket's default encryption then (s3:GetEncryptionConfiguration), and
 resolves an alias with kms:DescribeKey, or, where that fails, by a data
 key generated under it (kms:GenerateDataKey, which a store under the key
@@ -788,7 +795,8 @@ held to the same promise; one built on any other records neither, as before.`,
 			"repeatable, or comma-separated, and added to the config file's storage.kms_key_id. Prune stores a "+
 			"compaction as before. Where none of the data it names is under a KMS key, it stores it under the key its "+
 			"manifest is stored under only when that is one of these keys or the bucket's default encryption's, and "+
-			"refuses otherwise (#2697)")
+			"refuses otherwise, as it refuses the backup of a manifest under a key none of the data is under (#2697). "+
+			"After a change of key, name the new key here, or set storage.kms_key_id to it")
 	cmd.Flags().BoolVar(&allowOutside, "allow-outside-objects", false,
 		"Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, which prune "+
 			"otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>. Check the manifests are "+

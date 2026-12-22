@@ -173,8 +173,9 @@ func (e *writersKeyError) Error() string {
 	return fmt.Sprintf("%s would be stored as the manifest s3://%s/%s is, under KMS key %s, and %s: only whoever "+
 		"stored that manifest vouches for it, as %s. Stored "+
 		"under it, the compaction of upload %s, the one manifest of the versions prune deletes, or its backup, could "+
-		"be read only while that key's owner let you (#2697). If the key is yours, pass --kms-key-id %s, "+
-		"which adds to the keys this run vouches for; if it isn't, find out where that manifest came from before you "+
-		"prune", e.what, e.bucket, e.at, e.key, data, e.why,
+		"be read only while that key's owner let you (#2697). If the key is yours, as it likely is after a change of "+
+		"key (a sync with --kms-key-id naming the new key while storage.kms_key_id still names the old), pass "+
+		"--kms-key-id %s, which adds to the keys this run vouches for, or set storage.kms_key_id to it; if it isn't, "+
+		"find out where that manifest came from before you prune", e.what, e.bucket, e.at, e.key, data, e.why,
 		e.upload, shellArg(e.key))
 }

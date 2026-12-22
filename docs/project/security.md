@@ -670,7 +670,15 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   adds to, and the bucket's default encryption's. Only whoever stored that manifest vouches for that key,
   and the compaction, the one manifest of the versions prune deletes, and its
   backup could be read only while that key's owner let you
-  ([#2697](https://github.com/scttfrdmn/cargoship/issues/2697)). Prune reads
+  ([#2697](https://github.com/scttfrdmn/cargoship/issues/2697)). So it
+  refuses, too, to store the `.pre-compact.bak` backup of the version's
+  manifest, stored as that manifest is, under a key none of the compaction's
+  data is under, unless the operator vouches for it. After a change of key,
+  as when `sync --kms-key-id NEW` runs while `storage.kms_key_id` still names
+  the old key, prune so refuses a version with no data of its own, as a
+  deletion-only sync writes, stored under the new key over data under the
+  old: vouch for the new key with `--kms-key-id NEW`, or set
+  `storage.kms_key_id` to it. Prune reads
   the bucket's default encryption then (`s3:GetEncryptionConfiguration`), and
   resolves an alias with `kms:DescribeKey`, or, where that fails, by a
   data key generated under it (`kms:GenerateDataKey`, which a store under the

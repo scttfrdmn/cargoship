@@ -837,3 +837,62 @@ func TestPrune_SaysWhichCompactionsAStoreTimeRefusalLeaves(t *testing.T) {
 	assert.Empty(t, e.manifestOf(t, prefix, second).PreviousManifestID)
 	assert.ElementsMatch(t, []string{head.UploadID, fork.UploadID}, versionsUnder(t, e, prefix), "v1 is pruned")
 }
+
+// TestPrune_AfterAKeyRotationVouchForTheNewKey pins the #2697 review, round
+// 5, 2. A dataset synced under the config file's storage.kms_key_id, k1, and
+// then, as its writers rotate keys, with --kms-key-id k2, with only a
+// deletion since, has a head with no data of its own, its manifest under k2,
+// over data under k1. With the config still naming k1, prune vouches for k1
+// alone and refuses to store the backup of the head's manifest under k2,
+// exit 1, in a dry run too, as round 4, 1 must. The refusal names a change
+// of key as a likely cause, and how to vouch for the new one; with
+// --kms-key-id k2 prune compacts, under k1, and stores the backup under k2.
+func TestPrune_AfterAKeyRotationVouchForTheNewKey(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	const prefix = "compaction-key-rotation-2697"
+	k1, k2 := e.newKey(t), e.newKey(t)
+	configKey2697(t, k1)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2697 rotation a\n",
+		"b.txt": "cargoship-test 2697 rotation b\n"})
+	require.NoError(t, e.sync(t, src, prefix, "--track-deletes"))
+	touchFile(t, src, "c.txt", "cargoship-test 2697 rotation c\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix, "--track-deletes"))
+	require.NoError(t, os.Remove(filepath.Join(src, "a.txt")))
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k2, "--track-deletes"))
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 3)
+	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+	v1, head := ms[0], ms[2]
+	require.Equal(t, k1, e.manifestSSEKey(t, prefix, v1.UploadID), "the dataset was synced under the config's key")
+	require.Equal(t, k2, e.manifestSSEKey(t, prefix, head.UploadID), "and its head under the new key")
+	require.Empty(t, namedDataKeys2614(head, prefix), "the head has no data of its own")
+
+	before := e.keys(t, prefix)
+	for _, dry := range []bool{true, false} {
+		var args []string
+		if dry {
+			args = []string{"--dry-run"}
+		}
+		out, err := e.prune2614(t, prefix, head.DatasetID, args...)
+		t.Log(out)
+		require.Error(t, err, "dry run %v:\n%s", dry, out)
+		assert.Equal(t, ExitError, ExitCode(err), "dry run %v", dry)
+		assert.ErrorContains(t, err, "the backup of its manifest", "dry run %v", dry)
+		assert.ErrorContains(t, err, "under KMS key "+k2, "dry run %v: it names the new key", dry)
+		assert.ErrorContains(t, err, "after a change of key", "dry run %v: and a rotation as a likely cause", dry)
+		assert.ErrorContains(t, err, "--kms-key-id "+k2, "dry run %v", dry)
+		assert.ErrorContains(t, err, "storage.kms_key_id", "dry run %v", dry)
+	}
+	assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+
+	out, err := e.prune2614(t, prefix, head.DatasetID, "--kms-key-id", k2)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Compacted upload "+head.UploadID)
+	assert.Equal(t, k1, e.manifestSSEKey(t, prefix, head.UploadID), "the compaction, under its data's key")
+	bak, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey(prefix, head.UploadID, manifest.ManifestFileNameGZ) + preCompactBackupSuffix)})
+	require.NoError(t, err)
+	assert.Equal(t, k2, aws.ToString(bak.SSEKMSKeyId), "the backup, under the new key, which the operator vouches for")
+	assert.Equal(t, []string{head.UploadID}, versionsUnder(t, e, prefix), "the older versions are pruned")
+}
