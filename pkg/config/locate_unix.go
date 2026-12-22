@@ -50,14 +50,17 @@ func untrustedFor(info os.FileInfo, id identity) string {
 
 // identity is whom the search reads a config file in the working directory
 // for (#2709 review round 6, 1): the user CargoShip runs as, uid, whose
-// primary group is gid, and (review round 6, 5) under sudo the user who ran
-// it, sudoUID, whose primary group is sudoGID, each 0 for none.
+// group it runs as is gid, and (review round 6, 5) under sudo the user who
+// ran it, sudoUID, whose primary group is sudoGID, each 0 for none.
 type identity struct {
 	uid, gid         int
 	sudoUID, sudoGID int
 	// privateGroup says why gid, uid's primary group, isn't a group of
 	// uid's alone, or "" when it is (userPrivateGroup).
 	privateGroup func(uid, gid int) string
+	// loginGroup is uid's primary group in the user database, or an error
+	// where it can't be looked up (userLoginGroup); nil looks up none.
+	loginGroup func(uid int) (int, error)
 }
 
 // currentIdentity is the identity of the process: its effective uid and
@@ -76,7 +79,7 @@ func currentIdentity() identity {
 // which is -1 as a uid_t, is none; so is any for a process that isn't
 // root's, since anyone can set SUDO_UID.
 func identityOf(euid, egid int, getenv func(string) string) identity {
-	id := identity{uid: euid, gid: egid, privateGroup: userPrivateGroup}
+	id := identity{uid: euid, gid: egid, privateGroup: userPrivateGroup, loginGroup: userLoginGroup}
 	if euid != 0 {
 		return id
 	}
@@ -109,19 +112,58 @@ func (id identity) owns(owner int) bool {
 // groupReason says why group, the group of a file owned by owner, a user
 // id owns, isn't that user's own, or "" when it is: their primary group, and
 // a group of theirs alone (privateGroup).
+//
+// #2709 review round 9, 1: the primary group was only the one CargoShip
+// runs as, its egid, or SUDO_GID under sudo. After newgrp or sg, or under a
+// setgid wrapper, that is another group, so the user's own 0664 file, of
+// their private group, was skipped, and its security.require_encryption
+// with it. Now the group the user database gives owner (loginGroup) is
+// theirs too, and, where it can't be looked up, a group numbered as owner
+// is, as privateGroupReason takes one.
 func (id identity) groupReason(owner, group int) string {
-	primary := id.gid
+	primary, known := id.gid, true
 	if owner != id.uid {
-		if id.sudoGID == 0 {
-			return fmt.Sprintf("sudo set no SUDO_GID, so CargoShip can't tell the primary group of uid %d, "+
-				"who ran it", owner)
-		}
-		primary = id.sudoGID
+		primary, known = id.sudoGID, id.sudoGID != 0
 	}
-	if group != primary {
-		return fmt.Sprintf("that isn't your primary group, gid %d, so others in it can write to the file", primary)
+	if known && group == primary {
+		return id.privateGroup(owner, group)
 	}
-	return id.privateGroup(owner, group)
+	login, err := id.lookupLoginGroup(owner)
+	switch {
+	case err == nil && group == login:
+		return id.privateGroup(owner, group)
+	case err != nil && known && group == owner && owner != 0:
+		return id.privateGroup(owner, group)
+	case !known:
+		return fmt.Sprintf("sudo set no SUDO_GID, so CargoShip can't tell the primary group of uid %d, "+
+			"who ran it", owner)
+	case err == nil && login != primary:
+		return fmt.Sprintf("that is neither your primary group, gid %d, nor the group you run as, gid %d, "+
+			"so others in it can write to the file", login, primary)
+	}
+	return fmt.Sprintf("that isn't your primary group, gid %d, so others in it can write to the file", primary)
+}
+
+// lookupLoginGroup is uid's primary group in the user database, through
+// loginGroup, or an error where there is no lookup.
+func (id identity) lookupLoginGroup(uid int) (int, error) {
+	if id.loginGroup == nil {
+		return 0, errors.New("no user lookup")
+	}
+	return id.loginGroup(uid)
+}
+
+// userLoginGroup is uid's primary group, as the user database gives it.
+func userLoginGroup(uid int) (int, error) {
+	u, err := user.LookupId(strconv.Itoa(uid))
+	if err != nil {
+		return 0, err
+	}
+	gid, err := strconv.Atoi(u.Gid)
+	if err != nil {
+		return 0, fmt.Errorf("primary group %q of uid %d: %w", u.Gid, uid, err)
+	}
+	return gid, nil
 }
 
 // userPrivateGroup says why gid, uid's primary group, isn't a group of

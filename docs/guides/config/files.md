@@ -135,7 +135,9 @@ macOS it must be owned by the user CargoShip runs as, and not writable by
 others (`chmod o-w .cargoship.yaml`), nor by its group unless that group is
 your own: your primary group, named as you are, the group of your own that
 Debian, Ubuntu, Fedora and RHEL give each user with a umask of 002, so a file
-you create there is `0664`. Where CargoShip can't look you or the group up, as
+you create there is `0664`. Your primary group is the one the user database
+gives you, even when you run CargoShip as another group, after `newgrp` or
+`sg`. Where CargoShip can't look you or the group up, as
 for an LDAP, SSSD or AD user, a group numbered as your uid is enough (SSSD's
 `auto_private_groups` numbers the group so). Any other group, macOS's `staff`
 included, must not be able to write to it (`chmod g-w .cargoship.yaml`); the

@@ -309,6 +309,61 @@ func TestIdentityOf(t *testing.T) {
 	}
 }
 
+// TestModeReason_RunAsAnotherGroup pins #2709 review round 9, 1: the
+// primary group was the one CargoShip runs as, its egid. After newgrp or
+// sg, or under a setgid wrapper, that is another group, so the user's own
+// 0664 file, of their private group, was skipped, and its
+// security.require_encryption with it. The group the user database gives
+// the user is theirs too, and, where it can't be looked up, a group
+// numbered as the user is.
+func TestModeReason_RunAsAnotherGroup(t *testing.T) {
+	const uid, upg, devs, staff, name = 1000, 1000, 3000, 20, ".cargoship.yaml"
+	private := func(u, g int) string {
+		if u == uid && g == upg {
+			return ""
+		}
+		return "it isn't private"
+	}
+	login := func(gid int) func(int) (int, error) { return func(int) (int, error) { return gid, nil } }
+	noLookup := func(u int) (int, error) { return 0, user.UnknownUserIdError(u) }
+	// newgrp devs: the process runs as devs, egid 3000.
+	asDevs := identity{uid: uid, gid: devs, privateGroup: private, loginGroup: login(upg)}
+
+	assert.Empty(t, modeReason(name, 0o664, uid, upg, asDevs), "the user's own group, from the user database")
+	assert.Contains(t, modeReason(name, 0o664, uid, devs, asDevs), "it isn't private",
+		"the group it runs as, which others are in")
+	assert.Contains(t, modeReason(name, 0o664, uid, staff, asDevs),
+		"that is neither your primary group, gid 1000, nor the group you run as, gid 3000")
+
+	// No lookup, as for an LDAP, SSSD or AD user with a build without cgo:
+	// a group numbered as the user is theirs, as privateGroupReason takes it.
+	noUser := identity{uid: uid, gid: devs, privateGroup: private, loginGroup: noLookup}
+	assert.Empty(t, modeReason(name, 0o664, uid, upg, noUser), "a group numbered as the user")
+	assert.Contains(t, modeReason(name, 0o664, uid, staff, noUser), "that isn't your primary group, gid 3000")
+	root := identity{uid: 0, gid: devs, privateGroup: private, loginGroup: noLookup}
+	assert.Contains(t, modeReason(name, 0o664, 0, 0, root), "that isn't your primary group, gid 3000",
+		"root's group 0 isn't numbered as a user's")
+
+	// Under sudo with no SUDO_GID, the user database tells the primary group.
+	sudo := identity{uid: 0, gid: 0, sudoUID: uid, privateGroup: private, loginGroup: login(upg)}
+	assert.Empty(t, modeReason(name, 0o664, uid, upg, sudo))
+	sudo.loginGroup = noLookup
+	assert.Contains(t, modeReason(name, 0o664, uid, upg, sudo), "sudo set no SUDO_GID")
+
+	// The process's identity looks the user up, and the lookup is the user
+	// database's.
+	assert.NotNil(t, identityOf(os.Geteuid(), devs, func(string) string { return "" }).loginGroup)
+	u, err := user.Current()
+	require.NoError(t, err)
+	me, err := strconv.Atoi(u.Uid)
+	require.NoError(t, err)
+	got, err := userLoginGroup(me)
+	require.NoError(t, err)
+	assert.Equal(t, u.Gid, strconv.Itoa(got))
+	_, err = userLoginGroup(2147480000)
+	assert.Error(t, err, "a user the database doesn't know")
+}
+
 // TestModeReason_UnderSudo pins #2709 review round 6, 5: under sudo, a file
 // owned by the user who ran it is read, and one its own group can write to
 // when that group is theirs; one owned by anyone else isn't, and the
