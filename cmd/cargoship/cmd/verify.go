@@ -224,11 +224,14 @@ Exit Codes:
 				if len(chain) > 1 {
 					eff = manifest.MergeChain(chain)
 				}
-				// #2689 review, 2: before it HEADs or reads a file it can't
-				// tell is the dataset's, with why, and the permission that
-				// lets it tell.
-				if err := compactedRootErr(eff, prefix); err != nil {
-					return fmt.Errorf("verification failed: %w", err)
+				// #2689 review, 2: before it reads a file it can't tell is the
+				// dataset's, with why, and the permission that lets it tell.
+				// #2689 review round 10, 1: only --deep reads one. Without it,
+				// verify reads no data, as before the listing, and says what
+				// the readers of the data refuse (below).
+				rootErr := compactedRootErr(eff, prefix)
+				if deep && rootErr != nil {
+					return fmt.Errorf("verification failed: %w", rootErr)
 				}
 				fmt.Print(mixedRootsOf(chain, eff).warning(uploadID))
 				// #2017 review round 2: as list says it, on stderr.
@@ -377,6 +380,10 @@ Exit Codes:
 					// --deep checks now. Without it verify reads no data, as for
 					// any upload: it says so, of the chain's merged view.
 					fmt.Print(mergedFilesNote(manifest.MergedFileCount(eff)))
+					if rootErr != nil {
+						fmt.Printf("⚠️  Merged files: %v\n   verify --deep, restore, browse, download and shell refuse "+
+							"these files until that listing runs; verify without --deep reads none of them\n\n", rootErr)
+					}
 
 					// "verified" would overstate this: nothing was downloaded or hashed
 					// here. This path checks that the manifest is internally consistent

@@ -1460,6 +1460,14 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 				continue
 			}
 			seen[key] = true
+			// #2689 review round 10, 1: a merged file whose read is refused
+			// (CompactedRootErr) is read by no one, so it shows nothing of
+			// how the version's data is stored: plain verify HEADed it under
+			// the prefix as typed, where nothing was stored, and failed the
+			// version, "data object missing".
+			if at.CompactedRootErr(key) != nil {
+				continue
+			}
 			named[key] = true
 			if prior, ok := at.PriorObjectKey(key); ok {
 				rc.alts[key] = at.Alternates(key)

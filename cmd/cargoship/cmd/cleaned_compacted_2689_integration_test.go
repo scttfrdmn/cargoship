@@ -328,11 +328,21 @@ func TestRestoreAndVerify_NameTheListingS3Denies(t *testing.T) {
 	require.NoError(t, rerr)
 	assert.Empty(t, entries, "the restore wrote a file")
 
-	for _, args := range [][]string{{url}, {url, "--deep"}} {
+	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+	require.Error(t, err, out)
+	for _, want := range wants {
+		assert.Contains(t, err.Error(), want, "verify --deep")
+	}
+	// #2689 review round 10, 1: verify without --deep reads no data, so it
+	// checks the manifest as it did before the listing, and says what the
+	// readers of the data refuse, and why. It failed on the listing.
+	for _, args := range [][]string{{url}, {url, "--quick"}} {
 		out, err = runOut(t, NewVerifyCmd(), append(args, "--region", testRegion)...)
-		require.Error(t, err, out)
+		require.NoError(t, err, "verify %v reads no data:\n%s", args[1:], out)
+		assert.Contains(t, out, "Manifest is consistent")
+		assert.Contains(t, out, "verify --deep, restore, browse, download and shell refuse")
 		for _, want := range wants {
-			assert.Contains(t, err.Error(), want, "verify %v", args[1:])
+			assert.Contains(t, out, want, "verify %v", args[1:])
 		}
 	}
 

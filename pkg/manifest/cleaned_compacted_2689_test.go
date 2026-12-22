@@ -529,3 +529,22 @@ func TestSelectiveExtractor_CompactedRootErr(t *testing.T) {
 	markCompactedAncestors(context.Background(), &treeLister{}, "b", m.Prefix, m)
 	require.NoError(t, NewSelectiveExtractor(m, nil, 0).CompactedRootErr([]string{"/src/data.bin"}))
 }
+
+// TestNewReadChain_SamplesNoMergedFileItCantRead pins #2689 review round 10,
+// 1: a merged file whose read is refused, as the listing that tells whether
+// it is the dataset's failed (CompactedRootErr), is no sample of how the
+// version's data is stored. verify without --deep HEADed it under the prefix
+// as typed, where nothing was stored, and failed the version, "data object
+// missing", for a file it reads none of.
+func TestNewReadChain_SamplesNoMergedFileItCantRead(t *testing.T) {
+	m := compacted2689()
+	markCompactedAncestors(context.Background(), &treeLister{err: errors.New("AccessDenied")}, "b", m.Prefix, m)
+	k := NewObjectKeys(m, m.Prefix)
+	typed := k.Key("x/y/uploads/v1/files/data.bin")
+	require.Error(t, k.CompactedRootErr(typed))
+
+	rc := NewReadChain(m.Prefix, []*Manifest{m}, nil)
+	require.Len(t, rc.versions, 1)
+	assert.NotContains(t, rc.versions[0].own, typed, "sampled a file no read reads")
+	assert.Contains(t, rc.versions[0].own, k.Key("x/y/uploads/v2/files/notes.txt"), "the version's own file")
+}

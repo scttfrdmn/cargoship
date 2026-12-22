@@ -195,10 +195,11 @@ leading slash (`/x/y/uploads/` and `/x/y//uploads/`, where a release before
 v0.44.0 stored a dataset at `s3://b//x/y`, whose new chunks a balance since
 then writes under `x/y/uploads/`). When the listing that decides this fails, as it does for a role whose `s3:ListBucket`
 covers only `x//y`, such a file is read under the prefix as typed, and
-restore, browse, verify, download, `restore jobs download` and shell's `get` and
-`cat` refuse it before they read anything, naming the listing and the
+restore, browse, `verify --deep`, download, `restore jobs download` and shell's
+`get` and `cat` refuse it before they read anything, naming the listing and the
 permission it needs (`s3:ListBucket` for `x/y/uploads/`, `x/y//uploads/`,
-`/x/y/uploads/` and `/x/y//uploads/`). Delete, prune and lifecycle never remove or tag such a file,
+`/x/y/uploads/` and `/x/y//uploads/`). `verify` without `--deep` reads none of
+them, so it checks the manifest as usual and prints that reason as a warning. Delete, prune and lifecycle never remove or tag such a file,
 and say so: a manifest written under `x//y` can name those files too. Those commands
 treat such a file as one at an earlier release's key,
 and never remove or tag one there whose key has the shape of an upload's chunk
