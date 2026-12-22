@@ -2149,26 +2149,60 @@ func ParseS3URL(s3URL string) (bucket, prefix string, err error) {
 	return bucket, NormalizePrefix(prefix), nil
 }
 
-// RecomputeShardStats recounts each shard's statistics from m's entries: its
-// files (not counting duplicates, whose bytes are another file's) and their
-// sizes, by FileEntry.ShardID, and its chunks, their keys and their compressed
-// sizes, by ChunkEntry.ShardID. A balance moves entries between shards
-// (pipeline.RebalanceShards), and a repair of what an old one moved moves
-// them back (RepairRebalancedFiles, #1940).
+// RecomputeShardStats recounts each shard's statistics from m's own entries
+// (EntryOwners): its files (not counting duplicates, whose bytes are another
+// file's) and their sizes, by FileEntry.ShardID, and its chunks, their keys
+// and their compressed sizes, by ChunkEntry.ShardID. A balance moves entries
+// between shards (pipeline.RebalanceShards), and a repair of what an old one
+// moved moves them back (RepairRebalancedFiles, #1940).
+//
+// #2659: the entries of another upload, which a manifest dataset prune
+// compacted lists for each version it merged, are in that upload's shards,
+// so they count in none of m's. They were counted by their shard IDs, in the
+// shards of m with the same IDs, and not at all past m's shard count. A
+// compaction copies its newest version's statistics (MergeChain), which
+// count that version's own files, as these do. An entry whose upload can't
+// be told from its key, or that was never stored (EntryOwners.Owner), isn't
+// counted as m's own either (the review of #2665).
+//
+// The review of #2665, round 2: on every path that stores them, a shard's
+// statistics are what the upload recorded as it stored each chunk
+// (Builder.UpdateShardStats): the files and chunks m's own upload stored in
+// the shard. A file a failed run of a release before v0.42.0 listed with no
+// key (#902) was never stored, so its upload counted it in no shard, and a
+// recount doesn't either; one by a release before v0.55.0 counted it in the
+// shard its entry records. A balance refuses a manifest with an entry whose
+// upload can't be told (UnattributedEntries), whose object this counts in no
+// shard, and a repair of one keeps the statistics it records instead.
 func (m *Manifest) RecomputeShardStats() {
+	m.recomputeShardStats(NewEntryOwners(m))
+}
+
+// recomputeShardStats is RecomputeShardStats, each entry's owner told by
+// owners: a repair judges whose each entry is as the manifest was read,
+// before it points any at another chunk (RepairRebalancedFiles).
+func (m *Manifest) recomputeShardStats(owners *EntryOwners) {
+	ownFile := make([]bool, len(m.Files))
+	for i := range m.Files {
+		ownFile[i] = owners.Own(m.Files[i].S3Key)
+	}
+	ownChunk := make([]bool, len(m.Chunks))
+	for i := range m.Chunks {
+		ownChunk[i] = owners.Own(m.Chunks[i].S3Key)
+	}
 	for i := range m.Shards {
 		s := &m.Shards[i]
 		s.FileCount, s.UncompressedSize, s.CompressedSize, s.ChunkCount = 0, 0, 0, 0
-		for _, f := range m.Files {
-			if f.ShardID == s.ID && !f.IsDuplicate {
+		for j, f := range m.Files {
+			if f.ShardID == s.ID && !f.IsDuplicate && ownFile[j] {
 				s.FileCount++
 				s.UncompressedSize += f.Size
 			}
 		}
 		seen := map[string]bool{}
 		keys := make([]string, 0, len(s.ChunkKeys))
-		for _, c := range m.Chunks {
-			if c.ShardID != s.ID {
+		for j, c := range m.Chunks {
+			if c.ShardID != s.ID || !ownChunk[j] {
 				continue
 			}
 			s.ChunkCount++
