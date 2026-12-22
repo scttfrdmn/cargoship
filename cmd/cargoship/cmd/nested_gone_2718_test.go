@@ -70,16 +70,17 @@ func deleteUnder2718(f *fakeBuckets, bucket, prefix string) {
 }
 
 // TestBudgetReconcile_AnOuterUploadWithNothingOfItsOwnLeft pins the #2718
-// review's first finding, round 2, as round 3 settles it. The outer
-// upload's entry counted the nested upload's chunk while that was storing
-// it, before the nested upload's entry was recorded. Then every object of
-// the outer upload's own is deleted, its manifest with them, and only the
-// nested upload's are left under its root. The listing leaves them out, as
-// the nested upload's, so the outer upload's entry is closed as gone, all
-// 300 B booked deleted. That books the early deletion of the nested
-// upload's 200 B, which are stored: once, which errs high, and the reason
-// names them. The ledger records no listing that would tell their share
-// from a deletion of the outer upload's own (#2729). Before #2694 they kept
+// review's first finding, round 2, as #2729 settles it. The outer upload's
+// entry counted the nested upload's chunk while that was storing it, before
+// the nested upload's entry was recorded, and the listing record keeps that
+// measure. Then every object of the outer upload's own is deleted, its
+// manifest with them, and only the nested upload's are left under its root.
+// The listing leaves them out, as the nested upload's. The record proves the
+// outer upload's entry counted them, so their share is closed as a count
+// made twice (nested_counted), with no early deletion, and the rest is
+// closed as gone, its deletion booked with its early deletion. Before #2729
+// the nested chunk's share was booked deleted too, with the early deletion
+// of 200 B that are stored, once, which errs high; before #2694 they kept
 // the outer upload listed, and its entry counted them twice for good.
 func TestBudgetReconcile_AnOuterUploadWithNothingOfItsOwnLeft(t *testing.T) {
 	reconcileStore(t)
@@ -105,21 +106,28 @@ func TestBudgetReconcile_AnOuterUploadWithNothingOfItsOwnLeft(t *testing.T) {
 
 	at(6 * time.Hour)
 	changes := reconcileChanges(t, f, outer2687)
-	require.Len(t, changes, 1, "%+v", changes)
-	c := changes[0]
+	require.Len(t, changes, 2, "%+v", changes)
+	dup, c := changes[0], changes[1]
+	assert.Equal(t, cost.ReconcileNestedCounted, dup.Code, dup.Detail)
+	assert.Equal(t, [4]int64{300, 2, 100, 1}, [4]int64{dup.FromBytes, dup.FromObjects, dup.ToBytes, dup.ToObjects})
+	assert.Zero(t, dup.EarlyDeletion.ListCost, "the nested chunk is stored: no early deletion for its share")
+	assert.Contains(t, dup.Detail, `upload "`+inner2687+`" stores 1 objects (200 B) in its class inside its upload's root, which their `+
+		`entries count; the listing of "s3://b/nest" by a run with --apply at `)
 	assert.Equal(t, cost.ReconcileGone, c.Code, c.Detail)
-	assert.Equal(t, [4]int64{300, 2, 0, 0}, [4]int64{c.FromBytes, c.FromObjects, c.ToBytes, c.ToObjects})
-	assert.Positive(t, c.EarlyDeletion.ListCost, "booked deleted, the nested chunk's share too, which errs high")
-	assert.Contains(t, c.Detail, "none of its upload's objects is stored under")
-	assert.Contains(t, c.Detail, `upload "`+inner2687+`" stores 1 objects (200 B) in its class inside its upload's root, which their `+
-		`entries count`)
-	assert.Contains(t, c.Detail, "the cut by them is booked as deleted, with its early deletion, once, which errs high")
+	assert.Equal(t, [4]int64{100, 1, 0, 0}, [4]int64{c.FromBytes, c.FromObjects, c.ToBytes, c.ToObjects})
+	assert.Positive(t, c.EarlyDeletion.ListCost, "the outer upload's own chunk is booked deleted, with its early deletion")
+	assert.Equal(t, "none of its upload's objects is stored under \"s3://b/nest\"", c.Detail, "the rest names no nested object")
 	assert.False(t, openOf(t, outer2687), "the outer upload's entry is closed")
+	var dups int
 	for _, e := range accrualEntryOf(t, outer2687) {
 		for _, cl := range e.Closes {
-			assert.False(t, cl.Duplicate, "no share of it is closed as a count that moved")
+			if cl.Duplicate {
+				dups++
+				assert.Equal(t, [2]int64{200, 1}, [2]int64{cl.StoredBytes, cl.Objects}, "the nested chunk's share")
+			}
 		}
 	}
+	assert.Equal(t, 1, dups, "one share closed as a count made twice")
 	assert.Empty(t, reconcileChanges(t, f, inner2687), "the nested upload's entry stands")
 	assert.Empty(t, reconcileChanges(t, f, outer2687), "a rerun changes nothing")
 }

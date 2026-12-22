@@ -137,7 +137,17 @@ const (
 	// upload's where S3 denied its location, as the cmd's lister did before
 	// the #2718 review, round 3.
 	modelCountDenied
+	// modelUnrecorded keeps no listing record, so no run proves an outer
+	// entry counted a nested upload's objects, as before #2729: the cut by
+	// them is booked as deleted, with its early deletion.
+	modelUnrecorded
 )
+
+// modelObjectID is the i-th object of upload's, or its manifest for -1, as
+// a listing finds it (ObjectIdentity).
+func modelObjectID(upload string, i int, bytes int64, written time.Time) string {
+	return ObjectIdentity(fmt.Sprintf("%s/%d", upload, i), "", bytes, written)
+}
 
 // nestModel is one history of A, B, and C.
 type nestModel struct {
@@ -487,16 +497,24 @@ func (m *nestModel) listings(l AccrualLedger, run modelRun, mode modelMode) (ls 
 				has = true
 				continue
 			case locatedIn != nil:
-				for _, o := range u.objects {
-					nested = append(nested, ListedNested{Upload: locatedIn.id, Location: locatedIn.location, Class: o.class, Bytes: o.bytes})
+				for i, o := range u.objects {
+					nested = append(nested, ListedNested{Upload: locatedIn.id, Location: locatedIn.location, Class: o.class, Bytes: o.bytes,
+						Object: modelObjectID(u.id, i, o.bytes, o.written)})
 				}
-				nested = append(nested, ListedNested{Upload: locatedIn.id, Location: locatedIn.location, Class: std, Bytes: u.manifest})
+				nested = append(nested, ListedNested{Upload: locatedIn.id, Location: locatedIn.location, Class: std, Bytes: u.manifest,
+					Object: modelObjectID(u.id, -1, u.manifest, u.write)})
 				continue
 			}
-			for _, o := range u.objects {
+			// #2729: counted in the outer upload's, and kept in its Within,
+			// as the cmd's lister keeps them.
+			for i, o := range u.objects {
 				addTo(&own, o.class, o.bytes, o.written)
+				own.Within = append(own.Within, ListedNested{Upload: u.id, Location: u.location, Class: o.class, Bytes: o.bytes,
+					Object: modelObjectID(u.id, i, o.bytes, o.written)})
 			}
 			addTo(&own, std, u.manifest, u.write)
+			own.Within = append(own.Within, ListedNested{Upload: u.id, Location: u.location, Class: std, Bytes: u.manifest,
+				Object: modelObjectID(u.id, -1, u.manifest, u.write)})
 			has = true
 			if counted[outer] == nil {
 				counted[outer] = map[string]bool{}
@@ -507,7 +525,7 @@ func (m *nestModel) listings(l AccrualLedger, run modelRun, mode modelMode) (ls 
 		x := listingAt(m.locationOf(outer), up)
 		switch {
 		case why != "":
-			own.Data, own.Small, own.Nested = nil, nil, nil
+			own.Data, own.Small, own.Nested, own.Within = nil, nil, nil, nil
 			own.Unmeasured = why
 			delete(counted, outer)
 			up[outer] = own
@@ -572,6 +590,7 @@ func (m *nestModel) play(t *testing.T, mode modelMode) (AccrualLedger, []modelSe
 	}
 	added := map[string]bool{}
 	var seen []modelSeen
+	var record map[string]ListingRecord // the listing record, as each run leaves it (#2729)
 	for _, run := range m.runs {
 		for _, u := range m.nested {
 			if !added[u.id] && !u.record.IsZero() && u.record.Before(run.at) {
@@ -587,10 +606,17 @@ func (m *nestModel) play(t *testing.T, mode modelMode) (AccrualLedger, []modelSe
 		ls, unlisted, given, counted := m.listings(l, run, mode)
 		req := ReconcileRequest{Project: run.project, At: run.at, MinAge: DefaultReconcileMinAge, Listings: ls, Unlisted: unlisted,
 			Given: given, Adopt: run.adopt}
+		req.listed = record
 		out, rep, err := planReconcile(l, req, testOpen, m.reprice)
 		require.NoError(t, err, "seed %d, run at %s", m.seed, run.at)
 		require.NoError(t, out.Validate(), "seed %d, run at %s", m.seed, run.at)
 		l = out
+		if mode != modelUnrecorded { // #2729: each run with --apply records its listings
+			record, _ = mergeListings(record, listingsOf(req, rep))
+			for key, r := range record {
+				require.NoError(t, r.validate(), "seed %d, run at %s: the record of %s", m.seed, run.at, key)
+			}
+		}
 		s := modelSeen{run: run, measured: map[string]bool{}, counted: modelCounted{}}
 		skipped := func(upload string) bool {
 			return slices.ContainsFunc(rep.Skipped, func(x ReconcileSkip) bool { return x.UploadID == upload })
@@ -725,7 +751,7 @@ func (m *nestModel) truth(l AccrualLedger, seen []modelSeen) float64 {
 // outer upload's entry from the run that counted them there, while the
 // nested upload's entry wasn't recorded, to the run that cuts them, with
 // that cut's early deletion, once.
-func (m *nestModel) allowance(l AccrualLedger, seen []modelSeen) float64 {
+func (m *nestModel) allowance(l AccrualLedger, seen []modelSeen, mode modelMode) float64 {
 	var total float64
 	span := func(bytes int64, from, to time.Time) {
 		if to.After(m.end) {
@@ -773,7 +799,12 @@ func (m *nestModel) allowance(l AccrualLedger, seen []modelSeen) float64 {
 				}
 			}
 			span(u.bytes()+u.manifest, start, cut)
-			if cut.Before(m.end) {
+			// #2729: where the nested upload's objects are still stored at
+			// the cut, the listing record proves the outer entry counted
+			// them, so the cut is a count made twice, with no early
+			// deletion. Where they were deleted first, it is booked as
+			// deleted, with its early deletion.
+			if cut.Before(m.end) && (mode == modelUnrecorded || !u.stored(cut)) {
 				span(u.bytes(), cut, e.minimumEnd())
 			}
 		}
@@ -810,7 +841,7 @@ func (m *nestModel) describe(seen []modelSeen) string {
 func modelCheck(t *testing.T, m *nestModel, mode modelMode) (low, high bool, detail string) {
 	t.Helper()
 	l, seen := m.play(t, mode)
-	booked, truth, allowed := m.booked(l), m.truth(l, seen), m.allowance(l, seen)
+	booked, truth, allowed := m.booked(l), m.truth(l, seen), m.allowance(l, seen, mode)
 	eps := 1e-9 * math.Max(1, truth)
 	excess := booked - truth
 	detail = fmt.Sprintf("booked %.9f GB-months, truth %.9f, excess %.9f, allowed %.9f\n%s", booked, truth, excess, allowed, m.describe(seen))
@@ -846,4 +877,21 @@ func TestReconcile_TheModelCatchesADeniedNestedListingCountedInTheOuter(t *testi
 		}
 	}
 	t.Fatalf("no history of %d booked a denied run's count of B in A's entry beyond the allowances", modelDefaultIterations)
+}
+
+// TestReconcile_TheModelCatchesANestedCountMadeTwiceBookedDeleted checks
+// that the model holds this build to #2729: with no listing record, a cut
+// of an outer entry by a nested upload's objects it counted, still stored,
+// is booked deleted, with its early deletion, which the allowances no
+// longer allow where a record proves the count.
+func TestReconcile_TheModelCatchesANestedCountMadeTwiceBookedDeleted(t *testing.T) {
+	for seed := uint64(1); seed <= modelDefaultIterations; seed++ {
+		m := newNestModel(seed)
+		l, seen := m.play(t, modelUnrecorded)
+		booked, truth, allowed := m.booked(l), m.truth(l, seen), m.allowance(l, seen, modelLister)
+		if booked-truth > allowed+1e-9*math.Max(1, truth) {
+			return
+		}
+	}
+	t.Fatalf("no history of %d booked an unrecorded nested cut's early deletion beyond the allowances", modelDefaultIterations)
 }
