@@ -995,7 +995,13 @@ func refuseSplitStorage(ctx context.Context, client balanceChunkReader, keys *ke
 	if storedAs.KMS() {
 		as = kmsStorage(storedAs.Algorithm, storedAs.KMSKeyID)
 	}
-	if storedAs.Algorithm == def.algorithm && storedAs.KMS() {
+	// The #2641 review, round 10, 3: a store that reports SSE-KMS with no key
+	// ID reports the AWS managed key so, as refuseMoveOutOfKMS takes it.
+	if storedAs.Algorithm == def.algorithm && storedAs.KMS() && storedAs.KMSKeyID == "" &&
+		isAWSManagedS3Key(def.key) {
+		return nil
+	}
+	if storedAs.Algorithm == def.algorithm && storedAs.KMS() && storedAs.KMSKeyID != "" {
 		same, err := keys.records(ctx, def.key, storedAs.KMSKeyID)
 		switch {
 		case err != nil:

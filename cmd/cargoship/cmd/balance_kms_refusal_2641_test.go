@@ -306,6 +306,12 @@ func TestRefuseSplitStorage(t *testing.T) {
 		{name: "under the key the default names by an alias", as: under(k1), def: defKey(alias), defReads: 1},
 		{name: "under the AWS managed key, the default it", as: under(awsS3ARN), defReads: 1,
 			def: &types.ServerSideEncryptionByDefault{SSEAlgorithm: kmsAlg}},
+		// The #2641 review, round 10, 3: a store that reports SSE-KMS with no
+		// key ID reports the AWS managed key so (refuseMoveOutOfKMS).
+		{name: "under a key S3 reports no ID of, the default the AWS managed key", as: under(""), defReads: 1,
+			def: &types.ServerSideEncryptionByDefault{SSEAlgorithm: kmsAlg}},
+		{name: "under a key S3 reports no ID of, the default under a key", as: under(""), def: defKey(k1),
+			defReads: 1, refused: "by default, SSE-KMS under " + k1},
 		{name: "a default that can't be read", as: sses3, defReads: 1,
 			defErr:  &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"},
 			refused: "s3:GetEncryptionConfiguration", failure: true},
