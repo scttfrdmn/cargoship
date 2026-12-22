@@ -96,6 +96,21 @@ same script.
   --apply` closes the entry once nothing is left in that root. A `scuttle` of
   `x//y` deletes nothing there, and the entry stays open on what the resume kept
   there the same way, so scuttle that root, as `scuttle` says, and reconcile.
+  Since v0.55.0 `delete` also lists the upload's root there when the manifest
+  it reads records no file of the upload there, as a chunked one doesn't.
+  Anyone who may write under the prefix can put one in place of a direct
+  upload's manifest. Before, `delete` looked there only for what a direct
+  manifest records: it deleted the manifest and said `Deletion complete!`,
+  while the direct upload's files stayed billed, and the budget store closed
+  the upload's entry whole. Now it keeps what is there and names it as
+  `Not deleted:`, before it asks and in its summary, since no manifest names
+  it once the upload's is deleted. With a budget store, the entry stays open
+  on what a resume's sweep keeps there, as above. A root that holds a manifest
+  of the upload at the prefix cleaned, `x/y`, is that upload's, and nothing is
+  said of it. When S3 denies listing the root, `delete` says so
+  (`Not looked at:`) and goes on. The budget store doesn't record the deletion then, and
+  the upload's entries stay open until `budget reconcile --apply` can list
+  that root ([#2688](https://github.com/scttfrdmn/cargoship/issues/2688)).
 - **Open multipart uploads are aborted** (since v0.52.0). A run that stopped
   while storing a chunk leaves its multipart upload open under `uploads/<id>/`,
   and S3 bills its parts until it is aborted. `delete` aborts every one there

@@ -1203,6 +1203,22 @@ stops accruing there:
   After a `--yes` or `--force`, remove them by hand, as the warning says:
   `budget reconcile --apply` keeps the entries open until their root there
   holds nothing.
+- Since v0.55.0 `delete` of an upload whose manifest records no file of it
+  under the prefix cleaned, as a chunked manifest doesn't, lists the upload's
+  root there all the same when it isn't held rooted. Anyone who may write
+  under the prefix can put a chunked manifest in place of a direct upload's
+  before v0.52.0, whose files are there. Before, the record counted nothing
+  of the upload there, found nothing of it left, and closed its entry whole
+  while those files stay billed, which errs low. Now `delete` names what the
+  root holds as `Not deleted:`, and the record counts what is left in its
+  `files/` root by the sweep's rule, as a `scuttle` does
+  ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)): the entry
+  stays open on it, and closes by what was deleted of what it measures. A
+  root that holds a manifest of the upload at the prefix cleaned is that
+  upload's, so nothing of it is counted. When S3 denies listing the root,
+  the upload goes unrecorded, named, and its entries stay open, which errs
+  high, until a `budget reconcile --apply` that S3 lets list it
+  ([#2688](https://github.com/scttfrdmn/cargoship/issues/2688)).
 - `delete` of an upload held rooted, whose manifest records `/p`, deletes
   its objects under `/p/uploads/<id>/` too, where a release before v0.44.0
   stored an upload to `s3://b//p`, and a v0.44.0–v0.51.1 resume of its

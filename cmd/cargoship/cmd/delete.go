@@ -617,6 +617,19 @@ Examples:
 					dated = append(dated, r)
 				}
 			}
+			// #2688: and, of a final manifest that records no file of the
+			// upload's under the prefix cleaned (a chunked one), what its
+			// root there holds, which is said, and kept, and which the
+			// budget store's record counts left. One held rooted has its
+			// root there listed whole already (rooted.cleanedRoots).
+			var strays cleanedLeft
+			if interrupted == nil && orphan == nil && rooted == nil {
+				strays, err = listCleanedLeft(ctx, s3Client, bucket, prefix, uploadID,
+					withCleanedCopies(cleanedFilesOf(prefix, m), prefix, found, m), keysToDelete)
+				if err != nil {
+					return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", named, err)
+				}
+			}
 			// #2568: an interrupted upload's files/ root under the prefix
 			// cleaned is listed whole, for the files its run stored there
 			// after it last saved the partial manifest, which it never
@@ -813,6 +826,7 @@ Examples:
 			printCleanedFiles(os.Stdout, bucket, manifest.NewObjectKeys(m, prefix), dataKeys, leftovers, leftRoot) // #2568
 			fmt.Print(cleanedNotLooked)                                                                            // #2572 review, N3
 			printKeptUnderCleanedRoot(os.Stdout, bucket, keptCleaned, uploadID)
+			strays.print(os.Stdout, bucket, prefix) // #2688
 			if n := len(open.stale); n > 0 {
 				fmt.Printf("   Incomplete:       %d multipart upload(s) under %s that received no part for over %s; "+
 					"aborted with it (S3 bills their parts until they are)\n", n, mpus.where(mpuKeys(open.stale)), orphanQuietPeriod)
@@ -1138,7 +1152,7 @@ Examples:
 			}
 			rec := listBeforeDeletionRooted(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete,
 				[]uploadAt{{prefix: prefix, id: uploadID}}, objectKeys,
-				withCleanedCopies(cleanedFilesOf(prefix, m), prefix, found, m), rootedRoots)
+				strays.bound(withCleanedCopies(cleanedFilesOf(prefix, m), prefix, found, m), prefix, uploadID), rootedRoots) // #2688
 			var confirmed []string
 			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
 
@@ -1189,7 +1203,8 @@ Examples:
 			// #2511 review 2, N-d: and what the load and the plan said they
 			// didn't look at.
 			fmt.Print(unreadRooted)
-			fmt.Print(cleanedNotLooked) // #2572 review, N3
+			fmt.Print(cleanedNotLooked)             // #2572 review, N3
+			strays.print(os.Stdout, bucket, prefix) // #2688
 			mpus.notListed(os.Stdout)
 			printKeptOpen(os.Stdout, bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
 			printKept(uploadID, kept, keptBy)
