@@ -707,9 +707,11 @@ func (e *Extractor) createRegularFile(tarReader *tar.Reader, root *os.Root, relP
 			e.credit(existing)
 		}
 	}
-	// #2743: and keeps its inode, so only a file at a path that held nothing
-	// is a new one.
-	fresh := err != nil
+	// #2743: the file it creates is a new inode where nothing was there, and
+	// where it replaced a file another hard link names, whose inode stays
+	// with that link (newInode). #2757 review: since #2749 an entry no
+	// longer truncates the file in place, so that one counts too.
+	fresh := newInode(existing, err)
 
 	// #2736: a sparse file's size counts its holes, which a filesystem
 	// without sparse files writes.

@@ -338,3 +338,33 @@ func TestExtract_WithNoEntryLimitEachEntryCountsABlock(t *testing.T) {
 		})
 	}
 }
+
+// TestExtract_AFileOverOneAnotherLinkNamesIsANewInode pins the #2757
+// review. Since #2750 an entry replaces a regular file by removing it and
+// creating another, so over a file another hard link names, the old inode
+// stays with that link and the entry's is a new one. createRegularFile
+// counted only a file at a path that held nothing, as when it truncated
+// the file in place: an archive of a file, a hard link to it, and the file
+// again created two inodes past a limit of one.
+func TestExtract_AFileOverOneAnotherLinkNamesIsANewInode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a file's link count isn't read on Windows, whose filesystems have no fixed number of inodes")
+	}
+	entries := []entry2736{{name: "a.bin", size: 1}, {name: "l.bin", link: "a.bin"}, {name: "a.bin", size: 1}}
+	for _, tc := range []struct {
+		max   int64
+		fails bool
+	}{{1, true}, {2, false}} {
+		t.Run(fmt.Sprintf("limit %d", tc.max), func(t *testing.T) {
+			_, _, err := extract2736(t, tar2736(t, true, entries...), "entries.tar.zst", 1<<30, true, nil,
+				entries2743(tc.max, nil))
+			switch {
+			case tc.fails && !errors.Is(err, ErrMaxEntries):
+				t.Fatalf("a file, a hard link to it and the file again are two inodes, past %d, but it didn't fail "+
+					"with ErrMaxEntries: %v", tc.max, err)
+			case !tc.fails && err != nil:
+				t.Fatalf("they are two inodes, within %d, and it failed: %v", tc.max, err)
+			}
+		})
+	}
+}
