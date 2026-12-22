@@ -267,7 +267,8 @@ cargoship config --edit
 
 Opens the config file in use in your default editor (`$EDITOR`): the one the
 search above finds, or `--file`. With no config anywhere it creates
-`~/.cargoship.yaml` from the example first. Without `$EDITOR` or `$VISUAL` it
+`~/.cargoship.yaml` from the example first, readable by you alone (`0600`, since
+v0.55.0; it was `0644`), as it can hold an SMTP password or a webhook URL. Without `$EDITOR` or `$VISUAL` it
 tries `nano`, `vim`, `vi` and `emacs`, and on Windows `notepad` first.
 
 When the editor exits, the file is checked as every command reads a config

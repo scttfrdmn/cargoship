@@ -228,6 +228,13 @@ func TestConfigEdit_EditsTheFileItself(t *testing.T) {
 		got, err := os.ReadFile(p)
 		require.NoError(t, err, "the file isn't there for the editor")
 		assert.Equal(t, original, string(got))
+		// #2709 review round 9, 4: 0600, not 0644, as it can hold an SMTP
+		// password or a webhook URL.
+		if runtime.GOOS != "windows" {
+			fi, err := os.Stat(p)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm(), "a new config others can read")
+		}
 		require.NoError(t, os.WriteFile(p, []byte(edited), 0o600))
 		_, err = e.Finish(time.Minute)
 		require.NoError(t, err)

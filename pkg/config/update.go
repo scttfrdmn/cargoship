@@ -371,7 +371,9 @@ const quickReturn = 2 * time.Second
 
 // StartConfigEdit starts an edit of the config file LoadWriteTarget returns
 // for explicit. One not there yet is created first, holding initial, as
-// v0.54.0 created it.
+// v0.54.0 created it, but 0600, as writeMerged writes one: it can hold an
+// SMTP password or a webhook URL, and v0.54.0's 0644 let every user read it
+// (#2709 review round 9, 4).
 func StartConfigEdit(explicit, initial string) (*ConfigEdit, error) {
 	path, cf, err := LoadWriteTarget(explicit)
 	if err != nil {
@@ -386,7 +388,7 @@ func StartConfigEdit(explicit, initial string) (*ConfigEdit, error) {
 	}
 	if e.Created {
 		e.data = []byte(initial)
-		if err := os.WriteFile(path, e.data, 0644); err != nil {
+		if err := os.WriteFile(path, e.data, 0o600); err != nil {
 			return nil, fmt.Errorf("failed to create config file: %w", err)
 		}
 	}
