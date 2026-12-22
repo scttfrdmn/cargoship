@@ -107,6 +107,15 @@ func TestListReconcileLocation_CountsWhatAResumeKeptUnderThePrefixCleaned(t *tes
 			warns: oddStrayV("x/y/uploads/V/files/./f.txt", "1 more object", true)},
 		{name: "one with a . segment there, and one the sweep deletes", stored: map[string]int64{"files/./f.txt": 3, "files/gone.txt": 9},
 			warns: oddStrayV("x/y/uploads/V/files/./f.txt", "1 more object", false)},
+		// The #2764 review, round 2, finding 1: its check failing holds the
+		// upload, and doesn't stop the run, as no build before checked it.
+		{name: "an object with a . segment in an upload root below the upload's own whose check S3 throttles",
+			stored: map[string]int64{"files/d/uploads/B/./x.txt": 5}, slow: "files/d/uploads/B/manifest.",
+			warns: `warning: checking whether the object "s3://b/x/y/uploads/V/files/d/uploads/B/./x.txt", in the upload's ` +
+				`files/ directory under the prefix cleaned, at a key with an empty, "." or ".." segment, is another upload's, in ` +
+				`an upload root below the upload's own, failed (list s3://b/x/y/uploads/V/files/d/uploads/B/manifest.: api ` +
+				`error SlowDown: Please reduce your request rate), so reconcile can't tell whose it is` + refusedV +
+				`  Run reconcile again once S3 answers that listing: the next run checks the object again.` + "\n"},
 		{name: "an object with a . segment in an upload root below the upload's own that holds a manifest",
 			stored: map[string]int64{"files/d/uploads/B/./x.txt": 5, "files/d/uploads/B/manifest.json.gz": 1}, want: standard(30, 2)},
 		// #2696: one beside files/ may be a file a direct upload from v0.31.0

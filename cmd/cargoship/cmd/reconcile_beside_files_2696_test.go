@@ -88,6 +88,7 @@ func TestListReconcileLocation_HoldsWhatIsBesideTheCleanedFiles(t *testing.T) {
 		stored   map[string]int64
 		recorded string // a key below x/y/uploads/V/ the manifest records, 5 bytes
 		denied   string // a prefix below x/y/uploads/V/ S3 denies listing
+		slow     string // one S3 fails a listing of with SlowDown, a 503
 		want     map[string]cost.ListedClass
 		warns    string
 	}{
@@ -118,6 +119,17 @@ func TestListReconcileLocation_HoldsWhatIsBesideTheCleanedFiles(t *testing.T) {
 				`"s3://b/x/y/uploads/V/d/uploads/B/x.txt" is another upload's, in an upload root below the upload's own ` +
 				`under the prefix cleaned (list s3://b/x/y/uploads/V/d/uploads/B/manifest.: api error AccessDenied: Access Denied)` +
 				refusedV},
+		// The #2764 review, round 2, finding 1: a check that fails otherwise
+		// stopped the run, where before #2696 no such object was checked.
+		// It holds the upload now.
+		{name: "an object beside files/ in a root below the upload's own whose check S3 throttles",
+			stored: map[string]int64{"d/uploads/B/x.txt": 5}, slow: "d/uploads/B/manifest.",
+			warns: `warning: checking whether the object "s3://b/x/y/uploads/V/d/uploads/B/x.txt", beside the upload's files/ ` +
+				`directory under the prefix cleaned, which the manifest doesn't record, is another upload's, in an upload root ` +
+				`below the upload's own, failed (list s3://b/x/y/uploads/V/d/uploads/B/manifest.: api error SlowDown: Please ` +
+				`reduce your request rate), so reconcile can't tell whose it is: a direct upload from v0.31.0 to v0.43.x stored ` +
+				`its files there, not under files/, so it may be the upload's (#2696)` + refusedV +
+				`  Run reconcile again once S3 answers that listing: the next run checks the object again.` + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeBuckets{pageSize: 1}
@@ -136,9 +148,13 @@ func TestListReconcileLocation_HoldsWhatIsBesideTheCleanedFiles(t *testing.T) {
 			if tc.denied != "" {
 				f.deniedPrefixes = map[string]bool{"b/x/y/uploads/V/" + tc.denied: true}
 			}
+			var c reconcileClient = f
+			if tc.slow != "" {
+				c = slowDownAt2160{fakeBuckets: f, prefix: "x/y/uploads/V/" + tc.slow}
+			}
 
 			var warned bytes.Buffer
-			got, missing, err := listReconcileLocation(context.Background(), f, "b", "x//y", &warned)
+			got, missing, err := listReconcileLocation(context.Background(), c, "b", "x//y", &warned)
 			require.NoError(t, err)
 			assert.False(t, missing)
 			assert.Equal(t, tc.warns, warned.String())
@@ -305,4 +321,63 @@ func TestListReconcileLocation_ChecksOneObjectBesideTheCleanedFiles(t *testing.T
 	many, warned := requests(t, 40)
 	assert.Equal(t, strayBesideV("x/y/uploads/V/d/uploads/B01/x.txt", "39 more objects", ""), warned)
 	assert.Equal(t, one, many, "the requests for 40 objects beside files/, against 1")
+}
+
+// TestBudgetReconcile_AFailedCheckBesideTheCleanedFilesDoesntStopTheRun
+// pins the #2764 review's second round, finding 1. A check of an object
+// beside V's files/ under x/y for an upload root that holds a manifest
+// that S3 failed with a 503 stopped the whole run, where before #2696 no
+// such object was checked. The run completes now. With an entry of V at
+// x/y that the run lists, which counts the object, V is measured at both,
+// as when the check succeeds; with none, V is held at x//y. Nothing of V is
+// booked deleted either way.
+func TestBudgetReconcile_AFailedCheckBesideTheCleanedFilesDoesntStopTheRun(t *testing.T) {
+	const beside = "x/y/uploads/V/d/uploads/B/c.txt"
+	for _, tc := range []struct {
+		name string
+		atXY bool // V has an entry of c.txt at x/y, which the run lists
+		want map[string]int64
+	}{
+		{name: "no entry of V at x/y", want: map[string]int64{"s3://b/x//y STANDARD": 35}},
+		{name: "an entry of V at x/y, which counts it", atXY: true,
+			want: map[string]int64{"s3://b/x/y STANDARD": 5, "s3://b/x//y STANDARD": 30}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			at := time.Now().Add(-48 * time.Hour)
+			f := &fakeBuckets{pageSize: 1}
+			f.put("b", fileA2136, 10, s3types.ObjectStorageClassStandard, at)
+			f.put("b", fileB2136, 20, s3types.ObjectStorageClassStandard, at)
+			f.put("b", beside, 5, s3types.ObjectStorageClassStandard, at)
+			storeManifest2095(t, f, ownV2136, manifestV2136())
+			locations := []string{"s3://b/x//y"}
+			if tc.atXY {
+				recordV2480(t, "s3://b/x/y", cargoconfig.StorageClassStandard, 5)
+				recordV2480(t, "s3://b/x//y", cargoconfig.StorageClassStandard, 30)
+				locations = append(locations, "s3://b/x/y")
+			} else {
+				recordV2480(t, "s3://b/x//y", cargoconfig.StorageClassStandard, 35)
+			}
+			require.Equal(t, tc.want, openSizes2480(t))
+			slow := slowDownAt2160{fakeBuckets: f, prefix: "x/y/uploads/V/d/uploads/B/manifest."}
+			lister := func(context.Context, string) (reconcileClient, func() string, error) {
+				return slow, func() string { return "us-east-1" }, nil
+			}
+
+			var out, warned bytes.Buffer
+			err := runBudgetReconcile(context.Background(), &out, "", reconcileOptions{apply: true, locations: locations,
+				stderr: &warned}, lister)
+			require.NoError(t, err, "%s%s", out.String(), warned.String())
+			assert.Equal(t, tc.want, openSizes2480(t), "nothing of V is booked deleted: %s%s", out.String(), warned.String())
+			for _, s := range []string{"object deleted", "objects deleted", "\n  gone"} {
+				assert.NotContains(t, out.String(), s)
+			}
+			if tc.atXY {
+				assert.NotContains(t, warned.String(), "(#2696)")
+				return
+			}
+			assert.Contains(t, warned.String(), `warning: checking whether the object "s3://b/`+beside+`", beside the upload's `+
+				`files/ directory under the prefix cleaned, which the manifest doesn't record, is another upload's`)
+		})
+	}
 }

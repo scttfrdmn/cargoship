@@ -1510,7 +1510,10 @@ Before, reconcile neither counted such an object nor held the upload, so
 the first such object, and how many more objects beside `files/` the
 manifest doesn't record there are, which reconcile doesn't check for an
 upload root that holds a manifest once one holds the upload: find out whose
-each is before you remove it. When the run lists the prefix cleaned too, and the
+each is before you remove it. A check of such an object's roots that fails,
+S3 denying it or not, holds the upload too, and doesn't stop the run, as no
+release before checked such an object; so does one of an object in `files/`
+with a `.`, `..` or empty segment (below). Run reconcile again once S3 answers. When the run lists the prefix cleaned too, and the
 upload has an entry open there, that entry counts the object, so it holds
 nothing, as long as that listing measures the upload. When S3 denies it
 (where only another project's entries are recorded, so the run goes on),

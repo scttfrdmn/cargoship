@@ -1578,6 +1578,16 @@ type sweptKept struct {
 	strays, besides       int
 	odds                  int // of strays, those with an empty, "." or ".." segment
 	err                   error
+
+	// besideErr is the check of besideFailed's roots failing, the first
+	// object beside files/ checked that wasn't found in a root that holds a
+	// manifest, and oddErr that of oddFailed's, the first of an odd key under
+	// files/. Neither stops the run, as no build before #2696 checked such
+	// an object (the #2764 review, round 2, finding 1): each holds the
+	// upload, unless besideCounted, which leaves the one beside files/ to
+	// the listing of the prefix cleaned (owed).
+	besideFailed, oddFailed string
+	besideErr, oddErr       error
 }
 
 // counts reports whether o, an object listed in the upload's root under the
@@ -1604,10 +1614,13 @@ func (k *sweptKept) counts(ctx context.Context, o s3types.Object) bool {
 		// was left out without a word, as one beside files/ was (#2696). No
 		// release stores a file at such a key, but whose it is can't be
 		// told, so it is a stray, but in a root that holds a manifest.
+		if k.oddErr != nil {
+			return false // it holds the upload
+		}
 		held, err := k.stored.Holding(ctx, key)
 		switch {
 		case err != nil:
-			k.failed, k.err = key, err
+			k.oddFailed, k.oddErr = key, err
 		case held == "":
 			k.addStray(key)
 			k.odds++
@@ -1661,10 +1674,13 @@ func (k *sweptKept) besideFiles(ctx context.Context, key string) {
 		k.besides++
 		return
 	}
+	if k.besideErr != nil {
+		return // it holds the upload, or is owed
+	}
 	held, err := k.stored.Holding(ctx, key)
 	switch {
 	case err != nil:
-		k.failed, k.err = key, err
+		k.besideFailed, k.besideErr = key, err
 	case held == "":
 		if k.besides == 0 {
 			k.beside = key
@@ -1722,6 +1738,13 @@ func (k *sweptKept) why(bucket string) (string, error) {
 		return fmt.Sprintf("the upload's root under the prefix cleaned holds %q and %d more %s, which are neither files "+
 			"the manifest records nor copies of them, in no upload root that holds a manifest: %s", "s3://"+bucket+"/"+k.stray,
 			k.strays-1, plural(k.strays-1, "object", "objects"), why), nil
+	case k.oddErr != nil:
+		return checkFailed(bucket, k.oddFailed, "in the upload's files/ directory under the prefix cleaned, at a key with an "+
+			"empty, \".\" or \"..\" segment", "", k.oddErr), nil
+	case k.besideErr != nil && !k.besideCounted:
+		return checkFailed(bucket, k.besideFailed, "beside the upload's files/ directory under the prefix cleaned, which the "+
+			"manifest doesn't record", ": a direct upload from v0.31.0 to v0.43.x stored its files there, not under files/, so "+
+			"it may be the upload's (#2696)", k.besideErr), nil
 	}
 	return "", nil
 }
@@ -1766,7 +1789,14 @@ func (k *sweptKept) remedy() string {
 			"record. Once they are removed, or the manifest records them, the next run measures the upload; until then each " +
 			"run leaves the entry as booked."
 	case k.strays == 0:
-		return ""
+		failed := k.oddErr
+		if failed == nil && !k.besideCounted {
+			failed = k.besideErr
+		}
+		if failed == nil || isAccessDenied(failed) {
+			return "" // why's warning names the grant
+		}
+		return "Run reconcile again once S3 answers that listing: the next run checks the object again."
 	case k.strays == 1:
 		return "If it isn't another tool's object, remove it, for example with " + k.remover("its key") + ", and the next run " +
 			"measures the upload; until then each run leaves the entry as booked. A ghostship cycle keeps such an object " +
@@ -1775,6 +1805,19 @@ func (k *sweptKept) remedy() string {
 	return "If they aren't another tool's objects, remove them, for example with " + k.remover("each key") + ", and the next " +
 		"run measures the upload; until then each run leaves the entry as booked. A ghostship cycle keeps such objects " +
 		"until a role with s3:DeleteObject removes them."
+}
+
+// checkFailed is why an upload is held whose object key, where in its root
+// under the prefix cleaned, with more of why after, couldn't be checked for
+// an upload root that holds a manifest, for err (the #2764 review, round 2,
+// finding 1). A denial says so as a stray's check does.
+func checkFailed(bucket, key, where, more string, err error) string {
+	if isAccessDenied(err) {
+		return fmt.Sprintf("S3 denied a listing reconcile needs to tell whether the object %q is another upload's, in an "+
+			"upload root below the upload's own under the prefix cleaned (%v)", "s3://"+bucket+"/"+key, err)
+	}
+	return fmt.Sprintf("checking whether the object %q, %s, is another upload's, in an upload root below the upload's own, "+
+		"failed (%v), so reconcile can't tell whose it is%s", "s3://"+bucket+"/"+key, where, err, more)
 }
 
 // remover is the command remedy names to remove k's strays: aws s3api
@@ -1804,7 +1847,7 @@ func oddStrays(many bool) string {
 // it (holdOwed): why's warning, and remedy's, as without besideCounted. ok
 // is false when k found none, or why holds the upload already.
 func (k sweptKept) owed(bucket string) (h cleanedHold, ok bool) {
-	if !k.besideCounted || k.besides == 0 || k.err != nil {
+	if !k.besideCounted || k.besides == 0 && k.besideErr == nil || k.err != nil {
 		return cleanedHold{}, false
 	}
 	k.besideCounted = false
