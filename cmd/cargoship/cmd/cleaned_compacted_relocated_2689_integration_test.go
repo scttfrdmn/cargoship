@@ -107,22 +107,43 @@ func (e *uploadEmulator) copyCleanedFixture2689(t *testing.T, dir, to string) []
 }
 
 // TestRestore_ACopyOfACompactedVersionAtTheCleanedPrefix pins #2689 review
-// round 11. Each v0.51.1 dataset at archives//dataset, the chain built on
-// the version its prune compacted and the compacted head alone, is copied
-// whole to archives/dataset, the prefix path.Join cleans the one its
-// manifests record to, and read there. Since review round 10, 3, a read
-// from a prefix that cleans to the one recorded lists the uploads/ trees
-// of archives/dataset, which found the copy's own manifests, the version
-// read's or one of its chain's, as another dataset's: restore and verify
-// --deep refused every merged file, "an upload's manifest is stored at …",
-// where v0.54.0 read data.bin at archives/dataset/uploads/<root>/files/,
-// where the copy stores it. They read it now.
+// rounds 11 and 12. Each v0.51.1 dataset at archives//dataset, the chain
+// built on the version its prune compacted and the compacted head alone, is
+// copied whole to archives/dataset, the prefix path.Join cleans the one its
+// manifests record to, and read there. Since review round 10, 3, that read
+// listed the uploads/ trees of archives/dataset, which found the copy's own
+// manifests, the version read's, one of its chain's or (round 12) a newer
+// version's, as another dataset's, and a role allowed s3:ListBucket on the
+// copy's prefix alone was denied the listing of /archives/dataset/uploads/:
+// restore and verify --deep refused every merged file, where v0.54.0 read
+// data.bin at archives/dataset/uploads/<root>/files/, where the copy stores
+// it. Read there, the key is where the copy stores it, and the SHA-256
+// binds the bytes: nothing is listed, and they read it.
 func TestRestore_ACopyOfACompactedVersionAtTheCleanedPrefix(t *testing.T) {
-	for _, dir := range []string{cleanedCompacted2689, cleanedCompactedHead2689} {
-		t.Run(filepath.Base(dir), func(t *testing.T) {
+	for _, tc := range []struct {
+		name, dir string
+		// version is the index, among the fixture's upload IDs, of the
+		// version read.
+		version int
+		// listAt, when not "", is the only prefix a LIST may name.
+		listAt string
+	}{
+		{name: "the chain's head", dir: cleanedCompacted2689, version: 2},
+		{name: "the compacted version, older than the head", dir: cleanedCompacted2689, version: 1},
+		{name: "the compacted head", dir: cleanedCompactedHead2689, version: 2},
+		{name: "the chain's head, with s3:ListBucket on the copy alone", dir: cleanedCompacted2689, version: 2,
+			listAt: "archives/dataset/"},
+		{name: "the compacted version, with s3:ListBucket on the copy alone", dir: cleanedCompacted2689, version: 1,
+			listAt: "archives/dataset/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
-			ids := e.copyCleanedFixture2689(t, dir, "archives/dataset")
-			url := "s3://" + e.bucket + "/archives/dataset/uploads/" + ids[len(ids)-1]
+			ids := e.copyCleanedFixture2689(t, tc.dir, "archives/dataset")
+			var denied *atomic.Int64
+			if tc.listAt != "" {
+				denied = listsOnlyUnder2689(t, e.bucket, tc.listAt)
+			}
+			url := "s3://" + e.bucket + "/archives/dataset/uploads/" + ids[tc.version]
 
 			dest := t.TempDir()
 			out, err := runOut(t, NewRestoreCmd(), url, dest, "--all", "--region", testRegion)
@@ -133,6 +154,9 @@ func TestRestore_ACopyOfACompactedVersionAtTheCleanedPrefix(t *testing.T) {
 
 			out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
 			require.NoError(t, err, "verify --deep of the copy was refused:\n%s", out)
+			if denied != nil {
+				assert.Zero(t, denied.Load(), "listed outside the copy")
+			}
 		})
 	}
 }

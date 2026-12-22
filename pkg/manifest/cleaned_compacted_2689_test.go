@@ -248,11 +248,12 @@ func TestMarkCompactedAncestors_ARelocatedRead(t *testing.T) {
 	}
 
 	// The prefix it records, with its slashes, isn't another prefix, nor
-	// (review round 10, 3) is one that cleans to the same path: a read from
-	// x/y reads the marked files in the tree the listing checks. Compared as
-	// typed, it was taken for another prefix, marked them unlisted, and read
-	// them where a dataset stored at x/y may own them.
-	for _, read := range []string{"x//y/", "/x//y", "x/y", "/x/y/", "x/./y"} {
+	// (review round 10, 3) is another that cleans to the same path: a read
+	// from x/./y reads the marked files in the tree the listing checks.
+	// Compared as typed, it was taken for another prefix, marked them
+	// unlisted, and read them where a dataset stored at x/y may own them.
+	// One from x/y itself is a copy's (TestMarkCompactedAncestors_ACopyAtTheCleanedPrefix).
+	for _, read := range []string{"x//y/", "/x//y", "x/./y"} {
 		t.Run("read from "+read, func(t *testing.T) {
 			m := compacted2689()
 			l := &treeLister{}
@@ -271,78 +272,49 @@ func TestMarkCompactedAncestors_ARelocatedRead(t *testing.T) {
 	}
 }
 
-// TestMarkCompactedAncestors_ACopyAtTheCleanedPrefix pins #2689 review round
-// 11. A copy of the dataset at x//y to x/y, read there, is listed (review
-// round 10, 3), and the listing found the copy's own manifests, the version
-// read's or one of its chain's, as another dataset's: every merged file was
-// refused. Those are skipped, where the chain is read from; a manifest of
-// any other upload, or the chain's stored anywhere else, still counts.
+// TestMarkCompactedAncestors_ACopyAtTheCleanedPrefix pins #2689 review
+// rounds 11 and 12. A copy of the dataset at x//y to x/y, read there, reads
+// the marked files at their keys under x/y, where the copy stores them.
+// Since review round 10, 3, it was listed, and the listing found the copy's
+// own manifests, the version read's or a newer one's, as another dataset's,
+// or failed for a role allowed s3:ListBucket on x/y/ alone: every merged
+// file was refused. Nothing is listed for it now, and the SHA-256 binds
+// them. A read from another spelling that cleans to x/y is still listed.
 func TestMarkCompactedAncestors_ACopyAtTheCleanedPrefix(t *testing.T) {
-	const own, head, other = "x/y/uploads/v2/" + ManifestFileNameGZ, "x/y/uploads/v3/" + ManifestFileNameGZ,
-		"x/y/uploads/v7/" + ManifestFileNameGZ
-	for _, tc := range []struct {
-		name, from string
-		// chained is whether v2 is read as ResolveChain reads it for v3,
-		// built on it, and not alone.
-		chained bool
-		keys    []string
-		held    string
-	}{
-		{name: "the copy's own manifests", from: "x/y", chained: true,
-			keys: []string{own, head, "x/y/uploads/v1/files/data.bin", own + ".pre-compact.bak"}},
-		{name: "the copy's, stored before #1012", from: "/x/y/", chained: true,
-			keys: []string{"x/y//uploads/v2/" + ManifestFileName, "x/y//uploads/v3/" + ManifestFileName}},
-		{name: "the compacted version's own, read alone", from: "x/y", keys: []string{own}},
-		{name: "another dataset's beside the copy's", from: "x/y", chained: true, keys: []string{own, head, other},
-			held: other},
-		// The newer version of the copy is outside the chain the
-		// compacted version is read in, alone, and counts.
-		{name: "a newer version than the compacted one, read alone", from: "x/y", keys: []string{own, head},
-			held: head},
-		{name: "the chain's under /x/y, where it isn't read from", from: "x/y", chained: true,
-			keys: []string{"/x/y/uploads/v2/" + ManifestFileNameGZ}, held: "/x/y/uploads/v2/" + ManifestFileNameGZ},
-		// Read from a prefix that cleans to x/y, the chain is read from
-		// none of its trees, so a manifest there is another dataset's
-		// whatever upload ID it is of, as a planted manifest claims any.
-		{name: "read from x//y", from: "x//y", chained: true, keys: []string{own, head}, held: own},
-		{name: "read from x/./y", from: "x/./y", chained: true, keys: []string{head}, held: head},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := compacted2689()
-			if !tc.chained {
-				markCompactedAncestors(context.Background(), &treeLister{keys: tc.keys}, "b", tc.from, m)
-			} else {
-				v3 := &Manifest{UploadID: "v3", DatasetID: "v1", PreviousManifestID: "v2"}
-				_, err := ResolveChain(context.Background(), v3, func(ctx context.Context, id string) (*Manifest, error) {
-					markCompactedAncestors(ctx, &treeLister{keys: tc.keys}, "b", tc.from, m)
-					return m, nil
-				})
-				require.NoError(t, err)
-			}
-			if tc.held == "" {
+	const ancestor = "x/y/uploads/v1/files/data.bin"
+	for _, read := range []string{"x/y", "/x/y/"} {
+		for name, l := range map[string]*treeLister{
+			"the copy's own manifests": {keys: []string{"x/y/uploads/v2/" + ManifestFileNameGZ,
+				"x/y/uploads/v3/" + ManifestFileNameGZ}},
+			"another dataset's":      {keys: []string{"x/y/uploads/v7/" + ManifestFileNameGZ}},
+			"a LIST S3 would refuse": {err: errors.New("AccessDenied")},
+		} {
+			t.Run(read+", "+name, func(t *testing.T) {
+				m := compacted2689()
+				markCompactedAncestors(context.Background(), l, "b", read, m)
+				assert.Zero(t, l.requests, "listed for a read at the cleaned prefix")
 				require.NoError(t, m.Files[0].ancestorErr)
-				assert.True(t, m.Files[0].ancestorKey, "refused a merged file of the copy")
-				return
-			}
-			assert.False(t, m.Files[0].ancestorKey, "marked a file a dataset stored at x/y may own")
+				require.True(t, m.Files[0].ancestorKey, "refused a merged file of the copy")
+				k := NewObjectKeys(m, read)
+				assert.Equal(t, ancestor, k.Key(ancestor), "read where the copy stores it")
+				require.NoError(t, k.CompactedRootErr(ancestor))
+			})
+		}
+	}
+	// Read from a prefix that cleans to x/y, a manifest there is another
+	// dataset's whatever upload ID it is of, as a planted manifest can
+	// claim any.
+	for _, read := range []string{"x//y", "x/./y"} {
+		t.Run(read, func(t *testing.T) {
+			m := compacted2689()
+			own := "x/y/uploads/v2/" + ManifestFileNameGZ
+			markCompactedAncestors(context.Background(), &treeLister{keys: []string{own}}, "b", read, m)
+			assert.False(t, m.Files[0].ancestorKey)
 			var held *compactedRootHeldError
 			require.ErrorAs(t, m.Files[0].ancestorErr, &held)
-			assert.Equal(t, tc.held, held.manifest)
+			assert.Equal(t, own, held.manifest)
 		})
 	}
-
-	// ResolveChain gives each fetch the IDs of the versions it read before.
-	v1 := &Manifest{UploadID: "v1", DatasetID: "v1"}
-	v2 := &Manifest{UploadID: "v2", DatasetID: "v1", PreviousManifestID: "v1"}
-	v3 := &Manifest{UploadID: "v3", DatasetID: "v1", PreviousManifestID: "v2"}
-	got := map[string][]string{}
-	_, err := ResolveChain(context.Background(), v3, func(ctx context.Context, id string) (*Manifest, error) {
-		got[id] = chainRead(ctx)
-		return map[string]*Manifest{"v1": v1, "v2": v2}[id], nil
-	})
-	require.NoError(t, err)
-	assert.Equal(t, map[string][]string{"v2": {"v3"}, "v1": {"v3", "v2"}}, got)
-	assert.Nil(t, chainRead(context.Background()))
 }
 
 // pruned2689 returns the version a prune before v0.52.0 that kept the newest
@@ -434,7 +406,7 @@ func TestCleanedPrefixHoldsUpload(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, page := range []int{1, 2, 1000} {
-				held, err := cleanedPrefixHoldsUpload(ctx, &treeLister{keys: tc.keys, page: page}, "b", "x/y", nil)
+				held, err := cleanedPrefixHoldsUpload(ctx, &treeLister{keys: tc.keys, page: page}, "b", "x/y")
 				require.NoError(t, err)
 				assert.Equal(t, tc.want, held != "", "%d a page", page)
 				if held != "" {
@@ -445,7 +417,7 @@ func TestCleanedPrefixHoldsUpload(t *testing.T) {
 	}
 
 	denied := errors.New("denied")
-	_, err := cleanedPrefixHoldsUpload(ctx, &treeLister{err: denied}, "b", "x/y", nil)
+	_, err := cleanedPrefixHoldsUpload(ctx, &treeLister{err: denied}, "b", "x/y")
 	require.ErrorIs(t, err, denied)
 	assert.Contains(t, err.Error(), "list s3://b/x/y/uploads/: denied")
 
@@ -454,13 +426,13 @@ func TestCleanedPrefixHoldsUpload(t *testing.T) {
 	// /x/y//uploads/ the fifth.
 	for _, failAt := range []int{2, 3, 4, 5} {
 		l := &treeLister{keys: []string{"x/y/uploads/a/files/f", "x/y/uploads/b/files/g"}, page: 1, err: denied, failAt: failAt}
-		_, err = cleanedPrefixHoldsUpload(ctx, l, "b", "x/y", nil)
+		_, err = cleanedPrefixHoldsUpload(ctx, l, "b", "x/y")
 		require.ErrorIs(t, err, denied, "LIST %d", failAt)
 	}
 
 	// A page that says more follow and holds nothing.
 	_, err = cleanedPrefixHoldsUpload(ctx, &treeLister{keys: []string{"x/y/uploads/a/files/f", "x/y/uploads/b/files/g"},
-		page: 1, empty: true}, "b", "x/y", nil)
+		page: 1, empty: true}, "b", "x/y")
 	require.ErrorContains(t, err, "list s3://b/x/y/uploads/: S3 said more objects follow, but gave none to list on from")
 }
 
@@ -514,7 +486,7 @@ func TestCleanedPrefixHoldsUpload_ListsAPageOrTwoOfEachRoot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := &treeLister{keys: tc.keys}
-			held, err := cleanedPrefixHoldsUpload(ctx, l, "b", "x/y", nil)
+			held, err := cleanedPrefixHoldsUpload(ctx, l, "b", "x/y")
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, held != "")
 			assert.Equal(t, tc.requests, l.requests, "LISTs")

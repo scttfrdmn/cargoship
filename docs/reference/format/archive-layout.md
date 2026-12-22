@@ -197,10 +197,8 @@ dataset at `s3://b//x/y`, whose new chunks a balance since then writes under
 `verify --deep`, download, `restore jobs download` and shell's `get` and `cat`
 refuse it before they read anything, naming that manifest; restore the
 version's other files by path. A copy of the dataset to the cleaned prefix
-(`x//y` copied to `x/y`), read there, isn't refused for the manifests of the
-version read and of the versions it builds on. The manifest of a newer
-version of the copy still refuses a read of an older one, so read such a
-copy from its newest version. When the listing that decides this fails, as it does for a role whose `s3:ListBucket`
+(`x//y` copied to `x/y`), read there, reads such a file where the copy stores
+it, checked against its SHA-256, and lists nothing for it. When the listing that decides this fails, as it does for a role whose `s3:ListBucket`
 covers only `x//y`, such a file is read under the prefix as typed, and
 restore, browse, `verify --deep`, download, `restore jobs download` and shell's
 `get` and `cat` refuse it before they read anything, naming the listing and the

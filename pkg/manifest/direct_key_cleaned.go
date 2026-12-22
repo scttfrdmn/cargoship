@@ -332,15 +332,17 @@ func mergedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 // prefix as typed, where nothing was stored, so restore failed with a bare
 // 404.
 //
-// #2689 review round 11: the listing skips the manifests of m and of the
-// versions of its chain read before it, in the uploads/ trees of the prefix
-// they are read from (chainRoots): a copy of the dataset at x//y to x/y,
-// read there, is listed since review round 10, 3, and the listing found the
-// copy's own manifests, the version read's or one of its chain's, so every
-// merged file was refused, where v0.54.0 read them under x/y, where the copy
-// stores them. A manifest of any other upload still counts, a planted one's
-// as before: one read from x//y skips nothing the listing finds, as no tree
-// of x//y is listed.
+// #2689 review round 12: m read from the prefix it records as path.Join
+// cleaned it, x/y, NormalizePrefix(readPrefix) == cleanedPrefix(m.Prefix),
+// a copy of the dataset at x//y to x/y, reads the marked files at their
+// keys under x/y, where the copy stores them, and nothing is listed for
+// them, as for a read from another prefix. Since review round 10, 3, that
+// read was listed: it found the copy's own manifests, the version read's
+// or a newer version's of it, or failed for a role allowed s3:ListBucket on
+// x/y/ alone, without /x/y/uploads/, and refused every marked file, which
+// v0.54.0 read there. The SHA-256 the version records binds what is read
+// there: bytes that match it are the file's, whoever stored them. A read
+// from x//y, x/./y or any other prefix that cleans to x/y is still listed.
 func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) {
 	var marked []int
 	var roots []string
@@ -353,19 +355,19 @@ func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bu
 		return
 	}
 	// A read from another prefix. #2689 review round 10, 3: as path.Join
-	// cleans each. One from x/y, /x/y or x/./y, for a version recording
-	// x//y, reads the marked files in the tree the listing checks, so it is
-	// listed: compared as typed, it was taken for another prefix, and only
-	// the SHA-256 stood between the read and the files of a dataset stored
-	// at x/y.
-	if cleanedPath(readPrefix) != cleanedPath(m.Prefix) {
+	// cleans each. One from x/./y, for a version recording x//y, reads the
+	// marked files in the tree the listing checks, so it is listed:
+	// compared as typed, it was taken for another prefix. Review round 12:
+	// one from x/y itself, or /x/y/, which reads them where a copy of the
+	// dataset to x/y stores them, isn't.
+	cleaned := cleanedPrefix(m.Prefix)
+	if cleanedPath(readPrefix) != cleanedPath(m.Prefix) || NormalizePrefix(readPrefix) == cleaned {
 		for _, i := range marked {
 			m.Files[i].ancestorKey = true
 		}
 		return
 	}
-	cleaned := cleanedPrefix(m.Prefix)
-	held, err := cachedPrefixHoldsUpload(ctx, c, bucket, cleaned, chainRoots(ctx, readPrefix, cleaned, m))
+	held, err := cachedPrefixHoldsUpload(ctx, c, bucket, cleaned)
 	for j, i := range marked {
 		switch {
 		case err != nil:
@@ -378,34 +380,6 @@ func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bu
 			m.Files[i].ancestorKey = true
 		}
 	}
-}
-
-// chainRoots returns the roots, sorted, of m and of the versions of its
-// chain ResolveChain read before it (chainRead), its newer ones, in the
-// uploads/ trees of readPrefix (UploadsPrefixes), where a read of each from
-// readPrefix reads its manifest, when those are trees of cleaned that
-// cleanedPrefixHoldsUpload lists: when readPrefix is cleaned, a copy of m's
-// dataset read at the prefix m records as path.Join cleaned it (#2689
-// review round 11). It is nil for a read from any other prefix.
-//
-// An upload ID is no binding: a manifest planted beside a dataset can claim
-// any. A root is skipped only where the chain read from is stored, so a
-// planter who could claim one could write the dataset's own manifests.
-func chainRoots(ctx context.Context, readPrefix, cleaned string, m *Manifest) []string {
-	if cleaned == "" || NormalizePrefix(readPrefix) != cleaned {
-		return nil
-	}
-	ids := append([]string{m.UploadID}, chainRead(ctx)...)
-	var roots []string
-	for _, base := range UploadsPrefixes(readPrefix) {
-		for _, id := range ids {
-			if IsUploadIDSegment(id) {
-				roots = append(roots, base+id+"/")
-			}
-		}
-	}
-	slices.Sort(roots)
-	return slices.Compact(roots)
 }
 
 // sharedAncestorKeys returns the keys of m's files a prune before v0.52.0
@@ -549,21 +523,14 @@ func (se *SelectiveExtractor) CompactedRootErr(targets []string) error {
 // (compactedRootTrees), the first it finds, and "" for none: whether a
 // dataset is stored at prefix whose manifests can name a key in prefix's
 // uploads/ tree (#2689). #2689 review round 10, 2: the key, so a read it
-// stops can name it. #2689 review round 11: a manifest in one of the roots
-// skip holds, "<tree><id>/", of the version read and its chain
-// (chainRoots), isn't one.
+// stops can name it.
 //
 // #2689 review, 1: it lists each tree once, not each root in it
 // (uploadsTreeHoldsManifest). It listed every root, one LIST each, on every
 // read of such a version: some 5,000 for a dataset of 5,000 versions.
-func cleanedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string,
-	skip []string) (string, error) {
-	skipped := make(map[string]bool, len(skip))
-	for _, root := range skip {
-		skipped[root] = true
-	}
+func cleanedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (string, error) {
 	for _, base := range compactedRootTrees(prefix) {
-		held, err := uploadsTreeHoldsManifest(ctx, c, bucket, base, skipped)
+		held, err := uploadsTreeHoldsManifest(ctx, c, bucket, base)
 		if err != nil || held != "" {
 			return held, err
 		}
@@ -572,8 +539,7 @@ func cleanedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, 
 }
 
 // heldVerdicts holds the verdicts of cleanedPrefixHoldsUpload this process
-// reached, per S3 client, bucket, prefix and roots skipped
-// (cachedPrefixHoldsUpload).
+// reached, per S3 client, bucket and prefix (cachedPrefixHoldsUpload).
 var heldVerdicts struct {
 	sync.Mutex
 	of map[heldVerdictKey]string
@@ -583,16 +549,15 @@ var heldVerdicts struct {
 // weakly, so a verdict keeps no client alive, and one reached with a client
 // since collected is never another client's.
 type heldVerdictKey struct {
-	client               weak.Pointer[s3.Client]
-	bucket, prefix, skip string
+	client         weak.Pointer[s3.Client]
+	bucket, prefix string
 }
 
 // maxHeldVerdicts bounds heldVerdicts: when it is full, it starts again.
 const maxHeldVerdicts = 1024
 
 // cachedPrefixHoldsUpload is cleanedPrefixHoldsUpload, reached once in the
-// process for each S3 client c, bucket, prefix and the roots it skips (#2689
-// review round 9; round 11).
+// process for each S3 client c, bucket and prefix (#2689 review round 9).
 // markMoved marks every manifest read from S3 (markCompactedAncestors), so
 // every read of a compacted version listed the uploads/ trees again: each
 // version of a chain, each re-read, and shell's on each command, with read-
@@ -604,20 +569,19 @@ const maxHeldVerdicts = 1024
 // SHA-256 their version records, which every reader checks
 // (markCompactedAncestors). A client that isn't an *s3.Client, a test's,
 // lists each time.
-func cachedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string,
-	skip []string) (string, error) {
+func cachedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (string, error) {
 	client, ok := c.(*s3.Client)
 	if !ok || client == nil {
-		return cleanedPrefixHoldsUpload(ctx, c, bucket, prefix, skip)
+		return cleanedPrefixHoldsUpload(ctx, c, bucket, prefix)
 	}
-	key := heldVerdictKey{client: weak.Make(client), bucket: bucket, prefix: prefix, skip: fmt.Sprintf("%q", skip)}
+	key := heldVerdictKey{client: weak.Make(client), bucket: bucket, prefix: prefix}
 	heldVerdicts.Lock()
 	held, seen := heldVerdicts.of[key]
 	heldVerdicts.Unlock()
 	if seen {
 		return held, nil
 	}
-	held, err := cleanedPrefixHoldsUpload(ctx, c, bucket, prefix, skip)
+	held, err := cleanedPrefixHoldsUpload(ctx, c, bucket, prefix)
 	if err != nil {
 		return held, err
 	}
@@ -653,8 +617,7 @@ func compactedRootTrees(prefix string) []string {
 // uploadsTreeHoldsManifest returns the key of an object with a manifest
 // object's name (IsManifestObjectName) directly in an upload root under
 // base, an uploads/ tree: "<base><id>/manifest.json.gz", as
-// StoredUploads.Holding finds one in a root, and "" for none. One in a root
-// skip holds, "<base><id>/", isn't one (#2689 review round 11). It lists the
+// StoredUploads.Holding finds one in a root, and "" for none. It lists the
 // tree's objects without a delimiter, a page at a time, and stops at the
 // first.
 //
@@ -667,8 +630,7 @@ func compactedRootTrees(prefix string) []string {
 // root's manifest names, would be one a root, and more for a tree of small
 // roots, with nothing fewer for one of large ones (#2689 review round 9). A page that says more follow but holds no key, or gives no way on,
 // is an error, not a tree that holds none, as StoredUploads.Holding has it.
-func uploadsTreeHoldsManifest(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, base string,
-	skip map[string]bool) (string, error) {
+func uploadsTreeHoldsManifest(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, base string) (string, error) {
 	in := &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(base), MaxKeys: aws.Int32(1000)}
 	for {
 		out, err := s3list.ListObjectsV2(ctx, c, in)
@@ -678,8 +640,8 @@ func uploadsTreeHoldsManifest(ctx context.Context, c s3.ListObjectsV2APIClient, 
 		last := ""
 		for _, o := range out.Contents {
 			key := aws.ToString(o.Key)
-			if id, name, ok := strings.Cut(strings.TrimPrefix(key, base), "/"); ok && strings.HasPrefix(key, base) &&
-				!strings.Contains(name, "/") && IsManifestObjectName(name) && !skip[base+id+"/"] {
+			if _, name, ok := strings.Cut(strings.TrimPrefix(key, base), "/"); ok && strings.HasPrefix(key, base) &&
+				!strings.Contains(name, "/") && IsManifestObjectName(name) {
 				return key, nil
 			}
 			last = max(last, key)
