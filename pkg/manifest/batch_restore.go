@@ -1854,9 +1854,24 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 
 	entries := make([]*FileEntry, len(targets))
 	resolveErrs := make([]error, len(targets))
+	// #2702: a file named more than once, by one name or by two (a suffix
+	// and its full path), is one file of the restore, so its later names
+	// are left out: it is written once, and counted once. It was grouped
+	// once a name, so its frame or object wrote it, then refused it as
+	// something already at its name and failed the restore, and under
+	// --skip-existing it was counted kept once a name.
+	repeat := make([]bool, len(targets))
+	named := make(map[*FileEntry]bool, len(targets))
 	for i, target := range targets {
-		var slashed bool
-		entries[i], slashed, resolveErrs[i] = se.resolveTarget(target)
+		e, slashed, rerr := se.resolveTarget(target)
+		if e != nil && named[e] {
+			repeat[i] = true
+			continue
+		}
+		if e != nil {
+			named[e] = true
+		}
+		entries[i], resolveErrs[i] = e, rerr
 		if slashed && len(stats.Slashed) < maxRecordedErrors {
 			stats.Slashed = append(stats.Slashed, se.slashedNote(target, destDir, entries[i]))
 		}
@@ -1925,6 +1940,9 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 	se.warnStaleTemps(root, destDir, active)
 
 	for i, target := range targets {
+		if repeat[i] {
+			continue // #2702: restored under its first name
+		}
 		entry := entries[i]
 		if entry != nil && superseded[entry.Path] != "" {
 			stats.Superseded++
