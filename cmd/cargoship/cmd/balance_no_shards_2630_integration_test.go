@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // TestBalance_AVersionWithNoShardsHasNothingToBalance pins #2630 (C). A
@@ -73,4 +75,33 @@ func TestBalance_AVersionWithNoShardsHasNothingToBalance(t *testing.T) {
 	assert.NotNil(t, report.ShardStats, "an empty list, not null")
 	assert.Empty(t, report.ShardStats)
 	assert.True(t, strings.HasPrefix(report.Recommendation, want), report.Recommendation)
+}
+
+// TestBalance_AVersionRecordingChunksButNoFilesIsntNothingToBalance pins
+// the #2698 review: a damaged manifest that records chunks but no files
+// and no shards holds chunks, so it isn't a version with nothing to
+// balance. It still fails, exit 1, as it did before #2630, and doesn't say
+// it "holds no chunks", exit 0.
+func TestBalance_AVersionRecordingChunksButNoFilesIsntNothingToBalance(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "balance-damaged-2698"
+	damaged, url := e.uploadChunked(t, prefix)
+	require.NotEmpty(t, damaged.Chunks)
+	damaged.Files, damaged.Shards = nil, nil
+	data, err := damaged.ToJSONCompressed()
+	require.NoError(t, err)
+	e.putObject(t, manifest.UploadKey(prefix, damaged.UploadID, manifest.ManifestFileNameGZ), string(data))
+
+	for name, args := range map[string][]string{
+		"analysis":      nil,
+		"--format json": {"--format", "json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := runOut(t, NewBalanceCmd(), append([]string{url, "--region", testRegion}, args...)...)
+			t.Log(out)
+			require.Error(t, err, out)
+			assert.Contains(t, out, "manifest has no shards", "the failure of before #2630")
+			assert.NotContains(t, out, "holds no chunks")
+		})
+	}
 }

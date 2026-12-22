@@ -333,8 +333,10 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	// #2630: a version that holds no files, such as a deletion-only one
 	// (#1018), which records only the paths it deletes, has no shards to
 	// balance. The analysis failed, exit 1, "manifest has no shards", as if
-	// the version were broken, and so did a dry run or --execute.
-	if len(m.Shards) == 0 && len(m.Files) == 0 {
+	// the version were broken, and so did a dry run or --execute. The #2698
+	// review: and records no chunks, so a damaged manifest that records
+	// chunks but no files or shards still fails, as before.
+	if len(m.Shards) == 0 && len(m.Files) == 0 && len(m.Chunks) == 0 {
 		return balanceNothing(cmd, m, relocated)
 	}
 
@@ -384,8 +386,8 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	}
 }
 
-// balanceNothing says that version m, which holds no files and has no
-// shards, has nothing to balance (#2630), exit 0: in the table, or, for the
+// balanceNothing says that version m, which holds no files, has no shards
+// and records no chunks, has nothing to balance (#2630), exit 0: in the table, or, for the
 // analysis, as a balanced --format json report with no shards. A dry run or
 // --execute changes nothing. A dry run of a copy still says that --execute
 // refuses it (refuseRelocatedRebalance), as it does of a version with shards.
