@@ -50,7 +50,8 @@ var ErrMaxBytes = errors.New("the extraction's byte limit")
 var ErrDecodeLimit = errors.New("the extraction's decode limit")
 
 // The decode limit is MaxBytes, plus entryAllowance for each file, hard
-// link and symlink the extraction extracts, plus decodeFloor. An entry's
+// link and symlink the extraction extracts, plus the bytes of the files
+// they replace up to MaxBytes in all, plus decodeFloor. An entry's
 // tar overhead is its 512-byte header, the PAX or GNU long-name headers
 // ahead of it (GNU tar's posix format writes one for every file), and up to
 // 511 bytes of padding: about 2 KiB at most. 4 KiB is also the block such
@@ -83,8 +84,11 @@ type ExtractorConfig struct {
 	// ErrMaxBytes before it does. MaxBytes also sets a decode limit on the
 	// whole tar stream (headers, members, and the entries it skips or can't
 	// extract): MaxBytes, plus 4 KiB for each file, hard link and symlink it
-	// extracts, plus the bytes it gave back for the files they replaced, plus
-	// 1 MiB. An extraction that decodes more fails with ErrDecodeLimit. 0 is
+	// extracts, plus the bytes it gave back for the files they replaced, at
+	// most MaxBytes in all, plus 1 MiB. So it is never more than twice
+	// MaxBytes, plus 4 KiB an entry and 1 MiB, however often an archive
+	// rewrites a file. An extraction that decodes more fails with
+	// ErrDecodeLimit. The write limit's credit has no cap. 0 is
 	// no limit. An archive's compressed size says nothing of what it decodes
 	// to: a few KiB of zstd can decode to GiBs. Both limits count bytes, not
 	// the filesystem blocks or inodes the entries take, so an archive of very
@@ -313,9 +317,10 @@ func (e *Extractor) archive() string {
 // pastDecodeLimit is the error of a tar stream that decodes past limit.
 func (e *Extractor) pastDecodeLimit(limit int64) error {
 	return fmt.Errorf("%s decodes to more than %d bytes, %w: the byte limit (%d), plus 4 KiB for each file, "+
-		"hard link and symlink it extracted (%d so far), plus the %d bytes of the files they replaced, plus 1 MiB; "+
-		"the rest of the stream is headers and entries it skips or can't extract", e.archive(), limit,
-		ErrDecodeLimit, e.config.MaxBytes, e.extracted, e.replaced)
+		"hard link and symlink it extracted (%d so far), plus the bytes of the files they replaced (%d so far), "+
+		"which count for at most the byte limit, plus 1 MiB; the rest of the stream is headers, entries it skips "+
+		"or can't extract, and files it rewrote past that", e.archive(), limit, ErrDecodeLimit, e.config.MaxBytes,
+		e.extracted, e.replaced)
 }
 
 // spend counts the n bytes the extraction is about to write for the entry
@@ -335,15 +340,19 @@ func (e *Extractor) spend(n int64, name string) error {
 
 // credit gives back the bytes of fi, a regular file an entry replaces, to
 // the write limit, and lets the decode limit read as many more, since the
-// entry's bytes decode again (#2744 review).
+// entry's bytes decode again (#2744 review), up to MaxBytes in all.
 func (e *Extractor) credit(fi os.FileInfo) {
 	if e.config.MaxBytes <= 0 || !fi.Mode().IsRegular() {
 		return
 	}
+	before := min(e.replaced, e.config.MaxBytes)
 	e.written -= fi.Size()
 	e.replaced += fi.Size()
 	if e.decode != nil {
-		e.decode.limit += fi.Size()
+		// #2744 review, round 2: the decode limit's credit is at most
+		// MaxBytes in all. Uncapped, an archive that rewrites one name over
+		// and over passed both limits, and decoded for as long as it liked.
+		e.decode.limit += min(e.replaced, e.config.MaxBytes) - before
 	}
 }
 

@@ -386,6 +386,43 @@ func TestExtract_AnEntryThatReplacesAFileIsCreditedBack(t *testing.T) {
 		}
 	})
 
+	// #2744 review, round 2: the decode limit's credit for replaced files is
+	// at most MaxBytes in all, so an archive that rewrites one name over and
+	// over stops after decoding about twice MaxBytes. Uncapped, a million
+	// copies of data.bin each about MaxBytes passed both limits, and decoded
+	// and rewrote for hours.
+	t.Run("a name rewritten over and over", func(t *testing.T) {
+		const limit = mib + mib/9 // data.bin is 90% of it
+		var copies []entry2736
+		for range 40 {
+			copies = append(copies, entry2736{name: "data.bin", size: mib})
+		}
+		var e *Extractor
+		_, _, err := extract2736(t, tar2736(t, true, copies...), "rewritten.tar.zst", limit, true, nil,
+			func(x *Extractor) { e = x })
+		if !errors.Is(err, ErrDecodeLimit) {
+			t.Fatalf("40 copies of a 1 MiB data.bin didn't fail the decode limit: %v", err)
+		}
+		if most := 2*limit + int64(e.extracted)*entryAllowance + decodeFloor; e.decode.read > most {
+			t.Errorf("the extraction decoded %d bytes before it failed, more than %d", e.decode.read, most)
+		}
+		t.Logf("it decoded %d bytes, %d copies: %v", e.decode.read, e.extracted, err)
+	})
+
+	t.Run("a file appended three times", func(t *testing.T) {
+		archive := tar2736(t, true, entry2736{name: "data.bin", size: 4 * mib}, entry2736{name: "data.bin", size: 4 * mib},
+			entry2736{name: "data.bin", size: 4 * mib})
+		_, _, err := extract2736(t, archive, "appended3.tar.zst", 5*mib, true, nil, nil)
+		if !errors.Is(err, ErrDecodeLimit) {
+			t.Fatalf("12 MiB of data.bin past 11 MiB, twice the 5 MiB limit and 1 MiB, didn't fail the decode limit: %v", err)
+		}
+		for _, want := range []string{"of the files they replaced", "count for at most the byte limit"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the error doesn't say %q: %v", want, err)
+			}
+		}
+	})
+
 	t.Run("a hard link over a file", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("a file's link count isn't read on Windows, so the hard link isn't credited")
