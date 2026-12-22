@@ -4,6 +4,11 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,4 +89,56 @@ func TestRestore_AFileNamedTwiceIsRestoredOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRestore_ADryRunCountsAFileNamedTwiceOnce pins the #2714 review's
+// round 2. The restore fails a file named twice once (#2702), but its dry
+// run and its pre-flight were given each name: a --json dry run listed a
+// file the destination can't create twice in would_fail, and its plan
+// disagreed with the restore's count. The restore names each file once
+// before its pre-flight, so the two say the same.
+func TestRestore_ADryRunCountsAFileNamedTwiceOnce(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := writeSourceTree(t, map[string]string{
+		"a.txt":   "cargoship-test 2714 a\n",
+		"d/x.txt": "cargoship-test 2714 x\n",
+	})
+	const prefix = "restore-twice-dry-run-2714"
+	out, err := e.upload(t, src, prefix, "--force-direct-upload")
+	require.NoError(t, err, out)
+	id := uploadIDFromKeys(t, prefix, e.keys(t, prefix))
+	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	var full string
+	for _, f := range m.Files {
+		if strings.HasSuffix(f.Path, "x.txt") {
+			full = f.Path
+		}
+	}
+	require.NotEmpty(t, full)
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
+
+	// A file at d: the destination can't create d/x.txt, so the restore
+	// fails it before it fetches anything for it (#2193).
+	dest := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dest, "d"), []byte("a file, not a directory"), 0o600))
+	args := []string{url, dest, "--json", "--region", testRegion,
+		"--file", "x.txt", "--file", full, "--file", "a.txt", "--file", "a.txt"}
+
+	c := NewRestoreCmd()
+	c.SetOut(io.Discard)
+	c.SetErr(io.Discard)
+	c.SetArgs(append(slices.Clone(args), "--dry-run"))
+	stdout := captureStderrDiscarded(t, func() { err = c.Execute() })
+	require.NoError(t, err, stdout)
+	var plan struct {
+		WouldFail []wouldFail `json:"would_fail"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &plan), "stdout is the JSON alone: %s", stdout)
+	require.Len(t, plan.WouldFail, 1, "the file named twice would fail once: %s", stdout)
+	assert.Equal(t, full, plan.WouldFail[0].Path)
+
+	out, err = runOut(t, NewRestoreCmd(), args...)
+	require.Error(t, err, out)
+	assert.Contains(t, out, `"restored":1,"failed":1`, "the restore fails it once too")
 }

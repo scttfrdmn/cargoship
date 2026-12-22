@@ -1852,28 +1852,31 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 		chunkByKey[se.manifest.Chunks[i].S3Key] = &se.manifest.Chunks[i]
 	}
 
-	entries := make([]*FileEntry, len(targets))
-	resolveErrs := make([]error, len(targets))
 	// #2702: a file named more than once, by one name or by two (a suffix
 	// and its full path), is one file of the restore, so its later names
 	// are left out: it is written once, and counted once. It was grouped
 	// once a name, so its frame or object wrote it, then refused it as
 	// something already at its name and failed the restore, and under
 	// --skip-existing it was counted kept once a name. DistinctTargets
-	// leaves out the same names (namedFiles).
-	repeat := make([]bool, len(targets))
+	// leaves out the same names (namedFiles), and the commands pass its
+	// targets. The #2714 review, round 2: a repeat is dropped from targets
+	// here, so no pass below sees one: a nil entry there is a name of no
+	// file.
+	entries := make([]*FileEntry, 0, len(targets))
+	resolveErrs := make([]error, 0, len(targets))
+	distinct := make([]string, 0, len(targets))
 	named := make(namedFiles, len(targets))
-	for i, target := range targets {
+	for _, target := range targets {
 		e, slashed, rerr := se.resolveTarget(target)
 		if named.again(e) {
-			repeat[i] = true
 			continue
 		}
-		entries[i], resolveErrs[i] = e, rerr
+		distinct, entries, resolveErrs = append(distinct, target), append(entries, e), append(resolveErrs, rerr)
 		if slashed && len(stats.Slashed) < maxRecordedErrors {
-			stats.Slashed = append(stats.Slashed, se.slashedNote(target, destDir, entries[i]))
+			stats.Slashed = append(stats.Slashed, se.slashedNote(target, destDir, e))
 		}
 	}
+	targets = distinct
 	// #908: refuse before writing anything if two different files would land on
 	// the same output path, so one can't silently replace the other. #1043: an
 	// older version's name for a newer version's file is superseded instead.
@@ -1938,9 +1941,6 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 	se.warnStaleTemps(root, destDir, active)
 
 	for i, target := range targets {
-		if repeat[i] {
-			continue // #2702: restored under its first name
-		}
 		entry := entries[i]
 		if entry != nil && superseded[entry.Path] != "" {
 			stats.Superseded++

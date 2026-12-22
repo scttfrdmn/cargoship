@@ -248,18 +248,24 @@ Examples:
 				targetPaths = []string{entry.Path}
 
 			case dvcStage != "":
-				targetPaths = se.DVCStagePaths(dvcStage)
+				targetPaths = se.DistinctTargets(se.DVCStagePaths(dvcStage))
 				if len(se.ChunkKeysForPaths(targetPaths)) == 0 {
 					return fmt.Errorf("no files found for DVC stage %q", dvcStage)
 				}
 
 			case gitCommit != "":
-				targetPaths = se.CommitPaths(gitCommit)
+				targetPaths = se.DistinctTargets(se.CommitPaths(gitCommit))
 				if len(se.ChunkKeysForPaths(targetPaths)) == 0 {
 					return fmt.Errorf("no files found for git commit %q", gitCommit)
 				}
 
 			case len(filePaths) > 0:
+				// The #2714 review, round 2: a file named twice is named
+				// once, as BatchRestore restores it once (#2702), so the
+				// pre-flight, the dry run and a saved job see the files the
+				// restore restores. A dry run listed one it would fail
+				// once a name.
+				filePaths = se.DistinctTargets(filePaths)
 				targetPaths = filePaths
 
 			default: // oneRestoreMode refused this before any AWS call
