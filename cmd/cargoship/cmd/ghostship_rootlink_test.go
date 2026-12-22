@@ -355,3 +355,30 @@ func TestWatchRoot_ADirectoryPinnedToItself(t *testing.T) {
 	assert.Contains(t, err.Error(), "#1359")
 	assert.Contains(t, err.Error(), etc)
 }
+
+// TestCarryPins pins #2731's review round 3: a directory's pin of itself is
+// kept apart from the pins of links, in the baseline's dir_pins, which an
+// agent before v0.55.0 ignores, and carried as they are: kept by a config
+// that doesn't widen the scope, and dropped by one that does, to be
+// compared, as a link's pin is, by the next cycle that backs the path up.
+func TestCarryPins(t *testing.T) {
+	cfg := func(expand bool) *launch.GhostShipConfig {
+		return &launch.GhostShipConfig{AllowScopeExpansion: expand, WatchPaths: []launch.WatchPath{
+			{Path: "/data/latest", FollowRootSymlink: true}, {Path: "/data/dir", FollowRootSymlink: true},
+		}}
+	}
+	links, dirs := rootLinks{"/data/latest": "/data/run-42"}, rootLinks{"/data/dir": "/data/dir"}
+
+	l, d, r := carryPins(links, dirs, nil, true, cfg(false))
+	assert.Equal(t, links, l)
+	assert.Equal(t, dirs, d, "kept apart, by a config that doesn't widen")
+	assert.Empty(t, r)
+
+	l, d, r = carryPins(links, dirs, nil, true, cfg(true))
+	assert.Empty(t, l)
+	assert.Empty(t, d)
+	assert.Equal(t, rootLinks{"/data/latest": "/data/run-42", "/data/dir": "/data/dir"}, r, "both dropped, to be compared")
+
+	_, d, _ = carryPins(links, dirs, nil, false, cfg(true))
+	assert.Equal(t, dirs, d, "the same config again keeps them")
+}

@@ -48,6 +48,17 @@ func (f *fleetPull) repinFromOf(t *testing.T, writerID string) map[string]string
 	return b.RepinFrom
 }
 
+// dirPinsOf is the pins of directories saved in writerID's baseline, each
+// to itself (#2731 review round 3).
+func (f *fleetPull) dirPinsOf(t *testing.T, writerID string) map[string]string {
+	t.Helper()
+	var b struct {
+		DirPins map[string]string `json:"dir_pins"`
+	}
+	require.NoError(t, json.Unmarshal(f.savedBaseline(t, writerID), &b))
+	return b.DirPins
+}
+
 // repinsOf is the moves saved in writerID's baseline (#2712), by watch path.
 func (f *fleetPull) repinsOf(t *testing.T, writerID string) map[string]fleet.Repin {
 	t.Helper()
@@ -245,7 +256,12 @@ func TestGhostshipRun_ALinkThatBecameADirectoryIsWarnedAndResolved(t *testing.T)
 	assert.Contains(t, line, "level=WARN")
 	assert.True(t, hasAttr(line, "previous_directory", run42), line)
 	assert.Empty(t, f.repinFromOf(t, "w1"), "the dropped pin is resolved")
-	assert.Equal(t, map[string]string{latest: latest}, f.rootLinksOf(t, "w1"), "the directory is pinned to itself")
+	assert.Equal(t, map[string]string{latest: latest}, f.dirPinsOf(t, "w1"), "the directory is pinned to itself")
+	// #2731 review round 3: in dir_pins, not root_links. An agent rolled
+	// back to v0.54.0 reads root_links alone, and refuses on every cycle a
+	// path pinned there that is no longer reached through a link, until a
+	// config with allow_scope_expansion.
+	assert.NotContains(t, f.rootLinksOf(t, "w1"), latest, "a v0.54.0 agent refuses a directory root_links pins")
 	src := f.heartbeatSource(t, "w1")
 	assert.Equal(t, run42, src["repinned_from"])
 	assert.Equal(t, latest, src["repinned_to"])
@@ -279,7 +295,8 @@ func TestGhostshipRun_ALinkThatBecameADirectoryIsWarnedAndResolved(t *testing.T)
 	assert.Contains(t, err.Error(), "#1359")
 	assert.Contains(t, err.Error(), run43)
 	assert.Empty(t, logLine(out, firstPin), out)
-	assert.Equal(t, map[string]string{latest: latest}, f.rootLinksOf(t, "w1"), "the pin is kept")
+	assert.Equal(t, map[string]string{latest: latest}, f.dirPinsOf(t, "w1"), "the pin is kept")
+	assert.Empty(t, f.rootLinksOf(t, "w1"))
 
 	// A config with allow_scope_expansion lets the writer follow it, a move
 	// from the directory, warned of and reported, not a stale one's.
@@ -293,4 +310,5 @@ func TestGhostshipRun_ALinkThatBecameADirectoryIsWarnedAndResolved(t *testing.T)
 	assert.Equal(t, latest, src["repinned_from"])
 	assert.Equal(t, run43, src["repinned_to"])
 	assert.Equal(t, map[string]string{latest: run43}, f.rootLinksOf(t, "w1"))
+	assert.Empty(t, f.dirPinsOf(t, "w1"), "the link's pin replaces the directory's")
 }

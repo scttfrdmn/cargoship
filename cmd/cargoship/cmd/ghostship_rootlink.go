@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,7 +80,8 @@ func watchRoot(path string, follow bool, pinned string, hints rootLinkHints) (di
 	if link == "" {
 		// #2731 review round 2: a followed link that became a directory
 		// once a widening config dropped its pin is pinned to itself, as it
-		// resolves, so a link made there later is a move.
+		// resolves (adoptedConfig.dirPins), so a link made there later is a
+		// move.
 		if follow && pinned != "" && pinned != resolvedPin(path) {
 			return "", false, fmt.Errorf("watch path %s is no longer reached through a symbolic link, but this writer "+
 				"pinned it to %s when it first backed it up (#1359), so it refuses to back it up. "+hints.repin,
@@ -397,6 +399,17 @@ func carryRootLinks(prev, prevRepin rootLinks, changed bool, next *launch.GhostS
 		}
 	}
 	return pins, repin
+}
+
+// carryPins is carryRootLinks of a config's pins of links and of the
+// directories pinned to themselves (#2731 review round 3), kept apart, with
+// prevRepin the dropped pins of both: a config that drops them keeps each
+// directory's too until a cycle compares it.
+func carryPins(links, dirs, prevRepin rootLinks, changed bool, next *launch.GhostShipConfig) (nextLinks, nextDirs, repin rootLinks) {
+	nextLinks, repin = carryRootLinks(links, prevRepin, changed, next)
+	nextDirs, dropped := carryRootLinks(dirs, nil, changed, next)
+	maps.Copy(repin, dropped)
+	return nextLinks, nextDirs, repin
 }
 
 // carryRepins returns the moves of followed links (#2712) a writer keeps

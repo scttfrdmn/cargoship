@@ -358,8 +358,9 @@ link points anywhere else, the agent refuses that path, until a config version
 that sets `allow_scope_expansion: true` lets it pin afresh. The baseline keeps
 the dropped pin as `repin_from` until the next cycle that backs the path up. That
 cycle logs a move at WARN: a pin of another directory, or a path that is now a
-directory, not a link, which is then pinned to itself, so a link made there later
-is refused as a move (#2731). The move is kept in the baseline as `repins`, and every
+directory, not a link, which is then pinned to itself, in the baseline's
+`dir_pins`, so a link made there later is refused as a move (#2731). An agent
+before v0.55.0 ignores `dir_pins`. The move is kept in the baseline as `repins`, and every
 heartbeat reports it as `repinned_from`, `repinned_to` and `repinned_at`, with a
 warning, until the writer adopts a later config version (#2712).
 

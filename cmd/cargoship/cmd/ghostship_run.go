@@ -766,7 +766,11 @@ Examples:
 					}
 					links = running.rootLinks
 				}
-				dir, pin, wErr := watchRoot(p.sourcePath, p.followRootSymlink, links[p.sourcePath], linkHints)
+				pinned := links[p.sourcePath]
+				if pinned == "" && running != nil {
+					pinned = running.dirPins[p.sourcePath] // #2731 review round 3
+				}
+				dir, pin, wErr := watchRoot(p.sourcePath, p.followRootSymlink, pinned, linkHints)
 				if wErr != nil {
 					return p, wErr
 				}
@@ -812,6 +816,9 @@ Examples:
 					// backed up under a config without allow_scope_expansion.
 					// The directory is pinned to itself, as it resolves, so
 					// that link is a move, refused until a config with it.
+					// Round 3: in dirPins, not the links' pins, which an
+					// agent rolled back to v0.54.0 reads, and refuses a path
+					// pinned there that no link reaches on every cycle.
 					if _, dropped := running.repinFrom[p.sourcePath]; dropped && isDirectory(p.sourcePath) {
 						self := resolvedPin(p.sourcePath)
 						if self == "" {
@@ -819,13 +826,16 @@ Examples:
 								"resolved to pin it (#1359), so it isn't backed up until it can", p.sourcePath)
 						}
 						from, moved, _, undo := running.takeRepin(p.sourcePath, self, true, time.Now())
-						links[p.sourcePath] = self
+						if running.dirPins == nil {
+							running.dirPins = rootLinks{}
+						}
+						running.dirPins[p.sourcePath] = self
 						if puller != nil {
 							// #1419: as for a link's pin, one that isn't saved
 							// is lost on restart, so the path isn't backed up
 							// until it can be saved.
 							if reload, sErr := puller.savePin(running, p.sourcePath, self); sErr != nil {
-								delete(links, p.sourcePath)
+								delete(running.dirPins, p.sourcePath)
 								undo()
 								if reload { // #1614, #2408
 									reloadBaseline = true

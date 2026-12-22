@@ -48,6 +48,14 @@ type Baseline struct {
 	// every heartbeat (SourceStatus.RepinnedFrom) until it adopts a later
 	// config version (#2712). An agent before v0.55.0 doesn't write it.
 	Repins map[string]Repin `json:"repins,omitempty"`
+	// DirPins pins each followed watch path that the cycle that resolved
+	// its dropped pin (RepinFrom) found a directory, no longer a link, to
+	// itself, as it resolves (#2731): watch path -> directory. A link made
+	// there later is then a move, refused as a link's is. It is kept apart
+	// from RootLinks so that an agent before v0.55.0, which doesn't read it,
+	// backs the directory up as it did: that agent refuses a path RootLinks
+	// pins once no link reaches it.
+	DirPins map[string]string `json:"dir_pins,omitempty"`
 }
 
 // Repin is a move of a followed symbolic-link watch path that a changed

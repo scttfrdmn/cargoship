@@ -306,6 +306,11 @@ which compares the two and logs a move at WARN:
   is a move like any other: it is refused until a config version with
   `allow_scope_expansion: true`. Before ([#2731](https://github.com/scttfrdmn/cargoship/pull/2731)),
   that link was pinned as a first pin, at INFO, wherever it pointed, `/etc` included.
+  The baseline keeps this pin as `dir_pins`, apart from the links' `root_links`. An
+  agent before v0.55.0 ignores `dir_pins`, so after a rollback it backs the directory
+  up as it did before. If that agent then saves its baseline, it drops `dir_pins`,
+  `repin_from` and `repins`, and after a return to v0.55.0 a link made there is pinned
+  as a first pin, as before v0.55.0.
 
 Both messages carry `directory` and `previous_directory`. The writer keeps the move in its
 baseline. Every heartbeat entry for the source reports it, as `repinned_from`,
