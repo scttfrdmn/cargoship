@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -156,4 +157,59 @@ func TestTagDataObject_ReadsTheTagsAgainBeforeItWrites(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"team": "genomics", "retain": "legal", lifecycle.ChunkTagKey: lifecycle.ChunkTagValue},
 		f.tags["p/notes/x"], "the tag added between the passes is kept")
+}
+
+// TestJudgeTaggedOutside_JudgesCleanedObjectsAndCopies pins #2777 review, 1:
+// a direct file a release before #2052 stored under the prefix as path.Join
+// cleaned it, and the copy of one a resume kept there, weren't judged, so
+// only Holding guarded them. A version planted under a//b naming another
+// upload's file had its copy, a/b/uploads/<that id>/files/…, which is in no
+// root of the uploads here, tagged with no flag. They are judged as every
+// other object now; an upload's own, in its root under the prefix cleaned,
+// is tagged as before.
+func TestJudgeTaggedOutside_JudgesCleanedObjectsAndCopies(t *testing.T) {
+	direct := func(prefix, id string, files ...string) *manifest.Manifest {
+		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: "b", Prefix: prefix, SourcePath: "/src"}
+		for _, k := range files {
+			m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + k[strings.LastIndex(k, "/files/")+len("/files/"):],
+				S3Key: k, Size: 1})
+		}
+		return m
+	}
+	for _, tc := range []struct {
+		name, prefix string
+		m            *manifest.Manifest
+		stored       []string
+		refused      string
+	}{
+		{name: "another upload's copy", prefix: "a//b", m: direct("a//b", "u2", "uploads/u1/files/notes/x"),
+			stored: []string{"a/b/uploads/u1/files/notes/x"}, refused: `the first "s3://b/a/b/uploads/u1/files/notes/x"`},
+		{name: "the upload's own copy", prefix: "a//b", m: direct("a//b", "u1", "uploads/u1/files/notes/x"),
+			stored: []string{"a/b/uploads/u1/files/notes/x"}},
+		{name: "the upload's own file under the prefix cleaned", prefix: "x//y",
+			m: direct("x//y", "V", "x/y/uploads/V/files/a.txt"), stored: []string{"x/y/uploads/V/files/a.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tags := map[string]map[string]string{}
+			for _, k := range tc.stored {
+				tags[k] = map[string]string{}
+			}
+			f := &fakeTagging{tags: tags}
+			ms := []*manifest.Manifest{tc.m}
+			objects := dataObjectKeys(ms, tc.prefix)
+			var keys []string
+			for _, o := range objects {
+				keys = append(keys, o.key)
+			}
+			require.Subset(t, keys, tc.stored, "the manifest names, or copies, %v", tc.stored)
+			_, _, err := judgeTaggedOutside(context.Background(), f, "b", tc.prefix, ms, objects, false)
+			if tc.refused == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.ErrorContains(t, err, tc.refused)
+			assert.Empty(t, f.puts)
+		})
+	}
 }

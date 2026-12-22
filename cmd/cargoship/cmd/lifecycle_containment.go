@@ -52,6 +52,9 @@ type taggedOutside struct {
 	// prior key (#1637).
 	at, of string
 	prior  bool
+	// copied is whether at is the copy a resume kept of a file of the
+	// uploads named by, under the prefix as path.Join cleaned it (#2126).
+	copied bool
 	by     []string // the uploads whose manifests name it
 	// held is the root of an upload whose manifest is stored there, at any
 	// depth (manifest.StoredUploads.Holding), that at is in, and
@@ -64,19 +67,25 @@ type taggedOutside struct {
 
 // taggedRoots returns the roots the uploads of manifests, read under prefix,
 // store their objects in: each one's uploads/<id>/, in either form
-// (uploadRoots), and for one that records a rooted prefix "/p" and is read
-// from p, which a release before v0.44.0 stored for s3://b//p, its own
-// rooted root, where its keys resolve (manifest.RootedUploadRoots, #2132).
-// trees are the uploads/ trees those roots are in.
+// (uploadRoots); its root under the prefix as path.Join cleaned it, where a
+// direct upload before #2052 stored its files and a resume kept their
+// copies (cleanedUploadRoot, #2777 review, 1); and for one that records a
+// rooted prefix "/p" and is read from p, which a release before v0.44.0
+// stored for s3://b//p, its rooted roots, where its keys resolve
+// (manifest.RootedUploadRoots, #2132, #2143). trees are the uploads/ trees
+// of the prefix, and of a rooted one's own root.
 func taggedRoots(prefix string, manifests []*manifest.Manifest) (roots, trees []string) {
 	trees = manifest.UploadsPrefixes(prefix)
 	for _, m := range manifests {
 		roots = append(roots, uploadRoots(prefix, m.UploadID)...)
+		if c := cleanedUploadRoot(prefix, m.UploadID); c != "" {
+			roots = append(roots, c)
+		}
 		if !manifest.IsRootedPrefix(m.Prefix) || manifest.NormalizePrefix(m.Prefix) != manifest.NormalizePrefix(prefix) {
 			continue
 		}
 		if rooted := manifest.RootedUploadRoots(m); len(rooted) > 0 {
-			roots = append(roots, rooted[0])
+			roots = append(roots, rooted...)
 			if t, ok := strings.CutSuffix(rooted[0], m.UploadID+"/"); ok && t != "" && !slices.Contains(trees, t) {
 				trees = append(trees, t)
 			}
@@ -107,16 +116,23 @@ func taggedRoots(prefix string, manifests []*manifest.Manifest) (roots, trees []
 // prior key outside the roots is refused as any other: a balance from v0.42.0
 // to v0.51.1 stored its chunks at such a key, under the prefix "uploads" or
 // in a bucket named so, and a planted manifest places one anywhere by the
-// prefix and bucket it records (#2769). The direct files of a release before
-// #2052 in the prefix as path.Join cleaned it, and the copies of them a resume
-// kept, are guarded as before (tagDataObject, storedCopies).
+// prefix and bucket it records (#2769).
+//
+// #2777 review, 1: so is a direct file a release before #2052 stored in the
+// prefix as path.Join cleaned it, and a copy of one a resume kept there
+// (dataObject.copyRoot), which only Holding guarded, so a version planted
+// under x//y had another upload's copy, in x/y/uploads/<its id>/, tagged
+// with no flag. In the upload's own root there, they are guarded as before
+// (tagDataObject, storedCopies). One shaped like an upload's own object, and
+// a compacted version's file of an upload a prune merged into it (o.own,
+// o.root), are never tagged, whatever the flags (tagDataObject).
 func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefix string, manifests []*manifest.Manifest,
 	objects []dataObject, allowOutside bool) (judged []dataObject, outside []string, err error) {
 	roots, trees := taggedRoots(prefix, manifests)
 	in := func(k string) bool { return len(underRoots([]string{k}, roots)) > 0 }
 	var idx []int
 	for i, o := range objects {
-		if o.copyRoot != "" || o.cleaned || o.own || o.root {
+		if o.own || o.root {
 			continue
 		}
 		if !in(o.key) || slices.ContainsFunc(o.alts, func(k string) bool { return !in(k) }) {
@@ -193,7 +209,7 @@ func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefi
 // in.
 func judgeTaggedAt(ctx context.Context, stored *manifest.StoredUploads, trees []string, o dataObject,
 	at string) (t *taggedOutside, kept string) {
-	t = &taggedOutside{at: at, by: o.by, prior: o.prior != "" && at == o.prior}
+	t = &taggedOutside{at: at, by: o.by, prior: o.prior != "" && at == o.prior, copied: o.copyRoot != ""}
 	if at != o.key {
 		t.of = o.key
 	}
@@ -258,6 +274,9 @@ func taggedOutsideRefusal(bucket, prefix string, refused []taggedOutside) error 
 		}
 		by := strings.Join(t.by, ", ")
 		switch {
+		case t.copied:
+			fmt.Fprintf(&b, "\n  - s3://%s/%s, the copy a resume kept, under the prefix with its // or . or .. "+
+				"collapsed, of a file upload %s names: %s", bucket, t.at, by, where)
 		case t.prior:
 			fmt.Fprintf(&b, "\n  - s3://%s/%s, the key a release before #1637 read s3://%s/%s at, which upload %s names: %s",
 				bucket, t.at, bucket, t.of, by, where)
