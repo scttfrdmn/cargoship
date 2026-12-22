@@ -366,8 +366,11 @@ version instead.
 						fullReason = legacy.Error()
 						// #1642: the full version continues the chain's dataset, as
 						// a --force version does (#1454), and is guarded as one is
-						// against what it leaves out of it (#1639).
-						replaced, stored, replacedDataset = legacy.chain[0], legacy.chain, legacy.dataset
+						// against what it leaves out of it (#1639). #2705: and is
+						// numbered among every manifest listed, as a --force
+						// version is: a version of the dataset recorded for another
+						// directory isn't in the chain, and can be numbered higher.
+						replaced, stored, replacedDataset = legacy.chain[0], listed, legacy.dataset
 						legacyClause = legacy.chainClause()
 					} else {
 						// #1973: the dataset of this directory under another spelling.
