@@ -48,7 +48,7 @@ func TestOnlyUnchecked(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, onlyUnchecked(&tt.stats, tt.n, nil))
+			assert.Equal(t, tt.want, onlyUnchecked(&tt.stats, tt.n))
 		})
 	}
 }

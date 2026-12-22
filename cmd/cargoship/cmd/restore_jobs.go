@@ -695,10 +695,14 @@ func filesReading(se restoreTargets, targets, skipped, keys []string) int64 {
 // count against n too: a failure past them fitted in their slack (round 4's
 // N1). n counts, and a reason may be, a file --skip-existing kept that was
 // gone by the time it would be read too (manifest.ErrKeptGone, #2475).
-//
-// #2689 review round 12, 2: a reason refused holds, a merged file's that
-// the download refused (CompactedRootRefused), says so too.
-func onlyUnchecked(stats *manifest.RestoreStats, n int64, refused map[string]bool) bool {
+func onlyUnchecked(stats *manifest.RestoreStats, n int64) bool {
+	return onlyUncheckedOr(stats, n, nil)
+}
+
+// onlyUncheckedOr is onlyUnchecked, where a reason refused holds, a merged
+// file's that the download refused (CompactedRootRefused), says so too
+// (#2689 review round 12, 2).
+func onlyUncheckedOr(stats *manifest.RestoreStats, n int64, refused map[string]bool) bool {
 	if stats.Failed > n {
 		return false
 	}
@@ -1226,7 +1230,7 @@ again once the destination can be written, or to another destination with
 			// #2689 review round 12, 2: and a merged file refused, as a
 			// retry once its refusal is resolved reads it.
 			if outcome != nil && (len(judged.unchecked) > 0 || stats.KeptGone > 0 || len(merged) > 0) &&
-				onlyUnchecked(stats, retryable+stats.KeptGone+int64(len(merged)), refusalTexts(merged)) {
+				onlyUncheckedOr(stats, retryable+stats.KeptGone+int64(len(merged)), refusalTexts(merged)) {
 				job.Status, job.Error, job.CompletedAt = restore.JobStatusReady, "", nil
 				outcome = fmt.Errorf("%w; %s, so the job stays ready: %s", outcome, mergedReadyWhy(len(judged.unchecked),
 					stats.KeptGone, len(merged)), downloadRetry(job, stats))

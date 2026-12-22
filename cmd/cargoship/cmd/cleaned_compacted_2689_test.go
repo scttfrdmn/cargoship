@@ -247,6 +247,6 @@ func TestMergedReadyWhy(t *testing.T) {
 		"given, 1 object(s) couldn't be checked, and 0 file(s) --skip-existing kept were gone by the time they would "+
 		"be read, and only those files failed", mergedReadyWhy(1, 0, 2))
 	stats := &manifest.RestoreStats{Failed: 1, Errors: []string{"/src/a: refused"}}
-	assert.False(t, onlyUnchecked(stats, 1, nil))
-	assert.True(t, onlyUnchecked(stats, 1, map[string]bool{"/src/a: refused": true}))
+	assert.False(t, onlyUnchecked(stats, 1))
+	assert.True(t, onlyUncheckedOr(stats, 1, map[string]bool{"/src/a: refused": true}))
 }
