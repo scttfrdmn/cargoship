@@ -35,10 +35,10 @@ import (
 // whole, as before. The places the kept versions hold are recorded in p, for
 // UnrecordedDrops.
 //
-// #2703: a file of a pruned version whose source ignores case is kept when a
-// kept view holds a file at its place under another case of its ASCII
-// letters, from a version whose source ignores case too (keeps): it is the
-// file renamed only in case, whose old name MergeChain hides.
+// #2703: a file of a pruned version is kept when a kept view holds a file at
+// its place under another case of its ASCII letters, from a version whose
+// source ignores case (keeps): it is the file renamed only in case, whose
+// old name MergeChain hides, by that version's answer alone (#2728 review).
 func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]string, error) {
 	if len(p.Prune) == 0 {
 		return nil, nil
@@ -79,15 +79,15 @@ func (p *PrunePlan) keep(kept map[string]bool, place string, chain []*Manifest, 
 	}
 }
 
-// keeps reports whether a kept version holds the file m, a pruned version,
-// stores at place at (restoredAt): a kept view holds a file there, or
-// (#2703) at its place under another case of its ASCII letters from a
-// version whose source ignores case, when m's source does too. As
-// MergeChain hides the older name, nothing is inferred: of a source that
-// keeps case, or of a version that records nothing, the names are two
-// files.
-func (p *PrunePlan) keeps(m *Manifest, at string) bool {
-	return p.keptAt[at] || foldsCase(m) && p.keptFolded[foldASCII(at)]
+// keeps reports whether a kept version holds a pruned version's file at
+// place at (restoredAt): a kept view holds a file there, or (#2703) at its
+// place under another case of its ASCII letters from a version whose
+// source ignores case. As MergeChain hides the older name, the kept
+// version's answer decides, whatever the pruned one's (#2728 review). Of a
+// kept version whose source keeps case, or that records nothing, the names
+// are two files.
+func (p *PrunePlan) keeps(at string) bool {
+	return p.keptAt[at] || p.keptFolded[foldASCII(at)]
 }
 
 // droppedFrom returns, sorted, the paths of the stored entries of p's pruned
@@ -100,7 +100,7 @@ func (p *PrunePlan) droppedFrom(kept map[string]bool, at restoredAt) []string {
 		for i := range m.Files {
 			f := &m.Files[i]
 			k := at.of(m, f.Path)
-			if f.S3Key == "" || kept[k] || seen[k] || foldsCase(m) && p.keptFolded[foldASCII(k)] {
+			if f.S3Key == "" || kept[k] || seen[k] || p.keptFolded[foldASCII(k)] {
 				continue
 			}
 			seen[k] = true
@@ -255,7 +255,7 @@ func (p *PrunePlan) UnrecordedDrops(dropped []string) []string {
 		for j := range m.Files {
 			f := &m.Files[j]
 			d, at := filepath.ToSlash(f.Path), where.of(m, f.Path)
-			if f.S3Key == "" || !spelled[d] || p.keeps(m, at) {
+			if f.S3Key == "" || !spelled[d] || p.keeps(at) {
 				continue
 			}
 			if k := place(at); !slices.Contains(places[d], k) {
@@ -382,7 +382,7 @@ func (p *PrunePlan) TypeChanges(dropped []string) []TypeChange {
 				continue
 			}
 			at := where.of(m, f.Path)
-			if p.keeps(m, at) {
+			if p.keeps(at) {
 				continue // the prune drops no copy there
 			}
 			c, ok := TypeChange{}, false

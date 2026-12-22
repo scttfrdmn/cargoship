@@ -33,8 +33,8 @@ func sourceKeepsCase(t *testing.T) {
 // --track-deletes that found a.txt renamed to A.txt stored the new name and
 // recorded no tombstone of the old one, so HEAD held both, a state the
 // source was never in, and a restore of it to a destination that ignores
-// case refused without --newest-name-wins. When both versions record that
-// their source ignores case, HEAD now holds the new name only, and a prune
+// case refused without --newest-name-wins. When the newer version records
+// that its source ignores case, HEAD now holds the new name only, and a prune
 // that removes the version holding the old name drops no file. On a source
 // that keeps case the two names can be two files, so HEAD holds both, as
 // before. Each runs with the probe forced, so CI, which keeps case, runs
@@ -111,6 +111,62 @@ func TestSync_ARenameOnlyInCaseLeavesHEADOneName(t *testing.T) {
 			out, err = runOut(t, NewSyncCmd(), src, "s3://"+e.bucket+"/"+prefix, "--region", testRegion)
 			require.NoError(t, err, out)
 			assert.Contains(t, out, "No changes detected", "the next sync finds the dataset as the source is")
+		})
+	}
+}
+
+// TestSync_ARenameOnlyInCaseOverAnUpgradedDatasetLeavesOneName pins #2728's
+// review. v1 records nothing of its source, as each version before v0.54.0,
+// and v2 and v3 that it ignores case; v3 finds v1's a.txt renamed to A.txt.
+// The newer version's answer decides, so HEAD holds A.txt only, whether the
+// chain is read as it is or over the compaction a prune wrote of v2, whose
+// one answer, v2's, the hide took for v1's entries too: the two HEADs
+// disagreed. Without the prune, v1 still restores a.txt by --version.
+func TestSync_ARenameOnlyInCaseOverAnUpgradedDatasetLeavesOneName(t *testing.T) {
+	for _, pruned := range []bool{false, true} {
+		t.Run("pruned "+strconv.FormatBool(pruned), func(t *testing.T) {
+			var answer *bool // the probe's: nothing, then that the source ignores case
+			prev := syncSourceCaseProbe
+			t.Cleanup(func() { syncSourceCaseProbe = prev })
+			syncSourceCaseProbe = func(string) *bool { return answer }
+			e := newUploadEmulator(t)
+			const prefix = "recase-upgraded-2728"
+			url := "s3://" + e.bucket + "/" + prefix
+			body := func(s string) string { return "cargoship-test 2728 " + s + "\n" }
+			v1 := map[string]string{"a.txt": body("a, v1"), "keep.txt": body("keep")}
+			src := writeSourceTree(t, v1)
+			old := time.Now().Add(-3 * time.Hour)
+			for p := range v1 {
+				require.NoError(t, os.Chtimes(filepath.Join(src, p), old, old))
+			}
+			require.NoError(t, runSyncCmd(t, e, src, prefix))
+			vs := deletionTestVersions(t, e, prefix)
+			require.Len(t, vs, 1)
+			require.Nil(t, vs[0].SourceFoldsCase, "v1 records nothing, as before v0.54.0")
+
+			folds := true
+			answer = &folds
+			touchFile(t, src, "b.txt", body("b, v2"), time.Now().Add(-2*time.Hour))
+			require.NoError(t, runSyncCmd(t, e, src, prefix))
+			if pruned {
+				id, err := manifest.DatasetIDOf(t.Context(), vs[0], nil)
+				require.NoError(t, err)
+				out, err := runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", id, "--keep-last", "1", "--force",
+					"--region", testRegion)
+				require.NoError(t, err, out)
+				assert.Contains(t, out, "Pruned 1 version(s)")
+				assert.NotContains(t, out, "Drop:")
+			}
+
+			require.NoError(t, os.Rename(filepath.Join(src, "a.txt"), filepath.Join(src, "A.txt")))
+			touchFile(t, src, "A.txt", body("A, renamed"), time.Now().Add(-time.Hour))
+			require.NoError(t, runSyncCmd(t, e, src, prefix))
+
+			head := map[string]string{"A.txt": body("A, renamed"), "b.txt": body("b, v2"), "keep.txt": body("keep")}
+			assert.Equal(t, head, restoredVersionTree(t, e, prefix, 0), "HEAD holds the new name only")
+			if !pruned {
+				assert.Equal(t, v1, restoredVersionTree(t, e, prefix, 1), "v1 still restores the old name")
+			}
 		})
 	}
 }

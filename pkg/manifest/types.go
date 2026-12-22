@@ -111,9 +111,10 @@ type Manifest struct {
 	// what the merged view of the chain it builds on does. A newer
 	// version's file hides an older version's entries at the places above
 	// and below it (MergeChain, #2195), and on a source that ignores case
-	// Dir/ and dir are one place, compared so by their ASCII letters. When
-	// both versions record true, it hides the older version's entry at its
-	// own place under another case too: a file renamed only in case (#2703).
+	// Dir/ and dir are one place, compared so by their ASCII letters, and
+	// the newer version's record alone decides: it hides the older version's
+	// entry at its own place under another case too, a file renamed only in
+	// case (#2703, #2728 review).
 	// A merged view, which verify compares by, records the newest version's
 	// answer, but false when a version it holds a file of records false
 	// (rounds 3 and 4); one that records nothing defers. Nil when the source

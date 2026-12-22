@@ -1,9 +1,12 @@
 package manifest
 
 import (
+	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestMergeChain_ARenameOnlyInCaseHidesTheOlderName pins #2703. On a source
@@ -13,10 +16,13 @@ import (
 // state the source was never in, which a restore to a destination that
 // ignores case refused without --newest-name-wins. A newer version's file
 // now hides an older version's entry at the same place under another case
-// of its ASCII letters, but only when both versions record that their
-// source ignores case (source_folds_case). A version whose source keeps
-// case, or that records nothing, as every version before v0.54.0, may hold
-// two files there, so nothing is inferred, and both stay.
+// of its ASCII letters when the newer version records that its source
+// ignores case (source_folds_case), as its source said when it was written,
+// whatever the older one's said: the rule of a type change (#2297). Its scan
+// records that the source keeps case when a directory it reads holds two
+// names equal but for case, so the older name wasn't in the source then. A
+// newer version whose source keeps case, or that records nothing, as each
+// before v0.54.0, hides nothing.
 func TestMergeChain_ARenameOnlyInCaseHidesTheOlderName(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -54,7 +60,17 @@ func TestMergeChain_ARenameOnlyInCaseHidesTheOlderName(t *testing.T) {
 					foldingVersion(t, "true", "v1", "a.txt")}
 			},
 			want: map[string]string{"a.txt": "v3"}},
-		// Both versions must record that their source ignores case.
+		// The newer version's source decides.
+		{name: "an older version that records nothing, as one before v0.54.0",
+			chain: func(t *testing.T) []*Manifest {
+				return []*Manifest{foldingVersion(t, "true", "v2", "README"), foldingVersion(t, "", "v1", "Readme")}
+			},
+			want: map[string]string{"README": "v2"}},
+		{name: "an older source that kept case",
+			chain: func(t *testing.T) []*Manifest {
+				return []*Manifest{foldingVersion(t, "true", "v2", "README"), foldingVersion(t, "false", "v1", "Readme")}
+			},
+			want: map[string]string{"README": "v2"}},
 		{name: "a newer source that keeps case keeps both",
 			chain: func(t *testing.T) []*Manifest {
 				return []*Manifest{foldingVersion(t, "false", "v2", "README"), foldingVersion(t, "true", "v1", "Readme")}
@@ -63,16 +79,6 @@ func TestMergeChain_ARenameOnlyInCaseHidesTheOlderName(t *testing.T) {
 		{name: "a newer version that records nothing keeps both",
 			chain: func(t *testing.T) []*Manifest {
 				return []*Manifest{foldingVersion(t, "", "v2", "README"), foldingVersion(t, "true", "v1", "Readme")}
-			},
-			want: map[string]string{"Readme": "v1", "README": "v2"}},
-		{name: "an older source that keeps case keeps both",
-			chain: func(t *testing.T) []*Manifest {
-				return []*Manifest{foldingVersion(t, "true", "v2", "README"), foldingVersion(t, "false", "v1", "Readme")}
-			},
-			want: map[string]string{"Readme": "v1", "README": "v2"}},
-		{name: "an older version that records nothing keeps both",
-			chain: func(t *testing.T) []*Manifest {
-				return []*Manifest{foldingVersion(t, "true", "v2", "README"), foldingVersion(t, "", "v1", "Readme")}
 			},
 			want: map[string]string{"Readme": "v1", "README": "v2"}},
 		// Only ASCII letters are folded, as for a type change (#2297).
@@ -86,5 +92,56 @@ func TestMergeChain_ARenameOnlyInCaseHidesTheOlderName(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, mergedFiles(tc.chain(t)...))
 		})
+	}
+}
+
+// TestMergeChain_ARenameOnlyInCaseMergesAlikeOverAView pins #2728's review.
+// A fleet writer merges each cycle's version over its manifest cache's view
+// of the dataset (cacheEffective, the pending recovery), and a prune writes
+// a view as a compaction that later versions build on, so the merge of v3
+// over the view of [v2, v1] must hold what the merge of [v3, v2, v1] does.
+// The view records one answer for its source, though it holds entries of
+// versions that recorded others, and its entries' own versions don't
+// survive the cache's JSON. The hide took the older version's answer too: v1
+// recorded nothing and v2 ignored case, so the chain kept v1's a.txt beside
+// v3's A.txt, and the view, recording v2's answer, hid it. The writer's HEAD
+// and the bucket's disagreed. Only the newer version's answer decides, and
+// a view is only ever the older one.
+func TestMergeChain_ARenameOnlyInCaseMergesAlikeOverAView(t *testing.T) {
+	roundTrip := func(t *testing.T, m *Manifest) *Manifest {
+		t.Helper()
+		b, err := json.Marshal(m) // as manifestcache.Save stores it
+		require.NoError(t, err)
+		var out Manifest
+		require.NoError(t, json.Unmarshal(b, &out))
+		return &out
+	}
+	layouts := []struct {
+		name       string
+		v3, v2, v1 []string
+	}{
+		{"renamed after an unchanged version", []string{"A.txt"}, []string{"b"}, []string{"a.txt", "c"}},
+		{"renamed in the middle", []string{"d"}, []string{"A.txt"}, []string{"a.txt", "c"}},
+		{"renamed twice", []string{"a.txt"}, []string{"A.txt"}, []string{"a.txt"}},
+		{"a directory renamed", []string{"dir/x"}, []string{"b"}, []string{"Dir/x", "Dir/y"}},
+		{"a type change in case", []string{"dir"}, []string{"b"}, []string{"Dir/x"}},
+	}
+	flags := []string{"", "true", "false"}
+	for _, l := range layouts {
+		for _, f3 := range flags {
+			for _, f2 := range flags {
+				for _, f1 := range flags {
+					name := fmt.Sprintf("%s, recorded %q %q %q", l.name, f3, f2, f1)
+					t.Run(name, func(t *testing.T) {
+						v3 := func() *Manifest { return foldingVersion(t, f3, "v3", l.v3...) }
+						v2 := func() *Manifest { return foldingVersion(t, f2, "v2", l.v2...) }
+						v1 := func() *Manifest { return foldingVersion(t, f1, "v1", l.v1...) }
+						want := mergedFiles(v3(), v2(), v1())
+						view := roundTrip(t, MergeChain([]*Manifest{v2(), v1()}))
+						assert.Equal(t, want, mergedFiles(v3(), view), "over the cached view of [v2, v1]")
+					})
+				}
+			}
+		}
 	}
 }

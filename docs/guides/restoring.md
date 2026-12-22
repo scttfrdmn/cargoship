@@ -127,10 +127,11 @@ newest version recorded on or before the day, whatever it built on.
 
 Two names from different versions can differ only in case or Unicode
 normalization (`Data.csv` in version 1, `data.csv` in version 2). Since v0.55.0,
-when both versions record that their source ignores case, as a sync from
+when the newer version records that its source ignores case, as a sync from
 macOS's APFS or from NTFS does, a name that differs only in the case of its
-ASCII letters is the file renamed, and the dataset holds only the newer name
-([#2703](https://github.com/scttfrdmn/cargoship/issues/2703)). Otherwise the
+ASCII letters is one place there, and the dataset's latest version holds only
+the newer name ([#2703](https://github.com/scttfrdmn/cargoship/issues/2703)).
+`--version` of the older version still restores the older name. Otherwise the
 manifest can't tell a rename from two separate files, and a case-insensitive destination
 (macOS, Windows) or a normalizing one (macOS) can hold only one of them. By
 default such a restore is refused before anything is written, and the error names

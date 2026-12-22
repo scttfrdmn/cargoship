@@ -393,10 +393,19 @@ func MergeChain(chain []*Manifest) *Manifest {
 	// old name, so HEAD held both, as the source never did, and a restore to
 	// a destination that ignores case refused without --newest-name-wins. A
 	// newer version's file now hides an older version's entry at its place
-	// under another case of its ASCII letters (typedPaths.recased), when
-	// both versions record that their source ignores case. Nothing is
-	// inferred: a source that keeps case, or a version that records nothing,
-	// as each before v0.54.0, can hold both names as two files.
+	// under another case of its ASCII letters (typedPaths.recased), when the
+	// newer version records that its source ignores case, as for a type
+	// change: the old and the new name were one place there, and its scan
+	// records that the source keeps case when a directory it reads holds two
+	// names equal but for case, so the old name wasn't in the source then. A
+	// newer version whose source keeps case, or that records nothing, hides
+	// nothing. #2728 review: only the newer version's answer decides, never
+	// the older one's. A fleet writer merges each version over its manifest
+	// cache's view of the dataset, and a prune's compaction is one that later
+	// versions build on, and a view records one answer for entries of
+	// versions that recorded others: taking it, the merge over the view hid
+	// what the merge of the chain kept. A view is only ever the older one, so
+	// the merge over it is the merge of the chain.
 	key, folds := mergeKeys(chain)
 	fileByPath := make(map[string][]FileEntry)
 	decided := make(map[string]bool)
@@ -431,7 +440,6 @@ func MergeChain(chain []*Manifest) *Manifest {
 			spelled = spellingsKept(mm, keys)
 		}
 		win := windowsVersion(mm) // #2195: a `\` of its paths is a separator too
-		ignoresCase := foldsCase(mm)
 		for i, f := range mm.Files {
 			// #902: an entry with no S3Key was never stored (a failed run's manifest
 			// recorded it anyway). Letting it win would hide an older version's
@@ -448,13 +456,7 @@ func MergeChain(chain []*Manifest) *Manifest {
 				}
 				part.spelling = s // two copies of one place, each kept whole
 			}
-			if (decided[k] && !won[k]) || taken[part] || newer.hides(placeKey(win, k)) {
-				continue
-			}
-			if ignoresCase && newer.recased(placeKey(win, k)) {
-				// #2703: decided, as a tombstone is, so an older version's
-				// copy of the old name, older still, can't come back.
-				decided[k] = true
+			if (decided[k] && !won[k]) || taken[part] || newer.hides(placeKey(win, k)) || newer.recased(placeKey(win, k)) {
 				continue
 			}
 			decided[k], won[k], taken[part] = true, true, true
@@ -471,6 +473,7 @@ func MergeChain(chain []*Manifest) *Manifest {
 		// #2195: after its own files, which can't hide each other: one scan
 		// can't find a file both at a path and under it. #2297: as its
 		// source compares names.
+		ignoresCase := foldsCase(mm)
 		for i := range mm.Files {
 			if mm.Files[i].S3Key != "" {
 				newer.add(placeKey(win, keys[i]), ignoresCase)
@@ -619,8 +622,8 @@ func (t *typedPaths) hides(k string) bool {
 
 // recased reports whether a newer version whose source ignores case stores
 // a file at place k however its ASCII letters are cased (#2703): the place
-// of an older version's file renamed only in case since. It is hidden only
-// when that older version's source ignores case too (MergeChain).
+// of an older version's file renamed only in case since, which is hidden
+// whatever the older version records (MergeChain, #2728 review).
 func (t *typedPaths) recased(k string) bool {
 	return t.folded.files[foldASCII(k)]
 }

@@ -10,12 +10,13 @@ import (
 
 // TestDroppedPaths_ARenameOnlyInCaseDropsNoFile pins #2703's prune half. A
 // kept version's file at the place of a pruned version's file under another
-// case of its ASCII letters, both of sources that ignore case, is the
-// pruned file renamed: MergeChain hides the old name, so it isn't a file
+// case of its ASCII letters, from a version whose source ignores case, is
+// the pruned file renamed: MergeChain hides the old name, so it isn't a file
 // the prune drops from the backup, and a prune of a dataset whose syncs
-// don't track deletes isn't refused for it. Of a source that keeps case, or
-// a version that records nothing, the two names are two files, compared
-// exactly as before.
+// don't track deletes isn't refused for it. As in the merge, the kept file's
+// version decides, whatever the pruned one records (#2728 review). Of a kept
+// version whose source keeps case, or that records nothing, the two names
+// are two files, compared exactly as before.
 func TestDroppedPaths_ARenameOnlyInCaseDropsNoFile(t *testing.T) {
 	off := tracked(false)
 	folding := func(folds string, m *Manifest) *Manifest {
@@ -42,20 +43,25 @@ func TestDroppedPaths_ARenameOnlyInCaseDropsNoFile(t *testing.T) {
 				folding("true", datasetVersion(2, "", off, []FileEntry{fileEntry("/src/A.txt", "d2a", 2)})),
 				folding("true", datasetVersion(3, "u2", off, []FileEntry{fileEntry("/src/e", "d3e", 3)})),
 			}},
-		{name: "a pruned version of a source that keeps case",
+		// #2728 review: the merge hides v1's a.txt by v2's answer alone.
+		{name: "an incremental version renamed a version that records nothing",
+			vs: []*Manifest{
+				folding("", datasetVersion(1, "", off, []FileEntry{fileEntry("/src/a.txt", "d1a", 1), fileEntry("/src/b", "d1b", 1)})),
+				folding("true", datasetVersion(2, "u1", off, []FileEntry{fileEntry("/src/A.txt", "d2a", 2)})),
+				folding("true", datasetVersion(3, "u2", off, []FileEntry{fileEntry("/src/e", "d3e", 3)})),
+			}},
+		{name: "a pruned version of a source that kept case",
 			vs: []*Manifest{
 				folding("false", datasetVersion(1, "", off, []FileEntry{fileEntry("/src/a.txt", "d1a", 1)})),
 				folding("true", datasetVersion(2, "", off, []FileEntry{fileEntry("/src/A.txt", "d2a", 2)})),
 				folding("true", datasetVersion(3, "u2", off, []FileEntry{fileEntry("/src/e", "d3e", 3)})),
-			},
-			dropped: []string{"/src/a.txt"}},
+			}},
 		{name: "a pruned version that records nothing",
 			vs: []*Manifest{
 				folding("", datasetVersion(1, "", off, []FileEntry{fileEntry("/src/a.txt", "d1a", 1)})),
 				folding("true", datasetVersion(2, "", off, []FileEntry{fileEntry("/src/A.txt", "d2a", 2)})),
 				folding("true", datasetVersion(3, "u2", off, []FileEntry{fileEntry("/src/e", "d3e", 3)})),
-			},
-			dropped: []string{"/src/a.txt"}},
+			}},
 		{name: "a kept file of a source that keeps case",
 			vs: []*Manifest{
 				folding("true", datasetVersion(1, "", off, []FileEntry{fileEntry("/src/a.txt", "d1a", 1)})),

@@ -351,16 +351,31 @@ compared as recorded, so a restore to a destination that ignores case refuses
 the pair as before, and names both.
 
 A file renamed only in case, such as `a.txt` to `A.txt`, is one file on a
-source that ignores case. Since v0.55.0, when both versions record that their
-source ignores case, the newer name replaces the older one in the dataset
-([#2703](https://github.com/scttfrdmn/cargoship/issues/2703)). Before, a sync
-without `--track-deletes` kept both names, and a restore of the latest version
-to a destination that ignores case refused unless given `--newest-name-wins`. A
-`dataset prune` that removes the versions holding the old name doesn't count it
-as a dropped file: the kept versions hold it under its new name. When either
-version records that its source keeps case, or records nothing, as each version
-before v0.54.0 does, the two names can be two files, and the dataset keeps both,
-as before. Here too only ASCII letters are compared without case.
+source that ignores case. Since v0.55.0, when the version that stores the new
+name records that its source ignores case, the new name replaces the old one
+in the dataset
+([#2703](https://github.com/scttfrdmn/cargoship/issues/2703)), as for a
+directory that became a file. Before, a sync without `--track-deletes` kept
+both names, and a restore of the latest version to a destination that ignores
+case refused unless given `--newest-name-wins`.
+
+The newer version's record alone decides, whatever the older version
+records. On a source that ignores case, the old and the new name are one
+place. The scan records that the source keeps case when a directory it reads
+holds two names equal but for case, so the version that stored `A.txt` saw no
+`a.txt` beside it. A file deleted and then created again under another case
+is one name too, the newer one. When the newer version records that its
+source keeps case, or records nothing, as each version before v0.54.0 does,
+the two names can be two files, and the dataset keeps both, as before. Here
+too only ASCII letters are compared without case.
+
+This applies to a dataset whose older versions were written before v0.54.0
+too: when a v0.55.0 sync stores a file renamed only in case, the new name
+replaces the old one, where v0.54.0 kept both. The old name's data stays in the
+versions that hold it: `restore --version <N>` of such a version restores it
+under the old name. A `dataset prune` that removes the versions holding the
+old name doesn't count it as a dropped file, since the kept versions hold it
+under its new name.
 
 A source can ignore case at its root and keep it in a directory below: a Samba
 share of a Linux filesystem, a directory WSL made case sensitive, or a

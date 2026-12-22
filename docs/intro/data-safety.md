@@ -260,9 +260,13 @@ See [Encryption](/guides/features/encryption).
   filesystem such as macOS or Windows, or two Unicode forms of `café` on macOS) are
   refused too. So are two such names from different versions of a dataset, which
   could be a rename or two files, unless you pass `--newest-name-wins` to keep
-  only the newer one. A file renamed only in case on a source that ignores case,
-  when both versions record so, is one file, and the dataset holds only its newer
-  name.
+  only the newer one. Since v0.55.0, when the version that stores a file renamed
+  only in case (`a.txt` to `A.txt`) records that its source ignores case, the
+  old and the new name are one place there, so the dataset's latest version holds
+  only the new name, in a dataset upgraded from before v0.54.0 too. That
+  version's scan would have recorded that the source keeps case had it found
+  both names in one directory. The old name's data stays in the older versions:
+  `restore --version <N>` of one restores it.
 
 ## What `verify` proves
 
