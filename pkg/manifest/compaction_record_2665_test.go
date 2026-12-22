@@ -65,14 +65,20 @@ func TestNoteCompactionBackup(t *testing.T) {
 		assert.Contains(t, s.heads, bak, "it looked")
 	})
 
+	// The review of #2665, round 5: S3 answers a HEAD of a missing key with
+	// 403 to a caller without s3:ListBucket, so the error names it, for the
+	// caller to tell a missing backup from a denied one.
 	t.Run("a HEAD denied: an error, and not taken for gone", func(t *testing.T) {
 		s := newCheckStore()
 		s.failHead[bak] = &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 		m := legacyUpload()
 		_, err := NoteCompactionBackup(context.Background(), s, m, "b", "p")
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "couldn't check for the compaction backup s3://b/"+bak)
+		assert.Contains(t, err.Error(), "couldn't tell whether dataset prune compacted upload v2")
+		assert.Contains(t, err.Error(), "the HEAD of its compaction backup s3://b/"+bak+" failed")
 		assert.Contains(t, err.Error(), "AccessDenied")
+		assert.Contains(t, err.Error(), "s3:ListBucket")
+		assert.True(t, ownsLegacy(t, m), "not taken for compacted: m is left as it was read")
 	})
 
 	for _, tc := range []struct {

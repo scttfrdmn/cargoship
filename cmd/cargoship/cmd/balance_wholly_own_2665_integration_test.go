@@ -15,20 +15,14 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// TestBalance_BalancesAnUploadNoMergeWrote pins the review of #2665, round
-// 3, finding 2. An upload that no merge wrote, imbalanced over four shards,
-// as a release before v0.31.0 recorded it (no dataset), whose chunk is
-// keyed outside uploads/<id>/, in a layout EntryOwners doesn't recognize:
-// balance --execute and --dry-run refused it, as they refuse a compacted
-// version with such an entry, with no flag past it. Only a merge of a chain
-// lists another upload's entries, so every entry of this one is its own: it
-// balances, and its files move to new chunks under uploads/<id>/, or stay in
-// the chunk they were in, which is deleted once vacated (#2659).
-func TestBalance_BalancesAnUploadNoMergeWrote(t *testing.T) {
-	e := newUploadEmulator(t)
+// uploadNoMergeWrote uploads want under prefix, two files over four shards
+// in one chunk, as a release before v0.31.0 recorded it (no dataset), and
+// moves that chunk outside uploads/<id>/, to a layout EntryOwners doesn't
+// recognize, with the manifest naming it there. It returns the upload's ID,
+// its manifest and the keys moved, from each one's old key.
+func uploadNoMergeWrote(t *testing.T, e *uploadEmulator, prefix string, want map[string]string) (string, *manifest.Manifest, map[string]string) {
+	t.Helper()
 	ctx := context.Background()
-	const prefix = "balance-wholly-own-2665"
-	want := map[string]string{"a.dat": randomText(t, 16<<10), "b.dat": randomText(t, 16<<10)}
 	_, err := e.upload(t, writeSourceTree(t, want), prefix, "--direct-upload=false", "--shard-count", "4")
 	require.NoError(t, err)
 	id := uploadIDFromKeys(t, prefix, e.keys(t, prefix))
@@ -59,8 +53,26 @@ func TestBalance_BalancesAnUploadNoMergeWrote(t *testing.T) {
 		deleteKeys(t, e, manifest.ResolveObjectKey(m.Prefix, m.Bucket, from))
 	}
 	require.NoError(t, m.UploadToS3(ctx, e.s3, true))
+	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, want)
+	return id, m, moved
+}
+
+// TestBalance_BalancesAnUploadNoMergeWrote pins the review of #2665, round
+// 3, finding 2. An upload that no merge wrote, imbalanced over four shards,
+// as a release before v0.31.0 recorded it (no dataset), whose chunk is
+// keyed outside uploads/<id>/, in a layout EntryOwners doesn't recognize:
+// balance --execute and --dry-run refused it, as they refuse a compacted
+// version with such an entry, with no flag past it. Only a merge of a chain
+// lists another upload's entries, so every entry of this one is its own: it
+// balances, and its files move to new chunks under uploads/<id>/, or stay in
+// the chunk they were in, which is deleted once vacated (#2659).
+func TestBalance_BalancesAnUploadNoMergeWrote(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "balance-wholly-own-2665"
+	want := map[string]string{"a.dat": randomText(t, 16<<10), "b.dat": randomText(t, 16<<10)}
+	id, m, moved := uploadNoMergeWrote(t, e, prefix, want)
+	under := "uploads/" + id + "/"
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
-	restoresAll(t, url, want)
 
 	out, err := e.balance(t, prefix, id, nil, "--dry-run", "--threshold", "1.01")
 	require.NoError(t, err, out)

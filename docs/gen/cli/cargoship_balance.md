@@ -26,9 +26,13 @@ manifest names an object whose key names no upload under its prefix
 another version's, and it deletes the chunks it vacates. It tells a compacted
 version by the entries of the versions it merged and by the backup dataset
 prune keeps beside it (manifest.json.gz.pre-compact.bak), which it HEADs for a
-manifest with such a key: a HEAD that fails other than as a missing object's
-is refused, exit 1. Every entry of an upload, or of a full version a sync
-stored, is its own, whatever its key.
+manifest with such a key. A HEAD that fails other than as a missing object's
+leaves that unknown: the analysis warns and goes on, a dry run (of a balance
+or a --repair) says --execute would be refused and exits 1, and --execute and
+--repair --execute refuse, exit 1. S3 answers a HEAD of a missing key with 403
+to a caller without s3:ListBucket on the bucket, so a role that balances such
+a version needs s3:ListBucket. Every entry of an upload, or of a full version
+a sync stored, is its own, whatever its key.
 
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are
