@@ -1721,16 +1721,19 @@ Examples:
 					Unsaved: !resumableState(pipelineConfig.UploadID), Started: result != nil,
 					Partial: result != nil && result.PartialManifestStored}
 			}
-			if sig != nil {
-				// The run had already completed, and the upload stands; or it
-				// failed on its own, and that failure is reported (#2038 review).
-				warnRunSignal(cmd.ErrOrStderr(), sig, pipelineConfig.UploadID, result, err)
+			// The run failed on its own, and that failure is reported (#2038
+			// review). One that completed stands, and stops once its cost is
+			// recorded, below (#2754 review).
+			var said os.Signal
+			if sig != nil && !runCompleted(result, err) {
+				warnSignalOnFailure(cmd.ErrOrStderr(), sig, "upload "+pipelineConfig.UploadID)
+				said = sig
 			}
 			runErr := err
-			releaseSignals := holdSignals(caughtSignal, stopSignals, sig, func(late os.Signal) {
+			held := holdSignals(caughtSignal, stopSignals, said, func(late os.Signal) {
 				warnRunSignal(cmd.ErrOrStderr(), late, pipelineConfig.UploadID, result, runErr)
 			})
-			defer releaseSignals()
+			defer held.end()
 			if err != nil {
 				// Record error metrics if enabled. result may be nil when the
 				// pipeline fails before producing one (e.g. stage startup), so
@@ -1825,9 +1828,30 @@ Examples:
 			} else if budgetStoreExists() {
 				recordUploadCost(ctx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored, nil, run)
 			}
+			// #1279: the result object --json prints.
+			setJSONResult := func() {
+				jsonRes.setFromPipeline(pipe, result, encryptManifest)
+				jsonRes.Skipped.Symlinks += planSkipped.Symlinks // #1818 review round 3
+				jsonRes.Skipped.Special += planSkipped.Special
+				jsonRes.Skipped.RestoreTemps += planSkipped.RestoreTemps // #2660
+				jsonRes.PreviousUploadID = prevUploadID
+			}
 			// #2710: recorded, so a signal from here on has its default
-			// handling again, and one caught since the run is said.
-			releaseSignals()
+			// handling again. #2754 review: one caught since the run stops it
+			// here, as the signal asks, with the upload and its record kept.
+			// It was only said, and the run went on to store its manifest
+			// again (--dvc-auto) and exit 0. The files it left out, which the
+			// summary would follow with, still exit 1.
+			if late := held.release(); late != nil {
+				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, result.UploadID, uploadStepsLeft(uploadSteps{
+					dvcAuto: dvcAuto, dvcFiles: generateDVCFiles, dvcDir: dvcOutputDir, source: absPath,
+					metrics: metricsCollector != nil, url: uploadURL(bucket, prefix, result.UploadID)}))
+				if !quiet {
+					printLegacyKept(os.Stdout, result.LegacyKept) // #2312: what it left in S3, as the summary says
+				}
+				setJSONResult()
+				return uploadOutcome(cmd.ErrOrStderr(), result, bucket, prefix, nil)
+			}
 
 			// #2213: a DVC step that was asked for and failed fails the run
 			// (exit 1) once the rest is done, with the upload kept. It only
@@ -1943,11 +1967,7 @@ Examples:
 				}
 			}
 
-			jsonRes.setFromPipeline(pipe, result, encryptManifest)
-			jsonRes.Skipped.Symlinks += planSkipped.Symlinks // #1818 review round 3
-			jsonRes.Skipped.Special += planSkipped.Special
-			jsonRes.Skipped.RestoreTemps += planSkipped.RestoreTemps // #2660
-			jsonRes.PreviousUploadID = prevUploadID
+			setJSONResult()
 			// #1766: the files it left out, and #2213: a DVC step that failed.
 			// Either exits 1, with the upload stored.
 			return uploadOutcome(cmd.ErrOrStderr(), result, bucket, prefix, dvcFailed)
@@ -4779,6 +4799,41 @@ func uploadNextSteps(bucket, prefix, uploadID string) []uploadNextStep {
 		{label: "View info:", command: "cargoship info " + u},
 		{label: "List files:", command: "cargoship list " + u},
 	}
+}
+
+// uploadSteps are the steps an upload whose cost is recorded takes next, as
+// its flags ask: dvcAuto for --dvc-auto, dvcFiles for --generate-dvc-files,
+// into dvcDir (--dvc-output-dir), or source, the directory uploaded, when
+// that is "", and metrics for --prometheus-addr. url is the upload's.
+type uploadSteps struct {
+	dvcAuto, dvcFiles, metrics bool
+	dvcDir, source, url        string
+}
+
+// uploadStepsLeft names the steps s that a run stopped once its cost was
+// recorded left untaken (#2754 review), each with the command that takes it
+// later, where one does, for warnStoppedAfterRecord.
+func uploadStepsLeft(s uploadSteps) []string {
+	var left []string
+	if s.dvcAuto {
+		left = append(left, "its DVC stage annotations (--dvc-auto), which no command adds to a stored upload")
+	}
+	if s.dvcFiles {
+		dir := s.dvcDir
+		if dir == "" {
+			dir = s.source
+		}
+		left = append(left, fmt.Sprintf("its .dvc files (--generate-dvc-files), which `cargoship dvc export %s %s` "+
+			"writes", shellArg(s.url), shellArg(dir)))
+	}
+	if s.metrics {
+		left = append(left, "its completion in the Prometheus metrics (--prometheus-addr)")
+	}
+	// The opt-in upload history (#261, recordUploadOutcome).
+	if store, err := uploadHistoryStore(); err == nil && store.Enabled() {
+		left = append(left, "its record in the upload history")
+	}
+	return left
 }
 
 // directObjectsStored is how many objects a direct upload stored, one per

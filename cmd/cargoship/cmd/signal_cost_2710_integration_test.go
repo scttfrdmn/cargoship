@@ -7,6 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -22,6 +26,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // signalAfterRun swaps the commands' signal handler for one that receives
@@ -57,14 +62,18 @@ func signalAfterRun(t *testing.T, sig os.Signal) (killed func() bool, off func()
 }
 
 // requireLateSignalSaid checks that the run that sig reached after it
-// completed upload id says so once, and stands: it exits 0.
+// completed upload id says so once, that the cost is recorded and the run
+// stopped there (#2754 review), and stands: it exits 0. It doesn't say to
+// --resume an upload that is complete.
 func requireLateSignalSaid(t *testing.T, killed func() bool, err error, out, sig, id string) {
 	t.Helper()
 	require.False(t, killed(), "%s landed after the handler was released, which ends the process before the run's cost "+
 		"is recorded: %s", sig, out)
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "⚠️  "+sig+" arrived after upload "+id+" completed; the upload is complete")
+	assert.Contains(t, out, "⚠️  "+sig+" arrived after upload "+id+" completed; the upload is complete, and its cost "+
+		"is recorded. The run stopped there")
 	assert.Equal(t, 1, strings.Count(out, " arrived "), "said once: %s", out)
+	assert.NotContains(t, out, "--resume", "an upload that is complete has nothing to resume")
 }
 
 // syncOut runs `cargoship sync SRC s3://bucket/prefix ARGS...` in-process, and
@@ -249,4 +258,70 @@ func TestMigrate_ASignalAfterTheRunStillRecordsItsCost(t *testing.T) {
 	want := 2 * float64(len("cargoship-test proj ")+64<<10) / (1 << 30)
 	assert.InDelta(t, want, recordedVolumeGB(t, "migproj"), 1e-9, "the migration is recorded, whole")
 	assert.Len(t, ledgerEntriesOf(t, ms[0].UploadID), 1, "once")
+}
+
+// manifestPuts is an endpoint in front of the emulator that counts the
+// writes of a final manifest, manifest.json.gz.
+func manifestPuts(t *testing.T) (endpoint string, puts *atomic.Int64) {
+	t.Helper()
+	target, err := url.Parse(substrateURL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	puts = new(atomic.Int64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/"+manifest.ManifestFileNameGZ) {
+			puts.Add(1)
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, puts
+}
+
+// TestUpload_ASignalOnceItsCostIsRecordedStopsTheRun pins the #2754
+// review. With the handler held through the cost record (#2710), a signal
+// there was caught and nothing more: the upload went on to its DVC stage
+// annotations, which store the manifest again, its .dvc files, and its
+// summary, and exited 0, so a supervisor's SIGTERM no longer stopped it.
+// Once the cost is recorded, the run stops now. It says, once, that the
+// upload is complete and its cost recorded, and names each step it skipped
+// and the command that does it later, if one does. Never --resume: the
+// upload is complete. It exits with its own code.
+func TestUpload_ASignalOnceItsCostIsRecordedStopsTheRun(t *testing.T) {
+	for _, signalled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("signalled %v", signalled), func(t *testing.T) {
+			e := newUploadEmulator(t)
+			useBudgetStore(t)
+			endpoint, puts := manifestPuts(t)
+			useEndpoint(t, endpoint)
+			killed := func() bool { return false }
+			if signalled {
+				killed, _ = signalAfterRun(t, syscall.SIGTERM)
+			}
+			src := writeSourceTree(t, lostCostFiles)
+			dvcDir := t.TempDir()
+			prefix := fmt.Sprintf("signal-stops-upload-2754-%d", time.Now().UnixNano())
+			out, err := e.upload(t, src, prefix, "--project", "p", "--dvc-auto", "--generate-dvc-files",
+				"--dvc-output-dir", dvcDir)
+			ms := e.manifestsUnder(t, prefix)
+			require.Len(t, ms, 1, out)
+			id := ms[0].UploadID
+			dvcs, rerr := os.ReadDir(dvcDir)
+			require.NoError(t, rerr)
+			if !signalled {
+				require.NoError(t, err, out)
+				require.EqualValues(t, 2, puts.Load(), "the run stores its manifest, then again with its DVC stages")
+				require.NotEmpty(t, dvcs, "the run writes its .dvc files")
+				return
+			}
+			requireLateSignalSaid(t, killed, err, out, "SIGTERM", id)
+			e.assertRecordedOnce(t, prefix, id, "p", cargoconfig.StorageClassStandard, lostCostBytes(lostCostFiles))
+			assert.EqualValues(t, 1, puts.Load(), "the DVC annotations' store of the manifest ran after the signal")
+			assert.Empty(t, dvcs, "the .dvc files were written after the signal")
+			for _, want := range []string{"its DVC stage annotations (--dvc-auto)", "its .dvc files (--generate-dvc-files)",
+				"cargoship dvc export " + shellArg(uploadURL(e.bucket, prefix, id)) + " " + shellArg(dvcDir)} {
+				assert.Contains(t, out, want, "the warning names what the run skipped, and how to do it later")
+			}
+		})
+	}
 }

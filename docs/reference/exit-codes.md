@@ -203,7 +203,14 @@ restore again later. See
   the signal killed them as they wrote a file, and left its
   `.cargoship-restore-<hex>.tmp` at the destination. A signal that lands as
   either finishes, or fails on its own, is said in a warning, and the exit
-  code is the run's. Since v0.55.0
+  code is the run's. So it is for `upload`, `sync`, `cargoship resume` and
+  `migrate`, whose run had completed, since v0.55.0
+  ([#2710](https://github.com/scttfrdmn/cargoship/issues/2710)): they hold
+  the signal until the upload's cost is recorded, where it ended the
+  process first and the cost went unrecorded, and then stop. They say once
+  that the upload is complete and its cost recorded, and name the steps
+  they didn't take, as `--dvc-auto`'s stage annotations, and
+  `--generate-dvc-files`, which `cargoship dvc export` writes later. Since v0.55.0
   ([#2661](https://github.com/scttfrdmn/cargoship/issues/2661)) the same
   goes for:
   - `browse`, once its files are chosen (in the terminal UI, Ctrl-C quits

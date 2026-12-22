@@ -839,16 +839,20 @@ version instead.
 				return &syncInterruptedError{InterruptedError: &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID},
 					partial: pipelineConfig.EnablePartialManifest, saved: resumableState(pipelineConfig.UploadID),
 					started: syncStored(result), trust: resumeTrustFlags(pipelineConfig.PreviousUploadID, trustPlaintext, trustKeys)}
-			} else if sig != nil {
-				// After the sync completed, or as it failed on its own (#2038
-				// review), as upload says it.
-				warnRunSignal(cmd.ErrOrStderr(), sig, pipelineConfig.UploadID, result, err)
+			}
+			// As it failed on its own (#2038 review), as upload says it. A
+			// sync that completed stops once its cost is recorded, below, as
+			// upload does (#2754 review).
+			var said os.Signal
+			if sig != nil && !runCompleted(result, err) {
+				warnSignalOnFailure(cmd.ErrOrStderr(), sig, "upload "+pipelineConfig.UploadID)
+				said = sig
 			}
 			runErr := err
-			releaseSignals := holdSignals(caughtSignal, stopSignals, sig, func(late os.Signal) {
+			held := holdSignals(caughtSignal, stopSignals, said, func(late os.Signal) {
 				warnRunSignal(cmd.ErrOrStderr(), late, pipelineConfig.UploadID, result, runErr)
 			})
-			defer releaseSignals()
+			defer held.end()
 			if err != nil {
 				return fmt.Errorf("sync failed: %w", err)
 			}
@@ -876,11 +880,15 @@ version instead.
 				location: cost.UploadLocation(bucket, prefix),
 			})
 			// #2710: recorded, so a signal from here on has its default
-			// handling again, and one caught since the run is said.
-			releaseSignals()
+			// handling again. #2754 review: one caught since the run stops it
+			// here, as upload's does, without the summary.
+			late := held.release()
+			if late != nil {
+				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, result.UploadID, nil)
+			}
 
 			// Success summary
-			if !quiet {
+			if !quiet && late == nil {
 				fmt.Printf("\n✅ Sync complete!\n")
 				fmt.Printf("   Upload ID: %s\n", result.UploadID)
 				fmt.Printf("   Sync type: %s (detected)\n", syncType)
