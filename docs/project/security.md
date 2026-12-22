@@ -776,7 +776,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   isn't there, or isn't a manifest the chain can use, is refused, as `sync`
   refuses it, and no flag gets past that. A read of one that S3 or KMS fails,
   as when it refuses or throttles it, says nothing of the manifest: the run
-  fails with that error, exit `1`, a dry run too, and no refusal.
+  fails with that error, exit `1`, a dry run too, and no refusal. So does a
+  failed HEAD of how its data, or a manifest a trust flag let through, is
+  stored, where nothing is refused; a HEAD of its data S3 denies is judged by
+  the key its manifest records, as a read judges it.
 - **Chunks `balance` moves.** The guard judges an upload by a few of its
   objects. Since v0.55.0 `balance --execute` also judges every chunk it moves
   files out of, by the HEAD that reads its storage class before it writes

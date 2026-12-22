@@ -197,8 +197,11 @@ isn't there, or isn't a manifest the chain can use, is refused, as sync
 refuses it, and no flag gets past that: store that version's manifest
 again, or write a full version (sync --force). A read of one that S3 or KMS
 fails, as when it refuses or throttles it, is no refusal: the run fails with
-that error, exit 1, a dry run too. This costs a GET of each manifest the
-version builds on, and a HEAD or two of each version's data.
+that error, exit 1, a dry run too. So does a failed HEAD of how its data, or
+a manifest a trust flag let through, is stored, where nothing is refused; a
+HEAD of its data S3 denies is judged by the key its manifest records, as a
+read judges it. This costs a GET of each manifest the version builds on, and
+a HEAD or two of each version's data.
 
 Since v0.55.0, --execute also judges each chunk it moves files out of, by
 the HEAD that reads its storage class before anything is written, and
@@ -385,18 +388,41 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// sayRefused says each of refusals, what a run without --execute found
+	// --execute would refuse, and reports whether there was one. The #2641
+	// review, round 9: before any error such a run fails with after it
+	// found them (round 8, 3). --execute returns each as it finds it.
+	sayRefused := func(refusals ...error) bool {
+		text, run := cmd.OutOrStdout(), "balance --execute"
+		if balanceRepair {
+			run = "balance --repair --execute"
+			if balanceFormat == "json" {
+				text = cmd.ErrOrStderr() // #894: stdout is the JSON report alone
+			}
+		}
+		found := false
+		for _, why := range refusals {
+			if why != nil {
+				found = true
+				_, _ = fmt.Fprintf(text, "\n⛔ This %s would be REFUSED: %v\n", run, why)
+			}
+		}
+		return found
+	}
+
 	// #2614: and the version's chain is one a read trusts, before anything
 	// is planned or written. --execute and --repair --execute refuse; a dry
 	// run says the run would be refused. The #2641 review, round 8, 2: a
 	// read of the chain S3 or KMS failed is no refusal, but the run's error,
-	// in a dry run too.
+	// in a dry run too. Round 9: so is a read of how it is stored.
 	var untrusted error
 	var trusted bool
+	var unread *balanceChainUnread
 	if balanceExecute || balanceDryRun || balanceRepair {
-		var unread *balanceChainUnread
 		if trusted, untrusted = judgeBalanceChain(ctx, cmd.ErrOrStderr(), s3Client, kmsClient, bucket, prefix, m, src,
 			balanceTrust, balanceTrustKeys, balanceRepair); untrusted != nil &&
 			(balanceExecute || errors.As(untrusted, &unread)) {
+			sayRefused(relocated)
 			return untrusted
 		}
 	}
@@ -411,7 +437,8 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	if trusted {
 		asRead, err := balanceStoredAs(ctx, s3Client, bucket, m.UploadID, src)
 		switch {
-		case err != nil && balanceExecute:
+		case err != nil && (balanceExecute || errors.As(err, &unread)):
+			sayRefused(relocated, untrusted)
 			return err
 		case err != nil:
 			unstorable = err
@@ -424,17 +451,8 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		err := runBalanceRepair(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix,
 			balanceRepairOptions{execute: balanceExecute, accept: balanceAccept, json: balanceFormat == "json",
 				store: store})
-		if untrusted == nil && unstorable == nil {
+		if !sayRefused(untrusted, unstorable) {
 			return err
-		}
-		text := cmd.OutOrStdout()
-		if balanceFormat == "json" {
-			text = cmd.ErrOrStderr() // #894: stdout is the JSON report alone
-		}
-		for _, why := range []error{untrusted, unstorable} {
-			if why != nil {
-				_, _ = fmt.Fprintf(text, "\n⛔ This balance --repair --execute would be REFUSED: %v\n", why)
-			}
 		}
 		if err != nil && !errors.Is(err, ErrSilent) {
 			return err // the #2641 review, round 8, 3: after the refusals it found
@@ -459,16 +477,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		// returned before it, unsaid. --execute returns each as it finds it,
 		// so it has none to say.
 		var refusal, moved error
-		said := func() bool {
-			found := false
-			for _, why := range []error{relocated, refusal, untrusted, unstorable, moved} {
-				if why != nil {
-					found = true
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n⛔ This balance --execute would be REFUSED: %v\n", why)
-				}
-			}
-			return found
-		}
+		said := func() bool { return sayRefused(relocated, refusal, untrusted, unstorable, moved) }
 		// #2450: checked as prune and delete check a version (#2432), before
 		// anything is written. --execute refuses; a dry run shows its plan,
 		// and says the run would be refused.
@@ -571,6 +580,11 @@ func judgeBalanceChain(ctx context.Context, warn io.Writer, s3Client *s3.Client,
 			"builds on none, and balance that", m.UploadID, err)
 	}
 	g, err := j.judge(ctx, warn, chain, srcs, balanceReads)
+	if guardReadFailed(err) {
+		return false, &balanceChainUnread{err: fmt.Errorf("unable to balance %s, so nothing was changed: a read of "+
+			"how its version chain is stored, which balance judges as a read does before it writes, failed: %w",
+			m.UploadID, err)}
+	}
 	if err != nil {
 		return false, fmt.Errorf("refusing to balance %s, so nothing was changed: its version chain isn't one a read "+
 			"trusts, and balance would rewrite the files it names into new chunks, delete the chunks it vacates, and "+
@@ -627,6 +641,36 @@ func chainReadFailed(err error) bool {
 	return errors.As(err, &opErr)
 }
 
+// guardReadFailed reports whether err, of the guard's CheckChain or DataKey,
+// is only reads S3 or KMS failed (chainReadFailed), and no refusal (the
+// #2641 review, round 9). CheckChain joins its refusals, which wrap
+// manifest.ErrManifestDowngrade, with the HEADs it couldn't make, each
+// "manifest.ErrManifestUnchecked: upload ID: S3's error": one refusal among
+// them, or one part that isn't a failed read (an object gone, or data stored
+// over), keeps the whole a refusal. So each part is judged apart, and the
+// bare ErrManifestUnchecked, which says what a part is, not why, is passed
+// over. nil is no failure.
+func guardReadFailed(err error) bool {
+	if err == nil || errors.Is(err, manifest.ErrManifestDowngrade) {
+		return false
+	}
+	j, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return chainReadFailed(err)
+	}
+	read := false
+	for _, p := range j.Unwrap() {
+		if p == manifest.ErrManifestUnchecked {
+			continue
+		}
+		if !guardReadFailed(p) {
+			return false
+		}
+		read = true
+	}
+	return read
+}
+
 // balanceKMSRefusal refuses balance --execute of m when g, the guard that
 // judged its chain and let a plaintext manifest of it through on request,
 // finds the data it decides stored under a KMS key (DataKey), or can't tell
@@ -635,6 +679,11 @@ func chainReadFailed(err error) bool {
 // key, from a manifest a read took as genuine only on request.
 func balanceKMSRefusal(ctx context.Context, g *manifest.ManifestStorageGuard, bucket string, m *manifest.Manifest) error {
 	object, enc, err := g.DataKey(ctx)
+	if guardReadFailed(err) {
+		return &balanceChainUnread{err: fmt.Errorf("unable to balance %s, so nothing was changed: "+
+			"--trust-plaintext-manifest takes its manifest as genuine for reading, and balance writes only on data "+
+			"it sees stored, and a read of how that is stored failed: %w", m.UploadID, err)}
+	}
 	if err != nil {
 		return fmt.Errorf("refusing to balance %s, so nothing was changed: --trust-plaintext-manifest takes its manifest "+
 			"as genuine for reading, and balance writes only on data it sees stored, which it couldn't: %w",
@@ -665,6 +714,11 @@ func balanceKMSRefusal(ctx context.Context, g *manifest.ManifestStorageGuard, bu
 func balanceStoredAs(ctx context.Context, s3Client s3.HeadObjectAPIClient, bucket, id string,
 	src manifest.ManifestSource) (manifest.StoredSSE, error) {
 	head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(src.Key)})
+	if err != nil && chainReadFailed(err) {
+		return manifest.StoredSSE{}, &balanceChainUnread{err: fmt.Errorf("unable to balance %s, so nothing was "+
+			"changed: a trust flag let its manifest through, which balance stores again as it is stored, and a HEAD "+
+			"of s3://%s/%s, to tell how it is stored, failed: %w", id, bucket, src.Key, err)}
+	}
 	if err != nil {
 		return manifest.StoredSSE{}, fmt.Errorf("refusing to balance %s, so nothing was changed: a trust flag let its "+
 			"manifest through, which balance stores again as it is stored, and reading how s3://%s/%s is stored "+
