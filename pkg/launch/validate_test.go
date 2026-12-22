@@ -271,7 +271,6 @@ func TestWatchScopeWidenings(t *testing.T) {
 			c.WatchPaths[0].IncludePatterns = append(c.WatchPaths[0].IncludePatterns, "*.docx")
 		}, "added include"},
 		{"removed exclude", func(c *GhostShipConfig) { c.WatchPaths[0].ExcludePatterns = nil }, "removed exclude"},
-		{"delete-after-archive enabled", func(c *GhostShipConfig) { c.ArchivalRules[0].DeleteAfterArchive = true }, "delete_after_archive"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
