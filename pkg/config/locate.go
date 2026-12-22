@@ -242,6 +242,9 @@ type cwdSearch struct {
 	// os.Lstat says, must not be followed, or "" when it may be
 	// (linkReason).
 	linkReason func(p string, link os.FileInfo) string
+	// untrusted says why the file f, open, of which info is what f.Stat
+	// says, must not be read, or "" when it may be (untrustedConfig).
+	untrusted func(f *os.File, info os.FileInfo) string
 }
 
 // theCwdSearch is the cwdSearch of every search but a test's.
@@ -249,6 +252,7 @@ func theCwdSearch() cwdSearch {
 	return cwdSearch{
 		open:       func(p string, flag int) (*os.File, error) { return os.OpenFile(p, flag, 0) },
 		linkReason: linkReason,
+		untrusted:  untrustedConfig,
 	}
 }
 
@@ -448,7 +452,7 @@ func (s cwdSearch) candidate(p string, read bool) (cf *ConfigFile, reason string
 		(isLink && !os.SameFile(link, now)) {
 		return nil, "it changed while CargoShip checked it", true
 	}
-	if reason := untrustedConfig(f, info); reason != "" {
+	if reason := s.untrusted(f, info); reason != "" {
 		return nil, reason, true
 	}
 	// #2709 review round 4: and the path must reach the file opened, now.

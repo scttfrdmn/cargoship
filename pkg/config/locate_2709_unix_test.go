@@ -5,7 +5,9 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,7 +26,7 @@ func TestResolveConfigFile_SkipsAWorkingDirConfigOthersCanWrite(t *testing.T) {
 	for _, tc := range []struct {
 		mode os.FileMode
 		read bool
-	}{{0o600, true}, {0o644, true}, {0o400, true}, {0o664, false}, {0o646, false}, {0o666, false}, {0o620, false}} {
+	}{{0o600, true}, {0o644, true}, {0o400, true}, {0o646, false}, {0o666, false}, {0o602, false}, {0o777, false}} {
 		t.Run(tc.mode.String(), func(t *testing.T) {
 			_, cwd := isolate(t)
 			p := filepath.Join(cwd, ".cargoship.yaml")
@@ -41,7 +43,8 @@ func TestResolveConfigFile_SkipsAWorkingDirConfigOthersCanWrite(t *testing.T) {
 			abs, err := filepath.Abs(".cargoship.yaml")
 			require.NoError(t, err)
 			for _, want := range []string{"skipping " + abs + ": ", "read only when you own it and no one else can write to it",
-				"its group or others can write to it (mode " + octal(tc.mode) + ")", "chmod go-w", "#2709"} {
+				"others can write to it (mode " + octal(tc.mode) + ")", "FAT, exFAT or SMB mount",
+				"none of its settings apply", "chmod o-w", "#2709"} {
 				assert.Contains(t, w, want)
 			}
 			got, err = WriteTarget("")
@@ -104,17 +107,68 @@ func octal(mode os.FileMode) string {
 }
 
 // TestModeReason pins the rule untrustedConfig applies (#2709): a file the
-// reader doesn't own, whatever its mode, and one whose group or others can
-// write to it, aren't read, each with what to do.
+// reader doesn't own, whatever its mode, and one others can write to,
+// aren't read, each with what to do. #2709 review round 6, 1: nor is one a
+// group can write to, unless that is the reader's own primary group and a
+// group of theirs alone, as umask 002 under user private groups makes a
+// user's own file, 0664. It was skipped whatever the group.
 func TestModeReason(t *testing.T) {
-	assert.Empty(t, modeReason(0o644, 501, 501))
-	assert.Empty(t, modeReason(0o600, 0, 0))
-	assert.Equal(t, "it is owned by uid 502, not by you (uid 501): move its settings to ~/.cargoship.yaml if you trust them",
-		modeReason(0o600, 502, 501))
-	assert.Contains(t, modeReason(0o600, 0, 501), "owned by uid 0", "root's file, read by another user")
-	assert.Equal(t, "its group or others can write to it (mode 0664): run chmod go-w on it to have it read",
-		modeReason(0o664, 501, 501))
-	assert.Contains(t, modeReason(0o602, 501, 501), "(mode 0602)")
+	const uid, upg, staff = 1000, 1000, 20
+	own := identity{uid: uid, gid: upg, ownGroup: func(u, g int) bool { return u == uid && g == upg }}
+	shared := identity{uid: uid, gid: staff, ownGroup: func(int, int) bool { return false }}
+
+	assert.Empty(t, modeReason(0o644, uid, staff, shared))
+	assert.Empty(t, modeReason(0o600, 0, 0, identity{ownGroup: own.ownGroup}))
+	assert.Equal(t, "it is owned by uid 1001, not by you (uid 1000): move its settings to ~/.cargoship.yaml if you trust them",
+		modeReason(0o600, 1001, upg, own))
+	assert.Contains(t, modeReason(0o600, 0, 0, own), "owned by uid 0", "root's file, read by another user")
+
+	// A group of the reader's own can write to it: read.
+	assert.Empty(t, modeReason(0o664, uid, upg, own), "0664 with the user's own group")
+	assert.Empty(t, modeReason(0o620, uid, upg, own))
+	// Another group, or the reader's primary group shared with others.
+	assert.Equal(t, "its group, gid 20, which isn't a group of yours alone, can write to it (mode 0664), so none of "+
+		"its settings apply: run chmod g-w on it to have it read", modeReason(0o664, uid, staff, own))
+	assert.Contains(t, modeReason(0o664, uid, staff, shared), "gid 20", "macOS's staff, every user's group")
+	// Others can write to it: never read, nor on a mount that shows 0777.
+	for _, perm := range []os.FileMode{0o666, 0o602, 0o777} {
+		assert.Equal(t, "others can write to it (mode "+octal(perm)+"), as every file on a FAT, exFAT or SMB mount "+
+			"shows, so none of its settings apply: run chmod o-w on it to have it read, or move its settings to "+
+			"~/.cargoship.yaml", modeReason(perm, uid, upg, own))
+	}
+}
+
+// TestLoadConfigFile_AFileItsOwnGroupCanWrite pins #2709 review round 6, 1
+// through the search: a 0664 ./.cargoship.yaml whose group is the user's
+// own is read, its security.require_encryption with it; one whose group is
+// another is skipped, and none of its settings apply.
+func TestLoadConfigFile_AFileItsOwnGroupCanWrite(t *testing.T) {
+	_, cwd := isolate(t)
+	p := filepath.Join(cwd, ".cargoship.yaml")
+	require.NoError(t, os.WriteFile(p, []byte("security:\n  require_encryption: true\n"), 0o600))
+	require.NoError(t, os.Chmod(p, 0o664))
+	info, err := os.Stat(p)
+	require.NoError(t, err)
+	gid := int(info.Sys().(*syscall.Stat_t).Gid)
+	search := func(ownGroup bool) cwdSearch {
+		s := theCwdSearch()
+		id := identity{uid: os.Geteuid(), gid: gid, ownGroup: func(int, int) bool { return ownGroup }}
+		s.untrusted = func(_ *os.File, info os.FileInfo) string { return untrustedFor(info, id) }
+		return s
+	}
+
+	cf, w, err := findConfigFile("", search(true), true)
+	require.NoError(t, err)
+	require.NotNil(t, cf, "the user's own 0664 file is skipped: %s", w)
+	assert.Empty(t, w)
+	s, err := cf.Settings()
+	require.NoError(t, err)
+	assert.True(t, s.RequireEncryption)
+
+	cf, w, err = findConfigFile("", search(false), true)
+	require.NoError(t, err)
+	assert.Nil(t, cf, "a file another group can write to is read")
+	assert.Contains(t, w, "its group, gid "+strconv.Itoa(gid)+", which isn't a group of yours alone")
 }
 
 // TestResolveConfigFile_AWorkingDirectoryItCantSearch pins #2709 review

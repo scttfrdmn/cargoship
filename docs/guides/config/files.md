@@ -131,9 +131,15 @@ A config file sets the bucket, the endpoint and the KMS key commands use, so
 since v0.55.0 a `./.cargoship.yaml` is read only when it is safe to, as git
 does a repository's configuration under `safe.directory`
 ([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)). On Linux and
-macOS it must be owned by the user CargoShip runs as, and not writable by its
-group or others (`chmod go-w .cargoship.yaml`); ACLs, POSIX or macOS's, aren't
-checked, so a file of yours that an ACL lets others write to is read. On
+macOS it must be owned by the user CargoShip runs as, and not writable by
+others (`chmod o-w .cargoship.yaml`), nor by its group unless that group is
+your own: your primary group, named as you are, the group of your own that
+Debian, Ubuntu, Fedora and RHEL give each user with a umask of 002, so a file
+you create there is `0664`. Any other group, macOS's `staff` included, must not
+be able to write to it (`chmod g-w .cargoship.yaml`). A file on a FAT, exFAT or
+SMB mount shows as writable by everyone (`0777`), so one there is never read.
+ACLs, POSIX or macOS's, aren't checked, so a file of yours that an ACL lets
+others write to is read. On
 Windows it must be owned by that user, or by the Administrators group when
 CargoShip runs elevated; its ACL isn't checked. A file that fails is skipped with one warning that names it
 and says why, and the search goes on. A shared project tree, or `/tmp`, can't

@@ -65,7 +65,7 @@ func TestLoadConfigFile_AWorkingDirConfigOfYoursThatCantBeOpened(t *testing.T) {
 		cf, w, err := LoadConfigFile("")
 		require.NoError(t, err)
 		assert.Nil(t, cf)
-		assert.Contains(t, w, "its group or others can write to it (mode 0222)")
+		assert.Contains(t, w, "others can write to it (mode 0222)")
 		assert.NoError(t, CheckConfigFile(""))
 	})
 }

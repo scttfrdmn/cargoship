@@ -5,6 +5,8 @@ package config
 import (
 	"fmt"
 	"os"
+	"os/user"
+	"strconv"
 	"syscall"
 )
 
@@ -24,18 +26,55 @@ const noFollowFlag = syscall.O_NOFOLLOW
 
 // untrustedConfig says why the config file f in the working directory, open,
 // of which info is what f.Stat says, must not be read, or "" when it may be
-// (#2709): it isn't owned by the user CargoShip runs as, or its group or
-// others can write to it, or (#2709 review) it has more than one hard link
-// (linksReason). The reason says what to do about it.
+// (#2709): it isn't owned by the user CargoShip runs as, or others can write
+// to it, or a group can that isn't the user's own (modeReason), or (#2709
+// review) it has more than one hard link (linksReason). The reason says
+// what to do about it.
 func untrustedConfig(_ *os.File, info os.FileInfo) string {
+	return untrustedFor(info, currentIdentity())
+}
+
+// untrustedFor is untrustedConfig of the file of which info is what Stat
+// says, read for id.
+func untrustedFor(info os.FileInfo, id identity) string {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return "CargoShip can't tell who owns it"
 	}
-	if reason := modeReason(info.Mode().Perm(), int(st.Uid), os.Geteuid()); reason != "" {
+	if reason := modeReason(info.Mode().Perm(), int(st.Uid), int(st.Gid), id); reason != "" {
 		return reason
 	}
 	return linksReason(uint64(st.Nlink))
+}
+
+// identity is whom the search reads a config file in the working directory
+// for (#2709 review round 6, 1): the user CargoShip runs as, uid, whose
+// primary group is gid.
+type identity struct {
+	uid, gid int
+	// ownGroup reports whether gid is a group of uid's alone
+	// (userPrivateGroup).
+	ownGroup func(uid, gid int) bool
+}
+
+// currentIdentity is the identity of the process: its effective uid and gid.
+func currentIdentity() identity {
+	return identity{uid: os.Geteuid(), gid: os.Getegid(), ownGroup: userPrivateGroup}
+}
+
+// userPrivateGroup reports whether gid is a group of uid's alone, as the
+// user database tells it: uid's primary group, named as uid's user is. That
+// is the user private group Debian, Ubuntu, Fedora and RHEL give each user,
+// with a umask of 002, so a file the user creates is 0664. A group that
+// isn't named so, such as macOS's staff, every user's primary group there,
+// or a user the database doesn't know, isn't one.
+func userPrivateGroup(uid, gid int) bool {
+	u, err := user.LookupId(strconv.Itoa(uid))
+	if err != nil || u.Gid != strconv.Itoa(gid) {
+		return false
+	}
+	g, err := user.LookupGroupId(u.Gid)
+	return err == nil && g.Name == u.Username
 }
 
 // untrustedPath is untrustedConfig of the config file p in the working
@@ -80,13 +119,29 @@ func ownedBy(owner, me int) string {
 }
 
 // modeReason is untrustedConfig of a file with permission bits perm, owned
-// by uid owner, read by uid me.
-func modeReason(perm os.FileMode, owner, me int) string {
-	if owner != me {
-		return "it is " + ownedBy(owner, me) + ": move its settings to ~/.cargoship.yaml if you trust them"
+// by uid owner and group gid group, read for id.
+//
+// #2709 review round 6, 1: a file its group can write to was skipped
+// whatever the group. Debian, Ubuntu, Fedora and RHEL give each user a
+// group of their own and a umask of 002, so the user's own
+// ./.cargoship.yaml there is 0664, and was skipped, its
+// security.require_encryption with it: an upload ran unencrypted. It is
+// read now when the group is the user's own primary group, and a group of
+// theirs alone (identity.ownGroup). One others can write to is skipped
+// always, as is every file on a FAT, exFAT or SMB mount, which shows each
+// file as 0777.
+func modeReason(perm os.FileMode, owner, group int, id identity) string {
+	if owner != id.uid {
+		return "it is " + ownedBy(owner, id.uid) + ": move its settings to ~/.cargoship.yaml if you trust them"
 	}
-	if perm&0o022 != 0 {
-		return fmt.Sprintf("its group or others can write to it (mode %04o): run chmod go-w on it to have it read", perm)
+	switch {
+	case perm&0o002 != 0:
+		return fmt.Sprintf("others can write to it (mode %04o), as every file on a FAT, exFAT or SMB mount shows, "+
+			"so none of its settings apply: run chmod o-w on it to have it read, or move its settings to "+
+			"~/.cargoship.yaml", perm)
+	case perm&0o020 != 0 && (group != id.gid || !id.ownGroup(id.uid, group)):
+		return fmt.Sprintf("its group, gid %d, which isn't a group of yours alone, can write to it (mode %04o), so "+
+			"none of its settings apply: run chmod g-w on it to have it read", group, perm)
 	}
 	return ""
 }
