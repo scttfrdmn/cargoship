@@ -548,3 +548,30 @@ func TestPrune_DataStoredOverIsNoPassForTheBackupsKey(t *testing.T) {
 	require.Contains(t, out, "Compacted upload")
 	assert.NotZero(t, backups.Load(), "the backup, under the key the operator vouches for")
 }
+
+// TestPrune_ATrustedRunHEADsTheVersionsManifestNoMoreThanBefore pins the
+// #2697 review, round 3, 2. With --trust-plaintext-manifest letting
+// through the version before the head, whose manifest is outside KMS, the
+// backup check HEADed the head's manifest again, on every trusted run, a
+// dry run too: a request the plan didn't make before, which a role denied
+// it, or a throttle, failed with "read how ... is stored". Prune reads how
+// that manifest is stored from the HEAD that finds it to back up
+// (compactionSource), as before. A dry run HEADs it once, and every HEAD of
+// it after that one is denied here.
+func TestPrune_ATrustedRunHEADsTheVersionsManifestNoMoreThanBefore(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	const prefix = "compaction-trusted-one-head-2697"
+	v1, head := e.plainDataset2697(t, prefix)
+	e.storeAgain2697(t, prefix, v1.UploadID, claimingKey2697(t, v1, e.newKey(t)), "")
+	at := manifest.UploadKey(prefix, head.UploadID, manifest.ManifestFileNameGZ)
+
+	var heads atomic.Int32
+	raceProxy(t, &raceStep{every: true, status: http.StatusForbidden,
+		match: func(r *http.Request) bool {
+			return r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, "/"+at) && heads.Add(1) > 1
+		}})
+	out, err := e.prune2614(t, prefix, head.DatasetID, "--trust-plaintext-manifest", "--dry-run")
+	t.Log(out)
+	require.NoError(t, err, "a HEAD of the head's manifest the plan didn't make before failed the run:\n%s", out)
+	assert.Equal(t, int32(1), heads.Load(), "the dry run HEADs the head's manifest once, to find it to back up")
+}

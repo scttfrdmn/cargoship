@@ -1390,7 +1390,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 			"that no other command, such as balance, changed it meanwhile\n", strings.Join(unchecked, ", "), uploadID)
 	}
 
-	origKey, err := compactionSourceKey(ctx, s3Client, bucket, prefix, uploadID)
+	origKey, origSSE, err := compactionSource(ctx, s3Client, bucket, prefix, uploadID)
 	if err != nil {
 		return false, err
 	}
@@ -1398,7 +1398,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	// anything is stored. sse is how its data was found stored, which the
 	// compaction is stored as, or, of a chain a trust flag let a version of
 	// through, how that version's manifest is stored (trustedSSE).
-	sse, err := trust.judgeChain(ctx, warn, chain, merged, reads, origKey)
+	sse, err := trust.judgeChain(ctx, warn, chain, merged, reads, origKey, origSSE)
 	if err != nil {
 		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
 	}
@@ -1875,8 +1875,9 @@ func (t pruneTrust) judgeKept(ctx context.Context, warn io.Writer, datasetID str
 		merged := manifest.MergeChain(chain)
 		asCompaction(merged, t.judge.bucket, t.judge.prefix, id, datasetID)
 		var origKey string
-		if origKey, err = compactionSourceKey(ctx, t.judge.s3, t.judge.bucket, t.judge.prefix, id); err == nil {
-			_, err = t.compactionSSE(ctx, g, merged, sources, origKey, false)
+		var origSSE manifest.StoredSSE
+		if origKey, origSSE, err = compactionSource(ctx, t.judge.s3, t.judge.bucket, t.judge.prefix, id); err == nil {
+			_, err = t.compactionSSE(ctx, g, merged, sources, origKey, origSSE, false)
 		}
 		var writers *writersKeyError
 		if errors.As(err, &writers) {
@@ -1894,18 +1895,19 @@ func (t pruneTrust) judgeKept(ctx context.Context, warn io.Writer, datasetID str
 // judgeChain judges chain, the versions of the upload prune compacts as the
 // compaction read them (srcs), newest first, as judgeKept judges a kept
 // version's chain, and returns how merged, its compaction, is to be stored
-// (storedSSE), its manifest being at origKey (#2614): of a chain a trust
+// (storedSSE), its manifest being at origKey, stored as origSSE says
+// (compactionSource) (#2614): of a chain a trust
 // flag let a version of through on this run (trustUsed), as that version's
 // manifest is stored (trustedSSE; the #2638 review, rounds 4 and 5). warn
 // gets the guard's notes.
 func (t pruneTrust) judgeChain(ctx context.Context, warn io.Writer, chain []*manifest.Manifest, merged *manifest.Manifest,
-	srcs map[string]manifest.ManifestSource, origKey string) (manifest.StoredSSE, error) {
+	srcs map[string]manifest.ManifestSource, origKey string, origSSE manifest.StoredSSE) (manifest.StoredSSE, error) {
 	g, err := t.judgeOnce(ctx, warn, chain, srcs)
 	if err != nil {
 		return manifest.StoredSSE{}, fmt.Errorf("its version chain, as read again to compact it, isn't one a "+
 			"read trusts, so it isn't compacted: %w", err)
 	}
-	sse, err := t.compactionSSE(ctx, g, merged, srcs, origKey, true)
+	sse, err := t.compactionSSE(ctx, g, merged, srcs, origKey, origSSE, true)
 	if err != nil {
 		return manifest.StoredSSE{}, fmt.Errorf("%w, so it isn't compacted", err)
 	}
@@ -1913,20 +1915,23 @@ func (t pruneTrust) judgeChain(ctx context.Context, warn io.Writer, chain []*man
 }
 
 // compactionSSE returns how prune stores merged, the compaction of the chain
-// g judged, the version's manifest being at origKey: as storedSSE finds,
+// g judged, the version's manifest being at origKey, stored as origSSE says
+// (compactionSource): as storedSSE finds,
 // or, when a trust flag let a version of the chain through on this run, as
 // trustedSSE finds. again is set just before the compaction is stored, which
 // reads the key of its data again (compactionKey).
 func (t pruneTrust) compactionSSE(ctx context.Context, g *manifest.ManifestStorageGuard, merged *manifest.Manifest,
-	srcs map[string]manifest.ManifestSource, origKey string, again bool) (manifest.StoredSSE, error) {
+	srcs map[string]manifest.ManifestSource, origKey string, origSSE manifest.StoredSSE, again bool) (manifest.StoredSSE,
+	error) {
 	if trustUsed(g) {
-		return t.trustedSSE(ctx, g, merged, srcs, origKey, again)
+		return t.trustedSSE(ctx, g, merged, srcs, origKey, origSSE, again)
 	}
 	return t.storedSSE(ctx, g, merged, origKey, again)
 }
 
 // trustedSSE returns how prune stores merged, the compaction of a chain g let
-// a version of through on request on this run (trustUsed): as the manifest
+// a version of through on request on this run (trustUsed), the version's
+// manifest being at origKey, stored as origSSE says: as the manifest
 // of the newest version it let through is stored, read from its object in
 // srcs, with SSE-S3 kept explicit (manifestStoredAs), and never under the
 // KMS key of the compaction's data (the #2638 review, round 5, B1). The
@@ -1953,7 +1958,8 @@ func (t pruneTrust) compactionSSE(ctx context.Context, g *manifest.ManifestStora
 // review, 3 and 4), and so for the one at origKey under a KMS key where the
 // key of the data can't be shown (keyUnshown; round 3, 1).
 func (t pruneTrust) trustedSSE(ctx context.Context, g *manifest.ManifestStorageGuard, merged *manifest.Manifest,
-	srcs map[string]manifest.ManifestSource, origKey string, again bool) (manifest.StoredSSE, error) {
+	srcs map[string]manifest.ManifestSource, origKey string, origSSE manifest.StoredSSE, again bool) (manifest.StoredSSE,
+	error) {
 	ids := g.TrustedPlaintext()
 	if len(ids) == 0 {
 		// Prune takes no --trust-manifest-key, and refuses an encrypted
@@ -2022,14 +2028,13 @@ func (t pruneTrust) trustedSSE(ctx context.Context, g *manifest.ManifestStorageG
 	// above judges only where the compaction is stored under it: where the
 	// key of the data can't be shown, the compaction is stored with SSE-S3,
 	// and the backup was stored under that manifest's key unchecked.
+	// Round 3, 2: as the HEAD that found that manifest to back up reported
+	// it stored (origSSE, compactionSource). A HEAD of it here, on every
+	// trusted run, was a request the plan didn't make before, which a
+	// role denied it, or a throttle, failed.
 	asRead := sse
 	if origKey != src.Key {
-		head, err := t.judge.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(t.judge.bucket),
-			Key: aws.String(origKey)})
-		if err != nil {
-			return manifest.StoredSSE{}, fmt.Errorf("read how s3://%s/%s is stored: %w", t.judge.bucket, origKey, err)
-		}
-		asRead = manifest.StoredSSEOf(head)
+		asRead = origSSE
 	}
 	if asRead.KMS() {
 		enc, unkeyed, kerr := found()
