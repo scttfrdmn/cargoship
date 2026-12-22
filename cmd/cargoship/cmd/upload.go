@@ -1777,7 +1777,7 @@ Examples:
 					held.tags = uploadTagMap
 				}
 				if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed,
-					heldRecorder(ctx, cmd.ErrOrStderr(), nil, held)); refused != nil {
+					heldRecorder(runCtx, cmd.ErrOrStderr(), nil, held)); refused != nil {
 					return refused
 				}
 				// #1622, #1651: the final manifest may be stored. Nothing was
@@ -1823,10 +1823,13 @@ Examples:
 			// #2199: and what the interrupted runs stored booked from when the
 			// first one started.
 			location, run := cost.UploadLocation(bucket, prefix), resumedRunOf(resumed, result)
+			// #2754 review, round 2: under runCtx, which a signal the handler
+			// holds cancels, so the signal cuts the record's live prices
+			// short, and the record takes the table's (costRecordContexts).
 			if dvcProject != "" {
-				recordUploadCost(ctx, cmd, dvcProject, storageClass, region, location, result, uploadedBytes, uploadedStored, uploadTagMap, run)
+				recordUploadCost(runCtx, cmd, dvcProject, storageClass, region, location, result, uploadedBytes, uploadedStored, uploadTagMap, run)
 			} else if budgetStoreExists() {
-				recordUploadCost(ctx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored, nil, run)
+				recordUploadCost(runCtx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored, nil, run)
 			}
 			// #1279: the result object --json prints.
 			setJSONResult := func() {

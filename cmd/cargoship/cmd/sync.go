@@ -23,6 +23,7 @@ import (
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -861,7 +862,7 @@ version instead.
 				// what it stored is removed. #2039: what that delete leaves is
 				// recorded, as this sync would record what it stored.
 				if refused := refusedVersion(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors,
-					heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
+					heldRecorder(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
 						storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
 						uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix)})); refused != nil {
 					return refused
@@ -871,8 +872,10 @@ version instead.
 			// #991: record what this sync stored, so its project's quota and the
 			// global ceiling fill. Best-effort: the bytes are already in S3.
 			// #2198: with its objects under 128 KB, where the run knows each
-			// one's size.
-			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+			// one's size. #2754 review, round 2: under runCtx, which a signal
+			// the handler holds cancels, so the signal cuts its live prices
+			// short (costRecordContexts).
+			recordCompletedCost(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
 				uploadID: result.UploadID, bytes: result.TotalBytes, stored: result.StoredBytes(), objects: result.StoredObjects(),
 				usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.TotalBytes,
@@ -1298,6 +1301,38 @@ type completedCost struct {
 	resumed *resumedRun
 }
 
+// costRecordBound bounds a record of an upload's cost (#2754 review, round
+// 2): the load of the budget store and the saves to it, as an s3:// store
+// makes them. The record ran on the command's context, which nothing times
+// out, so a budget store or a Price List that took the request and never
+// answered held the run, and a signal the run's handler held (#2710) didn't
+// stop it: a supervisor that escalated to SIGKILL lost the record. A var, so
+// a test can shorten it.
+var costRecordBound = 2 * time.Minute
+
+// costPricingBound bounds the live prices a cost record asks for, within
+// costRecordBound. A price not had by then is the dated built-in table's,
+// which the record warns of, as it does when the Price List fails: the
+// record is made, never skipped for a price. A var, so a test can shorten it.
+var costPricingBound = pricingpkg.FetchTimeout
+
+// costRecordContexts returns the contexts a cost record runs under, from ctx,
+// the caller's, and done, which ends them. store, which the budget store is
+// loaded under, and an s3:// store reads and writes under, has ctx's values,
+// and costRecordBound, but not ctx's cancellation, so a signal that cancels
+// ctx doesn't lose the record. price, which the record's live prices are
+// asked under, ends with ctx, as the signal a run's handler holds through the
+// record cancels its context, or at costPricingBound: the record then takes
+// the table's prices.
+func costRecordContexts(ctx context.Context) (store, price context.Context, done func()) {
+	store, cancelStore := context.WithTimeout(context.WithoutCancel(ctx), costRecordBound)
+	price, cancelPrice := context.WithTimeout(ctx, costPricingBound)
+	return store, price, func() {
+		cancelPrice()
+		cancelStore()
+	}
+}
+
 // recordCompletedCost records c against its project and the global ceiling
 // (#991), so `budget status` and the next pre-write gate see it, one record
 // per storage class (#1607). It records when c names a project, as upload
@@ -1310,9 +1345,13 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 	if c.projectID == "" && !budgetStoreExists() {
 		return false
 	}
+	// #2754 review, round 2: bounded, and priced from the table once ctx
+	// ends (costRecordContexts).
+	store, price, done := costRecordContexts(ctx)
+	defer done()
 	if mgr == nil {
 		var err error
-		if mgr, err = loadCostManager(ctx); err != nil {
+		if mgr, err = loadCostManager(store); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
 			return false
 		}
@@ -1323,7 +1362,7 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 			Objects: c.objects}}
 	}
 	usage = c.resumed.usage(locatedUsage(usage, c.location)) // #2199
-	if err := mgr.RecordCompletedUploadByClass(ctx, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
+	if err := mgr.RecordCompletedUploadByClass(price, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
 		return false
 	}

@@ -46,9 +46,13 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 		recordCompletedCost(ctx, warn, mgr, c)
 		return
 	}
+	// #2754 review, round 2: bounded, and priced from the table once ctx
+	// ends, as recordCompletedCost's record is (costRecordContexts).
+	store, price, done := costRecordContexts(ctx)
+	defer done()
 	if mgr == nil {
 		var err error
-		if mgr, err = loadCostManager(ctx); err != nil {
+		if mgr, err = loadCostManager(store); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
 			return
 		}
@@ -107,7 +111,7 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 	if !recordCompletedCost(ctx, warn, mgr, c) {
 		return
 	}
-	reps := recordEach(ctx, mgr, warn, []cost.AccrualDeletion{{UploadID: c.uploadID, Location: c.location,
+	reps := recordEach(price, mgr, warn, []cost.AccrualDeletion{{UploadID: c.uploadID, Location: c.location,
 		Reason: cost.CloseDelete, Classes: classes}})
 	printDeletions(warn, warn, reps, "the objects the resume removed", "the resumed upload")
 	printOverruns(warn, mgr.BudgetOverruns(earlyDeletionBookings(reps)), "the early deletion it booked")

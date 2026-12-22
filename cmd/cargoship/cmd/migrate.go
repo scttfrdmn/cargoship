@@ -247,7 +247,8 @@ Examples:
 			// knows each one's size (MigrateResult.SmallObjects); it was billed
 			// on their average size, which bills a mix of sizes low.
 			if result.UploadID != "" {
-				recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+				// #2754 review, round 2: under runCtx, as upload's record is.
+				recordCompletedCost(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{
 					projectID: projectID, storageClass: storageClass, region: cfg.Region,
 					uploadID: result.UploadID, bytes: result.BytesUploaded, stored: result.StoredBytes, objects: result.ObjectsStored,
 					usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.BytesUploaded,

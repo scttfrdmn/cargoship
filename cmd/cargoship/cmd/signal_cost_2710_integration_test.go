@@ -26,6 +26,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -324,4 +325,188 @@ func TestUpload_ASignalOnceItsCostIsRecordedStopsTheRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+// stalledPricing points the Price List at an endpoint that never answers a
+// lookup made once the run has ended, as its cost record makes, and swaps
+// the commands' signal handler for one that receives sig, when it isn't
+// nil, as the first such lookup reaches the endpoint. The handler arms the
+// endpoint as the run's end looks for a signal, the first time its caught
+// is called; a lookup before, as a budget gate's, is answered at once with
+// an error. It returns the pricing warnings given since it armed, and how
+// many lookups the endpoint held.
+func stalledPricing(t *testing.T, sig os.Signal) (warned func() string, held *atomic.Int64) {
+	t.Helper()
+	var (
+		mu    sync.Mutex
+		ch    chan os.Signal
+		buf   bytes.Buffer
+		armed atomic.Bool
+		sent  atomic.Bool
+	)
+	held = new(atomic.Int64)
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !armed.Load() {
+			w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"__type":"InvalidParameterException","message":"not before the run's end"}`))
+			return
+		}
+		held.Add(1)
+		if sig != nil && sent.CompareAndSwap(false, true) {
+			mu.Lock()
+			ch <- sig
+			mu.Unlock()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-done:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(done) }) // first: the held lookups end, so Close returns
+	t.Setenv("AWS_ENDPOINT_URL_PRICING", srv.URL)
+	prev := signalHandler
+	t.Cleanup(func() { signalHandler = prev })
+	var restore func()
+	t.Cleanup(func() {
+		if restore != nil {
+			restore()
+		}
+	})
+	signalHandler = func(parent context.Context) (context.Context, func() os.Signal, func()) {
+		c := make(chan os.Signal, 1)
+		mu.Lock()
+		ch = c
+		mu.Unlock()
+		ctx, caught, stop := cancelOnSignals(parent, c, func() {})
+		var once sync.Once
+		return ctx, func() os.Signal {
+			once.Do(func() {
+				restore = pricingfallback.SetWarningOutput(&buf)
+				armed.Store(true)
+			})
+			return caught()
+		}, stop
+	}
+	return func() string { mu.Lock(); defer mu.Unlock(); return buf.String() }, held
+}
+
+// requireCutShort checks that a run whose cost record asked a stalled Price
+// List for a price, and that sig reached as it did, recorded within the
+// bound it took, priced from the built-in table, which it said, and stood,
+// exiting 0, with the signal said once (requireLateSignalSaid).
+func requireCutShort(t *testing.T, took time.Duration, held *atomic.Int64, warned func() string, err error, out, sig,
+	id string) {
+	t.Helper()
+	t.Logf("the run took %v; the Price List held %d lookups", took, held.Load())
+	require.Positive(t, held.Load(), "the record asked the Price List for no live price: %s", out)
+	assert.Less(t, took, costPricingBound/2, "the signal didn't cut the live price short: the record waited for it")
+	assert.Contains(t, warned(), "priced from CargoShip's built-in table", "the record says its prices are the table's")
+	requireLateSignalSaid(t, func() bool { return false }, err, out, sig, id)
+}
+
+// TestUpload_ASignalCutsTheRecordsLivePricesShort pins the #2754 review,
+// round 2, for upload. The handler was held through the cost record, but
+// the record ran on the command's context, which the signal didn't cancel:
+// a Price List that took the request and never answered held the run until
+// the lookup's own timeout, and a supervisor that escalated to SIGKILL lost
+// the record. The signal now cuts the live prices short, and the record
+// takes the table's, says so, and is made, once; the run exits 0. With no
+// signal, the live prices are bounded (costPricingBound).
+func TestUpload_ASignalCutsTheRecordsLivePricesShort(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sig  os.Signal
+	}{{"signalled", syscall.SIGTERM}, {"bounded", nil}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			useBudgetStore(t)
+			if tc.sig == nil {
+				prev := costPricingBound
+				costPricingBound = 4 * time.Second
+				t.Cleanup(func() { costPricingBound = prev })
+			}
+			warned, held := stalledPricing(t, tc.sig)
+			src := writeSourceTree(t, lostCostFiles)
+			prefix := fmt.Sprintf("signal-pricing-upload-2754-%d", time.Now().UnixNano())
+			start := time.Now()
+			out, err := e.upload(t, src, prefix, "--project", "p")
+			took := time.Since(start)
+			ms := e.manifestsUnder(t, prefix)
+			require.Len(t, ms, 1, out)
+			id := ms[0].UploadID
+			if tc.sig != nil {
+				requireCutShort(t, took, held, warned, err, out, "SIGTERM", id)
+			} else {
+				require.NoError(t, err, out)
+				require.Positive(t, held.Load(), "the record asked the Price List for no live price: %s", out)
+				assert.Less(t, took, 3*costPricingBound, "the record's live prices weren't bounded")
+				assert.Contains(t, warned(), "priced from CargoShip's built-in table")
+			}
+			e.assertRecordedOnce(t, prefix, id, "p", cargoconfig.StorageClassStandard, lostCostBytes(lostCostFiles))
+		})
+	}
+}
+
+// TestSync_ASignalCutsTheRecordsLivePricesShort is the #2754 review's round
+// 2 for sync, as for upload.
+func TestSync_ASignalCutsTheRecordsLivePricesShort(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	warned, held := stalledPricing(t, syscall.SIGINT)
+	src := writeSourceTree(t, lostCostFiles)
+	prefix := fmt.Sprintf("signal-pricing-sync-2754-%d", time.Now().UnixNano())
+	start := time.Now()
+	// --ignore-budget: with no gate, whose manager would have the prices
+	// already, the record loads its own and asks the Price List for them.
+	out, err := syncOut(t, e, src, prefix, "--project", "p", "--ignore-budget")
+	took := time.Since(start)
+	ids := syncUploadIDs(t, e, prefix)
+	require.Len(t, ids, 1, out)
+	requireCutShort(t, took, held, warned, err, out, "SIGINT", ids[0])
+	e.assertRecordedOnce(t, prefix, ids[0], "p", cargoconfig.StorageClassStandard, lostCostBytes(lostCostFiles))
+}
+
+// TestResume_ASignalCutsTheRecordsLivePricesShort is the #2754 review's
+// round 2 for `cargoship resume`, as for upload.
+func TestResume_ASignalCutsTheRecordsLivePricesShort(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	src := interruptedSource(t)
+	prefix := fmt.Sprintf("signal-pricing-resume-2754-%d", time.Now().UnixNano())
+	id := fmt.Sprintf("20261222-%016x", time.Now().UnixNano())
+	e.interruptedPipelineUpload(t, src, prefix, id, "resproj")
+	runBudgetCmd(t, "set", "resproj", "--volume", "1")
+
+	warned, held := stalledPricing(t, syscall.SIGTERM)
+	start := time.Now()
+	out, err := runResumeCmd(t, id, "--ignore-budget") // as for sync
+	took := time.Since(start)
+	requireCutShort(t, took, held, warned, err, out, "SIGTERM", id)
+	e.assertRecordedWhole(t, prefix, id, "resproj")
+	assert.Len(t, ledgerEntriesOf(t, id), 1, "the upload is booked once")
+}
+
+// TestMigrate_ASignalCutsTheRecordsLivePricesShort is the #2754 review's
+// round 2 for migrate, as for upload.
+func TestMigrate_ASignalCutsTheRecordsLivePricesShort(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	runBudgetCmd(t, "set", "migproj", "--volume", "1")
+	key := fmt.Sprintf("legacy/signal-pricing-2754-%d.tar.gz", time.Now().UnixNano())
+	putLegacyArchive(t, e, key, migrateSource("proj"))
+	prefix := fmt.Sprintf("signal-pricing-migrate-2754-%d", time.Now().UnixNano())
+
+	warned, held := stalledPricing(t, syscall.SIGINT)
+	start := time.Now()
+	out, err := e.runMigrate(t, key, prefix, "--project", "migproj", "--ignore-budget") // as for sync
+	took := time.Since(start)
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 1, out)
+	requireCutShort(t, took, held, warned, err, out, "SIGINT", ms[0].UploadID)
+	want := 2 * float64(len("cargoship-test proj ")+64<<10) / (1 << 30)
+	assert.InDelta(t, want, recordedVolumeGB(t, "migproj"), 1e-9, "the migration is recorded, whole")
+	assert.Len(t, ledgerEntriesOf(t, ms[0].UploadID), 1, "once")
 }

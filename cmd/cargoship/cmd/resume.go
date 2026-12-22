@@ -265,7 +265,7 @@ Each state file contains upload progress, configuration, and file hashes.
 				// #2050 review round 1: a cycle's leftovers are recorded as the
 				// resume records the upload below.
 				if refused := refusedRun(ctx, s3Client, state.Bucket, state.Prefix, state.UploadID, result.Errors, role, state,
-					heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
+					heldRecorder(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
 						storageClass: state.StorageClass, region: state.Region, uploadID: state.UploadID, tags: tags,
 						location: cost.UploadLocation(state.Bucket, state.Prefix),
 						resumed:  resumedRunOf(state, result)})); refused != nil { // #2199
@@ -289,7 +289,8 @@ Each state file contains upload progress, configuration, and file hashes.
 			// first one started.
 			bytes := resumeRecordedBytes(pipe.GetManifest(), result, max(state.TotalBytes, result.TotalBytes))
 			stored := resumeRecordedStored(pipe.GetManifest(), result, result.StoredBytes())
-			recordResumeCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+			// #2754 review, round 2: under runCtx, as upload's record is.
+			recordResumeCost(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
 				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes, stored: stored,
 				usage: uploadClassUsage(state.StorageClass, result, bytes, stored), tags: tags,
