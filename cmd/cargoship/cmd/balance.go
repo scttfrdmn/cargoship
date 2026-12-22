@@ -211,8 +211,10 @@ compare. The guard judges an upload by a few of its objects, and an upload
 whose first chunks are outside KMS and the rest under a key, as a resume
 before v0.51.0 that added the key left one, had the rest rewritten outside
 the key. A dry run says --execute would refuse, and exits 1. One that can't
-tell, as when S3 fails a read, fails with that error, exit 1, and a signal
-interrupts a dry run, exit 130 or 143, as it does --execute.
+tell, as when S3 fails a read or the role may not make it, says the storage
+class is unknown, and why, which --execute would fail on, and goes on: it
+says every refusal it found, exit 1 for any. A signal interrupts a dry run,
+exit 130 or 143, as it does --execute.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
@@ -422,7 +424,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		err := runBalanceRepair(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix,
 			balanceRepairOptions{execute: balanceExecute, accept: balanceAccept, json: balanceFormat == "json",
 				store: store})
-		if (untrusted == nil && unstorable == nil) || (err != nil && !errors.Is(err, ErrSilent)) {
+		if untrusted == nil && unstorable == nil {
 			return err
 		}
 		text := cmd.OutOrStdout()
@@ -434,42 +436,56 @@ func runBalance(cmd *cobra.Command, args []string) error {
 				_, _ = fmt.Fprintf(text, "\n⛔ This balance --repair --execute would be REFUSED: %v\n", why)
 			}
 		}
+		if err != nil && !errors.Is(err, ErrSilent) {
+			return err // the #2641 review, round 8, 3: after the refusals it found
+		}
 		return ErrSilent
 	}
 
 	// If execute or dry-run, perform rebalancing
 	if balanceExecute || balanceDryRun {
+		// The #2641 review, round 8, 3: a dry run says what it found
+		// --execute would refuse before any error it then fails with, which
+		// returned before it, unsaid. --execute returns each as it finds it,
+		// so it has none to say.
+		var refusal, moved error
+		said := func() bool {
+			found := false
+			for _, why := range []error{relocated, refusal, untrusted, unstorable, moved} {
+				if why != nil {
+					found = true
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n⛔ This balance --execute would be REFUSED: %v\n", why)
+				}
+			}
+			return found
+		}
 		// #2450: checked as prune and delete check a version (#2432), before
 		// anything is written. --execute refuses; a dry run shows its plan,
 		// and says the run would be refused.
 		g, err := checkBalanceMisbalanced(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), s3Client, m, src, bucket, prefix,
 			balanceThreshold, balanceAccept)
 		if err != nil {
+			said()
 			return err
 		}
-		refusal := g.refusal("balance", balanceMisbalancedWhy)
+		refusal = g.refusal("balance", balanceMisbalancedWhy)
 		if balanceExecute && refusal != nil {
 			return refusal
 		}
 		// The #2641 review, round 5, B3: a dry run that finds --execute
 		// would refuse to move files out of a KMS key says so with the
 		// rest, exit 1.
-		var moved error
 		if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun,
 			storedAs, store...); err != nil {
 			var would *balanceWouldRefuse
 			if !errors.As(err, &would) {
+				said()
 				return err
 			}
 			moved = would.err
 		}
-		if relocated == nil && refusal == nil && untrusted == nil && unstorable == nil && moved == nil {
+		if !said() {
 			return nil
-		}
-		for _, why := range []error{relocated, refusal, untrusted, unstorable, moved} {
-			if why != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n⛔ This balance --execute would be REFUSED: %v\n", why)
-			}
 		}
 		return ErrSilent
 	}
@@ -1662,7 +1678,9 @@ func vacatedChunksToDelete(keys []string, all []*manifest.Manifest, unreadable [
 // that refusal is returned, which the dry run says with its other
 // refusals, exit 1, as the help says a dry run tells. Round 6, 3: so is the
 // refusal of new chunks stored apart from storedAs, the manifest a trust
-// flag let through (refuseSplitStorage).
+// flag let through (refuseSplitStorage). Round 8, 3: a check of theirs that
+// fails, a HEAD, a read or a key it can't resolve, is an unknown class, as
+// a HEAD of InspectSourceChunks that fails is, and the dry run goes on.
 func dryRunStorage(ctx context.Context, out io.Writer, s3Client *s3.Client, kmsClient *kms.Client, bucket string,
 	m *manifest.Manifest, plan *pipeline.RebalancePlan, storedAs *manifest.StoredSSE) error {
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
@@ -1687,21 +1705,39 @@ func dryRunStorage(ctx context.Context, out io.Writer, s3Client *s3.Client, kmsC
 		return nil
 	}
 	// The #2641 review, round 7, 2: only a refusal is what --execute would
-	// refuse (keyRefusal). Any other failure, a HEAD or a read S3 failed, or
-	// the run's cancellation, is returned as it is: wrapped as a refusal, a
-	// Ctrl-C or a throttled read said --execute would be refused.
+	// refuse (keyRefusal), and the run's cancellation is returned as it is:
+	// wrapped as a refusal, a Ctrl-C said --execute would be refused. Round
+	// 8, 3: any other failure, a HEAD, the read of the bucket's default
+	// (s3:GetEncryptionConfiguration) or kms:DescribeKey, which v0.54.0's dry
+	// run never made, is an unknown storage class, as for a HEAD above, which
+	// --execute would fail on: returned, it failed the dry run, exit 1,
+	// before it said its refusals.
 	keys := newKeyResolver(describerOf(kmsClient))
-	if err := refuseMoveOutOfKMS(ctx, s3Client, keys, bucket, m.UploadID, sources); err != nil {
-		if errors.As(err, new(keyRefusal)) {
-			p("Storage class:     --execute would refuse, to keep files under a KMS key (below)\n")
+	var unknown error
+	for _, check := range []struct {
+		run    func() error
+		refuse string
+	}{
+		{func() error { return refuseMoveOutOfKMS(ctx, s3Client, keys, bucket, m.UploadID, sources) },
+			"to keep files under a KMS key"},
+		{func() error { return refuseSplitStorage(ctx, s3Client, keys, bucket, m.UploadID, storedAs) },
+			"to store the new chunks as the manifest is"},
+	} {
+		err := check.run()
+		switch {
+		case err == nil:
+		case errors.As(err, new(keyRefusal)):
+			p("Storage class:     --execute would refuse, %s (below)\n", check.refuse)
+			return err
+		case errors.Is(err, context.Canceled):
+			return err
+		case unknown == nil:
+			unknown = err
 		}
-		return err
 	}
-	if err := refuseSplitStorage(ctx, s3Client, keys, bucket, m.UploadID, storedAs); err != nil {
-		if errors.As(err, new(keyRefusal)) {
-			p("Storage class:     --execute would refuse, to store the new chunks as the manifest is (below)\n")
-		}
-		return err
+	if unknown != nil {
+		p("Storage class:     unknown, which --execute would fail on (%v)\n", unknown)
+		return nil
 	}
 	p("Storage class:     %s (the new chunks keep the class of the chunks they come from)\n", class)
 	ed := estimateEarlyDeletion(class, sources, time.Now())

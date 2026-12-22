@@ -124,7 +124,9 @@ also resolves it with `kms:DescribeKey` to compare, once a run, and refuses
 without that too, naming it. A `balance --execute` that
 `--trust-plaintext-manifest` lets the manifest through reads the default too,
 to tell whether its new chunks would be stored as that manifest is, and
-refuses without it.
+refuses without it. `balance --dry-run` makes the same reads, and without
+either permission says the new chunks' storage class is unknown, and why,
+rather than failing.
 
 Add these only if you use the matching features:
 

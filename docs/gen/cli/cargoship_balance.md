@@ -162,8 +162,10 @@ compare. The guard judges an upload by a few of its objects, and an upload
 whose first chunks are outside KMS and the rest under a key, as a resume
 before v0.51.0 that added the key left one, had the rest rewritten outside
 the key. A dry run says --execute would refuse, and exits 1. One that can't
-tell, as when S3 fails a read, fails with that error, exit 1, and a signal
-interrupts a dry run, exit 130 or 143, as it does --execute.
+tell, as when S3 fails a read or the role may not make it, says the storage
+class is unknown, and why, which --execute would fail on, and goes on: it
+says every refusal it found, exit 1 for any. A signal interrupts a dry run,
+exit 130 or 143, as it does --execute.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy

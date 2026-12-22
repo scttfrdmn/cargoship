@@ -83,8 +83,10 @@ func TestBalance_HeadsEachChunkItMovesFilesOutOfOnce(t *testing.T) {
 // TestBalanceDryRun_AFailedReadIsntARefusal pins the #2641 review, round 7,
 // 2: a dry run wrapped every error of its checks of the chunks' keys as
 // what --execute would refuse, so a read of the bucket's default encryption
-// that S3 failed, 500 each try, printed "would be REFUSED". The dry run
-// fails with that error now, exit 1, and says no refusal.
+// that S3 failed, 500 each try, printed "would be REFUSED". It says no
+// refusal now. Round 8, 3: nor does it fail, exit 1, on a read v0.54.0's dry
+// run never made: the class it can't tell is unknown, with the error, as for
+// a HEAD that fails.
 func TestBalanceDryRun_AFailedReadIsntARefusal(t *testing.T) {
 	e := newUploadEmulator(t)
 	key := e.newKey(t)
@@ -107,9 +109,9 @@ func TestBalanceDryRun_AFailedReadIsntARefusal(t *testing.T) {
 	out, err := e.balance(t, prefix, m.UploadID, nil, "--dry-run", "--threshold", "1.01")
 	t.Logf("%s\nerr: %v", out, err)
 	require.True(t, fired.Load(), "the dry run read the bucket's default:\n%s", out)
-	require.Error(t, err, out)
-	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-	assert.ErrorContains(t, err, "InternalError")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Storage class:     unknown")
+	assert.Contains(t, out, "InternalError")
 	assert.NotContains(t, out, "would be REFUSED", "a read that failed shows nothing --execute would refuse")
 	assert.NotContains(t, out, "--execute would refuse")
 }

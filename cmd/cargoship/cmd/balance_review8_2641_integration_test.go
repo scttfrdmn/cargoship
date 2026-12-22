@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -130,6 +131,71 @@ func TestBalance_AFailedReadOfTheChainIsNoRefusal(t *testing.T) {
 				assert.NotContains(t, out+err.Error(), "sync --force", "%v", args)
 				assert.NotContains(t, out, "would be REFUSED", "%v: a failed read is no refusal", args)
 			}
+		})
+	}
+}
+
+// TestBalanceDryRun_ACheckItCantMakeIsUnknown pins the #2641 review, round
+// 8, 3: a dry run whose check of how --execute would store its new chunks
+// failed, as when the role may not read the bucket's default encryption
+// (s3:GetEncryptionConfiguration, which v0.54.0's dry run never read),
+// failed with that error, exit 1, and returned before it said the refusals
+// it had found: a chain a read refuses went unsaid. A check it can't make is
+// an unknown storage class now, as a HEAD that fails is, and the dry run
+// says each refusal it found.
+func TestBalanceDryRun_ACheckItCantMakeIsUnknown(t *testing.T) {
+	for i, tc := range []struct {
+		name string
+		// planted stores the manifest again outside its data's key, which a
+		// read refuses.
+		planted bool
+	}{
+		{name: "with nothing else to say"},
+		{name: "with a chain a read refuses", planted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			key := e.newKey(t)
+			prefix := fmt.Sprintf("balance2641unknown%d", i)
+			var m *manifest.Manifest
+			if tc.planted {
+				m = e.keyedChunked2614(t, prefix, key, 12, 2048)
+				planted := *m
+				planted.Encryption = nil
+				e.storeOutsideKMS2614(t, &planted)
+			} else {
+				e.defaultKMS2641(t, key)
+				m = e.chunked2641(t, prefix, 12, 2048)
+			}
+			before := e.keys(t, prefix)
+			var fired atomic.Bool
+			raceProxy(t, &raceStep{every: true,
+				match: func(r *http.Request) bool {
+					return r.Method == http.MethodGet && r.URL.Query().Has("encryption")
+				},
+				serve: func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+					fired.Store(true)
+					refused(w)
+				}})
+
+			out, err := e.balance(t, prefix, m.UploadID, nil, "--dry-run", "--threshold", "1.01")
+			t.Logf("%s\nerr: %v", out, err)
+			require.True(t, fired.Load(), "the dry run read the bucket's default:\n%s", out)
+			assert.Contains(t, out, "Storage class:     unknown", "it couldn't tell how the new chunks would be stored")
+			assert.Contains(t, out, "s3:GetEncryptionConfiguration", "it names what it couldn't read")
+			assert.Contains(t, out, "AccessDenied")
+			assert.NotContains(t, out, "--execute would refuse", "a check it couldn't make found no refusal")
+			assert.Equal(t, before, e.keys(t, prefix), "nothing written")
+			if !tc.planted {
+				require.NoError(t, err, "a check a dry run couldn't make doesn't fail it:\n%s", out)
+				assert.NotContains(t, out, "would be REFUSED")
+				return
+			}
+			require.Error(t, err, out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+			assert.Contains(t, out, "⛔ This balance --execute would be REFUSED: refusing to balance "+m.UploadID,
+				"the chain a read refuses is said")
+			assert.Contains(t, out, "isn't one a read trusts")
 		})
 	}
 }

@@ -786,9 +786,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   (`s3:GetEncryptionConfiguration`), resolving a key that default names by an
   alias, or the AWS managed `aws/s3` key it stands for when it names none,
   with `kms:DescribeKey`, once a run. A dry run says `--execute` would refuse,
-  and exits `1`. One that can't tell, as when S3 fails a read, fails with that
-  error, and a signal interrupts it (exit `130` or `143`), as it does
-  `--execute`. An upload whose first chunks are outside
+  and exits `1`. One that can't tell, as when S3 fails a read or the role may
+  not make it, says the storage class is unknown, and why, which `--execute`
+  would fail on, and goes on to say every refusal it found. A signal
+  interrupts it (exit `130` or `143`), as it does `--execute`. An upload whose first chunks are outside
   KMS and the rest under a key, as a resume before v0.51.0 that added the key
   left one (#1527), had the rest rewritten outside the key, and the originals
   deleted.
