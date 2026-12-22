@@ -28,6 +28,10 @@ type PrunePlan struct {
 	// UnrecordedDrops judges only the copies the prune drops (#1890 review
 	// round 3). Nil until DroppedPaths runs.
 	keptAt map[string]bool
+	// keptFolded are those of keptAt whose entry's version records that its
+	// source ignores case, with their ASCII letters folded (foldASCII), so a
+	// pruned file renamed only in case since is kept (keeps, #2703).
+	keptFolded map[string]bool
 }
 
 // mixedChainIssue tracks pruning a dataset that mixes direct and chunked

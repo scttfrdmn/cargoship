@@ -350,6 +350,18 @@ A name that differs only in the case of another letter, such as `Ä/` and `ä`, 
 compared as recorded, so a restore to a destination that ignores case refuses
 the pair as before, and names both.
 
+A file renamed only in case, such as `a.txt` to `A.txt`, is one file on a
+source that ignores case. Since v0.55.0, when both versions record that their
+source ignores case, the newer name replaces the older one in the dataset
+([#2703](https://github.com/scttfrdmn/cargoship/issues/2703)). Before, a sync
+without `--track-deletes` kept both names, and a restore of the latest version
+to a destination that ignores case refused unless given `--newest-name-wins`. A
+`dataset prune` that removes the versions holding the old name doesn't count it
+as a dropped file: the kept versions hold it under its new name. When either
+version records that its source keeps case, or records nothing, as each version
+before v0.54.0 does, the two names can be two files, and the dataset keeps both,
+as before. Here too only ASCII letters are compared without case.
+
 A source can ignore case at its root and keep it in a directory below: a Samba
 share of a Linux filesystem, a directory WSL made case sensitive, or a
 case-sensitive volume mounted inside it. Such a directory can hold both `dir`

@@ -260,7 +260,9 @@ See [Encryption](/guides/features/encryption).
   filesystem such as macOS or Windows, or two Unicode forms of `café` on macOS) are
   refused too. So are two such names from different versions of a dataset, which
   could be a rename or two files, unless you pass `--newest-name-wins` to keep
-  only the newer one.
+  only the newer one. A file renamed only in case on a source that ignores case,
+  when both versions record so, is one file, and the dataset holds only its newer
+  name.
 
 ## What `verify` proves
 
