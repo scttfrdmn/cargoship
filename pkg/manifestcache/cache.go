@@ -110,6 +110,20 @@ type Entry struct {
 	UploadID         string          `json:"upload_id"`
 	ManifestSHA256   string          `json:"manifest_sha256"`
 	Manifest         json.RawMessage `json:"manifest"`
+	// View is what Manifest, a view of the dataset merged from its versions
+	// (manifest.MergeView), knows of its entries that its JSON doesn't keep
+	// (manifest.MarshalViewState, #2704): the prefix and bucket each older
+	// version records, whether a key is a full key or one a direct upload
+	// before #2052 stored under the prefix as path.Join cleaned it, and the
+	// format version that wrote each chunk. Read from Manifest alone, the
+	// view resolved such keys by its newest version's prefix and format, at
+	// objects that were never written, so the writer took their files for
+	// lost and uploaded a full version. ViewSHA256 is its digest, checked as
+	// ManifestSHA256 is. It is optional, as Chain is: an entry without it,
+	// as one written before v0.55.0, or a view that knows nothing more, is
+	// read from Manifest alone, as before.
+	View       json.RawMessage `json:"view,omitempty"`
+	ViewSHA256 string          `json:"view_sha256,omitempty"`
 	// Chain is the upload IDs of the versions the manifest's dataset chains
 	// through, newest (UploadID) first, back to its full version, when the
 	// writer knows them all (#1757). Save extends it from the entry before;
@@ -314,8 +328,10 @@ func (s *Store) Dir() string { return s.dir }
 // and WithEmptied give, and none otherwise (#1861), and its KMS what WithKMS gives
 // (#1952 review G3). Its Pruned are those of the entry it replaces when m is that
 // entry's version or built on it, and none otherwise (#1984). Its Compacted is the
-// entry's while its Chain ends at it (#2078). It is cached now, unless KeepCachedAt
-// keeps the time of the entry it replaces.
+// entry's while its Chain ends at it (#2078). Its View is what m knows of its entries
+// beyond its JSON (manifest.MarshalViewState, #2704), which Load sets on the manifest
+// it reads back. It is cached now, unless KeepCachedAt keeps the time of the entry it
+// replaces.
 func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts ...SaveOption) (err error) {
 	if m == nil {
 		return errors.New("manifestcache: save: nil manifest")
@@ -323,6 +339,10 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts 
 	raw, err := json.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("manifestcache: marshal manifest: %w", err)
+	}
+	view, err := manifest.MarshalViewState(m) // #2704
+	if err != nil {
+		return fmt.Errorf("manifestcache: %w", err)
 	}
 	unlock, err := s.lockEntry(k)
 	if err != nil {
@@ -354,6 +374,7 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts 
 		UploadID:         m.UploadID,
 		ManifestSHA256:   sha256Hex(raw),
 		Manifest:         raw,
+		View:             view,
 		Chain:            chain,
 		Stamps:           stamps,
 		Listed:           o.listed.UTC(),
@@ -365,6 +386,9 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts 
 	}
 	if len(o.emptied) > 0 {
 		e.Emptied = slices.Sorted(slices.Values(o.emptied))
+	}
+	if len(view) > 0 {
+		e.ViewSHA256 = sha256Hex(view)
 	}
 	return s.write(k, e)
 }
@@ -466,7 +490,9 @@ func (s *Store) install(k Key, data []byte) error {
 // except ErrWrittenByNewerCargoship (#1582) and ErrExpired (#1757): see there. Load
 // never returns a partially validated manifest: the entry must parse, declare the
 // current schema, carry the requested key, be within maxAge, and have a manifest whose
-// SHA-256 matches the digest recorded when it was written.
+// SHA-256 matches the digest recorded when it was written. The manifest is the view
+// Save saved, with what it knew of its entries that its JSON doesn't keep (Entry.View,
+// #2704), which must match its digest and describe that manifest.
 func (s *Store) Load(k Key, maxAge time.Duration) (*manifest.Manifest, error) {
 	m, _, err := s.LoadRecorded(k, maxAge)
 	return m, err
@@ -701,6 +727,8 @@ func (s *Store) entry(k Key) (Entry, error) {
 		return Entry{}, errors.New("manifestcache: entry describes a different destination")
 	case sha256Hex(e.Manifest) != e.ManifestSHA256:
 		return Entry{}, errors.New("manifestcache: manifest checksum mismatch")
+	case !e.viewIntact():
+		return Entry{}, errors.New("manifestcache: manifest view checksum mismatch")
 	}
 	return e, nil
 }
@@ -766,6 +794,9 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 	if sha256Hex(e.Manifest) != e.ManifestSHA256 {
 		return nil, Entry{}, fmt.Errorf("manifestcache: manifest checksum mismatch (ignoring)")
 	}
+	if !e.viewIntact() { // #2704
+		return nil, Entry{}, fmt.Errorf("manifestcache: manifest view checksum mismatch (ignoring)")
+	}
 	// The age last, so that ErrExpired means the age alone (#1757).
 	if age := time.Since(e.CachedAt); mode == loadFresh && age > maxAge {
 		return nil, Entry{}, fmt.Errorf("manifestcache: entry is %s old, limit %s (ignoring it until what it names "+
@@ -788,7 +819,20 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 	if err != nil {
 		return nil, Entry{}, fmt.Errorf("manifestcache: cached manifest can't be read (ignoring): %w", err)
 	}
+	// #2704: what the view knew of its entries, which its JSON doesn't keep.
+	if err := manifest.UnmarshalViewState(m, e.View); err != nil {
+		return nil, Entry{}, fmt.Errorf("manifestcache: cached manifest's view can't be read (ignoring): %w", err)
+	}
 	return m, e, nil
+}
+
+// viewIntact reports whether e's View matches its digest, ViewSHA256: both
+// are empty, or the digest is View's (#2704).
+func (e Entry) viewIntact() bool {
+	if len(e.View) == 0 && e.ViewSHA256 == "" {
+		return true
+	}
+	return len(e.View) > 0 && sha256Hex(e.View) == e.ViewSHA256
 }
 
 // ErrWrittenByNewerCargoship is returned, wrapped, for an entry a newer
