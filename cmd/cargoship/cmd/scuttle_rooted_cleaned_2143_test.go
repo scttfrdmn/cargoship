@@ -62,9 +62,9 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 	vBytes := []byte("cargoship-test 2713 V's a.txt")
 	// checkXY is how a refusal says to go on from what is held under the
 	// root while upload A's manifest is there (#2713 review).
-	const checkXY = "Check whose the objects held under s3://b//x/y/uploads/V/ are, and don't scuttle that root: it holds the " +
-		"manifest of another upload. If s3://b//x/y/uploads/V/manifest.json, of upload \"A\", isn't a genuine upload's " +
-		"manifest, delete it. If it is, move that upload's copy out of s3://b//x/y/uploads/V/ first, its manifest and every " +
+	const checkXY = "Check whose the objects held under \"s3://b//x/y/uploads/V/\" are, and don't scuttle that root: it holds the " +
+		"manifest of another upload. If \"s3://b//x/y/uploads/V/manifest.json\", of upload \"A\", isn't a genuine upload's " +
+		"manifest, delete it. If it is, move that upload's copy out of \"s3://b//x/y/uploads/V/\" first, its manifest and every " +
 		"object it names, held or not, to a prefix where no upload is stored: list that prefix first, to check that it is empty"
 	manifestOf := func(prefix string) []byte {
 		t.Helper()
@@ -114,7 +114,7 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), file: vBytes,
 				another: manifestRecording("A", "/x/y", manifest.FileEntry{Size: int64(len(vBytes)) + 1, Checksum: sha256Hex2713(vBytes)})},
 			gets: true,
-			want: []string{"aren't named by the manifest of another upload stored there (s3://b//x/y/uploads/V/manifest.json, of " +
+			want: []string{"aren't named by the manifest of another upload stored there (\"s3://b//x/y/uploads/V/manifest.json\", of " +
 				"upload \"A\"), at the size the listing shows", fmt.Sprintf("(\"s3://b/%s\", which the manifest of upload \"A\" records at %d "+
 				"bytes, where S3 lists %d)", file, len(vBytes)+1, len(vBytes)), "Nothing was deleted", checkXY},
 			notWant: []string{"delete-object", "cargoship scuttle --bucket b --prefix /x/y/uploads/V/"}},

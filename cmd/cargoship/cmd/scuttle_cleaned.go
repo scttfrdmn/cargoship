@@ -272,27 +272,29 @@ type rootedCheck struct {
 // move to a prefix the manifest's upload ID names (#2713 review round 3). A
 // manifest that records an upload ID no upload has (resume.ValidateUploadID)
 // isn't a genuine upload's, which it says. Each ID is quoted, as anyone may
-// write it.
+// write it, and so is each URL (#2696), whose key may hold a control
+// sequence.
 func (c rootedCheck) text() string {
+	root := "s3://" + c.bucket + "/" + c.root
 	var named, invalid []string
 	for _, o := range c.others {
 		if o.invalid {
-			invalid = append(invalid, fmt.Sprintf("s3://%s/%s records the upload ID %q, which isn't valid", c.bucket, o.key, o.upload))
+			invalid = append(invalid, fmt.Sprintf("%q records the upload ID %q, which isn't valid", "s3://"+c.bucket+"/"+o.key, o.upload))
 			continue
 		}
-		named = append(named, fmt.Sprintf("s3://%s/%s, of upload %q,", c.bucket, o.key, o.upload))
+		named = append(named, fmt.Sprintf("%q, of upload %q,", "s3://"+c.bucket+"/"+o.key, o.upload))
 	}
-	s := []string{fmt.Sprintf("Check whose the objects held under s3://%s/%s are, and don't scuttle that root: it holds the "+
-		"manifest of another upload", c.bucket, c.root)}
+	s := []string{fmt.Sprintf("Check whose the objects held under %q are, and don't scuttle that root: it holds the "+
+		"manifest of another upload", root)}
 	if n := len(invalid); n > 0 {
 		s = append(s, fmt.Sprintf("%s, so %s a genuine upload's manifest: delete %s", joinAnd(invalid),
 			plural(n, "it isn't", "they aren't"), plural(n, "it", "them")))
 	}
 	if n := len(named); n > 0 {
 		s = append(s, fmt.Sprintf("If %s %s a genuine upload's manifest, delete %s. If %s, move that upload's copy out of "+
-			"s3://%s/%s first, its manifest and every object it names, held or not, to a prefix where no upload is stored: "+
+			"%q first, its manifest and every object it names, held or not, to a prefix where no upload is stored: "+
 			"list that prefix first, to check that it is empty", joinAnd(named), plural(n, "isn't", "aren't"),
-			plural(n, "it", "them"), plural(n, "it is", "one is"), c.bucket, c.root))
+			plural(n, "it", "them"), plural(n, "it is", "one is"), root))
 	}
 	return strings.Join(s, ". ")
 }
@@ -617,8 +619,8 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 			err = errors.New("S3 answers that the bucket doesn't exist")
 		}
 		if err != nil {
-			return rootedClaim{why: fmt.Sprintf("whose objects are there can't be told: the listing of s3://%s/%s failed (%v)",
-				bucket, root, err), objects: objects, more: more}
+			return rootedClaim{why: fmt.Sprintf("whose objects are there can't be told: the listing of %q failed (%v)",
+				"s3://"+bucket+"/"+root, err), objects: objects, more: more}
 		}
 		objects = slices.Sorted(maps.Keys(listed))
 	}
@@ -670,11 +672,11 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 	var others []string
 	for _, o := range c.manifests {
 		if o.invalid {
-			others = append(others, fmt.Sprintf("s3://%s/%s, which records the upload ID %q, which isn't valid", bucket, o.key,
+			others = append(others, fmt.Sprintf("%q, which records the upload ID %q, which isn't valid", "s3://"+bucket+"/"+o.key,
 				o.upload))
 			continue
 		}
-		others = append(others, fmt.Sprintf("s3://%s/%s, of upload %q", bucket, o.key, o.upload))
+		others = append(others, fmt.Sprintf("%q, of upload %q", "s3://"+bucket+"/"+o.key, o.upload))
 	}
 	c.why = fmt.Sprintf("objects there aren't named by the manifest of another upload stored there "+
 		"(%s), at the size the listing shows, and the ETag where it records one, so they are taken as its own: anyone who may "+
