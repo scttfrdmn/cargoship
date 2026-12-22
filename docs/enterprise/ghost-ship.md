@@ -288,7 +288,11 @@ So:
   `allow_scope_expansion: true`, and then logged at WARN and reported. Before, that
   link was pinned as a first pin, at INFO, wherever it pointed, `/etc` included, and
   backed up under a config without `allow_scope_expansion`. With a config file
-  (`--config`) such a directory isn't pinned.
+  (`--config`) such a directory isn't pinned. Nor is a relative watch path, which a
+  config signed before `sign-config` required absolute paths (#1614) may hold: the
+  directory it names depends on the agent's working directory, so it is backed up as
+  before, with `msg="a relative directory watch path is not pinned to itself"` logged
+  once at WARN. Make the path absolute to have it pinned.
 
 ```yaml
 watch_paths:

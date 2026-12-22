@@ -202,3 +202,42 @@ func TestGhostshipRun_ADirectoryThatDoesntResolveIsBackedUp(t *testing.T) {
 		assert.Equal(t, map[string]string{data: data}, f.dirPinsOf(t, "w1"), "cycle %d: %s", cycle, out)
 	}
 }
+
+// relativeNotPinned is the log message of a followed watch path that is a
+// relative directory, which isn't pinned to itself (#2758 review round 2).
+const relativeNotPinned = "a relative directory watch path is not pinned to itself"
+
+// TestGhostshipRun_ARelativeDirectoryIsNotSelfPinned pins #2758 review round
+// 2, finding 1: a followed watch path written relative (path: data) was
+// pinned to itself made absolute, which depends on the working directory.
+// After a restart from another, neither matched, and every cycle was
+// refused, where v0.54.0 backed the path up. A relative path isn't pinned to
+// itself: it is backed up as before, with a warning to make it absolute.
+func TestGhostshipRun_ARelativeDirectoryIsNotSelfPinned(t *testing.T) {
+	f := newFleetPull(t)
+	var cwds [2]string
+	for i := range cwds {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		cwds[i] = base
+		require.NoError(t, os.Mkdir(filepath.Join(base, "data"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(base, "data", "data.txt"),
+			[]byte("cargoship-test 2758 relative "+strconv.Itoa(i)+"\n"), 0o600))
+	}
+
+	// sign-config refuses a relative watch path since #1614, but an agent
+	// runs one a config signed before that holds.
+	f.publishSignedBeforeStrictKeys(t, "w1", f.linkConfig("w1", 1, "", "data", true))
+	for i, cwd := range cwds {
+		t.Chdir(cwd) // a restart from another working directory
+		out, err := f.runOnce(t, "w1")
+		require.NoError(t, err, "cycle %d, from %s:\n%s", i+1, cwd, out)
+		line := logLine(out, relativeNotPinned)
+		require.NotEmpty(t, line, "cycle %d warns that the path isn't pinned:\n%s", i+1, out)
+		assert.Contains(t, line, "level=WARN")
+		assert.True(t, hasAttr(line, "source", "data"), line)
+		assert.Empty(t, logLine(out, dirSelfPin), out)
+		assert.Empty(t, f.dirPinsOf(t, "w1"), out)
+		assert.NotEmpty(t, logLine(out, "backup cycle complete"), out)
+	}
+}

@@ -773,6 +773,9 @@ Examples:
 			// refused unless the config sets follow_root_symlink on it; then the
 			// first cycle pins the directory it points to (saved in the baseline in
 			// pull mode), and a later cycle refuses it once it points anywhere else.
+			// #2758 review round 2: the relative followed watch paths this
+			// process has warned aren't pinned to themselves, once each.
+			relativeWarned := map[string]bool{}
 			followRoot := func(p syncRunParams) (syncRunParams, error) {
 				links := memLinks
 				if running != nil {
@@ -842,10 +845,25 @@ Examples:
 					// #2758 review: pinned as it is, made absolute (selfPin),
 					// not resolved again: a link swapped in since watchRoot's
 					// check was followed, and pinned.
+					// Round 2, finding 1: but not a relative path written so in
+					// a config signed before #1614's check. Made absolute, its
+					// pin named the working directory's, and after a restart
+					// from another one no cycle matched it, where v0.54.0
+					// backed the path up. It is backed up unpinned, as then,
+					// with a warning, once.
 					_, dropped := running.repinFrom[p.sourcePath]
 					first := !dropped && p.followRootSymlink && pinned == ""
 					self := ""
-					if dropped || first {
+					switch {
+					case first && !filepath.IsAbs(p.sourcePath):
+						if !relativeWarned[p.sourcePath] {
+							relativeWarned[p.sourcePath] = true
+							logger.Warn("a relative directory watch path is not pinned to itself", "source", p.sourcePath,
+								"note", "the directory it names depends on the agent's working directory, so a link made there "+
+									"later is pinned as a first pin, wherever it points (#2740): give the path as an absolute "+
+									"one in the config, as sign-config requires since #1614")
+						}
+					case dropped || first:
 						var sErr error
 						if self, sErr = selfPin(p.sourcePath); sErr != nil {
 							return p, sErr
