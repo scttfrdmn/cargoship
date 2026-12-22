@@ -111,16 +111,20 @@ func TestMarkCompactedAncestors(t *testing.T) {
 		})
 	}
 
+	// Review round 2: it isn't read where the root stored it, by any reader,
+	// whether the reader asks CompactedRootErr or not. It was, and download,
+	// shell and restore jobs download, which don't ask, read it there.
 	t.Run("a LIST that fails", func(t *testing.T) {
 		denied := errors.New("AccessDenied")
 		m := compacted2689()
 		markCompactedAncestors(context.Background(), &treeLister{err: denied}, "b", m)
-		require.True(t, m.Files[0].ancestorKey)
+		require.False(t, m.Files[0].ancestorKey)
 		k := NewObjectKeys(m, "x//y")
-		assert.Equal(t, ancestor, k.Key(ancestor), "where the file is")
-		assert.True(t, k.CompactedRootFile(ancestor))
-		assert.True(t, k.OwnObjectInCleanedPrefix(ancestor), "kept by delete, prune and lifecycle")
-		err := k.CompactedRootErr(ancestor)
+		assert.Equal(t, typed, k.Key(ancestor), "under the prefix as typed, where nothing was stored")
+		assert.False(t, k.InCleanedPrefix(typed))
+		assert.False(t, k.CompactedRootFile(typed))
+		require.NoError(t, k.CompactedRootErr(ancestor), "no reader reaches the root's key")
+		err := k.CompactedRootErr(typed)
 		require.ErrorIs(t, err, denied)
 		for _, want := range []string{"version v2's dataset root, upload v1, under s3://b/x/y/uploads/v1/",
 			"list s3://b/x/y/uploads/: AccessDenied", "s3:ListBucket on s3://b for the prefixes x/y/uploads/ and x/y//uploads/"} {

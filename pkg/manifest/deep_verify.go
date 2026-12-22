@@ -590,9 +590,12 @@ type ObjectKeys struct {
 	// an upload's own object (OwnObjectInCleanedPrefix).
 	cleaned, outside, ownShaped map[string]bool
 	// compactedRoot holds those of outside that are a compacted version's
-	// files of its dataset root (CompactedRootFile, #2689), each with why
-	// its read couldn't check them, nil when it could (CompactedRootErr).
-	compactedRoot map[string]error
+	// files of its dataset root (CompactedRootFile, #2689), and unchecked
+	// the keys a compacted version's files of its root resolve to under the
+	// prefix as typed when its read couldn't check them, each with why
+	// (CompactedRootErr).
+	compactedRoot map[string]bool
+	unchecked     map[string]error
 	// recordedIn maps each key of an entry recorded under another prefix
 	// than recordedPrefix, or in another bucket than bucket, as a merged
 	// chain's older version may be (entryPrefix, #2151), to its own. The
@@ -673,10 +676,18 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 			// read there, but never acted on (CompactedRootFile).
 			if f.ancestorKey && k.outside[key] {
 				if k.compactedRoot == nil {
-					k.compactedRoot = map[string]error{}
+					k.compactedRoot = map[string]bool{}
 				}
-				k.ownShaped[key], k.compactedRoot[key] = true, f.ancestorErr
+				k.ownShaped[key], k.compactedRoot[key] = true, true
 			}
+		}
+		// #2689 review round 2: one whose read couldn't check it isn't read
+		// there; the error goes with the key it resolves to as typed.
+		if f.ancestorErr != nil {
+			if k.unchecked == nil {
+				k.unchecked = map[string]error{}
+			}
+			k.unchecked[k.Key(f.S3Key)] = f.ancestorErr
 		}
 	}
 	for i := range m.Chunks {
@@ -913,18 +924,21 @@ func (k *ObjectKeys) OwnObjectInCleanedPrefix(key string) bool {
 // still reads them (#2689 review, 3). So OwnObjectInCleanedPrefix reports
 // each one too, and delete, prune and lifecycle keep it, and say so.
 func (k *ObjectKeys) CompactedRootFile(key string) bool {
-	_, ok := k.compactedRoot[key]
-	return ok
+	return k.compactedRoot[key]
 }
 
 // CompactedRootErr returns why the read of the manifest couldn't tell
-// whether key, a CompactedRootFile, is its dataset's: the listing of the
+// whether the file of a compacted version's root whose key is key, as it
+// resolves under the prefix as typed, is its dataset's: the listing of the
 // cleaned prefix's uploads/ tree failed (#2689 review, 2). It names that
-// listing, and the permission that lets it run. Restore and verify refuse a
-// file with it. It is nil for a key that listing was made for, and for any
+// listing, and the permission that lets it run. Restore, browse, verify,
+// download, restore jobs download and shell refuse such a file with it. The
+// file isn't a CompactedRootFile (#2689 review round 2), so a reader that
+// doesn't ask reads it under the prefix as typed, where nothing was stored,
+// as v0.54.0 did, and never where the root stored it. It is nil for any
 // other key.
 func (k *ObjectKeys) CompactedRootErr(key string) error {
-	return k.compactedRoot[key]
+	return k.unchecked[key]
 }
 
 // Alternates returns the other keys the object whose key is key may be stored

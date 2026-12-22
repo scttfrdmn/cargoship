@@ -179,14 +179,17 @@ func compactedAncestorKey(m *Manifest, f *FileEntry) bool {
 // the prefix as typed could claim that root as its own dataset's. A real
 // dataset under x//y stored before v0.52.0 has only files under x/y.
 //
-// #2689 review, 2: a LIST that fails marks them too, with its error
-// (compactedRootError), which ObjectKeys.CompactedRootErr returns: restore
-// and verify refuse such a file with it, as they can't tell whether it is
-// their dataset's to read. Left unmarked, a read of one got a 404 under the
-// prefix as typed in place of S3's refusal, and a delete left the file,
-// stored and billed, with nothing naming it. Marked, a delete, prune or
-// lifecycle keeps it, and says so, as it keeps every such file
-// (ObjectKeys.CompactedRootFile).
+// A LIST that fails leaves them unmarked, so they are read under the prefix
+// as typed, as every other key of m is, and its error (compactedRootError)
+// goes with the key each resolves to there, which ObjectKeys.CompactedRootErr
+// returns: restore, browse, verify, download, restore jobs download and
+// shell refuse such a file with it before they read anything, naming the
+// listing and the permission, where they got a 404 in place of S3's refusal
+// (#2689 review, 2). #2689 review round 2: such a LIST marked them, so a
+// reader that didn't ask CompactedRootErr read them where the root stored
+// them with (b) never checked: download, restore jobs download and shell
+// read another dataset's file for a manifest planted under the prefix as
+// typed. Unmarked, no reader reaches that key, whether it asks or not.
 func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket string, m *Manifest) {
 	var marked []int
 	for i := range m.Files {
@@ -202,11 +205,13 @@ func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bu
 	if held {
 		return
 	}
-	if err != nil {
-		err = &compactedRootError{bucket: bucket, cleaned: cleaned, version: m.UploadID, root: m.DatasetID, err: err}
-	}
 	for _, i := range marked {
-		m.Files[i].ancestorKey, m.Files[i].ancestorErr = true, err
+		if err != nil {
+			m.Files[i].ancestorErr = &compactedRootError{bucket: bucket, cleaned: cleaned, version: m.UploadID,
+				root: m.DatasetID, err: err}
+			continue
+		}
+		m.Files[i].ancestorKey = true
 	}
 }
 
@@ -232,8 +237,9 @@ func (e *compactedRootError) Unwrap() error { return e.err }
 
 // CompactedRootErr returns the error a restore of targets is refused with,
 // before it reads or requests anything, when one of the files it restores is
-// a CompactedRootFile whose read couldn't tell whether it is the dataset's
-// (ObjectKeys.CompactedRootErr, #2689 review, 2), and nil otherwise.
+// a file of a compacted version's root whose read couldn't tell whether it is
+// the dataset's (ObjectKeys.CompactedRootErr, #2689 review, 2), and nil
+// otherwise.
 func (se *SelectiveExtractor) CompactedRootErr(targets []string) error {
 	keys := se.objectKeys()
 	for _, key := range se.ChunkKeysForPaths(targets) {

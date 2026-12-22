@@ -1072,6 +1072,19 @@ again once the destination can be written, or to another destination with
 			var judged downloadJudgement
 			var retryable int64
 			targets, err := jobTargets(se, m, job) // the files `restore jobs check` asks about (#2128 review)
+			// #2689 review round 2: as restore refuses it, before it reads
+			// anything, a file of a compacted version's root whose read
+			// couldn't tell it is the dataset's. The job stays ready, for a
+			// download once the listing it names is allowed.
+			if err == nil {
+				if rErr := se.CompactedRootErr(targets); rErr != nil {
+					job.Status = restore.JobStatusReady
+					if sErr := store.Save(job); sErr != nil {
+						return fmt.Errorf("download refused: %w (nothing was read, and the job couldn't be set back to ready: %v)", rErr, sErr)
+					}
+					return fmt.Errorf("download refused: %w (nothing was read, and the job stays ready)", rErr)
+				}
+			}
 			if err == nil {
 				// #2148, #2465 review N1 and N3: each object the download
 				// reads, but for those only the files --skip-existing keeps

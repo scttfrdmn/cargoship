@@ -178,8 +178,10 @@ under the prefix as typed otherwise, where nothing was stored, so a manifest
 written under `x//y` can't name the files of a dataset stored at `x/y`
 ([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). When the
 listing that decides this fails, as it does for a role whose `s3:ListBucket`
-covers only `x//y`, restore and verify refuse such a file, naming the listing
-and the permission it needs (`s3:ListBucket` for `x/y/uploads/` and
+covers only `x//y`, such a file is read under the prefix as typed, and
+restore, browse, verify, download, `restore jobs download` and shell's `get` and
+`cat` refuse it before they read anything, naming the listing and the
+permission it needs (`s3:ListBucket` for `x/y/uploads/` and
 `x/y//uploads/`). Delete, prune and lifecycle never remove or tag such a file,
 and say so: a manifest written under `x//y` can claim that version's dataset
 too. Those commands

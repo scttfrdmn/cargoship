@@ -415,9 +415,10 @@ type FileEntry struct {
 	// stored a file of the dataset's root, which a version a dataset prune
 	// before v0.52.0 compacted names, and the read that loaded that version
 	// found no dataset at the prefix as path.Join cleaned it that could own
-	// the key, or couldn't list there, with ancestorErr saying why
-	// (markCompactedAncestors, #2689). MergeChain keeps both, as it keeps the
-	// version's other fields of the entry. Not serialized.
+	// the key (markCompactedAncestors, #2689). ancestorErr, with ancestorKey
+	// false, is why such a read couldn't tell: the key is read under the
+	// prefix as typed. MergeChain keeps both, as it keeps the version's other
+	// fields of the entry. Not serialized.
 	ancestorKey bool
 	ancestorErr error
 

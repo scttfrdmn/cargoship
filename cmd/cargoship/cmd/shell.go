@@ -604,6 +604,11 @@ func (sh *archiveShell) cmdGet(ctx context.Context, args []string) {
 	if sh.refuseOutsideRoot("get", "get", p, allowMixed) {
 		return
 	}
+	// #2689 review round 2: as restore refuses it, before it reads anything.
+	if err := sh.se.CompactedRootErr([]string{target}); err != nil {
+		sh.writef("get: restore refused: %v\n", err)
+		return
+	}
 	stats, err := sh.se.BatchRestore(ctx, []string{target}, dest)
 	if err != nil {
 		sh.writef("get: restore failed: %v\n", err)
@@ -684,6 +689,11 @@ func (sh *archiveShell) streamFile(ctx context.Context, cmdName, p string, fn fu
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
+	// #2689 review round 2: as restore refuses it, before it reads anything.
+	if err := sh.se.CompactedRootErr([]string{sh.manifestPath(p)}); err != nil {
+		sh.writef("%s: restore refused: %v\n", cmdName, err)
+		return
+	}
 	stats, err := sh.se.BatchRestore(ctx, []string{sh.manifestPath(p)}, tmpDir)
 	if err != nil {
 		sh.writef("%s: restore failed: %v\n", cmdName, err)

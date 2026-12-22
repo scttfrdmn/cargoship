@@ -266,6 +266,13 @@ Examples:
 			for i, file := range filesToDownload {
 				targets[i] = file.Path
 			}
+			// #2689 review round 2: as restore refuses it, before it reads
+			// anything, a file of a compacted version's root whose read
+			// couldn't tell it is the dataset's, naming the listing and the
+			// permission it needs.
+			if err := extractor.CompactedRootErr(targets); err != nil {
+				return fmt.Errorf("download refused: %w (nothing was read)", err)
+			}
 			// #2017 review round 2: as restore decides them, the copies are
 			// decided before anything is written, and a dry run says how.
 			copies, err := planCopies(extractor, targets)
