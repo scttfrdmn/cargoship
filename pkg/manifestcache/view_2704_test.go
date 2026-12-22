@@ -91,17 +91,21 @@ func TestStore_AViewsKeysAreReadAsItWasSaved(t *testing.T) {
 // TestStore_RefusesAViewThatIsntTheEntrys pins that the view's state is
 // held to its digest, and to its manifest, as the manifest is to its own
 // (#2704): an entry whose state doesn't match fails Load, and the caller
-// uploads a full version, as for any entry it can't trust.
+// uploads a full version, as for any entry it can't trust. The #2704
+// review, 3: and by one rule. Every other read of the entry, the one
+// RecordChain, Refresh, RecordPruned and Save make of the entry they
+// replace, checked the digest alone, so a state of another manifest, which
+// Load refuses, was carried forward: RecordChain wrote over it as it was,
+// and Save built the next version's chain on it.
 func TestStore_RefusesAViewThatIsntTheEntrys(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		digest bool // the state doesn't match its digest
 		mutate func(*Entry)
 	}{
-		{"its state changed after its digest", true, func(e *Entry) { e.View = json.RawMessage(`{"merged":true}`) }},
-		{"a digest with no state", true, func(e *Entry) { e.View = nil }},
-		{"a state with no digest", true, func(e *Entry) { e.ViewSHA256 = "" }},
-		{"a state of another manifest", false, func(e *Entry) {
+		{"its state changed after its digest", func(e *Entry) { e.View = json.RawMessage(`{"merged":true}`) }},
+		{"a digest with no state", func(e *Entry) { e.View = nil }},
+		{"a state with no digest", func(e *Entry) { e.ViewSHA256 = "" }},
+		{"a state of another manifest", func(e *Entry) {
 			e.View = json.RawMessage(`{"files":[{"index":0,"path":"/src/other.txt","s3_key":"x/y/uploads/v1/files/a.txt","cleaned_key":true}]}`)
 			e.ViewSHA256 = sha256Hex(e.View)
 		}},
@@ -116,6 +120,7 @@ func TestStore_RefusesAViewThatIsntTheEntrys(t *testing.T) {
 			var e Entry
 			require.NoError(t, json.Unmarshal(data, &e))
 			require.NotEmpty(t, e.View, "the view's state is kept")
+			e.Chain = []string{"v2", "v1"}
 			tc.mutate(&e)
 			data, err = json.Marshal(e)
 			require.NoError(t, err)
@@ -126,10 +131,14 @@ func TestStore_RefusesAViewThatIsntTheEntrys(t *testing.T) {
 			assert.Nil(t, m)
 			_, _, err = s.LoadExpired(k)
 			assert.Error(t, err)
-			if tc.digest {
-				// As one whose manifest doesn't match its digest.
-				assert.Error(t, s.RecordChain(k, "v2", []string{"v2", "v1"}, nil), "nor is it written over as it is")
-			}
+			assert.Error(t, s.RecordChain(k, "v2", []string{"v2", "v1"}, nil), "nor is it written over as it is")
+
+			next := &manifest.Manifest{Version: "2.3", UploadID: "v3", DatasetID: "v1", VersionOrdinal: 3, PreviousManifestID: "v2",
+				Bucket: "b", Prefix: "x//y", SourcePath: "/src", DeletedPaths: []string{"/src/gone.txt"}}
+			require.NoError(t, s.Save(k, next, "test"))
+			_, rec, err := s.LoadRecorded(k, 0)
+			require.NoError(t, err)
+			assert.Empty(t, rec.Chain, "nor is the next version's chain built on it")
 		})
 	}
 }

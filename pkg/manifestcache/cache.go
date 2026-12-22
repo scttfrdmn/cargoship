@@ -707,8 +707,9 @@ func (s *Store) lockEntry(k Key) (func() error, error) {
 }
 
 // entry reads the entry for k with every check load makes but its age and its
-// manifest's format: it parses, is at SchemaVersion, carries k, and its manifest
-// matches its digest.
+// manifest's format: it parses, is at SchemaVersion, carries k, its manifest
+// matches its digest, and its View matches its own and describes that manifest
+// (checkView).
 func (s *Store) entry(k Key) (Entry, error) {
 	data, err := os.ReadFile(filepath.Join(s.dir, k.filename())) // #nosec G304 -- dir + a digest-derived name
 	if err != nil {
@@ -727,8 +728,9 @@ func (s *Store) entry(k Key) (Entry, error) {
 		return Entry{}, errors.New("manifestcache: entry describes a different destination")
 	case sha256Hex(e.Manifest) != e.ManifestSHA256:
 		return Entry{}, errors.New("manifestcache: manifest checksum mismatch")
-	case !e.viewIntact():
-		return Entry{}, errors.New("manifestcache: manifest view checksum mismatch")
+	}
+	if err := e.checkView(); err != nil { // the #2704 review, 3: as load checks it
+		return Entry{}, fmt.Errorf("manifestcache: %w", err)
 	}
 	return e, nil
 }
@@ -794,8 +796,8 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 	if sha256Hex(e.Manifest) != e.ManifestSHA256 {
 		return nil, Entry{}, fmt.Errorf("manifestcache: manifest checksum mismatch (ignoring)")
 	}
-	if !e.viewIntact() { // #2704
-		return nil, Entry{}, fmt.Errorf("manifestcache: manifest view checksum mismatch (ignoring)")
+	if err := e.checkView(); err != nil { // #2704
+		return nil, Entry{}, fmt.Errorf("manifestcache: %w (ignoring)", err)
 	}
 	// The age last, so that ErrExpired means the age alone (#1757).
 	if age := time.Since(e.CachedAt); mode == loadFresh && age > maxAge {
@@ -826,13 +828,30 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 	return m, e, nil
 }
 
-// viewIntact reports whether e's View matches its digest, ViewSHA256: both
-// are empty, or the digest is View's (#2704).
-func (e Entry) viewIntact() bool {
-	if len(e.View) == 0 && e.ViewSHA256 == "" {
-		return true
+// checkView is what every read of e checks of its View (#2704): that it
+// matches its digest, ViewSHA256, both empty or the digest View's, and that
+// it describes e's manifest, as manifest.UnmarshalViewState sets it on that
+// manifest decoded. The #2704 review, 3: one rule, for load and for entry,
+// the read Save, Refresh, RecordChain, RecordPruned and RecordChainUnread
+// make of the entry they replace or change. entry checked the digest alone,
+// so an entry Load refused for a state of another manifest was carried
+// forward: written over as it was, its chain, stamps and pruned versions
+// taken for the next version's.
+func (e Entry) checkView() error {
+	switch {
+	case len(e.View) == 0 && e.ViewSHA256 == "":
+		return nil
+	case len(e.View) == 0 || sha256Hex(e.View) != e.ViewSHA256:
+		return errors.New("manifest view checksum mismatch")
 	}
-	return len(e.View) > 0 && sha256Hex(e.View) == e.ViewSHA256
+	var m manifest.Manifest
+	if err := json.Unmarshal(e.Manifest, &m); err != nil {
+		return fmt.Errorf("cached manifest can't be read: %w", err)
+	}
+	if err := manifest.UnmarshalViewState(&m, e.View); err != nil {
+		return fmt.Errorf("cached manifest's view can't be read: %w", err)
+	}
+	return nil
 }
 
 // ErrWrittenByNewerCargoship is returned, wrapped, for an entry a newer
