@@ -470,8 +470,15 @@ type FileEntry struct {
 	// found such a dataset: the key is read under the prefix as typed, and
 	// the readers refuse it with ancestorErr. MergeChain keeps both, as it keeps the version's other
 	// fields of the entry. Not serialized.
+	//
+	// Both are one listing's verdict. ancestorOf is what the verdict is of:
+	// the compacted version and the root whose file the entry is, set for
+	// each entry markCompactedAncestors judges. A view read back from a
+	// manifest cache keeps it, and is judged again (MarkCachedView), never
+	// read by the verdict it was saved with (the #2704 review, 1 and 2).
 	ancestorKey bool
 	ancestorErr error
+	ancestorOf  ancestorRoot
 
 	// recordedIn is the prefix and bucket the version that recorded this
 	// entry records, when they aren't those of the manifest the entry is read

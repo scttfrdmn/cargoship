@@ -115,18 +115,24 @@ func TestManager_BudgetOverrunsJudgeNoWindowThatEnded(t *testing.T) {
 	assert.Empty(t, m.BudgetOverruns(b), "booked in January's window, judged in February's")
 }
 
-// trailStoreClock makes the time of m's local budget store trail this
-// host's by by, as an S3 store's does, whose Date header gives whole
-// seconds: each read measures the skew again (loadFrom), and the book
-// starts with it measured. The book's own clock stays the wall clock.
-func trailStoreClock(t *testing.T, m *Manager, by time.Duration) {
+// trailStoreClock pins the clock of m's accrual book at at, and makes the
+// time of m's local budget store trail it by by, as an S3 store's does,
+// whose Date header gives whole seconds: each read measures the skew again
+// (loadFrom), and the book starts with it measured. #2766: the book's clock
+// was the wall clock, and the store's trailed it, so the time between an
+// upload's entry and its deletion was the runner's: a slow Windows runner
+// took longer than by between them, dated the deletion after the entry,
+// and the test's premise failed. Pinned, the deletion trails the entry by
+// by, however long the runner takes.
+func trailStoreClock(t *testing.T, m *Manager, at time.Time, by time.Duration) {
 	t.Helper()
+	m.SetAccrualClock(func() time.Time { return at })
 	b := m.accrualBook()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s, ok := b.store.(*localAccrualStore)
 	require.True(t, ok, "a local accrual store")
-	s.clock = func() time.Time { return time.Now().UTC().Add(-by) }
+	s.clock = func() time.Time { return at.Add(-by) }
 	b.skew = -by
 }
 
@@ -161,7 +167,7 @@ func TestManager_BudgetOverrunsHoldAChargeDatedAfterItsDeletion(t *testing.T) {
 	t.Run("an upload's entry deleted at once, on a store whose clock trails this host's", func(t *testing.T) {
 		store, _ := localTestStore(t)
 		m := testManager(t, store, nil)
-		trailStoreClock(t, m, 500*time.Millisecond)
+		trailStoreClock(t, m, time.Now().UTC(), 500*time.Millisecond)
 		tiny := 0.000001
 		require.NoError(t, m.SetProjectBudget("p", tiny, 0, 0, 0))
 		require.NoError(t, m.SetGlobalBudget(tiny, 0, 0, 0))
