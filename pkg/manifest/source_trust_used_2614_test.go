@@ -91,3 +91,54 @@ func TestManifestStorageGuard_SampleRestRecordsNoTrust(t *testing.T) {
 	_, keys := g.TrustUsed()
 	assert.False(t, keys, "nothing was let through; notes: %q", g.Notes())
 }
+
+// TestManifestStorageGuard_TrustedPlaintext pins the #2638 review, round 5,
+// B1: TrustedPlaintext names the versions whose plaintext manifest
+// --trust-plaintext-manifest let through on this run, an older one too, so
+// what a writer stores from the chain is stored as that version's manifest
+// is, not as the chain's genuine head is.
+func TestManifestStorageGuard_TrustedPlaintext(t *testing.T) {
+	k1 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/one"}
+	sses3 := ObjectEncryption{Algorithm: "AES256"}
+	recent := kmsManifestsSince.Add(time.Hour)
+	at := func(e ObjectEncryption) storedObject { return storedObject{e, recent} }
+	data := func(e ObjectEncryption) *storedObject { o := at(e); return &o }
+
+	tests := []struct {
+		name  string
+		chain []chainVersion
+		trust bool
+		want  []string
+	}{
+		{name: "a genuine chain, with the flag passed",
+			chain: []chainVersion{{id: "v2", manifest: at(k1), data: data(k1)}, {id: "v1", manifest: at(k1), data: data(k1)}},
+			trust: true},
+		{name: "a genuine head over a version the flag let through",
+			chain: []chainVersion{{id: "v2", manifest: at(k1), data: data(k1)}, {id: "v1", manifest: at(sses3), data: data(k1)}},
+			trust: true, want: []string{"v1"}},
+		{name: "the head the flag let through",
+			chain: []chainVersion{{id: "v2", manifest: at(sses3), data: data(k1)}, {id: "v1", manifest: at(k1), data: data(k1)}},
+			trust: true, want: []string{"v2"}},
+		{name: "the same, refused without the flag",
+			chain: []chainVersion{{id: "v2", manifest: at(k1), data: data(k1)}, {id: "v1", manifest: at(sses3), data: data(k1)}}},
+		// The #2638 review, round 7: newest first, as the chain lists them,
+		// a version judged by an older one's data too.
+		{name: "two the flag let through, newest first",
+			chain: []chainVersion{{id: "v3", manifest: at(sses3)}, {id: "v2", manifest: at(sses3), data: data(k1)},
+				{id: "v1", manifest: at(k1), data: data(k1)}},
+			trust: true, want: []string{"v3", "v2"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f, chain := buildChain(tc.chain)
+			g := NewManifestStorageGuard(f, "b", "p", tc.chain[0].id).Chain(chain).Trust(tc.trust)
+			err := g.CheckChain(context.Background())
+			if tc.trust {
+				assert.NoError(t, err)
+			} else {
+				assert.Error(t, err)
+			}
+			assert.Equal(t, tc.want, g.TrustedPlaintext(), "notes: %q", g.Notes())
+		})
+	}
+}

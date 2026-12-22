@@ -111,7 +111,7 @@ func TestPruneAndDelete_CheckAKeptVersionThatHoldsARemovedVersionsBalance(t *tes
 	e := newUploadEmulator(t)
 	const prefix = "prune-kept-depends-2432"
 	_, v2, v3, dataset := misbalancedMidChain(t, e, prefix, false)
-	compacted, err := compactVersion(context.Background(), io.Discard, e.s3, e.bucket, prefix, v3, dataset, nil, nil)
+	compacted, err := compactVersion(context.Background(), io.Discard, e.s3, e.bucket, prefix, v3, dataset, nil, nil, newPruneTrust(e.s3, nil, e.bucket, prefix, false))
 	require.NoError(t, err)
 	require.True(t, compacted, "v3 stands compacted, as a prune that stopped leaves it")
 	v2URL := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v2
@@ -363,7 +363,7 @@ func TestCompactVersion_RefusesWhatItCantRecord(t *testing.T) {
 	require.NoError(t, m2.UploadToS3(ctx, e.s3, true))
 	keys := e.keys(t, prefix)
 
-	compacted, err := compactVersion(ctx, io.Discard, e.s3, e.bucket, prefix, v3, dataset, guarded, nil)
+	compacted, err := compactVersion(ctx, io.Discard, e.s3, e.bucket, prefix, v3, dataset, guarded, nil, newPruneTrust(e.s3, nil, e.bucket, prefix, false))
 	require.Error(t, err)
 	assert.False(t, compacted)
 	assert.Contains(t, err.Error(), "compaction of "+v3+": --accept-unresolved accepted 1 file(s), such as ")

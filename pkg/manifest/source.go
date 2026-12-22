@@ -1811,6 +1811,9 @@ type ManifestStorageGuard struct {
 	// trustedPlaintext and trustedKeys record that Trust, and TrustKeys, let
 	// a refusal through on this run (TrustUsed).
 	trustedPlaintext, trustedKeys bool
+	// trustedPlaintextIDs are the versions whose plaintext manifest Trust let
+	// through on this run, in the order judged (TrustedPlaintext).
+	trustedPlaintextIDs []string
 }
 
 // storedManifest is what the guard found for one version's manifest.
@@ -2036,6 +2039,40 @@ func (g *ManifestStorageGuard) TrustUsed() (plaintext, keys bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.trustedPlaintext, g.trustedKeys
+}
+
+// TrustedPlaintext returns the upload IDs of the versions whose plaintext
+// manifest Trust (--trust-plaintext-manifest) let a refusal of through on
+// this run, each once, newest first, as the chain lists them (the #2638
+// review, round 7: in the order the guard judged them, which a version
+// judged by an older one's data can change). What a writer stores from a
+// chain such a version is in, as dataset prune stores the chain merged into
+// one manifest, carries what that version records, and is stored as its
+// manifest is, not under the chain's data's key (the #2638 review, round 5,
+// B1).
+func (g *ManifestStorageGuard) TrustedPlaintext() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ids := append([]string(nil), g.trustedPlaintextIDs...)
+	if g.chain == nil {
+		return ids
+	}
+	at := func(id string) int {
+		if i, ok := g.chain.index[id]; ok {
+			return i
+		}
+		return len(g.chain.versions)
+	}
+	slices.SortStableFunc(ids, func(a, b string) int { return at(a) - at(b) })
+	return ids
+}
+
+// trustedPlaintextOf records that Trust let upload id's plaintext manifest
+// through (TrustedPlaintext).
+func (g *ManifestStorageGuard) trustedPlaintextOf(id string) {
+	if id != "" && !slices.Contains(g.trustedPlaintextIDs, id) {
+		g.trustedPlaintextIDs = append(g.trustedPlaintextIDs, id)
+	}
 }
 
 // CheckHead judges the manifest read, the newest version of the chain, as a
@@ -3840,7 +3877,6 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 // sample, and only the bucket's controls close it (#2569).
 func (g *ManifestStorageGuard) otherKeysOf(ctx context.Context, k int, o *ownData) ([]ownData, error) {
 	var others []ownData
-	sameKey := func(a, b string) bool { return encryption.SameKey(a, b) || a == "" && b == "" }
 	for _, key := range g.chain.versions[k].own {
 		at, out, err := g.headData(ctx, key)
 		switch {
@@ -3864,8 +3900,8 @@ func (g *ManifestStorageGuard) otherKeysOf(ctx context.Context, k int, o *ownDat
 			}
 			continue
 		}
-		if sameKey(enc.KMSKeyID, o.enc.KMSKeyID) ||
-			slices.ContainsFunc(others, func(x ownData) bool { return sameKey(x.enc.KMSKeyID, enc.KMSKeyID) }) {
+		if SameStoredKey(enc.KMSKeyID, o.enc.KMSKeyID) ||
+			slices.ContainsFunc(others, func(x ownData) bool { return SameStoredKey(x.enc.KMSKeyID, enc.KMSKeyID) }) {
 			continue
 		}
 		switch over, err := g.storedOver(ctx, k, at, stored, enc); {
@@ -4280,6 +4316,7 @@ func (g *ManifestStorageGuard) headFailed(sm *storedManifest, refusal *Unauthent
 			// #2404 review round 7, nit 1: a writer, which reads no data,
 			// notes it in the words it gives it in (forWriter).
 			g.trustedPlaintext = true
+			g.trustedPlaintextOf(sm.uploadID)
 			g.notes = append(g.notes, fmt.Sprintf("trusted on request: %v: upload %s: %v", ErrManifestUnchecked,
 				sm.uploadID, sm.err))
 		case passingFailure(sm.err):
@@ -4297,6 +4334,7 @@ func (g *ManifestStorageGuard) refuse(refusal *UnauthenticatedManifestError) err
 	if g.trust {
 		refusal.trusted = true // #2591 review, n3
 		g.trustedPlaintext = true
+		g.trustedPlaintextOf(refusal.UploadID)
 		g.notes = append(g.notes, "trusted on request: "+refusal.Error())
 		return nil
 	}
@@ -4327,6 +4365,9 @@ func (g *ManifestStorageGuard) uncheckedOf(sm *storedManifest, lookup error) err
 	if trusted {
 		g.trustedPlaintext = g.trustedPlaintext || !sm.encrypted
 		g.trustedKeys = g.trustedKeys || sm.encrypted
+		if !sm.encrypted {
+			g.trustedPlaintextOf(id)
+		}
 		g.notes = append(g.notes, fmt.Sprintf("trusted on request: upload %s's manifest %s couldn't be checked against "+
 			"how the data it reads is stored: %v", id, sm.location, lookup))
 		return nil

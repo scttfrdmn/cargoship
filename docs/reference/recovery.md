@@ -720,6 +720,19 @@ Otherwise store a full version that doesn't build on it: `sync --force`, an
 `upload` without `--incremental`, or, for a fleet writer, the full-version
 command its refusal names.
 
+Since v0.55.0 `dataset prune` makes the check too, of each version it keeps
+and the versions each builds on, before it plans anything, in a dry run too.
+It refuses such a manifest, exits `1`, and changes nothing
+([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). Before, it
+compacted a planted version, stored the compaction under the dataset's key, and
+deleted the data of the files the plant recorded deleted, and `verify --deep`
+then passed. For a genuine manifest, pass `dataset prune`
+`--trust-plaintext-manifest`. A kept version it compacts is then stored again
+as its manifest was, and readers still refuse it without the flag: store it
+again under its data's key, as above, to have them trust it. A kept version
+it doesn't compact stays as it was. If the manifest isn't genuine, treat it
+as an incident, as above, before you prune.
+
 #### Data stored over since its manifest
 
 ```
