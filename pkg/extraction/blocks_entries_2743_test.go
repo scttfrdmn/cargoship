@@ -36,6 +36,17 @@ func files2743(prefix string, n int, size int64) []entry2736 {
 	return entries
 }
 
+// replacedOverLimit2743 is the error an entry that replaces a file, past
+// the limit unless the file's blocks are given back, fails with: none, but
+// ErrMaxBytes on Windows, whose link counts aren't read, so a replaced file
+// is never credited for bytes another link may keep (#2750 review).
+func replacedOverLimit2743() error {
+	if runtime.GOOS == "windows" {
+		return ErrMaxBytes
+	}
+	return nil
+}
+
 // TestExtract_AFileCountsTheBlocksItTakes pins #2743's bytes: MaxBytes
 // counted a file's bytes, but a disk stores a file in whole blocks, so an
 // archive of very many tiny files took about 4 KiB for each byte counted
@@ -57,8 +68,10 @@ func TestExtract_AFileCountsTheBlocksItTakes(t *testing.T) {
 		{"300 empty files take no block", files2743("", 300, 0), 1, 4096, nil, 1000},
 		{"a file a byte past a block takes two", []entry2736{{name: "a.bin", size: 4097}}, 8191, 4096, ErrMaxBytes, 0},
 		{"a file a byte past a block fits two", []entry2736{{name: "a.bin", size: 4097}}, 8192, 4096, nil, 0},
-		// A replaced file gives back the blocks it took, not its byte.
-		{"a file of a byte replaced", []entry2736{{name: "a.bin", size: 1}, {name: "a.bin", size: 1}}, 4096, 4096, nil, 0},
+		// A replaced file gives back the blocks it took, not its byte, where
+		// no other link names it, which Windows doesn't read (#2750 review).
+		{"a file of a byte replaced", []entry2736{{name: "a.bin", size: 1}, {name: "a.bin", size: 1}}, 4096, 4096,
+			replacedOverLimit2743(), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var e *Extractor
@@ -316,7 +329,7 @@ func TestExtract_WithNoEntryLimitEachEntryCountsABlock(t *testing.T) {
 		{"300 empty files where MaxEntries bounds them", files2743("", 300, 0), 1000, false},
 		{"300 hard links past 1 MiB", links, 0, true},
 		{"300 hard links where MaxEntries bounds them", links, 1000, false},
-		{"an empty file rewritten 300 times", same, 0, false},
+		{"an empty file rewritten 300 times", same, 0, replacedOverLimit2743() != nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var e *Extractor
