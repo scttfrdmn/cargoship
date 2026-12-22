@@ -138,10 +138,16 @@ func undoClient(rt http.RoundTripper) *s3.Client {
 // TestPrune_AnUncheckedLegacyCompactionGivesTheETagStoredLast pins the #1981
 // review's F5. The compaction of a version a release before v0.44.0 stored
 // at "<prefix>//uploads/" (#1012) is stored again once its legacy copy is
-// removed, where the store folds the two keys' bodies into one, as the
-// emulator does. An SSE-KMS bucket gives that write another ETag than the
-// first, and the error of a check that then failed gave the first's, which
-// is no object's: the check it advised failed on the compaction itself.
+// removed, where the store folds the two keys' bodies into one. An SSE-KMS
+// bucket gives that write another ETag than the first, and the error of a
+// check that then failed gave the first's, which is no object's: the check it
+// advised failed on the compaction itself.
+//
+// #2715: the emulator folded the bodies before v0.136.0, so the removal took
+// the compaction's body too, and its read-back failed. It keeps each key's
+// body apart now, as S3 does, so the proxy plays the folding store
+// (foldingSteps): once the legacy copy is deleted, the read-back of the
+// compaction finds no body.
 func TestPrune_AnUncheckedLegacyCompactionGivesTheETagStoredLast(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "unchecked-legacy-etag-1981"
@@ -150,6 +156,7 @@ func TestPrune_AnUncheckedLegacyCompactionGivesTheETagStoredLast(t *testing.T) {
 	const restored = `"0f1e2d3c4b5a69788796a5b4c3d2e1f0"`
 	var writes atomic.Int32
 	write := isManifestWrite(kept)
+	removed, folded := foldingSteps(kept)
 	// The second write of v2's manifest, the restore, is answered with
 	// another ETag, as an SSE-KMS bucket answers each write.
 	again := &raceStep{match: func(r *http.Request) bool { return write(r) && writes.Add(1) == 2 },
@@ -166,11 +173,13 @@ func TestPrune_AnUncheckedLegacyCompactionGivesTheETagStoredLast(t *testing.T) {
 			_, _ = w.Write(rec.Body.Bytes())
 		}}
 	deny := &raceStep{match: afterStep(again, isManifestHead(pruned)), status: http.StatusForbidden}
-	raceProxy(t, again, deny)
+	raceProxy(t, again, deny, removed, folded)
 
 	out, err := e.pruneKeeping(t, prefix, dataset, 1)
 	again.off.Store(true)
 	deny.off.Store(true)
+	folded.off.Store(true)
+	require.True(t, folded.fired.Load(), "the read-back after the legacy copy's removal finds no body: %v\n%s", err, out)
 	require.True(t, again.fired.Load(), "the compaction is stored again: %v\n%s", err, out)
 	require.True(t, deny.fired.Load(), "the check is denied: %v\n%s", err, out)
 	require.Error(t, err, out)
