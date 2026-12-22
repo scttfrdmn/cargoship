@@ -20,6 +20,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
@@ -179,7 +181,7 @@ func refuseRootedSweep(ctx context.Context, client reconcileClient, read sweepMa
 	}
 	return fmt.Errorf("refusing to scuttle s3://%s/%s: %s. Scuttle deletes only what is under the prefix, so it would delete the "+
 		"manifest that names them, leave them billed, and close the upload's budget entry (#2141, #2143). Nothing was deleted. %s",
-		bucket, prefix, held, way.text("this scuttle", "scuttle this prefix again"))
+		bucket, prefix, terminalSafe(held), terminalSafe(way.text("this scuttle", "scuttle this prefix again")))
 }
 
 // refuseUnlistedCleaned refuses a scuttle of prefix in bucket, in a dry run
@@ -230,7 +232,7 @@ func refuseRootedPurge(ctx context.Context, client reconcileClient, read sweepMa
 	}
 	return fmt.Errorf("refusing to purge s3://%s/%s: %s. The purge deletes only what is under the writer's data prefix, so it "+
 		"would delete the manifest that names them, leave them billed, and close the upload's budget entry (#2141). Nothing was "+
-		"deleted, and %s. %s", bucket, prefix, held, done, way.text("the purge", "re-run this purge"))
+		"deleted, and %s. %s", bucket, prefix, terminalSafe(held), done, terminalSafe(way.text("the purge", "re-run this purge")))
 }
 
 // rootedSweepWay is what a refusal of refuseRootedSweep or refuseRootedPurge
@@ -375,6 +377,53 @@ func rootedUnknownIn(ctx context.Context, client reconcileClient, bucket, root s
 	return rootedUnknown{}, false
 }
 
+// rootedCommand is cmd with args, each quoted for the shell (shellArg), or,
+// when one holds a character that doesn't print, such as a terminal escape,
+// a note that names that argument quoted, and no command (the #2774 review,
+// finding 2): shellArg quotes for the shell, not the terminal, so the escape
+// reached it raw, and a command that holds it can't be pasted as printed.
+func rootedCommand(cmd string, args ...string) string {
+	quoted := []string{cmd}
+	for _, a := range args {
+		if terminalSafe(a) != a {
+			return fmt.Sprintf("no command is printed for %q, which holds a character a terminal acts on", a)
+		}
+		quoted = append(quoted, shellArg(a))
+	}
+	return strings.Join(quoted, " ")
+}
+
+// terminalSafe is s with each character that doesn't print but a space,
+// such as a terminal escape or a newline, written as Go escapes it
+// (strconv.QuoteRune), and each byte no character starts with as %q writes
+// it, so a refusal that names a key or an upload ID that anyone who may
+// store objects under the prefix wrote can't act on the terminal (the #2774
+// review, finding 2). What a refusal quotes is safe already; this is for
+// what it names as it is, such as an upload ID.
+func terminalSafe(s string) string {
+	var b strings.Builder
+	changed := false
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && n == 1: // a byte no character starts with, as %q writes it
+			_, _ = fmt.Fprintf(&b, `\x%02x`, s[i])
+			changed = true
+		case r == ' ' || unicode.IsPrint(r):
+			b.WriteString(s[i : i+n])
+		default:
+			q := strconv.QuoteRune(r)
+			b.WriteString(q[1 : len(q)-1])
+			changed = true
+		}
+		i += n
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
+}
+
 // add adds cmd to cmds, once.
 func (w *rootedSweepWay) add(cmds *[]string, cmd string) {
 	if !slices.Contains(*cmds, cmd) {
@@ -470,7 +519,7 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 				MaxKeys: aws.Int32(rootedSweepNamed + 1)})
 			l.probe(bucket, base, root, listErr)
 			if listErr != nil {
-				at = append(at, found{root: root, listErr: fmt.Errorf("list s3://%s/%s: %w", bucket, root, listErr)})
+				at = append(at, found{root: root, listErr: fmt.Errorf("list %q: %w", "s3://"+bucket+"/"+root, listErr)})
 				continue
 			}
 			if len(out.Contents) == 0 {
@@ -540,8 +589,8 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 				why = fmt.Sprintf("%s records the prefix %q and names nothing under its rooted roots, but %s, %s", whose,
 					sm.m.Prefix, unclaimed[f.root].why, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
 			default:
-				why = fmt.Sprintf("%s records the prefix %q but names s3://%s/%s, %s", whose, sm.m.Prefix,
-					bucket, named, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
+				why = fmt.Sprintf("%s records the prefix %q but names %q, %s", whose, sm.m.Prefix,
+					"s3://"+bucket+"/"+named, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
 			}
 			// A scuttle of the root lists it too, so the way forward is a
 			// grant: either tells whose the objects are. #2141 (c) review,
@@ -565,7 +614,7 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 				way.checks = append(way.checks, rootedCheck{bucket: bucket, root: f.root, others: c.manifests})
 			case sm.deletes(u, f.root, f.listErr):
 				heldBy = append(heldBy, why+rootedSweepObjects(bucket, f.objects, f.more))
-				way.add(&way.deletes, "cargoship delete "+shellArg(uploadURL(bucket, u.prefix, u.id)))
+				way.add(&way.deletes, rootedCommand("cargoship delete", uploadURL(bucket, u.prefix, u.id)))
 			default:
 				heldBy = append(heldBy, why+rootedSweepObjects(bucket, f.objects, f.more))
 				// The #2774 review, finding 1: a scuttle of the root deletes
@@ -574,7 +623,7 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 					way.unknowns = append(way.unknowns, n)
 					continue
 				}
-				way.add(&way.scuttles, "cargoship scuttle --bucket "+shellArg(bucket)+" --prefix "+shellArg(f.root))
+				way.add(&way.scuttles, rootedCommand("cargoship scuttle", "--bucket", bucket, "--prefix", f.root))
 			}
 		}
 	}
@@ -1152,8 +1201,8 @@ type unlistedRootError struct {
 }
 
 func (e *unlistedRootError) Error() string {
-	return fmt.Sprintf("not listed: S3 denied listing s3://%s/%s, and s3://%s/%s under it (%v), so each other root there is "+
-		"taken as denied", e.bucket, e.base, e.bucket, e.probe, e.err)
+	return fmt.Sprintf("not listed: S3 denied listing %q, and %q under it (%v), so each other root there is taken as denied",
+		"s3://"+e.bucket+"/"+e.base, "s3://"+e.bucket+"/"+e.probe, e.err)
 }
 
 func (e *unlistedRootError) Unwrap() error { return e.err }
@@ -1234,9 +1283,10 @@ func unreadRootedFiles(bucket, prefix, root string, listErr error) string {
 		}
 	}
 	if listErr != nil {
-		return fmt.Sprintf("and the listing of s3://%s/%s, where %s, failed (%v), so they may be there", bucket, root, where, listErr)
+		return fmt.Sprintf("and the listing of %q, where %s, failed (%v), so they may be there", "s3://"+bucket+"/"+root, where,
+			listErr)
 	}
-	return fmt.Sprintf("and objects are under s3://%s/%s, where %s", bucket, root, where)
+	return fmt.Sprintf("and objects are under %q, where %s", "s3://"+bucket+"/"+root, where)
 }
 
 // holdsOwnManifest reports whether objects hold a final manifest or control

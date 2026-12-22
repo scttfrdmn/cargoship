@@ -188,7 +188,7 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 		{name: "a manifest that can't be read", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"}, gets: true,
 			want: []string{"upload V, whose manifest \"s3://b/x//y/uploads/V/manifest.json\" can't be read to tell whether it " +
-				"records the prefix \"/x//y\"", "and objects are under s3://b//x/y/uploads/V/"}},
+				"records the prefix \"/x//y\"", "and objects are under \"s3://b//x/y/uploads/V/\""}},
 		// #2141 (c) review: an interrupted upload is judged by its partial
 		// manifest.
 		{name: "a partial manifest alone, which can't be read", sweep: "x//y/",
