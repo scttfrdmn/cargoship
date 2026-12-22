@@ -71,23 +71,87 @@ func markOwnCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, read 
 	if IsRootedPrefix(m.Prefix) && !m.readUnrooted && NormalizePrefix(readPrefix) == NormalizePrefix(m.Prefix) {
 		files = "/" + files // read as stored, rooted (#2143)
 	}
-	keys, err := ownRootManifests(ctx, c, bucket, cleaned, m.UploadID)
+	at := NewObjectKeys(m, readPrefix)
+	judgeOwnRoot(ctx, c, read, bucket, m.Prefix, m.UploadID, files, own,
+		func(f *FileEntry) string { return at.Key(f.S3Key) }, ownRootManifests)
+}
+
+// judgeOwnRoot judges own, the files a direct upload before #2052 stored
+// for upload id under prefix as path.Join cleaned it, in root files, which
+// keyOf gives the key a read reads each at, by the manifests roots finds
+// in that root (markOwnCleanedRoots): none, or one that is a copy of the
+// upload's (copiedHere), leaves them read there; any other refuses them,
+// and a failure of roots other than S3's refusal does too.
+func judgeOwnRoot(ctx context.Context, c s3.ListObjectsV2APIClient, read func(string) (*Manifest, error),
+	bucket, prefix, id, files string, own []*FileEntry, keyOf func(*FileEntry) string,
+	roots func(context.Context, s3.ListObjectsV2APIClient, string, string, string) ([]string, error)) {
+	cleaned := cleanedPrefix(prefix)
+	keys, err := roots(ctx, c, bucket, cleaned, id)
 	if err != nil {
 		// #2778 review, 3: only S3's refusal reads them unchecked, as
 		// v0.54.0 read them; any other failure is the read's.
 		for _, f := range own {
-			f.ancestorErr = &cleanedRootUncheckedError{bucket: bucket, prefix: m.Prefix, version: m.UploadID, files: files,
-				err: err}
+			f.ancestorErr = &cleanedRootUncheckedError{bucket: bucket, prefix: prefix, version: id, files: files, err: err}
 		}
 		return
 	}
-	if len(keys) == 0 || copiedHere(m, readPrefix, own, keys, read) {
+	if len(keys) == 0 || copiedHere(id, keyOf, own, keys, read) {
 		return
 	}
-	held := keys[0]
 	for _, f := range own {
-		f.ancestorErr = &cleanedRootHeldError{bucket: bucket, prefix: m.Prefix, cleaned: cleaned, version: m.UploadID,
-			files: files, manifest: held}
+		f.ancestorErr = &cleanedRootHeldError{bucket: bucket, prefix: prefix, cleaned: cleaned, version: id,
+			files: files, manifest: keys[0]}
+	}
+}
+
+// markOwnCleanedRootsOfView is markOwnCleanedRoots of m, a view of a chain
+// read back from its JSON and its state, as a manifest cache reads one
+// (MarkCachedView): each file its own version stored under its prefix as
+// path.Join cleaned it, judged as a read of that version from readPrefix
+// judges it, by the prefix that version records and the upload ID its key
+// is in. The state never keeps the verdict, which is one listing's (#2704
+// review, 1 and 2), and the listing is made afresh, and kept for the process
+// (freshRootManifests), as freshPrefixHoldsUpload's is.
+func markOwnCleanedRootsOfView(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) {
+	type root struct{ prefix, id string }
+	var order []root
+	own := map[root][]*FileEntry{}
+	at := NewObjectKeys(m, readPrefix)
+	for i := range m.Files {
+		f := &m.Files[i]
+		if f.ancestorErr != nil || f.ancestorOf.root != "" || f.ancestorKey || !f.cleanedKey && !cleanedFileKey(m, f) {
+			continue
+		}
+		p := m.Prefix
+		if f.recordedIn.set {
+			p = f.recordedIn.prefix
+		}
+		cleaned := cleanedPrefix(p)
+		if cleaned == "" || cleanedPath(readPrefix) != cleanedPath(p) || NormalizePrefix(readPrefix) == cleaned {
+			continue
+		}
+		rest, ok := strings.CutPrefix(strings.TrimPrefix(at.Key(f.S3Key), "/"), UploadsPrefix(cleaned))
+		id, _, ok2 := strings.Cut(rest, "/")
+		if !ok || !ok2 || !IsUploadIDSegment(id) {
+			continue
+		}
+		r := root{p, id}
+		if _, seen := own[r]; !seen {
+			order = append(order, r)
+		}
+		own[r] = append(own[r], f)
+	}
+	var read func(string) (*Manifest, error)
+	if client, ok := c.(*s3.Client); ok && client != nil {
+		read = func(key string) (*Manifest, error) { return readManifestObject(ctx, client, bucket, key) }
+	}
+	for _, r := range order {
+		files := UploadsPrefix(cleanedPrefix(r.prefix)) + r.id + "/"
+		if strings.HasPrefix(at.Key(own[r][0].S3Key), "/") {
+			files = "/" + files // read as stored, rooted (#2143)
+		}
+		judgeOwnRoot(ctx, c, read, bucket, r.prefix, r.id, files, own[r],
+			func(f *FileEntry) string { return at.Key(f.S3Key) }, freshRootManifests)
 	}
 }
 
@@ -97,18 +161,18 @@ func markOwnCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, read 
 // reads it at, with its size and checksum (#2778 review, 1). It reads each
 // with read, and reports false when read is nil or fails, as for a partial
 // or encrypted manifest, whose files it can't compare.
-func copiedHere(m *Manifest, readPrefix string, own []*FileEntry, keys []string, read func(string) (*Manifest, error)) bool {
+func copiedHere(id string, keyOf func(*FileEntry) string, own []*FileEntry, keys []string,
+	read func(string) (*Manifest, error)) bool {
 	if read == nil {
 		return false
 	}
-	at := NewObjectKeys(m, readPrefix)
 	for _, key := range keys {
 		h, err := read(key)
-		if err != nil || h == nil || h.UploadID != m.UploadID {
+		if err != nil || h == nil || h.UploadID != id {
 			return false
 		}
 		tree := strings.TrimSuffix(key, path.Base(key))
-		tree = strings.TrimSuffix(strings.TrimSuffix(tree, m.UploadID+"/"), uploadsDir)
+		tree = strings.TrimSuffix(strings.TrimSuffix(tree, id+"/"), uploadsDir)
 		hk := NewObjectKeys(h, strings.TrimRight(tree, "/"))
 		named := map[string][]*FileEntry{}
 		for i := range h.Files {
@@ -117,7 +181,7 @@ func copiedHere(m *Manifest, readPrefix string, own []*FileEntry, keys []string,
 			}
 		}
 		for _, f := range own {
-			if !slices.ContainsFunc(named[at.Key(f.S3Key)], func(g *FileEntry) bool {
+			if !slices.ContainsFunc(named[keyOf(f)], func(g *FileEntry) bool {
 				return g.Size == f.Size && g.Checksum == f.Checksum
 			}) {
 				return false
@@ -227,6 +291,32 @@ func ownRootManifests(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, 
 		return nil, err
 	}
 	return []string{held}, nil
+}
+
+// freshRootManifests is ownRootManifests on a listing made for this call,
+// which replaces the one the process keeps, or, when it fails, drops it
+// (markOwnCleanedRootsOfView): a ghostship agent reads its cache's view back
+// each cycle, for as long as it runs. A root the listing didn't read holds
+// none.
+func freshRootManifests(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, id string) ([]string, error) {
+	roots, err := cleanedRootManifests(ctx, c, bucket, prefix)
+	if client, ok := c.(*s3.Client); ok && client != nil {
+		key := heldVerdictKey{client: weak.Make(client), bucket: bucket, prefix: prefix}
+		rootListings.Lock()
+		switch {
+		case err != nil:
+			delete(rootListings.of, key)
+		case rootListings.of == nil || len(rootListings.of) >= maxHeldVerdicts:
+			rootListings.of = map[heldVerdictKey]rootManifests{key: roots}
+		default:
+			rootListings.of[key] = roots
+		}
+		rootListings.Unlock()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return roots[id], nil
 }
 
 // rootHoldsManifest returns the key of an object with a manifest object's

@@ -423,6 +423,12 @@ func judgeAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, re
 // long as it runs, so every cycle read the files where their upload stored
 // them, by the listing of its first, after a dataset was stored at the
 // cleaned prefix. A cycle reads one view back, and lists for it once.
+//
+// #2738, with #2704: it judges each version's own files that a direct upload
+// before #2052 stored under its prefix as path.Join cleaned it again too, as
+// a read of that version judges them (markOwnCleanedRootsOfView): a view
+// read back read them there with no check, after a manifest planted under
+// x//y claimed the ID of an upload stored at x/y.
 func MarkCachedView(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) {
 	if m == nil || c == nil {
 		return
@@ -446,6 +452,7 @@ func MarkCachedView(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, re
 	for _, p := range prefixes {
 		judgeAncestors(ctx, c, bucket, readPrefix, p, byPrefix[p], freshPrefixHoldsUpload)
 	}
+	markOwnCleanedRootsOfView(ctx, c, bucket, readPrefix, m) // #2738, with #2704
 }
 
 // sharedAncestorKeys returns the keys of m's files a prune before v0.52.0
