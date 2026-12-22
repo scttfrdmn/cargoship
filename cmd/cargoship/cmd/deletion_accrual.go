@@ -1056,11 +1056,12 @@ func (s leftKept) name(errW io.Writer, bucket string, u uploadAt, after map[stri
 }
 
 // uploadsWithOpenEntries is the IDs of the uploads l has an open entry of,
-// wherever it is recorded: those a deletion may close.
+// wherever it is recorded: those a deletion may close. A carried entry
+// stands for no upload (cost.AccrualEntry.StandsForUpload).
 func uploadsWithOpenEntries(l cost.AccrualLedger) map[string]bool {
 	out := map[string]bool{}
 	for _, e := range l.Entries {
-		if _, closed := e.ClosedAt(); !closed && e.Origin != cost.AccrualCarried {
+		if e.StandsForUpload() {
 			out[e.UploadID] = true
 		}
 	}
@@ -1071,10 +1072,12 @@ func uploadsWithOpenEntries(l cost.AccrualLedger) map[string]bool {
 // bucket, as uploadsWithOpenEntries counts them: each at the prefix its
 // entry's location names, normalized as uploadsOfKey normalizes one. An
 // entry with no location, or one that can't be parsed, is left out (#2687).
+// It takes the rule reconcile's does (cost.Manager.ReconcileOpenUploads, the
+// #2718 review, round 4): cost.AccrualEntry.StandsForUpload.
 func locatedOpenEntries(l cost.AccrualLedger, bucket string) map[uploadAt]bool {
 	out := map[uploadAt]bool{}
 	for _, e := range l.Entries {
-		if _, closed := e.ClosedAt(); closed || e.Origin == cost.AccrualCarried || e.Location == "" {
+		if !e.StandsForUpload() || e.Location == "" {
 			continue
 		}
 		b, prefix, err := cost.ParseLocation(e.Location)

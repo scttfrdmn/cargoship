@@ -4488,8 +4488,11 @@ func (m *Manager) ReconcileLocations(project string) []string {
 
 // ReconcileOpenUploads is the upload IDs of the open entries recorded at
 // location, every project's, each once, sorted: those a listing of location
-// that finds none of their upload closes as gone (#2136). None is for a
-// location that isn't one, or is "".
+// that finds none of their upload closes as gone (#2136), and those
+// `budget reconcile` takes to own the objects under their roots there, of an
+// upload nested in another's (#2694). An entry that stands for no upload's
+// data (StandsForUpload) isn't one. None is for a location that isn't one,
+// or is "".
 func (m *Manager) ReconcileOpenUploads(location string) []string {
 	want, err := canonicalLocation(location)
 	if err != nil || want == "" {
@@ -4499,10 +4502,7 @@ func (m *Manager) ReconcileOpenUploads(location string) []string {
 	set := map[string]bool{}
 	for _, i := range l.live() {
 		e := &l.Entries[i]
-		if e.UploadID == "" {
-			continue
-		}
-		if _, _, open := e.openSize(); !open {
+		if e.UploadID == "" || !e.StandsForUpload() {
 			continue
 		}
 		if key, err := canonicalLocation(e.Location); err == nil && key == want {
@@ -4510,6 +4510,21 @@ func (m *Manager) ReconcileOpenUploads(location string) []string {
 		}
 	}
 	return slices.Sorted(maps.Keys(set))
+}
+
+// StandsForUpload reports whether e is open and stands for its upload's
+// data: not closed, and not carried, which stands for a project's trimmed
+// records, no upload's (#1275), so no reconcile measures it, nor closes it as
+// gone. It is the one rule by which a deletion's record (#2687) and a
+// reconcile's listing (ReconcileOpenUploads, #2694) take an upload's open
+// entry at a location to own the objects under its root there. The #2718
+// review, round 4: reconcile took a carried entry's upload for one, and a
+// deletion didn't, so the two could give one object to different entries;
+// a reconcile left the objects out of the outer upload's count, and counted
+// them in none.
+func (e *AccrualEntry) StandsForUpload() bool {
+	_, _, open := e.openSize()
+	return open && e.Origin != AccrualCarried
 }
 
 // ReconcileOpenSizes is, by upload, what the open entries recorded at
