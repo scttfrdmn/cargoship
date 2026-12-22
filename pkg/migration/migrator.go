@@ -31,9 +31,10 @@ type Migrator struct {
 	freeSpace func(path string) (int64, error)
 
 	// inodeStat is the inodes the filesystem a path is on reports, in all
-	// and free (statfs's f_files and f_ffree): getInodeStat, which a test
-	// replaces (#2743). fixedInodes judges them.
-	inodeStat func(path string) (files, ffree uint64, err error)
+	// and free (statfs's f_files and f_ffree), and what its type says of
+	// them: getInodeStat, which a test replaces (#2743). entryLimits judges
+	// them.
+	inodeStat func(path string) (files, ffree uint64, kind inodeKind, err error)
 }
 
 // MigratorConfig contains configuration for the migrator
@@ -399,12 +400,12 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 	// counts the 4 KiB blocks its files take, not just their bytes, and stops
 	// once the files, directories and symlinks it creates pass 90% of the
 	// free inodes there. #2757 review: on a filesystem with no fixed number
-	// of inodes (btrfs, NTFS; round 2: APFS, ZFS and XFS, whose count grows
-	// with the free space, fixedInodes), which sets no entry limit, every
-	// entry counts
-	// at least a block, an empty file and a hard link too, so the byte
-	// limit bounds the entries instead. A filesystem whose metadata for an
-	// entry takes more than a block isn't bounded by that.
+	// of inodes (btrfs, NTFS; round 2: APFS, ZFS and XFS), which sets no
+	// entry limit, every entry counts at least a block, an empty file and a
+	// hard link too, so the byte limit bounds the entries instead. Round 3:
+	// judged by the filesystem's type, and one of a type migrate doesn't
+	// know is bounded both ways (entryLimits). A filesystem whose metadata
+	// for an entry takes more than a block isn't bounded by that.
 	free, freeErr := m.freeSpace(tempDir)
 	if freeErr != nil {
 		slog.Warn("could not read the free space for the extraction, so what it writes is not limited",
@@ -413,14 +414,17 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 		extractorConfig.MaxBytes = extractLimit(free)
 		extractorConfig.BlockSize = extractBlock
 	}
-	files, ffree, inodeErr := m.inodeStat(tempDir)
+	files, ffree, kind, inodeErr := m.inodeStat(tempDir)
 	var inodes int64
 	if inodeErr != nil {
 		slog.Warn("could not read the free inodes for the extraction, so the entries it creates are not limited",
 			"temp_dir", tempDir, "error", inodeErr)
-	} else if n, fixed := fixedInodes(files, ffree, freeBytesOrUnknown(free, freeErr)); fixed {
-		inodes = n
-		extractorConfig.MaxEntries = extractLimit(inodes)
+	} else {
+		var limited bool
+		inodes, limited, extractorConfig.EntryBlocks = entryLimits(kind, files, ffree)
+		if limited {
+			extractorConfig.MaxEntries = extractLimit(inodes)
+		}
 	}
 
 	extractor, err := extraction.NewExtractor(extractorConfig)

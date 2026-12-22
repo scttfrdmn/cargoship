@@ -2,44 +2,76 @@ package migration
 
 import "math"
 
-// inodeBytes is the free bytes for each free inode at or below which a
-// filesystem's count of inodes is taken to be made up, not a fixed table
-// (fixedInodes): one free inode for each 512 bytes free, or more. A fixed
-// table at its densest, mkfs.ext4's one for each KiB, reports half that.
-const inodeBytes = 512
+// inodeKind is what migrate knows of the inodes of the filesystem its
+// extraction writes to, by the type statfs reports (#2757 review, round 3).
+type inodeKind int
 
-// fixedInodes returns the free inodes of a filesystem whose statfs reports
-// files inodes in all, ffree of them free, and freeBytes bytes free (-1 when
-// they couldn't be read), and whether that is a fixed number of them, which
-// bounds the entries an extraction can make (#2743): ext4's table, made
-// with the filesystem.
-//
-// #2757 review, round 2: btrfs reports no inodes (files 0). APFS, ZFS and XFS,
-// which make inodes as they need them, report a count that grows with the
-// free space: at least one free inode for each 512 bytes free (inodeBytes).
-// ZFS reports one for each 512, XFS with 512-byte inodes about as many, and an
-// APFS temp dir one for each 102.4. Taken as a table, that set an entry limit
-// in the billions, and, as an entry limit is one, counted no block for an
-// empty file: an archive of empty files extracted unbounded. Neither is
-// fixed, so the byte limit bounds the entries, each counted a block
-// (extraction.ExtractorConfig.BlockSize). Neither is a disk with no bytes
-// free. With the free bytes unread, a count is taken as a table's.
-func fixedInodes(files, ffree uint64, freeBytes int64) (free int64, fixed bool) {
-	if files == 0 {
-		return 0, false
+const (
+	// inodesUnknown is a filesystem of a type migrate doesn't know.
+	inodesUnknown inodeKind = iota
+	// inodesFixed is a filesystem whose inodes are a table made with it:
+	// ext2, ext3 and ext4.
+	inodesFixed
+	// inodesDynamic is a filesystem that makes inodes as it needs them: XFS,
+	// btrfs, ZFS, APFS, HFS+ and NTFS.
+	inodesDynamic
+)
+
+// Linux statfs f_type magic numbers (linux/magic.h, and ZFS's own).
+const (
+	ext4Magic  = 0xEF53 // ext2, ext3 and ext4 alike
+	xfsMagic   = 0x58465342
+	btrfsMagic = 0x9123683E
+	zfsMagic   = 0x2FC12FC1
+)
+
+// inodeKindOfMagic is the inodeKind of a Linux filesystem whose statfs
+// reports the f_type magic.
+func inodeKindOfMagic(magic uint32) inodeKind {
+	switch magic {
+	case ext4Magic:
+		return inodesFixed
+	case xfsMagic, btrfsMagic, zfsMagic:
+		return inodesDynamic
 	}
-	// ffree*inodeBytes >= freeBytes, without the product overflowing.
-	if freeBytes >= 0 && ffree >= (uint64(freeBytes)+inodeBytes-1)/inodeBytes {
-		return 0, false
-	}
-	return int64(min(ffree, math.MaxInt64)), true
+	return inodesUnknown
 }
 
-// freeBytesOrUnknown is free, the bytes free at a path, or -1 when reading
-// them failed with err.
-func freeBytesOrUnknown(free int64, err error) int64 {
-	if err != nil {
-		return -1
+// inodeKindOfName is the inodeKind of a filesystem whose statfs reports the
+// type name, f_fstypename, as macOS's does.
+func inodeKindOfName(name string) inodeKind {
+	switch name {
+	case "apfs", "hfs", "zfs":
+		return inodesDynamic
 	}
-	return free
+	return inodesUnknown
+}
+
+// entryLimits returns how migrate bounds the entries an extraction creates
+// on a filesystem of kind whose statfs reports files inodes in all, ffree of
+// them free (#2743): the free inodes its entry limit is taken from, and
+// limited, whether it has one, and whether every entry counts at least a
+// block against its byte limit too (extraction.ExtractorConfig.EntryBlocks).
+//
+// #2757 review, round 3: by the type, not by the counts. Round 2 took a
+// count of fewer than one free inode for each 512 bytes free as a fixed
+// table, but XFS caps f_files at maxicount, imaxpct (25% by default) of
+// the disk in inodes: a mostly empty 1 TB XFS reports about 488M free
+// against about 2G for each 512 bytes free. Taken as a table, its entry
+// limit was set, and an empty file counted no block, so an archive of about
+// 900 GB of data and hundreds of millions of empty files passed both
+// limits, and their inode chunks, about 225 GB, filled the disk.
+//
+//   - A fixed table, ext4's, bounds the entries by its free inodes, and an
+//     empty file takes no block.
+//   - A filesystem that makes inodes as it needs them (XFS, btrfs, ZFS,
+//     APFS, HFS+, NTFS) has no entry limit: every entry counts a block, so
+//     the byte limit bounds the entries.
+//   - One of a type migrate doesn't know is bounded both ways: by its free
+//     inodes, where it reports any, and with every entry counting a block.
+func entryLimits(kind inodeKind, files, ffree uint64) (inodes int64, limited, entryBlocks bool) {
+	if kind == inodesDynamic || files == 0 {
+		return 0, false, true
+	}
+	return int64(min(ffree, math.MaxInt64)), true, kind != inodesFixed
 }

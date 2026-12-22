@@ -320,21 +320,29 @@ func TestExtract_WithNoEntryLimitEachEntryCountsABlock(t *testing.T) {
 		same[i] = entry2736{name: "empty.bin"}
 	}
 	for _, tc := range []struct {
-		name    string
-		entries []entry2736
-		max     int64 // MaxEntries
-		fails   bool
+		name        string
+		entries     []entry2736
+		max         int64 // MaxEntries
+		entryBlocks bool  // EntryBlocks
+		fails       bool
 	}{
-		{"300 empty files past 1 MiB", files2743("", 300, 0), 0, true},
-		{"300 empty files where MaxEntries bounds them", files2743("", 300, 0), 1000, false},
-		{"300 hard links past 1 MiB", links, 0, true},
-		{"300 hard links where MaxEntries bounds them", links, 1000, false},
-		{"an empty file rewritten 300 times", same, 0, replacedOverLimit2743() != nil},
+		{"300 empty files past 1 MiB", files2743("", 300, 0), 0, false, true},
+		{"300 empty files where MaxEntries bounds them", files2743("", 300, 0), 1000, false, false},
+		// #2757 review, round 3: for a filesystem whose inodes aren't known
+		// to be a fixed table, both bound them.
+		{"300 empty files past 1 MiB with EntryBlocks", files2743("", 300, 0), 1000, true, true},
+		{"300 hard links past 1 MiB", links, 0, false, true},
+		{"300 hard links where MaxEntries bounds them", links, 1000, false, false},
+		{"300 hard links past 1 MiB with EntryBlocks", links, 1000, true, true},
+		{"an empty file rewritten 300 times", same, 0, false, replacedOverLimit2743() != nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var e *Extractor
 			_, _, err := extract2736(t, tar2736(t, true, tc.entries...), "empty.tar.zst", mib, true, nil,
-				func(x *Extractor) { e = x; x.config.BlockSize, x.config.MaxEntries = 4096, tc.max })
+				func(x *Extractor) {
+					e = x
+					x.config.BlockSize, x.config.MaxEntries, x.config.EntryBlocks = 4096, tc.max, tc.entryBlocks
+				})
 			if !tc.fails {
 				if err != nil {
 					t.Fatalf("it failed: %v", err)

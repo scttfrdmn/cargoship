@@ -105,9 +105,9 @@ type ExtractorConfig struct {
 	// regular file's size, a symlink's target and a hard link's copy each
 	// rounded up to whole blocks, so a 1-byte file counts a block and an
 	// empty one none, and a block for each directory the extraction
-	// creates. With MaxEntries 0, every entry it creates counts at least a
-	// block, an empty file and a hard link it makes too, since nothing else
-	// bounds them (#2757 review). Bytes alone undercount an archive of very
+	// creates. With MaxEntries 0, or EntryBlocks, every entry it creates
+	// counts at least a block, an empty file and a hard link it makes too,
+	// since nothing else bounds them (#2757 review). Bytes alone undercount an archive of very
 	// many tiny files by up to the block size over each. A filesystem that
 	// stores a tiny file in less, inline, takes less than MaxBytes counts.
 	// 0 counts bytes, and directories as none.
@@ -124,6 +124,13 @@ type ExtractorConfig struct {
 	// An extraction that would create more fails with ErrMaxEntries before
 	// it does. 0 is no limit.
 	MaxEntries int64
+
+	// EntryBlocks, with BlockSize set, has every entry the extraction
+	// creates count at least a block, as with MaxEntries 0, where MaxEntries
+	// bounds the entries too: for a filesystem whose inodes aren't known to
+	// be a fixed table, so neither limit alone bounds what its entries take
+	// (#2757 review, round 3).
+	EntryBlocks bool
 
 	// Progress reporting
 	ProgressCallback func(ExtractProgress) // Optional callback for progress updates
@@ -382,13 +389,13 @@ func (e *Extractor) spend(n int64, name string) error {
 
 // cost is what MaxBytes counts for an entry the extraction creates with n
 // bytes of content: its blocks (blocks), and with BlockSize set and no
-// MaxEntries, at least one (#2757 review). A filesystem with no fixed
-// number of inodes, which migrate sets no MaxEntries for, takes room for
-// every entry, an empty file and a hard link too, and without the block
-// an archive of millions of empty entries extracted unbounded.
+// MaxEntries, or EntryBlocks, at least one (#2757 review). A filesystem with
+// no fixed number of inodes, which migrate sets no MaxEntries for, takes
+// room for every entry, an empty file and a hard link too, and without the
+// block an archive of millions of empty entries extracted unbounded.
 func (e *Extractor) cost(n int64) int64 {
 	c := e.blocks(n)
-	if e.config.BlockSize > 0 && e.config.MaxEntries <= 0 {
+	if e.config.BlockSize > 0 && (e.config.MaxEntries <= 0 || e.config.EntryBlocks) {
 		c = max(c, e.config.BlockSize)
 	}
 	return c
@@ -927,7 +934,8 @@ func (e *Extractor) createHardLink(root *os.Root, relPath string, header *tar.He
 		link = (*os.Root).Link
 	}
 	// #2757 review: a hard link takes no block, but where no MaxEntries
-	// bounds the entries, it counts one (cost), before it is made.
+	// bounds the entries, or with EntryBlocks, it counts one (cost), before
+	// it is made.
 	if err := e.spend(0, header.Name); err != nil {
 		return err
 	}

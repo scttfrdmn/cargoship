@@ -62,20 +62,26 @@ func TestMigrate_AnArchiveOfManyTinyFilesPastTheFreeBlocksOrInodesFails(t *testi
 	const files = 300
 	key := putTiny2743(t, client, files, 1) // 300 bytes, in 1.2 MiB of blocks
 
-	// The inodes are statfs's f_files and f_ffree, which fixedInodes judges.
+	// The inodes are statfs's f_files and f_ffree, and what its type says
+	// of them, which entryLimits judges.
 	tests := []struct {
 		name         string
 		free         int64
 		total, inode uint64
+		kind         inodeKind
 		inodeErr     error
 		wantErr      error
 		says         []string
 	}{
-		{name: "past the free blocks", free: 1 << 20, total: 1 << 30, inode: 1 << 30, wantErr: extraction.ErrMaxBytes,
-			says: []string{fmt.Sprint(1<<20 - (1<<20)/10), "4096-byte blocks", "--temp-dir"}},
-		{name: "past the free inodes", free: 1 << 30, total: 4 * files, inode: files, wantErr: extraction.ErrMaxEntries,
-			says: []string{fmt.Sprint(files - files/10), "inodes", "--temp-dir"}},
-		{name: "within both", free: 4 << 20, total: 4 * files, inode: 2 * files},
+		{name: "past the free blocks", free: 1 << 20, total: 1 << 30, inode: 1 << 30, kind: inodesFixed,
+			wantErr: extraction.ErrMaxBytes, says: []string{fmt.Sprint(1<<20 - (1<<20)/10), "4096-byte blocks", "--temp-dir"}},
+		{name: "past the free inodes", free: 1 << 30, total: 4 * files, inode: files, kind: inodesFixed,
+			wantErr: extraction.ErrMaxEntries, says: []string{fmt.Sprint(files - files/10), "inodes", "--temp-dir"}},
+		// #2757 review, round 3: a type migrate doesn't know is bounded by
+		// its free inodes too.
+		{name: "past the free inodes of an unknown type", free: 1 << 30, total: 4 * files, inode: files,
+			wantErr: extraction.ErrMaxEntries, says: []string{fmt.Sprint(files - files/10), "inodes", "--temp-dir"}},
+		{name: "within both", free: 4 << 20, total: 4 * files, inode: 2 * files, kind: inodesFixed},
 		{name: "no fixed number of inodes", free: 1 << 30},
 		{name: "free inodes that can't be read", free: 1 << 30, inodeErr: errors.New("cargoship-test 2743: statfs failed")},
 	}
@@ -86,9 +92,9 @@ func TestMigrate_AnArchiveOfManyTinyFilesPastTheFreeBlocksOrInodesFails(t *testi
 			m := NewMigrator(&MigratorConfig{S3Client: client})
 			m.freeSpace = func(string) (int64, error) { return tc.free, nil }
 			var asked []string
-			m.inodeStat = func(path string) (uint64, uint64, error) {
+			m.inodeStat = func(path string) (uint64, uint64, inodeKind, error) {
 				asked = append(asked, path)
-				return tc.total, tc.inode, tc.inodeErr
+				return tc.total, tc.inode, tc.kind, tc.inodeErr
 			}
 			res, err := m.Migrate(ctx, &MigrateRequest{
 				SourceArchive: fmt.Sprintf("s3://%s/%s", migrateBucket, key),
@@ -129,9 +135,11 @@ func TestMigrate_AnArchiveOfManyTinyFilesPastTheFreeBlocksOrInodesFails(t *testi
 // free inodes to bound them, as ext4's table does, the same archive
 // extracts. Round 2: APFS, ZFS and XFS report a count of inodes that grows
 // with the free space, which was taken as a fixed table, so the entry limit
-// was in the billions and empty files were unbounded there. The inodes are
-// statfs's f_files and f_ffree, APFS's at its ratio of one free inode for
-// each 102.4 bytes free.
+// was in the billions and empty files were unbounded there. Round 3: XFS
+// caps its count at maxicount, which the counts can't tell from ext4's
+// table, so the filesystem's type says, and one of a type migrate doesn't
+// know counts each entry a block too. The inodes are statfs's f_files and
+// f_ffree, APFS's at its ratio of one free inode for each 102.4 bytes free.
 func TestMigrate_EmptyFilesWithNoFixedInodesStopAtTheByteLimit(t *testing.T) {
 	ctx := context.Background()
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion("us-east-1"))
@@ -144,11 +152,16 @@ func TestMigrate_EmptyFilesWithNoFixedInodesStopAtTheByteLimit(t *testing.T) {
 	for i, tc := range []struct {
 		name         string
 		total, inode uint64
+		kind         inodeKind
 		fixed        bool
 	}{
-		{name: "btrfs"},
-		{name: "apfs", total: free*10/1024 + 64, inode: free * 10 / 1024},
-		{name: "ext4", total: 4096, inode: 2000, fixed: true},
+		{name: "btrfs", kind: inodesDynamic},
+		{name: "apfs", total: free*10/1024 + 64, inode: free * 10 / 1024, kind: inodesDynamic},
+		// #2757 review, round 3: XFS caps f_files at maxicount, which can
+		// report fewer free inodes than ext4 at its densest.
+		{name: "xfs, its inodes capped", total: 4096, inode: 1500, kind: inodesDynamic},
+		{name: "an unknown type", total: 4096, inode: 2000},
+		{name: "ext4", total: 4096, inode: 2000, kind: inodesFixed, fixed: true},
 	} {
 		fixed := tc.fixed
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,7 +169,7 @@ func TestMigrate_EmptyFilesWithNoFixedInodesStopAtTheByteLimit(t *testing.T) {
 			prefix := fmt.Sprintf("migrated-2757-%d-%d", i, time.Now().UnixNano())
 			m := NewMigrator(&MigratorConfig{S3Client: client})
 			m.freeSpace = func(string) (int64, error) { return free, nil }
-			m.inodeStat = func(string) (uint64, uint64, error) { return tc.total, tc.inode, nil }
+			m.inodeStat = func(string) (uint64, uint64, inodeKind, error) { return tc.total, tc.inode, tc.kind, nil }
 			res, err := m.Migrate(ctx, &MigrateRequest{
 				SourceArchive: fmt.Sprintf("s3://%s/%s", migrateBucket, key),
 				Destination:   fmt.Sprintf("s3://%s/%s", migrateBucket, prefix),
