@@ -106,19 +106,20 @@ const (
 
 // taggedRoots returns the roots the uploads of manifests, read under prefix,
 // store their objects in, in every spelling, by upload ID: each one's
-// uploads/<id>/, in either form (uploadRoots); its root under the prefix as
+// uploads/<id>/ in each of the prefix's trees; its root under the prefix as
 // path.Join cleaned it, where a direct upload before #2052 stored its files
-// and a resume kept their copies (cleanedUploadRoot, #2777 review, 1); each
-// of those rooted, "/<root>", as a release before v0.44.0 stored the uploads
-// of s3://b//p (#2132, the #2777 review, round 3); and for one that records
-// a rooted prefix "/p" and is read from p, its rooted roots, where its keys
-// resolve (manifest.RootedUploadRoots, #2143). trees are the uploads/ trees
-// of the prefix, and of a rooted one's own root. manifestRoots are those of
-// each that its manifest is stored in, which a compaction's backup is
-// beside.
+// and a resume kept their copies (cleanedUploadRoot, #2777 review, 1), and
+// that rooted, "/<root>" (#2143); and for one that records a rooted prefix
+// "/p" and is read from p, its rooted roots, where its keys resolve
+// (manifest.RootedUploadRoots, #2132). trees are the prefix's own uploads/
+// trees: manifest.UploadsPrefixes, and its rooted ones,
+// manifest.RootedUploadsPrefixes, where a release before v0.44.0 stored the
+// dataset at s3://b//p and its sync's (#2141, #2545), as delete and, since
+// the #2769 review, round 4, prune take them; and a rooted one's own.
+// manifestRoots are those of each that its manifest is stored in, which a
+// compaction's backup is beside.
 func taggedRoots(prefix string, manifests []*manifest.Manifest) (roots, manifestRoots map[string][]string, trees []string) {
 	roots, manifestRoots = map[string][]string{}, map[string][]string{}
-	trees = manifest.UploadsPrefixes(prefix)
 	add := func(to []string, rs ...string) []string {
 		for _, r := range rs {
 			if !slices.Contains(to, r) {
@@ -127,24 +128,26 @@ func taggedRoots(prefix string, manifests []*manifest.Manifest) (roots, manifest
 		}
 		return to
 	}
+	trees = add(manifest.UploadsPrefixes(prefix), manifest.RootedUploadsPrefixes(prefix)...)
 	for _, m := range manifests {
-		own := uploadRoots(prefix, m.UploadID)
 		var rooted []string
 		if manifest.IsRootedPrefix(m.Prefix) && manifest.NormalizePrefix(m.Prefix) == manifest.NormalizePrefix(prefix) {
 			if rooted = manifest.RootedUploadRoots(m); len(rooted) > 0 {
-				if t, ok := strings.CutSuffix(rooted[0], m.UploadID+"/"); ok && t != "" && !slices.Contains(trees, t) {
-					trees = append(trees, t)
+				if t, ok := strings.CutSuffix(rooted[0], m.UploadID+"/"); ok && t != "" {
+					trees = add(trees, t)
 				}
 			}
 		}
-		manifestRoots[m.UploadID] = add(manifestRoots[m.UploadID], append(slices.Clone(own), rooted...)...)
+		manifestRoots[m.UploadID] = add(manifestRoots[m.UploadID], append(uploadRoots(prefix, m.UploadID), rooted...)...)
+	}
+	for _, m := range manifests {
+		for _, t := range trees {
+			roots[m.UploadID] = add(roots[m.UploadID], t+m.UploadID+"/")
+		}
 		if c := cleanedUploadRoot(prefix, m.UploadID); c != "" {
-			own = append(own, c)
+			roots[m.UploadID] = add(roots[m.UploadID], c, "/"+c)
 		}
-		for _, r := range own {
-			roots[m.UploadID] = add(roots[m.UploadID], r, "/"+strings.TrimLeft(r, "/"))
-		}
-		roots[m.UploadID] = add(roots[m.UploadID], rooted...)
+		roots[m.UploadID] = add(roots[m.UploadID], manifestRoots[m.UploadID]...)
 	}
 	return roots, manifestRoots, trees
 }

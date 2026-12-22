@@ -616,3 +616,42 @@ func TestJudgeTaggedOutside_JudgesEveryStoredKey(t *testing.T) {
 		assert.Empty(t, f.puts)
 	})
 }
+
+// TestJudgeTaggedOutside_TakesThePrefixsRootedTreesAsItsOwn pins the #2777
+// review, round 3, as #2773 takes them (#2769 review, round 4, fix 1): the
+// prefix's rooted trees, /p/uploads/ and /p//uploads/, where a release
+// before v0.44.0 stored the dataset at s3://b//p and its sync's (#2141,
+// #2545), are the prefix's own, as delete takes them. An object in a root
+// there that holds no manifest was judged as another dataset's, never
+// tagged, unless a manifest read under the prefix recorded that rooted
+// prefix. It is a pruned ancestor's now when a compaction names it, and
+// otherwise the flag tags it.
+func TestJudgeTaggedOutside_TakesThePrefixsRootedTreesAsItsOwn(t *testing.T) {
+	for _, tree := range []string{"/p/uploads/", "/p//uploads/"} {
+		at := tree + "u0/shard-0/chunk-0.tar.zst"
+		o := dataObject{key: "p/uploads/u1/shard-0/chunk-0.tar.zst", alts: []string{at}, by: []string{"u1"}}
+		t.Run(tree+", named by a compaction", func(t *testing.T) {
+			m := chunkedManifest2770("p", "u1", "uploads/u1/shard-0/chunk-0.tar.zst")
+			m.Compaction = &manifest.CompactionRecord{CargoshipVersion: "0.55.0"}
+			f := &fakeTagging{tags: storedTags2770(at)}
+			judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", []*manifest.Manifest{m}, nil, []dataObject{o}, false)
+			assert.Empty(t, outside)
+			require.Len(t, judged, 1)
+			assert.Nil(t, judged[0].kept, "a pruned ancestor's")
+		})
+		t.Run(tree+", named by no compaction", func(t *testing.T) {
+			ms := []*manifest.Manifest{chunkedManifest2770("p", "u1", "uploads/u1/shard-0/chunk-0.tar.zst")}
+			f := &fakeTagging{tags: storedTags2770(at)}
+			judged, _ := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, []dataObject{o}, false)
+			require.Len(t, judged, 1)
+			require.NotNil(t, judged[0].kept)
+			assert.True(t, judged[0].kept.AllowOutsideTags, "the flag tags it: %s", judged[0].kept.Reason)
+			assert.True(t, strings.HasPrefix(judged[0].kept.Reason, "its root, s3://b/"+tree+"u0/, holds no manifest"),
+				judged[0].kept.Reason)
+			judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, []dataObject{o}, true)
+			assert.Equal(t, []string{at}, outside)
+			require.Len(t, judged, 1)
+			assert.Nil(t, judged[0].kept)
+		})
+	}
+}
