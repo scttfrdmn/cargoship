@@ -186,6 +186,14 @@ Examples:
 					return err
 				}
 			}
+			// #2630: --no-manifest-cache turns the cache off, so a
+			// --manifest-cache-dir given with it was accepted and never read.
+			if noManifestCache {
+				if err := flagsApplyOnly(cmd, "without --no-manifest-cache: the cache is off, so no directory is "+
+					"read or written (#2630)", askingFlags(cmd, "manifest-cache-dir")...); err != nil {
+					return err
+				}
+			}
 			// #1650: time.NewTicker panicked on a non-positive --interval after
 			// the first cycle. A positive one below minInterval is raised to it,
 			// with a warning (cycleInterval, #1612 review): an agent deployed
@@ -1071,7 +1079,7 @@ Examples:
 	cmd.Flags().BoolVar(&noManifestCache, "no-manifest-cache", false,
 		"Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle")
 	cmd.Flags().StringVar(&manifestCacheDir, "manifest-cache-dir", "",
-		"Directory for the local manifest cache (default ~/.cargoship/manifest-cache)")
+		"Directory for the local manifest cache (default ~/.cargoship/manifest-cache); refused with --no-manifest-cache (#2630)")
 	cmd.Flags().StringVar(&baselineDir, "config-baseline-dir", "",
 		"With --config-url: directory holding the last signed config this writer adopted, which every pulled config is checked against, and the lock that keeps a second agent for the writer from running; keep it on a local disk (default ~/.cargoship/fleet-baseline)")
 	cmd.Flags().BoolVar(&strict, "strict", false,
