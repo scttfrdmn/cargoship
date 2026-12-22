@@ -97,6 +97,8 @@ func samePath(a, b string) bool {
 	if filepath.Clean(a) == filepath.Clean(b) {
 		return true
 	}
+	// #nosec G703 -- a and b are the config search's own directories and files, from the user's
+	// XDG_CONFIG_HOME and home directory, which the search reads anyway; a stat reads nothing.
 	ai, err := os.Stat(a)
 	if err != nil {
 		return false
