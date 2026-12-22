@@ -169,3 +169,191 @@ func TestReadConfigFile_InvalidYAML(t *testing.T) {
 	_, err := ReadConfigFile(path)
 	require.Error(t, err)
 }
+
+// TestConfigEdit_WritesTheFileItself pins #2709 review round 6, 2:
+// config --edit writes the edit into the file it started from, through a
+// handle checked to be that file, so the file keeps its owner, its mode and
+// the rest of what it is. Renamed over by a new file, a file sudo
+// cargoship config --edit wrote was root's, and every later run without
+// sudo skipped it, as a file another user owns.
+func TestConfigEdit_WritesTheFileItself(t *testing.T) {
+	home, _ := isolate(t)
+	editCopiesIn(t, t.TempDir())
+	t.Cleanup(UnpinConfigFile)
+	p := filepath.Join(home, ".cargoship.yaml")
+	require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
+	require.NoError(t, os.Chmod(p, 0o640))
+	before, err := os.Stat(p)
+	require.NoError(t, err)
+
+	e, err := StartConfigEdit("", "")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(e.Copy, []byte("aws:\n  region: ap-south-1\n"), 0o600))
+	require.NoError(t, e.Finish())
+
+	after, err := os.Stat(p)
+	require.NoError(t, err)
+	data, err := os.ReadFile(p)
+	require.NoError(t, err)
+	assert.Equal(t, "aws:\n  region: ap-south-1\n", string(data))
+	assert.True(t, os.SameFile(before, after), "the edit was written to a new file renamed over the old one")
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0o640), after.Mode().Perm())
+	}
+	_, err = os.Stat(filepath.Dir(e.Copy))
+	assert.ErrorIs(t, err, os.ErrNotExist, "the copy was left behind")
+}
+
+// TestConfigEdit_RefusesAndKeepsTheEdit pins #2709 review round 6, 2:
+// ConfigEdit.Finish writes nothing, and keeps the edit where its error says,
+// when the edit isn't valid, or the file isn't the one the edit started
+// from: its bytes changed, another file is there, it is gone, or one is
+// there where there was none.
+func TestConfigEdit_RefusesAndKeepsTheEdit(t *testing.T) {
+	const original, edited, other = "aws:\n  region: us-west-2\n", "aws:\n  region: ap-south-1\n", "aws: {}\n"
+	for _, tc := range []struct {
+		name   string
+		copy   string
+		absent bool
+		// meanwhile is done to the file at p while the edit runs.
+		meanwhile func(t *testing.T, p string)
+		want      string
+		// left is what p holds after, or "" for no file there.
+		left string
+	}{
+		{name: "an invalid edit", copy: "aws: [broken\n", want: "is not valid", left: original},
+		{name: "its bytes changed", meanwhile: func(t *testing.T, p string) {
+			require.NoError(t, os.WriteFile(p, []byte(other), 0o600))
+		}, want: "changed while you edited it", left: other},
+		// Its bytes, in another file renamed over it: both are there at
+		// once, so the two can't share an inode.
+		{name: "another file", meanwhile: func(t *testing.T, p string) {
+			require.NoError(t, os.WriteFile(p+".new", []byte(original), 0o600))
+			require.NoError(t, os.Rename(p+".new", p))
+		}, want: "is another file than when you started editing it", left: original},
+		{name: "the file removed", meanwhile: func(t *testing.T, p string) {
+			require.NoError(t, os.Remove(p))
+		}, want: "can't be opened"},
+		{name: "a file created", absent: true, meanwhile: func(t *testing.T, p string) {
+			require.NoError(t, os.WriteFile(p, []byte(other), 0o600))
+		}, want: "was created while you edited it", left: other},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolate(t)
+			editCopiesIn(t, t.TempDir())
+			t.Cleanup(UnpinConfigFile)
+			p := filepath.Join(t.TempDir(), "edited.yaml")
+			if !tc.absent {
+				require.NoError(t, os.WriteFile(p, []byte(original), 0o600))
+			}
+			e, err := StartConfigEdit(p, original)
+			require.NoError(t, err)
+			assert.Equal(t, tc.absent, e.Created)
+			copyText := tc.copy
+			if copyText == "" {
+				copyText = edited
+			}
+			require.NoError(t, os.WriteFile(e.Copy, []byte(copyText), 0o600))
+			if tc.meanwhile != nil {
+				tc.meanwhile(t, p)
+			}
+
+			err = e.Finish()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+			assert.True(t, strings.HasSuffix(err.Error(), "; your edit is kept at "+e.Copy), "%v", err)
+			kept, rerr := os.ReadFile(e.Copy)
+			require.NoError(t, rerr, "the edit wasn't kept")
+			assert.Equal(t, copyText, string(kept))
+			got, rerr := os.ReadFile(p)
+			if tc.left == "" {
+				assert.ErrorIs(t, rerr, os.ErrNotExist)
+				return
+			}
+			require.NoError(t, rerr)
+			assert.Equal(t, tc.left, string(got))
+		})
+	}
+}
+
+// TestConfigEdit_WritesANewFileAndLeavesAnUnchangedOne pins the rest of
+// #2709 review round 6, 2's ConfigEdit: a new file is written once its edit
+// is valid, 0600; a copy with the file's own bytes writes nothing; Discard
+// removes the copy; and an edit that can't make its copy doesn't start.
+func TestConfigEdit_WritesANewFileAndLeavesAnUnchangedOne(t *testing.T) {
+	const original, edited = "aws:\n  region: us-west-2\n", "aws:\n  region: ap-south-1\n"
+	setUp := func(t *testing.T) string {
+		t.Helper()
+		isolate(t)
+		editCopiesIn(t, t.TempDir())
+		t.Cleanup(UnpinConfigFile)
+		return filepath.Join(t.TempDir(), "edited.yaml")
+	}
+
+	t.Run("a new file", func(t *testing.T) {
+		p := setUp(t)
+		e, err := StartConfigEdit(p, original)
+		require.NoError(t, err)
+		require.True(t, e.Created)
+		_, err = os.Stat(p)
+		require.ErrorIs(t, err, os.ErrNotExist, "the file was created before the edit was")
+		start, err := os.ReadFile(e.Copy)
+		require.NoError(t, err)
+		assert.Equal(t, original, string(start), "the copy doesn't start from the text given")
+		require.NoError(t, os.WriteFile(e.Copy, []byte(edited), 0o600))
+		require.NoError(t, e.Finish())
+		got, err := os.ReadFile(p)
+		require.NoError(t, err)
+		assert.Equal(t, edited, string(got))
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(p)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		}
+		_, err = os.Stat(filepath.Dir(e.Copy))
+		assert.ErrorIs(t, err, os.ErrNotExist, "the copy was left behind")
+	})
+
+	t.Run("an unchanged copy", func(t *testing.T) {
+		p := setUp(t)
+		require.NoError(t, os.WriteFile(p, []byte(original), 0o600))
+		e, err := StartConfigEdit(p, "")
+		require.NoError(t, err)
+		require.False(t, e.Created)
+		// Read-only now: a write, even of the same bytes, would fail.
+		require.NoError(t, os.Chmod(p, 0o400))
+		t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
+		require.NoError(t, e.Finish())
+		got, err := os.ReadFile(p)
+		require.NoError(t, err)
+		assert.Equal(t, original, string(got))
+	})
+
+	t.Run("Discard", func(t *testing.T) {
+		p := setUp(t)
+		e, err := StartConfigEdit(p, original)
+		require.NoError(t, err)
+		e.Discard()
+		_, err = os.Stat(filepath.Dir(e.Copy))
+		assert.ErrorIs(t, err, os.ErrNotExist)
+	})
+
+	t.Run("no private copy", func(t *testing.T) {
+		p := setUp(t)
+		require.NoError(t, os.WriteFile(p, []byte(original), 0o600))
+		editCopiesIn(t, filepath.Join(t.TempDir(), "missing"))
+		_, err := StartConfigEdit(p, "")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "make a private copy of "+p)
+	})
+}
+
+// editCopiesIn has ConfigEdit make its private copies, which it keeps on a
+// refusal, in dir: os.TempDir reads TMPDIR on Unix, and TMP, then TEMP, on
+// Windows.
+func editCopiesIn(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("TMP", dir)
+	t.Setenv("TEMP", dir)
+}

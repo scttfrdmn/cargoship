@@ -96,6 +96,7 @@ func writeRecordingEditor(t *testing.T, record string) string {
 	if runtime.GOOS == "windows" {
 		t.Skip("the stand-in editor is a POSIX shell script")
 	}
+	editCopiesInTestDir(t)
 	p := filepath.Join(t.TempDir(), "editor.sh")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$1\" > '" + record + "'\n"
 	require.NoError(t, os.WriteFile(p, []byte(script), 0o700))
@@ -122,7 +123,16 @@ func TestEditConfig_OpensTheActiveConfigFile(t *testing.T) {
 
 	data, err := os.ReadFile(got)
 	require.NoError(t, err, "the editor never ran")
-	assert.Equal(t, active, strings.TrimSpace(string(data)))
+	// #2709 review round 6, 2: a private copy of it, named as it is, which
+	// is written back to it.
+	opened := strings.TrimSpace(string(data))
+	assert.Equal(t, filepath.Base(active), filepath.Base(opened))
+	assert.True(t, strings.HasPrefix(filepath.Base(filepath.Dir(opened)), "cargoship-edit-"), "%s", opened)
+	t.Setenv("EDITOR", writeEditor(t, "aws:\n  region: eu-west-1\n"))
+	require.NoError(t, editConfig())
+	edited, err := os.ReadFile(active)
+	require.NoError(t, err)
+	assert.Equal(t, "aws:\n  region: eu-west-1\n", string(edited), "the edit didn't land in %s", active)
 	_, err = os.Stat(filepath.Join(home, ".cargoship.yaml"))
 	assert.True(t, os.IsNotExist(err), "config --edit created a ~/.cargoship.yaml that shadows %s", active)
 }

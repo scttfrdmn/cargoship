@@ -4,7 +4,9 @@ package config
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"testing"
 
@@ -133,4 +135,73 @@ func TestWriteKeys_NotThroughALinkPutInTheWorkingDirectoryAfterTheRead(t *testin
 	data, err := os.ReadFile(target)
 	require.NoError(t, err)
 	assert.Equal(t, checkedConfig, string(data), "the file the link points to was written")
+}
+
+// TestConfigEdit_RefusesALinkPutInTheWorkingDirectory pins #2709 review
+// round 6, 2: once the editor exits, config --edit of ./.cargoship.yaml
+// checks again that it isn't a link (refuseCwdLink), and writes nothing
+// into the file a link put there since links to.
+func TestConfigEdit_RefusesALinkPutInTheWorkingDirectory(t *testing.T) {
+	const original = "aws:\n  region: us-west-2\n"
+	_, cwd := isolate(t)
+	editCopiesIn(t, t.TempDir())
+	t.Cleanup(UnpinConfigFile)
+	p := filepath.Join(cwd, ".cargoship.yaml")
+	require.NoError(t, os.WriteFile(p, []byte(original), 0o600))
+	victim := filepath.Join(t.TempDir(), "victim.yaml")
+	require.NoError(t, os.WriteFile(victim, []byte(original), 0o600))
+
+	e, err := StartConfigEdit("", "")
+	require.NoError(t, err)
+	require.False(t, e.Created)
+	require.NoError(t, os.WriteFile(e.Copy, []byte("aws:\n  region: ap-south-1\n"), 0o600))
+	require.NoError(t, os.Remove(p))
+	require.NoError(t, os.Symlink(victim, p))
+
+	err = e.Finish()
+	require.ErrorIs(t, err, ErrLinkedConfig)
+	assert.Contains(t, err.Error(), "; your edit is kept at "+e.Copy)
+	got, rerr := os.ReadFile(victim)
+	require.NoError(t, rerr)
+	assert.Equal(t, original, string(got), "the edit was written into the file the link links to")
+}
+
+// TestStartConfigEdit_AFileItCantRead pins #2709 review round 6, 2: a file
+// config --edit can't read isn't edited, as the editor would have opened a
+// copy of nothing.
+func TestStartConfigEdit_AFileItCantRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file of mode 0000")
+	}
+	isolate(t)
+	editCopiesIn(t, t.TempDir())
+	t.Cleanup(UnpinConfigFile)
+	p := filepath.Join(t.TempDir(), "edited.yaml")
+	require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
+	require.NoError(t, os.Chmod(p, 0))
+	t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
+
+	_, err := StartConfigEdit(p, "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "read "+p)
+	assert.ErrorIs(t, err, os.ErrPermission)
+}
+
+// TestUserPrivateGroup pins #2709 review round 6, 1's group check against
+// the user database: the user's primary group is their own when it is named
+// as they are, and no other group, or user the database doesn't know, is.
+func TestUserPrivateGroup(t *testing.T) {
+	u, err := user.Current()
+	require.NoError(t, err)
+	uid, err := strconv.Atoi(u.Uid)
+	require.NoError(t, err)
+	gid, err := strconv.Atoi(u.Gid)
+	require.NoError(t, err)
+	want := false
+	if g, err := user.LookupGroupId(u.Gid); err == nil {
+		want = g.Name == u.Username
+	}
+	assert.Equal(t, want, userPrivateGroup(uid, gid), "the user's primary group, %s", u.Gid)
+	assert.False(t, userPrivateGroup(uid, gid+1), "a group other than the user's primary one")
+	assert.False(t, userPrivateGroup(2147480000, gid), "a user the database doesn't know")
 }

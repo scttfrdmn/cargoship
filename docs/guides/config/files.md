@@ -257,9 +257,21 @@ cargoship config --edit
 ```
 
 Opens the config file in use in your default editor (`$EDITOR`): the one the
-search above finds, or `--file`. With no config anywhere it creates
-`~/.cargoship.yaml` from the example first. Without `$EDITOR` or `$VISUAL` it
-tries `nano`, `vim`, `vi` and `emacs`, and on Windows `notepad` first.
+search above finds, or `--file`. With no config anywhere it starts from the
+example, and creates `~/.cargoship.yaml` (mode `0600`) when you save. Without
+`$EDITOR` or `$VISUAL` it tries `nano`, `vim`, `vi` and `emacs`, and on Windows
+`notepad` first.
+
+The editor opens a private copy of the file, in a new directory only you can
+open under your temporary directory. When you close the editor, the copy is
+checked as every command reads a config (`config --validate`), and written to
+the file only when it is valid, and the file is still the one you started
+editing, with the same contents: not changed, replaced, or (in the working
+directory) turned into a link meanwhile. It is written into the file itself, so
+the file keeps its owner and mode. Otherwise the file is left as it was,
+the command exits `1`, and the error says where your edit is kept. Before
+v0.55.0 the editor edited the file itself, and an invalid edit was saved
+([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)).
 
 ## Best practices
 

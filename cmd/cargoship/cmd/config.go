@@ -736,22 +736,20 @@ func fallbackEditors(goos string) []string {
 func editConfig() error {
 	// #982: edit the config in use (or --file), not always ~/.cargoship.yaml,
 	// which would shadow a ~/.cargoship.yml or ~/.config/cargoship one.
-	configPath, err := config.WriteTarget(configFile)
+	// #2709 review round 6, 2: through a private copy, which is written to
+	// the file only once it is valid, and only while the file is the one
+	// the edit started from (config.ConfigEdit). The editor edited the file
+	// itself, so a link put at ./.cargoship.yaml once it was checked had
+	// the editor's save written into the file it links to.
+	edit, err := config.StartConfigEdit(configFile, config.GenerateExampleConfig())
 	switch {
-	case errors.Is(err, config.ErrLinkedConfig):
-		return err // a link in the working directory, not the flag (#2709 review)
-	case err != nil:
+	case errors.Is(err, config.ErrUnsupportedConfigFormat):
 		return fmt.Errorf("%w: --file: %w", ErrUsage, err)
+	case err != nil:
+		return err // a link in the working directory (#2709 review), or a file it can't read
 	}
-
-	// Create config file if it doesn't exist
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
-		fmt.Printf("Creating new configuration file at %s\n", configPath)
-		example := config.GenerateExampleConfig()
-		if err := os.WriteFile(configPath, []byte(example), 0644); err != nil {
-			return fmt.Errorf("failed to create config file: %w", err)
-		}
-		config.UnpinConfigFile() // #2709 review round 5: read what was written, not the run's pin
+	if edit.Created {
+		fmt.Printf("Creating new configuration file at %s\n", edit.Path)
 	}
 
 	// Get editor from environment
@@ -770,36 +768,36 @@ func editConfig() error {
 	}
 
 	if editor == "" {
+		edit.Discard()
 		return fmt.Errorf("no editor found. Set EDITOR or VISUAL environment variable")
 	}
 
-	fmt.Printf("Opening %s with %s...\n", configPath, editor)
+	fmt.Printf("Opening %s with %s, as a private copy written back when you close the editor...\n", edit.Path, editor)
 
 	// Execute editor. The command is the user's own $EDITOR/$VISUAL, resolved
 	// via exec.LookPath above, and the only argument is CargoShip's own config
 	// path — the "taint" is the invoking user's environment, and they could run
 	// the editor directly anyway.
 	// #nosec G702,G204 -- launches the user's configured editor by design
-	cmd := exec.Command(editor, configPath) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches user-configured  by design
+	cmd := exec.Command(editor, edit.Copy) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches user-configured  by design
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("editor failed: %w", err)
+		return fmt.Errorf("editor failed, so %s was left unchanged: %w; your edit is kept at %s", edit.Path, err, edit.Copy)
 	}
-	// #2709 review round 5: the editor wrote the file, so what it saved is
-	// checked, not the file as the run read it first (config.PinConfigFile).
-	config.UnpinConfigFile()
 
-	// Validate the edited configuration. #2616: as the commands check it
-	// (refuseUnreadableConfig), not by LoadConfig's own checks, which passed a
-	// magika.timeout of 0s that every command refuses.
-	if err := config.CheckConfigFile(configPath); err != nil {
-		// #1045: this used to print the failure and exit 0, so a script (or a
-		// user who missed the line) carried on with a config that can't load.
-		return fmt.Errorf("the edited configuration %s is not valid, and was left as saved: %w (fix it, then run 'cargoship config --edit' or 'cargoship config --validate')",
-			configPath, err)
+	// Validate the edited configuration, and write it. #2616: as the
+	// commands check it (refuseUnreadableConfig), not by LoadConfig's own
+	// checks, which passed a magika.timeout of 0s that every command
+	// refuses. #1045: a failure used to be printed, exit 0, so a script (or
+	// a user who missed the line) carried on with a config that can't load.
+	// #2709 review round 5: what the editor saved, not the file as the run
+	// read it first (config.PinConfigFile). Round 6, 2: the file is left as
+	// it was then, and the edit kept.
+	if err := edit.Finish(); err != nil {
+		return err
 	}
 
 	fmt.Printf("✅ Configuration saved and validated successfully!\n")
