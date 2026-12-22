@@ -65,7 +65,8 @@ name. A relative path matches the recorded path that ends with it, and a bare na
 matches by file name; if more than one file matches, the restore is refused and
 the candidates are listed, so it never picks one silently. `cargoship list` shows
 the recorded paths. A file named more than once, by one name or by two (such as
-`train.csv` and `data/train.csv`), is restored once and counted once. Before
+`train.csv` and `data/train.csv`), is restored once and counted once, and so
+is one a Glacier restore's job names twice, by `restore jobs download`. Before
 v0.55.0 it was written, then reported failed, exit 1
 ([#2702](https://github.com/scttfrdmn/cargoship/issues/2702)).
 
