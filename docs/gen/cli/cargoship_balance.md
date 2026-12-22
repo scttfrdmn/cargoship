@@ -149,6 +149,60 @@ the version's own entries, which can't count that object. It moves each file
 it repairs in them, out of the shard it was counted in and into the one a
 recount counts it in, and prints each move. It still repairs and marks it.
 
+Since v0.55.0, --execute, --dry-run and --repair also judge the upload's
+version chain as a read of it does, and as sync judges the chain it builds
+on, by how its manifests and data are stored, before anything is planned or
+written (https://github.com/scttfrdmn/cargoship/issues/2614): a plaintext
+manifest of data under a KMS key must be stored under that key, as
+CargoShip has stored one since v0.44.0. --execute and --repair --execute
+refuse one that isn't, exit 1, with nothing changed: someone who may write
+to the bucket but not use the key may have stored it, with its encryption
+left out, to have balance rewrite the upload's chunks outside KMS and delete
+the ones under the key. A dry run shows its plan, or its report, and says
+the run would be refused, exit 1. --trust-plaintext-manifest takes such a
+manifest as genuine, as readers read it with that flag, for reading only,
+and --trust-manifest-key trusts a change of key, as readers do. A flag's
+effect is per run: a run it lets a manifest through stores what it writes
+of it (the rebalanced or repaired manifest) as that manifest is stored, so a
+read without the flag refuses it after as before (refused, exit 1, where S3
+reports no encryption for that manifest, which a dry run says too), and --execute refuses an
+upload whose data is stored under a KMS key when --trust-plaintext-manifest
+let its manifest through, as it would write its new chunks as the bucket
+stores objects by default. So does --execute such a run when that default is
+SSE-KMS or DSSE-KMS and the manifest isn't stored with it under its key: its
+new chunks would be under the key and its manifest outside it, which every
+read after, and balance without the flag, refuses. It reads the default then
+(s3:GetEncryptionConfiguration), and a dry run says --execute would refuse,
+exit 1. A run the flag lets nothing through is as one without it. A version the upload builds on that a release before v0.44.0
+stored under /PREFIX/uploads/ is read there, as sync reads it; one that
+isn't there, or isn't a manifest the chain can use (its bytes, read in
+full, aren't one, or it records another upload or dataset), is refused, as
+sync refuses it, and no flag gets past that: store that version's manifest
+again, or write a full version (sync --force). Anything else that stops a
+read of one, as when S3 or KMS refuses or throttles it, or its response is
+cut short, where it is stored now or where a release before v0.44.0 stored
+it, is no refusal: the run fails with that error, exit 1, a dry run too. So does a failed HEAD of how its data, or
+a manifest a trust flag let through, is stored, where nothing is refused; a
+HEAD of its data S3 denies is judged by the key its manifest records, as a
+read judges it. This costs a GET of each manifest the version builds on, and
+a HEAD or two of each version's data.
+
+Since v0.55.0, --execute also judges each chunk it moves files out of, by
+the HEAD that reads its storage class before anything is written, and
+refuses, exit 1, with nothing changed, one stored under a KMS key its new
+chunks wouldn't be stored under: it writes them as the bucket stores objects
+by default, which it reads then (s3:GetEncryptionConfiguration), and
+resolves a key that default names by an alias, or the AWS managed key aws/s3
+it stands for when it names none, with kms:DescribeKey, once a run, to
+compare. The guard judges an upload by a few of its objects, and an upload
+whose first chunks are outside KMS and the rest under a key, as a resume
+before v0.51.0 that added the key left one, had the rest rewritten outside
+the key. A dry run says --execute would refuse, and exits 1. One that can't
+tell, as when S3 fails a read or the role may not make it, says the storage
+class is unknown, and why, which --execute would fail on, and goes on: it
+says every refusal it found, exit 1 for any. A signal interrupts a dry run,
+exit 130 or 143, as it does --execute.
+
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
 of it, as --execute does, and reads it back to check it. Run on a version
@@ -187,17 +241,19 @@ cargoship balance <s3://bucket/prefix/uploads/upload-id> [flags]
 ### Options
 
 ```
-      --accept-unresolved   With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved; the mark also lets dataset prune and delete remove the version, and balance rebalance it. With --execute or --dry-run, rebalance an upload with moved files whose order can't be told (ORDER UNKNOWN)
-      --dry-run             Show rebalancing plan without executing
-      --execute             Execute rebalancing (modifies data)
-  -f, --format string       Output format (table, json); json reports the analysis, or --repair's report, not --dry-run or --execute (default "table")
-  -h, --help                help for balance
-      --profile string      AWS profile to use
-      --region string       AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --repair              Repair the files a balance before v0.52.0 moved that hold another version's bytes, pointing each back at its original chunk (#1940); a dry run unless --execute
-      --tag-chunks          Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)
-      --threshold float     Imbalance threshold: the largest shard over the average (max/avg ratio), 1 or more (default 2)
-      --yes                 With --execute, don't ask before deleting chunks younger than their storage class's minimum storage duration, which S3 bills as an early deletion
+      --accept-unresolved            With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved; the mark also lets dataset prune and delete remove the version, and balance rebalance it. With --execute or --dry-run, rebalance an upload with moved files whose order can't be told (ORDER UNKNOWN)
+      --dry-run                      Show rebalancing plan without executing
+      --execute                      Execute rebalancing (modifies data)
+  -f, --format string                Output format (table, json); json reports the analysis, or --repair's report, not --dry-run or --execute (default "table")
+  -h, --help                         help for balance
+      --profile string               AWS profile to use
+      --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --repair                       Repair the files a balance before v0.52.0 moved that hold another version's bytes, pointing each back at its original chunk (#1940); a dry run unless --execute
+      --tag-chunks                   Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)
+      --threshold float              Imbalance threshold: the largest shard over the average (max/avg ratio), 1 or more (default 2)
+      --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable, or a comma list) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
+      --trust-plaintext-manifest     Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
+      --yes                          With --execute, don't ask before deleting chunks younger than their storage class's minimum storage duration, which S3 bills as an early deletion
 ```
 
 ### Options inherited from parent commands

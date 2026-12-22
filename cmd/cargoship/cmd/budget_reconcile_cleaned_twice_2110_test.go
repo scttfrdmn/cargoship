@@ -20,7 +20,7 @@ import (
 // for the tests of a listing, which judge what it found; the run takes the
 // counts too (#2442 review, Nit 4).
 func listReconcileLocation(ctx context.Context, c reconcileClient, bucket, prefix string, warn io.Writer) (map[string]cost.ListedUpload, bool, error) {
-	uploads, _, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, warn)
+	uploads, _, _, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, nil, nil, warn)
 	return uploads, missing, err
 }
 
@@ -316,7 +316,7 @@ func TestLeaveCleanedCounted_KeepsSmallPerClass(t *testing.T) {
 			var listings []cost.ReconcileListing
 			var counted []cleanedCounts
 			for _, prefix := range []string{"x//y", "x/y"} {
-				uploads, counts, missing, err := listReconcileLocationCounting(context.Background(), f, "b", prefix, nil)
+				uploads, _, counts, missing, err := listReconcileLocationCounting(context.Background(), f, "b", prefix, nil, nil, nil)
 				require.NoError(t, err)
 				require.False(t, missing)
 				listings = append(listings, cost.ReconcileListing{Location: cost.UploadLocation("b", prefix), Uploads: uploads})

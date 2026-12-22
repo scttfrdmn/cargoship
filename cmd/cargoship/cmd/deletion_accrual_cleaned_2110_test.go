@@ -113,7 +113,7 @@ func TestDeletionRecord_ARootUnderTheCleanedPrefixItCantListLeavesThatUploadOut(
 // It counts them as `budget reconcile` does now (cleanedFileKeys): all of an
 // upload's files there or none, and none in a root that holds a manifest,
 // another upload's (#2088 review, H1). A stub lister, since the emulator
-// stores x//y/k and x/y/k at one path.
+// stored x//y/k and x/y/k at one path before v0.136.0 (#2142).
 func TestDeletionRecord_CountsADirectUploadsFilesUnderTheCleanedPrefix(t *testing.T) {
 	const (
 		a, b = "x/y/uploads/V/files/a.txt", "x/y/uploads/V/files/b.txt"

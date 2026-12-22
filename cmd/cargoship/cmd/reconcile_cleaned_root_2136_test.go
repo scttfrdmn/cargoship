@@ -18,8 +18,8 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// The tests of #2136 use a stub lister: the emulator stores x//y/k and x/y/k
-// at one path (#2142).
+// The tests of #2136 use a stub lister: the emulator stored x//y/k and x/y/k
+// at one path before v0.136.0 (#2142).
 
 const (
 	fileA2136 = "x/y/uploads/V/files/a.txt"

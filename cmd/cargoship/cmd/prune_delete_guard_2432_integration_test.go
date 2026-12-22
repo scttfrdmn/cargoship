@@ -132,6 +132,9 @@ func TestPruneAndDelete_CheckAKeptVersionThatHoldsARemovedVersionsBalance(t *tes
 		assert.Contains(t, err.Error(), "cargoship balance "+v3URL+" --repair", "%v", args)
 		assert.Equal(t, keys, e.keys(t, prefix), "%v: nothing is deleted", args)
 	}
+	// #2653: v1's root, whose chunk v2 names, is quiet, as delete takes it
+	// only past orphanQuietPeriod.
+	staleListing(t, nil)
 	out, err = runOut(t, NewDeleteCmd(), v2URL, "--yes", "--allow-dependents", "--allow-dropping-files", "--region", testRegion)
 	require.Error(t, err, out)
 	assert.Equal(t, 1, ExitCode(err))
@@ -198,6 +201,10 @@ func TestDelete_ACopyWarnsOnly(t *testing.T) {
 			})
 			url, args, copied := tc.copyOf(t, e, prefix, kept)
 			originals := e.keys(t, prefix)
+			// #2653: the root of the version prune deleted, whose chunk the
+			// copy names, is quiet, as delete takes it only past
+			// orphanQuietPeriod.
+			staleListing(t, nil)
 			copyID := url[strings.LastIndex(url, "/")+1:]
 
 			out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--dry-run", "--region", testRegion}, args...)...)

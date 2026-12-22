@@ -87,7 +87,12 @@ func TestGhostshipRun_UnsavableBaselineKeepsTheSavedConfig(t *testing.T) {
 // TestGhostshipRun_UnsavablePinRefusesTheCycle: a followed watch path whose
 // pin can't be saved in the baseline is not backed up (#1419). It used to be
 // backed up with a warning, so after a restart the link was pinned afresh,
-// wherever it then pointed (#1359).
+// wherever it then pointed (#1359). #2740: a followed directory is pinned to
+// itself on the first cycle that backs it up, so the config is adopted and
+// saved while the path is missing, and the path is pinned after: as a
+// directory, and then as a link. #2758 review round 2, finding 3: a
+// directory's first pin that can't be saved is warned of, and the directory
+// backed up unpinned, as v0.54.0 did; only a link's pin refuses the cycle.
 func TestGhostshipRun_UnsavablePinRefusesTheCycle(t *testing.T) {
 	f := newFleetPull(t)
 	if runtime.GOOS == "windows" {
@@ -96,30 +101,55 @@ func TestGhostshipRun_UnsavablePinRefusesTheCycle(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	latest := filepath.Join(base, "latest")
+
+	// Adopted and saved while latest is missing: nothing to pin.
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 1, "", latest, true))
+	out, _ := f.runOnce(t, "w1")
+	require.Equal(t, 1, f.status(t, "w1").ConfigVersion, out)
+	assert.Empty(t, f.dirPinsOf(t, "w1"), out)
+	assert.Empty(t, f.rootLinksOf(t, "w1"), out)
+	f.readOnlyBaselineDir(t)
+
+	// latest is a directory, and the baseline can't take its pin to itself:
+	// warned of, and backed up unpinned.
 	require.NoError(t, os.Mkdir(latest, 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(latest, "a.txt"), []byte("cargoship-test 1419 a\n"), 0o600))
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, "a directory whose first pin can't be saved is backed up, as before v0.55.0:\n%s", out)
+	line := logLine(out, "could not save a directory watch path's pin to itself, so it is not pinned")
+	require.NotEmpty(t, line, "and warned of:\n%s", out)
+	assert.Contains(t, line, "level=WARN")
+	assert.True(t, hasAttr(line, "source", latest), line)
+	assert.True(t, hasAttr(line, "baseline", f.baselineFile(t, "w1")), line)
+	assert.Contains(t, line, "permission denied", "the error")
+	assert.Contains(t, line, "a link made there later is pinned as a first pin, wherever it points")
+	assert.Empty(t, logLine(out, dirSelfPin), out)
+	st := f.status(t, "w1")
+	require.Len(t, st.Sources, 1)
+	assert.True(t, st.Sources[0].OK, out)
+	// #2758 review round 3, finding 2: and in the heartbeat, which a fleet
+	// monitor reads.
+	assert.Contains(t, st.Sources[0].Warning, "the directory "+latest+" isn't pinned to itself, since its pin couldn't be "+
+		"saved in this writer's baseline, "+f.baselineFile(t, "w1"))
+	assert.Contains(t, st.Sources[0].Warning, "a link made there later would be pinned as a first pin")
+	assert.Equal(t, []string{filepath.ToSlash(latest)}, sourcePathsUnder(f.e.manifestsUnder(t, "writers/w1")))
+	assert.Empty(t, f.dirPinsOf(t, "w1"))
 
-	// Adopted and saved while latest is a directory: no pin yet.
-	f.publish(t, "w1", "w1", f.linkConfig("w1", 1, "", latest, true))
-	out, err := f.runOnce(t, "w1")
-	require.NoError(t, err, out)
-	require.Len(t, f.e.manifestsUnder(t, "writers/w1"), 1)
-
-	// latest becomes a link, and the baseline can't take the pin.
+	// latest becomes a link, and the baseline can't take that pin either.
 	run2 := filepath.Join(base, "run-2")
 	require.NoError(t, os.Mkdir(run2, 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(run2, "b.txt"), []byte("cargoship-test 1419 b\n"), 0o600))
 	require.NoError(t, os.RemoveAll(latest))
 	require.NoError(t, os.Symlink(run2, latest))
-	f.readOnlyBaselineDir(t)
-
 	out, err = f.runOnce(t, "w1")
 	require.Error(t, err, "a cycle whose pin can't be saved must be refused:\n%s", out)
-	assert.Contains(t, err.Error(), "could not save the pin")
-	st := f.status(t, "w1")
+	assert.Contains(t, err.Error(), "could not save the pin of watch path "+latest+" to "+run2)
+	assert.Contains(t, err.Error(), "after a restart the link would be pinned afresh, wherever it then points")
+	st = f.status(t, "w1")
 	require.Len(t, st.Sources, 1)
 	assert.False(t, st.Sources[0].OK)
-	assert.Len(t, f.e.manifestsUnder(t, "writers/w1"), 1, "run-2 must not be backed up without a saved pin")
+	assert.Equal(t, []string{filepath.ToSlash(latest)}, sourcePathsUnder(f.e.manifestsUnder(t, "writers/w1")),
+		"run-2 must not be backed up without a saved pin")
 }
 
 // TestGhostshipRun_StartupWideningIsLogged pins #1425: a config that widens

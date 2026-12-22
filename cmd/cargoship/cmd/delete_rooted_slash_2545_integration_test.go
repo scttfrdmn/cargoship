@@ -18,8 +18,9 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// The #2545 delete pins run in a versioned bucket, which keeps "/k" and "k"
-// apart (#2142).
+// The #2545 delete pins run in a versioned bucket, which the emulator needed
+// before v0.136.0 to keep "/k" and "k" apart (#2142); it keeps them apart in
+// any bucket now, as S3 does.
 
 // rootSlashUpload2545 makes upload id, which this build stored under prefix,
 // one a sync before v0.44.0 stored for s3://b//prefix/, typed with the

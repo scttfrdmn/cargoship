@@ -43,6 +43,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -80,8 +81,11 @@ var extraFixtureSets = map[string][]string{
 	// under a prefix and strand files at a bucket root, so they write no
 	// archive to read.
 	"v0.44.0": {"compacted", "balanced"},
-	// Format 2.3, the newest release.
-	"v0.51.1": {"chain", "compacted", "balanced", "encrypted"},
+	// Format 2.3, the newest release. It is also the newest whose direct
+	// uploader keyed a file under the prefix as path.Join cleaned it (#2052),
+	// and whose prune compacted such a chain (cleanedSet, #2689): the
+	// second version, or the head, which merges the two before it.
+	"v0.51.1": {"chain", "compacted", "balanced", "encrypted", "cleaned-direct-compacted", "cleaned-direct-compacted-head"},
 }
 
 // fixtureSets returns every set captured for version: the two layouts, then
@@ -112,6 +116,25 @@ func rootedSet(set string) bool {
 func rootedSlashSet(set string) bool {
 	return strings.HasPrefix(set, "rooted-slash-")
 }
+
+// cleanedSet reports whether set is written to s3://bucket/archives//dataset,
+// a prefix path.Join cleans (#2689). A release before v0.52.0 kept the
+// prefix as typed for an upload's manifests, under
+// "archives//dataset/uploads/<id>/", and stored each of a direct upload's
+// files under it as path.Join cleaned it, at
+// "archives/dataset/uploads/<id>/files/<path>" (#2052), so the set's
+// fixture.json records "archives//dataset/" as KeyPrefix and
+// "archives/dataset/" as CleanedKeyPrefix.
+func cleanedSet(set string) bool {
+	return strings.HasPrefix(set, "cleaned-")
+}
+
+// cleanedFixturePrefix is the prefix a cleaned set is written under, and
+// cleanedFixtureKeyPrefix the prefix path.Join cleaned it to.
+const (
+	cleanedFixturePrefix    = fixturePrefix + "//dataset"
+	cleanedFixtureKeyPrefix = fixturePrefix + "/dataset/"
+)
 
 // fixtureSetsEnv names the only sets a generation run captures, separated by
 // spaces, so a set added to a release's corpus is captured without
@@ -294,6 +317,10 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 		}
 		r.prefix = fm.Prefix
 	}
+	if cleanedSet(set) {
+		fm.Prefix, fm.KeyPrefix, fm.CleanedKeyPrefix = cleanedFixturePrefix, cleanedFixturePrefix+"/", cleanedFixtureKeyPrefix
+		r.prefix = fm.Prefix
+	}
 	dest := fmt.Sprintf("s3://%s/%s", bucket, fm.Prefix)
 	src := t.TempDir()
 
@@ -302,7 +329,8 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 	// chosen by DATA SHAPE — file sizes that fall on either side of the
 	// direct-upload heuristic — which every version honors. write asserts the
 	// binary took the layout the shape selects.
-	if set == "direct" || set == "encrypted-direct" || set == "rooted-direct" {
+	if set == "direct" || set == "encrypted-direct" || set == "rooted-direct" || set == "cleaned-direct-compacted" ||
+		set == "cleaned-direct-compacted-head" {
 		fm.Layout = "direct"
 	}
 	if set != "direct" && set != "chunked" {
@@ -334,6 +362,32 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 		}
 		if set == "compacted" {
 			r.prune(t, bucket, fm.UploadIDs)
+		}
+	case "cleaned-direct-compacted", "cleaned-direct-compacted-head":
+		// Three direct syncs, then the prune that compacts the second: it
+		// merges the first's data.bin into it, at the first's key under the
+		// prefix as path.Join cleaned it, and removes the first's manifest.
+		// #2689 review round 4: cleaned-direct-compacted-head's prune keeps
+		// the head alone, so it compacts the head, which merges the first's
+		// data.bin and the second's notes.txt, each at its own version's key
+		// there, and removes both their manifests.
+		want = map[string][]byte{}
+		for v := 1; v <= len(directChainVersions); v++ {
+			for name, content := range writeDirectChainVersion(t, src, v) {
+				want[name] = content
+			}
+			fm.UploadIDs = append(fm.UploadIDs, r.write(t, bucket, "direct",
+				"sync", src, dest, "--region", "us-east-1"))
+		}
+		keep := 2
+		if set == "cleaned-direct-compacted-head" {
+			keep = 1
+		}
+		r.pruneKeepLast(t, bucket, fm.UploadIDs, keep)
+		for _, id := range fm.UploadIDs {
+			if len(listKeys(t, bucket, cleanedFixtureKeyPrefix+"uploads/"+id+"/files/")) == 0 {
+				t.Fatalf("%s: sync %s stored no file under %s, so it isn't the layout before #2052", r.version, id, cleanedFixtureKeyPrefix)
+			}
 		}
 	case "balanced":
 		want = fixtureSourceFiles(t, src, "chunked")
@@ -390,7 +444,7 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	captureObjectTree(t, bucket, dir, fm.KeyPrefix)
+	captureObjectTree(t, bucket, dir, fm.KeyPrefix, fm.CleanedKeyPrefix)
 	if kmsKeyID != "" {
 		captureKMSKey(t, dir, kmsKeyID)
 	}
@@ -569,14 +623,25 @@ func (r *releaseRun) write(t *testing.T, bucket, layout string, args ...string) 
 // deleted.
 func (r *releaseRun) prune(t *testing.T, bucket string, ids []string) {
 	t.Helper()
-	_, out := r.mustRun(t, "dataset", "prune", fmt.Sprintf("s3://%s/%s", bucket, fixturePrefix),
-		"--dataset-id", ids[0], "--keep-last", "2", "--force", "--region", "us-east-1")
-	manifests := uploadManifests(t, bucket, fixturePrefix)
-	if _, ok := manifests[ids[0]]; ok {
-		t.Fatalf("%s: prune kept the root %s it should have removed\n%s", r.version, ids[0], out)
+	r.pruneKeepLast(t, bucket, ids, 2)
+}
+
+// pruneKeepLast has the release prune the chain in ids to its newest keep
+// versions: the oldest kept is rewritten self-contained, and every version
+// before it is deleted (#2689 review round 4).
+func (r *releaseRun) pruneKeepLast(t *testing.T, bucket string, ids []string, keep int) {
+	t.Helper()
+	_, out := r.mustRun(t, "dataset", "prune", fmt.Sprintf("s3://%s/%s", bucket, r.prefix),
+		"--dataset-id", ids[0], "--keep-last", strconv.Itoa(keep), "--force", "--region", "us-east-1")
+	manifests := uploadManifests(t, bucket, r.prefix)
+	compacted := len(ids) - keep
+	for _, id := range ids[:compacted] {
+		if _, ok := manifests[id]; ok {
+			t.Fatalf("%s: prune kept the version %s it should have removed\n%s", r.version, id, out)
+		}
 	}
-	backup := fmt.Sprintf("%s/uploads/%s/manifest.json.gz.pre-compact.bak", fixturePrefix, ids[1])
-	if !slices.Contains(listKeys(t, bucket, fixturePrefix+"/"), backup) {
+	backup := fmt.Sprintf("%s/uploads/%s/manifest.json.gz.pre-compact.bak", r.prefix, ids[compacted])
+	if !slices.Contains(listKeys(t, bucket, r.prefix+"/"), backup) {
 		t.Fatalf("%s: prune left no %s, so it compacted nothing\n%s", r.version, backup, out)
 	}
 }
@@ -687,6 +752,39 @@ var chainVersions = []map[string]func() []byte{
 	},
 }
 
+// directChainVersions are what each sync of a direct chain changes (#2689):
+// the first writes the direct data, the second rewrites notes.txt, and the
+// third adds more.txt. data.bin is the first's alone, so the head reads it
+// through the version the prune compacted. Every file is small, so each sync
+// takes the direct layout, and a rewrite changes the size as well as the
+// content.
+var directChainVersions = []map[string]func() []byte{
+	{
+		"notes.txt": func() []byte { return []byte("cross-version fixture: plain text\n") },
+		"data.bin":  func() []byte { return pattern(4096, 7) },
+	},
+	{
+		"notes.txt": func() []byte { return []byte("cross-version fixture: plain text, rewritten by the second sync\n") },
+	},
+	{
+		"more.txt": func() []byte { return []byte("cross-version fixture: added by the third sync\n") },
+	},
+}
+
+// writeDirectChainVersion writes version v (from 1) of a direct chain's
+// source tree into dir and returns the files it wrote.
+func writeDirectChainVersion(t *testing.T, dir string, v int) map[string][]byte {
+	t.Helper()
+	files := map[string][]byte{}
+	for name, gen := range directChainVersions[v-1] {
+		files[name] = gen()
+		if err := os.WriteFile(filepath.Join(dir, name), files[name], 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return files
+}
+
 // writeChainVersion writes version v (from 1) of a chain's source tree into
 // dir and returns the files it wrote.
 func writeChainVersion(t *testing.T, dir string, v int) map[string][]byte {
@@ -770,16 +868,23 @@ func listKeys(t *testing.T, bucket, prefix string) []string {
 
 // captureObjectTree copies every object in bucket to dir, preserving key paths
 // so the tree can be replayed verbatim later. Each key must start with
-// keyPrefix, which is cut from its path (fixtureManifest.KeyPrefix), and the
-// rest of it must be a path that holds every segment of the key: one with an
-// empty segment would be replayed at another key.
-func captureObjectTree(t *testing.T, bucket, dir, keyPrefix string) {
+// keyPrefix, which is cut from its path (fixtureManifest.KeyPrefix), or with
+// cleanedKeyPrefix when it isn't "", which is cut from its path under
+// objects-cleaned/ (fixtureManifest.CleanedKeyPrefix, #2689), and the rest of
+// it must be a path that holds every segment of the key: one with an empty
+// segment would be replayed at another key.
+func captureObjectTree(t *testing.T, bucket, dir, keyPrefix, cleanedKeyPrefix string) {
 	t.Helper()
 	ctx := context.Background()
 	client := fixtureS3Client()
 
 	for _, key := range listKeys(t, bucket, "") {
+		tree := "objects"
 		rel, ok := strings.CutPrefix(key, keyPrefix)
+		if !ok && cleanedKeyPrefix != "" {
+			tree = cleanedObjectsDir
+			rel, ok = strings.CutPrefix(key, cleanedKeyPrefix)
+		}
 		if !ok || rel == "" || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") || strings.Contains(rel, "//") {
 			t.Fatalf("can't capture the key %q under the key prefix %q: a file path would lose a segment of it", key, keyPrefix)
 		}
@@ -794,7 +899,7 @@ func captureObjectTree(t *testing.T, bucket, dir, keyPrefix string) {
 
 		// The upload ID is part of the key, so keys are stored relative to
 		// the bucket root and replayed as-is.
-		dest := filepath.Join(dir, "objects", filepath.FromSlash(rel))
+		dest := filepath.Join(dir, tree, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 			t.Fatal(err)
 		}

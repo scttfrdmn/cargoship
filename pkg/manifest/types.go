@@ -458,6 +458,21 @@ type FileEntry struct {
 	// while holding older versions' files. Not serialized.
 	cleanedKey bool
 
+	// ancestorKey is whether S3Key is where a direct upload before #2052
+	// stored a file of an upload a dataset prune before v0.52.0 merged into
+	// the version it compacted, the dataset's root or a version between,
+	// which that version names with its SHA-256, and the read that loaded
+	// that version found no dataset at the prefix as path.Join cleaned it
+	// that could own the key (markCompactedAncestors, #2689). Every reader
+	// checks such a file against its SHA-256, with verification off too
+	// (#2689 review round 5). ancestorErr, with ancestorKey
+	// false, is why such a read couldn't tell, or (#2689 review round 10)
+	// found such a dataset: the key is read under the prefix as typed, and
+	// the readers refuse it with ancestorErr. MergeChain keeps both, as it keeps the version's other
+	// fields of the entry. Not serialized.
+	ancestorKey bool
+	ancestorErr error
+
 	// recordedIn is the prefix and bucket the version that recorded this
 	// entry records, when they aren't those of the manifest the entry is read
 	// through (#2151). MergeChain sets it, as it sets fullKey: the merged
@@ -515,6 +530,26 @@ type CompactionRecord struct {
 	CompactedAt time.Time `json:"compacted_at"`
 	// CargoshipVersion is the release that built it, such as "0.55.0".
 	CargoshipVersion string `json:"cargoship_version"`
+	// NewestCreatedAt is the newest CreatedAt of the versions it merged, its
+	// own included, and of what a compaction among them recorded here
+	// (#2706). A read by date (dataset --as-of) counts a version from the
+	// newest CreatedAt of it and its ancestors (#1640), and a compaction
+	// keeps its own CreatedAt but has no ancestors: after a writer's clock
+	// stepped back, it was counted from before a change it merged, so a
+	// date between them took it. Zero, and omitted, on a compaction a
+	// release before v0.55.0 stored, which is counted from its CreatedAt.
+	NewestCreatedAt time.Time `json:"newest_created_at,omitzero"`
+}
+
+// NewestCreatedAt is the newest time m records a change of: its CreatedAt,
+// or, in a compaction that records a later one, the newest CreatedAt of the
+// versions it merged (CompactionRecord.NewestCreatedAt, #2706).
+func (m *Manifest) NewestCreatedAt() time.Time {
+	at := m.CreatedAt
+	if m.Compaction != nil && m.Compaction.NewestCreatedAt.After(at) {
+		at = m.Compaction.NewestCreatedAt
+	}
+	return at
 }
 
 // ChunkEntry represents a single chunk (tar.zst archive) in the manifest
@@ -538,18 +573,18 @@ type ChunkEntry struct {
 	Checksum string `json:"checksum,omitempty"` // SHA256 of compressed archive
 
 	// WrittenBy is the CargoShip release whose upload wrote the chunk, such
-	// as "0.55.0" (the pipeline's uploader). Such a chunk's UncompressedSize
-	// is the file bytes archived (#1820), and its files' entries record the
-	// sizes they were archived at (#910), so a restore and a deep verify
-	// bound its decode by them (#2701). It is absent from a chunk an earlier
-	// release wrote, and from one balance wrote, whose decode isn't bounded:
-	// no manifest records which release wrote one before it, and before #910
-	// (v0.42.0) a file that grew after the scan could be stored whole, past
-	// every size its manifest records (the #2716 review, round 2). It is
-	// absent from a chunk holding an archive padding member too, which
-	// UncompressedSize doesn't count (round 3). A compaction keeps the field
-	// as its chunks record it, where it records its own format Version over
-	// theirs (ChunkEntry.WriterVersion).
+	// as "0.55.0" (the pipeline's uploader), or whose balance did (#2725).
+	// Such a chunk's UncompressedSize is the file bytes archived (#1820), and
+	// its files' entries record the sizes they were archived at (#910), so a
+	// restore and a deep verify bound its decode by them (#2701). It is
+	// absent from a chunk an earlier release wrote, a balance's included,
+	// whose decode isn't bounded: no manifest records which release wrote
+	// one before it, and before #910 (v0.42.0) a file that grew after the
+	// scan could be stored whole, past every size its manifest records (the
+	// #2716 review, round 2). It is absent from a chunk holding an archive
+	// padding member too, which UncompressedSize doesn't count (round 3). A
+	// compaction keeps the field as its chunks record it, where it records
+	// its own format Version over theirs (ChunkEntry.WriterVersion).
 	WrittenBy string `json:"written_by,omitempty"`
 
 	// Frames is the random-access frame index for this chunk (format 2.1, #436).

@@ -23,6 +23,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/internal/zstdlimit"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -61,6 +62,15 @@ type SourceChunk struct {
 	Size          int64               // its size in bytes
 	LastModified  time.Time           // when it was written: its minimum storage duration counts from here
 	Vacated       bool                // no file references it after the moves, so it is deleted once the new manifest is stored
+	// SSE and SSEKMSKeyID are how S3 reported it encrypted, and its KMS key
+	// for SSE-KMS; Headed is set when HeadObject found it so
+	// (InspectSourceChunks). balance judges by them, before it writes,
+	// whether the files it moves out of it would leave a KMS key, with no
+	// HEAD of its own (the #2641 review, round 7, 3). A SourceChunk built
+	// otherwise isn't Headed.
+	SSE         types.ServerSideEncryption
+	SSEKMSKeyID string
+	Headed      bool
 }
 
 // Archived reports whether c can't be read until it is restored: a GLACIER or
@@ -1017,6 +1027,9 @@ func InspectSourceChunks(ctx context.Context, client *s3.Client, bucket string, 
 			Size:          aws.ToInt64(head.ContentLength),
 			LastModified:  aws.ToTime(head.LastModified),
 			Vacated:       !referenced[key],
+			SSE:           head.ServerSideEncryption,
+			SSEKMSKeyID:   aws.ToString(head.SSEKMSKeyId),
+			Headed:        true,
 		}
 		if sc.Class == "" {
 			sc.Class = types.StorageClassStandard // S3 reports no class for STANDARD
@@ -1089,8 +1102,8 @@ func RebalanceStorageClass(sources []SourceChunk) (types.StorageClass, error) {
 // downloadAndExtractFiles downloads a chunk from S3 and extracts specific files.
 // The chunk is read at chunkKey, resolved under the manifest's prefix, or at
 // the first of alts that holds it (getChunkObject), and the key it was read at
-// is returned with the files.
-func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, chunkKey string, alts []string, filesToExtract []manifest.FileEntry, compressionType string) ([]extractedFile, string, error) {
+// is returned with the files. Its decode is bounded by bound (#2725).
+func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, chunkKey string, alts []string, filesToExtract []manifest.FileEntry, compressionType string, bound manifest.ChunkDecodeBound) ([]extractedFile, string, error) {
 	// Build file lookup map
 	fileMap := make(map[string]manifest.FileEntry)
 	for _, file := range filesToExtract {
@@ -1127,8 +1140,12 @@ func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, c
 		return nil, "", fmt.Errorf("unsupported compression type: %s", compressionType)
 	}
 
-	// Extract files from tar archive
-	tarReader := tar.NewReader(decompressor)
+	// Extract files from tar archive. #2725: every member is decoded, those
+	// not moved included, so the decode is bounded by what the manifest
+	// records the chunk holds, as restore's is (#2701): a chunk of zstd RLE
+	// blocks decoded to terabytes. One that decodes past it isn't the chunk
+	// recorded, and fails the balance before anything is written.
+	tarReader := tar.NewReader(bound.Reader(decompressor))
 	var extracted []extractedFile
 
 	for {
@@ -1296,6 +1313,9 @@ func createAndUploadChunk(ctx context.Context, s3Client *s3.Client, bucket strin
 		// Whole-object SHA-256, as the uploader records for unframed chunks, so
 		// verify --deep and restore's size check can trust this chunk too.
 		Checksum: hex.EncodeToString(sum[:]),
+		// #2725: the release that wrote it, as Builder.AddChunk records an
+		// upload's, so its decode is bounded by the sizes above (#2701).
+		WrittenBy: version.Version,
 	}
 
 	return chunk, nil
@@ -1329,6 +1349,7 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 	sourceChunkKeys := make(map[string]sourceRead)
 	at := chunkKeys(m)
 	stored := manifest.NewStoredUploads(config.S3Client, config.Bucket)
+	bounds := manifest.NewChunkDecodeBounds(m) // #2725
 
 	for _, recorded := range slices.Sorted(maps.Keys(movesBySourceChunk)) {
 		moves := movesBySourceChunk[recorded]
@@ -1351,7 +1372,7 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 		// bucket named "uploads" where that release's resolution named it.
 		key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, chunk.S3Key)
 		extracted, found, err := downloadAndExtractFiles(ctx, config.S3Client, config.Bucket,
-			key, at.Alternates(key), filesToExtract, config.CompressionType)
+			key, at.Alternates(key), filesToExtract, config.CompressionType, bounds.Of(chunk.S3Key))
 		if err != nil {
 			return fmt.Errorf("failed to extract files from chunk %s: %w", key, err)
 		}

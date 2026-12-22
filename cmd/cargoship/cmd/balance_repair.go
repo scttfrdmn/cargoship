@@ -26,6 +26,9 @@ type balanceRepairOptions struct {
 	execute bool // store the repair; a dry run otherwise
 	accept  bool // --accept-unresolved
 	json    bool // --format json
+	// store is how each write of the manifest is stored: as it was read, by
+	// a run a trust flag let it through (balanceStoredAs); none otherwise.
+	store []manifest.WriteOption
 	// refused is why --repair --execute would be refused, which a dry run
 	// says, and exits 1 (the review of #2665, round 5); nil for none. Round
 	// 6, finding 3: only a repair that changes the manifest is refused, as
@@ -49,8 +52,9 @@ type balanceRepairReport struct {
 // it writes no chunk and deletes none, and it doesn't rebalance, so they
 // would be accepted and ignored. Without --repair, it refuses --yes and
 // --tag-chunks without --execute (#2213), for the same reason, and
-// --accept-unresolved without --execute or --dry-run, which check the
-// upload (#2450): the analysis checks nothing.
+// --accept-unresolved, --trust-plaintext-manifest and --trust-manifest-key
+// without --execute or --dry-run, which check the upload (#2450, #2614): the
+// analysis checks nothing.
 func refuseBalanceRepairFlags(cmd *cobra.Command) error {
 	repair, _ := cmd.Flags().GetBool("repair")
 	if !repair {
@@ -60,6 +64,12 @@ func refuseBalanceRepairFlags(cmd *cobra.Command) error {
 		// and below.
 		if len(askingFlags(cmd, "accept-unresolved")) > 0 && !execute && !dryRun {
 			return fmt.Errorf("%w: --accept-unresolved goes with --repair, --execute or --dry-run", ErrUsage)
+		}
+		for _, flag := range []string{"trust-plaintext-manifest", "trust-manifest-key"} {
+			if cmd.Flags().Changed(flag) && !execute && !dryRun {
+				return fmt.Errorf("%w: --%s goes with --repair, --execute or --dry-run, which judge the upload's "+
+					"manifests; the analysis judges none", ErrUsage, flag)
+			}
 		}
 		// #2213: they are --execute's. The analysis and a dry run write no
 		// chunk and delete none, so `balance URL --yes --tag-chunks` did
@@ -101,7 +111,7 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 		// #2063 review round 1, L4: a stored repair marks the version, so a
 		// rerun has nothing to repair, but a pre-#1012 copy whose removal
 		// failed after the store is removed now.
-		if err := removeLegacyRepairCopies(ctx, text, s3Client, m, src, bucket, ""); err != nil {
+		if err := removeLegacyRepairCopies(ctx, text, s3Client, m, src, bucket, "", opt.store); err != nil {
 			return err
 		}
 	}
@@ -126,7 +136,8 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 	state, stored := repairDry, false
 	if opt.execute && r.Changed() {
 		var serr error
-		if stored, serr = storeRepairedManifest(ctx, text, errOut, s3Client, kmsClient, m, src, bucket, prefix, before); serr != nil {
+		if stored, serr = storeRepairedManifest(ctx, text, errOut, s3Client, kmsClient, m, src, bucket, prefix, before,
+			opt.store); serr != nil {
 			state = repairNotStored
 			if stored {
 				state = repairStored // what failed came after the store
@@ -303,9 +314,11 @@ func printRepairOutcome(w io.Writer, m *manifest.Manifest, r *manifest.Rebalance
 // review round 7). The manifest is then read back, and each entry the
 // repair changed, and its mark, must be stored as written. before is m's
 // files before the repair. stored is whether the repaired manifest is
-// stored, an error or not.
+// stored, an error or not. Each write of it is stored as store says
+// (balanceRepairOptions.store).
 func storeRepairedManifest(ctx context.Context, w, errOut io.Writer, s3Client *s3.Client, kmsClient *kms.Client,
-	m *manifest.Manifest, src manifest.ManifestSource, bucket, prefix string, before []manifest.FileEntry) (stored bool, err error) {
+	m *manifest.Manifest, src manifest.ManifestSource, bucket, prefix string, before []manifest.FileEntry,
+	store []manifest.WriteOption) (stored bool, err error) {
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
 	if !src.GuardsWriteOf(m, false) {
 		_, _ = fmt.Fprintf(errOut, "Warning: S3 gave no ETag for the manifest s3://%s/%s, so this repair can't check "+
@@ -315,7 +328,8 @@ func storeRepairedManifest(ctx context.Context, w, errOut io.Writer, s3Client *s
 	p("📤 Storing the repaired manifest...\n")
 	var sent manifest.SentObject
 	var ours manifest.ManifestSource
-	if werr := m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(src), manifest.RecordSent(&sent)); werr != nil {
+	if werr := m.UploadToS3(ctx, s3Client, true, append([]manifest.WriteOption{manifest.IfUnchanged(src),
+		manifest.RecordSent(&sent)}, store...)...); werr != nil {
 		switch {
 		case errors.Is(werr, manifest.ErrManifestChanged) && manifest.IsNotFound(werr):
 			// #2063 review round 1, L5: a prune deletes the manifest of a
@@ -346,7 +360,7 @@ func storeRepairedManifest(ctx context.Context, w, errOut io.Writer, s3Client *s
 	ctx, cancelGrace := pipeline.GraceContext(ctx)
 	defer cancelGrace()
 
-	if err := removeLegacyRepairCopies(ctx, w, s3Client, m, ours, bucket, "repaired, but "); err != nil {
+	if err := removeLegacyRepairCopies(ctx, w, s3Client, m, ours, bucket, "repaired, but ", store); err != nil {
 		return true, err
 	}
 	return true, checkRepairedManifest(ctx, s3Client, kmsClient, m, bucket, prefix, before)
@@ -359,16 +373,17 @@ func storeRepairedManifest(ctx context.Context, w, errOut io.Writer, s3Client *s
 // calls it too, so a removal that failed after the store is done then (#2063
 // review round 1, L4). A copy S3 stored after m is kept, and it says why: a
 // release before v0.44.0 may have stored it since, as the only manifest that
-// names its chunks (#2063 review round 2, R4). lead begins each error.
+// names its chunks (#2063 review round 2, R4). lead begins each error, and
+// store says how m is stored again (balanceRepairOptions.store).
 func removeLegacyRepairCopies(ctx context.Context, w io.Writer, s3Client *s3.Client, m *manifest.Manifest,
-	ours manifest.ManifestSource, bucket, lead string) error {
+	ours manifest.ManifestSource, bucket, lead string, store []manifest.WriteOption) error {
 	current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
 	// #2096 review, L2: restoring is whether m is being stored again, so a
 	// failure of that write isn't said to be one to remove the copy.
 	var restoring bool
 	restore := func(ctx context.Context) error {
 		restoring = true
-		return m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours))
+		return m.UploadToS3(ctx, s3Client, true, append([]manifest.WriteOption{manifest.IfUnchanged(ours)}, store...)...)
 	}
 	var kept []pipeline.KeptLegacyManifest
 	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current, restore,

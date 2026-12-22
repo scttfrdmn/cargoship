@@ -221,10 +221,10 @@ func signalName(sig os.Signal) string {
 	return sig.String()
 }
 
-// signalHandler is how upload, resume, create upload, balance --execute,
-// sync and migrate (#2314) catch SIGINT and SIGTERM: cancelOnSignal, which a
-// test swaps for a handler whose signal it delivers when it chooses (#2038
-// review).
+// signalHandler is how upload, resume, create upload, balance (a dry run
+// too, the #2641 review, round 7), sync and migrate (#2314) catch SIGINT and
+// SIGTERM: cancelOnSignal, which a test swaps for a handler whose signal it
+// delivers when it chooses (#2038 review).
 var signalHandler = cancelOnSignal
 
 // cancelOnSignal returns a context that SIGINT or SIGTERM cancels, a function

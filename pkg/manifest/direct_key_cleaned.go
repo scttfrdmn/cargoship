@@ -1,8 +1,20 @@
 package manifest
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"path"
+	"slices"
 	"strings"
+	"sync"
+	"weak"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 )
 
 // directFilesDir is the directory a direct upload's files sit in under its
@@ -24,6 +36,14 @@ func cleanedPrefix(prefix string) string {
 		return c
 	}
 	return ""
+}
+
+// cleanedPath returns prefix as path.Join cleans it into a key, trimmed of
+// slashes, whether or not that is another prefix than prefix as typed (as
+// cleanedPrefix has it): "x/y" for "x//y", "/x/y/", "x/./y" and "x/y", and
+// "" for one that cleans to the bucket root (#2689 review round 10, 3).
+func cleanedPath(prefix string) string {
+	return strings.TrimPrefix(path.Clean("/"+NormalizePrefix(prefix)), "/")
 }
 
 // CleanedPrefix returns prefix as path.Join cleaned it into a direct upload's
@@ -126,9 +146,16 @@ func plainPath(rel string) bool {
 // another upload's ID and path, so delete, prune and lifecycle act on such a
 // key only when no manifest is stored in its root (ObjectKeys.InCleanedPrefix).
 func cleanedFileKey(m *Manifest, f *FileEntry) bool {
+	return cleanedFileKeyOf(m, f, m.UploadID)
+}
+
+// cleanedFileKeyOf reports whether f, an entry of m, records the key the
+// direct uploader before #2052 stored a file of upload id at under m's
+// prefix as path.Join cleaned it (cleanedFileKey, for m's own upload ID).
+func cleanedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 	// Before v0.31.0 (format 2.1) the key was "<cleaned>/<path>" (fullKeys).
 	c := cleanedPrefix(m.Prefix)
-	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || fullKeys(m) || !IsUploadIDSegment(m.UploadID) {
+	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || fullKeys(m) || !IsUploadIDSegment(id) {
 		return false
 	}
 	rel, ok := uploaderPath(m.SourcePath, f.Path)
@@ -136,9 +163,554 @@ func cleanedFileKey(m *Manifest, f *FileEntry) bool {
 		return false
 	}
 	key := strings.TrimLeft(f.S3Key, "/")
-	root := c + "/" + uploadsDir + m.UploadID + "/"
+	root := c + "/" + uploadsDir + id + "/"
 	return key == root+directFilesDir+rel || key == root+rel
 }
+
+// compactedAncestorKey returns the upload ID of the root f's key is in, and
+// ok, when f, an entry of m, records the key the direct uploader before
+// #2052 stored a file of another upload at, under m's prefix as path.Join
+// cleaned it (mergedFileKeyOf), with the SHA-256 of its bytes
+// (recordsSHA256), and m is a version a dataset prune compacted: a full
+// version of a dataset whose root is another upload, with no parent (#2689).
+// A prune before v0.52.0 merged the entries of the versions it removed into
+// the version it compacted, keys and all, and removed their manifests, so
+// only the compacted version names their files: the root's, and those of
+// each version between the root and it.
+//
+// #2689 review round 4: it took only the root's, m.DatasetID, so a prune that
+// kept the newest of three syncs left the second's files read under the
+// prefix as typed, where nothing was stored. It takes any upload ID's root
+// in the cleaned prefix's uploads/ tree now, which is no wider: a manifest
+// planted under the prefix as typed can name any root there as its
+// dataset's anyway. m's own root is cleanedFileKey's, read under #2088
+// review H1's binding.
+//
+// #2689 review round 5: what binds such a file to m is the SHA-256 m records
+// for it, which every reader checks the bytes it reads there against, with
+// verification off too (markCompactedAncestors). One with none is read
+// under the prefix as typed, as every other key of m is.
+func compactedAncestorKey(m *Manifest, f *FileEntry) (id string, ok bool) {
+	if m.PreviousManifestID != "" || !recordsSHA256(m, f) {
+		return "", false
+	}
+	return mergedUploadKey(m, f)
+}
+
+// recordsSHA256 reports whether f, an entry of m, records the SHA-256 of
+// its file's bytes: m records the sha256 algorithm, and f a checksum of 64
+// hex digits.
+func recordsSHA256(m *Manifest, f *FileEntry) bool {
+	if m.ChecksumAlgorithm != ChecksumAlgorithmSHA256 || len(f.Checksum) != 2*sha256.Size {
+		return false
+	}
+	_, err := hex.DecodeString(f.Checksum)
+	return err == nil
+}
+
+// mergedUploadKey is compactedAncestorKey of m whatever parent and checksum
+// it records: of m as a compaction of it is written, with no parent
+// (UnrecordableCleanedKeys).
+func mergedUploadKey(m *Manifest, f *FileEntry) (id string, ok bool) {
+	c := cleanedPrefix(m.Prefix)
+	if c == "" || m.DatasetID == m.UploadID || !IsUploadIDSegment(m.DatasetID) || !IsUploadIDSegment(m.UploadID) {
+		return "", false
+	}
+	rest, found := strings.CutPrefix(strings.TrimLeft(f.S3Key, "/"), c+"/"+uploadsDir)
+	if !found {
+		return "", false
+	}
+	id, _, _ = strings.Cut(rest, "/")
+	if id == m.UploadID || !mergedFileKeyOf(m, f, id) {
+		return "", false
+	}
+	return id, true
+}
+
+// mergedFileKeyOf reports whether f, an entry of m, records a key the
+// direct uploader before #2052 stored a file of upload id at, under m's
+// prefix as path.Join cleaned it: one in that upload's files/ directory
+// there, by a path with no ".", ".." or empty segment, or as cleanedFileKeyOf
+// has it. For a --enable-dedup duplicate, a key directly in the upload's root
+// by such a path is one too, as v0.31.0 to v0.43.x keyed a file, with no
+// files/.
+//
+// #2689 review round 5, 3: it was cleanedFileKeyOf alone, which takes the
+// path the file's key ends in from m's source root. A prune merges versions
+// whatever source each was synced from, so the file of one synced from
+// another path, /data/src/sub/a.txt from /data/src into a version synced
+// from /mnt/src, wasn't recognised, and was read under the prefix as typed,
+// where nothing was stored. The files/ directory holds an upload's files
+// alone, and the checksum binds the bytes (compactedAncestorKey).
+//
+// #2689 review round 7: the key's path also had to end in the base name of
+// f's path, so an entry that names another file's object wasn't recognised,
+// and was read under the prefix as typed. A direct upload from v0.31.0 to
+// v0.50.x with --enable-dedup records each duplicate with the key of the
+// file whose content it has (Builder.PatchDuplicateLocations), and stores no
+// object of its own. v0.51.0 stopped that: --enable-dedup packs an upload
+// into chunks (#1461). The SHA-256 binds the bytes, whichever file's object
+// holds them. In a root of v0.31.0 to v0.43.x, which holds the upload's
+// chunks and manifests beside its files, only a duplicate is read by a key
+// that isn't its own path's (cleanedFileKeyOf).
+func mergedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
+	if cleanedFileKeyOf(m, f, id) {
+		return true
+	}
+	c := cleanedPrefix(m.Prefix)
+	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || fullKeys(m) || !IsUploadIDSegment(id) {
+		return false
+	}
+	root := c + "/" + uploadsDir + id + "/"
+	key := strings.TrimLeft(f.S3Key, "/")
+	if rel, ok := strings.CutPrefix(key, root+directFilesDir); ok {
+		return plainPath(rel)
+	}
+	rel, ok := strings.CutPrefix(key, root)
+	return ok && f.IsDuplicate && plainPath(rel)
+}
+
+// markCompactedAncestors marks each entry of m that records the file of an
+// upload a prune merged into it, its dataset's root or a version between,
+// where a direct upload before #2052 stored it (compactedAncestorKey), so it
+// is read there (ObjectKeys), unless an upload's manifest is stored under
+// the prefix as path.Join cleaned m's, or under it with a leading slash,
+// where a release before v0.44.0 stored a dataset at it
+// (cleanedPrefixHoldsUpload, #2689 review round 3). #2088 review H1 reads
+// such a key only for m's own upload ID: a manifest's upload ID and dataset
+// ID aren't bound to where it is read from, and the cleaned prefix's
+// uploads/ tree is that of the dataset stored there, whose compacted version
+// names the files of the versions it merged, in roots that hold no manifest
+// any more. A manifest planted under the prefix as typed could claim any of
+// them as its own dataset's. A real dataset under x//y stored before v0.52.0
+// has only files under x/y.
+//
+// A LIST that fails leaves them unmarked, so they are read under the prefix
+// as typed, as every other key of m is, and its error (compactedRootError)
+// goes with the key each resolves to there, which ObjectKeys.CompactedRootErr
+// returns: restore, browse, verify, download, restore jobs download and
+// shell refuse such a file with it before they read anything, naming the
+// listing and the permission, where they got a 404 in place of S3's refusal
+// (#2689 review, 2). #2689 review round 2: such a LIST marked them, so a
+// reader that didn't ask CompactedRootErr read them where their upload
+// stored them with (b) never checked: download, restore jobs download and shell
+// read another dataset's file for a manifest planted under the prefix as
+// typed. Unmarked, no reader reaches that key, whether it asks or not.
+//
+// #2689 review round 5: the listing can't tell every such dataset. One
+// synced before v0.52.0 to x/./y, or x///y, keeps its manifests under that
+// spelling, which path.Join cleans to x/y too, and there is no end of those;
+// an upload stored at x/y that hasn't saved its first manifest (#1691) has
+// none. A manifest planted under x//y could claim either's files. So what
+// binds a marked file to m is what is read, not what is listed: only an
+// entry that records the file's SHA-256 is marked (compactedAncestorKey),
+// and every reader checks the bytes it reads there against it, with
+// verification off too: restore, browse, download, restore jobs download
+// and shell's get, cat and head (SelectiveExtractor.digestMismatch), and
+// verify --deep (DeepVerifier.VerifyFiles), which reads them through the
+// chain's merged view as restore does. verify without --deep reads no data,
+// as for any upload, and says how many there are (MergedFileCount, #2689
+// review round 6). A planter who
+// can't read the file can't record its SHA-256, which no ETag gives; one
+// who can could copy its bytes under x//y anyway. The listing stays, as a
+// first filter that reads nothing of a dataset it finds.
+//
+// #2689 review round 9, 2: m read from readPrefix, another prefix than it
+// records (once each is cleaned, cleanedPath: review round 10, 3), is a copy, and ObjectKeys.Key reads every key of it under
+// readPrefix as typed, a marked file's with them: x/y/uploads/<id>/… of a
+// version recording x//y at z//w/uploads/<id>/…, the prefix the copy is
+// read from, as every other file of it. No uploads/ tree of the prefix it
+// records, cleaned, is read, so none is listed: the listing refused a
+// role allowed s3:ListBucket on the prefix it reads alone, with "Allow
+// s3:ListBucket … x/y/uploads/", files it reads under that prefix. The
+// SHA-256 binds them as before.
+//
+// #2689 review round 10, 2: a file the listing leaves unmarked, as an
+// upload's manifest is stored under the cleaned prefix, is refused with why
+// (compactedRootHeldError), naming that manifest, as one is when the
+// listing fails: it was left unmarked without a word, and read under the
+// prefix as typed, where nothing was stored, so restore failed with a bare
+// 404.
+//
+// #2689 review round 12: m read from the prefix it records as path.Join
+// cleaned it, x/y, NormalizePrefix(readPrefix) == cleanedPrefix(m.Prefix),
+// a copy of the dataset at x//y to x/y, reads the marked files at their
+// keys under x/y, where the copy stores them, and nothing is listed for
+// them, as for a read from another prefix. Since review round 10, 3, that
+// read was listed: it found the copy's own manifests, the version read's
+// or a newer version's of it, or failed for a role allowed s3:ListBucket on
+// x/y/ alone, without /x/y/uploads/, and refused every marked file, which
+// v0.54.0 read there. The SHA-256 the version records binds what is read
+// there: bytes that match it are the file's, whoever stored them. A read
+// from x//y, x/./y or any other prefix that cleans to x/y is still listed.
+func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) {
+	var marked []int
+	var roots []string
+	for i := range m.Files {
+		if id, ok := compactedAncestorKey(m, &m.Files[i]); ok {
+			marked, roots = append(marked, i), append(roots, id)
+		}
+	}
+	if len(marked) == 0 {
+		return
+	}
+	// A read from another prefix. #2689 review round 10, 3: as path.Join
+	// cleans each. One from x/./y, for a version recording x//y, reads the
+	// marked files in the tree the listing checks, so it is listed:
+	// compared as typed, it was taken for another prefix. Review round 12:
+	// one from x/y itself, or /x/y/, which reads them where a copy of the
+	// dataset to x/y stores them, isn't.
+	cleaned := cleanedPrefix(m.Prefix)
+	if cleanedPath(readPrefix) != cleanedPath(m.Prefix) || NormalizePrefix(readPrefix) == cleaned {
+		for _, i := range marked {
+			m.Files[i].ancestorKey = true
+		}
+		return
+	}
+	held, err := cachedPrefixHoldsUpload(ctx, c, bucket, cleaned)
+	for j, i := range marked {
+		switch {
+		case err != nil:
+			m.Files[i].ancestorErr = &compactedRootError{bucket: bucket, cleaned: cleaned, version: m.UploadID,
+				root: roots[j], err: err}
+		case held != "":
+			m.Files[i].ancestorErr = &compactedRootHeldError{bucket: bucket, cleaned: cleaned, version: m.UploadID,
+				root: roots[j], manifest: held}
+		default:
+			m.Files[i].ancestorKey = true
+		}
+	}
+}
+
+// sharedAncestorKeys returns the keys of m's files a prune before v0.52.0
+// merged into it from other uploads (FileEntry.ancestorKey) that an entry
+// with no such binding records too: a file, of m's own version or of
+// another of its chain, read as typed, or a chunk (#2689 review round 8).
+//
+// ObjectKeys resolves a key, not an entry: once a merged file's key is
+// read where its upload stored it, every entry that records that key is.
+// So a manifest planted with a merged entry, given any 64 hex digits for a
+// checksum, beside an entry with no checksum and the same key had restore
+// of the second read the other dataset's object unchecked, which
+// digestMismatch checks only for a merged file or one with a checksum. A
+// shared key is read as typed for each of them, where nothing was stored.
+// A real version records each of its files at a key of its own
+// (DirectUploaderStage.claimKey, #1335), and a --enable-dedup duplicate is
+// a merged file itself (mergedFileKeyOf).
+func sharedAncestorKeys(m *Manifest) map[string]bool {
+	var merged map[string]bool
+	for i := range m.Files {
+		if f := &m.Files[i]; f.ancestorKey && f.S3Key != "" {
+			if merged == nil {
+				merged = map[string]bool{}
+			}
+			merged[f.S3Key] = true
+		}
+	}
+	if merged == nil {
+		return nil
+	}
+	shared := map[string]bool{}
+	for i := range m.Files {
+		f := &m.Files[i]
+		if merged[f.S3Key] && !f.ancestorKey && !f.cleanedKey && !cleanedFileKey(m, f) {
+			shared[f.S3Key] = true
+		}
+	}
+	for i := range m.Chunks {
+		if merged[m.Chunks[i].S3Key] {
+			shared[m.Chunks[i].S3Key] = true
+		}
+	}
+	return shared
+}
+
+// directMismatch is why the restore of entry, a direct object whose bytes
+// don't match the SHA-256 it records, fails. For a file of an upload a prune
+// before v0.52.0 merged into the version (FileEntry.ancestorKey), it names
+// where it was read, and what a mismatch there means (#2689 review round 5).
+func (se *SelectiveExtractor) directMismatch(entry *FileEntry) error {
+	if !entry.ancestorKey {
+		return fmt.Errorf("checksum mismatch for %s: stored object does not match manifest", entry.Path)
+	}
+	return fmt.Errorf("checksum mismatch for %s: s3://%s/%s, where a direct upload before v0.52.0 stored a file of "+
+		"another upload that a prune before v0.52.0 merged into this version, doesn't match the SHA-256 the version "+
+		"records for it, so it isn't this dataset's file, or it changed. This check is made with --no-verify too (#2689)",
+		entry.Path, se.objectBucket(), strings.TrimLeft(entry.S3Key, "/"))
+}
+
+// MergedFileCount returns how many files of m, a version or a chain's
+// merged view (MergeChain), a prune before v0.52.0 merged into it from
+// another upload, and are read where a direct upload before v0.52.0 stored
+// them (FileEntry.ancestorKey). Only their SHA-256 binds them to the
+// dataset, which every reader checks them against (markCompactedAncestors),
+// and verify --deep checks them with the rest of the data (VerifyFiles).
+// verify without --deep reads no data, and gives this count (#2689 review
+// round 6).
+func MergedFileCount(m *Manifest) int {
+	n, shared := 0, sharedAncestorKeys(m)
+	for i := range m.Files {
+		if f := &m.Files[i]; f.ancestorKey && !shared[f.S3Key] {
+			n++
+		}
+	}
+	return n
+}
+
+// compactedRootError is why a read can't tell whether the files of an
+// upload a prune merged into a compacted version, root, where a direct
+// upload before #2052 stored them, are its dataset's
+// (markCompactedAncestors): the listing of the uploads/ trees of the prefix
+// as path.Join cleaned it failed.
+type compactedRootError struct {
+	bucket, cleaned string
+	version, root   string
+	err             error
+}
+
+func (e *compactedRootError) Error() string {
+	trees := compactedRootTrees(e.cleaned)
+	last := len(trees) - 1
+	return fmt.Sprintf("can't read the files of upload %s that version %s names, under s3://%s/%s%s/, where a "+
+		"direct upload before v0.52.0 stored them and a prune before v0.52.0 merged them into that version: they "+
+		"are read there only when no dataset is stored at %s, nor at /%s, where a release before v0.44.0 stored one "+
+		"for s3://%s//%s, and listing there failed: %v. Allow s3:ListBucket on s3://%s for the prefixes %s and %s (#2689)",
+		e.root, e.version, e.bucket, trees[0], e.root, e.cleaned, e.cleaned, e.bucket, e.cleaned, e.err, e.bucket,
+		strings.Join(trees[:last], ", "), trees[last])
+}
+
+func (e *compactedRootError) Unwrap() error { return e.err }
+
+// compactedRootHeldError is why a read doesn't read the files of an upload
+// a prune merged into a compacted version, root, where a direct upload
+// before #2052 stored them, under the prefix as path.Join cleaned it: an
+// upload's manifest is stored at manifest, in one of the uploads/ trees
+// compactedRootTrees lists, so a dataset is stored there that may own them
+// (markCompactedAncestors, #2689 review round 10, 2).
+type compactedRootHeldError struct {
+	bucket, cleaned         string
+	version, root, manifest string
+}
+
+func (e *compactedRootHeldError) Error() string {
+	files := UploadsPrefix(e.cleaned) + e.root + "/"
+	return fmt.Sprintf("can't read the files of upload %s that version %s names, under s3://%s/%s, where a direct "+
+		"upload before v0.52.0 stored them and a prune before v0.52.0 merged them into that version: an upload's "+
+		"manifest is stored at s3://%s/%s, so a dataset stored at the prefix %s may own them, and they are read "+
+		"there only when none is. Restore the version's other files by path; these are under s3://%s/%s, and the "+
+		"version records the SHA-256 of each (#2689)",
+		e.root, e.version, e.bucket, files, e.bucket, e.manifest, e.cleaned, e.bucket, files)
+}
+
+// CompactedRootErr returns the error a restore of targets is refused with,
+// before it reads or requests anything, when one of the files it restores is
+// a file of an upload a prune merged into a compacted version whose read
+// couldn't tell whether it is the dataset's (ObjectKeys.CompactedRootErr,
+// #2689 review, 2), and nil otherwise.
+func (se *SelectiveExtractor) CompactedRootErr(targets []string) error {
+	keys := se.objectKeys()
+	for _, key := range se.ChunkKeysForPaths(targets) {
+		if err := keys.CompactedRootErr(key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CompactedRootRefused returns each of targets, resolved as BatchRestore
+// resolves them, that is a file of an upload a prune merged into a
+// compacted version whose read couldn't tell it is the dataset's
+// (CompactedRootErr), with why, which names its path. BatchRestore fails
+// each before it fetches anything for it, and restores the others (#2689
+// review round 12, 2).
+func (se *SelectiveExtractor) CompactedRootRefused(targets []string) []RefusedTarget {
+	keys := se.objectKeys()
+	if len(keys.unchecked) == 0 {
+		return nil
+	}
+	var refused []RefusedTarget
+	for _, target := range targets {
+		e := se.resolveEntry(target)
+		if e == nil {
+			continue
+		}
+		if err := keys.CompactedRootErr(se.resolveKey(e.S3Key)); err != nil {
+			refused = append(refused, RefusedTarget{Target: target, Path: e.Path, Err: fmt.Errorf("%s: %w", e.Path, err)})
+		}
+	}
+	return refused
+}
+
+// cleanedPrefixHoldsUpload returns the key of an upload's manifest, final or
+// partial, plaintext or encrypted, stored in an upload root directly under
+// one of the uploads/ trees of the datasets stored at prefix
+// (compactedRootTrees), the first it finds, and "" for none: whether a
+// dataset is stored at prefix whose manifests can name a key in prefix's
+// uploads/ tree (#2689). #2689 review round 10, 2: the key, so a read it
+// stops can name it.
+//
+// #2689 review, 1: it lists each tree once, not each root in it
+// (uploadsTreeHoldsManifest). It listed every root, one LIST each, on every
+// read of such a version: some 5,000 for a dataset of 5,000 versions.
+func cleanedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (string, error) {
+	for _, base := range compactedRootTrees(prefix) {
+		held, err := uploadsTreeHoldsManifest(ctx, c, bucket, base)
+		if err != nil || held != "" {
+			return held, err
+		}
+	}
+	return "", nil
+}
+
+// heldVerdicts holds the verdicts of cleanedPrefixHoldsUpload this process
+// reached, per S3 client, bucket and prefix (cachedPrefixHoldsUpload).
+var heldVerdicts struct {
+	sync.Mutex
+	of map[heldVerdictKey]string
+}
+
+// heldVerdictKey is what a verdict of heldVerdicts is of. The client is held
+// weakly, so a verdict keeps no client alive, and one reached with a client
+// since collected is never another client's.
+type heldVerdictKey struct {
+	client         weak.Pointer[s3.Client]
+	bucket, prefix string
+}
+
+// maxHeldVerdicts bounds heldVerdicts: when it is full, it starts again.
+const maxHeldVerdicts = 1024
+
+// cachedPrefixHoldsUpload is cleanedPrefixHoldsUpload, reached once in the
+// process for each S3 client c, bucket and prefix (#2689 review round 9).
+// markMoved marks every manifest read from S3 (markCompactedAncestors), so
+// every read of a compacted version listed the uploads/ trees again: each
+// version of a chain, each re-read, and shell's on each command, with read-
+// only commands paying for it too. A verdict reached is kept for the
+// process; an error isn't, so the next read lists again.
+//
+// A dataset stored at prefix after the verdict that none is changes nothing
+// a reader could be led to read: the files it marks are bound by the
+// SHA-256 their version records, which every reader checks
+// (markCompactedAncestors). A client that isn't an *s3.Client, a test's,
+// lists each time.
+func cachedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (string, error) {
+	client, ok := c.(*s3.Client)
+	if !ok || client == nil {
+		return cleanedPrefixHoldsUpload(ctx, c, bucket, prefix)
+	}
+	key := heldVerdictKey{client: weak.Make(client), bucket: bucket, prefix: prefix}
+	heldVerdicts.Lock()
+	held, seen := heldVerdicts.of[key]
+	heldVerdicts.Unlock()
+	if seen {
+		return held, nil
+	}
+	held, err := cleanedPrefixHoldsUpload(ctx, c, bucket, prefix)
+	if err != nil {
+		return held, err
+	}
+	heldVerdicts.Lock()
+	defer heldVerdicts.Unlock()
+	if heldVerdicts.of == nil || len(heldVerdicts.of) >= maxHeldVerdicts {
+		heldVerdicts.of = map[heldVerdictKey]string{}
+	}
+	heldVerdicts.of[key] = held
+	return held, nil
+}
+
+// compactedRootTrees returns the uploads/ trees that hold the manifests of
+// a dataset whose objects can be in prefix's uploads/ tree, in the order
+// cleanedPrefixHoldsUpload lists them: prefix's own, at the current location
+// and where a writer before #1012 put it (UploadsPrefixes), then
+// "/p/uploads/" and "/p//uploads/" (RootedUploadsPrefixes), where a release
+// before v0.44.0 stored the manifests of an upload and a sync to s3://b//p
+// and s3://b//p/ (#2132, #2545).
+//
+// #2689 review round 3: a release since v0.44.0 writes such an upload's new
+// objects without the slash, in p/uploads/<id>/: balance keys a chunk with
+// ResolveObjectKey, which drops it (pipeline's rebalance, and rootedTwin).
+// A balance stores its manifest there too once it is done, but one stopped
+// between the two leaves its chunks there with the upload's manifests
+// under /p/uploads/ only, where a listing of p's own trees doesn't look: a
+// manifest planted under a prefix path.Join cleans to p, x//y for x/y,
+// could then claim the upload as its dataset's root and read those chunks.
+func compactedRootTrees(prefix string) []string {
+	return slices.Concat(UploadsPrefixes(prefix), rootedUploadsPrefixes(prefix))
+}
+
+// uploadsTreeHoldsManifest returns the key of an object with a manifest
+// object's name (IsManifestObjectName) directly in an upload root under
+// base, an uploads/ tree: "<base><id>/manifest.json.gz", as
+// StoredUploads.Holding finds one in a root, and "" for none. It lists the
+// tree's objects without a delimiter, a page at a time, and stops at the
+// first.
+//
+// A page that ends inside a root goes on from where that root's manifest
+// objects would be, or past the root once it has read them
+// (nextUploadsTreeStart): so it reads at most a page or two of each root's
+// files/, however many it has, and the files of many small roots a page at
+// a time. Its LISTs are about the lesser of the tree's objects over 1,000
+// and twice its roots: a LIST of the roots with a delimiter, then one of each
+// root's manifest names, would be one a root, and more for a tree of small
+// roots, with nothing fewer for one of large ones (#2689 review round 9). A page that says more follow but holds no key, or gives no way on,
+// is an error, not a tree that holds none, as StoredUploads.Holding has it.
+func uploadsTreeHoldsManifest(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, base string) (string, error) {
+	in := &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(base), MaxKeys: aws.Int32(1000)}
+	for {
+		out, err := s3list.ListObjectsV2(ctx, c, in)
+		if err != nil {
+			return "", fmt.Errorf("list s3://%s/%s: %w", bucket, base, err)
+		}
+		last := ""
+		for _, o := range out.Contents {
+			key := aws.ToString(o.Key)
+			if _, name, ok := strings.Cut(strings.TrimPrefix(key, base), "/"); ok && strings.HasPrefix(key, base) &&
+				!strings.Contains(name, "/") && IsManifestObjectName(name) {
+				return key, nil
+			}
+			last = max(last, key)
+		}
+		if more := out.IsTruncated; more != nil && !*more || more == nil && aws.ToString(out.NextContinuationToken) == "" {
+			return "", nil
+		}
+		next := nextUploadsTreeStart(base, last)
+		if last == "" || next <= aws.ToString(in.StartAfter) {
+			return "", fmt.Errorf("list s3://%s/%s: S3 said more objects follow, but gave none to list on from", bucket, base)
+		}
+		in.StartAfter = aws.String(next)
+	}
+}
+
+// nextUploadsTreeStart returns the key a listing of the uploads/ tree base
+// goes on after, when its last page ended at last (uploadsTreeHoldsManifest).
+// In an upload root, "<base><id>/", the names that sort before "manifest"
+// hold no manifest object, and those after every "manifest." one, such as
+// shard-…/, none either; every key in the root sorts before "<base><id>0",
+// as "/" sorts just before "0". So a page that ends before the root's
+// manifest objects goes on just before them, one that ends below a
+// directory of the root named "manifest.…" past that directory, and one
+// that ends past them past the root. Any other key is gone on from as it is.
+func nextUploadsTreeStart(base, last string) string {
+	id, name, ok := strings.Cut(strings.TrimPrefix(last, base), "/")
+	if !ok || !strings.HasPrefix(last, base) {
+		return last
+	}
+	root := base + id + "/"
+	switch dir, _, nested := strings.Cut(name, "/"); {
+	case name < manifestName:
+		return root + manifestName
+	case strings.HasPrefix(name, manifestNamePrefix) && nested:
+		return root + dir + "0"
+	case strings.HasPrefix(name, manifestNamePrefix) || name < manifestNamePrefix:
+		return last
+	default:
+		return base + id + "0"
+	}
+}
+
+// manifestName is manifestNamePrefix without its dot: every name in an
+// upload root before it sorts before every manifest object's.
+const manifestName = "manifest"
 
 // ownObjectShaped reports whether key, a direct file's key in the prefix as
 // path.Join cleaned it, c (cleanedFileKey), names an upload's own object in
@@ -189,12 +761,25 @@ func uploaderPath(sourcePath, p string) (rel string, ok bool) {
 // file of an older version, which has its own upload ID. A manifest written
 // from the chain, as prune's compaction writes one, must not record these, or
 // it names objects it can't read, and that nothing deletes.
+//
+// #2689: a file of an upload a prune before v0.52.0 merged into the version
+// it compacted, which that version names (compactedAncestorKey), is read
+// through a compaction of the dataset as written, a full version with no
+// parent, so it isn't one (mergedUploadKey: m is the chain's merged view,
+// which records the parent the compaction drops). #2689 review round 4:
+// whichever upload's it is, the root's or a version's between.
 func UnrecordableCleanedKeys(m *Manifest) []string {
 	var paths []string
 	for i := range m.Files {
-		if f := &m.Files[i]; f.cleanedKey && !cleanedFileKey(m, f) {
-			paths = append(paths, f.Path)
+		f := &m.Files[i]
+		_, merged := mergedUploadKey(m, f)
+		switch {
+		case f.cleanedKey && !cleanedFileKey(m, f):
+		case f.ancestorKey && !merged:
+		default:
+			continue
 		}
+		paths = append(paths, f.Path)
 	}
 	return paths
 }

@@ -122,10 +122,10 @@ func TestUploadOf_ARootedRoot(t *testing.T) {
 
 // memoryS3 is an *s3.Client that answers each GetObject from objects, by the
 // exact key, and NoSuchKey for a key it doesn't hold, without a request. It
-// records each key it is asked for in asked. The emulator holds one body for
+// records each key it is asked for in asked. The emulator held one body for
 // two spellings of a key, such as "/x/k" and "x/k", even in a versioned
-// bucket (#2142), so a test that stores a different object at each reads
-// them from here.
+// bucket, before v0.136.0 (#2142), so a test that stores a different object
+// at each reads them from here.
 func memoryS3(objects map[string][]byte, asked *[]string) *s3.Client {
 	serve := middleware.InitializeMiddlewareFunc("memory-s3-2132", func(_ context.Context, in middleware.InitializeInput,
 		_ middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
@@ -151,8 +151,8 @@ func memoryS3(objects map[string][]byte, asked *[]string) *s3.Client {
 // manifest read of #2132: with a manifest at the current location and
 // another at the rooted one, /x/uploads/<id>/, the current one is read, and
 // the rooted location isn't asked for. The two are different objects under
-// two spellings of one key, which the emulator can't hold (#2142), so this
-// reads them from memory.
+// two spellings of one key, which the emulator couldn't hold before v0.136.0
+// (#2142), so this reads them from memory.
 func TestDownloadFromS3WithOptions_TheCurrentLocationFirst(t *testing.T) {
 	const id = "20261209-2132"
 	gz := func(prefix, source string) []byte {

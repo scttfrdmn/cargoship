@@ -614,6 +614,11 @@ func (sh *archiveShell) cmdGet(ctx context.Context, args []string) {
 	if sh.refuseOutsideRoot("get", "get", p, allowMixed) {
 		return
 	}
+	// #2689 review round 2: as restore refuses it, before it reads anything.
+	if err := sh.se.CompactedRootErr([]string{target}); err != nil {
+		sh.writef("get: restore refused: %v\n", err)
+		return
+	}
 	// #2661: SIGINT and SIGTERM stop the get, as they stop restore (#2619),
 	// which removes the temporary file of the file it was writing. A Ctrl-C
 	// killed the shell as it wrote it, and left that file at dest. The shell
@@ -719,6 +724,11 @@ func failureReasons(stats *manifest.RestoreStats) string {
 // directory, cargoship-cat-* or cargoship-head-*, in the system's temporary
 // directory, with the file whole or part-written in it.
 func (sh *archiveShell) streamFile(ctx context.Context, cmdName, p string, fn func(io.Reader) error) {
+	// #2689 review round 2: as restore refuses it, before it reads anything.
+	if err := sh.se.CompactedRootErr([]string{sh.manifestPath(p)}); err != nil {
+		sh.writef("%s: restore refused: %v\n", cmdName, err)
+		return
+	}
 	sctx, signals := catchReadSignalsFrom(ctx, cmdName, "read")
 	signals.scratch("open the shell again and run the same " + cmdName)
 	var failed error

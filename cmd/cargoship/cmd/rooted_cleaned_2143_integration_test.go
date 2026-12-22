@@ -23,11 +23,12 @@ import (
 
 // The #2143 pins hold a direct upload to s3://b//x//y as a release before
 // v0.44.0 stored it, with its files under /x/y/uploads/<id>/. The emulator
-// stores a body at the key with its leading "/" dropped and its "//"
-// collapsed (#2142), so /x/y/…, x/y/…, /x//y/… and x//y/… share one, and in
-// an unversioned bucket a delete of one spelling deletes the others: a pin
-// that held two of them could pass or fail for that reason. Each pin runs in
-// a versioned bucket, which keeps existence, tags and deletes per exact key,
+// before v0.136.0 stored a body at the key with its leading "/" dropped and
+// its "//" collapsed (#2142), so /x/y/…, x/y/…, /x//y/… and x//y/… shared
+// one, and in an unversioned bucket a delete of one spelling deleted the
+// others: a pin that held two of them could pass or fail for that reason. It
+// keeps every spelling apart now, as S3 does. Each pin runs in a versioned
+// bucket, which kept existence, tags and deletes per exact key then,
 // and holds one spelling of each key: rootedCleaned2143 moves each object
 // (read, delete, store again with the same body), and checks that a HEAD of
 // each file's other spelling, and a listing of x/y/ and of the root the
@@ -58,7 +59,8 @@ var files2143 = map[string]string{"a.txt": "cargoship-test 2143 a\n", "d/b.txt":
 // x//y/uploads/<id>/, with nothing under /x//y/uploads/<id>/.
 //
 // Each object is read, deleted and stored again, so the bucket never holds
-// two spellings of one (#2142).
+// two spellings of one, which the emulator before v0.136.0 held as one body
+// (#2142).
 func (e *uploadEmulator) rootedCleaned2143(t *testing.T, id string, resumed bool) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -248,9 +250,9 @@ func TestTagExisting_TagsARootedDirectUploadsFilesWherePathJoinStoredThem(t *tes
 			id := e.uploadedIDWith(t, src, "x//y", "--force-direct-upload")
 			stored := e.rootedCleaned2143(t, id, true)
 			if tc.manifest {
-				// The emulator would store this body where the upload's own
-				// manifest.json under x//y keeps its body (#2142), so the
-				// upload must have none.
+				// The emulator before v0.136.0 stored this body where the
+				// upload's own manifest.json under x//y kept its body (#2142),
+				// so the upload must have none.
 				require.NotContains(t, e.keys(t, "x//y/uploads/"+id), "x//y/uploads/"+id+"/"+manifest.ManifestFileName)
 				e.putObject(t, "/x/y/uploads/"+id+"/"+manifest.ManifestFileName, "cargoship-test 2143")
 				require.Empty(t, e.keys(t, "x/y"), "the emulator lists the manifest under /x/y as under x/y (#2142)")
@@ -319,10 +321,11 @@ func TestScuttle_RefusesWhileARootedDirectUploadsFilesAreUnderTheRootPathJoinCol
 // root: /uploads/<id>/files/<path>. It stored the manifest under the prefix
 // trimmed, at x/../uploads/<id>/, with nothing under /x/../uploads/<id>/.
 //
-// The emulator stores a body at the key with its "/" and ".." resolved
-// (#2142), so the manifest's body and the files' are at uploads/<id>/…,
-// apart by name. The bucket is versioned, so a HEAD of uploads/<id>/… finds
-// nothing, as checked.
+// The emulator before v0.136.0 stored a body at the key with its "/" and
+// ".." resolved (#2142), so the manifest's body and the files' were at
+// uploads/<id>/…, apart by name. The bucket is versioned, so a HEAD of
+// uploads/<id>/… finds nothing, as checked, which it does in any bucket now,
+// as on S3.
 func (e *uploadEmulator) rootJoined2161(t *testing.T, id string) []string {
 	t.Helper()
 	ctx := context.Background()

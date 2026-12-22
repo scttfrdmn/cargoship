@@ -68,7 +68,8 @@ type fixtureManifest struct {
 	Layout  string `json:"layout"`  // "direct" or "chunked"
 	// Set names an extra set ("chain", "compacted", "balanced", "encrypted",
 	// "encrypted-direct", "rooted-direct", "rooted-chunked", "rooted-chain",
-	// "rooted-slash-sync");
+	// "rooted-slash-sync", "cleaned-direct-compacted",
+	// "cleaned-direct-compacted-head");
 	// empty for the plain layouts.
 	Set         string `json:"set,omitempty"`
 	UploadID    string `json:"upload_id"`    // the upload to read: the only one, or a chain's head
@@ -81,6 +82,14 @@ type fixtureManifest struct {
 	// (rootedSlashSet, #2545), whose keys hold an empty segment too, and
 	// empty otherwise.
 	KeyPrefix string `json:"key_prefix,omitempty"`
+	// CleanedKeyPrefix starts the key of every object of the set that
+	// isn't under KeyPrefix, which is kept under objects-cleaned/ instead:
+	// "archives/dataset/" for a cleaned set (cleanedSet, #2689), whose
+	// direct files a release before v0.52.0 stored under the prefix as
+	// path.Join cleaned it, apart from its manifests under the prefix as
+	// typed, "archives//dataset/". One tree can't hold both: a file path
+	// loses the empty segment. Empty for every other set.
+	CleanedKeyPrefix string `json:"cleaned_key_prefix,omitempty"`
 	// UploadIDs is every upload the release wrote, oldest first, including any
 	// its prune then removed. Absent from fixtures older than #2007.
 	UploadIDs []string `json:"upload_ids,omitempty"`
@@ -97,8 +106,15 @@ type fixtureManifest struct {
 // joined from the whole key loses the empty segment of a key under
 // "/archives//" (rootedSlashSet, #2545).
 func (fm fixtureManifest) objectPath(dir, key string) string {
+	if rel, ok := strings.CutPrefix(key, fm.CleanedKeyPrefix); ok && fm.CleanedKeyPrefix != "" {
+		return filepath.Join(dir, cleanedObjectsDir, filepath.FromSlash(rel))
+	}
 	return filepath.Join(dir, "objects", filepath.FromSlash(strings.TrimPrefix(key, fm.KeyPrefix)))
 }
+
+// cleanedObjectsDir holds the objects of a fixture under its
+// CleanedKeyPrefix (#2689).
+const cleanedObjectsDir = "objects-cleaned"
 
 // set is the fixture's set name: its directory under the version.
 func (fm fixtureManifest) set() string {
@@ -433,7 +449,9 @@ func fixtureS3Client() *s3.Client {
 
 // restoreObjectTree uploads a captured tree back into bucket under its original
 // keys, so current code sees byte-for-byte what the old release wrote. A key
-// is the fixture's KeyPrefix and then the object's path in the tree.
+// is the fixture's KeyPrefix and then the object's path in the tree, or, for
+// an object under objects-cleaned/, its CleanedKeyPrefix and then the path
+// there (#2689).
 func restoreObjectTree(t *testing.T, bucket, dir string) {
 	t.Helper()
 	restoreObjectTreeUnder(t, bucket, dir, "")
@@ -443,11 +461,25 @@ func restoreObjectTree(t *testing.T, bucket, dir string) {
 // SSE-KMS under kmsKey, a key ARN, when it isn't "".
 func restoreObjectTreeUnder(t *testing.T, bucket, dir, kmsKey string) {
 	t.Helper()
+	fm := loadFixtureManifest(t, dir)
+	count := putObjectTree(t, bucket, filepath.Join(dir, "objects"), fm.KeyPrefix, kmsKey)
+	if count == 0 {
+		t.Fatalf("fixture %s contains no objects", filepath.Join(dir, "objects"))
+	}
+	if fm.CleanedKeyPrefix != "" {
+		if putObjectTree(t, bucket, filepath.Join(dir, cleanedObjectsDir), fm.CleanedKeyPrefix, kmsKey) == 0 {
+			t.Fatalf("fixture %s records the key prefix %q, but %s holds no objects", dir, fm.CleanedKeyPrefix, cleanedObjectsDir)
+		}
+	}
+}
+
+// putObjectTree stores each file under root in bucket at keyPrefix and its
+// path below root, with SSE-KMS under kmsKey when it isn't "", and returns
+// how many it stored.
+func putObjectTree(t *testing.T, bucket, root, keyPrefix, kmsKey string) int {
+	t.Helper()
 	ctx := context.Background()
 	client := fixtureS3Client()
-	root := filepath.Join(dir, "objects")
-	keyPrefix := loadFixtureManifest(t, dir).KeyPrefix
-
 	count := 0
 	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -480,11 +512,9 @@ func restoreObjectTreeUnder(t *testing.T, bucket, dir, kmsKey string) {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("replay object tree from %s: %v", dir, err)
+		t.Fatalf("replay object tree from %s: %v", root, err)
 	}
-	if count == 0 {
-		t.Fatalf("fixture %s contains no objects", root)
-	}
+	return count
 }
 
 // replayFixture creates bucket and serves the fixture in dir from it: its

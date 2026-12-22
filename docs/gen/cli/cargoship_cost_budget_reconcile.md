@@ -39,7 +39,20 @@ For each upload it finds one of these, each with a code that --json gives:
                  to the size listed from the snapshot on. A measured entry
                  that shrank is charged as deleted, early deletion with it.
                  An entry priced on its raw size is measured from then on;
-                 its past stays as recorded.
+                 its past stays as recorded. An upload stored inside its
+                 upload's root (&lt;prefix&gt;/uploads/&lt;A&gt;/nested) is counted in
+                 its own entry, and left out of A's: where A's entry may
+                 have counted its objects too, as a release before v0.55.0
+                 did, the cut by them is charged as deleted too, once, which
+                 errs high, and the reason names them.
+  nested_counted an upload stored inside another's root has its own entry
+                 now, which counts its objects, and the listing record shows
+                 the other's entry counted them too: a run with --apply
+                 measured it while they were stored and had no entry, and
+                 it hasn't changed since. Its share of them is closed at the
+                 snapshot as a count made twice, with no early deletion,
+                 since none of them was deleted; the rest of it is judged
+                 as any entry is.
   counted_twice  a direct upload before v0.52.0 to a prefix path.Join changes
                  (s3://b/x//y) stored its files under the prefix cleaned
                  (s3://b/x/y), and its entries where the manifest is stand

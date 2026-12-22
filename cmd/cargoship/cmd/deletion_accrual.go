@@ -232,14 +232,28 @@ func (o uploadOwners) of(key string) (uploadAt, bool) {
 		}
 	}
 	uploads := uploadsOfKey(key)
-	for i := len(uploads) - 1; i > 0; i-- {
-		if o.located[uploads[i]] { // #2687: an upload nested in another's root
-			return uploads[i], true
-		}
+	if u, ok := locatedWithin(uploads, 0, o.located); ok { // #2687: an upload nested in another's root
+		return u, true
 	}
 	for _, u := range uploads {
 		if o.tracked[u.id] || o.manifests[u] {
 			return u, true
+		}
+	}
+	return uploadAt{}, false
+}
+
+// locatedWithin is, of uploads, the uploads a key may be an object of,
+// outermost first (uploadsOfKey), the one nested deepest past uploads[outer]
+// that located holds (locatedOpenEntries), and false when located holds
+// none of them: an upload stored under another's root whose open entry
+// records its location, whose objects are its own (#2687). The record of a
+// deletion and the listing of a reconcile both take a key for it (#2694),
+// a reconcile only once it has listed that location (runBudgetReconcile).
+func locatedWithin(uploads []uploadAt, outer int, located map[uploadAt]bool) (uploadAt, bool) {
+	for i := len(uploads) - 1; i > outer; i-- {
+		if located[uploads[i]] {
+			return uploads[i], true
 		}
 	}
 	return uploadAt{}, false
@@ -1042,11 +1056,12 @@ func (s leftKept) name(errW io.Writer, bucket string, u uploadAt, after map[stri
 }
 
 // uploadsWithOpenEntries is the IDs of the uploads l has an open entry of,
-// wherever it is recorded: those a deletion may close.
+// wherever it is recorded: those a deletion may close. A carried entry
+// stands for no upload (cost.AccrualEntry.StandsForUpload).
 func uploadsWithOpenEntries(l cost.AccrualLedger) map[string]bool {
 	out := map[string]bool{}
 	for _, e := range l.Entries {
-		if _, closed := e.ClosedAt(); !closed && e.Origin != cost.AccrualCarried {
+		if e.StandsForUpload() {
 			out[e.UploadID] = true
 		}
 	}
@@ -1057,10 +1072,12 @@ func uploadsWithOpenEntries(l cost.AccrualLedger) map[string]bool {
 // bucket, as uploadsWithOpenEntries counts them: each at the prefix its
 // entry's location names, normalized as uploadsOfKey normalizes one. An
 // entry with no location, or one that can't be parsed, is left out (#2687).
+// It takes the rule reconcile's does (cost.Manager.ReconcileOpenUploads, the
+// #2718 review, round 4): cost.AccrualEntry.StandsForUpload.
 func locatedOpenEntries(l cost.AccrualLedger, bucket string) map[uploadAt]bool {
 	out := map[uploadAt]bool{}
 	for _, e := range l.Entries {
-		if _, closed := e.ClosedAt(); closed || e.Origin == cost.AccrualCarried || e.Location == "" {
+		if !e.StandsForUpload() || e.Location == "" {
 			continue
 		}
 		b, prefix, err := cost.ParseLocation(e.Location)

@@ -72,9 +72,14 @@ func TestDelete_AManifestUnderAnInnerDoubleSlashLeavesAnotherDatasetsObjects(t *
 			id := fmt.Sprintf("20261208-%016x", time.Now().UnixNano())
 			e.crafted2088(t, top+tc.under, id, id, 1, stored)
 
+			// #2653: they are outside every root of the upload's, so the
+			// delete refuses, and deletes nothing.
+			planted := e.keys(t, top+tc.under)
 			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+top+tc.under+"/uploads/"+id, "--region", testRegion, "--yes")
-			require.NoError(t, err, out)
+			require.Error(t, err, out)
+			assert.ErrorContains(t, err, "outside every root this upload")
 			assert.ElementsMatch(t, stored, e.keys(t, top+"/y"), "delete removed another dataset's objects:\n%s", out)
+			assert.ElementsMatch(t, planted, e.keys(t, top+tc.under), "nothing deleted")
 		})
 	}
 }
@@ -86,8 +91,8 @@ func TestDelete_AManifestUnderAnInnerDoubleSlashLeavesAnotherDatasetsObjects(t *
 // they are read there. Its upload ID isn't bound to where it is read from,
 // though, and that root holds a manifest of its own: the files are another
 // upload's, and delete keeps them. It is planted as manifest.json, beside the
-// upload's manifest.json.gz, since the emulator stores top//y/k and top/y/k
-// at one path.
+// upload's manifest.json.gz, since the emulator stored top//y/k and top/y/k
+// at one path before v0.136.0 (#2142).
 func TestDelete_AManifestClaimingAnotherUploadsIDLeavesItsFiles(t *testing.T) {
 	e := newUploadEmulator(t)
 	top := fmt.Sprintf("crafted-2088-claim-%d", time.Now().UnixNano())

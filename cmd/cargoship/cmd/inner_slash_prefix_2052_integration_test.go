@@ -114,8 +114,8 @@ func (e *uploadEmulator) asBeforeTheFix2052(t *testing.T, prefix, id string) {
 		body, err := io.ReadAll(got.Body)
 		require.NoError(t, got.Body.Close())
 		require.NoError(t, err)
-		// Deleted first: the emulator keeps object bodies in a filesystem,
-		// where the two keys are one path.
+		// Deleted first: the emulator before v0.136.0 kept object bodies in
+		// a filesystem, where the two keys were one path (#2142).
 		e.deleteKeys(t, f.S3Key)
 		_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(before),
 			Body: bytes.NewReader(body)})
