@@ -544,7 +544,15 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	// root owns its objects there (nestedElsewhere) only once the listing of
 	// its own location has counted them. So the locations are listed last
 	// first: one nested in an upload's root, s3://b/p/uploads/<A>/q, sorts
-	// after s3://b/p and is listed before it. Each listed location adds the
+	// after s3://b/p and is listed before it. That holds for every key the
+	// rule reads (the #2718 review, round 4): only those under the listed
+	// location's own uploads prefixes (manifest.UploadsPrefixes, never the
+	// prefix path.Join cleans it to), and the location of an upload whose
+	// root is under one of those has the listed one and a slash for a
+	// prefix. Under the prefix cleaned, the listing reads only an upload's
+	// root, and counts only the files its manifest names and strays in no
+	// root that holds a manifest (addCleanedFiles), never a nested upload's
+	// objects, so the order counts none twice there either. Each listed location adds the
 	// uploads of its open entries (ReconcileOpenUploads, the predicate
 	// ReconcileLocations lists locations by) to located. Before, an upload
 	// was taken for the owner whenever its open entry recorded its location,
