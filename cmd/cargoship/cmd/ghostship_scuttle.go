@@ -39,7 +39,9 @@ deleting nothing, unless IAM stores the user's name as cargoship-writer-<id>
 exactly: IAM user names ignore case and writer ids don't, so the user IAM finds
 for writer NAS1 may be writer nas1's. Then writer NAS1 has no IAM identity of
 its own: with --purge-data its data and config are purged, and writer nas1's
-identity is left untouched, with a warning.
+identity is left untouched, with a warning. A policy of NAS1's name exactly,
+which a mint before v0.55.0 could leave beside nas1's user, is deleted when no
+principal holds it, and named.
 
 With --purge-data it ALSO deletes that writer's S3 data (<base>/writers/<id>/) and
 config (<base>/fleet/<id>/config.yaml and its .sig) under the given fleet base —
@@ -150,8 +152,8 @@ Examples:
 				// purge goes on: a refusal here left the writer's data and
 				// config with no way to purge them.
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Writer %q has no IAM identity of its own, so none was revoked: IAM "+
-					"user %s is writer %q's (IAM names ignore case, writer ids don't), and it is left untouched (#2711). "+
-					"Purging writer %q's data and config only.\n", id, cv.Stored, cv.Owner(), id)
+					"user %s is writer %q's (IAM names ignore case, writer ids don't), and it is left untouched (#2711)%s. "+
+					"Purging writer %q's data and config only.\n", id, cv.Stored, cv.Owner(), cv.Cleanup(), id)
 				revoked = fmt.Sprintf("writer %q has no IAM identity of its own, and writer %q's was left untouched", id, cv.Owner())
 			case errors.As(err, &cv):
 				return fmt.Errorf("revoke IAM identity: %w. To purge writer %q's data and config, add --purge-data "+

@@ -172,7 +172,9 @@ func MintWriter(ctx context.Context, api IAMWriterAPI, writerID, policyDoc strin
 // refuses, with a *CaseVariantError, unless IAM stores its name as
 // cargoship-writer-<id> byte for byte. A scuttle of NAS1 deleted nas1's
 // access key and user and detached its policy, which neither writer's
-// scuttle then found.
+// scuttle then found. It revokes nothing of that user, but deletes a
+// policy of the writer's own name exactly that no principal holds, which
+// the error names (CaseVariantError.Deleted, #2730 review round 2).
 func ScuttleWriterIAM(ctx context.Context, api IAMWriterAPI, writerID string) error {
 	if writerID == "" {
 		return errors.New("writer id is required")
@@ -183,7 +185,13 @@ func ScuttleWriterIAM(ctx context.Context, api IAMWriterAPI, writerID string) er
 	switch {
 	case err == nil && u != nil && u.User != nil:
 		if stored := aws.ToString(u.User.UserName); stored != name {
-			return &CaseVariantError{WriterID: writerID, Entity: "user", Stored: stored, Scuttle: true}
+			// #2730 review round 2: the user is another writer's, but a
+			// policy of this writer's own name may be its, left by a mint
+			// before #2711 that created it and then found that user. It is
+			// deleted when no principal holds it, as mint deletes it.
+			cv := &CaseVariantError{WriterID: writerID, Entity: "user", Stored: stored, Scuttle: true}
+			cv.Deleted, cv.LeftARN, cv.Left = deleteOrphanedPolicy(ctx, api, name)
+			return cv
 		}
 	case err == nil:
 		return fmt.Errorf("read user %s: IAM returned no user, so scuttle can't tell whose it is; nothing was deleted", name)
@@ -418,11 +426,17 @@ func (e *CaseVariantError) Error() string {
 	same := fmt.Sprintf("IAM %s %s is writer %q's, not writer %q's: IAM user and policy names ignore case, and writer "+
 		"ids don't, so the two writers' identities would have one name", e.Entity, e.Stored, e.Owner(), e.WriterID)
 	if e.Scuttle {
-		return same + fmt.Sprintf(". Revoking it would revoke writer %q, so nothing was deleted: writer %q has no IAM "+
-			"identity of its own", e.Owner(), e.WriterID)
+		return same + fmt.Sprintf(". Revoking it would revoke writer %q, so none of it was deleted: writer %q has no "+
+			"IAM identity of its own", e.Owner(), e.WriterID) + e.Cleanup()
 	}
-	msg := same + fmt.Sprintf(", and writer %q can't be minted beside it. Choose a --writer-id that differs from %q "+
-		"in more than case", e.WriterID, e.Owner())
+	return same + fmt.Sprintf(", and writer %q can't be minted beside it. Choose a --writer-id that differs from %q "+
+		"in more than case", e.WriterID, e.Owner()) + e.Cleanup()
+}
+
+// Cleanup says what became of a policy of the writer's own name beside the
+// other writer's user (Deleted, Left), each sentence led by ". ", or "".
+func (e *CaseVariantError) Cleanup() string {
+	var msg string
 	if e.Deleted != "" {
 		msg += fmt.Sprintf(". It deleted policy %s, of writer %q's name, which no principal held: an earlier mint "+
 			"of writer %q created it and then found that user", e.Deleted, e.WriterID, e.WriterID)

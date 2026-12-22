@@ -878,7 +878,11 @@ user first (`iam:GetUser`). It refuses, deleting nothing, unless IAM stores the 
 as `cargoship-writer-<id>` exactly. The refusal names the writer the user belongs to.
 Such a writer can't have an IAM identity of its own, so with `--purge-data` the scuttle
 warns that it has none to revoke and leaves the other writer's identity untouched. It
-then purges the writer's data and config as usual. An operator role without
+then purges the writer's data and config as usual. A policy of the writer's own name
+exactly, which a mint before v0.55.0 could leave beside the other writer's user, is
+deleted when no principal holds it, with or without `--purge-data`, and the scuttle
+names it. One that a principal holds is left, and the scuttle gives the
+`aws iam delete-policy --policy-arn` command for it. An operator role without
 `iam:GetUser` gets an error naming it, and nothing is deleted. For the same reason
 `init --mint` refuses a writer ID that differs from an existing writer's only in case.
 When a name it creates already exists, it reads the user to tell whose it is. Without

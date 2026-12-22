@@ -94,10 +94,21 @@ func TestGhostshipScuttle_PurgesACaseVariantThatHasNoIAMIdentity(t *testing.T) {
 	assert.Contains(t, err.Error(), `writer "nas1"`)
 	assert.Contains(t, err.Error(), "--purge-data")
 
+	// #2730 review round 2: a policy of NAS1's own name, which a mint
+	// before #2711 created before it found nas1's user, held by no one.
+	orphan, err := api.CreatePolicy(ctx, &iam.CreatePolicyInput{PolicyName: aws.String(fleet.WriterIdentityName("NAS1")),
+		Path: aws.String("/cargoship/"), PolicyDocument: aws.String(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow",` +
+			`"Action":"s3:PutObject","Resource":"arn:aws:s3:::b/writers/NAS1/*"}]}`)})
+	require.NoError(t, err)
+	orphanARN := aws.ToString(orphan.Policy.Arn)
+
 	out, err = runGhostship(t, "scuttle", "NAS1", "--purge-data", "s3://"+e.bucket+"/nas", "--yes", "--region", testRegion)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, `Writer "NAS1" has no IAM identity of its own`)
 	assert.Contains(t, out, `writer "nas1"'s`)
+	assert.Contains(t, out, "deleted policy "+orphanARN, "the scuttle names the policy of NAS1's own name it deleted")
+	_, gerr := api.GetPolicy(ctx, &iam.GetPolicyInput{PolicyArn: aws.String(orphanARN)})
+	assert.Error(t, gerr, "the policy of NAS1's own name is deleted")
 	assert.NotContains(t, out, "Revoked IAM identity")
 	assert.Contains(t, out, "Purged 4 object(s)")
 	mu.Lock()
