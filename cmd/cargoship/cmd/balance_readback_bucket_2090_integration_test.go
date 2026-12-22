@@ -5,6 +5,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -22,8 +23,9 @@ import (
 // stored at "<prefix>//uploads/" (#1012) stores its manifest, and the
 // response is lost; read back, the manifest is one another command built on
 // B's, which records another bucket. Once B removes the legacy copy, it
-// stores that read-back again (the emulator keeps both keys' bodies in one
-// file, so the normalized key no longer reads back), and the write went to
+// stores that read-back again (on a store that keeps both keys' bodies in
+// one file, bodyFoldingStore, #2715, the normalized key no longer reads
+// back), and the write went to
 // the bucket the read-back records: a plain write there before #2090, and a
 // write #2090 refuses, as its condition, on this bucket, can't apply. The
 // upload was left with no manifest, and the error said a pre-#1012 copy
@@ -34,7 +36,8 @@ func TestBalance_ALostWritesReadBackThatRecordsAnotherBucketIsStoredHere(t *test
 	want, ids, _ := legacyChain(t, e, prefix, 1)
 	kept := ids[0]
 	key := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)
-	f := &balanceFaults{manifestKey: key, loseManifest: true}
+	fold := &bodyFoldingStore{next: http.DefaultTransport}
+	f := &balanceFaults{next: fold, manifestKey: key, loseManifest: true}
 	f.afterLostManifest = func() {
 		f.loseManifest = false // only B's own write is lost
 		// Another command builds on B's manifest, and stores one that
@@ -50,6 +53,7 @@ func TestBalance_ALostWritesReadBackThatRecordsAnotherBucketIsStoredHere(t *test
 	}
 
 	out, err := e.rebalanceWith(t, context.Background(), f, prefix, kept, 1)
+	require.True(t, fold.folded.Load(), "the manifest's read-back found its body gone with the legacy copy's: %v\n%s", err, out)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "another command has changed it since")
 	got := e.manifestOf(t, prefix, kept)
