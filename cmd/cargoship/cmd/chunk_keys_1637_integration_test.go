@@ -514,11 +514,23 @@ func TestChunkKeys1637_PruneKeepsAnotherUploadsObjects(t *testing.T) {
 	require.NoError(t, err)
 	base := "s3://" + e.bucket + "/" + prior1637
 
+	// #2769: the prior key is outside the pruned version's roots, so prune
+	// refuses, naming it and the balance's layout, and leaves the copy in
+	// place with --allow-outside-objects, which never deletes another
+	// upload's.
+	before := e.keys(t, "")
 	out, err := runOut(t, NewDatasetCmd(), "prune", base, "--dataset-id", ds, "--keep-last", "1",
 		"--force", "--region", testRegion)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "A balance --execute of a release from v0.42.0 to v0.51.1")
+	assert.ErrorContains(t, err, "the root of an upload whose manifest is stored there")
+	assert.Equal(t, before, e.keys(t, ""), "nothing written or deleted")
+	out, err = runOut(t, NewDatasetCmd(), "prune", base, "--dataset-id", ds, "--keep-last", "1",
+		"--force", "--allow-outside-objects", "--region", testRegion)
 	require.NoError(t, err, out)
 	assert.ElementsMatch(t, copies, e.keys(t, "uploads/"+v1.UploadID), "prune must leave the bucket root's copy alone:\n%s", out)
-	assert.Contains(t, out, "may be another upload's", "prune says what it kept")
+	assert.Contains(t, out, "Not deleted", "prune says what it kept")
 	restoresAll(t, base, want, "--dataset-id", ds)
 }
 
@@ -536,15 +548,19 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 		// atPrior is whether that key is the object's prior key, which the
 		// prune's summary counts, rather than its key.
 		atPrior bool
-		// refused is whether prune refuses, in a dry run too, with nothing
+		// refused is what prune refuses with, in a dry run too, with nothing
 		// changed, unless --allow-outside-objects: #2662, a direct file
 		// before v0.31.0 is at <prefix>/<path>, outside every upload's root,
-		// where a manifest planted under the prefix can name any object.
-		refused bool
+		// where a manifest planted under the prefix can name any object; and
+		// #2769, a chunk balance wrote before #1637 is at its prior key,
+		// outside them too, which a planted manifest places by the prefix
+		// and bucket it records. "" when prune doesn't refuse.
+		refused string
 	}{
 		{
 			name:    "a chunk balance wrote",
 			atPrior: true,
+			refused: "A balance --execute of a release from v0.42.0 to v0.51.1",
 			v1:      map[string]string{"a.bin": bigFile("v1 "+line, 6)},
 			v2:      map[string]string{"a.bin": bigFile("v2 "+line, 6), "b.bin": bigFile("b "+line, 6)},
 			prior: func(t *testing.T, e *uploadEmulator, v1 *manifest.Manifest) string {
@@ -554,7 +570,7 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 		},
 		{
 			name:    "a direct file before v0.31.0",
-			refused: true,
+			refused: "before v0.31.0",
 			v1:      map[string]string{"keep.txt": "cargoship-test 1637 keep\n", chunkShapedFile: "cargoship-test 1637 v1\n"},
 			v2:      map[string]string{"keep.txt": "cargoship-test 1637 keep\n", chunkShapedFile: "cargoship-test 1637 v2\n"},
 			prior: func(t *testing.T, e *uploadEmulator, v1 *manifest.Manifest) string {
@@ -586,7 +602,7 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 			require.NoError(t, err)
 			base := "s3://" + e.bucket + "/" + prior1637
 			restoresAll(t, base, tt.v2, "--dataset-id", ds)
-			if tt.refused {
+			if tt.refused != "" {
 				before := e.keys(t, prior1637)
 				for _, args := range [][]string{{"--dry-run"}, {"--force"}} {
 					out, err := runOut(t, NewDatasetCmd(), append([]string{"prune", base, "--dataset-id", ds,
@@ -594,13 +610,13 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 					require.Error(t, err, "%v:\n%s", args, out)
 					assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 					assert.ErrorContains(t, err, "s3://"+e.bucket+"/"+at)
-					assert.ErrorContains(t, err, "before v0.31.0")
+					assert.ErrorContains(t, err, tt.refused)
 					assert.Equal(t, before, e.keys(t, prior1637), "%v: nothing written or deleted", args)
 				}
 				restoresAll(t, base, tt.v2, "--dataset-id", ds)
 			}
 			var allow []string
-			if tt.refused {
+			if tt.refused != "" {
 				allow = []string{"--allow-outside-objects"}
 			}
 
@@ -612,7 +628,7 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 			} else {
 				assert.NotContains(t, out, "earlier release's key")
 			}
-			if tt.refused {
+			if tt.refused != "" {
 				assert.Contains(t, out, "Outside: 1 object(s)", "the dry run names what the flag takes")
 				assert.Contains(t, out, "s3://"+e.bucket+"/"+at)
 			}

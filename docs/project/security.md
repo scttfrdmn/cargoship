@@ -712,10 +712,19 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   object, or one in the root of an upload whose manifest, final or partial, is
   stored there, at any depth under the prefix, as another dataset's at
   `<prefix>/<sub>/uploads/<id>/` is. A direct upload before v0.31.0 stored each file at
-  `<prefix>/<path>`: once you have checked that the manifests are genuine,
-  `--allow-outside-objects` deletes those in no upload's root with the
-  versions and names each, as `delete`'s flag of that name does
-  ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). It never
+  `<prefix>/<path>`, and a `balance --execute` of a release from v0.42.0 to
+  v0.51.1 stored the chunks it made at the key such a release read them at,
+  under the prefix `uploads` or in a bucket named `uploads`: once you have
+  checked that the manifests are genuine, `--allow-outside-objects` deletes
+  those in no upload's root with the versions and names each, as `delete`'s
+  flag of that name does
+  ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). Before
+  v0.55.0 prune deleted such a balance's chunks without the flag, which let a
+  version planted under a prefix that ends in `/uploads` name
+  `<prefix>/<id>/shard-N/chunk-rebalance-M.tar.zst`, in the root of upload
+  `<id>` of the dataset one level up, and have prune delete it when that root
+  holds no manifest, as a compacted version's doesn't
+  ([#2769](https://github.com/scttfrdmn/cargoship/issues/2769)). It never
   deletes another upload's object, in the root of an upload whose manifest is
   stored there, or that manifest: it leaves them in place and prunes the
   rest. An object another manifest names is kept, as before. One in the root

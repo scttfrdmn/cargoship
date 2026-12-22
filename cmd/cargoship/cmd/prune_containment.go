@@ -66,14 +66,22 @@ type prunedObject struct {
 // bucket, which the operator's prune deleted (#2662).
 //
 // #2734: and the prior key (#1637) of each chunk in those roots that is
-// outside them (prunedObject.priorOf), but where a balance before #1637
-// stored a chunk of that upload (samePriorRoot), which deletablePriors
-// guards as before. A version planted at a bucket root that claims a format
-// before 2.1 and the bucket "uploads/<its id>" names a chunk
-// "uploads/<its id>/<key>" in its own root, whose prior key, with that
+// outside them (prunedObject.priorOf). A version planted at a bucket root
+// that claims a format before 2.1 and the bucket "uploads/<its id>" names a
+// chunk "uploads/<its id>/<key>" in its own root, whose prior key, with that
 // bucket stripped, is <key>: any object of the bucket. deletablePriors
 // deleted it unless the object was at its key or an upload's manifest is
 // stored in a root it is in.
+//
+// #2769: where a balance from v0.42.0 until #1637 stored a chunk too, under
+// the prefix "uploads" or in a bucket named so, at
+// "<prefix>/<id>/shard-N/chunk-rebalance-M.tar.zst". #2734 left that key to
+// deletablePriors, as v0.54.0 did; under a prefix that ends in "/uploads" it
+// is in the root of upload <id> of the dataset one level up, and the planter
+// picks <id>, so a version planted there had prune delete that dataset's
+// merged chunk. Such a balanced upload is refused as any other, and
+// --allow-outside-objects takes it, as delete takes it (#2653 review round 4,
+// finding 5).
 func prunedOutside(prefix string, plan *manifest.PrunePlan) []prunedObject {
 	var roots []string
 	for _, m := range plan.Prune {
@@ -117,7 +125,7 @@ func prunedOutside(prefix string, plan *manifest.PrunePlan) []prunedObject {
 		// A chunk outside the roots is judged above, its prior key with it
 		// (prunedOtherKeys).
 		if len(of) == 0 || listed[p] || len(underRoots([]string{p}, roots)) > 0 ||
-			len(underRoots(of[:1], roots)) == 0 || samePriorRoot(prefix, of[0], p) {
+			len(underRoots(of[:1], roots)) == 0 {
 			continue
 		}
 		o := prunedObject{key: p, by: by[of[0]], keys: []string{p}, priorOf: of[0], others: of}
@@ -144,25 +152,6 @@ func rootIn(trees []string, key string) (root string, manifestObject bool) {
 		return id, false
 	}
 	return "", false
-}
-
-// samePriorRoot reports whether prior, the prior key (#1637) of key, a chunk
-// in a pruned version's root under prefix, is where a balance before #1637
-// stored such a chunk: key is a chunk a balance made
-// (manifest.IsRebalanceChunkKey), "<prefix>/uploads/<id>/<rest>", and prior
-// is "<prefix>/<id>/<rest>", as the resolution before #1637 named it under
-// the prefix "uploads", or in a bucket named so. Such a key is in that
-// upload's root in another tree, or names a balance's chunk of it, and
-// deletablePriors guards it as v0.54.0 did (#2734).
-func samePriorRoot(prefix, key, prior string) bool {
-	rest, ok := strings.CutPrefix(key, manifest.UploadsPrefix(prefix))
-	if !ok || !manifest.IsRebalanceChunkKey(prefix, "", key) {
-		return false
-	}
-	if p := manifest.NormalizePrefix(prefix); p != "" {
-		rest = p + "/" + rest
-	}
-	return prior == rest
 }
 
 // prunedOtherKeys maps each of plan's data objects (PrunableObjectKeys), read
@@ -460,7 +449,15 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 		"--allow-outside-objects deletes those in no upload's root with the versions. No flag deletes another "+
 		"upload's, in the root of an upload whose manifest is stored there, at any depth under the prefix, or its "+
 		"manifest: the flag leaves those "+
-		"in place:", datasetID, changed, storedCount(refused), manifest.UploadsPrefix(prefix))
+		"in place", datasetID, changed, storedCount(refused), manifest.UploadsPrefix(prefix))
+	// #2769: and the one genuine layout of a prior key outside the roots.
+	if slices.ContainsFunc(refused, func(o prunedObject) bool { return o.priorOf != "" }) {
+		b.WriteString(". A balance --execute of a release from v0.42.0 to v0.51.1 stored the chunks it made at the key " +
+			"such a release read them at (#1637), under the prefix \"uploads\" or in a bucket named \"uploads\", and a " +
+			"manifest planted under the prefix places that key by the prefix and bucket it records: if the versions are " +
+			"genuine, --allow-outside-objects deletes those with them")
+	}
+	b.WriteString(":")
 	n := 0
 	for _, o := range refused {
 		where := "in no upload's root"

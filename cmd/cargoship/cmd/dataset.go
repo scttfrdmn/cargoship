@@ -223,9 +223,13 @@ read it at when that is outside them and the chunk isn't at its key
 another upload's manifest object, or in the root of an upload whose
 manifest is stored there, at any depth under the prefix, as another
 dataset's at PREFIX/<sub>/uploads/<id>/ is. A direct upload before v0.31.0
-stored each file at <prefix>/<path>: once you have checked that the
-manifests are genuine, --allow-outside-objects deletes those in no upload's
-root with the versions, and names each, in a dry run too. It never deletes
+stored each file at <prefix>/<path>, and a balance --execute of a release
+from v0.42.0 to v0.51.1 stored the chunks it made at the key such a release
+read them at, under the prefix "uploads" or in a bucket named "uploads",
+which a planted manifest places by the prefix and bucket it records
+(https://github.com/scttfrdmn/cargoship/issues/2769): once you have checked
+that the manifests are genuine, --allow-outside-objects deletes those in no
+upload's root with the versions, and names each, in a dry run too. It never deletes
 another upload's, in the root of an upload whose manifest is stored there,
 or its manifest: it leaves those in place, names them as Not deleted, and
 prunes the rest. An object another manifest names is kept, and the prune
@@ -770,7 +774,8 @@ held to the same promise; one built on any other records neither, as before.`,
 	cmd.Flags().BoolVar(&allowOutside, "allow-outside-objects", false,
 		"Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, at their keys "+
 			"or at the keys a release before #1637 read their chunks at, which prune "+
-			"otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>. Check the manifests are "+
+			"otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance "+
+			"--execute from v0.42.0 to v0.51.1 made under the prefix \"uploads\" or in a bucket named \"uploads\". Check the manifests are "+
 			"genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose "+
 			"manifest is stored in its root, at any depth under the prefix: those are left in place")
 	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,

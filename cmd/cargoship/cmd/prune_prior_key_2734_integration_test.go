@@ -180,3 +180,103 @@ func TestPrune_RefusesAPriorKeyOutsideThePrunedRoots(t *testing.T) {
 		})
 	}
 }
+
+// plantBalancePrior2769 stores under prefix, as anyone who may PutObject
+// there can, a version of v1's dataset older than v1 whose first chunk is a
+// chunk a balance made, "uploads/<its id>/shard-0/chunk-rebalance-0.tar.zst",
+// and that claims format 2.0 and the bucket "uploads", as a balance from
+// v0.42.0 until #1637 under that bucket recorded one. Its prior key (#1637)
+// is "<prefix>/<its id>/shard-0/chunk-rebalance-0.tar.zst". It returns the
+// planted version and that key.
+func (e *uploadEmulator) plantBalancePrior2769(t *testing.T, prefix string, v1 *manifest.Manifest) (*manifest.Manifest,
+	string) {
+	t.Helper()
+	p := *v1
+	p.UploadID = "20200101-0000000000002769"
+	p.CreatedAt = v1.CreatedAt.Add(-time.Hour)
+	p.Bucket = "uploads"
+	p.Version = "2.0"
+	rel := "uploads/" + p.UploadID + "/shard-0/chunk-rebalance-0.tar.zst"
+	rekey := map[string]string{}
+	p.Chunks = slices.Clone(v1.Chunks)
+	for i := range p.Chunks {
+		k := p.Chunks[i].S3Key
+		rekey[k] = strings.Replace(k, v1.UploadID, p.UploadID, 1)
+		if i == 0 {
+			rekey[k] = rel
+		}
+		p.Chunks[i].S3Key = rekey[k]
+	}
+	p.Files = slices.Clone(v1.Files)
+	for i := range p.Files {
+		if k, ok := rekey[p.Files[i].S3Key]; ok {
+			p.Files[i].S3Key = k
+		}
+	}
+	p.Shards = slices.Clone(v1.Shards)
+	for i := range p.Shards {
+		p.Shards[i].ChunkKeys = slices.Clone(p.Shards[i].ChunkKeys)
+		for j, k := range p.Shards[i].ChunkKeys {
+			if n, ok := rekey[k]; ok {
+				p.Shards[i].ChunkKeys[j] = n
+			}
+		}
+	}
+	at := manifest.NewObjectKeys(&p, prefix)
+	prior, ok := at.PriorObjectKey(at.Key(rel))
+	require.True(t, ok, "the chunk has a prior key")
+	require.Equal(t, prefix+"/"+p.UploadID+"/shard-0/chunk-rebalance-0.tar.zst", prior)
+	body, err := p.ToJSONCompressed()
+	require.NoError(t, err)
+	_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey(prefix, p.UploadID, manifest.ManifestFileNameGZ)), Body: bytes.NewReader(body)})
+	require.NoError(t, err)
+	return &p, prior
+}
+
+// TestPrune_RefusesABalancesPriorKeyInAnotherDatasetsRoot pins #2769. #2734
+// let prune delete a chunk's prior key (#1637) outside the pruned versions'
+// roots where a balance before #1637 stored a chunk there (samePriorRoot):
+// "<prefix>/<id>/shard-N/chunk-rebalance-M.tar.zst" for a chunk at
+// "<prefix>/uploads/<id>/…". Under a prefix that ends in "/uploads", that key
+// is in the root of upload <id> of the dataset one level up, and the planter
+// picks <id>: a version planted under q2769/uploads named the merged chunk
+// of a pruned version of the dataset at q2769, and prune deleted it, exit 0.
+// Now prune refuses it, exit 1, in a dry run too, with nothing changed, as
+// it refuses any other prior key outside those roots, and names the
+// balance's layout; --allow-outside-objects takes it.
+func TestPrune_RefusesABalancesPriorKeyInAnotherDatasetsRoot(t *testing.T) {
+	const line = "cargoship-test 2769 prune ......................................\n"
+	e := newUploadEmulator(t)
+	const prefix = "q2769/uploads"
+	src := writeSourceTree(t, map[string]string{"a.bin": bigFile("v1 "+line, 6)})
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "b.bin", bigFile("b "+line, 6), time.Now().Add(time.Minute))
+	require.NoError(t, e.sync(t, src, prefix))
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 2)
+	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+	v1 := ms[0]
+	require.NotEmpty(t, v1.Chunks, "v1 must be chunked")
+	planted, victim := e.plantBalancePrior2769(t, prefix, v1)
+	// As a chunk a balance made in the root of upload P of the dataset at
+	// q2769, which that dataset's compaction names once a prune has deleted
+	// P's manifest.
+	e.putObject(t, victim, "cargoship-test 2769: the dataset at q2769's merged chunk\n")
+	url := "s3://" + e.bucket + "/" + prefix
+	before := bucketKeys2734(t, e)
+
+	for _, args := range [][]string{{"--dry-run"}, {"--force"}} {
+		out, err := runOut(t, NewDatasetCmd(), append([]string{"prune", url, "--dataset-id", v1.DatasetID,
+			"--keep-last", "1", "--region", testRegion}, args...)...)
+		t.Log(out)
+		require.Error(t, err, "%v:\n%s", args, out)
+		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
+		assert.ErrorContains(t, err, "s3://"+e.bucket+"/"+victim+", the key a release before #1637 read", "%v", args)
+		assert.ErrorContains(t, err, planted.UploadID, "%v: the version that names it", args)
+		assert.ErrorContains(t, err, "A balance --execute of a release from v0.42.0 to v0.51.1", "%v: and the genuine layout", args)
+		assert.ErrorContains(t, err, "--allow-outside-objects", "%v", args)
+		assert.Equal(t, before, bucketKeys2734(t, e), "%v: nothing written or deleted", args)
+	}
+	assert.Contains(t, bucketKeys2734(t, e), victim, "the other dataset's chunk survives")
+}
