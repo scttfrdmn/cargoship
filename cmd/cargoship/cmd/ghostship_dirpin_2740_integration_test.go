@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/fleet"
 )
 
 // dirSelfPin is the log message of a followed watch path that is a
@@ -268,4 +270,53 @@ func TestGhostshipRun_AFollowedFileIsLeftToTheScan(t *testing.T) {
 	_, unfollowed := f.runOnce(t, "w2")
 	require.Error(t, unfollowed)
 	assert.Equal(t, unfollowed.Error(), err.Error())
+}
+
+// TestGhostshipRun_ASupersededBaselineRefusesTheSelfPin pins #2758 review
+// round 3, finding 1: a first pin of a directory to itself that couldn't be
+// saved was warned of and the directory backed up, even when the save was
+// refused because another process for the writer had saved a newer
+// baseline, which this one hasn't checked against: the cycle ran under a
+// config that may be stale. That save refuses the cycle, as a link's does
+// (#1419, #2408), and the next cycle reloads the baseline first.
+func TestGhostshipRun_ASupersededBaselineRefusesTheSelfPin(t *testing.T) {
+	f := newFleetPull(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	data := filepath.Join(base, "data")
+
+	// Adopted and saved while data is missing: nothing to pin.
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 1, "", data, true))
+	out, _ := f.runOnce(t, "w1")
+	require.Equal(t, 1, f.status(t, "w1").ConfigVersion, out)
+	require.NoError(t, os.Mkdir(data, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(data, "data.txt"), []byte("cargoship-test 2758 superseded\n"), 0o600))
+
+	// Another process for w1 saves version 2 while this cycle pins data.
+	privPEM, err := os.ReadFile(f.priv)
+	require.NoError(t, err)
+	priv, err := fleet.LoadConfigPrivateKey(privPEM)
+	require.NoError(t, err)
+	pubPEM, err := os.ReadFile(f.pub)
+	require.NoError(t, err)
+	pub, err := fleet.LoadConfigPublicKey(pubPEM)
+	require.NoError(t, err)
+	store, err := fleet.NewBaselineStore(f.baselineDir)
+	require.NoError(t, err)
+	control := fleet.ControlLocation(f.e.bucket, fleet.ControlPrefix(f.base, "w1"))
+	raw := []byte(f.linkConfig("w1", 2, "", data, true))
+	var saveErr error
+	selfPinning = func(string) {
+		saveErr = store.Save(fleet.Baseline{Control: control, WriterID: "w1", Version: 2, Config: raw,
+			Signature: fleet.SignBoundConfig(priv, raw, "w1", control)}, pub)
+	}
+	t.Cleanup(func() { selfPinning = nil })
+
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, saveErr)
+	require.Error(t, err, "a cycle whose baseline another process took must be refused:\n%s", out)
+	assert.Contains(t, err.Error(), "could not save the pin of watch path "+data+" to "+data)
+	assert.Contains(t, err.Error(), "The next cycle reloads the saved baseline first")
+	assert.Empty(t, logLine(out, "could not save a directory watch path's pin to itself"), "not warned of and backed up: %s", out)
+	assert.Empty(t, f.e.manifestsUnder(t, "writers/w1"), "nothing is backed up under a config that may be stale")
 }

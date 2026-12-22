@@ -344,15 +344,21 @@ func (p *configPuller) savePin(running *adoptedConfig, src, dir string, self boo
 	if sErr == nil {
 		return false, nil
 	}
+	return baselineTaken(sErr), p.unsavedPin(src, dir, self, sErr)
+}
+
+// unsavedPin is savePin's refusal of watch path src, whose pin to dir, or
+// when self to itself, couldn't be saved, with sErr.
+func (p *configPuller) unsavedPin(src, dir string, self bool, sErr error) error {
 	fix := fmt.Sprintf("Make %s writable by the agent's user", p.store.Dir())
-	if reload = baselineTaken(sErr); reload {
+	if baselineTaken(sErr) {
 		fix = "The next cycle reloads the saved baseline first"
 	}
 	lost := "the link would be pinned afresh, wherever it then points (#1359, #1419)"
 	if self {
 		lost = "a link made there would be pinned as a first pin, wherever it points (#1419, #2740)"
 	}
-	return reload, fmt.Errorf("could not save the pin of watch path %s to %s in this writer's baseline (%w), "+
+	return fmt.Errorf("could not save the pin of watch path %s to %s in this writer's baseline (%w), "+
 		"so it refuses to back it up: after a restart %s. %s", src, dir, sErr, lost, fix)
 }
 

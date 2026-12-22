@@ -885,19 +885,23 @@ Examples:
 							// be saved went from backed up to refused on every
 							// cycle. Unsaved, the pin is lost on restart, so it isn't
 							// kept for this process either: the next cycle tries
-							// again.
+							// again. Round 3, finding 1: but a save refused because
+							// another process for this writer saved a baseline this
+							// one hasn't checked against (#1614, #2408) refuses the
+							// cycle, as a link's does: backed up, the directory was
+							// under a config that may be stale.
 							if sErr := puller.savePins(running); sErr != nil {
 								delete(running.dirPins, p.sourcePath)
 								undo()
-								fix := "make the baseline writable by the agent's user"
-								if baselineTaken(sErr) { // #1614, #2408
+								if baselineTaken(sErr) {
 									reloadBaseline = true
-									fix = "the next cycle reloads the saved baseline first"
+									return p, puller.unsavedPin(p.sourcePath, self, true, sErr)
 								}
 								logger.Warn("could not save a directory watch path's pin to itself, so it is not pinned",
 									"source", p.sourcePath, "directory", self, "baseline", puller.store.Path(puller.control(), puller.writerID),
 									"err", sErr, "note", "the directory is backed up unpinned, as before v0.55.0, so a link made "+
-										"there later is pinned as a first pin, wherever it points (#1419, #2740): "+fix)
+										"there later is pinned as a first pin, wherever it points (#1419, #2740): make the "+
+										"baseline writable by the agent's user")
 								self = ""
 							}
 						default:
