@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -85,6 +87,29 @@ func markCompactionChecked(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	}
 }
 
+// markCheckedAdvice says how to record by hand on the backup at bakKey that
+// its compaction is checked, as markCompactionChecked does, so a prune no
+// longer keeps the versions it builds on, and to keep the backup where it is
+// (the review of #2665, round 6, finding 1). Prune's advice was to copy it
+// elsewhere and delete it. A compaction before v0.55.0 records nowhere else
+// that it is one (manifest.Manifest.Compaction), and once its backup was
+// gone, a balance took one whose merged entries are in a layout it doesn't
+// recognize for wholly its own, and deleted chunks a merged version names
+// (manifest.NoteCompactionBackup).
+func markCheckedAdvice(bucket, bakKey string) string {
+	segments := strings.Split(bakKey, "/")
+	for i, seg := range segments {
+		segments[i] = url.PathEscape(seg)
+	}
+	return fmt.Sprintf("record on the backup that its compaction is checked, as prune does once its check passes, and "+
+		"keep it where it is: balance reads it to tell that the version is a compaction, which lists other versions' "+
+		"entries (`aws s3api copy-object --bucket %s --key %s --copy-source %s --metadata-directive REPLACE "+
+		"--metadata %s=%s --content-type application/json --content-encoding gzip`, adding the "+
+		"--server-side-encryption and --ssekms-key-id that `aws s3api head-object --bucket %s --key %s` shows, if it "+
+		"is SSE-KMS)", shellArg(bucket), shellArg(bakKey), shellArg(bucket+"/"+strings.Join(segments, "/")),
+		compactionMetaKey, compactionChecked, shellArg(bucket), shellArg(bakKey))
+}
+
 // pendingBackup is a .pre-compact.bak that doesn't record that its
 // compaction is checked: the manifest it is a copy of, its key, and when it
 // was stored, which is when its compaction began.
@@ -149,7 +174,8 @@ func readPendingBackup(ctx context.Context, s3Client *s3.Client, bucket, key str
 		if class, ok := archivedBackup(head, err); ok {
 			return nil, fmt.Errorf("read s3://%s/%s: %w. The backup is in %s, which S3 serves no GET of until it is "+
 				"restored, and it doesn't record that its compaction is checked, so prune can't tell which versions it "+
-				"builds on: restore it (S3 RestoreObject), or copy it elsewhere and delete it, then run prune again",
+				"builds on: restore it (S3 RestoreObject), then run prune again. Don't delete it: balance reads it to "+
+				"tell that the version is a compaction, which lists other versions' entries",
 				bucket, key, err, class)
 		}
 		return nil, fmt.Errorf("read s3://%s/%s: %w", bucket, key, err)
@@ -171,8 +197,8 @@ func readPendingBackup(ctx context.Context, s3Client *s3.Client, bucket, key str
 	}
 	if err != nil {
 		return nil, fmt.Errorf("s3://%s/%s, which a prune leaves beside a version it compacts, isn't a manifest prune can "+
-			"read (%w), so which versions it builds on can't be told: copy it elsewhere and delete it, then run prune again",
-			bucket, key, err)
+			"read (%w), so which versions it builds on can't be told: %s, then run prune again",
+			bucket, key, err, markCheckedAdvice(bucket, key))
 	}
 	return m, nil
 }
@@ -217,9 +243,10 @@ func interruptedCompactionAdvice(bucket string, pin backupPin) string {
 	return fmt.Sprintf("A prune leaves such a backup while it runs, and for good when it is interrupted, when it can't "+
 		"check its compaction or record that it did, or when it can't undo it (that prune says so); a release before "+
 		"v0.52.0 records no check. If no prune is running (the backup's LastModified is when its compaction began), "+
-		"copy the backup elsewhere and delete it, then run prune again. If prune then finds that version %s names a "+
-		"data object that isn't stored, store the copy at s3://%s/%s again: it is that version's manifest from before "+
-		"the compaction.", pin.of, bucket, pin.manifestKey)
+		"%s, then run prune again. If prune then finds that version %s names a data object that isn't stored, store "+
+		"the backup at s3://%s/%s again: it is that version's manifest from before the compaction. The version then "+
+		"isn't compacted, and its manifest is a copy of the backup, so delete the backup: until then a prune doesn't "+
+		"compact the version.", markCheckedAdvice(bucket, pin.key), pin.of, bucket, pin.manifestKey)
 }
 
 // backupChains returns, by upload ID, the versions among byID that a

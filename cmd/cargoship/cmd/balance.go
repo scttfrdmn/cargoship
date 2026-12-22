@@ -65,15 +65,18 @@ reading a chunk or writing anything, a compacted or an incremental version whose
 manifest names an object whose key names no upload under its prefix
 (uploads/<id>/): it can't tell whether that entry is the version's own or
 another version's, and it deletes the chunks it vacates. It tells a compacted
-version by the entries of the versions it merged and by the backup dataset
-prune keeps beside it (manifest.json.gz.pre-compact.bak), which it HEADs for a
-manifest with such a key. A HEAD that fails other than as a missing object's
-leaves that unknown: the analysis warns and goes on, a dry run (of a balance
-or a --repair) says --execute would be refused and exits 1, and --execute and
---repair --execute refuse, exit 1. S3 answers a HEAD of a missing key with 403
-to a caller without s3:ListBucket on the bucket, so a role that balances such
-a version needs s3:ListBucket. Every entry of an upload, or of a full version
-a sync stored, is its own, whatever its key.
+version by the entries of the versions it merged, by what a compaction since
+v0.55.0 records in its manifest, and by the backup dataset prune keeps beside
+it (manifest.json.gz.pre-compact.bak), which it HEADs for a manifest with such
+a key that records no compaction. A HEAD that fails other than as a missing
+object's leaves that unknown: the analysis warns and goes on, a dry run says
+--execute would be refused, shows no plan, and exits 1, and --execute
+refuses, exit 1; --repair and --repair --execute do the same only for a
+repair that changes the manifest, and otherwise warn and go on. S3 answers a
+HEAD of a missing key with 403 to a caller without s3:ListBucket on the
+bucket, so a role that balances such a version needs s3:ListBucket. Every
+entry of an upload, or of a full version a sync stored, is its own, whatever
+its key.
 
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are
@@ -330,10 +333,12 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	// the analysis in v0.54.0 got a refusal. The analysis, which writes
 	// nothing, warns and goes on as before; a dry run says its --execute
 	// would be refused, and exits 1; --execute refuses.
+	// Round 6, finding 3: --repair --execute refuses only a repair that
+	// changes the manifest (runBalanceRepair), as its dry run says.
 	var unknown *manifest.CompactionBackupUnknownError
 	switch {
 	case errors.As(err, &unknown):
-		if balanceExecute {
+		if balanceExecute && !balanceRepair {
 			return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", uploadID, err)
 		}
 		if !balanceDryRun && !balanceRepair {
@@ -343,9 +348,17 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	case err != nil:
 		return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", uploadID, err)
 	}
-	if bak != "" {
+	switch n, _ := manifest.UnattributedEntries(m); {
+	case bak != "":
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "🔗 dataset prune compacted %s (its backup is s3://%s/%s), so its manifest may "+
 			"list other uploads' entries\n\n", uploadID, bucket, bak)
+	case m.Compaction != nil && n > 0:
+		// Round 6, finding 1: since v0.55.0 a compaction records itself,
+		// which says so as the backup does, where it changes whose an
+		// entry is.
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "🔗 dataset prune compacted %s (its manifest records it, by v%s at %s), so its "+
+			"manifest may list other uploads' entries\n\n", uploadID, m.Compaction.CargoshipVersion,
+			m.Compaction.CompactedAt.UTC().Format(time.RFC3339))
 	}
 
 	// #2463: a manifest read from its encrypted object whose content records
@@ -399,10 +412,14 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		if balanceExecute && refusal != nil {
 			return refusal
 		}
-		if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun); err != nil {
-			return err
-		}
+		// Round 6, nit: with the backup unknown, a plan takes every entry
+		// for the upload's own, which may be wrong, so none is shown.
 		backup := errOrNil(unknown) // round 5: --execute refuses it
+		if backup == nil {
+			if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun); err != nil {
+				return err
+			}
+		}
 		if relocated == nil && refusal == nil && backup == nil {
 			return nil
 		}
@@ -410,6 +427,10 @@ func runBalance(cmd *cobra.Command, args []string) error {
 			if why != nil {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n⛔ This balance --execute would be REFUSED: %v\n", why)
 			}
+		}
+		if backup != nil {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "No plan is shown: whose each entry is can't be told until that "+
+				"HEAD succeeds\n")
 		}
 		return ErrSilent
 	}

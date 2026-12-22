@@ -124,6 +124,11 @@ type Manifest struct {
 	// written before v0.52.0. Omitempty; see below.
 	RebalanceCheck *RebalanceCheck `json:"rebalance_check,omitempty"`
 
+	// Compaction records that dataset prune stored this manifest as the
+	// compaction of its version (since v0.55.0). Nil on any other manifest,
+	// and on a compaction stored before v0.55.0. Omitempty; see below.
+	Compaction *CompactionRecord `json:"compaction,omitempty"`
+
 	// SourceFoldsCase records whether the filesystem the files were read
 	// from opens a name under another case as the same file (#2297): true
 	// on a source that ignores case, false on one that keeps it, or whose
@@ -476,6 +481,34 @@ content checks, as an older balance's do. On an S3-compatible store, one that
 rejects the header fails the balance before its manifest is written, and the
 new chunks are removed; one that drops it leaves the chunk to the content
 checks.
+
+### `compaction` (since v0.55.0)
+
+`compaction` marks a manifest that `dataset prune` stored as the compaction of
+its version: the merge of the version and every version it built on, so it
+lists their entries, each with the key its own upload wrote:
+
+```go
+type CompactionRecord struct {
+	CompactedAt      time.Time `json:"compacted_at"`      // when prune built it
+	CargoshipVersion string    `json:"cargoship_version"` // the release that built it
+}
+```
+
+`balance` takes a manifest that records it for one that may list another
+upload's entries, as it takes one with a `.pre-compact.bak` beside it. Before
+v0.55.0 that backup was the only record of a compaction, and prune's recovery
+advice said to delete it
+([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)). Either record is
+enough; a compaction stored before v0.55.0 whose backup is gone has neither.
+What a compaction records of the versions it merged belongs in this object
+too.
+
+The field is additive and omitted when not recorded, so the format version
+stays `2.3` and it isn't a required feature: every release reads the manifest,
+and one before v0.55.0 ignores it. Such a release drops it when it rewrites
+the manifest (its `balance --execute`), which leaves the backup as the only
+record, as before v0.55.0.
 
 ### The `Metadata` map
 

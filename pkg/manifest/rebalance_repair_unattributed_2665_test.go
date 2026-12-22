@@ -255,3 +255,36 @@ func TestMoveInShardStats(t *testing.T) {
 		})
 	}
 }
+
+// TestRepairRebalancedFiles_AnUnattributedOriginalStaysInItsShard pins the
+// review of #2665, round 6, finding 2. With the shard statistics kept, a
+// repaired file was counted in its original chunk's shard only when that
+// chunk's key named the manifest's own upload. One whose key names no
+// upload, as a layout EntryOwners doesn't recognize stores it, left every
+// shard, and the report said its chunk is in no shard of the upload, though
+// the statistics kept count such a chunk in the shard its entry records. It
+// is counted there.
+func TestRepairRebalancedFiles_AnUnattributedOriginalStaysInItsShard(t *testing.T) {
+	const legacyV2 = "legacy/v2/shard-0/chunk-0.tar"
+	s := newCheckStore()
+	storeChunks(t, s, v2Rebal, aV1)
+	s.put("p/"+legacyV2, chunkTar(t, map[string]member{"0.txt": {"zero\n", v2Time}, "a.txt": {aV2, v2Time}}), v2Time)
+	storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+	m := repairable(v2Rebal, compactedAt.Add(time.Hour))
+	m.Chunks[1].S3Key = legacyV2
+	size := m.Files[0].Size
+	m.Shards[1].UncompressedSize += size // a.txt, in R's shard, as the old balance counted it
+	require.True(t, NewEntryOwners(m).Unattributed(legacyV2), "the test needs an original whose upload can't be told")
+	want := slices.Clone(m.Shards)
+	want[1].FileCount, want[1].UncompressedSize = want[1].FileCount-1, want[1].UncompressedSize-size
+	want[0].FileCount, want[0].UncompressedSize = want[0].FileCount+1, want[0].UncompressedSize+size
+
+	r, err := RepairRebalancedFiles(context.Background(), s, m, "b", "p", RebalanceRepairOptions{Version: "0.55.0", Now: repairedAt})
+
+	require.NoError(t, err)
+	require.Len(t, r.Repaired, 1, "a.txt is pointed back at its original chunk")
+	assert.Equal(t, legacyV2, m.Files[0].S3Key)
+	assert.NotEmpty(t, r.ShardStatsKept)
+	assert.Equal(t, []ShardStatsMove{{Path: "a.txt", Size: size, From: 1, To: 0}}, r.ShardStatsMoved)
+	assert.Equal(t, want, m.Shards, "a.txt moved from shard 1 to shard 0, where its original chunk is")
+}

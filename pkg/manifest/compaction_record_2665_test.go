@@ -55,6 +55,28 @@ func TestNoteCompactionBackup(t *testing.T) {
 		assert.Equal(t, 4, n, "two chunks and two files")
 	})
 
+	// The review of #2665, round 6, finding 1: prune's advice said to delete
+	// the backup, so since v0.55.0 a compaction records itself, and needs no
+	// backup to be told.
+	t.Run("it records its compaction: no backup needed, and nothing read", func(t *testing.T) {
+		s := newCheckStore()
+		m := legacyUpload()
+		m.Compaction = &CompactionRecord{CompactedAt: time.Now().UTC(), CargoshipVersion: "0.55.0"}
+		data, err := m.ToJSON()
+		require.NoError(t, err)
+		m, err = FromJSON(data)
+		require.NoError(t, err)
+		require.NotNil(t, m.Compaction, "it survives a write and a read")
+		assert.False(t, ownsLegacy(t, m))
+		key, err := NoteCompactionBackup(context.Background(), s, m, "b", "p")
+		require.NoError(t, err)
+		assert.Empty(t, key)
+		assert.Empty(t, s.heads, "nothing is read")
+		assert.False(t, ownsLegacy(t, m))
+		n, _ := UnattributedEntries(m)
+		assert.Equal(t, 4, n, "two chunks and two files")
+	})
+
 	t.Run("no backup: wholly its own", func(t *testing.T) {
 		s := newCheckStore()
 		m := legacyUpload()

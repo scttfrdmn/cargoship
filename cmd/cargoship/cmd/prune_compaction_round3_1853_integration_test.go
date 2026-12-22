@@ -257,8 +257,9 @@ func TestPrune_KeepsWhatAnInterruptedCompactionsBackupBuildsOn(t *testing.T) {
 	assert.Contains(t, out, "Nothing to prune")
 	assert.Contains(t, out, "Keep: version "+pruned)
 	assert.Contains(t, out, "s3://"+e.bucket+"/"+bak[0])
-	assert.Contains(t, out, "copy the backup elsewhere and delete it")
-	assert.Contains(t, out, "store the copy at s3://"+e.bucket+"/"+strings.TrimSuffix(bak[0], preCompactBackupSuffix)+" again")
+	assert.Contains(t, out, "record on the backup that its compaction is checked") // #2665 review, round 6
+	assert.Contains(t, out, "store the backup at s3://"+e.bucket+"/"+strings.TrimSuffix(bak[0], preCompactBackupSuffix)+" again")
+	assert.Contains(t, out, "so delete the backup")
 	require.Contains(t, versionsUnder(t, e, prefix), pruned, "v1 is kept")
 
 	// The undo the stopped prune may have been about to store.

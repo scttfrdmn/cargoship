@@ -27,7 +27,9 @@ type balanceRepairOptions struct {
 	accept  bool // --accept-unresolved
 	json    bool // --format json
 	// refused is why --repair --execute would be refused, which a dry run
-	// says, and exits 1 (the review of #2665, round 5); nil for none.
+	// says, and exits 1 (the review of #2665, round 5); nil for none. Round
+	// 6, finding 3: only a repair that changes the manifest is refused, as
+	// nothing else is stored.
 	refused error
 }
 
@@ -38,6 +40,9 @@ type balanceRepairReport struct {
 	DryRun bool `json:"dry_run"`
 	// Stored is whether the repaired manifest is stored.
 	Stored bool `json:"stored"`
+	// Refused is why --repair --execute refuses this repair, or would, ""
+	// when it doesn't (the review of #2665, round 6, finding 3).
+	Refused string `json:"refused,omitempty"`
 }
 
 // refuseBalanceRepairFlags refuses flags balance --repair doesn't use (#1940):
@@ -100,6 +105,24 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 			return err
 		}
 	}
+	// The review of #2665, round 6, finding 3: a repair that changes nothing
+	// stores nothing, so nothing refuses it. A dry run exited 1 on it.
+	var refused error
+	if r.Changed() {
+		refused = opt.refused
+	} else if opt.refused != nil {
+		_, _ = fmt.Fprintf(text, "⚠ %v. This repair changes nothing, so that doesn't stop it\n\n", opt.refused)
+	}
+	if opt.execute && refused != nil {
+		printRepairFindings(text, r, repairDry)
+		err := fmt.Errorf("refusing to balance %s, so nothing was changed: %w", m.UploadID, refused)
+		if opt.json {
+			if jerr := writeRepairReport(out, r, opt, false, refused); jerr != nil {
+				return errors.Join(err, jerr)
+			}
+		}
+		return err
+	}
 	state, stored := repairDry, false
 	if opt.execute && r.Changed() {
 		var serr error
@@ -112,7 +135,7 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 			if opt.json {
 				// #2063 review round 1, N4: the report says what was found, and
 				// whether the repair is stored.
-				if err := writeRepairReport(out, r, opt, stored); err != nil {
+				if err := writeRepairReport(out, r, opt, stored, nil); err != nil {
 					return errors.Join(serr, err)
 				}
 			}
@@ -123,12 +146,12 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 	printRepairFindings(text, r, state)
 	printRepairOutcome(text, m, r, opt, stored)
 	if opt.json {
-		if err := writeRepairReport(out, r, opt, stored); err != nil {
+		if err := writeRepairReport(out, r, opt, stored, refused); err != nil {
 			return err
 		}
 	}
-	if !opt.execute && opt.refused != nil {
-		_, _ = fmt.Fprintf(text, "\n⛔ This balance --repair --execute would be REFUSED: %v\n", opt.refused)
+	if refused != nil {
+		_, _ = fmt.Fprintf(text, "\n⛔ This balance --repair --execute would be REFUSED: %v\n", refused)
 		return ErrSilent
 	}
 	switch {
@@ -141,11 +164,16 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 }
 
 // writeRepairReport writes r, balance --repair's report, to w as JSON
-// (--format json): stored is whether the repaired manifest is stored.
-func writeRepairReport(w io.Writer, r *manifest.RebalanceRepairResult, opt balanceRepairOptions, stored bool) error {
+// (--format json): stored is whether the repaired manifest is stored, and
+// refused why --repair --execute refuses it, or would, nil for none.
+func writeRepairReport(w io.Writer, r *manifest.RebalanceRepairResult, opt balanceRepairOptions, stored bool, refused error) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(balanceRepairReport{RebalanceRepairResult: r, DryRun: !opt.execute, Stored: stored}); err != nil {
+	report := balanceRepairReport{RebalanceRepairResult: r, DryRun: !opt.execute, Stored: stored}
+	if refused != nil {
+		report.Refused = refused.Error()
+	}
+	if err := enc.Encode(report); err != nil {
 		return fmt.Errorf("write the JSON report: %w", err)
 	}
 	return nil

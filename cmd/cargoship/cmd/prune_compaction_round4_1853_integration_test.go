@@ -303,7 +303,7 @@ func TestPrune_KeepsWhatAnInterruptedLegacyCompactionsBackupBuildsOn(t *testing.
 	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 	assert.Contains(t, out, "Keep: version "+pruned)
 	assert.Contains(t, out, "s3://"+e.bucket+"/"+bak)
-	assert.Contains(t, out, "store the copy at s3://"+e.bucket+"/"+strings.TrimSuffix(bak, preCompactBackupSuffix))
+	assert.Contains(t, out, "store the backup at s3://"+e.bucket+"/"+strings.TrimSuffix(bak, preCompactBackupSuffix))
 	require.Contains(t, anyVersionsUnder(t, e, prefix), pruned, "v1 is kept")
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 }
@@ -340,7 +340,7 @@ func TestPrune_KeepsWhatABackupBesideALegacyManifestBuildsOn(t *testing.T) {
 	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 	assert.Contains(t, out, "Keep: version "+pruned)
 	assert.Contains(t, out, "s3://"+e.bucket+"/"+legacyKey+preCompactBackupSuffix)
-	assert.Contains(t, out, "store the copy at s3://"+e.bucket+"/"+normalizedKey,
+	assert.Contains(t, out, "store the backup at s3://"+e.bucket+"/"+normalizedKey,
 		"the key the version's manifest is read from, not the one beside the backup")
 	require.Contains(t, anyVersionsUnder(t, e, prefix), pruned, "v1 is kept")
 }
@@ -459,7 +459,7 @@ func TestPrune_ABackupInAnArchiveStorageClass(t *testing.T) {
 			assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+bak)
 			assert.Contains(t, err.Error(), "GLACIER")
 			assert.Contains(t, err.Error(), "restore it")
-			assert.Contains(t, err.Error(), "copy it elsewhere and delete it")
+			assert.Contains(t, err.Error(), "Don't delete it: balance reads it") // #2665 review, round 6
 			require.Contains(t, versionsUnder(t, e, prefix), pruned)
 		})
 	}

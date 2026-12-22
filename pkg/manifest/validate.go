@@ -186,10 +186,12 @@ func (v *Validator) validateShardConsistency(result *ValidationResult) {
 	// shard: counted here by its shard ID, it made each compacted version's
 	// shard that holds no chunk of its own one "with no chunks, though the
 	// manifest records data in it".
-	owners := v.entryOwners()
+	// Round 6, finding 4: a chunk whose upload can't be told is checked as
+	// the manifest's own (entryOwner), as every other check here checks it,
+	// so a shard that counts no chunk with one in it warns.
 	chunksIn := make(map[int]int, len(v.manifest.Shards))
 	for _, c := range v.manifest.Chunks {
-		if owners.Own(c.S3Key) {
+		if v.entryOwner(c.S3Key) == v.manifest.UploadID {
 			chunksIn[c.ShardID]++
 		}
 	}
@@ -453,8 +455,8 @@ func (o *EntryOwners) takesUnnamedAsOwn() bool {
 // other upload's entry.
 //
 // A manifest that may list another upload's entries is one that is a merged
-// view, one dataset prune compacted as its backup shows
-// (NoteCompactionBackup), one that builds on a previous version
+// view, one dataset prune compacted as it records (Compaction, since v0.55.0)
+// or its backup shows (NoteCompactionBackup), one that builds on a previous version
 // (PreviousManifestID), one that lists an entry whose key names another
 // upload, or one that holds, beside its chunks, a file stored as its own
 // object, as only a merge of a direct and a chunked version does. The rest
@@ -465,12 +467,14 @@ func (o *EntryOwners) takesUnnamedAsOwn() bool {
 // records of its version, a full version of a dataset past its first, which
 // a full version a sync stores in place of an incremental one records too,
 // as does a version that records a dataset and no ordinal. Such a version
-// was refused. Nothing a compacted manifest records says it was compacted
-// but the entries of the versions it merged, whose keys name those
-// versions' uploads, and the backup prune keeps beside it.
+// was refused. Nothing a compaction before v0.55.0 records says it was
+// compacted but the entries of the versions it merged, whose keys name those
+// versions' uploads, and the backup prune keeps beside it. The review of
+// #2665, round 6: prune's own advice said to delete that backup, so since
+// v0.55.0 a compaction records itself (Compaction).
 func (o *EntryOwners) whollyOwn() bool {
 	m := o.m
-	if m.merged || m.compacted || m.PreviousManifestID != "" {
+	if m.merged || m.compacted || m.Compaction != nil || m.PreviousManifestID != "" {
 		return false
 	}
 	other := func(key string) bool {
