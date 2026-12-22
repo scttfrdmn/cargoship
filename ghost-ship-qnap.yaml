@@ -43,6 +43,10 @@ watch_paths:
     storage_class: "STANDARD"
 
 # Archival Rules - Production rules with proper lifecycle management
+# archival_rules are read only by the dormant legacy ghost-ship daemon
+# (cmd/ghost-ship); `ghostship run` ignores them and backs up each watch path
+# whole. Nothing reads delete_after_archive: no cargoship agent deletes a
+# source file after upload (#2630, #2723).
 archival_rules:
   - name: "document_compliance_archival"
     description: "Archive business documents for compliance and backup"
@@ -103,7 +107,7 @@ archival_rules:
     storage_class: "DEEP_ARCHIVE"
     compression: "gzip"          # Additional compression for archives
     encryption: true
-    delete_after_archive: true   # Remove local files to save space
+    delete_after_archive: true   # No effect: nothing reads this key, so no file is removed (#2723)
     priority: 3
     enabled: true
     schedule: "0 2 * * *"        # Run at 2 AM daily
