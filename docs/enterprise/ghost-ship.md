@@ -297,7 +297,10 @@ So:
   the pin, the agent logs
   `msg="could not save a directory watch path's pin to itself, so it is not pinned"` at
   WARN, naming the baseline and the error, and backs the directory up unpinned, as
-  before; the next cycle tries again.
+  before; the source's heartbeat `warning` says the directory isn't pinned, and the
+  next cycle tries again. If the save failed because another agent process for the
+  writer saved a newer baseline, the cycle is refused instead, and the next one
+  reloads that baseline first.
 
 ```yaml
 watch_paths:

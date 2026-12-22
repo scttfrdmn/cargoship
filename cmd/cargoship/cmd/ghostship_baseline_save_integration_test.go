@@ -127,6 +127,11 @@ func TestGhostshipRun_UnsavablePinRefusesTheCycle(t *testing.T) {
 	st := f.status(t, "w1")
 	require.Len(t, st.Sources, 1)
 	assert.True(t, st.Sources[0].OK, out)
+	// #2758 review round 3, finding 2: and in the heartbeat, which a fleet
+	// monitor reads.
+	assert.Contains(t, st.Sources[0].Warning, "the directory "+latest+" isn't pinned to itself, since its pin couldn't be "+
+		"saved in this writer's baseline, "+f.baselineFile(t, "w1"))
+	assert.Contains(t, st.Sources[0].Warning, "a link made there later would be pinned as a first pin")
 	assert.Equal(t, []string{filepath.ToSlash(latest)}, sourcePathsUnder(f.e.manifestsUnder(t, "writers/w1")))
 	assert.Empty(t, f.dirPinsOf(t, "w1"))
 

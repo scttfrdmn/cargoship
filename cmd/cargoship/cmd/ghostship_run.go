@@ -902,6 +902,12 @@ Examples:
 									"err", sErr, "note", "the directory is backed up unpinned, as before v0.55.0, so a link made "+
 										"there later is pinned as a first pin, wherever it points (#1419, #2740): make the "+
 										"baseline writable by the agent's user")
+								// Round 3, finding 2: and in the heartbeat, as a
+								// move is (#2712), which a fleet monitor reads.
+								p.pinWarning = fmt.Sprintf("the directory %s isn't pinned to itself, since its pin couldn't "+
+									"be saved in this writer's baseline, %s (#1419, #2740): a link made there later would be "+
+									"pinned as a first pin, wherever it points. Make the baseline writable by the agent's user",
+									self, puller.store.Path(puller.control(), puller.writerID))
 								self = ""
 							}
 						default:
@@ -1019,7 +1025,8 @@ Examples:
 					if rerr != nil {
 						srcLog.Error("sync cycle failed", "err", rerr)
 						recordCycleFailure(ss, res, rerr)
-						recordRepin(ss, running.repinOf(p.sourcePath)) // #2712
+						recordRepin(ss, running.repinOf(p.sourcePath))        // #2712
+						ss.Warning = joinWarnings(ss.Warning, run.pinWarning) // #2758 review round 3
 						if res != nil && res.ModeWarning != "" {
 							// #1854: the cycle's manifest may be stored (#1622),
 							// and with it a version that mixes the dataset.
@@ -1044,7 +1051,8 @@ Examples:
 						continue
 					}
 					recordCycleResult(ss, res, time.Now())
-					recordRepin(ss, running.repinOf(p.sourcePath)) // #2712
+					recordRepin(ss, running.repinOf(p.sourcePath))        // #2712
+					ss.Warning = joinWarnings(ss.Warning, run.pinWarning) // #2758 review round 3
 					if left := res.Result.SkippedError(); left != nil {
 						// #1766: the cycle stored the rest; the heartbeat carries
 						// it as a warning (amber), and --once exits 1.
