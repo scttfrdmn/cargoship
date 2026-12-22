@@ -368,13 +368,13 @@ the reason as its `LAST ERROR` (`config_error` in `--json`). Two guardrails:
   ```bash
   cargoship ghostship validate-config new.yaml --baseline deployed.yaml
   ```
-  `WIDENS-SCOPE:` lines show anything that would broaden what the writer reads or deletes.
+  `WIDENS-SCOPE:` lines show anything that would broaden what the writer reads.
   `ERROR:` lines, and exit code `1`, mark what the agent would refuse outright:
   - a `version` below the deployed one;
   - a different config under the deployed `version` (you forgot to bump it);
   - an old-format signature after a bound one.
-- **Widening is refused by default.** Adding a watch path, enabling `delete_after_archive`,
-  or broadening a matcher requires `allow_scope_expansion: true` in the (signed) config;
+- **Widening is refused by default.** Adding a watch path, or broadening a matcher,
+  requires `allow_scope_expansion: true` in the (signed) config;
   otherwise the agent keeps the last-good config and flags `config_error`. Set that flag
   deliberately on the rollout that widens.
 
