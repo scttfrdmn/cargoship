@@ -348,7 +348,9 @@ func extractLimit(free int64) int64 {
 // extractBlock is the block migrate counts an extraction's files in: the
 // one ext4, XFS, APFS and NTFS store a file in by default (#2743). A
 // filesystem's own report of its block is no surer: over NFS, it is the
-// transfer size.
+// transfer size. #2757 review, round 2: a filesystem with larger clusters
+// (exFAT and FAT up to 128 KiB, NTFS with 64 KiB, ext4 with bigalloc) takes
+// more for each small file than this counts, which --help says.
 const extractBlock = 4 << 10
 
 // extractArchive downloads and extracts the archive to a temporary directory

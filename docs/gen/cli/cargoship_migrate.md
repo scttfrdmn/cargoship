@@ -14,7 +14,9 @@ The migrate command:
    its files take pass 90% of the free space there (an archive's size says
    nothing of what it decodes to), or the files, directories and symlinks it
    creates pass 90% of the free inodes there. It may refuse on a filesystem
-   that stores tiny files inline (btrfs, ZFS); point --temp-dir elsewhere
+   that stores tiny files inline (btrfs, ZFS); point --temp-dir elsewhere.
+   It counts 4 KiB blocks; a filesystem with larger clusters (exFAT, FAT,
+   NTFS with 64 KiB clusters) takes more per small file, so leave room
 3. Re-uploads them as compressed, sharded chunks
 4. Generates a manifest for selective extraction
 5. Optionally deletes the original archive
