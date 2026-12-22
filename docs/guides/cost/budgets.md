@@ -1510,7 +1510,10 @@ Before, reconcile neither counted such an object nor held the upload, so
 the first such object and how many more there are: find out whose it is
 before you remove it. When the run lists the prefix cleaned too, and the
 upload has an entry open there, that entry counts the object, so it holds
-nothing.
+nothing, as long as that listing measures the upload. When S3 denies it
+(where only another project's entries are recorded, so the run goes on),
+or it leaves the upload unmeasured for another reason, the object holds the
+upload as before.
 It counts all of an upload's files or none, under
 either root, since a file it passed over would be booked as deleted. It
 counts none when the manifest records a key shaped like a chunk or a

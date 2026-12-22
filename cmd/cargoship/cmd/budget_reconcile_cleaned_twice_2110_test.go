@@ -319,16 +319,21 @@ func TestLeaveCleanedCounted_KeepsSmallPerClass(t *testing.T) {
 			var listings []cost.ReconcileListing
 			var counted []cleanedCounts
 			// #2696: as a run that lists x/y with an entry of V open there,
-			// which counts V's objects there beside its files/; with none,
-			// they hold V.
-			atXY := map[string]bool{"V": true}
+			// which counts V's objects there beside its files/ when it
+			// measures V (holdOwed); with none, they hold V.
+			atXY := &besideCleaned{at: "s3://b/x/y", cleaned: "x/y", open: map[string]bool{"V": true}, owed: map[string]cleanedHold{}}
 			for _, prefix := range []string{"x//y", "x/y"} {
-				uploads, _, counts, missing, err := listReconcileLocationCounting(context.Background(), f, "b", prefix, nil, nil, atXY, nil)
+				beside := atXY
+				if prefix == "x/y" {
+					beside = nil
+				}
+				uploads, _, counts, missing, err := listReconcileLocationCounting(context.Background(), f, "b", prefix, nil, nil, beside, nil)
 				require.NoError(t, err)
 				require.False(t, missing)
 				listings = append(listings, cost.ReconcileListing{Location: cost.UploadLocation("b", prefix), Uploads: uploads})
 				counted = append(counted, counts)
 			}
+			holdOwed(listings[0].Uploads, counted[0], atXY, &listings[1], nil)
 			require.NotEmpty(t, counted[0], "the listing of x//y counts V's files under x/y, or the test tests nothing")
 			leaveCleanedCounted(listings, counted, nil, nil)
 			left, held := withoutSmall(t, listings[1].Uploads)["V"]

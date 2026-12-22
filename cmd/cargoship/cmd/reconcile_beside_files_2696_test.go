@@ -176,3 +176,71 @@ func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsntBookedDeleted(t *testi
 		})
 	}
 }
+
+// TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedListingMeasuresIt
+// pins the #2764 review's first finding. V, a direct upload to x//y before
+// v0.52.0, booked 35 bytes there: a.txt and b.txt in x/y/uploads/V/files/,
+// which its manifest records, and c.txt beside them, which it doesn't. V
+// has an entry at x/y too, which a listing of x/y measures c.txt in, so the
+// listing of x//y leaves c.txt to it. It left c.txt to it whenever the run
+// was to list x/y, even when that listing measured nothing of V: one S3
+// denied (where only another project's entries are recorded, so the run
+// goes on), or one that held V for another reason. --apply cut V at x//y to
+// 30 and booked c.txt deleted, while it stays billed and no entry counted
+// it. V is held at x//y now, with the warning that names c.txt, and each
+// entry is left as booked.
+func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedListingMeasuresIt(t *testing.T) {
+	const beside = "x/y/uploads/V/c.txt"
+	record := func(t *testing.T, location, project string, size int64) {
+		t.Helper()
+		mgr, err := loadCostManager(context.Background())
+		require.NoError(t, err)
+		require.NoError(t, mgr.RecordCompletedUploadByClass(context.Background(), "V", []cost.ClassUsage{{
+			StorageClass: cargoconfig.StorageClassStandard, SizeBytes: size, StoredBytes: size, Objects: 1, Location: location}},
+			"us-east-1", "V", project, nil))
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, f *fakeBuckets)
+		want  map[string]int64
+	}{
+		{name: "S3 denies listing x/y, where only another project's entry of V is recorded",
+			setup: func(t *testing.T, f *fakeBuckets) {
+				record(t, "s3://b/x/y", "q", 5)
+				f.deniedPrefixes = map[string]bool{"b/x/y/uploads/": true}
+			},
+			want: map[string]int64{"s3://b/x/y STANDARD": 5, "s3://b/x//y STANDARD": 35}},
+		{name: "the listing of x/y holds V, for its rooted root there",
+			setup: func(t *testing.T, f *fakeBuckets) {
+				// V's entry at x/y is recorded rooted, as a release before
+				// v0.44.0 stored s3://b//x/y, for r.bin, which is there.
+				record(t, "s3://b//x/y", "p", 5)
+				f.put("b", "/x/y/uploads/V/r.bin", 5, s3types.ObjectStorageClassStandard, time.Now().Add(-48*time.Hour))
+			},
+			want: map[string]int64{"s3://b//x/y STANDARD": 5, "s3://b/x//y STANDARD": 35}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			at := time.Now().Add(-48 * time.Hour)
+			f := &fakeBuckets{pageSize: 1}
+			f.put("b", fileA2136, 10, s3types.ObjectStorageClassStandard, at)
+			f.put("b", fileB2136, 20, s3types.ObjectStorageClassStandard, at)
+			f.put("b", beside, 5, s3types.ObjectStorageClassStandard, at)
+			storeManifest2095(t, f, ownV2136, manifestV2136())
+			recordV2480(t, "s3://b/x//y", cargoconfig.StorageClassStandard, 35)
+			tc.setup(t, f)
+			require.Equal(t, tc.want, openSizes2480(t))
+
+			var warned bytes.Buffer
+			out, err := reconcileRun(t, f, reconcileOptions{apply: true, project: "p", stderr: &warned})
+			require.NoError(t, err, out)
+			assert.Equal(t, tc.want, openSizes2480(t), "nothing of V is booked deleted: %s%s", out, warned.String())
+			for _, s := range []string{"object deleted", "objects deleted", "\n  gone", "resized"} {
+				assert.NotContains(t, out, s)
+			}
+			assert.Contains(t, warned.String(), `warning: the upload's root under the prefix cleaned holds "s3://b/`+beside+
+				`" beside its files/ directory`)
+			assert.Contains(t, warned.String(), "Find out whose it is before you remove it")
+		})
+	}
+}
