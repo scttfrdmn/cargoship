@@ -611,6 +611,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			}
 			return fmt.Errorf("%w%s; nothing was changed", err, why)
 		}
+		dropUnmeasuredCounts(uploads, cleaned)
 		results[i] = listedAt{listing: &cost.ReconcileListing{Location: loc, Region: region(), BucketMissing: missing, Uploads: uploads,
 			Nested: attachNested(uploads, nested)}, counted: cleaned}
 		if missing {
@@ -818,8 +819,27 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 			"nor cuts its entries", loc)
 		uploads[id] = u
 		delete(nested, id)
+		delete(counts, id) // round 4: they measured nothing either (dropUnmeasuredCounts)
 	}
 	return uploads, nested, counts, false, nil
+}
+
+// dropUnmeasuredCounts takes out of counts, what a listing counted of each
+// upload under the prefix cleaned (addCleanedFiles), the counts of each
+// upload of uploads left unmeasured: by a hold (holdCleanedRoots,
+// holdRootedRoots), or a nested location S3 denied
+// (listReconcileLocationCounting). The #2718 review, round 4: they stayed,
+// and leaveCleanedCounted took them out of the listing of the prefix
+// cleaned, as counted twice by an entry that "stood for" them only beside
+// the nothing an unmeasured listing holds, so the entry there was closed by
+// files no entry left open counted, which errs low. Kept in that listing,
+// they are counted there, which errs high.
+func dropUnmeasuredCounts(uploads map[string]cost.ListedUpload, counts cleanedCounts) {
+	for id, u := range uploads {
+		if u.Unmeasured != "" {
+			delete(counts, id)
+		}
+	}
 }
 
 // unlistedWithin reports whether key, listed under lp as an object of
