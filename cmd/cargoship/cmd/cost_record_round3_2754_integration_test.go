@@ -230,3 +230,41 @@ func TestUpload_ALateSignalSaysWhatTheRecordCameTo(t *testing.T) {
 		})
 	}
 }
+
+// TestUpload_TheRecordsBudgetAlertOutlivesItsLivePrices pins the #2754
+// review, round 3, 3. The record's budget alerts were sent under the
+// context its live prices are asked under, which ends at costPricingBound
+// and with the signal the run's handler holds: a Price List that stalled
+// until the bound, or a signal that cut the prices short, failed the
+// webhook's POST, and a budget the upload crossed wasn't notified. The
+// alerts are sent under the record's store context now, which neither
+// ends.
+func TestUpload_TheRecordsBudgetAlertOutlivesItsLivePrices(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sig  os.Signal
+	}{{"bounded", nil}, {"signalled", syscall.SIGTERM}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			alertsStore(t)
+			hook, alerts := webhookServer(t)
+			t.Setenv("CARGOSHIP_WEBHOOK_URL", hook)
+			out, err := runAlerts(t, "configure", "webhook", "--webhook-url", hook)
+			require.NoError(t, err, out)
+			// The upload's 51 bytes are past 50% of the quota.
+			project := "alert-" + tc.name
+			runBudgetCmd(t, "set", project, "--volume", "0.00000008", "--volume-alert", "0.5")
+			prev := costPricingBound
+			costPricingBound = 3 * time.Second
+			t.Cleanup(func() { costPricingBound = prev })
+			warned, held := stalledPricing(t, tc.sig)
+			src := writeSourceTree(t, lostCostFiles)
+			prefix := fmt.Sprintf("record-alert-2754-%d", time.Now().UnixNano())
+			out, err = e.upload(t, src, prefix, "--project", project)
+			require.NoError(t, err, out)
+			require.Positive(t, held.Load(), "the record asked the Price List for no live price: %s", out)
+			assert.Contains(t, warned(), "priced from CargoShip's built-in table")
+			assert.Positive(t, alerts.Load(), "the volume alert the record calls for wasn't sent:\n%s", out)
+		})
+	}
+}

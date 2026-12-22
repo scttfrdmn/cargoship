@@ -1325,7 +1325,8 @@ var costPricingBound = pricingpkg.FetchTimeout
 
 // costRecordContexts returns the contexts a cost record runs under, from ctx,
 // the caller's, and done, which ends them. store, which the budget store is
-// loaded under, and an s3:// store reads and writes under, has ctx's values,
+// loaded under, an s3:// store reads and writes under, and the record's
+// budget alerts are sent under (#2754 review, round 3, 3), has ctx's values,
 // and costRecordBound, but not ctx's cancellation, so a signal that cancels
 // ctx doesn't lose the record. price, which the record's live prices are
 // asked under, ends with ctx, as the signal a run's handler holds through the
@@ -1442,7 +1443,9 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 			Objects: c.objects}}
 	}
 	usage = c.resumed.usage(locatedUsage(usage, c.location)) // #2199
-	if err := mgr.RecordCompletedUploadByClass(price, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
+	// #2754 review, round 3, 3: its budget alerts under store, which the
+	// signal and the prices' bound don't end.
+	if err := mgr.RecordCompletedUploadPriced(store, price, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
 		return costFailed
 	}
