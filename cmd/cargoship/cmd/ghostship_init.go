@@ -191,7 +191,7 @@ Example:
 		"are in (default: the agent uses AWS_REGION, else the bucket's region; the policy's partition is the --kms-key-arn's, else "+
 		"that of AWS_REGION, the profile or the config file's aws.region, else of us-east-1, which is in aws)")
 	cmd.Flags().StringVar(&profile, "profile", "", "AWS profile to use for --mint, and whose region gives the policy's partition when --region and --kms-key-arn are unset")
-	cmd.Flags().BoolVar(&mint, "mint", false, "Provision the IAM identity live (create user + write-only policy + access key) and write credentials into the bundle; requires iam:Create* on the caller")
+	cmd.Flags().BoolVar(&mint, "mint", false, "Provision the IAM identity live (create user + write-only policy + access key) and write credentials into the bundle; requires iam:Create* and iam:GetUser on the caller")
 	_ = cmd.MarkFlagRequired("public-key")
 	return cmd
 }
