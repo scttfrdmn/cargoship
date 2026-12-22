@@ -141,11 +141,16 @@ func TestDelete_RefusesAPlantedManifestOfDataUnderAKey(t *testing.T) {
 // one in a root a run may still be storing refuses it whatever the flags.
 // None is "stranded" by the delete: it refuses before the guard of the
 // uploads that name it.
+//
+// The #2663 review, round 5, B5: one that another upload's manifest here
+// names is that upload's, which v0.54.0 kept, deleting the rest. It is
+// kept with no flag, listed as Not deleted, and the rest deleted.
 func TestDelete_TakesNothingOfAnotherUploadsRoot(t *testing.T) {
 	const (
 		taken   = "taken"   // --allow-outside-objects deletes it with the upload
 		kept    = "kept"    // that flag deletes the upload and leaves it in place
 		refused = "refused" // that flag refuses too
+		named   = "named"   // kept with no flag, and the upload deleted
 	)
 	for _, tc := range []struct {
 		name string
@@ -167,7 +172,7 @@ func TestDelete_TakesNothingOfAnotherUploadsRoot(t *testing.T) {
 			}
 			require.FailNow(t, "no file of the other upload")
 			return ""
-		}, kept, "another upload whose manifest is stored there"},
+		}, named, ""},
 		{"a file of an upload whose manifest is under p//uploads/", func(t *testing.T, e *uploadEmulator, prefix, _ string) string {
 			const id = "20261201-aaaaaaaaaaaaaaaa"
 			b, err := manifest.NewBuilder(id, "/src", e.bucket, prefix, testRegion)
@@ -230,6 +235,23 @@ func TestDelete_TakesNothingOfAnotherUploadsRoot(t *testing.T) {
 			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + target
 			before := e.keys(t, prefix)
 
+			if tc.flag == named {
+				for _, args := range [][]string{{"--dry-run"}, {"--yes"}} {
+					out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--region", testRegion}, args...)...)
+					t.Log(out)
+					require.NoError(t, err, "%v: kept, and the rest deleted, as v0.54.0 did:\n%s", args, out)
+					assert.Contains(t, out, "Not deleted:      1 data object(s) the manifest names in the uploads/<id>/ of "+
+						"another upload", "%v", args)
+					assert.Contains(t, out, "- s3://"+e.bucket+"/"+full, "%v", args)
+					assert.Contains(t, e.keys(t, prefix), full, "%v: another upload's is never taken", args)
+				}
+				assert.NotContains(t, e.keys(t, prefix), manifest.UploadKey(prefix, target, manifest.ManifestFileNameGZ),
+					"the upload is deleted")
+				out, err := runOut(t, NewRestoreCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+other, t.TempDir(), "--all",
+					"--region", testRegion)
+				require.NoError(t, err, "the other upload is whole:\n%s", out)
+				return
+			}
 			for _, args := range [][]string{{"--dry-run"}, {"--yes"}} {
 				out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--region", testRegion}, args...)...)
 				t.Log(out)
@@ -414,20 +436,19 @@ func TestDelete_RefusesAChainItCantRead(t *testing.T) {
 	before := e.keys(t, prefix)
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + child.UploadID
 
-	// --allow-unreadable overrides the guard of the uploads that depend on
-	// this one, which can't read the parent either; not the judgment of the
-	// manifest delete deletes by.
-	for _, args := range [][]string{{"--yes"}, {"--yes", "--allow-unreadable"}} {
-		out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--region", testRegion}, args...)...)
-		t.Log(out)
-		require.Error(t, err, "%v: a parent that can't be read:\n%s", args, out)
-		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
-		assert.ErrorContains(t, err, "that chain can't be read", "%v", args)
-		assert.Equal(t, before, e.keys(t, prefix), "%v: nothing deleted", args)
-	}
+	// The #2663 review, round 5, B7: --allow-unreadable is consent to judge
+	// the version by its own data alone, which its refusal says
+	// (TestDelete_AllowUnreadableDeletesAVersionWhoseChainCantBeRead).
+	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+	t.Log(out)
+	require.Error(t, err, "a parent that can't be read:\n%s", out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "that chain can't be read")
+	assert.ErrorContains(t, err, "--allow-unreadable deletes it judged by its own data alone")
+	assert.Equal(t, before, e.keys(t, prefix), "nothing deleted")
 
 	e.deleteKeys(t, pkey)
-	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
 	t.Log(out)
 	require.NoError(t, err, "a parent that is gone:\n%s", out)
 	assert.Contains(t, out, "isn't stored", "it says the version was judged alone")

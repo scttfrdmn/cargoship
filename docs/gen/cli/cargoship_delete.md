@@ -81,10 +81,15 @@ delete judges it as a read does before it plans anything, and refuses (exit
 1, in a dry run too) one a read doesn't trust: a plaintext manifest of data
 stored under a KMS key that isn't stored under that key, or one sealed under
 another key than its data's or its parent's. --trust-plaintext-manifest and
---trust-manifest-key accept one, as for restore. A version whose parent isn't
-stored, or that links into another dataset, is judged on its own, with a
-warning; one whose chain can't be read for any other reason is refused,
-whatever the flags: fix the read and retry.
+--trust-manifest-key accept one, as for restore. --trust-plaintext-manifest
+also accepts a manifest read from its encrypted object whose content records
+no manifest encryption, which CargoShip never seals: delete is the way to
+remove such a plant, and takes only its own roots' objects without
+--allow-outside-objects. A version whose parent isn't stored, or that links
+into another dataset, is judged on its own, with a warning; one whose chain
+can't be read for any other reason, as a corrupt parent or one under a KMS
+key that can't be used, is refused, unless --allow-unreadable, which judges
+it on its own too, with a warning. Otherwise fix the read and retry.
 
 It refuses too (exit 1, in a dry run too, and deletes nothing, its manifest
 neither) when the manifest names a data object outside the upload's own
@@ -108,7 +113,9 @@ them. Otherwise a run may still be storing it before its first manifest, and
 delete refuses whatever the flags: run it again later. An object in the
 uploads/&lt;id&gt;/ of another upload whose manifest is stored there is that
 upload's, as a file under x/y/uploads/&lt;id&gt;/ is under x//y when that upload's
-manifest is under x//y/uploads/&lt;id&gt;/: it refuses the delete, and
+manifest is under x//y/uploads/&lt;id&gt;/. When a manifest here other than this
+upload's names it, delete leaves it in place, lists it as Not deleted, and
+deletes the rest. One no other manifest names refuses the delete, and
 --allow-outside-objects leaves it in place. These checks run again just
 before deleting.
 
@@ -239,7 +246,7 @@ cargoship delete [s3://bucket/prefix/uploads/upload-id] [flags]
       --allow-dropping-files         Delete the last version of its dataset that holds some files though the dataset's syncs don't track deletes, so the files leave the backup with it
       --allow-outside-objects        Also delete the objects the manifest names outside the upload's own uploads/<id>/, which delete otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>, and a chunk at the key a balance before #1637 stored it at. Check the manifest is genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root: those are left in place
       --allow-relocated              Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed
-      --allow-unreadable             Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/
+      --allow-unreadable             Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/; for a version whose chain can't be read, judge its manifest by its own data alone
   -b, --bucket string                S3 bucket name (or provide S3 URL as argument)
       --dry-run                      Show what would be deleted without actually deleting
   -h, --help                         help for delete

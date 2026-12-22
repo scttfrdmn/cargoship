@@ -1060,8 +1060,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   of the upload it deletes as a read does, before it plans anything, in a dry
   run too. It refuses one a read refuses: exit `1`, nothing deleted. It takes
   `--trust-plaintext-manifest` and `--trust-manifest-key`, as `restore` does.
-  A version whose chain can't be read is refused too, unless its parent isn't
-  stored or it links into another dataset: it is then judged on its own.
+  `--trust-plaintext-manifest` also takes a manifest read from its encrypted
+  object whose content records no manifest encryption, which CargoShip never
+  seals: delete is how such a plant is removed, and it takes only what the
+  rules below let it. A version whose chain can't be read is refused too,
+  unless its parent isn't stored or it links into another dataset, or
+  `--allow-unreadable` is given (a corrupt parent, a key KMS won't use): it is
+  then judged on its own, with a warning.
   That alone can't stop a plant in a dataset outside KMS, since nothing tells a
   plaintext manifest written there from a genuine one. So `delete` takes, of
   what the manifest names, only the objects in the upload's own
@@ -1084,11 +1089,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   object shaped like such a chunk outside the prefix's upload roots, such as
   one in the root of a version of another dataset that `dataset prune`
   compacted. `delete` refuses to delete an object there without
-  `--allow-outside-objects`. That flag never deletes an object in the `uploads/<id>/`
+  `--allow-outside-objects`. No delete takes an object in the `uploads/<id>/`
   of another upload that holds its manifest, under any spelling of the prefix
   (a file under `x/y/uploads/<id>/` of an upload to `x//y` whose manifest is
-  under `x//y/uploads/<id>/`): it leaves it in place, and names it
-  as **Not deleted**. Nor does it take one in a root with no manifest where
+  under `x//y/uploads/<id>/`). When another manifest under the prefix names
+  it, delete leaves it in place, names it as **Not deleted**, and deletes the
+  rest, as v0.54.0 did. One no other manifest names refuses the delete, and
+  `--allow-outside-objects` leaves it in place. Nor does it take one in a root with no manifest where
   something was written in the last 15 minutes, which may be an upload still
   storing its first chunks. Run `delete` again later.
 

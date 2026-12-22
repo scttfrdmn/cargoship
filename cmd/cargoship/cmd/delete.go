@@ -136,10 +136,15 @@ delete judges it as a read does before it plans anything, and refuses (exit
 1, in a dry run too) one a read doesn't trust: a plaintext manifest of data
 stored under a KMS key that isn't stored under that key, or one sealed under
 another key than its data's or its parent's. --trust-plaintext-manifest and
---trust-manifest-key accept one, as for restore. A version whose parent isn't
-stored, or that links into another dataset, is judged on its own, with a
-warning; one whose chain can't be read for any other reason is refused,
-whatever the flags: fix the read and retry.
+--trust-manifest-key accept one, as for restore. --trust-plaintext-manifest
+also accepts a manifest read from its encrypted object whose content records
+no manifest encryption, which CargoShip never seals: delete is the way to
+remove such a plant, and takes only its own roots' objects without
+--allow-outside-objects. A version whose parent isn't stored, or that links
+into another dataset, is judged on its own, with a warning; one whose chain
+can't be read for any other reason, as a corrupt parent or one under a KMS
+key that can't be used, is refused, unless --allow-unreadable, which judges
+it on its own too, with a warning. Otherwise fix the read and retry.
 
 It refuses too (exit 1, in a dry run too, and deletes nothing, its manifest
 neither) when the manifest names a data object outside the upload's own
@@ -163,7 +168,9 @@ them. Otherwise a run may still be storing it before its first manifest, and
 delete refuses whatever the flags: run it again later. An object in the
 uploads/<id>/ of another upload whose manifest is stored there is that
 upload's, as a file under x/y/uploads/<id>/ is under x//y when that upload's
-manifest is under x//y/uploads/<id>/: it refuses the delete, and
+manifest is under x//y/uploads/<id>/. When a manifest here other than this
+upload's names it, delete leaves it in place, lists it as Not deleted, and
+deletes the rest. One no other manifest names refuses the delete, and
 --allow-outside-objects leaves it in place. These checks run again just
 before deleting.
 
@@ -427,7 +434,7 @@ Examples:
 			// as readers judge it, before anything is planned.
 			if interrupted == nil && orphan == nil {
 				if err := judgeDeleteTarget(ctx, cmd.ErrOrStderr(), s3Client, kmsClient, bucket, prefix, m, src,
-					trustPlaintext, trustKeys); err != nil {
+					trustPlaintext, trustKeys, allowUnreadable); err != nil {
 					return err
 				}
 			}
@@ -446,17 +453,15 @@ Examples:
 			// partial manifest's are taken from its own roots alone
 			// (partialDataKeys).
 			var cont containment
+			var judged *outsideJudgment // refused, or not, once the manifests here are read (keepNamed)
 			if interrupted == nil && orphan == nil {
 				cont = containedKeys(m, prefix, uploadID, rooted)
 				j, err := judgeOutside(ctx, s3Client, bucket, prefix, uploadID, rooted, cont, allowOutside)
 				if err != nil {
 					return fmt.Errorf("unable to check the objects of upload %s, so nothing was deleted: %w", uploadID, err)
 				}
-				if err := j.refusal(bucket, uploadID); err != nil {
-					return err
-				}
+				judged = &j
 				dataKeys = slices.Concat(cont.own, j.taken)
-				j.printKept(os.Stdout, bucket)
 			}
 
 			// Add the manifest object(s): every key a final manifest of this
@@ -493,6 +498,17 @@ Examples:
 				keysToDelete)
 			if err != nil {
 				return err
+			}
+			// #2653 review round 5, B5: an object in another upload's root
+			// that another manifest here names is that upload's, kept as
+			// v0.54.0 kept it, and the rest deleted; only one no manifest
+			// names refuses the delete. Nothing has been deleted yet.
+			if judged != nil {
+				judged.keepNamed(guard.all, prefix, uploadID)
+				if err := judged.refusal(bucket, uploadID); err != nil {
+					return err
+				}
+				judged.printKept(os.Stdout, bucket)
 			}
 			if err := orphanProbe.judge(cmd.ErrOrStderr(), bucket, prefix, uploadID, guard.all); err != nil {
 				return err
@@ -1007,27 +1023,33 @@ Examples:
 			}
 			// #2653: and an object outside its own roots in the root of
 			// another upload that stored its manifest meanwhile.
+			var outsideNow *outsideJudgment
 			if interrupted == nil && orphan == nil {
 				j, err := judgeOutside(ctx, s3Client, bucket, prefix, uploadID, rooted, cont, allowOutside)
 				if err != nil {
 					return fmt.Errorf("unable to re-check the objects of upload %s just before the delete, so nothing was deleted: %w",
 						named, err)
 				}
-				if err := j.refusal(bucket, uploadID); err != nil {
-					return fmt.Errorf("%w (found re-checking just before the delete: the uploads here changed while it waited for confirmation)", err)
-				}
-				// With --allow-outside-objects, one whose root holds its
-				// upload's manifest now is left in place.
-				now := j.keptKeys()
-				n := len(dataKeys)
-				if dataKeys = slices.DeleteFunc(dataKeys, func(k string) bool { return now[k] }); len(dataKeys) < n {
-					j.printKept(os.Stdout, bucket)
-				}
+				outsideNow = &j
 			}
 			again, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, uploadID, guardTarget(m, interrupted, orphan),
 				keysToDelete)
 			if err != nil {
 				return err
+			}
+			if outsideNow != nil {
+				outsideNow.keepNamed(again.all, prefix, uploadID) // #2653 review round 5, B5
+				if err := outsideNow.refusal(bucket, uploadID); err != nil {
+					return fmt.Errorf("%w (found re-checking just before the delete: the uploads here changed while it waited for confirmation)", err)
+				}
+				// One whose root holds its upload's manifest now, and that a
+				// manifest here names, or with --allow-outside-objects any
+				// such one, is left in place.
+				now := outsideNow.keptKeys()
+				n := len(dataKeys)
+				if dataKeys = slices.DeleteFunc(dataKeys, func(k string) bool { return now[k] }); len(dataKeys) < n {
+					outsideNow.printKept(os.Stdout, bucket)
+				}
 			}
 			if err := again.refusal(uploadID, overrides); err != nil {
 				again.report(uploadID, overrides)
@@ -1189,7 +1211,8 @@ Examples:
 			"holds also needs --allow-dropping-files)")
 	cmd.Flags().BoolVar(&allowUnreadable, "allow-unreadable", false,
 		"Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); "+
-			"for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/")
+			"for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/; "+
+			"for a version whose chain can't be read, judge its manifest by its own data alone")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #2653
 	addTrustManifestKeyFlag(cmd, &trustKeys)            // #2653
 	cmd.Flags().BoolVar(&allowOutside, "allow-outside-objects", false,
@@ -1998,6 +2021,24 @@ func (j *outsideJudgment) another(g []string, allowOutside bool) {
 	}
 }
 
+// keepNamed moves to j.kept each of j.live, an object in the root of another
+// upload whose manifest is stored there, that a manifest of all, another
+// upload's than uploadID's read under prefix, names (#2653 review round 5,
+// B5): that upload's own, which v0.54.0 kept, deleting the rest, as a
+// delete of a version prune compacted does again. One no manifest names
+// stays refused: the manifest this delete reads is all that names it.
+func (j *outsideJudgment) keepNamed(all []*manifest.Manifest, prefix, uploadID string) {
+	var live [][]string
+	for _, g := range j.live {
+		if _, kept, _ := splitNamedByOthers(g, all, prefix, uploadID); len(kept) > 0 {
+			j.kept = append(j.kept, g)
+		} else {
+			live = append(live, g)
+		}
+	}
+	j.live = live
+}
+
 // keptKeys returns the keys of j.kept.
 func (j outsideJudgment) keptKeys() map[string]bool {
 	keys := map[string]bool{}
@@ -2016,7 +2057,7 @@ func (j outsideJudgment) printKept(w io.Writer, bucket string) {
 		return
 	}
 	_, _ = fmt.Fprintf(w, "   Not deleted:      %d data object(s) the manifest names in the uploads/<id>/ of another upload, "+
-		"whose manifest is stored there: that upload's, which --allow-outside-objects never deletes (#2653)\n", len(j.kept))
+		"whose manifest is stored there: that upload's, which a delete of another upload never takes (#2653)\n", len(j.kept))
 	for i, g := range j.kept {
 		if i == 10 {
 			_, _ = fmt.Fprintf(w, "     ... and %d more\n", len(j.kept)-10)
@@ -2054,8 +2095,9 @@ func (j outsideJudgment) refusal(bucket, uploadID string) error {
 	}
 	if n := len(j.live); n > 0 {
 		fmt.Fprintf(&b, ".\n%d of them in the uploads/<id>/ of another upload whose manifest is stored there, under some "+
-			"spelling of the prefix: that upload's. --allow-outside-objects leaves them in place and deletes the rest; "+
-			"no flag deletes them with this upload:", n)
+			"spelling of the prefix, and that no other manifest here names: that upload's root, which only this manifest "+
+			"says they are in. --allow-outside-objects leaves them in place and deletes the rest; no flag deletes them "+
+			"with this upload:", n)
 		list(j.live)
 	}
 	if n := len(j.busy); n > 0 {
@@ -2308,7 +2350,8 @@ var deleteReads = chainRole{name: "the upload this delete removes"}
 // key S3 or KMS won't use, a throttled or failed request. A cancelled
 // read is returned as it is.
 func judgeDeleteTarget(ctx context.Context, warn io.Writer, s3Client *s3.Client, kmsClient *kms.Client, bucket,
-	prefix string, m *manifest.Manifest, src manifest.ManifestSource, trust bool, trustKeys []string) error {
+	prefix string, m *manifest.Manifest, src manifest.ManifestSource, trust bool, trustKeys []string,
+	allowUnreadable bool) error {
 	j := newChainJudge(s3Client, kmsClient, bucket, prefix, trust, trustKeys)
 	srcs := map[string]manifest.ManifestSource{m.UploadID: src}
 	chain, err := j.resolve(ctx, m, srcs, nil)
@@ -2326,12 +2369,33 @@ func judgeDeleteTarget(ctx context.Context, warn io.Writer, s3Client *s3.Client,
 		_, _ = fmt.Fprintf(warn, "⚠️  upload %s links into another dataset (%v), so its manifest is judged by its own "+
 			"data alone\n", m.UploadID, err)
 		chain = []*manifest.Manifest{m}
+	case allowUnreadable:
+		// #2663 review round 5, B7: consent, as for an upload whose own
+		// manifest can't be read (#1714), to judge it by its own data
+		// alone. Containment still applies (containedKeys).
+		_, _ = fmt.Fprintf(warn, "⚠️  the version chain upload %s builds on can't be read (%v), and --allow-unreadable "+
+			"is set, so its manifest is judged by its own data alone\n", m.UploadID, err)
+		chain = []*manifest.Manifest{m}
 	default:
 		return fmt.Errorf("refusing to delete upload %s, so nothing was deleted: delete judges its manifest as a read "+
 			"does, by the version chain it builds on, and that chain can't be read: %w. Fix what stops the read (the "+
-			"version's manifest, a role that may read it or use its KMS key) and retry", m.UploadID, err)
+			"version's manifest, a role that may read it or use its KMS key) and retry, or, if what it builds on is "+
+			"lost, --allow-unreadable deletes it judged by its own data alone, from its own roots", m.UploadID, err)
 	}
-	if _, err := j.judge(ctx, warn, chain, srcs, deleteReads); err != nil {
+	// #2663 review round 5, B6: a version read sealed whose content records
+	// no manifest encryption, which CargoShip never seals, is a plant, and
+	// delete is the way to remove one: --trust-plaintext-manifest lets it
+	// past that refusal, with a note, and the chain is judged by the guard
+	// alone. Containment still applies, so only its own roots go.
+	judge := func() error {
+		_, err := j.judge(ctx, warn, chain, srcs, deleteReads)
+		return err
+	}
+	if err := refuseUnclaimedSeal(chain, srcs, deleteReads); err != nil && trust {
+		_, _ = fmt.Fprintf(warn, "⚠️  trusted on request: %v\n", err)
+		judge = func() error { return j.guardOnly(ctx, warn, chain, srcs) }
+	}
+	if err := judge(); err != nil {
 		// A refusal of a sealed manifest's key names the keys to trust.
 		hint := "; if you know it is genuine, --trust-plaintext-manifest deletes it"
 		if errors.Is(err, manifest.ErrManifestKeyNotTrusted) {
@@ -2341,6 +2405,30 @@ func judgeDeleteTarget(ctx context.Context, warn io.Writer, s3Client *s3.Client,
 			"manifest names on the manifest's word, and it isn't one a read trusts. Find out where it came from first "+
 			"(https://cargoship.app/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)%s: %w",
 			m.UploadID, hint, err)
+	}
+	return nil
+}
+
+// guardOnly is the second step of chainJudge.judge alone, the guard's
+// CheckChain of chain, newest first, each version read from its object in
+// srcs, printing each of its notes to warn once: for a delete that
+// --trust-plaintext-manifest let past refuseUnclaimedSeal (#2663 review
+// round 5, B6).
+func (j *chainJudge) guardOnly(ctx context.Context, warn io.Writer, chain []*manifest.Manifest,
+	srcs map[string]manifest.ManifestSource) error {
+	g := manifest.NewManifestStorageGuard(j.s3, j.bucket, j.prefix, chain[0].UploadID).
+		Chain(manifest.NewReadChain(j.prefix, chain, srcs)).Trust(j.trust).TrustKeys(j.trustKeys)
+	if j.kms != nil {
+		g.AliasResolver(j.kms)
+	}
+	if err := g.CheckChain(ctx); err != nil {
+		return err
+	}
+	for _, n := range g.Notes() {
+		if !j.said[n] {
+			j.said[n] = true
+			_, _ = fmt.Fprintf(warn, "⚠️  %s\n", n)
+		}
 	}
 	return nil
 }
