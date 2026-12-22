@@ -61,6 +61,15 @@ type SourceChunk struct {
 	Size          int64               // its size in bytes
 	LastModified  time.Time           // when it was written: its minimum storage duration counts from here
 	Vacated       bool                // no file references it after the moves, so it is deleted once the new manifest is stored
+	// SSE and SSEKMSKeyID are how S3 reported it encrypted, and its KMS key
+	// for SSE-KMS; Headed is set when HeadObject found it so
+	// (InspectSourceChunks). balance judges by them, before it writes,
+	// whether the files it moves out of it would leave a KMS key, with no
+	// HEAD of its own (the #2641 review, round 7, 3). A SourceChunk built
+	// otherwise isn't Headed.
+	SSE         types.ServerSideEncryption
+	SSEKMSKeyID string
+	Headed      bool
 }
 
 // Archived reports whether c can't be read until it is restored: a GLACIER or
@@ -813,6 +822,9 @@ func InspectSourceChunks(ctx context.Context, client *s3.Client, bucket string, 
 			Size:          aws.ToInt64(head.ContentLength),
 			LastModified:  aws.ToTime(head.LastModified),
 			Vacated:       !referenced[key],
+			SSE:           head.ServerSideEncryption,
+			SSEKMSKeyID:   aws.ToString(head.SSEKMSKeyId),
+			Headed:        true,
 		}
 		if sc.Class == "" {
 			sc.Class = types.StorageClassStandard // S3 reports no class for STANDARD

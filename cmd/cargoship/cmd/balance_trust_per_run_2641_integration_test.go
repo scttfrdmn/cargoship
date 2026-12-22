@@ -66,33 +66,51 @@ func (e *uploadEmulator) chunkSSE2641(t *testing.T, key string) (algorithm, kmsK
 // chunks under, was refused with "a read refuses" its manifest, which a
 // read doesn't. A flag's effect is per run: the run balances it as without
 // the flag, its new chunks and its manifest under the bucket's key.
+//
+// Round 7, 1: and --trust-manifest-key naming the upload's key, which a
+// run lets nothing through either, is as without the flag, a dry run too.
 func TestBalance_AFlagThatTrustsNothingChangesNothing(t *testing.T) {
-	e := newUploadEmulator(t)
-	key := e.newKey(t)
-	e.defaultKMS2641(t, key)
-	const prefix = "balance2641pass"
-	m := e.chunked2641(t, prefix, 12, 2048)
-	require.Nil(t, m.Encryption, "the test needs an upload whose manifest records no key, which #903 balances")
-	alg, under := e.manifestSSE2614(t, prefix, m.UploadID)
-	require.Equal(t, "aws:kms", alg, "the bucket stores it under its default key")
-	require.Equal(t, key, under)
+	for _, tc := range []struct {
+		name string
+		flag func(key string) []string
+	}{
+		{"--trust-plaintext-manifest", func(string) []string { return []string{"--trust-plaintext-manifest"} }},
+		{"--trust-manifest-key naming its key", func(key string) []string { return []string{"--trust-manifest-key", key} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			key := e.newKey(t)
+			e.defaultKMS2641(t, key)
+			const prefix = "balance2641pass"
+			m := e.chunked2641(t, prefix, 12, 2048)
+			require.Nil(t, m.Encryption, "the test needs an upload whose manifest records no key, which #903 balances")
+			alg, under := e.manifestSSE2614(t, prefix, m.UploadID)
+			require.Equal(t, "aws:kms", alg, "the bucket stores it under its default key")
+			require.Equal(t, key, under)
 
-	out, err := e.balance(t, prefix, m.UploadID, nil, "--execute", "--yes", "--threshold", "1.01",
-		"--trust-plaintext-manifest")
-	t.Log(out)
-	require.NoError(t, err, "nothing for the flag to let through, so nothing for it to refuse:\n%s", out)
-	assert.NotContains(t, out, "trusted on request")
-	assert.NotContains(t, out, "No files to move", "the test needs a balance that moves files")
-	got, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, m.UploadID)
-	require.NoError(t, err)
-	for _, c := range got.Chunks {
-		alg, under := e.chunkSSE2641(t, manifest.ResolveObjectKey(got.Prefix, got.Bucket, c.S3Key))
-		assert.Equal(t, "aws:kms", alg, "chunk %s", c.S3Key)
-		assert.Equal(t, key, under, "chunk %s is under the key", c.S3Key)
+			out, err := e.balance(t, prefix, m.UploadID, nil, append([]string{"--dry-run"}, tc.flag(key)...)...)
+			t.Log(out)
+			require.NoError(t, err, "a dry run with nothing for the flag to let through:\n%s", out)
+			assert.NotContains(t, out, "would be REFUSED")
+			assert.NotContains(t, out, "would refuse")
+			out, err = e.balance(t, prefix, m.UploadID, nil, append([]string{"--execute", "--yes", "--threshold", "1.01"},
+				tc.flag(key)...)...)
+			t.Log(out)
+			require.NoError(t, err, "nothing for the flag to let through, so nothing for it to refuse:\n%s", out)
+			assert.NotContains(t, out, "trusted on request")
+			assert.NotContains(t, out, "No files to move", "the test needs a balance that moves files")
+			got, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, m.UploadID)
+			require.NoError(t, err)
+			for _, c := range got.Chunks {
+				alg, under := e.chunkSSE2641(t, manifest.ResolveObjectKey(got.Prefix, got.Bucket, c.S3Key))
+				assert.Equal(t, "aws:kms", alg, "chunk %s", c.S3Key)
+				assert.Equal(t, key, under, "chunk %s is under the key", c.S3Key)
+			}
+			alg, under = e.manifestSSE2614(t, prefix, m.UploadID)
+			assert.Equal(t, "aws:kms", alg)
+			assert.Equal(t, key, under, "the manifest is stored as the bucket stores it")
+		})
 	}
-	alg, under = e.manifestSSE2614(t, prefix, m.UploadID)
-	assert.Equal(t, "aws:kms", alg)
-	assert.Equal(t, key, under, "the manifest is stored as the bucket stores it")
 }
 
 // TestBalance_ATrustedRunStoresTheManifestAsItWasStored pins the #2641

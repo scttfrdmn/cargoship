@@ -197,17 +197,19 @@ that: store that version's manifest again, or write a full version (sync
 --force). This costs a GET of each manifest the version builds on, and a
 HEAD or two of each version's data.
 
-Since v0.55.0, --execute also HEADs each chunk it moves files out of before
-anything is written, and refuses, exit 1, with nothing changed, one stored
-under a KMS key its new chunks wouldn't be stored under: it writes them as
-the bucket stores objects by default, which it reads then
-(s3:GetEncryptionConfiguration), and resolves a key that default names by an
-alias, or the AWS managed key aws/s3 it stands for when it names none, with
-kms:DescribeKey, once a run, to compare. The guard judges an upload by a few of its
-objects, and an upload whose first chunks are outside KMS and the rest under
-a key, as a resume before v0.51.0 that added the key left one, had the rest
-rewritten outside the key. A dry run says --execute would refuse, and exits
-1.
+Since v0.55.0, --execute also judges each chunk it moves files out of, by
+the HEAD that reads its storage class before anything is written, and
+refuses, exit 1, with nothing changed, one stored under a KMS key its new
+chunks wouldn't be stored under: it writes them as the bucket stores objects
+by default, which it reads then (s3:GetEncryptionConfiguration), and
+resolves a key that default names by an alias, or the AWS managed key aws/s3
+it stands for when it names none, with kms:DescribeKey, once a run, to
+compare. The guard judges an upload by a few of its objects, and an upload
+whose first chunks are outside KMS and the rest under a key, as a resume
+before v0.51.0 that added the key left one, had the rest rewritten outside
+the key. A dry run says --execute would refuse, and exits 1. One that can't
+tell, as when S3 fails a read, fails with that error, exit 1, and a signal
+interrupts a dry run, exit 130 or 143, as it does --execute.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
@@ -715,18 +717,19 @@ func refuseMoveOutOfKMS(ctx context.Context, client balanceChunkReader, keys *ke
 	refuse := func(why string, a ...any) error {
 		return fmt.Errorf("refusing to balance %s, so nothing was changed: "+why, append([]any{id}, a...)...)
 	}
+	encs, at, err := encryptionOf(ctx, client, bucket, sources)
+	if err != nil {
+		return refuse("balance HEADs each chunk it moves files out of, to keep what is under a KMS key under "+
+			"it, and the HEAD of s3://%s/%s failed: %w", bucket, sources[at].Key, err)
+	}
 	var def *bucketSSE // the bucket's default encryption, once read
-	for _, c := range sources {
-		head, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(c.Key)})
-		if err != nil {
-			return refuse("balance HEADs each chunk it moves files out of, to keep what is under a KMS key under "+
-				"it, and the HEAD of s3://%s/%s failed: %w", bucket, c.Key, err)
-		}
-		if !isKMSEncryption(head.ServerSideEncryption) {
+	for i, c := range sources {
+		e := encs[i]
+		if !isKMSEncryption(e.sse) {
 			continue
 		}
-		key := aws.ToString(head.SSEKMSKeyId)
-		stored := kmsStorage(head.ServerSideEncryption, key)
+		key := e.key
+		stored := kmsStorage(e.sse, key)
 		if def == nil {
 			d, err := bucketDefaultSSE(ctx, client, bucket)
 			if err != nil {
@@ -738,7 +741,7 @@ func refuseMoveOutOfKMS(ctx context.Context, client balanceChunkReader, keys *ke
 		}
 		same := false
 		switch {
-		case def.algorithm != head.ServerSideEncryption:
+		case def.algorithm != e.sse:
 		case key == "":
 			same = isAWSManagedS3Key(def.key) // S3 reports the AWS managed key with no key ID
 		default:
@@ -750,15 +753,74 @@ func refuseMoveOutOfKMS(ctx context.Context, client balanceChunkReader, keys *ke
 			}
 		}
 		if !same {
-			return refuse("chunk s3://%s/%s, which --execute moves files out of, rewrites into new chunks and "+
+			return keyRefusal{refuse("chunk s3://%s/%s, which --execute moves files out of, rewrites into new chunks and "+
 				"deletes once no file is left in it, is stored with %s, and balance writes its new chunks as the "+
 				"bucket stores objects by default, %s, so the files would be moved out of that key. To keep them "+
 				"under it, make it the bucket's default encryption and balance again, or upload the files again "+
-				"under it (--kms-key-id)", bucket, c.Key, stored, def.desc)
+				"under it (--kms-key-id)", bucket, c.Key, stored, def.desc)}
 		}
 	}
 	return nil
 }
+
+// sourceHeads is how many source chunks encryptionOf HEADs at once.
+const sourceHeads = 8
+
+// chunkEncryption is how S3 reported a source chunk encrypted: its algorithm,
+// and its KMS key for SSE-KMS.
+type chunkEncryption struct {
+	sse types.ServerSideEncryption
+	key string
+}
+
+// encryptionOf returns how each of sources is encrypted, in their order: as
+// InspectSourceChunks' HEAD of it found (SourceChunk.Headed), and for one it
+// didn't HEAD, as a HEAD of it finds, up to sourceHeads at once (the #2641
+// review, round 7, 3). refuseMoveOutOfKMS HEADed each chunk again, one at a
+// time, just after InspectSourceChunks had HEADed them all: 5,000 chunks
+// cost 10,000 HEADs, 5,000 of them in series. err is the first HEAD that
+// failed in that order, of sources[at].
+func encryptionOf(ctx context.Context, client balanceChunkReader, bucket string,
+	sources []pipeline.SourceChunk) (encs []chunkEncryption, at int, err error) {
+	encs = make([]chunkEncryption, len(sources))
+	errs := make([]error, len(sources))
+	sem := make(chan struct{}, sourceHeads)
+	var wg sync.WaitGroup
+	for i, c := range sources {
+		if c.Headed {
+			encs[i] = chunkEncryption{sse: c.SSE, key: c.SSEKMSKeyID}
+			continue
+		}
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			head, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(c.Key)})
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			encs[i] = chunkEncryption{sse: head.ServerSideEncryption, key: aws.ToString(head.SSEKMSKeyId)}
+		})
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			return nil, i, err
+		}
+	}
+	return encs, 0, nil
+}
+
+// keyRefusal is a refusal of refuseMoveOutOfKMS or refuseSplitStorage that
+// found how the chunks are stored and how balance would store what it
+// writes, and refuses that: what a dry run says --execute would refuse (the
+// #2641 review, round 7, 2). Any other error of theirs is a failure to find
+// that out: a HEAD, the read of the bucket's default, kms:DescribeKey, or
+// the run's cancellation.
+type keyRefusal struct{ error }
+
+// Unwrap returns the refusal.
+func (r keyRefusal) Unwrap() error { return r.error }
 
 // refuseSplitStorage refuses balance --execute of upload id when the
 // manifest a trust flag let through, which the run stores again as it is
@@ -805,12 +867,12 @@ func refuseSplitStorage(ctx context.Context, client balanceChunkReader, keys *ke
 			return nil
 		}
 	}
-	return fmt.Errorf("refusing to balance %s, so nothing was changed: %w: a trust flag let its manifest through, "+
-		"which balance stores again as it is stored, %s, and it writes its new chunks as the bucket stores objects "+
-		"by default, %s. Every read after, and a balance without the flag, would judge those chunks against a "+
-		"manifest not stored under their key, and refuse the upload. Once you know the manifest is genuine, store "+
+	return keyRefusal{fmt.Errorf("refusing to balance %s, so nothing was changed: %w: a trust flag let its manifest "+
+		"through, which balance stores again as it is stored, %s, and it writes its new chunks as the bucket stores "+
+		"objects by default, %s. Every read after, and a balance without the flag, would judge those chunks against "+
+		"a manifest not stored under their key, and refuse the upload. Once you know the manifest is genuine, store "+
 		"it again as the bucket's default stores objects, or upload the files again, and balance without the flag",
-		id, manifest.ErrManifestDowngrade, as, def.desc)
+		id, manifest.ErrManifestDowngrade, as, def.desc)}
 }
 
 // bucketSSE is how a bucket stores an object that names no encryption.
@@ -969,23 +1031,25 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// signal ended the run at once, and the new chunks it had written were
 	// left, billed, named by nothing. After the first signal the default
 	// handling is back, so a second ends the run at once.
-	caught, stopSignals := func() os.Signal { return nil }, func() {}
+	//
+	// The #2641 review, round 7, 2: a dry run too, which HEADs and reads on
+	// ctx as it checks what --execute would refuse. With no handler, a
+	// context cancelled as it checked was said to be what --execute would
+	// refuse: a signal is its interruption, exit 130 or 143, not a finding.
+	ctx, caught, stopSignals := signalHandler(ctx)
 	// stored is set once the updated manifest is stored. From then on the
 	// deferred lateSignalWarning, below, says any signal.
 	stored := false
-	if !dryRun {
-		ctx, caught, stopSignals = signalHandler(ctx)
-		defer func() {
-			stopSignals()
-			// #2038 review, Low 2: a signal delivered as the run failed on
-			// its own, before the manifest was stored, is caught by this
-			// stop. It was never read, so the failure said nothing of it. It
-			// is said, as upload says it, and the failure is the run's own.
-			if sig := caught(); sig != nil && !stored && retErr != nil && !errors.As(retErr, new(*InterruptedError)) {
-				warnSignalOnFailure(errOut, sig, "the balance of "+uploadID)
-			}
-		}()
-	}
+	defer func() {
+		stopSignals()
+		// #2038 review, Low 2: a signal delivered as the run failed on its
+		// own, before the manifest was stored, is caught by this stop. It
+		// was never read, so the failure said nothing of it. It is said, as
+		// upload says it, and the failure is the run's own.
+		if sig := caught(); sig != nil && !stored && retErr != nil && !errors.As(retErr, new(*InterruptedError)) {
+			warnSignalOnFailure(errOut, sig, "the balance of "+uploadID)
+		}
+	}()
 	// #1852: a store that gave no ETag leaves the manifest's write nothing to
 	// condition on, so it is a plain one.
 	if !dryRun && !src.GuardsWriteOf(m, false) {
@@ -1064,7 +1128,15 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 			p("Total bytes:       %.2f GB\n", float64(result.Plan.TotalBytes)/(1024*1024*1024))
 			p("Chunks affected:   %d\n", result.Plan.ChunksAffected)
 			p("Shards affected:   %d\n", len(result.ShardsAffected))
-			wouldRefuse = dryRunStorage(ctx, out, s3Client, kmsClient, bucket, m, result.Plan, storedAs)
+			if err := dryRunStorage(ctx, out, s3Client, kmsClient, bucket, m, result.Plan, storedAs); err != nil {
+				switch sig := caught(); {
+				case stoppedBySignal(sig, err):
+					return interruptedBalance(sig, uploadID, nil, err)
+				case !errors.As(err, new(keyRefusal)):
+					return err
+				}
+				wouldRefuse = err
+			}
 			p("\n💡 %s\n", result.Recommendation)
 		} else {
 			p("💡 %s\n", result.Recommendation)
@@ -1509,6 +1581,8 @@ func dryRunStorage(ctx context.Context, out io.Writer, s3Client *s3.Client, kmsC
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
 	sources, err := pipeline.InspectSourceChunks(ctx, s3Client, bucket, m, plan)
 	switch {
+	case errors.Is(err, context.Canceled):
+		return err // the #2641 review, round 7, 2: the run's, not the chunks'
 	case err != nil:
 		p("Storage class:     unknown (%v)\n", err)
 		return nil
@@ -1525,13 +1599,21 @@ func dryRunStorage(ctx context.Context, out io.Writer, s3Client *s3.Client, kmsC
 		p("Storage class:     unknown (%v)\n", err)
 		return nil
 	}
+	// The #2641 review, round 7, 2: only a refusal is what --execute would
+	// refuse (keyRefusal). Any other failure, a HEAD or a read S3 failed, or
+	// the run's cancellation, is returned as it is: wrapped as a refusal, a
+	// Ctrl-C or a throttled read said --execute would be refused.
 	keys := newKeyResolver(describerOf(kmsClient))
 	if err := refuseMoveOutOfKMS(ctx, s3Client, keys, bucket, m.UploadID, sources); err != nil {
-		p("Storage class:     --execute would refuse, to keep files under a KMS key (below)\n")
+		if errors.As(err, new(keyRefusal)) {
+			p("Storage class:     --execute would refuse, to keep files under a KMS key (below)\n")
+		}
 		return err
 	}
 	if err := refuseSplitStorage(ctx, s3Client, keys, bucket, m.UploadID, storedAs); err != nil {
-		p("Storage class:     --execute would refuse, to store the new chunks as the manifest is (below)\n")
+		if errors.As(err, new(keyRefusal)) {
+			p("Storage class:     --execute would refuse, to store the new chunks as the manifest is (below)\n")
+		}
 		return err
 	}
 	p("Storage class:     %s (the new chunks keep the class of the chunks they come from)\n", class)

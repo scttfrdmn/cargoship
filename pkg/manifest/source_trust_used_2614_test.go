@@ -69,3 +69,25 @@ func TestManifestStorageGuard_TrustUsed(t *testing.T) {
 		})
 	}
 }
+
+// TestManifestStorageGuard_SampleRestRecordsNoTrust pins the #2641 review,
+// round 7, 1: sampleRest, which judges nothing, went on past data under
+// another key both keys of which TrustKeys names, and recorded the flag as
+// used (sealedGoesOn), on a run it let nothing through. No check of the
+// chain reaches it so (a walk is cut to it only at a refusal, and one trusted
+// records itself), so it is asked here directly.
+func TestManifestStorageGuard_SampleRestRecordsNoTrust(t *testing.T) {
+	k1 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/one"}
+	k2 := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/two"}
+	at := func(e ObjectEncryption) storedObject { return storedObject{e, kmsManifestsSince.Add(time.Hour)} }
+	data := func(e ObjectEncryption) *storedObject { o := at(e); return &o }
+	f, chain := buildChain([]chainVersion{{id: "v2", encrypted: true, manifest: at(k2), data: data(k2)},
+		{id: "v1", manifest: at(k1), data: data(k1), claim: k1.KMSKeyID}})
+	g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).TrustKeys([]string{k1.KMSKeyID, k2.KMSKeyID})
+	g.mu.Lock()
+	err := g.sampleRest(context.Background(), 1, k2.KMSKeyID)
+	g.mu.Unlock()
+	assert.NoError(t, err)
+	_, keys := g.TrustUsed()
+	assert.False(t, keys, "nothing was let through; notes: %q", g.Notes())
+}

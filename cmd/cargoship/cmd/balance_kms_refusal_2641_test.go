@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -26,11 +28,13 @@ type chunkS3For2641 struct {
 	def      *types.ServerSideEncryptionByDefault
 	defErr   error
 	defReads int
+	headed   atomic.Int32 // HEADs made, which refuseMoveOutOfKMS makes at once
 }
 
 // HeadObject returns the HEAD of in.Key.
 func (c *chunkS3For2641) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput,
 	error) {
+	c.headed.Add(1)
 	if out, ok := c.heads[aws.ToString(in.Key)]; ok {
 		return out, nil
 	}
@@ -107,6 +111,7 @@ func TestRefuseMoveOutOfKMS(t *testing.T) {
 		def      *types.ServerSideEncryptionByDefault
 		defErr   error
 		refused  string // what the refusal says; "" for none
+		failure  bool   // the refusal is a failure to tell, not a keyRefusal (round 7, 2)
 		defReads int
 		kms      kmsKeyDescriber // resolves an alias; nil for none
 	}{
@@ -125,7 +130,7 @@ func TestRefuseMoveOutOfKMS(t *testing.T) {
 			def: &types.ServerSideEncryptionByDefault{SSEAlgorithm: kms}, defReads: 1},
 		{name: "a chunk under the AWS managed key by its ARN, the default it, no KMS client to resolve it",
 			chunks: []string{managedARN}, def: &types.ServerSideEncryptionByDefault{SSEAlgorithm: kms},
-			refused: "Balance resolves it with kms:DescribeKey, which the role needs on that key", defReads: 1},
+			refused: "Balance resolves it with kms:DescribeKey, which the role needs on that key", defReads: 1, failure: true},
 		{name: "a chunk under the AWS managed key by its ARN, the default it", chunks: []string{managedARN},
 			def: &types.ServerSideEncryptionByDefault{SSEAlgorithm: kms}, defReads: 1, kms: describer2641{arn: awsS3ARN}},
 		{name: "a chunk under another key by its ARN, the default the AWS managed key", chunks: []string{under1},
@@ -134,32 +139,51 @@ func TestRefuseMoveOutOfKMS(t *testing.T) {
 		{name: "a chunk under the AWS managed key by its ARN, the role may not describe it", chunks: []string{managedARN},
 			def: &types.ServerSideEncryptionByDefault{SSEAlgorithm: kms}, defReads: 1,
 			kms:     describer2641{err: &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized"}},
-			refused: "which takes kms:DescribeKey on it: api error AccessDeniedException"},
+			refused: "which takes kms:DescribeKey on it: api error AccessDeniedException", failure: true},
 		{name: "a chunk under the AWS managed key, the default another", chunks: []string{managed},
 			def: underKey(k1), refused: managed, defReads: 1},
 		{name: "a dual-layer chunk, the default single-layer under its key", chunks: []string{dsse},
 			def: underKey(k1), refused: dsse, defReads: 1},
 		{name: "a default that can't be read", chunks: []string{under1}, defErr: denied,
-			refused: "s3:GetEncryptionConfiguration", defReads: 1},
+			refused: "s3:GetEncryptionConfiguration", defReads: 1, failure: true},
 		{name: "a chunk whose HEAD fails", chunks: []string{"p/uploads/u/missing"}, def: underKey(k1),
-			refused: "the HEAD of s3://b/p/uploads/u/missing failed"},
+			refused: "the HEAD of s3://b/p/uploads/u/missing failed", failure: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := &chunkS3For2641{heads: heads, def: tc.def, defErr: tc.defErr}
-			var sources []pipeline.SourceChunk
-			for _, k := range tc.chunks {
-				sources = append(sources, pipeline.SourceChunk{Key: k})
-			}
-			err := refuseMoveOutOfKMS(context.Background(), c, newKeyResolver(tc.kms), "b", "u", sources)
-			assert.Equal(t, tc.defReads, c.defReads, "the default is read only for a chunk under a KMS key, once")
-			if tc.refused == "" {
-				assert.NoError(t, err)
-				return
-			}
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "refusing to balance u, so nothing was changed")
-			assert.Contains(t, err.Error(), tc.refused)
-		})
+		// Round 7, 3: a chunk InspectSourceChunks HEADed is judged by that
+		// HEAD, with none of its own; one it didn't is HEADed.
+		for _, headed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, headed %v", tc.name, headed), func(t *testing.T) {
+				c := &chunkS3For2641{heads: heads, def: tc.def, defErr: tc.defErr}
+				var sources []pipeline.SourceChunk
+				for _, k := range tc.chunks {
+					sc := pipeline.SourceChunk{Key: k}
+					if h, ok := heads[k]; ok && headed {
+						sc.Headed, sc.SSE, sc.SSEKMSKeyID = true, h.ServerSideEncryption, aws.ToString(h.SSEKMSKeyId)
+					}
+					sources = append(sources, sc)
+				}
+				err := refuseMoveOutOfKMS(context.Background(), c, newKeyResolver(tc.kms), "b", "u", sources)
+				assert.Equal(t, tc.defReads, c.defReads, "the default is read only for a chunk under a KMS key, once")
+				want := len(tc.chunks)
+				if headed {
+					want = 0
+					for _, k := range tc.chunks {
+						if _, ok := heads[k]; !ok {
+							want++ // InspectSourceChunks found none there
+						}
+					}
+				}
+				assert.Equal(t, int32(want), c.headed.Load(), "a HEAD of each chunk not HEADed before")
+				if tc.refused == "" {
+					assert.NoError(t, err)
+					return
+				}
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "refusing to balance u, so nothing was changed")
+				assert.Contains(t, err.Error(), tc.refused)
+				assert.Equal(t, !tc.failure, errors.As(err, new(keyRefusal)), "a refusal, not a failure to tell: %v", err)
+			})
+		}
 	}
 }
 
@@ -267,6 +291,7 @@ func TestRefuseSplitStorage(t *testing.T) {
 		def      *types.ServerSideEncryptionByDefault
 		defErr   error
 		refused  string // what the refusal says; "" for none
+		failure  bool   // the refusal is a failure to tell, not a keyRefusal (round 7, 2)
 		defReads int
 	}{
 		{name: "a run no flag let the manifest through", as: nil, def: defKey(k1)},
@@ -283,7 +308,7 @@ func TestRefuseSplitStorage(t *testing.T) {
 			def: &types.ServerSideEncryptionByDefault{SSEAlgorithm: kmsAlg}},
 		{name: "a default that can't be read", as: sses3, defReads: 1,
 			defErr:  &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"},
-			refused: "s3:GetEncryptionConfiguration"},
+			refused: "s3:GetEncryptionConfiguration", failure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &chunkS3For2641{def: tc.def, defErr: tc.defErr}
@@ -297,6 +322,7 @@ func TestRefuseSplitStorage(t *testing.T) {
 			require.Error(t, err)
 			assert.ErrorContains(t, err, "refusing to balance u, so nothing was changed")
 			assert.ErrorContains(t, err, tc.refused)
+			assert.Equal(t, !tc.failure, errors.As(err, new(keyRefusal)), "a refusal, not a failure to tell: %v", err)
 		})
 	}
 }

@@ -725,14 +725,17 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   on is read as `sync` reads it, under the rooted prefix too (#2486). One that
   can't be read is refused, as `sync` refuses it, and no flag gets past that.
 - **Chunks `balance` moves.** The guard judges an upload by a few of its
-  objects. Since v0.55.0 `balance --execute` also HEADs every chunk it moves
-  files out of, before it writes anything, and refuses, exit `1`, one stored
+  objects. Since v0.55.0 `balance --execute` also judges every chunk it moves
+  files out of, by the HEAD that reads its storage class before it writes
+  anything, and refuses, exit `1`, one stored
   under a KMS key its new chunks wouldn't be stored under: it writes them as
   the bucket stores objects by default, which it reads then
   (`s3:GetEncryptionConfiguration`), resolving a key that default names by an
   alias, or the AWS managed `aws/s3` key it stands for when it names none,
   with `kms:DescribeKey`, once a run. A dry run says `--execute` would refuse,
-  and exits `1`. An upload whose first chunks are outside
+  and exits `1`. One that can't tell, as when S3 fails a read, fails with that
+  error, and a signal interrupts it (exit `130` or `143`), as it does
+  `--execute`. An upload whose first chunks are outside
   KMS and the rest under a key, as a resume before v0.51.0 that added the key
   left one (#1527), had the rest rewritten outside the key, and the originals
   deleted.

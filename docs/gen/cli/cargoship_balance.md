@@ -149,17 +149,19 @@ that: store that version's manifest again, or write a full version (sync
 --force). This costs a GET of each manifest the version builds on, and a
 HEAD or two of each version's data.
 
-Since v0.55.0, --execute also HEADs each chunk it moves files out of before
-anything is written, and refuses, exit 1, with nothing changed, one stored
-under a KMS key its new chunks wouldn't be stored under: it writes them as
-the bucket stores objects by default, which it reads then
-(s3:GetEncryptionConfiguration), and resolves a key that default names by an
-alias, or the AWS managed key aws/s3 it stands for when it names none, with
-kms:DescribeKey, once a run, to compare. The guard judges an upload by a few of its
-objects, and an upload whose first chunks are outside KMS and the rest under
-a key, as a resume before v0.51.0 that added the key left one, had the rest
-rewritten outside the key. A dry run says --execute would refuse, and exits
-1.
+Since v0.55.0, --execute also judges each chunk it moves files out of, by
+the HEAD that reads its storage class before anything is written, and
+refuses, exit 1, with nothing changed, one stored under a KMS key its new
+chunks wouldn't be stored under: it writes them as the bucket stores objects
+by default, which it reads then (s3:GetEncryptionConfiguration), and
+resolves a key that default names by an alias, or the AWS managed key aws/s3
+it stands for when it names none, with kms:DescribeKey, once a run, to
+compare. The guard judges an upload by a few of its objects, and an upload
+whose first chunks are outside KMS and the rest under a key, as a resume
+before v0.51.0 that added the key left one, had the rest rewritten outside
+the key. A dry run says --execute would refuse, and exits 1. One that can't
+tell, as when S3 fails a read, fails with that error, exit 1, and a signal
+interrupts a dry run, exit 130 or 143, as it does --execute.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
