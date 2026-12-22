@@ -1507,8 +1507,10 @@ upload from v0.31.0 to v0.43.x stored its files there, not under `files/`,
 and a manifest stored again over the upload's may record none of them.
 Before, reconcile neither counted such an object nor held the upload, so
 `--apply` booked such a file deleted while S3 billed it. The warning names
-the first such object and how many more there are: find out whose it is
-before you remove it. When the run lists the prefix cleaned too, and the
+the first such object, and how many more objects beside `files/` the
+manifest doesn't record there are, which reconcile doesn't check for an
+upload root that holds a manifest once one holds the upload: find out whose
+each is before you remove it. When the run lists the prefix cleaned too, and the
 upload has an entry open there, that entry counts the object, so it holds
 nothing, as long as that listing measures the upload. When S3 denies it
 (where only another project's entries are recorded, so the run goes on),

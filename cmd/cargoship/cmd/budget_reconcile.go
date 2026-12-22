@@ -1558,7 +1558,10 @@ func holdOwed(uploads map[string]cost.ListedUpload, counted cleanedCounts, b *be
 // its manifest doesn't record, as one stored again over it records none of
 // them. The sweep doesn't keep it, so it isn't counted, but it holds the
 // upload as a stray does: beside is the first such object, and besides how
-// many there are. Unless besideCounted: the run lists the prefix cleaned
+// many objects beside files/ the manifest doesn't record there are, from
+// that one on, which the listing alone counts (the #2764 review, finding 3:
+// a check of each cost a LIST of each upload root it is in that no check
+// had listed). Unless besideCounted: the run lists the prefix cleaned
 // too, where the upload has an entry, and that listing counts the object in
 // it, as one of the upload's, when it measures the upload; when it doesn't,
 // the upload is held as it would be without (owed, holdOwed).
@@ -1608,8 +1611,13 @@ func (k *sweptKept) counts(ctx context.Context, o s3types.Object) bool {
 // besideFiles notes key, an object listed in the upload's root under the
 // prefix cleaned, beside its files/ root there, that its manifest doesn't
 // record, when it is in no upload root that holds a manifest (#2696), or the
-// check of its roots fails.
+// check of its roots fails. Once one has been, the rest are counted with no
+// check: the first holds the upload (the #2764 review, finding 3).
 func (k *sweptKept) besideFiles(ctx context.Context, key string) {
+	if k.besides > 0 {
+		k.besides++
+		return
+	}
 	held, err := k.stored.Holding(ctx, key)
 	switch {
 	case err != nil:
@@ -1639,19 +1647,20 @@ func (k *sweptKept) why(bucket string) (string, error) {
 		return "", fmt.Errorf("list the roots of %q, to tell whether another upload's manifest is stored there: %w",
 			"s3://"+bucket+"/"+k.failed, k.err)
 	case k.besides > 0 && !k.besideCounted:
-		held, what := fmt.Sprintf("holds %q", "s3://"+bucket+"/"+k.beside), "it"
+		more, what := "", "it"
 		if n := k.besides - 1; n > 0 {
-			held, what = fmt.Sprintf("%s and %d more %s", held, n, plural(n, "object", "objects")), "they"
+			more, what = fmt.Sprintf(", and %d more %s beside files/ that the manifest doesn't record", n,
+				plural(n, "object", "objects")), "they"
 		}
 		inFiles := ""
 		if k.strays > 0 {
 			inFiles = fmt.Sprintf(", and %d more %s under files/ that are neither files the manifest records nor copies of them",
 				k.strays, plural(k.strays, "object", "objects"))
 		}
-		return fmt.Sprintf("the upload's root under the prefix cleaned %s beside its files/ directory, which the manifest "+
-			"doesn't record, in no upload root that holds a manifest%s: a direct upload from v0.31.0 to v0.43.x stored its files "+
-			"there, not under files/, so %s may be the upload's, and reconcile can't tell what the entry counts (#2696)", held,
-			inFiles, what), nil
+		return fmt.Sprintf("the upload's root under the prefix cleaned holds %q beside its files/ directory, which the manifest "+
+			"doesn't record, in no upload root that holds a manifest%s%s: a direct upload from v0.31.0 to v0.43.x stored its "+
+			"files there, not under files/, so %s may be the upload's, and reconcile can't tell what the entry counts (#2696)",
+			"s3://"+bucket+"/"+k.beside, more, inFiles, what), nil
 	case k.strays == 1:
 		return fmt.Sprintf("the upload's root under the prefix cleaned holds %q, which is neither a file the manifest "+
 			"records nor a copy of one, in no upload root that holds a manifest: a resume may have kept and booked it, so "+

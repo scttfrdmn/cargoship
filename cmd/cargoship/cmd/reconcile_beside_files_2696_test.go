@@ -17,15 +17,16 @@ import (
 )
 
 // strayBesideV is how reconcile warns of upload V, under x//y, whose root
-// under the prefix cleaned holds key beside its files/ directory, and more
-// objects there, more ("" for none), each one its manifest doesn't record,
-// in no upload root that holds a manifest (#2696); and inFiles more under
-// files/, neither files the manifest records nor copies of them (#2160),
-// "" for none.
+// under the prefix cleaned holds key beside its files/ directory, which its
+// manifest doesn't record, in no upload root that holds a manifest (#2696),
+// and more objects beside files/ its manifest doesn't record, more ("" for
+// none), which reconcile doesn't check (the #2764 review, finding 3); and
+// inFiles more under files/, neither files the manifest records nor copies
+// of them (#2160), "" for none.
 func strayBesideV(key, more, inFiles string) string {
-	held, what := `holds "s3://b/`+key+`"`, "it"
+	what := "it"
 	if more != "" {
-		held, what = held+" and "+more, "they"
+		more, what = ", and "+more+" beside files/ that the manifest doesn't record", "they"
 	}
 	if inFiles != "" {
 		inFiles = ", and " + inFiles + " under files/ that are neither files the manifest records nor copies of them"
@@ -38,10 +39,10 @@ func strayBesideV(key, more, inFiles string) string {
 			`record. Once they are removed, or the manifest records them, the next run measures the upload; until then ` +
 			`each run leaves the entry as booked.` + "\n"
 	}
-	return fmt.Sprintf("warning: the upload's root under the prefix cleaned %s beside its files/ directory, which the "+
-		"manifest doesn't record, in no upload root that holds a manifest%s: a direct upload from v0.31.0 to v0.43.x stored "+
+	return fmt.Sprintf("warning: the upload's root under the prefix cleaned holds %q beside its files/ directory, which the "+
+		"manifest doesn't record, in no upload root that holds a manifest%s%s: a direct upload from v0.31.0 to v0.43.x stored "+
 		"its files there, not under files/, so %s may be the upload's, and reconcile can't tell what the entry counts "+
-		"(#2696)", held, inFiles, what) + refusedV + remedy
+		"(#2696)", "s3://b/"+key, more, inFiles, what) + refusedV + remedy
 }
 
 // TestListReconcileLocation_HoldsWhatIsBesideTheCleanedFiles pins #2696's
@@ -243,4 +244,35 @@ func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedList
 			assert.Contains(t, warned.String(), "Find out whose it is before you remove it")
 		})
 	}
+}
+
+// TestListReconcileLocation_ChecksOneObjectBesideTheCleanedFiles pins the
+// #2764 review's third finding. Each object beside an upload's files/ under
+// the prefix cleaned was checked for an upload root that holds a manifest,
+// one LIST for each root it is in that no check had listed, so a root with
+// many such objects, each in an upload root below the upload's own, cost a
+// LIST per object. The first in no root that holds a manifest holds the
+// upload, so the rest are counted from the listing alone now: 40 cost no
+// more requests than 1.
+func TestListReconcileLocation_ChecksOneObjectBesideTheCleanedFiles(t *testing.T) {
+	requests := func(t *testing.T, n int) (int, string) {
+		t.Helper()
+		f := &fakeBuckets{pageSize: 1000}
+		resumed2149(t, f, cleanedAt, map[string]int64{"a.txt": 10, "b.txt": 20})
+		for i := 1; i <= n; i++ {
+			f.put("b", fmt.Sprintf("x/y/uploads/V/d/uploads/B%02d/x.txt", i), 3, s3types.ObjectStorageClassStandard, cleanedAt)
+		}
+		f.listed = nil
+		var warned bytes.Buffer
+		got, missing, err := listReconcileLocation(context.Background(), f, "b", "x//y", &warned)
+		require.NoError(t, err)
+		require.False(t, missing)
+		require.Equal(t, unmeasuredXY, got["V"].Unmeasured)
+		return len(f.listed), warned.String()
+	}
+	one, warned := requests(t, 1)
+	assert.Equal(t, strayBesideV("x/y/uploads/V/d/uploads/B01/x.txt", "", ""), warned)
+	many, warned := requests(t, 40)
+	assert.Equal(t, strayBesideV("x/y/uploads/V/d/uploads/B01/x.txt", "39 more objects", ""), warned)
+	assert.Equal(t, one, many, "the requests for 40 objects beside files/, against 1")
 }
