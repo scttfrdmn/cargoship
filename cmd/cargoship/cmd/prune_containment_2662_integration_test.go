@@ -29,9 +29,30 @@ func (e *uploadEmulator) datasetOf2662(t *testing.T, prefix string) (v1, v2 *man
 	require.NoError(t, e.sync(t, src, prefix))
 	touchFile(t, src, "a.txt", "cargoship-test 2662 a, changed\n", time.Now().Add(-time.Hour))
 	require.NoError(t, e.sync(t, src, prefix))
-	vs := deletionTestVersions(t, e, prefix)
+	vs := e.versions2662(t, prefix)
 	require.Len(t, vs, 2)
 	return vs[0], vs[1]
+}
+
+// versions2662 returns the versions stored under prefix, oldest first, as
+// deletionTestVersions does, at the bucket root too.
+func (e *uploadEmulator) versions2662(t *testing.T, prefix string) []*manifest.Manifest {
+	t.Helper()
+	if prefix != "" {
+		return deletionTestVersions(t, e, prefix)
+	}
+	var out []*manifest.Manifest
+	for _, k := range allBucketKeys(t, e) {
+		id, name, ok := manifest.UploadIDFromKey(manifest.UploadsPrefix(""), k)
+		if !ok || name != manifest.ManifestFileNameGZ {
+			continue
+		}
+		m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, "", id)
+		require.NoError(t, err)
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b *manifest.Manifest) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	return out
 }
 
 // plantKey2662 stores v1's manifest again, with its a.txt entry naming the
@@ -44,8 +65,12 @@ func (e *uploadEmulator) plantKey2662(t *testing.T, prefix string, v1 *manifest.
 	planted.Files = slices.Clone(v1.Files)
 	i := slices.IndexFunc(planted.Files, func(f manifest.FileEntry) bool { return filepath.Base(f.Path) == "a.txt" })
 	require.GreaterOrEqual(t, i, 0, "v1 stores a.txt")
-	rel, ok := strings.CutPrefix(key, prefix+"/")
-	require.True(t, ok, "%s is under %s", key, prefix)
+	rel := key
+	if prefix != "" {
+		var ok bool
+		rel, ok = strings.CutPrefix(key, prefix+"/")
+		require.True(t, ok, "%s is under %s", key, prefix)
+	}
 	planted.Files[i].S3Key = rel
 	require.Equal(t, key, manifest.NewObjectKeys(&planted, prefix).Key(rel), "the entry names %s", key)
 	body, err := planted.ToJSONCompressed()

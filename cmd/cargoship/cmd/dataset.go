@@ -214,7 +214,8 @@ removes and no other manifest here names it, and S3 stores it (a HEAD of
 it), at the key a manifest names or at another key prune deletes such an
 object at, its pre-#1012 twin or its copy under the prefix with its //
 collapsed: in no upload's root, another upload's manifest object, or in the
-root of an upload whose manifest is stored there. A direct upload before v0.31.0
+root of an upload whose manifest is stored there, at any depth under the
+prefix, as another dataset's at PREFIX/<sub>/uploads/<id>/ is. A direct upload before v0.31.0
 stored each file at <prefix>/<path>: once you have checked that the
 manifests are genuine, --allow-outside-objects deletes those in no upload's
 root with the versions, and names each, in a dry run too. It never deletes
@@ -760,7 +761,7 @@ held to the same promise; one built on any other records neither, as before.`,
 		"Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, which prune "+
 			"otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>. Check the manifests are "+
 			"genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose "+
-			"manifest is stored in its root: those are left in place")
+			"manifest is stored in its root, at any depth under the prefix: those are left in place")
 	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
 		"Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be "+
 			"told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, "+

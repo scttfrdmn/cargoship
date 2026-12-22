@@ -108,6 +108,7 @@ func TestPrunedOutsideRefusal(t *testing.T) {
 		{key: "p/uploads/x/a", by: []string{"v1", "v2"}, root: "x", live: true, stored: []string{"p/uploads/x/a"}},
 		{key: "p/uploads/x/manifest.json.gz", by: []string{"v1"}, manifestObject: true,
 			stored: []string{"p/uploads/x/manifest.json.gz", "p//uploads/x/manifest.json.gz"}},
+		{key: "p/sub/uploads/z/a", by: []string{"v1"}, held: "p/sub/uploads/z/", stored: []string{"p/sub/uploads/z/a"}},
 	})
 	require.Error(t, err)
 	for _, s := range []string{
@@ -120,7 +121,11 @@ func TestPrunedOutsideRefusal(t *testing.T) {
 		"s3://b/p/notes/keep.txt, named by version v1: in no upload's root",
 		"s3://b/p/uploads/x/a, named by version v1, v2: in the uploads/<id>/ of upload x, whose manifest is stored there",
 		"s3://b/p/uploads/x/manifest.json.gz, named by version v1: another upload's manifest object",
-		"it would delete 4 data object(s)",
+		"it would delete 5 data object(s)",
+		"at any depth under the prefix",
+		// #2732 review, finding 2.
+		"s3://b/p/sub/uploads/z/a, named by version v1: in s3://b/p/sub/uploads/z/, the root of an upload whose " +
+			"manifest is stored there",
 		// #2732 review, finding 1.
 		"s3://b/p//uploads/x/manifest.json.gz, another key of s3://b/p/uploads/x/manifest.json.gz, which version v1 " +
 			"names: another upload's manifest object",
@@ -168,4 +173,7 @@ func TestPrunedOutsideJudgment(t *testing.T) {
 
 	assert.True(t, prunedObject{manifestObject: true}.another(), "another upload's manifest is that upload's")
 	assert.False(t, prunedObject{root: "x"}.another(), "an object in a root with no manifest is a pruned ancestor's")
+	assert.True(t, prunedObject{held: "p/sub/uploads/z/"}.another(),
+		"one in the root of an upload whose manifest is stored there, at any depth, is that upload's")
+	assert.False(t, prunedObject{}.another(), "one in no upload's root is no upload's")
 }

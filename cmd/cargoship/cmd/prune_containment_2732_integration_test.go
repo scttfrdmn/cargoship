@@ -120,3 +120,73 @@ func TestPrune_JudgesEveryKeyItDeletesAnObjectAt(t *testing.T) {
 		})
 	}
 }
+
+// TestPrune_TheFlagTakesNothingOfAnotherUploadUnderThePrefix pins #2732
+// review finding 2: --allow-outside-objects says it never deletes another
+// upload's objects or manifest, but prune looked for an upload's root only
+// in the prefix's own uploads/ trees. A manifest names any key under the
+// prefix, so another dataset's upload stored at a prefix inside it, its
+// manifest and its objects, and, from a dataset at the bucket root, another
+// prefix's upload, were "in no upload's root", and the flag deleted them,
+// exit 0. The flag now leaves an object in place in the root of any upload
+// whose manifest is stored there, at any depth: a key resolves under the
+// prefix, so that is every upload a manifest here can name.
+func TestPrune_TheFlagTakesNothingOfAnotherUploadUnderThePrefix(t *testing.T) {
+	tests := []struct {
+		name string
+		// root is set for a dataset at the bucket root.
+		root bool
+		// target returns the key the plant names, of an upload it stores
+		// at another prefix, given the dataset's.
+		target func(t *testing.T, e *uploadEmulator, prefix string) string
+	}{
+		{name: "an upload's manifest under a prefix inside this one",
+			target: func(t *testing.T, e *uploadEmulator, prefix string) string {
+				other := e.otherUpload2662(t, prefix+"/sub")
+				return manifest.UploadKey(prefix+"/sub", other.UploadID, manifest.ManifestFileNameGZ)
+			}},
+		{name: "an object in the root of an upload under a prefix inside this one",
+			target: func(t *testing.T, e *uploadEmulator, prefix string) string {
+				other := e.otherUpload2662(t, prefix+"/sub")
+				k := manifest.UploadKey(prefix+"/sub", other.UploadID, "extra.txt")
+				e.putObject(t, k, "cargoship-test 2732 another upload's\n")
+				return k
+			}},
+		{name: "another prefix's upload, from a dataset at the bucket root", root: true,
+			target: func(t *testing.T, e *uploadEmulator, prefix string) string {
+				other := e.otherUpload2662(t, prefix+"q")
+				return manifest.UploadKey(prefix+"q", other.UploadID, manifest.ManifestFileNameGZ)
+			}},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			named := fmt.Sprintf("prune-flag-2732-%c-%d", 'a'+i, time.Now().UnixNano())
+			prefix := named
+			if tt.root {
+				prefix = ""
+			}
+			v1, v2 := e.datasetOf2662(t, prefix)
+			target := tt.target(t, e, named)
+			body := e.objectBody(t, target)
+			e.plantKey2662(t, prefix, v1, target)
+			url := "s3://" + e.bucket + "/" + target
+
+			for _, dry := range []bool{true, false} {
+				args := []string{"--allow-outside-objects"}
+				if dry {
+					args = append(args, "--dry-run")
+				}
+				out, err := e.prune2614(t, prefix, v2.DatasetID, args...)
+				t.Log(out)
+				require.NoError(t, err, out)
+				assert.Contains(t, out, "Not deleted: 1 object(s)", "dry run %v", dry)
+				assert.Contains(t, out, url)
+				assert.Equal(t, body, e.objectBody(t, target), "dry run %v: the flag deleted %s", dry, target)
+			}
+			assert.False(t, slices.ContainsFunc(e.versions2662(t, prefix), func(m *manifest.Manifest) bool {
+				return m.UploadID == v1.UploadID
+			}), "v1 is pruned")
+		})
+	}
+}

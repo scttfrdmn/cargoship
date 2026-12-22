@@ -705,7 +705,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   an object at: its pre-#1012 twin, `<prefix>//<rest>`, or its copy under the
   prefix with its `//` collapsed. That is an object in no upload's root, another upload's manifest
   object, or one in the root of an upload whose manifest, final or partial, is
-  stored there. A direct upload before v0.31.0 stored each file at
+  stored there, at any depth under the prefix, as another dataset's at
+  `<prefix>/<sub>/uploads/<id>/` is. A direct upload before v0.31.0 stored each file at
   `<prefix>/<path>`: once you have checked that the manifests are genuine,
   `--allow-outside-objects` deletes those in no upload's root with the
   versions and names each, as `delete`'s flag of that name does

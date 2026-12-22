@@ -37,6 +37,12 @@ type prunedObject struct {
 	// live is set once the prune finds a manifest stored in that root
 	// (refusePrunedOutside).
 	live bool
+	// held is, for one in no root of the prefix's own uploads/ trees, the
+	// root of an upload whose manifest is stored there that it is in, at any
+	// depth (manifest.StoredUploads.Holding): another dataset's upload at a
+	// prefix inside this one, or, from the bucket root, at any prefix (#2732
+	// review, finding 2).
+	held string
 }
 
 // prunedOutside returns, sorted by key, the data objects of plan
@@ -210,6 +216,15 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 				continue
 			}
 			o.live = true
+		} else if !o.manifestObject {
+			// #2732 review, finding 2: an upload's root at any depth, as
+			// one stored at a prefix inside this one, whose manifest a key
+			// here names as data, or whose objects.
+			held, err := stored.Holding(ctx, o.key)
+			if err != nil {
+				return j, unable(o.key, "whether an upload's manifest is stored in a root of", err)
+			}
+			o.held = held
 		}
 		for _, k := range at {
 			_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(k)})
@@ -239,8 +254,8 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 }
 
 // another reports whether o is another upload's: in the root of an upload
-// whose manifest is stored there, or its manifest object.
-func (o prunedObject) another() bool { return o.live || o.manifestObject }
+// whose manifest is stored there, at any depth, or its manifest object.
+func (o prunedObject) another() bool { return o.live || o.manifestObject || o.held != "" }
 
 // leave returns keys, what a prune under prefix deletes, less j.kept at
 // every key a prune deletes them at (prunedObject.keys), their legacy
@@ -344,7 +359,8 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 		"bucket. Find out who wrote those manifests before you change anything. A direct upload before v0.31.0 "+
 		"stored each file at <prefix>/<path>: once you have checked that the manifests are genuine, "+
 		"--allow-outside-objects deletes those in no upload's root with the versions. No flag deletes another "+
-		"upload's, in the root of an upload whose manifest is stored there, or its manifest: the flag leaves those "+
+		"upload's, in the root of an upload whose manifest is stored there, at any depth under the prefix, or its "+
+		"manifest: the flag leaves those "+
 		"in place:", datasetID, changed, storedCount(refused), manifest.UploadsPrefix(prefix))
 	n := 0
 	for _, o := range refused {
@@ -354,6 +370,8 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 			where = fmt.Sprintf("in the uploads/<id>/ of upload %s, whose manifest is stored there", o.root)
 		case o.manifestObject:
 			where = "another upload's manifest object"
+		case o.held != "":
+			where = fmt.Sprintf("in s3://%s/%s, the root of an upload whose manifest is stored there", bucket, o.held)
 		}
 		for _, k := range o.stored {
 			if n++; n == 11 {
