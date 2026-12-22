@@ -92,6 +92,17 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		require.NoError(t, err)
 		return data
 	}
+	// manifestBefore21 is manifestAsRecording of format 2.0, before #445,
+	// whose chunks' entries don't show their writer wrote the size they
+	// record (manifest.StoredChunkSize; #2713 review round 4).
+	manifestBefore21 := func(id, prefix string, chunks ...manifest.ChunkEntry) []byte {
+		t.Helper()
+		m := &manifest.Manifest{Version: "2.0", UploadID: id, Bucket: "b", Prefix: prefix, SourcePath: "/src",
+			TotalChunks: len(chunks), ChecksumAlgorithm: manifest.ChecksumAlgorithmSHA256, Chunks: chunks}
+		data, err := m.ToJSON()
+		require.NoError(t, err)
+		return data
+	}
 	// manifestAsNaming is a manifest of upload id that records prefix and
 	// names chunkKeys, each a chunk of chunkBytes: a copy of it, stored
 	// where it names them, holds them (#2713 review).
@@ -364,16 +375,32 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		// manifest and closed V's entry. Round 2: each object held is named
 		// with why, and no command deletes it, since it may be A's. An object
 		// is judged by the listing alone, and none is read: the size its
-		// entry records its writer wrote (manifest.StoredChunkSize).
-		{name: "another upload's manifest under the rooted root that names V's chunk by its name, recording no stored size",
+		// entry records its writer wrote (manifest.StoredChunkSize), else the
+		// size it records (round 4).
+		{name: "another upload's manifest under the rooted root that names V's chunk by its name, recording no size",
 			sweep:  "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
-				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p",
-					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes))})},
+				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p", manifest.ChunkEntry{S3Key: predictable})},
 			want: []string{"aren't named by the manifest of another upload stored there (s3://b//p/uploads/V/manifest.json, of " +
 				"upload \"A\"), at the size the listing shows", "(s3://b/" + chunk + ", which the manifest of upload \"A\" records no " +
-				"stored size of)", "Nothing was deleted", checkV("manifest.json")},
+				"size of)", "Nothing was deleted", checkV("manifest.json")},
+			notWant: []string{"delete-object", scuttleV}},
+		// #2713 review round 4: a copy of an upload before format 2.1, whose
+		// chunks' entries don't show their writer wrote the size they record,
+		// is judged by that size: credited at it, held at another.
+		{name: "a copy of another upload under the rooted root, of a manifest before format 2.1", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
+				"/p/uploads/V/manifest.json": manifestBefore21("A", "/p",
+					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes)), Checksum: vSum})}},
+		{name: "a copy of another upload under the rooted root, of a manifest before format 2.1, at another size", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
+				"/p/uploads/V/manifest.json": manifestBefore21("A", "/p",
+					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes)) + 1, Checksum: vSum})},
+			want: []string{fmt.Sprintf("(s3://b/%s, which the manifest of upload \"A\" records at %d bytes, where S3 lists %d)", chunk,
+				len(vBytes)+1, len(vBytes)), "Nothing was deleted", checkV("manifest.json")},
 			notWant: []string{"delete-object", scuttleV}},
 		{name: "another upload's manifest under the rooted root that names V's chunk by its name, at another size", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},

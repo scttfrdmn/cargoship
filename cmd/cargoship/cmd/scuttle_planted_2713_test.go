@@ -54,17 +54,32 @@ func TestRootedNamedBy_Evidence(t *testing.T) {
 			want: true},
 		{name: "a chunk at another size", m: chunkAt(manifest.ChunkEntry{CompressedSize: size + 1, Checksum: sum}), key: chunk,
 			listed: rootedListed{size: size}, why: "which the manifest of upload \"A\" records at 29 bytes, where S3 lists 28"},
+		// Round 4: one whose entry doesn't show its writer wrote the size it
+		// records (manifest.StoredChunkSize) is judged by that size, as a
+		// copy of an older upload records it; held only when it records none.
 		{name: "a chunk recording no checksum and no frames", m: chunkAt(manifest.ChunkEntry{CompressedSize: size}), key: chunk,
-			listed: rootedListed{size: size}, why: "which the manifest of upload \"A\" records no stored size of"},
+			listed: rootedListed{size: size}, want: true},
+		{name: "a chunk recording no checksum and no frames, at another size", m: chunkAt(manifest.ChunkEntry{CompressedSize: size + 1}),
+			key: chunk, listed: rootedListed{size: size},
+			why: "which the manifest of upload \"A\" records at 29 bytes, where S3 lists 28"},
 		{name: "a chunk whose frames don't sum to its size",
 			m: chunkAt(manifest.ChunkEntry{CompressedSize: size + 1, Frames: frames}), key: chunk, listed: rootedListed{size: size},
-			why: "which the manifest of upload \"A\" records no stored size of"},
+			why: "which the manifest of upload \"A\" records at 29 bytes, where S3 lists 28"},
 		{name: "a chunk of a manifest before format 2.1",
 			m: func() *manifest.Manifest {
 				m := chunkAt(manifest.ChunkEntry{CompressedSize: size, Checksum: sum})
 				m.Version = "2.0"
 				return m
-			}(), key: chunk, listed: rootedListed{size: size}, why: "which the manifest of upload \"A\" records no stored size of"},
+			}(), key: chunk, listed: rootedListed{size: size}, want: true},
+		{name: "a chunk of a manifest before format 2.1, at another size",
+			m: func() *manifest.Manifest {
+				m := chunkAt(manifest.ChunkEntry{CompressedSize: size + 1, Checksum: sum})
+				m.Version = "2.0"
+				return m
+			}(), key: chunk, listed: rootedListed{size: size},
+			why: "which the manifest of upload \"A\" records at 29 bytes, where S3 lists 28"},
+		{name: "a chunk recording no size", m: chunkAt(manifest.ChunkEntry{Checksum: sum}), key: chunk,
+			listed: rootedListed{size: size}, why: "which the manifest of upload \"A\" records no size of"},
 		{name: "a file at its size and ETag", m: fileAt(manifest.FileEntry{Size: size, Checksum: sum, ObjectETag: etag}),
 			key: direct, listed: rootedListed{size: size, etag: etag}, want: true},
 		{name: "a file at another ETag", m: fileAt(manifest.FileEntry{Size: size, Checksum: sum, ObjectETag: etag}),

@@ -704,8 +704,9 @@ func rootedHeldObjects(bucket string, held []rootedHeld) string {
 // predictably. Round 2: an object is judged by the listing alone, and none
 // is read. A chunk is judged by its entry (ChunkEntry): the size its writer
 // recorded it wrote (manifest.StoredChunkSize, its CompressedSize) against
-// the size listed; one whose entry doesn't show its writer recorded that
-// is held. A direct upload's file is judged by its entry (FileEntry): its
+// the size listed. Round 4: one whose entry doesn't show its writer wrote
+// it (no checksum and no frame index, or a format before 2.1) by the
+// CompressedSize it records all the same; one that records none is held. A direct upload's file is judged by its entry (FileEntry): its
 // Size and, where it records one, its ObjectETag against the listing. A
 // chunked file's key names its chunk, which the chunk's entry judges.
 func rootedNamedBy(m *manifest.Manifest, root string, listed map[string]rootedListed, verdicts map[string]rootedVerdict) {
@@ -741,9 +742,17 @@ func rootedNamedBy(m *manifest.Manifest, root string, listed map[string]rootedLi
 		c := &m.Chunks[i]
 		for _, k := range keysOf(c.S3Key) {
 			chunks[k] = true
-			switch n, o := manifest.StoredChunkSize(c, m.Version), listed[k]; {
-			case n == 0:
-				judge(k, rootedVerdict{why: "which " + of + " records no stored size of"})
+			// Round 4: one whose entry doesn't show its writer wrote the size
+			// it records, as a copy of an upload before format 2.1 records it,
+			// is judged by that size, which shows no less than the residual
+			// one who knows the sizes can give; held only when it records none.
+			n := manifest.StoredChunkSize(c, m.Version)
+			if n == 0 {
+				n = c.CompressedSize
+			}
+			switch o := listed[k]; {
+			case n <= 0:
+				judge(k, rootedVerdict{why: "which " + of + " records no size of"})
 			case n != o.size:
 				judge(k, rootedVerdict{why: fmt.Sprintf("which %s records at %d bytes, where S3 lists %d", of, n, o.size)})
 			default:

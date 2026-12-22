@@ -78,8 +78,8 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 		why    string // why the chunk is held
 	}{
 		{name: "naming nothing", why: "which no other upload's manifest there names"},
-		{name: "naming V's chunk by its name, at its size", chunks: byName(manifest.ChunkEntry{CompressedSize: int64(len(vData))}),
-			why: "which the manifest of upload \"A\" records no stored size of"},
+		{name: "naming V's chunk by its name, recording no size", chunks: byName(manifest.ChunkEntry{}),
+			why: "which the manifest of upload \"A\" records no size of"},
 		{name: "naming V's chunk by its name, at another size",
 			chunks: byName(manifest.ChunkEntry{CompressedSize: int64(len(vData)) + 1, Checksum: hex.EncodeToString(otherSum[:])}),
 			why:    fmt.Sprintf("which the manifest of upload \"A\" records at %d bytes, where S3 lists %d", len(vData)+1, len(vData))},
