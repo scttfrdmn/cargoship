@@ -211,6 +211,7 @@ func writeMerged(path string, full *yaml.Node, want map[string]bool, header stri
 	if err := writeFileAtomic(path, append(keepText, buf.Bytes()...), mode); err != nil {
 		return backup, err
 	}
+	UnpinConfigFile() // a reader after this reads what was written (#2709 review round 4)
 	return backup, nil
 }
 

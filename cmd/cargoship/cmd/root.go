@@ -202,7 +202,9 @@ func (w errOutput) Write(p []byte) (int, error) {
 // from the handle whose owner and mode it checked, not the path again.
 func initConfig() {
 	explicit := cfgFile
-	cf, warning, err := config.LoadConfigFile(explicit)
+	// #2709 review round 4: every reader of the run reads this file, as
+	// read now (PinConfigFile).
+	cf, warning, err := config.PinConfigFile(explicit)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Warning:", err)
 	}
@@ -223,6 +225,10 @@ func initConfig() {
 		warnUnreadConfigKeys(os.Stderr, s)
 	}
 }
+
+// #2709 review round 4: the config file initConfig pins is the run's alone.
+// cobra runs its finalizers however the command ends, an error included.
+func init() { cobra.OnFinalize(config.UnpinConfigFile) }
 
 /*
 type runStats struct {

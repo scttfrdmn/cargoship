@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/spf13/viper"
 )
@@ -159,8 +160,77 @@ type ConfigFile struct {
 // handle's owner and mode (untrustedConfig), and reads the bytes from that
 // handle, so a file put at the path after the check is never read (#2709).
 // Read through ParseFileSettings or ReadInto, nothing reads the path again.
+//
+// #2709 review round 4: within a command's run, once initConfig has pinned
+// the file (PinConfigFile), it returns that file, as read then, for the
+// same search, and searches nothing.
 func LoadConfigFile(explicit string) (*ConfigFile, string, error) {
+	if cf, warning, ok := pinnedConfigFile(explicit); ok {
+		return cf, warning, nil
+	}
 	return findConfigFile(explicit, theCwdSearch(), true)
+}
+
+// pinned is the config file a command's run loaded first (PinConfigFile),
+// and the search it is of (#2709 review round 4).
+var pinned struct {
+	sync.Mutex
+	set     bool
+	search  pinnedSearch
+	cf      *ConfigFile
+	warning string
+}
+
+// pinnedSearch is what the result of a search depends on: the path the
+// user named, the working directory, and the directories of SearchDirs.
+type pinnedSearch struct {
+	explicit, cwd, home, xdg string
+}
+
+// searchOf is the pinnedSearch a search for explicit is now.
+func searchOf(explicit string) pinnedSearch {
+	cwd, _ := os.Getwd()
+	home, _ := os.UserHomeDir()
+	return pinnedSearch{explicit: explicit, cwd: cwd, home: home, xdg: os.Getenv("XDG_CONFIG_HOME")}
+}
+
+// PinConfigFile is LoadConfigFile, which then returns the file it found,
+// as it read it, or that it found none, to every reader of the same search
+// (explicit, the working directory, the home directory and
+// XDG_CONFIG_HOME) until UnpinConfigFile (#2709 review round 4). initConfig
+// pins it for the run of a command, so viper's settings (the endpoint) and
+// the settings the commands read (security.require_encryption), the check
+// that the file can be read, and setup's, are of one file: each searched
+// and opened again, a file put at the path in between was read by those
+// after it. A search that fails pins nothing.
+func PinConfigFile(explicit string) (*ConfigFile, string, error) {
+	search := searchOf(explicit)
+	cf, warning, err := findConfigFile(explicit, theCwdSearch(), true)
+	pinned.Lock()
+	defer pinned.Unlock()
+	pinned.set = err == nil
+	pinned.search, pinned.cf, pinned.warning = search, cf, warning
+	return cf, warning, err
+}
+
+// UnpinConfigFile ends PinConfigFile's pin: LoadConfigFile searches again.
+// A command's run ends it, and a write of a config file (writeMerged).
+func UnpinConfigFile() {
+	pinned.Lock()
+	defer pinned.Unlock()
+	pinned.set, pinned.cf, pinned.warning = false, nil, ""
+}
+
+// pinnedConfigFile is the pinned config file and its warning, when one is
+// pinned for the search for explicit now (ok).
+func pinnedConfigFile(explicit string) (cf *ConfigFile, warning string, ok bool) {
+	search := searchOf(explicit)
+	pinned.Lock()
+	defer pinned.Unlock()
+	if !pinned.set || pinned.search != search {
+		return nil, "", false
+	}
+	return pinned.cf, pinned.warning, true
 }
 
 // cwdSearch is how the search opens and checks a config file in the

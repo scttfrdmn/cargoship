@@ -433,6 +433,7 @@ func (m *Manager) SaveConfig(path string) error {
 	if err := os.WriteFile(path, data, 0644); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
+	UnpinConfigFile() // a reader after this reads what was written (#2709 review round 4)
 
 	m.configPath = path
 	return nil
