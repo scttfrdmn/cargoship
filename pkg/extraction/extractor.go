@@ -409,12 +409,22 @@ func (e *Extractor) createRegularFile(tarReader *tar.Reader, root *os.Root, relP
 	// pointing outside OutputDir; this also rejects one pointing back inside it,
 	// because an extraction should write the path the archive named rather than
 	// wherever a link happens to lead. (#341)
-	if fi, err := root.Lstat(relPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+	fi, err := root.Lstat(relPath)
+	if err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("refusing to extract %s: destination path is a symlink", relPath)
 	}
+	// #2749: an entry replaces what is at its path, as GNU tar and bsdtar do,
+	// rather than writing into it. Create truncated the inode there, which a
+	// hard link an earlier entry made shares with another name, so a later
+	// entry rewrote that file too.
+	if err == nil && !fi.IsDir() {
+		if err := root.Remove(relPath); err != nil {
+			return fmt.Errorf("replace %s: %w", relPath, err)
+		}
+	}
 
-	// Create file
-	outFile, err := root.Create(relPath)
+	// Create file. O_EXCL: never an inode that is already there.
+	outFile, err := root.OpenFile(relPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
 		return fmt.Errorf("failed to create file: %w", err)
 	}
