@@ -512,7 +512,7 @@ var selfPinning func(path string)
 
 // selfPin is the pin of a followed watch path that watchRoot found reached
 // through no link, to itself (#2731, #2740): the path, made absolute, or ""
-// when it is gone, left to the scan, which names it (#705).
+// when it isn't a directory, left to the scan, which names it (#705).
 //
 // #2758 review: it isn't resolved again. Resolved, a link swapped in since
 // watchRoot's check, to /etc say, was followed, and its target pinned, so the
@@ -520,20 +520,21 @@ var selfPinning func(path string)
 // allow_scope_expansion and no warning. A path with no link on it is the
 // directory itself, so pinned as it is, a link swapped in since is a move on
 // the next cycle. It is read with Lstat, which follows no link at its end, so
-// a path that isn't a directory itself now is refused, not pinned.
+// a link there now is refused, not pinned. Round 2, finding 2: only a link.
+// A file, a FIFO or a socket isn't pinned, and is left to the scan, as
+// before: refused here, it was refused on every cycle, as "not a directory
+// now", which it never was.
 func selfPin(path string) (string, error) {
 	st, err := os.Lstat(path)
-	if err != nil {
+	switch {
+	case err != nil:
 		return "", nil
-	}
-	if !st.IsDir() {
-		what := linkKind(st.Mode())
-		if st.Mode()&(fs.ModeSymlink|fs.ModeIrregular) == 0 {
-			what = "not a directory"
-		}
-		return "", fmt.Errorf("watch path %s, which follow_root_symlink is set on, is %s now, where this cycle "+
-			"found a directory reached through no link, so the cycle doesn't pin it or back it up (#1359, #2758): "+
-			"the next cycle checks the path again", path, what)
+	case linkOnPath(st.Mode()):
+		return "", fmt.Errorf("watch path %s, which follow_root_symlink is set on, is %s now, where this cycle found "+
+			"no link on its path a moment before, so the cycle doesn't pin it or back it up (#1359, #2758): the next "+
+			"cycle checks the path again", path, linkKind(st.Mode()))
+	case !st.IsDir():
+		return "", nil
 	}
 	if selfPinning != nil {
 		selfPinning(path)

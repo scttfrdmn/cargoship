@@ -241,3 +241,31 @@ func TestGhostshipRun_ARelativeDirectoryIsNotSelfPinned(t *testing.T) {
 		assert.NotEmpty(t, logLine(out, "backup cycle complete"), out)
 	}
 }
+
+// TestGhostshipRun_AFollowedFileIsLeftToTheScan pins #2758 review round 2,
+// finding 2: a followed watch path that is a regular file (or a FIFO, or a
+// socket) was refused on every cycle as "not a directory now", which it
+// never was, where the old check only skipped the pin. It isn't pinned, and
+// is left to the cycle's own checks (#705, #2206), as in v0.54.0: refused as
+// one that doesn't set follow_root_symlink is.
+func TestGhostshipRun_AFollowedFileIsLeftToTheScan(t *testing.T) {
+	f := newFleetPull(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	file := filepath.Join(base, "data.txt")
+	require.NoError(t, os.WriteFile(file, []byte("cargoship-test 2758 a file\n"), 0o600))
+
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 1, "", file, true))
+	out, err := f.runOnce(t, "w1")
+	require.Error(t, err, "a file isn't backed up:\n%s", out)
+	assert.NotContains(t, err.Error(), "follow_root_symlink is set on", "the self-pin's refusal")
+	assert.Empty(t, logLine(out, dirSelfPin), out)
+	assert.Empty(t, f.dirPinsOf(t, "w1"))
+
+	// The cycle's own refusal, as for a path that doesn't set
+	// follow_root_symlink, which is never pinned.
+	f.publish(t, "w2", "w2", f.linkConfig("w2", 1, "", file, false))
+	_, unfollowed := f.runOnce(t, "w2")
+	require.Error(t, unfollowed)
+	assert.Equal(t, unfollowed.Error(), err.Error())
+}

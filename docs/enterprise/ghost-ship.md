@@ -282,7 +282,8 @@ So:
   `dir_pins` (see below) and logged at INFO as
   `msg="pinned a directory watch path to itself"`. The pin is the path itself, made
   absolute, not resolved again, so a link swapped in while the cycle checks the path
-  isn't pinned; a path that isn't a directory itself by then is refused for that cycle.
+  isn't pinned; a link there by then is refused for that cycle. A followed path that is
+  a file, not a directory, isn't pinned, and is refused as before.
   A link made there later is a move:
   it is refused like a link that moved, until a config version with
   `allow_scope_expansion: true`, and then logged at WARN and reported. Before, that
