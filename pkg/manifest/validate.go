@@ -416,24 +416,27 @@ func (o *EntryOwners) named(key string) (string, bool) {
 }
 
 // whollyOwn reports whether every entry of the manifest is its own upload's:
-// whether no merge of a chain wrote it. Only a merge (MergeChain) lists
-// another upload's entries, as the view of a chain a reader merges does, and
-// the compaction dataset prune stores of one, which lists the entries of each
-// version it merged, each with its own upload's key (#1451). The review of
+// whether it can list no other upload's entry. A merge of a chain
+// (MergeChain) lists other uploads' entries, as the view of a chain a reader
+// merges does, and the compaction dataset prune stores of one, which lists
+// the entries of each version it merged, each with its own upload's key
+// (#1451). So can an incremental version, which can list a file in its
+// ancestor's chunk (the review of #2665, round 4, finding 5). The review of
 // #2665, round 3, finding 2: an entry in a layout Owner doesn't recognize was
 // no upload's, so a balance refused every manifest with one
-// (UnattributedEntries), and its --dry-run too, though only a merge can list
-// another upload's entries.
+// (UnattributedEntries), and its --dry-run too, though most can list no
+// other upload's entry.
 //
-// A manifest a merge may have written is one that is a merged view, that
-// records what a compaction records (compactedIdentity), that lists an entry
+// A manifest that may list another upload's entries is one that is a merged
+// view, that records what a compaction records (compactedIdentity), that
+// builds on a previous version (PreviousManifestID), that lists an entry
 // whose key names another upload, or that holds, beside its chunks, a file
 // stored as its own object, as only a merge of a direct and a chunked version
-// does. The rest are wholly their own: an upload, a version of a dataset as
-// its sync stored it, a manifest a balance or a repair rewrote.
+// does. The rest are wholly their own: an upload, a full version of a
+// dataset, a manifest a balance or a repair rewrote of one.
 func (o *EntryOwners) whollyOwn() bool {
 	m := o.m
-	if m.merged || compactedIdentity(m) {
+	if m.merged || m.PreviousManifestID != "" || compactedIdentity(m) {
 		return false
 	}
 	other := func(key string) bool {
@@ -493,9 +496,10 @@ func (o *EntryOwners) Unattributed(key string) bool {
 // and their keys, sorted, each once. A direct upload's are none: it stores
 // each file as its own object, which a balance never moves, and a release
 // before v0.31.0 keyed those under no upload. So are those of a manifest
-// wholly its own upload's, which no merge wrote (the review of #2665, round
-// 3): only one a merge may have written, as dataset prune's compaction is,
-// can have any. A balance refuses a manifest with any (the review of #2665):
+// wholly its own upload's (the review of #2665, round 3): only one that may
+// list another upload's entries, as dataset prune's compaction and an
+// incremental version can, can have any. A balance refuses a manifest with
+// any (the review of #2665):
 // it recounts the shards from the manifest's own entries
 // (RecomputeShardStats), which counts none of those, and deletes the chunks
 // it vacates. A repair of one keeps the statistics the manifest records

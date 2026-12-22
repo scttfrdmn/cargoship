@@ -156,7 +156,8 @@ func RepairRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manif
 	if len(r.Repaired) > 0 {
 		// The review of #2665, rounds 2 and 3: a recount counts m's own
 		// entries (RecomputeShardStats), and none whose upload can't be told
-		// from its key, which only a compacted version can list. It stored
+		// from its key, which only a version that may list another
+		// upload's entries, compacted or incremental, can list. It stored
 		// statistics that left them out of the shards that hold them, so
 		// they are kept as m records them. A balance refuses such a version
 		// (pipeline.RebalanceShards), and its analysis counts the files, not
