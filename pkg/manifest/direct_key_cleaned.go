@@ -171,20 +171,80 @@ func cleanedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 // duplicate that records the key the direct uploader before #2052 stored
 // another file of m's own upload at, under m's prefix as path.Join cleaned
 // it, with the SHA-256 of its bytes (#2745). A direct upload from v0.31.0 to
-// v0.50.x with --enable-dedup gave each duplicate the key of the file whose
+// v0.51.1 with --enable-dedup gave each duplicate the key of the file whose
 // content it has (Builder.PatchDuplicateLocations), and stored no object of
 // its own. cleanedFileKey binds an entry's own path alone, so such a
 // duplicate was read there only through the original's entry, which marks
 // the key (ObjectKeys): once a later version changed or deleted the
 // original, a chain's merged view held the duplicate alone, which was read
 // under the prefix as typed, where nothing was stored, and its restore got
-// a 404. The key is one in the upload's own root, by a path with no ".",
-// ".." or empty segment (mergedFileKeyOf), and what binds the bytes there to
+// a 404. The key is one a release that wrote m's format stored a file of
+// the upload at (duplicateKeyOfFormat), and what binds the bytes there to
 // the entry is its SHA-256, which every reader checks, with verification off
 // too (FileEntry.dupKey), as for a compacted version's merged file
 // (compactedAncestorKey).
 func ownDuplicateKey(m *Manifest, f *FileEntry) bool {
-	return f.IsDuplicate && recordsSHA256(m, f) && !cleanedFileKey(m, f) && mergedFileKeyOf(m, f, m.UploadID)
+	return f.IsDuplicate && recordsSHA256(m, f) && !cleanedFileKey(m, f) && duplicateKeyOfFormat(m, f)
+}
+
+// duplicateKeyOfFormat reports whether f, a duplicate of m, records a key in
+// the root of m's upload under m's prefix as path.Join cleaned it, by a path
+// with no ".", ".." or empty segment, where a direct upload of a release that
+// wrote m's format stored a file (#2775 review, round 2). It read one at any
+// plain path there, whatever the format, so a manifest planted under x//y
+// that claims a real x/y upload's ID named x/y/uploads/<id>/manifest.json.gz
+// as a duplicate, which readers then GET, and plain verify HEADs, whether
+// the planted SHA-256 is its or not: whether it exists, and its size.
+//
+// Format 2.2 (#521) was written from v0.31.0 to v0.50.x, and 2.3 (#1504)
+// from v0.51.0. A direct upload stored its files under the prefix cleaned
+// from v0.31.0 until #2052 (v0.52.0): directly in the upload's root to
+// v0.43.x, as <root><path>, and in its files/ directory from v0.44.0, as
+// <root>files/<path>. Before v0.31.0 every key was a full key (fullKeys).
+// v0.51.0 packs a run given --enable-dedup into chunks (#1461), but its
+// resume of a stopped direct run takes the setting from the run's state
+// (UploadState.EnableDeduplication), so it may write a 2.3 manifest whose
+// duplicates record files/ keys. So a key directly in the root is one of
+// format 2.2 alone, and one in files/ of 2.2 or 2.3. A format after 2.3 was
+// never written by a release that stored a file there.
+//
+// Nor is a key shaped like an object an upload stores of its own read there
+// (storedObjectShaped), a chunk's, a manifest's or a control object's, in
+// the root or in an upload root below it: no file of a direct upload was
+// stored at one, as the uploader keyed each file by its path.
+func duplicateKeyOfFormat(m *Manifest, f *FileEntry) bool {
+	c := cleanedPrefix(m.Prefix)
+	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || !IsUploadIDSegment(m.UploadID) ||
+		!manifestAtLeast(m.Version, 2, 2) || manifestAtLeast(m.Version, 2, 4) {
+		return false
+	}
+	root := c + "/" + uploadsDir + m.UploadID + "/"
+	key := strings.TrimLeft(f.S3Key, "/")
+	rel, ok := strings.CutPrefix(key, root)
+	if !ok || !plainPath(rel) || storedObjectShaped(root, key) {
+		return false
+	}
+	return strings.HasPrefix(rel, directFilesDir) || !manifestAtLeast(m.Version, 2, 3)
+}
+
+// storedObjectShaped reports whether key, in root, an upload's root, is
+// shaped like an object an upload stores of its own rather than a file: a
+// chunk's, under a shard-… directory, or a manifest's or control object's,
+// whose names all start with "manifest." (IsManifestObjectName and the
+// partial manifests, a wider rule, as ownObjectShaped's), directly in root
+// or in an upload root below it (InUploadRootBelow), as an upload stored at
+// a prefix inside files/ keeps them.
+func storedObjectShaped(root, key string) bool {
+	for _, r := range append([]string{root}, UploadRootsOf(key)...) {
+		rel, ok := strings.CutPrefix(key, r)
+		if !ok || len(r) < len(root) {
+			continue
+		}
+		if strings.HasPrefix(rel, "shard-") || !strings.Contains(rel, "/") && strings.HasPrefix(rel, manifestNamePrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // sharedDuplicateKeys returns the keys m's --enable-dedup duplicates are

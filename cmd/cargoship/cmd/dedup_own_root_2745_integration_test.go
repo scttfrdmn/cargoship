@@ -23,7 +23,8 @@ import (
 )
 
 // dedupChain2745 is a dataset under dedup//data whose root, u, is a direct
-// upload with --enable-dedup as v0.44.0 to v0.50.x made one: it stored
+// upload with --enable-dedup as a v0.51.x resume of a v0.44.0 to v0.50.x run
+// wrote one: it stored
 // a.txt under the prefix as path.Join cleaned it, at stored, and b.txt, a
 // duplicate of it, records that key and the SHA-256 of their bytes, body.
 // Its version v2 changed a.txt, or deleted it, so its merged view holds
@@ -64,7 +65,7 @@ func (e *uploadEmulator) dedupChain2745(t *testing.T, deleted, unchecked bool) d
 		b.RecordDirect("/src/c.txt", manifest.DirectFileRecord{S3Key: c.stored, Size: size, ModTime: now, Mode: 0o600})
 	}
 	root := b.Finalize()
-	root.Version = "2.3" // v0.50.x's
+	root.Version = "2.3" // a v0.51.x resume's; v0.50.x wrote 2.2
 	root.DatasetID, root.VersionOrdinal, root.SyncType = c.u, 1, manifest.SyncTypeFull
 	for i := range root.Files {
 		if f := &root.Files[i]; f.Path == "/src/b.txt" { // Builder.PatchDuplicateLocations
@@ -161,7 +162,7 @@ func readers2745() []reader2745 {
 }
 
 // TestRestore_ADedupDuplicateInItsOwnRootReads pins #2745. A direct upload
-// from v0.31.0 to v0.50.x with --enable-dedup gave a duplicate the key of
+// from v0.31.0 to v0.51.1 with --enable-dedup gave a duplicate the key of
 // the file whose content it has, stored under the prefix as path.Join
 // cleaned it, and #2088 review H1's binding read such a key only for the
 // entry whose own path it is. Once a later version changed or deleted the

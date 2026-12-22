@@ -16,8 +16,9 @@ var sum2745 = func() string {
 	return hex.EncodeToString(s[:])
 }()
 
-// dedupDirect2745 is a direct upload u of /src under x//y, as --enable-dedup
-// made one from v0.44.0 to v0.50.x: a.txt stored under the prefix as
+// dedupDirect2745 is a direct upload u of /src under x//y, as a v0.51.x
+// resume of a v0.44.0 to v0.50.x --enable-dedup run wrote one, in format
+// 2.3 (duplicateKeyOfFormat): a.txt stored under the prefix as
 // path.Join cleaned it, and b.txt, a duplicate of it, recording a.txt's key
 // and the SHA-256 of their bytes, sum ("" for none).
 func dedupDirect2745(sum string) *Manifest {
@@ -55,7 +56,7 @@ func entry2745(t *testing.T, m *Manifest, p string) *FileEntry {
 }
 
 // TestObjectKeys_ADedupDuplicateInItsOwnRoot_2745 pins #2745. A direct
-// upload from v0.31.0 to v0.50.x with --enable-dedup gave a duplicate the
+// upload from v0.31.0 to v0.51.1 with --enable-dedup gave a duplicate the
 // key of the file whose content it has, which a direct upload before #2052
 // stored under the prefix as path.Join cleaned it. #2088 review H1's
 // binding read such a key only for the entry whose own path it is, so the
@@ -214,4 +215,53 @@ func TestObjectKeys_ADuplicatesKeyAnUnboundEntrySharesIsReadAsTyped(t *testing.T
 				Checksum: sum2745, DuplicateOfHash: sum2745})})
 		assert.Equal(t, stored, NewObjectKeys(m, "x//y").Key(stored))
 	})
+}
+
+// TestObjectKeys_ADuplicateIsReadInItsRootByItsFormatsLayoutAlone pins the
+// #2775 review, round 2. ownDuplicateKey read a duplicate in its upload's
+// root under the prefix cleaned by any plain path there, whatever the
+// manifest's format, so a manifest planted under x//y that claims a real
+// x/y upload's ID could name x/y/uploads/<id>/manifest.json.gz as a
+// duplicate, which readers GET and plain verify HEADs, whether it holds
+// the planted SHA-256 or not. A duplicate is read there now only by the
+// layout a release that wrote its format stored a file at: the root's own
+// level for format 2.2 (v0.31.0 to v0.43.x), files/ for 2.2 and 2.3
+// (v0.44.0 to v0.51.1), and never at a key shaped like a chunk, a manifest
+// or a control object, in the root or in an upload root below it.
+func TestObjectKeys_ADuplicateIsReadInItsRootByItsFormatsLayoutAlone(t *testing.T) {
+	dup := func(version, key string) *Manifest {
+		return &Manifest{Version: version, UploadID: "u", DatasetID: "u", Prefix: "x//y", Bucket: "b", SourcePath: "/src",
+			ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{
+				{Path: "/src/b.txt", S3Key: key, Size: 4, IsDuplicate: true, Checksum: sum2745, DuplicateOfHash: sum2745},
+			}}
+	}
+	for name, tc := range map[string]struct {
+		version, key string
+		read         bool
+	}{
+		"format 2.3 naming the manifest at the cleaned prefix":         {version: "2.3", key: "x/y/uploads/u/manifest.json.gz"},
+		"format 2.2 naming the manifest at the cleaned prefix":         {version: "2.2", key: "x/y/uploads/u/manifest.json.gz"},
+		"format 2.2 naming a partial manifest at the cleaned prefix":   {version: "2.2", key: "x/y/uploads/u/manifest.partial.json"},
+		"format 2.2 naming a chunk at the cleaned prefix":              {version: "2.2", key: "x/y/uploads/u/shard-0/chunk-0.tar.zst"},
+		"format 2.3 naming a file in the root, not files/":             {version: "2.3", key: "x/y/uploads/u/a.txt"},
+		"format 2.4 naming a file in files/":                           {version: "2.4", key: "x/y/uploads/u/files/a.txt"},
+		"format 2.3 naming the manifest of an upload nested in files/": {version: "2.3", key: "x/y/uploads/u/files/d/uploads/w/manifest.json.gz"},
+		"format 2.2 naming a chunk of an upload nested in files/":      {version: "2.2", key: "x/y/uploads/u/files/d/uploads/w/shard-1/chunk-3.tar.zst"},
+		"format 2.2, a file in the root (v0.31.0 to v0.43.x)":          {version: "2.2", key: "x/y/uploads/u/a.txt", read: true},
+		"format 2.2, a file in files/ (v0.44.0 to v0.50.x)":            {version: "2.2", key: "x/y/uploads/u/files/a.txt", read: true},
+		"format 2.3, a file in files/ (v0.51.0 and v0.51.1)":           {version: "2.3", key: "x/y/uploads/u/files/a.txt", read: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := dup(tc.version, tc.key)
+			k := NewObjectKeys(m, "x//y")
+			if tc.read {
+				assert.Equal(t, tc.key, k.Key(tc.key), "a duplicate a release of its format stored is read where it is")
+				return
+			}
+			assert.Equal(t, "x//y/"+tc.key, k.Key(tc.key), "it is read as typed, where nothing was stored")
+			assert.False(t, k.InCleanedPrefix(tc.key))
+			view := MergeChain([]*Manifest{laterVersions2745()["a later version changed the original"], m})
+			assert.Equal(t, "x//y/"+tc.key, NewObjectKeys(view, "x//y").Key(tc.key), "in a chain's merged view too")
+		})
+	}
 }
