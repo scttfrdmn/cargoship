@@ -26,10 +26,12 @@ across what you need, or use `cargoship setup`, which merges and keeps a `.bak`.
 Config files are discovered by name (`.cargoship.yaml`) in this order:
 
 1. `$HOME/.cargoship.yaml`
-2. `$XDG_CONFIG_HOME/cargoship/.cargoship.yaml`, or
-   `$HOME/.config/cargoship/.cargoship.yaml` when `XDG_CONFIG_HOME` is unset or
-   isn't an absolute path
-3. `./.cargoship.yaml` (current directory), only when it is owned by the user
+2. `$XDG_CONFIG_HOME/cargoship/.cargoship.yaml`, when `XDG_CONFIG_HOME` is set
+   to an absolute path
+3. `$HOME/.config/cargoship/.cargoship.yaml`; when the file in
+   `$XDG_CONFIG_HOME/cargoship/` exists too, that one is read, with a warning
+   naming this one
+4. `./.cargoship.yaml` (current directory), only when it is owned by the user
    CargoShip runs as and not writable by its group or others; else it is
    skipped with a warning
    ([#2709](https://github.com/scttfrdmn/cargoship/issues/2709))

@@ -10,35 +10,48 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSearchDirs_HonoursXDGConfigHome pins #2709: the user config directory
-// is $XDG_CONFIG_HOME/cargoship when XDG_CONFIG_HOME is an absolute path,
-// and ~/.config/cargoship when it is unset or relative, which the XDG Base
-// Directory spec has ignored. ~/.config/cargoship was searched whatever it
-// said.
+// TestSearchDirs_HonoursXDGConfigHome pins #2709: $XDG_CONFIG_HOME/cargoship
+// is searched when XDG_CONFIG_HOME is an absolute path, and not when it is
+// relative, which the XDG Base Directory spec has ignored. ~/.config/cargoship
+// was searched whatever it said. #2709 review: it is still searched, after
+// $XDG_CONFIG_HOME/cargoship. Searching only the one XDG_CONFIG_HOME named
+// stopped a config in ~/.config/cargoship from applying, without a word.
+// When both hold one, $XDG_CONFIG_HOME's is read, with a warning that names
+// the other.
 func TestSearchDirs_HonoursXDGConfigHome(t *testing.T) {
 	home, _ := isolate(t)
 	xdg := t.TempDir()
+	dotConfig := filepath.Join(home, ".config", "cargoship")
 	for _, tc := range []struct {
-		name, xdg, want string
+		name, xdg string
+		want      []string
 	}{
-		{name: "unset", want: filepath.Join(home, ".config", "cargoship")},
-		{name: "absolute", xdg: xdg, want: filepath.Join(xdg, "cargoship")},
-		{name: "relative", xdg: "config", want: filepath.Join(home, ".config", "cargoship")},
+		{name: "unset", want: []string{home, dotConfig, "."}},
+		{name: "absolute", xdg: xdg, want: []string{home, filepath.Join(xdg, "cargoship"), dotConfig, "."}},
+		{name: "relative", xdg: "config", want: []string{home, dotConfig, "."}},
+		{name: "~/.config", xdg: filepath.Join(home, ".config"), want: []string{home, dotConfig, "."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", tc.xdg)
-			assert.Equal(t, []string{home, tc.want, "."}, SearchDirs())
+			assert.Equal(t, tc.want, SearchDirs())
 		})
 	}
 
 	t.Setenv("XDG_CONFIG_HOME", xdg)
-	in := filepath.Join(xdg, "cargoship", ".cargoship.yaml")
-	touch(t, in)
-	touch(t, filepath.Join(home, ".config", "cargoship", ".cargoship.yaml"))
+	other := filepath.Join(dotConfig, ".cargoship.yaml")
+	touch(t, other)
 	p, w, err := ResolveConfigFile("")
 	assert.NoError(t, err)
-	assert.Equal(t, in, p, "the file in XDG_CONFIG_HOME, not ~/.config")
+	assert.Equal(t, other, p, "a config in ~/.config/cargoship, with XDG_CONFIG_HOME elsewhere")
 	assert.Empty(t, w)
+
+	in := filepath.Join(xdg, "cargoship", ".cargoship.yaml")
+	touch(t, in)
+	p, w, err = ResolveConfigFile("")
+	assert.NoError(t, err)
+	assert.Equal(t, in, p, "the file in XDG_CONFIG_HOME, not ~/.config")
+	assert.Equal(t, "ignoring "+other+": "+in+" is read in its place, as XDG_CONFIG_HOME is "+xdg+
+		"; move the settings you want into it, and remove the other (#2709)", w)
 	got, err := WriteTarget("")
 	assert.NoError(t, err)
 	assert.Equal(t, in, got, "setup and config --edit write the file in use")

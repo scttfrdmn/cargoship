@@ -47,8 +47,9 @@ empty answer leaves a setting unset (or, for an existing file, as it was).
 
 The wizard writes the config file CargoShip reads: the first of
 ~/.cargoship.yaml, ~/.cargoship.yml, $XDG_CONFIG_HOME/cargoship/.cargoship.yaml
-(or .yml; ~/.config/cargoship/ when XDG_CONFIG_HOME is unset) and
-./.cargoship.yaml (or .yml) when you own it and no one else can write to it,
+(or .yml) when XDG_CONFIG_HOME is set, ~/.config/cargoship/.cargoship.yaml (or
+.yml) and ./.cargoship.yaml (or .yml) when you own it and no one else can write
+to it,
 else a new ~/.cargoship.yaml. A symlinked
 config is updated through the link. If the file exists, its current values are
 the defaults, setup asks before changing it (or needs --force), only the

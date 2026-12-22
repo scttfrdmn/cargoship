@@ -58,8 +58,8 @@ with the others but --generate.
 
 Configuration file locations (searched in order):
 - ~/.cargoship.yaml
-- $XDG_CONFIG_HOME/cargoship/.cargoship.yaml (~/.config/cargoship/ when
-  XDG_CONFIG_HOME is unset)
+- $XDG_CONFIG_HOME/cargoship/.cargoship.yaml, when XDG_CONFIG_HOME is set
+- ~/.config/cargoship/.cargoship.yaml
 - ./.cargoship.yaml, only when you own it and no one else can write to it
 
 Examples:

@@ -112,15 +112,17 @@ then ran with no budget enforced.
 CargoShip searches these paths in order and uses the first that exists:
 
 1. `~/.cargoship.yaml`
-2. `$XDG_CONFIG_HOME/cargoship/.cargoship.yaml`, or
-   `~/.config/cargoship/.cargoship.yaml` when `XDG_CONFIG_HOME` is unset (or
-   isn't an absolute path)
-3. `./.cargoship.yaml` (current directory), only when you own it and no one
+2. `$XDG_CONFIG_HOME/cargoship/.cargoship.yaml`, when `XDG_CONFIG_HOME` is set
+   to an absolute path
+3. `~/.config/cargoship/.cargoship.yaml`. When both this file and the one in
+   `$XDG_CONFIG_HOME/cargoship/` exist, the `$XDG_CONFIG_HOME` one is read,
+   with a warning naming this one.
+4. `./.cargoship.yaml` (current directory), only when you own it and no one
    else can write to it
 
 `.cargoship.yml` is accepted in each location too. Only the first file found is
 used; files are not merged. So a project-local `./.cargoship.yaml` is read only
-on a machine with neither `~/.cargoship.yaml` nor a file in the user config
+on a machine with neither `~/.cargoship.yaml` nor a file in either user config
 directory; where either exists, the local file is ignored. `cargoship config
 --show` prints the file in use.
 

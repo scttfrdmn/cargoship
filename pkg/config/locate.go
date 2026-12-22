@@ -29,35 +29,59 @@ var yamlExts = []string{".yaml", ".yml"}
 var otherExts = []string{".json", ".toml", ".hcl", ".tfvars", ".ini", ".env", ".dotenv", ".properties", ".props", ".prop"}
 
 // SearchDirs returns the directories searched for .cargoship.yaml, in order:
-// the home directory, the user config directory's cargoship
-// ($XDG_CONFIG_HOME/cargoship, or ~/.config/cargoship), then the working
+// the home directory, $XDG_CONFIG_HOME/cargoship when XDG_CONFIG_HOME is an
+// absolute path other than ~/.config, ~/.config/cargoship, then the working
 // directory.
 //
 // #2709: XDG_CONFIG_HOME was ignored, and ~/.config/cargoship searched
-// whatever it said.
+// whatever it said. #2709 review: ~/.config/cargoship is still searched,
+// after $XDG_CONFIG_HOME/cargoship. Searching only the one XDG_CONFIG_HOME
+// names stopped a config in ~/.config/cargoship from applying, with
+// security.require_encryption in it, without a word. When both hold one,
+// the search reads $XDG_CONFIG_HOME's and warns of the other.
 func SearchDirs() []string {
-	var dirs []string
-	home, err := os.UserHomeDir()
-	if err == nil {
-		dirs = append(dirs, home)
-	}
-	if cfg := userConfigDir(home); cfg != "" {
-		dirs = append(dirs, filepath.Join(cfg, "cargoship"))
-	}
-	return append(dirs, ".")
+	dirs, _, _ := searchDirs()
+	return dirs
 }
 
-// userConfigDir returns XDG_CONFIG_HOME when it is an absolute path, else
-// .config in home, and "" when home is "" too. The XDG Base Directory spec
-// has a relative XDG_CONFIG_HOME ignored, as it is here.
-func userConfigDir(home string) string {
+// searchDirs is SearchDirs, with $XDG_CONFIG_HOME/cargoship and
+// ~/.config/cargoship, each "" when it isn't searched.
+func searchDirs() (dirs []string, xdg, dotConfig string) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = ""
+	}
+	if home != "" {
+		dirs = append(dirs, home)
+		dotConfig = filepath.Join(home, ".config", "cargoship")
+	}
+	// The XDG Base Directory spec has a relative XDG_CONFIG_HOME ignored, as
+	// it is here.
 	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" && filepath.IsAbs(x) {
-		return x
+		if xdg = filepath.Join(x, "cargoship"); xdg == dotConfig {
+			xdg = ""
+		}
 	}
-	if home == "" {
-		return ""
+	for _, d := range []string{xdg, dotConfig} {
+		if d != "" {
+			dirs = append(dirs, d)
+		}
 	}
-	return filepath.Join(home, ".config")
+	return append(dirs, "."), xdg, dotConfig
+}
+
+// shadowWarning is the warning the search gives when it reads the config
+// file in xdg, $XDG_CONFIG_HOME/cargoship, and dotConfig,
+// ~/.config/cargoship, holds one too, which it doesn't read: "" when it
+// holds none.
+func shadowWarning(read, xdg, dotConfig string) string {
+	for _, ext := range yamlExts {
+		if p := filepath.Join(dotConfig, configBaseName+ext); fileExists(p) {
+			return fmt.Sprintf("ignoring %s: %s is read in its place, as XDG_CONFIG_HOME is %s; move the settings "+
+				"you want into it, and remove the other (#2709)", p, read, filepath.Dir(xdg))
+		}
+	}
+	return ""
 }
 
 // ResolveConfigFile decides which config file to read.
@@ -145,7 +169,7 @@ func findConfigFile(explicit string, open func(string) (*os.File, error), read b
 		return cf, "", nil
 	}
 
-	dirs := SearchDirs()
+	dirs, xdg, dotConfig := searchDirs()
 	var skipped []string
 	for _, dir := range dirs {
 		for _, ext := range yamlExts {
@@ -157,6 +181,11 @@ func findConfigFile(explicit string, open func(string) (*os.File, error), read b
 			if reason != "" {
 				skipped = append(skipped, skipWarning(p, reason))
 				continue
+			}
+			if dir == xdg {
+				if w := shadowWarning(p, xdg, dotConfig); w != "" {
+					skipped = append(skipped, w)
+				}
 			}
 			return cf, strings.Join(skipped, "; "), nil
 		}
