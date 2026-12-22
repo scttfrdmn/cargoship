@@ -129,7 +129,7 @@ func holdRootedRoots(ctx context.Context, c reconcileClient, bucket, prefix stri
 		if why == "" {
 			continue
 		}
-		u.Data, u.Rebalance, u.Small = nil, nil, nil // #2275: Small counts Data's classes
+		u.Data, u.Rebalance, u.Small, u.Within = nil, nil, nil, nil // #2275: Small counts Data's classes
 		u.Unmeasured = why
 		uploads[id] = u
 	}
