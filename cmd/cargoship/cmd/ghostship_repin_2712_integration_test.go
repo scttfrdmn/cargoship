@@ -220,7 +220,11 @@ func TestGhostshipRun_ADroppedPinIsComparedAfterARestart(t *testing.T) {
 // compared with that stale one and reported a move that had long been
 // resolved. Now the cycle that finds the directory warns, naming the
 // directory the link was pinned to, every heartbeat reports it until a later
-// config version, and the dropped pin is resolved.
+// config version, and the dropped pin is resolved. #2731 review round 2: and
+// the directory is pinned to itself. Resolved and unpinned, a link made
+// there later, even to /etc, was pinned as a first pin at info and backed up
+// under a config without allow_scope_expansion. It is refused now, as any
+// pinned path's move is, until a config with it lets the writer follow it.
 func TestGhostshipRun_ALinkThatBecameADirectoryIsWarnedAndResolved(t *testing.T) {
 	f := newFleetPull(t)
 	latest, run42, run43 := linkedRuns(t)
@@ -241,12 +245,14 @@ func TestGhostshipRun_ALinkThatBecameADirectoryIsWarnedAndResolved(t *testing.T)
 	assert.Contains(t, line, "level=WARN")
 	assert.True(t, hasAttr(line, "previous_directory", run42), line)
 	assert.Empty(t, f.repinFromOf(t, "w1"), "the dropped pin is resolved")
-	assert.Empty(t, f.rootLinksOf(t, "w1"), "a directory has no pin")
+	assert.Equal(t, map[string]string{latest: latest}, f.rootLinksOf(t, "w1"), "the directory is pinned to itself")
 	src := f.heartbeatSource(t, "w1")
 	assert.Equal(t, run42, src["repinned_from"])
 	assert.Equal(t, latest, src["repinned_to"])
 	warning, _ := src["warning"].(string)
 	assert.Contains(t, warning, "now a directory, not a symbolic link to "+run42)
+	assert.Contains(t, warning, "allow_scope_expansion: true, since the writer pinned the directory to itself",
+		"a link made again is a move, so the advice says it takes a widening config")
 
 	// A later sample still warns, until a later config version.
 	out, err = f.runOnce(t, "w1")
@@ -259,17 +265,32 @@ func TestGhostshipRun_ALinkThatBecameADirectoryIsWarnedAndResolved(t *testing.T)
 	assert.NotContains(t, f.heartbeatSource(t, "w1"), "repinned_from")
 	assert.Empty(t, f.monitorWarns(t))
 
-	// Months on the path is a link again: its pin is a first pin, compared
-	// with nothing stale, and nothing alerts.
+	// The directory, pinned to itself, is backed up as before.
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+
+	// Months on the path is a link again, under a config without
+	// allow_scope_expansion: a move from the directory it is pinned to, so
+	// it is refused, not pinned as a first pin.
 	require.NoError(t, os.RemoveAll(latest))
 	require.NoError(t, os.Symlink(run43, latest))
 	out, err = f.runOnce(t, "w1")
+	require.Error(t, err, "a link made where the pinned directory was is followed:\n%s", out)
+	assert.Contains(t, err.Error(), "#1359")
+	assert.Contains(t, err.Error(), run43)
+	assert.Empty(t, logLine(out, firstPin), out)
+	assert.Equal(t, map[string]string{latest: latest}, f.rootLinksOf(t, "w1"), "the pin is kept")
+
+	// A config with allow_scope_expansion lets the writer follow it, a move
+	// from the directory, warned of and reported, not a stale one's.
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 4, "allow_scope_expansion: true\n", latest, true))
+	out, err = f.runOnce(t, "w1")
 	require.NoError(t, err, out)
-	assert.NotEmpty(t, logLine(out, firstPin), out)
-	assert.Empty(t, logLine(out, repinElsewhere), "a resolved pin isn't compared again:\n%s", out)
+	line = logLine(out, repinElsewhere)
+	require.NotEmpty(t, line, out)
+	assert.True(t, hasAttr(line, "previous_directory", latest), "the move is from the directory, not run-42:\n%s", line)
 	src = f.heartbeatSource(t, "w1")
-	assert.NotContains(t, src, "repinned_from")
-	assert.NotContains(t, src, "warning")
-	assert.Empty(t, f.monitorWarns(t))
+	assert.Equal(t, latest, src["repinned_from"])
+	assert.Equal(t, run43, src["repinned_to"])
 	assert.Equal(t, map[string]string{latest: run43}, f.rootLinksOf(t, "w1"))
 }

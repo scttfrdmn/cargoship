@@ -774,7 +774,7 @@ Examples:
 					links[p.sourcePath] = dir
 					// #2712: the pin a widening config dropped, if any, is
 					// resolved with this one's save, and kept if it fails.
-					from, moved, repin, undo := running.takeRepin(p.sourcePath, dir, time.Now())
+					from, moved, repin, undo := running.takeRepin(p.sourcePath, dir, false, time.Now())
 					if puller != nil {
 						// #1419: a pin that isn't saved is lost on restart, which
 						// then pins the link afresh wherever it points, so the
@@ -807,21 +807,38 @@ Examples:
 					// for a path that never was a link. That is a move too, so
 					// it is named, and the dropped pin is resolved: kept, it
 					// made the path's next pin, maybe months on, a move.
+					// #2731 review round 2: resolved and unpinned, a link made
+					// there later, to /etc say, was pinned as a first pin and
+					// backed up under a config without allow_scope_expansion.
+					// The directory is pinned to itself, as it resolves, so
+					// that link is a move, refused until a config with it.
 					if _, dropped := running.repinFrom[p.sourcePath]; dropped && isDirectory(p.sourcePath) {
-						from, _, _, _ := running.takeRepin(p.sourcePath, dir, time.Now())
-						logger.Warn("a symbolic-link watch path is now a directory, not a link",
-							"source", p.sourcePath, "directory", dir, "previous_directory", from)
+						self := resolvedPin(p.sourcePath)
+						if self == "" {
+							return p, fmt.Errorf("watch path %s is now a directory, not a symbolic link, but it can't be "+
+								"resolved to pin it (#1359), so it isn't backed up until it can", p.sourcePath)
+						}
+						from, moved, _, undo := running.takeRepin(p.sourcePath, self, true, time.Now())
+						links[p.sourcePath] = self
 						if puller != nil {
-							// Unsaved, the next start finds the dropped pin
-							// again, and warns again, so the cycle runs; this
-							// one's heartbeat reports the move all the same.
-							if sErr := puller.savePins(running); sErr != nil {
-								logger.Warn("could not save that the watch path is now a directory in this writer's baseline; "+
-									"the next start warns of it again", "source", p.sourcePath, "err", sErr)
-								if baselineTaken(sErr) { // #1614, #2408
+							// #1419: as for a link's pin, one that isn't saved
+							// is lost on restart, so the path isn't backed up
+							// until it can be saved.
+							if reload, sErr := puller.savePin(running, p.sourcePath, self); sErr != nil {
+								delete(links, p.sourcePath)
+								undo()
+								if reload { // #1614, #2408
 									reloadBaseline = true
 								}
+								return p, sErr
 							}
+						}
+						if moved {
+							logger.Warn("a symbolic-link watch path is now a directory, not a link",
+								"source", p.sourcePath, "directory", self, "previous_directory", from)
+						} else {
+							logger.Info("re-pinned a symbolic-link watch path to the directory it was pinned to before",
+								"source", p.sourcePath, "directory", self)
 						}
 					}
 				}
@@ -1644,10 +1661,11 @@ func recordRepin(ss *fleet.SourceStatus, r *fleet.Repin) {
 	w := fmt.Sprintf("the watch path's symbolic link is now pinned to %s, not %s, which it was pinned to before a "+
 		"config with allow_scope_expansion dropped the pins (re-pinned at %s, #2712): if the link wasn't meant to "+
 		"move, point it back at %s and publish a config version with allow_scope_expansion: true", r.To, r.From, at, r.From)
-	if r.To == ss.Path {
+	if r.NotALink {
 		w = fmt.Sprintf("the watch path is now a directory, not a symbolic link to %s, which it was pinned to before a "+
 			"config with allow_scope_expansion dropped the pins, and is backed up as one (since %s, #2712): if it "+
-			"wasn't meant to change, make it a link to %s again, which the next cycle pins", r.From, at, r.From)
+			"wasn't meant to change, make it a link to %s again and publish a config version with "+
+			"allow_scope_expansion: true, since the writer pinned the directory to itself (#2731)", r.From, at, r.From)
 	}
 	ss.Warning = joinWarnings(ss.Warning, w+". The writer reports this until it adopts a later config version")
 }

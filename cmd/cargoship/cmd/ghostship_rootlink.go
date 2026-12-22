@@ -77,7 +77,10 @@ func watchRoot(path string, follow bool, pinned string, hints rootLinkHints) (di
 	found := firstLink(path, osLinks.lstat)
 	link := found.path
 	if link == "" {
-		if follow && pinned != "" {
+		// #2731 review round 2: a followed link that became a directory
+		// once a widening config dropped its pin is pinned to itself, as it
+		// resolves, so a link made there later is a move.
+		if follow && pinned != "" && pinned != resolvedPin(path) {
 			return "", false, fmt.Errorf("watch path %s is no longer reached through a symbolic link, but this writer "+
 				"pinned it to %s when it first backed it up (#1359), so it refuses to back it up. "+hints.repin,
 				path, pinned, pinned)
@@ -417,18 +420,20 @@ func carryRepins(prev map[string]fleet.Repin, changed bool, next *launch.GhostSh
 }
 
 // sameRepin reports whether a and b record one move.
-func sameRepin(a, b fleet.Repin) bool { return a.From == b.From && a.To == b.To && a.At.Equal(b.At) }
+func sameRepin(a, b fleet.Repin) bool {
+	return a.From == b.From && a.To == b.To && a.NotALink == b.NotALink && a.At.Equal(b.At)
+}
 
 // takeRepin resolves the pin a widening config dropped of watch path src
 // (#2712), if a has one, once a cycle backs src up as dir: the directory it
-// pins the path to, or src itself, a directory, no longer a link. from is
-// that pin's directory, ok whether there was one, and moved whether dir is
-// another directory (pinMoved). A move is recorded in a.repins at now,
-// which every heartbeat then reports until the writer adopts a later config
-// version (carryRepins). undo puts a's records back as they were, for a
-// cycle that can't save them. A nil a, a writer that runs a local config,
-// has none.
-func (a *adoptedConfig) takeRepin(src, dir string, now time.Time) (from string, moved, ok bool, undo func()) {
+// pins the path to, or, when notALink, src itself, a directory, no longer a
+// link, as it resolves. from is that pin's directory, ok whether there was
+// one, and moved whether dir is another directory (pinMoved). A move is
+// recorded in a.repins at now, which every heartbeat then reports until the
+// writer adopts a later config version (carryRepins). undo puts a's records
+// back as they were, for a cycle that can't save them. A nil a, a writer
+// that runs a local config, has none.
+func (a *adoptedConfig) takeRepin(src, dir string, notALink bool, now time.Time) (from string, moved, ok bool, undo func()) {
 	if a == nil {
 		return "", false, false, func() {}
 	}
@@ -442,7 +447,7 @@ func (a *adoptedConfig) takeRepin(src, dir string, now time.Time) (from string, 
 		if a.repins == nil {
 			a.repins = map[string]fleet.Repin{}
 		}
-		a.repins[src] = fleet.Repin{From: from, To: dir, At: now.UTC().Round(0)}
+		a.repins[src] = fleet.Repin{From: from, To: dir, NotALink: notALink, At: now.UTC().Round(0)}
 	}
 	return from, moved, true, func() {
 		a.repinFrom[src] = from

@@ -178,14 +178,14 @@ func TestCarryRepins(t *testing.T) {
 func TestTakeRepin(t *testing.T) {
 	now := time.Date(2026, 12, 2, 3, 4, 5, 0, time.UTC)
 	var none *adoptedConfig
-	from, _, ok, undo := none.takeRepin("/data/latest", "/data/run-43", now)
+	from, _, ok, undo := none.takeRepin("/data/latest", "/data/run-43", false, now)
 	assert.False(t, ok)
 	assert.Empty(t, from)
 	undo()
 	assert.Nil(t, none.repinOf("/data/latest"))
 
 	a := &adoptedConfig{repinFrom: rootLinks{"/data/latest": "/data/run-42"}}
-	from, _, ok, undo = a.takeRepin("/data/latest", "/data/run-43", now)
+	from, _, ok, undo = a.takeRepin("/data/latest", "/data/run-43", false, now)
 	assert.True(t, ok)
 	assert.Equal(t, "/data/run-42", from)
 	assert.Empty(t, a.repinFrom, "resolved")
@@ -194,12 +194,12 @@ func TestTakeRepin(t *testing.T) {
 	assert.Equal(t, rootLinks{"/data/latest": "/data/run-42"}, a.repinFrom)
 	assert.Nil(t, a.repinOf("/data/latest"))
 
-	_, _, ok, _ = a.takeRepin("/data/latest", "/data/run-42", now)
+	_, _, ok, _ = a.takeRepin("/data/latest", "/data/run-42", false, now)
 	assert.True(t, ok)
 	assert.Empty(t, a.repinFrom, "a re-pin to the same directory resolves it too")
 	assert.Nil(t, a.repinOf("/data/latest"), "and is no move")
 
-	_, _, ok, _ = a.takeRepin("/data/latest", "/data/run-43", now)
+	_, _, ok, _ = a.takeRepin("/data/latest", "/data/run-43", false, now)
 	assert.False(t, ok, "once resolved, the path's next pin is a first pin")
 }
 
@@ -316,15 +316,42 @@ func TestTakeRepin_ARelativePinOfTheSameDirectoryIsNoMove(t *testing.T) {
 	now := time.Date(2026, 12, 2, 3, 4, 5, 0, time.UTC)
 
 	a := &adoptedConfig{repinFrom: rootLinks{"data/latest": "data/run-42"}}
-	from, moved, ok, _ := a.takeRepin("data/latest", filepath.Join(base, "data", "run-42"), now)
+	from, moved, ok, _ := a.takeRepin("data/latest", filepath.Join(base, "data", "run-42"), false, now)
 	assert.True(t, ok)
 	assert.Equal(t, "data/run-42", from)
 	assert.False(t, moved, "the same directory, pinned again absolute")
 	assert.Nil(t, a.repinOf("data/latest"))
 
 	a = &adoptedConfig{repinFrom: rootLinks{"data/latest": "data/run-42"}}
-	_, moved, ok, _ = a.takeRepin("data/latest", filepath.Join(base, "data", "run-43"), now)
+	_, moved, ok, _ = a.takeRepin("data/latest", filepath.Join(base, "data", "run-43"), false, now)
 	assert.True(t, ok)
 	assert.True(t, moved, "another directory")
 	assert.NotNil(t, a.repinOf("data/latest"))
+}
+
+// TestWatchRoot_ADirectoryPinnedToItself pins #2731's review round 2: a
+// followed link that became a directory once a widening config dropped its
+// pin is pinned to itself, so it is backed up as a directory, and a link made
+// there later is refused as a move, as a link repointed is.
+func TestWatchRoot_ADirectoryPinnedToItself(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privilege on Windows")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	latest, etc := filepath.Join(base, "latest"), filepath.Join(base, "etc")
+	require.NoError(t, os.Mkdir(latest, 0o750))
+	require.NoError(t, os.Mkdir(etc, 0o750))
+
+	dir, pin, err := watchRoot(latest, true, latest, pullRootLinkHints)
+	require.NoError(t, err, "the directory it is pinned to")
+	assert.Equal(t, latest, dir)
+	assert.False(t, pin)
+
+	require.NoError(t, os.Remove(latest))
+	require.NoError(t, os.Symlink(etc, latest))
+	_, _, err = watchRoot(latest, true, latest, pullRootLinkHints)
+	require.Error(t, err, "a link made there is a move")
+	assert.Contains(t, err.Error(), "#1359")
+	assert.Contains(t, err.Error(), etc)
 }

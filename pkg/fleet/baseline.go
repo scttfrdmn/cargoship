@@ -54,12 +54,13 @@ type Baseline struct {
 // config with allow_scope_expansion let the writer make (#2712): From is the
 // directory the path was pinned to before that config dropped its pins, To
 // the directory the writer backs up now, the one it pinned the path to, or
-// the watch path itself once it is a directory, no longer a link. At is when
-// the writer found it.
+// the watch path itself once it is a directory, no longer a link, which
+// NotALink says. At is when the writer found it.
 type Repin struct {
-	From string    `json:"from"`
-	To   string    `json:"to"`
-	At   time.Time `json:"at"`
+	From     string    `json:"from"`
+	To       string    `json:"to"`
+	NotALink bool      `json:"not_a_link,omitempty"`
+	At       time.Time `json:"at"`
 }
 
 // Bound reports whether the baseline's signature was bound to the writer and

@@ -302,7 +302,10 @@ which compares the two and logs a move at WARN:
   `msg="re-pinned a symbolic-link watch path to another directory"`.
 - A path that is now a directory, not a link, logs
   `msg="a symbolic-link watch path is now a directory, not a link"` and is backed up as
-  that directory.
+  that directory. The writer pins the directory to itself, so a link made there later
+  is a move like any other: it is refused until a config version with
+  `allow_scope_expansion: true`. Before ([#2731](https://github.com/scttfrdmn/cargoship/pull/2731)),
+  that link was pinned as a first pin, at INFO, wherever it pointed, `/etc` included.
 
 Both messages carry `directory` and `previous_directory`. The writer keeps the move in its
 baseline. Every heartbeat entry for the source reports it, as `repinned_from`,
@@ -310,13 +313,14 @@ baseline. Every heartbeat entry for the source reports it, as `repinned_from`,
 `fleet status` shows and `fleet monitor` alerts on. This lasts until the writer adopts a
 later config version, so a monitor that samples any heartbeat in between sees the move.
 Publishing that version is how you acknowledge it. Either way the dropped pin is then
-resolved, so the path's next pin, months on maybe, is a first pin, not a move.
+resolved, and the path is pinned to the directory it backs up, the link's or its own.
 
 A re-pin to the same directory is logged at INFO and records nothing. Before, a re-pin was
 logged at INFO, with the same text as a first pin, the heartbeat said nothing of it, and a
 link that had become a directory was backed up without a word. If the link wasn't meant to
 move, point it back and publish another version with `allow_scope_expansion: true`. If it
-wasn't meant to become a directory, make it a link again; the next cycle pins it.
+wasn't meant to become a directory, make it a link again and do the same: the directory
+is pinned to itself, so the link is a move.
 
 With a config file (`--config`) there is no baseline, so a pin lasts only as long as
 the process: a restart pins the link afresh. `ghostship run SOURCE_DIR S3_URL` can't
