@@ -428,8 +428,8 @@ it out of there.
 versions it merged, and an incremental version, which can list a file in its
 ancestor's chunk, list another upload's entries. So every entry of an upload,
 or of a full version a sync stored, is its own, whatever its key. Since
-v0.55.0 `balance` refuses, before reading or writing anything, as `--execute`
-and as a dry run, a compacted or an incremental version, or any manifest that
+v0.55.0 `balance` refuses, before reading a chunk or writing anything, as
+`--execute` and as a dry run, a compacted or an incremental version, or any manifest that
 lists another upload's entries, that names an object whose key names no
 upload under its prefix: `refusing to rebalance: 1 entry of the manifest
 names an object whose key names no upload under its prefix (uploads/<id>/):
