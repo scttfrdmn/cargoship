@@ -103,7 +103,7 @@ s3://backups/nas --writer-id lab-nas-1 --write-only --kms-key-arn …`, identica
 :::
 
 ::: tip Let CargoShip mint it (turnkey)
-If your control-machine credentials have `iam:Create*`, re-run init with `--mint` and
+If your control-machine credentials have `iam:Create*` and `iam:GetUser`, re-run init with `--mint` and
 CargoShip provisions the identity for you — it creates the IAM user, attaches the
 write-only policy, creates an access key, writes `./lab-nas-1/aws-credentials`, and runs
 the #529 access preflight:
@@ -116,6 +116,10 @@ cargoship ghostship init s3://backups/nas --writer-id lab-nas-1 \
 
 Decommission the writer later with `cargoship ghostship scuttle lab-nas-1` (deletes the
 key, policy, and user; add `--purge-data s3://backups/nas --yes` to also delete its config).
+Scuttle reads the user first, so your credentials need `iam:GetUser` too. It refuses,
+deleting nothing, a writer ID whose IAM user is another writer's: IAM names ignore case,
+so `LAB-NAS-1` finds `lab-nas-1`'s user. With `--purge-data` it leaves that user
+untouched and purges only `LAB-NAS-1`'s config.
 Its backups are under `writers/lab-nas-1/` at the bucket root, a path every fleet in the
 bucket with that writer name shares. The purge reports them and prints the
 `cargoship scuttle` command that deletes them, rather than deleting them itself. Without

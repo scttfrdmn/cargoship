@@ -1856,15 +1856,31 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 		chunkByKey[se.manifest.Chunks[i].S3Key] = &se.manifest.Chunks[i]
 	}
 
-	entries := make([]*FileEntry, len(targets))
-	resolveErrs := make([]error, len(targets))
-	for i, target := range targets {
-		var slashed bool
-		entries[i], slashed, resolveErrs[i] = se.resolveTarget(target)
+	// #2702: a file named more than once, by one name or by two (a suffix
+	// and its full path), is one file of the restore, so its later names
+	// are left out: it is written once, and counted once. It was grouped
+	// once a name, so its frame or object wrote it, then refused it as
+	// something already at its name and failed the restore, and under
+	// --skip-existing it was counted kept once a name. DistinctTargets
+	// leaves out the same names (namedFiles), and the commands pass its
+	// targets. The #2714 review, round 2: a repeat is dropped from targets
+	// here, so no pass below sees one: a nil entry there is a name of no
+	// file.
+	entries := make([]*FileEntry, 0, len(targets))
+	resolveErrs := make([]error, 0, len(targets))
+	distinct := make([]string, 0, len(targets))
+	named := make(namedFiles, len(targets))
+	for _, target := range targets {
+		e, slashed, rerr := se.resolveTarget(target)
+		if named.again(e) {
+			continue
+		}
+		distinct, entries, resolveErrs = append(distinct, target), append(entries, e), append(resolveErrs, rerr)
 		if slashed && len(stats.Slashed) < maxRecordedErrors {
-			stats.Slashed = append(stats.Slashed, se.slashedNote(target, destDir, entries[i]))
+			stats.Slashed = append(stats.Slashed, se.slashedNote(target, destDir, e))
 		}
 	}
+	targets = distinct
 	// #908: refuse before writing anything if two different files would land on
 	// the same output path, so one can't silently replace the other. #1043: an
 	// older version's name for a newer version's file is superseded instead.
@@ -3372,6 +3388,45 @@ func (se *SelectiveExtractor) resolveEntry(target string) *FileEntry {
 func (se *SelectiveExtractor) resolveEntryErr(target string) (*FileEntry, error) {
 	e, _, err := se.resolveTarget(target)
 	return e, err
+}
+
+// namedFiles is the files a restore's targets have named so far (#2702),
+// by path: a file named twice, by one name or by two (a suffix and its full
+// path), is one file of the restore. The #2714 review: by path, not by
+// entry, as the parts of a split file share one, and two names of it can
+// resolve to two of them: FindFile gives the last part indexed, the suffix
+// and basename scans the first.
+type namedFiles map[string]bool
+
+// again reports whether a target before named e's file, and notes it as
+// named. A target that names no file (e nil) is never a repeat.
+func (n namedFiles) again(e *FileEntry) bool {
+	if e == nil {
+		return false
+	}
+	if n[e.Path] {
+		return true
+	}
+	n[e.Path] = true
+	return false
+}
+
+// DistinctTargets returns targets without those naming a file a target
+// before them names (#2702), as BatchRestore restores and counts that file
+// once. The #2714 review: a caller that counts the files of targets, as
+// `restore jobs download` counts those its failures may be (filesReading),
+// passes these, so it counts what BatchRestore restores. A target that
+// names no file is kept, for the restore to fail.
+func (se *SelectiveExtractor) DistinctTargets(targets []string) []string {
+	named := make(namedFiles, len(targets))
+	out := make([]string, 0, len(targets))
+	for _, target := range targets {
+		e, _, _ := se.resolveTarget(target) // one that fails names no file
+		if !named.again(e) {
+			out = append(out, target)
+		}
+	}
+	return out
 }
 
 // resolveTarget is resolveEntryErr, saying whether target was found only

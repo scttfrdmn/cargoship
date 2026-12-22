@@ -361,6 +361,14 @@ type FileEntry struct {
 	// permission bits only. Read it with RecordedMode.
 	Mode *uint32 `json:"mode,omitempty"`
 
+	// ObjectETag is the ETag S3 returned for the PUT that stored a direct
+	// upload's object, as S3 gives it, quotes included (#2700, since
+	// v0.55.0). A resume skips sending the file again only while S3 lists
+	// the object at this ETag: one stored over since, at the same size,
+	// holds other bytes. Omitted on a chunked file, and where the store
+	// returned none.
+	ObjectETag string `json:"object_etag,omitempty"`
+
 	// Optional metadata
 	Checksum    string            `json:"checksum,omitempty"`     // SHA256 checksum (optional)
 	ContentHash string            `json:"content_hash,omitempty"` // MD5 hex digest for DVC compatibility (Issue #172)

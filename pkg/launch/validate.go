@@ -210,6 +210,18 @@ func WatchScopeWidenings(prev, next *GhostShipConfig) []string {
 	// and a pushed config that set it was refused without
 	// allow_scope_expansion for a change that does nothing. A change that
 	// wires the key into an agent must report it here again.
+	//
+	// #2723: broadening a rule's file_pattern or path_pattern stays a
+	// widening, though ghostship run ignores archival_rules (buildRunPlan
+	// warns of them). The dormant pkg/launch daemon (cmd/ghost-ship, kept
+	// because that surface is deferred, not deleted) picks the files it
+	// archives by them (findArchivalCandidates), so a rule broadened to "*"
+	// widens what it reads, and validate-config --baseline reports a config
+	// that does as WIDENS-SCOPE for any agent that runs it. It refuses no
+	// config a writer needs: dropping the rules, which ghostship run warns
+	// it ignores, is no widening. Unlike delete_after_archive above, which
+	// no agent reads, dropping this check would be wrong the day that
+	// daemon runs a pulled config.
 	for _, nr := range next.ArchivalRules {
 		pr, existed := prevRules[nr.Name]
 		if existed {
