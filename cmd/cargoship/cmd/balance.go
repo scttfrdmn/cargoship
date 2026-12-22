@@ -1115,6 +1115,26 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		return fmt.Errorf("rebalancing failed: %w", err)
 	}
 
+	// The #2641 review, round 8, 1: a dry run a signal arrived in is
+	// interrupted, whenever it arrived. RebalanceShards plans without looking
+	// at ctx, and a dry run then prints, so one that arrived then ended a run
+	// that returned nil, exit 0, its report presented as complete, as the
+	// deferred stop says a signal only of a run that failed. v0.54.0's, with
+	// no handler, died at once, exit 130.
+	signalled := func() error {
+		sig := caught()
+		if sig == nil {
+			return nil
+		}
+		stopSignals() // as for a balance that moved nothing: ctx says the cause
+		return interruptedBalance(sig, uploadID, nil, ctx.Err())
+	}
+	if dryRun {
+		if err := signalled(); err != nil {
+			return err
+		}
+	}
+
 	// Display results
 	p("\n📊 Initial Balance:\n")
 	pipeline.PrintShardBalance(&result.InitialBalance)
@@ -1140,6 +1160,13 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 			p("\n💡 %s\n", result.Recommendation)
 		} else {
 			p("💡 %s\n", result.Recommendation)
+		}
+		// Round 8, 1: and one that arrived as it printed. The handler is
+		// stopped first, so one that arrives after this look isn't drained
+		// by the deferred stop unsaid (#2565 review).
+		stopSignals()
+		if err := signalled(); err != nil {
+			return err
 		}
 		if wouldRefuse != nil {
 			return &balanceWouldRefuse{err: wouldRefuse}
