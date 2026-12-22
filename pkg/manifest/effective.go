@@ -475,7 +475,10 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	// versions build on, and a view records one answer for entries of
 	// versions that recorded others: taking it, the merge over the view hid
 	// what the merge of the chain kept. A view is only ever the older one, so
-	// the merge over it is the merge of the chain.
+	// the merge over it is the merge of the chain, but for one case (#2741,
+	// item 3, recaseLedger): a view drops the entries a type hide hid, which
+	// the rule counts in the chain, so over it a rename can be proved that
+	// the chain doesn't prove. The chain then keeps both names.
 	key, folds := mergeKeys(chain)
 	renames := newRecaseLedger(chain, key, view) // #2728 review round 4
 	fileByPath := make(map[string][]FileEntry)
@@ -570,9 +573,13 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 		// can't find a file both at a path and under it. #2297: as its
 		// source compares names.
 		ignoresCase := foldsCase(mm)
+		var root recaseRoot // #2741
+		if renames.roots != nil {
+			root = renames.roots[depth]
+		}
 		for i := range mm.Files {
 			if mm.Files[i].S3Key != "" {
-				newer.add(placeKey(win, keys[i]), ignoresCase)
+				newer.add(placeKey(win, keys[i]), ignoresCase, root)
 			}
 		}
 	}
@@ -703,8 +710,19 @@ type partOf struct {
 // source ignores case says so of each spelling of the place, so its places
 // are kept folded (foldASCII), apart from the others'. The zero value holds
 // none.
+//
+// #2741: only the part of a place below that version's root is folded, as
+// the re-case rule folds it (recaseRoot, #2728 review round 3). Folded whole,
+// root included, under --allow-mixed-roots a version at /data whose source
+// ignores case, storing the file /data/dir, hid the file /Data/dir/x of a
+// version at /Data, another directory on the source that recorded it, and
+// the view lost it. Such a version's places below its root are kept folded
+// by root (rooted), and the root and the directories above it as spelled
+// (exact). One that records no root, or a place outside it, is folded whole,
+// as before.
 type typedPaths struct {
 	exact, folded placeTypes
+	rooted        map[string]*placeTypes
 }
 
 // placeTypes is the places of typedPaths of one kind of source: those at
@@ -714,22 +732,43 @@ type placeTypes struct {
 }
 
 // add records a stored file at place k of a version whose source ignores
-// case when folds.
-func (t *typedPaths) add(k string, folds bool) {
-	if folds {
-		t.folded.add(foldASCII(k))
+// case when folds, and whose root is r (#2741).
+func (t *typedPaths) add(k string, folds bool, r recaseRoot) {
+	if !folds {
+		t.exact.add(k)
 		return
 	}
-	t.exact.add(k)
+	if r.set && strings.HasPrefix(k, r.at+"/") {
+		if t.rooted == nil {
+			t.rooted = map[string]*placeTypes{}
+		}
+		p := t.rooted[r.at]
+		if p == nil {
+			p = &placeTypes{}
+			t.rooted[r.at] = p
+		}
+		p.add(foldASCII(k[len(r.at)+1:]))
+		t.exact.addDirs(r.at)
+		return
+	}
+	t.folded.add(foldASCII(k))
 }
 
 // hides reports whether an older version's file at place k is no longer in
 // the dataset: a newer version stores a file under k, so k was a directory
 // since, or at a place above k, so k's directory was a file. A newer
 // version whose source ignores case says so of k however its ASCII letters
-// are cased.
+// are cased below its root (#2741).
 func (t *typedPaths) hides(k string) bool {
-	return t.exact.hides(k) || t.folded.files != nil && t.folded.hides(foldASCII(k))
+	if t.exact.hides(k) || t.folded.files != nil && t.folded.hides(foldASCII(k)) {
+		return true
+	}
+	for at, p := range t.rooted {
+		if strings.HasPrefix(k, at+"/") && p.hides(foldASCII(k[len(at)+1:])) {
+			return true
+		}
+	}
+	return false
 }
 
 // entryAt is chain[depth].Files[i] of a chain MergeChain merges.
@@ -771,7 +810,20 @@ type entryAt struct{ depth, i int }
 //
 // Anything else, two files at the place before it, two in it, or a place it
 // can't compare, proves nothing, and the place is merged as before #2703:
-// each spelling is a path, and both are kept. An entry is renamed only when
+// each spelling is a path, and both are kept.
+//
+// #2741, item 3, as intended: the entries counted are each one the versions
+// recorded, not those #2195's type hides left (typedPaths). Given v1, on a
+// source that keeps case, storing a.txt and A.txt, v2 storing A.txt/f, and
+// v3, on one that ignores case, storing A.TXT, the chain counts two files at
+// the place before v3, and keeps a.txt beside A.TXT. A view of v1 and v2, as
+// a fleet writer's cache saves it or as a prune compacts v2, holds no A.txt,
+// and a merge over it takes A.TXT for a.txt renamed. It runs one way only:
+// the chain keeps both names, so nothing it holds is lost, a prune judges by
+// the chain (DroppedPaths), and a restore to a destination that ignores case
+// refuses the pair without --newest-name-wins, as before #2703. Counting the
+// type hides would have the rule replay the merge's order of hides for every
+// place it compares, to drop an old name the chain keeps. An entry is renamed only when
 // no tombstone of its name came first (round 5, renamed).
 type recaseLedger struct {
 	chain []*Manifest
@@ -1137,6 +1189,23 @@ func (p *placeTypes) add(k string) {
 	}
 	p.files[k] = true
 	for d := parentPlace(k); d != ""; d = parentPlace(d) {
+		if p.dirs[d] {
+			break // and every directory above it
+		}
+		p.dirs[d] = true
+	}
+}
+
+// addDirs records place d, and each above it, as a directory (#2741): the
+// root of a version whose source ignores case below it.
+func (p *placeTypes) addDirs(d string) {
+	if d == "" {
+		return
+	}
+	if p.files == nil {
+		p.files, p.dirs = map[string]bool{}, map[string]bool{}
+	}
+	for ; d != ""; d = parentPlace(d) {
 		if p.dirs[d] {
 			break // and every directory above it
 		}

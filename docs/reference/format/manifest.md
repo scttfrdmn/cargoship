@@ -560,7 +560,13 @@ version renamed a file only in case (see `source_folds_case`). A compaction
 such entry that the rule still counts in `unstored_files`, apart from `files`.
 So a later merge over the compaction decides as the merge of the versions it
 replaced does
-([#2747](https://github.com/scttfrdmn/cargoship/issues/2747)). Each entry is a
+([#2747](https://github.com/scttfrdmn/cargoship/issues/2747)), with one
+exception. A compaction doesn't record an entry that a newer version's file
+hid because the path changed between a file and a directory, which the merge
+of those versions still counts. So a merge over the compaction can take a
+newer version's file for a rename in case that the merge of the versions
+doesn't prove. The merge of the versions then keeps both names, so nothing it
+holds is lost ([#2741](https://github.com/scttfrdmn/cargoship/issues/2741)). Each entry is a
 `FileEntry` with an empty `s3_key`, and readers treat it as they treat such an
 entry of a merged chain: they ignore it. A reader refuses a manifest whose
 `unstored_files` holds an entry with an `s3_key`, or with a path that is empty,

@@ -32,6 +32,12 @@ type PrunePlan struct {
 	// only in case, as MergeChain hid them in a kept version's chain
 	// (DroppedPaths, #2703, #2728 review), so a prune keeps them (keeps).
 	keptFolded map[recasedAt]bool
+	// keptEntries are the pruned versions' files a kept view holds, each
+	// placed where a restore of its own version writes it (DroppedPaths,
+	// #2741), so a prune keeps them (keeps): under --allow-mixed-roots a
+	// view places an older version's file outside its own root at its whole
+	// path, where a restore of the older version writes it under that root.
+	keptEntries map[recasedAt]bool
 }
 
 // mixedChainIssue tracks pruning a dataset that mixes direct and chunked
