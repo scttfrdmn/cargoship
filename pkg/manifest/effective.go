@@ -108,6 +108,11 @@ func (e *ChainDatasetMismatchError) Unwrap() error { return ErrChainDatasetMisma
 // data and linked to an unrelated upload resolved to that upload's files. A
 // version that records no DatasetID (written before #521) is followed, as
 // before; the chain's dataset is then the first one an older version records.
+//
+// #2689 review round 11: fetch is given, in its context, the upload IDs of
+// the versions resolved before the one it fetches (chainRead), so the read
+// of a version a prune compacted knows the manifests of its chain from
+// another dataset's (markCompactedAncestors).
 func ResolveChain(ctx context.Context, m *Manifest, fetch ChainFetcher) ([]*Manifest, error) {
 	if m == nil {
 		return nil, errors.New("resolve chain: nil manifest")
@@ -116,6 +121,7 @@ func ResolveChain(ctx context.Context, m *Manifest, fetch ChainFetcher) ([]*Mani
 		return nil, errors.New("resolve chain: nil fetcher")
 	}
 	chain := []*Manifest{m}
+	ids := []string{m.UploadID}
 	seen := map[string]bool{m.UploadID: true}
 	dataset := m.DatasetID
 	cur := m
@@ -127,7 +133,7 @@ func ResolveChain(ctx context.Context, m *Manifest, fetch ChainFetcher) ([]*Mani
 		if len(chain) >= maxChainDepth {
 			return nil, fmt.Errorf("resolve chain: exceeds %d versions; refusing to resolve", maxChainDepth)
 		}
-		anc, err := fetch(ctx, prev)
+		anc, err := fetch(context.WithValue(ctx, chainReadKey{}, ids[:len(ids):len(ids)]), prev)
 		if err != nil {
 			return nil, fmt.Errorf("resolve chain: fetch ancestor %q: %w", prev, err)
 		}
@@ -148,9 +154,22 @@ func ResolveChain(ctx context.Context, m *Manifest, fetch ChainFetcher) ([]*Mani
 		}
 		seen[prev] = true
 		chain = append(chain, anc)
+		ids = append(ids, anc.UploadID)
 		cur = anc
 	}
 	return chain, nil
+}
+
+// chainReadKey is the context key ResolveChain gives a fetch the upload IDs
+// of the versions it resolved before the one fetched under (chainRead).
+type chainReadKey struct{}
+
+// chainRead returns the upload IDs, newest first, of the versions of the
+// chain ResolveChain resolved before the one read in ctx, a version it
+// fetches, and nil for a read no ResolveChain makes (#2689 review round 11).
+func chainRead(ctx context.Context) []string {
+	ids, _ := ctx.Value(chainReadKey{}).([]string)
+	return ids
 }
 
 // DependentUploads returns the upload IDs among `all` whose PreviousManifestID

@@ -59,14 +59,34 @@ func listsOnlyUnder2689(t *testing.T, bucket, prefix string) *atomic.Int64 {
 func TestRestore_ARelocatedCopyOfACompactedVersionWithListBucketOnItsPrefix(t *testing.T) {
 	e := newUploadEmulator(t)
 	moved := fmt.Sprintf("moved-2689-%d//copy", time.Now().UnixNano())
-	raw, err := os.ReadFile(filepath.Join(cleanedCompacted2689, "fixture.json"))
+	ids := e.copyCleanedFixture2689(t, cleanedCompacted2689, moved)
+
+	denied := listsOnlyUnder2689(t, e.bucket, moved+"/")
+	head := ids[len(ids)-1]
+	dest := t.TempDir()
+	out, err := runOut(t, NewRestoreCmd(), "s3://"+e.bucket+"/"+moved+"/uploads/"+head, dest, "--all", "--region",
+		testRegion)
+	require.NoError(t, err, "the restore of the copy was refused:\n%s", out)
+	body, err := os.ReadFile(filepath.Join(dest, "data.bin"))
+	require.NoError(t, err, "the root's file wasn't restored:\n%s", out)
+	assert.Len(t, body, 4096)
+	assert.Zero(t, denied.Load(), "the restore listed outside the copy")
+}
+
+// copyCleanedFixture2689 stores the objects of the v0.51.1 fixture in dir
+// under prefix to, its manifests and the files its uploads stored under
+// the prefix as path.Join cleaned it alike, as a copy of the dataset to to
+// re-roots each, and returns its versions' upload IDs, oldest first.
+func (e *uploadEmulator) copyCleanedFixture2689(t *testing.T, dir, to string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "fixture.json"))
 	require.NoError(t, err)
 	var fx struct {
 		UploadIDs []string `json:"upload_ids"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &fx))
 	for _, sub := range []string{"objects", "objects-cleaned"} {
-		root := filepath.Join(cleanedCompacted2689, sub)
+		root := filepath.Join(dir, sub)
 		require.NoError(t, filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
 			if err != nil || info.IsDir() {
 				return err
@@ -79,19 +99,40 @@ func TestRestore_ARelocatedCopyOfACompactedVersionWithListBucketOnItsPrefix(t *t
 			if err != nil {
 				return err
 			}
-			e.putObject(t, moved+"/"+filepath.ToSlash(rel), string(body))
+			e.putObject(t, to+"/"+filepath.ToSlash(rel), string(body))
 			return nil
 		}))
 	}
+	return fx.UploadIDs
+}
 
-	denied := listsOnlyUnder2689(t, e.bucket, moved+"/")
-	head := fx.UploadIDs[len(fx.UploadIDs)-1]
-	dest := t.TempDir()
-	out, err := runOut(t, NewRestoreCmd(), "s3://"+e.bucket+"/"+moved+"/uploads/"+head, dest, "--all", "--region",
-		testRegion)
-	require.NoError(t, err, "the restore of the copy was refused:\n%s", out)
-	body, err := os.ReadFile(filepath.Join(dest, "data.bin"))
-	require.NoError(t, err, "the root's file wasn't restored:\n%s", out)
-	assert.Len(t, body, 4096)
-	assert.Zero(t, denied.Load(), "the restore listed outside the copy")
+// TestRestore_ACopyOfACompactedVersionAtTheCleanedPrefix pins #2689 review
+// round 11. Each v0.51.1 dataset at archives//dataset, the chain built on
+// the version its prune compacted and the compacted head alone, is copied
+// whole to archives/dataset, the prefix path.Join cleans the one its
+// manifests record to, and read there. Since review round 10, 3, a read
+// from a prefix that cleans to the one recorded lists the uploads/ trees
+// of archives/dataset, which found the copy's own manifests, the version
+// read's or one of its chain's, as another dataset's: restore and verify
+// --deep refused every merged file, "an upload's manifest is stored at …",
+// where v0.54.0 read data.bin at archives/dataset/uploads/<root>/files/,
+// where the copy stores it. They read it now.
+func TestRestore_ACopyOfACompactedVersionAtTheCleanedPrefix(t *testing.T) {
+	for _, dir := range []string{cleanedCompacted2689, cleanedCompactedHead2689} {
+		t.Run(filepath.Base(dir), func(t *testing.T) {
+			e := newUploadEmulator(t)
+			ids := e.copyCleanedFixture2689(t, dir, "archives/dataset")
+			url := "s3://" + e.bucket + "/archives/dataset/uploads/" + ids[len(ids)-1]
+
+			dest := t.TempDir()
+			out, err := runOut(t, NewRestoreCmd(), url, dest, "--all", "--region", testRegion)
+			require.NoError(t, err, "the restore of the copy was refused:\n%s", out)
+			body, err := os.ReadFile(filepath.Join(dest, "data.bin"))
+			require.NoError(t, err, "the root's file wasn't restored:\n%s", out)
+			assert.Len(t, body, 4096)
+
+			out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+			require.NoError(t, err, "verify --deep of the copy was refused:\n%s", out)
+		})
+	}
 }

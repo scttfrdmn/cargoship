@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -300,6 +301,10 @@ func TestDelete_APlantedManifestLeavesTheFilesOfTheRootItClaims(t *testing.T) {
 	assert.Len(t, got["data.bin"], 4096, "the real version still restores it")
 }
 
+// notFound2689 matches a 404 in an error, and not the digits of a bucket
+// name: newUploadEmulator's, upload-cmd-<nanoseconds>, has 404 in it at times.
+var notFound2689 = regexp.MustCompile(`(^|\D)404(\D|$)`)
+
 // TestRestoreAndVerify_NameTheListingS3Denies pins #2689 review, 2. A role
 // whose s3:ListBucket has an s3:prefix condition on archives//dataset is
 // denied the listing of archives/dataset/uploads/ that tells whether a
@@ -323,7 +328,7 @@ func TestRestoreAndVerify_NameTheListingS3Denies(t *testing.T) {
 	for _, want := range wants {
 		assert.Contains(t, err.Error(), want)
 	}
-	assert.NotContains(t, err.Error(), "404", "a 404 in place of S3's refusal")
+	assert.NotRegexp(t, notFound2689, err.Error(), "a 404 in place of S3's refusal")
 	entries, rerr := os.ReadDir(dest)
 	require.NoError(t, rerr)
 	assert.Empty(t, entries, "the restore wrote a file")
@@ -558,7 +563,7 @@ func TestRestore_ACompactedVersionBesideADatasetAtTheCleanedPrefix(t *testing.T)
 	for _, want := range wants {
 		assert.Contains(t, err.Error(), want)
 	}
-	assert.NotContains(t, err.Error(), "404", "a bare 404")
+	assert.NotRegexp(t, notFound2689, err.Error(), "a bare 404")
 	entries, rerr := os.ReadDir(dest)
 	require.NoError(t, rerr)
 	assert.Empty(t, entries, "the restore wrote a file")
