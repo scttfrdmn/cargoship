@@ -538,18 +538,18 @@ type ChunkEntry struct {
 	Checksum string `json:"checksum,omitempty"` // SHA256 of compressed archive
 
 	// WrittenBy is the CargoShip release whose upload wrote the chunk, such
-	// as "0.55.0" (the pipeline's uploader). Such a chunk's UncompressedSize
-	// is the file bytes archived (#1820), and its files' entries record the
-	// sizes they were archived at (#910), so a restore and a deep verify
-	// bound its decode by them (#2701). It is absent from a chunk an earlier
-	// release wrote, and from one balance wrote, whose decode isn't bounded:
-	// no manifest records which release wrote one before it, and before #910
-	// (v0.42.0) a file that grew after the scan could be stored whole, past
-	// every size its manifest records (the #2716 review, round 2). It is
-	// absent from a chunk holding an archive padding member too, which
-	// UncompressedSize doesn't count (round 3). A compaction keeps the field
-	// as its chunks record it, where it records its own format Version over
-	// theirs (ChunkEntry.WriterVersion).
+	// as "0.55.0" (the pipeline's uploader), or whose balance did (#2725).
+	// Such a chunk's UncompressedSize is the file bytes archived (#1820), and
+	// its files' entries record the sizes they were archived at (#910), so a
+	// restore and a deep verify bound its decode by them (#2701). It is
+	// absent from a chunk an earlier release wrote, a balance's included,
+	// whose decode isn't bounded: no manifest records which release wrote
+	// one before it, and before #910 (v0.42.0) a file that grew after the
+	// scan could be stored whole, past every size its manifest records (the
+	// #2716 review, round 2). It is absent from a chunk holding an archive
+	// padding member too, which UncompressedSize doesn't count (round 3). A
+	// compaction keeps the field as its chunks record it, where it records
+	// its own format Version over theirs (ChunkEntry.WriterVersion).
 	WrittenBy string `json:"written_by,omitempty"`
 
 	// Frames is the random-access frame index for this chunk (format 2.1, #436).

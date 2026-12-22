@@ -132,7 +132,7 @@
         "created_at": { "type": "string", "format": "date-time" },
         "uploaded_at": { "type": "string", "format": "date-time" },
         "checksum": { "type": "string" },
-        "written_by": { "type": "string", "description": "The CargoShip release whose upload wrote the chunk (since v0.55.0); a restore and verify --deep bound the chunk's decode by its recorded sizes only when it is set (#2701). Absent from a chunk with an archive padding member." },
+        "written_by": { "type": "string", "description": "The CargoShip release whose upload or balance wrote the chunk (since v0.55.0); a restore and verify --deep bound the chunk's decode by its recorded sizes only when it is set (#2701). Absent from a chunk with an archive padding member." },
         "frames": { "type": "array", "items": { "$ref": "#/definitions/frameEntry" }, "description": "Random-access frame index (format 2.1, #436); absent for single-frame chunks." }
       }
     },

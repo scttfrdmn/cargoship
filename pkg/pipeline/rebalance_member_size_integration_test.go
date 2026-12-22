@@ -62,7 +62,7 @@ func TestRebalance_MemberReadIsBoundedByTheManifest(t *testing.T) {
 	})
 
 	files := []manifest.FileEntry{{Path: "data.bin", Size: 5, S3Key: key}}
-	got, _, err := downloadAndExtractFiles(ctx, client, bucket, full, nil, files, "zstd")
+	got, _, err := downloadAndExtractFiles(ctx, client, bucket, full, nil, files, "zstd", manifest.ChunkDecodeBound{})
 	require.Error(t, err, "a member claiming %d bytes was read for a 5-byte file (%d file(s) extracted)", claimed, len(got))
 	assert.Contains(t, err.Error(), "manifest records 5")
 }
