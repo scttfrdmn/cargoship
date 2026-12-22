@@ -18,10 +18,12 @@ are never tagged. Tags already on an object are kept. Objects that already carry
 the tag are left alone, so running it again is safe.
 
 Before it tags anything, in a dry run too, it refuses, exits 1, and names each
-object, when one it would tag is outside the roots of every upload whose
-manifest it read (its uploads/&lt;id&gt;/, and its root under the prefix with its //
-or . or .. collapsed, where a direct upload before v0.52.0 stored its files,
-and a resume kept copies of them) and S3 stores it there, at the key a
+object, when one it would tag is outside the roots of the uploads whose
+manifests name it (each one's uploads/&lt;id&gt;/, and its root under the prefix
+with its // or . or .. collapsed, where a direct upload before v0.52.0 stored
+its files, and a resume kept copies of them; one in another upload's root
+that upload's manifest doesn't name is outside them) and S3 stores it there,
+at the key a
 manifest names or at another key restore reads it at, such as the key a
 release before #1637 read a chunk at, or at such a copy
 (https://github.com/scttfrdmn/cargoship/issues/2770): in no upload's

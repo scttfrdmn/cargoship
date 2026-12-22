@@ -732,8 +732,11 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   bucket root, any object of the bucket, and exit `0`
   ([#2770](https://github.com/scttfrdmn/cargoship/issues/2770)). Since
   v0.55.0, before it tags anything, in a dry run too, it refuses (exit `1`)
-  when an object it would tag is outside the `uploads/<id>/` of every upload
-  whose manifest it read and S3 stores it there, at the key a manifest names
+  when an object it would tag is outside the roots of the uploads whose
+  manifests name it (their `uploads/<id>/`, and their root under the prefix
+  with its `//`, `.` or `..` collapsed, where a direct upload before v0.52.0
+  stored its files; an object in another upload's root that its manifest
+  doesn't name is outside them) and S3 stores it there, at the key a manifest names
   or at another key restore reads it at: in no upload's root, another
   upload's manifest object, or in the root of an upload whose manifest is
   stored there, at any depth. The refusal names the first object, quoted,

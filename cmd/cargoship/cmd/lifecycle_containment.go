@@ -72,31 +72,42 @@ type taggedOutside struct {
 // copies (cleanedUploadRoot, #2777 review, 1); and for one that records a
 // rooted prefix "/p" and is read from p, which a release before v0.44.0
 // stored for s3://b//p, its rooted roots, where its keys resolve
-// (manifest.RootedUploadRoots, #2132, #2143). trees are the uploads/ trees
-// of the prefix, and of a rooted one's own root.
-func taggedRoots(prefix string, manifests []*manifest.Manifest) (roots, trees []string) {
+// (manifest.RootedUploadRoots, #2132, #2143), by upload ID. trees are the
+// uploads/ trees of the prefix, and of a rooted one's own root.
+func taggedRoots(prefix string, manifests []*manifest.Manifest) (roots map[string][]string, trees []string) {
+	roots = map[string][]string{}
 	trees = manifest.UploadsPrefixes(prefix)
 	for _, m := range manifests {
-		roots = append(roots, uploadRoots(prefix, m.UploadID)...)
+		own := uploadRoots(prefix, m.UploadID)
 		if c := cleanedUploadRoot(prefix, m.UploadID); c != "" {
-			roots = append(roots, c)
+			own = append(own, c)
 		}
-		if !manifest.IsRootedPrefix(m.Prefix) || manifest.NormalizePrefix(m.Prefix) != manifest.NormalizePrefix(prefix) {
-			continue
-		}
-		if rooted := manifest.RootedUploadRoots(m); len(rooted) > 0 {
-			roots = append(roots, rooted...)
-			if t, ok := strings.CutSuffix(rooted[0], m.UploadID+"/"); ok && t != "" && !slices.Contains(trees, t) {
-				trees = append(trees, t)
+		if manifest.IsRootedPrefix(m.Prefix) && manifest.NormalizePrefix(m.Prefix) == manifest.NormalizePrefix(prefix) {
+			if rooted := manifest.RootedUploadRoots(m); len(rooted) > 0 {
+				own = append(own, rooted...)
+				if t, ok := strings.CutSuffix(rooted[0], m.UploadID+"/"); ok && t != "" && !slices.Contains(trees, t) {
+					trees = append(trees, t)
+				}
 			}
 		}
+		roots[m.UploadID] = append(roots[m.UploadID], own...)
 	}
 	return roots, trees
 }
 
+// inNamingRoots reports whether key, a key of o, is in the roots of an
+// upload whose manifest names o (dataObject.by, taggedRoots). #2777 review,
+// 2: in any upload's root here was inside, so a version planted as u2 had an
+// object in u1's root that u1's manifest doesn't name tagged, one a planter
+// stored there. An incremental chain's chunk in an earlier version's root is
+// named by that version too.
+func inNamingRoots(roots map[string][]string, o dataObject, key string) bool {
+	return slices.ContainsFunc(o.by, func(id string) bool { return len(underRoots([]string{key}, roots[id])) > 0 })
+}
+
 // judgeTaggedOutside judges, before anything is tagged, the data objects
-// tag-existing would tag outside the roots of the uploads whose manifests it
-// read under prefix (taggedRoots, #2770). A manifest's keys are whatever its
+// tag-existing would tag outside the roots of the uploads whose manifests,
+// read under prefix, name them (taggedRoots, inNamingRoots, #2770). A manifest's keys are whatever its
 // writer wrote, and one planted under the prefix by anyone who may PutObject
 // there named any object of the bucket, directly or by the key a release
 // before #1637 read a chunk at, which the prefix and bucket it records place:
@@ -129,12 +140,12 @@ func taggedRoots(prefix string, manifests []*manifest.Manifest) (roots, trees []
 func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefix string, manifests []*manifest.Manifest,
 	objects []dataObject, allowOutside bool) (judged []dataObject, outside []string, err error) {
 	roots, trees := taggedRoots(prefix, manifests)
-	in := func(k string) bool { return len(underRoots([]string{k}, roots)) > 0 }
 	var idx []int
 	for i, o := range objects {
 		if o.own || o.root {
 			continue
 		}
+		in := func(k string) bool { return inNamingRoots(roots, o, k) }
 		if !in(o.key) || slices.ContainsFunc(o.alts, func(k string) bool { return !in(k) }) {
 			idx = append(idx, i)
 		}
@@ -156,7 +167,7 @@ func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefi
 				o := &judged[idx[n]]
 				l := locateDataObject(ctx, api, bucket, *o)
 				o.located = &l
-				if l.err != nil || in(l.at) || hasChunkTag(l.tags.TagSet) {
+				if l.err != nil || inNamingRoots(roots, *o, l.at) || hasChunkTag(l.tags.TagSet) {
 					continue
 				}
 				found[n], kept[n] = judgeTaggedAt(ctx, stored, trees, *o, l.at)

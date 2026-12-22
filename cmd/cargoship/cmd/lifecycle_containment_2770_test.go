@@ -213,3 +213,62 @@ func TestJudgeTaggedOutside_JudgesCleanedObjectsAndCopies(t *testing.T) {
 		})
 	}
 }
+
+// TestJudgeTaggedOutside_JudgesByTheNamingUploadsRoots pins #2777 review, 2:
+// an object in the root of any upload here counted as inside, so a version
+// planted as u2 had the operator tag an object in u1's root that u1's
+// manifest doesn't name, as one a planter stored there. A key is inside now
+// only in the root of an upload whose manifest names it. An incremental
+// chain's chunk in an earlier version's root, which that version names, and
+// a pruned version's chunk in its root, which holds no manifest, are tagged
+// as before.
+func TestJudgeTaggedOutside_JudgesByTheNamingUploadsRoots(t *testing.T) {
+	const prefix = "p"
+	m := func(id string, keys ...string) *manifest.Manifest {
+		mf := &manifest.Manifest{UploadID: id, Bucket: "b", Prefix: prefix}
+		for _, k := range keys {
+			mf.Chunks = append(mf.Chunks, manifest.ChunkEntry{S3Key: k})
+		}
+		return mf
+	}
+	stored := func(keys ...string) map[string]map[string]string {
+		tags := map[string]map[string]string{}
+		for _, k := range keys {
+			tags[k] = map[string]string{}
+		}
+		return tags
+	}
+	for _, tc := range []struct {
+		name    string
+		ms      []*manifest.Manifest
+		stored  map[string]map[string]string
+		refused string
+	}{
+		{name: "an orphan in another upload's root",
+			ms: []*manifest.Manifest{m("u1", "uploads/u1/shard-0/chunk-0.tar.zst"),
+				m("u2", "uploads/u2/shard-0/chunk-0.tar.zst", "uploads/u1/shard-0/chunk-orphan.tar.zst")},
+			stored: stored("p/uploads/u1/manifest.json.gz", "p/uploads/u1/shard-0/chunk-0.tar.zst",
+				"p/uploads/u1/shard-0/chunk-orphan.tar.zst", "p/uploads/u2/manifest.json.gz", "p/uploads/u2/shard-0/chunk-0.tar.zst"),
+			refused: `the first "s3://b/p/uploads/u1/shard-0/chunk-orphan.tar.zst"`},
+		{name: "an incremental chain's chunk in an earlier version's root",
+			ms: []*manifest.Manifest{m("v1", "uploads/v1/shard-0/chunk-0.tar.zst"),
+				m("v2", "uploads/v1/shard-0/chunk-0.tar.zst", "uploads/v2/shard-0/chunk-0.tar.zst")},
+			stored: stored("p/uploads/v1/manifest.json.gz", "p/uploads/v1/shard-0/chunk-0.tar.zst",
+				"p/uploads/v2/manifest.json.gz", "p/uploads/v2/shard-0/chunk-0.tar.zst")},
+		{name: "a pruned version's chunk",
+			ms:     []*manifest.Manifest{m("v3", "uploads/v0/shard-0/chunk-0.tar.zst", "uploads/v3/shard-0/chunk-0.tar.zst")},
+			stored: stored("p/uploads/v0/shard-0/chunk-0.tar.zst", "p/uploads/v3/manifest.json.gz", "p/uploads/v3/shard-0/chunk-0.tar.zst")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeTagging{tags: tc.stored}
+			_, _, err := judgeTaggedOutside(context.Background(), f, "b", prefix, tc.ms, dataObjectKeys(tc.ms, prefix), false)
+			if tc.refused == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.ErrorContains(t, err, tc.refused)
+			assert.ErrorContains(t, err, "named by upload u2: in s3://b/p/uploads/u1/, the root of an upload whose manifest is stored there")
+		})
+	}
+}

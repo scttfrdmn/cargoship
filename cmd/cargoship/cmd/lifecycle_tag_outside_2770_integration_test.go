@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -133,4 +134,44 @@ func TestTagExisting_RefusesAPlantedManifestsObjectsOutsideItsRoots(t *testing.T
 		}
 		assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, victim)[lifecycle.ChunkTagKey], "the flag tags it:\n%s", out)
 	})
+}
+
+// TestTagExisting_TagsAChainsAndACompactedVersionsObjects pins what #2777
+// review, 2 keeps: a sync chain's versions, and a version prune compacted,
+// which names its pruned ancestors' chunks in their roots, which hold no
+// manifest, are tagged with no flag.
+func TestTagExisting_TagsAChainsAndACompactedVersionsObjects(t *testing.T) {
+	const line = "cargoship-test 2777 tag-existing chain ..........................\n"
+	e := newUploadEmulator(t)
+	const prefix = "chain2777"
+	src := writeSourceTree(t, map[string]string{"a.bin": bigFile("v1 "+line, 6)})
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "b.bin", bigFile("b "+line, 6), time.Now().Add(time.Minute))
+	require.NoError(t, e.sync(t, src, prefix))
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 2)
+
+	tagged := func(what string, across bool) {
+		t.Helper()
+		out, err := e.tagExisting(t, prefix)
+		require.NoError(t, err, "%s:\n%s", what, out)
+		another := false
+		for _, m := range e.manifestsUnder(t, prefix) {
+			for _, o := range dataObjectKeys([]*manifest.Manifest{m}, prefix) {
+				another = another || !strings.HasPrefix(o.key, prefix+"/uploads/"+m.UploadID+"/")
+				assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, o.key)[lifecycle.ChunkTagKey], "%s: %s must be tagged:\n%s",
+					what, o.key, out)
+			}
+		}
+		if across {
+			assert.True(t, another, "%s: it names an object in another version's root", what)
+		}
+	}
+	tagged("the chain", false)
+
+	out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+prefix, "--dataset-id", ms[0].DatasetID,
+		"--keep-last", "1", "--region", testRegion, "--force")
+	require.NoError(t, err, out)
+	require.Len(t, e.manifestsUnder(t, prefix), 1, "prune compacted the chain into one version")
+	tagged("the compacted version", true)
 }
