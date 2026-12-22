@@ -1863,6 +1863,9 @@ type containment struct {
 // upload's manifest is in a root it's in, as none is there. So another key
 // of an object in the upload's own roots that isn't in them, or of a merged
 // object that is in no upload root of the prefix, is derived.
+//
+// #2738: an object a read refuses as another upload's
+// (manifest.IsCleanedRootHeld) is in none of them: delete doesn't take it.
 func containedKeys(m *manifest.Manifest, prefix, uploadID string, rooted *rootedDelete) containment {
 	ownRoots := slices.Concat(rooted.sweepRoots(prefix, uploadID), rooted.listed(), cleanedUploadRoots(prefix, uploadID, rooted))
 	trees := uploadTrees(prefix, uploadID, rooted)
@@ -1876,9 +1879,18 @@ func containedKeys(m *manifest.Manifest, prefix, uploadID string, rooted *rooted
 	}
 	isOwn := func(k string) bool { return len(underRoots([]string{k}, ownRoots)) > 0 }
 	keep := uploadOwnObjectKeys(m, prefix)
+	at := manifest.NewObjectKeys(m, prefix)
 	c := containment{derived: map[string]bool{}}
 	var ownCopies []string
 	for _, g := range uploadObjectKeyGroups(m, prefix) {
+		// #2738: a file of the version's own whose root under the prefix as
+		// path.Join cleaned it holds another upload's manifest is that
+		// upload's. It resolves under the prefix as typed, outside every
+		// root, where nothing was stored; delete leaves it where it is
+		// stored and says so (refusedDataObjects), as v0.54.0 kept it.
+		if manifest.IsCleanedRootHeld(at.CompactedRootErr(g[0])) {
+			continue
+		}
 		cp, _, ok := manifest.CleanedCopyKey(prefix, g[0])
 		_, copied := copies[cp]
 		copied = ok && copied

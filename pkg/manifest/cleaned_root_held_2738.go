@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -169,4 +170,14 @@ func (e *cleanedRootHeldError) Error() string {
 		"a direct upload from v0.31.0 to v0.43.x stored a source file named like a manifest beside the others, copy "+
 		"them from s3://%s/%s with an S3 client (#2738)",
 		e.version, e.bucket, e.files, e.bucket, e.prefix, e.bucket, e.manifest, e.cleaned, e.prefix, e.bucket, e.files)
+}
+
+// IsCleanedRootHeld reports whether err, an ObjectKeys.CompactedRootErr,
+// refuses a version's own file because its root under the prefix as
+// path.Join cleaned it holds an upload's manifest (markOwnCleanedRoots,
+// #2738): the file is that upload's, and delete leaves it where it is
+// stored, as a delete before v0.55.0 kept it (#2088 review H1).
+func IsCleanedRootHeld(err error) bool {
+	var held *cleanedRootHeldError
+	return errors.As(err, &held)
 }

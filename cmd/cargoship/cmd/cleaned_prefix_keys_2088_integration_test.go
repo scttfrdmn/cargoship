@@ -92,7 +92,8 @@ func TestDelete_AManifestUnderAnInnerDoubleSlashLeavesAnotherDatasetsObjects(t *
 // though, and that root holds a manifest of its own: the files are another
 // upload's, and delete keeps them. It is planted as manifest.json, beside the
 // upload's manifest.json.gz, since the emulator stored top//y/k and top/y/k
-// at one path before v0.136.0 (#2142).
+// at one path before v0.136.0 (#2142). #2738: the read of the manifest finds
+// that root's manifest, and refuses the files; delete leaves them, and says so.
 func TestDelete_AManifestClaimingAnotherUploadsIDLeavesItsFiles(t *testing.T) {
 	e := newUploadEmulator(t)
 	top := fmt.Sprintf("crafted-2088-claim-%d", time.Now().UnixNano())
@@ -109,7 +110,10 @@ func TestDelete_AManifestClaimingAnotherUploadsIDLeavesItsFiles(t *testing.T) {
 	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+top+"//y/uploads/"+direct, "--region", testRegion, "--yes")
 	require.NoError(t, err, out)
 	assert.ElementsMatch(t, stored, e.keys(t, top+"/y"), "delete removed another upload's files:\n%s", out)
-	assert.Contains(t, out, "may be another upload's", "delete says what it kept")
+	// #2738: the read of the manifest refuses them, naming that manifest.
+	assert.Contains(t, out, "Not read:", "delete says what it kept")
+	assert.Contains(t, out, "an upload's manifest is stored at s3://"+e.bucket+"/"+top+"/y/uploads/"+direct+"/",
+		"delete says what it kept")
 }
 
 // TestPrune_AVersionUnderAnInnerDoubleSlashLeavesAnotherDatasetsObjects is
