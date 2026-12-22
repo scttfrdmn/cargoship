@@ -943,3 +943,36 @@ func gzipped2667(t *testing.T, data []byte) []byte {
 	require.NoError(t, w.Close())
 	return b.Bytes()
 }
+
+// TestRefuseRootedSweep_ARootListingCutShortNamesNoScuttle pins the #2774
+// review round 2, finding 1. A rooted root of an upload whose manifest
+// records p and names nothing there, whose first page shows more objects,
+// is listed whole to tell whose they are (rootedRootUnclaimed). When a later
+// page of that listing failed, the claim held no object, so none was found
+// that may be another upload's or another tool's, and the way on was a
+// scuttle of the root, which deletes every object there, those never listed
+// too. It names no command that deletes anything there now.
+func TestRefuseRootedSweep_ARootListingCutShortNamesNoScuttle(t *testing.T) {
+	m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "p", SourcePath: "/src",
+		TotalChunks: 1, Chunks: []manifest.ChunkEntry{{S3Key: "uploads/V/shard-0/chunk-0.tar.zst", CompressedSize: 1}}}
+	data, err := m.ToJSON()
+	require.NoError(t, err)
+	f := &fakeBuckets{pageSize: 100, bodies: map[string]map[string][]byte{"b": {"p/uploads/V/manifest.json": data}}}
+	for _, k := range []string{"p/uploads/V/manifest.json", "p/uploads/V/shard-0/chunk-0.tar.zst",
+		"/p/uploads/V/shard-0/chunk-0.tar.zst", "/p/uploads/V/shard-0/chunk-1.tar.zst", "/p/uploads/V/shard-0/chunk-2.tar.zst"} {
+		f.put("b", k, 1, s3types.ObjectStorageClassStandard, cleanedAt)
+	}
+	ctx := context.Background()
+	before, err := listObjectsUnder(ctx, f, "b", []string{"p/"})
+	require.NoError(t, err)
+	f.pageSize = 2
+	c := &requestLog{fakeBuckets: f, deniedPages: "/p/uploads/V/"}
+	err = refuseRootedSweep(ctx, c, fakeSweepManifests(f), "b", "p/", maps.Keys(before))
+	require.Error(t, err)
+	assert.Contains(t, c.log, "LIST /p/uploads/V/ after /p/uploads/V/shard-0/chunk-1.tar.zst", "its second page is asked for")
+	assert.Contains(t, err.Error(), "whose objects are there can't be told: the listing of \"s3://b//p/uploads/V/\" failed (")
+	assert.Contains(t, err.Error(), "Find out whose each object under \"s3://b//p/uploads/V/\" is before you remove any, and "+
+		"don't scuttle that root, which deletes every object there: the listing of it failed (")
+	assert.NotContains(t, err.Error(), "cargoship scuttle")
+	assert.NotContains(t, err.Error(), "cargoship delete")
+}

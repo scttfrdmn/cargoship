@@ -154,9 +154,9 @@ was taken for another tool's, and the scuttle deleted the upload's manifest and 
 its entry while the file stayed billed. When what is held there includes a manifest
 that can't be read as one of the upload's (encrypted under a key you can't use, a
 partial manifest, or a prune's backup), or an object that is neither a chunk nor under
-`files/`, the refusal names no command that deletes anything there: such an object may
-be another upload's or another tool's, and a scuttle of the root deletes every object
-in it. Find out whose each object is, move each that isn't the upload's out of the root
+`files/`, or when the listing of every object there fails after its first page, the
+refusal names no command that deletes anything there: an object there may be another
+upload's or another tool's, and a scuttle of the root deletes every object in it. Find out whose each object is, move each that isn't the upload's out of the root
 to a prefix where no upload is stored, remove the upload's own, and scuttle again. It doesn't refuse
 when every object there is named by another upload's final manifest
 (`manifest.json` or `manifest.json.gz`) in the root that can be read and records

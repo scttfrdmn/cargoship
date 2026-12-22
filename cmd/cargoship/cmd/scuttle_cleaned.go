@@ -342,11 +342,17 @@ func (u rootedUnknown) text() string {
 // read, encrypted or partial, beside that upload's files (the #2774 review,
 // finding 1). c is what rootedRootUnclaimed found there, whose held is each
 // object held when it holds root; otherwise listed is the first page of
-// root's listing, and more whether there are more, which it lists.
+// root's listing, and more whether there are more, which it lists. A
+// listing of root that failed, its own or rootedRootUnclaimed's
+// (rootedClaim.listErr), is one: whether any object there is another's
+// can't be told, and a scuttle of the root deletes those never listed too
+// (the #2774 review round 2, finding 1).
 func rootedUnknownIn(ctx context.Context, client reconcileClient, bucket, root string, c rootedClaim,
 	listed map[string]rootedListed, more bool) (rootedUnknown, bool) {
 	var keys []string
 	switch {
+	case c.listErr != nil:
+		return rootedUnknown{bucket: bucket, root: root, err: c.listErr}, true
 	case c.why != "":
 		for _, h := range c.held {
 			keys = append(keys, h.key)
@@ -697,6 +703,10 @@ type rootedClaim struct {
 	// own is each final manifest there read as one of the upload whose root
 	// it is (rootedUnknownIn).
 	own map[string]bool
+	// listErr is the listing of every object there failing, after its first
+	// page showed more: whether one is another upload's or another tool's
+	// can't be told (rootedUnknownIn; the #2774 review round 2, finding 1).
+	listErr error
 }
 
 // rootedRootUnclaimed says, in rootedClaim.why, why the objects listed in
@@ -757,7 +767,7 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 		}
 		if err != nil {
 			return rootedClaim{why: fmt.Sprintf("whose objects are there can't be told: the listing of %q failed (%v)",
-				"s3://"+bucket+"/"+root, err), objects: objects, more: more}
+				"s3://"+bucket+"/"+root, err), objects: objects, more: more, listErr: err}
 		}
 		objects = slices.Sorted(maps.Keys(listed))
 	}
