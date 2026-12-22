@@ -13,7 +13,8 @@ The migrate command:
 2. Extracts files to a temporary location, and stops once the 4 KiB blocks
    its files take pass 90% of the free space there (an archive's size says
    nothing of what it decodes to), or the files, directories and symlinks it
-   creates pass 90% of the free inodes there
+   creates pass 90% of the free inodes there. It may refuse on a filesystem
+   that stores tiny files inline (btrfs, ZFS); point --temp-dir elsewhere
 3. Re-uploads them as compressed, sharded chunks
 4. Generates a manifest for selective extraction
 5. Optionally deletes the original archive
