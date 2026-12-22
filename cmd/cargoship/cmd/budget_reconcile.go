@@ -1634,7 +1634,10 @@ type sweptKept struct {
 // fails.
 func (k *sweptKept) counts(ctx context.Context, o s3types.Object) bool {
 	key := aws.ToString(o.Key)
-	if k.err != nil {
+	if k.err != nil || k.root == "" {
+		// The #2764 review, round 2, finding 3: manifest.CleanedFilesRoot is
+		// "" for an upload ID no root's segment can be, and every key has the
+		// prefix "", so nothing is judged, as before #2696.
 		return false
 	}
 	if !strings.HasPrefix(key, k.root) {
