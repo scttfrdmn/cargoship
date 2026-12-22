@@ -240,10 +240,13 @@ data of a dataset at <base>, whose version a prune compacted, as a balanced
 chunk's prior key under a prefix that ends in /uploads is in a root of the
 dataset one level up. It leaves such an object in place and lists it as Not
 deleted, with the aws s3 rm command that removes it, which you run by hand
-once you have checked whose it is. So under the prefix "uploads", whose
-keys are in the bucket root's uploads/<x>/, a balance's chunk at the key
-that release read it at, and a direct upload's file in a directory, are
-always removed by hand. An object
+once you have checked whose it is. Any key with uploads/<segment>/ in it,
+whatever the segment, is in such a root, so such an object outside the
+prefix's own uploads/ trees is always removed by hand: a direct upload's
+file under a source directory named uploads (<prefix>/web/uploads/logo/x.png),
+and, under the prefix "uploads", whose keys are all in the bucket root's
+uploads/<x>/, a balance's chunk at the key that release read it at and a
+direct upload's file in any directory. An object
 another manifest names is kept, and the prune goes on. One in the root of an upload that holds no manifest, final or
 partial, is a version's a prune removed, which a version that prune
 compacted names, and is deleted; it asks that of each such root with a LIST
@@ -794,7 +797,8 @@ held to the same promise; one built on any other records neither, as before.`,
 			"genuine first: a planted one can name any object of the bucket. Never deletes one in any upload's root, "+
 			"<base>/uploads/<id>/ in any spelling and at any depth, nor an upload's manifest: those are left in place, "+
 			"and one in a root that holds no manifest is listed with the aws s3 rm command that removes it, for you to "+
-			"run once checked, as under the prefix \"uploads\" a balance's chunk is")
+			"run once checked, as is any whose key has uploads/<segment>/ in it: a direct upload's file under a "+
+			"source directory named uploads, and under the prefix \"uploads\" a balance's chunk")
 	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
 		"Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be "+
 			"told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, "+

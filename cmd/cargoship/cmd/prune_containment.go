@@ -91,7 +91,10 @@ type prunedObject struct {
 // merged chunk. Such a balanced upload is refused as any other (#2653 review
 // round 4, finding 5), and no flag deletes the chunk where its key is in an
 // upload root, as it is under the prefix "uploads" (the #2769 review, round
-// 4): the operator removes it by hand once checked.
+// 4): the operator removes it by hand once checked. So is any object whose
+// key has uploads/<segment>/ in it, as a direct upload's file under a source
+// directory named uploads has (round 5, finding 2): manifest.IsUploadIDSegment
+// takes any segment, and keeping such an object errs to the safe side.
 func prunedOutside(prefix string, plan *manifest.PrunePlan) []prunedObject {
 	var roots []string
 	for _, m := range plan.Prune {
@@ -564,7 +567,9 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 		"manifest: the flag leaves those in place. Nor does any flag delete one in an upload root that holds no "+
 		"manifest, in any spelling and at any depth, outside this prefix's: it may be the data of a dataset at a "+
 		"prefix above this one, whose version a prune compacted. The flag leaves it in place, and once you have "+
-		"checked whose it is, you remove it by hand, as its line says", datasetID, changed, storedCount(refused),
+		"checked whose it is, you remove it by hand, as its line says. Any key with uploads/<segment>/ in it, "+
+		"whatever the segment, is in such a root, as a direct upload's file under a source directory named "+
+		"uploads is (<prefix>/web/uploads/logo/x.png)", datasetID, changed, storedCount(refused),
 		manifest.UploadsPrefix(prefix))
 	// #2769: and the one genuine layout of a prior key outside the roots.
 	if slices.ContainsFunc(refused, func(o prunedObject) bool { return o.priorOf != "" }) {

@@ -735,10 +735,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   command that removes it, for you to run once you have checked whose it is.
   It lists only the object's own root, to tell whether a manifest is stored
   there, and no tree, so no LIST of another prefix, which a policy scoped to
-  this one may refuse, stops it. The cost is the genuine layouts
-  above under the prefix `uploads`, whose keys are in the bucket root's
-  `uploads/<x>/`: such a balance's chunks, and a direct upload's files in a
-  directory, are always removed by hand. It never
+  this one may refuse, stops it. The cost: any key with `uploads/<segment>/`
+  in it, whatever the segment, is in an upload root, so such an object
+  outside the prefix's own `uploads/` trees is always removed by hand. That
+  is a direct upload's file before v0.31.0 under a source directory named
+  `uploads` (`<prefix>/web/uploads/logo/x.png`), and, under the prefix
+  `uploads`, whose keys are all in the bucket root's `uploads/<x>/`, such a
+  balance's chunks and a direct upload's files in any directory. It never
   deletes another upload's object, in the root of an upload whose manifest is
   stored there, or that manifest: it leaves them in place and prunes the
   rest. An object another manifest names is kept, as before. One in the root
