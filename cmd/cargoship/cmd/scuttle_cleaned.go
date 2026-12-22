@@ -306,30 +306,54 @@ func (c rootedCheck) text() string {
 // key, which may be another upload's or another tool's (rootedUnknownIn):
 // a manifest that can't be read as one of the upload whose root it is
 // (manifest), or an object that is neither a chunk nor under files/. err is
-// the listing of the root failing, when whether one is there can't be told.
+// the listing of the root failing, when whether one is there can't be told
+// (rootedListFailed), and grant what lets S3 list it, when S3 denied that.
 type rootedUnknown struct {
 	bucket, root, key string
 	manifest          bool
 	err               error
+	grant             string
 }
 
-// text says how to go on from u (rootedSweepWay.text): by a way that
-// deletes nothing, as rootedCheck's does, never by a scuttle of the root,
-// which deletes every object there (the #2774 review, finding 1).
-func (u rootedUnknown) text() string {
+// rootedListFailed is the rootedUnknown of root, a rooted root in bucket
+// whose listing failed with err: its first page, or a later one.
+func rootedListFailed(bucket, root string, err error) rootedUnknown {
+	u := rootedUnknown{bucket: bucket, root: root, err: err}
+	if isAccessDenied(err) {
+		_, id := path.Split(strings.TrimSuffix(root, "/"))
+		u.grant = "s3:ListBucket on the prefix " + strings.TrimSuffix(root, id+"/")
+	}
+	return u
+}
+
+// text says how to go on from u (rootedSweepWay.text), sweep being what
+// judges the root once it is listed ("this scuttle"): by a way that deletes
+// nothing, as rootedCheck's does, never by a scuttle of the root, which
+// deletes every object there (the #2774 review, finding 1). #2780: and for
+// a root whose listing failed, its first page too, as S3 denies one to a
+// policy whose s3:ListBucket is limited to the prefix as typed, the way is
+// what lets S3 list it, after which sweep judges each object there. The
+// scuttle of the root it named was run after the grant, and deleted every
+// object there unjudged.
+func (u rootedUnknown) text(sweep string) string {
 	root := "s3://" + u.bucket + "/" + u.root
+	move := "Move each that isn't the upload's out of that root, to a prefix where no upload is stored, and remove the upload's own"
+	if u.err != nil {
+		how := fmt.Sprintf("Once S3 lists it, %s judges whose each object there is", sweep)
+		if u.grant != "" {
+			how = fmt.Sprintf("Allow %s, so that S3 lists it, and %s judges whose each object there is", u.grant, sweep)
+		}
+		return fmt.Sprintf("Don't scuttle %q, which deletes every object there unjudged: the listing of it failed (%v), so "+
+			"whose each object there is can't be told. %s. Where it can't be listed, find out whose each object there is "+
+			"before you remove any. %s", root, u.err, how, move)
+	}
 	what := "which is neither a chunk nor under files/"
 	if u.manifest {
 		what = "a manifest that can't be read here"
 	}
-	which := fmt.Sprintf("%q, %s, may be another upload's or another tool's", "s3://"+u.bucket+"/"+u.key, what)
-	if u.err != nil {
-		which = fmt.Sprintf("the listing of it failed (%v), so whether one may be another upload's or another tool's can't be told",
-			u.err)
-	}
 	return fmt.Sprintf("Find out whose each object under %q is before you remove any, and don't scuttle that root, which "+
-		"deletes every object there: %s. Move each that isn't the upload's out of that root, to a prefix where no upload "+
-		"is stored, and remove the upload's own", root, which)
+		"deletes every object there: %q, %s, may be another upload's or another tool's. %s", root,
+		"s3://"+u.bucket+"/"+u.key, what, move)
 }
 
 // rootedUnknownIn is, of the objects held under root, a rooted root in
@@ -352,7 +376,7 @@ func rootedUnknownIn(ctx context.Context, client reconcileClient, bucket, root s
 	var keys []string
 	switch {
 	case c.listErr != nil:
-		return rootedUnknown{bucket: bucket, root: root, err: c.listErr}, true
+		return rootedListFailed(bucket, root, c.listErr), true
 	case c.why != "":
 		for _, h := range c.held {
 			keys = append(keys, h.key)
@@ -365,7 +389,7 @@ func rootedUnknownIn(ctx context.Context, client reconcileClient, bucket, root s
 			err = errors.New("S3 answers that the bucket doesn't exist")
 		}
 		if err != nil {
-			return rootedUnknown{bucket: bucket, root: root, err: err}, true
+			return rootedListFailed(bucket, root, err), true
 		}
 	default:
 		keys = slices.Sorted(maps.Keys(listed))
@@ -478,7 +502,7 @@ func (w rootedSweepWay) text(sweep, then string) string {
 		s = append(s, c.text())
 	}
 	for _, u := range w.unknowns {
-		s = append(s, u.text())
+		s = append(s, u.text(sweep))
 	}
 	return strings.Join(s, ". ") + ". Then " + then
 }
@@ -647,8 +671,13 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 			default:
 				heldBy = append(heldBy, why+rootedSweepObjects(bucket, f.objects, f.more))
 				// The #2774 review, finding 1: a scuttle of the root deletes
-				// every object there, which may be another upload's.
-				if n, ok := rootedUnknownIn(ctx, client, bucket, f.root, c, f.listed, f.more); ok && f.listErr == nil {
+				// every object there, which may be another upload's. #2780:
+				// one S3 didn't list too, which it lists once allowed to.
+				if f.listErr != nil {
+					way.unknowns = append(way.unknowns, rootedListFailed(bucket, f.root, f.listErr))
+					continue
+				}
+				if n, ok := rootedUnknownIn(ctx, client, bucket, f.root, c, f.listed, f.more); ok {
 					way.unknowns = append(way.unknowns, n)
 					continue
 				}

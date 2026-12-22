@@ -134,9 +134,9 @@ deletes nothing. It names the root, the objects there and what to run first
 the budget store, when the upload's manifest is its own (not one copied or moved from
 another upload ID) and records `/p`, and the root is one S3 listed and the delete
 deletes: `/p/uploads/<id>/` for `/p`, `/p//uploads/<id>/` for `/p/`, and
-`/x//y/uploads/<id>/` and `/x/y/uploads/<id>/` for `/x//y`. Otherwise it is the scuttle
-of the root, which records nothing until the scuttle of the prefix closes the upload's
-entry. An upload is judged
+`/x//y/uploads/<id>/` and `/x/y/uploads/<id>/` for `/x//y`. Otherwise, for a root S3
+listed, it is the scuttle of the root, which records nothing until the scuttle of the
+prefix closes the upload's entry. An upload is judged
 by the manifest restore reads, an encrypted one decrypted with your own KMS access, or
 by an interrupted upload's partial manifest, and one copied or moved from another
 upload ID by the prefix and keys it records. When that can't be read, scuttle refuses
@@ -144,7 +144,11 @@ while such a root holds objects or its listing fails, and names the grant that w
 tell: `s3:ListBucket` on `/p/uploads/`, or `kms:Decrypt` on the manifest's key when KMS
 refused the decrypt. Since v0.55.0 a root whose listing S3 denies refuses the scuttle
 whatever the upload's manifest records, and so does an upload's root under the prefix
-with its `//` or `.` or `..` collapsed (`x/y/uploads/<id>/` for `x//y`). A listed root
+with its `//` or `.` or `..` collapsed (`x/y/uploads/<id>/` for `x//y`). For such a
+root, the way forward is the grant, after which the scuttle of the prefix lists the root
+and judges each object there; since v0.55.0 it no longer names the scuttle of the root,
+which, run after the grant, deleted every object there unjudged
+([#2780](https://github.com/scttfrdmn/cargoship/issues/2780)). A listed root
 that holds objects refuses it too when the upload's manifest, plaintext or encrypted,
 records `p`. Since v0.55.0 that is any object, not only chunks and `files/`: a direct
 upload from v0.31.0 to v0.43.x stored its files at `uploads/<id>/<path>`, not under
@@ -155,7 +159,7 @@ its entry while the file stayed billed. When what is held there includes a manif
 that can't be read as one that records the upload's own ID (an encrypted one, or one
 that records another upload ID, such as another upload's partial manifest or a prune's
 backup of its manifest), or an object that is neither a chunk nor under `files/`, or
-when the listing of every object there fails after its first page, the refusal names
+when the listing of the root fails, on its first page or a later one, the refusal names
 no command that deletes anything there: an object there may be another upload's or
 another tool's, and a scuttle of the root deletes every object in it. Find out whose
 each object is, move each that isn't the upload's out of the root to a prefix where no
