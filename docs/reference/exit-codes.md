@@ -9,7 +9,7 @@ for scripts and CI, and are covered by tests so they don't drift.
 | `1` | Runtime error | The command was invoked correctly but failed — network error, missing S3 object, verification mismatch, permission denied. |
 | `2` | Usage error | The invocation itself was wrong — unknown command or flag, missing required flag, bad flag value, wrong number of arguments — or the [config file](/guides/config/files) exists but can't be read or parsed. |
 | `75` | Pending | A restore requested a Glacier/Deep Archive retrieval that hasn't finished, so nothing is restored yet. Only `restore`, `browse`, `restore jobs download` and `restore jobs check`. |
-| `130` / `143` | Interrupted | `upload` was stopped by `SIGINT` (Ctrl-C) or `SIGTERM`. It saved its resume state first; run the same command with `--resume` to continue (since v0.47.0). `create upload` does the same since v0.52.0; a run of several directories names the one to resume, or, stopped between two, the ones it completed and didn't start. `balance --execute` stopped before its updated manifest was stored (since v0.52.0): it deleted the new chunks it wrote, and the manifest is as it was, unless S3 may still store the write, when the chunks are kept and named. `cargoship resume` (since v0.52.0), `sync` and `migrate` (since v0.54.0) save their resume state too, and name the way on: `cargoship resume <upload-id>` for a resume or a sync; for a migrate, `cargoship resume` with `--keep-temp`, else a new run. |
+| `130` / `143` | Interrupted | `upload` was stopped by `SIGINT` (Ctrl-C) or `SIGTERM`. It saved its resume state first; run the same command with `--resume` to continue (since v0.47.0). `create upload` does the same since v0.52.0; a run of several directories names the one to resume, or, stopped between two, the ones it completed and didn't start. `balance --execute` stopped before its updated manifest was stored (since v0.52.0): it deleted the new chunks it wrote, and the manifest is as it was, unless S3 may still store the write, when the chunks are kept and named. `cargoship resume` (since v0.52.0), `sync` and `migrate` (since v0.54.0) save their resume state too, and name the way on: `cargoship resume <upload-id>` for a resume or a sync; for a migrate, `cargoship resume` with `--keep-temp`, else a new run. `restore` and `download` (since v0.55.0) keep the files they finished, remove the temporary files of those they were writing, and say how to finish: the same command, with `--skip-existing` unless it had `--overwrite` or `--skip-existing`. So do `browse` once its files are chosen (run it again and select them again), `restore jobs download`, which leaves its job ready, and the archive shell's `get`, which then ends the shell (since v0.55.0). The shell's `cat` and `head` end it too, and remove the temporary directory they read the file into. |
 
 The distinction between `1` and `2` is the useful part: `2` means fix your
 command line, `1` means the command line was fine and something else went wrong.
@@ -198,7 +198,25 @@ restore again later. See
   resume state and then exits with that code, as `create upload` and
   `cargoship resume` do since v0.52.0, and `sync` and `migrate` since v0.54.0
   ([#2314](https://github.com/scttfrdmn/cargoship/issues/2314)), which the
-  signal used to kill mid-run; `balance --execute` catches both too
+  signal used to kill mid-run. `restore` and `download` catch both since
+  v0.55.0 ([#2619](https://github.com/scttfrdmn/cargoship/issues/2619)):
+  the signal killed them as they wrote a file, and left its
+  `.cargoship-restore-<hex>.tmp` at the destination. A signal that lands as
+  either finishes, or fails on its own, is said in a warning, and the exit
+  code is the run's. Since v0.55.0
+  ([#2661](https://github.com/scttfrdmn/cargoship/issues/2661)) the same
+  goes for:
+  - `browse`, once its files are chosen (in the terminal UI, Ctrl-C quits
+    it);
+  - `restore jobs download`, which sets its job back to ready, where the
+    signal left it `downloading`, which its next download refused;
+  - the archive shell's `get`, `cat` and `head`. A signal during one stops
+    it and ends the shell, which exits as the command did: `130` or `143`
+    when the signal stopped it, `1` when it failed on its own, `0` when it
+    had finished. A stopped `cat` or `head` removes the `cargoship-cat-*` or
+    `cargoship-head-*` directory it read the file into.
+
+  `balance --execute` catches both too
   since v0.52.0, and exits `0` when the signal lands once its updated
   manifest is stored, which it says. `ghostship run` stops once the cycle
   it is in has saved its state, logs `ghostship stopped` with the signal,

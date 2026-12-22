@@ -123,10 +123,14 @@ Examples:
     --dvc-stage train --dry-run
 `,
 		Args: cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := context.Background()
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
+			// #2619: SIGINT and SIGTERM stop the restore, which removes the
+			// temporary files of the files it was writing, and exit 130 or 143.
+			ctx, signals := catchReadSignals("restore", "restored")
+			defer func() { err = signals.outcome(cmd.ErrOrStderr(), err) }()
 			s3URL := args[0]
 			outputDir := args[1]
+			signals.at(outputDir, &existing)
 
 			// #1238: an upload's URL, parsed as info parses it; with
 			// --dataset-id, the dataset's bucket and prefix.
@@ -453,6 +457,7 @@ Examples:
 				_, _ = fmt.Fprintf(progress, "🔍 Restoring %d file(s) by path\n", len(filePaths))
 				stats, err = se.BatchRestore(ctx, filePaths, outputDir)
 			}
+			signals.read(stats)
 
 			if err != nil {
 				return fmt.Errorf("restore failed: %w", err)
@@ -1615,11 +1620,210 @@ func keptGoneRetry(err error, stats *manifest.RestoreStats, again string) error 
 		"objects, prices their reads and requests any retrieval they need first", err, stats.KeptGone, again)
 }
 
+// readSignals is how restore and download catch SIGINT and SIGTERM (#2619),
+// and browse, restore jobs download and the shell's get (#2661). None caught
+// them, so a Ctrl-C killed the process as it wrote a file, and left that
+// file's temporary file at the destination, which nothing removed and a
+// later sync stored. The signal cancels the run now, which removes the
+// temporary files of the files it was writing, and the command exits 130 or
+// 143 (readInterruptedError). After the first signal the default handling
+// is back, so a second ends the command at once.
+type readSignals struct {
+	verb, done string // the command's verb ("restore"), and what a file it read is ("restored")
+	caught     func() os.Signal
+	stop       func()
+	// dir is the destination, and again how to finish the run there once
+	// it kept files; rerun is how before it did, "" for "run the same
+	// command again".
+	dir, again, rerun string
+	// temp is whether the run reads into a temporary directory of its own,
+	// which it removes, as the shell's cat and head do (#2661).
+	temp bool
+	// stats is the run's read of its files, once it ran.
+	stats *manifest.RestoreStats
+}
+
+// catchReadSignals starts catching SIGINT and SIGTERM for a run of verb,
+// whose files are done when read ("restored"), and returns the context the
+// signal cancels.
+func catchReadSignals(verb, done string) (context.Context, *readSignals) {
+	return catchReadSignalsFrom(context.Background(), verb, done)
+}
+
+// catchReadSignalsFrom is catchReadSignals, with the context the signal
+// cancels made from parent: the shell's, for a get (#2661).
+func catchReadSignalsFrom(parent context.Context, verb, done string) (context.Context, *readSignals) {
+	ctx, caught, stop := signalHandler(parent)
+	return ctx, &readSignals{verb: verb, done: done, caught: caught, stop: stop}
+}
+
+// at records the run's destination, dir, and how a run of the same command
+// there under existing finishes what a stopped one began.
+func (s *readSignals) at(dir string, existing *existingFileFlags) {
+	s.dir = dir
+	s.again = againUnder(existing, "run the same command again", "", s.verb+" the rest")
+}
+
+// finishBy records the run's destination, dir, and how to finish there what
+// a stopped run began: again, once it kept files, and rerun, before it did
+// (#2661), as browse, a job's download and the shell's get say each.
+func (s *readSignals) finishBy(dir, again, rerun string) {
+	s.dir, s.again, s.rerun = dir, again, rerun
+}
+
+// scratch records that the run reads into a temporary directory of its own,
+// which it removes, as the shell's cat and head do (#2661), and rerun, how
+// to run it again.
+func (s *readSignals) scratch(rerun string) {
+	s.temp, s.rerun = true, rerun
+}
+
+// againUnder is how a run of the same command, run, under existing, the
+// stopped one's flags, finishes what it began: rest, by keeping the files it
+// kept, or by writing them all again under --overwrite. then follows the
+// flag a run without one needs, --skip-existing, and comes before what it
+// does (" and select the files again", for browse's).
+func againUnder(existing *existingFileFlags, run, then, rest string) string {
+	switch {
+	case existing.overwrite:
+		return run + then + ", which writes them all again"
+	case existing.skip:
+		return run + then + " to " + rest
+	}
+	return run + " with --skip-existing, which keeps them," + then + " to " + rest
+}
+
+// read records stats, of the run's read of its files, as the read returns.
+func (s *readSignals) read(stats *manifest.RestoreStats) {
+	s.stats = stats
+}
+
+// stopped is whether the signal's cancellation stopped the run's read of
+// its files: every file it failed failed with the cancellation, or once it
+// came (RestoreStats.Canceled), though the error the run makes of them says so
+// only in their reasons. It is judged as the run returns, so a failure
+// counted after the read, as download counts a path it didn't find, is one.
+// #2646 review: it was whether the context was cancelled when the read
+// returned, so a read that failed on its own, as a checksum mismatch, with a
+// signal just after, exited 130 or 143, and its error read as an
+// interruption, to finish with a rerun that keeps the files there.
+func (s *readSignals) stopped() bool {
+	return s.stats != nil && s.stats.Failed > 0 && s.stats.Canceled == s.stats.Failed
+}
+
+// failedNothingOfItsOwn is whether the run's read of its files, if it ran,
+// failed no file but for the cancellation: then an error the run returned
+// that wraps the cancellation is the signal's (stoppedBySignal). The #2646
+// review's third round, item 4: it was the signal's whatever the read
+// showed, so a restore with a checksum failure before the signal, whose
+// later call took the cancelled context (storage.Err(), download's
+// readRefusal), exited 130.
+func (s *readSignals) failedNothingOfItsOwn() bool {
+	return s.stats == nil || s.stats.Canceled == s.stats.Failed
+}
+
+// outcome stops catching the signals and returns the run's error, err: a
+// *readInterruptedError when the signal stopped the run (interrupts). A
+// signal that arrived too late to stop it, or as it failed on its own, is
+// said on w (#2038 review), and err is returned as it is.
+func (s *readSignals) outcome(w io.Writer, err error) error {
+	s.stop()
+	sig := s.caught()
+	switch {
+	case sig == nil:
+		return err
+	case err != nil && s.interrupts(sig, err):
+		return &readInterruptedError{InterruptedError: &InterruptedError{Signal: sig}, signals: s, cause: err}
+	case err == nil || errors.Is(err, ErrPending):
+		_, _ = fmt.Fprintf(w, "⚠️  %s arrived as the %s finished, too late to stop it; what it reported stands\n",
+			signalName(sig), s.verb)
+	default:
+		warnSignalOnFailure(w, sig, "the "+s.verb)
+		// The read's stats are its outcome's, and none came with an error
+		// (manifest.SelectiveExtractor.BatchRestore): a job's download
+		// keeps its job ready by the same count, so again is true of it.
+		if s.stats != nil && s.stats.Canceled > 0 && !s.temp {
+			_, _ = fmt.Fprintf(w, "⚠️  %d of the %d file(s) it failed were stopped by %s, and their temporary files "+
+				"removed; the %d file(s) it %s to %s are kept. Once the other failures are dealt with, %s\n",
+				s.stats.Canceled, s.stats.Failed, signalName(sig), s.stats.Restored, s.done, s.dir, s.again)
+		}
+	}
+	return err
+}
+
+// interrupts is whether err, the run's error, is the signal's, sig, for
+// the interruption to replace: the read's outcome error (readOutcome), or
+// one that wraps it to say how the run is retried, when the signal stopped
+// the read (stopped), or an error that wraps the cancellation when the read
+// failed nothing of its own (failedNothingOfItsOwn). An error that holds a
+// failure of the run's own never is, whatever the read showed
+// (manifest.IsOwnFailure), nor the outcome of a read that failed files
+// --skip-existing kept that had gone (keptGoneRetry). The #2646 review's
+// fifth round, item 4: any error was the signal's once it stopped the read,
+// so the guard's refusal after it, of a manifest downgrade or the data
+// stored over, or those files gone, exited 130 or 143, the refusal only in
+// the cause. The #2683 review's sixth round, item 4: the outcome was the
+// signal's only bare, so a job's download the signal stopped as it judged
+// its objects, whose outcome says the job stays ready, exited 1.
+func (s *readSignals) interrupts(sig os.Signal, err error) bool {
+	if manifest.IsOwnFailure(err) {
+		return false
+	}
+	var outcome *readOutcome
+	if errors.As(err, &outcome) && s.stopped() && s.stats.KeptGone == 0 {
+		return true
+	}
+	return s.failedNothingOfItsOwn() && stoppedBySignal(sig, err)
+}
+
+// readInterruptedError is a restore or a download that SIGINT or SIGTERM
+// stopped (#2619). It unwraps to the *InterruptedError, so it exits 130 or
+// 143, and to cause, the run's own error.
+type readInterruptedError struct {
+	*InterruptedError
+	signals *readSignals
+	cause   error
+}
+
+// Error names the signal, what the run kept and removed, and how to finish
+// it.
+func (e *readInterruptedError) Error() string {
+	s, name := e.signals, signalName(e.Signal)
+	rerun := s.rerun
+	if rerun == "" {
+		rerun = "run the same command again"
+	}
+	switch {
+	case s.temp:
+		return fmt.Sprintf("%s interrupted by %s, and the temporary directory it read the file into is removed; %s: %v",
+			s.verb, name, rerun, e.cause)
+	case s.stats == nil:
+		return fmt.Sprintf("%s interrupted by %s before it %s a file; %s: %v", s.verb, name, s.done, rerun, e.cause)
+	case s.stats.Restored == 0:
+		return fmt.Sprintf("%s interrupted by %s before it %s a file to %s, and the temporary files of those it "+
+			"was writing are removed (a failure below names any it couldn't remove); %s: %v",
+			s.verb, name, s.done, s.dir, rerun, e.cause)
+	}
+	return fmt.Sprintf("%s interrupted by %s: the %d file(s) it %s to %s are kept, and the temporary files of "+
+		"those it was still writing are removed (a failure below names any it couldn't remove); %s: %v",
+		s.verb, name, s.stats.Restored, s.done, s.dir, s.again, e.cause)
+}
+
+// Unwrap is the *InterruptedError, for the exit code, and the run's error.
+func (e *readInterruptedError) Unwrap() []error { return []error{e.InterruptedError, e.cause} }
+
 // downloadOutcomeError is restoreOutcomeError for download, whose error said
 // "restore failed" (#2047).
 func downloadOutcomeError(stats *manifest.RestoreStats) error {
 	return readOutcomeError(stats, "download", "downloaded")
 }
+
+// readOutcome is readOutcomeError's error, which a signal that stopped the
+// read replaces (readSignals.interrupts).
+type readOutcome struct{ error }
+
+// Unwrap returns the error.
+func (e *readOutcome) Unwrap() error { return e.error }
 
 // readOutcomeError is the outcome error of a command that reads files out of
 // an upload: what is the command's verb ("restore"), and done says what a
@@ -1646,7 +1850,7 @@ func readOutcomeError(stats *manifest.RestoreStats, what, done string) error {
 		}
 		err = fmt.Errorf("%w:\n  %s%s", err, strings.Join(reasons, "\n  "), more)
 	}
-	return err
+	return &readOutcome{err}
 }
 
 // outcomeReasons is how many reasons a restore's error lists

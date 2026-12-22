@@ -491,6 +491,25 @@ func jobTargets(se *manifest.SelectiveExtractor, m *manifest.Manifest, job *rest
 // reason says it is one a retry may restore (onlyUnchecked).
 const uncheckedRead = "not sent, as this download couldn't check the object first"
 
+// withheldRead is the error of a read judgeDownload withholds: its reason,
+// uncheckedRead and the HEAD's failure, said, not wrapped, as a read that
+// failed with an S3 error sent a GET of each other place the object may be
+// (#2465 review, round 3's N1). It wraps the cancellation alone, when the
+// HEAD failed with it (canceled): the #2683 review's sixth round, item 4,
+// as a HEAD the signal cut fails its file as the signal's, not on its own.
+type withheldRead struct {
+	error
+	canceled bool
+}
+
+// Unwrap is context.Canceled when the HEAD failed with it, else nil.
+func (e *withheldRead) Unwrap() error {
+	if e.canceled {
+		return context.Canceled
+	}
+	return nil
+}
+
 // downloadJudgement is what judgeDownload found that the download's outcome
 // depends on: unchecked, the objects whose HEAD failed other than as
 // missing, whose reads it withheld. A download whose failed files are all
@@ -571,7 +590,8 @@ func judgeDownload(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, 
 				leftUnchecked++
 				refused = "; its restore left it out, as its read would be refused"
 			}
-			guard.Withhold(k, fmt.Errorf("%s: %v%s", uncheckedRead, err, refused))
+			guard.Withhold(k, &withheldRead{error: fmt.Errorf("%s: %v%s", uncheckedRead, err, refused),
+				canceled: errors.Is(err, context.Canceled)})
 			continue
 		}
 		for _, f := range append(slices.Clone(report.Frozen), report.InProgress...) {
@@ -950,19 +970,36 @@ the job ready instead: the error names the probe's, and says to download it
 again once the destination can be written, or to another destination with
 --output, as some probes fail on a destination however often they are made.`,
 		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			jobID := args[0]
-			ctx := context.Background()
+			// #2661: SIGINT and SIGTERM stop the download, as they stop
+			// restore's (#2619): it removes the temporary files of the files
+			// it was writing, and exits 130 or 143. The job is set back to
+			// ready, not left "downloading", which its next download refused.
+			ctx, signals := catchReadSignals("download of job "+jobID, "restored")
+			var store *restore.Store
+			var job *restore.Job
+			downloading := false // job is marked downloading
+			defer func() {
+				err = signals.outcome(cmd.ErrOrStderr(), err)
+				var stopped *readInterruptedError
+				if !downloading || !errors.As(err, &stopped) {
+					return
+				}
+				job.Status, job.Error, job.CompletedAt = restore.JobStatusReady, "", nil
+				job.FilesRestored, job.BytesWritten = 0, 0
+				if serr := store.Save(job); serr != nil {
+					err = fmt.Errorf("%w (and the job couldn't be set back to ready: %v)", err, serr)
+				}
+			}()
 			if err := checkCacheGB(cmd, cacheGB); err != nil { // #1651: before the job is looked up
 				return err
 			}
 
-			store, err := restore.NewDefaultStore()
-			if err != nil {
+			if store, err = restore.NewDefaultStore(); err != nil {
 				return err
 			}
-			job, err := store.Load(jobID)
-			if err != nil {
+			if job, err = store.Load(jobID); err != nil {
 				return err
 			}
 
@@ -996,12 +1033,18 @@ again once the destination can be written, or to another destination with
 				job.Overwrite, job.SkipExisting = false, false
 			}
 			job.OutputDir = dest
+			// #2661: the same command again applies the same policy: the
+			// job's, as it is saved, or the flags it passes again.
+			applied := existingFileFlags{overwrite: policy == manifest.ExistingOverwrite, skip: policy == manifest.ExistingSkip}
+			signals.finishBy(dest, "the job stays ready: "+againUnder(&applied, "run the same command again", "", "download the rest"),
+				"the job stays ready: run the same command again")
 
 			// Mark downloading.
 			job.Status = restore.JobStatusDownloading
 			if err := store.Save(job); err != nil {
 				return err
 			}
+			downloading = true
 
 			cfg, err := loadAWSConfig(ctx, job.Region, job.Bucket)
 			if err != nil {
@@ -1098,8 +1141,14 @@ again once the destination can be written, or to another destination with
 					job, keysPast(se, targets, nil, skipped))
 				retryable = filesReading(se, targets, skipped, judged.unchecked)
 				stats, err = se.SetKeptTargets(skipped).BatchRestore(ctx, targets, job.OutputDir)
+				signals.read(stats)
 			}
 
+			// #2683 review, seventh round: BatchRestore returns its stats or
+			// its error, never both, so an error here comes with no files
+			// the signal stopped (stats.Canceled), and the signal's warning
+			// says nothing of the job staying ready that downloadFailed
+			// would save failed.
 			if err != nil {
 				return downloadFailed(store, job, err)
 			}
@@ -1127,6 +1176,16 @@ again once the destination can be written, or to another destination with
 			if outcome != nil {
 				job.Status = restore.JobStatusFailed
 				job.Error = outcome.Error()
+			}
+			// #2683 review, sixth round, item 3: files the signal stopped,
+			// beside others that failed on their own, are downloaded by the
+			// run again, under --skip-existing, which reads the others
+			// again too: the job stays ready, as the signal's warning says
+			// (readSignals.outcome). It was saved failed, so that run was
+			// refused, and the job had to be deleted and its retrieval paid
+			// for again.
+			if outcome != nil && stats.Canceled > 0 {
+				job.Status, job.Error, job.CompletedAt = restore.JobStatusReady, "", nil
 			}
 			// #2465 review, round 2's N2: a file not read as its object
 			// couldn't be checked first, after the SDK's retries, fails for

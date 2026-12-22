@@ -681,10 +681,8 @@ Examples:
 				fmt.Printf("   Size:             %s\n", humanize.Bytes(uint64(m.TotalBytes)))
 				fmt.Printf("   Storage:          %s\n", manifest.DirectStorageLabel)
 			default:
-				var totalCompressedSize int64
-				for _, shard := range m.Shards {
-					totalCompressedSize += shard.CompressedSize
-				}
+				// #2686: of the chunks m names, as list reports it (#2679).
+				totalCompressedSize := compressedSizeOf(m, false)
 				fmt.Printf("   Files:            %s files\n", humanize.Comma(m.TotalFiles))
 				fmt.Printf("   Size:             %s (uncompressed)\n", humanize.Bytes(uint64(m.TotalBytes)))
 				fmt.Printf("   Compressed:       %s\n", humanize.Bytes(uint64(totalCompressedSize)))
