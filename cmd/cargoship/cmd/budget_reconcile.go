@@ -648,10 +648,16 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	for i, loc := range locations {
 		index[loc] = i
 	}
+	// #2457, #2480. #2558 review, M1: every location the run was to list,
+	// one S3 denied it too, where an entry may keep the record's decision.
+	open := make(openSizes, len(locations))
+	for _, loc := range locations {
+		open[loc] = mgr.ReconcileOpenSizes(loc)
+	}
 	for _, r := range results {
 		if r.listing != nil && !r.listing.BucketMissing && r.beside != nil {
 			there := results[index[r.beside.at]]
-			holdOwed(r.listing.Uploads, r.counted, r.beside, there.listing, there.keys, o.stderr)
+			holdOwed(r.listing.Uploads, r.counted, r.beside, there.listing, there.keys, open[r.listing.Location], o.stderr)
 		}
 	}
 	listings := make([]cost.ReconcileListing, 0, len(locations))
@@ -665,12 +671,6 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			listings = append(listings, *r.listing)
 			counted = append(counted, r.counted)
 		}
-	}
-	// #2457, #2480. #2558 review, M1: every location the run was to list,
-	// one S3 denied it too, where an entry may keep the record's decision.
-	open := make(openSizes, len(locations))
-	for _, loc := range locations {
-		open[loc] = mgr.ReconcileOpenSizes(loc)
 	}
 	leaveCleanedCounted(listings, counted, open, start.FilesAt) // #2110, item 2
 	rep, err := mgr.Reconcile(ctx, cost.ReconcileRequest{
@@ -1588,8 +1588,15 @@ type cleanedHold struct {
 
 // holdOwed holds each upload of uploads, a listing of a prefix path.Join
 // changes, that b owes a hold, unless cleaned, the listing of the prefix
-// cleaned, measures it; and takes it out of counted, what that listing
-// counted of it (leaveCleanedCounted). The #2764 review, finding 1: the
+// cleaned, measures it. It leaves in counted what the listing here counted
+// of a held upload under the prefix cleaned, which leaveCleanedCounted takes
+// out of cleaned, only while entries, what the upload's open entries here
+// count, stand for what the listing here measured of it (standsFor): the
+// entries are left as booked, so they count it still (the #2764 review,
+// round 3, finding 2). Taken out of counted, it was counted in cleaned too,
+// which errs high. Entries that count less don't stand for it, and taken
+// out of cleaned, it would be counted nowhere (the #2718 review, round 4,
+// dropUnmeasuredCounts). The #2764 review, finding 1: the
 // objects of its root there beside its files/ were left to that listing
 // whenever the run was to list it, so one S3 denied (only another project's
 // entries recorded there), one that held the upload for another reason, or
@@ -1598,9 +1605,10 @@ type cleanedHold struct {
 // its reason. keys are what that listing noted of each upload's root there
 // (listedKeys).
 func holdOwed(uploads map[string]cost.ListedUpload, counted cleanedCounts, b *besideCleaned, cleaned *cost.ReconcileListing,
-	keys *listedKeys, warn io.Writer) {
+	keys *listedKeys, entries map[string]map[string]cost.ListedClass, warn io.Writer) {
 	for _, id := range slices.Sorted(maps.Keys(b.owed)) {
-		if u, ok := uploads[id]; !ok || u.Unmeasured != "" {
+		u, ok := uploads[id]
+		if !ok || u.Unmeasured != "" {
 			continue
 		}
 		h := b.owed[id]
@@ -1611,7 +1619,9 @@ func holdOwed(uploads map[string]cost.ListedUpload, counted cleanedCounts, b *be
 		if h.remedy != "" && warn != nil {
 			_, _ = fmt.Fprintf(warn, "  %s\n", h.remedy)
 		}
-		delete(counted, id)
+		if !standsFor(entries[id], u.Data, counted[id].Data) {
+			delete(counted, id)
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -252,6 +253,7 @@ func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedList
 		name      string
 		setup     func(t *testing.T, f *fakeBuckets)
 		besideKey string           // the object beside V's files/ the warning names, beside if ""
+		booked    int64            // what V's entry at x//y books, 35 if 0
 		before    map[string]int64 // V's entries before the run, want if nil
 		want      map[string]int64
 	}{
@@ -297,7 +299,28 @@ func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedList
 				f.put("b", "x/y/uploads/V/d/uploads/W/c.txt", 5, s3types.ObjectStorageClassStandard, time.Now().Add(-48*time.Hour))
 			},
 			besideKey: "x/y/uploads/V/d/uploads/W/c.txt",
-			want:      map[string]int64{"s3://b/x/y STANDARD": 30, "s3://b/x//y STANDARD": 35}},
+			// The #2764 review, round 3, finding 2: the hold at x//y left
+			// x/y's listing to count a.txt and b.txt as well, which V's entry
+			// at x//y still books, so V booked 65 for 30 stored. They are
+			// taken out of it, as when V is measured at x//y.
+			before: map[string]int64{"s3://b/x/y STANDARD": 30, "s3://b/x//y STANDARD": 35},
+			want:   map[string]int64{"s3://b/x//y STANDARD": 35}},
+		// ... but only while V's entry at x//y books them: one that books
+		// less doesn't stand for them, and x/y's counts them, as before.
+		{name: "the entry at x//y books less than the files the listing there counts",
+			setup: func(t *testing.T, f *fakeBuckets) {
+				record(t, "s3://b/x/y", "p", 30)
+				mgr, err := loadCostManager(context.Background())
+				require.NoError(t, err)
+				require.NoError(t, mgr.RecordCompletedUploadByClass(context.Background(), "W", []cost.ClassUsage{{
+					StorageClass: cargoconfig.StorageClassStandard, SizeBytes: 5, StoredBytes: 5, Objects: 1,
+					Location: "s3://b/x/y/uploads/V/d"}}, "us-east-1", "W", "p", nil))
+				f.objects["b"] = slices.DeleteFunc(f.objects["b"], func(o s3types.Object) bool { return aws.ToString(o.Key) == beside })
+				f.put("b", "x/y/uploads/V/d/uploads/W/c.txt", 5, s3types.ObjectStorageClassStandard, time.Now().Add(-48*time.Hour))
+			},
+			besideKey: "x/y/uploads/V/d/uploads/W/c.txt",
+			booked:    5,
+			want:      map[string]int64{"s3://b/x/y STANDARD": 30, "s3://b/x//y STANDARD": 5}},
 		// The #2764 review, round 3, finding 1: the listing of x/y counts
 		// other data of V's there, x.txt and B's manifest in the root of B
 		// below V's, which the check at x//y passes over, as that root holds
@@ -322,7 +345,7 @@ func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedList
 			},
 			besideKey: "x/y/uploads/V/d/uploads/W/c.txt",
 			before:    map[string]int64{"s3://b/x/y STANDARD": 36, "s3://b/x//y STANDARD": 35},
-			want:      map[string]int64{"s3://b/x/y STANDARD": 36, "s3://b/x//y STANDARD": 35}},
+			want:      map[string]int64{"s3://b/x/y STANDARD": 6, "s3://b/x//y STANDARD": 35}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reconcileStore(t)
@@ -332,7 +355,7 @@ func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedList
 			f.put("b", fileB2136, 20, s3types.ObjectStorageClassStandard, at)
 			f.put("b", beside, 5, s3types.ObjectStorageClassStandard, at)
 			storeManifest2095(t, f, ownV2136, manifestV2136())
-			recordV2480(t, "s3://b/x//y", cargoconfig.StorageClassStandard, 35)
+			recordV2480(t, "s3://b/x//y", cargoconfig.StorageClassStandard, cmp.Or(tc.booked, 35))
 			tc.setup(t, f)
 			before := tc.before
 			if before == nil {

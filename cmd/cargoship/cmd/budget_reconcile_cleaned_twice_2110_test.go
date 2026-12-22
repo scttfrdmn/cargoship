@@ -335,7 +335,7 @@ func TestLeaveCleanedCounted_KeepsSmallPerClass(t *testing.T) {
 				listings = append(listings, cost.ReconcileListing{Location: cost.UploadLocation("b", prefix), Uploads: uploads})
 				counted = append(counted, counts)
 			}
-			holdOwed(listings[0].Uploads, counted[0], atXY, &listings[1], keys, nil)
+			holdOwed(listings[0].Uploads, counted[0], atXY, &listings[1], keys, nil, nil)
 			require.NotEmpty(t, counted[0], "the listing of x//y counts V's files under x/y, or the test tests nothing")
 			leaveCleanedCounted(listings, counted, nil, nil)
 			left, held := withoutSmall(t, listings[1].Uploads)["V"]
