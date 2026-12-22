@@ -40,7 +40,7 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 		names   string // what the error says of the data, besides each key
 		over    bool   // ErrDataStoredOver
 		wantErr bool
-		outside bool // data it names found, none under a KMS key (#2697 review)
+		unkeyed bool // none of the data it names found under a KMS key (#2697 review)
 	}{
 		{name: "its own data's, which vouches for the older key's",
 			chain: []chainVersion{{id: "v2", manifest: at(k2), data: data(k2), claim: k2.KMSKeyID},
@@ -76,21 +76,25 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 			headErr: map[string]error{chunkOf("v1"): denied}, named: []string{"v2"}, want: k2, object: chunkOf("v2")},
 		{name: "none, for data outside KMS",
 			chain: []chainVersion{{id: "v2", manifest: at(sses3), data: data(sses3)},
-				{id: "v1", manifest: at(sses3), data: data(sses3)}}, outside: true},
-		// The #2697 review, 1: outside tells data found outside KMS from a
-		// sealed chain and from data none of which was found.
+				{id: "v1", manifest: at(sses3), data: data(sses3)}}, unkeyed: true},
+		// The #2697 review, 1: unkeyed tells data found outside KMS from a
+		// sealed chain. Round 2, 1: and so data none of which was found,
+		// which vouches for no key either.
 		{name: "none, for data outside KMS under a manifest under a key",
 			chain: []chainVersion{{id: "v2", manifest: at(k1), data: data(sses3)},
-				{id: "v1", manifest: at(sses3), data: data(sses3)}}, outside: true},
+				{id: "v1", manifest: at(sses3), data: data(sses3)}}, unkeyed: true},
 		{name: "none, for older data outside KMS under one that names none of its own",
 			chain: []chainVersion{{id: "v2", manifest: at(k1)},
-				{id: "v1", manifest: at(sses3), data: data(sses3)}}, outside: true},
-		{name: "none, and nothing outside KMS, for data none of which is there",
-			chain: []chainVersion{{id: "v2", manifest: at(k1)}, {id: "v1", manifest: at(sses3)}}},
+				{id: "v1", manifest: at(sses3), data: data(sses3)}}, unkeyed: true},
+		{name: "none, for data none of which is there",
+			chain: []chainVersion{{id: "v2", manifest: at(k1)}, {id: "v1", manifest: at(sses3)}}, unkeyed: true},
+		{name: "none, for a compaction that names no data",
+			chain: []chainVersion{{id: "v2", manifest: at(k1)}, {id: "v1", manifest: at(sses3), data: data(sses3)}},
+			named: []string{}, unkeyed: true},
 		{name: "a sealed version's is its envelope's",
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1), data: data(k1)},
 				{id: "v1", manifest: at(k1), data: data(k1)}}},
-		{name: "a sealed version's over data outside KMS is its envelope's, not outside",
+		{name: "a sealed version's over data outside KMS is its envelope's, not unkeyed",
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1), data: data(sses3)},
 				{id: "v1", manifest: at(sses3), data: data(sses3)}}},
 		{name: "a HEAD S3 refused of its own data shows none",
@@ -149,8 +153,8 @@ func TestManifestStorageGuard_CompactionKey(t *testing.T) {
 				merged.Encryption = &EncryptionMetadata{DataKMSKeyID: tc.chain[0].claim}
 			}
 			g := NewManifestStorageGuard(f, "b", "p", tc.chain[0].id).Chain(chain)
-			object, enc, outside, err := g.CompactionKey(context.Background(), merged)
-			assert.Equal(t, tc.outside, outside, "outside")
+			object, enc, unkeyed, err := g.CompactionKey(context.Background(), merged)
+			assert.Equal(t, tc.unkeyed, unkeyed, "unkeyed")
 			switch {
 			case tc.keys:
 				require.ErrorIs(t, err, ErrCompactionKeys)

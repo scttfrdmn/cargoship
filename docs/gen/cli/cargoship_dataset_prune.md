@@ -109,13 +109,13 @@ compaction names, and the one that shows how to store it. It is stored under
 the KMS key of the data a read of it judges it by, or, when none of its data
 is under one, as its manifest is stored, with that object's algorithm and
 Bucket Key setting: not the key the manifest's content records, which
-whoever wrote it chose. Where the data it names is found and none of it is
-under a KMS key, and that manifest is under a key that is neither the one
---kms-key-id names (by default the config file's storage.kms_key_id) nor the
-bucket's default encryption's, prune refuses, exit 1, before it stores
-anything, in a dry run too, and names the key: only whoever stored that
-manifest vouches for that key, and the compaction and its backup could be
-read only while that key's owner let you (#2697). It reads the bucket's
+whoever wrote it chose. Where none of the data it names is found under a KMS
+key, none found and none named too, and that manifest is under a key that is
+neither the one --kms-key-id names (by default the config file's
+storage.kms_key_id) nor the bucket's default encryption's, prune refuses,
+exit 1, before it stores anything, in a dry run too, and names the key: only
+whoever stored that manifest vouches for that key, and the compaction and its
+backup could be read only while that key's owner let you (#2697). It reads the bucket's
 default encryption then (s3:GetEncryptionConfiguration), and resolves an
 alias with kms:DescribeKey. That data is the compaction's own,
 under its upload's root, which vouches for the older versions' data under

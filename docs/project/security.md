@@ -661,7 +661,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   is stored under the KMS key of the data a read of it judges it
   by, or, when none of its data is under one, as its manifest is stored, with
   that object's algorithm (`aws:kms:dsse` too) and Bucket Key setting. Where
-  the data it names is found and none of it is under a KMS key, and that
+  none of the data it names is found under a KMS key, none found and none
+  named too (as for a version that tombstones every file), and that
   manifest is under a key that is neither the one `--kms-key-id` names (by
   default the config file's `storage.kms_key_id`) nor the bucket's default
   encryption's, prune refuses before it stores anything, in a dry run too,

@@ -329,3 +329,89 @@ func TestPrune_ATrustedManifestUnderAWritersKey(t *testing.T) {
 		})
 	}
 }
+
+// TestPrune_RefusesACompactionThatNamesNoDataUnderAWritersKey pins the
+// #2697 review, round 2, 1. Prune checked the key of the manifest a
+// compaction is stored as only where it found the data the compaction names
+// outside KMS. A compaction that names no data, or names only data that
+// isn't there, was stored under that manifest's key as before, unchecked:
+// a head planted under a key of the planter's that tombstones every file
+// had the dataset's one manifest of the versions prune deleted stored under
+// that key. Now prune refuses it, exit 1, in a dry run too, unless the
+// operator vouches for the key, and then stores it under the key, as v0.54.0
+// did.
+func TestPrune_RefusesACompactionThatNamesNoDataUnderAWritersKey(t *testing.T) {
+	for i, tc := range []struct {
+		name string
+		// plant stores a head under key over the dataset under prefix and
+		// returns its manifest.
+		plant func(t *testing.T, e *uploadEmulator, prefix, key string) *manifest.Manifest
+		// vouched passes --kms-key-id key.
+		vouched bool
+	}{
+		{name: "a head that tombstones every file", plant: tombstonesEveryFile2697},
+		{name: "a head that tombstones every file, the key --kms-key-id names", plant: tombstonesEveryFile2697,
+			vouched: true},
+		{name: "a head that names only data that isn't there",
+			plant: func(t *testing.T, e *uploadEmulator, prefix, key string) *manifest.Manifest {
+				v1, head := e.plainDataset2697(t, prefix)
+				for _, m := range []*manifest.Manifest{v1, head} {
+					for _, k := range namedDataKeys2614(m, prefix) {
+						_, err := e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket),
+							Key: aws.String(k)})
+						require.NoError(t, err)
+					}
+				}
+				e.storeAgain2697(t, prefix, head.UploadID, nil, key)
+				return head
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t) // KMS: skips without the emulator
+			prefix := "compaction-no-data-2697-" + string(rune('a'+i))
+			writers := e.newKey(t)
+			head := tc.plant(t, e, prefix, writers)
+			require.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID), "the head is under the writer's key")
+
+			if tc.vouched {
+				out, err := e.prune2614(t, prefix, head.DatasetID, "--kms-key-id", writers)
+				t.Log(out)
+				require.NoError(t, err, out)
+				require.Contains(t, out, "Compacted upload")
+				assert.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID),
+					"stored under the key the operator vouches for, as v0.54.0 stored it")
+				return
+			}
+			before := e.keys(t, prefix)
+			for _, dry := range []bool{true, false} {
+				var args []string
+				if dry {
+					args = []string{"--dry-run"}
+				}
+				out, err := e.prune2614(t, prefix, head.DatasetID, args...)
+				t.Log(out)
+				require.Error(t, err, "dry run %v:\n%s", dry, out)
+				assert.Equal(t, ExitError, ExitCode(err), "dry run %v", dry)
+				assert.ErrorContains(t, err, "so nothing was changed", "dry run %v", dry)
+				assert.ErrorContains(t, err, "under KMS key "+writers, "dry run %v: it names the key", dry)
+				assert.ErrorContains(t, err, "--kms-key-id "+writers, "dry run %v: and the flag that takes it", dry)
+			}
+			assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+			assert.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID))
+		})
+	}
+}
+
+// tombstonesEveryFile2697 plants, over a dataset under prefix with none of
+// its data under a KMS key (plainDataset2697), a head that builds on it and
+// tombstones a.txt and b.txt, stored under key, and returns its manifest.
+func tombstonesEveryFile2697(t *testing.T, e *uploadEmulator, prefix, key string) *manifest.Manifest {
+	t.Helper()
+	v1, head := e.plainDataset2697(t, prefix)
+	planted := e.plantTombstones2614(t, prefix, v1, head, "a.txt")
+	planted.DeletedPaths = append(planted.DeletedPaths, pathOf(t, head, "b.txt"))
+	body, err := planted.ToJSONCompressed()
+	require.NoError(t, err)
+	e.storeAgain2697(t, prefix, planted.UploadID, body, key)
+	return planted
+}
