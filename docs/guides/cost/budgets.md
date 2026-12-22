@@ -1368,9 +1368,11 @@ v0.52.0, once the balance's manifest is stored, the ledger records both
 - What S3 confirmed deleted of the vacated chunks closes the entry each was
   in, as a deletion does ([above](#deleting-data-closes-its-entries)), with
   any early deletion, and the warning when that takes or keeps a cost budget
-  over. That is the upload's own entry, an earlier balance's cohort, or, for
-  a version whose manifest a prune compacted, the entry of the pruned
-  version whose chunk it was.
+  over. That is the upload's own entry or an earlier balance's cohort.
+  Since v0.55.0 a balance moves only the upload's own files
+  ([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)), so it never vacates a pruned version's chunk that a
+  compacted manifest names. Before, it could, and closed that chunk against
+  the pruned version's entry, booking its early deletion.
 - An object is in the cohort whose open entry's range holds its chunk ID.
   Every other object is the upload's own. So a later delete, prune or
   reconcile judges each entry by its own objects, after any number of

@@ -316,6 +316,10 @@ func TestRepairRebalancedFiles(t *testing.T) {
 // TestRepairRebalancedFiles_KeepsTheOldChunkAndRecountsTheShards: the
 // rebalance chunk a repaired entry named stays listed, so prune and delete
 // reclaim it, and each shard's statistics count the entries as repaired.
+//
+// #2659: they count v2's own entries. c.txt and its chunk are v1's, in v1's
+// shard 0, so shard 0 counts a.txt and v2's chunk. It counted c.txt and v1's
+// chunk too, by their shard ID: 2 files and 2 chunks.
 func TestRepairRebalancedFiles_KeepsTheOldChunkAndRecountsTheShards(t *testing.T) {
 	s := newCheckStore()
 	storeChunks(t, s, v2Rebal, aV1)
@@ -328,8 +332,9 @@ func TestRepairRebalancedFiles_KeepsTheOldChunkAndRecountsTheShards(t *testing.T
 	require.NoError(t, err)
 	assert.Equal(t, chunks, m.Chunks, "every chunk stays listed, the rebalance chunk too")
 	require.Len(t, m.Shards, 2)
-	assert.Equal(t, int64(2), m.Shards[0].FileCount, "a.txt is in shard 0 again")
-	assert.Equal(t, 2, m.Shards[0].ChunkCount)
+	assert.Equal(t, int64(1), m.Shards[0].FileCount, "a.txt is in shard 0 again")
+	assert.Equal(t, 1, m.Shards[0].ChunkCount)
+	assert.ElementsMatch(t, []string{v2Chunk}, m.Shards[0].ChunkKeys, "v2's own chunk")
 	assert.Equal(t, int64(0), m.Shards[1].FileCount)
 	assert.Equal(t, 1, m.Shards[1].ChunkCount, "the rebalance chunk is still in shard 1")
 	assert.ElementsMatch(t, []string{v2Rebal}, m.Shards[1].ChunkKeys)

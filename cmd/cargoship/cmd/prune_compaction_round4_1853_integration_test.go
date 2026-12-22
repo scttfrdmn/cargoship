@@ -303,7 +303,7 @@ func TestPrune_KeepsWhatAnInterruptedLegacyCompactionsBackupBuildsOn(t *testing.
 	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 	assert.Contains(t, out, "Keep: version "+pruned)
 	assert.Contains(t, out, "s3://"+e.bucket+"/"+bak)
-	assert.Contains(t, out, "store the copy at s3://"+e.bucket+"/"+strings.TrimSuffix(bak, preCompactBackupSuffix))
+	assert.Contains(t, out, "store the backup at s3://"+e.bucket+"/"+strings.TrimSuffix(bak, preCompactBackupSuffix))
 	require.Contains(t, anyVersionsUnder(t, e, prefix), pruned, "v1 is kept")
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 }
@@ -340,7 +340,7 @@ func TestPrune_KeepsWhatABackupBesideALegacyManifestBuildsOn(t *testing.T) {
 	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 	assert.Contains(t, out, "Keep: version "+pruned)
 	assert.Contains(t, out, "s3://"+e.bucket+"/"+legacyKey+preCompactBackupSuffix)
-	assert.Contains(t, out, "store the copy at s3://"+e.bucket+"/"+normalizedKey,
+	assert.Contains(t, out, "store the backup at s3://"+e.bucket+"/"+normalizedKey,
 		"the key the version's manifest is read from, not the one beside the backup")
 	require.Contains(t, anyVersionsUnder(t, e, prefix), pruned, "v1 is kept")
 }
@@ -459,8 +459,34 @@ func TestPrune_ABackupInAnArchiveStorageClass(t *testing.T) {
 			assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+bak)
 			assert.Contains(t, err.Error(), "GLACIER")
 			assert.Contains(t, err.Error(), "restore it")
-			assert.Contains(t, err.Error(), "copy it elsewhere and delete it")
+			// #2665 review, rounds 6 and 7: the version is a compaction, so the
+			// backup is kept, not deleted.
+			assert.Contains(t, err.Error(), "was a compaction when prune read it")
+			// Round 8: and once restored, marked checked, or it stays a
+			// backup that records no check, and every prune exits 1.
+			assert.Contains(t, err.Error(), "If it prints COMPACTION, the backup marks the compaction: restore it (S3 RestoreObject), and once "+
+				"it is restored, record on the backup that its compaction is checked")
+			assert.Contains(t, err.Error(), "aws s3api copy-object --bucket "+e.bucket+" --key "+bak+" --copy-source "+e.bucket+"/"+bak+
+				" --metadata-directive REPLACE --metadata cargoship-compaction=checked --content-type application/json --content-encoding gzip")
 			require.Contains(t, versionsUnder(t, e, prefix), pruned)
+
+			// The advice, followed. The restore, as S3 serves the backup once
+			// it is restored: readable, and recording no check.
+			e.putBackup(t, prefix, kept, original, types.StorageClassStandard, nil)
+			out, err = e.pruneKeeping(t, prefix, dataset, 1)
+			require.Error(t, err, "restored alone, it still records no check: %s", out)
+			assert.Contains(t, out, "Keep: version "+pruned)
+			_, err = e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{
+				Bucket: aws.String(e.bucket), Key: aws.String(bak), CopySource: aws.String(e.bucket + "/" + bak),
+				MetadataDirective: types.MetadataDirectiveReplace, Metadata: map[string]string{"cargoship-compaction": "checked"},
+				ContentType: aws.String("application/json"), ContentEncoding: aws.String("gzip"),
+			})
+			require.NoError(t, err)
+			out, err = e.pruneKeeping(t, prefix, dataset, 1)
+			require.NoError(t, err, "marked checked once restored, it clears: %s", out)
+			assert.Contains(t, out, "Pruned 1 version(s)")
+			assert.Equal(t, []string{bak}, e.backups(t, prefix), "the backup stays")
+			restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 		})
 	}
 }
