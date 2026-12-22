@@ -896,3 +896,76 @@ func TestPrune_AfterAKeyRotationVouchForTheNewKey(t *testing.T) {
 	assert.Equal(t, k2, aws.ToString(bak.SSEKMSKeyId), "the backup, under the new key, which the operator vouches for")
 	assert.Equal(t, []string{head.UploadID}, versionsUnder(t, e, prefix), "the older versions are pruned")
 }
+
+// TestPrune_ATrustedRunWhoseDataShowsNoKeyVouchesForNoBackupKey pins the
+// #2697 review, round 5, 3. On a run --trust-plaintext-manifest let a
+// version through, prune checks the keys of the manifests it stores the
+// compaction and its backup as against the keys its data shows. Where
+// nothing showed the data's key, as for a chain whose newest version is
+// sealed, nothing was checked: the backup was stored as the version's
+// manifest object is, under any KMS key. Here a genuine sealed head is
+// copied, as anyone who may PutObject can, to its plaintext manifest's name
+// under the planter's key, which the backup is stored as, over an older
+// version whose plaintext manifest is outside KMS, which the flag lets
+// through. Prune refuses an encrypted-manifest dataset before it plans, so
+// the compaction is judged here directly, as a prune that compacts one
+// would. It refuses, unless the operator vouches for the key.
+func TestPrune_ATrustedRunWhoseDataShowsNoKeyVouchesForNoBackupKey(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	const prefix = "compaction-sealed-head-2697"
+	ctx := context.Background()
+	key, planters := e.newKey(t), e.newKey(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2697 sealed a\n"})
+	// Chunked, as an --encrypt-manifest version is (#1037).
+	out, err := e.upload(t, src, prefix, "--direct-upload=false", "--kms-key-id", key)
+	require.NoError(t, err, out)
+	ids := uploadIDs1937(t, e, prefix)
+	require.Len(t, ids, 1)
+	v1 := ids[0]
+	require.NoError(t, os.WriteFile(filepath.Join(src, "b.txt"), []byte("cargoship-test 2697 sealed b\n"), 0o600))
+	out, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, v1),
+		"--kms-key-id", key, "--encrypt-manifest")
+	require.NoError(t, err, out)
+	ids = uploadIDs1937(t, e, prefix)
+	require.Len(t, ids, 2)
+	v2 := ids[slices.IndexFunc(ids, func(id string) bool { return id != v1 })]
+	// v1's manifest stored again outside KMS, over its data under key: a
+	// read refuses it without the flag.
+	e.storeAgain2697(t, prefix, v1, nil, "")
+
+	all, unreadable, sources, err := listUploadManifestSources(ctx, e.s3, e.kms, e.bucket, prefix)
+	require.NoError(t, err)
+	require.Empty(t, unreadable)
+	require.True(t, sources[v2].Encrypted, "the head is read sealed")
+	fetch := inMemoryFetch(all)
+	head := all[slices.IndexFunc(all, func(m *manifest.Manifest) bool { return m.UploadID == v2 })]
+	datasetID, err := manifest.DatasetIDOf(ctx, head, fetch)
+	require.NoError(t, err)
+	// The sealed head copied to its plaintext manifest's name under the
+	// planter's key.
+	_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+		Key:                  aws.String(manifest.UploadKey(prefix, v2, manifest.ManifestFileNameGZ)),
+		Body:                 bytes.NewReader(e.objectBody(t, manifest.UploadKey(prefix, v2, manifest.EncryptedManifestFileNameGZ))),
+		ServerSideEncryption: types.ServerSideEncryptionAwsKms, SSEKMSKeyId: aws.String(planters)})
+	require.NoError(t, err)
+
+	judge := func(keys *pruneKeys) error {
+		t.Helper()
+		var warn bytes.Buffer
+		err := newPruneTrust(e.s3, e.kms, e.bucket, prefix, true, keys).judgeKept(ctx, &warn, datasetID,
+			[]*manifest.Manifest{head}, []string{v2}, fetch, sources)
+		t.Log(warn.String())
+		return err
+	}
+	err = judge(nil)
+	var w *writersKeyError
+	require.ErrorAs(t, err, &w, "%v", err)
+	assert.Equal(t, "the backup of its manifest", w.what)
+	assert.Equal(t, planters, w.key)
+	assert.ErrorContains(t, err, "nothing shows the data the compaction names to be under that key")
+	assert.ErrorContains(t, err, "sealed")
+	assert.ErrorContains(t, err, "--kms-key-id "+planters)
+
+	require.NoError(t, judge(newPruneKeys(e.s3, e.kms, e.bucket, givenKey{name: planters, from: "--kms-key-id"})),
+		"the operator vouches for the key")
+}

@@ -2002,7 +2002,8 @@ func (t pruneTrust) compactionSSE(ctx context.Context, g *manifest.ManifestStora
 // as, is under a KMS key none of the data is under, it is a *writersKeyError
 // unless the operator vouches for that key (refuseWritersKey; the #2697
 // review, 3 and 4), and so for the one at origKey under a KMS key where the
-// key of the data can't be shown (keyUnshown; round 3, 1).
+// key of the data can't be shown (keyUnshown; round 3, 1), and for either
+// where nothing shows it, as for a sealed chain (trustedUnder; round 5, 3).
 func (t pruneTrust) trustedSSE(ctx context.Context, g *manifest.ManifestStorageGuard, merged *manifest.Manifest,
 	srcs map[string]manifest.ManifestSource, origKey string, origSSE manifest.StoredSSE, again bool) (manifest.StoredSSE,
 	error) {
@@ -2060,10 +2061,13 @@ func (t pruneTrust) trustedSSE(ctx context.Context, g *manifest.ManifestStorageG
 				id, at, err)
 		}
 		// The #2697 review, 3: and not under that manifest's key, when only
-		// whoever stored it vouches for it.
-		if seen, under := dataUnder(enc, unkeyed, kerr, stored.KMSKeyID); stored.KMS() && seen && !under {
-			if err := t.refuseWritersKey(ctx, "its compaction", merged, src.Key, stored.KMSKeyID); err != nil {
-				return manifest.StoredSSE{}, err
+		// whoever stored it vouches for it. Round 5, 3: nor where nothing
+		// shows the data's key (trustedUnder).
+		if stored.KMS() {
+			if under, unshown := trustedUnder(enc, unkeyed, kerr, stored.KMSKeyID); !under {
+				if err := t.refuseWritersKey(ctx, "its compaction", merged, src.Key, stored.KMSKeyID); err != nil {
+					return manifest.StoredSSE{}, unshownBy(err, unshown)
+				}
 			}
 		}
 	}
@@ -2096,25 +2100,52 @@ func (t pruneTrust) trustedSSE(ctx context.Context, g *manifest.ManifestStorageG
 				"under KMS key %s, would be under a key none of the compaction's data is under can't be told: %w",
 				id, at, t.judge.bucket, origKey, asRead.KMSKeyID, kerr)
 		}
-		seen, under := dataUnder(enc, unkeyed, kerr, asRead.KMSKeyID)
-		if keyUnshown(kerr) {
-			// Round 3, 1: data stored over, or a HEAD S3 refused, shows
-			// no key, so nothing shows that manifest's key to be the
-			// data's: only the operator vouches for it.
-			seen, under = true, false
-		}
-		if seen && !under {
+		if under, unshown := trustedUnder(enc, unkeyed, kerr, asRead.KMSKeyID); !under {
 			if err := t.refuseWritersKey(ctx, "the backup of its manifest", merged, origKey,
 				asRead.KMSKeyID); err != nil {
-				var w *writersKeyError
-				if errors.As(err, &w) && keyUnshown(kerr) {
-					w.unshown = kerr
-				}
-				return manifest.StoredSSE{}, err
+				return manifest.StoredSSE{}, unshownBy(err, unshown)
 			}
 		}
 	}
 	return stored, nil
+}
+
+// errNoKeyShown is why nothing shows the key of the data a compaction names
+// where CompactionKey found nothing to show it by: the chain's newest
+// version is sealed, or no chain was judged (the #2697 review, round 5, 3).
+var errNoKeyShown = errors.New("the chain's newest version is sealed, or no chain was judged, which shows no key of " +
+	"its data")
+
+// trustedUnder reports, on a run a trust flag let a version through
+// (trustedSSE), whether what CompactionKey found of the data a compaction
+// names, enc, unkeyed and kerr, shows key to be one of the data's (dataUnder),
+// and when it can't, why: data stored over, or a HEAD S3 refused
+// (keyUnshown; the #2697 review, round 3, 1), or nothing found to show it
+// by, as for a sealed chain (errNoKeyShown; round 5, 3). Nothing then shows
+// that key to be the data's, so only the operator vouches for it: dataUnder
+// takes such an answer to show nothing, and the manifest a trusted
+// compaction or its backup is stored as was under any KMS key unchecked.
+// trustedSSE returns any other failure of CompactionKey's before it asks.
+func trustedUnder(enc manifest.ObjectEncryption, unkeyed bool, kerr error, key string) (under bool, unshown error) {
+	if keyUnshown(kerr) {
+		return false, kerr
+	}
+	seen, under := dataUnder(enc, unkeyed, kerr, key)
+	if !seen {
+		return false, errNoKeyShown
+	}
+	return under, nil
+}
+
+// unshownBy returns err, refuseWritersKey's, with unshown, why the key of the
+// compaction's data can't be shown (trustedUnder), when it is a
+// *writersKeyError; err otherwise.
+func unshownBy(err, unshown error) error {
+	var w *writersKeyError
+	if unshown != nil && errors.As(err, &w) {
+		w.unshown = unshown
+	}
+	return err
 }
 
 // dataUnder reports what CompactionKey's answer, enc, unkeyed and err,
