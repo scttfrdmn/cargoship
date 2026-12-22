@@ -793,9 +793,12 @@ at the key such a release read them at, under the prefix "uploads" or in a
 bucket named "uploads": once you have checked that the manifests are genuine,
 --allow-outside-objects tags those in no upload's root, and names each. It
 changes nothing else: one in the root of another upload, whose manifest is
-stored there at any depth, or of an upload of a dataset inside the prefix that
-holds no manifest yet, is kept with it too. One that already carries the tag is
-left as it is.
+stored there at any depth, or of an upload that holds no manifest yet, as a run
+still storing it may not, in a tree another root of which holds one, is kept
+with it too, by every spelling of its key (rooted, and under the prefix with its
+// or . or .. collapsed or not). An upload-shaped root is in no upload's root
+only in a tree none of whose roots holds a manifest. One that already carries
+the tag is left as it is.
 
 Under a prefix with an interior // or a . or .. segment, it also tags the copy
 of each direct-mode file that a resume kept where a direct upload before

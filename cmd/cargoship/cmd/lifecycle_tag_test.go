@@ -70,20 +70,30 @@ func (f *fakeTagging) PutObjectTagging(_ context.Context, in *s3.PutObjectTaggin
 	return &s3.PutObjectTaggingOutput{}, nil
 }
 
-// ListObjectsV2 lists the objects f holds under the prefix, in key order.
+// ListObjectsV2 lists the objects f holds under the prefix, in key order,
+// and, with a delimiter, the common prefixes of those past it, as S3 does.
 func (f *fakeTagging) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lists++
 	out := &s3.ListObjectsV2Output{}
+	prefix, delim := aws.ToString(in.Prefix), aws.ToString(in.Delimiter)
 	keys := make([]string, 0, len(f.tags))
 	for k := range f.tags {
-		if strings.HasPrefix(k, aws.ToString(in.Prefix)) {
+		if strings.HasPrefix(k, prefix) {
 			keys = append(keys, k)
 		}
 	}
 	sort.Strings(keys)
+	common := map[string]bool{}
 	for _, k := range keys {
+		if i := strings.Index(k[len(prefix):], delim); delim != "" && i >= 0 {
+			if cp := k[:len(prefix)+i+len(delim)]; !common[cp] {
+				common[cp] = true
+				out.CommonPrefixes = append(out.CommonPrefixes, s3types.CommonPrefix{Prefix: aws.String(cp)})
+			}
+			continue
+		}
 		out.Contents = append(out.Contents, s3types.Object{Key: aws.String(k)})
 	}
 	return out, nil

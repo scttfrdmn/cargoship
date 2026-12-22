@@ -98,7 +98,8 @@ func TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) 
 		require.Len(t, ms, 1)
 		m := ms[0]
 		const nested = prefix + "/sub"
-		require.NoError(t, e.sync(t, writeSourceTree(t, map[string]string{"b.bin": bigFile("sub "+line, 6)}), nested))
+		subSrc := writeSourceTree(t, map[string]string{"b.bin": bigFile("sub "+line, 6)})
+		require.NoError(t, e.sync(t, subSrc, nested))
 		subs := e.manifestsUnder(t, nested)
 		require.Len(t, subs, 1)
 		require.NotEmpty(t, subs[0].Chunks, "the nested dataset must be chunked")
@@ -115,14 +116,18 @@ func TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) 
 		restTagged(t, e, prefix, m, victim)
 
 		// #2777 review, 4: nor while that upload's root holds no manifest,
-		// as a run still storing it has saved none yet (#1691).
+		// as a run still storing it has saved none yet (#1691), and another
+		// root of its dataset's tree holds one (round 2, finding 3).
+		touchFile(t, subSrc, "c.bin", bigFile("sub v2 "+line, 6), time.Now().Add(time.Minute))
+		require.NoError(t, e.sync(t, subSrc, nested))
+		require.Len(t, e.manifestsUnder(t, nested), 2, "the nested dataset has a second version")
 		for _, k := range e.keys(t, nested+"/uploads/"+subs[0].UploadID) {
 			if strings.Contains(k[strings.LastIndex(k, "/")+1:], "manifest") {
 				e.deleteKeys(t, k)
 			}
 		}
 		kept(t, e, prefix, []string{"--allow-outside-objects"}, victim, false,
-			"the root of an upload of a dataset inside the prefix, which holds no manifest yet")
+			"s3://"+e.bucket+"/"+root+", the root of an upload that holds no manifest yet")
 	})
 
 	t.Run("through a chunk's prior key", func(t *testing.T) {

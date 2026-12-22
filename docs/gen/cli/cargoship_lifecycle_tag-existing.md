@@ -42,9 +42,12 @@ at the key such a release read them at, under the prefix "uploads" or in a
 bucket named "uploads": once you have checked that the manifests are genuine,
 --allow-outside-objects tags those in no upload's root, and names each. It
 changes nothing else: one in the root of another upload, whose manifest is
-stored there at any depth, or of an upload of a dataset inside the prefix that
-holds no manifest yet, is kept with it too. One that already carries the tag is
-left as it is.
+stored there at any depth, or of an upload that holds no manifest yet, as a run
+still storing it may not, in a tree another root of which holds one, is kept
+with it too, by every spelling of its key (rooted, and under the prefix with its
+// or . or .. collapsed or not). An upload-shaped root is in no upload's root
+only in a tree none of whose roots holds a manifest. One that already carries
+the tag is left as it is.
 
 Under a prefix with an interior // or a . or .. segment, it also tags the copy
 of each direct-mode file that a resume kept where a direct upload before
@@ -72,7 +75,7 @@ cargoship lifecycle tag-existing S3_URL [flags]
 ### Options
 
 ```
-      --allow-outside-objects   Also tag the objects the manifests name in no upload's root, at their keys or at the keys a release before #1637 read their chunks at, which tag-existing otherwise keeps untagged: the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to v0.51.1 made under the prefix "uploads" or in a bucket named "uploads". Check the manifests are genuine first: a planted one can name any object of the bucket. It changes nothing else: an object in an upload's root that isn't provably the naming upload's is kept untagged with it too
+      --allow-outside-objects   Also tag the objects the manifests name in no upload's root, at their keys or at the keys a release before #1637 read their chunks at, which tag-existing otherwise keeps untagged: the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to v0.51.1 made under the prefix "uploads" or in a bucket named "uploads". Check the manifests are genuine first: a planted one can name any object of the bucket. It changes nothing else: an object in an upload's root, in any spelling of its key, of a tree any root of which holds a manifest, that isn't provably the naming upload's is kept untagged with it too
       --dry-run                 Report what would be tagged without changing any tags
   -h, --help                    help for tag-existing
       --json                    Print the report as JSON

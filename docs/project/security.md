@@ -760,8 +760,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   `--allow-outside-objects` tags those in no upload's root and names each.
   An object that already carries the tag fails nothing, so a later run needs
   no flag. The flag changes nothing else: an object in another upload's root,
-  or in the root of an upload of a dataset inside the prefix that holds no
-  manifest yet, as a run still storing it may not, is kept with it too. A
+  or in the root of an upload that holds no manifest yet, as a run still
+  storing it may not, in a tree another root of which holds one, is kept with
+  it too, by every spelling of its key (rooted, and under the prefix with its
+  `//`, `.` or `..` collapsed or not), whichever dataset's tree it is, the
+  prefix's, one inside it, or another a prior key places. An upload-shaped
+  root is in no upload's root only in a tree none of whose roots holds a
+  manifest, as the layouts above are. A
   compaction record is in the manifest, so a planted manifest can claim one
   as it can claim any key: the check keeps a plain plant off an upload still
   storing, not one written to pass it.

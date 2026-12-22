@@ -341,24 +341,34 @@ func TestJudgeTaggedOutside_JudgesByTheNamingUploadsRoots(t *testing.T) {
 // a dataset inside the prefix whose root holds no manifest, as a run still
 // storing it has none yet (#1691), was taken for one in no upload's root and
 // tagged, though the flag promises never to tag another upload's. It is
-// kept now, with the flag or without. One in an upload-shaped root of the
-// prefix's own parent, as a balance before #1637 stored a chunk under the
-// prefix "uploads" at uploads/<id>/… (#2769), is tagged with the flag as
-// before.
+// kept now, with the flag or without, when another root of that dataset's
+// tree holds a manifest (round 2, finding 3). One in a tree none of whose
+// roots holds one is in no upload's root, as one in an upload-shaped root
+// of the prefix's own parent is, where a balance before #1637 stored a
+// chunk under the prefix "uploads", at uploads/<id>/… (#2769): the flag
+// tags it.
 func TestJudgeTaggedOutside_KeepsANestedDatasetsUploadWithNoManifest(t *testing.T) {
 	const nested = "p/sub/uploads/n1/shard-0/chunk-0.tar.zst"
+	ms := []*manifest.Manifest{chunkedManifest2770("p", "u1", "sub/uploads/n1/shard-0/chunk-0.tar.zst")}
 	t.Run("a nested dataset's upload", func(t *testing.T) {
-		ms := []*manifest.Manifest{chunkedManifest2770("p", "u1", "sub/uploads/n1/shard-0/chunk-0.tar.zst")}
 		for _, allow := range []bool{false, true} {
-			f := &fakeTagging{tags: storedTags2770(nested)}
+			f := &fakeTagging{tags: storedTags2770(nested, "p/sub/uploads/n0/manifest.json.gz")}
 			judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, dataObjectKeys(ms, "p"), allow)
 			assert.Empty(t, outside, "never tagged as in no upload's root")
 			require.Len(t, judged, 1)
 			require.NotNil(t, judged[0].kept, "allow %v", allow)
-			assert.Contains(t, judged[0].kept.Reason, "s3://b/p/sub/uploads/n1/, the root of an upload of a dataset "+
-				"inside the prefix, which holds no manifest yet")
+			assert.Equal(t, "it is in s3://b/p/sub/uploads/n1/, the root of an upload that holds no manifest yet: an "+
+				"upload still storing (#1691), or another's, as another root of its tree, s3://b/p/sub/uploads/n0/, holds "+
+				"one", judged[0].kept.Reason)
 			assert.False(t, judged[0].kept.Outside)
 		}
+	})
+	t.Run("a nested tree no root of which holds a manifest", func(t *testing.T) {
+		f := &fakeTagging{tags: storedTags2770(nested)}
+		judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, dataObjectKeys(ms, "p"), true)
+		assert.Equal(t, []string{nested}, outside, "the flag tags it")
+		require.Len(t, judged, 1)
+		assert.Nil(t, judged[0].kept)
 	})
 	t.Run("a balance's chunk before #1637 under the prefix uploads", func(t *testing.T) {
 		// At its prior key, in the upload-shaped uploads/u3/ of the bucket
@@ -371,4 +381,82 @@ func TestJudgeTaggedOutside_KeepsANestedDatasetsUploadWithNoManifest(t *testing.
 		require.Len(t, judged, 1)
 		assert.Nil(t, judged[0].kept)
 	})
+}
+
+// TestJudgeTaggedOutside_JudgesEverySpellingOfAnUploadsRoot pins the #2777
+// review, round 2, finding 3: with --allow-outside-objects, an object in the
+// root of an upload that holds no manifest yet, as a run still storing it
+// has saved none (#1691), was kept only in a dataset's tree inside the
+// prefix as typed. In the root of a nested dataset spelled under the prefix
+// with its // or . or .. collapsed, of a sibling dataset another key of it
+// is placed in (a prior key the recorded prefix and bucket place, #2769), or
+// of either rooted, as a release before v0.44.0 stored s3://b//q, it was
+// taken for one in no upload's root and tagged. An object is in an upload's
+// root now by every spelling of its key (manifest.UploadRootsOf), and kept
+// when another root of that tree, in any spelling, holds a manifest. Only
+// in a tree none of whose roots holds one is it in no upload's root, which
+// the flag tags.
+func TestJudgeTaggedOutside_JudgesEverySpellingOfAnUploadsRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefix string
+		// o is the object the manifest of u1 names, stored only at at.
+		o      dataObject
+		at     string
+		stored []string
+		// kept is the start of why it is kept; "" for one the flag tags.
+		kept string
+	}{
+		{name: "a nested dataset's root, under the prefix with its // collapsed", prefix: "a//b",
+			o:      dataObject{key: "a//b/uploads/u1/shard-0/chunk-0.tar.zst", alts: []string{"a/b/sub/uploads/x/shard-0/chunk-0.tar.zst"}},
+			at:     "a/b/sub/uploads/x/shard-0/chunk-0.tar.zst",
+			stored: []string{"a//b/sub/uploads/u5/manifest.json.gz"},
+			kept:   "it is in s3://b/a//b/sub/uploads/x/, the root of an upload that holds no manifest yet"},
+		{name: "a nested dataset's root, its manifests stored rooted", prefix: "p",
+			o:      dataObject{key: "p/uploads/u1/shard-0/chunk-0.tar.zst", alts: []string{"p/sub/uploads/x/shard-0/chunk-0.tar.zst"}},
+			at:     "p/sub/uploads/x/shard-0/chunk-0.tar.zst",
+			stored: []string{"/p/sub/uploads/u5/manifest.json.gz"},
+			kept:   "it is in s3://b//p/sub/uploads/x/, the root of an upload that holds no manifest yet"},
+		{name: "a sibling dataset's root, rooted", prefix: "p",
+			o:      dataObject{key: "p/uploads/u1/shard-0/chunk-0.tar.zst", alts: []string{"/q/uploads/x/shard-0/chunk-0.tar.zst"}},
+			at:     "/q/uploads/x/shard-0/chunk-0.tar.zst",
+			stored: []string{"q/uploads/u5/manifest.json.gz"},
+			kept:   "it is in s3://b//q/uploads/x/, the root of an upload that holds no manifest yet"},
+		{name: "a sibling dataset's root, at a prior key", prefix: "p",
+			o: dataObject{key: "p/uploads/u1/shard-0/chunk-0.tar.zst", alts: []string{"q/uploads/x/shard-0/chunk-0.tar.zst"},
+				prior: "q/uploads/x/shard-0/chunk-0.tar.zst"},
+			at:     "q/uploads/x/shard-0/chunk-0.tar.zst",
+			stored: []string{"q/uploads/u5/manifest.partial.json.gz"},
+			kept:   "it is in s3://b/q/uploads/x/, the root of an upload that holds no manifest yet"},
+		{name: "a root of a tree that holds no manifest", prefix: "p",
+			o: dataObject{key: "p/uploads/u1/shard-0/chunk-0.tar.zst", alts: []string{"q/uploads/x/shard-0/chunk-0.tar.zst"},
+				prior: "q/uploads/x/shard-0/chunk-0.tar.zst"},
+			at:     "q/uploads/x/shard-0/chunk-0.tar.zst",
+			stored: []string{"q/uploads/u5/notes.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeTagging{tags: storedTags2770(append([]string{tc.at}, tc.stored...)...)}
+			tc.o.by = []string{"u1"}
+			ms := []*manifest.Manifest{chunkedManifest2770(tc.prefix, "u1", "uploads/u1/shard-0/chunk-0.tar.zst")}
+			for _, allow := range []bool{true, false} {
+				judged, outside := judgeTaggedOutside(context.Background(), f, "b", tc.prefix, ms, nil, []dataObject{tc.o}, allow)
+				require.Len(t, judged, 1)
+				if tc.kept == "" {
+					if allow {
+						assert.Equal(t, []string{tc.at}, outside, "the flag tags it")
+						assert.Nil(t, judged[0].kept)
+						continue
+					}
+					require.NotNil(t, judged[0].kept)
+					assert.True(t, judged[0].kept.Outside, "in no upload's root")
+					assert.Contains(t, judged[0].kept.Reason, "it is in no upload's root: s3://b/q/uploads/x/ is shaped like one")
+					continue
+				}
+				assert.Empty(t, outside, "allow %v: the flag never tags it", allow)
+				require.NotNil(t, judged[0].kept, "allow %v", allow)
+				assert.False(t, judged[0].kept.Outside)
+				assert.True(t, strings.HasPrefix(judged[0].kept.Reason, tc.kept), "allow %v: %s", allow, judged[0].kept.Reason)
+			}
+			assert.Empty(t, f.puts)
+		})
+	}
 }
