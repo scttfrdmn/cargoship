@@ -110,10 +110,18 @@ For each upload it finds one of these, each with a code that --json gives:
                  An entry priced on its raw size is measured from then on;
                  its past stays as recorded. An upload stored inside its
                  upload's root (<prefix>/uploads/<A>/nested) is counted in
-                 its own entry, and left out of A's: where A's entry counted
-                 its objects too, as a reconcile did while they were being
-                 stored, the cut by them is charged as deleted too, once,
-                 which errs high, and the reason names them.
+                 its own entry, and left out of A's: where A's entry may
+                 have counted its objects too, as a release before v0.55.0
+                 did, the cut by them is charged as deleted too, once, which
+                 errs high, and the reason names them.
+  nested_counted an upload stored inside another's root has its own entry
+                 now, which counts its objects, and the listing record shows
+                 the other's entry counted them too: a run with --apply
+                 measured it while they were stored and had no entry, and
+                 it hasn't changed since. Its share of them is closed at the
+                 snapshot as a count made twice, with no early deletion,
+                 since none of them was deleted; the rest of it is judged
+                 as any entry is.
   counted_twice  a direct upload before v0.52.0 to a prefix path.Join changes
                  (s3://b/x//y) stored its files under the prefix cleaned
                  (s3://b/x/y), and its entries where the manifest is stand
@@ -802,12 +810,12 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 					denied[id] = unlisted[in]
 				}
 				deniedNested[id] = append(deniedNested[id], cost.ListedNested{Upload: in.id, Location: unlisted[in],
-					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size)})
+					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size), Object: objectIdentityOf(o)})
 				return
 			}
 			if in, ok := nestedElsewhere(aws.ToString(o.Key), lp, id, located); ok {
 				nested[id] = append(nested[id], cost.ListedNested{Upload: in.id, Location: cost.UploadLocation(bucket, in.prefix),
-					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size)})
+					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size), Object: objectIdentityOf(o)})
 				return
 			}
 			u := uploads[id]
@@ -827,6 +835,9 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 				_, m, balance := parseBalanceChunkName(name)
 				if balance {
 					u.Rebalance = append(u.Rebalance, cost.ListedChunk{ID: int64(m), Class: class, Bytes: aws.ToInt64(o.Size)})
+				} else if in, ok := withinUpload(aws.ToString(o.Key), lp, id); ok { // #2729
+					u.Within = append(u.Within, cost.ListedNested{Upload: in.id, Location: cost.UploadLocation(bucket, in.prefix),
+						Class: class, Bytes: aws.ToInt64(o.Size), Object: objectIdentityOf(o)})
 				}
 			}
 			noteListed(&u, o)
@@ -857,7 +868,7 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 			nested[id] = append(nested[id], deniedNested[id]...)
 			continue
 		}
-		u.Data, u.Rebalance, u.Small, u.Nested = nil, nil, nil, nil // #2275: Small counts Data's classes
+		u.Data, u.Rebalance, u.Small, u.Nested, u.Within = nil, nil, nil, nil, nil // #2275: Small counts Data's classes
 		u.Unmeasured = fmt.Sprintf("S3 denied listing %q, where an upload stored inside its root is recorded, so which of the "+
 			"objects under its root are its own can't be told: reconcile counts none of its data on this run, and neither raises "+
 			"nor cuts its entries", loc)
@@ -932,6 +943,41 @@ func attachNested(uploads map[string]cost.ListedUpload, nested map[string][]cost
 		rest[id] = ns
 	}
 	return rest
+}
+
+// withinUpload reports whether key, listed under lp as a data object of
+// upload id there that no upload nested in id's root claims (unlistedWithin,
+// nestedElsewhere), is an object of an upload stored inside id's root all
+// the same: counted in id's, as a build before v0.55.0 counted every such
+// object, and kept in its Within, so that a run with --apply records that
+// its entry counted it (cost.ListingMeasure, #2729). It returns that upload,
+// the one nested deepest. Only an object an upload stores is one
+// (uploadShaped): a direct upload's file under a directory of its source
+// named uploads/ is under such a root too (uploadsOfKey), and kept in no
+// record. One left out is only measured by no record: a cut by it, once an
+// entry of that upload claims it, is booked as deleted, which errs high.
+func withinUpload(key, lp, id string) (uploadAt, bool) {
+	at := uploadAt{prefix: manifest.NormalizePrefix(strings.TrimSuffix(lp, "uploads/")), id: id}
+	cs := candidatesOfKey(key)
+	outer := slices.IndexFunc(cs, func(c keyCandidate) bool { return c.upload == at })
+	if outer < 0 || outer == len(cs)-1 || !uploadShaped(cs[len(cs)-1].name) {
+		return uploadAt{}, false
+	}
+	return cs[len(cs)-1].upload, true
+}
+
+// uploadShaped reports whether name, an object's under an upload's root, is
+// one an upload stores there: a chunked upload's shard-N/ chunk, a direct
+// upload's files/ file (v0.44.0 on), or a manifest, final or partial, or a
+// compaction's backup of one.
+func uploadShaped(name string) bool {
+	return strings.HasPrefix(name, "shard-") || strings.HasPrefix(name, "files/") || isFinalManifestName(name) ||
+		isUploadControlObject(name)
+}
+
+// objectIdentityOf is o as listed (cost.ObjectIdentity, #2729).
+func objectIdentityOf(o s3types.Object) string {
+	return cost.ObjectIdentity(aws.ToString(o.Key), aws.ToString(o.ETag), aws.ToInt64(o.Size), aws.ToTime(o.LastModified))
 }
 
 // nestedElsewhere reports whether key, listed under lp as an object of
@@ -1071,18 +1117,19 @@ func leaveCounted(l, there cost.ReconcileListing, id string, counted cost.Listed
 	case placed && (kept || !standsFor(open[l.Location][id], l.Uploads[id].Data, counted.Data)): // #2457, #2480
 		own := l.Uploads[id]
 		if left, ok := withoutCounted(own.Data, counted.Data); ok {
-			own.Data, own.Small = left, withoutCountedSmall(own.Small, counted.Small, left)
+			// #2729: no measure of its entries is recorded from data cut so.
+			own.Data, own.Small, own.Within = left, withoutCountedSmall(own.Small, counted.Small, left), nil
 			own.FilesAt = there.Location
 			l.Uploads[id] = own
 		}
 	case placed: // #2480: counted twice
-		u.Data, u.Small = rest, withoutCountedSmall(u.Small, counted.Small, rest)
+		u.Data, u.Small, u.Within = rest, withoutCountedSmall(u.Small, counted.Small, rest), nil
 		u.CountedAt, u.Counted = l.Location, counted.Data
 		there.Uploads[id] = u
 	case len(rest) == 0 && u.Other == 0:
 		delete(there.Uploads, id)
 	default:
-		u.Data, u.Small = rest, withoutCountedSmall(u.Small, counted.Small, rest)
+		u.Data, u.Small, u.Within = rest, withoutCountedSmall(u.Small, counted.Small, rest), nil
 		there.Uploads[id] = u
 	}
 }
@@ -1366,7 +1413,7 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 	stored := manifest.NewStoredUploads(c, bucket)
 	refuse := func(why, id string) {
 		u := uploads[id]
-		u.Data, u.Rebalance, u.Small = nil, nil, nil
+		u.Data, u.Rebalance, u.Small, u.Within = nil, nil, nil, nil
 		u.Unmeasured = fmt.Sprintf("a direct upload before v0.52.0 may have stored files of it under %q, which reconcile can't count "+
 			"(a warning says why), so it counts none of its data: a count without them would book them as deleted", cleaned)
 		uploads[id] = u
@@ -2101,6 +2148,13 @@ func describeChange(c cost.ReconcileChange) string {
 		if c.DeletedBytes > 0 || c.DeletedObjects > 0 {
 			fmt.Fprintf(&b, "; %s in %d objects deleted", formatBytes(c.DeletedBytes), c.DeletedObjects)
 		}
+	case cost.ReconcileNestedCounted: // #2729: a count made twice, nothing deleted
+		if nestedCountedClosed(c) {
+			fmt.Fprintf(&b, "%s in %d objects closed at the snapshot (%s)", formatBytes(c.FromBytes), c.FromObjects, c.Detail)
+			break
+		}
+		fmt.Fprintf(&b, "%s in %d objects, now %s in %d objects (%s)", formatBytes(c.FromBytes), c.FromObjects, formatBytes(c.ToBytes),
+			c.ToObjects, c.Detail)
 	case cost.ReconcileLocated:
 		fmt.Fprintf(&b, "given location %q (%s)", c.Location, c.Detail)
 	case cost.ReconcileClassOpened, cost.ReconcileAdopted, cost.ReconcileMovedOpened, cost.ReconcileAttributed:
@@ -2139,6 +2193,13 @@ func countedTwiceClosed(c cost.ReconcileChange) bool {
 	return c.ToBytes == 0 && c.ToObjects == 0
 }
 
+// nestedCountedClosed reports whether c, a ReconcileNestedCounted change,
+// closed its entry whole: it counted nothing but the objects of uploads
+// stored inside its upload's root (#2729).
+func nestedCountedClosed(c cost.ReconcileChange) bool {
+	return c.ToBytes == 0 && c.ToObjects == 0
+}
+
 // tally counts rep's changes: closes, corrections, entries opened (an
 // attribution's too), locations given, and re-pricings; and the first
 // sightings recorded and removed, where there are any.
@@ -2152,6 +2213,12 @@ func tally(rep cost.ReconcileReport) string {
 			resized++
 		case cost.ReconcileCountedTwice:
 			if countedTwiceClosed(c) {
+				closes++
+			} else {
+				resized++
+			}
+		case cost.ReconcileNestedCounted:
+			if nestedCountedClosed(c) {
 				closes++
 			} else {
 				resized++

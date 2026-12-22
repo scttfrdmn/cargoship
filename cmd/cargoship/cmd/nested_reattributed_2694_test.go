@@ -57,19 +57,22 @@ func storeOuter2694(f *fakeBuckets, chunks int, at time.Time) {
 	f.put("b", "nest/uploads/"+outer2687+"/manifest.json.gz", 10, s3types.ObjectStorageClassStandard, at)
 }
 
-// TestBudgetReconcile_ANestedUploadCountedWhileItWasStoringIsCutOnce pins
-// the #2718 review's third finding, as round 3 settles it. A reconcile that
-// runs while an upload stored inside another's root is still storing its
-// objects, before its entry is recorded, counts them in the outer upload's
-// entry: nothing else stands for them yet. Once the nested upload records
-// its entry, the next reconcile counts them in it, and cuts them from the
-// outer upload's entry, booked deleted, with an early deletion that didn't
-// happen: once, which errs high, and the reason names them. The ledger
-// records no listing that would tell that cut from a deletion of the outer
-// upload's own data (#2729), and a cut taken for a count that moved where
-// it was one booked that deletion low (rounds 1 to 3).
-func TestBudgetReconcile_ANestedUploadCountedWhileItWasStoringIsCutOnce(t *testing.T) {
-	reconcileStore(t)
+// TestBudgetReconcile_ANestedUploadCountedWhileItWasStoringIsACountMadeTwice
+// pins #2729. A reconcile that runs while an upload stored inside another's
+// root is still storing its objects, before its entry is recorded, counts
+// them in the outer upload's entry: nothing else stands for them yet. Its
+// listing record keeps that measure: the entry's size, and the objects of
+// the nested upload it counted, as listed (cost.ListingMeasure). Once the
+// nested upload records its entry, the next reconcile counts them in it,
+// and cuts the outer upload's entry by them as a count made twice
+// (nested_counted), with nothing deleted and no early deletion: the record
+// proves the outer entry counted them, and they are still stored. Before,
+// the cut was booked deleted, with an early deletion that didn't happen,
+// once, which errs high: the #2718 review, rounds 1 to 3, found that a
+// cut taken for a count that moved, where no record proved it, booked a
+// deletion of the outer upload's own data low.
+func TestBudgetReconcile_ANestedUploadCountedWhileItWasStoringIsACountMadeTwice(t *testing.T) {
+	record := listingRecordOf(reconcileStore(t))
 	base := time.Now().UTC().Truncate(time.Second) // each time an hour from the next
 	at := pinClock2718(t, base)
 	recordUploadAt(t, "p", outer2687, "s3://b/nest", cargoconfig.StorageClassStandardIA, 100, 1)
@@ -83,6 +86,19 @@ func TestBudgetReconcile_ANestedUploadCountedWhileItWasStoringIsCutOnce(t *testi
 	at(time.Hour)
 	reconcileChanges(t, f, outer2687)
 	require.Equal(t, [2]int64{300, 2}, openOuter2694(t), "the run while it was storing counted its chunk in the outer upload's entry")
+	var doc struct {
+		Listings []cost.ListingRecord `json:"listings"`
+	}
+	require.NoError(t, json.Unmarshal(fileBytes(t, record), &doc))
+	var measured []cost.ListingMeasure
+	for _, r := range doc.Listings {
+		if r.Location == "s3://b/nest" {
+			measured = r.Measured
+		}
+	}
+	require.Len(t, measured, 1, "the listing record keeps the measure: %+v", doc.Listings)
+	assert.Equal(t, [2]int64{300, 2}, [2]int64{measured[0].Bytes, measured[0].Objects})
+	assert.Len(t, measured[0].Nested, 1, "with the nested upload's chunk")
 
 	recordUploadAt(t, "p", inner2687, "s3://b/"+nested2687, cargoconfig.StorageClassStandardIA, 200, 1)
 	recordedAt2718(t, inner2687, base.Add(2*time.Hour))
@@ -90,13 +106,13 @@ func TestBudgetReconcile_ANestedUploadCountedWhileItWasStoringIsCutOnce(t *testi
 	changes := reconcileChanges(t, f, outer2687)
 	require.Len(t, changes, 1, "%+v", changes)
 	c := changes[0]
-	assert.Equal(t, cost.ReconcileResized, c.Code, c.Detail)
+	assert.Equal(t, cost.ReconcileNestedCounted, c.Code, c.Detail)
 	assert.Equal(t, [4]int64{300, 2, 100, 1}, [4]int64{c.FromBytes, c.FromObjects, c.ToBytes, c.ToObjects})
-	assert.Equal(t, [2]int64{200, 1}, [2]int64{c.DeletedBytes, c.DeletedObjects}, "booked deleted, which errs high")
-	assert.Positive(t, c.EarlyDeletion.ListCost, "with its early deletion")
+	assert.Equal(t, [2]int64{0, 0}, [2]int64{c.DeletedBytes, c.DeletedObjects}, "nothing was deleted")
+	assert.Zero(t, c.EarlyDeletion.ListCost, "no early deletion")
 	assert.Contains(t, c.Detail, `upload "`+inner2687+`" stores 1 objects (200 B) in its class inside its upload's root, which their `+
-		`entries count`)
-	assert.Contains(t, c.Detail, "the cut by them is booked as deleted, with its early deletion, once, which errs high")
+		`entries count; the listing of "s3://b/nest" by a run with --apply at `)
+	assert.Contains(t, c.Detail, "so they are a count made twice, not data deleted: no early deletion is booked")
 	assert.Equal(t, [2]int64{100, 1}, openOuter2694(t))
 
 	assert.Empty(t, reconcileChanges(t, f, outer2687), "once: a rerun changes nothing")
@@ -104,11 +120,12 @@ func TestBudgetReconcile_ANestedUploadCountedWhileItWasStoringIsCutOnce(t *testi
 
 // TestBudgetReconcile_ADeletionOfTheOuterUploadBesideANestedOneIsStillBooked
 // pins that a cut by a nested upload's objects never books a deletion of
-// the outer upload's own low (#2718 review). The outer upload's entry
-// counted the nested upload's chunk while that was storing it, and one of
-// its own chunks is deleted too: the cut by both is booked deleted, with
-// its early deletion. Once the outer entry no longer counts the nested
-// chunk, a later deletion of its own chunk is booked whole.
+// the outer upload's own low (#2718 review, #2729). The outer upload's
+// entry counted the nested upload's chunk while that was storing it, and
+// one of its own chunks is deleted too: the nested chunk's share is a count
+// made twice (nested_counted), and the cut by the deleted chunk is booked
+// deleted, with its early deletion. Once the outer entry no longer counts
+// the nested chunk, a later deletion of its own chunk is booked whole.
 func TestBudgetReconcile_ADeletionOfTheOuterUploadBesideANestedOneIsStillBooked(t *testing.T) {
 	reconcileStore(t)
 	base := time.Now().UTC().Truncate(time.Second) // each time an hour apart, as above
@@ -128,13 +145,16 @@ func TestBudgetReconcile_ADeletionOfTheOuterUploadBesideANestedOneIsStillBooked(
 	f.objects["b"] = f.objects["b"][1:] // the outer upload's chunk-0, deleted outside CargoShip
 	at(3 * time.Hour)
 	changes := reconcileChanges(t, f, outer2687)
-	require.Len(t, changes, 1, "%+v", changes)
-	c := changes[0]
+	require.Len(t, changes, 2, "%+v", changes)
+	dup, c := changes[0], changes[1]
+	assert.Equal(t, cost.ReconcileNestedCounted, dup.Code, dup.Detail)
+	assert.Equal(t, [4]int64{500, 4, 300, 3}, [4]int64{dup.FromBytes, dup.FromObjects, dup.ToBytes, dup.ToObjects})
+	assert.Zero(t, dup.EarlyDeletion.ListCost, "no early deletion for the nested chunk")
 	assert.Equal(t, cost.ReconcileResized, c.Code, c.Detail)
-	assert.Equal(t, [4]int64{500, 4, 200, 2}, [4]int64{c.FromBytes, c.FromObjects, c.ToBytes, c.ToObjects})
-	assert.Equal(t, [2]int64{300, 2}, [2]int64{c.DeletedBytes, c.DeletedObjects}, "the outer upload's own chunk, and the nested one")
+	assert.Equal(t, [4]int64{300, 3, 200, 2}, [4]int64{c.FromBytes, c.FromObjects, c.ToBytes, c.ToObjects})
+	assert.Equal(t, [2]int64{100, 1}, [2]int64{c.DeletedBytes, c.DeletedObjects}, "the outer upload's own chunk")
 	assert.Positive(t, c.EarlyDeletion.ListCost, "and its early deletion is booked")
-	assert.Contains(t, c.Detail, `upload "`+inner2687+`" stores 1 objects (200 B) in its class inside its upload's root`)
+	assert.NotContains(t, c.Detail, `upload "`+inner2687+`" stores`, "the nested chunk is the duplicate's, not the deletion's")
 
 	f.objects["b"] = f.objects["b"][1:] // its chunk-1
 	at(4 * time.Hour)

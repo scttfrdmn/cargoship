@@ -211,6 +211,9 @@ func TestPrune_ClosesWhatItDeletesThroughACompactedManifest(t *testing.T) {
 	ms = e.manifestsUnder(t, "ds")
 	require.Len(t, ms, 1)
 	v4 := ms[0].UploadID
+	// #2653: the roots of the versions prune deleted, whose files v4 names,
+	// are quiet, as delete takes them only past orphanQuietPeriod.
+	staleListing(t, nil)
 	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/ds/uploads/"+v4, "--yes", "--region", testRegion)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Budget store: closed 3 accrual entries of what was deleted")

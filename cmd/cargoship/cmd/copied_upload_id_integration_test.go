@@ -194,7 +194,13 @@ func TestDeleteGuard_ExcludesTheRequestedUpload(t *testing.T) {
 	require.NoError(t, err)
 	urlB := e.copyUploadAs(t, "p", idA, copiedUploadID)
 
+	// #2653: an object outside every upload's root refuses the delete
+	// first; --allow-outside-objects takes it only past the guard.
 	out, err := runOut(t, NewDeleteCmd(), urlB, "--yes", "--allow-relocated", "--region", testRegion)
+	require.Error(t, err, "the copy's delete removed the original's object:\n%s", out)
+	assert.Contains(t, err.Error(), "- s3://"+e.bucket+"/p/data.bin")
+	assert.Contains(t, e.keys(t, "p"), "p/data.bin")
+	out, err = runOut(t, NewDeleteCmd(), urlB, "--yes", "--allow-relocated", "--allow-outside-objects", "--region", testRegion)
 	require.Error(t, err, "the copy's delete removed the original's object:\n%s", out)
 	assert.Contains(t, err.Error(), idA, "the original must be named as the upload that still needs the object")
 	assert.Contains(t, e.keys(t, "p"), "p/data.bin")

@@ -43,7 +43,7 @@ func TestListingRecord_SaysWhereAnUploadsFilesAreCounted(t *testing.T) {
 		}),
 		listingAt(xy2496, map[string]ListedUpload{"V": {Data: dataIn("STANDARD", 30, 2)}}),
 	}}
-	seen := listingsOf(req)
+	seen := listingsOf(req, ReconcileReport{})
 	require.Len(t, seen, 2)
 	assert.Equal(t, listingSeen{location: xxy2496, at: t1, uploads: []string{"V", "W", "Y"}, filesAt: map[string]string{"V": xy2496}}, seen[0])
 	assert.Equal(t, listingSeen{location: xy2496, at: t1, uploads: []string{"V"}}, seen[1])
@@ -61,7 +61,7 @@ func TestListingRecord_SaysWhereAnUploadsFilesAreCounted(t *testing.T) {
 	// The next run decides again: it keeps V's times, and drops FilesAt
 	// where it counts the files at x//y now.
 	req.At, req.Listings[0].Uploads["V"] = t2, ListedUpload{Manifest: true, Data: dataIn("STANDARD", 30, 2)}
-	second, n := mergeListings(first, listingsOf(req))
+	second, n := mergeListings(first, listingsOf(req, ReconcileReport{}))
 	require.Equal(t, 2, n)
 	assert.Equal(t, ListingUpload{Upload: "V", FirstListedAt: t1}, second[xxy2496].Uploads[0])
 	assert.Equal(t, 1, format(t, second), "a record with no FilesAt is format 1, which v0.53.0 reads")
