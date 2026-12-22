@@ -276,6 +276,16 @@ So:
   A followed link that was replaced by a directory (so the path is no longer
   reached through any link) is refused the same way, as is a link that doesn't
   resolve or points at a file.
+- **A followed path that is a directory, not a link,** is backed up as it is. Since
+  v0.55.0 ([#2740](https://github.com/scttfrdmn/cargoship/issues/2740)), in pull mode,
+  the first cycle that backs it up pins it to itself, saved in the baseline as
+  `dir_pins` (see below) and logged at INFO as
+  `msg="pinned a directory watch path to itself"`. A link made there later is a move:
+  it is refused like a link that moved, until a config version with
+  `allow_scope_expansion: true`, and then logged at WARN and reported. Before, that
+  link was pinned as a first pin, at INFO, wherever it pointed, `/etc` included, and
+  backed up under a config without `allow_scope_expansion`. With a config file
+  (`--config`) such a directory isn't pinned.
 
 ```yaml
 watch_paths:

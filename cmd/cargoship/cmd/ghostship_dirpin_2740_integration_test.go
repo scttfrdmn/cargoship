@@ -1,0 +1,116 @@
+//go:build integration
+
+package cmd
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// dirSelfPin is the log message of a followed watch path that is a
+// directory, pinned to itself on its first cycle (#2740).
+const dirSelfPin = "pinned a directory watch path to itself"
+
+// TestGhostshipRun_ANeverLinkedDirectoryIsPinnedToItself pins #2740. #2731
+// pinned a followed path that turned from a link into a directory to itself,
+// but one that always was a plain directory had no pin. A symbolic link made
+// there later, to anywhere (/etc, say), was pinned by the next cycle as a
+// first pin, logged at INFO, and its target backed up under a config without
+// allow_scope_expansion. Now the first cycle that backs such a directory up
+// pins it to itself, in the baseline's dir_pins, so that link is a move: it
+// is refused until a config with allow_scope_expansion, and then warned of.
+func TestGhostshipRun_ANeverLinkedDirectoryIsPinnedToItself(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privilege on Windows")
+	}
+	f := newFleetPull(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	data, elsewhere := filepath.Join(base, "data"), filepath.Join(base, "elsewhere")
+	for dir, body := range map[string]string{data: "cargoship-test 2740 data\n", elsewhere: "cargoship-test 2740 elsewhere\n"} {
+		require.NoError(t, os.Mkdir(dir, 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, filepath.Base(dir)+".txt"), []byte(body), 0o600))
+	}
+
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 1, "", data, true))
+	out, err := f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	line := logLine(out, dirSelfPin)
+	require.NotEmpty(t, line, "the first cycle pins the directory to itself:\n%s", out)
+	assert.Contains(t, line, "level=INFO")
+	assert.True(t, hasAttr(line, "directory", data), line)
+	assert.Empty(t, logLine(out, firstPin), out)
+	assert.Equal(t, map[string]string{data: data}, f.dirPinsOf(t, "w1"))
+	// As for #2731's pin: in dir_pins, not root_links, which an agent rolled
+	// back to v0.54.0 reads, and refuses a path pinned there that no link
+	// reaches.
+	assert.Empty(t, f.rootLinksOf(t, "w1"))
+	src := f.heartbeatSource(t, "w1")
+	assert.NotContains(t, src, "warning", "a first pin is no move")
+
+	// Pinned once: the next cycle pins nothing, and saves no baseline.
+	before := f.savedBaseline(t, "w1")
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	assert.Empty(t, logLine(out, dirSelfPin), out)
+	assert.Equal(t, string(before), string(f.savedBaseline(t, "w1")))
+
+	// The directory is replaced by a link elsewhere, under a config without
+	// allow_scope_expansion: a move from the directory, refused.
+	require.NoError(t, os.RemoveAll(data))
+	require.NoError(t, os.Symlink(elsewhere, data))
+	out, err = f.runOnce(t, "w1")
+	require.Error(t, err, "a link made where a never-linked directory was is followed:\n%s", out)
+	assert.Contains(t, err.Error(), "watch path "+data+" is a symbolic link to "+elsewhere+
+		", but this writer pinned it to "+data+" when it first backed it up (#1359)")
+	assert.Empty(t, logLine(out, firstPin), out)
+	assert.Equal(t, string(before), string(f.savedBaseline(t, "w1")), "a refused cycle leaves the baseline as it was")
+	assert.Equal(t, []string{filepath.ToSlash(data)}, sourcePathsUnder(f.e.manifestsUnder(t, "writers/w1")),
+		"the link's target must not be backed up")
+
+	// A config version without allow_scope_expansion keeps the pin.
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 2, "", data, true))
+	out, err = f.runOnce(t, "w1")
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "pinned it to "+data)
+	assert.Equal(t, map[string]string{data: data}, f.dirPinsOf(t, "w1"))
+
+	// One with it lets the writer follow the link: a move from the
+	// directory, warned of and reported, not a first pin.
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 3, "allow_scope_expansion: true\n", data, true))
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	line = logLine(out, repinElsewhere)
+	require.NotEmpty(t, line, "the link is pinned as a move:\n%s", out)
+	assert.Contains(t, line, "level=WARN")
+	assert.True(t, hasAttr(line, "directory", elsewhere), line)
+	assert.True(t, hasAttr(line, "previous_directory", data), line)
+	assert.Empty(t, logLine(out, firstPin), "and not as a first pin")
+	src = f.heartbeatSource(t, "w1")
+	assert.Equal(t, data, src["repinned_from"])
+	assert.Equal(t, elsewhere, src["repinned_to"])
+	assert.NotEmpty(t, src["warning"])
+	assert.Equal(t, map[string]string{data: elsewhere}, f.rootLinksOf(t, "w1"))
+	assert.Empty(t, f.dirPinsOf(t, "w1"), "the link's pin replaces the directory's")
+	assert.NotEmpty(t, f.monitorWarns(t))
+}
+
+// TestGhostshipRun_ADirectoryNotFollowedIsNotPinned: only a watch path that
+// sets follow_root_symlink is pinned to itself (#2740). One that doesn't
+// refuses any link made there, pinned or not.
+func TestGhostshipRun_ADirectoryNotFollowedIsNotPinned(t *testing.T) {
+	f := newFleetPull(t)
+	data := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(data, "data.txt"), []byte("cargoship-test 2740 unfollowed\n"), 0o600))
+
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 1, "", data, false))
+	out, err := f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	assert.Empty(t, logLine(out, dirSelfPin), out)
+	assert.Empty(t, f.dirPinsOf(t, "w1"))
+}

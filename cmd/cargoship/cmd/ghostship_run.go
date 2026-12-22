@@ -798,7 +798,7 @@ Examples:
 						// #1419: a pin that isn't saved is lost on restart, which
 						// then pins the link afresh wherever it points, so the
 						// path isn't backed up until the pin can be saved.
-						if reload, sErr := puller.savePin(running, p.sourcePath, dir); sErr != nil {
+						if reload, sErr := puller.savePin(running, p.sourcePath, dir, false); sErr != nil {
 							delete(links, p.sourcePath)
 							undo()
 							if reload { // #1614, #2408
@@ -834,9 +834,20 @@ Examples:
 					// Round 3: in dirPins, not the links' pins, which an
 					// agent rolled back to v0.54.0 reads, and refuses a path
 					// pinned there that no link reaches on every cycle.
-					if _, dropped := running.repinFrom[p.sourcePath]; dropped && isDirectory(p.sourcePath) {
+					// #2740: and a followed path that always was a directory,
+					// on the first cycle that backs it up. Unpinned, a link
+					// made there later was pinned as a first pin, wherever it
+					// pointed, and backed up under a config without
+					// allow_scope_expansion.
+					_, dropped := running.repinFrom[p.sourcePath]
+					first := !dropped && p.followRootSymlink && pinned == ""
+					if (dropped || first) && isDirectory(p.sourcePath) {
 						self := resolvedPin(p.sourcePath)
-						if self == "" {
+						switch {
+						case self == "" && first:
+							return p, fmt.Errorf("watch path %s is a directory that follow_root_symlink is set on, but it "+
+								"can't be resolved to pin it (#1359, #2740), so it isn't backed up until it can", p.sourcePath)
+						case self == "":
 							return p, fmt.Errorf("watch path %s is now a directory, not a symbolic link, but it can't be "+
 								"resolved to pin it (#1359), so it isn't backed up until it can", p.sourcePath)
 						}
@@ -849,7 +860,7 @@ Examples:
 							// #1419: as for a link's pin, one that isn't saved
 							// is lost on restart, so the path isn't backed up
 							// until it can be saved.
-							if reload, sErr := puller.savePin(running, p.sourcePath, self); sErr != nil {
+							if reload, sErr := puller.savePin(running, p.sourcePath, self, true); sErr != nil {
 								delete(running.dirPins, p.sourcePath)
 								undo()
 								if reload { // #1614, #2408
@@ -858,10 +869,13 @@ Examples:
 								return p, sErr
 							}
 						}
-						if moved {
+						switch {
+						case first:
+							logger.Info("pinned a directory watch path to itself", "source", p.sourcePath, "directory", self)
+						case moved:
 							logger.Warn("a symbolic-link watch path is now a directory, not a link",
 								"source", p.sourcePath, "directory", self, "previous_directory", from)
-						} else {
+						default:
 							logger.Info("re-pinned a symbolic-link watch path to the directory it was pinned to before",
 								"source", p.sourcePath, "directory", self)
 						}

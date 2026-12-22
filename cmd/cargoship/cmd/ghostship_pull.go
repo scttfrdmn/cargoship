@@ -331,12 +331,14 @@ func (p *configPuller) adopt(next, prev *adoptedConfig, ref *configReference) (r
 }
 
 // savePin saves running's pins once a cycle has pinned watch path src to the
-// directory dir (#1359). A pin that isn't saved is lost on restart, which then
-// pins the link afresh wherever it points, so when the pins can't be saved,
-// err refuses to back the path up (#1419), and reload reports whether another
-// process for this writer saved a baseline this one hasn't checked against
+// directory dir (#1359), or, when self, src, a directory, to itself (#2731
+// review round 3, #2740). A pin that isn't saved is lost on restart, which
+// then pins the link afresh wherever it points, or a link made where the
+// directory is as a first pin, so when the pins can't be saved, err refuses
+// to back the path up (#1419), and reload reports whether another process
+// for this writer saved a baseline this one hasn't checked against
 // (baselineTaken), which the next cycle reloads first (#1614, #2408).
-func (p *configPuller) savePin(running *adoptedConfig, src, dir string) (reload bool, err error) {
+func (p *configPuller) savePin(running *adoptedConfig, src, dir string, self bool) (reload bool, err error) {
 	sErr := p.savePins(running)
 	if sErr == nil {
 		return false, nil
@@ -345,9 +347,12 @@ func (p *configPuller) savePin(running *adoptedConfig, src, dir string) (reload 
 	if reload = baselineTaken(sErr); reload {
 		fix = "The next cycle reloads the saved baseline first"
 	}
+	lost := "the link would be pinned afresh, wherever it then points (#1359, #1419)"
+	if self {
+		lost = "a link made there would be pinned as a first pin, wherever it points (#1419, #2740)"
+	}
 	return reload, fmt.Errorf("could not save the pin of watch path %s to %s in this writer's baseline (%w), "+
-		"so it refuses to back it up: after a restart the link would be pinned afresh, wherever it "+
-		"then points (#1359, #1419). %s", src, dir, sErr, fix)
+		"so it refuses to back it up: after a restart %s. %s", src, dir, sErr, lost, fix)
 }
 
 // savePins persists a as the writer's baseline, with its pins (#1359): the
