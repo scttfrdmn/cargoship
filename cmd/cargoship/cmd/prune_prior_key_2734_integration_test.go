@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"os"
+	"path"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -768,4 +770,82 @@ func TestPrune_KeepsAChunkWhosePriorKeyIsInAnotherUploadRoot(t *testing.T) {
 	assert.Contains(t, out, "remove it by hand: aws s3 rm s3://"+e.bucket+"/"+prior)
 	assert.Contains(t, bucketKeys2734(t, e), prior, "the dataset at q2769o's chunk survives")
 	restoresUpper2769(t, e, base, up)
+}
+
+// TestPrune_KeepsARootedUploadsChunkAPlantNames pins the #2769 review, round
+// 5, finding 1. Round 4's fix 1 took /p/uploads/<id>/ and /p//uploads/<id>/
+// as a pruned version's own root, so an object there skipped containment. A
+// release before v0.44.0 stored upload X of s3://b//p under /p/uploads/X/,
+// its manifest too. Here a version of the dataset at p is planted at
+// p/uploads/X/, recording the prefix /p and naming X's objects there, or at
+// another ID: X's objects are kept, flag or not, and X restores.
+//
+// It passed at 38cf26c9b too, as prune never reaches such a key: the plant
+// at X is held rooted, X's objects being under /p/uploads/X/, so
+// refuseRootedPrune refuses the prune, and one at another ID is read without
+// the slash (manifest.HeldRootedAt), so it names none of them.
+// TestPrunedOutside pins the roots themselves, and failed at 38cf26c9b.
+func TestPrune_KeepsARootedUploadsChunkAPlantNames(t *testing.T) {
+	for _, at := range []string{"X", "another ID"} {
+		t.Run(at, func(t *testing.T) { keepsARootedUploadsChunk2769(t, at == "X") })
+	}
+}
+
+func keepsARootedUploadsChunk2769(t *testing.T, atX bool) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	const prefix = "q2769x"
+	want := map[string]string{"a.txt": "cargoship-test 2769 rooted a\n", "b/c.txt": "cargoship-test 2769 rooted c\n"}
+	_, err := e.upload(t, writeSourceTree(t, want), prefix, "--direct-upload=false")
+	require.NoError(t, err)
+	x := e.newUploadID(t, prefix)
+	e.rootUpload(t, prefix, x)
+	xm, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, x)
+	require.NoError(t, err)
+	require.Equal(t, "/"+prefix, xm.Prefix, "X records the rooted prefix")
+	e.rootObject(t, manifest.UploadKey(prefix, x, manifest.ManifestFileNameGZ))
+	genuine := e.keys(t, "/"+prefix)
+	require.NotEmpty(t, genuine)
+	require.Empty(t, e.keys(t, prefix), "all of X is under /"+prefix+"/uploads/"+x+"/")
+
+	require.NoError(t, e.sync(t, writeSourceTree(t, map[string]string{"d.txt": "cargoship-test 2769 d\n"}), prefix))
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 1)
+	v := ms[0]
+	require.Positive(t, v.VersionOrdinal)
+
+	// The plant: X's manifest, at X's current location, as a version of the
+	// dataset at prefix below v, recording /prefix and naming X's objects.
+	planted := *xm
+	if !atX {
+		planted.UploadID, err = manifest.NewUploadID(time.Now())
+		require.NoError(t, err)
+	}
+	planted.DatasetID = v.DatasetID
+	planted.VersionOrdinal = v.VersionOrdinal - 1
+	planted.PreviousManifestID = ""
+	planted.SyncType = manifest.SyncTypeFull
+	planted.CreatedAt = v.CreatedAt.Add(-time.Hour)
+	body, err := planted.ToJSONCompressed()
+	require.NoError(t, err)
+	_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey(prefix, planted.UploadID, manifest.ManifestFileNameGZ)), Body: bytes.NewReader(body)})
+	require.NoError(t, err)
+
+	// The plant's files are in no kept version: the drop is allowed, so
+	// that what is judged is where its objects are.
+	for _, args := range [][]string{{"--dry-run"}, nil, {"--allow-outside-objects"}} {
+		out, err := e.prune2614(t, prefix, v.DatasetID, append(args, "--allow-dropping-files")...)
+		t.Logf("%v: %v\n%s", args, err, out)
+		assert.Equal(t, genuine, e.keys(t, "/"+prefix), "%v: X's objects under /%s/uploads/%s/ are kept", args, prefix, x)
+	}
+	dest := t.TempDir()
+	url := "s3://" + e.bucket + "//" + prefix + "/uploads/" + x
+	out, err := runOut(t, NewRestoreCmd(), url, dest, "--region", testRegion, "--all")
+	require.NoError(t, err, "restore %s:\n%s", url, out)
+	for rel, body := range want {
+		got, err := os.ReadFile(findRestored(t, dest, path.Base(rel)))
+		require.NoError(t, err, url)
+		assert.Equal(t, body, string(got), rel)
+	}
 }
