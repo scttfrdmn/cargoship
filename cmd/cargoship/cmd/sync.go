@@ -878,7 +878,7 @@ version instead.
 			// one's size. #2754 review, round 2: under runCtx, which a signal
 			// the handler holds cancels, so the signal cuts its live prices
 			// short (costRecordContexts).
-			recordCompletedCost(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{
+			recorded := recordCompletedCost(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
 				uploadID: result.UploadID, bytes: result.TotalBytes, stored: result.StoredBytes(), objects: result.StoredObjects(),
 				usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.TotalBytes,
@@ -890,7 +890,7 @@ version instead.
 			// here, as upload's does, without the summary.
 			late := held.release()
 			if late != nil {
-				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, result.UploadID, nil)
+				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, result.UploadID, recorded, nil)
 			}
 
 			// Success summary
@@ -1382,6 +1382,34 @@ func (g *gateContext) stop() {
 	g.cancel()
 }
 
+// costOutcome is what a cost record came to (recordCompletedCost), which
+// the warning of a signal that stopped a run once the record was made says
+// (warnStoppedAfterRecord, #2754 review, round 3, 2).
+type costOutcome int
+
+const (
+	// costRecorded is a record made and saved.
+	costRecorded costOutcome = iota
+	// costUntracked is no record: the upload names no project, and no budget
+	// store exists, so no budget tracks it.
+	costUntracked
+	// costFailed is a record that failed, or wasn't saved, which its warning
+	// says.
+	costFailed
+)
+
+// said is what o was, as warnStoppedAfterRecord says it of a completed
+// upload.
+func (o costOutcome) said() string {
+	switch o {
+	case costRecorded:
+		return "the upload is complete, and its cost is recorded"
+	case costUntracked:
+		return "the upload is complete, and no budget tracks its cost: it names no project, and there is no budget store"
+	}
+	return "the upload is complete, but its cost isn't recorded, as the warning above says"
+}
+
 // recordCompletedCost records c against its project and the global ceiling
 // (#991), so `budget status` and the next pre-write gate see it, one record
 // per storage class (#1607). It records when c names a project, as upload
@@ -1389,10 +1417,11 @@ func (g *gateContext) stop() {
 // unbudgeted sync never creates a store. mgr is the manager the gate loaded,
 // nil when the gate was skipped; one is loaded if needed. Best-effort: a
 // failure is a warning on warn, since the bytes are already in S3. It
-// reports whether it recorded c, and saved it.
-func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) bool {
+// returns what the record came to: costRecorded once it recorded c, and
+// saved it.
+func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) costOutcome {
 	if c.projectID == "" && !budgetStoreExists() {
-		return false
+		return costUntracked
 	}
 	// #2754 review, round 2: bounded, and priced from the table once ctx
 	// ends (costRecordContexts).
@@ -1402,7 +1431,7 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 		var err error
 		if mgr, err = loadCostManager(store); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
-			return false
+			return costFailed
 		}
 	} else {
 		c.gate.record() // #2754 review, round 3: the gate's store is bounded too
@@ -1415,9 +1444,9 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 	usage = c.resumed.usage(locatedUsage(usage, c.location)) // #2199
 	if err := mgr.RecordCompletedUploadByClass(price, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
-		return false
+		return costFailed
 	}
-	return true
+	return costRecorded
 }
 
 // locatedUsage is a copy of usage with each class's Location set to
@@ -2963,7 +2992,7 @@ func heldRecorder(ctx context.Context, warn io.Writer, mgr *cost.Manager, c comp
 	}
 	return func(left []rootObject) bool {
 		c.usage = heldUsage(left, c.storageClass, c.location)
-		return recordCompletedCost(ctx, warn, mgr, c)
+		return recordCompletedCost(ctx, warn, mgr, c) == costRecorded
 	}
 }
 

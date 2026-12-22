@@ -248,9 +248,10 @@ Examples:
 			// #2275: each chunk billed at its class's minimum, where the run
 			// knows each one's size (MigrateResult.SmallObjects); it was billed
 			// on their average size, which bills a mix of sizes low.
+			recorded := costUntracked
 			if result.UploadID != "" {
 				// #2754 review, round 2: under runCtx, as upload's record is.
-				recordCompletedCost(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{
+				recorded = recordCompletedCost(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{
 					projectID: projectID, storageClass: storageClass, region: cfg.Region,
 					uploadID: result.UploadID, bytes: result.BytesUploaded, stored: result.StoredBytes, objects: result.ObjectsStored,
 					usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.BytesUploaded,
@@ -264,7 +265,7 @@ Examples:
 			// are its own.
 			late := held.release()
 			if late != nil && result.UploadID != "" {
-				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, result.UploadID, nil)
+				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, result.UploadID, recorded, nil)
 			} else if late != nil {
 				warnMigrateSignal(cmd.ErrOrStderr(), late, result, nil) // no upload, so nothing recorded
 			}

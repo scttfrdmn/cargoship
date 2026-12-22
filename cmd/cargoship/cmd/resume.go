@@ -292,7 +292,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			bytes := resumeRecordedBytes(pipe.GetManifest(), result, max(state.TotalBytes, result.TotalBytes))
 			stored := resumeRecordedStored(pipe.GetManifest(), result, result.StoredBytes())
 			// #2754 review, round 2: under runCtx, as upload's record is.
-			recordResumeCost(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{
+			recorded := recordResumeCost(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
 				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes, stored: stored,
 				usage: uploadClassUsage(state.StorageClass, result, bytes, stored), tags: tags,
@@ -301,7 +301,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			// #2710: recorded. #2754 review: a signal caught since the run
 			// stops it here, as upload's does, said once.
 			if late := held.release(); late != nil {
-				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, state.UploadID, nil)
+				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, state.UploadID, recorded, nil)
 			} else {
 				fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
 			}

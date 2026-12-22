@@ -40,11 +40,12 @@ import (
 // (cost.DeletedClass.Raw), where it isn't, so the close leaves the entry on
 // that basis, and a later reconcile books nothing deleted that wasn't
 // (#2115 review).
-func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost, result *pipeline.Result) {
+//
+// It returns what the record came to (costOutcome).
+func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost, result *pipeline.Result) costOutcome {
 	swept := minimumDurationDeleted(result)
 	if len(swept) == 0 || c.projectID == "" && !budgetStoreExists() {
-		recordCompletedCost(ctx, warn, mgr, c)
-		return
+		return recordCompletedCost(ctx, warn, mgr, c)
 	}
 	// #2754 review, round 2: bounded, and priced from the table once ctx
 	// ends, as recordCompletedCost's record is (costRecordContexts).
@@ -54,7 +55,7 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 		var err error
 		if mgr, err = loadCostManager(store); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
-			return
+			return costFailed
 		}
 	}
 	usage := slices.Clone(c.usage)
@@ -108,13 +109,14 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 		u.Small = plusDeleted(u.Small, fresh, measured, result.DeletedSmallIn(class))
 	}
 	c.usage = usage
-	if !recordCompletedCost(ctx, warn, mgr, c) {
-		return
+	if recorded := recordCompletedCost(ctx, warn, mgr, c); recorded != costRecorded {
+		return recorded
 	}
 	reps := recordEach(price, mgr, warn, []cost.AccrualDeletion{{UploadID: c.uploadID, Location: c.location,
 		Reason: cost.CloseDelete, Classes: classes}})
 	printDeletions(warn, warn, reps, "the objects the resume removed", "the resumed upload")
 	printOverruns(warn, mgr.BudgetOverruns(earlyDeletionBookings(reps)), "the early deletion it booked")
+	return costRecorded
 }
 
 // plusDeleted is the small objects of a class a resume's record counts what

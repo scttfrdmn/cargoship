@@ -123,13 +123,18 @@ func warnRunSignal(w io.Writer, sig os.Signal, id string, result *pipeline.Resul
 
 // warnStoppedAfterRecord warns on w that sig, which the run of upload id
 // caught without stopping it, arrived after the upload completed, which
-// stands, and that the run stopped once the upload's cost was recorded, as a
-// signal asks (#2754 review): without skipped, the steps it would have taken
-// next, each named with the command that takes it later, where one does. It
-// says nothing of --resume, which refuses an upload that is complete.
-func warnStoppedAfterRecord(w io.Writer, sig os.Signal, id string, skipped []string) {
-	_, _ = fmt.Fprintf(w, "⚠️  %s arrived after upload %s completed; the upload is complete, and its cost is recorded. "+
-		"The run stopped there", signalName(sig), id)
+// stands, and that the run stopped once the upload's cost record came to
+// recorded, as a signal asks (#2754 review): without skipped, the steps it
+// would have taken next, each named with the command that takes it later,
+// where one does. It says nothing of --resume, which refuses an upload that
+// is complete.
+//
+// #2754 review, round 3, 2: it said the cost was recorded whatever the
+// record came to. An upload with no project, and no budget store, has none,
+// and one that failed, as its warning says, recorded nothing.
+func warnStoppedAfterRecord(w io.Writer, sig os.Signal, id string, recorded costOutcome, skipped []string) {
+	_, _ = fmt.Fprintf(w, "⚠️  %s arrived after upload %s completed; %s. The run stopped there", signalName(sig), id,
+		recorded.said())
 	if len(skipped) == 0 {
 		_, _ = fmt.Fprintln(w)
 		return

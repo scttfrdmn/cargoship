@@ -10,6 +10,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -169,6 +170,63 @@ func TestWriters_ABudgetGatesStoreSavesAreBounded(t *testing.T) {
 			assert.Less(t, took, 30*time.Second, "the record's save wasn't bounded")
 			require.NoError(t, err, "the run's own exit code: %s", out)
 			assert.Contains(t, out, "cost tracking failed", "the run warns that its cost wasn't saved")
+			assert.Contains(t, out, "but its cost isn't recorded, as the warning above says. The run stopped there")
+		})
+	}
+}
+
+// lateRecordSaid is what the warning of a signal caught once an upload
+// completed says its cost record came to, by what it came to.
+var lateRecordSaid = map[string]string{
+	"recorded":  "the upload is complete, and its cost is recorded.",
+	"untracked": "the upload is complete, and no budget tracks its cost: it names no project, and there is no budget store.",
+	"failed":    "the upload is complete, but its cost isn't recorded, as the warning above says.",
+}
+
+// TestUpload_ALateSignalSaysWhatTheRecordCameTo pins the #2754 review,
+// round 3, 2. A signal caught once an upload completed stopped the run after
+// its cost record, and the warning said its cost is recorded, whatever the
+// record came to: an upload with no --project, and no budget store, isn't
+// recorded, and a record that failed, which its own warning says, recorded
+// nothing. The warning says what the record came to now. The run keeps its
+// own exit code.
+func TestUpload_ALateSignalSaysWhatTheRecordCameTo(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T)
+		args  []string
+	}{
+		{"recorded", useBudgetStore, []string{"--project", "p"}},
+		// --ignore-budget: no gate loads a store before the run.
+		{"untracked", useBudgetStore, []string{"--ignore-budget"}},
+		{"failed", func(t *testing.T) {
+			t.Helper()
+			path := filepath.Join(t.TempDir(), "budgets.json")
+			require.NoError(t, os.WriteFile(path, []byte("{not json"), 0o600))
+			t.Setenv("CARGOSHIP_BUDGET_STORE", path)
+		}, []string{"--project", "p", "--ignore-budget"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			tc.setup(t)
+			killed, _ := signalAfterRun(t, syscall.SIGTERM)
+			src := writeSourceTree(t, lostCostFiles)
+			prefix := fmt.Sprintf("late-record-said-2754-%d", time.Now().UnixNano())
+			out, err := e.upload(t, src, prefix, tc.args...)
+			ms := e.manifestsUnder(t, prefix)
+			require.Len(t, ms, 1, out)
+			require.False(t, killed(), out)
+			require.NoError(t, err, "the run's own exit code: %s", out)
+			assert.Contains(t, out, "⚠️  SIGTERM arrived after upload "+ms[0].UploadID+" completed; "+
+				lateRecordSaid[tc.name]+" The run stopped there")
+			for name, said := range lateRecordSaid {
+				if name != tc.name {
+					assert.NotContains(t, out, said)
+				}
+			}
+			if tc.name == "failed" {
+				assert.Contains(t, out, "⚠️  cost tracking skipped:", "the warning above")
+			}
 		})
 	}
 }

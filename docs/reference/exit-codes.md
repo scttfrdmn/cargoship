@@ -208,9 +208,11 @@ restore again later. See
   ([#2710](https://github.com/scttfrdmn/cargoship/issues/2710)): they hold
   the signal until the upload's cost is recorded, where it ended the
   process first and the cost went unrecorded, and then stop. They say once
-  that the upload is complete and its cost recorded, and name the steps
-  they didn't take, as `--dvc-auto`'s stage annotations, and
-  `--generate-dvc-files`, which `cargoship dvc export` writes later. The
+  that the upload is complete, and what its cost record came to: recorded,
+  tracked by no budget (no project, and no budget store), or failed, as its
+  warning says. They name the steps they didn't take, as `--dvc-auto`'s
+  stage annotations, and `--generate-dvc-files`, which `cargoship dvc
+  export` writes later. The
   record is bounded, its saves to a budget gate's `s3://` store too, and the
   signal cuts its live prices short: it is made at CargoShip's built-in
   prices, which it warns of. Since v0.55.0

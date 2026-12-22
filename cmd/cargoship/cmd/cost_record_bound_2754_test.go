@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"syscall"
 	"testing"
 	"time"
 
@@ -92,4 +94,27 @@ func TestGateContext(t *testing.T) {
 	})
 	var none *gateContext
 	none.record() // a record with no gate's manager
+}
+
+// TestWarnStoppedAfterRecord pins the #2754 review's round 3, 2: the warning
+// of a signal that stopped a run once its upload completed says what the
+// cost record came to. It said the cost is recorded whatever that was.
+func TestWarnStoppedAfterRecord(t *testing.T) {
+	for _, tc := range []struct {
+		recorded costOutcome
+		skipped  []string
+		want     string
+	}{
+		{costRecorded, nil, "⚠️  SIGTERM arrived after upload u completed; the upload is complete, and its cost is " +
+			"recorded. The run stopped there\n"},
+		{costUntracked, nil, "⚠️  SIGTERM arrived after upload u completed; the upload is complete, and no budget " +
+			"tracks its cost: it names no project, and there is no budget store. The run stopped there\n"},
+		{costFailed, []string{"its .dvc files (--generate-dvc-files)"}, "⚠️  SIGTERM arrived after upload u completed; " +
+			"the upload is complete, but its cost isn't recorded, as the warning above says. The run stopped there, " +
+			"without:\n   • its .dvc files (--generate-dvc-files)\n"},
+	} {
+		var buf bytes.Buffer
+		warnStoppedAfterRecord(&buf, syscall.SIGTERM, "u", tc.recorded, tc.skipped)
+		assert.Equal(t, tc.want, buf.String())
+	}
 }

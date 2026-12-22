@@ -1826,10 +1826,13 @@ Examples:
 			// #2754 review, round 2: under runCtx, which a signal the handler
 			// holds cancels, so the signal cuts the record's live prices
 			// short, and the record takes the table's (costRecordContexts).
+			recorded := costUntracked // #2754 review, round 3, 2
 			if dvcProject != "" {
-				recordUploadCost(runCtx, cmd, dvcProject, storageClass, region, location, result, uploadedBytes, uploadedStored, uploadTagMap, run)
+				recorded = recordUploadCost(runCtx, cmd, dvcProject, storageClass, region, location, result, uploadedBytes,
+					uploadedStored, uploadTagMap, run)
 			} else if budgetStoreExists() {
-				recordUploadCost(runCtx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored, nil, run)
+				recorded = recordUploadCost(runCtx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored,
+					nil, run)
 			}
 			// #1279: the result object --json prints.
 			setJSONResult := func() {
@@ -1846,7 +1849,7 @@ Examples:
 			// again (--dvc-auto) and exit 0. The files it left out, which the
 			// summary would follow with, still exit 1.
 			if late := held.release(); late != nil {
-				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, result.UploadID, uploadStepsLeft(uploadSteps{
+				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, result.UploadID, recorded, uploadStepsLeft(uploadSteps{
 					dvcAuto: dvcAuto, dvcFiles: generateDVCFiles, dvcDir: dvcOutputDir, source: absPath,
 					metrics: metricsCollector != nil, url: uploadURL(bucket, prefix, result.UploadID)}))
 				if !quiet {
@@ -4249,13 +4252,14 @@ func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, pref
 // cost.UploadLocation(bucket, prefix), which each class's accrual entry
 // records (#1472). resumed is, for an upload --resume, what the upload's
 // interrupted runs stored, which its entries book from the first run's
-// start (#2199); nil for a new upload.
+// start (#2199); nil for a new upload. It returns what the record came to
+// (costOutcome).
 func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region, location string, result *pipeline.Result,
-	bytes, stored int64, tags map[string]string, resumed *resumedRun) {
+	bytes, stored int64, tags map[string]string, resumed *resumedRun) costOutcome {
 	// #2043 review M1: a resume's, with the early deletion of what its sweep
 	// deleted (recordResumeCost). The callers record only with a project or
 	// into an existing budget store, as recordCompletedCost does.
-	recordResumeCost(ctx, cmd.ErrOrStderr(), nil, completedCost{projectID: projectID, storageClass: storageClass,
+	return recordResumeCost(ctx, cmd.ErrOrStderr(), nil, completedCost{projectID: projectID, storageClass: storageClass,
 		region: region, uploadID: result.UploadID, bytes: bytes, stored: stored, objects: result.StoredObjects(),
 		usage: uploadClassUsage(storageClass, result, bytes, stored), tags: tags, location: location, resumed: resumed}, result)
 }
