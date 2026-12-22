@@ -248,7 +248,8 @@ func (o uploadOwners) of(key string) (uploadAt, bool) {
 // that located holds (locatedOpenEntries), and false when located holds
 // none of them: an upload stored under another's root whose open entry
 // records its location, whose objects are its own (#2687). The record of a
-// deletion and the listing of a reconcile both take a key for it (#2694).
+// deletion and the listing of a reconcile both take a key for it (#2694),
+// a reconcile only once it has listed that location (runBudgetReconcile).
 func locatedWithin(uploads []uploadAt, outer int, located map[uploadAt]bool) (uploadAt, bool) {
 	for i := len(uploads) - 1; i > outer; i-- {
 		if located[uploads[i]] {

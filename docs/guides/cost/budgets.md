@@ -1417,8 +1417,14 @@ for the nested upload's manifest, so the ledger counted the nested upload
 twice. The first `reconcile --apply` of such a ledger cuts the nested
 upload's objects from A's entry as deleted, and closes the entry of A's for
 its manifest: where their class has a minimum duration, the cut books an
-early deletion that didn't happen, which errs high. One whose entry records
-no location (before v0.52.0) is still counted in A's. Every object under
+early deletion that didn't happen, which errs high. So does a run while the
+nested upload is still storing its objects, before its entry is recorded:
+that run counts them in A's, and the first `--apply` after the nested
+upload records its entry cuts them from A's again. One whose entry records
+no location (before v0.52.0) is still counted in A's, and so is one whose
+location the run can't list (S3 denied it): its objects stay counted in
+A's entry, and in its own, which errs high, and A's entry isn't cut by
+them. Every object under
 `uploads/<id>/` is data except cargoship's manifests, partial manifests
 (`manifest.partial*`) and compaction backups (`*.pre-compact.bak`). That
 covers a chunked upload's `shard-N/` chunks and a direct upload's files,
