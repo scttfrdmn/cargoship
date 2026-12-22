@@ -120,8 +120,11 @@ and refuses without it
 ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). When that
 default names its key by an alias, or names none (the AWS managed `aws/s3`
 key, which S3 reports a chunk under by the key's ARN), `balance --execute`
-also resolves it with `kms:DescribeKey` to compare, and refuses without that
-too, naming it.
+also resolves it with `kms:DescribeKey` to compare, once a run, and refuses
+without that too, naming it. A `balance --execute` that
+`--trust-plaintext-manifest` lets the manifest through reads the default too,
+to tell whether its new chunks would be stored as that manifest is, and
+refuses without it.
 
 Add these only if you use the matching features:
 

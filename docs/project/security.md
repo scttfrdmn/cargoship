@@ -716,8 +716,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   without the flag refuses it after as before. And balance doesn't write on
   data stored under a KMS key on a manifest a read refuses: `--execute`
   refuses it when `--trust-plaintext-manifest` let the manifest through, since
-  it writes its new chunks as the bucket stores objects by default. A run the
-  flag let nothing through is as one without it. A version the upload builds
+  it writes its new chunks as the bucket stores objects by default. Nor does
+  it write them apart from that manifest: such a run's `--execute` refuses
+  when the bucket's default is SSE-KMS or DSSE-KMS and the manifest isn't
+  stored with it under its key, as the new chunks would be under the key and
+  the manifest outside it, which every read after, and balance without the
+  flag, refuses. A run the flag let nothing through is as one without it. A version the upload builds
   on is read as `sync` reads it, under the rooted prefix too (#2486). One that
   can't be read is refused, as `sync` refuses it, and no flag gets past that.
 - **Chunks `balance` moves.** The guard judges an upload by a few of its
@@ -727,8 +731,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   the bucket stores objects by default, which it reads then
   (`s3:GetEncryptionConfiguration`), resolving a key that default names by an
   alias, or the AWS managed `aws/s3` key it stands for when it names none,
-  with `kms:DescribeKey`. A dry run says `--execute` would refuse, and exits
-  `1`. An upload whose first chunks are outside
+  with `kms:DescribeKey`, once a run. A dry run says `--execute` would refuse,
+  and exits `1`. An upload whose first chunks are outside
   KMS and the rest under a key, as a resume before v0.51.0 that added the key
   left one (#1527), had the rest rewritten outside the key, and the originals
   deleted.

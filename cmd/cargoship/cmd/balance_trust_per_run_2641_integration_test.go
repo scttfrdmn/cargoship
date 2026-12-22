@@ -103,6 +103,14 @@ func TestBalance_AFlagThatTrustsNothingChangesNothing(t *testing.T) {
 // and its manifest stored as the bucket stores objects by default, under its
 // KMS key since: a manifest a read took as genuine only on request, stored as
 // CargoShip stores a genuine one.
+//
+// Round 6, 3: the run stored the manifest as it was, outside KMS, and wrote
+// its new chunks as the bucket stores objects by default, under that key:
+// every read after, and a balance without the flag, refused the upload, for
+// data under a key its manifest isn't stored under. --execute refuses such a
+// run now, exit 1, with nothing changed, and names the bucket's default; a
+// dry run says it would. With the bucket's default SSE-S3, the run balances
+// it, and stores the manifest as it was.
 func TestBalance_ATrustedRunStoresTheManifestAsItWasStored(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -136,6 +144,26 @@ func TestBalance_ATrustedRunStoresTheManifestAsItWasStored(t *testing.T) {
 	alg, _ := e.manifestSSE2614(t, prefix, child)
 	require.NotEqual(t, "aws:kms", alg, "the test needs the manifest stored outside KMS")
 
+	before, etag := e.keys(t, prefix), e.manifestETag2641(t, prefix, child)
+	out, err = e.balance(t, prefix, child, nil, "--dry-run", "--threshold", "1.01", "--trust-plaintext-manifest")
+	t.Log(out)
+	require.Error(t, err, "a dry run says --execute would be refused:\n%s", out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.Contains(t, out, "⛔ This balance --execute would be REFUSED: refusing to balance "+child)
+	assert.Contains(t, out, "SSE-KMS under "+key)
+	out, err = e.balance(t, prefix, child, nil, "--execute", "--yes", "--threshold", "1.01",
+		"--trust-plaintext-manifest")
+	t.Log(out)
+	require.Error(t, err, "its new chunks would be under the bucket's key, and its manifest outside it:\n%s", out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "refusing to balance "+child+", so nothing was changed")
+	assert.ErrorContains(t, err, "writes its new chunks as the bucket stores objects by default, SSE-KMS under "+key)
+	assert.Equal(t, before, e.keys(t, prefix), "nothing written or deleted")
+	assert.Equal(t, etag, e.manifestETag2641(t, prefix, child), "the manifest is as it was")
+
+	// With the bucket's default SSE-S3, the new chunks are stored as the
+	// manifest is.
+	e.defaultSSES32641(t)
 	out, err = e.balance(t, prefix, child, nil, "--execute", "--yes", "--threshold", "1.01",
 		"--trust-plaintext-manifest")
 	t.Log(out)
@@ -143,9 +171,29 @@ func TestBalance_ATrustedRunStoresTheManifestAsItWasStored(t *testing.T) {
 	assert.Contains(t, out, "trusted on request")
 	assert.NotContains(t, out, "No files to move", "the test needs a balance that moves files")
 	after, _ := e.manifestSSE2614(t, prefix, child)
-	assert.Equal(t, alg, after, "stored as it was, not under the bucket's key")
+	assert.Equal(t, alg, after, "stored as it was")
 	out, err = e.balance(t, prefix, child, nil, "--dry-run", "--threshold", "1.01")
 	assert.Error(t, err, "a read without the flag refuses it as before:\n%s", out)
+}
+
+// manifestETag2641 is the ETag of the stored manifest of upload id at
+// prefix, as manifestETag, which only a unix build has.
+func (e *uploadEmulator) manifestETag2641(t *testing.T, prefix, id string) string {
+	t.Helper()
+	head, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ))})
+	require.NoError(t, err)
+	return aws.ToString(head.ETag)
+}
+
+// defaultSSES32641 makes SSE-S3 the bucket's default encryption.
+func (e *uploadEmulator) defaultSSES32641(t *testing.T) {
+	t.Helper()
+	_, err := e.s3.PutBucketEncryption(context.Background(), &s3.PutBucketEncryptionInput{Bucket: aws.String(e.bucket),
+		ServerSideEncryptionConfiguration: &s3types.ServerSideEncryptionConfiguration{Rules: []s3types.ServerSideEncryptionRule{{
+			ApplyServerSideEncryptionByDefault: &s3types.ServerSideEncryptionByDefault{
+				SSEAlgorithm: s3types.ServerSideEncryptionAes256}}}}})
+	require.NoError(t, err)
 }
 
 // TestBalance_RefusesToMoveChunksOutOfAKey pins the #2641 review, round 4,

@@ -225,7 +225,7 @@ func (e *uploadEmulator) rebalanceRead(m *manifest.Manifest, src manifest.Manife
 	c.SetIn(strings.NewReader(""))
 	c.SetOut(&out)
 	c.SetErr(&out)
-	err := runRebalancing(context.Background(), c, m, src, e.s3, e.kms, e.bucket, prefix, id, false)
+	err := runRebalancing(context.Background(), c, m, src, e.s3, e.kms, e.bucket, prefix, id, false, nil)
 	return out.String(), err
 }
 

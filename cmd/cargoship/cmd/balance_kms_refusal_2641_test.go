@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
@@ -148,7 +150,7 @@ func TestRefuseMoveOutOfKMS(t *testing.T) {
 			for _, k := range tc.chunks {
 				sources = append(sources, pipeline.SourceChunk{Key: k})
 			}
-			err := refuseMoveOutOfKMS(context.Background(), c, tc.kms, "b", "u", sources)
+			err := refuseMoveOutOfKMS(context.Background(), c, newKeyResolver(tc.kms), "b", "u", sources)
 			assert.Equal(t, tc.defReads, c.defReads, "the default is read only for a chunk under a KMS key, once")
 			if tc.refused == "" {
 				assert.NoError(t, err)
@@ -157,6 +159,144 @@ func TestRefuseMoveOutOfKMS(t *testing.T) {
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "refusing to balance u, so nothing was changed")
 			assert.Contains(t, err.Error(), tc.refused)
+		})
+	}
+}
+
+// counting2641 resolves each alias of arns to its ARN, and counts the
+// kms:DescribeKey calls it answers.
+type counting2641 struct {
+	arns  map[string]string
+	calls map[string]int
+}
+
+// DescribeKey returns the ARN of the alias in.KeyId names.
+func (d *counting2641) DescribeKey(_ context.Context, in *kms.DescribeKeyInput, _ ...func(*kms.Options)) (
+	*kms.DescribeKeyOutput, error) {
+	id := aws.ToString(in.KeyId)
+	d.calls[id]++
+	arn, ok := d.arns[id]
+	if !ok {
+		return nil, &kmstypes.NotFoundException{Message: aws.String("no such key")}
+	}
+	return &kms.DescribeKeyOutput{KeyMetadata: &kmstypes.KeyMetadata{Arn: aws.String(arn)}}, nil
+}
+
+// TestRefuseMoveOutOfKMS_ResolvesEachKeyOnce pins the #2641 review, round 6,
+// 2: refuseMoveOutOfKMS resolved the bucket default's key, an alias or the
+// AWS managed aws/s3, with kms:DescribeKey for each chunk under a KMS key it
+// moves files out of, so 5000 chunks made 5000 calls, and KMS throttling
+// them refused the balance. Each key is resolved once a run.
+func TestRefuseMoveOutOfKMS_ResolvesEachKeyOnce(t *testing.T) {
+	const (
+		awsS3ARN = "arn:aws:kms:us-west-2:111122223333:key/5555eeee-0000-0000-0000-000000000005"
+		dataARN  = "arn:aws:kms:us-west-2:111122223333:key/6666ffff-0000-0000-0000-000000000006"
+		alias    = "alias/cargoship-test-2641"
+	)
+	kmsAlg := types.ServerSideEncryptionAwsKms
+	for _, tc := range []struct {
+		name  string
+		def   *types.ServerSideEncryptionByDefault
+		under string
+		asked string
+	}{
+		{name: "the AWS managed key, which the default names by none", under: awsS3ARN, asked: awsManagedS3Key,
+			def: &types.ServerSideEncryptionByDefault{SSEAlgorithm: kmsAlg}},
+		{name: "a key the default names by an alias", under: dataARN, asked: alias,
+			def: &types.ServerSideEncryptionByDefault{SSEAlgorithm: kmsAlg, KMSMasterKeyID: aws.String(alias)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			heads := map[string]*s3.HeadObjectOutput{}
+			var sources []pipeline.SourceChunk
+			for i := range 50 {
+				k := fmt.Sprintf("p/uploads/u/shard-%d/chunk-%d.tar.zst", i%4, i)
+				heads[k] = &s3.HeadObjectOutput{ServerSideEncryption: kmsAlg, SSEKMSKeyId: aws.String(tc.under)}
+				sources = append(sources, pipeline.SourceChunk{Key: k})
+			}
+			d := &counting2641{arns: map[string]string{awsManagedS3Key: awsS3ARN, alias: dataARN},
+				calls: map[string]int{}}
+			c := &chunkS3For2641{heads: heads, def: tc.def}
+			require.NoError(t, refuseMoveOutOfKMS(context.Background(), c, newKeyResolver(d), "b", "u", sources))
+			assert.Equal(t, map[string]int{tc.asked: 1}, d.calls, "one kms:DescribeKey for the one key, of 50 chunks")
+		})
+	}
+}
+
+// canceled2641 is a balanceChunkReader whose every request fails as a
+// cancelled run's does.
+type canceled2641 struct{ *chunkS3For2641 }
+
+// HeadObject fails as a cancelled request does.
+func (canceled2641) HeadObject(context.Context, *s3.HeadObjectInput, ...func(*s3.Options)) (*s3.HeadObjectOutput,
+	error) {
+	return nil, &smithy.CanceledError{Err: context.Canceled}
+}
+
+// TestRefuseMoveOutOfKMS_ACancelIsTheRuns pins the #2641 review, round 6, 1:
+// refuseMoveOutOfKMS formatted the failure of a HEAD with %v, which dropped
+// context.Canceled, so a signal during its HEADs was reported as a refusal,
+// exit 1, not as the run's interruption.
+func TestRefuseMoveOutOfKMS_ACancelIsTheRuns(t *testing.T) {
+	err := refuseMoveOutOfKMS(context.Background(), canceled2641{&chunkS3For2641{}}, newKeyResolver(nil), "b", "u",
+		[]pipeline.SourceChunk{{Key: "p/uploads/u/shard-0/chunk-0.tar.zst"}})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+// TestRefuseSplitStorage pins the #2641 review, round 6, 3: a run a trust
+// flag let the manifest through stores it again as it is stored, and writes
+// its new chunks as the bucket stores objects by default. Under a KMS key
+// the manifest isn't stored under, every read after refused the upload, and
+// so did balance without the flag. --execute refuses, before it writes.
+func TestRefuseSplitStorage(t *testing.T) {
+	const (
+		k1       = "arn:aws:kms:us-west-2:111122223333:key/1111aaaa-0000-0000-0000-000000000001"
+		k2       = "arn:aws:kms:us-west-2:111122223333:key/2222bbbb-0000-0000-0000-000000000002"
+		awsS3ARN = "arn:aws:kms:us-west-2:111122223333:key/5555eeee-0000-0000-0000-000000000005"
+		alias    = "alias/cargoship-test-2641"
+	)
+	kmsAlg := types.ServerSideEncryptionAwsKms
+	sses3 := &manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAes256}
+	under := func(k string) *manifest.StoredSSE { return &manifest.StoredSSE{Algorithm: kmsAlg, KMSKeyID: k} }
+	defKey := func(k string) *types.ServerSideEncryptionByDefault {
+		return &types.ServerSideEncryptionByDefault{SSEAlgorithm: kmsAlg, KMSMasterKeyID: aws.String(k)}
+	}
+	for _, tc := range []struct {
+		name     string
+		as       *manifest.StoredSSE
+		def      *types.ServerSideEncryptionByDefault
+		defErr   error
+		refused  string // what the refusal says; "" for none
+		defReads int
+	}{
+		{name: "a run no flag let the manifest through", as: nil, def: defKey(k1)},
+		{name: "SSE-S3, the default SSE-S3", as: sses3, defReads: 1,
+			def: &types.ServerSideEncryptionByDefault{SSEAlgorithm: types.ServerSideEncryptionAes256}},
+		{name: "SSE-S3, the default under a key", as: sses3, def: defKey(k1), defReads: 1,
+			refused: "stores again as it is stored, SSE-S3, and it writes its new chunks as the bucket stores objects " +
+				"by default, SSE-KMS under " + k1},
+		{name: "under one key, the default under another", as: under(k2), def: defKey(k1), defReads: 1,
+			refused: "SSE-KMS under " + k2},
+		{name: "under the key the default names", as: under(k1), def: defKey(k1), defReads: 1},
+		{name: "under the key the default names by an alias", as: under(k1), def: defKey(alias), defReads: 1},
+		{name: "under the AWS managed key, the default it", as: under(awsS3ARN), defReads: 1,
+			def: &types.ServerSideEncryptionByDefault{SSEAlgorithm: kmsAlg}},
+		{name: "a default that can't be read", as: sses3, defReads: 1,
+			defErr:  &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"},
+			refused: "s3:GetEncryptionConfiguration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &chunkS3For2641{def: tc.def, defErr: tc.defErr}
+			d := &counting2641{arns: map[string]string{awsManagedS3Key: awsS3ARN, alias: k1}, calls: map[string]int{}}
+			err := refuseSplitStorage(context.Background(), c, newKeyResolver(d), "b", "u", tc.as)
+			assert.Equal(t, tc.defReads, c.defReads)
+			if tc.refused == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.ErrorContains(t, err, "refusing to balance u, so nothing was changed")
+			assert.ErrorContains(t, err, tc.refused)
 		})
 	}
 }

@@ -137,8 +137,12 @@ read without the flag refuses it after as before (refused, exit 1, where S3
 reports no encryption for that manifest, which a dry run says too), and --execute refuses an
 upload whose data is stored under a KMS key when --trust-plaintext-manifest
 let its manifest through, as it would write its new chunks as the bucket
-stores objects by default. A run the flag lets nothing through is as one
-without it. A version the upload builds on that a release before v0.44.0
+stores objects by default. So does --execute such a run when that default is
+SSE-KMS or DSSE-KMS and the manifest isn't stored with it under its key: its
+new chunks would be under the key and its manifest outside it, which every
+read after, and balance without the flag, refuses. It reads the default then
+(s3:GetEncryptionConfiguration), and a dry run says --execute would refuse,
+exit 1. A run the flag lets nothing through is as one without it. A version the upload builds on that a release before v0.44.0
 stored under /PREFIX/uploads/ is read there, as sync reads it; one that
 can't be read at all is refused, as sync refuses it, and no flag gets past
 that: store that version's manifest again, or write a full version (sync
@@ -151,7 +155,7 @@ under a KMS key its new chunks wouldn't be stored under: it writes them as
 the bucket stores objects by default, which it reads then
 (s3:GetEncryptionConfiguration), and resolves a key that default names by an
 alias, or the AWS managed key aws/s3 it stands for when it names none, with
-kms:DescribeKey, to compare. The guard judges an upload by a few of its
+kms:DescribeKey, once a run, to compare. The guard judges an upload by a few of its
 objects, and an upload whose first chunks are outside KMS and the rest under
 a key, as a resume before v0.51.0 that added the key left one, had the rest
 rewritten outside the key. A dry run says --execute would refuse, and exits
