@@ -723,6 +723,35 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   removed, whose objects the version it compacted names, and is deleted;
   prune asks that again just before it deletes. Such a root could also be a
   run's that hasn't saved its first manifest, which nothing tells apart.
+- **What `lifecycle tag-existing` tags.** Every lifecycle rule that selects
+  the chunk tag transitions or expires what carries it, and tag-existing tags
+  what the manifests under the prefix name. Before v0.55.0 it tagged every
+  key a manifest names, and a chunk's pre-#1637 key when the chunk isn't at
+  its own, so a manifest planted under the prefix with `s3:PutObject` alone
+  had the operator's tag-existing tag any object under the prefix, or, from a
+  bucket root, any object of the bucket, and exit `0`
+  ([#2770](https://github.com/scttfrdmn/cargoship/issues/2770)). Since
+  v0.55.0, before it tags anything, in a dry run too, it refuses (exit `1`)
+  when an object it would tag is outside the `uploads/<id>/` of every upload
+  whose manifest it read and S3 stores it there, at the key a manifest names
+  or at another key restore reads it at: in no upload's root, another
+  upload's manifest object, or in the root of an upload whose manifest is
+  stored there, at any depth. The refusal names the first object, quoted,
+  and each. A chunk's pre-#1637 key outside those roots is refused as any
+  other, with no exemption for the layout of a balance before #1637
+  ([#2769](https://github.com/scttfrdmn/cargoship/issues/2769)): a planted
+  manifest places that key by the prefix and bucket it records. A direct
+  upload before v0.31.0 stored each file at `<prefix>/<path>`, and a
+  `balance --execute` of a release from v0.42.0 to v0.51.1 stored the chunks
+  it made at that key, under the prefix `uploads` or in a bucket named
+  `uploads`: once you have checked that the manifests are genuine,
+  `--allow-outside-objects` tags those in no upload's root and names each.
+  An object that already carries the tag refuses nothing, so a later run
+  needs no flag. No flag tags another upload's object: it is reported as
+  failed, and the rest are tagged. One in the `uploads/<id>/` of another
+  upload under the prefix whose root holds no manifest is taken for a
+  version a prune removed, whose objects the version it compacted names,
+  and is tagged, as prune deletes it.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
   version that builds on a version whose manifest is encrypted is judged against

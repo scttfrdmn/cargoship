@@ -1,0 +1,133 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// unlistedTagging is a fakeTagging whose every LIST fails.
+type unlistedTagging struct{ *fakeTagging }
+
+func (unlistedTagging) ListObjectsV2(context.Context, *s3.ListObjectsV2Input, ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	return nil, errors.New("SlowDown")
+}
+
+// TestJudgeTaggedOutside pins #2770: tag-existing judges, before it tags
+// anything, each object the manifests name that it would tag outside the
+// roots of the uploads whose manifests it read, where S3 stores it. One in
+// no upload's root, or another upload's, refuses the run; with
+// --allow-outside-objects the first is tagged and named, and the other
+// kept. One in the root of an upload of the prefix that holds no manifest, a
+// pruned version's, one that already carries the tag, and one S3 doesn't
+// store refuse nothing.
+func TestJudgeTaggedOutside(t *testing.T) {
+	const prefix = "p"
+	chunk := map[string]string{lifecycle.ChunkTagKey: lifecycle.ChunkTagValue}
+	m := func(id string, keys ...string) *manifest.Manifest {
+		mf := &manifest.Manifest{UploadID: id, Bucket: "b", Prefix: prefix}
+		for _, k := range keys {
+			mf.Chunks = append(mf.Chunks, manifest.ChunkEntry{S3Key: k})
+		}
+		return mf
+	}
+	for _, tc := range []struct {
+		name     string
+		ms       []*manifest.Manifest
+		stored   map[string]map[string]string
+		unlisted bool
+		allow    bool
+		// refused is the start of the refusal, "" for none; outside the
+		// keys tagged outside the roots, and kept the key whose object is
+		// kept with why.
+		refused, keptKey, kept string
+		outside                []string
+	}{
+		{name: "inside the roots", ms: []*manifest.Manifest{m("u1", "uploads/u1/shard-0/chunk-0.tar.zst")},
+			stored: map[string]map[string]string{"p/uploads/u1/shard-0/chunk-0.tar.zst": {}}},
+		{name: "a pruned version's root, which holds no manifest",
+			ms:     []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")},
+			stored: map[string]map[string]string{"p/uploads/u1/shard-0/chunk-0.tar.zst": {}}},
+		{name: "another upload's root, which holds its manifest",
+			ms: []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")},
+			stored: map[string]map[string]string{"p/uploads/u1/shard-0/chunk-0.tar.zst": {},
+				"p/uploads/u1/manifest.json.gz": {}},
+			refused: `the first "s3://b/p/uploads/u1/shard-0/chunk-0.tar.zst"`},
+		{name: "another upload's root, with the flag",
+			ms: []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")},
+			stored: map[string]map[string]string{"p/uploads/u1/shard-0/chunk-0.tar.zst": {},
+				"p/uploads/u1/manifest.json.gz": {}},
+			allow: true, keptKey: "p/uploads/u1/shard-0/chunk-0.tar.zst", kept: "may be another upload's (one is stored at p/uploads/u1/)"},
+		{name: "in no upload's root", ms: []*manifest.Manifest{m("u1", "notes/x")},
+			stored:  map[string]map[string]string{"p/notes/x": {}},
+			refused: `the first "s3://b/p/notes/x"`},
+		{name: "in no upload's root, with the flag", ms: []*manifest.Manifest{m("u1", "notes/x")},
+			stored: map[string]map[string]string{"p/notes/x": {}}, allow: true, outside: []string{"p/notes/x"}},
+		{name: "already tagged", ms: []*manifest.Manifest{m("u1", "notes/x")},
+			stored: map[string]map[string]string{"p/notes/x": chunk}},
+		{name: "not stored", ms: []*manifest.Manifest{m("u1", "notes/x")}, stored: map[string]map[string]string{}},
+		{name: "a root that can't be listed", ms: []*manifest.Manifest{m("u1", "sub/uploads/u9/x")},
+			stored: map[string]map[string]string{"p/sub/uploads/u9/x": {}}, unlisted: true,
+			keptKey: "p/sub/uploads/u9/x", kept: "can't check whether another upload stores it: list s3://b/p/sub/uploads/u9/manifest.: SlowDown"},
+		{name: "a rooted upload's own rooted root",
+			ms:     []*manifest.Manifest{{UploadID: "u1", Bucket: "b", Prefix: "/p", Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u1/shard-0/chunk-0.tar.zst"}}}},
+			stored: map[string]map[string]string{"/p/uploads/u1/shard-0/chunk-0.tar.zst": {}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeTagging{tags: tc.stored}
+			var api objectTaggingAPI = f
+			if tc.unlisted {
+				api = unlistedTagging{f}
+			}
+			objects := dataObjectKeys(tc.ms, prefix)
+			judged, outside, err := judgeTaggedOutside(context.Background(), api, "b", prefix, tc.ms, objects, tc.allow)
+			assert.Empty(t, f.puts, "nothing is tagged")
+			if tc.refused != "" {
+				require.Error(t, err)
+				assert.ErrorContains(t, err, "refusing to tag the data objects under s3://b/p, so nothing was tagged")
+				assert.ErrorContains(t, err, tc.refused)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.outside, outside)
+			require.Len(t, judged, len(objects))
+			for _, o := range judged {
+				if o.key == tc.keptKey {
+					assert.Contains(t, o.kept, tc.kept)
+					continue
+				}
+				assert.Empty(t, o.kept, "%s", o.key)
+			}
+		})
+	}
+}
+
+// TestTagDataObject_TagsWhereItWasJudged: an object judgeTaggedOutside
+// located is tagged at the key it found it at, without reading again, and
+// one it kept isn't tagged (#2770).
+func TestTagDataObject_TagsWhereItWasJudged(t *testing.T) {
+	f := &fakeTagging{tags: map[string]map[string]string{"p/uploads/u1/a": {}, "p/notes/x": {}}}
+	stored := manifest.NewStoredUploads(f, "b")
+	l := locateDataObject(context.Background(), f, "b", dataObject{key: "p/uploads/u1/a"})
+	require.NoError(t, l.err)
+	// Gone from where it was judged: not looked for again.
+	delete(f.tags, "p/uploads/u1/a")
+	_, err := tagDataObject(context.Background(), f, stored, "b", dataObject{key: "p/uploads/u1/a", alts: []string{"p/notes/x"},
+		located: &l}, false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p/uploads/u1/a"}, f.puts, "tagged where it was judged, not at another key")
+
+	f.puts = nil
+	_, err = tagDataObject(context.Background(), f, stored, "b", dataObject{key: "p/notes/x", kept: "kept"}, false)
+	require.EqualError(t, err, "kept")
+	assert.Empty(t, f.puts)
+	assert.Empty(t, f.tags["p/notes/x"][lifecycle.ChunkTagKey], fmt.Sprint(f.tags))
+}

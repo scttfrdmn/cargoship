@@ -712,6 +712,11 @@ func TestChunkKeys1637_RestorePreflightTriesEveryLocation(t *testing.T) {
 // TestChunkKeys1637_TagExistingFindsPriorLocations: lifecycle tag-existing
 // tagged each object at its current key only, so it failed on an object a
 // writer before #1637 stored where that resolution named it.
+//
+// #2770: such a key is outside the upload's root, where a planted manifest
+// places any object, so tag-existing refuses it until
+// --allow-outside-objects is given, once: an object that carries the tag
+// refuses nothing.
 func TestChunkKeys1637_TagExistingFindsPriorLocations(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -733,8 +738,17 @@ func TestChunkKeys1637_TagExistingFindsPriorLocations(t *testing.T) {
 			at := tt.prior(t, e, m)
 
 			out, err := e.tagExisting(t, prior1637)
+			require.Error(t, err, out)
+			assert.ErrorContains(t, err, fmt.Sprintf("the first %q", "s3://"+e.bucket+"/"+at))
+			assert.ErrorContains(t, err, "--allow-outside-objects")
+			assert.Empty(t, e.tags(t, at)[lifecycle.ChunkTagKey], "%s must not be tagged without the flag", at)
+
+			out, err = e.tagExisting(t, prior1637, "--allow-outside-objects")
 			require.NoError(t, err, out)
 			assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, at)[lifecycle.ChunkTagKey], "%s must be tagged:\n%s", at, out)
+
+			out, err = e.tagExisting(t, prior1637)
+			require.NoError(t, err, "tagged, it refuses nothing:\n%s", out)
 		})
 	}
 }
@@ -751,9 +765,16 @@ func TestChunkKeys1637_TagExistingKeepsOffAnotherUploadsObject(t *testing.T) {
 	copies := e.copyToRoot(t, m.UploadID)
 	e.deleteKeys(t, chunkKeysOf(e.keys(t, prior1637+"/uploads/"+m.UploadID))...)
 
-	out, _ := e.tagExisting(t, prior1637)
-	for _, k := range chunkKeysOf(copies) {
-		assert.Empty(t, e.tags(t, k)[lifecycle.ChunkTagKey], "%s is the copy's, and must not be tagged:\n%s", k, out)
+	// #2770: outside the upload's root, so refused without the flag, and
+	// never tagged with it.
+	out, err := e.tagExisting(t, prior1637)
+	require.Error(t, err, out)
+	assert.ErrorContains(t, err, "the root of an upload whose manifest is stored there")
+	for _, args := range [][]string{nil, {"--allow-outside-objects"}} {
+		out, _ = e.tagExisting(t, prior1637, args...)
+		for _, k := range chunkKeysOf(copies) {
+			assert.Empty(t, e.tags(t, k)[lifecycle.ChunkTagKey], "%v: %s is the copy's, and must not be tagged:\n%s", args, k, out)
+		}
 	}
 	assert.Contains(t, out, "may be another upload's", "tag-existing says why it didn't tag it")
 }

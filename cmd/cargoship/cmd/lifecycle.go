@@ -3,10 +3,12 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -735,11 +737,15 @@ type tagExistingReport struct {
 	KeptCleanedCopies          []string `json:"kept_cleaned_copies,omitempty"`
 	CleanedCopyErrors          []string `json:"cleaned_copy_errors,omitempty"`
 	copyListFailures           []string
+	// OutsideObjects are the keys of the objects outside the roots of the
+	// uploads here, in no upload's root, that --allow-outside-objects tags,
+	// or would in a dry run (#2770). They are counted among Objects.
+	OutsideObjects []string `json:"outside_objects,omitempty"`
 }
 
 func newLifecycleTagExistingCmd() *cobra.Command {
 	var region string
-	var dryRun, asJSON bool
+	var dryRun, asJSON, allowOutside bool
 	cmd := &cobra.Command{
 		Use:   "tag-existing S3_URL",
 		Short: "Tag the chunks of existing archives so lifecycle templates tier them",
@@ -755,6 +761,25 @@ is encrypted) and tags only the chunk and direct-mode objects the manifest
 references, resolved against the prefix the manifest was read from. Manifests
 are never tagged. Tags already on an object are kept. Objects that already carry
 the tag are left alone, so running it again is safe.
+
+Before it tags anything, in a dry run too, it refuses, exits 1, and names each
+object, when one it would tag is outside the uploads/<id>/ of every upload whose
+manifest it read and S3 stores it there, at the key a manifest names or at
+another key restore reads it at, such as the key a release before #1637 read a
+chunk at (https://github.com/scttfrdmn/cargoship/issues/2770): in no upload's
+root, another upload's manifest object, or in the root of an upload whose
+manifest is stored there, at any depth. A manifest planted under the prefix by
+anyone who may write there can name any object of the bucket, and every
+lifecycle rule that selects the tag transitions or expires what carries it. A
+direct upload before v0.31.0 stored each file at <prefix>/<path>, and a
+balance --execute of a release from v0.42.0 to v0.51.1 stored the chunks it
+made at the key such a release read them at, under the prefix "uploads" or in
+a bucket named "uploads": once you have checked that the manifests are
+genuine, --allow-outside-objects tags those in no upload's root, and names
+each. It never tags another upload's: it reports each as failed, and tags the
+rest. One in the uploads/<id>/ of another upload here whose root holds no
+manifest is an upload's a prune deleted, which a version that prune compacted
+names, and is tagged. One that already carries the tag refuses nothing.
 
 Under a prefix with an interior // or a . or .. segment, it also tags the copy
 of each direct-mode file that a resume kept where a direct upload before
@@ -800,7 +825,14 @@ Examples:
 			for _, u := range unreadable {
 				report.UnreadableUploads = append(report.UnreadableUploads, fmt.Sprintf("%s: %v", u.UploadID, u.Err))
 			}
-			tagExistingObjects(ctx, s3Client, bucket, dataObjectKeys(manifests, prefix), dryRun, report)
+			// #2770: judged before anything is tagged, in a dry run too.
+			objects, outside, err := judgeTaggedOutside(ctx, s3Client, bucket, prefix, manifests,
+				dataObjectKeys(manifests, prefix), allowOutside)
+			if err != nil {
+				return err
+			}
+			report.OutsideObjects = outside
+			tagExistingObjects(ctx, s3Client, bucket, objects, dryRun, report)
 
 			if err := printTagExistingReport(cmd.OutOrStdout(), report, asJSON); err != nil {
 				return err
@@ -811,6 +843,7 @@ Examples:
 	cmd.Flags().StringVar(&region, "region", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Report what would be tagged without changing any tags")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Print the report as JSON")
+	cmd.Flags().BoolVar(&allowOutside, "allow-outside-objects", false, allowOutsideTagFlagHelp)
 	return cmd
 }
 
@@ -829,6 +862,12 @@ Examples:
 // key is in when key is a copy of a direct file a resume kept there
 // (manifest.CleanedCopyKey), with cleaned set, and nested whether it is in an
 // upload root below the upload's own there.
+//
+// #2770: by are the uploads whose manifests name key, and prior is its
+// PriorObjectKey (#1637), "" for none. located is where judgeTaggedOutside
+// found it, for one it judged, which tagDataObject tags it at, and kept why
+// it is not tagged at all: another upload's, outside the roots of the
+// uploads here.
 type dataObject struct {
 	key          string
 	alts         []string
@@ -837,6 +876,10 @@ type dataObject struct {
 	root         bool
 	copyRoot     string
 	nested       bool
+	by           []string
+	prior        string
+	located      *locatedObject
+	kept         string
 }
 
 // dataObjectKeys returns the distinct data objects the manifests reference:
@@ -851,21 +894,33 @@ type dataObject struct {
 // tagExistingObjects tags only those stored, under #2088 review H1's binding.
 func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []dataObject {
 	seen := make(map[string]bool)
+	named := make(map[string]int) // the index in objects of each key, #2770
 	var objects []dataObject
-	add := func(at *manifest.ObjectKeys, raw string) {
+	add := func(m *manifest.Manifest, at *manifest.ObjectKeys, raw string) {
 		if raw == "" {
 			return
 		}
 		k := at.Key(raw)
+		if i, ok := named[k]; ok {
+			if !slices.Contains(objects[i].by, m.UploadID) {
+				objects[i].by = append(objects[i].by, m.UploadID)
+			}
+			return
+		}
 		if k == "" || seen[k] || isManifestObjectKey(k) {
 			return
 		}
 		seen[k] = true
-		o := dataObject{key: k, cleaned: at.InCleanedPrefix(k), own: at.OwnObjectInCleanedPrefix(k), root: at.CompactedRootFile(k)}
+		named[k] = len(objects)
+		o := dataObject{key: k, cleaned: at.InCleanedPrefix(k), own: at.OwnObjectInCleanedPrefix(k), root: at.CompactedRootFile(k),
+			by: []string{m.UploadID}}
 		for _, alt := range at.Alternates(k) {
 			if !isManifestObjectKey(alt) {
 				o.alts = append(o.alts, alt)
 			}
+		}
+		if prior, ok := at.PriorObjectKey(k); ok && slices.Contains(o.alts, prior) {
+			o.prior = prior
 		}
 		if twin, ok := manifest.LegacySlashedKey(readPrefix, k); ok {
 			o.twin = twin
@@ -875,10 +930,10 @@ func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []dataObj
 	for _, m := range manifests {
 		at := manifest.NewObjectKeys(m, readPrefix)
 		for _, c := range m.Chunks {
-			add(at, c.S3Key)
+			add(m, at, c.S3Key)
 		}
 		for _, f := range m.Files {
-			add(at, f.S3Key)
+			add(m, at, f.S3Key)
 		}
 	}
 	for _, m := range manifests {
@@ -1050,7 +1105,14 @@ func storedCopies(ctx context.Context, api objectTaggingAPI, stored *manifest.St
 // #2689 review, 3: nor is a file of an upload a prune merged into a
 // compacted version (o.root): a manifest planted under the prefix as typed
 // can claim that upload's root.
+//
+// #2770: one judgeTaggedOutside judged is tagged where it found it
+// (o.located), which it judged, and not where it may be by now; one it
+// kept (o.kept) isn't tagged.
 func tagDataObject(ctx context.Context, api objectTaggingAPI, stored *manifest.StoredUploads, bucket string, o dataObject, dryRun bool) (bool, error) {
+	if o.kept != "" {
+		return false, errors.New(o.kept)
+	}
 	if o.root {
 		return false, fmt.Errorf("stored by a release before v0.52.0 under the prefix with its // or . or .. collapsed, "+
 			"and not tagged at %s: it is a file of an upload a prune before v0.52.0 merged into a version it "+
@@ -1061,9 +1123,13 @@ func tagDataObject(ctx context.Context, api objectTaggingAPI, stored *manifest.S
 			"and not tagged at %s: the object there may be another upload's (its key is shaped like an upload's chunk "+
 			"or manifest)", o.key)
 	}
-	cur, at, err := manifest.ReadAtAlternates(o.key, o.alts, func(k string) (*s3.GetObjectTaggingOutput, error) {
-		return api.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String(bucket), Key: aws.String(k)})
-	})
+	var l locatedObject
+	if o.located != nil {
+		l = *o.located
+	} else {
+		l = locateDataObject(ctx, api, bucket, o)
+	}
+	cur, at, err := l.tags, l.at, l.err
 	if err != nil {
 		return false, fmt.Errorf("read tags: %w", err)
 	}
@@ -1138,6 +1204,14 @@ func printTagExistingReport(w io.Writer, r *tagExistingReport, asJSON bool) erro
 	_, _ = fmt.Fprintf(w, "  %-16s %d\n", "failed:", r.Failed)
 	for _, f := range r.Failures {
 		_, _ = fmt.Fprintf(w, "    %s\n", f)
+	}
+	if n := len(r.OutsideObjects); n > 0 {
+		// #2770.
+		_, _ = fmt.Fprintf(w, "  %-16s %d, of the objects above, in no upload's root, outside the roots of the uploads "+
+			"here, which --allow-outside-objects %s\n", "outside roots:", n, verb)
+		for _, k := range r.OutsideObjects {
+			_, _ = fmt.Fprintf(w, "    s3://%s/%s\n", r.Bucket, k)
+		}
 	}
 	if r.CleanedCopies > 0 {
 		// #2126; #2147 review, L2: counted apart from the files.

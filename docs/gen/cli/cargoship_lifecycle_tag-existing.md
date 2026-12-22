@@ -17,6 +17,25 @@ references, resolved against the prefix the manifest was read from. Manifests
 are never tagged. Tags already on an object are kept. Objects that already carry
 the tag are left alone, so running it again is safe.
 
+Before it tags anything, in a dry run too, it refuses, exits 1, and names each
+object, when one it would tag is outside the uploads/&lt;id&gt;/ of every upload whose
+manifest it read and S3 stores it there, at the key a manifest names or at
+another key restore reads it at, such as the key a release before #1637 read a
+chunk at (https://github.com/scttfrdmn/cargoship/issues/2770): in no upload's
+root, another upload's manifest object, or in the root of an upload whose
+manifest is stored there, at any depth. A manifest planted under the prefix by
+anyone who may write there can name any object of the bucket, and every
+lifecycle rule that selects the tag transitions or expires what carries it. A
+direct upload before v0.31.0 stored each file at &lt;prefix&gt;/&lt;path&gt;, and a
+balance --execute of a release from v0.42.0 to v0.51.1 stored the chunks it
+made at the key such a release read them at, under the prefix "uploads" or in
+a bucket named "uploads": once you have checked that the manifests are
+genuine, --allow-outside-objects tags those in no upload's root, and names
+each. It never tags another upload's: it reports each as failed, and tags the
+rest. One in the uploads/&lt;id&gt;/ of another upload here whose root holds no
+manifest is an upload's a prune deleted, which a version that prune compacted
+names, and is tagged. One that already carries the tag refuses nothing.
+
 Under a prefix with an interior // or a . or .. segment, it also tags the copy
 of each direct-mode file that a resume kept where a direct upload before
 v0.52.0 stored it, under the prefix with those collapsed, unless it may be
@@ -43,10 +62,11 @@ cargoship lifecycle tag-existing S3_URL [flags]
 ### Options
 
 ```
-      --dry-run         Report what would be tagged without changing any tags
-  -h, --help            help for tag-existing
-      --json            Print the report as JSON
-      --region string   AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --allow-outside-objects   Also tag the objects the manifests name outside their uploads' own uploads/<id>/, at their keys or at the keys a release before #1637 read their chunks at, which tag-existing otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to v0.51.1 made under the prefix "uploads" or in a bucket named "uploads". Check the manifests are genuine first: a planted one can name any object of the bucket. Never tags another upload's, whose manifest is stored in its root, at any depth: those are left untagged
+      --dry-run                 Report what would be tagged without changing any tags
+  -h, --help                    help for tag-existing
+      --json                    Print the report as JSON
+      --region string           AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
 ```
 
 ### Options inherited from parent commands
