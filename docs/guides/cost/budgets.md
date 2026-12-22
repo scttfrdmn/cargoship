@@ -1131,7 +1131,11 @@ stops accruing there:
   whose manifest is listed, final or partial (an interrupted upload's). A
   direct upload of a local copy of a CargoShip bucket stores
   `uploads/<x>/files/uploads/<y>/f.txt`, which is x's: deleting it closes x,
-  and leaves y open. A prefix may hold a segment named `uploads`
+  and leaves y open. An upload stored inside another's root, at
+  `<prefix>/uploads/<x>/nested`, whose open entry records that location, is
+  the exception: its objects there are its own
+  ([#2687](https://github.com/scttfrdmn/cargoship/issues/2687)). A prefix may
+  hold a segment named `uploads`
   (`uploads/2024/uploads/<x>/`), which isn't an upload. The one case it
   can't tell is an upload with no entry and no final or partial manifest
   that holds such a copy of an upload recorded with no location (before
@@ -1403,7 +1407,18 @@ cargoship budget reconcile --json
 ```
 
 It lists `<prefix>/uploads/` under the location of each open entry, and sums
-each upload's data objects by storage class. Every object under
+each upload's data objects by storage class. An upload stored inside another
+upload's root, at `<prefix>/uploads/<A>/nested` say, whose open entry records
+that location, is counted in the listing of that location, and its objects
+are left out of A's, as `delete` takes them
+([#2694](https://github.com/scttfrdmn/cargoship/issues/2694)). Before
+v0.55.0 reconcile counted them in A's entry too, and opened an entry of A's
+for the nested upload's manifest, so the ledger counted the nested upload
+twice. The first `reconcile --apply` of such a ledger cuts the nested
+upload's objects from A's entry as deleted, and closes the entry of A's for
+its manifest: where their class has a minimum duration, the cut books an
+early deletion that didn't happen, which errs high. One whose entry records
+no location (before v0.52.0) is still counted in A's. Every object under
 `uploads/<id>/` is data except cargoship's manifests, partial manifests
 (`manifest.partial*`) and compaction backups (`*.pre-compact.bak`). That
 covers a chunked upload's `shard-N/` chunks and a direct upload's files,

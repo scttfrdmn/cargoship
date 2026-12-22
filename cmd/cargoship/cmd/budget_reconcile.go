@@ -538,6 +538,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	listings := make([]cost.ReconcileListing, 0, len(locations))
 	counted := make([]cleanedCounts, 0, len(locations)) // each listing's (leaveCleanedCounted)
 	var unlisted []string
+	ledger := mgr.AccrualLedger() // #2694: whose a nested upload's objects are (locatedOpenEntries)
 	for _, loc := range locations {
 		bucket, prefix, _ := cost.ParseLocation(loc) // each is one ParseLocation made
 		why := ""
@@ -562,7 +563,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			}
 			return fmt.Errorf("list %q%s, so nothing was changed: %w", loc, why, err)
 		}
-		uploads, cleaned, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, o.stderr)
+		uploads, cleaned, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, locatedOpenEntries(ledger, bucket), o.stderr)
 		if err == nil && !missing && manifest.CleanedPrefix(prefix) != "" { // #2136
 			missing, err = holdCleanedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), setOf(locations), uploads)
 		}
@@ -652,6 +653,17 @@ func setOf(ss []string) map[string]bool {
 // on warn, when it isn't nil, of each upload it can't count whole, which it
 // leaves unmeasured, with no data counted.
 //
+// #2694: a key under an upload's root that is under the root of an upload
+// nested in it whose open entry records its location (located, as
+// locatedOpenEntries gives them) is that upload's, not the outer one's, as
+// the record of a deletion takes it (#2687): it is counted in the listing of
+// the nested upload's location, and left out of this one. The outer
+// upload's entry counted the nested upload's chunks, and a reconcile opened
+// an entry of the outer upload for the nested one's manifest, while the
+// nested upload's entry counted them too. An entry that records no location
+// (one before v0.52.0) is no help: its upload's objects are still the outer
+// upload's.
+//
 // #2110, item 4: not under a prefix that cleans to the bucket root, as x/..
 // and . do, which manifest.CleanedPrefix names no root for. A direct upload
 // before #2052 there stored its files at the bucket root's uploads/<id>/,
@@ -669,15 +681,15 @@ func setOf(ss []string) map[string]bool {
 // listing of that prefix (#2110, item 2). missing is S3 answering that the
 // bucket doesn't exist; any other failure is an error, and so is a listing
 // cut short (listEveryObject).
-func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucket, prefix string, warn io.Writer) (
-	map[string]cost.ListedUpload, cleanedCounts, bool, error) {
+func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucket, prefix string, located map[uploadAt]bool,
+	warn io.Writer) (map[string]cost.ListedUpload, cleanedCounts, bool, error) {
 	uploads, counts := map[string]cost.ListedUpload{}, cleanedCounts{}
 	cleaned := manifest.CleanedPrefix(prefix)
 	manifests := map[string]listedPlaintextManifest{}
 	for li, lp := range manifest.UploadsPrefixes(prefix) {
 		missing, err := listEveryObject(ctx, c, bucket, lp, func(o s3types.Object) {
 			id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
-			if !ok {
+			if !ok || nestedElsewhere(aws.ToString(o.Key), lp, id, located) {
 				return
 			}
 			u := uploads[id]
@@ -719,6 +731,23 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 		}
 	}
 	return uploads, counts, false, nil
+}
+
+// nestedElsewhere reports whether key, listed under lp as an object of
+// upload id there, is the object of an upload nested in id's root whose
+// open entry records its location, located (locatedWithin, #2694).
+func nestedElsewhere(key, lp, id string, located map[uploadAt]bool) bool {
+	if len(located) == 0 {
+		return false
+	}
+	at := uploadAt{prefix: manifest.NormalizePrefix(strings.TrimSuffix(lp, "uploads/")), id: id}
+	uploads := uploadsOfKey(key)
+	outer := slices.Index(uploads, at)
+	if outer < 0 {
+		return false
+	}
+	_, ok := locatedWithin(uploads, outer, located)
+	return ok
 }
 
 // cleanedCounts is, by upload, what the listing of a prefix path.Join
