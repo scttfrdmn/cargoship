@@ -553,3 +553,51 @@ func TestPrune_TheFlagKeepsAnObjectInARootedDatasetsRoot(t *testing.T) {
 		assert.Contains(t, keys, k, "as do its manifests")
 	}
 }
+
+// TestPrune_SaysHowToRemoveABalancesChunkAStoredDatasetKeeps pins the #2769
+// review, round 3, finding 2: under the prefix "uploads", a balance of a
+// release from v0.42.0 to v0.51.1 stored a chunk at its prior key,
+// "uploads/<id>/shard-N/chunk-rebalance-M.tar.zst", in the bucket root's
+// uploads/ tree. While a dataset is stored at the bucket root, no flag
+// deletes it, though the refusal said --allow-outside-objects deletes such
+// chunks with the versions. It says now that they are kept, and how to
+// remove them by hand once checked, and so does the flagged dry run, which
+// lists the chunk as Not deleted; the prune keeps it.
+func TestPrune_SaysHowToRemoveABalancesChunkAStoredDatasetKeeps(t *testing.T) {
+	const line = "cargoship-test 2769 by hand ....................................\n"
+	e := newUploadEmulator(t)
+	e.datasetOf2662(t, "")
+	const prefix = "uploads"
+	src := writeSourceTree(t, map[string]string{"a.bin": bigFile("v1 "+line, 6)})
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "b.bin", bigFile("b "+line, 6), time.Now().Add(time.Minute))
+	require.NoError(t, e.sync(t, src, prefix))
+	ms := e.versions2769(t, prefix)
+	require.Len(t, ms, 2)
+	require.NotEmpty(t, ms[0].Chunks, "v1 must be chunked")
+	_, chunk := e.plantBalancePrior2769(t, prefix, ms[0], "20200101-0000000000027692")
+	e.putObject(t, chunk, "cargoship-test 2769: a balance's chunk at its prior key\n")
+	url := "s3://" + e.bucket + "/" + prefix
+	byHand := "remove it by hand: aws s3 rm s3://" + e.bucket + "/" + chunk
+
+	out, err := runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", ms[0].DatasetID, "--keep-last", "1",
+		"--dry-run", "--region", testRegion)
+	t.Log(out)
+	require.Error(t, err, out)
+	assert.ErrorContains(t, err, "except where a manifest is stored in another root of that dataset's, as any "+
+		"dataset's at the bucket root is under the prefix \"uploads\"")
+	assert.ErrorContains(t, err, byHand)
+
+	out, err = runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", ms[0].DatasetID, "--keep-last", "1",
+		"--allow-outside-objects", "--dry-run", "--region", testRegion)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Not deleted: 1 object(s)", "the chunk is kept")
+	assert.Contains(t, out, byHand)
+
+	out, err = runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", ms[0].DatasetID, "--keep-last", "1",
+		"--allow-outside-objects", "--force", "--region", testRegion)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, bucketKeys2734(t, e), chunk, "the chunk is left for the operator")
+}

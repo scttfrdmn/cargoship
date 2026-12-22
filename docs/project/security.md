@@ -735,7 +735,11 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   pre-#1012 `q//uploads/`, and `/q/uploads/` and `/q//uploads/`, where a
   release before v0.44.0 stored the dataset at `s3://b//q`), and one of each
   root in it until one holds a manifest. Where none
-  does, the flag deletes it, as the genuine layout above needs. It never
+  does, the flag deletes it, as the genuine layout above needs. Under the
+  prefix `uploads` that tree is the bucket root's `uploads/`, so while any
+  dataset is stored at the bucket root, such a balance's chunks are kept too
+  and listed as Not deleted: once you have checked whose they are, remove them
+  by hand (`aws s3 rm` on each key listed). It never
   deletes another upload's object, in the root of an upload whose manifest is
   stored there, or that manifest: it leaves them in place and prunes the
   rest. An object another manifest names is kept, as before. One in the root

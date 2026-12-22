@@ -242,7 +242,11 @@ a root of q/uploads/<id>/uploads/ is in one of q/uploads/ too, with a LIST
 of the tree in each spelling, q/uploads/, the pre-#1012 q//uploads/, and
 /q/uploads/ and /q//uploads/, where a release before v0.44.0 stored the
 dataset at s3://b//q, and one of each root in it until one holds a
-manifest, and names the root either way. An object
+manifest, and names the root either way. Under the prefix "uploads", a
+balance's chunk at the key that release read it at is in the bucket root's
+uploads/ tree, so while any dataset is stored at the bucket root the flag
+keeps it too: once you have checked whose it is, remove it by hand, with
+aws s3 rm on the key the dry run lists. An object
 another manifest names is kept, and the prune goes on. One in the root of an upload that holds no manifest, final or
 partial, is a version's a prune removed, which a version that prune
 compacted names, and is deleted; it asks that of each such root with a LIST
@@ -787,7 +791,9 @@ held to the same promise; one built on any other records neither, as before.`,
 			"otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance "+
 			"--execute from v0.42.0 to v0.51.1 made under the prefix \"uploads\" or in a bucket named \"uploads\". Check the manifests are "+
 			"genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose "+
-			"manifest is stored in its root, at any depth under the prefix: those are left in place")
+			"manifest is stored in its root, at any depth under the prefix, nor an object in a root of a dataset at a "+
+			"prefix above whose manifest is stored in another root, as any dataset's at the bucket root under the prefix "+
+			"\"uploads\": those are left in place, and such a balance's chunk is for you to remove by hand once checked")
 	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
 		"Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be "+
 			"told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, "+

@@ -554,13 +554,13 @@ func storedCount(objs []prunedObject) int {
 func storedLines(bucket string, objs []prunedObject) []string {
 	var out []string
 	for _, o := range objs {
-		// The #2769 review, finding 1: where one in a root of another tree
-		// is.
-		where := ""
-		if o.upper != "" {
-			where = ": " + upperWhere(bucket, o)
-		}
 		for _, k := range o.stored {
+			// The #2769 review, finding 1: where one in a root of another
+			// tree is.
+			where := ""
+			if o.upper != "" {
+				where = ": " + upperWhere(bucket, k, o)
+			}
 			if o.priorOf != "" {
 				out = append(out, fmt.Sprintf("s3://%s/%s (the key a release before #1637 read s3://%s/%s at, which "+
 					"version %s names)%s", bucket, k, bucket, o.priorOf, strings.Join(o.by, ", "), where))
@@ -605,12 +605,16 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 		"in place", datasetID, changed, storedCount(refused), manifest.UploadsPrefix(prefix))
 	// #2769: and the one genuine layout of a prior key outside the roots.
 	if slices.ContainsFunc(refused, func(o prunedObject) bool { return o.priorOf != "" }) {
+		// The #2769 review, round 3, finding 2: or keeps them, where a
+		// dataset is stored in the tree that key is in.
 		b.WriteString(". A balance --execute of a release from v0.42.0 to v0.51.1 stored the chunks it made at the key " +
 			"such a release read them at (#1637), under the prefix \"uploads\" or in a bucket named \"uploads\", and a " +
-			"manifest planted under the prefix places that key by the prefix and bucket it records: if the versions are " +
-			"genuine, --allow-outside-objects deletes those with them. That key is in an upload root of a dataset at " +
-			"a prefix above this one, and no flag deletes one there while a manifest is stored in another root of " +
-			"that dataset's, whose data it may be")
+			"manifest planted under the prefix places that key by the prefix and bucket it records. That key is in an " +
+			"upload root of a dataset at a prefix above this one: if the versions are genuine, --allow-outside-objects " +
+			"deletes those with them, except where a manifest is stored in another root of that dataset's, as any " +
+			"dataset's at the bucket root is under the prefix \"uploads\". No flag deletes one there, whose data it may " +
+			"be: the flag leaves it in place and lists it as Not deleted, and once you have checked whose it is, you " +
+			"remove it by hand, as each line below says")
 	}
 	b.WriteString(":")
 	n := 0
@@ -624,9 +628,13 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 		case o.held != "":
 			where = fmt.Sprintf("in s3://%s/%s, the root of an upload whose manifest is stored there", bucket, o.held)
 		case o.upper != "":
-			where = upperWhere(bucket, o)
+			where = "" // upperWhere's, by key
 		}
 		for _, k := range o.stored {
+			where := where
+			if where == "" {
+				where = upperWhere(bucket, k, o)
+			}
 			if n++; n == 11 {
 				fmt.Fprintf(&b, "\n  ... and %d more", storedCount(refused)-10)
 				return errors.New(b.String())
@@ -650,14 +658,22 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 }
 
 // upperWhere says where o, in a root of another tree that holds no manifest
-// (prunedObject.upper), is, in bucket (the #2769 review, finding 1).
-func upperWhere(bucket string, o prunedObject) string {
+// (prunedObject.upper), is, in bucket, at key, one of o.stored (the #2769
+// review, finding 1). One a balance may have stored at its prior key, which
+// no flag deletes there, is for the operator to remove by hand once checked
+// (round 3, finding 2).
+func upperWhere(bucket, key string, o prunedObject) string {
 	base := strings.TrimSuffix(o.upperTree, "uploads/")
 	if o.upperLive != "" {
-		return fmt.Sprintf("in s3://%s/%s, the root of an upload of the dataset at s3://%s/%s, which holds no manifest, "+
-			"but whose upload s3://%s/%s does: that dataset's data, as a version a prune compacted names its pruned "+
-			"ancestors' in roots that hold none, which no flag deletes", bucket, o.upper, bucket, base, bucket,
+		where := fmt.Sprintf("in s3://%s/%s, the root of an upload of the dataset at s3://%s/%s, which holds no "+
+			"manifest, but whose upload s3://%s/%s does: that dataset's data, as a version a prune compacted names its "+
+			"pruned ancestors' in roots that hold none, which no flag deletes", bucket, o.upper, bucket, base, bucket,
 			o.upperLive)
+		if o.priorOf != "" {
+			where += fmt.Sprintf(", or a chunk a balance --execute of a release from v0.42.0 to v0.51.1 stored there: "+
+				"once you have checked whose it is, remove it by hand: aws s3 rm %s", shellArg("s3://"+bucket+"/"+key))
+		}
+		return where
 	}
 	return fmt.Sprintf("in s3://%s/%s, the root of an upload of a dataset at s3://%s/%s, which holds no manifest, nor "+
 		"does any other root there: a chunk a balance --execute of a release from v0.42.0 to v0.51.1 stored there, "+
