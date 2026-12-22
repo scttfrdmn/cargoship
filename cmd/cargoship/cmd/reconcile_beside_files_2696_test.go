@@ -28,13 +28,34 @@ func strayBesideV(key, more, inFiles string) string {
 	if more != "" {
 		more, what = ", and "+more+" beside files/ that the manifest doesn't record", "they"
 	}
-	if inFiles != "" {
+	oneInFiles := inFiles == "1 more object"
+	switch {
+	case oneInFiles:
+		inFiles = ", and 1 more object under files/ that is neither a file the manifest records nor a copy of one"
+	case inFiles != "":
 		inFiles = ", and " + inFiles + " under files/ that are neither files the manifest records nor copies of them"
 	}
 	remedy := `  Find out whose it is before you remove it: it may be one of the upload's files that its manifest doesn't ` +
 		`record. Once it is removed, or the manifest records it, the next run measures the upload; until then each run ` +
 		`leaves the entry as booked.` + "\n"
-	if more != "" || inFiles != "" {
+	switch {
+	case inFiles != "":
+		// The #2764 review, finding 5: the advice for each kind.
+		beside := `Find out whose the object beside files/ is before you remove it, as it may be one of the upload's ` +
+			`files that its manifest doesn't record.`
+		if more != "" {
+			beside = `Find out whose the objects beside files/ are before you remove them, as they may be files of the ` +
+				`upload that its manifest doesn't record.`
+		}
+		stray := `If the object under files/ isn't another tool's, remove it, for example with aws s3 rm; a ghostship ` +
+			`cycle keeps such an object until a role with s3:DeleteObject removes it.`
+		if !oneInFiles {
+			stray = `If the objects under files/ aren't another tool's, remove them, for example with aws s3 rm; a ` +
+				`ghostship cycle keeps such objects until a role with s3:DeleteObject removes them.`
+		}
+		remedy = "  " + beside + " " + stray + ` The next run measures the upload once each is removed, or, for one ` +
+			`beside files/, recorded by the manifest; until then each run leaves the entry as booked.` + "\n"
+	case more != "":
 		remedy = `  Find out whose they are before you remove them: they may be files of the upload that its manifest doesn't ` +
 			`record. Once they are removed, or the manifest records them, the next run measures the upload; until then ` +
 			`each run leaves the entry as booked.` + "\n"
@@ -79,6 +100,9 @@ func TestListReconcileLocation_HoldsWhatIsBesideTheCleanedFiles(t *testing.T) {
 		{name: "an object beside files/, and one in files/ the sweep deletes",
 			stored: map[string]int64{"files/gone.txt": 9, "g.txt": 3},
 			warns:  strayBesideV("x/y/uploads/V/g.txt", "", "1 more object")},
+		{name: "two objects beside files/, and two in files/ the sweep deletes",
+			stored: map[string]int64{"files/gone.txt": 9, "files/left.txt": 4, "g.txt": 3, "h/i.txt": 4},
+			warns:  strayBesideV("x/y/uploads/V/g.txt", "1 more object", "2 more objects")},
 		{name: "a file the manifest records beside files/", recorded: "c.txt", want: standard(35, 3)},
 		{name: "an object beside files/ in an upload root below the upload's own that holds a manifest",
 			stored: map[string]int64{"d/uploads/B/x.txt": 5, "d/uploads/B/manifest.json.gz": 1}, want: standard(30, 2)},

@@ -1675,9 +1675,12 @@ func (k *sweptKept) why(bucket string) (string, error) {
 				plural(n, "object", "objects")), "they"
 		}
 		inFiles := ""
-		if k.strays > 0 {
-			inFiles = fmt.Sprintf(", and %d more %s under files/ that are neither files the manifest records nor copies of them",
-				k.strays, plural(k.strays, "object", "objects"))
+		switch {
+		case k.strays == 1:
+			inFiles = ", and 1 more object under files/ that is neither a file the manifest records nor a copy of one"
+		case k.strays > 1:
+			inFiles = fmt.Sprintf(", and %d more objects under files/ that are neither files the manifest records nor copies "+
+				"of them", k.strays)
 		}
 		return fmt.Sprintf("the upload's root under the prefix cleaned holds %q beside its files/ directory, which the manifest "+
 			"doesn't record, in no upload root that holds a manifest%s%s: a direct upload from v0.31.0 to v0.43.x stored its "+
@@ -1714,13 +1717,30 @@ func (k *sweptKept) remedy() string {
 	switch {
 	case k.err != nil:
 		return ""
+	case besides > 0 && k.strays > 0:
+		// The #2764 review, finding 5: the advice for those beside files/
+		// was given alone, and the way to remove those under it was lost.
+		beside := "Find out whose the object beside files/ is before you remove it, as it may be one of the upload's files " +
+			"that its manifest doesn't record."
+		if besides > 1 {
+			beside = "Find out whose the objects beside files/ are before you remove them, as they may be files of the upload " +
+				"that its manifest doesn't record."
+		}
+		stray := "If the object under files/ isn't another tool's, remove it, for example with " + k.remover("its key") +
+			"; a ghostship cycle keeps such an object until a role with s3:DeleteObject removes it."
+		if k.strays > 1 {
+			stray = "If the objects under files/ aren't another tool's, remove them, for example with " + k.remover("each key") +
+				"; a ghostship cycle keeps such objects until a role with s3:DeleteObject removes them."
+		}
+		return beside + " " + stray + " The next run measures the upload once each is removed, or, for one beside files/, " +
+			"recorded by the manifest; until then each run leaves the entry as booked."
 	case besides == 1 && k.strays == 0:
 		// #2696: it may be the upload's own, which its manifest doesn't
 		// record, as one stored again over it records none of them.
 		return "Find out whose it is before you remove it: it may be one of the upload's files that its manifest doesn't " +
 			"record. Once it is removed, or the manifest records it, the next run measures the upload; until then each run " +
 			"leaves the entry as booked."
-	case besides > 0:
+	case besides > 1:
 		return "Find out whose they are before you remove them: they may be files of the upload that its manifest doesn't " +
 			"record. Once they are removed, or the manifest records them, the next run measures the upload; until then each " +
 			"run leaves the entry as booked."
