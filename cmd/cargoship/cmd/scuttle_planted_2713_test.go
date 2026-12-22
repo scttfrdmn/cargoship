@@ -10,12 +10,13 @@ import (
 
 // TestRootedNamedBy_Evidence pins the #2713 review at function level.
 // Another upload's manifest stored in a rooted root shows an object there
-// another's only by evidence one who may store objects but not list them
-// can't give: the size the listing shows, the size its writer recorded it
-// wrote for a chunk (manifest.StoredChunkSize), and the ETag, where a direct
+// another's only by evidence one who may only store objects there can't
+// give: the size the listing shows, the size its writer recorded it wrote
+// for a chunk (manifest.StoredChunkSize), and the ETag, where a direct
 // file's entry records one. A key alone shows nothing, since an upload names
 // its objects predictably. Round 2: no object is read, so a checksum shows
-// nothing either way; one who may list the objects can give the evidence.
+// nothing either way. Round 4: anyone who may list, HEAD or GET the objects,
+// or who knows their sizes, can give the evidence, leaving the ETag out.
 func TestRootedNamedBy_Evidence(t *testing.T) {
 	const (
 		root    = "/p/uploads/V/"

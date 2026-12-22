@@ -164,9 +164,11 @@ before format 2.1, or a chunk with no checksum or frame index, that is the size 
 records, which nothing shows its writer wrote), or a direct upload's file at its size,
 and at the ETag the listing shows if the manifest records one. The scuttle judges by the listing alone and reads no object, so a dry run
 costs no transfer, and an object in GLACIER or one you may not read is judged as any
-other. Someone who may store objects under `p` but not list them can't give that
-evidence. Someone who may also list them can, and so clear the root: that leaves the
-upload's objects billed with nothing naming them, but deletes none of them. For such a
+other. Someone who may only store objects under `p` can't give that evidence. Anyone
+who may also list the objects, HEAD or GET them (either answers an object's size), or
+who knows their sizes some other way, can give it, leaving the ETag out, and so clear
+the root: that leaves the upload's objects billed with nothing naming them, but deletes
+none of them. For such a
 root, the refusal names each object it holds and why: the manifest doesn't name it,
 records another size or ETag, or records no size of a chunk. It gives no command
 that deletes anything there. A scuttle of the root would delete the other upload's

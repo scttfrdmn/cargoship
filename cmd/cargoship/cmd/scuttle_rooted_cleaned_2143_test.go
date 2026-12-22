@@ -115,7 +115,7 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 				another: manifestRecording("A", "/x/y", manifest.FileEntry{Size: int64(len(vBytes)) + 1, Checksum: sha256Hex2713(vBytes)})},
 			gets: true,
 			want: []string{"aren't named by the manifest of another upload stored there (s3://b//x/y/uploads/V/manifest.json, of " +
-				"upload \"A\"), at the size the listing shows", fmt.Sprintf("(s3://b/%s, which the manifest of upload \"A\" records at %d "+
+				"upload \"A\"), at the size the listing shows", fmt.Sprintf("(\"s3://b/%s\", which the manifest of upload \"A\" records at %d "+
 				"bytes, where S3 lists %d)", file, len(vBytes)+1, len(vBytes)), "Nothing was deleted", checkXY},
 			notWant: []string{"delete-object", "cargoship scuttle --bucket b --prefix /x/y/uploads/V/"}},
 		{name: "an upload that records x//y, and another's manifest there that names its file at another ETag", sweep: "x//y/",
@@ -125,7 +125,7 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 					ObjectETag: "\"0123456789abcdef0123456789abcdef\""})},
 			etags: map[string]string{file: "\"fedcba9876543210fedcba9876543210\""},
 			gets:  true,
-			want: []string{"(s3://b/" + file + ", which the manifest of upload \"A\" records at the ETag " +
+			want: []string{"(\"s3://b/" + file + "\", which the manifest of upload \"A\" records at the ETag " +
 				"\"0123456789abcdef0123456789abcdef\", where S3 lists \"fedcba9876543210fedcba9876543210\")", checkXY},
 			notWant: []string{"delete-object", "cargoship scuttle --bucket b --prefix /x/y/uploads/V/"}},
 		{name: "an upload that records x//y, and another's manifest there that names its file at an ETag S3 lists none of",
@@ -135,12 +135,13 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 				another: manifestRecording("A", "/x/y", manifest.FileEntry{Size: int64(len(vBytes)), Checksum: sha256Hex2713(vBytes),
 					ObjectETag: "\"0123456789abcdef0123456789abcdef\""})},
 			gets: true,
-			want: []string{"(s3://b/" + file + ", which the manifest of upload \"A\" records at the ETag " +
+			want: []string{"(\"s3://b/" + file + "\", which the manifest of upload \"A\" records at the ETag " +
 				"\"0123456789abcdef0123456789abcdef\", where S3 lists none)", checkXY},
 			notWant: []string{"delete-object", "cargoship scuttle --bucket b --prefix /x/y/uploads/V/"}},
 		// A genuine copy is credited whether or not its manifest records a
 		// checksum (--no-file-checksums), and whatever class its objects are
-		// in. The residual: one who may list V's file can record its size,
+		// in. The residual: one who may list, HEAD or GET V's file, or who
+		// knows its size, can record its size, leaving the ETag out,
 		// whatever checksum it records, which leaves V's file billed with
 		// nothing naming it, but deletes nothing of it.
 		{name: "an upload that records x//y, and another's manifest there that names its file recording no checksum", sweep: "x//y/",

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,8 +36,9 @@ import (
 // predictable, read as a copy there is, re-keyed to V, did the same. It
 // clears an object only at the size the listing shows, as its writer
 // recorded it wrote it. Round 2: no object there is read, so one in GLACIER,
-// which S3 refuses a GET of, is judged as any other; and one who may list
-// the chunk can record its size, which clears the root (the residual).
+// which S3 refuses a GET of, is judged as any other; and one who may list,
+// HEAD or GET the chunk, or who knows its size, can record its size, which
+// clears the root (the residual).
 func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 	e := newVersionedUploadEmulator(t)
 	deletionStore(t)
@@ -102,7 +104,7 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 				"its rooted roots, but objects there shaped as an upload's own aren't named by the manifest of another upload "+
 				"stored there (s3://%s/%s%s, of upload \"A\")", id, prefix, e.bucket, root, manifest.ManifestFileName), "%s %v",
 				plant.name, args)
-			assert.Contains(t, err.Error(), "(s3://"+e.bucket+"/"+chunk+", "+plant.why+")", "%s %v: it names the chunk, and why",
+			assert.Contains(t, err.Error(), "("+strconv.Quote("s3://"+e.bucket+"/"+chunk)+", "+plant.why+")", "%s %v: it names the chunk, and why",
 				plant.name, args)
 			assert.Contains(t, err.Error(), "Nothing was deleted", "%s %v", plant.name, args)
 			assert.Contains(t, err.Error(), check, "%s %v", plant.name, args)

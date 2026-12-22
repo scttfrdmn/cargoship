@@ -591,13 +591,15 @@ type rootedClaim struct {
 // The review: and one that names them, since an upload names its objects
 // predictably (shard-0/chunk-0.tar.zst). So it shows another's only an
 // object it names at the size the listing shows, and at the ETag the listing
-// shows where it records one: evidence one who may store objects but not
-// list them can't give. Round 2: no object there is read, since a scuttle,
-// a dry run too, that read each one such a manifest names would take hours
-// and cost transfer over a large copy, and couldn't read one in GLACIER or
-// one it may not read. One who may list the objects can give the evidence,
-// and so clear the root: that leaves the upload's objects billed with
-// nothing naming them, as #2713 did, but deletes none of them.
+// shows where it records one: evidence one who may only store objects there
+// can't give. Round 2: no object there is read, since a scuttle, a dry run
+// too, that read each one such a manifest names would take hours and cost
+// transfer over a large copy, and couldn't read one in GLACIER or one it
+// may not read. Round 4: anyone who may list the objects, HEAD or GET them
+// (either answers an object's size), or who knows their sizes, can give the
+// evidence, leaving the ETag out, and so clear the root: that leaves the
+// upload's objects billed with nothing naming them, as #2713 did, but
+// deletes none of them.
 func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, root string, objects []string,
 	listed map[string]rootedListed, more bool, listErr error) rootedClaim {
 	if listErr != nil {
@@ -678,12 +680,12 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 }
 
 // rootedHeldObjects names held, as rootedSweepObjects names objects, each
-// with why it is held (#2713 review): the first rootedSweepNamed, then how
-// many more.
+// quoted, with why it is held (#2713 review): the first rootedSweepNamed,
+// then how many more.
 func rootedHeldObjects(bucket string, held []rootedHeld) string {
 	var named []string
 	for _, h := range held[:min(len(held), rootedSweepNamed)] {
-		named = append(named, fmt.Sprintf("s3://%s/%s, %s", bucket, h.key, h.why))
+		named = append(named, fmt.Sprintf("%q, %s", "s3://"+bucket+"/"+h.key, h.why))
 	}
 	if n := len(held) - rootedSweepNamed; n > 0 {
 		named = append(named, fmt.Sprintf("and %d more", n))
@@ -1096,7 +1098,9 @@ func rootedSweepObjects(bucket string, objects []string, more bool) string {
 	}
 	named := make([]string, len(objects))
 	for i, k := range objects {
-		named[i] = "s3://" + bucket + "/" + k
+		// #2713 review round 4: quoted, as the listing gives them, which
+		// anyone who may store objects there writes.
+		named[i] = strconv.Quote("s3://" + bucket + "/" + k)
 	}
 	s := " (" + strings.Join(named, ", ")
 	if more {
