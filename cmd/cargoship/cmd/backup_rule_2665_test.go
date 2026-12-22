@@ -36,7 +36,11 @@ func TestBackupAdvice_NamesTheBranchOfTheVersionsManifest(t *testing.T) {
 	}
 	keep := "the backup marks the compaction: record on the backup that its compaction is checked"
 	drop := "the backup marks no compaction: delete it (`aws s3api delete-object --bucket bk --key " + bak + "`)"
-	check := "`aws s3 cp s3://bk/" + key + " - | gunzip | grep -o"
+	// Round 8: the check prints a word for each answer, and its silence is
+	// no answer.
+	check := "`(set -o pipefail; aws s3 cp s3://bk/" + key + " - | gunzip | jq -er '" + backupCheckJQ + "')`"
+	noAnswer := "No output, an error or a non-zero exit (S3 refuses the GET, the key is gone, or the object isn't a " +
+		"gzipped manifest) means it couldn't be checked: then neither mark the backup nor delete it"
 	for _, tc := range []struct {
 		name string
 		msg  string
@@ -77,6 +81,12 @@ func TestBackupAdvice_NamesTheBranchOfTheVersionsManifest(t *testing.T) {
 				return
 			}
 			assert.Contains(t, tc.msg, check, "how to tell the manifest's state when acting")
+			assert.Contains(t, tc.msg, noAnswer, "and that its silence is no answer")
+			assert.NotContains(t, tc.msg, "grep -o", "the check that printed nothing for a compaction")
+			assert.NotContains(t, tc.msg, "prints nothing", "no branch is taken on silence")
+			for _, word := range []string{"If it prints COMPACTION, ", "If it prints BUILDS-ON, "} {
+				assert.Contains(t, tc.msg, word, "each branch is taken on a word the check prints")
+			}
 			k, d := strings.Index(tc.msg, tc.first), strings.Index(tc.msg, map[bool]string{true: drop, false: keep}[tc.first != drop])
 			if assert.GreaterOrEqual(t, k, 0, "the branch of the manifest as prune read it") && assert.GreaterOrEqual(t, d, 0, "and the other, for a manifest changed since") {
 				assert.Less(t, k, d, "the branch of the manifest as prune read it comes first")

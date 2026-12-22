@@ -464,7 +464,7 @@ func TestPrune_ABackupInAnArchiveStorageClass(t *testing.T) {
 			assert.Contains(t, err.Error(), "was a compaction when prune read it")
 			// Round 8: and once restored, marked checked, or it stays a
 			// backup that records no check, and every prune exits 1.
-			assert.Contains(t, err.Error(), "if so, the backup marks the compaction: restore it (S3 RestoreObject), and once "+
+			assert.Contains(t, err.Error(), "If it prints COMPACTION, the backup marks the compaction: restore it (S3 RestoreObject), and once "+
 				"it is restored, record on the backup that its compaction is checked")
 			assert.Contains(t, err.Error(), "aws s3api copy-object --bucket "+e.bucket+" --key "+bak+" --copy-source "+e.bucket+"/"+bak+
 				" --metadata-directive REPLACE --metadata cargoship-compaction=checked --content-type application/json --content-encoding gzip")

@@ -342,18 +342,28 @@ prune compacted while this one ran isn't compacted again.
 
 **What to do with a `.pre-compact.bak`: one rule.** It depends on the version's
 manifest, which every message names. A compaction records no
-`previous_manifest_id` (and, from v0.55.0, a `compaction` record):
-`aws s3 cp s3://BUCKET/PREFIX/uploads/ID/manifest.json.gz - | gunzip | grep -o
-'"previous_manifest_id": *"[^"]*"'` prints nothing for one. Act only once no
-prune is running, as one leaves its backup there while it compacts. A backup
-beside a compaction marks it: record on it that its compaction is checked, and
-keep it. A backup beside a manifest that builds on the version before it marks
-nothing: delete it. That is a prune that stopped after storing the backup and
-before storing the compaction, or a backup stored over its compaction, which
-undoes it. While it is there, no prune compacts the version, and a writer that
-can't read its manifests takes the version for compacted. Prune says which branch
-the manifest was in when it read it, and gives the check, as the manifest may
-have changed by the time you act; where it couldn't tell, it gives both.
+`previous_manifest_id` (and, from v0.55.0, a `compaction` record). The
+messages give the check, which needs `jq`:
+
+```bash
+(set -o pipefail; aws s3 cp s3://BUCKET/PREFIX/uploads/ID/manifest.json.gz - | gunzip |
+  jq -er 'if (.previous_manifest_id // "") != "" then "BUILDS-ON" elif (.upload_id // "") != "" then "COMPACTION" else error("not a manifest") end')
+```
+
+It prints `COMPACTION` for a compaction and `BUILDS-ON` for a manifest that
+builds on the version before it. No output, an error or a non-zero exit (S3
+refuses the GET, the key is gone, or the object isn't a gzipped manifest)
+means it couldn't check: then neither mark the backup nor delete it. Act only
+once no prune is running, as one leaves its backup there while it compacts. A
+backup beside a compaction (`COMPACTION`) marks it: record on it that its
+compaction is checked, and keep it. A backup beside a manifest that builds on
+the version before it (`BUILDS-ON`) marks nothing: delete it. That is a prune
+that stopped after storing the backup and before storing the compaction, or a
+backup stored over its compaction, which undoes it. While it is there, no
+prune compacts the version, and a writer that can't read its manifests takes
+the version for compacted. Prune says which branch the manifest was in when it
+read it, and gives the check, as the manifest may have changed by the time you
+act; where it couldn't tell, it gives both.
 
 Before v0.55.0 that advice, and that of the errors of a compaction prune can't
 check or undo, was to copy the backup elsewhere and delete it. A compaction
