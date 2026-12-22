@@ -765,3 +765,76 @@ func TestPrune_StoresTheBackupAsTheManifestWasJudged(t *testing.T) {
 	assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
 	assert.Equal(t, other, e.manifestSSEKey(t, prefix, head.UploadID), "the manifest as the other writer stored it")
 }
+
+// TestPrune_SaysWhichCompactionsAStoreTimeRefusalLeaves pins the #2697
+// review, round 4, 3. A prune compacts each kept version whose parent it
+// removes, one after the other (#1019), and judges how to store each again
+// just before it stores it. A refusal there of the second came after the
+// first was stored, and the error said only that nothing was deleted. Now
+// it names each compaction stored before it, which is valid and stands, and
+// says to run prune again, which finds those compacted and finishes.
+func TestPrune_SaysWhichCompactionsAStoreTimeRefusalLeaves(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "compaction-second-refused-2697"
+	v1, head := e.plainDataset2697(t, prefix)
+	// A fork of the head off v1: with --keep-last 2 both are kept, and each
+	// is compacted.
+	fork := *head
+	fork.UploadID = fmt.Sprintf("20991231-%016d", 26974)
+	fork.CreatedAt = head.CreatedAt.Add(time.Hour)
+	fork.VersionOrdinal = head.VersionOrdinal + 1
+	require.Equal(t, v1.UploadID, fork.PreviousManifestID)
+	body, err := fork.ToJSONCompressed()
+	require.NoError(t, err)
+	e.storeAgain2697(t, prefix, fork.UploadID, body, "")
+
+	// Once the first compaction is stored, every HEAD of the data fails
+	// with 503, the SDK's retries included: the second compaction's check
+	// of its data's key, just before its store, fails.
+	var first atomic.Value
+	stored := &raceStep{every: true, after: true,
+		match: func(r *http.Request) bool {
+			return first.Load() == nil && (isManifestWrite(head.UploadID)(r) || isManifestWrite(fork.UploadID)(r))
+		},
+		run: func(r *http.Request) {
+			id := head.UploadID
+			if strings.Contains(r.URL.Path, fork.UploadID) {
+				id = fork.UploadID
+			}
+			first.Store(id)
+		}}
+	fail := &raceStep{every: true, status: http.StatusServiceUnavailable,
+		match: func(r *http.Request) bool {
+			return first.Load() != nil && r.Method == http.MethodHead && strings.Contains(r.URL.Path, "/files/")
+		}}
+	raceProxy(t, stored, fail)
+	out, err := e.prune2614(t, prefix, head.DatasetID, "--keep-last", "2")
+	t.Log(out)
+	require.Error(t, err, out)
+	require.NotNil(t, first.Load(), "the first compaction was stored")
+	done := first.Load().(string)
+	second := head.UploadID
+	if done == head.UploadID {
+		second = fork.UploadID
+	}
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "compaction of "+second+" failed")
+	assert.ErrorContains(t, err, "Prune compacted upload "+done+" before it")
+	assert.ErrorContains(t, err, "nothing is deleted")
+	assert.ErrorContains(t, err, "Run prune again")
+	assert.Empty(t, e.manifestOf(t, prefix, done).PreviousManifestID, "the first compaction stands")
+	assert.Equal(t, v1.UploadID, e.manifestOf(t, prefix, second).PreviousManifestID, "the second isn't compacted")
+	assert.ElementsMatch(t, []string{v1.UploadID, head.UploadID, fork.UploadID}, versionsUnder(t, e, prefix),
+		"nothing is deleted")
+
+	// Run again, with S3 answering: the first is compacted already, the
+	// second is compacted, and v1 is deleted.
+	fail.off.Store(true)
+	stored.off.Store(true)
+	out, err = e.prune2614(t, prefix, head.DatasetID, "--keep-last", "2")
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Compacted upload "+second)
+	assert.Empty(t, e.manifestOf(t, prefix, second).PreviousManifestID)
+	assert.ElementsMatch(t, []string{head.UploadID, fork.UploadID}, versionsUnder(t, e, prefix), "v1 is pruned")
+}

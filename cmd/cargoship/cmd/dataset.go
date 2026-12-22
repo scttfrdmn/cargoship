@@ -657,17 +657,19 @@ held to the same promise; one built on any other records neither, as before.`,
 			//    a mid-run failure never strands a kept version. A forked dataset
 			//    has one per branch (#1019).
 			own := map[string]bool{}
+			var stored []string // compacted on this run, in order
 			for _, id := range plan.CompactIDs {
 				compacted, err := compactVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, datasetID,
 					misbalanced.members, sources, trust)
 				if err != nil {
-					return fmt.Errorf("compaction of %s failed — nothing deleted: %w", id, err)
+					return compactionFailed(bucket, prefix, id, stored, err)
 				}
 				if !compacted {
 					_, _ = fmt.Fprintf(out, "✅ Upload %s is self-contained already (another prune compacted it meanwhile).\n", id)
 					continue
 				}
 				own[id] = true
+				stored = append(stored, id)
 				_, _ = fmt.Fprintf(out, "✅ Compacted upload %s (self-contained).\n", id)
 			}
 			// 3. Check again: compaction takes time. Aborting here leaves the
@@ -2301,6 +2303,35 @@ func manifestStoredAs(ctx context.Context, s3Client *s3.Client, bucket, id, orig
 		sse.Algorithm = types.ServerSideEncryptionAes256
 	}
 	return sse, nil
+}
+
+// compactionFailed is the error of a prune of the dataset under prefix in
+// bucket whose compaction of upload id failed (cause), stored the
+// compactions of this run before it, in order. Nothing is deleted. The
+// #2697 review, round 4, 3: a compaction judged again just before it is
+// stored can be refused after those of other kept versions are stored, as
+// a forked dataset has one per branch (#1019), and the error said only that
+// nothing was deleted. Each stored stands: it is a valid, self-contained
+// version, its backup beside it, and a prune again finds it compacted.
+func compactionFailed(bucket, prefix, id string, stored []string, cause error) error {
+	if len(stored) == 0 {
+		return fmt.Errorf("compaction of %s failed — nothing deleted: %w", id, cause)
+	}
+	backups := make([]string, 0, len(stored))
+	for _, s := range stored {
+		backups = append(backups, "s3://"+bucket+"/"+manifest.UploadKey(prefix, s, manifest.ManifestFileNameGZ)+
+			preCompactBackupSuffix)
+	}
+	stands := fmt.Sprintf("upload %s before it, and that compaction stands: it is a valid, self-contained version of "+
+		"the same files, and its backup, %s, holds the manifest it replaced", stored[0], backups[0])
+	if len(stored) > 1 {
+		stands = fmt.Sprintf("uploads %s before it, and those compactions stand: each is a valid, self-contained "+
+			"version of the same files, and their backups, %s, hold the manifests they replaced",
+			strings.Join(stored, ", "), strings.Join(backups, ", "))
+	}
+	return fmt.Errorf("compaction of %s failed, and nothing is deleted. Prune compacted %s. Run prune again once "+
+		"what stopped this one is fixed: it finds those versions compacted already, compacts %s, and deletes the "+
+		"pruned versions' objects: %w", id, stands, id, cause)
 }
 
 // sameStorage reports whether a and b, how S3 reports two objects stored,
