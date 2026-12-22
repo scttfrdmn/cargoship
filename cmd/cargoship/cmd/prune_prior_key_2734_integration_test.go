@@ -505,3 +505,51 @@ func TestPrune_TheFlagKeepsAnObjectInAStoredDatasetsTwinRoot(t *testing.T) {
 	assert.Contains(t, bucketKeys2734(t, e), victim, "the dataset at q2769t's chunk survives")
 	restoresUpper2769(t, e, base, up)
 }
+
+// TestPrune_TheFlagKeepsAnObjectInARootedDatasetsRoot pins the #2769 review,
+// round 3, finding 1: a release before v0.44.0 stored a dataset at s3://b//x
+// under /x/uploads/, and its sync's, for s3://b//x/, under /x//uploads/,
+// while a release since stores such a dataset's objects without the slash,
+// as a balance or a resume does (rootedTwin). The dataset at q2769r is
+// compacted and its manifests moved to /q2769r/uploads/, its data left at
+// the keys without the slash, and the #2769 plant under q2769r/uploads names
+// a chunk whose prior key is in the root of the version it compacted. Only
+// q2769r/uploads/ and q2769r//uploads/ were listed with that tree, so no
+// root held a manifest, and --allow-outside-objects deleted it. Now the
+// rooted spellings are listed too, and the object is kept, as is the
+// dataset's manifest.
+func TestPrune_TheFlagKeepsAnObjectInARootedDatasetsRoot(t *testing.T) {
+	e := newUploadEmulator(t)
+	const base = "q2769r"
+	up := e.compactedDataset2769(t, base)
+	var live []string
+	for _, k := range e.keys(t, base+"/uploads") {
+		if manifest.IsManifestObjectName(k[strings.LastIndex(k, "/")+1:]) {
+			e.rootObject(t, k)
+			live = append(live, "/"+k)
+		}
+	}
+	require.Contains(t, live, "/"+manifest.UploadKey(base, up[1].UploadID, manifest.ManifestFileNameGZ))
+	c := e.plantUnder2769(t, up, base+"/uploads", "")
+	url := "s3://" + e.bucket + "/" + c.prefix
+
+	out, err := runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", c.datasetID, "--keep-last", "1",
+		"--allow-outside-objects", "--dry-run", "--region", testRegion)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Not deleted: 1 object(s)", "the victim is kept")
+	assert.Contains(t, out, "s3://"+e.bucket+"/"+c.victim, "and named")
+	assert.Contains(t, out, "s3://"+e.bucket+"//"+base+"/uploads/"+up[1].UploadID+"/",
+		"with the root that holds the dataset's manifest")
+	assert.NotContains(t, out, "Outside: ", "nothing outside is deleted")
+
+	out, err = runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", c.datasetID, "--keep-last", "1",
+		"--allow-outside-objects", "--force", "--region", testRegion)
+	t.Log(out)
+	require.NoError(t, err, out)
+	keys := bucketKeys2734(t, e)
+	assert.Contains(t, keys, c.victim, "the dataset at q2769r's chunk survives")
+	for _, k := range live {
+		assert.Contains(t, keys, k, "as do its manifests")
+	}
+}

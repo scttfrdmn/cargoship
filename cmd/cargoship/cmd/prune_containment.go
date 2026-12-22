@@ -425,15 +425,21 @@ func treesHolding(ctx context.Context, client *s3.Client, stored *manifest.Store
 	return "", nil
 }
 
-// treeForms returns tree, "<base>/uploads/", and each spelling of it a
-// lister walks, manifest.UploadsPrefixes of its base (the #2769 review,
+// treeForms returns tree, "<base>/uploads/", and each other spelling of it
+// a lister walks, manifest.UploadsPrefixes of its base (the #2769 review,
 // round 2, finding 2): a dataset's manifests in q/uploads/ and a root of it
 // in q//uploads/, as a version a prune compacted names its ancestors' at the
-// keys they were stored at, are one dataset's.
+// keys they were stored at, are one dataset's. And the spellings a release
+// before v0.44.0 stored the dataset at s3://b//q in, and its sync's,
+// manifest.RootedUploadsPrefixes (round 3, finding 1), as delete lists them
+// (#2141, #2545): /q/uploads/ and /q//uploads/, while a release since stores
+// such a dataset's objects at the keys without the slash, as a balance or a
+// resume does, and q's under the rooted spellings are that dataset's too.
 func treeForms(tree string) []string {
+	base := strings.TrimSuffix(tree, "uploads/")
 	forms := []string{tree}
-	for _, f := range manifest.UploadsPrefixes(strings.TrimSuffix(tree, "uploads/")) {
-		if f != tree {
+	for _, f := range append(manifest.UploadsPrefixes(base), manifest.RootedUploadsPrefixes(base)...) {
+		if !slices.Contains(forms, f) {
 			forms = append(forms, f)
 		}
 	}
