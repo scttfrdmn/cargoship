@@ -62,20 +62,20 @@ func TestMigrate_AnArchiveOfManyTinyFilesPastTheFreeBlocksOrInodesFails(t *testi
 	const files = 300
 	key := putTiny2743(t, client, files, 1) // 300 bytes, in 1.2 MiB of blocks
 
+	// The inodes are statfs's f_files and f_ffree, which fixedInodes judges.
 	tests := []struct {
-		name     string
-		free     int64
-		inodes   int64
-		fixed    bool
-		inodeErr error
-		wantErr  error
-		says     []string
+		name         string
+		free         int64
+		total, inode uint64
+		inodeErr     error
+		wantErr      error
+		says         []string
 	}{
-		{name: "past the free blocks", free: 1 << 20, inodes: 1 << 30, fixed: true, wantErr: extraction.ErrMaxBytes,
+		{name: "past the free blocks", free: 1 << 20, total: 1 << 30, inode: 1 << 30, wantErr: extraction.ErrMaxBytes,
 			says: []string{fmt.Sprint(1<<20 - (1<<20)/10), "4096-byte blocks", "--temp-dir"}},
-		{name: "past the free inodes", free: 1 << 30, inodes: files, fixed: true, wantErr: extraction.ErrMaxEntries,
+		{name: "past the free inodes", free: 1 << 30, total: 4 * files, inode: files, wantErr: extraction.ErrMaxEntries,
 			says: []string{fmt.Sprint(files - files/10), "inodes", "--temp-dir"}},
-		{name: "within both", free: 4 << 20, inodes: 2 * files, fixed: true},
+		{name: "within both", free: 4 << 20, total: 4 * files, inode: 2 * files},
 		{name: "no fixed number of inodes", free: 1 << 30},
 		{name: "free inodes that can't be read", free: 1 << 30, inodeErr: errors.New("cargoship-test 2743: statfs failed")},
 	}
@@ -86,9 +86,9 @@ func TestMigrate_AnArchiveOfManyTinyFilesPastTheFreeBlocksOrInodesFails(t *testi
 			m := NewMigrator(&MigratorConfig{S3Client: client})
 			m.freeSpace = func(string) (int64, error) { return tc.free, nil }
 			var asked []string
-			m.freeInodes = func(path string) (int64, bool, error) {
+			m.inodeStat = func(path string) (uint64, uint64, error) {
 				asked = append(asked, path)
-				return tc.inodes, tc.fixed, tc.inodeErr
+				return tc.total, tc.inode, tc.inodeErr
 			}
 			res, err := m.Migrate(ctx, &MigrateRequest{
 				SourceArchive: fmt.Sprintf("s3://%s/%s", migrateBucket, key),
@@ -105,7 +105,7 @@ func TestMigrate_AnArchiveOfManyTinyFilesPastTheFreeBlocksOrInodesFails(t *testi
 				return
 			}
 
-			require.Error(t, err, "%s migrated with %d bytes and %d inodes free", key, tc.free, tc.inodes)
+			require.Error(t, err, "%s migrated with %d bytes and %d inodes free", key, tc.free, tc.inode)
 			assert.ErrorIs(t, err, tc.wantErr)
 			for _, want := range append([]string{key, "90%", tempDir}, tc.says...) {
 				assert.Contains(t, err.Error(), want)
@@ -126,7 +126,12 @@ func TestMigrate_AnArchiveOfManyTinyFilesPastTheFreeBlocksOrInodesFails(t *testi
 // the byte limit in blocks. So an archive of millions of empty files, a
 // few KiB of zstd, extracted unbounded until their metadata filled the
 // disk. Each counts a block there now, so it stops at the byte limit. With
-// free inodes to bound them, the same archive extracts.
+// free inodes to bound them, as ext4's table does, the same archive
+// extracts. Round 2: APFS, ZFS and XFS report a count of inodes that grows
+// with the free space, which was taken as a fixed table, so the entry limit
+// was in the billions and empty files were unbounded there. The inodes are
+// statfs's f_files and f_ffree, APFS's at its ratio of one free inode for
+// each 102.4 bytes free.
 func TestMigrate_EmptyFilesWithNoFixedInodesStopAtTheByteLimit(t *testing.T) {
 	ctx := context.Background()
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion("us-east-1"))
@@ -136,18 +141,22 @@ func TestMigrate_EmptyFilesWithNoFixedInodesStopAtTheByteLimit(t *testing.T) {
 	key := putTiny2743(t, client, files, 0) // no bytes, in 300 entries
 	const free = 1 << 20
 
-	for i, fixed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("a fixed number of inodes %v", fixed), func(t *testing.T) {
+	for i, tc := range []struct {
+		name         string
+		total, inode uint64
+		fixed        bool
+	}{
+		{name: "btrfs"},
+		{name: "apfs", total: free*10/1024 + 64, inode: free * 10 / 1024},
+		{name: "ext4", total: 4096, inode: 2000, fixed: true},
+	} {
+		fixed := tc.fixed
+		t.Run(tc.name, func(t *testing.T) {
 			tempDir := t.TempDir()
 			prefix := fmt.Sprintf("migrated-2757-%d-%d", i, time.Now().UnixNano())
 			m := NewMigrator(&MigratorConfig{S3Client: client})
 			m.freeSpace = func(string) (int64, error) { return free, nil }
-			m.freeInodes = func(string) (int64, bool, error) {
-				if fixed {
-					return 1 << 20, true, nil
-				}
-				return 0, false, nil
-			}
+			m.inodeStat = func(string) (uint64, uint64, error) { return tc.total, tc.inode, nil }
 			res, err := m.Migrate(ctx, &MigrateRequest{
 				SourceArchive: fmt.Sprintf("s3://%s/%s", migrateBucket, key),
 				Destination:   fmt.Sprintf("s3://%s/%s", migrateBucket, prefix),
@@ -160,7 +169,7 @@ func TestMigrate_EmptyFilesWithNoFixedInodesStopAtTheByteLimit(t *testing.T) {
 				assert.EqualValues(t, files, res.FilesExtracted)
 				return
 			}
-			require.Error(t, err, "%d empty files migrated unbounded on a filesystem with no fixed inodes", files)
+			require.Error(t, err, "%d empty files migrated unbounded on %s, which has no fixed inodes", files, tc.name)
 			assert.ErrorIs(t, err, extraction.ErrMaxBytes)
 			for _, want := range []string{key, fmt.Sprint(free - free/10), "4096-byte blocks", "--temp-dir"} {
 				assert.Contains(t, err.Error(), want)

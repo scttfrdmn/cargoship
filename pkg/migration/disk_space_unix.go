@@ -4,7 +4,6 @@ package migration
 
 import (
 	"fmt"
-	"math"
 	"syscall"
 )
 
@@ -21,16 +20,13 @@ func getAvailableDiskSpace(path string) (int64, error) {
 	return available, nil
 }
 
-// getFreeInodes returns the free inodes of the filesystem a path is on, and
-// whether it has a fixed number of them: btrfs, which makes them as it
-// needs them, reports none at all (#2743).
-func getFreeInodes(path string) (int64, bool, error) {
+// getInodeStat returns the inodes the filesystem a path is on reports, in
+// all and free: statfs's f_files and f_ffree (#2743), which fixedInodes
+// judges.
+func getInodeStat(path string) (files, ffree uint64, err error) {
 	var stat syscall.Statfs_t
 	if err := syscall.Statfs(path, &stat); err != nil {
-		return 0, false, fmt.Errorf("failed to stat filesystem: %w", err)
+		return 0, 0, fmt.Errorf("failed to stat filesystem: %w", err)
 	}
-	if stat.Files == 0 {
-		return 0, false, nil
-	}
-	return int64(min(uint64(stat.Ffree), math.MaxInt64)), true, nil
+	return uint64(stat.Files), uint64(stat.Ffree), nil
 }

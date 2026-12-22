@@ -38,8 +38,8 @@ func getAvailableDiskSpace(path string) (int64, error) {
 	return int64(freeBytesAvailable), nil
 }
 
-// getFreeInodes reports that NTFS, which grows its file table as it needs
-// to, has no fixed number of inodes (#2743).
-func getFreeInodes(string) (int64, bool, error) {
-	return 0, false, nil
+// getInodeStat reports no inodes, as btrfs does: NTFS grows its file table
+// as it needs to, so it has no fixed number of them (#2743, fixedInodes).
+func getInodeStat(string) (files, ffree uint64, err error) {
+	return 0, 0, nil
 }
