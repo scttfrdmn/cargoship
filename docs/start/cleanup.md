@@ -147,12 +147,19 @@ whatever the upload's manifest records, and so does an upload's root under the p
 with its `//` or `.` or `..` collapsed (`x/y/uploads/<id>/` for `x//y`). A listed root
 that holds objects shaped as an upload's own (chunks or `files/`) refuses it
 too when the upload's manifest, plaintext or encrypted, records `p`. It doesn't
-when the root holds another upload's final manifest (`manifest.json` or
-`manifest.json.gz`) that can be read and records the rooted prefix whose root it
-is: `/p` in `/p/uploads/<id>/`, or `/x/y` in `/x/y/uploads/<id>/` under `x//y`. A
-manifest there that records the upload's own ID shows the objects its own, and a
-partial manifest or a prune's backup there shows nothing. Anyone who may store
-objects under `p` can store a manifest again that records `p`
+when every such object there is named by another upload's final manifest
+(`manifest.json` or `manifest.json.gz`) in the root that can be read and records
+the rooted prefix whose root it is: `/p` in `/p/uploads/<id>/`, or `/x/y` in
+`/x/y/uploads/<id>/` under `x//y`. Such a manifest names its objects as a copy
+stored there is read, its keys moved to the root's upload ID. Since v0.55.0 an
+object it doesn't name still refuses the scuttle, and the refusal names that
+manifest and those objects
+([#2713](https://github.com/scttfrdmn/cargoship/issues/2713)): before, such a
+manifest cleared the whole root, so one that named nothing let the scuttle close
+the upload's entry and delete its manifest, which left its objects billed with
+nothing naming them. A manifest there that records the upload's own ID shows the
+objects its own, and a partial manifest or a prune's backup there shows nothing.
+Anyone who may store objects under `p` can store a manifest again that records `p`
 ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)).
 :::
 

@@ -78,13 +78,22 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		copied   = "p/uploads/W/manifest.json"
 		copiedP  = "p/uploads/W/manifest.partial.json.gz"
 	)
-	manifestAs := func(id, prefix string) []byte {
+	// manifestAsNaming is a manifest of upload id that records prefix and
+	// names chunkKeys.
+	manifestAsNaming := func(id, prefix string, chunkKeys ...string) []byte {
 		t.Helper()
 		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: "b", Prefix: prefix, SourcePath: "/src",
-			TotalChunks: 1, Chunks: []manifest.ChunkEntry{{S3Key: "uploads/" + id + "/shard-0/chunk-0.tar.zst", CompressedSize: 1}}}
+			TotalChunks: len(chunkKeys)}
+		for _, k := range chunkKeys {
+			m.Chunks = append(m.Chunks, manifest.ChunkEntry{S3Key: k, CompressedSize: 1})
+		}
 		data, err := m.ToJSON()
 		require.NoError(t, err)
 		return data
+	}
+	manifestAs := func(id, prefix string) []byte {
+		t.Helper()
+		return manifestAsNaming(id, prefix, "uploads/"+id+"/shard-0/chunk-0.tar.zst")
 	}
 	// scoped is what a role whose s3:ListBucket has the condition s3:prefix
 	// p/* denies a listing of: every rooted base and root of upload V.
@@ -283,6 +292,37 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json.gz"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
 				"/p/uploads/V/manifest.json.gz": gzipped2667(t, manifestAs("A", "/p"))}},
+		// #2713: another upload's manifest there shows only the objects it
+		// names another's, read as a copy stored there is (re-keyed to V).
+		// Anyone who may store objects under the prefix can store one that
+		// names nothing, and the scuttle took V's chunks for another's,
+		// closed V's entry and deleted V's manifest, which left them billed
+		// with nothing naming them.
+		{name: "a manifest that records p, and another upload's manifest under the rooted root that names nothing", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/manifest.json": manifestAsNaming("A", "/p")},
+			want: []string{"upload V, whose manifest records the prefix \"p\" and names nothing under its rooted roots, but " +
+				"objects there shaped as an upload's own aren't named by the manifest of another upload stored there " +
+				"(s3://b//p/uploads/V/manifest.json, of upload A)", "(s3://b/" + chunk + ")", scuttleV},
+			notWant: []string{"s3://b//p/uploads/V/manifest.json)"}},
+		{name: "a manifest that records p, and another upload's manifest under the rooted root that names one of two chunks",
+			sweep:  "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/shard-0/chunk-1.tar.zst", "/p/uploads/V/manifest.json.gz"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
+				"/p/uploads/V/manifest.json.gz": gzipped2667(t, manifestAs("A", "/p"))},
+			want: []string{"aren't named by the manifest of another upload stored there (s3://b//p/uploads/V/manifest.json.gz, of upload A)",
+				"(s3://b//p/uploads/V/shard-0/chunk-1.tar.zst)", scuttleV},
+			notWant: []string{"s3://b/" + chunk}},
+		{name: "a manifest that records p, and another upload's manifest under the rooted root that names a key of its own root",
+			sweep:  "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
+				"/p/uploads/V/manifest.json": manifestAsNaming("A", "/p", "uploads/A/shard-0/chunk-7.tar.zst")},
+			want: []string{"aren't named by the manifest of another upload stored there", "(s3://b/" + chunk + ")", scuttleV}},
+		{name: "a manifest that records p, and another upload's manifest under the rooted root that names all but another tool's object",
+			sweep:  "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/other-tool.bin", "/p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/manifest.json": manifestAs("A", "/p")}},
 		// #2667 review round 5, B9: upload V's own manifest under its rooted
 		// root, which records "/p", shows the objects there V's: that is what
 		// the root holds of an upload a release before v0.44.0 stored for
