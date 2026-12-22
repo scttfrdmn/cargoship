@@ -1107,8 +1107,8 @@ func storedCopies(ctx context.Context, api objectTaggingAPI, stored *manifest.St
 // can claim that upload's root.
 //
 // #2770: one judgeTaggedOutside judged is tagged where it found it
-// (o.located), which it judged, and not where it may be by now; one it
-// kept (o.kept) isn't tagged.
+// (o.located), which it judged, and not where it may be by now, with the
+// tags it has there then; one it kept (o.kept) isn't tagged.
 func tagDataObject(ctx context.Context, api objectTaggingAPI, stored *manifest.StoredUploads, bucket string, o dataObject, dryRun bool) (bool, error) {
 	if o.kept != "" {
 		return false, errors.New(o.kept)
@@ -1133,6 +1133,11 @@ func tagDataObject(ctx context.Context, api objectTaggingAPI, stored *manifest.S
 	if err != nil {
 		return false, fmt.Errorf("read tags: %w", err)
 	}
+	// #2777 review, 3: PutObjectTagging replaces the whole set, so the tags
+	// of one judgeTaggedOutside located are read again, where it found it,
+	// just before they are written, as v0.54.0 read them: every object is
+	// judged before any is tagged, and a tag added since was dropped.
+	reread := o.located != nil
 	if at != o.key && at != o.twin || o.cleaned {
 		where := "not at its key, and "
 		if at == o.key {
@@ -1144,6 +1149,11 @@ func tagDataObject(ctx context.Context, api objectTaggingAPI, stored *manifest.S
 		}
 		if root != "" {
 			return false, fmt.Errorf("%snot tagged at %s: the object there may be another upload's (one is stored at %s)", where, at, root)
+		}
+	}
+	if reread {
+		if cur, err = api.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String(bucket), Key: aws.String(at)}); err != nil {
+			return false, fmt.Errorf("read tags at %s, where it was judged: %w", at, err)
 		}
 	}
 	return putChunkTag(ctx, api, bucket, at, cur.TagSet, dryRun)

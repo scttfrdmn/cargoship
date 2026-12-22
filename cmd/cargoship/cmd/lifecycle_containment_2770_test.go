@@ -118,16 +118,42 @@ func TestTagDataObject_TagsWhereItWasJudged(t *testing.T) {
 	stored := manifest.NewStoredUploads(f, "b")
 	l := locateDataObject(context.Background(), f, "b", dataObject{key: "p/uploads/u1/a"})
 	require.NoError(t, l.err)
-	// Gone from where it was judged: not looked for again.
-	delete(f.tags, "p/uploads/u1/a")
 	_, err := tagDataObject(context.Background(), f, stored, "b", dataObject{key: "p/uploads/u1/a", alts: []string{"p/notes/x"},
 		located: &l}, false)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"p/uploads/u1/a"}, f.puts, "tagged where it was judged, not at another key")
+	assert.Equal(t, []string{"p/uploads/u1/a"}, f.puts, "tagged where it was judged")
+
+	// Gone from where it was judged: not looked for at another key.
+	f.puts = nil
+	delete(f.tags, "p/uploads/u1/a")
+	_, err = tagDataObject(context.Background(), f, stored, "b", dataObject{key: "p/uploads/u1/a", alts: []string{"p/notes/x"},
+		located: &l}, false)
+	require.ErrorContains(t, err, "where it was judged")
+	assert.Empty(t, f.puts, "not tagged at another key")
 
 	f.puts = nil
 	_, err = tagDataObject(context.Background(), f, stored, "b", dataObject{key: "p/notes/x", kept: "kept"}, false)
 	require.EqualError(t, err, "kept")
 	assert.Empty(t, f.puts)
 	assert.Empty(t, f.tags["p/notes/x"][lifecycle.ChunkTagKey], fmt.Sprint(f.tags))
+}
+
+// TestTagDataObject_ReadsTheTagsAgainBeforeItWrites pins #2777 review, 3: an
+// object judgeTaggedOutside located was tagged from the tags it read then,
+// and PutObjectTagging replaces the whole set, so a tag added since, such as
+// a legal hold's, was dropped. Every object is judged before any is tagged,
+// so the window was the whole run's. Its tags are read again, where it was
+// found, just before they are written, as v0.54.0 read them.
+func TestTagDataObject_ReadsTheTagsAgainBeforeItWrites(t *testing.T) {
+	f := &fakeTagging{tags: map[string]map[string]string{"p/notes/x": {"team": "genomics"}}}
+	o := dataObject{key: "p/notes/x"}
+	l := locateDataObject(context.Background(), f, "b", o)
+	require.NoError(t, l.err)
+	o.located = &l
+	f.tags["p/notes/x"]["retain"] = "legal" // added between the passes
+
+	_, err := tagDataObject(context.Background(), f, manifest.NewStoredUploads(f, "b"), "b", o, false)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"team": "genomics", "retain": "legal", lifecycle.ChunkTagKey: lifecycle.ChunkTagValue},
+		f.tags["p/notes/x"], "the tag added between the passes is kept")
 }
