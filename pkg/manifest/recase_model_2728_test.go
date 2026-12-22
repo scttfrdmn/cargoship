@@ -29,16 +29,29 @@ import (
 // entry, or not at all, as a sync uploads it again (#902): stored entries,
 // entries with no S3Key, and, when it tracks deletes, tombstones. A chain is
 // sometimes compacted, as a prune compacts its oldest kept version, into a
-// merged view, which holds no entry without an S3Key. Then, as of each
-// version:
+// merged view (MergeView), which holds the entries with no S3Key the rule
+// still counts (round 6, #2747). Then, as of each version:
 //
 //	(a) MergeChain hides an entry as renamed only when the file the generator
 //	    says it holds is the one the successor it names holds;
 //	(b) a prune counts a pruned entry kept under another name (keptFolded)
 //	    only when a kept view holds that file;
 //	(c) the view holds every file the source holds that a version stored
-//	    under its name since that name's last tombstone, or a file no
-//	    record tells from it (lineage).
+//	    under its name since that name's last tombstone, or the rename (a)
+//	    checks that took the file from it, or a file no record tells from
+//	    it (lineage);
+//	(d) at each split of the chain, the merge over the older part's view,
+//	    as a fleet writer's manifest cache saves it and as a prune compacts
+//	    it, and over a cache updated each cycle, holds and hides what the
+//	    merge of the chain does, and a prune over the compaction judges each
+//	    entry of it as one over the chain does (#2728 review round 6);
+//	(e) each stored entry the view holds is the newest at its path since
+//	    the path's last tombstone;
+//	(f) a chain under a UNC root merges as under a POSIX one.
+//
+// Each version records a root: mostly the files', as spelled or with a
+// trailing slash, and now and then none, one above its files, or one they
+// are outside of as a root is compared (round 6).
 //
 // A file is also the one a newer entry at any of its names holds, until a
 // tombstone (lineage): no record tells a change from a delete and a
@@ -49,9 +62,8 @@ import (
 // the source no longer holds there: deleted without a tombstone, say, and
 // the new one created. Every record of that is the record of a rename in
 // case, which is what #2703 hides. A compaction makes one of those too: a
-// file that only an entry with no S3Key showed is new to the records after
-// it, and the version after it records it again, maybe beside another
-// file's tombstone the scan didn't record.
+// file that only an entry it no longer holds showed is new to the records
+// after it.
 //
 // -short runs a fixed seed. CARGOSHIP_RECASE_MODEL_RUNS sets how many chains
 // to run, and CARGOSHIP_RECASE_MODEL_SEED the seed.
@@ -85,16 +97,21 @@ func TestMergeChain_RecaseModel(t *testing.T) {
 		total.hides += st.hides
 		total.kept += st.kept
 		total.compacted += st.compacted
+		total.views += st.views
+		total.uncHides += st.uncHides
 	}
 	// So a change that leaves the rule nothing to hide shows.
-	t.Logf("seed %d: %d chains (%d dropped), %d compacted; %d entries hidden as renamed, %d counted kept renamed by a prune",
-		seed, total.chains, total.dropped, total.compacted, total.hides, total.kept)
+	t.Logf("seed %d: %d chains (%d dropped), %d compacted; %d entries hidden as renamed, %d counted kept renamed by a prune, "+
+		"%d merges over a view, %d entries hidden under a UNC root",
+		seed, total.chains, total.dropped, total.compacted, total.hides, total.kept, total.views, total.uncHides)
 	require.Positive(t, total.hides, "the model renames nothing")
 	require.Positive(t, total.kept, "the model's prunes keep nothing renamed")
+	require.Positive(t, total.views, "the model merges over no view")
+	require.Positive(t, total.uncHides, "the model renames nothing under a UNC root")
 }
 
 // recaseModelStats is what the model test exercised.
-type recaseModelStats struct{ chains, dropped, hides, kept, compacted int }
+type recaseModelStats struct{ chains, dropped, hides, kept, compacted, views, uncHides int }
 
 // recaseModelPlaces are the model's places, each the spellings of one name
 // that differ only in case.
@@ -289,7 +306,7 @@ func genRecaseModel(rng *rand.Rand) *recaseModel {
 			prevID = m.versions[len(m.versions)-1].UploadID
 		}
 		mv := datasetVersion(v, prevID, &tracked, files, deleted...)
-		mv.SourcePath, mv.SourceFoldsCase = recaseModelRoot, folds
+		mv.SourcePath, mv.SourceFoldsCase = modelRoot(rng), folds
 		m.versions = append(m.versions, mv)
 		m.states[mv.UploadID] = maps.Clone(state)
 		m.log = append(m.log, fmt.Sprintf("v%d: %s", v, strings.Join(events, ", ")))
@@ -297,19 +314,14 @@ func genRecaseModel(rng *rand.Rand) *recaseModel {
 
 		if v == compactAt {
 			// A prune compacted the versions so far into this one, as it
-			// writes a compaction: the merged view, which holds no entry
-			// without an S3Key, with its one answer of whether the source
-			// ignores case. The records show only what it holds.
+			// writes a compaction: the merged view (MergeView), with its one
+			// answer of whether the source ignores case. The records show
+			// only what it holds.
 			chain := slices.Clone(m.versions)
 			slices.Reverse(chain)
-			eff := MergeChain(chain)
-			c := *mv
-			c.PreviousManifestID = ""
-			c.SyncType = SyncTypeFull
-			c.Files = slices.Clone(eff.Files)
-			c.DeletedPaths = nil
-			c.SourceFoldsCase = eff.SourceFoldsCase
-			m.versions = []*Manifest{&c}
+			eff := modelView(chain)
+			c := asModelCompaction(eff)
+			m.versions = []*Manifest{c}
 			m.log = append(m.log, fmt.Sprintf("compacted v1..v%d into %s", v, c.UploadID))
 			m.compacted = true
 			known, recorded = map[string]knownFile{}, map[int]bool{}
@@ -318,7 +330,7 @@ func genRecaseModel(rng *rand.Rand) *recaseModel {
 				if err != nil {
 					panic(err)
 				}
-				known[strings.TrimPrefix(f.Path, recaseModelRoot+"/")] = knownFile{id: id, stored: true}
+				known[strings.TrimPrefix(f.Path, recaseModelRoot+"/")] = knownFile{id: id, stored: f.S3Key != ""}
 				recorded[id] = true
 			}
 		}
@@ -379,8 +391,12 @@ func (m *recaseModel) check() (st recaseModelStats, msg string) {
 		var hidden [][2]entryAt
 		eff := mergeChain(chain, func(depth, i int, succ entryAt) {
 			hidden = append(hidden, [2]entryAt{{depth, i}, succ})
-		})
+		}, false)
 		st.hides += len(hidden)
+		// (e)
+		if msg := newestAtEach(chain, eff); msg != "" {
+			return st, msg
+		}
 		// (a)
 		for _, h := range hidden {
 			e, s := chain[h[0].depth].Files[h[0].i], chain[h[1].depth].Files[h[1].i]
@@ -407,7 +423,11 @@ func (m *recaseModel) check() (st recaseModelStats, msg string) {
 					}
 				}
 			}
-			if newest.depth < 0 {
+			// #2728 review round 6: or since a rename the merge proved, which
+			// (a) checks, ended the name, as a tombstone does: no view holds
+			// an entry its merge hid, so the merge over one can't bring it
+			// back, and (d) holds the merge of the chain to that.
+			if newest.depth < 0 || slices.ContainsFunc(hidden, func(h [2]entryAt) bool { return h[0] == newest }) {
 				continue
 			}
 			found := false
@@ -469,7 +489,274 @@ func (m *recaseModel) check() (st recaseModelStats, msg string) {
 			}
 		}
 	}
-	return st, ""
+	if msg := m.checkViews(&st); msg != "" {
+		return st, msg
+	}
+	return st, m.checkUNC(&st)
+}
+
+// newestAtEach checks (e) of eff, chain's view: each stored entry it holds
+// is the newest stored entry at its path since the path's last tombstone.
+// Hiding a name renamed in case never brings back an older entry's bytes.
+func newestAtEach(chain []*Manifest, eff *Manifest) string {
+	for _, f := range eff.Files {
+		if f.S3Key == "" {
+			continue
+		}
+		newest := ""
+	walk:
+		for _, v := range chain {
+			for _, e := range v.Files {
+				if e.Path == f.Path && e.S3Key != "" {
+					newest = e.S3Key
+					break walk
+				}
+			}
+			if slices.Contains(v.DeletedPaths, f.Path) {
+				break
+			}
+		}
+		if newest != f.S3Key {
+			return fmt.Sprintf("(e) as of %s, the view holds %s as %s, and the newest entry of it since a tombstone is %q",
+				chain[0].UploadID, f.Path, f.S3Key, newest)
+		}
+	}
+	return ""
+}
+
+// modelView is the view of chain a later merge builds on: the one a fleet
+// writer's manifest cache saves (cacheEffective) and a prune compacts
+// (compactVersion).
+func modelView(chain []*Manifest) *Manifest {
+	return MergeView(chain)
+}
+
+// roundTrip is m as stored and read back, so with only what a manifest
+// records.
+func roundTrip(m *Manifest) *Manifest {
+	data, err := m.ToJSON()
+	if err != nil {
+		panic(err)
+	}
+	out, err := FromJSON(data)
+	if err != nil {
+		panic(err)
+	}
+	return out
+}
+
+// asModelCompaction is view as a prune stores it as a compaction
+// (asCompaction): a full version, of the upload of its newest version.
+func asModelCompaction(view *Manifest) *Manifest {
+	c := roundTrip(view)
+	c.PreviousManifestID = ""
+	c.SyncType = SyncTypeFull
+	return c
+}
+
+// modelRoot draws the root a version records: its files' root mostly, as
+// spelled or with a trailing slash, and now and then none, one above its
+// files, or one its files are outside of as a root is compared, with its
+// case (#2728 review round 6).
+func modelRoot(rng *rand.Rand) string {
+	switch rng.IntN(20) {
+	case 0:
+		return ""
+	case 1:
+		return recaseModelRoot + "/"
+	case 2:
+		return "/"
+	case 3:
+		return strings.ToUpper(recaseModelRoot)
+	}
+	return recaseModelRoot
+}
+
+// modelHead is chain's view, as its stored entries, each path=file@key in
+// order, and the entries it hides as renamed, by key, each the key of its
+// successor.
+func modelHead(chain []*Manifest) (files []string, hid map[string]string) {
+	hid = map[string]string{}
+	eff := mergeChain(chain, func(depth, i int, succ entryAt) {
+		hid[chain[depth].Files[i].S3Key] = chain[succ.depth].Files[succ.i].S3Key
+	}, false)
+	for _, f := range eff.Files {
+		if f.S3Key != "" {
+			files = append(files, f.Path+"="+f.Checksum+"@"+f.S3Key)
+		}
+	}
+	sort.Strings(files)
+	return files, hid
+}
+
+// newestFirstOf is versions[:n], newest first, as ResolveChain returns a chain.
+func newestFirstOf(versions []*Manifest, n int) []*Manifest {
+	c := slices.Clone(versions[:n])
+	slices.Reverse(c)
+	return c
+}
+
+// checkViews checks (d) of m: at each split of its chain, the merge over
+// the older part's view, as a fleet writer's manifest cache saves it and as
+// a prune compacts it, holds what the merge of the whole chain does and
+// hides the entries it does, and a prune over the compaction judges each
+// entry of it as one over the chain judges that entry. So does the merge
+// over a cache a writer updates each cycle.
+func (m *recaseModel) checkViews(st *recaseModelStats) string {
+	for s := 1; s < len(m.versions); s++ {
+		older := newestFirstOf(m.versions, s)
+		bases := []struct {
+			name string
+			m    *Manifest
+		}{{"the cached view", roundTrip(modelView(older))}, {"the compaction", asModelCompaction(modelView(older))}}
+		for a := s; a < len(m.versions); a++ {
+			whole := newestFirstOf(m.versions, a+1)
+			want, wantHid := modelHead(whole)
+			for _, b := range bases {
+				chain := append(slices.Clone(whole[:a-s+1]), b.m)
+				got, gotHid := modelHead(chain)
+				if !slices.Equal(got, want) {
+					return fmt.Sprintf("(d) as of %s over %s of %s, the view holds %v, and over the chain %v",
+						chain[0].UploadID, b.name, b.m.UploadID, got, want)
+				}
+				in := map[string]bool{}
+				for _, v := range chain {
+					for _, f := range v.Files {
+						in[f.S3Key] = true
+					}
+				}
+				hid := maps.Clone(wantHid)
+				maps.DeleteFunc(hid, func(k, _ string) bool { return !in[k] })
+				if !maps.Equal(gotHid, hid) {
+					return fmt.Sprintf("(d) as of %s over %s of %s, the merge hides %v as renamed, and over the chain %v",
+						chain[0].UploadID, b.name, b.m.UploadID, gotHid, hid)
+				}
+				st.views++
+			}
+		}
+		if msg := m.checkCompactedPrunes(s, bases[1].m); msg != "" {
+			return msg
+		}
+	}
+	cached := m.versions[0]
+	for a := 1; a < len(m.versions); a++ {
+		chain := []*Manifest{m.versions[a], cached}
+		got, _ := modelHead(chain)
+		want, _ := modelHead(newestFirstOf(m.versions, a+1))
+		if !slices.Equal(got, want) {
+			return fmt.Sprintf("(d) as of %s over the cache each cycle updates, the view holds %v, and over the chain %v",
+				chain[0].UploadID, got, want)
+		}
+		cached = roundTrip(modelView(chain))
+	}
+	return ""
+}
+
+// modelVerdict is how a prune judges a pruned entry: it drops the entry's
+// file, or keeps it renamed only in case (keptFolded).
+type modelVerdict struct{ dropped, folded bool }
+
+// pruneVerdicts is, by key, how a prune keeping the newest n of versions
+// judges each stored entry of the versions it prunes, at its place.
+func pruneVerdicts(versions []*Manifest, n int) (map[string]modelVerdict, map[string]string, error) {
+	ctx := context.Background()
+	byID := map[string]*Manifest{}
+	for _, v := range versions {
+		byID[v.UploadID] = v
+	}
+	fetch := chainFetch(byID)
+	plan, err := PlanKeepLast(ctx, versions, n, fetch)
+	if err != nil {
+		return nil, nil, fmt.Errorf("plan: %w", err)
+	}
+	if _, err := plan.DroppedPaths(ctx, fetch); err != nil {
+		return nil, nil, fmt.Errorf("dropped paths: %w", err)
+	}
+	at := restoredAt{}
+	out, places := map[string]modelVerdict{}, map[string]string{}
+	for _, v := range plan.Prune {
+		for _, f := range v.Files {
+			if f.S3Key == "" {
+				continue
+			}
+			p := at.of(v, f.Path)
+			out[f.S3Key] = modelVerdict{dropped: !plan.keeps(v, p),
+				folded: plan.keptFolded[recasedAt{version: v.UploadID, place: p}]}
+			places[f.S3Key] = p
+		}
+	}
+	return out, places, nil
+}
+
+// checkCompactedPrunes checks (d) of the prunes of m's versions from the
+// split at s with the older part compacted into c: each keeping the newest
+// n judges each entry of the compaction it prunes as one of the chain
+// judges that entry, at the same place.
+func (m *recaseModel) checkCompactedPrunes(s int, c *Manifest) string {
+	list := append([]*Manifest{c}, m.versions[s:]...)
+	for n := 1; n < len(list); n++ {
+		want, wantAt, err := pruneVerdicts(m.versions, n)
+		if err != nil {
+			return err.Error()
+		}
+		got, gotAt, err := pruneVerdicts(list, n)
+		if err != nil {
+			return "over the compaction: " + err.Error()
+		}
+		for _, k := range slices.Sorted(maps.Keys(got)) {
+			if w, ok := want[k]; ok && wantAt[k] == gotAt[k] && w != got[k] {
+				return fmt.Sprintf("(d) keeping the newest %d over the compaction %s, a prune judges %s at %s %+v, and over the chain %+v",
+					n, c.UploadID, k, gotAt[k], got[k], w)
+			}
+		}
+	}
+	return ""
+}
+
+// recaseModelUNC is the UNC root checkUNC moves the model's root to.
+const recaseModelUNC = "//srv/share"
+
+// checkUNC checks (f) of m: a chain whose versions record the model's root,
+// or none, merges under a UNC root as it does under the POSIX one, hiding
+// the same entries (#2728 review round 6).
+func (m *recaseModel) checkUNC(st *recaseModelStats) string {
+	toUNC := func(p string) string {
+		if rest, ok := strings.CutPrefix(p, recaseModelRoot); ok {
+			return recaseModelUNC + rest
+		}
+		return p
+	}
+	unc := make([]*Manifest, len(m.versions))
+	for i, v := range m.versions {
+		if v.SourcePath != "" && v.SourcePath != recaseModelRoot && v.SourcePath != recaseModelRoot+"/" {
+			return ""
+		}
+		c := *v
+		c.SourcePath = toUNC(v.SourcePath)
+		c.Files = slices.Clone(v.Files)
+		for j := range c.Files {
+			c.Files[j].Path = toUNC(c.Files[j].Path)
+		}
+		c.DeletedPaths = nil
+		for _, p := range v.DeletedPaths {
+			c.DeletedPaths = append(c.DeletedPaths, toUNC(p))
+		}
+		unc[i] = &c
+	}
+	for a := range m.versions {
+		posix, under := newestFirstOf(m.versions, a+1), newestFirstOf(unc, a+1)
+		want, wantHid := modelHead(posix)
+		got, gotHid := modelHead(under)
+		for i := range want {
+			want[i] = toUNC(want[i])
+		}
+		if !slices.Equal(got, want) || !maps.Equal(gotHid, wantHid) {
+			return fmt.Sprintf("(f) as of %s under %s, the view holds %v and hides %v as renamed, and under %s %v and %v",
+				posix[0].UploadID, recaseModelUNC, got, gotHid, recaseModelRoot, want, wantHid)
+		}
+		st.uncHides += len(gotHid)
+	}
+	return ""
 }
 
 // pathsOf is the paths and files of a view, for a message.
@@ -491,7 +778,7 @@ func (m *recaseModel) describe() string {
 		if v.SourceFoldsCase != nil {
 			folds = strconv.FormatBool(*v.SourceFoldsCase)
 		}
-		fmt.Fprintf(&b, "  %s folds=%s tracked=%v:", v.UploadID, folds, v.TrackDeletes != nil && *v.TrackDeletes)
+		fmt.Fprintf(&b, "  %s root=%q folds=%s tracked=%v:", v.UploadID, v.SourcePath, folds, v.TrackDeletes != nil && *v.TrackDeletes)
 		for _, f := range v.Files {
 			s := "stored"
 			if f.S3Key == "" {

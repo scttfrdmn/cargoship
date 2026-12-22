@@ -1042,7 +1042,7 @@ func unrecordedDropsError(kept []string, changed []manifest.TypeChange) error {
 
 // mixedCompactions refuses a prune of plan whose compaction would merge a
 // kept version's chain of different source roots into one manifest, unless
-// allow (#1713 review). compactVersion writes MergeChain(chain) with no
+// allow (#1713 review). compactVersion writes MergeView(chain) with no
 // parent and the newest version's root, so MixedSourceRoots, which readers
 // judge a chain by, then sees one version; restore refused the chain, and
 // would write the compacted one silently, bringing back files a newer
@@ -1226,7 +1226,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	// #1940 design, §6: each version's files a balance before v0.52.0 moved
 	// are judged as stored, before the merge, to mark the merge checked.
 	checks := rebalanceChecksOf(ctx, warn, s3Client, bucket, prefix, uploadID, chain, guarded)
-	merged := manifest.MergeChain(chain)
+	merged := manifest.MergeView(chain) // #2728 review round 6, #2747
 	if err := unrecordableCompaction(merged, uploadID); err != nil {
 		return false, err
 	}
@@ -2205,7 +2205,7 @@ func plannedCompaction(ctx context.Context, fetch manifest.ChainFetcher, target 
 	if err != nil {
 		return nil, fmt.Errorf("resolve chain of %s: %w", id, err)
 	}
-	merged := manifest.MergeChain(chain)
+	merged := manifest.MergeView(chain) // as compactVersion writes it
 	if err := unrecordableCompaction(merged, id); err != nil {
 		return nil, err
 	}

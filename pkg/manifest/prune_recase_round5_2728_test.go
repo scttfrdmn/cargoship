@@ -68,12 +68,15 @@ func TestMergeChain_ARecaseProofCountsEveryEntryAndStopsAtATombstone(t *testing.
 		}, []string{"/src/A.txt"}, []string{"/src/a.txt"}, entryAt{3, 0}, false, false},
 
 		// Found by TestMergeChain_RecaseModel: v3 renamed the file back,
-		// recorded with no S3Key, so v1's a.txt is its newest copy.
+		// recorded with no S3Key. Round 5 brought v1's a.txt back, as its
+		// newest copy, but a view of v1 and v2 holds A.txt alone, so the
+		// merge over it held nothing at a.txt (round 6). The rename ended
+		// the name, and the prune names both.
 		{"a file recorded at the old name again", []*Manifest{
 			v(1, false, []FileEntry{stored(1, "/src/a.txt")}),
 			v(2, true, []FileEntry{stored(2, "/src/A.txt")}),
 			v(3, false, []FileEntry{unstored("/src/a.txt")}, "/src/A.txt"),
-		}, []string{"/src/a.txt"}, []string{"/src/A.txt"}, entryAt{2, 0}, false, false},
+		}, []string{}, []string{"/src/A.txt", "/src/a.txt"}, entryAt{2, 0}, true, false},
 
 		// Found by TestMergeChain_RecaseModel: as above, after the renamed
 		// file was deleted.
@@ -82,7 +85,7 @@ func TestMergeChain_ARecaseProofCountsEveryEntryAndStopsAtATombstone(t *testing.
 			v(2, true, []FileEntry{stored(2, "/src/A.txt")}),
 			v(3, false, []FileEntry{stored(3, "/src/b.txt")}, "/src/A.txt"),
 			v(4, false, []FileEntry{unstored("/src/a.txt")}),
-		}, []string{"/src/a.txt", "/src/b.txt"}, []string{"/src/A.txt"}, entryAt{3, 0}, false, false},
+		}, []string{"/src/b.txt"}, []string{"/src/A.txt", "/src/a.txt"}, entryAt{3, 0}, true, false},
 
 		// Still proved: an unstored entry of the same spelling is the file.
 		{"an unstored entry of the file's own name", []*Manifest{
@@ -99,7 +102,7 @@ func TestMergeChain_ARecaseProofCountsEveryEntryAndStopsAtATombstone(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			chain := slices.Clone(tc.versions)
 			slices.Reverse(chain)
-			var paths []string
+			paths := []string{}
 			for _, f := range MergeChain(chain).Files {
 				paths = append(paths, f.Path)
 			}
@@ -107,7 +110,7 @@ func TestMergeChain_ARecaseProofCountsEveryEntryAndStopsAtATombstone(t *testing.
 			assert.Equal(t, tc.view, paths, "the view")
 
 			key, _ := mergeKeys(chain)
-			_, renamed := newRecaseLedger(chain, key).renamed(tc.entry.depth, tc.entry.i)
+			_, renamed := newRecaseLedger(chain, key, false).renamed(tc.entry.depth, tc.entry.i)
 			assert.Equal(t, tc.renamed, renamed, "whether the ledger renames %s", chain[tc.entry.depth].Files[tc.entry.i].Path)
 
 			plan, dropped := planOf(t, tc.versions, 1)

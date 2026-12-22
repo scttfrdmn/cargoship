@@ -65,7 +65,7 @@ func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]str
 		var hidden []renamedTo
 		eff := mergeChain(chain, func(depth, i int, succ entryAt) {
 			hidden = append(hidden, renamedTo{entryAt{depth, i}, succ})
-		})
+		}, false)
 		// held is the entries the view holds, by version and path.
 		type heldEntry struct {
 			depth int

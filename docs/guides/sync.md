@@ -379,9 +379,15 @@ so no file is lost. For example, a version from a source that keeps case may
 hold both `a.txt` and `A.txt`, in one version or across two, or a version from
 another spelling of the root may hold the place too (`--allow-mixed-roots`).
 The place is compared without case along its whole path, root included
-([#2728](https://github.com/scttfrdmn/cargoship/pull/2728)). The old name is
-not replaced either when it was deleted before the rename, or when a later
-version records a file under it again.
+([#2728](https://github.com/scttfrdmn/cargoship/pull/2728)). The two names are
+compared as the newer version's source compares them: both under its root, as
+it records the root, and differing only below it. So the root an older version
+records doesn't matter, and a version that records no root replaces no name.
+A UNC root (`//server/share`) counts as one. The old name is not replaced
+when it was deleted before the rename. A rename ends the old name, as a
+deletion does: an older entry of the name is the renamed file too, and a later
+version that records a file under it again without stored data, such as a
+failed upload, brings no older copy back. Its next sync uploads the file.
 
 This applies to a dataset whose older versions were written before v0.54.0
 too: when a v0.55.0 sync stores a file renamed only in case, the new name
@@ -437,10 +443,16 @@ If a later sync excludes that directory, `verify` fails the pair too. Run
 `sync --force` to upload the source as a full version.
 
 A `dataset prune` that compacts a version writes the dataset's merged view as
-the new base. When that view holds files of a version that records that its
-source keeps case, the base records that too. Later versions are then compared
-exactly while the dataset holds any of the base's files, even after the pair is
-gone from the source, until `sync --force` uploads a full version.
+the new base. It keeps each entry recorded without stored data, as a version
+written before v0.42.0 may record a failed upload's, that the rule for a file
+renamed only in case still counts, so a later version reads the same over the
+base as over the versions it replaces
+([#2747](https://github.com/scttfrdmn/cargoship/issues/2747)). A `ghostship
+run` writer's manifest cache keeps them too. When that view holds files of a
+version that records that its source keeps case, the base records that too.
+Later versions are then compared exactly while the dataset holds any of the
+base's files, even after the pair is gone from the source, until `sync --force`
+uploads a full version.
 
 A file the previous version holds that is now a symbolic link or a special file
 (a FIFO, a socket, a device) isn't recorded deleted. Sync stores regular files
