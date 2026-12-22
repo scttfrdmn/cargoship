@@ -331,9 +331,10 @@ func (m *Migrator) validate(ctx context.Context, req *MigrateRequest) error {
 	return nil
 }
 
-// extractLimit is the most an extraction may write to a filesystem with free
-// bytes free: 90% of them, so that a tenth is left, and at least 1, since 0
-// is no limit (#2736).
+// extractLimit is the most bytes an extraction may write to a filesystem
+// with free bytes free: 90% of them, and at least 1, since 0 is no limit
+// (#2736). The bytes are the files', not the blocks or inodes they take
+// (#2743).
 func extractLimit(free int64) int64 {
 	return max(free-free/10, 1)
 }
@@ -379,8 +380,10 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 	}
 
 	// #2736: nothing records what a user's archive decodes to, and a few KiB
-	// of zstd can decode to GiBs, so the extraction stops before it fills the
-	// disk its temp dir is on.
+	// of zstd can decode to GiBs, so the extraction stops once the bytes it
+	// writes pass 90% of the free space where its temp dir is. It counts
+	// bytes, not the filesystem blocks or inodes its files take, so an
+	// archive of very many tiny files can still fill the disk (#2743).
 	free, freeErr := m.freeSpace(tempDir)
 	if freeErr != nil {
 		slog.Warn("could not read the free space for the extraction, so what it writes is not limited",
@@ -406,9 +409,8 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 		}
 		switch {
 		case errors.Is(err, extraction.ErrMaxBytes):
-			err = fmt.Errorf("%w; the limit is 90%% of the %d bytes free at %s, so that the extraction can't fill "+
-				"the disk: free space there, or migrate with a temp dir (--temp-dir) on a disk with more", err, free,
-				tempDirBase)
+			err = fmt.Errorf("%w; the limit is 90%% of the %d bytes free at %s: free space there, or migrate with "+
+				"a temp dir (--temp-dir) on a disk with more", err, free, tempDirBase)
 		case errors.Is(err, extraction.ErrDecodeLimit):
 			// #2744 review: free space isn't what such an archive needs.
 			err = fmt.Errorf("%w; the byte limit is 90%% of the %d bytes free at %s. An archive whose tar stream "+

@@ -10,9 +10,10 @@ with a manifest.
 
 The migrate command:
 1. Downloads the traditional archive from S3
-2. Extracts files to a temporary location, and stops before it writes more
-   than 90% of the free space there (an archive's size says nothing of what
-   it decodes to)
+2. Extracts files to a temporary location, and stops once the files' bytes
+   pass 90% of the free space there (an archive's size says nothing of what
+   it decodes to). It counts bytes, not filesystem blocks or inodes, so an
+   archive of very many tiny files can still fill the disk (#2743)
 3. Re-uploads them as compressed, sharded chunks
 4. Generates a manifest for selective extraction
 5. Optionally deletes the original archive
@@ -59,7 +60,7 @@ cargoship migrate SOURCE_ARCHIVE DESTINATION [flags]
       --shard-count int         Number of shards (S3 prefixes) to spread chunks over (1-100) (default 8)
       --skip-validation         Skip pre-flight validation checks
       --storage-class string    S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER_IR, DEEP_ARCHIVE); the config file's storage.default_storage_class, when set, replaces this default (default "STANDARD")
-      --temp-dir string         Temporary directory for extraction, which may use up to 90% of its disk's free space (default: OS temp)
+      --temp-dir string         Temporary directory for extraction, which stops once the extracted files' bytes pass 90% of its free space (default: OS temp)
 ```
 
 ### Options inherited from parent commands

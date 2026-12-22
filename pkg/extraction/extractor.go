@@ -86,7 +86,9 @@ type ExtractorConfig struct {
 	// extracts, plus the bytes it gave back for the files they replaced, plus
 	// 1 MiB. An extraction that decodes more fails with ErrDecodeLimit. 0 is
 	// no limit. An archive's compressed size says nothing of what it decodes
-	// to: a few KiB of zstd can decode to GiBs.
+	// to: a few KiB of zstd can decode to GiBs. Both limits count bytes, not
+	// the filesystem blocks or inodes the entries take, so an archive of very
+	// many tiny entries can take far more of a disk than MaxBytes (#2743).
 	MaxBytes int64
 
 	// Progress reporting

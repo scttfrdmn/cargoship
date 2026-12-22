@@ -151,6 +151,9 @@ func TestMigrate_AnArchiveDecodingPastTheFreeSpaceFails(t *testing.T) {
 			for _, want := range []string{tc.key, fmt.Sprint(tc.free - tc.free/10), "90%", tempDir, tc.says} {
 				assert.Contains(t, err.Error(), want)
 			}
+			// #2744 review: the limits count bytes, not filesystem blocks or
+			// inodes (#2743), so the error doesn't promise the disk can't fill.
+			assert.NotContains(t, err.Error(), "can't fill")
 			left, rerr := os.ReadDir(tempDir)
 			require.NoError(t, rerr)
 			assert.Empty(t, left, "the failed extraction left files in the temp dir")

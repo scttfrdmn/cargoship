@@ -48,9 +48,10 @@ with a manifest.
 
 The migrate command:
 1. Downloads the traditional archive from S3
-2. Extracts files to a temporary location, and stops before it writes more
-   than 90% of the free space there (an archive's size says nothing of what
-   it decodes to)
+2. Extracts files to a temporary location, and stops once the files' bytes
+   pass 90% of the free space there (an archive's size says nothing of what
+   it decodes to). It counts bytes, not filesystem blocks or inodes, so an
+   archive of very many tiny files can still fill the disk (#2743)
 3. Re-uploads them as compressed, sharded chunks
 4. Generates a manifest for selective extraction
 5. Optionally deletes the original archive
@@ -263,7 +264,7 @@ Examples:
 
 	// Flags
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().StringVar(&tempDir, "temp-dir", "", "Temporary directory for extraction, which may use up to 90% of its disk's free space (default: OS temp)")
+	cmd.Flags().StringVar(&tempDir, "temp-dir", "", "Temporary directory for extraction, which stops once the extracted files' bytes pass 90% of its free space (default: OS temp)")
 	cmd.Flags().BoolVar(&keepTemp, "keep-temp", false, "Keep temporary files after migration")
 	cmd.Flags().BoolVar(&deleteOriginal, "delete-original", false, "Delete original archive after successful migration")
 	cmd.Flags().IntVar(&shardCount, "shard-count", 8, "Number of shards (S3 prefixes) to spread chunks over (1-100)")
